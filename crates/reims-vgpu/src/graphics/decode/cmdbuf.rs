@@ -228,6 +228,7 @@ use super::completions::{CompletionTurn, Completions, Post};
 use super::early_copy::EarlyCopy;
 use super::helpers::{Hand, Slots};
 use super::lane::{Lane, Turn};
+use super::own_copy::Place;
 use super::prepass::{Ahead, state_named, states_named};
 use super::sequencer::Ticket;
 use super::shares::FanOut;
@@ -1546,6 +1547,8 @@ pub(crate) struct Answered {
     ticket: Option<Ticket>,
     /// Its turn in its queue's lane.
     turn: Turn,
+    /// Its place among its process's command buffers ([`super::own_copy`]).
+    place: Place,
     /// Its `CB_SUBMITTED` was posted; else it asks for none, or the queue's ring was busy or full,
     /// and its begin posts it.
     posted: bool,
@@ -1774,6 +1777,7 @@ impl<P: Platform> Decoders<P> {
                 let Some((turn, (mark, ticket))) = counts.lane.try_turn_with(issue) else {
                     return i;
                 };
+                let place = state.places.take();
                 // Its place in the commit order is taken: a buffer that names it may take its own
                 // ([`super::commit_order`]).
                 counts.order.commit.begin(m.header.seqno);
@@ -1804,6 +1808,7 @@ impl<P: Platform> Decoders<P> {
                     ranges,
                     ticket,
                     turn,
+                    place,
                     posted,
                     scheduled,
                     taken,
@@ -2035,6 +2040,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     self.ranges.set(Some(answered.ranges));
                     *self.ticket.borrow_mut() = answered.ticket;
                     *self.turn.borrow_mut() = Some(answered.turn);
+                    *self.place.borrow_mut() = Some(answered.place);
                     self.posted_at_doorbell.set(answered.posted);
                     self.scheduled_at_doorbell.set(answered.scheduled);
                 }
@@ -2427,6 +2433,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 super::commit_order::wait(&after, own.as_deref(), cancel, Until::Begun);
             }
             self.mark.set(Some(self.shared.sequencer.mark()));
+            let context = parsed
+                .as_ref()
+                .and_then(|(m, _, _)| self.context_state(context_of(m.queue_obj_id)));
+            *self.place.borrow_mut() = context.map(|context| context.places.take());
         }
         if self.ranges.get().is_none() {
             let asked = (self.context)
@@ -2437,6 +2447,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some((m, _, take)) = parsed else {
             return Ok(Err(DecodeError::Malformed));
         };
+        // Before anything of it names a texture: the textures its process's buffers before it gave
+        // one of the platform's own, and those it gives one itself ([`super::own_copy`]).
+        let waiting = self.decide_own_copies(device, m.queue_obj_id, take.pending_wait);
         // The queue the buffer runs on; a missing or wrong-kind queue is a
         // message-level bad reference (the op stream has not started).
         let Some(ObjHandle::CommandQueue(queue)) = self.named(m.queue_obj_id) else {
@@ -2461,6 +2474,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if let Some(escapes) = self.escapes(context_of(m.queue_obj_id)) {
             cb.reaches_escaped(&escapes);
         }
+        self.seed_own_copies(&cb);
         // A lost device names it, and the first pipeline states its encoders set, where it loses
         // it in flight ([`WorkNames`]).
         let work_names = Arc::new(WorkNames::new(m.cb_obj_id));
@@ -2573,6 +2587,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Those GPU waits hold back none of its records, nor its queue ([`Line`]), and nor do the
         // fills of caches made at its begin: only an event's wait, or a deferred copy's, does.
         let (behind, held, whole) = hold(counts, follows || take.pending_wait, compiles);
+        drop(waiting);
         // A decode alone over device caches may post its completion at its decode.
         let ahead = (ahead_at_decode(&take))
             .filter(|_| uses.is_some() && self.sinks.ahead.is_some())
@@ -2898,6 +2913,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             None => commit()?,
         }
+        self.seeds.committed();
         // Committed: a buffer behind it in the commit order goes on, and so does its context's
         // next commit and its range messages held while its parts were out; so does one sent
         // after an ask's record ([`Askable`]).
@@ -3080,6 +3096,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         // A lost device names the guest's command buffer it stands for, where it loses it in
         // flight ([`WorkNames`]): no encoder of it sets a pipeline state.
         cb.names_work(&Arc::new(WorkNames::new(m.cb_obj_id)));
+        // The bytes of the textures the buffer gave one of the platform's own, which the buffers
+        // after it name ([`super::own_copy`]).
+        self.seed_own_copies(&cb);
         let in_flight = InFlight::new(&counts.in_flight, &counts.out);
         let mut events = EventOps::default();
         let carried = event_ops(ops);
@@ -3172,6 +3191,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             // Ended in error, it would not wait for the work handed off.
             commit_holding(held.as_deref(), || cb.commit())?;
         }
+        self.seeds.committed();
         if let Some(signal) = &signal_committed {
             signal.note();
         }
@@ -5028,7 +5048,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             let resolve = self.get_texture(a.resolve_texture_obj_id)?;
             // The pass may write each attachment, and each resolve texture.
             self.texture_written(a.texture_obj_id);
+            self.drawn_into(a.texture_obj_id);
             self.texture_written(a.resolve_texture_obj_id);
+            self.drawn_into(a.resolve_texture_obj_id);
             let slot = pass.colors.get_mut(i).ok_or_else(|| {
                 // Metal's raise at the subscript past the last attachment.
                 Raise::platform("objectAtIndexedSubscript:")
@@ -5117,7 +5139,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             let tex = self.require_texture(d.texture_obj_id)?;
             let resolve = self.get_texture(d.resolve_texture_obj_id)?;
             self.texture_written(d.texture_obj_id);
+            self.drawn_into(d.texture_obj_id);
             self.texture_written(d.resolve_texture_obj_id);
+            self.drawn_into(d.resolve_texture_obj_id);
             pass.depth = Some(AttachmentDesc {
                 texture: tex,
                 level: d.level,
@@ -5142,7 +5166,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             let tex = self.require_texture(s.texture_obj_id)?;
             let resolve = self.get_texture(s.resolve_texture_obj_id)?;
             self.texture_written(s.texture_obj_id);
+            self.drawn_into(s.texture_obj_id);
             self.texture_written(s.resolve_texture_obj_id);
+            self.drawn_into(s.resolve_texture_obj_id);
             pass.stencil = Some(AttachmentDesc {
                 texture: tex,
                 level: s.level,

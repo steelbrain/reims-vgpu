@@ -17952,8 +17952,8 @@ fn managed_at_copy_is_offered_only_on_a_unified_gpu_of_rt_with_the_pool() {
     assert_eq!(offered & RGFX_FEATURE_MANAGED_AT_COPY, 0);
 }
 
-/// `MANAGED_PLACE` is offered where the GPU shares the CPU's memory, where a `Managed` texture may
-/// lie over its CPU copy, and not on a GPU of its own memory, where each is two copies with nothing
+/// `MANAGED_PLACE` and `MANAGED_OWN_COPY` are offered where the GPU shares the CPU's memory, where a
+/// `Managed` texture may lie over its CPU copy, and not on a GPU of its own memory, where each is two copies with nothing
 /// to pick or ask
 #[test]
 fn managed_places_are_offered_only_where_the_gpu_shares_the_cpu_s_memory() {
@@ -17962,7 +17962,7 @@ fn managed_places_are_offered_only_where_the_gpu_shares_the_cpu_s_memory() {
         platform.device().set_unified_memory(unified);
         let (device, _platform) = headless_over(&Arc::new(AtomicU32::new(0)), platform);
         let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
-        let place = RGFX_FEATURE_EXT_MANAGED_PLACE;
+        let place = RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY;
         assert_eq!(offered & place, u32::from(unified) * place);
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), place);
         let taken = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());

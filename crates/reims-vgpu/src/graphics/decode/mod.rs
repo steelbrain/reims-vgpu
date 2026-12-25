@@ -240,6 +240,7 @@ mod managed;
 mod names;
 pub(crate) mod object_blocks;
 mod op_body;
+mod own_copy;
 mod pipeline_key;
 pub(crate) mod prepass;
 mod rate_map;
@@ -1261,6 +1262,9 @@ pub(crate) struct Shared<P: Platform> {
     /// CPU copy's address, which the platform keeps, or the buffer is kept where it made it
     /// ([`GraphicsDecoder::set_managed_at_copy`]).
     managed_at_copy: AtomicBool,
+    /// Whether the guest's driver took `MANAGED_OWN_COPY`
+    /// ([`GraphicsDecoder::set_own_copies`]).
+    own_copies: AtomicBool,
     /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]),
     /// under their lock, whose long holds are logged ([`surface_pages::ViewsLock`]).
     surface_views: surface_pages::ViewsLock<P>,
@@ -1859,6 +1863,12 @@ pub struct GraphicsDecoder<P: Platform> {
     /// The queues of its process its command buffer is committed after, each with the seqno its
     /// `COMMIT_ORDER` named, taken at its begin ([`commit_order`]).
     commit_after: RefCell<Vec<(Arc<surface_order::Marks>, u64)>>,
+    /// The command buffer's place among its process's, from its taking until it decides which
+    /// textures it finds and makes ([`own_copy`]).
+    place: RefCell<Option<own_copy::Place>>,
+    /// The copies the command buffer owes the textures it gave one of the platform's own, until it
+    /// or its first part is committed ([`own_copy`]).
+    seeds: own_copy::Seeds<P>,
     /// Its command buffer's queue's marks and its seqno, from its begin: the queue's begun mark
     /// rises to the seqno once it takes its place among the tickets, and its commit mark as the
     /// message ends, before its turn passes ([`commit_order`]).
@@ -1967,6 +1977,7 @@ impl<P: Platform> Drop for GraphicsDecoder<P> {
     fn drop(&mut self) {
         self.end_ask(false);
         self.note_committed();
+        self.seeds.end();
     }
 }
 
@@ -2113,6 +2124,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             pins_in_blocks: AtomicBool::new(false),
             refuses_shared_heaps: AtomicBool::new(false),
             managed_at_copy: AtomicBool::new(false),
+            own_copies: AtomicBool::new(false),
             surface_views: surface_pages::ViewsLock::new(
                 surface_pages::SurfaceViews::new(
                     Arc::clone(&views_let_go),
@@ -2223,6 +2235,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             drain: RefCell::new(None),
             order_waits: RefCell::new(Vec::new()),
             commit_after: RefCell::new(Vec::new()),
+            place: RefCell::new(None),
+            seeds: own_copy::Seeds::default(),
             committed: RefCell::new(None),
             recent: Recent::new(),
             recording: record::Recording::default(),
@@ -2295,6 +2309,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         // its ring's order ([`commit_order`]).
         self.note_committed();
         self.commit_after.get_mut().clear();
+        self.place.get_mut().take();
+        self.seeds.end();
         self.turn.get_mut().take();
         self.posted_at_doorbell.set(false);
         self.walk_queue.set(0);
@@ -4548,7 +4564,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Notes a part a walk committed before its buffer's last, which `parts_cut` counts in tests.
+    /// The part holds the copies the buffer owes ([`own_copy`]), as they are at its head.
     pub(crate) fn note_part_cut(&self) {
+        self.seeds.committed();
         #[cfg(test)]
         self.shared
             .parts_cut

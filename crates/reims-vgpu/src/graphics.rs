@@ -89,7 +89,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
-    RGFX_FEATURE_EXT_MANAGED_PLACE, RGFX_FEATURE_EXT_PIPELINE_AWAIT, RGFX_FEATURE_EXT_QUEUE_COUNT,
+    RGFX_FEATURE_EXT_MANAGED_OWN_COPY, RGFX_FEATURE_EXT_MANAGED_PLACE, RGFX_FEATURE_EXT_PIPELINE_AWAIT, RGFX_FEATURE_EXT_QUEUE_COUNT,
     RGFX_FEATURE_EXT_RESUMED, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
     RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HOST_TIME,
@@ -7179,6 +7179,8 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         let decoder = self.control.decoder();
         decoder.set_managed_at_copy(taken & RGFX_FEATURE_MANAGED_AT_COPY != 0);
         decoder.set_surface_hold(taken_ext & RGFX_FEATURE_EXT_SURFACE_HOLD != 0);
+        let own_copies = RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY;
+        decoder.set_own_copies(taken_ext & own_copies == own_copies);
     }
 
     fn pool_take(&self, take: &RgfxPoolTake, answer: PoolAnswer) {
@@ -8599,13 +8601,14 @@ fn managed_at_copy(unified: bool, pins_in_blocks: bool, pool: bool) -> u64 {
     }
 }
 
-/// `MANAGED_PLACE` where the GPU shares the CPU's memory (`unified`): a one-level 2D `Managed`
+/// `MANAGED_PLACE` and `MANAGED_OWN_COPY` where the GPU shares the CPU's memory (`unified`): a one-level 2D `Managed`
 /// texture there lies over its CPU copy only where the GPU uses the copy's bytes in place, which
-/// the host picks as it makes the texture (`decode::managed`). On a GPU of its own memory every
+/// the host picks as it makes the texture (`decode::managed`), and may pick again once a pass draws
+/// into it (`decode::own_copy`). On a GPU of its own memory every
 /// `Managed` texture is two copies, and there is nothing to pick.
 fn managed_features(unified: bool) -> u32 {
     if unified {
-        RGFX_FEATURE_EXT_MANAGED_PLACE
+        RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY
     } else {
         0
     }

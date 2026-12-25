@@ -5967,6 +5967,25 @@ a texture's a Shared buffer of the slabs where the device takes
     texture's create among them, and waits for no GPU work. With no answer the
     read goes as for two copies, which is right either way, and the next one
     asks again. The process's other CPU writes and its creates ask nothing.
+  - A texture in place is a linear image, which a GPU draws into slowly: on a
+    Radeon 780M the passes into a game's two such targets took 0.6 ms of a
+    3.2 ms frame (measured). So the host makes two copies of one in place that
+    a render pass's attachment or a blit writes: at a later command buffer's
+    begin it gives it an image of the GPU's own, which that buffer fills with
+    the texture's bytes before anything else
+    (`crates/reims-vgpu/src/graphics/decode/own_copy.rs`). It does not where
+    the usage lets no pass draw into it, where its hazards are untracked, or
+    once the CPU or the app reached it another way: a `replaceRegion:`, a view
+    of it, the ask above, whose `OK` stands for the texture's life. While a
+    command buffer of the process waits for an event, it waits for a later
+    begin.
+  - The host sees no read of `gpuResourceID`, and buffers in flight read the
+    texture in place through the index the guest gave it, so the image is at
+    an index of the host's. The bundle therefore answers a texture's
+    `gpuResourceID`, where it could be given one, with that of a view of it
+    the bundle makes at the first read and keeps for the texture's life
+    (`-[RgfxTexture gpuResourceID]`): the view keeps the texture in place, or
+    is one of the image where it has one.
   - The texture's record in a suspended VM's file holds the host's pick, as
     the two copies' flag (`RGFX_MANAGED_TEXTURE_TWO_COPIES`, which a guest's
     create may not hold), so the texture made again, on this GPU or another,

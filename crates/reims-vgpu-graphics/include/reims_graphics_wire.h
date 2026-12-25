@@ -1730,14 +1730,14 @@
 // [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
-// [`RGFX_FEATURE_EXT_MANAGED_PLACE`]): a guest that sees one of the others may send the messages
-// it names, and the host carries out nothing else for a guest that does, so a guest that never
+// [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`]): a guest that sees
+// one of the others may send the messages it names, and the host carries out nothing else for a guest that does, so a guest that never
 // reads it gets the wire it had before. It reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`],
 // [`RGFX_FEATURE_EXT_SURFACE_HOLD`], [`RGFX_FEATURE_EXT_DISPLAY_RATE`],
 // [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
 // [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
-// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_PLACE`] and
-// [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`] where the host offers them;
+// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_PLACE`],
+// [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`] and [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`] where the host offers them;
 // 0 from a host older than it, as at any offset a host does not know. A write is ignored. Bit 1 is
 // offered by no host: hosts built before the hold word left the block's header offered
 // `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
@@ -1750,7 +1750,8 @@
 // [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
-// [`RGFX_FEATURE_EXT_MANAGED_PLACE`]). A write takes the bits written that `FEATURES_EXT` offers
+// [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`]). A write takes the
+// bits written that `FEATURES_EXT` offers
 // and that are taken, and a read answers the bits taken. As at `DRIVER_FEATURES_LO`, a write while
 // `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is ignored, and a reset clears it. A guest that
 // never writes it (the option ROM, a kext built before it) gets the wire it had before; a host
@@ -1916,7 +1917,7 @@
 // every submission that uses it. The guest predicts nothing, and asks which it is with
 // [`RGFX_CMD_MANAGED_TEXTURE_PLACE`] where it has to know: whether the CPU's reads of the texture
 // read its CPU copy. The pick stays for the texture's life, a suspend and a resume of the VM among
-// it. A guest that does not take it is told nothing, and its creates are carried out as before. A
+// it, but as [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`] says. A guest that does not take it is told nothing, and its creates are carried out as before. A
 // host offers it where its GPU shares the CPU's memory, as every `Managed` texture is two copies
 // on any other; the x86-64 and arm64e kexts take it.
 #define RGFX_FEATURE_EXT_MANAGED_PLACE (1 << 10)
@@ -1927,6 +1928,19 @@
 // pipeline, as Metal does: the create's own reply comes before the driver's last step. Used with
 // no take. Every host offers it.
 #define RGFX_FEATURE_EXT_PIPELINE_AWAIT (1 << 11)
+
+// `FEATURES_EXT` bit 12, feature bit 76, `MANAGED_OWN_COPY`, taken in
+// [`RGFX_REG_DRIVER_FEATURES_EXT`] beside [`RGFX_FEATURE_EXT_MANAGED_PLACE`]. Where the guest took
+// both, the host may make two copies of a `Managed` texture it laid over its CPU copy, once a
+// command buffer draws into it or a blit writes it, as a GPU draws into the copy's rows slowly: from
+// a later command buffer on the texture is an image of the GPU's own, which starts with the
+// texture's bytes. It never does once it answered a [`RGFX_CMD_MANAGED_TEXTURE_PLACE`] of the
+// texture, or carried out a [`RGFX_CMD_TEXTURE_REPLACE_REGION`] or a [`RGFX_CMD_TEXTURE_VIEW`] of
+// it. The image is at an index of the host's own, as command buffers in flight read the texture
+// through the index its create gave: a guest that takes this gives a shader's argument buffer the
+// index of a view of such a texture, and never the texture's. A host offers it with
+// `MANAGED_PLACE`; the x86-64 and arm64e kexts take it.
+#define RGFX_FEATURE_EXT_MANAGED_OWN_COPY (1 << 12)
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.

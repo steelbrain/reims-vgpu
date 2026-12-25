@@ -73,10 +73,10 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
     RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
-    RGFX_CMD_VIDEO_SESSION_CREATE, RgfxBufferOverPages, RgfxBufferOverSurfacePages,
-    RgfxComputePipelineCreate, RgfxHeapOverHostMemory, RgfxMsgHeader, RgfxObjectDestroy,
-    RgfxPageRun, RgfxRenderPipelineCreate, RgfxSharedTextureCreate, RgfxSharedTextureImport,
-    RgfxSurfacePages,
+    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_MANAGED_TEXTURE_TWO_COPIES, RgfxBufferOverPages,
+    RgfxBufferOverSurfacePages, RgfxComputePipelineCreate, RgfxHeapOverHostMemory,
+    RgfxManagedTextureCreate, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun,
+    RgfxRenderPipelineCreate, RgfxSharedTextureCreate, RgfxSharedTextureImport, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable as _;
@@ -159,9 +159,28 @@ pub(crate) struct Record<P: Platform> {
     /// The ranges of its process's Private blocks its create placed memory in, each its GPU
     /// address and length.
     pins: Box<[(u64, u64)]>,
+    /// A `Managed` texture over its CPU copy that was given a texture of the platform's own since
+    /// ([`super::own_copy`]): its create is written with the mark of two copies.
+    two_copies: AtomicBool,
 }
 
 impl<P: Platform> Record<P> {
+    /// The `Managed` texture it makes is two copies from now on.
+    pub(super) fn made_two_copies(&self) {
+        self.two_copies.store(true, Ordering::Relaxed);
+    }
+
+    /// Its create, `create`, as a load is to carry it out.
+    fn create_again(&self, create: &[u8]) -> Vec<u8> {
+        if self.two_copies.load(Ordering::Relaxed)
+            && let Some(mut m) = read::<RgfxManagedTextureCreate>(create)
+        {
+            m.flags |= RGFX_MANAGED_TEXTURE_TWO_COPIES;
+            return m.as_bytes().to_vec();
+        }
+        create.to_vec()
+    }
+
     /// The ids of the objects its create named, each once, in their order.
     fn names(&self) -> Vec<u64> {
         let parents = self.parents.iter().map(|parent| parent.obj_id);
@@ -348,6 +367,9 @@ pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
         }
         ObjHandle::Buffer(buffer) => [buffer.gpu_address(), 0],
         ObjHandle::Heap(heap) => [heap.gpu_address(), 0],
+        // One given a texture of the platform's own answers the index the platform picked, which
+        // the guest never read ([`super::own_copy`]).
+        ObjHandle::Texture(_) if entry.managed.as_ref().is_some_and(|c| c.own.is_some()) => [0, 0],
         ObjHandle::Texture(texture) => [texture.gpu_resource_id(), 0],
         ObjHandle::Sampler(sampler) => [sampler.gpu_resource_id(), sampler.resource_index()],
         ObjHandle::Icb(icb) => [icb.gpu_resource_id(), 0],
@@ -645,6 +667,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             unmade,
             refused: refused.into(),
             pins: pins.into(),
+            two_copies: AtomicBool::new(false),
         }))
     }
 
@@ -661,6 +684,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 unmade: None,
                 refused: Box::default(),
                 pins: Box::default(),
+                two_copies: AtomicBool::new(false),
             })
         })
     }
@@ -1023,7 +1047,8 @@ impl<P: Platform> Export<P> {
                         return Err("an app still uses memory it let go of".to_owned());
                     }
                     let import = imports.own.get(&record.number).copied();
-                    push(Replay::Message(create.to_vec()), numbers, import);
+                    let create = record.create_again(create);
+                    push(Replay::Message(create), numbers, import);
                     if let Some(changed) = &*changed.lock() {
                         records.push(LogRecord {
                             context: context_of(obj_id),

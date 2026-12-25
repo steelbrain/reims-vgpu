@@ -422,7 +422,8 @@ pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
     | RGFX_FEATURE_EXT_QUEUE_COUNT
     | RGFX_FEATURE_EXT_TEXTURE_CREATOR
     | RGFX_FEATURE_EXT_RESUMED
-    | RGFX_FEATURE_EXT_MANAGED_PLACE;
+    | RGFX_FEATURE_EXT_MANAGED_PLACE
+    | RGFX_FEATURE_EXT_MANAGED_OWN_COPY;
 
 /// The `RGFX_QUEUE_*` flags the host carries out, each with the feature of bits 0 to 63 the guest's
 /// driver must take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_QUIET_SCHEDULED`] (the

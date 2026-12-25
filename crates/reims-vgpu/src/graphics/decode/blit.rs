@@ -69,6 +69,7 @@ pub(crate) fn decode_op<P: Platform>(
                     (None, Some(source), Some(objs.require_texture(destination)?))
                 };
             objs.texture_written(m.destination_texture_obj_id);
+            objs.drawn_into(m.destination_texture_obj_id);
             send!(BlitCmd::CopyBufferToTexture {
                 source_buffer: source,
                 source_offset: m.source_offset,
@@ -137,6 +138,7 @@ pub(crate) fn decode_op<P: Platform>(
             let source = objs.require_texture(m.source_texture_obj_id)?;
             let destination = objs.require_texture(m.destination_texture_obj_id)?;
             objs.texture_written(m.destination_texture_obj_id);
+            objs.drawn_into(m.destination_texture_obj_id);
             send!(BlitCmd::CopyTextureRegion {
                 source_texture: source,
                 source_slice: m.source_slice,
@@ -166,6 +168,7 @@ pub(crate) fn decode_op<P: Platform>(
             let source = objs.require_texture(m.source_texture_obj_id)?;
             let destination = objs.require_texture(m.destination_texture_obj_id)?;
             objs.texture_written(m.destination_texture_obj_id);
+            objs.drawn_into(m.destination_texture_obj_id);
             send!(BlitCmd::CopyTextureSlices {
                 source_texture: source,
                 source_slice: m.source_slice,

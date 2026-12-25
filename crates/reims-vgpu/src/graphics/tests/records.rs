@@ -467,12 +467,25 @@ impl Machine {
             }
             objects
         };
-        assert_eq!(objects(&next), objects(self));
+        // A `Managed` texture given a copy of its own had no number the guest read, and comes back
+        // at the guest's index (`decode::own_copy`).
+        let unread: Vec<u64> = (self.objects().iter())
+            .filter(|(_, kind, numbers)| *kind == "Texture" && *numbers == [0, 0])
+            .map(|(obj_id, ..)| *obj_id)
+            .collect();
+        let mut again = objects(&next);
+        for object in again.iter_mut().filter(|o| unread.contains(&o.0)) {
+            object.2 = [0, 0];
+        }
+        assert_eq!(again, objects(self));
         assert_eq!(*next.blocks.bytes.lock(), *self.blocks.bytes.lock());
         let refused = |machine: &Machine| machine.device.decoder_refused_causes();
         assert_eq!(refused(&next), refused(self));
         let first = header_of(&bytes);
-        let second = header_of(&saved(&next.device).unwrap());
+        let mut second = header_of(&saved(&next.device).unwrap());
+        for record in (second.live_records.iter_mut()).filter(|r| unread.contains(&r.obj_id)) {
+            record.numbers = [0, 0];
+        }
         assert_eq!(second.live_records, first.live_records);
         assert_eq!(second.surface_pages, first.surface_pages);
         assert_eq!(second.libraries, first.libraries);
@@ -1304,6 +1317,61 @@ fn a_managed_texture_of_two_copies_comes_back_with_its_gpu_copy() {
     let snap = header_of(&saved(&vm.device).unwrap());
     let held: Vec<Holds> = snap.texture_contents.iter().map(|(of, _)| *of).collect();
     assert_eq!(held, [Holds::Texture(two)]);
+}
+
+/// A `Managed` texture over its CPU copy that a blit drew into, and which was given a texture of the
+/// GPU's own since, comes back as two copies, with what the GPU drew, and the guest that asks its
+/// place is told so
+#[test]
+fn a_managed_texture_given_its_own_copy_comes_back_with_it() {
+    use reims_vgpu_graphics::ops::blit::{
+        RGFX_OP_BLIT_COPY_TEXTURE_REGION, RgfxBlitOpCopyTextureRegion,
+    };
+    use reims_vgpu_graphics::ops::{RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END};
+
+    let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY);
+    vm.send(resource_id_chunk(1, 7));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
+    let [cpu, target, from] = [10, 11, 12].map(|n| obj(1, n));
+    let mut ring = vm.queue(1, 1, 0);
+    vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
+    vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
+    vm.platform.world().answer_in_place(Some(true));
+    vm.send(managed_texture(target, resource(1), cpu));
+    vm.send(texture_create(from, resource(2)));
+    vm.settled(1);
+    let copy = RgfxBlitOpCopyTextureRegion {
+        source_texture_obj_id: from,
+        destination_texture_obj_id: target,
+        source_size_width: 16,
+        source_size_height: 16,
+        source_size_depth: 1,
+        ..RgfxBlitOpCopyTextureRegion::default()
+    };
+    let ops = [
+        (RGFX_OP_ENCODER_BEGIN_BLIT, [].as_slice()),
+        (RGFX_OP_BLIT_COPY_TEXTURE_REGION, copy.as_bytes()),
+        (RGFX_OP_ENCODER_END, &[]),
+    ];
+    for cb in [100, 101] {
+        ring.send(&vm.device, command_buffer_of(obj(1, 1), cb, &ops));
+        let done = (RGFX_EVT_CB_COMPLETE, cb, u64::from(RGFX_CB_OK));
+        assert_eq!(ring_events(&vm.platform, &mut ring, 1), [done]);
+    }
+    let texture = |vm: &Machine| {
+        let decoder = vm.device.control.decoder();
+        decoder.texture_made_again(target).unwrap()
+    };
+    texture(&vm).set_texels(vec![6; 1024]);
+    let mut ask = RgfxManagedTexturePlace::default();
+    (ask.header.r#type, ask.obj_id) = (RGFX_CMD_MANAGED_TEXTURE_PLACE, target);
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert_eq!(texture(&vm).texels(), Some(vec![6; 1024]));
+        let place = vm.answered(ask.as_bytes().to_vec());
+        assert_eq!(place, RGFX_STATUS_NOT_FOUND);
+    }
+    assert_eq!(vm.device.decoder_refused_causes(), []);
 }
 
 /// Where the host picks how a `Managed` texture is kept (`MANAGED_PLACE`), each comes back as it was

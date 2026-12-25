@@ -1057,12 +1057,13 @@ fn a_queue_s_count_is_handed_to_the_host_in_its_create_s_tail() {
 
 /// `TEXTURE_CREATOR` is taken where the host offers it, and is not where it does not (a host
 /// built before it), whatever the driver writes: a guest then sends neither of its records. So is
-/// `MANAGED_PLACE`, without which the guest asks no texture's place.
+/// `MANAGED_PLACE`, without which the guest asks no texture's place, and `MANAGED_OWN_COPY`.
 #[test]
 fn texture_creator_and_the_managed_textures_place_are_taken_only_where_offered() {
     for feature in [
         RGFX_FEATURE_EXT_TEXTURE_CREATOR,
         RGFX_FEATURE_EXT_MANAGED_PLACE,
+        RGFX_FEATURE_EXT_MANAGED_OWN_COPY,
     ] {
         for offered in [0, feature] {
             let mut guest = FakeGuest::offered_ext(EVERY_FEATURE, offered);

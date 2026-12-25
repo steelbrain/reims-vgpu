@@ -17,7 +17,8 @@
 //! **What an entry is.** An object's handle, the region span it lies over, the CPU copy of a
 //! `Managed` one, where a texture over an IOSurface plane lies in its buffer, and a queue's counts:
 //! all set when it is made, and never changed while it is in the table, but for a compute state's
-//! note that it ran ([`Entry::dispatched`]). Each entry is boxed, so it stays where it is while the
+//! note that it ran ([`Entry::dispatched`]) and what became of a `Managed` texture that may get
+//! a texture of the platform's own, whose entry another then replaces ([`super::own_copy`]). Each entry is boxed, so it stays where it is while the
 //! table changes, and a view lends it out without a count taken or a lock held.
 //!
 //! **When an entry goes.** An entry removed (a destroy, an id made again, the context's close or
@@ -730,6 +731,9 @@ pub(crate) struct Context<P: Platform> {
     /// its command buffers syncs at its commit ([`super::escape`]): each object adds its copy at
     /// its first note, a heap at its make, and takes it off at its drop.
     pub(crate) escapes: EscapedCopies,
+    /// Its command buffers in the order of their places, and the `Managed` textures they are to
+    /// give a texture of the platform's own ([`super::own_copy`]).
+    pub(crate) places: Arc<super::own_copy::Places>,
 }
 
 /// Tells the object `entry` holds, which a table stores under `id`, and its `Managed` CPU copy,
@@ -814,6 +818,7 @@ impl<P: Platform> Context<P> {
             managed_recoveries: Mutex::new(0),
             escaped_copies: Arc::default(),
             escapes: EscapedCopies::default(),
+            places: Arc::default(),
         }
     }
 
@@ -875,6 +880,32 @@ impl<P: Platform> Context<P> {
         let replaced = (t.live.insert(id, owned))
             .and_then(|old| t.retire(id, old, &mut self.views.lock(), pending));
         (at, replaced)
+    }
+
+    /// Stores what `make` makes of `id`'s live entry in its place, under the table's lock: where it
+    /// lies, the table's clock at the change, and what it replaced, to let go of as
+    /// [`Self::insert_after`]'s. A view taken before the change that would name the old entry may be
+    /// told of the new one ([`Self::stored_for`]); told nothing, it names the old one. `None` where
+    /// the id names no entry, or `make` makes none.
+    pub(crate) fn change(
+        &self,
+        id: u64,
+        pending: Vec<Pending>,
+        make: impl FnOnce(&Entry<P>) -> Option<Entry<P>>,
+    ) -> Option<(NonNull<Entry<P>>, u64, Option<Removed<P>>)> {
+        let mut t = self.tables.write();
+        let (seen, new) = {
+            let old = t.live.get(&id)?.entry();
+            (old.seen, make(old)?)
+        };
+        let (at, replaced) = self.insert_in(&mut t, id, new, Some(seen), pending);
+        Some((at, t.clock, replaced))
+    }
+
+    /// The clock at which the oldest view open now was taken, or the table's where none is.
+    pub(crate) fn oldest_view(&self) -> u64 {
+        let clock = self.clock();
+        (self.views.lock().open.first_key_value()).map_or(clock, |(&at, _)| at)
     }
 
     /// The table's clock now: a view taken now is taken at it ([`View::take`]).

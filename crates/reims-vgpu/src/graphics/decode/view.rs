@@ -48,6 +48,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             let Some(ObjHandle::Texture(parent)) = self.named(m.parent_obj_id) else {
                 return Err(DecodeError::BadReference.into());
             };
+            // A `Managed` texture over its CPU copy stays there from its first view on; one given a
+            // texture of the platform's own since the message began is viewed there
+            // ([`super::own_copy`]).
+            let own = (self.managed_copy(m.parent_obj_id)).and_then(|copy| copy.keep_in_place());
+            let parent = own.as_ref().map_or(parent, |(own, _)| own);
             let format = u64::from(m.pixel_format);
             let own_format = parent.pixel_format() == format;
             let texture_type = u64::from(m.texture_type);
