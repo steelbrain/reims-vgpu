@@ -12,6 +12,8 @@
 # job wants to itself is not asked where another is named. NEXTEST-ARGS go to `cargo nextest run`
 # in each card's job (`-E 'package(reims-vgpu-vulkan)'`, `--run-ignored only`). It runs from a clean
 # checkout, at its HEAD, prints each card's result and fails where the build or a card's tests did.
+# A test that lacks what it needs on a card says `skipped: ` and why, and passes: the result has how
+# many did, and the reasons.
 #
 # The archive goes from the build to the runs over network storage every Linux node mounts at the
 # same path (DIR/test-archives below), in a directory of the run's own, where it stays only until
@@ -50,6 +52,24 @@ need_share() {
   timeout 30 ls "$share/" > /dev/null 2>&1
   findmnt --noheadings --types nfs,nfs4 --mountpoint "$share" > /dev/null ||
     die "$here has no network share mounted at $share, over which the archive travels"
+}
+
+# said_skipped: nextest's output, run with --success-output immediate, without what the tests that
+# passed printed, and at its end how many of them said that they skipped themselves, by reason.
+said_skipped() {
+  awk '
+    /^ +[A-Z][A-Z +0-9-]* \[/ { passed = $1 == "PASS" || $1 == "LEAK"; if (passed) print; test++; }
+    /^(────| +Summary \[)/ { passed = 0 }
+    !passed { print; fflush() }
+    passed && (/^ +skipped: / || /: skipped$/) {
+      sub(/^ +(skipped: )?/, ""); sub(/: skipped$/, "")
+      reasons[$0]++
+      if (last != test) { tests++; last = test }
+    }
+    END {
+      if (tests) printf "test-archive: %d of the tests that passed skipped themselves\n", tests
+      for (why in reasons) printf "test-archive: skipped by %d: %s\n", reasons[why], why
+    }'
 }
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
@@ -117,8 +137,8 @@ if [ "${1:-}" = --job ]; then
       rm -rf target/tests && mkdir target/tests || exit 1
       say "GPU $id at $pci, profile $profile, $VK_DRIVER_FILES"
       cargo-nextest nextest run --archive-file "$file" --extract-to target/tests \
-        --workspace-remap . --profile "$profile" --no-fail-fast "$@"
-      rc=$?
+        --workspace-remap . --profile "$profile" --no-fail-fast --success-output immediate "$@" 2>&1 | said_skipped
+      rc=${PIPESTATUS[0]}
       say "tests exit $rc, copied in $copied s, unpacked and ran in $((SECONDS - copied)) s"
       exit $rc
       ;;
@@ -248,6 +268,8 @@ for card in "${cards[@]}"; do
   card=$(cat "$out/$name.place" 2> /dev/null || echo "$card")
   summary=$(grep -a 'Summary \[' "$out/$name.log" 2> /dev/null | tail -1 | sed 's/^ *//')
   workspace=$(sed -n 's/^test-archive: run .*, workspace //p' "$out/$name.log" 2> /dev/null | head -1)
+  skipped=$(sed -n 's/^test-archive: \([0-9]*\) of the tests that passed skipped themselves$/\1/p' "$out/$name.log" 2> /dev/null)
+  [ -z "$skipped" ] || summary="$summary, of them $skipped skipped themselves"
   if [ "$rc" = 0 ]; then
     echo "PASS $card: $summary"
   else
@@ -256,6 +278,7 @@ for card in "${cards[@]}"; do
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
     [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-6} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
+  sed -n 's/^test-archive: \(skipped by .*\)$/     \1/p' "$out/$name.log" 2> /dev/null
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"
 done
 echo "$(($(date +%s) - start)) s in all"
