@@ -6282,20 +6282,20 @@ mod tests {
         };
         // Copies every member out, or in.
         let copies = |out_of_them: bool| {
-            let copy = |(member, buffer)| {
-                let (from, to) = match out_of_them {
+            let copies = buffers.iter().enumerate().map(|(member, buffer)| {
+                let ((from, source_offset), (to, destination_offset)) = match out_of_them {
                     true => ((buffer, 0), (&out, starts[member])),
                     false => ((&source, starts[member]), (buffer, 0)),
                 };
                 BlitCmd::CopyBufferToBuffer {
-                    source_buffer: Some(from.0),
-                    source_offset: from.1,
-                    destination_buffer: Some(to.0),
-                    destination_offset: to.1,
+                    source_buffer: Some(from),
+                    source_offset,
+                    destination_buffer: Some(to),
+                    destination_offset,
                     size: bytes_of(&all.members[member].1),
                 }
-            };
-            blit_and_wait(&queue, buffers.iter().enumerate().map(copy).collect());
+            });
+            blit_and_wait(&queue, copies.collect());
         };
         let reads = |round: u32| {
             copies(true);
