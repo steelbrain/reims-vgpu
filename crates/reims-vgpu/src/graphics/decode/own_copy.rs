@@ -1260,8 +1260,11 @@ mod tests {
                 if is(At::Begin(i)) || ahead(i).next().is_some() {
                     continue;
                 }
-                steps.push(At::Begin(i));
-                // Only an answer behind it tells a take from its begin.
+                // One taken with its answer given is as one begun, until one behind it is answered.
+                let behind = (i + 1..n).any(|j| queues[j] == queues[i] && is(At::Answer(j)));
+                if !is(At::Take(i)) || !asks[i] || behind {
+                    steps.push(At::Begin(i));
+                }
                 if !is(At::Take(i)) && (placed.max(i + 1)..n).any(|j| queues[j] == queues[i]) {
                     steps.push(At::Take(i));
                 }
@@ -1280,99 +1283,110 @@ mod tests {
         out
     }
 
+    /// Runs four buffers in every order the host can carry them out in: the first on the first
+    /// queue, the others on those the bits of `picks` say, each asking for its `CB_SUBMITTED` where
+    /// `all`, and else only those a buffer of the other queue names. Each draws into a texture that
+    /// holds what those before it drew. How many orders ran, and in how many the target changed.
+    fn drawn_in_every_order(picks: usize, all: bool) -> (usize, usize) {
+        let (mut ran, mut changed) = (0, 0);
+        let queues: Vec<usize> = (0..4).map(|i| picks << 1 >> i & 1).collect();
+        let asks: Vec<bool> = (0..4)
+            .map(|i| all || i < 3 && queues[i + 1] != queues[i])
+            .collect();
+        for schedule in schedules(&queues, &asks) {
+            let mut r = rig();
+            let in_place = r.id();
+            let messages: Vec<Vec<u8>> = (0..4)
+                .map(|i| {
+                    let names = (0..i).rev().find(|&j| queues[j] != queues[i]);
+                    let seqno = |j: usize| (0..=j).filter(|&k| queues[k] == queues[j]).count();
+                    let name = names.map(|j| RgfxSurfaceOrderWait {
+                        queue_obj_id: QUEUES[queues[j]],
+                        seqno: seqno(j) as u64,
+                    });
+                    let order = name.map(|n| op(RGFX_OP_COMMIT_ORDER, n.as_bytes()));
+                    // The second writes by a blit.
+                    let work = match i {
+                        1 => copy(OTHER, TARGET),
+                        _ => pass(TARGET, None),
+                    };
+                    let ask = asks[i].then(|| op(RGFX_OP_SUBMITTED, &[]));
+                    let ops = [order.unwrap_or_default(), work, ask.unwrap_or_default()];
+                    r.next(queues[i], &ops.concat())
+                })
+                .collect();
+            let mut open: HashMap<usize, _> = HashMap::new();
+            let mut placed = 0;
+            for step in &schedule {
+                match *step {
+                    At::Answer(i) => {
+                        let group: Vec<&[u8]> =
+                            messages[placed..=i].iter().map(Vec::as_slice).collect();
+                        let decoders = r.dec.decoders();
+                        let answered = decoders.answer_at_doorbell(1, &group, |_| true, |_| {});
+                        assert_eq!(answered.ok(), Some(group.len()), "{i} in {schedule:?}");
+                        placed = i + 1;
+                    }
+                    At::Take(i) => {
+                        let decoders = r.dec.decoders();
+                        let taken = decoders.place_at_take(1, &messages[i], |_| true, |_| {});
+                        assert!(taken, "{i} in {schedule:?}");
+                        placed = placed.max(i + 1);
+                    }
+                    At::Begin(i) => {
+                        let mut dec = r.sender();
+                        let queue = Some(QUEUES[queues[i]]);
+                        let begun = dec.begin_taken(&r.device, &messages[i], queue, false);
+                        open.insert(i, (dec, begun.unwrap().unwrap()));
+                        placed = placed.max(i + 1);
+                    }
+                    At::Finish(i) => {
+                        let (dec, begun) = open.remove(&i).unwrap();
+                        let done = dec.finish_command_buffer(&r.device, &messages[i], begun);
+                        assert_eq!(done.unwrap(), Ok(()));
+                    }
+                }
+            }
+            let mut holds: HashMap<ObjId, Vec<usize>> = HashMap::from([(in_place, Vec::new())]);
+            for (i, work) in committed(&r.p.call_log().calls()).into_iter().enumerate() {
+                for w in work {
+                    let target = match w {
+                        Work::Copy(from, to) if holds.contains_key(&from) => {
+                            assert!(!holds.contains_key(&to), "{queues:?} {schedule:?}");
+                            let bytes = holds[&from].clone();
+                            holds.insert(to, bytes);
+                            continue;
+                        }
+                        Work::Copy(_, to) | Work::Pass(to) => to,
+                    };
+                    let held = holds.get_mut(&target);
+                    let held = held.unwrap_or_else(|| panic!("{queues:?} {schedule:?}"));
+                    let before: Vec<usize> = (0..i).collect();
+                    assert_eq!(*held, before, "buffer {i} of {queues:?} in {schedule:?}");
+                    held.push(i);
+                }
+            }
+            assert_eq!(holds[&r.id()], [0, 1, 2, 3], "{queues:?} {schedule:?}");
+            assert_eq!(r.dec.context_state(1).unwrap().gone_len(), 0);
+            ran += 1;
+            changed += usize::from(r.is_own());
+        }
+        (ran, changed)
+    }
+
     /// In every order the host can carry out four buffers of two queues in, each draws into a
     /// texture that holds what those posted before it drew, and nothing else, whichever of them
-    /// changed the target and however many were begun or answered before it did, where each asks
-    /// for its `CB_SUBMITTED` and where only those another queue's names do. The target is
+    /// changed the target and however many were begun or answered before it did. The target is
     /// changed in most orders, and in none twice.
     #[test]
     fn each_buffer_finds_what_those_before_it_drew_in_every_order() {
-        let (mut ran, mut changed) = (0, 0);
-        // The first on the first queue: the other's orders are the same.
-        for (picks, all) in (0..8usize).flat_map(|picks| [(picks, true), (picks, false)]) {
-            let queues: Vec<usize> = (0..4).map(|i| picks << 1 >> i & 1).collect();
-            let asks: Vec<bool> = (0..4)
-                .map(|i| all || i < 3 && queues[i + 1] != queues[i])
+        let (ran, changed) = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..16)
+                .map(|n| scope.spawn(move || drawn_in_every_order(n >> 1, n & 1 == 0)))
                 .collect();
-            for schedule in schedules(&queues, &asks) {
-                let mut r = rig();
-                let in_place = r.id();
-                let messages: Vec<Vec<u8>> = (0..4)
-                    .map(|i| {
-                        let names = (0..i).rev().find(|&j| queues[j] != queues[i]);
-                        let seqno = |j: usize| (0..=j).filter(|&k| queues[k] == queues[j]).count();
-                        let name = names.map(|j| RgfxSurfaceOrderWait {
-                            queue_obj_id: QUEUES[queues[j]],
-                            seqno: seqno(j) as u64,
-                        });
-                        let order = name.map(|n| op(RGFX_OP_COMMIT_ORDER, n.as_bytes()));
-                        // The second writes by a blit.
-                        let work = match i {
-                            1 => copy(OTHER, TARGET),
-                            _ => pass(TARGET, None),
-                        };
-                        let ask = asks[i].then(|| op(RGFX_OP_SUBMITTED, &[]));
-                        let ops = [order.unwrap_or_default(), work, ask.unwrap_or_default()];
-                        r.next(queues[i], &ops.concat())
-                    })
-                    .collect();
-                let mut open: HashMap<usize, _> = HashMap::new();
-                let mut placed = 0;
-                for step in &schedule {
-                    match *step {
-                        At::Answer(i) => {
-                            let group: Vec<&[u8]> =
-                                messages[placed..=i].iter().map(Vec::as_slice).collect();
-                            let decoders = r.dec.decoders();
-                            let answered = decoders.answer_at_doorbell(1, &group, |_| true, |_| {});
-                            assert_eq!(answered.ok(), Some(group.len()), "{i} in {schedule:?}");
-                            placed = i + 1;
-                        }
-                        At::Take(i) => {
-                            let decoders = r.dec.decoders();
-                            let taken = decoders.place_at_take(1, &messages[i], |_| true, |_| {});
-                            assert!(taken, "{i} in {schedule:?}");
-                            placed = placed.max(i + 1);
-                        }
-                        At::Begin(i) => {
-                            let mut dec = r.sender();
-                            let queue = Some(QUEUES[queues[i]]);
-                            let begun = dec.begin_taken(&r.device, &messages[i], queue, false);
-                            open.insert(i, (dec, begun.unwrap().unwrap()));
-                            placed = placed.max(i + 1);
-                        }
-                        At::Finish(i) => {
-                            let (dec, begun) = open.remove(&i).unwrap();
-                            let done = dec.finish_command_buffer(&r.device, &messages[i], begun);
-                            assert_eq!(done.unwrap(), Ok(()));
-                        }
-                    }
-                }
-                let mut holds: HashMap<ObjId, Vec<usize>> = HashMap::from([(in_place, Vec::new())]);
-                for (i, work) in committed(&r.p.call_log().calls()).into_iter().enumerate() {
-                    for w in work {
-                        let target = match w {
-                            Work::Copy(from, to) if holds.contains_key(&from) => {
-                                assert!(!holds.contains_key(&to), "{queues:?} {schedule:?}");
-                                let bytes = holds[&from].clone();
-                                holds.insert(to, bytes);
-                                continue;
-                            }
-                            Work::Copy(_, to) | Work::Pass(to) => to,
-                        };
-                        let held = holds.get_mut(&target);
-                        let held = held.unwrap_or_else(|| panic!("{queues:?} {schedule:?}"));
-                        let before: Vec<usize> = (0..i).collect();
-                        assert_eq!(*held, before, "buffer {i} of {queues:?} in {schedule:?}");
-                        held.push(i);
-                    }
-                }
-                assert_eq!(holds[&r.id()], [0, 1, 2, 3], "{queues:?} {schedule:?}");
-                assert_eq!(r.dec.context_state(1).unwrap().gone_len(), 0);
-                ran += 1;
-                changed += usize::from(r.is_own());
-            }
-        }
+            (runs.into_iter().map(|run| run.join().unwrap()))
+                .fold((0, 0), |all, one| (all.0 + one.0, all.1 + one.1))
+        });
         assert!(changed * 2 > ran, "changed in {changed} of {ran} orders");
     }
 }
