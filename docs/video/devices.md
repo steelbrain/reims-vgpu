@@ -648,8 +648,10 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
   for no level (`codec::encode`'s `choose_level` and `level_holds`). A macOS 26.7.2 guest that
   mirrors its screen to an AirPlay receiver asks for 2880x1620 at H.264's 4.1. Apple's own encoders
   on an M3 Max take such a level and fail every frame, the software one with -10386 and the
-  hardware one with -12902 (**measured**, macOS 27.0.1, 2026-12-24); what an x86 Mac's does is not
-  measured. A Mac's own VideoToolbox, which a Mac host encodes on, is asked the level as it is.
+  hardware one with -12902 (**measured**, macOS 27.0.1, 2026-12-24). An x86 Mac's AppleGVA checks
+  the level, logs that it does not hold the stream and gives the driver the level as asked
+  (**read**, macOS 26.7.2); what level the driver's stream then says is not measured. A Mac's own
+  VideoToolbox, which a Mac host encodes on, is asked the level as it is.
 - **The frame is encoded** on the session's encode thread (`reims-vgpu.graphics-video-encode`),
   in the order the encodes were taken, once the command buffer's waits are done. The runtime
   device's GPU copies its two planes, where they lie, in the surface's pages or its device
