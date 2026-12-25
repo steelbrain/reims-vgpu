@@ -1447,7 +1447,7 @@ mod unix {
                 let took = node
                     .end
                     .packet(other, &numbered(TO_ONE, given, LONG), now());
-                given += u32::from(took.is_ok());
+                given += u16::from(took.is_ok());
             }
             if given == BULK && waiting == 0 && way.is_empty() {
                 done.get_or_insert(now());
@@ -1457,7 +1457,7 @@ mod unix {
                 let took = node
                     .end
                     .packet(group, &numbered(TO_ALL, to_group, 300), now());
-                to_group += u32::from(took.is_ok());
+                to_group += u16::from(took.is_ok());
             }
         }
         #[allow(clippy::cast_precision_loss, reason = "for a line of text")]
