@@ -312,7 +312,9 @@ pub unsafe extern "C" fn rvg_station_command(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use reims_vgpu_wireless::station::wire::{RWL_EVENT_MAX, RWL_EVENT_READY};
+    use reims_vgpu_wireless::station::wire::{
+        RWL_DRIVER_SAME_TYPES, RWL_EVENT_MAX, RWL_EVENT_READY,
+    };
 
     use super::*;
 

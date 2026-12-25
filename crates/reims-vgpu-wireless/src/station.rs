@@ -584,14 +584,14 @@ impl Station {
     pub fn driver(&self, word: u32) {
         let said = match word {
             0 => "nothing yet, as the VM starts again",
-            RWL_DRIVER_STARTS => "it knows this macOS, and has started",
-            RWL_DRIVER_SAME_TYPES => {
+            wire::RWL_DRIVER_STARTS => "it knows this macOS, and has started",
+            wire::RWL_DRIVER_SAME_TYPES => {
                 "it does not know this macOS, whose Wi-Fi types it knows, and does not start"
             }
-            RWL_DRIVER_OTHER_TYPES => {
+            wire::RWL_DRIVER_OTHER_TYPES => {
                 "it does not know this macOS, which has other Wi-Fi types, and does not start"
             }
-            RWL_DRIVER_NO_TYPES => {
+            wire::RWL_DRIVER_NO_TYPES => {
                 "it does not know this macOS, could not compare its Wi-Fi types, and does not start"
             }
             _ => "a word this reims-vgpu does not know",
