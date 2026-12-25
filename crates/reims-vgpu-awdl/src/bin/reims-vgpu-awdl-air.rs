@@ -9,6 +9,9 @@
 //! With `slow` each frame keeps the air as long as one did between two real cards, about 1.05 ms.
 //! The proof boots' alone: it touches no radio.
 //!
+//! With either, a guest whose process takes no move, as `reims-vgpu-awdl-radio-try node` is one, stays
+//! on CHANNEL, and it says each time that such a one and a radio that moves meet again.
+//!
 //! It makes SOCKET, readable and writable by its own user alone, and goes on until it is ended.
 //! Every 10 s in which frames passed, it says how many.
 

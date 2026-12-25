@@ -107,6 +107,10 @@ struct State {
     streams: BTreeMap<u32, UnixStream>,
     addresses: BTreeMap<u32, Address>,
     passed: Passed,
+    /// When each radio came, and when a frame last went from one to the other of two of which one
+    /// moves and one stays, but for the Mac's place.
+    came: BTreeMap<u32, u64>,
+    met: BTreeMap<(u32, u32), u64>,
 }
 
 /// The service.
@@ -136,6 +140,8 @@ impl Hub {
             streams: BTreeMap::new(),
             addresses: BTreeMap::new(),
             passed: Passed::default(),
+            came: BTreeMap::new(),
+            met: BTreeMap::new(),
         })))
     }
 
@@ -232,6 +238,7 @@ impl Hub {
         s.streams.remove(&number);
         s.addresses.remove(&number);
         s.follows.remove(&number);
+        s.met.retain(|(a, b), _| *a != number && *b != number);
     }
 
     fn talk(&self, number: u32, stream: &mut UnixStream) -> io::Result<()> {
@@ -319,6 +326,30 @@ impl State {
         }
     }
 
+    /// The radio numbered `to` hears a frame of the one numbered `from`. Where one of them stays on
+    /// its channel and the other moves, what to say of it, as the two meet for the first time or
+    /// after a while: a device that is on channel 6 alone finds a radio only while that is there.
+    fn meets(&mut self, from: u32, to: u32) -> Option<String> {
+        const WHILE: u64 = 2_000_000;
+        let moves = |n: u32| self.follows.contains_key(&n);
+        if !self.moves || moves(from) == moves(to) || [from, to].map(Some).contains(&self.mac) {
+            return None;
+        }
+        let (stays, what) = if moves(from) {
+            (to, "hears one that moves")
+        } else {
+            (from, "is heard by one that moves")
+        };
+        let time = self.time();
+        let last = self.met.insert((from, to), time);
+        let since = |at: u64| time.saturating_sub(at);
+        last.is_none_or(|at| since(at) >= WHILE).then(|| {
+            let after = since(self.came.get(&stays).copied().unwrap_or(time)) / 100_000;
+            let (s, tenths) = (after / 10, after % 10);
+            format!("a radio that stays {what}, {s}.{tenths} s after it came")
+        })
+    }
+
     /// Tells one guest's process, and lets go of one that doesn't read: its stream's own thread
     /// then ends.
     fn tell(&mut self, number: u32, report: &Report) {
@@ -347,6 +378,7 @@ impl State {
             Order::Join(address, channels) => {
                 if address.is_one_node() && self.air.join(number, self.channel, address) {
                     self.addresses.insert(number, address);
+                    self.came.insert(number, self.time());
                     if self.moves && channels.moves() && self.mac != Some(number) {
                         let mut follow = Follow::new(self.channel);
                         follow.own(self.home.then_some(HOME));
@@ -420,6 +452,9 @@ impl State {
                     while let Some((_, bytes)) = self.air.hear(other, 0) {
                         if away.is_some() && self.mac == Some(other) {
                             continue;
+                        }
+                        if let Some(says) = self.meets(number, other) {
+                            println!("reims-vgpu-awdl-air: {says}");
                         }
                         if self.follows.contains_key(&other) {
                             came.push((other, bytes.clone()));
@@ -624,6 +659,29 @@ mod tests {
             _ => None,
         });
         assert_eq!(its, Some(Served { channel, slots }));
+    }
+
+    #[test]
+    fn a_radio_that_stays_and_one_that_moves_are_seen_to_meet() {
+        let hub = Hub::new(6, 0);
+        hub.moves();
+        let mut s = hub.0.lock();
+        s.follows.insert(1, Follow::new(6));
+        s.mac = Some(3);
+        assert_eq!(
+            (s.meets(1, 3), s.meets(3, 2), s.meets(2, 4)),
+            (None, None, None)
+        );
+        let says = |what: &str| {
+            Some(format!(
+                "a radio that stays {what} one that moves, 0.0 s after it came"
+            ))
+        };
+        assert_eq!(s.meets(1, 2), says("hears"));
+        assert_eq!(s.meets(2, 1), says("is heard by"));
+        assert_eq!((s.meets(1, 2), s.meets(2, 1)), (None, None));
+        s.start = s.start.checked_sub(Duration::from_secs(3)).unwrap();
+        assert!(s.meets(1, 2).is_some_and(|says| says.contains("hears")));
     }
 
     #[test]
