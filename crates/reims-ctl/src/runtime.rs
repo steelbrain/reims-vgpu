@@ -3375,8 +3375,9 @@ fn ready_to_run(
         );
     }
     crate::snapshot::finish_deletes(vm, progress);
-    // What an upgrade that was killed left.
+    // What an upgrade and an installer's conversion that were killed left.
     crate::upgrade::tidy(vm);
+    crate::create::tidy_installer_part(&vm.dir);
     // Before the firmware reads them: its variables, where a kill cut off their rewriting.
     crate::firmware_vars::put_right(vm, progress)?;
     // Before QEMU opens the disk: give back the space its image holds that the guest no longer

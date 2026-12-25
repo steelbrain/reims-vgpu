@@ -2164,7 +2164,7 @@ fn installer_media_until(
             paths::tilde(&img)
         );
     }
-    let part = dir.join(format!("{INSTALLER_COPY}.part"));
+    let part = installer_part(dir);
     let _awake = crate::awake::hold();
     let converted = convert_dmg(src, &part, progress, cancel);
     if let Err(e) = converted {
@@ -2189,6 +2189,23 @@ fn installer_media_until(
         return Err(e).with_context(|| format!("rename {}", part.display()));
     }
     Ok(PathBuf::from(INSTALLER_COPY))
+}
+
+/// What an installer DMG's conversion writes, in the VM's directory `dir`, until it is whole.
+fn installer_part(dir: &Path) -> PathBuf {
+    dir.join(format!("{INSTALLER_COPY}.part"))
+}
+
+/// Removes the part that a conversion ended by a kill or a power cut left in the VM's directory
+/// `dir`, up to 20 GB that nothing else would remove but the next DMG's conversion. One written
+/// within the last day stays: another reims-ctl may be writing it, and takes minutes.
+pub fn tidy_installer_part(dir: &Path) {
+    let part = installer_part(dir);
+    let written = std::fs::metadata(&part).and_then(|m| m.modified());
+    let old = |t: std::time::SystemTime| t.elapsed().is_ok_and(|e| e.as_secs() > 24 * 60 * 60);
+    if written.is_ok_and(old) {
+        let _ = std::fs::remove_file(&part);
+    }
 }
 
 /// Converts the DMG `src` to the raw image `dst` with qemu-img, telling `progress` the raw
@@ -2834,6 +2851,25 @@ mod tests {
         });
         assert!(format!("{e:#}").contains("was stopped"), "{e:#}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    /// The part of a DMG's conversion that a kill cut off goes a day later, at the VM's next
+    /// start; one written just now stays, as another reims-ctl may be writing it.
+    #[test]
+    fn an_old_part_of_an_installer_goes_and_a_new_one_stays() {
+        let env = crate::testenv::Env::new("installer-part");
+        let part = installer_part(&env.root);
+        tidy_installer_part(&env.root);
+        std::fs::write(&part, "x").unwrap();
+        tidy_installer_part(&env.root);
+        assert!(part.exists());
+        let days = Duration::from_secs(2 * 24 * 60 * 60);
+        let file = std::fs::File::options().write(true).open(&part).unwrap();
+        file.set_modified(std::time::SystemTime::now() - days)
+            .unwrap();
+        drop(file);
+        tidy_installer_part(&env.root);
+        assert!(!part.exists());
     }
 
     /// A DMG installer's raw copy that the VM's directory, on FAT, can't hold is refused before
