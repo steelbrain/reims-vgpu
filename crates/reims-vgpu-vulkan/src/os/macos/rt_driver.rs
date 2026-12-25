@@ -21,7 +21,8 @@
 //! later. `scripts/install-ctl.sh` links them in the `lib` directory of the QEMU it installs, and
 //! `make qemu` (or `make vulkan-links`) in `build/lib`, `../lib` from `build/qemu` and from any
 //! build directory beside it. Neither installs `mesa`: where Homebrew has no KosmicKrisp, no link
-//! to it is made, and the instance is rt's own.
+//! to it is made, and the instance is rt's own. A release's archive has the files themselves there,
+//! in place of the links (`.github/release.sh`).
 //!
 //! **The driver stays loaded** for the rest of the process once loaded: rt's contract asks that it
 //! stay loaded while the instance or anything made from it lives, and the process's devices live

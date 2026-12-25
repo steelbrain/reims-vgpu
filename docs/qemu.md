@@ -105,7 +105,9 @@ the source's `subprojects/`, which its own `.gitignore` covers.
   to Homebrew's `mesa`, whose build has it on macOS 26 and later, each
   through the formula's `opt` directory, so `brew upgrade` reaches it. A
   file Homebrew lacks is named and not linked. `scripts/install-ctl.sh`
-  makes the same links in the `lib` directory of the QEMU it installs.
+  makes the same links in the `lib` directory of the QEMU it installs, and
+  a release's archive has the files themselves there, with the libraries
+  they and QEMU load (`.github/release.sh`, `homebrew_carried`).
   Neither installs `mesa`: where Homebrew has no KosmicKrisp, no link to it
   is made, and the platform makes rt's own instance, whose device the
   system's drivers give (MoltenVK), which rt's floor refuses. On the M3 Max
