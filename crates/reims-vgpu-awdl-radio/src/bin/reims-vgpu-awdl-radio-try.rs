@@ -427,6 +427,8 @@ mod beside {
     /// How often each side of a call sends, and how much.
     const CALL: Duration = Duration::from_millis(20);
     const VOICE: usize = 172;
+    /// How long a download or an upload may stand still before the connection counts as gone.
+    const STILL: Duration = Duration::from_secs(10);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Load {
@@ -526,9 +528,13 @@ mod beside {
             };
         }
         let listener = TcpListener::bind(at(peer)).unwrap();
-        let its = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let its = TcpStream::connect_timeout(&listener.local_addr().unwrap(), STILL).unwrap();
         assert_eq!(its.local_addr().unwrap().ip(), own, "the way it goes");
         let (far, _) = listener.accept().unwrap();
+        for side in [&its, &far] {
+            side.set_read_timeout(Some(STILL)).unwrap();
+            side.set_write_timeout(Some(STILL)).unwrap();
+        }
         let (from, to) = if load == Load::Download {
             (far, its)
         } else {
@@ -556,6 +562,16 @@ mod beside {
         heard: Mutex<Vec<Instant>>,
         /// How many of them the second got, and how many no node heard.
         got: Mutex<(usize, usize)>,
+    }
+
+    /// Has both guests stop once it goes, also where a check panics: they are waited for before its
+    /// words are the program's end.
+    struct Ends<'a>(&'a AtomicBool);
+
+    impl Drop for Ends<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
     }
 
     /// A slot, of which an AWDL node says for 16 in turn where it is.
@@ -780,6 +796,7 @@ mod beside {
             got: Mutex::default(),
         };
         std::thread::scope(|s| {
+            let _ends = Ends(&guests.ends);
             s.spawn(|| guests.sends(one));
             s.spawn(|| guests.gets(two));
             let plain = loads.map(|load| uses(load, own, peer));
@@ -793,7 +810,6 @@ mod beside {
             for (load, plain) in loads.into_iter().zip(plain) {
                 beside(&guests, load, plain, own, peer, &mut said);
             }
-            guests.ends.store(true, Ordering::Relaxed);
         });
         let heard = guests.heard.lock().unwrap().len();
         let (got, lost) = *guests.got.lock().unwrap();

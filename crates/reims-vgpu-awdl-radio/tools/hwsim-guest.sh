@@ -175,7 +175,7 @@ network "$W1" theirs 6 bg; is "case 13: the card has a connection" join "$W0"
 sysctl -qw net.ipv4.conf.all.accept_local=1; ip rule add pref 100 lookup local; ip rule add pref 10 iif lo to 192.0.2.1 lookup 201; ip rule add pref 10 iif lo to 192.0.2.2 lookup 202; ip rule del pref 0
 ip route add 192.0.2.1 dev "$W0" src 192.0.2.2 table 201; ip route add 192.0.2.2 dev "$W1" src 192.0.2.1 table 202
 sent() { cat /sys/class/net/"$W0"/statistics/tx_packets; }; n=$(sent); ping -q -c 5 -i 0.2 -W 2 192.0.2.1 | sed -n 's/^/RH   /; 4,5p'; is "case 13: what goes there goes by the card" [ $(($(sent) - n)) -ge 5 ]
-look > before.txt; try beside "/run/awdl/$N0" "/run/awdl/$N2" 192.0.2.2 192.0.2.1 > beside.txt 2>&1; r=$?; sed 's/^/RH   /' beside.txt; is "case 13: the guest makes room, and the host's connection is as before" [ $r = 0 ]
+look > before.txt; try beside "/run/awdl/$N0" "/run/awdl/$N2" 192.0.2.2 192.0.2.1 2>&1 | sed -u 's/^/RH   /'; r=${PIPESTATUS[0]}; is "case 13: the guest makes room, and the host's connection is as before" [ $r = 0 ]
 is "case 13: and stays" on "$W0"; same "case 13"
 
 echo "RH_LOGS"; journalctl -u "awdl*" -o short-monotonic | sed 's/ rvg-guest / /; s/reims-vgpu-awdl-radio\[/r[/' | grep -v 'Start\|Stopp\|Deactivat\|Consumed\|Closed\|Listening' | cut -c1-170 | tail -80
