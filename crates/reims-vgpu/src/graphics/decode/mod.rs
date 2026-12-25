@@ -1130,6 +1130,17 @@ impl<P: Platform> InFlightRead<P> {
 }
 
 impl<P: Platform> TableWalk<P> {
+    /// The lines of the decoder's record of its pipeline states' creates and ends
+    /// ([`super::makes::Makes::lines`]); none where the decoder is gone.
+    pub(crate) fn pipelines(&self, used: &[u64], stopped: u64) -> Vec<String> {
+        let Some(shared) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let makes = Arc::clone(&shared.makes);
+        let_go_off_thread(shared);
+        makes.lines(used, stopped)
+    }
+
     /// Whether the decoder's state is still there.
     pub(crate) fn is_live(&self) -> bool {
         self.0.strong_count() > 0
@@ -1409,6 +1420,8 @@ pub(crate) struct Shared<P: Platform> {
     /// that went on waiting, one before each slice of a wait (for the tests).
     #[cfg(test)]
     pace_waits: std::sync::atomic::AtomicU64,
+    /// The last creates and ends of the guest's pipeline states, for a lost device's report.
+    makes: Arc<super::makes::Makes>,
     /// Says that the GPU stands still, by the oldest command buffer committed.
     stands: Arc<super::standstill::Standstill>,
     /// The device's BAR 2 region: the host memory the over-host-memory buffers
@@ -1472,6 +1485,7 @@ impl<P: Platform> Shared<P> {
                     .unwrap_or_default();
                 // Under the states' lock, so no state is made for it after this.
                 self.closed.close(context);
+                self.makes.closed(context);
                 let mut closing = self.closing.lock();
                 closing.retain(|_, d| d.strong_count() > 0);
                 closing.insert(context, Arc::downgrade(&drain));
@@ -2056,6 +2070,11 @@ fn body_of<T: IntoBytes + zerocopy::Immutable>(message: &T) -> Vec<u8> {
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
+    /// Its record of the last creates and ends of the guest's pipeline states.
+    pub(crate) fn makes(&self) -> &Arc<super::makes::Makes> {
+        &self.shared.makes
+    }
+
     /// The decoder's tables, held weakly, for the walk at its device's loss
     /// (`super::fault_walk`).
     pub(crate) fn table_walk(&self) -> TableWalk<P> {
@@ -2201,6 +2220,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             cache_wait_looks: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             pace_waits: std::sync::atomic::AtomicU64::new(0),
+            makes: Arc::default(),
             stands: super::standstill::Standstill::watched(),
             region,
         });
@@ -5263,6 +5283,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let queue = (self.context_state(context_of(m.obj_id))).and_then(|c| {
                     c.with_live(m.obj_id, |e| match &e.handle {
                         ObjHandle::CommandQueue(q) => Some(q.clone_ref()),
+                        ObjHandle::RenderPipeline(_) | ObjHandle::ComputePipeline(_) => {
+                            self.shared.makes.destroyed(m.obj_id);
+                            None
+                        }
                         _ => None,
                     })
                     .flatten()

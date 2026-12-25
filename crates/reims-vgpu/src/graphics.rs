@@ -220,6 +220,7 @@ mod fault_walk;
 #[cfg(any(target_os = "linux", windows, test))]
 mod gather;
 mod guest_drivers;
+mod makes;
 #[cfg(windows)]
 mod media_foundation;
 #[cfg(any(target_os = "linux", windows))]
@@ -5400,7 +5401,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let answers = taken_at.is_some() && decoder.answers_create(message);
                 if r#type == RGFX_CMD_OBJECT_DESTROY {
                     let (_, _, obj_id) = message_identity(message);
-                    self.pending.cancel(obj_id);
+                    if self.pending.cancel(obj_id) {
+                        decoder.makes().destroyed(obj_id);
+                    }
                     // Ring 0 ends the queue's service. The queue's thread hands us its destroy
                     // with its own poster, even where the decoder made no handle for it.
                     if poster.queue_obj_id() == Some(obj_id) {
@@ -6189,6 +6192,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         };
         let of = CompileOf::new(CompileKind::Pipeline, job.obj_id);
         let what = job.what().to_owned();
+        let again = job.key().is_some_and(|key| self.pending.made_lives(key));
+        self.decoder().makes().created(job.obj_id, &what, again);
         let me = Arc::clone(self);
         let poster = poster.clone();
         if let Err(compile) = self.pool.submit_described(

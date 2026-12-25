@@ -75,7 +75,10 @@
 //!   what its blits read and write, by the guest's ids and the host's roles (a window
 //!   swapchain's image, the scanout's import, ...); and what the oldest's encoders name: its
 //!   render passes' attachments, the heaps and resources they declare and the buffers they bind
-//!   (`super::fault`'s docs, "The command buffers in flight"). Then, where the library set one
+//!   (`super::fault`'s docs, "The command buffers in flight"). Then come the lines of what each
+//!   decoder kept of the guest's pipeline states, those the command buffers not complete set and
+//!   those created or ended near the last completion (`super::fault`'s docs, "The guest's
+//!   pipeline states"). Then, where the library set one
 //!   ([`at_loss`]), a line of what the GPU's other users in the process answer, given the
 //!   device's DXGI adapter: on Windows, why each Direct3D device the library's video holds on
 //!   that adapter was removed, read there and nowhere else. Each commit adds its command buffer
@@ -870,6 +873,9 @@ impl DeviceLoss {
             self.gpu
         ));
         // When the loss came against the GPU's last completion rt saw.
+        let idle = (timing.as_ref()).map_or(0, |timing| {
+            (timing.last_completion).map_or(0, |last| timing.at.saturating_sub(last))
+        });
         let timing = match timing {
             Some(timing) => timing.to_string(),
             None => "rt gave no time of the loss".to_owned(),
@@ -886,6 +892,11 @@ impl DeviceLoss {
         }
         // The command buffers committed and not complete (`super::fault`).
         for line in self.flights.lines(&self.gpu, when) {
+            say_lost(&line);
+        }
+        // What the decoders kept of the guest's pipeline states (`super::fault`).
+        let fault = loss.as_ref().and_then(|loss| loss.fault.as_deref());
+        for line in self.watch.pipelines(&self.gpu, fault, (when, idle)) {
             say_lost(&line);
         }
         // What the GPU's other users answer, read here alone (`at_loss`).

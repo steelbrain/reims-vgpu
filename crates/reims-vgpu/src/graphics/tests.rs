@@ -3897,6 +3897,55 @@ fn a_destroy_of_a_pending_pipeline_cancels_it() {
     assert_eq!(device.decoder_object_count(), 1);
 }
 
+/// What the guest did with its pipeline states is kept for a lost device's report: each create, by
+/// its id with its description, and each destroy, of a state still compiling and of one stored
+#[test]
+fn the_guest_s_pipeline_creates_and_destroys_are_kept_for_a_loss() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    make_library(&device, &mut guest, obj(1, 10));
+    guest.send(&device, compute_pipeline_create(obj(1, 11), obj(1, 10)));
+    next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
+    assert!(
+        eventually(|| device.decoder_object_count() == 2),
+        "never stored"
+    );
+    guest.send(&device, object_destroy(obj(1, 11)));
+    carried_out_of(&device, &mut guest, 1);
+    device.control.pool.hold();
+    guest.send(&device, compute_pipeline_create(obj(1, 12), obj(1, 10)));
+    guest.send(&device, object_destroy(obj(1, 12)));
+    // An object of another kind is none of it.
+    guest.send(&device, object_destroy(obj(1, 10)));
+    carried_out_of(&device, &mut guest, 1);
+    let now = super::makes::now();
+    let lines = device.control.decoder().makes().lines(&[obj(1, 11)], now);
+    device.control.pool.release();
+    next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
+    let said: Vec<(&str, u64, &str)> = (lines.iter())
+        .map(|line| {
+            let (head, rest) = line.split_once(": pipeline state 0x").expect("a state's");
+            let (id, rest) = rest.split_once(" of context 1 ").expect("its context");
+            let id = u64::from_str_radix(id, 16).expect("its id");
+            (head, id, rest.split_once(' ').expect("what was done").0)
+        })
+        .collect();
+    let near = "near the last completion";
+    assert_eq!(
+        said,
+        [
+            ("set and not complete", obj(1, 11), "created"),
+            (near, obj(1, 11), "created"),
+            (near, obj(1, 11), "destroyed"),
+            (near, obj(1, 12), "created"),
+            (near, obj(1, 12), "destroyed"),
+        ]
+    );
+    assert!(lines[0].contains(", new: compute"), "{}", lines[0]);
+}
+
 /// A heap texture size query on ring 0 is answered on the control completion ring, at its seqno,
 /// with the platform's size and alignment for the shape, and makes no object
 #[test]

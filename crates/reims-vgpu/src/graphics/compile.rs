@@ -1491,16 +1491,15 @@ impl Pending {
     }
 
     /// Whether a pipeline made of a create of key `key` lives ([`MadeKeys`]).
-    #[cfg(test)]
     pub(crate) fn made_lives(&self, key: &PipelineKey) -> bool {
         self.made.lock().lives(key)
     }
 
     /// An `OBJECT_DESTROY` of `obj_id`: the id's newest create's pipeline is not stored when its
-    /// compile ends, and no command buffer waits for it.
-    pub(crate) fn cancel(&self, obj_id: u64) {
+    /// compile ends, and no command buffer waits for it. Whether one was pending.
+    pub(crate) fn cancel(&self, obj_id: u64) -> bool {
         if !self.nonempty.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         let mut ids = self.ids.lock();
         if let Some(create) = ids.get_mut(&obj_id)
@@ -1511,7 +1510,9 @@ impl Pending {
             drop(ids);
             self.done.notify_all();
             self.end(ended);
+            return true;
         }
+        false
     }
 
     /// Calls `then` once pipeline `obj_id` is not pending or is cancelled: here where it is so
