@@ -457,6 +457,12 @@ concurrent work.
   reserves and caps its memory. A build holds no GPU: it runs in a job without
   `--gpu`, and the tests then run in the same workspace (`--workspace`)
   holding one.
+- **A job names its machine, and goes through `scripts/internal/dispatch.sh`.**
+  Potluck places a job that asks for `linux`, or for a GPU alone, on any
+  machine that has it, and some are another person's or project's to use. The
+  script is `potluck dispatch` with a refusal: it reads the machines that take
+  no job of ours from git's configuration (`land.never`), sends none there,
+  and sends none that names no machine.
 - **Stop only the processes you started**, by their pids.
 
 ## Conventions

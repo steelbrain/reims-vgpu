@@ -41,16 +41,18 @@ A second call for the same branches on the same development joins the jobs the f
 Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 nothing started;
 4 landed, and the Windows host's tests are red.
 
-Machines: git's configuration names those that a leg of each kind (mac, linux, amd, nvidia, intel, and
-conformance, a VA-API card for h264-check.sh and hevc-check.sh) may take, one value each, in the order to
+Machines: git's configuration names those that a leg of each kind may take, one value each, in the order to
 try them, and a landing takes the first with room, leaving one that a queued job wants to itself where there
 is another:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
-Without any, a leg on the Mac or without a GPU goes to any such machine, and the Linux GPUs' tests
-leave that kind out and say so. land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with
-KosmicKrisp in it (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a
-directory every Linux machine has, where the conformance suite keeps its streams between runs
+The kinds are linux; amd, nvidia, intel; conformance, a VA-API card for
+h264-check.sh and hevc-check.sh; and mac. linux needs a machine named. Without one of the others, the
+Linux GPUs' tests leave that kind out and say so, and the Mac's legs go to any. Every job goes through
+dispatch.sh, which sends none to a machine of land.never: that names those that take no job of ours, or `none`.
+land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
+(scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a directory every
+Linux machine has, where the conformance suite keeps its streams between runs
 (scripts/internal/conformance.sh).
 """
 
@@ -270,9 +272,31 @@ def pin(repo, commit):
 # --------------------------------------------------------------------------------------------
 # potluck.
 
+# potluck's dispatch, which refuses a machine that takes no job of ours. The one beside this script, as a
+# frozen tree may be from before it.
+DISPATCH = Path(__file__).resolve().parent / "dispatch.sh"
+
+
+def machines(repo):
+    """Stops where git's configuration does not say which machines take no job of ours, or names one of them
+    for a leg, or names none for the Linux legs, whose jobs potluck would then place on any."""
+    if not DISPATCH.is_file():
+        stop(f"no {DISPATCH}: every job goes through it")
+    never = {n.lower() for n in git("config", "--get-all", "land.never", cwd=repo, check=False).stdout.split()}
+    if not never:
+        stop("git's configuration names no land.never, the machines that take no job of ours, or none (dispatch.sh)")
+    for kind in ("linux", "amd", "nvidia", "intel", "conformance"):
+        for words in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines():
+            node = dict(w.split("=", 1) for w in words.split() if "=" in w).get("node", "")
+            if not node or node.lower() in never:
+                stop(f"land.{kind} {words!r}: {'a machine of land.never' if node else 'no node=NAME'}")
+        if kind == "linux" and git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).returncode:
+            stop(f"git's configuration names no machine for land.{kind}, whose jobs potluck would place on any")
+
+
 def dispatch_line(leg, step, words):
     """The dispatch of STEP on the machine WORDS names: `gpu=ID`, or a fact as `--on` takes it."""
-    line = ["potluck", "dispatch", "--json", "--timeout", f"{step.minutes}m", "--ram", str(step.ram),
+    line = [str(DISPATCH), "--json", "--timeout", f"{step.minutes}m", "--ram", str(step.ram),
             "--cpu", str(step.cpu), "--priority", "5", "--kill-on-stall", "--without-submodule", "vendor/qemu"]
     if len(leg.steps) > 1 or step.gpu:
         line += ["--hold", "1h"]
@@ -828,6 +852,7 @@ def main():
             Plan(repo, base, tip).show(repo)
         return 0
 
+    machines(repo)
     main_checkout = checkout(repo)
     url = git("remote", "get-url", "--push", "origin", cwd=main_checkout)
     if o.push and not o.fixes_ci:

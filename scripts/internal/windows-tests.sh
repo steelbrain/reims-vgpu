@@ -154,7 +154,7 @@ dispatch() {
   local opts=()
   while [ "$1" != -- ]; do opts+=("$1"); shift; done
   shift
-  potluck dispatch --json "${common[@]}" --label "leg=$name" "${opts[@]}" \
+  scripts/internal/dispatch.sh --json "${common[@]}" --label "leg=$name" "${opts[@]}" \
     -- bash scripts/internal/windows-tests.sh "$@" > "$out/$head-$name.dispatch" 2>&1 &
   local id=
   for _ in $(seq 1 120); do

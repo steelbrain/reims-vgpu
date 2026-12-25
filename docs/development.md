@@ -57,6 +57,10 @@ scripts/internal/           what developing the project runs
   test-archive.sh           the workspace's tests on several Linux GPUs from
                             one build (below)
   land.py                   lands finished branches: the checks, then the push
+  dispatch.sh               potluck's dispatch for a job that names its machine,
+                            and to no machine that takes no job of ours
+  conformance.sh            the video decoders' conformance suite in a job,
+                            its streams kept between runs
   mac-tests.sh              the library's tests on a Mac's GPU, in land.py's
                             jobs
   new-worktree.sh           a new worktree on a new branch

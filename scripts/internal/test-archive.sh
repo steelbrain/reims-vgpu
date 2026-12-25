@@ -163,7 +163,7 @@ send() {
     *:*) ;;
     *) on+=(--on "node=$place") ;;
   esac
-  potluck dispatch "${common[@]}" "${on[@]}" "$@" > "$out/$name.json" 2> "$out/$name.err" ||
+  scripts/internal/dispatch.sh "${common[@]}" "${on[@]}" "$@" > "$out/$name.json" 2> "$out/$name.err" ||
     { cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
   id=$(sed -n 's/.*"job":"\([^"]*\)".*/\1/p' "$out/$name.json" | head -1)
   [ -n "$id" ] || { cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
