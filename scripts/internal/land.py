@@ -100,7 +100,7 @@ LEGS = {
     # Every lint of the library, for the Mac, Linux and Windows, and xtask's tests, which hold the
     # docs and the records to the code; then rustdoc for the Mac.
     "lints": Leg("mac", [Step(
-        "cargo xtask check --lints\ncargo nextest run -p xtask\n"
+        "cargo xtask header --check\ncargo xtask check --lints\ncargo nextest run -p xtask\n"
         "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --document-private-items",
         25, 8)], cheap=True),
     "rustdoc": Leg("linux", [Step(
