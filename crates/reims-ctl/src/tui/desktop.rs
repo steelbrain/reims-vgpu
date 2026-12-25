@@ -54,7 +54,7 @@ pub enum Ask {
     },
     /// Starts the VM whose start gives back its disk's space first ([`Card::start_now`]) at once.
     StartNow,
-    /// Writes the open QEMU command to launch.sh in the VM's directory.
+    /// Writes the open QEMU command into the VM's directory ([`crate::cli::SCRIPT_FILE`]).
     SaveScript,
     /// Opens the form of a new VM of the [`Kind`] of that id.
     Create(&'static str),

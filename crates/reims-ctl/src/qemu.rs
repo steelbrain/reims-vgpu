@@ -1,5 +1,5 @@
 //! The QEMU command line a VM runs: one [`Invocation`], which `start` runs and `command`
-//! prints as a shell script, so a printed script runs the VM as reims-ctl does, which on Linux
+//! prints as a script, so a printed script runs the VM as reims-ctl does, which on Linux
 //! runs it in a systemd user scope of its own ([`crate::runtime::launch`]).
 //!
 //! Every VM gets:
@@ -1590,12 +1590,106 @@ impl Invocation {
         s.push_str(&format!("exec \"$@\" >> {log} 2>&1\n"));
         s
     }
+
+    /// [`Invocation::start_script`] for Windows, whose shells run no `#!/bin/sh`: a command file
+    /// (`.cmd`), which cmd, PowerShell and a double click run. It has the QEMU command once, in
+    /// the variable QEMU, an option and its value to a line, and gives it to `ready` and runs it
+    /// from there.
+    ///
+    /// Refused where a line would be longer than cmd takes ([`CMD_LINE`]), a value holds a line's
+    /// end, which no command file can give a program, or `dir` is on a network share, which cmd
+    /// can't have as its folder.
+    pub fn command_file(
+        &self,
+        comment: &str,
+        ready: &[String],
+        dir: &Path,
+        log: &Path,
+    ) -> Result<String> {
+        let mut values = (self.args.iter())
+            .chain(self.env.iter().map(|(_, v)| v))
+            .chain(ready);
+        if values.any(|v| v.contains(['\r', '\n'])) {
+            bail!(
+                "a value in its command holds a line's end, which no command file of Windows' can \
+                 give QEMU: reims-ctl start runs it"
+            );
+        }
+        if dir.to_string_lossy().starts_with(r"\\") {
+            bail!(
+                "its folder, {}, is on a network share, where a command file of Windows' can't \
+                 start it: reims-ctl start runs it",
+                dir.display()
+            );
+        }
+        let mut lines = vec!["@echo off".to_string()];
+        for line in comment.lines() {
+            lines.push(format!("rem {}", line.replace('%', "%%")));
+        }
+        lines.push("setlocal DisableDelayedExpansion".into());
+        // cmd reads the command twice: as the variable is set, and where it is used.
+        let twice = |a: &str| match a.contains('"') {
+            true => cmd_escaped(&cmd_argument(a)),
+            false => cmd_argument(a),
+        };
+        let mut command = format!("set QEMU={}", twice(&self.program.to_string_lossy()));
+        for flag in flags_quoted(&self.args, twice) {
+            command.push_str(" ^\r\n  ");
+            command.push_str(&flag);
+        }
+        let taken = command.len();
+        lines.push(command);
+        let mut readies: Vec<String> = ready.iter().map(|a| cmd_argument(a)).collect();
+        for (k, v) in &self.env {
+            readies.push("--set".into());
+            readies.push(cmd_argument(&format!("{k}={v}")));
+        }
+        for k in &self.unset {
+            readies.push("--unset".into());
+            readies.push(cmd_argument(k));
+        }
+        // With no number, `exit /b` after `||` ends the file as one that succeeded.
+        let ready = format!("{} -- %QEMU% || exit /b 1", readies.join(" "));
+        if taken + ready.len() > CMD_LINE {
+            bail!(
+                "its command is longer than a command file of Windows' can give a program: \
+                 reims-ctl start runs it"
+            );
+        }
+        lines.push(ready);
+        for k in &self.unset {
+            lines.push(format!("set \"{k}=\""));
+        }
+        for (k, v) in &self.env {
+            let value = v.replace('%', "%%");
+            lines.push(match v.contains('"') {
+                true => format!("set {k}={}", cmd_escaped(&value)),
+                false => format!("set \"{k}={value}\""),
+            });
+        }
+        let path = |p: &Path| p.to_string_lossy().replace('%', "%%");
+        lines.push(format!("cd /d \"{}\" || exit /b 1", path(dir)));
+        lines.push(format!("%QEMU% >> \"{}\" 2>&1", path(log)));
+        // cmd reads the file in the console's code page, which is seldom UTF-8.
+        if lines.iter().any(|l| !l.is_ascii()) {
+            lines.insert(1, "chcp 65001 >nul".into());
+        }
+        Ok(lines.join("\r\n") + "\r\n")
+    }
 }
+
+/// The most characters of a line that cmd takes, its variables' values in their places.
+const CMD_LINE: usize = 8191;
 
 /// `args` as flags, quoted for a shell ([`quote`]): each option with the value after it, where
 /// one follows that does not start with `-`, and any other argument alone. The printed scripts
 /// write them one a line ([`Invocation::shell_script`], [`Invocation::start_script`]).
 pub fn flags(args: &[String]) -> Vec<String> {
+    flags_quoted(args, quote)
+}
+
+/// [`flags`], each argument quoted by `quote`.
+fn flags_quoted(args: &[String], quote: impl Fn(&str) -> String) -> Vec<String> {
     let mut flags = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -1615,6 +1709,45 @@ pub fn quote(s: &str) -> String {
     shlex::try_quote(s)
         .map(|c| c.into_owned())
         .unwrap_or_else(|_| format!("'{}'", s.replace('\'', "'\\''")))
+}
+
+/// `s` as an argument on a line of a command file, from which a program reads `s` again: in quotes,
+/// in which cmd takes every character but `%` for itself, and with a backslash before a quote of
+/// its own, as Windows' programs read their command lines. cmd takes such a quote for the end of
+/// the others, so there each character that means something to cmd has a `^` before it instead.
+fn cmd_argument(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || r"-_./\:=,+@".contains(c);
+    if !s.is_empty() && s.chars().all(plain) {
+        return s.into();
+    }
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for c in s.replace('%', "%%").chars() {
+        if c == '"' {
+            quoted.push_str(&r"\".repeat(backslashes + 1));
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        quoted.push(c);
+    }
+    quoted.push_str(&r"\".repeat(backslashes));
+    quoted.push('"');
+    match s.contains('"') {
+        true => cmd_escaped(&quoted),
+        false => quoted,
+    }
+}
+
+/// `text` with a `^` before each character that means something to cmd outside quotes, which it
+/// takes away as it reads the line.
+fn cmd_escaped(text: &str) -> String {
+    let mut escaped = String::new();
+    for c in text.chars() {
+        if "\"^&|<>()".contains(c) {
+            escaped.push('^');
+        }
+        escaped.push(c);
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -4902,6 +5035,163 @@ pub(crate) mod tests {
              unset Y\nexport X='1 2'\ncd '/v/a b' || exit\n\
              exec \"$@\" >> '/v/a b/logs/qemu.log' 2>&1\n"
         );
+    }
+
+    /// On Windows the script is a command file that does the same: the QEMU command in a variable,
+    /// which the readying gets and the last line runs. A value with a quote of its own is written
+    /// so that it comes through both readings of the line. What cmd can't run is refused.
+    #[test]
+    fn a_command_file_readies_the_vm_through_reims_ctl_then_runs_qemu_into_its_log() {
+        let mut inv = Invocation {
+            program: r"C:\q\qemu.exe".into(),
+            args: ["-name", "a & b", "-S", "-x", r#"{"k":1}"#, "-y", "5%"]
+                .map(String::from)
+                .to_vec(),
+            env: vec![("X".into(), "1 2".into()), ("Z".into(), "a\"b".into())],
+            unset: vec!["Y".into()],
+            dirs: vec![],
+        };
+        let ready = [r"C:\Program Files\reims-ctl.exe", "__prepare-start", "t"].map(String::from);
+        let (dir, log) = (Path::new(r"D:\a b"), Path::new(r"D:\a b\logs\qemu.log"));
+        let file = |inv: &Invocation| inv.command_file("hello", &ready, dir, log);
+        let expected = [
+            "@echo off",
+            "rem hello",
+            "setlocal DisableDelayedExpansion",
+            r"set QEMU=C:\q\qemu.exe ^",
+            r#"  -name "a & b" ^"#,
+            "  -S ^",
+            r#"  -x ^^^"{\^^^"k\^^^":1}^^^" ^"#,
+            r#"  -y "5%%""#,
+            concat!(
+                r#""C:\Program Files\reims-ctl.exe" __prepare-start t --set "X=1 2" "#,
+                r#"--set ^"Z=a\^"b^" --unset Y -- %QEMU% || exit /b 1"#
+            ),
+            r#"set "Y=""#,
+            r#"set "X=1 2""#,
+            r#"set Z=a^"b"#,
+            r#"cd /d "D:\a b" || exit /b 1"#,
+            r#"%QEMU% >> "D:\a b\logs\qemu.log" 2>&1"#,
+            "",
+        ];
+        assert_eq!(file(&inv).unwrap(), expected.join("\r\n"));
+        // Read as UTF-8 where it holds more than ASCII, and refused where cmd can't hold it.
+        inv.args.push("é".into());
+        let head = "@echo off\r\nchcp 65001 >nul\r\nrem hello\r\n";
+        assert!(file(&inv).unwrap().starts_with(head));
+        inv.args.push("a\nb".into());
+        assert!(file(&inv).unwrap_err().to_string().contains("a line's end"));
+        inv.args.clear();
+        let share = inv.command_file("hello", &ready, Path::new(r"\\pc\vms\t"), log);
+        assert!(share.unwrap_err().to_string().contains("a network share"));
+        inv.args = vec!["x".repeat(CMD_LINE)];
+        assert!(file(&inv).unwrap_err().to_string().contains("longer"));
+    }
+
+    /// The command file run by Windows' own cmd: the readying and QEMU, here this test program,
+    /// which writes down what it is given ([`tells_what_it_is_given`]), get each argument and
+    /// variable whole, QEMU runs in the VM's directory and writes to its log, and a readying that
+    /// fails runs no QEMU.
+    #[cfg(windows)]
+    #[test]
+    fn a_command_file_gives_qemu_each_argument_whole() {
+        let env = crate::testenv::Env::new("command-file");
+        let dir = env.root.join("a & b! é");
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let (log, told) = (dir.join("logs").join("qemu.log"), env.root.join("told"));
+        let this = std::env::current_exe().unwrap();
+        let odd = [
+            "a b",
+            "",
+            r"C:\a b\",
+            r#"{"driver":"x & y","n":[1,2]}"#,
+            r#"a\"b"#,
+            "5%",
+            "%PATH%",
+            "^",
+            "a|b>c<d&e",
+            "(x)",
+            "!x!",
+            "é",
+            r#"one"quote & more"#,
+        ];
+        let teller = [
+            "qemu::tests::tells_what_it_is_given",
+            "--exact",
+            "--nocapture",
+            "--",
+        ];
+        let args: Vec<String> = teller.iter().chain(&odd).map(|a| a.to_string()).collect();
+        let inv = Invocation {
+            program: this.clone(),
+            args: args.clone(),
+            env: vec![
+                ("REIMS_CTL_X".into(), r#"1 "2" & 50% é"#.into()),
+                ("REIMS_CTL_TOLD".into(), told.to_string_lossy().into_owned()),
+            ],
+            unset: vec!["REIMS_CTL_Y".into()],
+            dirs: vec![],
+        };
+        let mut ready = vec![this.to_string_lossy().into_owned()];
+        ready.extend(teller.map(String::from));
+        let script = dir.join("launch.cmd");
+        let text = inv.command_file("50% & more", &ready, &dir, &log);
+        std::fs::write(&script, text.unwrap()).unwrap();
+        let run = |told: &Path| {
+            std::process::Command::new(&script)
+                .env("REIMS_CTL_TOLD", told)
+                .env("REIMS_CTL_Y", "set")
+                .output()
+                .unwrap()
+        };
+        let out = run(&told);
+        assert!(out.status.success(), "{out:?}");
+        let told_of = |what: &str| -> Vec<Vec<String>> {
+            let text = std::fs::read_to_string(&told).unwrap();
+            let runs = text.lines().map(|l| serde_json::from_str(l).unwrap());
+            let runs: Vec<serde_json::Value> = runs.collect();
+            let list = |r: &serde_json::Value| serde_json::from_value(r[what].clone()).unwrap();
+            runs.iter().map(list).collect()
+        };
+        let given = told_of("args");
+        let [readied, ran] = &given[..] else {
+            panic!("{given:?}");
+        };
+        assert_eq!(ran[..], odd);
+        let command = readied.iter().position(|a| a == "--").unwrap() + 1;
+        assert_eq!(readied[command], this.to_string_lossy());
+        assert_eq!(readied[command + 1..], args);
+        assert!(readied.contains(&format!("REIMS_CTL_X={}", inv.env[0].1)));
+        let here = dir.to_string_lossy().into_owned();
+        let expected = [inv.env[0].1.clone(), "unset".into(), here];
+        assert_eq!(told_of("ran")[1], expected);
+        assert!(std::fs::read_to_string(&log).unwrap().contains("told"));
+        // The readying's own path to write to is none it can write, so it fails.
+        std::fs::remove_file(&log).unwrap();
+        let out = run(&env.root.join("nowhere").join("told"));
+        assert!(!out.status.success() && !log.exists(), "{out:?}");
+    }
+
+    /// Not a test: what the command file above runs in the place of reims-ctl and QEMU. It writes
+    /// the arguments after its own, two of its variables and its directory, a line of JSON a run,
+    /// into the file `REIMS_CTL_TOLD` names, and does nothing where that is not set.
+    #[cfg(windows)]
+    #[test]
+    fn tells_what_it_is_given() {
+        let Some(told) = std::env::var_os("REIMS_CTL_TOLD") else {
+            return;
+        };
+        let args: Vec<String> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
+        let of = |name: &str| std::env::var(name).unwrap_or("unset".into());
+        let here = std::env::current_dir().unwrap();
+        let here = here.to_string_lossy().into_owned();
+        let ran = [of("REIMS_CTL_X"), of("REIMS_CTL_Y"), here];
+        let line = serde_json::json!({ "args": args, "ran": ran });
+        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(told)
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+        println!("told");
     }
 
     #[test]

@@ -1670,7 +1670,7 @@ impl App {
                         .rows
                         .iter()
                         .find(|r| &r.name == vm)
-                        .map(|r| r.dir.join("launch.sh"));
+                        .map(|r| r.dir.join(cli::SCRIPT_FILE));
                     if let Some(p) = r {
                         let res =
                             std::fs::write(&p, script).and_then(|_| crate::os::set_mode(&p, 0o755));
@@ -2524,8 +2524,9 @@ impl App {
             Ok(script) => {
                 self.overlay = Some(Overlay::Text {
                     title: format!(
-                        "{}: the QEMU command  (w write launch.sh · y copy · Esc close)",
-                        vm.name()
+                        "{}: the QEMU command  (w write {} · y copy · Esc close)",
+                        vm.name(),
+                        cli::SCRIPT_FILE
                     ),
                     lines: script.lines().map(String::from).collect(),
                     scroll: 0,
@@ -4525,7 +4526,7 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               the VM until Enter on that snapshot finishes it. More in reims-ctl
               snapshot --help
   c           show a script that starts it as start does, with the QEMU command it
-              runs, to write as launch.sh (w) or copy (y)
+              runs, to write into the VM's folder (w) or copy (y)
   v           show a running VM's screen here, in the terminal, and use its keyboard and
               mouse from here: for a host with no screen or a VM started headless, over SSH
               too. Ctrl-] comes back

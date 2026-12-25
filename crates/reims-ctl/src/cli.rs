@@ -402,7 +402,8 @@ pub enum Cmd {
         /// The VMs the client may see; all of them where none is named
         names: Vec<String>,
     },
-    /// Print a shell script that starts a VM as reims-ctl start does: it has reims-ctl ready the
+    /// Print a script that starts a VM as reims-ctl start does, a shell script, and on Windows a
+    /// command file, to save with -o NAME.cmd and run: it has reims-ctl ready the
     /// VM first, as a start does (its OpenCore image's drivers, its logs), then runs the QEMU
     /// command start runs, its output going to the VM's logs/qemu.log. Where the command start
     /// runs has changed since the script was printed, as after a change of the VM's settings,
@@ -2216,11 +2217,19 @@ fn command(
     Ok(())
 }
 
+/// The name the interface writes a VM's script under in its directory ([`start_script`]).
+pub const SCRIPT_FILE: &str = if cfg!(windows) {
+    "launch.cmd"
+} else {
+    "launch.sh"
+};
+
 /// The script `reims-ctl command` prints for `vm`, which the interface shows and writes too: it
 /// starts the VM as `reims-ctl start` does, having this reims-ctl ready it first
 /// (`__prepare-start`, [`prepare_start`]), with the QEMU command the start runs
 /// ([`runtime::invocation_for_print`]); with `headless`, as `start --headless` does
-/// ([`qemu::Invocation::start_script`]). It hands the readying what it is written from
+/// ([`qemu::Invocation::start_script`]; [`qemu::Invocation::command_file`] on a Windows host, whose
+/// shells run no other). It hands the readying what it is written from
 /// ([`runtime::script_inputs`]), which stops it where the command a start runs has changed since,
 /// and `extra_args` and `env`, the `--extra-args` and `--env` `vm` was given in memory, for the
 /// readying to give the start too.
@@ -2250,6 +2259,9 @@ pub fn start_script(
         ready.extend(["--env".to_string(), kv.clone()]);
     }
     let comment = script_comment(vm, headless);
+    if host.os == crate::host::Os::Windows {
+        return inv.command_file(&comment, &ready, &vm.dir, &vm.qemu_log());
+    }
     Ok(inv.start_script(&comment, &ready, &vm.dir, &vm.qemu_log()))
 }
 
@@ -5938,18 +5950,26 @@ mod tests {
         };
         let headless = script(true);
         assert!(
-            headless.contains("\nexport REIMS_VGPU_WINDOW=0\n"),
+            headless.contains(if cfg!(windows) {
+                "\nset \"REIMS_VGPU_WINDOW=0\"\r\n"
+            } else {
+                "\nexport REIMS_VGPU_WINDOW=0\n"
+            }),
             "{headless}"
         );
         assert!(!headless.contains("REIMS_VGPU_WINDOW=1"), "{headless}");
         assert!(
-            headless.contains("\n# Headless: no window opens;"),
+            headless.contains(" Headless: no window opens;"),
             "{headless}"
         );
         std::fs::write(dir.join(vm::CONFIG_FILE), config("")).unwrap();
         let windowed = script(false);
         assert!(
-            windowed.contains("\nunset REIMS_VGPU_WINDOW\n"),
+            windowed.contains(if cfg!(windows) {
+                "\nset \"REIMS_VGPU_WINDOW=\"\r\n"
+            } else {
+                "\nunset REIMS_VGPU_WINDOW\n"
+            }),
             "{windowed}"
         );
         assert!(!windowed.contains("REIMS_VGPU_WINDOW=0"), "{windowed}");
