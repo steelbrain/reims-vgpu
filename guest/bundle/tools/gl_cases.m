@@ -9,11 +9,11 @@
 // framebuffer of 4 samples, resolved into the one read, and those named point-* draw points. Those
 // named ortho-* draw at a depth of GL's whole clip space, -w to w, under a depth test. A
 // case with a draw of its own (the provoking-vertex, primitive-restart, polygon-mode,
-// transform-feedback and multi-draw cases) draws with it in place of the quad, and may check more
-// pixels than the centre; one whose GL lacks what it draws prints "NAME: skip (why)" and is not
-// counted. GL_CASES_RENDERER=TEXT runs the cases on the first renderer whose GL_RENDERER string
-// holds TEXT (offline renderers included), or on macOS's software renderer where TEXT is "software",
-// and -v prints the renderer each context runs on. It makes no window.
+// transform-feedback, multi-draw and validated-class cases) draws with it in place of the quad, and
+// may check more pixels than the centre; one whose GL lacks what it draws prints "NAME: skip (why)"
+// and is not counted. GL_CASES_RENDERER=TEXT runs the cases on the first renderer whose GL_RENDERER
+// string holds TEXT (offline renderers included), or on macOS's software renderer where TEXT is
+// "software", and -v prints the renderer each context runs on. It makes no window.
 // Our own code.
 #define GL_SILENCE_DEPRECATION 1
 #import <Foundation/Foundation.h>
@@ -697,6 +697,46 @@ static int drawLegacyPolygonModes(GLuint p, const char **skip) {
 #define FS41(body) "#version 410\nin vec2 uv; out vec4 o;\n" body
 // One point of 32 pixels centred at window (32, 24): the centre pixel's coordinate in it is
 // (0.516, 0.234) from the upper-left origin and (0.516, 0.766) from the lower-left.
+// A program that reads whole numbers, `k` in its vertex function and `c` in its fragment function,
+// validated while a vertex array with floats at k's place is bound, as RuneLite's GPU plugin validates
+// each program it makes: macOS's renderer makes the pipeline of the two there and then. Where it is
+// refused, the renderer goes to software, vertices and pixels both, and the quad is not drawn here.
+// The draw is with whole numbers at k's place.
+static int drawValidatedClass(GLuint p, const char **skip) {
+	const struct {
+		float p[2], f[2];
+		GLint k;
+	} v[4] = {{{-1, -1}, {1, 1}, 5}, {{1, -1}, {1, 1}, 5}, {{-1, 1}, {1, 1}, 5}, {{1, 1}, {1, 1}, 5}};
+	const GLuint k = (GLuint)glGetAttribLocation(p, "k");
+	GLuint vao[2] = {0, 0}, vbo = 0;
+	glGenVertexArrays(2, vao);
+	glGenBuffers(1, &vbo);
+	glBindBuffer(GL_ARRAY_BUFFER, vbo);
+	glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+	for (int i = 0; i < 2; i++) {
+		glBindVertexArray(vao[i]);
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof v[0], 0);
+		glEnableVertexAttribArray(k);
+		if (i == 0)
+			glVertexAttribPointer(k, 2, GL_FLOAT, GL_FALSE, sizeof v[0], (const void *)offsetof(__typeof__(v[0]), f));
+		else
+			glVertexAttribIPointer(k, 1, GL_INT, sizeof v[0], (const void *)offsetof(__typeof__(v[0]), k));
+	}
+	CGLContextObj ctx = CGLGetCurrentContext();
+	GLint before[2] = {0, 0}, after[2] = {0, 0}, valid = 0;
+	CGLGetParameter(ctx, kCGLCPGPUVertexProcessing, &before[0]);
+	CGLGetParameter(ctx, kCGLCPGPUFragmentProcessing, &before[1]);
+	glBindVertexArray(vao[0]);
+	glValidateProgram(p);
+	glGetProgramiv(p, GL_VALIDATE_STATUS, &valid);
+	CGLGetParameter(ctx, kCGLCPGPUVertexProcessing, &after[0]);
+	CGLGetParameter(ctx, kCGLCPGPUFragmentProcessing, &after[1]);
+	glBindVertexArray(vao[1]);
+	if (valid && after[0] >= before[0] && after[1] >= before[1]) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	return 1;
+}
+
 #define VSPOINT "#version 410\nin vec2 p; void main() { gl_PointSize = 32.0; gl_Position = vec4(0.0, -0.25, 0.5, 1.0); }\n"
 #define FSPOINT "#version 410\nout vec4 o; void main() { o = vec4(gl_PointCoord, 0.0, 1.0); }\n"
 // A flat colour from each vertex's.
@@ -805,6 +845,8 @@ static const Case kCases[] = {
      "#version 120\nvoid main() { gl_FragColor = gl_Color; }\n", setupTwoSide, 0, {255, 0, 0, 255}, 0},
     {"legacy-fixed-quads", NULL, NULL, setupLegacyTexture, GL_QUADS, {255, 255, 255, 255}, 0},
     {"legacy-fixed-polygon", NULL, NULL, NULL, GL_POLYGON, {255, 128, 0, 255}, 1},
+    {"validated-class", "#version 410\nin vec2 p; in int k; flat out int c; void main() { c = k; gl_Position = vec4(p, 0.5, 1.0); }\n",
+     "#version 410\nflat in int c; out vec4 o; void main() { o = vec4(float(c) / 5.0, 0.0, 0.0, 1.0); }\n", NULL, 0, RED, 0, drawValidatedClass},
     {"provoking-last", VSFLAT, FSFLAT, NULL, 0, {0, 0, 255, 255}, 0, drawProvokingTriangle},
     {"provoking-first", VSFLAT, FSFLAT, setupFirstVertex, 0, {255, 0, 0, 255}, 0, drawProvokingTriangle},
     {"provoking-strip-last", VSFLAT, FSFLAT, NULL, 0, {255, 255, 255, 255}, 0, drawProvokingStrip, 40, 40,
