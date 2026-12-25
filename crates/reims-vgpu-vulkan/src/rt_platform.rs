@@ -994,6 +994,10 @@ mod tests {
     /// teardown not ended, and keeps it among the devices the exit's quiesce finds live until the
     /// handle goes; one whose bound it does not outlive answers `Ok` once that thread's teardown
     /// ended, rt's gauges of the device at zero. The next ask after each makes a new device.
+    ///
+    /// The test ends rt's threads before the let-go, whose own quiesce then answers at once: how
+    /// long they take to end on a loaded host is not what the bound is for here. The handle that
+    /// outlives the bound goes once the let-go answered.
     #[test]
     fn on_vulkan_the_let_go_waits_for_a_teardown_on_another_thread_within_its_bound() {
         const HELD: Duration = Duration::from_secs(1);
@@ -1011,11 +1015,21 @@ mod tests {
             let device = (platform.system_default_device()).expect("an rt device on the GPU");
             let counters = device.rt().counters();
             let plain = device.rt().clone();
+            assert!(
+                plain.quiesce(Duration::from_secs(10)),
+                "rt's threads ran on past 10 s"
+            );
             drop(device);
             std::thread::scope(|scope| {
+                let (answered, answer) = std::sync::mpsc::channel::<()>();
                 let start = clock.now_mono();
                 let holder = scope.spawn(move || {
-                    std::thread::sleep(HELD);
+                    if ends {
+                        std::thread::sleep(HELD);
+                    } else {
+                        // Ends as the sender goes too, where an assertion below fails.
+                        let _ = answer.recv();
+                    }
                     drop(plain);
                 });
                 let let_go = platform.let_go_of_device(bound);
@@ -1037,6 +1051,7 @@ mod tests {
                     );
                     assert_eq!(live(), 1, "the device the let-go did not see torn down");
                 }
+                drop(answered);
                 holder.join().expect("the holder's drop");
             });
             assert_eq!(counters.gauges(), rt::Gauges::default());
