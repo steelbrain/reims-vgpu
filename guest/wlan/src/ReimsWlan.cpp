@@ -531,13 +531,15 @@ void ReimsWlan::shareGate()
 	gateShared = true;
 	IOCommandGate *gate = getCommandGate();
 	IOWorkLoop *loop = gate ? gate->getWorkLoop() : nullptr;
-	if (!loop || loop == workQueue)
-		return;
-	loop->removeEventSource(gate);
-	if (workQueue->addEventSource(gate) == kIOReturnSuccess)
-		return;
-	loop->addEventSource(gate);
-	IOLog("ReimsWlan: the network controller's gate was not moved to the Wi-Fi queue\n");
+	if (loop && loop != workQueue) {
+		loop->removeEventSource(gate);
+		if (workQueue->addEventSource(gate) != kIOReturnSuccess)
+			loop->addEventSource(gate);
+	}
+	const bool one = gate && gate->getWorkLoop() == workQueue;
+	setProperty("Gates", one ? 1 : 2, 32);
+	if (!one)
+		IOLog("ReimsWlan: the network controller's gate is not on the Wi-Fi queue\n");
 }
 
 CCLogStream *ReimsWlan::getLogger() const { return reinterpret_cast<CCLogStream *>(logStream); }
