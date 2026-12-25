@@ -2387,7 +2387,13 @@ the colour encoded by the sRGB curve first: grey 0.5 encodes to 0.7354, and 16 +
 whose BT.601 codes at the video range are 174.1, 157.4 and 90.05, and 696.4 for the 10-bit luma
 (arithmetic on these eight colours alone; the 10-bit pass rounds that luma up).
 
-What our stack does: the runtime (metal2vulkan 20f7e82bbe) stores neither twin's writes. It
+Since metal2vulkan e01468efe1 a texture of 523 is made, read as Metal reads it, and drawn into,
+blended and cleared, its store giving every code Metal stored in that runtime's conformance cases but
+a blend's; so are 520 and 525 (`ycbcr_conversion` in
+`crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs`). 527 is still unbuilt. What follows was measured
+before that.
+
+What our stack did: the runtime (metal2vulkan 20f7e82bbe) stores neither twin's writes. It
 refuses a kernel's or a fragment function's write through one at the slot's bind, and a pass
 into one at its creation, so the dispatch, the draw or the pass ends the process, naming the
 refusal; a blit into one from a buffer completes *(class 4: Metal stores them; these bytes went
