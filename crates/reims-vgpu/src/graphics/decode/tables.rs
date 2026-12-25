@@ -116,7 +116,8 @@ pub(crate) struct QueueCounts {
     /// begin takes what the answer took for it ([`super::cmdbuf::Answered`]); those never
     /// begun are let go of as its context's close takes the entry out
     /// ([`super::GraphicsDecoder::close_tables`]), else with the queue's entry. Made with room for
-    /// every buffer an answer places, as an answer allocates nothing.
+    /// every buffer an answer places and the one its queue's thread begins meanwhile, as an answer
+    /// allocates nothing.
     pub(crate) answered: Mutex<VecDeque<super::cmdbuf::Answered>>,
 }
 
@@ -136,7 +137,7 @@ impl QueueCounts {
             line: Arc::default(),
             completions: Arc::default(),
             lane,
-            answered: Mutex::new(VecDeque::with_capacity(DOORBELL_BUFFERS)),
+            answered: Mutex::new(VecDeque::with_capacity(DOORBELL_BUFFERS + 1)),
         }
     }
 

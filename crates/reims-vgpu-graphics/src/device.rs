@@ -906,6 +906,19 @@ pub trait Host: Send + Sync + 'static {
         0
     }
 
+    /// Offers the host the `COMMAND_BUFFER` `message` its queue's service thread took and is about
+    /// to hand over ([`Host::command_buffer`]), with ring 0 carried out as far as it waits for:
+    /// the host may give it its place among the queue's buffers here, ahead of the rest of its
+    /// begin, and post its `CB_SUBMITTED` where it asks for it, under
+    /// [`Host::answer_command_buffer`]'s conditions. True where the buffer has its place, given
+    /// here or as a lane offered it at the gate: the queue's claim is then let go before the
+    /// hand-over ([`QueueClaim::let_go`]), so the queue's next buffer may be answered while this
+    /// one is begun. False, with nothing done, otherwise. The default gives none.
+    fn place_command_buffer(&self, completion: &CompletionPoster, message: &[u8]) -> bool {
+        let _ = (completion, message);
+        false
+    }
+
     /// The objects the host names IOSurface `iosurface_id` by: the live textures over its plane 0,
     /// one of which a `PRESENT_SURFACE` of it shows ([`Host::present_surface`]). Asked on the
     /// control thread as it hands a present to its display's presents' lane, with the lanes' lock
@@ -3389,10 +3402,12 @@ impl std::fmt::Debug for CompleteAnswer {
 /// it hands a `COMMAND_BUFFER` to the host ([`Host::command_buffer`]). While it is held no
 /// doorbell's thread offers the host the queue's next message
 /// ([`Device::mmio_write_taking`]), so the next buffer is not answered ahead of the one handed
-/// over, which takes its place among the queue's buffers at its begin. A host that carries out
-/// more of the buffer on the service thread than its begin (its walk and its commit) lets the
-/// claim go once it is begun ([`Self::let_go`]): the queue's next buffer may then be answered
-/// as it would be with that work on another thread, at its doorbell or here.
+/// over, which takes its place among the queue's buffers at its begin. A buffer that has its
+/// place before then, answered on a doorbell's thread or placed as it was taken
+/// ([`Host::place_command_buffer`]), is handed over with the claim let go ([`Self::let_go`]), and
+/// a host that carries out more of any other on the service thread than its begin (its walk and
+/// its commit) lets it go once it is begun: the queue's next buffer may then be answered as it
+/// would be with that work on another thread, at its doorbell or here.
 pub struct QueueClaim<'a> {
     /// The device's shared state.
     shared: &'a Shared,
@@ -7032,6 +7047,11 @@ impl Shared {
                     committed,
                     taken: taken_ns,
                 });
+            }
+            // Its place among the queue's buffers first, where nothing keeps it from it: the rest
+            // of its begin holds up neither its own answer nor the next buffer's.
+            if self.host.place_command_buffer(poster, &message.bytes) {
+                claim.let_go();
             }
             self.host.command_buffer(poster, message.bytes, &mut claim);
             if timed {

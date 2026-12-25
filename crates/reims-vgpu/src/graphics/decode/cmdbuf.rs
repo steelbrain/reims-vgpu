@@ -1548,6 +1548,9 @@ pub(crate) struct Answered {
     /// Its `CB_SCHEDULED` was posted after it, no buffer begun before it on its queue owing its
     /// own; else its begin posts it where it may ([`Begun::post_at_take`]).
     scheduled: bool,
+    /// Its queue's service thread took it, and begins it now: the buffers behind it may be
+    /// answered meanwhile ([`Decoders::place_at_take`]).
+    taken: bool,
 }
 
 impl<P: Platform> Decoders<P> {
@@ -1573,6 +1576,45 @@ impl<P: Platform> Decoders<P> {
         post: impl FnMut(&[u8]) -> bool,
     ) -> bool {
         self.answer_at_doorbell(context, &[message], post, |_| {}) == Ok(1)
+    }
+
+    /// Gives the `COMMAND_BUFFER` `message`, of `context`'s, its place among its queue's buffers as
+    /// the queue's service thread takes it, before the rest of its begin, and its `CB_SUBMITTED`
+    /// where it asks for it: under [`Self::answer_at_doorbell`]'s conditions, but that it need not
+    /// ask, and that one that names a compute state that never ran is left to its begin whatever
+    /// it uses, as a buffer answered behind it reads nothing of it. The buffers behind it may then
+    /// be answered while it is begun. Whether it has its place, given here or before, by an answer
+    /// it had as it waited for ring 0.
+    pub(crate) fn place_at_take(
+        &self,
+        context: u32,
+        message: &[u8],
+        post: impl FnMut(&[u8]) -> bool,
+        want: impl FnMut(u64),
+    ) -> bool {
+        self.taken_answered(context, message)
+            || self.answer(context, &[message], true, post, want) == Ok(1)
+    }
+
+    /// Whether the `COMMAND_BUFFER` `message`, of `context`'s, which its queue's service thread
+    /// takes, has its place already ([`Answered`]): the first the queue keeps, begun next.
+    fn taken_answered(&self, context: u32, message: &[u8]) -> bool {
+        let (Some(m), Some(contexts)) = (
+            read::<RgfxCommandBuffer>(message),
+            self.0.contexts.try_lock(),
+        ) else {
+            return false;
+        };
+        let state = contexts.get(&context);
+        let taken = state.and_then(|state| {
+            state.try_with_live(m.queue_obj_id, |entry| {
+                let mut kept = entry.queue.as_ref()?.answered.try_lock()?;
+                let first = (kept.front_mut()).filter(|kept| kept.seqno == m.header.seqno)?;
+                first.taken = true;
+                Some(())
+            })
+        });
+        taken.flatten().is_some()
     }
 
     /// Answers the last of the `COMMAND_BUFFER`s `messages`, of `context`'s, at the head of their
@@ -1609,6 +1651,18 @@ impl<P: Platform> Decoders<P> {
         &self,
         context: u32,
         messages: &[&[u8]],
+        post: impl FnMut(&[u8]) -> bool,
+        want: impl FnMut(u64),
+    ) -> Result<usize, trip::Count> {
+        self.answer(context, messages, false, post, want)
+    }
+
+    /// [`Self::answer_at_doorbell`], or, `taken`, [`Self::place_at_take`] of `messages`' one.
+    fn answer(
+        &self,
+        context: u32,
+        messages: &[&[u8]],
+        taken: bool,
         mut post: impl FnMut(&[u8]) -> bool,
         mut want: impl FnMut(u64),
     ) -> Result<usize, trip::Count> {
@@ -1625,11 +1679,12 @@ impl<P: Platform> Decoders<P> {
             let ops = ops_of(message, &m).ok_or(trip::Count::AskPlain)?;
             // A stream that does not end in its ask is left to the take unread, so a buffer that
             // does not ask costs the doorbell no scan of its ops ([`ends_in_ask`]).
-            if last && !ends_in_ask(ops) {
+            let asks = last && ends_in_ask(ops);
+            if last && !asks && !taken {
                 return Err(trip::Count::AskPlain);
             }
             let glance = Glance::of(ops);
-            if last != glance.asks || context_of(m.queue_obj_id) != context {
+            if asks != glance.asks || context_of(m.queue_obj_id) != context {
                 return Err(trip::Count::AskPlain);
             }
             if glance.waits {
@@ -1671,7 +1726,7 @@ impl<P: Platform> Decoders<P> {
         // One that uses an IOSurface and names a compute state that never ran with nothing to make,
         // or is behind one that does, is left to its take, which reads whether a dispatch waits for
         // a make ([`super::prepass`], "Before the buffer is answered").
-        if read().any(|(_, glance)| glance.order.is_some())
+        if (taken || read().any(|(_, glance)| glance.order.is_some()))
             && !(read().filter(|(_, glance)| glance.computes))
                 .all(|(_, glance)| state.try_all_dispatched(states_named(glance.ops)) == Some(true))
         {
@@ -1681,16 +1736,19 @@ impl<P: Platform> Decoders<P> {
             let (ObjHandle::CommandQueue(_), Some(counts)) = (&entry.handle, &entry.queue) else {
                 return 0;
             };
-            if counts.held.load(Ordering::Acquire) != 0
-                || counts.compiles()
-                || counts.in_flight.load(Ordering::Acquire) + count > TAKE_IN_FLIGHT_MAX
-            {
-                return 0;
-            }
             let Some(mut kept) = counts.answered.try_lock() else {
                 return 0;
             };
-            if !kept.is_empty() {
+            // Kept there still: nothing, or the one before these alone, which its queue's thread
+            // begins now, not among those in flight yet.
+            let begins = kept.len();
+            if begins != 0 && (taken || begins > 1 || kept.iter().any(|kept| !kept.taken)) {
+                return 0;
+            }
+            if counts.held.load(Ordering::Acquire) != 0
+                || counts.compiles()
+                || counts.in_flight.load(Ordering::Acquire) + begins + count > TAKE_IN_FLIGHT_MAX
+            {
                 return 0;
             }
             for (i, (m, glance)) in read().enumerate() {
@@ -1714,10 +1772,10 @@ impl<P: Platform> Decoders<P> {
                 };
                 let posted = glance.asks && post(record.as_bytes());
                 // Every buffer of the queue taken before it is begun, and counted among the owed
-                // ([`Line::owes`]) where its record is still to come; one ahead of it here owes its
-                // own.
+                // ([`Line::owes`]) where its record is still to come; one ahead of it here, or
+                // begun now, may owe its own.
                 let scheduled = posted
-                    && i == 0
+                    && i + begins == 0
                     && !counts.line.owes()
                     && post(scheduled_record(m.cb_obj_id, m.header.seqno).as_bytes());
                 kept.push_back(Answered {
@@ -1730,6 +1788,7 @@ impl<P: Platform> Decoders<P> {
                     turn,
                     posted,
                     scheduled,
+                    taken,
                 });
             }
             count
@@ -11261,6 +11320,90 @@ mod tests {
         assert_eq!(answer(&dec, &[&plain(124), &asking(125, 125)]), Ok(2));
         assert!(!carry_out(&mut dec, &plain(126)));
         assert!(!let_go_of_answer(&dec), "let go of together");
+    }
+
+    /// A buffer its queue's thread takes gets its place among the queue's before the rest of its
+    /// begin, calling nothing of the platform's, and its `CB_SUBMITTED` and `CB_SCHEDULED` where it
+    /// asks, posted once. While it is begun the one behind it is answered on a doorbell's thread,
+    /// with its `CB_SUBMITTED` alone, as the first may owe its `CB_SCHEDULED`, and no other behind
+    /// that. Each begin takes its own place, so the platform sees the calls it makes for two begun
+    /// as any, in ring order. One answered before its take keeps that answer; one that would wait
+    /// at its begin is left to it, with nothing taken.
+    #[test]
+    fn a_buffer_gets_its_place_as_its_queues_thread_takes_it() {
+        const SUB: u32 = RGFX_EVT_CB_SUBMITTED;
+        const SCHED: u32 = RGFX_EVT_CB_SCHEDULED;
+        let (p, mut dec, posted) = posting(true);
+        let device = p.device();
+        create_events(&p, &mut dec, 0);
+        let plain = |cb: u64| command_buffer_message(cb, cb, &render_ops());
+        let place = |dec: &GraphicsDecoder<FakePlatform>, message: &[u8]| {
+            let posted = Arc::clone(&posted);
+            let post = move |bytes: &[u8]| {
+                posted.lock().push(record_of(bytes));
+                true
+            };
+            dec.decoders().place_at_take(0, message, post, |_| {})
+        };
+        let carry_out = |dec: &mut GraphicsDecoder<FakePlatform>, message: &[u8]| {
+            let begun = (dec.begin_taken(&device, message, Some(1), false))
+                .unwrap()
+                .unwrap();
+            let done = dec.finish_command_buffer(&device, message, begun);
+            assert_eq!(done.unwrap(), Ok(()));
+            dec.end_message();
+        };
+
+        let mark = p.call_log().mark();
+        for message in [plain(100), asking(101, 101)] {
+            carry_out(&mut dec, &message);
+        }
+        let taken = p.call_log().sels_since(mark);
+        p.world().complete_all(CompleteOn::Caller);
+        posted.lock().clear();
+
+        let messages = [plain(102), asking(103, 103)];
+        let mark = p.call_log().mark();
+        assert!(place(&dec, &messages[0]));
+        assert!(posted.lock().is_empty(), "it asks for nothing");
+        assert!(answer(&dec, &messages[1], &posted, true));
+        assert_eq!(*posted.lock(), [(SUB, 103, 103)]);
+        assert!(!answer(&dec, &asking(104, 104), &posted, true));
+        assert!(p.call_log().sels_since(mark).is_empty(), "a platform call");
+        for message in &messages {
+            assert!(place(&dec, message), "it has its place");
+            carry_out(&mut dec, message);
+        }
+        assert!(!let_go_of_answer(&dec), "the begins took the places");
+        assert_eq!(p.call_log().sels_since(mark), taken);
+        p.world().complete_all(CompleteOn::Caller);
+        let of = |cb: u64| -> Vec<u32> {
+            (posted.lock().iter())
+                .filter_map(|r| (r.1 == cb).then_some(r.0))
+                .collect()
+        };
+        assert_eq!(of(102), [SUB, SCHED, RGFX_EVT_CB_COMPLETE]);
+        assert_eq!(of(103), [SUB, SCHED, RGFX_EVT_CB_COMPLETE]);
+        let at = |cb: u64| (posted.lock().iter()).position(|r| (r.0, r.1) == (SCHED, cb));
+        assert!(at(102) < at(103), "scheduled in the queue's order");
+        posted.lock().clear();
+
+        // One that asks: answered here, before its begin, and once.
+        assert!(place(&dec, &asking(105, 105)));
+        assert_eq!(*posted.lock(), [(SUB, 105, 105), (SCHED, 105, 105)]);
+        carry_out(&mut dec, &asking(105, 105));
+        assert_eq!(posted.lock().len(), 2);
+        p.world().complete_all(CompleteOn::Caller);
+
+        // Left to the begin: a wait for an event, a held queue.
+        let mut waits = event_op(RGFX_OP_WAIT_EVENT, 7, 1);
+        waits.extend(render_ops());
+        assert!(!place(&dec, &command_buffer_message(106, 106, &waits)));
+        let held = Arc::clone(&dec.queue_counts(1).unwrap().held);
+        held.fetch_add(1, Ordering::AcqRel);
+        assert!(!place(&dec, &plain(107)), "behind a held buffer");
+        held.fetch_sub(1, Ordering::AcqRel);
+        assert!(!let_go_of_answer(&dec), "nothing taken");
     }
 
     /// A buffer that asks for its `CB_SUBMITTED` and waits for nothing gets its `CB_SCHEDULED`

@@ -5972,8 +5972,33 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// How many of `messages`, from the first, took theirs.
     fn answer_command_buffer(&self, poster: &CompletionPoster, messages: &[&[u8]]) -> usize {
         use reims_vgpu_graphics::trip::{Count, note};
+        let placed = self.answer_buffers(poster, messages, false);
+        note(match placed {
+            Ok(placed) if placed == messages.len() => Count::Answered,
+            Ok(_) => Count::AskQueue,
+            Err(why) => why,
+        });
+        placed.unwrap_or(0)
+    }
+
+    /// [`Host::place_command_buffer`]: the `COMMAND_BUFFER` `message`'s place among its queue's
+    /// buffers as the queue's service thread takes it, and its answer where it asks for one
+    /// (`decode`'s [`Decoders::place_at_take`]), under [`Self::answer_command_buffer`]'s conditions.
+    fn place_command_buffer(&self, poster: &CompletionPoster, message: &[u8]) -> bool {
+        self.answer_buffers(poster, &[message], true) == Ok(1)
+    }
+
+    /// [`Self::answer_command_buffer`], or, `taken`, [`Self::place_command_buffer`] of the one:
+    /// how many took their places, or what kept them.
+    fn answer_buffers(
+        &self,
+        poster: &CompletionPoster,
+        messages: &[&[u8]],
+        taken: bool,
+    ) -> Result<usize, reims_vgpu_graphics::trip::Count> {
+        use reims_vgpu_graphics::trip::Count;
         let Some(asker) = messages.last() else {
-            return 0;
+            return Ok(0);
         };
         // The host sees the buffers: the presents' late-show lines keep when (`present`).
         if let Some(queue) = poster.queue_obj_id() {
@@ -5982,40 +6007,30 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     .buffer_seen(queue, message_identity(message).1);
             }
         }
-        let left = |why| {
-            note(why);
-            0
-        };
         if (messages.iter()).any(|message| {
             foreign_queue(poster, message) || !self.pending.no_compile_named_by(message)
         }) {
-            return left(Count::AskCompile);
+            return Err(Count::AskCompile);
         }
         let context = sender_context(poster, asker);
         if (self.pages_buffers).try_any(std::iter::once(pages_context(context))) != Some(false) {
-            return left(Count::AskSurface);
+            return Err(Count::AskSurface);
         }
         // No reset under way: the decoder's reset lets go of what the answer keeps on the queue.
         let Some(_gate) = self.reset_gate.try_read() else {
-            return left(Count::AskCompile);
+            return Err(Count::AskCompile);
         };
         if poster.stale() {
-            return left(Count::AskCompile);
+            return Err(Count::AskCompile);
         }
-        match (self.decoders).answer_at_doorbell(
-            context,
-            messages,
-            |record| poster.try_post(record),
-            |seqno| poster.want_scheduled(seqno),
-        ) {
-            Ok(placed) => {
-                note(match placed == messages.len() {
-                    true => Count::Answered,
-                    false => Count::AskQueue,
-                });
-                placed
+        let post = |record: &[u8]| poster.try_post(record);
+        let want = |seqno| poster.want_scheduled(seqno);
+        match taken {
+            true => {
+                let placed = (self.decoders).place_at_take(context, asker, post, want);
+                Ok(usize::from(placed))
             }
-            Err(why) => left(why),
+            false => (self.decoders).answer_at_doorbell(context, messages, post, want),
         }
     }
 
@@ -7266,6 +7281,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn answer_command_buffer(&self, completion: &CompletionPoster, messages: &[&[u8]]) -> usize {
         stepped(|| self.control.answer_command_buffer(completion, messages))
+    }
+
+    fn place_command_buffer(&self, completion: &CompletionPoster, message: &[u8]) -> bool {
+        stepped(|| self.control.place_command_buffer(completion, message))
     }
 
     fn scheduled_ask(&self, completion: &CompletionPoster, message: &[u8]) {

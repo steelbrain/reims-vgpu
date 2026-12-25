@@ -4337,6 +4337,11 @@ struct Taking {
     answered: Mutex<HashMap<u64, bool>>,
     /// The command buffers that gave their places there ahead of one answered, in order.
     ahead: Mutex<Vec<u64>>,
+    /// Give command buffers their places as their queue's thread takes them
+    /// ([`Host::place_command_buffer`]).
+    places: AtomicBool,
+    /// The command buffers offered a place there, in order.
+    placed: Mutex<Vec<u64>>,
     /// While set, a `BUFFER_CREATE` or a `COMMAND_BUFFER` handed to the host waits.
     shut: AtomicBool,
     /// While set, a `BUFFER_CREATE` handed to the host waits.
@@ -4536,6 +4541,11 @@ impl Host for TakingHost {
         }
         messages.len()
     }
+    fn place_command_buffer(&self, _completion: &CompletionPoster, message: &[u8]) -> bool {
+        let (cb, _) = RgfxCommandBuffer::read_from_prefix(message).unwrap();
+        self.0.placed.lock().push(cb.cb_obj_id);
+        self.0.places.load(Ordering::SeqCst)
+    }
 }
 
 /// A `COMMAND_BUFFER` `cb_obj_id` of queue `queue`, with seqno `seqno`, that asks for its
@@ -4730,6 +4740,42 @@ fn an_answered_command_buffer_waits_for_no_later_ring_0_message() {
         "carried out while the create is held"
     );
     taking.hold_creates.store(false, Ordering::SeqCst);
+}
+
+/// A command buffer the host gives its place as its queue's thread takes it leaves the queue's
+/// claim free before it is handed over: a doorbell write for the queue's next buffer, which asks,
+/// answers that one while the first is still being begun. One the host gives none holds the claim
+/// until then, and the next waits for its take. Each is offered its place once, in ring order,
+/// ahead of its hand-over.
+#[test]
+fn a_buffer_given_its_place_at_its_take_holds_up_no_answer() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    for places in [true, false] {
+        let taking = Arc::new(Taking::default());
+        taking.takes.store(true, Ordering::SeqCst);
+        taking.places.store(places, Ordering::SeqCst);
+        let rig = taking_rig(&taking, QUEUE);
+        wait_parked(&rig);
+        taking.shut.store(true, Ordering::SeqCst);
+        let at = publish_unrung(&rig, 0, &[plain_buffer(QUEUE, 100, 1)]);
+        rig.device
+            .mmio_write(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
+        let handed = |taking: &Taking| taking.handed.lock().contains(&RGFX_CMD_COMMAND_BUFFER);
+        assert!(eventually(|| handed(&taking)), "handed over, and held");
+        publish_unrung(&rig, at, &[command_buffer(QUEUE, 101, 2)]);
+        rig.device
+            .mmio_write_taking(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
+        let answered = taking.answered.lock().clone();
+        taking.shut.store(false, Ordering::SeqCst);
+        assert_eq!(
+            answered,
+            HashMap::from_iter(places.then_some((2, true))),
+            "answered while the first is held, given its place: {places}"
+        );
+        let carried = || -> Vec<u64> { taking.carried.lock().iter().map(|c| c.0).collect() };
+        assert!(eventually(|| carried() == [100, 101]), "{:?}", carried());
+        assert_eq!(*taking.placed.lock(), [100, 101]);
+    }
 }
 
 /// A doorbell write through `mmio_write_taking` for a command buffer that asks answers it on the
