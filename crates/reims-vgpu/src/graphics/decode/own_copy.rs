@@ -2,8 +2,10 @@
 //! (docs/graphics-kext/design.md, "Managed storage").
 //!
 //! On a GPU that shares the CPU's memory a `Managed` texture lies over its CPU copy
-//! ([`super::managed`]), a linear image, which a GPU draws into slowly: on a Radeon 780M the passes
-//! into a game's two such targets took 0.6 ms of a 3.2 ms frame (measured). So one a pass draws
+//! ([`super::managed`]), a linear image in the guest's pages, which a GPU draws into more slowly
+//! than into its own: on a Radeon 780M the passes into a game's two such targets took 0.79 ms a
+//! frame in place and 0.68 ms in the GPU's own, and all its work 0.13 to 0.21 ms less of 3.6 ms,
+//! the frames as long as before, as the CPU set their length there (measured). So one a pass draws
 //! into, or a blit writes, becomes two copies, as on a GPU of its own memory: the platform's own
 //! `Managed` texture, tiled as the GPU likes it, beside the CPU copy.
 //!

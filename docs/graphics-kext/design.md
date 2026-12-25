@@ -5969,9 +5969,10 @@ a texture's a Shared buffer of the slabs where the device takes
     texture's create among them, and waits for no GPU work. With no answer the
     read goes as for two copies, which is right either way, and the next one
     asks again. The process's other CPU writes and its creates ask nothing.
-  - A texture in place is a linear image, which a GPU draws into slowly: on a
-    Radeon 780M the passes into a game's two such targets took 0.6 ms of a
-    3.2 ms frame (measured). So the host makes two copies of one in place that
+  - A texture in place is a linear image in the guest's pages, which a GPU
+    draws into more slowly than into its own: on a Radeon 780M the passes into
+    a game's two such targets took 0.79 ms a frame in place and 0.68 ms in the
+    GPU's own (measured). So the host makes two copies of one in place that
     a render pass's attachment or a blit writes, where the guest took
     `MANAGED_OWN_COPY`: at a later command buffer's
     begin it gives it an image of the GPU's own, which that buffer fills with
