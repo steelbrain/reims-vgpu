@@ -12,7 +12,7 @@
 //!   meet), until something keeps it in place ([`Pick`]): a CPU write (`TEXTURE_REPLACE_REGION`),
 //!   a view of it, and the guest's ask of its place, which comes before its first `getBytes:` and
 //!   `virtualAddress`. The guest answers `gpuResourceID` with a view's
-//!   (`-[RgfxTexture gpuResourceID]`), so no shader reaches the texture itself through an argument
+//!   (`-[RgfxTexture rgfxShaderIndex]`), so no shader reaches the texture itself through an argument
 //!   buffer, and one whose ID the app read has a view.
 //!   A guest that did not take `MANAGED_OWN_COPY` answers the texture's own ID, so none of its
 //!   textures is changed.
@@ -999,7 +999,7 @@ mod tests {
     /// A CPU write, a view and the ask of its place each keep the target in place for its life,
     /// before a pass draws into it and after, until it is changed. So does the platform's refusal
     /// of the texture of its own. One no pass can draw into, or whose hazards are not tracked, is
-    /// never changed.
+    /// never changed, and neither is one of a guest that did not take `MANAGED_OWN_COPY`.
     #[test]
     fn what_reaches_a_target_otherwise_keeps_it_in_place() {
         type Reach = fn(&mut Rig<FakePlatform>);
@@ -1034,6 +1034,12 @@ mod tests {
             }
             assert!(!r.is_own(), "usage {usage}, options {options:#x}");
         }
+        let mut r = rig();
+        r.dec.set_own_copies(false);
+        for _ in 0..3 {
+            r.run(&pass(TARGET, None));
+        }
+        assert!(!r.is_own(), "the bit untaken");
     }
 
     /// A message of ring 0's that took its view of the table before the change reaches the

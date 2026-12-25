@@ -449,6 +449,10 @@ pub(crate) struct Retired {
     pub(crate) in_flight: Option<&'static str>,
 }
 
+/// What [`Context::change`] did: where the new entry lies, the table's clock at the change, and what
+/// it replaced, to let go of.
+pub(crate) type Changed<P> = (NonNull<Entry<P>>, u64, Option<Removed<P>>);
+
 /// An entry removed from the table, owned by whoever lets it go.
 pub(crate) struct Removed<P: Platform> {
     id: u64,
@@ -892,7 +896,7 @@ impl<P: Platform> Context<P> {
         id: u64,
         pending: Vec<Pending>,
         make: impl FnOnce(&Entry<P>) -> Option<Entry<P>>,
-    ) -> Option<(NonNull<Entry<P>>, u64, Option<Removed<P>>)> {
+    ) -> Option<Changed<P>> {
         let mut t = self.tables.write();
         let (seen, new) = {
             let old = t.live.get(&id)?.entry();
