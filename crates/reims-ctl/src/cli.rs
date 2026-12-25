@@ -4207,6 +4207,7 @@ fn doctor_on(
     if let Some((ok, detail)) = crate::host::arm64_cpu_line(host) {
         line(ok, "cpu", detail);
     }
+    let mut said = None;
     for &p in Profile::supported_on(host) {
         // The default profile's QEMU is "qemu", as it was before a host ran two.
         let what = if p == profile {
@@ -4220,7 +4221,7 @@ fn doctor_on(
                 let version = match install::qemu_version(&q) {
                     Ok(version) => version,
                     Err(why) => {
-                        line(false, what, format!("{} can't start: {why:#}", q.display()));
+                        line(false, what, cant_start(&q, format!("{why:#}"), &mut said));
                         continue;
                     }
                 };
@@ -4678,6 +4679,17 @@ fn opens_window(vm: &Vm) -> bool {
     vm.config.graphics().library() && !headless
 }
 
+/// doctor's line on a QEMU, `q`, that can't start, for `why`. A host's two QEMUs lack the same
+/// libraries, so what to install is `said` with the first of them alone.
+fn cant_start(q: &Path, why: String, said: &mut Option<String>) -> String {
+    if said.as_ref() == Some(&why) {
+        return format!("{} can't start either, for the same reason", q.display());
+    }
+    let line = format!("{} can't start: {why}", q.display());
+    *said = Some(why);
+    line
+}
+
 /// doctor's line on the desktop a VM's window opens on, `session` whether this process has one:
 /// a failure only where a VM of `vms` would open a window and finds no screen (its own
 /// variables can name one). A host whose VMs run headless, or that has none yet, needs none.
@@ -5099,6 +5111,21 @@ mod tests {
         assert!(fails().contains("Run reims-ctl update"));
         std::fs::write(env.root.join("THIRD-PARTY.txt"), "").unwrap();
         assert!(fails().contains("QEMU needs a library this system doesn't have, libfdt.so.1."));
+    }
+
+    /// A host's second QEMU that lacks what the first does says so without the packages again; one
+    /// with a reason of its own names it.
+    #[test]
+    fn doctor_names_what_two_qemus_lack_once() {
+        let mut said = None;
+        let mut line = |q: &str, why: &str| cant_start(Path::new(q), why.into(), &mut said);
+        let lacks = "QEMU needs a library: sudo apt install libfdt1";
+        assert_eq!(line("/q/x86", lacks), format!("/q/x86 can't start: {lacks}"));
+        assert_eq!(
+            line("/q/arm", lacks),
+            "/q/arm can't start either, for the same reason"
+        );
+        assert_eq!(line("/q/arm", "gone"), "/q/arm can't start: gone");
     }
 
     /// `create --help`'s examples head the x86-64 guest's by the host's own system where it
