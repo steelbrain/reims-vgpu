@@ -10,8 +10,7 @@
 # update; elsewhere mkinitcpio -P, which writes its presets' initramfs, the one the other boot
 # loaders boot. A system without plymouth, or on another theme, is left as it is.
 #
-# reimsos-splash.hook runs it after pacman installs or updates the theme's files, and migration
-# 0003 after it sets the theme.
+# reimsos-splash.hook runs it after pacman installs or updates the theme's files.
 set -euo pipefail
 
 command -v plymouth-set-default-theme > /dev/null || exit 0

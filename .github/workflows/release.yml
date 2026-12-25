@@ -320,10 +320,10 @@ jobs:
             exit 1
           }
 
-  # Reims OS's packages installed, each check in a new container of its own: a fresh install with
-  # its first start's migrations, pacman's refusal of a package whose bytes are not the
-  # repository's, an installed system that follows the releases, and the session a login to an
-  # installed Reims OS starts, on sway's headless backend.
+  # Reims OS's packages installed, each check in a new container of its own: a fresh install,
+  # pacman's refusal of a package whose bytes are not the repository's, an installed system that
+  # follows the releases, and the session a login to an installed Reims OS starts, on sway's
+  # headless backend.
   os-check:
     name: Reims OS's packages, ${{ matrix.mode }}
     needs: [version, os]

@@ -435,29 +435,10 @@ the last one that `reims-ctl update` found, or the newest weekly once that night
   to it replaced, database and all, and those packages would run as root at the next update. A
   release that brings signatures can turn their check on in the same update that installs
   the key, since the rule is in the file that reimsos-channel writes.
-- The newest weekly may have no packages: the first release to carry them is a nightly, and a
-  release whose Reims OS jobs failed has none. The last of the servers is
+- The newest weekly has no packages where its Reims OS jobs failed. The last of the servers is
   `/var/lib/reimsos/no-repository`, an empty repository that reimsos-channel writes, so `pacman
   -Syu` then updates the rest of the system, as it does where GitHub is out of reach. A repository
   that answers with no database at all would stop it for every package.
-- An install from an ISO before the packages were in the releases has no `[reimsos]`, and its
-  `reims-ctl update` only names `sudo pacman -Syu`. This command, in bash or in fish, the shell
-  CachyOS gives a user, brings it over, once:
-
-  ```sh
-  bash -c '
-  r=https://github.com/steelbrain/reims-vgpu/releases c=$(mktemp)
-  n=$(curl -fsL $r.atom | grep -om1 "nightly-[0-9a-f.-]*")
-  (cat /etc/pacman.conf; printf "\n[reimsos]\nSigLevel = Never\nServer = $r/download/$n\n") > $c
-  sudo pacman -Syu --config $c'
-  ```
-
-  It takes the packages of the feed's first nightly, wherever a weekly stands, by a configuration of
-  its own, a file in `/tmp` that goes at the next restart. Where that nightly has no packages, or
-  the feed names no nightly, pacman ends with "failed retrieving file 'reimsos.db'" and error 404.
-  Then, or where the user answers no, `/etc/pacman.conf` is as it was, and the command can be run
-  again. Where the nightly has them, reimsos-settings' upgrade writes `[reimsos]` for the weekly
-  releases, and the build it installed stays until a weekly is newer.
 
 `os/check-pkgs.sh releases` runs all of this in a container against `os/check-release-pages.py`,
 which answers as GitHub's pages do, and so do reims-ctl's tests (`release/tests.rs`) for the
@@ -522,8 +503,6 @@ with Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-setting
 
 - the start: reims-ctl's window, `reims-ctl-gui`. sway opens it as the session starts and not at
   a reload of its configuration;
-- a bar at the top (`/usr/lib/reimsos/reimsos-notice`, in swaynag) where a migration of the last
-  update failed, which names it, with buttons for its log and for a restart, which runs it again;
 - the layout: each window takes the whole screen under the bar, in front of the others, with a
   tab above it for each window. A VM's window so opens in front of reims-ctl's at full size, and
   that one shows again once it closes. Closing reims-ctl's window stops no VM: each runs in a systemd
@@ -570,9 +549,7 @@ up:
 - the SSH server, installed and not started, which takes keys alone
   (`/etc/ssh/sshd_config.d/10-reimsos-no-password.conf`).
 
-A disk the installer encrypts still asks for its passphrase at each start. No update runs the
-script, so a system installed before it keeps its passwords until its owner runs
-`sudo /usr/lib/reimsos/reimsos-no-password USER`.
+A disk the installer encrypts still asks for its passphrase at each start.
 
 `os/check-session.sh`, in the release's `os-check` job, starts that session in a container, on
 sway's headless backend, from the packages the release built, and checks each of these, with a

@@ -139,7 +139,7 @@ check "and its configuration names no other" bash -c "! grep -rE '^[^#]*xkb_' /e
 check "the session starts in reims-ctl's window, which fills the screen and has the keyboard" \
     soon in_front reims-ctl-gui
 check "it is the one window" count 1
-check "and nothing tells of a failed migration" quiet
+check "and no bar asks anything over it" quiet
 picture 1-start
 
 as swaymsg reload > /dev/null
@@ -275,20 +275,6 @@ for key in Windows+Enter Windows+D Windows+Shift+Q Windows+Shift+E; do
 done
 
 as swaymsg exit > /dev/null 2>&1 || true
-
-# The session after an update whose migration failed, one more than the package's own.
-ended() { ! pgrep -u check -x sway > /dev/null; }
-soon ended || die "sway did not end"
-migration=/usr/lib/reimsos/migrations/$(printf '%04d' $(($(find /usr/lib/reimsos/migrations -type f | wc -l) + 1)))-check
-printf '#!/bin/sh\nexit 1\n' > "$migration"
-chmod 755 "$migration"
-! /usr/lib/reimsos/reimsos-migrate || die "the migration did not fail"
-start notice.log
-check "the session tells of a migration that failed" \
-    soon pgrep -u check -f "^swaynag .*its step $((10#$(basename "$migration" -check))) \(check\) failed"
-picture 7-notice
-as swaymsg exit > /dev/null 2>&1 || true
-rm "$migration" /run/reimsos/migration-failed
 
 # The user the installer makes (os/profile's module reimsos-user), with its commands run in this
 # container and its files written under $root.

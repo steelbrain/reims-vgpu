@@ -15,8 +15,7 @@ HOST = "reims-os"
 # CachyOS's groups for its users page (users.conf), and kvm, which owns /dev/udmabuf, through
 # which a VM's memory reaches the GPU without a copy. systemd's rules give that node to the kvm
 # group and to the user at the screen's seat alone, so a VM started over SSH, or once the seat
-# moved, had no access to it (migration 0002 of reimsos-settings adds the accounts of a system
-# installed before this).
+# moved, would have no access to it.
 GROUPS = ("kvm", "wheel", "rfkill", "sys", "users", "lp", "video", "network", "storage", "audio",
           "nopasswdlogin")
 HOSTS = """# Host addresses

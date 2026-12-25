@@ -2,8 +2,8 @@
 # as its dependencies. It owns no file. The installer installs it, and an update of it brings
 # every package it names to the same build.
 #
-# Its own packages, at this build's version: reimsos-settings (its files, migrations and
-# version) and reims-vgpu (reims-ctl, its QEMU and reims-util). The rest from the repositories:
+# Its own packages, at this build's version: reimsos-settings (its files and version) and
+# reims-vgpu (reims-ctl, its QEMU and reims-util). The rest from the repositories:
 # - intel-media-driver, Intel's VA-API driver: chwd's profile for Intel GPUs installs Mesa's
 #   Vulkan driver and no VA-API driver, and the reims-graphics device's video decodes on an Intel
 #   GPU run on it;

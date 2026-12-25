@@ -2,14 +2,6 @@
 # hook, owned by this package and replaced by its updates.
 #
 # It owns:
-# - /usr/lib/reimsos/reimsos-migrate, the runner of the migrations, what an update changes that
-#   a package can't express, and /usr/lib/reimsos/migrations, the migrations, NNNN-name, from
-#   0001, which changes nothing and starts the record; 0002 puts every person's account in the
-#   kvm group, as the installer does since; 0003 sets Reims OS's boot splash, as the installer
-#   does since;
-# - reimsos-migrate.service, which runs them at the start after an update, before any login,
-#   enabled by its link in /usr/lib/systemd/system/multi-user.target.wants, and the pacman hook
-#   that queues them;
 # - /usr/lib/reimsos/reimsos-channel, which has pacman take Reims OS's packages from reims-vgpu's
 #   releases, the weekly or the nightly ones: [reimsos] in /etc/pacman.conf, its servers in
 #   /etc/pacman.d/reimsos-mirrorlist, and the last of those servers, a repository of no packages
@@ -41,16 +33,14 @@
 # - /etc/sway/config.d/60-reimsos.conf, the sway session: its background, that mark, centred on
 #   black, which sway draws through swaybg (the installer installs it with the session); each
 #   window at the whole screen's size, with a tab for each; reims-ctl's window, reims-ctl-gui,
-#   which it starts with; the notice of a migration that failed, /usr/lib/reimsos/reimsos-notice;
-#   the bar, /usr/lib/reimsos/reimsos-bar with waybar.json and waybar.css, which has a button for
-#   that window and one for a terminal, and names the keys; the list of apps, in which
+#   which it starts with; the bar, /usr/lib/reimsos/reimsos-bar with waybar.json and
+#   waybar.css, which has a button for that window and one for a terminal, and names the keys;
+#   the list of apps, in which
 #   /usr/share/applications/reims-ctl-gui.desktop puts reims-ctl; and
 #   /usr/lib/reimsos/reimsos-leave, the question that logs out, restarts or shuts down, and names
 #   the VMs macOS runs in.
 # - /usr/lib/reimsos/reimsos-no-password, which sets a system up to ask for no password. The
 #   installer runs it; nothing in this package does.
-# The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
-# the package's: its install script writes it at a fresh install (reimsos-settings.install).
 #
 # os/build-pkgs.sh builds it, setting REIMSOS_PKGVER and REIMSOS_VERSION from the commit; the
 # files it installs are those beside this file.
@@ -58,10 +48,10 @@
 pkgname=reimsos-settings
 pkgver=${REIMSOS_PKGVER:?os/build-pkgs.sh sets REIMSOS_PKGVER}
 pkgrel=1
-pkgdesc="Reims OS's settings, its migrations with their runner, its version and its name"
+pkgdesc="Reims OS's settings, its version and its name"
 arch=(any)
 license=('GPL-2.0-or-later OR GPL-3.0-or-later OR LGPL-3.0-or-later')
-depends=(bash coreutils sed util-linux systemd shadow)
+depends=(bash coreutils sed systemd shadow)
 install=reimsos-settings.install
 
 package() {
@@ -69,17 +59,7 @@ package() {
     [[ ${REIMSOS_VERSION:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}$ ]] ||
         { echo "REIMSOS_VERSION is '${REIMSOS_VERSION:-}', not yyyy-mm-dd.sha7" >&2; return 1; }
 
-    install -Dm755 "$here/reimsos-migrate" "$lib/reimsos/reimsos-migrate"
-    install -dm755 "$lib/reimsos/migrations"
-    for m in "$here"/migrations/[0-9][0-9][0-9][0-9]-*; do
-        install -m755 "$m" "$lib/reimsos/migrations/"
-    done
-    install -Dm644 "$here/reimsos-migrate.service" "$lib/systemd/system/reimsos-migrate.service"
-    install -dm755 "$lib/systemd/system/multi-user.target.wants"
-    ln -s ../reimsos-migrate.service "$lib/systemd/system/multi-user.target.wants/"
-    install -Dm644 "$here/reimsos-migrate.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-migrate.hook"
     install -dm755 "$pkgdir/var/lib/reimsos"
-
     install -Dm755 "$here/reimsos-channel" "$lib/reimsos/reimsos-channel"
 
     printf '%s\n' "$REIMSOS_VERSION" > "$lib/reimsos/version"
@@ -110,7 +90,6 @@ package() {
     install -Dm755 "$here/reimsos-bar" "$lib/reimsos/reimsos-bar"
     install -m644 "$here/waybar.json" "$here/waybar.css" "$lib/reimsos/"
     install -Dm755 "$here/reimsos-no-password" "$lib/reimsos/reimsos-no-password"
-    install -Dm755 "$here/reimsos-notice" "$lib/reimsos/reimsos-notice"
     install -Dm755 "$here/reimsos-leave" "$lib/reimsos/reimsos-leave"
     install -Dm644 "$here/reims-ctl-gui.desktop" "$pkgdir/usr/share/applications/reims-ctl-gui.desktop"
     install -Dm644 "$here/sway/60-reimsos.conf" "$pkgdir/etc/sway/config.d/60-reimsos.conf"
