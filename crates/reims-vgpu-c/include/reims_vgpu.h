@@ -1156,9 +1156,10 @@ bool rvg_quiesce_for_exit(uint64_t timeout_ms);
 // a frame and the CPU time of the guest's vCPU threads, of the library's by role and of the rest
 // of the process (docs/conventions.md). For a host asked for them while its guest runs, so that a
 // log read then has them: QEMU calls it for its device's `x-write-counts` property, which
-// `reims-ctl report` sets twice, 10 s apart. It takes no handle: the counts are the process's. It
-// reads each of the process's threads' CPU time, and waits for no thread of the library's. Calls
-// back: never.
+// `reims-ctl report` sets twice, 10 s apart. The library's log thread puts the lines on stderr, in
+// their order, so they may reach it after the call returned, and the caller waits for no disk. It
+// takes no handle: the counts are the process's. It reads each of the process's threads' CPU time,
+// and waits for no thread of the library's. Calls back: never.
 void rvg_write_counts(void);
 
 // The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,

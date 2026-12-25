@@ -1209,6 +1209,85 @@ fn a_take_of_no_bytes_or_past_the_longest_is_an_invalid_argument() {
     assert_eq!(ledger.counts(), (0, 0));
 }
 
+/// A take that waits for a piece is answered while the file stderr is takes nothing: the host's
+/// word that the piece is mapped is logged, and neither the thread that logs it nor the take
+/// waits for the line's write. In a child process whose stderr is a pipe nobody reads until the
+/// child said its take is answered, and which another thread's line has filled by then, as a debug
+/// line's write that stood for 270 ms held a game's take. The lines are all there once the pipe is
+/// read
+#[test]
+fn a_take_waits_for_no_write_of_the_log() {
+    use std::io::{BufRead as _, Read as _};
+    use std::process::{Command, Stdio};
+    const CHILD: &str = "RVG_POOL_LOG_CHILD";
+    const ANSWERED: &str = "the take is answered";
+    if std::env::var_os(CHILD).is_some() {
+        reims_vgpu_vulkan::core::logging::init();
+        // Far past what a pipe holds. Its thread is not waited for: one that wrote it itself would
+        // stand until the parent reads.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a test's thread, which only logs"
+        )]
+        std::thread::spawn(|| {
+            let line = format!("{}\n", "x".repeat(4 << 20));
+            reims_vgpu_vulkan::core::logging::write_stderr(&line);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let host = Arc::new(Host::default());
+        let (pool, _, ledger) = live_pool(&host, LONG);
+        let calls = host.calls().len();
+        let rx = take(&ledger, 1, BLOCK_LEN + TAKE_ALIGN);
+        let asked = host.wait_for(calls + 1);
+        let Call::Add(at, _) = asked[calls] else {
+            panic!("{asked:?}");
+        };
+        pool.added(at).unwrap();
+        assert!(answer(&rx).is_some());
+        println!("{ANSWERED}");
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "pool::tests::a_take_waits_for_no_write_of_the_log",
+        ])
+        .args(["--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env(reims_vgpu_vulkan::core::logging::ENV_VAR, "info")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test's thread, which only reads a pipe"
+    )]
+    let reader = std::thread::spawn(move || {
+        for line in stdout.lines() {
+            let _ = tx.send(line.unwrap());
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut answered = false;
+    while !answered && let Ok(line) = rx.recv_timeout(deadline - Instant::now()) {
+        answered = line.contains(ANSWERED);
+    }
+    let mut stderr = String::new();
+    let read = child.stderr.take().unwrap().read_to_string(&mut stderr);
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    assert!(answered, "the take waited for the log");
+    assert!(status.success() && read.is_ok(), "{status:?} {read:?}");
+    let line = stderr.find("xxxx").expect("the long line");
+    let mapped = stderr
+        .rfind("mapped into the guest")
+        .expect("the piece's line");
+    assert!(line < mapped, "the lines are in their order");
+}
+
 /// Context 1's takes of one, two and one [`TAKE_ALIGN`], all in flight at once: a receiver of each
 /// one's number, offset and length, in the order they are answered.
 fn three_takes(ledger: &PoolLedger) -> std::sync::mpsc::Receiver<(usize, Option<(u64, u64)>)> {

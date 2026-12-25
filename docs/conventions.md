@@ -256,7 +256,10 @@ where core may use `unsafe` and which lints it denies.
     `RGFX:`.
 - **A line on stderr** goes through `core::logging::write_stderr`, in one
   write, which puts the line's time before it (docs/api.md, "The time on
-  each line"); a reader of the lines finds a line's words past it
+  each line"), by the log's own thread: the thread that gives the line waits
+  for no disk. A line given under a lock costs its formatting and a push, so
+  one is formatted under a hot lock only where it is short. The line a
+  process ends with goes through `write_last`. A reader of the lines finds a line's words past it
   (`core::logging::untimed`), or matches them anywhere in the line, never
   at its start. Windows' fault handler (`reims-vgpu`'s `faults`), which
   may not allocate, writes the same time into its own buffer.

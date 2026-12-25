@@ -989,13 +989,19 @@ Apple's paravirtualized device.
 ## 14. Diagnostics
 
 - **A line**: `log::error!`, `warn!`, `info!` or `debug!`, under its module's path as its target,
-  synchronously on the caller's thread. Warn is guest or host input refused and handled, error a
+  formatted on the caller's thread and, for stderr, written by the log's own
+  (`reims-vgpu.log`, `core/logging/writer.rs`): no thread waits for the file stderr is. A host's
+  hook is called on the caller's thread. Warn is guest or host input refused and handled, error a
   failure the host's operator should see, info lifecycle, and debug detail.
 - **Its arguments** are evaluated only when a logger takes the line. A value a line shows whose read
   has an effect (guest memory, which can die; a question to Metal) is read before the line,
   unconditionally and in the same order, so the process does the same with logging on or off.
 - **Where lines go** is `logging.rs`'s: the host's own `log` logger, or with `REIMS_VGPU_LOG` the
   library's, to stderr.
+- **What waits is bounded and written at the end.** Past 8 MiB waiting, debug and trace lines are
+  left out first, and one line counts them. A death, a panic of the library's, the exit and a
+  quiesce that has the host end with `_exit` write what waits before they go on, for 2 s at most.
+  A signal's death loses what waits.
 - **Once per kind.** The library's logger writes a warn or error line, and an info line that names
   a `kind`, once per kind: its call site and the class of the cause it names
   (`kind:% = error`), the later ones at debug and counted. Its count of them, and the degradation

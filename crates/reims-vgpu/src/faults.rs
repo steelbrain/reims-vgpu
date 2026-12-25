@@ -29,6 +29,9 @@
 //! faults before it. A fault a frame's handler takes (a driver's probe
 //! under `__try`) writes its lines too, so each site, a code at an address, writes them once per
 //! process ([`first_at`]). A stack overflow writes the first line alone, as little stack is left.
+//! After its lines, but for a stack overflow's, the handler waits up to a tenth of a second for the
+//! log's writer to write the lines given before the fault
+//! (`reims_vgpu_vulkan::core::logging::settle_in_a_fault`): each line's time says which came first.
 //!
 //! Each line starts with its time and a space, as every line the library writes on stderr does
 //! (`reims_vgpu_vulkan::core::logging::write_stderr`), read from the wall clock with no lock and no
@@ -58,7 +61,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, GetCurrentThreadId, GetThreadDescription,
+    GetCurrentThread, GetCurrentThreadId, GetThreadDescription, Sleep,
 };
 
 /// The exceptions that write lines, by code: those that end a process when no handler takes
@@ -193,6 +196,9 @@ unsafe extern "system" fn on_exception(pointers: *mut EXCEPTION_POINTERS) -> i32
     if code != STACK_OVERFLOW {
         // SAFETY: as above: the context lives for the call.
         write_more(code, at, tid, unsafe { &*context });
+        // The log's lines before the fault, which its writer's thread is still to write.
+        // SAFETY: no precondition.
+        reims_vgpu_vulkan::core::logging::settle_in_a_fault(|| unsafe { Sleep(1) });
     }
     EXCEPTION_CONTINUE_SEARCH
 }

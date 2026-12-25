@@ -30,6 +30,11 @@
 //! line shows that has one (a read of guest memory, a question to Metal) is read before the line,
 //! whether or not it is written.
 //!
+//! **No thread waits for the file stderr is.** A line for stderr is given to the log's writer, a
+//! thread of its own, with its time ([`writer`]): a disk that stands holds up no thread that works
+//! for the guest, and none that holds a lock. What the process's end does for the lines still
+//! waiting, and what can be lost, is there.
+//!
 //! **A warn or error line is written once per kind.** Such a line says a fallback, a refusal or a
 //! failure, whose cause may come again at every event that meets it (a guest's message, a frame,
 //! an object's release). This logger writes the first line of each kind at its level, and each
@@ -45,6 +50,8 @@
 //! and trace lines, are written as they come: a line at info is never on a path every event takes
 //! (docs/conventions.md).
 
+mod writer;
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,6 +61,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::core::sync::Mutex;
+use writer::{Room, Writer};
 
 /// The environment variable that turns the stderr logger on, and holds its filter.
 pub const ENV_VAR: &str = "REIMS_VGPU_LOG";
@@ -219,11 +227,49 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
     (yoe + era * 400 + u64::from(month <= 2), month, day)
 }
 
-/// Writes `lines`, whole lines with their newlines, one or several, on stderr, each after their
-/// time ([`LineTime::now`]) and a space ([`timed`]), in one write, so they never interleave with
-/// another thread's: how each line of the library's reaches stderr (the module docs).
+/// The process's writer of stderr.
+static STDERR: Writer = Writer::new(|bytes| {
+    let _ = std::io::stderr().write_all(bytes);
+});
+
+/// Has `lines`, whole lines with their newlines, one or several, written on stderr, each after
+/// their time ([`LineTime::now`]) and a space ([`timed`]), in one write, so they never interleave
+/// with another thread's: how each line of the library's reaches stderr (the module docs). It
+/// waits for no write ([`writer`]).
 pub fn write_stderr(lines: &str) {
-    let _ = std::io::stderr().write_all(timed(LineTime::now(), lines).as_bytes());
+    give(Room::Kept, lines);
+}
+
+/// [`write_stderr`] for the line the process ends with: it is written, and every line before it,
+/// before this returns, unless the file takes nothing for [`writer::FINISH_BOUND`].
+pub fn write_last(lines: &str) {
+    give(Room::Last, lines);
+    finish();
+}
+
+/// Waits until every line given so far is on stderr, [`writer::FINISH_BOUND`] at most and once a
+/// process at that: for the process's end ([`writer`]).
+pub fn finish() {
+    STDERR.finish();
+}
+
+/// Waits for a tenth of a second at most until every line given so far is on stderr, for a fault's
+/// handler: it takes no lock and allocates nothing. `pause` sleeps a millisecond.
+pub fn settle_in_a_fault(pause: impl Fn()) {
+    for _ in 0..100 {
+        if STDERR.unwritten() == 0 {
+            return;
+        }
+        pause();
+    }
+}
+
+fn give(room: Room, lines: &str) {
+    if STDERR.give(room, timed(LineTime::now(), lines)) {
+        // The exit waits for what is not written yet, in a process that never arms the exit gate
+        // too.
+        crate::exit_gate::arm_the_log();
+    }
 }
 
 /// `lines`, each after `time` and a space: a block of several lines, which one write puts on
@@ -517,7 +563,10 @@ impl Log for Logger {
         write_to(hook, level, record.target(), &message);
     }
 
-    fn flush(&self) {}
+    /// Waits for the lines given to stderr's writer ([`finish`]).
+    fn flush(&self) {
+        finish();
+    }
 }
 
 /// Writes `message`, a line of `level` and `target` the filter passed, to `hook`, or to stderr
@@ -525,7 +574,14 @@ impl Log for Logger {
 fn write_to(hook: Option<HookEntry>, level: Level, target: &str, message: &str) {
     match hook {
         Some((_, hook)) => hook(level, target, message),
-        None => write_stderr(&stderr_line(level, target, message)),
+        None => {
+            let room = if level >= Level::Debug {
+                Room::Detail
+            } else {
+                Room::Kept
+            };
+            give(room, &stderr_line(level, target, message));
+        }
     }
 }
 

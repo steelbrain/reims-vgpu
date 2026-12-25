@@ -853,31 +853,35 @@ fn a_quiesce_ahead_of_the_exit_with_nothing_to_stop_answers_true() {
     assert!(rvg_quiesce_for_exit(5_000));
 }
 
-/// The write of the counts takes no handle and writes the process's degradation counts on stderr
-/// before it returns, again only where they changed since, and the library's build line at each
-/// write; and the pacing line at a write from 2 to 60 s after the one before it, over the span
-/// between the two, none sooner; each line after its time: in a child, since the counts are the
-/// process's
+/// The write of the counts takes no handle and has the process's degradation counts written on
+/// stderr, again only where they changed since, and the library's build line at each write; and the
+/// pacing line at a write from 2 to 60 s after the one before it, over the span between the two,
+/// none sooner; each line after its time, and all there once the log's writer has finished: in a
+/// child, since the counts are the process's
 #[test]
-fn a_write_of_the_counts_writes_their_line_before_it_returns() {
-    use reims_vgpu_vulkan::core::logging::untimed;
+fn a_write_of_the_counts_writes_their_line() {
+    use reims_vgpu_vulkan::core::logging::{finish, untimed};
     const CODE: &str = "test-c-api-write-counts";
     const CHILD: &str = "RVG_WRITE_COUNTS_CHILD";
     if std::env::var_os(CHILD).is_some() {
         reims_vgpu_vulkan::answer::count_kind(CODE);
         rvg_write_counts();
-        eprintln!("first write returned");
+        finish();
+        eprintln!("first write finished");
         rvg_write_counts();
-        eprintln!("second write returned");
+        finish();
+        eprintln!("second write finished");
         reims_vgpu_vulkan::answer::count_kind(CODE);
         rvg_write_counts();
-        eprintln!("third write returned");
+        finish();
+        eprintln!("third write finished");
         std::thread::sleep(std::time::Duration::from_millis(2_100));
         rvg_write_counts();
-        eprintln!("fourth write returned");
+        finish();
+        eprintln!("fourth write finished");
         return;
     }
-    let test = "graphics::tests::a_write_of_the_counts_writes_their_line_before_it_returns";
+    let test = "graphics::tests::a_write_of_the_counts_writes_their_line";
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
@@ -893,14 +897,14 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
         "each line after its time: {stderr}"
     );
     let seen: Vec<&str> = (stderr.lines().map(untimed))
-        .filter(|l| l.starts_with("reims-vgpu: degradation counts:") || l.ends_with("returned"))
+        .filter(|l| l.starts_with("reims-vgpu: degradation counts:") || l.ends_with("finished"))
         .collect();
     let counted = |l: &str, n: u64| l.contains(&format!("{CODE} {n}"));
     assert!(
         matches!(
             seen[..],
-            [one, "first write returned", "second write returned", two, "third write returned",
-             "fourth write returned"]
+            [one, "first write finished", "second write finished", two, "third write finished",
+             "fourth write finished"]
                 if counted(one, 1) && counted(two, 2)
         ),
         "{stderr}"
@@ -910,12 +914,12 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
         .count();
     assert_eq!(builds, 4, "{stderr}");
     let pacing: Vec<&str> = (stderr.lines().map(untimed))
-        .filter(|l| l.starts_with("reims-vgpu: pacing") || l.ends_with("returned"))
+        .filter(|l| l.starts_with("reims-vgpu: pacing") || l.ends_with("finished"))
         .collect();
     assert!(
         matches!(
             pacing[..],
-            [.., "third write returned", line, "fourth write returned"]
+            [.., "third write finished", line, "fourth write finished"]
                 if line.starts_with("reims-vgpu: pacing over 2.")
                     && line.contains(" s: presents 0.0/s; gpu ")
                     && line.contains("; cpu vcpu 0% (no threads), ours ")

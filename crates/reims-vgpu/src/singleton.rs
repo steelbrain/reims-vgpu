@@ -102,10 +102,12 @@ pub fn install_panic_hook() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if panics_here_are_ours() {
-                reims_vgpu_vulkan::core::logging::write_stderr(&hook_message(info));
+                let line = hook_message(info);
                 if reims_vgpu_vulkan::core::raise::refusals::refuses_panics() {
+                    reims_vgpu_vulkan::core::logging::write_stderr(&line);
                     return;
                 }
+                reims_vgpu_vulkan::core::logging::write_last(&line);
                 #[allow(clippy::disallowed_methods)] // a panic's abort (6.5)
                 std::process::abort();
             }

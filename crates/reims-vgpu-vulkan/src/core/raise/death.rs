@@ -171,8 +171,9 @@ pub fn fatal_with_detail(id: impl Into<DeathId>, detail: &str) -> ! {
 pub(crate) fn die(id: DeathId, detail: Option<&str>) -> ! {
     // A death inside a refusal scope (the graphics lane's ops) refuses the op instead.
     crate::core::raise::refusals::trap(id, detail);
-    // One write after the line's time, so the line never interleaves with another thread's.
-    crate::core::logging::write_stderr(&format!("{}\n", message(&id, detail)));
+    // One write after the line's time, so the line never interleaves with another thread's, and
+    // after every line given before it.
+    crate::core::logging::write_last(&format!("{}\n", message(&id, detail)));
     // A captured death unwinds quietly; its line shows what a test that dies where it should not
     // died of.
     #[cfg(any(test, feature = "testkit"))]
