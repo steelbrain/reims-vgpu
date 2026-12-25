@@ -21,6 +21,7 @@ use super::super::super::decode::{GraphicsVideoSession, VideoEncode, VideoPlane}
 use super::super::super::video_host::{H264_TOP_LEVEL, HEVC_TOP_LEVEL, HostEncodeSession};
 use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
+use crate::graphics::video_pass::STORAGE_PRIVATE;
 
 /// Settings of a `width` by `height` stream of `profile` of `codec` at a constant QP.
 fn settings(codec: u32, profile: u32, width: u32, height: u32) -> RgfxVideoEncodeSettings {
@@ -977,7 +978,7 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
             let buffer =
                 |len, options| device.new_buffer_of_length(len, options).expect("a buffer");
             let staging = buffer(len, SHARED);
-            let cache = buffer(len, super::super::STORAGE_PRIVATE);
+            let cache = buffer(len, STORAGE_PRIVATE);
             let source = if layout.cached { &cache } else { &staging };
             let (bitstream, result) = (buffer(4 << 20, SHARED), buffer(64, SHARED));
             let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {

@@ -24,11 +24,13 @@ use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
+use crate::graphics::video_pass::STORAGE_PRIVATE;
 use crate::graphics::vt::region_layout;
 
 /// What the GPU's copies must leave as it was: the bytes past each row.

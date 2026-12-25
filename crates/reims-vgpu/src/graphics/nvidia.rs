@@ -121,7 +121,6 @@ use reims_vgpu_video::nvidia::{
 use reims_vgpu_video::paravirt::{Decoded, Encoder, EncoderConfig, LandedBy, Stream};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, ExportedMemory, SurfaceHandle};
 
 use super::av1::{GuestAv1, HOST_VIDEO_CODEC_AV1};
@@ -136,7 +135,7 @@ use super::video_host::{
     HostPicture, HostVideoSession, Landing, OutputPlane, SourcePlane, h264_entry, hevc_entry,
     once_a_device, picture_error, vp9_entry,
 };
-use super::video_pass::{Pipeline, STORAGE_PRIVATE, exportable};
+use super::video_pass::{Pipeline, exportable};
 use super::vt::surface_view;
 
 mod encode;
@@ -392,8 +391,8 @@ impl<P: Platform> NvidiaVideo<P> {
 
 /// CUDA's imports of `device`'s device caches, where it imports one: a buffer of a 4K picture's
 /// bytes made exportable, its memory exported and imported on `gpu`, once, as the video opens.
-/// The line at info says which way pictures land, with the make's and the import's times, the
-/// make's against a buffer made as any other; `None` where any step is refused.
+/// The line at info says which way pictures land, with the make's and the import's times; `None`
+/// where any step is refused.
 fn imports_caches<P: Platform>(
     device: &P::Device,
     gpu: &Arc<Gpu>,
@@ -413,10 +412,6 @@ fn imports_caches<P: Platform>(
         Err(why) => return declined(&why),
     };
     let start = runtime.now();
-    let plain = device.new_buffer_of_length(PROBE_BYTES, STORAGE_PRIVATE);
-    let plain_make = runtime.elapsed_since(start);
-    drop(plain);
-    let start = runtime.now();
     let imported = import::<P>(&buffer, gpu);
     let import_time = runtime.elapsed_since(start);
     if let Err(why) = imported {
@@ -424,10 +419,9 @@ fn imports_caches<P: Platform>(
     }
     log::info!(
         "hardware video: {NAME}: pictures land in device caches, by a copy within the GPU: an \
-         exportable cache of {} MiB made in {} µs ({} µs as any other buffer), imported in {} µs",
+         exportable cache of {} MiB made in {} µs, imported in {} µs",
         PROBE_BYTES >> 20,
         make.as_micros(),
-        plain_make.as_micros(),
         import_time.as_micros()
     );
     Some(DeviceImports::new(
