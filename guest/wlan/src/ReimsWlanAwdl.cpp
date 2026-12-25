@@ -414,7 +414,9 @@ void ReimsWlanAwdl::countSent(IOSkywalkPacket *packet, const uint8_t *frame)
 {
 	uint8_t to[6]; // the frame's first bytes
 	memcpy(to, frame, sizeof(to));
-	uint64_t scratch[16] = {}; // macOS writes there what a driver may read back
+	// macOS writes and reads there, at most 45 bytes in where that was read. The kext loads on a few
+	// builds where it was not, so this is as much as macOS's own driver gives.
+	uint64_t scratch[24] = {};
 	constexpr auto kBestEffort = static_cast<apple80211_wme_ac>(0);
 	logSkywalkTxReqPacket(reinterpret_cast<IO80211NetworkPacket *>(packet),
 	                      reinterpret_cast<PacketSkywalkScratch *>(scratch), to, kBestEffort, true);
