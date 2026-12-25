@@ -6635,6 +6635,163 @@ mod tests {
         );
     }
 
+    /// A command buffer on `queue` that runs `before` ahead of a blit encoder of `ops`, and
+    /// `after` behind it, each an op of an event.
+    fn blits_between(
+        r: &mut Rig,
+        (queue, cb_obj_id): (u64, u64),
+        before: &[(u16, Vec<u8>)],
+        ops: &[(u16, Vec<u8>)],
+        after: &[(u16, Vec<u8>)],
+    ) {
+        use reims_vgpu_graphics::ops::{
+            RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END, RgfxCommandBuffer,
+        };
+        use zerocopy::{FromBytes as _, IntoBytes as _};
+        let uses = encoder_message(cb_obj_id, true, RGFX_OP_ENCODER_BEGIN_BLIT, &[]);
+        let head = size_of::<RgfxCommandBuffer>();
+        let of = |ops: &[(u16, Vec<u8>)]| -> Vec<u8> {
+            (ops.iter())
+                .flat_map(|(tag, body)| super::super::cmdbuf::tests::op(*tag, body))
+                .collect()
+        };
+        // The stream of a blit with no op: the uses, then an encoder's begin and its end.
+        let begin = of(&[(RGFX_OP_ENCODER_BEGIN_BLIT, Vec::new())]);
+        let end = of(&[(RGFX_OP_ENCODER_END, Vec::new())]);
+        let at = uses.len() - begin.len() - end.len();
+        assert_eq!(uses[at..], [begin.clone(), end.clone()].concat());
+        let mut message = uses[..at].to_vec();
+        for part in [of(before), begin, of(ops), end, of(after)] {
+            message.extend_from_slice(&part);
+        }
+        let mut m = RgfxCommandBuffer::read_from_bytes(&message[..head]).unwrap();
+        m.queue_obj_id = queue;
+        m.op_bytes = (message.len() - head) as u64;
+        m.header.size = message.len() as u32;
+        message[..head].copy_from_slice(m.as_bytes());
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+    }
+
+    /// While a synchronize's staged copy is still to land, the guest hears neither of the shared
+    /// event its command buffer signals behind it, nor of the end of a command buffer of another
+    /// queue that waited for an event, whichever signalled it; one that waited for none is posted
+    /// at once. Once the copy has landed the value goes first, then its command buffer's
+    /// completion, then the other's (`surface_cache`'s module doc, "Synchronized surfaces").
+    #[test]
+    fn a_signal_and_a_waiter_s_completion_come_behind_a_synchronize_s_landing() {
+        use reims_vgpu_graphics::ops::{RGFX_OP_SIGNAL_EVENT, RGFX_OP_WAIT_EVENT, RgfxOpEvent};
+        use zerocopy::IntoBytes as _;
+        let mut r = shaped_staged();
+        super::super::cmdbuf::tests::create_events(&r.p, &mut r.dec, 0);
+        texture_image(&mut r, 21, 80, (32, 8));
+        source(&mut r);
+        let posted: Arc<Mutex<Vec<(&str, u64)>>> = Arc::default();
+        let sink = Arc::clone(&posted);
+        r.dec
+            .set_signal_sink(Arc::new(move |m| sink.lock().push(("signal", m.value))));
+        let sink = Arc::clone(&posted);
+        r.dec
+            .set_completion_sink(Arc::new(move |m| sink.lock().push(("end", m.cb_obj_id))));
+        let event = |tag, event_obj_id, value| {
+            let op = RgfxOpEvent {
+                event_obj_id,
+                value,
+            };
+            (tag, op.as_bytes().to_vec())
+        };
+        let signals = [
+            event(RGFX_OP_SIGNAL_EVENT, 6, 1),
+            event(RGFX_OP_SIGNAL_EVENT, 7, 9),
+        ];
+        let writes = [write_op(21, (32, 8)), sync_op(21, false)];
+        let lands_out = r.dec.caches().lands_out();
+        lands_out.hold();
+        blits_between(&mut r, (1, 0x100), &[], &writes, &signals);
+        r.p.world().complete_all(CompleteOn::Caller);
+        blits_between(&mut r, (2, 0x201), &[], &[], &[]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(*posted.lock(), [("end", 0x201)], "it waited for no event");
+        blits_between(
+            &mut r,
+            (2, 0x202),
+            &[event(RGFX_OP_WAIT_EVENT, 6, 1)],
+            &[],
+            &[],
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(*posted.lock(), [("end", 0x201)], "the copy is yet to land");
+        lands_out.release();
+        lands_out.flush();
+        assert_eq!(
+            *posted.lock(),
+            [
+                ("end", 0x201),
+                ("signal", 9),
+                ("end", 0x100),
+                ("end", 0x202)
+            ]
+        );
+    }
+
+    /// The platform may run the handlers of a command buffer that waited for another's event
+    /// before those of that one, whose staged synchronize has then not begun to land: it begins
+    /// ahead of them (`CommandBuffer::owes`), so the waiter's end is posted once the bytes are in
+    /// the pages all the same, with the other's handlers yet to run.
+    #[test]
+    fn a_waiter_completed_before_a_synchronize_s_own_handlers_waits_for_its_landing() {
+        use reims_vgpu_graphics::ops::{RGFX_OP_SIGNAL_EVENT, RGFX_OP_WAIT_EVENT, RgfxOpEvent};
+        use zerocopy::IntoBytes as _;
+        let mut r = shaped_staged();
+        super::super::cmdbuf::tests::create_events(&r.p, &mut r.dec, 0);
+        texture_image(&mut r, 21, 80, (32, 8));
+        source(&mut r);
+        let posted: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let sink = Arc::clone(&posted);
+        r.dec
+            .set_completion_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
+        let event = |tag| {
+            let op = RgfxOpEvent {
+                event_obj_id: 6,
+                value: 1,
+            };
+            (tag, op.as_bytes().to_vec())
+        };
+        let before = r.p.world().committed();
+        let writes = [write_op(21, (32, 8)), sync_op(21, false)];
+        blits_between(
+            &mut r,
+            (1, 0x100),
+            &[],
+            &writes,
+            &[event(RGFX_OP_SIGNAL_EVENT)],
+        );
+        let first: Vec<_> = (r.p.world().committed().into_iter())
+            .filter(|id| !before.contains(id))
+            .collect();
+        blits_between(&mut r, (2, 0x202), &[event(RGFX_OP_WAIT_EVENT)], &[], &[]);
+        let second: Vec<_> = (r.p.world().committed().into_iter())
+            .filter(|id| !before.contains(id) && !first.contains(id))
+            .collect();
+        let lands_out = r.dec.caches().lands_out();
+        lands_out.hold();
+        // The GPU has passed the first's end, whose handlers are held.
+        for &id in &first {
+            r.p.world().pay_owed(id);
+        }
+        for &id in &second {
+            complete_one(&r, id);
+        }
+        assert!(posted.lock().is_empty(), "the copy is yet to land");
+        lands_out.release();
+        lands_out.flush();
+        assert_eq!(*posted.lock(), [0x202]);
+        for &id in &first {
+            complete_one(&r, id);
+        }
+        lands_out.flush();
+        assert_eq!(*posted.lock(), [0x202, 0x100]);
+    }
+
     /// A command buffer whose synchronize's staged copy is still to land has left its queue's
     /// count as its completion handler ended, its `CB_COMPLETE` unposted: a save's read of the
     /// command buffers in flight ([`GraphicsDecoder::buffers_in_flight`]) answers none only once

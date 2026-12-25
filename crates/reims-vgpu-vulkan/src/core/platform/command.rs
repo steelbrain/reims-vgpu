@@ -312,6 +312,12 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// never block. Metal tells of a completion only on its completed handlers' thread, so a
     /// completed handler stands for it there.
     fn add_completion_seen_handler(&self, block: CompletedHandler);
+    /// No Metal call: `work` is owed by the command buffer to those that complete behind it. It
+    /// runs once, where the command buffer completes with no error, before its handlers, or before
+    /// that before the handlers of a command buffer of another queue that completed once the GPU
+    /// had passed this one's end, whose handlers the platform may run first. It must be short and
+    /// never block. Before the commit alone.
+    fn owes(&self, work: Box<dyn FnOnce() + Send>);
     /// sel: blitCommandEncoder — May return nil, which core never
     /// checks (the blit decoder's init); later sends to it are no-ops.
     fn blit_encoder(&self) -> Option<P::BlitEncoder>;

@@ -108,11 +108,12 @@
 //!   a write, the dirty ones and those the command buffer's walk saw written so far, into the
 //!   buffer, which takes the pages first where it lacks them, and the buffer into the pages,
 //!   through staging pieces whose bytes the CPU moves into the pages once the command buffer
-//!   completes, before its completion is posted
-//!   ([`SyncLanding`]); none where it ends in error, as the guest is told, which leaves the pages
-//!   as they were (a piece may hold another copy's bytes, "Refused copies"). So once the command
-//!   buffer has completed, a read of the pages with no lock sees the GPU's write, as on a Mac
-//!   (**measured** 2026-12-02 on the 5300M, macOS 26.7.1, job 79926: after
+//!   completes, before its completion is posted, and before a shared event's value it signals
+//!   behind its work, or the completion of a command buffer that waited for an event as the copy
+//!   landed ([`SyncLanding`], [`SyncsLanding`]); none where it ends in error, as the guest is told,
+//!   which leaves the pages as they were (a piece may hold another copy's bytes, "Refused
+//!   copies"). So once the command buffer has completed, a read of the pages with no lock sees the
+//!   GPU's write, as on a Mac (**measured** 2026-12-02 on the 5300M, macOS 26.7.1, job 79926: after
 //!   `synchronizeResource:` of a texture over an IOSurface, in a command buffer of its own or in
 //!   the encoder after the write, a read with no lock saw the write once the buffer completed; with
 //!   no synchronize it saw the old bytes until the surface's lock).
@@ -9023,6 +9024,8 @@ pub(crate) struct Caches<P: Platform> {
     /// The state's own [`SurfaceCaches::lands_out`], waited for without its lock
     /// ([`Self::landed_within`]).
     lands_out: Arc<Worker>,
+    /// The synchronizes' staged copies being landed ([`Self::syncs_landing`]).
+    syncs_landing: Arc<SyncsLanding>,
     /// The spare surfaces over Direct3D 11 textures made ahead ([`Self::set_drawn`], `exported`).
     #[cfg(windows)]
     drawn_spares: OnceLock<exported::DrawnSpares<P>>,
@@ -10167,6 +10170,7 @@ impl<P: Platform> Caches<P> {
             age_timer: OnceLock::new(),
             budget_source: OnceLock::new(),
             lands_out,
+            syncs_landing: Arc::default(),
             #[cfg(windows)]
             drawn_spares: OnceLock::new(),
         }
@@ -11155,19 +11159,25 @@ impl<P: Platform> Caches<P> {
     ) -> RaiseResult<(Failure, Option<SyncLanding>)> {
         let mut state = self.lock();
         let (failure, stagings) = state.synchronize(device, blit, block, written)?;
-        let landing = (!stagings.is_empty()).then(|| SyncLanding {
-            worker: Arc::clone(&state.lands_out),
-            block,
-            land: Box::new(move |completed| {
+        let landing = (!stagings.is_empty()).then(|| {
+            let land = move |completed| {
                 for staging in stagings {
                     match completed {
                         true => staging.done(),
                         false => staging.failed(),
                     }
                 }
-            }),
+            };
+            let worker = Arc::clone(&state.lands_out);
+            let landings = Arc::clone(&self.syncs_landing);
+            SyncLanding::new((worker, block), landings, Box::new(land))
         });
         Ok((failure, landing))
+    }
+
+    /// The synchronizes' staged copies being landed, whichever command buffer's.
+    pub(crate) fn syncs_landing(&self) -> &Arc<SyncsLanding> {
+        &self.syncs_landing
     }
 
     /// The fence an encoder that may have written a shape whose write another takes updates as it
@@ -13371,27 +13381,76 @@ fn addresses<P: Platform>(places: &[Place], pieces: &[Piece<P>]) -> Vec<(Range<u
 /// What lands the staged copies of a synchronize into the pages ([`Caches::synchronize`]): the
 /// CPU's copy of each one's pieces into its pages, and the pieces given back, once the guest's
 /// command buffer that holds the copies has completed, on the caches' own threads, in the block's
-/// turn with its other copies into the pages, before the buffer's completion is posted.
-pub(crate) struct SyncLanding {
+/// turn with its other copies into the pages, before the buffer's completion is posted. Another
+/// queue's command buffer that completed behind it may have it begin ([`Self::begin`]).
+#[derive(Clone)]
+pub(crate) struct SyncLanding(Arc<Syncing>);
+
+/// Lands copies, given whether their command buffer completed with no error.
+type Land = Box<dyn FnOnce(bool) + Send>;
+
+/// What a [`SyncLanding`] lands.
+struct Syncing {
     worker: Arc<Worker>,
+    /// Where it is kept from its begin until its copies have landed.
+    landings: Arc<SyncsLanding>,
     block: u64,
-    /// Lands the copies, given whether the command buffer completed with no error
-    /// ([`Self::then`]).
-    land: Box<dyn FnOnce(bool) + Send>,
+    /// Lands the copies ([`SyncLanding::then`]); none once it began to.
+    land: Mutex<Option<Land>>,
+    /// Over once the copies have landed.
+    landing: Arc<Landing>,
 }
 
 impl SyncLanding {
     /// `landings`, a command buffer's, as one, landed in the turn of the first one's block;
-    /// `None` for none.
+    /// `None` for none. One alone is itself, which a command buffer may owe already.
     pub(crate) fn join(landings: Vec<SyncLanding>) -> Option<SyncLanding> {
-        let first = landings.first()?;
+        if let [one] = &landings[..] {
+            return Some(one.clone());
+        }
+        let first = &landings.first()?.0;
         let (worker, block) = (Arc::clone(&first.worker), first.block);
-        let lands: Vec<_> = landings.into_iter().map(|l| l.land).collect();
-        Some(SyncLanding {
+        let all = Arc::clone(&first.landings);
+        let lands: Vec<_> = (landings.iter())
+            .filter_map(|landing| landing.0.land.lock().take())
+            .collect();
+        let land = move |completed| lands.into_iter().for_each(|land| land(completed));
+        Some(SyncLanding::new((worker, block), all, Box::new(land)))
+    }
+
+    /// What lands copies by `land`, in the turn of `block` on `worker`, kept in `landings`
+    /// meanwhile.
+    fn new(
+        (worker, block): (Arc<Worker>, u64),
+        landings: Arc<SyncsLanding>,
+        land: Land,
+    ) -> SyncLanding {
+        SyncLanding(Arc::new(Syncing {
             worker,
+            landings,
             block,
-            land: Box::new(move |completed| lands.into_iter().for_each(|land| land(completed))),
-        })
+            land: Mutex::new(Some(land)),
+            landing: Landing::new(),
+        }))
+    }
+
+    /// Has the copies land on the caches' own threads, unless they were to before: their command
+    /// buffer has completed, with no error where `completed`, or the GPU has passed its end, as
+    /// it does that of one with no error alone.
+    pub(crate) fn begin(&self, completed: bool) {
+        let syncing = &self.0;
+        let Some(land) = syncing.land.lock().take() else {
+            return;
+        };
+        let landing = Arc::clone(&syncing.landing);
+        syncing.landings.keep(&landing);
+        syncing.worker.submit_waitless(
+            syncing.block,
+            Box::new(move || {
+                land(completed);
+                landing.land();
+            }),
+        );
     }
 
     /// Lands the copies, then runs `then`, on the caches' own threads: the command buffer has
@@ -13399,14 +13458,59 @@ impl SyncLanding {
     /// none of the copies' bytes moves into the pages, which keep what they held, and their
     /// pieces are given back ([`Staging::failed`]; the module doc, "Synchronized surfaces").
     pub(crate) fn then(self, completed: bool, then: Job) {
-        let land = self.land;
-        (self.worker).submit_waitless(
-            self.block,
-            Box::new(move || {
-                land(completed);
-                then();
-            }),
-        );
+        self.begin(completed);
+        self.0.landing.then(Box::new(move |_| then()));
+    }
+}
+
+/// The synchronizes' staged copies whose bytes the host's CPU is moving into the pages
+/// ([`SyncLanding::begin`]). A command buffer of another queue that waited for one of their
+/// command buffers, by an event, may complete meanwhile, and the guest takes its completion as word
+/// that the synchronize's bytes are in the pages: so the completion of one that waited for an event
+/// is posted once those being landed as it completed have landed ([`Self::now`]).
+///
+/// Those of the command buffer it waited for are among them, whichever of the two's handlers the
+/// platform runs first: a command buffer owes the begin of its landing to those that complete
+/// behind it (the platform's `CommandBuffer::owes`), so it has begun before the other's handlers
+/// run, and none waits for a command buffer the GPU has not finished. The decoder keeps no record
+/// of which command buffer signalled the event, so it waits for all being landed, a copy's time at
+/// most; with none, as nearly always, it costs a look at an empty list.
+#[derive(Default)]
+pub(crate) struct SyncsLanding(Mutex<Vec<Arc<Landing>>>);
+
+impl SyncsLanding {
+    /// `landing` began: kept until it has landed.
+    fn keep(&self, landing: &Arc<Landing>) {
+        let mut landings = self.0.lock();
+        landings.retain(|landing| !landing.landed());
+        landings.push(Arc::clone(landing));
+    }
+
+    /// Those being landed now.
+    pub(crate) fn now(&self) -> SyncsBefore {
+        let landings = self.0.lock();
+        SyncsBefore((landings.iter().filter(|l| !l.landed())).cloned().collect())
+    }
+}
+
+/// The synchronizes' staged copies that were being landed as a command buffer completed
+/// ([`SyncsLanding::now`]).
+#[derive(Default)]
+pub(crate) struct SyncsBefore(Vec<Arc<Landing>>);
+
+impl SyncsBefore {
+    /// Whether there are none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Runs `then` once each has landed: here where they have, else on the thread that lands the
+    /// last.
+    pub(crate) fn then(mut self, then: Job) {
+        match self.0.pop() {
+            Some(landing) => landing.then(Box::new(move |_| self.then(then))),
+            None => then(),
+        }
     }
 }
 

@@ -28,6 +28,10 @@
 //! copies declared to rt at its commit (`super::copied`, "Declared to rt"). So a merge reads the
 //! GPU's bytes on whichever handler it runs.
 //!
+//! What core has a command buffer owe those behind it (`CommandBuffer::owes`), the begin of a
+//! staged copy's landing, is listed as a merge is, and runs as one does, but where its own command
+//! buffer was failed or ended in error, when it does nothing.
+//!
 //! A merge runs once, on whichever handler comes to it first, and one that comes to it as it runs
 //! waits for it. It leaves the list with its own command buffer's handlers, or, unrun, as rt refuses
 //! that one's commit ([`OwedMerges::withdraw`]): the list keeps the command buffer, which keeps its
@@ -40,8 +44,11 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::sync::Mutex;
 
-/// What writes a command buffer's copies back into their pages.
-type Merge = Box<dyn FnOnce() + Send>;
+/// What writes a command buffer's copies back into their pages, or what else it owes, given it.
+type Merge = Box<dyn FnOnce(&rt::CommandBuffer) + Send>;
+
+/// A merge listed, and the command buffer that owes it.
+type Listed = (rt::CommandBuffer, Arc<OwedMerge>);
 
 /// A device's merges owed (the module's docs).
 #[derive(Default)]
@@ -50,11 +57,11 @@ pub(super) struct OwedMerges {
     listed: AtomicUsize,
     /// The merges of the command buffers committed whose handlers have not run, in the order of
     /// their commits, each with its command buffer.
-    owed: Mutex<Vec<(rt::CommandBuffer, Arc<OwedMerge>)>>,
+    owed: Mutex<Vec<Listed>>,
     /// For the tests: what the next command buffer that owes a merge runs as its completed handler
     /// begins, before it is handed on.
     #[cfg(test)]
-    pub(super) stop: Mutex<Option<Merge>>,
+    pub(super) stop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// A merge a command buffer owes.
@@ -90,15 +97,14 @@ impl OwedMerges {
     }
 
     /// The merges listed that have not run and whose command buffers the GPU has finished, in the
-    /// order of their commits.
-    pub(super) fn due(&self) -> Vec<Arc<OwedMerge>> {
+    /// order of their commits, each with its command buffer.
+    pub(super) fn due(&self) -> Vec<Listed> {
         if self.listed.load(Ordering::SeqCst) == 0 {
             return Vec::new();
         }
         let owed = self.owed.lock().clone();
         (owed.into_iter())
             .filter(|(commands, merge)| !merge.ran.load(Ordering::SeqCst) && commands.reached_end())
-            .map(|(_, merge)| merge)
             .collect()
     }
 
@@ -115,11 +121,12 @@ impl OwedMerges {
 }
 
 impl OwedMerge {
-    /// Runs it, unless it ran: it has run as this returns.
-    pub(super) fn run(&self) {
+    /// Runs it, unless it ran, for `commands`, the command buffer that owes it: it has run as this
+    /// returns.
+    pub(super) fn run(&self, commands: &rt::CommandBuffer) {
         let mut merge = self.merge.lock();
         if let Some(merge) = merge.take() {
-            merge();
+            merge(commands);
             self.ran.store(true, Ordering::SeqCst);
         }
     }

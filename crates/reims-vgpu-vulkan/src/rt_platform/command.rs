@@ -598,7 +598,7 @@ fn hand_on(
                 crate::exit_gate::stay()
             };
             let was = RUNS_HANDED.replace(true);
-            due.iter().for_each(|merge| merge.run());
+            (due.iter()).for_each(|(commands, merge)| merge.run(commands));
             crate::core::trip::set_handler(entered, true, gpu, end);
             handlers(&made);
             crate::core::trip::set_handler(0, false, None, 0);
@@ -986,6 +986,8 @@ struct Held {
     seen: Vec<Handler>,
     /// Core's completed handlers.
     completed: Vec<Handler>,
+    /// What it owes the command buffers that complete behind it (`CommandBuffer::owes`).
+    owes: Vec<Box<dyn FnOnce() + Send>>,
     /// In a process that records, the recorder's hook of its commit, run first of the handlers
     /// that can tell the guest of its completion ([`crate::recorder::RecCommandBuffer`]).
     recorder: Option<Box<dyn FnOnce() + Send>>,
@@ -1500,7 +1502,7 @@ impl RtObj<RtCommandBuffer> {
             }
             // Before the handlers are taken: the recorder's hook joins them (`rec_on_seen`).
             crate::recorder::before_commit(&recorded_call, self);
-            let (mut submission, scheduled, mut seen, completed, recorder, signals) = {
+            let (mut submission, scheduled, mut seen, completed, owes, recorder, signals) = {
                 let mut held = self.held.lock();
                 if held.committed {
                     drop(held);
@@ -1514,6 +1516,7 @@ impl RtObj<RtCommandBuffer> {
                     take(&mut held.scheduled),
                     take(&mut held.seen),
                     take(&mut held.completed),
+                    std::mem::take(&mut held.owes),
                     held.recorder.take(),
                     std::mem::take(&mut held.signals),
                 )
@@ -1587,18 +1590,36 @@ impl RtObj<RtCommandBuffer> {
             let flights = Arc::clone(&self.failure.loss.flights);
             // Listed as owed from here where it writes the pages, so what completes behind it on
             // the GPU finds it whichever of their handlers rt begins first (`super::owed_merges`).
-            let mut listed = None;
+            let mut listed = Vec::new();
             if let Some(merge) = super::copied::merging(&copies, flights, self.resets) {
                 if merges {
-                    let owing = self.device.owed_merges().owe(&self.rt, Box::new(merge));
-                    listed = Some(Arc::clone(owing.merge()));
+                    let merge = Box::new(move |_made: &rt::CommandBuffer| merge());
+                    let owing = self.device.owed_merges().owe(&self.rt, merge);
+                    listed.push(Arc::clone(owing.merge()));
                     seen.insert(
                         0,
-                        Box::new(move |_made: &rt::CommandBuffer| owing.merge().run()),
+                        Box::new(move |made: &rt::CommandBuffer| owing.merge().run(made)),
                     );
                 } else {
                     seen.insert(0, Box::new(move |_made: &rt::CommandBuffer| merge()));
                 }
+            }
+            // What core has it owe the same way, begun by whichever completes first. One its caller
+            // failed runs on the GPU like any other, so what is behind it finds it done, as it does
+            // one that ended in error: neither makes good what it owes.
+            for work in owes {
+                let failed = self.kept.3.clone();
+                let work = move |made: &rt::CommandBuffer| {
+                    if made.error().is_none() && !failed.holds() {
+                        work();
+                    }
+                };
+                let owing = self.device.owed_merges().owe(&self.rt, Box::new(work));
+                listed.push(Arc::clone(owing.merge()));
+                seen.insert(
+                    0,
+                    Box::new(move |made: &rt::CommandBuffer| owing.merge().run(made)),
+                );
             }
             if ends {
                 // Core's handlers, after the platform's own.
@@ -1699,7 +1720,7 @@ impl RtObj<RtCommandBuffer> {
                 Ok(()) => {}
                 Err(error) => {
                     // Its handlers, which rt drops unrun with it, hold the list's entry of it.
-                    if let Some(listed) = &listed {
+                    for listed in &listed {
                         self.device.owed_merges().withdraw(listed);
                     }
                     // rt's ranges are named still, for its next commit that names each buffer.
@@ -1781,6 +1802,14 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     fn add_submission_handler(&self, block: ScheduledHandler) {
         let handler = scheduled(block);
         self.hold("addSubmissionHandler", |h| &mut h.submission, handler);
+    }
+
+    /// Listed at the commit among the merges the device's command buffers owe
+    /// (`super::owed_merges`).
+    fn owes(&self, work: Box<dyn FnOnce() + Send>) {
+        let mut held = self.held.lock();
+        debug_assert!(!held.committed, "owed before the commit");
+        held.owes.push(work);
     }
 
     /// Run first of the completed handlers, on rt's completion thread.
@@ -3043,8 +3072,9 @@ mod tests {
     /// refuses ends in error all the same: once its queue's command buffer before it has ended, not
     /// before, its signal is made, so the command buffer of another queue that waits for it runs,
     /// and its completion-seen and completed handlers run in that order with Metal's
-    /// `MTLCommandBufferErrorInternal` (1) and no GPU times, its scheduled handler never. On a
-    /// quiesced device, which takes no command buffer in its place either, its handlers run too
+    /// `MTLCommandBufferErrorInternal` (1) and no GPU times, its scheduled handler never. What it
+    /// owes (`owes`) never runs, and goes with it. On a quiesced device, which takes no command
+    /// buffer in its place either, its handlers run too
     #[test]
     fn a_refused_commit_that_ends_runs_its_handlers_on_vulkan() {
         const WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
@@ -3063,8 +3093,13 @@ mod tests {
         assert_eq!(waits.commit(), Ok(()));
 
         let (tell, told) = std::sync::mpsc::channel();
+        let owed = Arc::new(());
         let ending = || {
             let made = made(&queue);
+            let owes = Arc::clone(&owed);
+            made.owes(Box::new(move || {
+                panic!("owed by a refused commit, {}", Arc::strong_count(&owes))
+            }));
             let see = |which: &'static str| -> CompletedHandler {
                 let tell = tell.clone();
                 Box::new(move |info: CompletedInfo| {
@@ -3103,6 +3138,8 @@ mod tests {
         waits.wait_until_completed();
         assert_eq!(waits.status(), CommandBufferStatus::COMPLETED);
         drop(open);
+        drop(refused);
+        assert_eq!(Arc::strong_count(&owed), 1, "kept past its command buffer");
 
         let last = ending();
         // Whatever it answers, rt takes no commit after it.
@@ -3205,6 +3242,70 @@ mod tests {
         );
         let answered = |e: Option<NsErrorText>| e.map(|e| (e.domain, e.code));
         assert_eq!((made.status(), answered(made.error())), failed);
+    }
+
+    /// On the GPU the test holds: what a command buffer owes (`owes`) runs before the handlers of
+    /// one of another queue that waited for it by an event, though its own handlers are behind an
+    /// earlier one of their queue that stays until then, and it runs once. What one that ends in
+    /// error owes is dropped unrun with its handlers.
+    #[test]
+    fn what_a_command_buffer_owes_runs_before_one_that_waited_for_it_completes_on_vulkan() {
+        use crate::core::platform::event::EventRef;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = || device.new_command_queue().expect("a command queue");
+        let (queue, other) = (queue(), queue());
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let note = |name: &'static str| {
+            let ran = Arc::clone(&ran);
+            move || ran.lock().push(name)
+        };
+        let (begin, began) = std::sync::mpsc::channel();
+        let (go, stopped) = std::sync::mpsc::channel::<()>();
+        let (end, ended) = std::sync::mpsc::channel();
+        let stays = queue.command_buffer().expect("a command buffer");
+        stays.add_completed_handler(Box::new(move |_: CompletedInfo| {
+            let _ = begin.send(());
+            let seen = stopped.recv_timeout(std::time::Duration::from_secs(2));
+            let _ = end.send(seen.is_ok());
+        }));
+        assert_eq!(stays.commit(), Ok(()));
+        assert_eq!(began.recv(), Ok(()));
+
+        let event = device.new_event().expect("an event");
+        let first = queue.command_buffer().expect("a command buffer");
+        let (owed, own) = (note("owed"), note("own"));
+        first.owes(Box::new(owed));
+        first.add_completed_handler(Box::new(move |_: CompletedInfo| own()));
+        first.encode_signal(Some(EventRef::Event(&event)), 1);
+        assert_eq!(first.commit(), Ok(()));
+
+        let second = other.command_buffer().expect("a command buffer");
+        assert_eq!(second.encode_wait(Some(EventRef::Event(&event)), 1), Ok(()));
+        let waiter = note("waiter");
+        second.add_completed_handler(Box::new(move |_: CompletedInfo| {
+            waiter();
+            let _ = go.send(());
+        }));
+        assert_eq!(second.commit(), Ok(()));
+        second.wait_until_completed();
+        assert_eq!(ended.recv(), Ok(true), "the waiter's ran in the stop");
+        first.wait_until_completed();
+        assert_eq!(*ran.lock(), ["owed", "waiter", "own"]);
+
+        let failed = queue.command_buffer().expect("a command buffer");
+        failed.owes(Box::new(note("owed by one that failed")));
+        failed.fail_internal();
+        failed.encode_signal(Some(EventRef::Event(&event)), 2);
+        assert_eq!(failed.commit(), Ok(()));
+        let last = other.command_buffer().expect("a command buffer");
+        assert_eq!(last.encode_wait(Some(EventRef::Event(&event)), 2), Ok(()));
+        assert_eq!(last.commit(), Ok(()));
+        failed.wait_until_completed();
+        last.wait_until_completed();
+        assert_eq!(failed.status(), CommandBufferStatus::ERROR);
+        assert_eq!(*ran.lock(), ["owed", "waiter", "own"]);
     }
 
     /// On the GPU the test holds: rt's completion side runs a command buffer's scheduled and

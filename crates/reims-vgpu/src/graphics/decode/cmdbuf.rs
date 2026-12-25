@@ -237,7 +237,7 @@ use super::sequencer::Ticket;
 use super::shares::FanOut;
 use super::split::{Estimate, PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold};
 use super::surface_cache::shapes::ShapeRef;
-use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, Uses};
+use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, SyncsBefore, Uses};
 use super::surface_order::{AheadEntry, Marks, Signalled};
 use super::tables::{FOUND_A_HOLD, QueueCounts};
 use super::{
@@ -264,6 +264,21 @@ const NAMES_RECENT: usize = 8;
 /// stage and every stage before it, its render targets' writes among them.
 const RENDER_STAGE_FRAGMENT: u64 = 0x2;
 
+/// Runs `end`, which posts a command buffer's end to the guest, once its synchronizes' staged
+/// copies, `synced`, have landed, as its end with no error where `completed` says, and those that
+/// were being landed as it completed, `before`: here where there are none.
+fn posted_behind(
+    synced: Option<SyncLanding>,
+    completed: bool,
+    before: SyncsBefore,
+    end: Box<dyn FnOnce() + Send>,
+) {
+    match synced {
+        Some(synced) => synced.then(completed, Box::new(move || before.then(end))),
+        None => before.then(end),
+    }
+}
+
 /// What a command buffer's op stream does with events: the shared events it signals, whose values
 /// go to the guest as the GPU reaches them or once it finishes ([`Signals`]), the events it
 /// waits for, and the decodes of its video encoders, whose sessions' events it waits for too.
@@ -282,6 +297,21 @@ pub(super) struct EventOps {
     /// What lands its synchronizes' staged copies into surfaces' pages before its completion is
     /// posted ([`GraphicsDecoder::synchronize_surface`]).
     synced: Vec<SyncLanding>,
+}
+
+impl EventOps {
+    /// These, whose synchronizes' staged copies, where there are some, begin to land as `cb`, the
+    /// command buffer that holds them or its last part, completes, or before the handlers of one
+    /// of another queue that completed behind it
+    /// ([`super::surface_cache::SyncsLanding`]).
+    fn owed_by<P: Platform>(mut self, cb: &P::CommandBuffer) -> EventOps {
+        self.synced = Vec::from_iter(SyncLanding::join(self.synced));
+        if let [synced] = &self.synced[..] {
+            let synced = synced.clone();
+            cb.owes(Box::new(move || synced.begin(true)));
+        }
+        self
+    }
 }
 
 /// A buffer's [`Signals`], made at its first signal of a shared event and held for its completion
@@ -2939,7 +2969,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let handler = self.completed_handler(
             cb_obj_id,
             seqno,
-            events,
+            events.owed_by::<P>(&cb),
             drain,
             (false, told),
             (submitted, held.clone(), scheduled),
@@ -3460,7 +3490,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// [`GraphicsDecoder::told`]); in its turn of its queue's completion posts
     /// ([`super::completions`]), and lets `drain` (its context's) go. Where its post at its decode
     /// took its turn first ([`Self::post_at_decode`]), it posts no record; and its decode leaves
-    /// those completed ahead of their ends as it ends (`ending`).
+    /// those completed ahead of their ends as it ends (`ending`). Where the buffer's synchronizes
+    /// have staged copies to land, or it waited for an event while another's were being landed
+    /// ([`super::surface_cache::SyncsLanding`]), the values and the completion are posted once
+    /// they are in the surfaces' pages, on the thread that landed them.
     #[allow(clippy::too_many_arguments)]
     fn completed_handler(
         &self,
@@ -3479,6 +3512,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let landings = events.landings;
         let synced = SyncLanding::join(events.synced);
         let waits = events.waits;
+        let landing = (!waits.is_empty()).then(|| Arc::clone(self.surface_caches.syncs_landing()));
         let owed = (!waits.is_empty()).then(|| {
             open_wait::owed("event", move || {
                 let whose = context.map_or(String::new(), |c| format!("context {c}'s "));
@@ -3554,8 +3588,16 @@ impl<P: Platform> GraphicsDecoder<P> {
             // The shared events the buffer signalled that no notification posted, ahead of its
             // completion, so the guest has each value before the buffer's handlers run. A
             // buffer that failed may have signalled them before its fault, and a guest waiting
-            // for one would wait for good: each is posted whatever the outcome.
-            signals.finish();
+            // for one would wait for good: each is posted whatever the outcome. A guest thread that
+            // sees one may read what the buffer synchronized, or one that it waited for did: where
+            // such a copy is still to land, they go behind it.
+            let before = landing.map_or_else(SyncsBefore::default, |landing| landing.now());
+            let signals = if synced.is_none() && before.is_empty() {
+                signals.finish();
+                None
+            } else {
+                Some(signals)
+            };
             let Ending { turn, entry, after } = ending;
             // Its synchronizes' staged copies land where it completed with no error.
             let completed = info.error.is_none();
@@ -3563,8 +3605,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             // and its buffer's work is done now. What waits for its end is told once both are.
             let Some(turn) = turn.lock().take() else {
                 // Its synchronizes' staged copies land all the same.
-                if let Some(synced) = synced {
-                    synced.then(completed, Box::new(|| ()));
+                if let Some(signals) = signals {
+                    posted_behind(
+                        synced,
+                        completed,
+                        before,
+                        Box::new(move || signals.finish()),
+                    );
                 }
                 drop(entry);
                 let both = after.as_ref().map(|(both, _)| Arc::clone(both));
@@ -3636,21 +3683,17 @@ impl<P: Platform> GraphicsDecoder<P> {
                     trip::set_down(0, 0);
                 }
             });
-            // Posted once its synchronizes' staged copies are in the pages, on the caches' own
-            // threads, so a read of the pages after the completion sees them.
-            match synced {
-                Some(synced) => synced.then(
-                    completed,
-                    Box::new(move || {
-                        turn.finish(Some(post));
-                        drop(entry);
-                    }),
-                ),
-                None => {
-                    turn.finish(Some(post));
-                    drop(entry);
+            // Posted once its synchronizes' staged copies, and those it completed behind, are in
+            // the pages, on the caches' own threads, so a read of the pages after the completion
+            // sees them.
+            let end = Box::new(move || {
+                if let Some(signals) = signals {
+                    signals.finish();
                 }
-            }
+                turn.finish(Some(post));
+                drop(entry);
+            });
+            posted_behind(synced, completed, before, end);
         })
     }
 
@@ -14435,7 +14478,11 @@ pub(super) mod tests {
     }
 
     /// Creates the event 6 and the shared event 7, which starts at `initial`.
-    fn create_events(p: &FakePlatform, dec: &mut GraphicsDecoder<FakePlatform>, initial: u64) {
+    pub(in crate::graphics::decode) fn create_events(
+        p: &FakePlatform,
+        dec: &mut GraphicsDecoder<FakePlatform>,
+        initial: u64,
+    ) {
         let device = p.device();
         let event = RgfxObjectCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_EVENT_CREATE, size_of::<RgfxObjectCreate>(), 0),

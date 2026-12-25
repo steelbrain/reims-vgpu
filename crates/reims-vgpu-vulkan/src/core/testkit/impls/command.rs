@@ -143,6 +143,14 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         }
     }
 
+    /// Run where the buffer completes with no error, before its handlers, or by
+    /// [`World::pay_owed`](super::super::objects::World::pay_owed) before that.
+    fn owes(&self, work: Box<dyn FnOnce() + Send>) {
+        if let Model::CommandBuffer(m) = &mut self.state().model {
+            m.owes.push(work);
+        }
+    }
+
     /// Nil where the Vulkan platform refuses it ([`recording_refused`]).
     fn blit_encoder(&self) -> Option<<FakePlatform as Platform>::BlitEncoder> {
         let refused = recording_refused(self);
