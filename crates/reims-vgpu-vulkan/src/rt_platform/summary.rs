@@ -317,7 +317,6 @@ fn waited_for(cause: rt::UnsubmittedCause) -> &'static str {
         rt::UnsubmittedCause::EventUncommitted => "an event nothing committed signals",
         rt::UnsubmittedCause::EventHeld => "an event whose signaller waited too",
         rt::UnsubmittedCause::Uncommitted => "the commit of one enqueued before it",
-        rt::UnsubmittedCause::Handler => "other scheduled handlers",
         rt::UnsubmittedCause::Submission => "earlier submissions",
         rt::UnsubmittedCause::Memory => "memory",
         _ => "no one cause",
