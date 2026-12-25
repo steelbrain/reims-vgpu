@@ -690,3 +690,18 @@ fn the_window_turns_audio_on() {
         assert_eq!((said, tone), (format!("{name}'s audio is on"), Tone::Ok));
     }
 }
+
+/// The window's choice to show every option, changed over and over faster than a disk takes it,
+/// is kept as it was last made.
+#[test]
+fn the_last_choice_of_every_option_is_kept() {
+    let _env = Env::new("desktop-every-option");
+    assert!(!every_option());
+    for last in [true, false, true] {
+        let writes: Vec<_> = (0..20)
+            .map(|n| remember_every_option(last ^ (n % 2 == 0)))
+            .collect();
+        writes.into_iter().for_each(|w| w.join().unwrap());
+        assert_eq!(every_option(), last);
+    }
+}

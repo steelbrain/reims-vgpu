@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::{bluetooth_sharing, screen};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Condvar, Mutex};
 
@@ -1831,15 +1832,22 @@ pub fn every_option() -> bool {
 }
 
 /// Keeps whether the window shows every option, from a thread of its own, as a write to a disk
-/// can take its time; one that can't be written is not kept.
-pub fn remember_every_option(on: bool) {
+/// can take its time; one that can't be written is not kept. The threads of two choices made
+/// quickly write one after the other, each the choice as it is then, so the file ends with the
+/// last one, whichever thread ran first.
+pub fn remember_every_option(on: bool) -> std::thread::JoinHandle<()> {
+    static LAST: AtomicBool = AtomicBool::new(false);
+    static WRITING: Mutex<()> = Mutex::new(());
+    LAST.store(on, Ordering::SeqCst);
     let file = choices_file();
     std::thread::spawn(move || {
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        let on = LAST.load(Ordering::SeqCst);
         let _ = crate::record::replace(&file, format!("every_option = {on}\n").as_bytes());
-    });
+    })
 }
 
 /// Has the programs a window's program runs open no console window each: on Windows it gets a
