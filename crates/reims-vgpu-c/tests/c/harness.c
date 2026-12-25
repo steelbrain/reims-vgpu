@@ -632,6 +632,8 @@ static void check_station(void) {
     CHECK(station_wakes == 1);
     CHECK(rvg_station_next_event(s, buf, 8) == 0);
     CHECK(rvg_station_next_event(s, buf, sizeof buf) == 16);
+    rvg_station_driver(s, 1);
+    rvg_station_driver(s, UINT32_MAX);
     rvg_station_reset(s);
     rvg_station_release(s);
     rvg_station_release(NULL);
