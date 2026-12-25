@@ -26121,6 +26121,174 @@ void test_iosurface_keep()
 	rgfxIOSurfaceKeepFlush(); // nothing kept outlives the test's region
 }
 
+// The keep widens for a compositor remaking the same views, never for a scan of new layers.
+// Count the actual block asks and returns with the keep's clock stopped between sweeps.
+void test_iosurface_keep_adaptive()
+{
+	Fixture fx;
+	int calls = 0;
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x400000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	struct Source {
+		int asked = 0, released = 0;
+		int live() const { return asked - released; }
+		static RgfxRegion::PagesAnswer pages(void *c, const void *, uint64_t, uint64_t, uint32_t,
+		                                     bool, const RgfxSurfacePagesLayout *,
+		                                     uint64_t *offset, uint64_t *serial, bool *fresh,
+		                                     bool *cached)
+		{
+			Source *src = static_cast<Source *>(c);
+			*serial = ++src->asked;
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x40000 + 0x1000 * *serial;
+			*fresh = true;
+			*cached = false;
+			return RgfxRegion::kPagesGiven;
+		}
+		static void release(void *c, uint64_t) { static_cast<Source *>(c)->released++; }
+	} src;
+	region.setSurfaceSource(nullptr, &Source::release, &src);
+	region.setSurfacePagesSource(&Source::pages, 16, &src);
+	constexpr uint64_t ms = 1000000, start = 100 * ms;
+	rgfxIOSurfaceKeepFlush();
+	rgfxIOSurfaceKeepTimeForTests(start);
+	rgfxIOSurfaceKeepCountClients(true);
+	NSMutableDictionary *props = [@{
+		(id)kIOSurfaceWidth : @16,
+		(id)kIOSurfaceHeight : @16,
+		(id)kIOSurfaceBytesPerElement : @4,
+		(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('BGRA')),
+	} mutableCopy];
+	std::vector<IOSurfaceRef> surfaces;
+	for (int i = 0; i < 66; ++i) {
+		if (i == 64)
+			props[(id)kIOSurfaceAllocSize] = @(128u << 20);
+		surfaces.push_back(IOSurfaceCreate((__bridge CFDictionaryRef)props));
+		CHECK(surfaces.back() != nullptr);
+	}
+	MTLTextureDescriptor *td =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                      width:16 height:16 mipmapped:NO];
+	auto over = [&](int i) {
+		return [RgfxIOSurfaceTexture textureWithDescriptor:td
+		                                        iosurface:surfaces[i]
+		                                            plane:0
+		                                           region:&region
+		                                           device:nil
+		                                       serializer:&fx.ser];
+	};
+	auto pass = [&](int first, int end) {
+		for (int i = first; i < end; ++i) {
+			@autoreleasepool {
+				CHECK(over(i) != nil);
+			}
+			drainRing(fx.ring);
+		}
+	};
+	auto flush = [&] {
+		rgfxIOSurfaceKeepFlush();
+		drainRing(fx.ring);
+		CHECK(src.live() == 0);
+	};
+	pass(0, 9);
+	CHECK(src.asked == 9 && src.live() == 8);
+	pass(9, 64);
+	CHECK(src.asked == 64 && src.live() == 8);
+	flush();
+
+	// A texture still holds each evicted view. Neither return needed a new view.
+	@autoreleasepool {
+		RgfxIOSurfaceTexture *a = over(0), *b = over(1);
+		pass(2, 10);
+		const int before = src.asked;
+		pass(0, 2);
+		CHECK(src.asked == before && a.iosurface == surfaces[0] && b.iosurface == surfaces[1]);
+	}
+	drainRing(fx.ring);
+	CHECK(src.live() == 8);
+	flush();
+
+	// Remaking the same view twice is only one signal.
+	pass(0, 9);
+	pass(0, 1);
+	pass(9, 17);
+	pass(0, 1);
+	CHECK(src.live() == 8);
+	flush();
+
+	// Even two new views are no signal after the old textures' 50 ms.
+	pass(0, 10);
+	rgfxIOSurfaceKeepTimeForTests(start + 50 * ms);
+	pass(0, 2);
+	CHECK(src.live() == 8);
+	flush();
+	auto widen = [&] {
+		pass(0, 33);
+		CHECK(src.live() == 8);
+		pass(0, 1);
+		CHECK(src.live() == 8);
+		pass(1, 2);
+		CHECK(src.live() == 9);
+		pass(2, 33);
+		CHECK(src.live() == 33);
+	};
+	rgfxIOSurfaceKeepTimeForTests(start + 100 * ms);
+	widen();
+	const int warm = src.asked;
+	pass(0, 33);
+	CHECK(src.asked == warm);
+
+	// A deep hit at +40 ms renews for a second. Refresh all the holds later than 50 ms
+	// apart from their last textures, so their own expiry cannot explain the shrink.
+	rgfxIOSurfaceKeepTimeForTests(start + 140 * ms);
+	pass(0, 1);
+	rgfxIOSurfaceKeepTimeForTests(start + 220 * ms);
+	pass(0, 33);
+	rgfxIOSurfaceKeepTimeForTests(start + 230 * ms);
+	pass(32, 33); // shallow
+	rgfxIOSurfaceKeepSweepAt(start + 1139 * ms);
+	drainRing(fx.ring);
+	CHECK(src.live() == 33);
+	rgfxIOSurfaceKeepSweepAt(start + 1140 * ms);
+	drainRing(fx.ring);
+	CHECK(src.live() == 8);
+	flush();
+
+	rgfxIOSurfaceKeepTimeForTests(start + 1200 * ms);
+	widen();
+	pass(33, 64);
+	CHECK(src.live() == 40);
+	pass(64, 66); // two 128 MiB surfaces exhaust the byte budget even when wide
+	CHECK(src.live() == 2);
+	pass(0, 1);
+	CHECK(src.live() == 2);
+	flush(); // memory pressure
+	widen();
+	CHECK(rgfxIOSurfaceKeepReclaim());
+	drainRing(fx.ring);
+	CHECK(src.live() == 0 && !rgfxIOSurfaceKeepReclaim());
+	widen();
+	@autoreleasepool {
+		[over(0) setPurgeableState:MTLPurgeableStateVolatile];
+	}
+	drainRing(fx.ring);
+	CHECK(src.live() == 0);
+	pass(0, 9);
+	CHECK(src.live() == 8);
+	flush();
+
+	rgfxIOSurfaceKeepCountClients(false);
+	pass(0, 33);
+	pass(0, 33);
+	CHECK(src.live() == 8);
+	flush();
+	rgfxIOSurfaceKeepTimeForTests(0);
+	for (IOSurfaceRef s : surfaces)
+		CFRelease(s);
+}
+
 // A surface whose ask in place the device or the kext refuses gets a copy in its shared block,
 // counted by why, each reason by its name; where the device caches every surface in place
 // (SURFACE_CACHE_EVERY) the copy is the fallback, still made and counted.
@@ -28113,6 +28281,7 @@ int main(int argc, char **argv)
 		test_iosurface_writes_by_function();
 		test_iosurface_in_place();
 		test_iosurface_keep();
+		test_iosurface_keep_adaptive();
 		test_iosurface_in_place_fallback();
 		test_iosurface_cache_every_alignment();
 		test_iosurface_unpadded_rows_in_place();
