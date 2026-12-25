@@ -6787,7 +6787,9 @@ queue's one at a time, two queues' at once (measured on the M3 Max, an AMD 5300M
 and an Intel 630). The scheduling makes the buffer `Scheduled` and runs its
 scheduled handlers, and the completion runs its write-backs, its status, its
 completed handlers and its waiters. `waitUntilScheduled` and
-`waitUntilCompleted` return once the handlers have run, as Metal's do. A buffer
+`waitUntilCompleted` return once the handlers have run, as Metal's do. What the
+buffer kept goes after that, still before the queue's next record runs: a wait
+does not stand for the releases, on Metal's either. A buffer
 with no scheduled or completed handler and nothing to write back (every surface
 it writes in place, no copy of app memory) behind none of its queue's records
 still to run has its records run by the completion thread itself, which wakes

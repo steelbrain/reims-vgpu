@@ -453,6 +453,17 @@ Every row was the same in all 20 runs on all three:
 | a second buffer with no handler, committed while the first's completed handler blocks: its `Scheduled` and `Completed` status, `waitUntilScheduled` and `waitUntilCompleted` | all after the first's handler ends (the polling thread never read `Scheduled` in 5 runs on the 630 and 2 on the 5300M, the buffer passing it between two reads) |
 | idle GPU, tiny buffer, commit to `waitUntilCompleted`'s return, no handler / an empty completed handler (median) | AMD 0.50 / 0.50 ms, Intel 0.39 / 0.39 ms, M3 0.72 / 0.89 ms |
 
+`oracle_released DEVICE`: when a buffer lets go of the resources only it holds, against its wait, on
+the M3 Max alone (macOS 27.0.1), two rounds of 40 runs a row, medians:
+
+| resources | completed handler | runs in which some were still there as `waitUntilCompleted` returned | last one gone, from that return |
+|---|---|---|---|
+| 1 | none / one | 2 and 0 / 0 and 0 of 40 | 0.01 to 0.02 ms / 0.02 to 0.04 ms before it |
+| 2000 | none / one | 38 and 32 / 33 and 34 of 40 | 1.2 to 1.3 ms / 1.1 ms after it |
+
+The first goes after the handler, and the wait returns while the rest go: it stands for the
+handlers, not for the releases *(class 2: the Intel Mac is not measured)*.
+
 So a queue's buffers become `Scheduled` and `Completed`, run their handlers and release their
 waiters in one order, on its completion queue: a buffer's status changes before its handlers of
 the stage run, its waits return only after them, and a handler that blocks holds everything of its

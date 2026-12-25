@@ -94,6 +94,23 @@ int rgfxQueueTimings(int rounds);
 RGFX_RESOURCE_SPI
 @end
 
+// A handle whose first to go waits up to 5 s for `gQueueTestWaitReturned`, and says whether it came.
+static dispatch_semaphore_t gQueueTestWaitReturned;
+static std::atomic<int> gQueueTestGone{0};
+static std::atomic<bool> gQueueTestWentAfterTheWait{false};
+@interface QueueTestSlowToGo : QueueTestHandle
+@end
+
+@implementation QueueTestSlowToGo
+- (void)dealloc
+{
+	if (gQueueTestGone.fetch_add(1) == 0)
+		gQueueTestWentAfterTheWait.store(
+		    dispatch_semaphore_wait(gQueueTestWaitReturned,
+		                            dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+}
+@end
+
 // An object of the app's own that an encoder names as a state (none of ours), which a command
 // buffer keeps with what it encodes: it counts the class questions it is asked
 // (isKindOfClass:, which RgfxIsResource sends a class it has not found to be ours).
@@ -1093,6 +1110,66 @@ void test_buffers_without_handlers_complete_where_seen()
 		CHECK(handled.status == MTLCommandBufferStatusCompleted);
 		CHECK(behindAtHandler != MTLCommandBufferStatusCompleted);
 		CHECK(behind.status == MTLCommandBufferStatusCompleted);
+	}
+}
+
+// waitUntilCompleted returns once a buffer's completed handlers have run, not behind the release of
+// what it kept, as Metal's does (measured on the M3 Max, oracle_released): the first of its objects
+// to go here waits for the wait to have returned. They have all gone before the queue's next buffer
+// is seen complete, so an app that waits for each buffer never has two buffers' objects still to go.
+// With no handler, delivered by the thread that takes the record, and with one, on the queue's
+// completion queue.
+void test_a_wait_returns_before_what_its_buffer_kept_goes()
+{
+	constexpr int kKept = 1000;
+	for (const bool handler : {false, true}) {
+		@autoreleasepool {
+			Queue q(true);
+			Driven driven({&q});
+			gQueueTestWaitReturned = dispatch_semaphore_create(0);
+			gQueueTestGone.store(0);
+			gQueueTestWentAfterTheWait.store(false);
+			std::atomic<bool> handled{false};
+			std::atomic<bool> *handledp = &handled;
+			__block int goneAtHandler = -1;
+			id<MTLCommandBuffer> cb = nil;
+			@autoreleasepool {
+				cb = [q.queue commandBuffer];
+				NSMutableArray<id<MTLResource>> *kept = [NSMutableArray array];
+				for (int i = 0; i < kKept; i++)
+					[kept addObject:[[QueueTestSlowToGo alloc] initWithObjId:0x1000 + i
+					                                                  device:nil
+					                                              serializer:nullptr]];
+				std::vector<__unsafe_unretained id<MTLResource>> named(kKept);
+				[kept getObjects:named.data() range:NSMakeRange(0, kKept)];
+				id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+				[e useResources:named.data() count:kKept usage:MTLResourceUsageRead];
+				[e endEncoding];
+				if (handler)
+					[cb addCompletedHandler:^(id<MTLCommandBuffer> x) {
+						(void)x;
+						goneAtHandler = gQueueTestGone.load();
+						handledp->store(true);
+					}];
+				[cb commit];
+			}
+			CHECK(gQueueTestGone.load() == 0);
+			const uint64_t s0 = nextSeqno(q);
+			hostComplete(q, *driven.kext, s0, cb);
+			[cb waitUntilCompleted];
+			CHECK(handled.load() == handler);
+			CHECK(!handler || goneAtHandler == 0);
+			CHECK(cb.status == MTLCommandBufferStatusCompleted);
+			dispatch_semaphore_signal(gQueueTestWaitReturned);
+
+			id<MTLCommandBuffer> next = [q.queue commandBuffer];
+			[next commit];
+			const uint64_t s1 = nextSeqno(q);
+			hostComplete(q, *driven.kext, s1, next);
+			[next waitUntilCompleted];
+			CHECK(gQueueTestGone.load() == kKept);
+			CHECK(gQueueTestWentAfterTheWait.load());
+		}
 	}
 }
 
@@ -4074,6 +4151,7 @@ void rgfxQueueTests(const char *self)
 	test_handlers_of_queues_wait_for_each_other();
 	test_handlers_run_on_the_completion_queue();
 	test_buffers_without_handlers_complete_where_seen();
+	test_a_wait_returns_before_what_its_buffer_kept_goes();
 	test_scheduling_without_a_scheduled_handler_runs_where_seen();
 	test_one_queues_handlers_run_in_order();
 	test_slots_and_submission_do_not_wait_for_handlers();

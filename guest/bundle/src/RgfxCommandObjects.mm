@@ -3840,18 +3840,20 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	[self rgfxNoteStage:kRgfxStageCompletionHandlerEnqueue];
 	[self rgfxNoteStage:kRgfxStageCompletionHandlerExecution];
 	_completedHandlers.run(self);
-	// What it kept goes after its handlers, which may still name it, and before its waiters
-	// wake, as Metal's buffer lets its retained references go; the blocks
-	// __waitUntilCompletedAsync: was given run between the two, as Metal's do. The destroys
-	// those releases hold arm their timer once the waiters are let go (RgfxRingLaterArms).
-	RgfxRingLaterArms arms;
-	_kept.clear();
-	[self rgfxLetResidencySetsGo];
+	// Its handlers have run: the blocks __waitUntilCompletedAsync: was given run, then its waits
+	// return.
 	[self rgfxRunWaiters:&_completedWaiters done:&_completedWaitersDone];
 	if (_done != nil && !_left.exchange(true)) {
 		dispatch_group_leave(_done);
 		dispatch_group_leave(_queueCommitted);
 	}
+	// What it kept goes last, as its handlers may still name it and a wait does not stand for the
+	// releases, as Metal's does not (measured on the M3 Max, oracle_released: a buffer of 2000
+	// resources lets the last go about 1 ms after the wait returned). It goes here, before the
+	// queue's next record runs, so an app that waits for each buffer has no more than one buffer's
+	// objects still to go.
+	_kept.clear();
+	[self rgfxLetResidencySetsGo];
 }
 
 // The buffer is scheduled (its CB_SCHEDULED, or its completion where none came first), once:
