@@ -426,7 +426,7 @@ mod tests {
         whole[26 + 1532..][..6].copy_from_slice(&[0x33, 0x33, 0, 0, 0, 0xfb]);
         let to_all = &data(&apart(&whole).unwrap()[1]).packets[0];
         assert!(to_all.0.is_group());
-        for len in [0, 23, 25, 40, 1555, 1571, whole.len() - 1] {
+        for len in [0, 23, 25, 40, 1554, 1571, whole.len() - 1] {
             assert_eq!(apart(&whole[..len]), None, "{len}");
         }
         assert_eq!(apart(&frames[0]), None);
