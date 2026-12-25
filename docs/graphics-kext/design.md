@@ -1289,7 +1289,7 @@ It was built in stages, which the sections are named after:
       rate controls, which codes a frame in place of the last
       (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`, below; `rgfxHevcEncode`), the
       accelerator, once registered, attaches a plain `IOService` named
-      `IntelAccelerator` as its child (`publishHevcEncoder`,
+      `IntelAccelerator` to IOResources (`publishHevcEncoder`,
       `guest/kext/src/RgfxAccelerator.cpp`): `IOGVACodec` "Gen9", our
       `IOVARendererID` and the encoder's level. Where the host encodes Main 10
       from P010 too, `IOGVAHEVCEncode` is "2", with Main and Main 10, rated as
@@ -1297,6 +1297,18 @@ It was built in stages, which the sections are named after:
       VideoToolbox's software encoder ("Main alone", below). It carries no
       `IODVDBundleName`, which AppleGVA's own loader looks for, and no Metal
       device or framebuffer hangs off it.
+      - **It is no child of the accelerator.** VideoToolbox lists the encoder
+        once for each GPU it finds `IOGVAHEVCEncode` on or below: naming no GPU
+        for the service named `IntelAccelerator`, and naming the GPU, by its
+        registry ID, for one in a slot. The plug-in looks for an Intel GPU only
+        in a session that names none; one that names a GPU gets its AMD route,
+        which our driver does not serve. VideoToolbox goes through the GPUs in
+        the order of a dictionary keyed by registry IDs, which change at each
+        boot (**read** in macOS 26.7.2's VideoToolbox and the plug-in). With the
+        nub below the accelerator, two boots of fourteen listed the entry that
+        names the GPU first, and in those HEVC ran in software and a session
+        that required the hardware failed −12903 (**measured**, macOS 26.7.2
+        guests, Radeon 780M, 2026-12-24).
       - **Main alone.** On a host that encodes Main and no Main 10, a session
         that requires the hardware encodes on it, at 8 bits, and every other
         one stays in VideoToolbox's software, at the depth it asks for. Rated

@@ -65,7 +65,7 @@ Each offered cell says how it was shown:
 
 The x86-64 guest's two encoders reach the device by different paths in AppleGVA. H.264 takes its
 path for an AMD GPU's driver (`h264.gva`, through our bundle's video driver). HEVC takes its path
-for an Intel GPU (`hevc.gva`), on the `IntelAccelerator` child the kext publishes where the host's
+for an Intel GPU (`hevc.gva`), on the `IntelAccelerator` service the kext publishes where the host's
 HEVC encoder codes a frame in place (commit 319f54dabb; [bugs.md](bugs.md), B100 and B101). HEVC
 with alpha (AVAssetWriter's `AVVideoCodecTypeHEVCWithAlpha`) takes the HEVC path as two sessions of
 one size, the second coding the alpha plane as its luma, and the guest's driver writes the first's
