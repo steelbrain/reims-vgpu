@@ -3,10 +3,12 @@
 # test binaries into an archive (`cargo nextest archive`), then one job per card, all at once,
 # unpacks it and runs the tests on that card, compiling nothing:
 #
-#   scripts/internal/test-archive.sh --build-on NODE CARD[/NODE]... [-- NEXTEST-ARGS...]
+#   scripts/internal/test-archive.sh --build-on NODE[,NODE...] CARD[/NODE][,CARD[/NODE]...]...
+#     [-- NEXTEST-ARGS...]
 #
 # CARD is what `potluck dispatch --gpu` takes, best a vendor:device, and /NODE the machine it must
-# be in, where several have one. NEXTEST-ARGS go to `cargo nextest run` in each card's job
+# be in, where several have one. With several joined by commas, the first to have room does the
+# work: the first named is asked alone for ten seconds, then all of them. NEXTEST-ARGS go to `cargo nextest run` in each card's job
 # (`-E 'package(reims-vgpu-vulkan)'`, `--run-ignored only`). It runs from a clean checkout, at its
 # HEAD, prints each card's result and fails where the build or a card's tests did.
 #
@@ -24,12 +26,12 @@
 # crash on purpose.
 #
 # Environment: PRIORITY (the jobs' potluck priority, default 3), LANE (their `lane` label, default
-# test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 20 and 12), OUT (where the
+# test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 12 and 8), OUT (where the
 # jobs' logs go, default target/test-archive). A card's workspace stays held for an hour, with the
 # archive in it, for a run again of what failed; the script prints the command.
 #
-# In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARDS [NEXTEST-ARGS...]`,
-# where CARDS is how many jobs copy the archive.
+# In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARD/CARDS [NEXTEST-ARGS...]`,
+# the job for the CARDth of CARDS, each of which copies the archive.
 set -uo pipefail
 
 share=/lab
@@ -73,7 +75,7 @@ if [ "${1:-}" = --job ]; then
       say "built $head in $built s, $(($(wc -c < "$file") / 1048576)) MiB, copied in $((SECONDS - built)) s"
       ;;
     run)
-      cards=${1:?--job run DIR CARDS}
+      card=${1:?--job run DIR CARD/CARDS}
       shift
       SECONDS=0
       if [ ! -f "$file" ]; then # a run again in the same workspace has it
@@ -81,9 +83,9 @@ if [ "${1:-}" = --job ]; then
         [ -f "$dir/tests.tar.zst" ] || die "$dir/tests.tar.zst is gone"
         [ "$(cat "$dir/commit")" = "$head" ] || die "$dir is another commit's archive"
         cp "$dir/tests.tar.zst" "$file.part" && mv "$file.part" "$file" || die "copying the archive failed"
-        : > "$dir/taken.$(basename "$PWD")"
+        : > "$dir/taken.${card%/*}"
         taken=("$dir"/taken.*)
-        [ ${#taken[@]} -lt "$cards" ] || rm -r "$dir"
+        [ ${#taken[@]} -lt "${card#*/}" ] || rm -r "$dir"
       fi
       copied=$SECONDS
 
@@ -125,7 +127,7 @@ fi
 # ---------------------------------------------------------------------------------------------
 # Where it was started.
 usage() {
-  echo "usage: scripts/internal/test-archive.sh --build-on NODE CARD[/NODE]... [-- NEXTEST-ARGS...]" >&2
+  echo "usage: scripts/internal/test-archive.sh --build-on NODE[,NODE...] CARD[/NODE][,CARD[/NODE]...]... [-- NEXTEST-ARGS...]" >&2
   exit 2
 }
 build_on=
@@ -148,21 +150,56 @@ common=(--json --kill-on-stall --without-submodule vendor/qemu --priority "${PRI
   --label "lane=${LANE:-test-archive}")
 script=scripts/internal/test-archive.sh
 
-# job NAME DISPATCH-ARGS...: dispatches, waits, and returns the job's exit code, its log in
-# $out/NAME.log and what the dispatch said in $out/NAME.json.
-job() {
-  local name=$1 id
-  shift
-  potluck dispatch "${common[@]}" "$@" > "$out/$name.json" 2> "$out/$name.err" ||
+# send NAME PLACE DISPATCH-ARGS...: dispatches a job to PLACE (NODE, CARD/NODE or CARD), and leaves its
+# id in $id and what the dispatch said in $out/NAME.json.
+send() {
+  local name=$1 place=$2 on=(--on linux)
+  shift 2
+  case $place in *:*) on+=(--gpu "${place%%/*}") ;; esac
+  case $place in
+    */*) on+=(--on "node=${place#*/}") ;;
+    *:*) ;;
+    *) on+=(--on "node=$place") ;;
+  esac
+  potluck dispatch "${common[@]}" "${on[@]}" "$@" > "$out/$name.json" 2> "$out/$name.err" ||
     { cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
   id=$(sed -n 's/.*"job":"\([^"]*\)".*/\1/p' "$out/$name.json" | head -1)
   [ -n "$id" ] || { cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
   say "$name: job $id"
-  potluck wait "$id" > "$out/$name.log" 2>&1
+}
+
+# job NAME PLACE[,PLACE...] DISPATCH-ARGS...: has the first of the places with room do the job, waits,
+# and returns its exit code, its log in $out/NAME.log and the place in $out/NAME.place.
+job() {
+  local name=$1 places at=0 n id state ids=() began=$SECONDS
+  IFS=, read -ra places <<< "$2"
+  shift 2
+  send "$name" "${places[0]}" "$@" || return
+  ids=("$id")
+  while [ ${#places[@]} -gt 1 ]; do
+    if [ ${#ids[@]} = 1 ] && [ $((SECONDS - began)) -ge 10 ]; then
+      for ((n = 1; n < ${#places[@]}; n++)); do
+        send "$name-or-$n" "${places[n]}" "$@" || id=
+        ids+=("$id")
+      done
+    fi
+    for n in "${!ids[@]}"; do
+      [ -n "${ids[n]}" ] || continue
+      state=$(potluck why "${ids[n]}" 2> /dev/null | sed -n "s/^job ${ids[n]} //p" | head -1)
+      case $state in "" | *queued*) ;; *) at=$n; break 2 ;; esac
+    done
+    sleep 3
+  done
+  for n in "${!ids[@]}"; do
+    [ "$n" = "$at" ] || [ -z "${ids[n]}" ] || potluck cancel "${ids[n]}" > /dev/null 2>&1
+  done
+  echo "${places[at]}" > "$out/$name.place"
+  [ ${#ids[@]} = 1 ] || say "$name: ${places[at]} has room"
+  potluck wait "${ids[at]}" > "$out/$name.log" 2>&1
 }
 
 start=$(date +%s)
-job build --timeout 30m --ram "${BUILD_RAM:-20}" --cpu 16 --on "node=$build_on" --on linux -- \
+job build "$build_on" --timeout 30m --ram "${BUILD_RAM:-12}" --cpu 16 -- \
   bash -lc "exec $script --job build '$dir'"
 rc=$?
 grep '^test-archive: ' "$out/build.log"
@@ -174,11 +211,9 @@ number=0
 for card in "${cards[@]}"; do
   number=$((number + 1))
   name=$number-${card//[^A-Za-z0-9]/-}
-  on=(--on linux)
-  [ "${card#*/}" = "$card" ] || on+=(--on "node=${card#*/}")
   (
-    job "$name" --timeout 30m --ram "${TEST_RAM:-12}" --cpu 16 --hold 1h --gpu "${card%%/*}" "${on[@]}" -- \
-      bash -lc "exec $script --job run '$dir' ${#cards[@]}$args"
+    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-8}" --cpu 16 --hold 1h -- \
+      bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$args"
     echo $? > "$out/$name.rc"
   ) &
 done
@@ -189,6 +224,7 @@ for card in "${cards[@]}"; do
   number=$((number + 1))
   name=$number-${card//[^A-Za-z0-9]/-}
   rc=$(cat "$out/$name.rc")
+  card=$(cat "$out/$name.place" 2> /dev/null || echo "$card")
   summary=$(grep -a 'Summary \[' "$out/$name.log" 2> /dev/null | tail -1 | sed 's/^ *//')
   workspace=$(sed -n 's/^test-archive: run .*, workspace //p' "$out/$name.log" 2> /dev/null | head -1)
   if [ "$rc" = 0 ]; then
@@ -197,7 +233,7 @@ for card in "${cards[@]}"; do
     failed=1
     [ -n "$summary" ] || summary="no tests ran: $(grep -a '^test-archive: ' "$out/$name.log" 2> /dev/null | tail -1)"
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
-    [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-12} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1 -E 'test(=NAME)'\""
+    [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-8} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"
 done

@@ -26,6 +26,8 @@ and moves origin's development and master to it.
                 LAND_TIP set, dispatches its own potluck job and passes with exit 0
   --no-boot WHY the plan asks for a boot and the change cannot alter what a guest sees: say why
   --fixes-ci    this landing mends the red run on master, which otherwise stops a push
+  --card KIND=ID/NODE
+                the tests on the GPUs of KIND run on that card alone, for a change that is about it
   --after TIP   stack on TIP, the tip of a landing still under way, and check now: the push waits until
                 origin has TIP. Where that landing ends red, stop this one
   --again LEG   run LEG again though its job at this tip ended
@@ -37,7 +39,7 @@ Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 not
 4 landed, and the Windows host's tests are red.
 
 Machines: git's configuration names those that a leg of each kind (mac, linux, amd, nvidia, intel)
-may take, one value each, and a landing takes the first with room:
+may take, one value each, in the order to try them, and a landing takes the first with room:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
 Without any, a leg on the Mac or without a GPU goes to any such machine, and the Linux GPUs' tests
@@ -326,14 +328,21 @@ def driver(repo):
     return ["--carry", named, "--env", f"MAC_DRIVER={name}@{commit}"]
 
 
-def archive_line(leg, repo):
-    """(the call of test-archive.sh for LEG, the kinds that no machine is named for)."""
-    line, missing = ["scripts/internal/test-archive.sh", "--build-on"], []
-    line.append(dict(w.split("=", 1) for w in place("linux", 20, repo)[0] if "=" in w).get("node", "NODE"))
+def archive_line(leg, repo, cards=()):
+    """(the call of test-archive.sh for LEG, the kinds that no machine is named for). It is given every machine
+    of a kind, but where CARDS (--card) names one, that with room now first."""
+    def machines(kind, ram, form):
+        choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
+        first = place(kind, ram, repo)[0]
+        named = [dict(w.split("=", 1) for w in c if "=" in w) for c in sorted(choices, key=lambda c: c != first)]
+        return ",".join(form.format(**c) for c in named if "node" in c and ("gpu" in c or "gpu" not in form))
+
+    line, missing = ["scripts/internal/test-archive.sh", "--build-on", machines("linux", 12, "{node}") or "NODE"], []
+    named = dict(c.split("=", 1) for c in cards)
     for kind in leg.kinds:
-        card = dict(w.split("=", 1) for w in place(kind, 12, repo)[0] if "=" in w)
-        if "node" in card and "gpu" in card:
-            line.append(f"{card['gpu']}/{card['node']}")
+        card = named.get(kind) or machines(kind, 8, "{gpu}/{node}")
+        if card:
+            line.append(card)
         else:
             missing.append(kind)
     return line + (["--", *leg.arguments] if leg.arguments else []), missing
@@ -445,7 +454,7 @@ class Landing:
 
     def archive(self, name, leg):
         """(exit code, log) of one of test-archive.sh's legs."""
-        line, missing = archive_line(leg, self.repo)
+        line, missing = archive_line(leg, self.repo, self.options.card)
         for kind in missing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
@@ -460,7 +469,7 @@ class Landing:
             workspace = re.search(r"^test-archive: run .*, workspace (\S+)$", Path(at).read_text(errors="replace"), re.M)
             passed.append(bool(workspace) and self.alone(
                 name, Leg("linux", []), [f"node={node}", f"gpu={gpu}"], workspace.group(1), Path(at),
-                lambda tests: f"scripts/internal/test-archive.sh --job run - 1{ignored} -E {shlex.quote(tests)}"))
+                lambda tests: f"scripts/internal/test-archive.sh --job run - 1/1{ignored} -E {shlex.quote(tests)}"))
         return (0 if passed and all(passed) else code), log
 
     def here(self, name, command):
@@ -720,7 +729,7 @@ def main():
     p.add_argument("branches", nargs="*")
     for flag in ("--push", "--fixes-ci", "--dry-run"):
         p.add_argument(flag, action="store_true")
-    for flag in ("--boot", "--again"):
+    for flag in ("--boot", "--again", "--card"):
         p.add_argument(flag, action="append", default=[])
     p.add_argument("--no-boot")
     p.add_argument("--after")
