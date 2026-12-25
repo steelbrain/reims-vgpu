@@ -625,7 +625,9 @@ messages an adapter's firmware causes.
   an AirDrop transfer each way, and 14.8.10, whose kernel is 14.8.9's, through the same but for
   AirDrop, by which it only received, all of these on made-up networks and with no real radio; and
   arm64 macOS 26.6.2 through a login, joins, Wi-Fi off and on, and a restart, and 14.6.1 through a
-  login, joins, and Wi-Fi off and on, on made-up networks too. On another one, Graft refuses it by
+  login, joins, and Wi-Fi off and on, on made-up networks too. One that lies between two of those is
+  listed without a run where its Wi-Fi is the same as theirs in all that the kext uses: macOS 15.8,
+  15.8.1, 15.8.3, 15.8.4, 26.7.3 and 26.7.4. On another one, Graft refuses it by
   name where a class has another size or slot count, or its unanswered requests are in another order
   than in Apple's own Wi-Fi driver, whose classes `src/graft.json` names as siblings. Where all of
   that is the same the kext refuses by itself, as neither can tell that a request's data is laid out
@@ -644,13 +646,16 @@ messages an adapter's firmware causes.
   registry, as `ReimsWlanTypes`. The kext starts none the more: no type's record says what a
   request's block means, and most of those blocks have no record or one with their size alone.
 - **What a new build of Apple's has changed so far** (**read** from the kernel collections of macOS
-  14.8.9 and 14.8.10, 15.8.2 and 15.8.5, and 26.6.2, 26.7.2 and 26.7.5): within a release all the
-  records are the same. Of the Wi-Fi family's functions none differ in the two of 14, two do in the
-  last two of 15 and of 26 (`bpfTapInput` and `updateCountryCodeProperty`), and 36 from 26.6.2 to
-  26.7.2, nearly all of Wi-Fi Aware and none of a join. Between releases dozens of records differ:
+  14.8.9 and 14.8.10, 15.7.9 to 15.8.5, and 26.6.2 to 26.7.5): within a release all the records are
+  the same. Of the Wi-Fi family's functions none differ in the two of 14, two do from 15.8.2 to
+  15.8.5 and from 26.7.2 to 26.7.5 (`bpfTapInput` and `updateCountryCodeProperty`), and dozens from
+  26.6.2 to 26.7.2, nearly all of Wi-Fi Aware and none of a join. macOS 15.8 and 15.8.1 differ from
+  the builds before and after them in seven, all of Wi-Fi Aware, which the kext never lets macOS
+  start. Between releases dozens of records differ:
   from 14 to 15 there are 74 changed, 6 gone and 123 new, from 15 to 26 67 changed, 1 gone and 4
   new. So a new build of a release we have is likely to need only its place in the list. It gets
-  that after a comparison of the records and of the code, and boots.
+  that after a comparison of the records and of the code, and after boots, unless it lies between
+  two that have booted.
 - **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
   rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
   panics on a change of the link.
