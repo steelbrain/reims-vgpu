@@ -22,7 +22,9 @@
 #       Unpacks ARCHIVE into an empty directory and checks it there, with no install and no
 #       checkout. First what it holds: on Linux, that each of its ELF files loads on this host,
 #       every library, version and symbol it names bound (ldd -r), needs no glibc newer than
-#       GLIBC_FLOOR and no glib newer than GLIB_FLOOR, and names only libraries that every distribution has (LINUX_LIBRARIES); on
+#       GLIBC_FLOOR and no glib newer than GLIB_FLOOR, and names only libraries that every distribution has (LINUX_LIBRARIES);
+#       on a Mac, that each of its programs and libraries names only macOS's own libraries and the
+#       archive's; on
 #       every platform, that the guest's files are the bytes its reims-ctl embeds, and that the
 #       list of Rust crates names each its programs were compiled from. Then it runs it: each
 #       program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or doctor's QEMU line
@@ -205,6 +207,93 @@ msys2_licences() {
   echo "    Licence texts, the package's own: ${names[*]}."
 }
 
+# homebrew_carried ROOT: copies into ROOT/qemu/lib each library of Homebrew's that a program below
+# ROOT names, that one of those names in turn, or that a link there leads to (Mesa's Vulkan driver
+# and the Vulkan loader, scripts/install-ctl.sh's mac_vulkan_links), and has each program and
+# library name the copies, by where it lies itself: a Mac without Homebrew runs them, and one with
+# it runs these. Each changed file is signed again as it was, ad hoc and with its entitlements. The
+# licence texts of each package go into ROOT/third-party/homebrew/PACKAGE: the package's own files,
+# with this checkout's of what it installs no text of (OURS). Prints a line a package for THIRD-PARTY.txt.
+homebrew_carried() {
+  python3 -I - "$1" "$ROOT" <<'EOF'
+import os, re, shutil, subprocess, sys
+root, checkout = sys.argv[1:]
+brew, lib = "/opt/homebrew/", os.path.join(root, "qemu", "lib")
+TEXT = re.compile(r"^(copying|licen[cs]e|notice|copyright)", re.I)
+# The LGPL version 3 is the GPL version 3's terms with permissions added.
+OURS = {"glib": ["LICENSES/LGPL-2.1-or-later.txt"], "nettle": ["LICENSES/GPL-3.0-or-later.txt"]}
+carried, kegs = {}, {}
+
+def run(*command):
+    r = subprocess.run(command, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"package: {' '.join(command[:2])} ... {command[-1]}: {r.stderr.strip()}")
+    return r.stdout
+
+def entitlements(f):
+    return subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", f], capture_output=True).stdout
+
+def mend(f, source):
+    """Has the program or library f, a copy of source, name the carried libraries."""
+    own = run("otool", "-D", f).splitlines()[1:]
+    change = ["-id", "@rpath/" + os.path.basename(f)] if own else []
+    for line in run("otool", "-L", f).splitlines()[1:]:
+        name = line.strip().split(" (")[0]
+        if name in own or not name.startswith((brew, "@")):
+            continue
+        at = name if name.startswith(brew) else os.path.join(os.path.dirname(source), os.path.basename(name))
+        to = os.path.relpath(lib, os.path.dirname(f))
+        change += ["-change", name, "/".join(["@loader_path"] + [to] * (to != ".") + [carry(at)])]
+    if change:
+        had = entitlements(f)
+        run("install_name_tool", *change, f)
+        run("codesign", "--force", "--sign", "-", "--preserve-metadata=identifier,entitlements", f)
+        if entitlements(f) != had:
+            sys.exit(f"package: {f} lost its entitlements")
+
+def carry(source):
+    """Copies the library at source into lib, once; its name there."""
+    name, real = os.path.basename(source), os.path.realpath(source)
+    if name in carried:
+        if carried[name] != real:
+            sys.exit(f"package: two libraries are called {name}: {carried[name]} and {real}")
+        return name
+    keg = re.match(brew + r"Cellar/([^/]+)/([^/]+)/", real)
+    if not keg or not os.path.isfile(real):
+        sys.exit(f"package: {source} is no library of a package of Homebrew's here")
+    carried[name] = real
+    kegs.setdefault((keg[1], keg[2], keg[0]), []).append(name)
+    to = os.path.join(lib, name)
+    if os.path.lexists(to):
+        os.remove(to)
+    shutil.copyfile(real, to)
+    os.chmod(to, 0o755)
+    mend(to, real)
+    return name
+
+os.makedirs(lib, exist_ok=True)
+for name in sorted(os.listdir(lib)):
+    at = os.path.join(lib, name)
+    if os.path.islink(at):
+        carry(os.readlink(at))
+for folder in ("bin", os.path.join("qemu", "bin")):
+    for name in sorted(os.listdir(os.path.join(root, folder))):
+        f = os.path.join(root, folder, name)
+        if "Mach-O" in run("file", "-b", f):
+            mend(f, f)
+for (package, version, keg), names in sorted(kegs.items()):
+    texts = [os.path.join(keg, t) for t in sorted(os.listdir(keg)) if TEXT.match(t)]
+    texts = [t for t in texts if os.path.isfile(t)] + [os.path.join(checkout, t) for t in OURS.get(package, [])]
+    if not texts:
+        sys.exit(f"package: {package} installs no licence text, and release.sh keeps none for it (OURS)")
+    to = os.path.join(root, "third-party", "homebrew", package)
+    os.makedirs(to)
+    for t in texts:
+        shutil.copy(t, to)
+    print(f"  - {package} {version}: {' '.join(sorted(names))}")
+EOF
+}
+
 # rust_licences PLATFORM ROOT UTIL: writes into ROOT/third-party/rust the notices of the Rust code
 # in ROOT's programs: crates.txt, each crate of a registry or a git repository that this checkout's
 # workspaces, and reims-util's in UTIL where that is given, are built with on PLATFORM, by the
@@ -322,8 +411,8 @@ EOF
 
 # What the archive holds that is not ours, and what its programs need from the system, written
 # into THIRD-PARTY.txt by `package`.
-third_party() { # PLATFORM ARCHIVE-ROOT
-  local platform=$1 root=$2 qemu_sha url util_rev f
+third_party() { # PLATFORM ARCHIVE-ROOT CARRIED
+  local platform=$1 root=$2 carried=$3 qemu_sha url util_rev f
   qemu_sha=$(git -C "$ROOT" rev-parse HEAD:vendor/qemu)
   url=$(git -C "$ROOT" config -f .gitmodules submodule.vendor/qemu.url)
   echo "What this archive holds that is not reims-vgpu's own, and what its programs need from"
@@ -369,6 +458,15 @@ third_party() { # PLATFORM ARCHIVE-ROOT
           msys2_licences "$pkg" "$root/third-party/msys2/$pkg"
         done
       ;;
+    macos-*)
+      echo "- Homebrew's packages whose libraries QEMU and reims-vgpu load, copied into qemu/lib, each"
+      echo "  with the version installed on the build host. Only the paths by which they name each"
+      echo "  other are changed. The licence texts of each are in third-party/homebrew/<package>/, and"
+      echo "  its source is what Homebrew's formula of that name and version names, at"
+      echo "  https://github.com/Homebrew/homebrew-core. A library put in the place of one is loaded"
+      echo "  instead of it:"
+      echo "$carried"
+      ;;
   esac
   echo
   echo "Not bundled, needed at run time:"
@@ -400,30 +498,11 @@ third_party() { # PLATFORM ARCHIVE-ROOT
       echo "  driver: the library opens them as it runs."
       ;;
     macos-*)
-      echo "- Homebrew, at /opt/homebrew, with these packages, whose libraries the programs name"
-      echo "  (the version on the build host in brackets):"
-      { otool -L "$root"/bin/* "$root"/qemu/bin/* 2>/dev/null || true; } |
-        sed -n 's|^[[:space:]]*\(/opt/homebrew/[^ ]*\) .*|\1|p' |
-        sed -e 's|^/opt/homebrew/opt/\([^/]*\)/.*|\1|' -e 's|^/opt/homebrew/Cellar/\([^/]*\)/.*|\1|' |
-        sort -u | while read -r f; do
-          if [[ $f == /* ]]; then
-            echo "  - $f, a file of no package"
-          else
-            echo "  - $f [$(brew list --versions "$f" | cut -d' ' -f2-)]"
-          fi
-        done
       local minos
-      minos=$(for f in "$root"/bin/* "$root"/qemu/bin/*; do
+      minos=$(for f in "$root"/bin/* "$root"/qemu/bin/* "$root"/qemu/lib/*.dylib; do
         otool -l "$f" 2>/dev/null | awk '$1 == "minos" { print $2 }'
       done | sort -uV | tail -1)
       echo "- macOS $minos or later, the newest any of the programs was built for."
-      echo "- Links in qemu/, to Homebrew's files, which the library loads (not bundled):"
-      local links
-      links=$(find "$root/qemu" -type l | sort)
-      [[ -n $links ]] || echo "  - none"
-      while read -r f; do
-        [[ -z $f ]] || echo "  - ${f#"$root"/} -> $(readlink "$f")"
-      done <<<"$links"
       ;;
     windows-*)
       echo "- Windows' own libraries, and the Windows Hypervisor Platform turned on."
@@ -432,7 +511,7 @@ third_party() { # PLATFORM ARCHIVE-ROOT
 }
 
 package() { # PLATFORM VERSION STAGE OUT
-  local platform=$1 version=$2 stage out exe='' builds name root b f util_rev util_src=''
+  local platform=$1 version=$2 stage out exe='' builds name root b f util_rev util_src='' carried=''
   stage=$(unix "$3") out=$(unix "$4")
   [[ $platform == windows-* ]] && exe=.exe
   builds=()
@@ -459,6 +538,7 @@ package() { # PLATFORM VERSION STAGE OUT
       die "the install has no $b$exe"
     fi
   done
+  if [[ $platform == macos-* ]]; then carried=$(homebrew_carried "$root") || die "the archive can't carry Homebrew's libraries"; fi
   cp "$ROOT/LICENSE" "$root/"
   cp -R "$ROOT/LICENSES" "$root/"
   cp "$ROOT/vendor/qemu/COPYING" "$ROOT/vendor/qemu/LICENSE" "$root/third-party/qemu/"
@@ -495,7 +575,7 @@ package() { # PLATFORM VERSION STAGE OUT
     echo "vendor/qemu $(git -C "$ROOT" rev-parse HEAD:vendor/qemu) $(git -C "$ROOT" config -f .gitmodules submodule.vendor/qemu.url)"
     echo "platform $platform"
   } >"$root/VERSION"
-  third_party "$platform" "$root" >"$root/THIRD-PARTY.txt"
+  third_party "$platform" "$root" "$carried" >"$root/THIRD-PARTY.txt"
   echo "== $name" >&2
   cat "$root/VERSION" "$root/THIRD-PARTY.txt" >&2
   (cd "$root" && find . -type f -o -type l | sort | sed 's|^\./||') >&2
@@ -623,6 +703,34 @@ known_libraries() {
   return "$bad"
 }
 
+# own_libraries ROOT: whether each program and library below ROOT names only libraries of macOS's own
+# and files that lie below ROOT, is signed whole, and has no link that leads out of ROOT. Names each
+# miss.
+own_libraries() {
+  local root=$1 f name at n=0 bad=0
+  while IFS= read -r -d '' f; do
+    echo "check: ${f#"$root"/} is a link to $(readlink "$f"), out of the archive" >&2
+    bad=1
+  done < <(find "$root" -type l -lname '/*' -print0)
+  while IFS= read -r -d '' f; do
+    [[ $(file -b "$f") == Mach-O* ]] || continue
+    n=$((n + 1))
+    codesign --verify --strict "$f" || { echo "check: ${f#"$root"/} is not signed whole" >&2; bad=1; }
+    while read -r name; do
+      case $name in
+        /usr/lib/* | /System/Library/*) continue ;;
+        @loader_path/*) at=$(dirname "$f")/${name#@loader_path/} ;;
+        @rpath/"${f##*/}") continue ;;
+        *) at='' ;;
+      esac
+      [[ -n $at && -f $at ]] || { echo "check: ${f#"$root"/} names $name, which the archive does not hold" >&2; bad=1; }
+    done < <(otool -L "$f" | sed -n '2,$s/^[[:space:]]*\(.*\) (compat.*/\1/p')
+  done < <(find "$root/bin" "$root/qemu" -type f -print0)
+  ((n > 0)) || { echo "check: the archive holds no Mach-O file" >&2; return 1; }
+  ((bad == 1)) || echo "check: the $n programs and libraries name only macOS's own libraries and the archive's"
+  return "$bad"
+}
+
 # embedded ROOT EXE: whether the guest's files below ROOT (GUEST_FILES) are the ones its
 # reims-ctl, ROOT/bin/EXE, embeds: each file's bytes are in reims-ctl's, but the records
 # (.toml), which reims-ctl's build reads and does not embed; each kext of a set.toml has its
@@ -701,6 +809,7 @@ check() { # ARCHIVE PLATFORM VERSION
     glib_need "$root" || bad=1
     known_libraries "$root" || bad=1
   fi
+  if [[ $platform == macos-* ]]; then own_libraries "$root" || bad=1; fi
   embedded "$root" "reims-ctl$exe" || bad=1
   crates_named "$root" || bad=1
   ((bad == 0)) || die "the archive is not one a release takes: its misses are above"
@@ -907,8 +1016,9 @@ kexts and the device's option ROM that its reims-ctl carries, with their records
 - Linux binaries are built on Debian 13. They need glibc $GLIBC_FLOOR or later, Ubuntu 24.04's, the
   shared libraries THIRD-PARTY.txt lists, and a Vulkan driver from your distribution.
 $(desktop_lacks)
-- macOS binaries are ad-hoc signed, not notarized. They need Homebrew's packages that
-  THIRD-PARTY.txt lists, which include glib, pixman, libslirp, gnutls, vulkan-loader and mesa.
+- macOS binaries are ad-hoc signed, not notarized. They come with the libraries of Homebrew's that
+  QEMU and reims-vgpu load, Mesa's Vulkan driver among them, which THIRD-PARTY.txt lists with
+  their versions, licences and source; Homebrew itself is not needed.
   A browser marks a download as quarantined, and macOS then refuses to run the programs; after
   unpacking, remove the mark with:
   xattr -dr com.apple.quarantine reims-vgpu-$version-macos-arm64
