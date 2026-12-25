@@ -260,6 +260,10 @@ the direct link goes to channel {n}
 the direct link leaves channel {n}: {off}
 the direct link: {off}
 the Wi-Fi card is tried again on another channel: {off}
+the host's searches are not watched: {error}
+the host's searches for networks wait while a file goes over the link
+the Wi-Fi card doesn't stop the host's search for networks: {error}
+the host's searches stopped: {n}
 the direct link doesn't leave its channel: {error}
 the direct link is on no channel: {error}
 a node is not forgotten: {error}
