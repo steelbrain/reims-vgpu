@@ -308,8 +308,8 @@ fn meet(mut one: Guest, mut two: Guest) {
 
 #[test]
 fn a_file_is_noted_for_the_host_s_wi_fi_of_the_guest_it_goes_from() {
-    let hub = Hub::default();
-    let (mut one, two) = (Guest::on(&hub, 0), Guest::on(&hub, 1));
+    let hub = Hub::new(6, 0);
+    let (mut one, two) = (Guest::on(&hub, 1), Guest::on(&hub, 2));
     one.awdl.request(&power(1, ONE));
     assert_eq!(one.state(), (RWL_AWDL_ON, ONE));
     assert!(one.awdl.send(&packet(TWO, 0)));

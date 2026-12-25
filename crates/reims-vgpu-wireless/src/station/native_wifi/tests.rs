@@ -1562,7 +1562,8 @@ fn a_host_without_a_radio() {
     let refused = |with: World| {
         let (told, _) = mpsc::channel();
         let world = Arc::new(Mutex::new(with));
-        let error = on(Arc::new(|_| {}), opens(world, told)).err().unwrap();
+        let started = on(Arc::new(|_| {}), Files::default(), opens(world, told));
+        let error = started.err().unwrap();
         let refusal = *error.get_ref().unwrap().downcast_ref::<Refusal>().unwrap();
         (error.kind(), refusal)
     };
