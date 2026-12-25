@@ -1595,6 +1595,9 @@ pub fn stop_timeout(secs: u64) -> Option<std::time::Duration> {
     (secs != 0).then(|| std::time::Duration::from_secs(secs))
 }
 
+/// What [`check_name`] takes.
+pub const NAME_IS: &str = "1 to 64 letters, digits, '-', '_' or '.', not starting with '-' or '.'";
+
 pub fn check_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 64
@@ -1603,9 +1606,7 @@ pub fn check_name(name: &str) -> Result<()> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !ok {
-        bail!(
-            "a VM's name is 1 to 64 letters, digits, '-', '_' or '.', not starting with '-' or '.': {name:?}"
-        );
+        bail!("a VM's name is {NAME_IS}: {name:?}");
     }
     Ok(())
 }

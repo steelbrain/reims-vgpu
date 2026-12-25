@@ -428,6 +428,22 @@ pub fn default_dir(name: &str) -> PathBuf {
     paths::default_vms_dir().join(name)
 }
 
+/// The names whose [`default_dir`] a create refuses, as it holds something: a VM's files that a
+/// delete kept, or the person's own. Not one that an interrupted create left, which the next
+/// removes.
+pub fn held_names() -> Vec<String> {
+    let Ok(dirs) = std::fs::read_dir(paths::default_vms_dir()) else {
+        return Vec::new();
+    };
+    dirs.flatten()
+        .filter(|d| {
+            std::fs::read_dir(d.path()).is_ok_and(|mut held| held.next().is_some())
+                && !d.path().join(CREATING).exists()
+        })
+        .filter_map(|d| d.file_name().into_string().ok())
+        .collect()
+}
+
 /// What the create form's empty storage directory shows in place of the VM's name: its
 /// placeholder is the default, `default: <default vms dir>/<name>` (tui.rs, `place_fields`).
 pub const NAME_PLACEHOLDER: &str = "<name>";

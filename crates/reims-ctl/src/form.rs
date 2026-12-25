@@ -42,6 +42,25 @@ pub struct Field {
     pub show_if: Option<(&'static str, Vec<&'static str>)>,
     /// The number past which a text field says more, and what ([`Field::note`]).
     pub over: Option<(u32, String)>,
+    /// The names a new VM can't have, where the field takes a new VM's ([`Form::wrong`]).
+    pub taken: Option<Vec<Taken>>,
+}
+
+/// A name that no new VM can have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub name: String,
+    pub why: String,
+    /// Only the folder that a VM of it gets is taken: one put elsewhere can have the name.
+    pub folder: bool,
+}
+
+impl Taken {
+    /// Whether `name` is taken: for a folder's, whatever its case where file systems don't tell.
+    fn is(&self, name: &str) -> bool {
+        let folds = self.folder && cfg!(any(windows, target_os = "macos"));
+        self.name == name || (folds && self.name.eq_ignore_ascii_case(name))
+    }
 }
 
 impl Field {
@@ -74,6 +93,7 @@ impl Field {
             },
             show_if: None,
             over: None,
+            taken: None,
         }
     }
 
@@ -103,6 +123,7 @@ impl Field {
             value: Value::Choice { options, index },
             show_if: None,
             over: None,
+            taken: None,
         }
     }
 
@@ -114,6 +135,7 @@ impl Field {
             value: Value::Toggle(on),
             show_if: None,
             over: None,
+            taken: None,
         }
     }
 
@@ -127,6 +149,12 @@ impl Field {
     /// Has the field say what `over` holds while its number is above the one there.
     pub fn over(mut self, over: Option<(u32, String)>) -> Field {
         self.over = over;
+        self
+    }
+
+    /// Has the field take a new VM's name, which is none of `taken`.
+    pub fn taken(mut self, taken: Vec<Taken>) -> Field {
+        self.taken = Some(taken);
         self
     }
 
@@ -254,6 +282,35 @@ impl Form {
         matches!(self.field(key).map(|f| &f.value), Some(Value::Toggle(true)))
     }
 
+    /// Why what is typed in the field `key` is not taken: a name that can't be a new VM's.
+    pub fn wrong(&self, key: &str) -> Option<String> {
+        let taken = self.field(key)?.taken.as_ref()?;
+        let name = self.text(key);
+        if name.is_empty() {
+            return None;
+        }
+        if crate::vm::check_name(&name).is_err() {
+            return Some(format!("A name is {}.", crate::vm::NAME_IS));
+        }
+        let elsewhere = !self.text("dir").is_empty();
+        (taken.iter())
+            .find(|t| t.is(&name) && !(t.folder && elsewhere))
+            .map(|t| t.why.clone())
+    }
+
+    /// Whether a field that shows holds what is not taken ([`Form::wrong`]), so that the form is
+    /// refused.
+    pub fn any_wrong(&self) -> bool {
+        (self.fields.iter()).any(|f| self.is_shown(f.key) && self.wrong(f.key).is_some())
+    }
+
+    /// Has the field that takes a new VM's name refuse `taken`.
+    pub fn set_taken(&mut self, taken: Vec<Taken>) {
+        if let Some(f) = self.fields.iter_mut().find(|f| f.taken.is_some()) {
+            f.taken = Some(taken);
+        }
+    }
+
     /// Replaces a choice's options, keeping its selection: one the new options lack stays, after
     /// them, as a VM's GPU the host's list lacks does in its edit form.
     pub fn set_options(&mut self, key: &str, mut new: Vec<(String, String)>) {
@@ -299,7 +356,8 @@ impl Form {
     }
 
     /// Takes the choices of `new`, this form as it is by now elsewhere, keeping what is picked and
-    /// filled in here, and the helps with them, which can say that a list is still being read.
+    /// filled in here, and the helps with them, which can say that a list is still being read, and
+    /// the names that are taken.
     pub fn renew_choices(&mut self, new: &Form) {
         for f in &new.fields {
             if let Value::Choice { options, .. } = &f.value {
@@ -307,6 +365,7 @@ impl Form {
             }
             if let Some(own) = self.fields.iter_mut().find(|o| o.key == f.key) {
                 own.help.clone_from(&f.help);
+                own.taken.clone_from(&f.taken);
             }
         }
     }
@@ -451,13 +510,15 @@ impl Form {
             None => focused.help.clone(),
         };
         let help_lines = wrap_count(help, width.saturating_sub(4)) as u16;
-        // The running work's step, the error, or what Tab found, above the help, and a blank
-        // line.
+        // The running work's step, the error, what Tab found, or what is wrong in the field, above
+        // the help, and a blank line.
+        let wrong = self.wrong(focused.key);
+        let red = Style::new().fg(Color::Red).bold();
         let note = match (&self.busy, &self.error, &self.hint) {
             (Some((_, step)), ..) => Some((step, Style::new().fg(Color::Yellow))),
-            (None, Some(e), _) => Some((e, Style::new().fg(Color::Red).bold())),
+            (None, Some(e), _) => Some((e, red)),
             (None, None, Some(h)) => Some((h, Style::new())),
-            (None, None, None) => None,
+            (None, None, None) => wrong.as_ref().map(|w| (w, red)),
         };
         let note_lines = note.map_or(0, |(n, _)| {
             wrap_count(n, width.saturating_sub(4)) as u16 + 1
@@ -551,6 +612,10 @@ impl Form {
                         Style::new().bg(Color::Indexed(236))
                     } else {
                         Style::new()
+                    };
+                    let style = match self.wrong(fld.key) {
+                        Some(_) => style.fg(Color::Red),
+                        None => style,
                     };
                     f.render_widget(Paragraph::new(line).style(style), value_area);
                     if focused {

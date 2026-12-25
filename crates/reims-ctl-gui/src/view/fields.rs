@@ -79,7 +79,8 @@ pub fn group<'a>(
                     .into(),
             );
         }
-        rows.push(line(field, explained.contains(field.key)));
+        let wrong = f.form.wrong(field.key);
+        rows.push(line(field, wrong, explained.contains(field.key)));
     }
     (!rows.is_empty()).then(|| {
         container(column(rows))
@@ -90,11 +91,16 @@ pub fn group<'a>(
 }
 
 /// A field in a row: what it is at the left, and what sets it at the right, or below where that is
-/// wide.
-fn line(f: &Field, whole: bool) -> E<'_> {
-    let note = f.note().map(|said| {
-        small(said).style(|theme: &Theme| text::Style {
-            color: Some(tones(theme).warn),
+/// wide; `wrong` is why what is typed there is not taken.
+fn line(f: &Field, wrong: Option<String>, whole: bool) -> E<'_> {
+    let bad = wrong.is_some();
+    let note = wrong.or_else(|| f.note().map(String::from)).map(|said| {
+        small(said).style(move |theme: &Theme| text::Style {
+            color: Some(if bad {
+                tones(theme).bad
+            } else {
+                tones(theme).warn
+            }),
         })
     });
     let what = column![text(f.label.as_str()).font(STRONG).size(14), help(f, whole)]

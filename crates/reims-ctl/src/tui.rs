@@ -823,6 +823,12 @@ impl App {
             (None, _) => Some(self.table.selected().unwrap_or(0).min(self.rows.len() - 1)),
         });
         self.read_problems();
+        if matches!(self.overlay, Some(Overlay::Form(FormKind::Create(_), _))) {
+            let taken = self.taken();
+            if let Some(Overlay::Form(_, f)) = &mut self.overlay {
+                f.set_taken(taken);
+            }
+        }
         self.last_registry = Instant::now();
         self.last_state = Instant::now();
         self.restate();
@@ -2678,7 +2684,8 @@ impl App {
             let options = ipsw_options(self.ipsw_catalog.as_ref());
             let first = options[0].0.clone();
             let mut fields = vec![
-                Field::text("name", "Name", "", "Letters, digits, '-', '_' and '.'."),
+                Field::text("name", "Name", "", "Letters, digits, '-', '_' and '.'.")
+                    .taken(self.taken()),
                 Field::choice(
                     "source",
                     "macOS from",
@@ -2717,7 +2724,8 @@ impl App {
                 "",
                 "Letters, digits, '-', '_' and '.'. Empty names a VM of downloaded macOS after it.",
             )
-            .placeholder("the macOS version's, such as tahoe"),
+            .placeholder("the macOS version's, such as tahoe")
+            .taken(self.taken()),
         ];
         if !matches!(self.macos_versions, Some(Ok(_))) {
             self.macos_versions = Some(reims_util::versions().map_err(|e| format!("{e:#}")));
@@ -3366,6 +3374,35 @@ impl App {
             s.wireless = f.toggle("wireless");
         }
         Ok(s)
+    }
+
+    /// The names a new VM can't have, and why: those of VMs, of one that is being made, and of a
+    /// folder that is in its way.
+    fn taken(&self) -> Vec<form::Taken> {
+        let taken = |name: &str, folder: bool, why: String| form::Taken {
+            name: name.into(),
+            why,
+            folder,
+        };
+        let vms = self.rows.iter().map(|r| {
+            let why = format!(
+                "There is a VM named {} already. Choose another name.",
+                r.name
+            );
+            taken(&r.name, false, why)
+        });
+        let made = self.activity.keys().map(|n| {
+            let why = format!("A VM named {n} is being made. Choose another name.");
+            taken(n, false, why)
+        });
+        let held = create::held_names().into_iter().map(|n| {
+            let why = format!(
+                "The folder for a VM of this name, {}, has files in it. Choose another name.",
+                paths::tilde(&create::default_dir(&n))
+            );
+            taken(&n, true, why)
+        });
+        vms.chain(made).chain(held).collect()
     }
 
     /// `base`, or `base-2`, `base-3`… where a VM has the name, or its default directory holds
@@ -5809,6 +5846,73 @@ mod tests {
         assert_eq!(f.busy, None);
         assert_eq!(f.error, Some(format!("the disk {disk} does not exist")));
         assert_eq!((f.text("name"), f.text("disk_path")), (name, disk));
+    }
+
+    /// The create form says as a name is typed that a VM has it, that one of it is being made, that
+    /// its folder is in the way, or that no VM can be called that, and is told of a VM that came
+    /// while it was open. A VM whose folder is put elsewhere can have the name of a folder.
+    #[test]
+    fn a_name_in_use_is_refused_as_it_is_typed() {
+        let env = crate::testenv::Env::new("tui-taken");
+        let dirs = |names: &[&str]| {
+            for n in names {
+                let d = create::default_dir(n);
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::write(d.join("disk.qcow2"), b"").unwrap();
+            }
+        };
+        dirs(&["kept"]);
+        std::fs::create_dir_all(create::default_dir("empty")).unwrap();
+        let register = |name: &str| {
+            Registry::change(&mut |_| {}, |r| r.add(name, &env.root.join(name))).unwrap();
+        };
+        register("tahoe");
+        let mut app = App::with(Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        });
+        app.macos_versions = Some(Ok(Vec::new()));
+        app.reload().unwrap();
+        app.activity.insert("made".into(), "creating".into());
+        app.open_create_form(Profile::Q35X86_64);
+        let wrong = |app: &mut App, name: &str| {
+            let Some(Overlay::Form(_, f)) = &mut app.overlay else {
+                panic!("no form is open");
+            };
+            f.set_text("name", name);
+            assert_eq!(f.any_wrong(), f.wrong("name").is_some(), "{name}");
+            f.wrong("name").unwrap_or_default()
+        };
+        assert_eq!(
+            wrong(&mut app, " tahoe "),
+            "There is a VM named tahoe already. Choose another name."
+        );
+        assert!(wrong(&mut app, "made").contains("is being made"));
+        let kept = wrong(&mut app, "kept");
+        assert!(kept.contains("kept, has files in it"), "{kept}");
+        assert!(wrong(&mut app, "my vm").starts_with("A name is 1 to 64 letters"));
+        for free in ["", "empty", "work", "tahoe-2"] {
+            assert_eq!(wrong(&mut app, free), "", "{free}");
+        }
+        if let Some(Overlay::Form(_, f)) = &mut app.overlay {
+            f.set_text("dir", "/elsewhere");
+        }
+        assert_eq!(wrong(&mut app, "kept"), "");
+        assert_ne!(wrong(&mut app, "tahoe"), "");
+
+        register("work");
+        app.reload().unwrap();
+        assert_ne!(wrong(&mut app, "work"), "");
+
+        // The terminal says it below the fields.
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let shown = terminal.backend().to_string();
+        assert!(
+            shown.contains("There is a VM named work already."),
+            "{shown}"
+        );
     }
 
     /// The create form's storage directory typed in as its placeholder shows it, `<name>` and

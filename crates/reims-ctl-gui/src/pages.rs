@@ -479,6 +479,39 @@ mod tests {
         assert!(form.toggle("network"));
     }
 
+    /// A name that a VM has is refused where it is typed, with why, and nothing goes on from there
+    /// until it is another; what the session refuses of a name that was taken since is said at the
+    /// last step.
+    #[test]
+    fn a_name_in_use_is_refused_where_it_is_typed() {
+        let mut app = app(samples::create(X86_64), Mode::Dark);
+        click(&mut app, "Next");
+        let _ = app.update(Message::Text("name", "tahoe".into()));
+        let said = "There is a VM named tahoe already. Choose another name.";
+        assert!(window(&app).find(said).is_ok());
+        assert!(click(&mut app, "Next").is_empty());
+        assert_eq!(app.filling.as_ref().unwrap().step, Step::Size);
+        let _ = app.update(Message::Text("name", "tahoe-2".into()));
+        assert!(window(&app).find(said).is_err());
+        click(&mut app, "Next");
+        assert_eq!(app.filling.as_ref().unwrap().step, Step::Check);
+        click(&mut app, "Back");
+        // The VM came meanwhile: the session's form knows it, and the window's then too.
+        let mut board = samples::create(X86_64);
+        let Some(Dialog::Form { id, form, .. }) = &mut board.dialog else {
+            panic!("no form");
+        };
+        *id = app.filling.as_ref().unwrap().id;
+        form.set_taken(vec![reims_ctl::desktop::Taken {
+            name: "tahoe-2".into(),
+            why: "It is there now.".into(),
+            folder: false,
+        }]);
+        app.told(board);
+        assert!(window(&app).find("It is there now.").is_ok());
+        assert!(click(&mut app, "Next").is_empty());
+    }
+
     /// The advanced options are out of sight until they are asked for.
     #[test]
     fn every_option_is_one_switch_away() {

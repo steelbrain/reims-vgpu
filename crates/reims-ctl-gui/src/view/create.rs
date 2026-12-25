@@ -83,7 +83,8 @@ pub fn page<'a>(
     };
     let next = match f.step {
         Step::Macos => button(Look::Main, None, "Next").on(Message::Step(Step::Size)),
-        Step::Size => button(Look::Main, None, "Next").on(Message::Step(Step::Check)),
+        Step::Size => button(Look::Main, None, "Next")
+            .on_maybe((!f.form.any_wrong()).then_some(Message::Step(Step::Check))),
         Step::Check => button(Look::Main, None, "Create").on(Message::Submit),
     };
     super::page(

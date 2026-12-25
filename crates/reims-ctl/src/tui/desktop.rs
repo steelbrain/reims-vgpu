@@ -26,7 +26,7 @@ pub const VERSION: &str = crate::release::VERSION;
 
 pub use super::VmCommand;
 pub use crate::commands::{of as commands, sentence};
-pub use crate::form::{Field, Form, Value};
+pub use crate::form::{Field, Form, Taken, Value};
 
 /// What the person did in the window.
 #[derive(Clone, Debug)]
