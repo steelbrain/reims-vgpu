@@ -402,8 +402,8 @@ impl Radio {
     /// Has the guest's share of the air go by whether the host uses its own connection.
     pub fn shares(&mut self, now: u64) {
         if self.busy.is_due(now) {
-            let sent = self.own.iter().filter_map(|name| host::sent(name));
-            self.busy.count(sent.fold(0, u64::saturating_add), now);
+            let sent = self.own.iter().map(|name| host::sent(name));
+            self.busy.count(sent.sum(), now);
         }
         let alone = self.own.is_empty() || !self.busy.is(now);
         self.pace.share.is_alone(alone);

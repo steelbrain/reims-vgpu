@@ -24,8 +24,14 @@ impl Busy {
         (self.last).is_none_or(|(at, _)| now.saturating_sub(at) >= EVERY)
     }
 
-    /// The connection has sent `packets` in all by `now`.
-    pub fn count(&mut self, packets: u64, now: u64) {
+    /// The connection has sent `packets` in all by `now`, None where the kernel doesn't say: the
+    /// host comes first then.
+    pub fn count(&mut self, packets: Option<u64>, now: u64) {
+        let Some(packets) = packets else {
+            self.last = Some((now, u64::MAX));
+            self.until = self.until.max(now.saturating_add(EVERY.saturating_mul(2)));
+            return;
+        };
         let (at, before) = self.last.replace((now, packets)).unwrap_or((0, 0));
         let took = now.saturating_sub(at);
         // After a while without a look nothing is known until the next one.
@@ -55,7 +61,7 @@ mod tests {
         let mut said = Vec::new();
         for now in (from..to).step_by(10_000) {
             if busy.is_due(now) {
-                busy.count(now / every, now);
+                busy.count(Some(now / every), now);
                 said.push(busy.is(now));
             }
         }
@@ -76,7 +82,11 @@ mod tests {
         assert!(!said[stays..].contains(&true));
         // Nothing is known after a while without a look, so the host comes first.
         assert!(busy.is_due(60_000_000) && !busy.is(60_000_000));
-        busy.count(0, 60_000_000);
-        assert!(busy.is(60_000_000));
+        busy.count(Some(0), 60_000_000);
+        assert!(busy.is(60_000_000) && !busy.is(60_300_000));
+        busy.count(None, 60_300_000);
+        assert!(busy.is(60_400_000));
+        busy.count(Some(7), 60_400_000);
+        assert!(busy.is(60_400_000) && !busy.is(60_600_000));
     }
 }
