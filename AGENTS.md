@@ -155,11 +155,12 @@ The table's notes:
    nothing), then the tests holding its UHD 630 (`--gpu 8086:3e9b`; the
    tests' job peaked at 14.7 to 20.7 GiB of commit charge, and reserves
    26 GiB).
-5. `make check-ctl` runs `cargo fmt --check`, `cargo clippy --all-targets`,
-   `cargo clippy --all-targets --target x86_64-pc-windows-gnullvm` and
-   `cargo test` in each of the three workspaces, `crates/reims-ctl`,
-   `crates/reims-ctl-gui` and `crates/reims-restore` (with reims-apfs), with
-   `-D warnings` and `--workspace`; `cargo xtask check` reaches none of them.
+5. `make check-ctl` runs rustfmt, clippy and rustdoc, the last two for
+   `x86_64-pc-windows-gnullvm` too, and then the tests under nextest, in each
+   of the three workspaces, `crates/reims-ctl`, `crates/reims-ctl-gui` and
+   `crates/reims-restore` (with reims-apfs); `cargo xtask check` reaches none
+   of them. `make check-ctl-lints` runs the lints alone, all of them whatever
+   failed before, and names those that failed.
    The Windows clippy is the one check that sees a break of their Windows
    build, and needs a MinGW C compiler for ring's build script: on the Mac, Homebrew's `mingw-w64`,
    which the target gives as
