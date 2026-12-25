@@ -1404,6 +1404,7 @@ fn a_suspend_is_refused_without_room_or_with_a_usb_disk() {
             kinds: vec!["storage"],
             held: false,
             serial: None,
+            holds: None,
         };
         let devices = |d: &crate::usb::HostDevice| [d.clone()];
         assert!(

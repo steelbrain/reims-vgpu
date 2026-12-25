@@ -9,7 +9,7 @@ use crate::theme::STRONG;
 use crate::widget::Look;
 use iced::widget::{column, container, row, space, text};
 use iced::{Center, Fill};
-use reims_ctl::desktop::{Ask, Board, Check, Mend, Services};
+use reims_ctl::desktop::{Ask, Board, Check, Mend, Services, sentence};
 
 /// The window's first page.
 pub fn welcome(board: &Board) -> E<'_> {
@@ -43,12 +43,13 @@ pub fn welcome(board: &Board) -> E<'_> {
             .push(heading("Look at this first"))
             .push(column(list).spacing(10));
     }
-    all = match board.kinds.first() {
-        Some(k) => all.push(
+    all = match (super::kind(board), board.kinds.first()) {
+        (Some(k), _) => all.push(
             button(Look::Main, Some(icon::PLUS), "Create your first VM")
                 .on(Message::Ask(Ask::Create(k.id))),
         ),
-        None => all.push(problem("reims-ctl can't run VMs on this computer.")),
+        (None, Some(k)) => all.push(k.why_not.as_deref().map(problem)),
+        (None, None) => all.push(problem("reims-ctl can't run VMs on this computer.")),
     };
     if board.checks.is_none() {
         all = all.push(small("Checking this computer…"));
@@ -87,11 +88,20 @@ pub fn page(board: &Board) -> E<'_> {
         row![
             button(Look::Plain, Some(icon::REFRESH), "Check again")
                 .on_maybe(board.checks.is_some().then_some(Message::Ask(Ask::Check))),
-            button(Look::Plain, Some(icon::DOWNLOAD), "Update reims-ctl")
-                .on(Message::Ask(Ask::Update)),
+            button(Look::Plain, Some(icon::DOWNLOAD), "Update reims-ctl").on_maybe(
+                board
+                    .no_update
+                    .is_none()
+                    .then_some(Message::Ask(Ask::Update))
+            ),
         ]
         .spacing(10),
     );
+    all = all.push(board.no_update.as_deref().map(|why| {
+        column![small(super::capital(&sentence(why)))]
+            .spacing(10)
+            .push(commands(why))
+    }));
     let about = format!("{} · reims-ctl {}", board.host, board.version);
     super::page(
         column![title("This computer"), quiet(about)]

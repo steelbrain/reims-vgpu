@@ -16,7 +16,7 @@ use crate::widget::{Look as Button, inert, press};
 use iced::widget::{column, container, row, scrollable, space, stack, text};
 use iced::{Center, Color, Element, Fill, Length, Shrink, Theme, border};
 use reims_ctl::desktop::{
-    Answer, Ask, Board, Card, Dialog, Look, Purpose, TextOf, Tone, VmCommand, sentence,
+    Answer, Ask, Board, Card, Dialog, Kind, Look, Purpose, TextOf, Tone, VmCommand, sentence,
 };
 
 type E<'a> = Element<'a, Message>;
@@ -91,10 +91,10 @@ fn main<'a>(app: &'a App, board: &'a Board) -> E<'a> {
         }) => lists::given(vm, *disks, intro, none.as_deref(), rows, hints),
         Some(Dialog::Snapshots {
             vm,
-            running,
+            wait,
             rows,
             left_out,
-        }) => lists::snapshots(vm, *running, rows, left_out),
+        }) => lists::snapshots(vm, wait.as_deref(), rows, left_out),
         Some(Dialog::Downloads { rows, total }) => lists::downloads(rows, total),
         _ if app.page == Page::Host => host::page(board),
         _ => match selected(board) {
@@ -160,7 +160,7 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     list = list.extend(vms);
     let new = button(Button::Plain, Some(icon::PLUS), "New VM")
         .width(Fill)
-        .on_maybe(board.kinds.first().map(|k| Message::Ask(Ask::Create(k.id))));
+        .on_maybe(kind(board).map(|k| Message::Ask(Ask::Create(k.id))));
     let side = column![
         row![icon::project(30.0), text("reims-ctl").font(STRONG).size(17)]
             .spacing(11)
@@ -200,6 +200,7 @@ fn context_menu(app: &App) -> E<'_> {
         Some(e) => popup::Row::Entry {
             label: &e.label,
             on: e.does.is_some(),
+            first: e.first,
         },
         None => popup::Row::Line,
     });
@@ -211,14 +212,22 @@ fn context_menu(app: &App) -> E<'_> {
 pub fn entries(card: &Card) -> Vec<Option<Entry>> {
     let idle = card.look != Look::Busy;
     let entry = |label: &str, does: Option<Does>| {
-        let label = label.to_string();
-        Some(Entry { label, does })
+        Some(Entry {
+            label: label.to_string(),
+            does,
+            first: None,
+        })
     };
     // reims-ctl does one thing with a VM at a time.
     let now = |c| {
-        vm::has(card, c)
-            .then_some(Does::Command(c))
-            .filter(|_| idle)
+        let can = vm::has(card, c) && idle && card.why_not(c).is_none();
+        can.then_some(Does::Command(c))
+    };
+    let before = |e: Option<Entry>, first, wait: bool| {
+        e.map(|e| Entry {
+            first: (wait && idle && e.does.is_none()).then_some(first),
+            ..e
+        })
     };
     let first = if now(VmCommand::Resume).is_some() {
         entry("Resume", now(VmCommand::Resume))
@@ -228,19 +237,35 @@ pub fn entries(card: &Card) -> Vec<Option<Entry>> {
         entry("Start VM", now(VmCommand::Start))
     };
     let delete = card.menu.iter().find(|(c, _)| *c == VmCommand::Delete);
+    let edit = Does::Command(VmCommand::Edit);
     vec![
         first,
         entry(SHORTCUT, shortcut(card).map(|_| Does::Shortcut)),
         None,
-        entry(
-            "Settings",
-            vm::has(card, VmCommand::Edit).then_some(Does::Command(VmCommand::Edit)),
+        before(
+            entry("Settings", can_edit(card).then_some(edit)),
+            "Start it first",
+            card.look == Look::Suspended,
         ),
-        entry(
-            delete.map_or("Delete…", |(_, label)| label),
-            now(VmCommand::Delete),
+        before(
+            entry(
+                delete.map_or("Delete…", |(_, label)| label),
+                now(VmCommand::Delete),
+            ),
+            "Stop it first",
+            card.running,
         ),
     ]
+}
+
+/// Whether the settings of the VM `card` can change now.
+fn can_edit(card: &Card) -> bool {
+    vm::has(card, VmCommand::Edit) && card.why_not(VmCommand::Edit).is_none()
+}
+
+/// The kind of VM that is made where the person picks none, this computer's own.
+pub fn kind(board: &Board) -> Option<&Kind> {
+    board.kinds.first().filter(|k| k.why_not.is_none())
 }
 
 /// What makes a shortcut to a VM, by the VM's menu and among what can be done with it.
@@ -441,6 +466,14 @@ fn quiet<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
 
 fn small<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
     text(s).size(13).line_height(1.45).style(quiet_style)
+}
+
+/// Why what is beside it can't be done.
+fn why_not<'a>(why: &str) -> iced::widget::Text<'a> {
+    let color = |theme: &Theme| text::Style {
+        color: Some(tones(theme).warn),
+    };
+    text(why.to_string()).size(13).line_height(1.45).style(color)
 }
 
 fn quiet_style(theme: &Theme) -> text::Style {

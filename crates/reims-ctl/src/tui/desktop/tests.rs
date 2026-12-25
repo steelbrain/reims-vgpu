@@ -431,6 +431,7 @@ fn a_device_that_is_gone_is_not_given_nor_its_neighbour() {
         kinds: Vec::new(),
         held: false,
         serial: None,
+        holds: None,
     };
     let list = |devices| Overlay::Usb {
         vm: "tahoe".into(),

@@ -1,10 +1,10 @@
 //! What a VM has several of, or reims-ctl keeps: snapshots, this computer's USB devices and disks
 //! to give it, and downloads; and the pages of text, its logs and its QEMU command.
 
-use super::{E, body, boxed, button, card, error, notice, quiet, small, title};
+use super::{E, body, boxed, button, card, error, notice, quiet, small, title, why_not};
 use crate::app::{App, Message};
 use crate::icon;
-use crate::theme::{self, MONO, STRONG};
+use crate::theme::{self, MONO, STRONG, Tones};
 use crate::widget::{Look, press};
 use iced::widget::{column, container, row, space, text, text_editor, text_input};
 use iced::{Center, Fill};
@@ -18,6 +18,17 @@ fn head<'a>(name: String, about: &'a str) -> E<'a> {
     ]
     .spacing(20)
     .into()
+}
+
+/// The button that deletes a row's thing, grey where it can't now.
+fn trash<'a>(does: Option<Message>) -> E<'a> {
+    let tint = match does {
+        Some(_) => |t: &Tones| t.bad,
+        None => |t: &Tones| t.quiet,
+    };
+    press(Look::Quiet, icon::small(icon::TRASH, 18.0, tint))
+        .on_maybe(does)
+        .into()
 }
 
 /// The rows of a list, in a card, with a line between two.
@@ -34,21 +45,19 @@ fn rows<'a>(all: Vec<E<'a>>) -> E<'a> {
 
 pub fn snapshots<'a>(
     vm: &'a str,
-    running: bool,
+    wait: Option<&'a str>,
     shots: &'a [Shot],
     left_out: &'a [String],
 ) -> E<'a> {
     let mut all = column![].spacing(16);
-    if running {
-        all = all.push(notice(
-            icon::ALERT,
-            |t| t.warn,
-            body("It's running. Shut it down to take a snapshot or go back to one."),
-        ));
-    }
+    let now = |m: Message| wait.is_none().then_some(m);
+    all = all.push(wait.map(|why| {
+        let why = body(why);
+        notice(icon::ALERT, |t| t.warn, why)
+    }));
     all = all.push(
         button(Look::Main, Some(icon::PLUS), "Take a snapshot")
-            .on_maybe((!running).then_some(Message::Ask(Ask::TakeSnapshot))),
+            .on_maybe(now(Message::Ask(Ask::TakeSnapshot))),
     );
     all = all.push(if shots.is_empty() {
         E::from(card(quiet("No snapshots yet.")))
@@ -65,10 +74,9 @@ pub fn snapshots<'a>(
                         .spacing(2)
                         .width(Fill),
                         button(Look::Plain, None, "Go back to it")
-                            .on_maybe((!running).then(|| named(Ask::RestoreSnapshot))),
+                            .on_maybe(now(named(Ask::RestoreSnapshot))),
                         button(Look::Quiet, None, "Rename").on(named(Ask::RenameSnapshot)),
-                        press(Look::Quiet, icon::small(icon::TRASH, 18.0, |t| t.bad))
-                            .on(named(Ask::DeleteSnapshot)),
+                        trash(now(named(Ask::DeleteSnapshot))),
                     ]
                     .spacing(8)
                     .align_y(Center)
@@ -121,9 +129,12 @@ pub fn given<'a>(
                     };
                     row![
                         column![text(d.name.as_str()).font(STRONG).size(14), small(about)]
+                            .push(d.why_not.as_deref().map(why_not))
                             .spacing(2)
                             .width(Fill),
-                        button(Look::Plain, None, label).on(Message::Ask(Ask::Give(d.key.clone()))),
+                        button(Look::Plain, None, label).on_maybe(
+                            (d.why_not.is_none()).then(|| Message::Ask(Ask::Give(d.key.clone())))
+                        ),
                     ]
                     .spacing(12)
                     .align_y(Center)
@@ -156,11 +167,14 @@ pub fn downloads<'a>(files: &'a [Download], total: &'a str) -> E<'a> {
                             text(d.what.as_str()).font(STRONG).size(14),
                             small(d.name.as_str()).wrapping(text::Wrapping::Glyph),
                         ]
+                        .push(d.in_use.as_deref().map(why_not))
                         .spacing(2)
                         .width(Fill),
                         text(d.size.as_str()).size(14),
-                        press(Look::Quiet, icon::small(icon::TRASH, 18.0, |t| t.bad))
-                            .on(Message::Ask(Ask::DeleteDownload(d.name.clone()))),
+                        trash(
+                            (d.in_use.is_none())
+                                .then(|| Message::Ask(Ask::DeleteDownload(d.name.clone())))
+                        ),
                     ]
                     .spacing(12)
                     .align_y(Center)
@@ -244,11 +258,13 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
     let key = field.key;
     let input = text_input(placeholder, name)
         .on_input(move |s| Message::Text(key, s))
-        .on_submit(Message::Submit)
+        .on_submit_maybe(f.form.wrong(key).is_none().then_some(Message::Submit))
         .size(14)
         .padding([10, 12])
         .style(theme::input);
     let mut inner = column![small(field.help.as_str()), input].spacing(10);
+    let not_yet = f.form.wrong(key);
+    inner = inner.push(not_yet.as_deref().map(why_not));
     if let Some(e) = wrong {
         inner = inner.push(error(e));
     }
@@ -258,7 +274,7 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
         ("Take a snapshot", "Take it")
     };
     let buttons = row![
-        button(Look::Main, None, label).on(Message::Submit),
+        button(Look::Main, None, label).on_maybe(not_yet.is_none().then_some(Message::Submit)),
         button(Look::Plain, None, "Cancel").on(Message::Ask(Ask::Close)),
     ]
     .spacing(10);

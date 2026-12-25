@@ -467,6 +467,29 @@ pub fn refusal(d: &HostDisk, own: &[Dev]) -> Option<String> {
     })
 }
 
+/// Why the VM can't be given `row`'s disk now, a sentence in fewer words than [`refusal`]'s, or that
+/// it has the `most` it takes, `has` of them. None where it can, and for one the VM has.
+pub fn not_given(row: &Row, own: &[Dev], has: usize, most: usize) -> Option<String> {
+    let d = row.disk.as_ref().filter(|_| row.chosen.is_none())?;
+    if d.devs.iter().any(|x| own.contains(x)) {
+        return Some("This VM's own disk is on it.".into());
+    }
+    if !d.uses.is_empty() {
+        return Some(format!(
+            "This host uses it: {}. A VM would destroy what is on it.",
+            d.uses.join(", ")
+        ));
+    }
+    if unnamed(d) {
+        return Some(
+            "The system knows it by no lasting name, so a VM could be given another disk in its \
+             place."
+                .into(),
+        );
+    }
+    (has >= most).then(|| format!("The VM has {has} already, as many as it takes."))
+}
+
 /// Whether `d` is a disk with no stable name: no link in `/dev/disk/by-id`, and no loop device,
 /// which is named by its file in `/dev` alone.
 fn unnamed(d: &HostDisk) -> bool {
@@ -1154,6 +1177,25 @@ mod tests {
         // A loop device is named by its file in /dev, which a reboot may change; any other disk
         // with no link in by-id is refused, since its name could lead to another disk.
         assert_eq!(refusal(&disks[1], &[]), None);
+
+        // Beside the disk in a list, in fewer words; not of one the VM has, which it can give back.
+        let row = |i: usize, given: bool| Row {
+            disk: Some(disks[i].clone()),
+            chosen: given.then(|| choice_of(&disks[i])),
+        };
+        let why = |i, given, own: &[Dev], has| not_given(&row(i, given), own, has, 4);
+        let root = why(2, false, &[], 0).unwrap();
+        assert!(root.starts_with("This host uses it: "), "{root}");
+        assert_eq!(why(2, true, &[], 0), None);
+        let own = why(4, false, &[(8, 17)], 0);
+        assert_eq!(own.as_deref(), Some("This VM's own disk is on it."));
+        assert_eq!(why(4, false, &[], 3), None);
+        assert!(
+            why(4, false, &[], 4)
+                .unwrap()
+                .contains("as many as it takes")
+        );
+        assert!(why(5, false, &[], 0).unwrap().contains("no lasting name"));
         assert!(
             r[0].notes(&[])
                 .contains(&"its name may change at the host's next boot".to_string())

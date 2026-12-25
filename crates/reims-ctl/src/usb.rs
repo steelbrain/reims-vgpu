@@ -143,9 +143,8 @@ pub struct HostDevice {
     /// ([`windows::listing`]).
     #[cfg(windows)]
     pub openable: bool,
-    /// On Windows, the disk the host uses that it holds, where it holds one ([`pnp::held`]),
-    /// decided with the listing.
-    #[cfg(windows)]
+    /// The disk the host uses that it holds, where it holds one, as far as the listing asked: on
+    /// Windows each does (usb/pnp.rs), elsewhere [`with_disks`].
     pub holds: Option<HostDisk>,
 }
 
@@ -176,18 +175,9 @@ impl HostDevice {
         }
     }
 
-    /// The disk the host uses that it holds, as the listing found it: on Windows (`pnp::held`).
-    /// On Linux none here, where a choice and a start read the host's disks
-    /// (`refuse_in_use`).
+    /// The disk the host uses that it holds, as the listing found it.
     pub fn holds(&self) -> Option<&HostDisk> {
-        #[cfg(windows)]
-        {
-            self.holds.as_ref()
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
+        self.holds.as_ref()
     }
 
     /// Whether `u` names it.
@@ -309,6 +299,33 @@ pub fn host_devices() -> Vec<HostDevice> {
     }
 }
 
+/// [`host_devices`], each with the disk the host uses that it holds: for a list a person gives a
+/// VM one from, where a choice and a start read the host's disks themselves
+/// ([`refuse_in_use_here`]).
+pub fn with_disks() -> Vec<HostDevice> {
+    #[cfg(windows)]
+    {
+        host_devices()
+    }
+    #[cfg(not(windows))]
+    {
+        let mut devices = host_devices();
+        if devices.iter().any(|d| d.kinds.contains(&"storage")) {
+            hold(&mut devices, Path::new(SYS), &crate::disks::host_disks());
+        }
+        devices
+    }
+}
+
+/// Has each of `devices` say which of the host's `disks`, as `sys` leads to them, it holds that the
+/// host uses.
+#[cfg(not(windows))]
+fn hold(devices: &mut [HostDevice], sys: &Path, disks: &[HostDisk]) {
+    for d in devices {
+        d.holds = in_use(d, sys, disks).cloned();
+    }
+}
+
 /// The devices under `sysfs` (Linux's `/sys/bus/usb/devices`, where every device and interface
 /// has an entry), named from lsusb's `usb.ids`, which `usb_ids` gives, where a device gives no
 /// name of its own.
@@ -375,6 +392,7 @@ fn read_devices<'a>(sysfs: &Path, usb_ids: impl Fn() -> &'a str) -> Vec<HostDevi
             kinds,
             held,
             serial: read("serial"),
+            holds: None,
         });
     }
     out.sort_by_key(|d| port_order(&d.port));
@@ -543,6 +561,19 @@ impl Row {
         }
         n
     }
+}
+
+/// Why the VM can't be given `row`'s device now, a sentence: the host uses a disk on it, or the VM
+/// has the `most` it takes, `has` of them. None where it can, and for one the VM has.
+pub fn not_given(row: &Row, has: usize, most: usize) -> Option<String> {
+    let d = row.device.as_ref().filter(|_| row.chosen.is_none())?;
+    if let Some(k) = d.holds() {
+        return Some(format!(
+            "This host uses the disk on it: {}. Eject it here first.",
+            k.uses.join(", ")
+        ));
+    }
+    (has >= most).then(|| format!("The VM has {has} already, as many as it takes."))
 }
 
 /// The host's devices, each with the choice in `chosen` that gives it, then the chosen devices
@@ -1536,16 +1567,15 @@ fn disks_on<'a>(d: &HostDevice, sys: &Path, disks: &'a [HostDisk]) -> Vec<&'a Ho
     disks.iter().filter(below).collect()
 }
 
-/// Why `d` can't be the guest's while the host uses a disk on it (mounted, swap, part of another
-/// device), a sentence in [`crate::disks::refusal`]'s form; None where it uses none. QEMU takes
+/// The disk on `d` that the host uses (mounted, swap, part of another device), for which `d` can't
+/// be the guest's; None where it uses none. QEMU takes
 /// the device from the host's drivers (`libusb_detach_kernel_driver`), and a file system the
 /// host has mounted on it would lose its disk mid-use, with what the host had not written yet.
 #[cfg(not(windows))]
-fn in_use(d: &HostDevice, sys: &Path, disks: &[HostDisk]) -> Option<String> {
-    let k = disks_on(d, sys, disks)
+fn in_use<'a>(d: &HostDevice, sys: &Path, disks: &'a [HostDisk]) -> Option<&'a HostDisk> {
+    disks_on(d, sys, disks)
         .into_iter()
-        .find(|k| !k.uses.is_empty())?;
-    Some(in_use_why(d, k))
+        .find(|k| !k.uses.is_empty())
 }
 
 /// Why a USB device holding `k`, a disk the host uses, is kept from the guest: the disk and what
@@ -1596,7 +1626,9 @@ fn refuse_in_use(
     sys: &Path,
     disks: &[HostDisk],
 ) -> Result<()> {
-    refuse_listed(chosen, devices, |d| in_use(d, sys, disks))
+    refuse_listed(chosen, devices, |d| {
+        in_use(d, sys, disks).map(|k| in_use_why(d, k))
+    })
 }
 
 /// The guard on this host's USB devices and disks; none where `chosen` is empty. On Linux
@@ -1866,8 +1898,9 @@ mod tests {
             kinds: vec!["storage"],
             held: false,
             serial: None,
+            holds: None,
         };
-        let devices = [
+        let mut devices = [
             device("2-1", 0x5583),
             device("2-2", 0x5584),
             device("2-3.1", 0x5585),
@@ -1887,6 +1920,19 @@ mod tests {
             )
         );
         refuse_in_use(&[&free], &devices, &sys, &disks).unwrap();
+
+        // A list says so beside the device before it is given, and so of one too many; not of one
+        // the VM has, which it can give back.
+        hold(&mut devices, &sys, &disks);
+        let why = |has: usize| -> Vec<Option<String>> {
+            let rows = rows(std::slice::from_ref(&free), &devices[..3]);
+            rows.iter().map(|r| not_given(r, has, 4)).collect()
+        };
+        let used = "This host uses the disk on it: sdb1 mounted at /media/u/STICK. Eject it here \
+                    first.";
+        assert_eq!(why(1), [Some(used.into()), None, None]);
+        let full = "The VM has 4 already, as many as it takes.";
+        assert_eq!(why(4), [Some(used.into()), None, Some(full.into())]);
         let absent = UsbDevice {
             id: "1234:5678".into(),
             port: None,
@@ -2106,7 +2152,6 @@ mod tests {
             serial: None,
             #[cfg(windows)]
             openable: true,
-            #[cfg(windows)]
             holds: None,
         }
     }

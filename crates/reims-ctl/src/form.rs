@@ -42,11 +42,25 @@ pub struct Field {
     pub show_if: Option<(&'static str, Vec<&'static str>)>,
     /// The number past which a text field says more, and what ([`Field::note`]).
     pub over: Option<(u32, String)>,
-    /// The names a new VM can't have, where the field takes a new VM's ([`Form::wrong`]).
-    pub taken: Option<Vec<Taken>>,
+    /// What the field names anew, where it does, and the names that can't have ([`Form::wrong`]).
+    pub names: Option<(Names, Vec<Taken>)>,
+    /// What to say while it is empty, where it has to be filled in.
+    pub needed: Option<String>,
+    /// The options of a choice that are listed and can't be had here, or "yes" of a toggle's, each
+    /// with why.
+    pub refused: Vec<(String, String)>,
+    /// Why it can't be changed now.
+    pub fixed: Option<String>,
 }
 
-/// A name that no new VM can have.
+/// What a name is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Names {
+    Vm,
+    Snapshot,
+}
+
+/// A name that a new VM or snapshot can't have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taken {
     pub name: String,
@@ -93,7 +107,10 @@ impl Field {
             },
             show_if: None,
             over: None,
-            taken: None,
+            names: None,
+            needed: None,
+            refused: Vec::new(),
+            fixed: None,
         }
     }
 
@@ -123,7 +140,10 @@ impl Field {
             value: Value::Choice { options, index },
             show_if: None,
             over: None,
-            taken: None,
+            names: None,
+            needed: None,
+            refused: Vec::new(),
+            fixed: None,
         }
     }
 
@@ -135,7 +155,10 @@ impl Field {
             value: Value::Toggle(on),
             show_if: None,
             over: None,
-            taken: None,
+            names: None,
+            needed: None,
+            refused: Vec::new(),
+            fixed: None,
         }
     }
 
@@ -152,10 +175,35 @@ impl Field {
         self
     }
 
-    /// Has the field take a new VM's name, which is none of `taken`.
-    pub fn taken(mut self, taken: Vec<Taken>) -> Field {
-        self.taken = Some(taken);
+    /// Has the field take a new name `of` a VM or a snapshot, which is none of `taken`.
+    pub fn names(mut self, of: Names, taken: Vec<Taken>) -> Field {
+        self.names = Some((of, taken));
         self
+    }
+
+    /// Has the field say `why` while it is empty, and its form wait until it is filled in.
+    pub fn needed(mut self, why: &str) -> Field {
+        self.needed = Some(why.into());
+        self
+    }
+
+    /// Has the choice list `refused`, options of its own each with why, though they can't be had.
+    pub fn refused(mut self, refused: Vec<(String, String)>) -> Field {
+        self.refused = refused;
+        self
+    }
+
+    /// Keeps the field as it is, where there is a `why`.
+    pub fn fixed(mut self, why: Option<String>) -> Field {
+        self.fixed = why;
+        self
+    }
+
+    /// Why the option `id` can't be had here.
+    pub fn refusal(&self, id: &str) -> Option<&str> {
+        (self.refused.iter())
+            .find(|(r, _)| r == id)
+            .map(|(_, why)| why.as_str())
     }
 
     /// What to say of the number that is filled in, which is taken all the same.
@@ -282,20 +330,98 @@ impl Form {
         matches!(self.field(key).map(|f| &f.value), Some(Value::Toggle(true)))
     }
 
-    /// Why what is typed in the field `key` is not taken: a name that can't be a new VM's.
+    /// Why what is filled in or picked in the field `key` is not taken, a sentence: what its form's
+    /// submit would refuse, as far as that is known without a look at a file.
     pub fn wrong(&self, key: &str) -> Option<String> {
-        let taken = self.field(key)?.taken.as_ref()?;
-        let name = self.text(key);
+        let f = self.field(key)?;
+        if !matches!(f.value, Value::Text { .. }) {
+            return f.refusal(&self.choice(key)).map(String::from);
+        }
+        let text = self.text(key);
+        if let Some(why) = f.needed.as_ref().filter(|_| text.is_empty()) {
+            return Some(why.clone());
+        }
+        match &f.names {
+            Some((of, taken)) => self.wrong_name(&text, *of, taken),
+            None => self.wrong_text(key, &text),
+        }
+    }
+
+    fn wrong_name(&self, name: &str, of: Names, taken: &[Taken]) -> Option<String> {
         if name.is_empty() {
             return None;
         }
-        if crate::vm::check_name(&name).is_err() {
-            return Some(format!("A name is {}.", crate::vm::NAME_IS));
+        match of {
+            Names::Vm if crate::vm::check_name(name).is_err() => {
+                return Some(format!("A name is {}.", crate::vm::NAME_IS));
+            }
+            Names::Snapshot if crate::snapshot::check_name(name).is_err() => {
+                return Some("A name is 1 to 64 letters.".into());
+            }
+            _ => {}
         }
         let elsewhere = !self.text("dir").is_empty();
         (taken.iter())
-            .find(|t| t.is(&name) && !(t.folder && elsewhere))
+            .find(|t| t.is(name) && !(t.folder && elsewhere))
             .map(|t| t.why.clone())
+    }
+
+    /// [`Form::wrong`] of a field that takes a number, a size or a list.
+    fn wrong_text(&self, key: &str, text: &str) -> Option<String> {
+        use crate::vm;
+        let said = |r: anyhow::Result<()>| r.err().map(|e| sentence(&format!("{e:#}")));
+        let unless = |right: bool, why: &str| (!right).then(|| why.to_string());
+        match key {
+            "cpus" => {
+                let right = text.parse().is_ok_and(|n: u32| (1..=256).contains(&n));
+                unless(right, "Give a number of cores, from 1 to 256.")
+            }
+            "memory" => {
+                let right = vm::parse_size_mib(text).is_ok_and(|m| m >= vm::LEAST_MEMORY_MIB);
+                unless(right, "Give a size, such as 8G, and no less than 2G.")
+            }
+            "disk_size" => unless(
+                vm::parse_size_mib(text).is_ok(),
+                "Give a size, such as 128G.",
+            ),
+            "resolution" => {
+                let shown = vm::Display {
+                    count: self.choice("displays").parse().unwrap_or(1),
+                    resolution: text.into(),
+                    ..vm::Display::default()
+                };
+                said(shown.window_sizes().map(drop))
+            }
+            "refresh_rate" => said(vm::parse_refresh_rate(text).map(drop)),
+            "ssh_port" => {
+                let right = text.is_empty() || text.parse::<u16>().is_ok();
+                unless(right, "Give a port, from 1 to 65535, or none.")
+            }
+            "forwards" => said(vm::parse_forwards(text).map(drop)),
+            "serial" if !text.is_empty() && text != "new" => said(vm::check_serial(text)),
+            "stop_timeout" => unless(text.parse::<u64>().is_ok(), "Give a number of seconds."),
+            "extra_args" => said(vm::split_args(text, "extra QEMU args").map(drop)),
+            "extra_env" => said(vm::parse_env(text).map(drop)),
+            "dir" => said(crate::create::check_dir(Path::new(text))),
+            "release" => {
+                let macos = self.label("macos");
+                let number = macos.rsplit(' ').next().unwrap_or_default();
+                let right = text.is_empty() || text.split('.').next() == Some(number);
+                let why = format!("Give a release of {macos}, such as {number}.1, or none.");
+                unless(right, &why)
+            }
+            _ => None,
+        }
+    }
+
+    /// The label of the option that the choice `key` has picked.
+    fn label(&self, key: &str) -> String {
+        match self.field(key).map(|f| &f.value) {
+            Some(Value::Choice { options, index }) => {
+                options.get(*index).map(|o| o.1.clone()).unwrap_or_default()
+            }
+            _ => String::new(),
+        }
     }
 
     /// Whether a field that shows holds what is not taken ([`Form::wrong`]), so that the form is
@@ -304,10 +430,10 @@ impl Form {
         (self.fields.iter()).any(|f| self.is_shown(f.key) && self.wrong(f.key).is_some())
     }
 
-    /// Has the field that takes a new VM's name refuse `taken`.
-    pub fn set_taken(&mut self, taken: Vec<Taken>) {
-        if let Some(f) = self.fields.iter_mut().find(|f| f.taken.is_some()) {
-            f.taken = Some(taken);
+    /// Has the field that takes a new name refuse `taken`.
+    pub fn set_taken(&mut self, new: Vec<Taken>) {
+        if let Some((_, taken)) = self.fields.iter_mut().find_map(|f| f.names.as_mut()) {
+            *taken = new;
         }
     }
 
@@ -365,7 +491,9 @@ impl Form {
             }
             if let Some(own) = self.fields.iter_mut().find(|o| o.key == f.key) {
                 own.help.clone_from(&f.help);
-                own.taken.clone_from(&f.taken);
+                own.names.clone_from(&f.names);
+                own.refused.clone_from(&f.refused);
+                own.fixed.clone_from(&f.fixed);
             }
         }
     }
@@ -426,6 +554,12 @@ impl Form {
         }
         self.error = None;
         let field = &mut self.fields[self.focus];
+        if field.fixed.is_some() {
+            if k.code == KeyCode::Tab {
+                self.move_focus(true);
+            }
+            return Event::None;
+        }
         match &mut field.value {
             Value::Choice { options, index } => match k.code {
                 KeyCode::Left => {
@@ -518,7 +652,8 @@ impl Form {
             (Some((_, step)), ..) => Some((step, Style::new().fg(Color::Yellow))),
             (None, Some(e), _) => Some((e, red)),
             (None, None, Some(h)) => Some((h, Style::new())),
-            (None, None, None) => wrong.as_ref().map(|w| (w, red)),
+            (None, None, None) => (wrong.as_ref().map(|w| (w, red)))
+                .or_else(|| Some((focused.fixed.as_ref()?, Style::new().fg(Color::Yellow)))),
         };
         let note_lines = note.map_or(0, |(n, _)| {
             wrap_count(n, width.saturating_sub(4)) as u16 + 1
@@ -624,7 +759,7 @@ impl Form {
                 }
                 Value::Choice { options, index } => {
                     let label = options.get(*index).map(|o| o.1.clone()).unwrap_or_default();
-                    let text = if focused && options.len() > 1 {
+                    let text = if focused && options.len() > 1 && fld.fixed.is_none() {
                         format!("◀ {label} ▶")
                     } else {
                         label
@@ -655,6 +790,13 @@ impl Form {
         lines.push(Line::from(Span::styled(help.clone(), Style::new().dim())));
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), help_area);
     }
+}
+
+/// `said`, an error's words, as a sentence.
+pub fn sentence(said: &str) -> String {
+    let mut c = said.trim_end_matches('.').chars();
+    let first = c.next().map(char::to_uppercase);
+    first.into_iter().flatten().chain(c).chain(['.']).collect()
 }
 
 fn wrap_count(s: &str, width: u16) -> usize {
@@ -971,6 +1113,82 @@ mod tests {
             "10 names match: n0, n1, n2, n3, n4, n5, n6, n7 and 2 more. Type more of one, then \
              Tab again."
         );
+    }
+
+    /// What a submit would refuse is said beside the field as it is typed or picked, and of a field
+    /// that is hidden nothing is.
+    #[test]
+    fn a_field_says_what_is_wrong_in_it() {
+        let wrong = |key: &'static str, typed: &str| {
+            let f = Form::new("t", "save", vec![Field::text(key, "", typed, "")]);
+            let why = f.wrong(key);
+            assert_eq!(f.any_wrong(), why.is_some(), "{key}: {typed}");
+            if let Some(why) = &why {
+                assert!(why.ends_with('.') && !why.ends_with(".."), "{why}");
+                assert!(why.starts_with(char::is_uppercase), "{why}");
+            }
+            why.is_some()
+        };
+        for (key, right, not) in [
+            ("cpus", ["1", "256"], ["", "0"]),
+            ("memory", ["2G", "8 GB"], ["1G", "much"]),
+            ("disk_size", ["64G", "1.5T"], ["", "0"]),
+            (
+                "resolution",
+                ["1920x1080", "16:9"],
+                ["big", "1920x1080,16:9"],
+            ),
+            ("refresh_rate", ["auto", "59.94"], ["0", "fast"]),
+            ("ssh_port", ["", "2222"], ["65536", "ssh"]),
+            ("forwards", ["", "tcp:127.0.0.1:8080-:80"], ["80", "tcp:x"]),
+            ("stop_timeout", ["0", "60"], ["", "-1"]),
+            ("extra_args", ["", "-m 'a b'"], ["'a", "a\\b"]),
+            ("extra_env", ["", "A=b C='d e'"], ["A", "1A=b"]),
+            ("serial", ["", "new"], ["no spaces", "-"]),
+            ("dir", ["", "/vms"], ["/vms/<name>", "~/<name>"]),
+        ] {
+            for r in right {
+                assert!(!wrong(key, r), "{key}: {r}");
+            }
+            for n in not {
+                assert!(wrong(key, n), "{key}: {n}");
+            }
+        }
+
+        let kinds = opts(&[("new", "New"), ("old", "Old"), ("none", "None")]);
+        let mut f = Form::new(
+            "t",
+            "save",
+            vec![
+                Field::choice("kind", "Disk", kinds, "old", "")
+                    .refused(vec![("new".into(), "There is no room.".into())]),
+                Field::path("path", "Path", "", "")
+                    .needed("Choose it first.")
+                    .show_if("kind", &["old"]),
+            ],
+        );
+        assert_eq!(f.wrong("path").as_deref(), Some("Choose it first."));
+        f.choose("kind", "none");
+        assert!(!f.any_wrong());
+        f.choose("kind", "new");
+        assert_eq!(f.wrong("kind").as_deref(), Some("There is no room."));
+    }
+
+    /// A field that can't be changed now takes no key but those that move on, and says why.
+    #[test]
+    fn a_fixed_field_stays_as_it_is() {
+        let picker = Field::toggle("picker", "Picker", true, "").fixed(Some("Stop it.".into()));
+        let mut f = Form::new("t", "save", vec![picker, Field::toggle("b", "B", true, "")]);
+        for k in [KeyCode::Char(' '), KeyCode::Left, KeyCode::Char('n')] {
+            f.handle_key(KeyEvent::new(k, KeyModifiers::NONE));
+        }
+        assert!(f.toggle("picker"));
+        let backend = ratatui::backend::TestBackend::new(60, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|t| f.render(t, t.area())).unwrap();
+        assert!(terminal.backend().to_string().contains("Stop it."));
+        f.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(f.focused_key(), "b");
     }
 
     #[test]

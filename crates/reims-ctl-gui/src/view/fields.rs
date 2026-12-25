@@ -1,7 +1,7 @@
 //! A form's fields: each drawn by what it takes, with its label and the first sentence of its
 //! help. reims-ctl's forms say what there is to set, so an option added there shows here.
 
-use super::{E, small};
+use super::{E, small, why_not};
 use crate::app::{Filling, Message};
 use crate::icon;
 use crate::theme::{self, MONO, STRONG, tones};
@@ -62,6 +62,12 @@ pub fn shown<'a>(f: &'a Filling, key: &str) -> Option<&'a Field> {
         .flatten()
 }
 
+/// Those of `keys` that hold what the form is refused for.
+pub fn wrong(f: &Filling, keys: impl Iterator<Item = &'static str>) -> Vec<&'static str> {
+    keys.filter(|k| shown(f, k).is_some() && f.form.wrong(k).is_some())
+        .collect()
+}
+
 /// The fields of `keys` that show, each in a row of a card; None where none does.
 pub fn group<'a>(
     f: &'a Filling,
@@ -94,7 +100,8 @@ pub fn group<'a>(
 /// wide; `wrong` is why what is typed there is not taken.
 fn line(f: &Field, wrong: Option<String>, whole: bool) -> E<'_> {
     let bad = wrong.is_some();
-    let note = wrong.or_else(|| f.note().map(String::from)).map(|said| {
+    let fixed = f.fixed.as_deref();
+    let note = (wrong.or_else(|| fixed.or(f.note()).map(String::from))).map(|said| {
         small(said).style(move |theme: &Theme| text::Style {
             color: Some(if bad {
                 tones(theme).bad
@@ -107,7 +114,10 @@ fn line(f: &Field, wrong: Option<String>, whole: bool) -> E<'_> {
         .push(note)
         .spacing(4)
         .width(Length::FillPortion(3));
-    let set = control(f);
+    let set = match f.fixed {
+        Some(_) => small(crate::app::shown_value(&f.value)).into(),
+        None => control(f),
+    };
     let all: E = if wide(f) {
         column![what.width(Fill), set].spacing(12).into()
     } else {
@@ -214,7 +224,7 @@ pub fn control(f: &Field) -> E<'_> {
             .menu_style(theme::menu)
             .into()
         }
-        Value::Choice { options, index } => radios(f.key, options, *index),
+        Value::Choice { options, index } => radios(f.key, options, *index, &f.refused),
         Value::Text {
             text: t,
             placeholder,
@@ -261,16 +271,24 @@ pub fn control(f: &Field) -> E<'_> {
     }
 }
 
-/// Each option in a row of its own, the picked one marked.
-pub fn radios<'a>(key: &'static str, options: &'a [(String, String)], index: usize) -> E<'a> {
+/// Each option in a row of its own, the picked one marked, and grey with why below it one of
+/// `refused`.
+pub fn radios<'a>(
+    key: &'static str,
+    options: &'a [(String, String)],
+    index: usize,
+    refused: &'a [(String, String)],
+) -> E<'a> {
     let rows = options.iter().enumerate().map(|(i, (id, label))| {
         let on = i == index;
-        let line = row![mark(on), text(label.as_str()).size(14).width(Fill)]
-            .spacing(12)
-            .align_y(Center);
+        let why = refused.iter().find(|r| r.0 == *id).map(|r| r.1.as_str());
+        let said = column![text(label.as_str()).size(14)]
+            .push(why.map(why_not))
+            .width(Fill);
+        let line = row![mark(on), said].spacing(12).align_y(Center);
         press(Look::Row(on), line)
             .width(Fill)
-            .on(Message::Choose(key, id.clone()))
+            .on_maybe(why.is_none().then(|| Message::Choose(key, id.clone())))
             .into()
     });
     column(rows).spacing(6).into()

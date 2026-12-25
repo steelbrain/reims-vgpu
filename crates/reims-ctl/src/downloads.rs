@@ -23,6 +23,8 @@ pub struct Item {
     pub what: String,
     /// The space it takes on disk.
     pub bytes: u64,
+    /// Why it can't be deleted now, where that was asked ([`list_in_use`]).
+    pub in_use: Option<String>,
 }
 
 impl Item {
@@ -62,11 +64,36 @@ pub fn list() -> Vec<Item> {
                 what: what(&name),
                 // what it takes on disk: a sparse image takes less than its length
                 bytes: crate::os::allocated(&m).min(m.len()),
+                in_use: None,
             });
         }
     }
     out.sort_by_key(Item::name);
     out
+}
+
+/// [`list`], with what keeps each from being deleted.
+pub fn list_in_use() -> Vec<Item> {
+    let mut all = list();
+    for i in &mut all {
+        i.in_use = refuse_in_use(i).err().map(|e| format!("{e:#}"));
+    }
+    all
+}
+
+/// Refuses to delete `item` while something needs it.
+fn refuse_in_use(item: &Item) -> Result<()> {
+    let name = item.name();
+    if let Some(vm) = used_by(&item.path, &name)? {
+        bail!("{vm} boots from {name}: take it out first (reims-ctl eject {vm}), or delete {vm}");
+    }
+    if being_downloaded(&item.path) {
+        bail!("{name} is being downloaded now: delete it once its download ends or is stopped");
+    }
+    if crate::os::marked_in_use(&item.path) {
+        bail!("{name} is in use, as by a VM being made with it: delete it once that ends");
+    }
+    Ok(())
 }
 
 /// What the file `name` is, from its name.
@@ -116,15 +143,7 @@ pub fn delete(name: &str) -> Result<String> {
         .into_iter()
         .find(|i| i.name() == name)
         .with_context(|| format!("no download is named {name}: reims-ctl downloads lists them"))?;
-    if let Some(vm) = used_by(&item.path, name)? {
-        bail!("{vm} boots from {name}: take it out first (reims-ctl eject {vm}), or delete {vm}");
-    }
-    if being_downloaded(&item.path) {
-        bail!("{name} is being downloaded now: delete it once its download ends or is stopped");
-    }
-    if crate::os::marked_in_use(&item.path) {
-        bail!("{name} is in use, as by a VM being made with it: delete it once that ends");
-    }
+    refuse_in_use(&item)?;
     std::fs::remove_file(&item.path)
         .with_context(|| format!("delete {}", paths::tilde(&item.path)))?;
     Ok(format!("deleted {name}, freeing {}", size(item.bytes)))

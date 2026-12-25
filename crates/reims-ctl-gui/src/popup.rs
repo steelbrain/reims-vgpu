@@ -10,7 +10,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, renderer};
 use iced::keyboard::{self, key::Named};
-use iced::widget::text;
+use iced::widget::{row, text};
 use iced::{
     Color, Element, Event, Length, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector, border,
     mouse, touch, window,
@@ -38,6 +38,8 @@ pub enum Row<'a> {
         label: &'a str,
         /// Whether it can be picked; one that can't is grey.
         on: bool,
+        /// What to do first, beside one that can't.
+        first: Option<&'a str>,
     },
     /// A line between two groups.
     Line,
@@ -78,7 +80,14 @@ pub fn open<'a, Message: 'a>(
     on: fn(Did) -> Message,
 ) -> Popup<'a, Message> {
     let words = |row: Row<'a>| match row {
-        Row::Entry { label, .. } => text(label).size(14).wrapping(text::Wrapping::None).into(),
+        Row::Entry { label, first, .. } => {
+            let words = |s, size| text(s).size(size).wrapping(text::Wrapping::None);
+            row![words(label, 14.0)]
+                .push(first.map(|f| words(f, 12.0)))
+                .spacing(18)
+                .align_y(iced::Center)
+                .into()
+        }
         Row::Line => iced::widget::space().into(),
     };
     Popup {

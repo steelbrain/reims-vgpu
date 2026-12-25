@@ -55,7 +55,11 @@ pub fn view<'a>(app: &'a App, f: &'a Filling) -> E<'a> {
         .spacing(14)
         .push(fields::group(f, MAIN, &app.explained));
     all = all.push(fields::every(app.every, "All settings"));
-    if app.every {
+    if !app.every {
+        let others = MORE.iter().flat_map(|(_, keys)| *keys).copied();
+        let wrong = fields::wrong(f, others.chain(other(f)));
+        all = all.push(fields::group(f, &wrong, &app.explained));
+    } else {
         let other = other(f);
         let groups = (MORE.iter().map(|(name, keys)| (*name, keys.to_vec())))
             .chain(std::iter::once(("Other", other)));
@@ -101,7 +105,8 @@ pub fn page<'a>(
         None => row![
             button(Look::Plain, None, "Cancel").on(Message::Ask(Ask::Close)),
             iced::widget::space().width(iced::Fill),
-            button(Look::Main, None, "Save").on(Message::Submit),
+            button(Look::Main, None, "Save")
+                .on_maybe((!f.form.any_wrong()).then_some(Message::Submit)),
         ]
         .into(),
     };

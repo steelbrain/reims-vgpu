@@ -769,46 +769,111 @@ pub fn supported(vm: &Vm, host: Host) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a command whose disks do not outlive its QEMU: an installer's drive, by the id
-/// [`crate::qemu`] gives it whatever the installer is, or a disk whose writes are lost.
-fn refuse_command(name: &str, args: &[String]) -> Result<()> {
-    if args.iter().any(|a| a.starts_with("id=installer,")) {
-        bail!(
-            "{name} runs with its installer, which goes at a start after it is ejected: once macOS \
-             is installed, eject it (reims-ctl eject {name}) if you have not yet, then stop and \
-             start {name}, and suspend it then"
-        );
-    }
+/// What of the command a VM runs with keeps it from being suspended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeps {
+    /// An installer's drive, by the id [`crate::qemu`] gives it whatever the installer is.
+    Installer,
+    /// A disk whose writes are lost as its QEMU ends.
+    LostWrites,
+    /// The host's Wi-Fi or Bluetooth.
+    Radio,
+}
+
+fn keeps(args: &[String]) -> Option<Keeps> {
     let lost = |a: &String| a == "-snapshot" || a.split(',').any(|o| o == "snapshot=on");
-    if args.iter().any(lost) {
-        bail!(
-            "{name} runs with -snapshot, or a disk with snapshot=on, whose writes are lost as \
-             QEMU ends: it can't be suspended"
-        );
-    }
-    let host_radio = |a: &String| {
+    let radio = |a: &String| {
         let device = a.split(',').next().unwrap_or_default();
         device == crate::wireless::WIFI_DEVICE || device == crate::wireless::BLUETOOTH_DEVICE
     };
-    if args.iter().any(host_radio) {
-        bail!(
+    if args.iter().any(|a| a.starts_with("id=installer,")) {
+        Some(Keeps::Installer)
+    } else if args.iter().any(lost) {
+        Some(Keeps::LostWrites)
+    } else {
+        args.iter().any(radio).then_some(Keeps::Radio)
+    }
+}
+
+/// Why the running `vm`, `paused` or not, can't be suspended as it is, a sentence or two for beside
+/// what suspends it: as far as that is known without asking its QEMU, which [`suspend`] does.
+pub fn known_refusal(vm: &Vm, host: Host, paused: bool) -> Option<String> {
+    let name = vm.name();
+    if paused {
+        return Some(format!(
+            "{name} is paused, and only a VM that runs can be suspended."
+        ));
+    }
+    if vm.config.profile.accel(host) != "kvm" {
+        return Some(format!("{name} runs without KVM, which a suspend needs."));
+    }
+    if !vm.config.host_disks.is_empty() {
+        return Some(format!(
+            "{name} has a whole disk of this host's, which may change while {name} is suspended."
+        ));
+    }
+    if !vm.config.usb.is_empty() || vm.config.webcam.pinned().is_some() {
+        let devices = crate::usb::host_devices();
+        if let Some(d) = usb_storage(vm, &devices) {
+            return Some(format!(
+                "{name} has the USB disk {}. Eject it in macOS, and take it back first.",
+                d.name
+            ));
+        }
+    }
+    let (_, args) = running_command(runtime::pid(vm)?).ok()?;
+    Some(match keeps(&args)? {
+        Keeps::Installer => format!(
+            "{name} runs with its installer. Once macOS is installed, take the installer out, \
+             and stop and start {name}."
+        ),
+        Keeps::LostWrites => {
+            format!("{name} runs with -snapshot, and loses what it wrote as it ends.")
+        }
+        Keeps::Radio => {
+            format!("{name} uses this host's Wi-Fi or Bluetooth, whose connections can't be saved.")
+        }
+    })
+}
+
+/// Refuses a command whose disks do not outlive its QEMU, or whose radios can't be saved
+/// ([`Keeps`]).
+fn refuse_command(name: &str, args: &[String]) -> Result<()> {
+    match keeps(args) {
+        None => Ok(()),
+        Some(Keeps::Installer) => bail!(
+            "{name} runs with its installer, which goes at a start after it is ejected: once macOS \
+             is installed, eject it (reims-ctl eject {name}) if you have not yet, then stop and \
+             start {name}, and suspend it then"
+        ),
+        Some(Keeps::LostWrites) => bail!(
+            "{name} runs with -snapshot, or a disk with snapshot=on, whose writes are lost as \
+             QEMU ends: it can't be suspended"
+        ),
+        Some(Keeps::Radio) => bail!(
             "{name} runs with this host's Wi-Fi or Bluetooth, whose connections can't be saved, so \
              it can't be suspended: shut it down instead (reims-ctl stop {name}), or turn wireless \
              off (reims-ctl set {name} --wireless false), start it again and suspend it then"
-        );
+        ),
     }
-    Ok(())
+}
+
+/// The USB disk of `devices` that `vm` is given, if any.
+fn usb_storage<'a>(
+    vm: &Vm,
+    devices: &'a [crate::usb::HostDevice],
+) -> Option<&'a crate::usb::HostDevice> {
+    let webcam = vm.config.webcam.pinned();
+    let given = |d: &crate::usb::HostDevice| vm.config.usb.iter().chain(webcam).any(|u| d.is(u));
+    devices
+        .iter()
+        .find(|d| d.kinds.contains(&"storage") && given(d))
 }
 
 /// Refuses a VM that has one of the host's USB disks: the guest would find it gone, as if pulled
 /// out, with what it had not written yet lost.
 fn refuse_usb_storage(vm: &Vm, devices: &[crate::usb::HostDevice]) -> Result<()> {
-    let webcam = vm.config.webcam.pinned();
-    let given = |d: &crate::usb::HostDevice| vm.config.usb.iter().chain(webcam).any(|u| d.is(u));
-    let has = devices
-        .iter()
-        .find(|d| d.kinds.contains(&"storage") && given(d));
-    match has {
+    match usb_storage(vm, devices) {
         Some(d) => bail!(
             "{0} has the USB disk {1}, which a suspend would pull out of it: eject it in macOS, \
              take it back (reims-ctl usb {0} --remove {2}), then suspend",

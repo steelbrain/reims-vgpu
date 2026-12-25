@@ -161,6 +161,8 @@ pub struct Board {
     pub turning_on: bool,
     /// The services installed on this computer that are from an earlier reims-ctl.
     pub services: Option<Services>,
+    /// Why reims-ctl can't update itself here.
+    pub no_update: Option<String>,
 }
 
 /// This computer's Bluetooth sharing service, or AirDrop's, or both, from an earlier reims-ctl. A
@@ -186,6 +188,8 @@ pub struct Kind {
     pub how: String,
     /// Its CPU is emulated here, which is several times slower.
     pub emulated: bool,
+    /// Why this computer can't run one after all.
+    pub why_not: Option<String>,
 }
 
 /// A line of reims-ctl doctor's.
@@ -247,8 +251,19 @@ pub struct Card {
     pub memory: String,
     /// What can be done with it now, each with its label.
     pub menu: Vec<(VmCommand, String)>,
+    /// What of that would be refused, each with why.
+    pub blocked: Vec<(VmCommand, String)>,
     /// More of it, where it is the selected one.
     pub more: Option<More>,
+}
+
+impl Card {
+    /// Why the command `c`, which the menu has, can't be done now.
+    pub fn why_not(&self, c: VmCommand) -> Option<&str> {
+        (self.blocked.iter())
+            .find(|(b, _)| *b == c)
+            .map(|(_, why)| why.as_str())
+    }
 }
 
 /// The selected VM's details.
@@ -317,7 +332,8 @@ pub enum Dialog {
     },
     Snapshots {
         vm: String,
-        running: bool,
+        /// Why none can be taken, gone back to or deleted now.
+        wait: Option<String>,
         rows: Vec<Shot>,
         left_out: Vec<String>,
     },
@@ -372,6 +388,8 @@ pub struct Device {
     pub given: bool,
     /// It is here now.
     pub here: bool,
+    /// Why the VM can't be given it.
+    pub why_not: Option<String>,
 }
 
 /// A snapshot.
@@ -388,6 +406,8 @@ pub struct Download {
     pub name: String,
     pub what: String,
     pub size: String,
+    /// Why it can't be deleted now.
+    pub in_use: Option<String>,
 }
 
 /// The way into the session's thread.
@@ -521,6 +541,8 @@ struct Desk {
     services: Option<Services>,
     /// The QEMUs that ran when they were looked at.
     services_ran: Vec<i32>,
+    /// Why reims-ctl can't update itself here, as it was when the session began.
+    no_update: Option<String>,
 }
 
 /// The session: until the App quits.
@@ -622,6 +644,7 @@ impl Desk {
             mending: false,
             services: None,
             services_ran: Vec::new(),
+            no_update: App::no_update(),
         }
     }
 
@@ -1367,6 +1390,7 @@ impl Desk {
                     label: profile_label(*p),
                     how: p.describe(app.host).to_string(),
                     emulated: p.accel(app.host) == "tcg",
+                    why_not: cannot_make(*p, app.host),
                 })
                 .collect(),
             vms,
@@ -1378,6 +1402,7 @@ impl Desk {
             checks: self.checks.clone(),
             turning_on: self.turning_on,
             services: self.services.clone(),
+            no_update: self.no_update.as_deref().map(plain),
         }
     }
 
@@ -1406,6 +1431,12 @@ impl Desk {
             }
         };
         let config = r.vm.as_ref().ok().map(|vm| &vm.config);
+        let menu = vm_menu(r, false, app.host);
+        // The menu of one in the list alone needs Delete's; the page of the selected one the rest.
+        let blocked = (menu.iter())
+            .filter(|(c, _)| selected || *c != VmCommand::Suspend)
+            .filter_map(|(c, _)| Some((*c, plain(&app.blocked(r, *c)?))))
+            .collect();
         Card {
             name: r.name.clone(),
             look,
@@ -1418,9 +1449,10 @@ impl Desk {
             shown: self.began(r).is_some_and(|b| b.shown),
             cpus: config.map_or(0, |c| c.cpus),
             memory: config.map_or(String::new(), |c| format_mib(c.memory_mib)),
-            menu: (vm_menu(r, false, app.host).into_iter())
+            menu: (menu.into_iter())
                 .map(|(c, label)| (c, label.to_string()))
                 .collect(),
+            blocked,
             more: selected.then(|| self.more(r)),
         }
     }
@@ -1531,14 +1563,14 @@ impl Desk {
                         name: i.name(),
                         what: i.what.clone(),
                         size: crate::downloads::size(i.bytes).to_string(),
+                        in_use: i.in_use.as_deref().map(plain),
                     })
                     .collect(),
                 total: crate::downloads::size(items.iter().map(|i| i.bytes).sum()).to_string(),
             },
             Overlay::Usb { vm, devices, .. } => {
                 let rows = app.usb_rows(vm, devices);
-                let profile = (app.vm_named(vm)).map_or(Profile::Q35X86_64, |v| v.config.profile);
-                let max = usb::devices_max(profile);
+                let max = app.usb_most(vm);
                 given(vm, false, usb_view(vm, max, app.runs(vm), &rows, devices))
             }
             Overlay::Disks { vm, found, own, at } => {
@@ -1561,7 +1593,7 @@ impl Desk {
             }
             Overlay::Snapshots { vm, items, .. } => Dialog::Snapshots {
                 vm: vm.clone(),
-                running: app.runs(vm),
+                wait: app.snapshots_wait(vm).as_deref().map(plain),
                 rows: (items.iter())
                     .map(|(s, held)| Shot {
                         name: s.name.clone(),
@@ -1600,13 +1632,22 @@ fn given(vm: &str, disks: bool, v: GivenView) -> Dialog {
                 key: r.key,
                 name: r.name,
                 what: r.what,
-                notes: r.notes.iter().map(|n| plain(n)).collect(),
+                notes: (r.notes.iter())
+                    .filter(|n| !r.why.as_ref().is_some_and(|why| repeats(why, n)))
+                    .map(|n| plain(n))
+                    .collect(),
                 given: r.given,
                 here: r.here,
+                why_not: r.why.as_deref().map(plain),
             })
             .collect(),
         hints: v.hints.iter().map(|h| plain(h)).collect(),
     }
+}
+
+/// Whether the note `n` of a device or a disk says what `why`, for which it can't be given, does.
+fn repeats(why: &str, n: &str) -> bool {
+    why.contains(n) || ["holds ", "no link in "].iter().any(|s| n.starts_with(s))
 }
 
 /// The name of a new VM that was given none, where its macOS is not named either, as of an IPSW or
@@ -1783,6 +1824,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "reims-ctl update-opencore {} makes it",
         "Make a new OpenCore image, under Advanced, makes it",
     ),
+    (" (reims-ctl eject {})", ""),
     (
         "reims-ctl doctor says why",
         "This computer, at the left, says why",

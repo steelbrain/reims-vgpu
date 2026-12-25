@@ -2,7 +2,9 @@
 //! Each has the answers most people keep already filled in; every other option of the step is one
 //! switch away.
 
-use super::{E, body, button, card, error, fact, fields, heading, progress, quiet, small, title};
+use super::{
+    E, body, button, card, error, fact, fields, heading, progress, quiet, small, title, why_not,
+};
 use crate::app::{App, Filling, Message, Step, shown_value};
 use crate::icon;
 use crate::theme::{STRONG, tones};
@@ -82,7 +84,11 @@ pub fn page<'a>(
         Step::Check => button(Look::Plain, None, "Back").on(Message::Step(Step::Size)),
     };
     let next = match f.step {
-        Step::Macos => button(Look::Main, None, "Next").on(Message::Step(Step::Size)),
+        Step::Macos => {
+            let of_it = SOURCE.iter().copied().chain([versions(kind)]);
+            let right = fields::wrong(f, of_it).is_empty();
+            button(Look::Main, None, "Next").on_maybe(right.then_some(Message::Step(Step::Size)))
+        }
         Step::Size => button(Look::Main, None, "Next")
             .on_maybe((!f.form.any_wrong()).then_some(Message::Step(Step::Check))),
         Step::Check => button(Look::Main, None, "Create").on(Message::Submit),
@@ -124,12 +130,13 @@ fn macos<'a>(app: &'a App, board: &'a Board, f: &'a Filling, kind: &'static str)
     match fields::shown(f, key) {
         Some(Field {
             value: reims_ctl::desktop::Value::Choice { options, index },
+            refused,
             ..
         }) => {
             all = all
                 .push(heading("Which macOS do you want?"))
                 .push(quiet("reims-ctl gets it from Apple."))
-                .push(fields::radios(key, options, *index));
+                .push(fields::radios(key, options, *index, refused));
         }
         _ => {
             all = all.push(quiet(
@@ -161,15 +168,18 @@ fn kinds<'a>(all: &'a [Kind], now: &str) -> E<'a> {
             "It runs on this computer's own CPU."
         };
         let on = k.id == now;
-        press(
-            Look::Row(on),
-            column![text(k.label).font(STRONG).size(14), small(how)].spacing(2),
-        )
-        .width(Fill)
-        .on(match on {
+        let does = match on {
             true => Message::Step(Step::Macos),
             false => Message::Ask(Ask::Create(k.id)),
-        })
+        };
+        press(
+            Look::Row(on),
+            column![text(k.label).font(STRONG).size(14), small(how)]
+                .push(k.why_not.as_deref().map(why_not))
+                .spacing(2),
+        )
+        .width(Fill)
+        .on_maybe(k.why_not.is_none().then_some(does))
         .into()
     });
     column![heading("Kind of Mac"), column(rows).spacing(6)]
@@ -185,10 +195,12 @@ fn size<'a>(app: &'a App, f: &'a Filling) -> E<'a> {
     .spacing(14)
     .push(fields::group(f, SIZE, &app.explained))
     .push(fields::every(app.every, "More options"));
-    if app.every {
-        let keys: Vec<&str> = MORE.iter().copied().chain(other(f)).collect();
-        all = all.push(fields::group(f, &keys, &app.explained));
-    }
+    let more = MORE.iter().copied().chain(other(f));
+    let keys: Vec<&str> = match app.every {
+        true => more.collect(),
+        false => fields::wrong(f, more),
+    };
+    all = all.push(fields::group(f, &keys, &app.explained));
     all.into()
 }
 

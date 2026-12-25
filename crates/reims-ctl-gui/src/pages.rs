@@ -273,6 +273,19 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         right_click(a, "tahoe");
     });
 
+    let mut suspended = installed(false);
+    let card = &mut suspended.vms[0];
+    (card.look, card.word) = (Look::Suspended, "suspended".into());
+    let why = "tahoe is suspended, and its settings can't change until it is back. Start it first.";
+    use reims_ctl::desktop::VmCommand as C;
+    card.blocked = [C::Edit, C::Usb, C::Disks, C::ToggleLogs, C::UpdateOpencore]
+        .map(|c| (c, why.to_string()))
+        .to_vec();
+    add("36-vm-suspended", suspended.clone(), &|a| a.advanced = true);
+    add("37-vm-menu-suspended", suspended, &|a| {
+        right_click(a, "tahoe");
+    });
+
     add("30-settings", samples::settings(), &same);
     add("31-settings-all", samples::settings(), &every);
     // Audio on, with a microphone and a speaker pinned to host devices: the Microphone and Speaker
@@ -318,30 +331,34 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         taken: taken.into(),
         space: space.into(),
     };
-    add(
-        "41-snapshots",
+    let snapshots = |running: bool, wait: Option<&str>| {
         with(
-            installed(false),
+            installed(running),
             Dialog::Snapshots {
                 vm: "tahoe".into(),
-                running: false,
+                wait: wait.map(String::from),
                 rows: vec![
                     shot("before the update", "2026-12-20 18:03:11", "1.2 GB"),
                     shot("clean install", "2026-12-12 09:41:52", "310 MB"),
                 ],
                 left_out: Vec::new(),
             },
-        ),
-        &same,
-    );
-    let device = |name: &str, what: &str, notes: &[&str], given, here| Device {
+        )
+    };
+    add("41-snapshots", snapshots(false, None), &same);
+    let runs = "tahoe is running. Shut it down to take a snapshot, go back to one or delete one.";
+    add("45-snapshots-running", snapshots(true, Some(runs)), &same);
+    let device = |name: &str, what: &str, note: &str, given, why: Option<&str>| Device {
         key: what.into(),
         name: name.into(),
         what: what.into(),
-        notes: notes.iter().map(ToString::to_string).collect(),
+        notes: vec![note.into()],
         given,
-        here,
+        here: true,
+        why_not: why.map(String::from),
     };
+    let used = "This computer uses the disk on it: mounted at /run/media/ada/PHOTOS. Eject it here \
+                first.";
     add(
         "42-usb",
         with(
@@ -355,8 +372,8 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
                     .into(),
                 none: None,
                 rows: vec![
-                    device("Apple iPhone", "05ac:12a8", &[], true, false),
-                    device("SanDisk Ultra", "0781:5581", &["holds a disk this computer uses"], false, true),
+                    device("Apple iPhone", "05ac:12a8", "PTP/MTP", true, None),
+                    device("SanDisk Ultra", "0781:5581", "storage", false, Some(used)),
                 ],
                 hints: Vec::new(),
             },
@@ -368,12 +385,21 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         with(
             installed(false),
             Dialog::Downloads {
-                rows: vec![Download {
-                    name: "macOS-Tahoe-26-online-installer.dmg".into(),
-                    what: "macOS Tahoe 26 online installer".into(),
-                    size: "1.1 GB".into(),
-                }],
-                total: "1.1 GB".into(),
+                rows: vec![
+                    Download {
+                        name: "macOS-Tahoe-26-online-installer.dmg".into(),
+                        what: "macOS Tahoe 26 online installer".into(),
+                        size: "1.1 GB".into(),
+                        in_use: None,
+                    },
+                    Download {
+                        name: "macOS-Sequoia-15-online-installer.dmg".into(),
+                        what: "macOS Sequoia 15 online installer".into(),
+                        size: "1 GB".into(),
+                        in_use: Some("sequoia boots from it: take it out first".into()),
+                    },
+                ],
+                total: "2.1 GB".into(),
             },
         ),
         &same,
@@ -398,7 +424,15 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         put_off: true,
         ..services
     });
-    add("50-host", wrong, &|a| a.page = Page::Host);
+    add("50-host", wrong.clone(), &|a| a.page = Page::Host);
+    wrong.services = None;
+    wrong.checks = Some(checks());
+    wrong.no_update = Some(
+        "reims-ctl and its QEMU are packages of this system, whose updates replace them: run sudo \
+         pacman -Syu to update them"
+            .into(),
+    );
+    add("51-host-packaged", wrong, &|a| a.page = Page::Host);
     let mut names = installed(false);
     names.vms[0].name = "仮想マシン テスト جهاز 🍎".into();
     names.selected = Some(names.vms[0].name.clone());
@@ -510,6 +544,70 @@ mod tests {
         app.told(board);
         assert!(window(&app).find("It is there now.").is_ok());
         assert!(click(&mut app, "Next").is_empty());
+    }
+
+    /// What Create or Save would refuse is said beside its field, among the options that are out of
+    /// sight too, and neither goes on until it is mended.
+    #[test]
+    fn a_wrong_value_is_said_where_it_is_typed() {
+        let mut new = app(samples::create(X86_64), Mode::Dark);
+        let _ = new.update(Message::Choose("source", "disk".into()));
+        assert!(click(&mut new, "Next").is_empty());
+        let _ = new.update(Message::Choose("source", "download".into()));
+        click(&mut new, "Next");
+        assert!(window(&new).find("SSH port").is_err());
+        let _ = new.update(Message::Text("ssh_port", "ssh".into()));
+        assert!(window(&new).find("SSH port").is_ok());
+        assert!(click(&mut new, "Next").is_empty());
+
+        let mut set = app(samples::settings(), Mode::Dark);
+        let _ = set.update(Message::Text("cpus", "many".into()));
+        assert!(
+            window(&set)
+                .find("Give a number of cores, from 1 to 256.")
+                .is_ok()
+        );
+        assert!(click(&mut set, "Save").is_empty());
+        let _ = set.update(Message::Text("cpus", "4".into()));
+        let _ = set.update(Message::Text("stop_timeout", "soon".into()));
+        assert!(window(&set).find("Shutdown timeout").is_ok());
+        assert!(click(&mut set, "Save").is_empty());
+        let _ = set.update(Message::Text("stop_timeout", "60".into()));
+        assert!(matches!(click(&mut set, "Save")[..], [Message::Submit]));
+    }
+
+    /// What would be refused for what is known already is grey, with why beside it.
+    #[test]
+    fn what_would_be_refused_is_grey_and_says_why() {
+        let pages = all(Mode::Dark, None);
+        let page = |n: &str| &pages.iter().find(|p| p.0 == n).unwrap().1;
+        let said = |page: &App, label: &str| {
+            let mut w = window(page);
+            w.click(label).unwrap();
+            w.into_messages().count()
+        };
+        // The one device the VM can be given is the computer's own.
+        let usb = page("42-usb");
+        assert_eq!(said(usb, "Take back"), 1);
+        assert_eq!(said(usb, "Give to the VM"), 0);
+        let Some(Dialog::Given { rows, .. }) = usb.board.as_ref().unwrap().dialog.clone() else {
+            panic!("no list");
+        };
+        assert!(
+            window(usb)
+                .find(rows[1].why_not.clone().unwrap().as_str())
+                .is_ok()
+        );
+        let shots = page("45-snapshots-running");
+        assert_eq!(said(shots, "Take a snapshot"), 0);
+        assert_eq!(said(shots, "Go back to it"), 0);
+        assert_eq!(said(shots, "Rename"), 1);
+        let suspended = page("36-vm-suspended");
+        assert_eq!(said(suspended, "Settings"), 0);
+        assert_eq!(said(suspended, "Snapshots"), 1);
+        let update = page("51-host-packaged");
+        assert_eq!(said(update, "Update reims-ctl"), 0);
+        assert_eq!(said(update, "Copy"), 1);
     }
 
     /// The advanced options are out of sight until they are asked for.

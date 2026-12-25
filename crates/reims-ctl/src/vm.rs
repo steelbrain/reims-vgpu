@@ -1432,7 +1432,7 @@ impl VmConfig {
         if self.cpus == 0 || self.cpus > 256 {
             bail!("cpus must be 1 to 256, not {}", self.cpus);
         }
-        if self.memory_mib < 2048 {
+        if self.memory_mib < LEAST_MEMORY_MIB {
             bail!("memory must be at least 2 GiB, not {} MiB", self.memory_mib);
         }
         self.display.check()?;
@@ -1595,6 +1595,9 @@ pub fn stop_timeout(secs: u64) -> Option<std::time::Duration> {
     (secs != 0).then(|| std::time::Duration::from_secs(secs))
 }
 
+/// The least memory a VM has.
+pub const LEAST_MEMORY_MIB: u64 = 2048;
+
 /// What [`check_name`] takes.
 pub const NAME_IS: &str = "1 to 64 letters, digits, '-', '_' or '.', not starting with '-' or '.'";
 
@@ -1630,6 +1633,26 @@ pub fn check_env_name(k: &str) -> Result<()> {
 pub fn key_value<'a>(kv: &'a str, what: &str) -> Result<(&'a str, &'a str)> {
     kv.split_once('=')
         .with_context(|| format!("{what} takes KEY=VALUE, not {kv:?}"))
+}
+
+/// The forwards that the interface's field gives, as `--forward` takes each, a comma between two.
+pub fn parse_forwards(text: &str) -> Result<Vec<Forward>> {
+    text.split([',', ' '])
+        .filter(|typed| !typed.is_empty())
+        .map(Forward::parse)
+        .collect()
+}
+
+/// The variables that the interface's field gives, `KEY=VALUE` pairs as [`split_args`] reads them.
+pub fn parse_env(text: &str) -> Result<BTreeMap<String, String>> {
+    let what = "extra environment";
+    (split_args(text, what)?.iter())
+        .map(|kv| {
+            let (k, v) = key_value(kv, what)?;
+            check_env_name(k)?;
+            Ok((k.into(), v.into()))
+        })
+        .collect()
 }
 
 /// The words of `text`, one shell-quoted string as `--extra-args` and the interface's fields take

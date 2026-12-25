@@ -645,7 +645,6 @@ mod tests {
             serial: None,
             #[cfg(windows)]
             openable: true,
-            #[cfg(windows)]
             holds: None,
         }
     }

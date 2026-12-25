@@ -47,6 +47,9 @@ pub fn page<'a>(app: &'a App, board: &'a Board, card: &'a Card) -> E<'a> {
                  {secs} s."
             )));
         }
+        if !card.making {
+            work = work.push(small("What is grey waits until this is done."));
+        }
         if card.start_now {
             work = work.push(
                 button(Button::Plain, Some(icon::PLAY), "Start now")
@@ -85,10 +88,11 @@ pub fn page<'a>(app: &'a App, board: &'a Board, card: &'a Card) -> E<'a> {
 /// Turns its sound devices on.
 fn sound(card: &Card) -> E<'_> {
     let turn = |label, heard| {
-        button(Button::Plain, None, label).on(Message::Ask(Ask::Sound {
+        let ask = Ask::Sound {
             vm: card.name.clone(),
             heard,
-        }))
+        };
+        button(Button::Plain, None, label).on_maybe(changes_now(card).then_some(Message::Ask(ask)))
     };
     row![
         turn("Turn audio on", true),
@@ -189,8 +193,31 @@ pub fn has(card: &Card, c: VmCommand) -> bool {
     card.menu.iter().any(|(m, _)| *m == c)
 }
 
-fn told(card: &Card, c: VmCommand) -> Message {
-    Message::Ask(Ask::Vm(card.name.clone(), c))
+/// What does `c` to the VM; None where that would be refused now.
+fn told(card: &Card, c: VmCommand) -> Option<Message> {
+    let can = card.why_not(c).is_none();
+    can.then(|| Message::Ask(Ask::Vm(card.name.clone(), c)))
+}
+
+/// Whether work that changes the VM's settings can begin now.
+fn changes_now(card: &Card) -> bool {
+    card.look != Look::Busy && super::can_edit(card)
+}
+
+/// Why those of `of`, each with its label, can't be done now, where the page does not say so
+/// already of the VM's work under way.
+fn why_grey<'a>(card: &Card, of: impl Iterator<Item = (VmCommand, &'a str)>) -> Option<E<'a>> {
+    let mut whys: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (c, label) in of.filter(|_| card.look != Look::Busy) {
+        let Some(why) = card.why_not(c) else { continue };
+        match whys.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, labels)) => labels.push(label),
+            None => whys.push((why, vec![label])),
+        }
+    }
+    let said =
+        (whys.iter()).map(|(why, labels)| small(format!("{}: {why}", labels.join(", "))).into());
+    (!whys.is_empty()).then(|| column(said.collect::<Vec<E>>()).spacing(4).into())
 }
 
 /// The one thing to do next.
@@ -208,11 +235,13 @@ fn main_button(card: &Card) -> E<'_> {
         (Button::Plain, icon::POWER, "Shut down", VmCommand::Stop)
     } else if let Some((c, label)) = (card.menu.first()).filter(|_| card.look == Look::Broken) {
         // All that can be done with one that doesn't read, or whose folder is not there.
-        return button(Button::Plain, None, label).on(told(card, *c)).into();
+        return button(Button::Plain, None, label)
+            .on_maybe(told(card, *c))
+            .into();
     } else {
         return space().into();
     };
-    button(look, Some(i), label).on(told(card, c)).into()
+    button(look, Some(i), label).on_maybe(told(card, c)).into()
 }
 
 /// Its first display as last taken, or that it is off.
@@ -321,7 +350,7 @@ fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
         column![
             body("When you see the macOS desktop, take the installer out."),
             button(Button::Plain, Some(icon::CHECK), "macOS is installed").on_maybe(
-                (card.look != Look::Busy).then(|| Message::Ask(Ask::Eject(card.name.clone())))
+                changes_now(card).then(|| Message::Ask(Ask::Eject(card.name.clone())))
             ),
             small(
                 "If macOS says it cannot identify your keyboard, click Continue there and press the \
@@ -368,10 +397,14 @@ fn beside(card: &Card) -> E<'_> {
         .filter(|(c, ..)| has(card, *c))
         .map(|(c, i, label)| {
             button(Button::Plain, Some(*i), label)
-                .on(told(card, *c))
+                .on_maybe(told(card, *c))
                 .into()
         });
-    row(buttons).spacing(10).wrap().vertical_spacing(10).into()
+    let labels = BESIDE.iter().map(|(c, _, label)| (*c, *label));
+    column![row(buttons).spacing(10).wrap().vertical_spacing(10)]
+        .push(why_grey(card, labels))
+        .spacing(8)
+        .into()
 }
 
 /// All else that can be done with it, and its settings as they are.
@@ -394,12 +427,15 @@ fn rest<'a>(app: &'a App, card: &'a Card, more: &'a More) -> E<'a> {
         return open.into();
     }
     let main = [VmCommand::Start, VmCommand::Stop, VmCommand::Resume];
-    let buttons = (card.menu.iter())
-        .filter(|(c, _)| !main.contains(c) && !BESIDE.iter().any(|b| b.0 == *c))
+    let others = || {
+        let beside = |c: &VmCommand| BESIDE.iter().any(|b| b.0 == *c);
+        (card.menu.iter()).filter(move |(c, _)| !main.contains(c) && !beside(c))
+    };
+    let buttons = others()
         .map(|(c, label)| {
             let grave = matches!(c, VmCommand::Delete | VmCommand::PowerOff);
             let look = if grave { Button::Grave } else { Button::Plain };
-            button(look, None, label).on(told(card, *c)).into()
+            button(look, None, label).on_maybe(told(card, *c)).into()
         })
         .chain(super::shortcut(card).map(|make| {
             let label = super::SHORTCUT;
@@ -416,12 +452,11 @@ fn rest<'a>(app: &'a App, card: &'a Card, more: &'a More) -> E<'a> {
                 .extend(said),
         )
     });
-    column![
-        open,
-        row(buttons).spacing(10).wrap().vertical_spacing(10),
-        super::card(column(facts).spacing(8)),
-    ]
-    .spacing(14)
-    .push(started)
-    .into()
+    let labels = others().map(|(c, label)| (*c, label.as_str()));
+    column![open, row(buttons).spacing(10).wrap().vertical_spacing(10)]
+        .push(why_grey(card, labels))
+        .push(super::card(column(facts).spacing(8)))
+        .spacing(14)
+        .push(started)
+        .into()
 }

@@ -74,6 +74,8 @@ pub struct Entry {
     pub label: String,
     /// What picking it does; one that does nothing now is grey.
     pub does: Option<Does>,
+    /// What is to be done first, in a few words, where that is known.
+    pub first: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -574,7 +576,7 @@ impl App {
             Key::New => {
                 if let Some(b) = &self.board
                     && b.dialog.is_none()
-                    && let Some(kind) = b.kinds.first()
+                    && let Some(kind) = view::kind(b)
                 {
                     self.ask(Ask::Create(kind.id));
                 }

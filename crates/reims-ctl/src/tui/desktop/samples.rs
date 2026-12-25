@@ -51,7 +51,9 @@ pub(super) fn desk() -> Desk {
         problems: None,
     }];
     app.table.select(Some(0));
-    Desk::new(app, tx)
+    let mut desk = Desk::new(app, tx);
+    desk.no_update = None;
+    desk
 }
 
 /// The VM, with nothing open: its disk, which does not exist, as a create makes one.

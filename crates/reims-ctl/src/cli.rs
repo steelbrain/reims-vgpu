@@ -2816,6 +2816,14 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
     }
 }
 
+/// Why the files of the VM `name`, in `dir`, can't be deleted with it: another VM's are among them.
+/// None where they can, or where that can't be told, which [`delete_vm`] says.
+pub fn files_in_use(name: &str, dir: &Path) -> Option<String> {
+    let reg = Registry::load().ok()?;
+    let (other, file) = used_inside(&reg, name, dir).ok()??;
+    Some(format!("{} is {other}'s", paths::tilde(&file)))
+}
+
 /// A VM other than `name` that `dir` holds, or one of whose files it holds (a disk used in
 /// place, say): the VM, and its directory or that file. An error where it finds none and another
 /// VM's settings don't read, whose files could be there; a VM whose directory was deleted has none.
