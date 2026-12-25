@@ -14,10 +14,14 @@ struct Loop;
 
 struct Gate {
 	Loop *loop = nullptr;
+	bool enabled = true;
 	Loop *getWorkLoop() const { return loop; }
+	// As IOCommandGate has it: a gate on no loop stays disabled.
+	void enable() { enabled = enabled || loop; }
 };
 
-// As IOWorkLoop has it: it takes a gate that has no loop alone, and gives up its own alone.
+// As IOWorkLoop has it: it takes a gate that has no loop alone, and gives up its own alone, which
+// is disabled by that.
 struct Loop {
 	std::vector<Gate *> gates;
 	bool refuses = false;
@@ -37,6 +41,7 @@ struct Loop {
 			return -1;
 		gates.erase(at);
 		gate->loop = nullptr;
+		gate->enabled = false;
 		return 0;
 	}
 };
@@ -66,16 +71,19 @@ int main()
 
 	check(rwlnMoveGate(&gate, &queue), "the gate is on the queue");
 	check(start.gates.empty() && queue.gates.size() == 1, "and on no other loop");
+	check(gate.enabled, "and lets its callers through");
 	check(rwlnMoveGate(&gate, &queue) && queue.gates.size() == 1, "once, asked twice");
 
 	check(rwlnMoveGate(&gate, &start), "the gate is back on the loop it was made on");
 	check(queue.gates.empty() && start.gates.size() == 1, "and off the queue");
+	check(gate.enabled, "and lets its callers through there");
 	check(start.removeEventSource(&gate) == 0, "where the network controller takes it off");
 
 	start.addEventSource(&gate);
 	queue.refuses = true;
 	check(!rwlnMoveGate(&gate, &queue), "a queue that refuses the gate does not have it");
-	check(gate.loop == &start && start.gates.size() == 1, "and the gate still works where it was");
+	check(gate.loop == &start && start.gates.size() == 1, "and the gate is back where it was");
+	check(gate.enabled, "and works there");
 
 	Gate none;
 	check(!rwlnMoveGate(&none, &start), "a gate on no loop is not put on one");
