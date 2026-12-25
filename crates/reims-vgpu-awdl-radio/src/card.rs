@@ -354,12 +354,16 @@ pub fn carries(card: &Card, interfaces: &[Interface], mhz: u32) -> bool {
     card.free.contains(&mhz) && parts.all(|(_, part)| card.free.contains(part))
 }
 
-/// The meeting channel on which `card` may begin to send, and still sends nothing of the link's, as
-/// one of its other `interfaces` is there on a wider one ([`carries`]).
+/// The channel on which `card` may begin to send, and still sends nothing of the link's, as one of
+/// its other `interfaces` is there on a wider one ([`carries`]): the host's own connection's, where
+/// the link would be on it else, or a meeting channel.
 pub fn too_wide(card: &Card, interfaces: &[Interface]) -> Option<u8> {
-    let mut all = MEETING.iter();
-    all.find(|(_, mhz)| card.free.contains(mhz) && !carries(card, interfaces, *mhz))
-        .map(|(channel, _)| *channel)
+    let of = |i: &&Interface| i.card == card.number && i.kind == STATION;
+    let on = interfaces.iter().filter(of).flat_map(|i| &i.on);
+    let its = on.filter_map(|mhz| Some((number_of(*mhz)?, *mhz)));
+    its.chain(MEETING)
+        .find(|(_, mhz)| card.free.contains(mhz) && !carries(card, interfaces, *mhz))
+        .map(|(channel, _)| channel)
 }
 
 /// Why the link leaves out a channel that it could be on.
@@ -783,12 +787,18 @@ mod tests {
             assert_eq!(told(&of(1, &[flag]), &on_44[2]), one);
             // Beside a connection on another channel the link's own is 20 MHz wide.
             let beside = wide(3, 5240, &[5210]);
-            assert_eq!(told(&card, &beside), (Ok(6), Channels::ALL, None));
+            assert_eq!(told(&card, &beside), (Ok(6), Channels::ALL, Some(48)));
+            assert_eq!(own(&card, &[beside]), None);
         }
         assert_eq!(told(&of(2, &[]), &on_44[2]), (Ok(44), Channels::C44, None));
         // A connection of 160 MHz takes the radars' channels in.
         let radars = wide(5, 5220, &[5250]);
         assert_eq!(told(&of(2, &[]), &radars).0, Ok(6));
+        let on_48 = |kind, center| wide(kind, 5240, &[center]);
+        let its = |there: Interface| own(&of(2, &[]), &[there]);
+        assert_eq!(its(on_48(3, 5210)), Some((48, 5240)));
+        assert_eq!(its(on_48(5, 5250)), None);
+        assert_eq!(too_wide(&of(2, &[]), &[on_48(5, 5250)]), Some(48));
         // The listener is on no channel of its own.
         let mut listener = on_44[2].clone();
         listener.kind = LISTENER;

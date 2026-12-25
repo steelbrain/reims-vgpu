@@ -181,12 +181,15 @@ again: with an older AirDrop service, large files may not arrive.
 - If your computer's own Wi-Fi hangs while a VM uses the link, the service turns AirDrop off for
   that card for good. To try the card again, remove the services and install them again.
 - One VM can use AirDrop at a time, so two VMs on one computer can't send to each other.
-- While a file goes to or from the VM, the link may move from channel 6 to 44 or 149, where the other
-  device spends more of its time. A third device that is only on channel 6 may then not find the VM
-  for up to 20 seconds.
-- Where your computer is connected on channel 44 or 149, the link shares that channel. A connection
-  of 80 or 160 MHz takes neighbouring channels in, and the rules of some countries let the card only
-  listen on one of them. The link then stays on channel 6, and `reims-ctl show mac` says so.
+- While a file goes to or from the VM, the link moves from channel 6 to where the other device spends
+  most of its time: channel 44 or 149, or the channel your computer is connected on. A third device
+  that is only on channel 6 may then not find the VM for up to a minute.
+- The link can't use every channel your computer may be connected on. It uses none that is shared
+  with radars, as 52 to 144 are, and none of the 6 GHz band. A connection of 80 or 160 MHz also takes
+  neighbouring channels in, and the rules of some countries let the card only listen on one of them.
+  On channels 36 to 48 a connection of 160 MHz always takes in such channels. The link then stays off
+  your connection's channel, and `reims-ctl show mac` says so. If you set your router to 80 MHz
+  there, the link can share the channel.
 - A device that looks for others to send to announces itself over Bluetooth LE. A VM that hears this
   shows itself over the second link, so it can receive. An Intel Mac VM announces itself in macOS
   15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins
