@@ -416,7 +416,7 @@ void link()
 	rwlnPutLinkStatus(d, bssid, false);
 	check(d[6] == 0 && rwlnGet<uint32_t>(d, 8) == 1, "a link down");
 	rwlnPutJoinDone(d, bssid, rwlnJoinFailure(RWL_JOIN_FAILED_OTHER));
-	check(rwlnGet<uint16_t>(d, 0) == 1 && d[5] == 2 && d[10] == 7 &&
+	check(rwlnGet<uint16_t>(d, 0) == 16 && d[5] == 2 && d[10] == 7 &&
 	          rwlnGet<uint32_t>(d, 0x14) == 0xe00002bc,
 	      "a join that failed");
 	rwlnPutConnected(d, bssid, rwlnJoinFailure(RWL_JOIN_FAILED_KEY));
@@ -424,8 +424,11 @@ void link()
 	          rwlnGet<uint32_t>(d, 0xc) == 0xe00002bc,
 	      "a refused key ends the join");
 	check(rwlnJoinFailure(RWL_JOIN_FAILED_TIMEOUT).driver == 0xe00002d6 &&
-	          rwlnJoinFailure(~0u).status == 1,
+	          rwlnJoinFailure(~0u).status == 16,
 	      "every reason is a failure");
+	check(rwlnJoinFailure(RWL_JOIN_FAILED_TIMEOUT).status == 16 &&
+	          rwlnJoinFailure(RWL_JOIN_FAILED_NOT_FOUND).status == 16,
+	      "macOS asks for the password again after a refused key alone");
 	rwlnPutFirstBeacon(d, bssid);
 	check(d[4] == 2 && d[9] == 7, "a first beacon");
 	rwlnPutConnected(d, bssid, kRwlnJoined);

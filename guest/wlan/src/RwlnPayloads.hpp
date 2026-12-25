@@ -621,7 +621,9 @@ struct RwlnOutcome {
 static constexpr RwlnOutcome kRwlnJoined = {0, 0, 0};
 
 // The device's reason, as the family is told of it: a refused key as the key handshake a network
-// lets run out, everything else as a failure with no reason of its own.
+// lets run out, everything else with 802.11's status for a join out of time. Of a status of 1
+// macOS 26.7.2 makes the same error whatever the reason beside it, and System Settings asks for the
+// password again: right for a refused key alone.
 inline RwlnOutcome rwlnJoinFailure(uint32_t reason)
 {
 	static constexpr uint32_t kError = 0xe00002bc, kTimeout = 0xe00002d6; // kIOReturnError, -Timeout
@@ -630,9 +632,9 @@ inline RwlnOutcome rwlnJoinFailure(uint32_t reason)
 		return {1, 15, kError};
 	case RWL_JOIN_FAILED_TIMEOUT:
 	case RWL_JOIN_FAILED_NOT_FOUND:
-		return {1, 0, kTimeout};
+		return {16, 0, kTimeout};
 	default:
-		return {1, 0, kError};
+		return {16, 0, kError};
 	}
 }
 
