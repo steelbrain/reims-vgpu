@@ -1118,6 +1118,12 @@ void ReimsWlanInterface::sayChannel(bool there)
 	else
 		rwlnPut<uint32_t>(is, 0, 1);
 	controller->setInfraChannel(reinterpret_cast<apple80211_channel *>(is));
+#if RWLN_MACOS == 14
+	// Its family sends AWDL that as a message through the controller, which passes on none. AWDL gets
+	// it from awdl0, and then reads the channel said above. A link's end it reads by itself.
+	if (there)
+		controller->tellAwdlChannel(is);
+#endif
 }
 #endif
 

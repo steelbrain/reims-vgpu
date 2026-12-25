@@ -24,6 +24,7 @@ class IO80211SkywalkInterface;
 class IO80211VirtualInterface;
 class IO80211WorkQueue;
 struct apple80211_capability_data;
+struct apple80211_channel;
 struct apple80211_country_code_data;
 struct apple80211_debug_command;
 struct apple80211_power_data;
@@ -170,6 +171,7 @@ public:
 	virtual void setMulticastList(ether_addr const *a1, uint32_t a2); // 472
 
 	void setAwdlInterface(IO80211VirtualInterface *interface);
+	void setInfraChannel(apple80211_channel *channel);
 
 protected:
 	uint8_t opaqueIO80211Controller[0x128 - sizeof(IOEthernetController)];

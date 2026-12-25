@@ -140,7 +140,7 @@ inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, 
 // Whether the interface tells the family the access point it is joined to (setCurrentApAddress). The
 // family counts it as joined from then on, and so gives AWDL the network's channel: without it, AWDL
 // on macOS 15 and 26 plans as on a Mac that is on no network. macOS 14 has no such call and goes by
-// the link's state. What it does on arm64 is not known.
+// the link's state (RWLN_SAYS_CHANNEL). What it does on arm64 is not known.
 #define RWLN_TELLS_ACCESS_POINT RWLN_TELLS_MOVES
 
 // A network's channel as macOS has one: a version, the number and those flags.
