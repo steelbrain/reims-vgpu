@@ -228,6 +228,7 @@ ContextState state = {nullptr,
                       {nullptr, nullptr},
                       nullptr,
                       nullptr,
+                      nullptr,
                       0};
 IOLock *&contextLock = state.contextLock;
 RgfxContextSlots &slots = state.slots;
@@ -1245,7 +1246,8 @@ IODeviceMemory *RgfxAccelerator::writeCombinedPoolMemory()
 	if (!pool)
 		return combined;
 	IODeviceMemory *made =
-	    IODeviceMemory::withRange(pool->getPhysicalAddress(), pool->getLength());
+	    IODeviceMemory::withRange(pool->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone),
+	                              pool->getLength());
 	if (!made)
 		return nullptr;
 	IODeviceMemory *expected = nullptr;
@@ -1308,10 +1310,10 @@ IOReturn RgfxAccelerator::takePoolBlock(UInt32 context, task_t task, UInt64 leng
 	// writes it: the device reads either alike. The kernel maps no byte of it: the host zeroed it
 	// at the take.
 	IODeviceMemory *combined = writeCombined ? writeCombinedPoolMemory() : nullptr;
+	IODeviceMemory *poolFrom = combined ? combined : pool;
 	const IOOptionBits cache = combined ? kIOMapWriteCombineCache : kIOMapCopybackCache;
-	IOMemoryMap *map = (combined ? combined : pool)
-	                       ->createMappingInTask(task, 0, kIOMapAnywhere | cache,
-	                                             answer.pool_offset, answer.length);
+	IOMemoryMap *map = poolFrom->createMappingInTask(task, 0, kIOMapAnywhere | cache,
+	                                                 answer.pool_offset, answer.length);
 	if (!map) {
 		IOLog("RgfxAccelerator: context %u's pool block of 0x%llx bytes at 0x%llx: the process "
 		      "got no mapping of it, and it is given back\n",

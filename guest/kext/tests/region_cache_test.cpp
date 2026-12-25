@@ -90,8 +90,9 @@ const Mapped kMapped[] = {
     {"RgfxAcceleratorUserClientWindow.cpp", "region", kChosen, 1},
     // Ring 0's submit data, a descriptor of its own.
     {"ReimsGraphics.cpp", "span", kCombined, 1},
-    // The Shared pool, and the doorbell pages, whose BAR is uncached from the start.
-    {"RgfxAcceleratorContexts.cpp", "pool", kWriteBack, 1},
+    // The Shared pool's and its write-combined descriptor, each with its own mode.
+    {"RgfxAcceleratorContexts.cpp", "poolFrom", kChosen, 1},
+    // The doorbell pages, whose BAR is uncached from the start.
     {"RgfxAcceleratorContexts.cpp", "state.doorbells", kInhibit, 1},
     // Memory of the guest's own: surfaces, chunks, the windows' memory and the video's messages.
     {"ReimsGraphicsMobile.cpp", "memory", kNone, 1},
@@ -162,7 +163,7 @@ int main()
 	for (size_t i = 0; i < std::size(kMapped); i++)
 		check(seen[i] == kMapped[i].calls, std::string(kMapped[i].file) + ": the mappings of " +
 		                                       kMapped[i].of + " are the ones listed here");
-	check(chosen == 3, "the three places that choose between the region's two descriptors");
+	check(chosen == 4, "the four places that choose between two descriptors of one range");
 
 	const std::filesystem::path src = RGFX_KEXT_SRC;
 	const std::string contexts = source(src / "RgfxAcceleratorContexts.cpp");
@@ -173,6 +174,9 @@ int main()
 	      "write-combined zeros go through the write-combined descriptor");
 	check(count(contexts, "IODeviceMemory::withRange(region->getPhysicalSegment(") == 1,
 	      "the write-combined descriptor is one of its own");
+	check(contexts.find("IODeviceMemory *poolFrom = combined ? combined : pool;") != std::string::npos &&
+	          count(contexts, "IODeviceMemory::withRange(pool->getPhysicalSegment(") == 1,
+	      "a pool block's write-combined mapping comes from a descriptor of its own");
 	check(source(src / "RgfxAcceleratorUserClientWindow.cpp")
 	              .find("region = owner->copyWriteCombinedRegion(); const bool combined = !tail && "
 	                    "region != nullptr;") != std::string::npos,
