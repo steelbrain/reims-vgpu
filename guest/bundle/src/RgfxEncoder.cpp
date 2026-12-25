@@ -959,6 +959,7 @@ void RgfxEncoder::appendSegment(RgfxEncoder &segment, uint32_t reset,
 	appendAll(m_surfaceUses, segment.m_surfaceUses);
 	appendAll(m_surfaceSyncs, segment.m_surfaceSyncs);
 	appendAll(m_shadowUses, segment.m_shadowUses);
+	appendAll(m_compiles, segment.m_compiles);
 	m_indirectTextureWrites = m_indirectTextureWrites || segment.m_indirectTextureWrites;
 	segment.m_indirectTextureWrites = false;
 }

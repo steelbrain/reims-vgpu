@@ -23328,6 +23328,256 @@ id<MTLCommandBuffer> writingBuffer(RgfxCommandQueue *q, id<MTLTexture> t,
 	return cb;
 }
 
+// A buffer as its post left it on `submit`: its id and seqno, how many times it asks for its
+// submission, and the buffers each of its order ops names.
+struct PostedAs {
+	uint64_t cb = 0, seqno = 0;
+	int asks = 0;
+	std::map<uint16_t, std::vector<std::pair<uint64_t, uint64_t>>> order;
+};
+
+bool takePosted(TestRing &submit, PostedAs *out)
+{
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	if (!submit.next(&h, &bytes))
+		return false;
+	CHECK(h.type == RGFX_CMD_COMMAND_BUFFER);
+	RgfxCommandBuffer cbh = {};
+	std::memcpy(&cbh, bytes.data(), sizeof(cbh));
+	*out = {};
+	out->cb = cbh.cb_obj_id;
+	out->seqno = h.seqno;
+	out->asks = submittedOps(bytes);
+	OpWalk walk(bytes.data() + RGFX_COMMAND_BUFFER_OPS_OFFSET, cbh.op_bytes);
+	while (!walk.done()) {
+		uint16_t tag = 0;
+		uint32_t len = 0;
+		const uint8_t *body = nullptr;
+		size_t bodyLen = 0;
+		CHECK(walk.next(&tag, &len, &body, &bodyLen));
+		if (tag != RGFX_OP_COMMIT_ORDER && tag != RGFX_OP_SURFACE_ORDER)
+			continue;
+		auto &names = out->order[tag];
+		for (size_t at = 0; at + sizeof(RgfxSurfaceOrderWait) <= bodyLen;
+		     at += sizeof(RgfxSurfaceOrderWait)) {
+			RgfxSurfaceOrderWait w = {};
+			std::memcpy(&w, body + at, sizeof(w));
+			names.push_back({w.queue_obj_id, w.seqno});
+		}
+	}
+	return true;
+}
+
+// commitAndWaitUntilSubmitted returns as the buffer goes on its ring, the host yet to take it,
+// where nothing holds it: the buffer Committed, its scheduled handler not run, and nothing asked of
+// the host. What Metal's call promises stands all the same: a buffer committed after it on another
+// queue names it, by the commit order and, over a surface both use, by the surface's; and a note of
+// a CPU write waits for the host's take, which it asks for. Three buffers keep the wait: one that
+// waits for an event, with one behind it on its queue; one that uses a surface while the host may
+// still be compiling a pipeline of its own or of a buffer before it on its queue; and one of a
+// queue the process's others do not name.
+void test_submitted_as_it_is_posted()
+{
+	QueueRig &rig = *new QueueRig();
+	TestRing &control = rig.control, &submit = rig.submit;
+	RgfxSerializer &ser = rig.ser;
+	OneBlock &src = *new OneBlock();
+	rig.region.setSurfaceSource(&OneBlock::acquire, &OneBlock::release, &src);
+	auto order = std::make_shared<RgfxCommitOrder>();
+	auto queueMade = [&](bool joins) {
+		RgfxCommandQueue *q = rig.queueMade(true);
+		if (joins)
+			[q rgfxJoinCommitOrder:order];
+		return q;
+	};
+	auto done = [&](id<MTLCommandBuffer> cb, const PostedAs &as, uint32_t status = RGFX_CB_OK) {
+		RgfxCbComplete m = cbComplete(as.seqno, as.cb);
+		m.status = status;
+		CHECK(rig.completion.postFromHost(&m, sizeof(m)));
+		[cb waitUntilCompleted];
+	};
+	auto scheduled = [&](const PostedAs &as) {
+		RgfxCbScheduled m = cbScheduled(as.seqno, as.cb);
+		CHECK(rig.completion.postFromHost(&m, sizeof(m)));
+	};
+	// `cb`'s call returns with no record of the host's.
+	auto returns = [&](id<MTLCommandBuffer> cb) {
+		CHECK([(id<MTLCommandBufferSPI>)cb commitAndWaitUntilSubmitted]);
+		CHECK(cb.status == MTLCommandBufferStatusCommitted);
+		PostedAs as;
+		CHECK(takePosted(submit, &as));
+		CHECK(as.asks == 0);
+		return as;
+	};
+	// `cb`'s call asks the host and returns at the record it posts.
+	auto waits = [&](id<MTLCommandBuffer> cb) {
+		std::atomic<bool> back{false};
+		std::thread call([&] {
+			CHECK([(id<MTLCommandBufferSPI>)cb commitAndWaitUntilSubmitted]);
+			back.store(true);
+		});
+		PostedAs as;
+		CHECK(eventually([&] { return takePosted(submit, &as); }));
+		CHECK(as.asks == 1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		CHECK(!back.load());
+		scheduled(as);
+		call.join();
+		return as;
+	};
+	using Names = std::vector<std::pair<uint64_t, uint64_t>>;
+	NSDictionary *props = @{
+		(id)kIOSurfaceWidth : @16,
+		(id)kIOSurfaceHeight : @16,
+		(id)kIOSurfaceBytesPerElement : @4,
+		(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('BGRA')),
+	};
+	IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	CHECK(surface != nullptr);
+	MTLTextureDescriptor *td =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                       width:16
+	                                                      height:16
+	                                                   mipmapped:NO];
+	td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	@autoreleasepool {
+		RgfxCommandQueue *a = queueMade(true), *b = queueMade(true);
+		RgfxIOSurfaceTexture *t = [RgfxIOSurfaceTexture textureWithDescriptor:td
+		                                                            iosurface:surface
+		                                                                plane:0
+		                                                               region:&rig.region
+		                                                               device:nil
+		                                                           serializer:&ser];
+		id<MTLBuffer> buffer = [RgfxBuffer bufferWithLength:16 * 16 * 4
+		                                            options:MTLResourceStorageModeShared
+		                                             device:nil
+		                                         serializer:&ser];
+		CHECK(t != nil && buffer != nil);
+
+		// Nothing holds it.
+		std::atomic<int> *runs = new std::atomic<int>(0);
+		id<MTLCommandBuffer> first = [a commandBuffer];
+		[first addScheduledHandler:^(id<MTLCommandBuffer>) {
+			runs->fetch_add(1);
+		}];
+		const PostedAs f = returns(first);
+		CHECK(runs->load() == 0 && ser.owedTakes().count() == 1);
+
+		// A CPU write told of now waits for the host's take of it.
+		drainRing(control);
+		std::atomic<bool> told{false};
+		std::thread tells([&] {
+			CHECK(ser.bufferDidModifyRange(0x7a, 0, 16));
+			told.store(true);
+		});
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(eventually([&] { return submit.next(&h, &bytes); }));
+		CHECK(h.type == RGFX_CMD_SCHEDULED_ASK);
+		RgfxScheduledAsk ask = {};
+		CHECK(bytes.size() == sizeof(ask));
+		std::memcpy(&ask, bytes.data(), sizeof(ask));
+		CHECK(ask.cb_obj_id == f.cb && ask.cb_seqno == f.seqno);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		CHECK(!told.load() && !control.next(&h, &bytes));
+		scheduled(f);
+		tells.join();
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
+		CHECK(ser.owedTakes().count() == 0);
+		// The next waits for nothing.
+		CHECK(ser.bufferDidModifyRange(0x7a, 0, 16));
+		done(first, f);
+		CHECK(runs->load() == 1);
+		drainRing(control);
+
+		// Two queues over one surface: the second's buffer is ordered after the first's, which the
+		// host has yet to take, though neither call waited.
+		id<MTLCommandBuffer> writes = writingBuffer(a, t), reads = readingBuffer(b, t, buffer);
+		const PostedAs w = returns(writes);
+		const PostedAs r = returns(reads);
+		const Names named = {{a.rgfxObjId, w.seqno}};
+		CHECK(r.order.at(RGFX_OP_COMMIT_ORDER) == named);
+		CHECK(r.order.at(RGFX_OP_SURFACE_ORDER) == named);
+		CHECK(ser.owedTakes().count() == 2);
+		done(writes, w);
+		done(reads, r);
+		CHECK(ser.owedTakes().count() == 0);
+
+		// Held by an event, and behind one that is.
+		RgfxSharedEvent *event = [RgfxSharedEvent sharedEventWithInitialValue:0
+		                                                               device:nil
+		                                                           serializer:&ser];
+		id<MTLCommandBuffer> held = [a commandBuffer];
+		[held encodeWaitForEvent:event value:3];
+		[held commit];
+		PostedAs holds;
+		CHECK(takePosted(submit, &holds));
+		id<MTLCommandBuffer> behind = [a commandBuffer];
+		{
+			std::atomic<bool> back{false};
+			std::thread call([&] {
+				CHECK([(id<MTLCommandBufferSPI>)behind commitAndWaitUntilSubmitted]);
+				back.store(true);
+			});
+			PostedAs as;
+			CHECK(eventually([&] { return takePosted(submit, &as); }));
+			CHECK(as.asks == 1);
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			CHECK(!back.load());
+			scheduled(holds);
+			scheduled(as);
+			call.join();
+			done(held, holds);
+			done(behind, as);
+		}
+		id<MTLCommandBuffer> alone = [a commandBuffer];
+		[alone encodeWaitForEvent:event value:4];
+		done(alone, waits(alone));
+
+		// A pipeline the host may still be compiling holds up a buffer that uses a surface, its own
+		// or behind it, and no other; once a buffer that ran it has completed, nothing.
+		auto pipeline = [&](uint64_t id) {
+			return [[RgfxComputePipelineState alloc] initWithObjId:id
+			                                                 seqno:0
+			                                                 label:nil
+			                                                device:nil
+			                                            serializer:&ser];
+		};
+		auto running = [&](id<MTLCommandBuffer> cb, RgfxComputePipelineState *p) {
+			id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+			[ce setComputePipelineState:p];
+			[ce endEncoding];
+			return cb;
+		};
+		RgfxComputePipelineState *p = pipeline(0x7001), *q = pipeline(0x7002);
+		id<MTLCommandBuffer> compiles = running([a commandBuffer], p);
+		const PostedAs c = returns(compiles);
+		id<MTLCommandBuffer> after = writingBuffer(a, t);
+		const PostedAs n = waits(after);
+		// Another queue's is behind no such buffer.
+		id<MTLCommandBuffer> other = readingBuffer(b, t, buffer);
+		const PostedAs o = returns(other);
+		CHECK(!p.rgfxCompiled->load());
+		done(compiles, c);
+		CHECK(p.rgfxCompiled->load());
+		done(after, n);
+		done(other, o);
+		id<MTLCommandBuffer> own = running(writingBuffer(a, t), q);
+		done(own, waits(own), RGFX_CB_INTERNAL);
+		CHECK(!q.rgfxCompiled->load());
+		own = running(writingBuffer(a, t), p);
+		done(own, returns(own));
+
+		// A queue the process's others do not name.
+		RgfxCommandQueue *apart = queueMade(false);
+		id<MTLCommandBuffer> unnamed = [apart commandBuffer];
+		done(unnamed, waits(unnamed));
+	}
+	CFRelease(surface);
+	drainRing(control);
+}
+
 // A surface copy's writers (RgfxIOSurface.h): a block made for this process starts with none
 // whatever it held, and its texture names them to the host; each commit of a buffer that draws
 // the copy names its queue and seqno there, in the queue's own slot, raised; another queue takes
@@ -27575,6 +27825,7 @@ int main(int argc, char **argv)
 		test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits();
 		test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion();
 		test_submitted_before_scheduled();
+		test_submitted_as_it_is_posted();
 		test_waiting_asks_for_its_scheduling();
 		test_submitted_at_the_doorbell_wakes_no_thread();
 		test_a_submitted_wait_returns_before_the_completion_thread_runs();

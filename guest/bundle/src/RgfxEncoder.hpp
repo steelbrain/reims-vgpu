@@ -38,6 +38,7 @@
 #ifndef RGFX_ENCODER_HPP_
 #define RGFX_ENCODER_HPP_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -411,6 +412,16 @@ public:
 	}
 	/// The uses recorded so far, which the caller now holds.
 	std::vector<std::shared_ptr<void>> takeSurfaceUses() { return std::move(m_surfaceUses); }
+	/// Records that the command buffer runs a pipeline the host is not known to have compiled:
+	/// `compiled`, false as yet, or null where the caller cannot tell which it runs (an indirect
+	/// command buffer's), once for a run of the same one. Held until taken.
+	void noteCompile(const std::shared_ptr<std::atomic<bool>> &compiled)
+	{
+		if (m_compiles.empty() || m_compiles.back() != compiled)
+			m_compiles.push_back(compiled);
+	}
+	/// The compiles recorded so far, which the caller now holds.
+	std::vector<std::shared_ptr<std::atomic<bool>>> takeCompiles() { return std::move(m_compiles); }
 	/// Records that a draw or dispatch of the command buffer may write a texture through an
 	/// argument buffer: its function's arguments are unknown, or one of its argument buffers
 	/// writes textures (RgfxSurfaceBindings::noteWrites). A texture a residency set holds is
@@ -734,6 +745,7 @@ private:
 	std::vector<std::shared_ptr<void>> m_surfaceUses;
 	std::vector<std::shared_ptr<void>> m_surfaceSyncs;
 	std::vector<RgfxShadowUse> m_shadowUses;
+	std::vector<std::shared_ptr<std::atomic<bool>>> m_compiles;
 	std::vector<Drawn> m_drawn;
 	bool m_indirectTextureWrites = false;
 	void (*m_keep)(void *, const void *, bool) = nullptr;

@@ -6066,9 +6066,10 @@ opens the `Platform` command buffer and walks the ops:
   it at the count it holds (Decided 14, "The device cache"). One naming a
   block with no cache does nothing.
 - `SUBMITTED` (no body), where the device has `CB_SUBMITTED`: the buffer is
-  committed by `commitAndWaitUntilSubmitted`, or by a queue one of whose
+  committed by a `commitAndWaitUntilSubmitted` that does not return at its post
+  ("Submitted as it is posted", below), or by a queue one of whose
   buffers has presented a drawable ("Present hold", below), and asks for its
-  `CB_SUBMITTED` ("Submitted", below). The bundle puts it last, as it commits; the host reads
+  `CB_SUBMITTED` ("Submitted", below). The bundle puts it last, as it posts; the host reads
   it as it takes the buffer, before its other ops.
 - `GUEST_TIMES` (made, committed and posted, each the guest's clock), where
   the guest took `GUEST_TIMES`: first in the stream, once, a diagnostic the
@@ -6250,8 +6251,37 @@ a scheduled handler, which no thread waits on, runs at the buffer's scheduling.
 Without it a guest's GPU process waited 1.3 to 1.5 ms a time through a window's
 live resize (a 780M host, macOS 26.7.2; measured).
 
+**Submitted as it is posted.** `commitAndWaitUntilSubmitted` returns as the buffer goes on its
+queue's ring, with no word from the host, where nothing holds the buffer. Metal's call returns once
+the buffer is submitted, in about 0.1 ms (dgpu-oracle.md, Q7), and what an app may rest on from
+then on is set at the post here:
+- A buffer committed afterwards on another queue of the process names this one, and the host
+  commits it after ("Commit order").
+- An IOSurface it uses names it, so what reads the surface next, in any process, the display's
+  present and a CPU lock among them, waits for it ("Surface order"; §14, "CPU locks").
+- A CPU write of a `Managed` resource told of afterwards (`didModifyRange:`, `replaceRegion:`) is
+  not seen by it. The host orders such a message behind the buffers it has taken ("Range
+  messages"), so the message waits in the process for the host's take of each buffer whose call
+  returned so: the bundle posts the buffer's `SCHEDULED_ASK`, and sends the message at its
+  `CB_SCHEDULED` (`guest/bundle/src/RgfxOwedTakes.hpp`).
+- The buffer is `Committed`, and its scheduled handlers run at its `CB_SCHEDULED`, as Metal's may
+  at the return.
+
+Three buffers ask the host instead, and the call returns at their `CB_SUBMITTED` ("Submitted",
+below):
+- one that waits for an event not at its value as the process knows it, or is behind one on its
+  queue: Metal's call returns at the signal;
+- one that uses an IOSurface where the host may still be compiling a pipeline it runs, or one
+  before it on its queue runs. The bundle takes a pipeline for compiled once a buffer that named it,
+  or an equal of it, has completed, and cannot tell for one an indirect command buffer names;
+- one of a queue past the 256 whose buffers the process's others name.
+
+Apple's OpenGL renderer makes the call for each `glCopyTexSubImage2D`: 7 a frame in one game at its
+highest settings, which waited 0.46 ms of a 6.2 ms frame in them on an RTX 2080 host, though the
+host answered most inside the doorbell write (measured).
+
 **Submitted** (per-queue completion ring), where the device has `CB_SUBMITTED` (`FEATURES_LO`
-bit 2; every host sets it). A command buffer committed by `commitAndWaitUntilSubmitted` carries a
+bit 2; every host sets it). A command buffer whose call does not return at its post carries a
 `SUBMITTED` op, and the host posts its `CB_SUBMITTED` record (the command-buffer `ObjId`, at the
 buffer's seqno; 24 bytes) once, ahead of its `CB_SCHEDULED` and `CB_COMPLETE`: as soon as the
 host takes it, before it walks the buffer's ops and before the fills of device caches it makes

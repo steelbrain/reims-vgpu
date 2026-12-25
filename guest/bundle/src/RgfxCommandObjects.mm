@@ -267,6 +267,17 @@ void rgfxKeep(void *context, const void *object, bool resource)
 	os_unfair_lock_unlock(&kept->lock);
 }
 
+/// Records on `enc` that its command buffer runs `state`, where the host is not known to have
+/// compiled it (RgfxEncoder::noteCompile).
+void rgfxNoteCompile(RgfxEncoder *enc, __unsafe_unretained id state)
+{
+	if (![state isKindOfClass:[RgfxPipelineState class]])
+		return;
+	const RgfxPipelineCompiled &compiled = [(RgfxPipelineState *)state rgfxCompiled];
+	if (!compiled->load(std::memory_order_acquire))
+		enc->noteCompile(compiled);
+}
+
 /// How an encoder names a resource (rgfxNote): only by its id (a pipeline, a state, a fence);
 /// as one the command buffer reads, writes, or binds to a function, which may write it.
 enum RgfxNaming { kRgfxNamed, kRgfxReads, kRgfxWrites, kRgfxBinds };
@@ -907,6 +918,11 @@ constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 - (uint32_t)rgfxHeldBuffers;
 - (void)rgfxNoteHeld;
 - (void)rgfxNoteHeldGone;
+/// How many of its posted buffers, not yet done, run a pipeline the host may still be compiling
+/// (RgfxCmdBuffer's _compiles). Read and raised by its posts; lowered as each is done.
+- (uint32_t)rgfxCompiling;
+- (void)rgfxNoteCompiling;
+- (void)rgfxNoteCompiled;
 /// A buffer of the queue that may write a texture is committed, and is done, which the rows the
 /// device's getBytes: calls read ahead are told of (RgfxReadAhead.hpp).
 - (void)rgfxNoteCommitted;
@@ -929,6 +945,8 @@ constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 - (void)rgfxNotePresents;
 /// Whether a buffer of the queue has presented a drawable (rgfxNotePresents).
 - (BOOL)rgfxPresents;
+/// Whether the posts of the process's other queues name its buffers (RgfxCommitOrder).
+- (BOOL)rgfxNamesCommitOrder;
 /// Copy this post's waits on other queues into the encoder.
 - (void)rgfxPrependCommitOrder:(RgfxEncoder *)encoder;
 /// The post failed before the host could see those waits, or went without them (`_eventsAlone`).
@@ -990,6 +1008,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	std::atomic<uint32_t> _lateRetires;
 	// rgfxHeldBuffers.
 	std::atomic<uint32_t> _heldBuffers;
+	std::atomic<uint32_t> _compiling; // rgfxCompiling
 	// rgfxWriteBackQueue's queue, made once.
 	std::once_flag _writeBackOnce;
 	dispatch_queue_t _writeBackQueue;
@@ -1161,6 +1180,9 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_commitOrder = std::move(order);
 }
 
+RGFX_ANSWERS(BOOL, rgfxNamesCommitOrder,
+             _commitOrder != nullptr && _commitSlot != RgfxCommitOrder::kNoSlot)
+
 - (void)rgfxPrependCommitOrder:(RgfxEncoder *)encoder
 {
 	if (_commitOrder == nullptr)
@@ -1237,6 +1259,18 @@ RGFX_ANSWERS(uint32_t, rgfxHeldBuffers, _heldBuffers.load(std::memory_order_acqu
 	_heldBuffers.fetch_sub(1, std::memory_order_acq_rel);
 	if (_textureUploads != nullptr)
 		_textureUploads->heldGone();
+}
+
+RGFX_ANSWERS(uint32_t, rgfxCompiling, _compiling.load(std::memory_order_acquire))
+
+- (void)rgfxNoteCompiling
+{
+	_compiling.fetch_add(1, std::memory_order_acq_rel);
+}
+
+- (void)rgfxNoteCompiled
+{
+	_compiling.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 - (void)rgfxNoteCommitted
@@ -1873,6 +1907,10 @@ RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 - (void)rgfxWriteBackCopies;
 - (void)rgfxReachScheduled;
 - (void)rgfxReachSubmitted;
+/// Lets its commitAndWaitUntilSubmitted return (rgfxReachSubmitted, or its post).
+- (void)rgfxLetSubmittedGo;
+/// Returns once the host has taken the buffer, whose call returned at its post (RgfxOwedTakes).
+- (void)rgfxWaitTaken;
 - (void)rgfxAskScheduled;
 - (void)rgfxPostScheduledAsk;
 - (void)rgfxWaitFor:(dispatch_group_t)group reached:(const std::atomic<bool> *)reached;
@@ -1998,11 +2036,24 @@ enum RgfxStage : unsigned {
 	RgfxEncoder *_encoder; // owned: built incrementally, posted on commit
 	BOOL _retained;
 	BOOL _committed;
-	// Committed by commitAndWaitUntilSubmitted, so it asks for its submission where the host
-	// answers it, as a buffer of a queue that presents does (PRESENT HOLD).
+	// Committed by commitAndWaitUntilSubmitted: the call returns as the buffer goes on its ring
+	// where nothing holds it (_returnsAtPost), else it asks for its submission.
 	BOOL _waitsSubmitted;
-	// It asks the host for its submission (RGFX_OP_SUBMITTED), so its post expects CB_SUBMITTED.
-	BOOL _asksSubmitted;
+	// It asks the host for its submission (RGFX_OP_SUBMITTED), so its post expects CB_SUBMITTED:
+	// set by its commit on a queue that presents (PRESENT HOLD), or by its post.
+	std::atomic<bool> _asksSubmitted;
+	// Its call returns at its post, ahead of the host's take, set there before the host can see
+	// it: from its post until `_taken`, its first record, it is among its process's owed takes
+	// (RgfxOwedTakes), whose wait is for `_take`. The group is made at that post alone, and is
+	// left with `_taken` set, or at dealloc.
+	std::atomic<bool> _returnsAtPost;
+	std::atomic<bool> _taken;
+	dispatch_group_t _take;
+	// The pipelines it runs that the host was not known to have compiled as it was committed,
+	// null for one it cannot tell (RgfxEncoder::noteCompile), and whether its queue counts it for
+	// them (rgfxNoteCompiling) until the host is done with it.
+	std::vector<RgfxPipelineCompiled> _compiles;
+	std::atomic<bool> _compilesCounted;
 	// It had a scheduled handler or waiter at its commit: on a quiet queue it asks the host to
 	// raise its CB_SCHEDULED (RGFX_OP_SCHEDULED_WANTED).
 	BOOL _wantsScheduled;
@@ -2251,6 +2302,8 @@ enum RgfxStage : unsigned {
 	}
 	if (_submitted != nil && !_submittedLeft.exchange(true))
 		dispatch_group_leave(_submitted);
+	if (_take != nil && !_taken.exchange(true))
+		dispatch_group_leave(_take);
 	if (_scheduled != nil && !_scheduledLeft.exchange(true))
 		dispatch_group_leave(_scheduled);
 	// A buffer never committed, or whose completion never came, gives its slot back, and lets
@@ -2549,6 +2602,7 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	// completion.
 	rgfxIOSurfaceSyncBeforeCommit(_encoder);
 	_surfaceWrites = _encoder->takeSurfaceWrites();
+	_compiles = _encoder->takeCompiles();
 	// The cached surfaces it uses are named before its first encoder, each with the CPU's
 	// generation of it as of this commit, so the host fills each one's device cache first where
 	// the CPU wrote it since. The buffers of other queues it runs after are named at its post.
@@ -2617,17 +2671,14 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 		dispatch_group_enter(_submitted);
 		_scheduled = dispatch_group_create();
 		dispatch_group_enter(_scheduled);
-		// One commitAndWaitUntilSubmitted commits asks for its submission: the call then returns as the host takes it, or at the signal it or a
-		// buffer before it on its queue waits for, as Metal's does, not at its scheduling.
-		// So does every buffer of a queue that presents, so the host schedules it at its take
-		// where it waits for nothing, as Metal schedules it at its commit (PRESENT HOLD).
-		_asksSubmitted = _waitsSubmitted || [queue rgfxPresents];
+		// Every buffer of a queue that presents asks for its submission, so the host schedules
+		// it at its take where it waits for nothing, as Metal schedules it at its commit (PRESENT
+		// HOLD). One commitAndWaitUntilSubmitted commits may, at its post.
+		_asksSubmitted = [queue rgfxPresents];
 		// Before the ask for its submission, which the host answers at the doorbell only where
 		// it is the stream's last op.
 		if (_wantsScheduled && queue.quiet)
 			_encoder->appendScheduledWanted();
-		if (_asksSubmitted)
-			_encoder->appendSubmitted();
 	}
 	// Posted once every buffer enqueued before it is: here, or by the commit that makes the
 	// last of them ready. Either way its message goes on the ring before the commit returns,
@@ -2659,6 +2710,45 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 			            (unsigned long long)[self rgfxObjId]);
 		[self rgfxFailUnposted:MTLCommandBufferErrorInternal];
 		return;
+	}
+	// Whether the host may still be compiling a pipeline this buffer runs, or one before it on its
+	// queue does.
+	_compiles.erase(std::remove_if(_compiles.begin(), _compiles.end(),
+	                               [](const RgfxPipelineCompiled &compiled) {
+		                               return compiled != nullptr &&
+		                                      compiled->load(std::memory_order_acquire);
+	                               }),
+	                _compiles.end());
+	const bool compiling = !_compiles.empty() || [queue rgfxCompiling] != 0;
+	if (!_compiles.empty()) {
+		_compilesCounted.store(true, std::memory_order_release);
+		[queue rgfxNoteCompiling];
+	}
+	// Its commitAndWaitUntilSubmitted returns as it goes on its ring, for what the call promises
+	// is set there: the posts of the process's other queues name it, and the host commits them
+	// after it (RgfxCommitOrder.hpp); its surfaces name it for the other processes, presents and
+	// CPU locks; and a CPU write told of later waits for its take (RgfxOwedTakes.hpp). Else it
+	// asks for its submission, and the call returns as the host takes it, or at its scheduling:
+	// - where it waits for an event, or is behind one on its queue that does: Metal's call then
+	//   returns at the signal (docs/graphics-kext/dgpu-oracle.md, Q7);
+	// - where it uses an IOSurface behind a compile, which a Mac's create would have waited for:
+	//   its process would hand the surface over, and what reads it next would wait on the GPU
+	//   for the compile (design.md, "Submitted");
+	// - where its queue is named by no other (RgfxCommitOrder::kSlots).
+	if (_reader != nullptr) {
+		const bool surfaces = !_surfaceUses.empty() || !_surfaceWrites.empty();
+		const bool returns = _waitsSubmitted && [queue rgfxNamesCommitOrder] &&
+		                     [queue rgfxHeldBuffers] == 0 && [self rgfxWaitsMet] &&
+		                     !(surfaces && compiling);
+		if (returns) {
+			_take = dispatch_group_create();
+			dispatch_group_enter(_take);
+			_returnsAtPost.store(true);
+		} else if (_waitsSubmitted) {
+			_asksSubmitted = true;
+		}
+		if (_asksSubmitted)
+			_encoder->appendSubmitted();
 	}
 	// Where the process names its buffers' order, the buffers of other queues it runs after, as
 	// the surfaces' blocks name them now, as it goes on its ring: a Mac orders a buffer's
@@ -2891,6 +2981,14 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	// the record then finds the buffer submitted already.
 	if (posted && _asksSubmitted && _reader != nullptr && _reader->holdsSubmitted(_seqno))
 		[self rgfxReachSubmitted];
+	if (posted && _returnsAtPost.load()) {
+		if (RgfxSerializer *serializer = [self serializer]) {
+			RgfxCmdBuffer *strongSelf = self;
+			serializer->owedTakes().add([self rgfxObjId], [strongSelf] { [strongSelf rgfxWaitTaken]; },
+			                            [strongSelf] { return strongSelf->_taken.load(); });
+		}
+		[self rgfxLetSubmittedGo];
+	}
 	// On its ring, and held by nothing as far as this process knows: a thread that waits for it
 	// to be scheduled may ask for its record now, and one that already waits is asked for here
 	// (rgfxAskScheduled). A held buffer is scheduled past its waits, so no ask is posted for it.
@@ -3176,6 +3274,15 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	[self rgfxNoteStage:kRgfxStageCompletionInterrupt];
 	[self rgfxNoteStage:kRgfxStageKernelComplete];
 	[self rgfxReachSubmitted];
+	// It ran to its end, so every pipeline it names is compiled.
+	if (msg->status == RGFX_CB_OK) {
+		for (const RgfxPipelineCompiled &compiled : _compiles) {
+			if (compiled != nullptr)
+				compiled->store(true, std::memory_order_release);
+		}
+	}
+	if (_compilesCounted.exchange(false, std::memory_order_acq_rel))
+		[_queue rgfxNoteCompiled];
 	// The slots of its surfaces that still name it are free: a buffer that named it would wait
 	// for nothing. Where its accesses are yet to be named, they are emptied once they are.
 	if ((_surfaceSlots.fetch_or(kRgfxSlotsFinished, std::memory_order_acq_rel) &
@@ -3397,12 +3504,22 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 }
 
 // The buffer is submitted (its CB_SUBMITTED, or its scheduling where none came first), once:
-// commitAndWaitUntilSubmitted returns. Its status stays Committed until it is scheduled, as
-// Metal's may at that return (measured on the M3 Max, an AMD 5300M and an Intel 630,
-// docs/graphics-kext/dgpu-oracle.md, Q7). The resources it keeps are in flight from here
+// commitAndWaitUntilSubmitted returns, where it did not at the post (_returnsAtPost). Its status
+// stays Committed until it is scheduled, as Metal's may at that return (measured on the M3 Max, an
+// AMD 5300M and an Intel 630, docs/graphics-kext/dgpu-oracle.md, Q7). The resources it keeps are in flight from here
 // (RgfxKept::begin), counted before anyone sees it submitted: a caller that finds it not yet
 // submitted waits, in begin, for one counting them.
 - (void)rgfxReachSubmitted
+{
+	[self rgfxLetSubmittedGo];
+	if (!_returnsAtPost.load() || _taken.exchange(true))
+		return;
+	if (RgfxSerializer *serializer = [self serializer])
+		serializer->owedTakes().taken([self rgfxObjId]);
+	dispatch_group_leave(_take);
+}
+
+- (void)rgfxLetSubmittedGo
 {
 	if (!_submittedReached.load(std::memory_order_acquire)) {
 		_kept.begin();
@@ -3466,9 +3583,10 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	_scheduledHandlers.add(block);
 }
 
-// The command-buffer SPI SkyLight's compositor and VideoToolbox call: commits, then waits until
-// the buffer is submitted (its CB_SUBMITTED where it asked for one, else its CB_SCHEDULED,
-// rgfxReachSubmitted), not until it runs, as Metal's does; YES unless it failed by then. A CPU
+// The command-buffer SPI SkyLight's compositor, VideoToolbox and Apple's OpenGL renderer call:
+// commits, then waits until the buffer is submitted: on its queue's ring where nothing holds it
+// (rgfxPost), else at its CB_SUBMITTED, or its CB_SCHEDULED where that comes first
+// (rgfxReachSubmitted); not until it runs, as Metal's does; YES unless it failed by then. A CPU
 // lock of a surface the buffer writes, in any process, waits for the GPU's writes from the
 // commit on (the kext's surface locks, RgfxIOSurface.h).
 - (BOOL)commitAndWaitUntilSubmitted
@@ -3478,6 +3596,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	[self commit];
 	[self rgfxWaitFor:_submitted reached:&_submittedReached];
 	return self.status != MTLCommandBufferStatusError;
+}
+
+- (void)rgfxWaitTaken
+{
+	[self rgfxAskScheduled];
+	[self rgfxWaitFor:_take reached:&_taken];
 }
 
 - (void)waitUntilScheduled
@@ -4698,6 +4822,7 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxSegment, _segment.get())
 {
 	if (pipelineState != _pipeline) {
 		_pipeline = pipelineState;
+		rgfxNoteCompile(_enc, pipelineState);
 		if ([(id)pipelineState isKindOfClass:[RgfxRenderPipelineState class]])
 			_air = [(RgfxRenderPipelineState *)pipelineState rgfxStageArguments];
 		else
@@ -5240,6 +5365,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 {
 	executionRange = RgfxIcbClamp(indirectCommandBuffer, executionRange);
 	[self rgfxNoteIndirectWrites];
+	_enc->noteCompile(nullptr);
 	_enc->put(RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
 	          RgfxOpExecuteCommandsInBuffer{
 	              .indirect_command_buffer_obj_id = rgfxNamed(_enc, indirectCommandBuffer),
@@ -5251,6 +5377,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
            indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
 	[self rgfxNoteIndirectWrites];
+	_enc->noteCompile(nullptr);
 	_enc->put(RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
 	          RgfxOpExecuteCommandsIndirect{
 	              .indirect_command_buffer_obj_id = rgfxNamed(_enc, indirectCommandbuffer),
@@ -5913,6 +6040,7 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 {
 	if (state != _pipeline) {
 		_pipeline = state;
+		rgfxNoteCompile(_enc, state);
 		_air = [(id)state isKindOfClass:[RgfxComputePipelineState class]]
 		           ? [(RgfxComputePipelineState *)state rgfxAirFunction]
 		           : nullptr;
@@ -6125,6 +6253,7 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 {
 	executionRange = RgfxIcbClamp(indirectCommandBuffer, executionRange);
 	_surfaces.noteIndirectWrites(_enc);
+	_enc->noteCompile(nullptr);
 	_enc->put(RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER,
 	          RgfxComputeOpExecuteCommandsInBuffer{
 	              .indirect_command_buffer_obj_id = rgfxNamed(_enc, indirectCommandBuffer),
@@ -6135,6 +6264,7 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
            indirectBufferOffset:(NSUInteger)indirectBufferOffset
 {
 	_surfaces.noteIndirectWrites(_enc);
+	_enc->noteCompile(nullptr);
 	_enc->put(RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT,
 	          RgfxComputeOpExecuteCommandsIndirect{
 	              .indirect_commandbuffer_obj_id = rgfxNamed(_enc, indirectCommandbuffer),

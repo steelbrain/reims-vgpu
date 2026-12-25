@@ -302,6 +302,12 @@ void test_an_equal_create_does_not_wait()
 	CHECK(k.takes == 1);
 	CHECK(second.gpuResourceID._impl == 101 && k.takes == 1); // taken once
 	CHECK(first.gpuResourceID._impl == 100);
+	// The two are one pipeline to the host, so a command buffer that ran one shows both compiled;
+	// another pipeline is compiled for itself.
+	RgfxRenderPipelineState *other = k.render(quad(lib, @"other"));
+	CHECK(!second.rgfxCompiled->load());
+	first.rgfxCompiled->store(true);
+	CHECK(second.rgfxCompiled->load() && !other.rgfxCompiled->load());
 }
 
 // An answer another thread took before the state registered (a drain) is kept by the reader and
@@ -527,6 +533,11 @@ void test_a_create_another_process_made_does_not_wait()
 	// Known to b from then on: its next equal create is posted without asking by key.
 	RgfxComputePipelineState *third = b.compute(fn);
 	CHECK(third.rgfxDeferred && b.sharedKeys.size() == 1 && b.deferred.size() == 2);
+	// Whether the pipeline is compiled is b's to find out, for both.
+	first.rgfxCompiled->store(true);
+	CHECK(!second.rgfxCompiled->load());
+	second.rgfxCompiled->store(true);
+	CHECK(third.rgfxCompiled->load());
 
 	// A library of another content key: another pipeline key, which waits and is kept.
 	RgfxComputePipelineState *other = b.compute([b.keyedLibrary(2) newFunctionWithName:@"k_blur"]);

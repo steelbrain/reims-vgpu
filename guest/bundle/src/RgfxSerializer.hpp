@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "RgfxKnownPipelines.hpp"
+#include "RgfxOwedTakes.hpp"
 #include "RgfxObjectModel.hpp"
 #include "RgfxRingWriter.hpp"
 #include "reims_graphics_wire.h"
@@ -285,6 +286,9 @@ struct RgfxPipelinePost {
 	/// is then the equal create's, which the new state takes at once.
 	bool deferred = false;
 	RgfxPipelineReflection reflection = {};
+	/// Out: whether the equal create's pipeline is compiled, shared with it; null where the create
+	/// has no equal known to the process.
+	RgfxPipelineCompiled compiled;
 };
 
 /// The give-backs of the process's destroys (RgfxSerializer::destroy's `after`: an object's
@@ -891,6 +895,11 @@ public:
 	/// A command buffer of the process's committed, with a completion to come: its serial, which
 	/// commandBufferDone() takes back once (RgfxRetireGate::committed).
 	uint64_t commandBufferCommitted() { return m_retires.committed(); }
+
+	/// The command buffers whose commitAndWaitUntilSubmitted returned before the host took them,
+	/// which a note of a CPU write (bufferDidModifyRange, textureDidModifyData,
+	/// textureReplaceRegion) waits for first.
+	RgfxOwedTakes &owedTakes() { return m_owedTakes; }
 	/// The buffer `serial` is done: completed by the host, failed, or gone without its
 	/// completion. Runs the destroys' give-backs that waited for it alone.
 	void commandBufferDone(uint64_t serial) { m_retires.completed(serial); }
@@ -1078,6 +1087,7 @@ private:
 	std::deque<WaitingDestroy> m_destroys;
 	// The destroys' give-backs, held for the command buffers committed before each destroy.
 	RgfxRetireGate m_retires;
+	RgfxOwedTakes m_owedTakes;
 	// Posts OBJECT_DESTROY of `obj_id`: whether it reached the ring.
 	bool postDestroy(RgfxObjId obj_id);
 

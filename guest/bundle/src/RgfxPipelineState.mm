@@ -11,7 +11,6 @@
 
 #include <utility>
 
-#include "RgfxKnownPipelines.hpp"
 #include "RgfxLog.hpp"
 #include "RgfxReplyReader.hpp"
 #include "RgfxSerializer.hpp"
@@ -24,6 +23,7 @@
 	RgfxPipelineKey _key;
 	BOOL _deferred;
 	RgfxPipelineAnswer _answer;
+	RgfxPipelineCompiled _compiled;
 	NSInteger _textureWriteRoundingMode; // the descriptor's (its SPI)
 }
 
@@ -36,6 +36,7 @@
 	self = [super initWithObjId:objId device:device serializer:serializer];
 	if (self) {
 		_seqno = seqno;
+		_compiled = std::make_shared<std::atomic<bool>>(false);
 		self.label = label;
 	}
 	return self;
@@ -50,6 +51,8 @@
 
 - (void)rgfxTakePost:(const RgfxPipelinePost &)post known:(const std::shared_ptr<RgfxKnownPipelines> &)known
 {
+	if (post.compiled != nullptr)
+		_compiled = post.compiled;
 	if (post.deferred) {
 		_reflection = post.reflection;
 		_reflection.header.seqno = _seqno;
@@ -77,6 +80,11 @@
 RGFX_ANSWERS(uint64_t, rgfxSeqno, _seqno)
 RGFX_ANSWERS(BOOL, rgfxDeferred, _deferred)
 
+- (const RgfxPipelineCompiled &)rgfxCompiled
+{
+	return _compiled;
+}
+
 - (void)rgfxRegisterWithReplyReader:(RgfxReplyReader *)reader
 {
 	if (reader == nullptr) {
@@ -97,9 +105,10 @@ RGFX_ANSWERS(BOOL, rgfxDeferred, _deferred)
 	// A keyed create's answer is kept once the device accepted it, so equal creates need not wait.
 	std::shared_ptr<RgfxKnownPipelines> known = std::move(_known);
 	const RgfxPipelineKey key = _key;
-	reader->expectReflection(_seqno, [weakSelf, known, key](const RgfxPipelineReply &r) {
+	const RgfxPipelineCompiled compiled = _compiled;
+	reader->expectReflection(_seqno, [weakSelf, known, key, compiled](const RgfxPipelineReply &r) {
 		if (known)
-			known->learn(key, r);
+			known->learn(key, r, compiled);
 		RgfxPipelineState *strongSelf = weakSelf;
 		if (strongSelf != nil)
 			[strongSelf rgfxFillReflection:&r];

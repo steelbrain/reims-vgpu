@@ -15,9 +15,9 @@
 
 #include <memory>
 
+#include "RgfxKnownPipelines.hpp"
 #include "reims_graphics_wire.h"
 
-class RgfxKnownPipelines;
 class RgfxReplyReader;
 class RgfxSerializer;
 struct RgfxPipelinePost;
@@ -69,6 +69,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// placeholders and report the host's values. The device's Pipelines category calls this
 /// after the create; a unit test calls it directly before feeding the reply.
 - (void)rgfxRegisterWithReplyReader:(RgfxReplyReader *)reader;
+
+/// Whether the host is known to have compiled the pipeline, shared with the states of equal
+/// creates: a completed command buffer that names it sets it. Never null.
+@property(nonatomic, readonly) const RgfxPipelineCompiled &rgfxCompiled;
 
 /// Whether the host answered the create with a refusal (RGFX_PIPELINE_REFUSED): it made no
 /// pipeline, so the device's creators answer nil and an NSError, as Metal's do. NO for a create

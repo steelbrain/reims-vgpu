@@ -850,6 +850,8 @@ bool RgfxSerializer::postWrite(RgfxObjId obj, uint32_t type, const void *message
 
 bool RgfxSerializer::tryWrite(uint32_t type, const void *message, uint32_t size, bool unwaited)
 {
+	if (rgfxWriteIsNote(type))
+		m_owedTakes.settle();
 	if (m_writes->waiting.load(std::memory_order_acquire) && !postWaitingWrites())
 		return false;
 	uint64_t seqno = 0;
@@ -1669,7 +1671,7 @@ void RgfxSerializer::postPipeline(uint32_t type, const void *head, uint32_t head
 	if (post != nullptr && post->known != nullptr && m_control.defers()) {
 		post->key = RgfxKnownPipelines::keyOf(type, message, size);
 		post->keyed = true;
-		if (post->known->find(post->key, &post->reflection)) {
+		if (post->known->find(post->key, &post->reflection, &post->compiled)) {
 			out.posted = m_control.tryPostKnown(type, message, size, &out.seqno, &post->deferred);
 			return;
 		}
@@ -1691,8 +1693,10 @@ void RgfxSerializer::postPipeline(uint32_t type, const void *head, uint32_t head
 	        &shared)) {
 		out.posted = m_control.tryPostShared(type, message, size, shared, &out.seqno,
 		                                     &post->deferred, &post->reflection);
-		if (out.posted && post->deferred && post->keyed)
-			post->known->learn(post->key, post->reflection);
+		if (out.posted && post->deferred && post->keyed) {
+			post->compiled = std::make_shared<std::atomic<bool>>(false);
+			post->known->learn(post->key, post->reflection, post->compiled);
+		}
 		return;
 	}
 	out.posted = m_control.tryPost(type, message, size, &out.seqno);

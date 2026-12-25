@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 
@@ -31,6 +32,11 @@
 /// A pipeline create's key: SHA-256 over its type and its message, the header and the object id
 /// zeroed.
 typedef std::array<uint8_t, 32> RgfxPipelineKey;
+
+/// Whether the host is known to have compiled a pipeline: false from its first create, which the
+/// device answers before the driver's compile, until a command buffer that names it has completed.
+/// Equal creates share it.
+typedef std::shared_ptr<std::atomic<bool>> RgfxPipelineCompiled;
 
 /// A library's content key (RgfxLibraryKey.hpp).
 typedef std::array<uint8_t, 32> RgfxLibraryContentKey;
@@ -59,13 +65,17 @@ public:
 	/// header first, its object id at offset 16).
 	static RgfxPipelineKey keyOf(uint32_t type, const uint8_t *message, uint32_t size);
 
-	/// The reflection the device answered for the create of `key`, into `*out`: false where none
-	/// is known.
-	bool find(const RgfxPipelineKey &key, RgfxPipelineReflection *out) const;
+	/// The reflection the device answered for the create of `key`, into `*out`, and whether its
+	/// pipeline is compiled, into `*compiled` where it is not null: false where none is known.
+	bool find(const RgfxPipelineKey &key, RgfxPipelineReflection *out,
+	          RgfxPipelineCompiled *compiled = nullptr) const;
 
 	/// Keeps `reflection`, the device's answer to the create of `key`, where it accepted it
-	/// (RGFX_PIPELINE_OK) and room is left. A refusal is never kept: an equal create waits again.
-	void learn(const RgfxPipelineKey &key, const RgfxPipelineReflection &reflection);
+	/// (RGFX_PIPELINE_OK) and room is left, with whether its pipeline is compiled, which later
+	/// equal creates share (null: they share one of their own, false as yet). A refusal is never
+	/// kept: an equal create waits again.
+	void learn(const RgfxPipelineKey &key, const RgfxPipelineReflection &reflection,
+	           RgfxPipelineCompiled compiled = nullptr);
 
 	/// How many messages are known.
 	size_t size() const;
@@ -74,8 +84,12 @@ private:
 	struct KeyHash {
 		size_t operator()(const RgfxPipelineKey &key) const;
 	};
+	struct Known {
+		RgfxPipelineReflection reflection = {};
+		RgfxPipelineCompiled compiled;
+	};
 	mutable std::mutex m_lock;
-	std::unordered_map<RgfxPipelineKey, RgfxPipelineReflection, KeyHash> m_known;
+	std::unordered_map<RgfxPipelineKey, Known, KeyHash> m_known;
 };
 
 /// A deferred pipeline create's own answer, which its state's gpuResourceID waits for at its first

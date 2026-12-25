@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -112,24 +113,30 @@ size_t RgfxKnownPipelines::KeyHash::operator()(const RgfxPipelineKey &key) const
 	return h;
 }
 
-bool RgfxKnownPipelines::find(const RgfxPipelineKey &key, RgfxPipelineReflection *out) const
+bool RgfxKnownPipelines::find(const RgfxPipelineKey &key, RgfxPipelineReflection *out,
+                              RgfxPipelineCompiled *compiled) const
 {
 	std::lock_guard<std::mutex> guard(m_lock);
 	auto it = m_known.find(key);
 	if (it == m_known.end())
 		return false;
-	*out = it->second;
+	*out = it->second.reflection;
+	if (compiled != nullptr)
+		*compiled = it->second.compiled;
 	return true;
 }
 
-void RgfxKnownPipelines::learn(const RgfxPipelineKey &key, const RgfxPipelineReflection &reflection)
+void RgfxKnownPipelines::learn(const RgfxPipelineKey &key, const RgfxPipelineReflection &reflection,
+                               RgfxPipelineCompiled compiled)
 {
 	if (reflection.status != RGFX_PIPELINE_OK)
 		return;
+	if (compiled == nullptr)
+		compiled = std::make_shared<std::atomic<bool>>(false);
 	std::lock_guard<std::mutex> guard(m_lock);
 	if (m_known.size() >= kMaxKnown && m_known.find(key) == m_known.end())
 		return;
-	m_known[key] = reflection;
+	m_known[key] = {reflection, std::move(compiled)};
 }
 
 void RgfxPipelineAnswer::take(const RgfxPipelineReflection &reflection)
