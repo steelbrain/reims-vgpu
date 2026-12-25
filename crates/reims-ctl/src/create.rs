@@ -4359,7 +4359,9 @@ esac
     /// the create says so before it makes anything, and goes on once that VM is shut down. The lock
     /// held here is the one QEMU takes to write, a read lock on the file's byte 101 that belongs to
     /// the open file (block/file-posix.c, RAW_LOCK_PERM_BASE and BLK_PERM_WRITE). A lock on the byte
-    /// before, which a QEMU that only reads the disk takes too, refuses nothing.
+    /// before, which a QEMU that only reads the disk takes too, refuses nothing. The lock is
+    /// taken off, not left to the file's close: a child that another test's thread forked meanwhile
+    /// has the open file too, until it runs its program, and would hold the lock on until then.
     #[cfg(unix)]
     #[test]
     fn a_disk_open_in_another_programs_qemu_is_not_copied() {
@@ -4381,26 +4383,30 @@ esac
             let free = || hold_source(&spec(), &mut |_| {}).unwrap().is_none();
             assert!(free(), "{name}");
             let theirs = std::fs::File::open(&disk).unwrap();
-            let hold = |byte| {
+            let set = |kind, byte| {
                 // SAFETY: a flock of zeroes is one, and its fields are set below.
                 let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-                lock.l_type = libc::F_RDLCK as _;
+                lock.l_type = kind;
                 lock.l_whence = libc::SEEK_SET as _;
                 (lock.l_start, lock.l_len) = (byte, 1);
                 // SAFETY: an open file's descriptor and a flock that outlives the call.
                 let took = unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_OFD_SETLK, &lock) };
                 assert_eq!(took, 0, "{}", std::io::Error::last_os_error());
             };
-            hold(100);
+            set(libc::F_RDLCK as _, 100);
             assert!(free(), "{name}: only read");
-            hold(101);
+            set(libc::F_RDLCK as _, 101);
             let e = create(spec(), linux_x86_64(), &mut |_| {}).unwrap_err();
             let e = e.to_string();
             let says = format!("{name} is open in another program");
             assert!(e.contains(&says), "{e}");
             assert!(!made.exists());
+            // As in a child not at its exec yet: the same open file.
+            let child = theirs.try_clone().unwrap();
+            set(libc::F_UNLCK as _, 101);
             drop(theirs);
             assert!(free(), "{name}: let go of");
+            drop(child);
         }
     }
 
