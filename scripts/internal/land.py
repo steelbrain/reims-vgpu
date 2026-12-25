@@ -38,8 +38,8 @@ A second call for the same branches on the same development joins the jobs the f
 Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 nothing started;
 4 landed, and the Windows host's tests are red.
 
-Machines: git's configuration names those that a leg of each kind (mac, linux, amd, nvidia, intel)
-may take, one value each, in the order to try them, and a landing takes the first with room, leaving one that
+Machines: git's configuration names those that a leg of each kind (mac, linux, amd, nvidia, intel, and
+conformance, a VA-API card in a machine with the encoders of hevc-check.sh, kvazaar among them) may take, one value each, in the order to try them, and a landing takes the first with room, leaving one that
 a queued job wants to itself where there is another:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
@@ -62,7 +62,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-KINDS = {"mac": "macos gpu=apple", "linux": "linux", "amd": "linux gpu=amd"}
+KINDS = {"mac": "macos gpu=apple", "linux": "linux", "amd": "linux gpu=amd", "conformance": "linux gpu=amd"}
 
 # --------------------------------------------------------------------------------------------
 # What a change asks for.
@@ -123,7 +123,7 @@ LEGS = {
     "tests-gpus": Archive(("amd", "nvidia", "intel")),
     "video-amd": Archive(("amd",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^vaapi::/)"),
     "video-nvidia": Archive(("nvidia",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^nvidia::/)"),
-    "conformance": Leg("amd", [Step(
+    "conformance": Leg("conformance", [Step(
         'node=$(readlink -f "/dev/dri/by-path/pci-${POTLUCK_GPUS#*@}-render")\n'
         "crates/reims-vgpu-video/tools/h264-check.sh \"$node\"\n"
         "crates/reims-vgpu-video/tools/hevc-check.sh \"$node\"", 60, 16, gpu=True)]),
