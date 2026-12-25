@@ -3634,7 +3634,7 @@ fn key_hints(old_services: bool) -> Line<'static> {
         ("?", "help"),
     ];
     if old_services {
-        keys.insert(5, ("B", "update services"));
+        keys.insert(5, ("B", "services"));
     }
     // Non-breaking spaces inside each hint, so a narrow terminal wraps between hints only.
     let mut spans = Vec::new();
@@ -6753,8 +6753,7 @@ mod tests {
             ..OLDER
         };
         app.look_at_services();
-        assert!(app.overlay.is_none() && hints(&app).contains("update\u{a0}services") == false);
-        assert!(hints(&app).contains("update services"));
+        assert!(app.overlay.is_none() && hints(&app).contains("services"));
         press(&mut app, [KeyCode::Char('B')]);
         assert!(asks_of_services(&app));
 
