@@ -290,11 +290,12 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	BOOL _asksAddress;
 	// The buffer's copy to draw from, where it may have one (`_rgfxDrawCopies`,
 	// RgfxChooseDrawCopies): under the lock, but for the count's load and the noted stamp, relaxed.
-	// The command buffers that drew the buffer since a question was last asked of it, the copy
-	// once there is one, and the stamp (RgfxEncoder::keepStamp) of the last command buffer that
-	// noted a draw of it.
+	// The command buffers that drew the buffer since a question was last asked of it, the
+	// questions asked, the copy once there is one, and the stamp (RgfxEncoder::keepStamp) of the
+	// last command buffer that noted a draw of it.
 	os_unfair_lock _drawLock;
 	uint32_t _draws;
+	uint32_t _drawAsks;
 	RgfxBuffer *_drawCopy;
 	uint64_t _drawNoted;
 	// A copy: its bytes in gDrawCopyBytes, given back as it goes; 0 for any other buffer.
@@ -1437,6 +1438,7 @@ static void rgfxDrawCopyAsked(RgfxBuffer *buffer)
 	NS_VALID_UNTIL_END_OF_SCOPE __unused RgfxBuffer *gone = nil;
 	os_unfair_lock_lock(&buffer->_drawLock);
 	__atomic_store_n(&buffer->_draws, 0, __ATOMIC_RELAXED);
+	buffer->_drawAsks++;
 	if (buffer->_drawCopy != nil) {
 		gone = buffer->_drawCopy;
 		buffer->_drawCopy = nil;
@@ -1509,10 +1511,14 @@ static RgfxBuffer *rgfxMakeDrawCopy(__unsafe_unretained RgfxBuffer *buffer)
 // The copy a command buffer about to be committed draws `buffer` from, nil for the buffer itself,
 // asked once for each command buffer that draws from it, which this counts. The copy is made with
 // the lock let go, as the create's post may wait for the host to take what the control ring holds:
-// a question asked meanwhile then waits for no post, and is seen as the lock is taken again.
+// a question asked meanwhile then waits for no post. One is seen as the lock is taken again by the
+// count of them, however many command buffers drew the buffer since: the host may have read the
+// bytes before the write that came with it, so what was made is let go, this command buffer draws
+// in place, and a later one asks again.
 static RgfxBuffer *rgfxDrawCopyOf(__unsafe_unretained RgfxBuffer *buffer)
 {
 	bool tried = false;
+	uint32_t asks = 0; // as the making was decided
 	for (RgfxBuffer *made = nil;; made = rgfxMakeDrawCopy(buffer), tried = true) {
 		RgfxBuffer *copy = nil;
 		bool make = false;
@@ -1520,11 +1526,13 @@ static RgfxBuffer *rgfxDrawCopyOf(__unsafe_unretained RgfxBuffer *buffer)
 		if (buffer->_rgfxDrawCopies != 0 && buffer->_draws < kRgfxDrawsBeforeCopy) {
 			__atomic_store_n(&buffer->_draws, buffer->_draws + 1, __ATOMIC_RELAXED);
 		} else if (buffer->_rgfxDrawCopies != 0) {
-			if (buffer->_drawCopy == nil)
+			const bool written = tried && buffer->_drawAsks != asks;
+			if (buffer->_drawCopy == nil && !written)
 				buffer->_drawCopy = made;
 			copy = buffer->_drawCopy;
 			make = copy == nil && !tried;
-			if (copy == nil && tried) // none to be had: it stays in place
+			asks = buffer->_drawAsks;
+			if (copy == nil && tried && !written) // none to be had: it stays in place
 				__atomic_store_n(&buffer->_rgfxDrawCopies, 0, __ATOMIC_RELAXED);
 		}
 		os_unfair_lock_unlock(&buffer->_drawLock);

@@ -5889,10 +5889,12 @@ a texture's a Shared buffer of the slabs where the device takes
   - Every CPU write of ANGLE's comes with a question of the buffer: its
     `contents` before, its `storageMode` after. One asked before there is a copy
     starts the count again; one asked later puts the buffer back in place for
-    good, so a buffer is copied in once at most.
+    good, so a buffer is drawn from one copy at most.
   - The draws are encoded with the buffer's own id, and the commit writes the
     copy's over it (`RgfxChooseDrawCopies`), so a write between the two is drawn,
     as Metal draws it. The buffer's lock orders a question against a commit.
+    The copy is made with the lock let go, and is dropped if a question came
+    meanwhile, as the host may have read the bytes before the write.
   - A process's copies take a quarter of the GPU's recommended working set at
     most; a buffer past it stays in place. A driver may make room on a full card
     by moving other memory out over the bus, so its refusal is no bound.

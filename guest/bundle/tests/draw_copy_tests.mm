@@ -10,6 +10,7 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -47,6 +48,24 @@ void rgfxDrawCopyTests();
 	RgfxStageArguments a = {};
 	a.vertexMayWrite = self.writes;
 	return a;
+}
+@end
+
+// A buffer whose device, which the making of its copy reads once the create is posted and with no
+// lock held, runs what the test set, once.
+@interface DrawCopyHooked : RgfxBuffer
+@end
+
+static void (^gDrawCopyMaking)(void);
+
+@implementation DrawCopyHooked
+- (id<MTLDevice>)device
+{
+	void (^making)(void) = gDrawCopyMaking;
+	gDrawCopyMaking = nil;
+	if (making != nil)
+		making();
+	return nil;
 }
 @end
 
@@ -360,6 +379,47 @@ void test_a_write_before_the_commit_is_drawn()
 	CHECK(r.inPlace(b));
 }
 
+// A write as the copy is made, once the host has read the bytes, and eight command buffers that draw
+// the buffer since: the count alone says it may have a copy again, yet the one made holds the bytes
+// of before the write. It is let go and every one of them draws the buffer itself; the next is drawn
+// from a copy made after the write.
+void test_a_write_as_the_copy_is_made_drops_it()
+{
+	static Route &r = *new Route();
+	RgfxBuffer *b = r.buffer();
+	object_setClass(b, [DrawCopyHooked class]);
+	uint8_t *bytes = static_cast<uint8_t *>([b contents]);
+	CHECK(r.inPlace(b, kRgfxDrawsBeforeCopy) && r.copies.empty());
+	__block bool ran = false;
+	__weak RgfxBuffer *drawn = b;
+	@autoreleasepool {
+		id<MTLCommandBuffer> cb = [r.queue commandBuffer];
+		r.draw(cb, b);
+		gDrawCopyMaking = ^{
+			CHECK(r.ser.postHeldCreates());
+			r.read();
+			CHECK(r.copies.size() == 1 && bytes[0] == 0);
+			static_cast<uint8_t *>([drawn contents])[0] = 7;
+			for (uint32_t i = 0; i < kRgfxDrawsBeforeCopy; i++) {
+				id<MTLCommandBuffer> later = [r.queue commandBuffer];
+				r.draw(later, drawn);
+				[later commit];
+			}
+			ran = true;
+		};
+		[cb commit];
+		CHECK(ran);
+	}
+	for (uint32_t i = 0; i < 1 + kRgfxDrawsBeforeCopy; i++)
+		CHECK(r.named() == std::vector<uint64_t>{b.rgfxObjId});
+	r.read();
+	CHECK(r.copies.size() == 1 && r.destroyed == std::vector<uint64_t>{r.copies[0].obj_id});
+	const std::vector<uint64_t> ids = r.drawn(b);
+	CHECK(r.copies.size() == 2 && ids == std::vector<uint64_t>{r.copies[1].obj_id});
+	CHECK(r.copies[1].cpu_buffer_obj_id == b.rgfxObjId && bytes[0] == 7);
+	CHECK(r.drawn(b) == ids);
+}
+
 // What may write the buffer on the GPU, or change or reach its bytes with no question: `act`, in a
 // command buffer or outside one. No draw committed after it is of a copy, one encoded before it in
 // the same command buffer included, and no copy is made after it, while its command buffer may still
@@ -596,6 +656,7 @@ void rgfxDrawCopyTests()
 	test_a_write_starts_the_count_again();
 	test_a_write_after_the_copy_puts_it_back_in_place();
 	test_a_write_before_the_commit_is_drawn();
+	test_a_write_as_the_copy_is_made_drops_it();
 	test_a_buffer_the_gpu_may_write_has_no_copy();
 	test_reads_keep_the_copy();
 	test_a_parallel_pass_draws_from_no_copy();
