@@ -611,9 +611,14 @@ class Landing:
         """Whether the lints said that the change reaches reims-ctl, by a path RULES does not have."""
         said = re.search(r"^check: this change reaches `make check-ctl`.*: (.*)$",
                          (self.out / f"{self.head()[:12]}-lints-1.log").read_text(errors="replace"), re.M)
-        if said:
-            say(f"ctl-tests too: {said.group(1)}")
-        return bool(said)
+        if not said:
+            return False
+        for leg, _, why in (x.partition("=") for x in self.options.skip):
+            if leg == "ctl-tests":
+                say(f"ctl-tests: skipped: {why}")
+                return False
+        say(f"ctl-tests too: {said.group(1)}")
+        return True
 
     def finish(self, name, stops):
         _, green = self.run_leg(name)
