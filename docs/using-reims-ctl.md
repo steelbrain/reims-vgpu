@@ -110,9 +110,11 @@ when you unplug and replug one or restart the computer, so a pinned name may com
 set it again from `reims-ctl audio-devices` if that happens.
 
 If you installed the services that share your computer's Bluetooth and Wi-Fi card with VMs, and they
-are from an earlier version than `reims-ctl`, the terminal interface asks as it opens whether to
-update them. Enter does it there, and `sudo` may ask for your password. After "Not now" it doesn't
-ask again until the next version of the services, and `B` opens the question whenever you like.
+are from an earlier version than `reims-ctl`, both interfaces offer to update them as they open. The
+window's **Update now** has your desktop ask for your password, or opens a terminal that does where
+the desktop has no such dialog; in the terminal interface, Enter does it and `sudo` may ask. After
+"Not now", in either, neither asks again until the next version of the services: until then the
+window has the button under **This computer**, and `B` opens the terminal interface's question.
 `reims-ctl update` updates them too.
 
 ### Suspend a VM
