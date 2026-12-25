@@ -642,8 +642,8 @@ impl Service {
         }
     }
 
-    /// The place a guest that was told of `channels` has now. Where `tries`, a card nobody tried is
-    /// tried first: there is no place until that is done.
+    /// The place a guest that was told of `channels` has now, or would have were the link free. Where
+    /// `tries`, a card nobody tried is tried first: there is no place until that is done.
     fn place(&mut self, channels: Channels, tries: bool) -> Result<Place, Why> {
         let asks = "the host's Wi-Fi can't be asked";
         let mut wifi = Wifi::new().map_err(passing(asks))?;
@@ -651,7 +651,12 @@ impl Service {
         cards.retain(|c| self.given.card.is_none_or(|n| n == c.number));
         let mut why = Why::No(No::Card);
         for mut card in cards {
-            let there = wifi.interfaces().map_err(passing(asks))?;
+            let mut there = wifi.interfaces().map_err(passing(asks))?;
+            // A guest that starts while another has the link is told what the card can do, and not of
+            // the one channel the link is on just then.
+            if let Some(used) = &self.radio {
+                used.radio.leave_its_own_out(&mut there);
+            }
             self.leave_out(&mut card, &there);
             let (channel, mhz) = match place(&card, &there, channels) {
                 Ok(at) => at,

@@ -272,9 +272,14 @@ impl Radio {
     /// The kernel's.
     pub fn there(&mut self) -> io::Result<Vec<Interface>> {
         let mut there = self.wifi.interfaces()?;
+        self.leave_its_own_out(&mut there);
+        Ok(there)
+    }
+
+    /// Takes its own two out of the interfaces `there`: they are no part of what the host does.
+    pub fn leave_its_own_out(&self, there: &mut Vec<Interface>) {
         let own = [self.owner, self.listener].map(Some);
         there.retain(|i| !own.contains(&i.index));
-        Ok(there)
     }
 
     /// Sends a frame for a node that isn't there, where it is not known whether any goes out: a card
