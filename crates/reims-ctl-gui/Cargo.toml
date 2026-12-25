@@ -54,6 +54,7 @@ iced_test = "0.14.0"
 # src/drawing.rs tests our changes in it.
 iced_tiny_skia = "0.14.1"
 reims-ctl = { path = "../reims-ctl", features = ["samples"] }
+tiny-skia = "0.11.4"
 
 [[bin]]
 name = "shots"

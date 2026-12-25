@@ -5,6 +5,7 @@ use crate::graphics::text::cache::{self, Cache};
 use crate::graphics::text::editor;
 use crate::graphics::text::font_system;
 use crate::graphics::text::paragraph;
+use crate::pixels::{self, Area};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -42,7 +43,7 @@ impl Pipeline {
         position: Point,
         color: Color,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        area: Area,
         transformation: Transformation,
     ) {
         let Some(paragraph) = paragraph.upgrade() else {
@@ -58,7 +59,7 @@ impl Pipeline {
             position,
             color,
             pixels,
-            clip_mask,
+            area,
             transformation,
         );
     }
@@ -69,7 +70,7 @@ impl Pipeline {
         position: Point,
         color: Color,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        area: Area,
         transformation: Transformation,
     ) {
         let Some(editor) = editor.upgrade() else {
@@ -85,7 +86,7 @@ impl Pipeline {
             position,
             color,
             pixels,
-            clip_mask,
+            area,
             transformation,
         );
     }
@@ -102,7 +103,7 @@ impl Pipeline {
         align_y: alignment::Vertical,
         shaping: Shaping,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        area: Area,
         transformation: Transformation,
     ) {
         let line_height = f32::from(line_height);
@@ -146,7 +147,7 @@ impl Pipeline {
             Point::new(x, y),
             color,
             pixels,
-            clip_mask,
+            area,
             transformation,
         );
     }
@@ -157,7 +158,7 @@ impl Pipeline {
         position: Point,
         color: Color,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: Option<&tiny_skia::Mask>,
+        area: Area,
         transformation: Transformation,
     ) {
         let mut font_system = font_system().write().expect("Write font system");
@@ -169,7 +170,7 @@ impl Pipeline {
             position,
             color,
             pixels,
-            clip_mask,
+            area,
             transformation,
         );
     }
@@ -187,7 +188,7 @@ fn draw(
     position: Point,
     color: Color,
     pixels: &mut tiny_skia::PixmapMut<'_>,
-    clip_mask: Option<&tiny_skia::Mask>,
+    area: Area,
     transformation: Transformation,
 ) {
     let position = position * transformation;
@@ -220,18 +221,16 @@ fn draw(
                         .map(|c| c.a() as f32 / 255.0)
                         .unwrap_or(1.0);
 
-                pixels.draw_pixmap(
+                // reims-vgpu: In place of tiny-skia's `draw_pixmap`.
+                pixels::draw(
+                    pixels,
+                    area,
+                    pixmap,
                     physical_glyph.x + placement.left,
                     physical_glyph.y - placement.top
                         + (run.line_y * transformation.scale_factor()).round()
                             as i32,
-                    pixmap,
-                    &tiny_skia::PixmapPaint {
-                        opacity,
-                        ..tiny_skia::PixmapPaint::default()
-                    },
-                    tiny_skia::Transform::identity(),
-                    clip_mask,
+                    opacity,
                 );
             }
         }

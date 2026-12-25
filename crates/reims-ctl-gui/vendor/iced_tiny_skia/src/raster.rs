@@ -1,6 +1,7 @@
 use crate::core::image as raster;
 use crate::core::{Rectangle, Size};
 use crate::graphics;
+use crate::pixels::{self, Area};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
@@ -78,6 +79,36 @@ impl Pipeline {
         );
     }
 
+    /// reims-vgpu: [`Self::draw`] of an image that is not turned, in
+    /// `physical_bounds`. It is scaled once for a size and copied from there.
+    pub fn draw_scaled(
+        &mut self,
+        handle: &raster::Handle,
+        filter_method: raster::FilterMethod,
+        physical_bounds: Rectangle,
+        opacity: f32,
+        pixels: &mut tiny_skia::PixmapMut<'_>,
+        area: Area,
+    ) {
+        let mut cache = self.cache.borrow_mut();
+        let size = Size::new(
+            physical_bounds.width.round() as u32,
+            physical_bounds.height.round() as u32,
+        );
+
+        if let Some(image) = cache.scale(handle, filter_method, size) {
+            pixels::draw(
+                pixels,
+                area,
+                image,
+                // Half a pixel goes to the first one, as in a path.
+                (physical_bounds.x - 0.5).ceil() as i32,
+                (physical_bounds.y - 0.5).ceil() as i32,
+                opacity,
+            );
+        }
+    }
+
     pub fn trim_cache(&mut self) {
         self.cache.borrow_mut().trim();
     }
@@ -87,6 +118,15 @@ impl Pipeline {
 struct Cache {
     entries: FxHashMap<raster::Id, Option<Entry>>,
     hits: FxHashSet<raster::Id>,
+    /// reims-vgpu: The images as scaled for the last frame.
+    scaled: FxHashMap<(raster::Id, Size<u32>), Scaled>,
+}
+
+#[derive(Debug)]
+struct Scaled {
+    image: tiny_skia::Pixmap,
+    filter_method: raster::FilterMethod,
+    used: bool,
 }
 
 impl Cache {
@@ -146,7 +186,66 @@ impl Cache {
             .expect("Image should be allocated"))
     }
 
+    fn scale(
+        &mut self,
+        handle: &raster::Handle,
+        filter_method: raster::FilterMethod,
+        size: Size<u32>,
+    ) -> Option<tiny_skia::PixmapRef<'_>> {
+        let key = (handle.id(), size);
+        let there = self
+            .scaled
+            .get(&key)
+            .is_some_and(|scaled| scaled.filter_method == filter_method);
+
+        if !there {
+            let mut image = tiny_skia::Pixmap::new(size.width, size.height)?;
+            let source = self.allocate(handle).ok()?;
+
+            let quality = match filter_method {
+                raster::FilterMethod::Linear => {
+                    tiny_skia::FilterQuality::Bilinear
+                }
+                raster::FilterMethod::Nearest => {
+                    tiny_skia::FilterQuality::Nearest
+                }
+            };
+
+            image.draw_pixmap(
+                0,
+                0,
+                source,
+                &tiny_skia::PixmapPaint {
+                    quality,
+                    ..Default::default()
+                },
+                tiny_skia::Transform::from_scale(
+                    size.width as f32 / source.width() as f32,
+                    size.height as f32 / source.height() as f32,
+                ),
+                None,
+            );
+
+            let _ = self.scaled.insert(
+                key,
+                Scaled {
+                    image,
+                    filter_method,
+                    used: true,
+                },
+            );
+        }
+
+        let _ = self.hits.insert(key.0);
+        let scaled = self.scaled.get_mut(&key)?;
+        scaled.used = true;
+
+        Some(scaled.image.as_ref())
+    }
+
     fn trim(&mut self) {
+        self.scaled
+            .retain(|_, scaled| std::mem::take(&mut scaled.used));
         self.entries.retain(|key, _| self.hits.contains(key));
         self.hits.clear();
     }

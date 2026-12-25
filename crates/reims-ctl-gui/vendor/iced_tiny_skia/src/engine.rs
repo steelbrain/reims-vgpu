@@ -1,14 +1,17 @@
 use crate::Primitive;
 use crate::core::renderer::Quad;
 use crate::core::{
-    Background, Color, Gradient, Rectangle, Size, Transformation, Vector,
+    Background, Border, Color, Gradient, Rectangle, Size, Transformation,
+    Vector, border,
 };
 use crate::graphics::{Image, Text};
+use crate::pixels::{Area, Frames, Shape};
 use crate::text;
 
 #[derive(Debug)]
 pub struct Engine {
     text_pipeline: text::Pipeline,
+    frames: Frames,
 
     #[cfg(feature = "image")]
     pub(crate) raster_pipeline: crate::raster::Pipeline,
@@ -20,6 +23,7 @@ impl Engine {
     pub fn new() -> Self {
         Self {
             text_pipeline: text::Pipeline::new(),
+            frames: Frames::default(),
             #[cfg(feature = "image")]
             raster_pipeline: crate::raster::Pipeline::new(),
             #[cfg(feature = "svg")]
@@ -42,9 +46,75 @@ impl Engine {
             return;
         }
 
-        let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-            .then_some(clip_mask as &_);
+        let Background::Color(fill) = background else {
+            let clip_mask = mask(clip_mask, physical_bounds, clip_bounds);
 
+            return Self::draw_quad_by_path(
+                quad,
+                background,
+                transformation,
+                pixels,
+                clip_mask,
+            );
+        };
+
+        if quad.shadow.color.a > 0.0 {
+            let clip_mask = mask(clip_mask, physical_bounds, clip_bounds);
+
+            return Self::draw_quad_by_path(
+                quad,
+                background,
+                transformation,
+                pixels,
+                clip_mask,
+            );
+        }
+
+        // reims-vgpu: A box of one color is drawn from its corners and edges.
+        let shape = Shape {
+            bounds: physical_bounds,
+            radius: <[f32; 4]>::from(quad.border.radius)
+                .map(|radius| radius * transformation.scale_factor()),
+            border: quad.border.width * transformation.scale_factor(),
+            fill: into_color(*fill),
+            edge: into_color(quad.border.color),
+        };
+        let area = Area::of(clip_bounds, pixels);
+
+        self.frames.draw(pixels, area, shape, |shape, pixels| {
+            let [top_left, top_right, bottom_right, bottom_left] = shape.radius;
+
+            Self::draw_quad_by_path(
+                &Quad {
+                    bounds: shape.bounds,
+                    border: Border {
+                        color: quad.border.color,
+                        width: shape.border,
+                        radius: border::Radius {
+                            top_left,
+                            top_right,
+                            bottom_right,
+                            bottom_left,
+                        },
+                    },
+                    ..*quad
+                },
+                background,
+                Transformation::IDENTITY,
+                pixels,
+                None,
+            );
+        });
+    }
+
+    fn draw_quad_by_path(
+        quad: &Quad,
+        background: &Background,
+        transformation: Transformation,
+        pixels: &mut tiny_skia::PixmapMut<'_>,
+        clip_mask: Option<&tiny_skia::Mask>,
+    ) {
+        let physical_bounds = quad.bounds * transformation;
         let transform = into_transform(transformation);
 
         // Make sure the border radius is not larger than the bounds
@@ -322,7 +392,6 @@ impl Engine {
         text: &Text,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
         clip_bounds: Rectangle,
     ) {
         match text {
@@ -348,20 +417,14 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let area = Area::of(clip_bounds, pixels);
 
                 self.text_pipeline.draw_paragraph(
                     paragraph,
                     *position,
                     *color,
                     pixels,
-                    clip_mask,
+                    area,
                     transformation,
                 );
             }
@@ -386,20 +449,14 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let area = Area::of(clip_bounds, pixels);
 
                 self.text_pipeline.draw_editor(
                     editor,
                     *position,
                     *color,
                     pixels,
-                    clip_mask,
+                    area,
                     transformation,
                 );
             }
@@ -421,13 +478,7 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
+                let area = Area::of(clip_bounds, pixels);
 
                 self.text_pipeline.draw_cached(
                     content,
@@ -440,7 +491,7 @@ impl Engine {
                     *align_y,
                     *shaping,
                     pixels,
-                    clip_mask,
+                    area,
                     transformation,
                 );
             }
@@ -467,15 +518,14 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then_some(clip_mask as &_);
+                let area = Area::of(clip_bounds, pixels);
 
                 self.text_pipeline.draw_raw(
                     &buffer,
                     raw.position,
                     raw.color,
                     pixels,
-                    clip_mask,
+                    area,
                     transformation,
                 );
             }
@@ -507,8 +557,7 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then_some(clip_mask as &_);
+                let clip_mask = mask(clip_mask, physical_bounds, clip_bounds);
 
                 pixels.fill_path(
                     path,
@@ -538,8 +587,7 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-                    .then_some(clip_mask as &_);
+                let clip_mask = mask(clip_mask, physical_bounds, clip_bounds);
 
                 pixels.stroke_path(
                     path,
@@ -569,11 +617,22 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
-                    .then_some(_clip_mask as &_);
-
-                let center = physical_bounds.center();
                 let radians = f32::from(image.rotation);
+
+                // reims-vgpu: One that is not turned is scaled once.
+                if radians == 0.0 {
+                    return self.raster_pipeline.draw_scaled(
+                        &image.handle,
+                        image.filter_method,
+                        physical_bounds,
+                        image.opacity,
+                        _pixels,
+                        Area::of(_clip_bounds, _pixels),
+                    );
+                }
+
+                let clip_mask = mask(_clip_mask, physical_bounds, _clip_bounds);
+                let center = physical_bounds.center();
 
                 let transform = into_transform(_transformation).post_rotate_at(
                     radians.to_degrees(),
@@ -599,26 +658,15 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = (!physical_bounds.is_within(&_clip_bounds))
-                    .then_some(_clip_mask as &_);
-
-                let center = physical_bounds.center();
-                let radians = f32::from(svg.rotation);
-
-                let transform = into_transform(_transformation).post_rotate_at(
-                    radians.to_degrees(),
-                    center.x,
-                    center.y,
-                );
-
+                // reims-vgpu: `draw` never turned one.
                 self.vector_pipeline.draw(
                     &svg.handle,
                     svg.color,
                     *bounds,
                     svg.opacity,
                     _pixels,
-                    transform,
-                    clip_mask,
+                    into_transform(_transformation),
+                    Area::of(_clip_bounds, _pixels),
                 );
             }
             #[cfg(not(feature = "image"))]
@@ -638,6 +686,7 @@ impl Engine {
 
     pub fn trim(&mut self) {
         self.text_pipeline.trim_cache();
+        self.frames.trim();
 
         #[cfg(feature = "image")]
         self.raster_pipeline.trim_cache();
@@ -833,7 +882,21 @@ fn rounded_box_sdf(
     (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
 }
 
-pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
+/// reims-vgpu: The mask of `clip_bounds`, filled where something drawn in
+/// `bounds` needs it.
+fn mask(
+    clip_mask: &mut tiny_skia::Mask,
+    bounds: Rectangle,
+    clip_bounds: Rectangle,
+) -> Option<&tiny_skia::Mask> {
+    (!bounds.is_within(&clip_bounds)).then(|| {
+        adjust_clip_mask(clip_mask, clip_bounds);
+
+        clip_mask as &_
+    })
+}
+
+fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
     clip_mask.clear();
 
     let path = {

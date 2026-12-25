@@ -1,5 +1,6 @@
 use crate::core::svg::{Data, Handle};
 use crate::core::{Color, Rectangle, Size};
+use crate::pixels::{self, Area};
 
 use resvg::usvg;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -38,7 +39,7 @@ impl Pipeline {
         opacity: f32,
         pixels: &mut tiny_skia::PixmapMut<'_>,
         transform: Transform,
-        clip_mask: Option<&tiny_skia::Mask>,
+        area: Area,
     ) {
         if let Some(image) = self.cache.borrow_mut().draw(
             handle,
@@ -48,16 +49,13 @@ impl Pipeline {
                 (bounds.height * transform.sy) as u32,
             ),
         ) {
-            pixels.draw_pixmap(
+            pixels::draw(
+                pixels,
+                area,
+                image,
                 (bounds.x * transform.sx) as i32,
                 (bounds.y * transform.sy) as i32,
-                image,
-                &tiny_skia::PixmapPaint {
-                    opacity,
-                    ..tiny_skia::PixmapPaint::default()
-                },
-                Transform::default(),
-                clip_mask,
+                opacity,
             );
         }
     }

@@ -195,10 +195,8 @@ pub fn present(
         surface.background_color = background_color;
 
         // reims-vgpu: `regions` in place of iced's `damage::group`.
-        let damage = regions(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
+        let damage =
+            regions(damage, Rectangle::with_size(viewport.logical_size()));
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),

@@ -3,8 +3,15 @@
 # for file, and iced's LICENSE, which it ships without. Each change of ours is a commit on top.
 #
 # It is here because the published one is too slow to scroll with: it draws a change that falls into
-# many small regions once for each of them. It goes once iced releases the renderer that has taken
+# many small regions once for each of them, and fills every box and letter that the edge of a region
+# cuts through a mask of the window's size. It goes once iced releases the renderer that has taken
 # its place in iced's repository.
+#
+# The changes: src/window/compositor.rs joins the regions, and tells Wayland what changed;
+# src/pixels.rs draws boxes, letters, icons and images by copying pixels, for the files beside it.
+# A pixel can differ from the published crate's by 1 or 2 where a translucent one is rounded, by up
+# to a quarter of the way between two colors at the edge of a box that ends between two pixels, and
+# in an image, which lies on whole pixels here.
 name = "iced_tiny_skia"
 version = "0.14.1"
 # Of the published archive, as Cargo.lock had it.

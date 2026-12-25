@@ -2,11 +2,13 @@
 
 use crate::app::{App, Message, WINDOW};
 use crate::{pages, theme};
+use iced::advanced::image::{self, Renderer as _};
+use iced::advanced::renderer::{Quad, Renderer as _};
 use iced::advanced::{clipboard, renderer};
 use iced::mouse::{self, ScrollDelta};
 use iced::theme::Mode;
-use iced::{Event, Point, Rectangle, Size};
-use iced_test::renderer::graphics::damage;
+use iced::{Background, Border, Color, Event, Gradient, Point, Rectangle, Size, Vector, gradient};
+use iced_test::renderer::graphics::{Viewport, damage};
 use iced_test::runtime::{UserInterface, user_interface::Cache};
 use iced_tiny_skia::{Layer, Renderer, window::compositor::regions};
 use reims_ctl::desktop::samples;
@@ -85,4 +87,129 @@ fn a_scrolled_page_is_drawn_once() {
         assert!(changes > 20, "{changes}");
         assert!(regions.len() <= 2, "{regions:?}");
     }
+}
+
+/// A window's pixels, which `r` draws into.
+struct Pixels {
+    of: Vec<u8>,
+    mask: tiny_skia::Mask,
+    view: Viewport,
+}
+
+impl Pixels {
+    fn new(size: Size, scale: f32) -> Self {
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let size = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
+        Self {
+            of: vec![0; size.width as usize * size.height as usize * 4],
+            mask: tiny_skia::Mask::new(size.width, size.height).unwrap(),
+            view: Viewport::with_physical_size(size, scale),
+        }
+    }
+
+    fn draw(&mut self, r: &mut Renderer, regions: &[Rectangle]) {
+        let size = self.view.physical_size();
+        let mut to = tiny_skia::PixmapMut::from_bytes(&mut self.of, size.width, size.height);
+        let to = to.as_mut().unwrap();
+        r.draw(to, &mut self.mask, &self.view, regions, Color::WHITE);
+    }
+
+    /// Red, green and blue at `x` and `y`.
+    fn at(&self, x: u32, y: u32) -> [u8; 3] {
+        let at = (y * self.view.physical_width() + x) as usize * 4;
+        [self.of[at + 2], self.of[at + 1], self.of[at]]
+    }
+}
+
+/// A box of one color is put together of its corners and edges. It looks like one drawn whole, as a
+/// box with a gradient is: here of the same color twice.
+#[test]
+fn a_box_looks_like_one_drawn_whole() {
+    let color = Color::from_rgba8(255, 126, 79, 0.8);
+    let gradient = gradient::Linear::new(0.0)
+        .add_stop(0.0, color)
+        .add_stop(1.0, color);
+    let whole = at(0.0, 0.0, 300.0, 200.0);
+    for (bounds, radius, width) in [
+        (at(20.0, 10.0, 200.0, 150.0), 0.0, 0.0),
+        (at(20.25, 10.5, 200.5, 150.25), 0.0, 1.0),
+        (at(20.0, 10.0, 200.0, 150.0), 12.0, 2.0),
+        (at(20.5, 10.0, 30.0, 30.0), 15.0, 0.0),
+        (at(20.0, 10.0, 9.0, 3.0), 12.0, 1.0),
+        (at(-30.0, -20.0, 400.0, 300.0), 80.0, 7.0),
+    ] {
+        for clip in [whole, at(24.0, 14.0, 100.0, 21.0)] {
+            let drawn = [Background::Color(color), Gradient::from(gradient).into()].map(|fill| {
+                let mut r = Renderer::new(theme::SANS, 16.0.into());
+                r.start_layer(clip);
+                let border = Border {
+                    color: Color::BLACK,
+                    width,
+                    radius: radius.into(),
+                };
+                let quad = Quad {
+                    bounds,
+                    border,
+                    ..Quad::default()
+                };
+                r.fill_quad(quad, fill);
+                r.end_layer();
+                let mut pixels = Pixels::new(whole.size(), 1.0);
+                pixels.draw(&mut r, &[whole]);
+                pixels.of
+            });
+            // tiny-skia places the edge of a curve in quarters of a pixel, which can fall the
+            // other way in the corner's own picture.
+            let off = |by: u8| {
+                let pairs = drawn[0].iter().zip(&drawn[1]);
+                pairs.filter(|(a, b)| a.abs_diff(**b) > by).count()
+            };
+            assert!(
+                off(2) <= 30 && off(32) == 0,
+                "{bounds:?} {radius} {width} {clip:?}: {}, {}",
+                off(2),
+                off(32)
+            );
+        }
+    }
+}
+
+/// A box that moves by whole pixels, as a scrolled one, stays the same to the last bit.
+#[test]
+fn a_scrolled_box_stays_the_same() {
+    let draw = |by: f32| {
+        let mut r = Renderer::new(theme::SANS, 16.0.into());
+        let border = Border {
+            color: Color::BLACK,
+            width: 1.5,
+            radius: 9.0.into(),
+        };
+        let quad = Quad {
+            bounds: at(20.3, 10.7, 100.1, 40.6) + Vector::new(0.0, by),
+            border,
+            ..Quad::default()
+        };
+        r.fill_quad(quad, Color::from_rgb8(20, 120, 220));
+        let mut pixels = Pixels::new(Size::new(200.0, 200.0), 1.0);
+        pixels.draw(&mut r, &[at(0.0, 0.0, 200.0, 200.0)]);
+        pixels.of
+    };
+    let (still, moved) = (draw(0.0), draw(90.0));
+    assert_eq!(still[..110 * 800], moved[90 * 800..]);
+}
+
+/// An image fills the whole pixels nearest to its box, and none beside them.
+#[test]
+fn an_image_fills_its_box() {
+    let handle = image::Handle::from_rgba(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]);
+    let mut r = Renderer::new(theme::SANS, 16.0.into());
+    let image = image::Image::new(handle).filter_method(image::FilterMethod::Nearest);
+    let bounds = at(10.3, 5.0, 20.0, 10.0);
+    r.draw_image(image, bounds, bounds);
+    let mut pixels = Pixels::new(Size::new(40.0, 20.0), 1.0);
+    pixels.draw(&mut r, &[at(0.0, 0.0, 40.0, 20.0)]);
+    let (red, blue, page) = ([255, 0, 0], [0, 0, 255], [255; 3]);
+    let row = [9, 10, 19, 20, 29, 30].map(|x| pixels.at(x, 5));
+    assert_eq!(row, [page, red, red, blue, blue, page]);
+    assert_eq!([4, 14, 15].map(|y| pixels.at(10, y)), [page, red, page]);
 }
