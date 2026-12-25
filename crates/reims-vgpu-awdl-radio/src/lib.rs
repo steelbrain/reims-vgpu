@@ -71,6 +71,7 @@ pub mod packet;
 #[cfg(target_os = "linux")]
 pub mod radio;
 pub mod radiotap;
+pub mod searches;
 #[cfg(target_os = "linux")]
 pub mod serve;
 pub mod session;

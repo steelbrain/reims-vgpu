@@ -1117,7 +1117,8 @@ impl Does for Follower {
                 || self.kept.of(name, self.on()).next().is_some()
                 || self.heard.iter().any(last)
         });
-        if !self.scans.due(on, name, heard, now) {
+        let goes = crate::awdl::carries(now);
+        if !self.scans.due(on, goes, name, heard, now) {
             self.networks(true, now);
             return;
         }

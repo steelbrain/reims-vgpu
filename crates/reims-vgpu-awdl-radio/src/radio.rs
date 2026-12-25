@@ -16,6 +16,7 @@ use crate::near::Near;
 use crate::pace::{Frame, Pace};
 use crate::packet::Packets;
 use crate::radiotap::{self, Got};
+use crate::searches::{self, Search};
 use crate::session;
 use crate::stamp::Stamp;
 
@@ -522,6 +523,24 @@ impl Radio {
             return Err(Fell::Connection);
         }
         Ok(())
+    }
+
+    /// Whether the host's connection is gone since the radio was made.
+    pub fn lost_the_connection(&self) -> bool {
+        self.away.is_some()
+    }
+
+    /// What an event says of the host's searches and joins on this card.
+    pub fn word(&self, event: &[u8]) -> Option<searches::Word> {
+        searches::word(event, self.card.number, [self.owner, self.listener])
+    }
+
+    /// Has the card give up a search of the host's.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn stop_search(&mut self, search: Search) -> io::Result<()> {
+        self.wifi.stop_search(search.device)
     }
 
     /// Whether the host's connection went away because of the interfaces, None where none went and

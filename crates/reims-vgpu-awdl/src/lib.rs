@@ -12,7 +12,7 @@
 //!   round, as the followed node's frames give it;
 //! - [`template`] is a frame of the guest's, with its timers written as it is sent;
 //! - [`peers`] is who was heard, and when each is on this radio's channel;
-//! - [`follow`] is which channel a radio that moves is best on;
+//! - [`follow`] is which channel a radio that moves is best on, and [`flow`] whether a file goes;
 //! - [`end`] is the whole: the guest's orders and the radio's frames in, frames for the radio and
 //!   events for the guest out.
 //!
@@ -56,6 +56,7 @@ pub mod clock;
 pub mod election;
 pub mod element;
 pub mod end;
+pub mod flow;
 pub mod follow;
 pub mod frame;
 #[cfg(all(unix, any(test, feature = "testkit")))]

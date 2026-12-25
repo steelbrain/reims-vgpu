@@ -238,8 +238,17 @@ impl Scans {
     /// Whether the radio is to scan for the guest, which then counts as asked for. Where not, the
     /// answer is what is known. While the host is `on` a network that is so for [`SCANS_APART`] or
     /// longer after the last scan, unless the name is one that was neither `heard` nor looked for
-    /// in that time: a person who joins a network that hides its name does not wait.
-    pub(super) fn due(&mut self, on: bool, name: Option<&Name>, heard: bool, now: Instant) -> bool {
+    /// in that time: a person who joins a network that hides its name does not wait. While a file
+    /// `goes` over the guest's direct link, which a scan would stop, only such a name is looked for
+    /// once there is something known to answer with.
+    pub(super) fn due(
+        &mut self,
+        on: bool,
+        goes: bool,
+        name: Option<&Name>,
+        heard: bool,
+        now: Instant,
+    ) -> bool {
         let apart = self.apart;
         let recent = |then: Instant| now.duration_since(then) < apart;
         self.sought.retain(|(_, sought)| recent(*sought));
@@ -252,6 +261,11 @@ impl Scans {
                 log::info!(target: "reims_vgpu::station",
                     "station: the host is on a network: it scans for the guest once a minute at most");
             }
+            return false;
+        }
+        if goes && !new && self.scanned.is_some() {
+            log::debug!(target: "reims_vgpu::station",
+                "station: a file goes over the direct link: the guest's scan is answered with what is known");
             return false;
         }
         if matches!(self.last, Some(Last::Runs | Last::Ended(_))) {
@@ -441,7 +455,7 @@ mod tests {
             let mut scans = Scans::default();
             let (mut asked, mut broken) = (0, 0);
             for (ask, breaks, end) in ASKED {
-                if !scans.due(true, None, false, at(ask)) {
+                if !scans.due(true, false, None, false, at(ask)) {
                     continue;
                 }
                 asked += 1;
@@ -463,7 +477,7 @@ mod tests {
     /// Asks at each minute from `now` on until a scan is due, and says after how many.
     fn wait(scans: &mut Scans, now: &mut Instant) -> u64 {
         let mut waited = 0;
-        while !scans.due(true, None, false, *now) {
+        while !scans.due(true, false, None, false, *now) {
             *now += minutes(1);
             waited += 1;
         }
@@ -485,10 +499,13 @@ mod tests {
         }
         // What nobody has asked the radio about before is looked for at once.
         let name = Name::new(b"Cellar").unwrap();
-        assert!(scans.due(true, Some(&name), false, time));
-        assert!(!scans.due(true, Some(&name), false, time + minutes(1)));
+        assert!(scans.due(true, false, Some(&name), false, time));
+        assert!(!scans.due(true, false, Some(&name), false, time + minutes(1)));
         // And a host on no network scans each time.
-        assert!(scans.due(false, None, false, time) && scans.due(false, None, false, time));
+        assert!(
+            scans.due(false, false, None, false, time)
+                && scans.due(false, false, None, false, time)
+        );
     }
 
     #[test]
@@ -508,16 +525,33 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_s_scan_waits_while_a_file_goes_but_for_a_name_that_is_new() {
+        let (mut scans, time) = (Scans::default(), now());
+        let at = |s| time + Duration::from_secs(s);
+        let name = Name::new(b"hidden").unwrap();
+        assert!(
+            scans.due(false, true, None, false, time),
+            "nothing is known"
+        );
+        scans.ended(at(1));
+        assert!(!scans.due(false, true, None, false, at(600)));
+        assert!(!scans.due(true, true, Some(&name), true, at(600)));
+        assert!(scans.due(false, true, Some(&name), false, at(600)));
+        assert!(!scans.due(false, true, Some(&name), false, at(601)));
+        assert!(scans.due(false, false, None, false, at(602)));
+    }
+
+    #[test]
     fn a_link_that_breaks_by_itself_makes_no_scan_wait() {
         let mut scans = Scans::default();
         let mut time = now();
         scans.broken(time);
-        assert!(scans.due(true, None, false, time));
+        assert!(scans.due(true, false, None, false, time));
         scans.ended(time);
         scans.broken(time + Duration::from_secs(3));
         assert_eq!(wait(&mut scans, &mut time), 1);
         // One that began on no network has no link to break.
-        assert!(scans.due(false, None, false, time));
+        assert!(scans.due(false, false, None, false, time));
         scans.broken(time);
         assert_eq!(wait(&mut scans, &mut time), 1);
     }

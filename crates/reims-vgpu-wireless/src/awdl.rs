@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::end::{Came, Counts, End, Event, MOST_WAITING, Tried};
+use reims_vgpu_awdl::flow::Flow;
 use reims_vgpu_awdl::frame::{IPV6, LONGEST_PACKET, Refused};
 use reims_vgpu_awdl::sequence::SLOTS;
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
@@ -201,7 +202,18 @@ enum Power {
         end: Box<End>,
         /// When the guest's clock of microseconds started.
         start: Instant,
+        /// Whether a file goes.
+        flow: Flow,
     },
+}
+
+/// A data frame for one node goes or comes at `now`, by the clock that began at `start`.
+fn data(flow: &mut Flow, start: Instant, now: Instant) {
+    let at = micros(start, now);
+    flow.data(at);
+    if flow.goes(at) {
+        *WENT.lock() = Some(now);
+    }
 }
 
 struct State {
@@ -255,6 +267,15 @@ pub struct Awdl {
 )]
 fn now() -> Instant {
     Instant::now()
+}
+
+/// When a file last went over a direct link of this process's.
+static WENT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether a file goes over the guest's direct link at `now`.
+pub(crate) fn carries(now: Instant) -> bool {
+    let went = *WENT.lock();
+    went.is_some_and(|went| now.saturating_duration_since(went) < IDLE)
 }
 
 /// The microseconds from `start` until `at`.
@@ -647,6 +668,7 @@ impl State {
                 self.power = Power::On {
                     end: Box::new(End::new(address, served, 0)),
                     start: at,
+                    flow: Flow::default(),
                 };
                 self.state(Told::On, address);
                 for request in since {
@@ -667,12 +689,15 @@ impl State {
                     signal,
                     bytes,
                 },
-                Power::On { end, start },
+                Power::On { end, start, flow },
             ) => {
+                if matches!(bytes[..], [0x08 | 0x88, _, _, _, to, ..] if to & 1 == 0) {
+                    data(flow, *start, at);
+                }
                 let heard = micros(*start, at).saturating_sub(ago.into());
                 end.heard(&bytes, heard, exact, signal);
             }
-            (Report::Sent { number, heard }, Power::On { end, start }) => {
+            (Report::Sent { number, heard }, Power::On { end, start, .. }) => {
                 end.sent(number, heard, micros(*start, at));
             }
             // A word that fits no question.
@@ -682,7 +707,7 @@ impl State {
 
     /// One of the guest's requests to the end.
     fn ask(&mut self, request: Request) {
-        let Power::On { end, start } = &mut self.power else {
+        let Power::On { end, start, .. } = &mut self.power else {
             return;
         };
         let at = micros(*start, now());
@@ -721,8 +746,12 @@ impl State {
 
     /// Whether the frame was taken.
     fn send(&mut self, frame: &[u8]) -> bool {
-        if let Power::On { end, start } = &mut self.power {
-            self.turned_back = end.ethernet(frame, micros(*start, now())).is_err();
+        if let Power::On { end, start, flow } = &mut self.power {
+            let now = now();
+            if frame.first().is_some_and(|to| to & 1 == 0) {
+                data(flow, *start, now);
+            }
+            self.turned_back = end.ethernet(frame, micros(*start, now)).is_err();
             return !self.turned_back;
         }
         self.early = self.early.saturating_add(1);
@@ -733,7 +762,7 @@ impl State {
     fn turn(&mut self) -> Instant {
         let idle = now() + IDLE;
         let mut failed = false;
-        if let Power::On { end, start } = &mut self.power {
+        if let Power::On { end, start, .. } = &mut self.power {
             while let Some(send) = end.next_frame(micros(*start, now())) {
                 let order = Order::Send {
                     number: send.number,
@@ -761,7 +790,7 @@ impl State {
         self.log_counts();
         self.ready();
         match &self.power {
-            Power::On { end, start } => {
+            Power::On { end, start, .. } => {
                 let at = micros(*start, now());
                 let next = Duration::from_micros(end.wakes_at(at));
                 start.checked_add(next).map_or(idle, |t| t.min(idle))
@@ -773,7 +802,7 @@ impl State {
 
     /// Takes what the end has for the guest, as far as there is room.
     fn ready(&mut self) {
-        let Power::On { end, start } = &mut self.power else {
+        let Power::On { end, start, .. } = &mut self.power else {
             return;
         };
         let at = micros(*start, now());

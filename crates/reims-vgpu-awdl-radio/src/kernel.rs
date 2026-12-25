@@ -28,6 +28,7 @@ mod command {
     pub const TRIGGER_SCAN: u8 = 33;
     pub const NEW_SCAN_RESULTS: u8 = 34;
     pub const SCAN_ABORTED: u8 = 35;
+    pub const ABORT_SCAN: u8 = 114;
 }
 
 /// The attributes of those commands (NL80211_ATTR_*), beside [`attribute`]'s.
@@ -47,6 +48,7 @@ mod given {
     pub const AP_ISOLATE: u16 = 96;
     pub const HIDDEN_SSID: u16 = 126;
     pub const SPLIT_WIPHY_DUMP: u16 = 174;
+    pub const WDEV: u16 = 153;
     pub const SOCKET_OWNER: u16 = 204;
 }
 
@@ -179,10 +181,22 @@ fn family(socket: &mut Socket) -> io::Result<(u16, Vec<(String, u32)>)> {
 /// # Errors
 /// The kernel's, or that it has no Wi-Fi.
 pub fn events() -> io::Result<Socket> {
+    events_of(["mlme", "config"])
+}
+
+/// The events of the searches for networks, and of the joins.
+///
+/// # Errors
+/// The kernel's, or that it has no Wi-Fi.
+pub fn searches() -> io::Result<Socket> {
+    events_of(["scan", "mlme"])
+}
+
+fn events_of(names: [&str; 2]) -> io::Result<Socket> {
     let mut socket = Socket::new(libc::NETLINK_GENERIC)?;
     let (_, groups) = family(&mut socket)?;
     for (name, group) in groups {
-        if ["mlme", "config"].contains(&&*name) {
+        if names.contains(&&*name) {
             socket.join(group)?;
         }
     }
@@ -395,6 +409,19 @@ impl Wifi {
             .number(attribute::IFINDEX, owner)
             .with(attribute::MAC, &peer.0);
         self.ask(command::DEL_STATION, 0, &a).map(drop)
+    }
+
+    /// Has the card give up the search for networks of the device numbered `device`. One that has
+    /// just ended is none any more.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn stop_search(&mut self, device: u64) -> io::Result<()> {
+        let a = Attributes::default().with(given::WDEV, &device.to_ne_bytes());
+        match self.ask(command::ABORT_SCAN, 0, &a) {
+            Err(e) if e.raw_os_error() != Some(libc::ENOENT) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Has the host's interface numbered `index` listen on the channel at `mhz` for a moment, and

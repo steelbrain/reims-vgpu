@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::element;
+use reims_vgpu_awdl::flow::Flow;
 use reims_vgpu_awdl::follow::Follow;
 use reims_vgpu_awdl::frame::{self, Is, copy_for};
 use reims_vgpu_awdl::sequence::{Sequence, Slots};
@@ -35,6 +36,7 @@ use crate::pace::{Frame, Turn};
 use crate::packet::{self, Packets};
 use crate::radio::{Place, Radio};
 use crate::radiotap::{self, How};
+use crate::searches::Searches;
 use crate::session::{self, Asked};
 use crate::trial::{self, After};
 
@@ -56,6 +58,8 @@ const AGAIN: u64 = 30_000_000;
 /// try takes less, and the asker has to have its answer before it gives up ([`check`]).
 const ANSWERS: u64 = 17_000_000;
 
+/// How often the host's searches are looked after while the link has a radio, in microseconds.
+const SEARCHES: u64 = 20_000;
 /// How often the addresses in reach that are no node's are looked up again, in microseconds.
 const LOOKS_AROUND: u64 = 10_000_000;
 /// How often a guest gets the radio, in microseconds, and how many times at once: each has the card
@@ -144,6 +148,13 @@ struct InUse {
     /// The frequency it started on.
     first: u32,
     follow: Follow,
+    /// Whether a file goes, and the host's searches beside it: how they are heard of, when that was
+    /// last, and how many were stopped. None where they aren't, or a card doesn't stop.
+    flow: Flow,
+    searches: Searches,
+    heard_of: Option<Socket>,
+    searched: u64,
+    stopped: u64,
     sent: Sent,
     came: Came,
     /// The frames by which the nodes near find each other.
@@ -510,6 +521,7 @@ impl Service {
                     self.listen(n);
                 }
             }
+            self.stop_searches();
             self.send_held();
             self.leave_the_silent();
             self.follow();
@@ -953,6 +965,13 @@ impl Service {
                 may,
                 first: mhz,
                 follow,
+                flow: Flow::default(),
+                searches: Searches::default(),
+                heard_of: kernel::searches()
+                    .inspect_err(|e| log::warn!("the host's searches are not watched: {e}"))
+                    .ok(),
+                searched: now,
+                stopped: 0,
                 sent: Sent::default(),
                 came: Came::default(),
                 presence: Came::default(),
@@ -1215,6 +1234,7 @@ impl Service {
             radio,
             card,
             follow,
+            flow,
             ..
         } = used;
         // A group's data goes to each node near, and only so: some cards never send it. It is paid
@@ -1258,6 +1278,7 @@ impl Service {
         if one {
             if !Frame::acts(&bytes) {
                 follow.data(to, now);
+                flow.data(now);
             }
             radio.near.written(to, now);
             if !radio.answers(to, now) {
@@ -1303,6 +1324,7 @@ impl Service {
             let InUse {
                 radio,
                 follow,
+                flow,
                 sent,
                 came,
                 presence,
@@ -1346,6 +1368,7 @@ impl Service {
                         }
                         Ok(Is::Data(_)) if got.frame.get(4..10) == Some(&radio.address.0) => {
                             follow.data(from, now);
+                            flow.data(now);
                             came.add(&got);
                         }
                         _ => {}
@@ -1400,6 +1423,36 @@ impl Service {
         }
         radio.flights.add(None, frame.bytes, now);
         radio.sessions.declined = radio.sessions.declined.saturating_add(1);
+    }
+
+    /// Has the card give up the host's own searches for networks while a file goes.
+    fn stop_searches(&mut self) {
+        let now = self.now();
+        let Some(used) = &mut self.radio else { return };
+        if now.saturating_sub(used.searched) < SEARCHES {
+            return;
+        }
+        used.searched = now;
+        let Some(events) = &used.heard_of else { return };
+        events.take(|event| {
+            if let Some(word) = used.radio.word(event) {
+                used.searches.heard(word, now);
+            }
+        });
+        let (goes, lost) = (used.flow.goes(now), used.radio.lost_the_connection());
+        let (_, mhz) = used.radio.at();
+        let Some(search) = used.searches.stops(goes, lost, mhz, now) else {
+            return;
+        };
+        if let Err(e) = used.radio.stop_search(search) {
+            log::warn!("the Wi-Fi card doesn't stop the host's search for networks: {e}");
+            used.heard_of = None;
+            return;
+        }
+        if used.stopped == 0 {
+            log::info!("the host's searches for networks wait while a file goes over the link");
+        }
+        used.stopped = used.stopped.saturating_add(1);
     }
 
     /// Whether the radio is still what it was, on an event of the host's Wi-Fi's and now and then.
@@ -1477,6 +1530,9 @@ impl Service {
         }
         if sessions != session::Counts::default() {
             log::info!("block acknowledgement was asked for {sessions}");
+        }
+        if used.stopped > 0 {
+            log::info!("the host's searches stopped: {}", used.stopped);
         }
         Some((used.seat?, used.card, used.station, used.mhz))
     }

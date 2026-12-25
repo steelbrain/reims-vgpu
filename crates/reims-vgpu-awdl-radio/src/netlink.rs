@@ -126,6 +126,31 @@ impl Socket {
         }
     }
 
+    /// Gives each event that waits to `each`, by its body.
+    pub fn take(&self, mut each: impl FnMut(&[u8])) {
+        let mut buffer = vec![0_u8; DATAGRAM];
+        loop {
+            // SAFETY: the buffer is live and of the length given.
+            let got = unsafe {
+                libc::recv(
+                    self.fd(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            // Some may have been lost, which is told as an error, and more may wait after it.
+            if got <= 0 {
+                if io::Error::last_os_error().raw_os_error() == Some(libc::ENOBUFS) {
+                    continue;
+                }
+                return;
+            }
+            let bytes = buffer.get(..usize::try_from(got).unwrap_or(0));
+            messages(bytes.unwrap_or_default()).for_each(|(_, _, body)| each(body));
+        }
+    }
+
     /// Waits until `wanted` finds what it looks for in an event's body, for `wait` at the most.
     pub fn event<T>(&self, wait: Duration, wanted: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
         let end = after(wait);

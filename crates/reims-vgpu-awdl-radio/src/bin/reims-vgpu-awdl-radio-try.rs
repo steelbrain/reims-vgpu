@@ -404,6 +404,42 @@ mod moves {
         );
         said.red
     }
+
+    /// A file goes on `home` for so many `seconds`, once the radio is there.
+    pub fn file(socket: &str, other: u32, home: u8, seconds: u64) -> u32 {
+        let mhz = 5000 + 5 * u32::from(home);
+        let presence = radiotap::for_all(&presence(Some(home)), 0, mhz);
+        let mut said = Said { red: 0 };
+        let mut guest = Guest::at(socket);
+        println!("TRY joined: {:?}", guest.join_and_move(ONE));
+        let mut wifi = Wifi::new().unwrap();
+        let owner = wifi.group_owner(other, TWO, 6, 2437).unwrap();
+        let listener = wifi.listener(other, TWO).unwrap();
+        let packets = Packets::new().unwrap();
+        packets.bind(listener).unwrap();
+        let mut number = 0;
+        for (lasts, until_moved) in [(10, true), (seconds, false)] {
+            let lasts = Duration::from_secs(lasts);
+            let came = go(
+                &mut guest,
+                &packets,
+                &presence,
+                &mut number,
+                true,
+                lasts,
+                until_moved,
+            );
+            said.is(
+                came.others > 0 && (!until_moved || came.moved == Some(home)),
+                &format!("a file goes: {came:?}"),
+            );
+            if until_moved {
+                wifi.stop(owner).unwrap();
+                wifi.begin(owner, TWO, home, mhz).unwrap();
+            }
+        }
+        said.red
+    }
 }
 
 /// The host's own connection, in use beside a guest that sends all it can.
@@ -1608,6 +1644,13 @@ mod unix {
                 args.get(4).map(|c| c.parse().expect("a channel")),
             ),
             #[cfg(target_os = "linux")]
+            Some("file") if args.len() == 5 => crate::moves::file(
+                &args[1],
+                args[2].parse().expect("a card"),
+                args[3].parse().expect("a channel"),
+                args[4].parse().expect("seconds"),
+            ),
+            #[cfg(target_os = "linux")]
             Some("beside") if args.len() == 5 => crate::beside::run(
                 [&args[1], &args[2]],
                 args[3].parse().expect("an address"),
@@ -1660,6 +1703,7 @@ mod unix {
                      flood SOCKET SOCKET | as SOCKET ADDRESS | \
                      reach SOCKET CARD OTHER-CARD HOST-ADDRESS | \
                      moves SOCKET CARD OTHER-CARD [CHANNEL] | \
+                     file SOCKET OTHER-CARD CHANNEL SECONDS | \
                      beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS"
                 );
                 2
