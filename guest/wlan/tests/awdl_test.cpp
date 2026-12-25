@@ -251,7 +251,7 @@ void clocks()
 	check(std::memcmp(kNone, said.master, 6) == 0, "no master named");
 }
 
-#if RWLN_MACOS >= 26
+#if RWLN_AWDL_KEEPS_PLAN
 // macOS 26 counts a window told of at another channel than its plan has there, and sets its idle plan
 // for each second with one.
 void windowsOfThePlan()
@@ -302,7 +302,7 @@ void windowsOfThePlan()
 	check(told(RwlnAwdlClock::kNothing) == 0xffff, "nor of another band's channel of that number");
 }
 #else
-// An earlier macOS is told of each window the host is somewhere in, whatever its plan has there.
+// Any other is told of each window the host is somewhere in, whatever its plan has there.
 void windowsOfThePlan()
 {
 	RwlAwdlClock said = {};
