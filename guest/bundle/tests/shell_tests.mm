@@ -23632,6 +23632,41 @@ void test_submitted_as_it_is_posted()
 		CHECK(runs->load() == 1);
 		drainRing(control);
 
+		// One told of from a completed handler waits for the take of a later buffer of the queue:
+		// the completion thread reads the take's record while the handler still runs.
+		std::atomic<bool> *handled = new std::atomic<bool>(false);
+		RgfxSerializer *tellsTo = &ser;
+		id<MTLCommandBuffer> earlier = [a commandBuffer], later = [a commandBuffer];
+		[earlier addCompletedHandler:^(id<MTLCommandBuffer>) {
+			CHECK(tellsTo->bufferDidModifyRange(0x7a, 0, 16));
+			handled->store(true);
+		}];
+		const PostedAs e = returns(earlier);
+		const PostedAs l = returns(later);
+		std::atomic<bool> stop{false};
+		std::thread completions([&] {
+			while (!stop.load()) {
+				rig.reader.pump();
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		});
+		RgfxCbComplete ended = cbComplete(e.seqno, e.cb);
+		CHECK(rig.completion.postFromHost(&ended, sizeof(ended)));
+		CHECK(eventually([&] { return submit.next(&h, &bytes); }));
+		CHECK(h.type == RGFX_CMD_SCHEDULED_ASK && bytes.size() == sizeof(ask));
+		std::memcpy(&ask, bytes.data(), sizeof(ask));
+		CHECK(ask.cb_obj_id == l.cb && ask.cb_seqno == l.seqno);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		CHECK(!handled->load() && !control.next(&h, &bytes));
+		scheduled(l);
+		CHECK(eventually([&] { return handled->load(); }));
+		stop.store(true);
+		completions.join();
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
+		[earlier waitUntilCompleted];
+		done(later, l);
+		drainRing(control);
+
 		// Two queues over one surface: the second's buffer is ordered after the first's, which the
 		// host has yet to take, though neither call waited.
 		id<MTLCommandBuffer> writes = writingBuffer(a, t), reads = readingBuffer(b, t, buffer);
