@@ -940,12 +940,6 @@ fn preflight_on(
     if let Some(problem) = c.profile.whpx_problem(host, whpx) {
         bail!("{problem}");
     }
-    if host.os == Os::Mac
-        && let Ok(qemu) = crate::install::qemu_binary(c.profile)
-        && let Some(problem) = crate::install::homebrew_problem(&qemu)
-    {
-        bail!("{problem}");
-    }
     if host.os == Os::Linux
         && c.graphics() == Graphics::ReimsVgpu
         && let Some(problem) = kernel().and_then(kernel_problem)

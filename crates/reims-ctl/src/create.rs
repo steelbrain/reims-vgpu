@@ -513,10 +513,9 @@ fn create_until(
     }
     // So is a QEMU that can't start, as a release archive's on a system that lacks a library of its.
     if let Ok(qemu) = install::qemu_binary(profile)
-        && let Some(why) = install::homebrew_problem(&qemu)
-            .or_else(|| Some(format!("{:#}", install::qemu_version(&qemu).err()?)))
+        && let Err(why) = install::qemu_version(&qemu)
     {
-        progress(&format!("{} won't start here yet: {why}", spec.name));
+        progress(&format!("{} won't start here yet: {why:#}", spec.name));
     }
     // And a host with no GPU a VM can run on.
     if graphics == Graphics::ReimsVgpu

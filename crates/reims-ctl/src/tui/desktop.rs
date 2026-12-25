@@ -195,21 +195,6 @@ pub struct Check {
     pub mend: Option<Mend>,
 }
 
-impl Check {
-    /// Whether what mends `other` ([`Check::mend`]) installs all that this one lacks too.
-    pub fn mended_with(&self, other: &Check) -> bool {
-        let packages = |c: &Check| -> Vec<String> {
-            let install = |c: &String| c.strip_prefix("brew install ").map(str::to_string);
-            let all = commands(&c.detail).iter().find_map(install);
-            (all.unwrap_or_default().split_whitespace())
-                .map(str::to_string)
-                .collect()
-        };
-        let (lacks, there) = (packages(self), packages(other));
-        other.mend.is_some() && !lacks.is_empty() && lacks.iter().all(|p| there.contains(p))
-    }
-}
-
 /// What the window does for a Mac that lacks packages of Homebrew's which its VMs need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mend {
@@ -1670,7 +1655,6 @@ fn checks_of(lines: &[String]) -> Vec<Check> {
             mend: None,
         });
     }
-    // The first names every package that is missing, those of the ones after it too.
     let lacks = |c: &&mut Check| !c.ok && c.detail.contains("brew install ");
     if let Some(c) = checks.iter_mut().find(lacks) {
         c.mend = match c.detail.contains(crate::install::HOMEBREW_PAGE) {

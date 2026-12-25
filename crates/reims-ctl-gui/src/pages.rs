@@ -164,28 +164,19 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         mend: None,
     }]);
     add("04-welcome-windows", windows, &same);
-    let brew = "brew install glib gnutls libslirp pixman mesa vulkan-loader";
     let mac = |how: &str, mend: Mend| Check {
         ok: false,
-        what: "qemu".into(),
+        what: "vulkan".into(),
         detail: format!(
-            "QEMU needs packages of Homebrew's that this Mac doesn't have, glib, gnutls, \
-             libslirp, pixman, mesa, vulkan-loader: {how} {brew}"
+            "the driver's file is missing: {how} brew install mesa vulkan-loader (VMs run on \
+             mesa's KosmicKrisp Vulkan driver, which needs macOS 26 or later)"
         ),
         can_turn_on: false,
         mend: Some(mend),
     };
+    let brew = "brew install mesa vulkan-loader";
     let mut lacks = empty.clone();
-    let vulkan = Check {
-        ok: false,
-        what: "vulkan".into(),
-        detail: "the driver's file is missing: run brew install mesa vulkan-loader (VMs run on \
-                 mesa's KosmicKrisp Vulkan driver, which needs macOS 26 or later)"
-            .into(),
-        can_turn_on: false,
-        mend: None,
-    };
-    lacks.checks = Some(vec![mac("run", Mend::Install(brew.into())), vulkan]);
+    lacks.checks = Some(vec![mac("run", Mend::Install(brew.into()))]);
     add("05-welcome-mac-packages", lacks.clone(), &same);
     let how = "install Homebrew (https://brew.sh), then run";
     lacks.checks = Some(vec![mac(how, Mend::GetHomebrew)]);

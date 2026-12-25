@@ -635,10 +635,6 @@ pub fn library_note(qemu: &Path, said: &str) -> Option<String> {
     if let Some(note) = older_note(&list, crate::os::glibc()) {
         return Some(note);
     }
-    // macOS names the first library alone; the archive's list has every package.
-    if named.is_some_and(|l| l.starts_with(HOMEBREW)) {
-        return homebrew_note(&list, Path::new(HOMEBREW));
-    }
     let Some(named) = named else {
         return Some(format!(
             "A library of this system's is older than the one this archive's QEMU was built with, and \
@@ -658,55 +654,8 @@ pub(crate) const HOMEBREW: &str = "/opt/homebrew";
 /// Where Homebrew comes from.
 pub(crate) const HOMEBREW_PAGE: &str = "https://brew.sh";
 
-/// What keeps the release archive that `qemu` lies in from running a VM on this Mac: a package of
-/// Homebrew's it needs, which isn't here. None where it needs none more, and for a QEMU built here.
-pub fn homebrew_problem(qemu: &Path) -> Option<String> {
-    let list = std::fs::read_to_string(qemu.ancestors().nth(3)?.join("THIRD-PARTY.txt")).ok()?;
-    homebrew_note(&list, Path::new(HOMEBREW))
-}
-
-/// How to install every package of Homebrew's, whose directory is `homebrew`, that `list`, a
-/// release archive's THIRD-PARTY.txt, names and this Mac lacks: in one command, and with where
-/// Homebrew itself comes from on a Mac without it. None where all are here.
-pub(crate) fn homebrew_note(list: &str, homebrew: &Path) -> Option<String> {
-    let missing: Vec<&str> = homebrew_packages(list)
-        .into_iter()
-        .filter(|p| !homebrew.join("opt").join(p).exists())
-        .collect();
-    let packages = match missing.as_slice() {
-        [] => return None,
-        [one] => format!("a package of Homebrew's that this Mac doesn't have, {one}"),
-        all => format!(
-            "packages of Homebrew's that this Mac doesn't have, {}",
-            all.join(", ")
-        ),
-    };
-    let how = brew_install(&missing, homebrew);
-    Some(format!("QEMU needs {packages}: {how}"))
-}
-
-/// The packages of Homebrew's that `list`, a Mac release archive's THIRD-PARTY.txt, says it needs,
-/// each once: those whose libraries its programs name, which `.github/release.sh` lists as
-/// "  - glib [2.90.2]" below its line on Homebrew, and those its links lead to.
-fn homebrew_packages(list: &str) -> Vec<&str> {
-    let below = list
-        .lines()
-        .skip_while(|l| !l.starts_with("- Homebrew, at "));
-    let named = (below.skip(1).take_while(|l| l.starts_with("  ")))
-        .filter_map(|l| Some(l.strip_prefix("  - ")?.split_once(" [")?.0));
-    let linked = (list.lines())
-        .filter_map(|l| l.split_once("/opt/homebrew/opt/")?.1.split_once('/'))
-        .map(|(package, _)| package);
-    let mut all = Vec::new();
-    for p in named.chain(linked) {
-        if !all.contains(&p) {
-            all.push(p);
-        }
-    }
-    all
-}
-
 /// The command that installs `packages` with Homebrew, whose directory is `homebrew`.
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn brew_install(packages: &[&str], homebrew: &Path) -> String {
     let command = format!("brew install {}", packages.join(" "));
     if homebrew.join("bin/brew").exists() {
@@ -972,45 +921,22 @@ mod tests {
         );
     }
 
-    /// On a Mac an archive names every package of Homebrew's it needs and the Mac lacks at once,
-    /// where the system's loader names the first library alone; and Homebrew, where that is
-    /// missing. One QEMU built here has no list, and no such line; nor has an archive that carries
-    /// the libraries, as each does now, so the list here is an older archive's.
+    /// The command that installs packages of Homebrew's, and where Homebrew itself comes from on a
+    /// Mac without it.
+    #[cfg(unix)]
     #[test]
-    fn a_mac_s_missing_packages_are_named_in_one_command() {
+    fn homebrew_is_named_where_a_mac_lacks_it() {
         let env = crate::testenv::Env::new("homebrew");
         let brew = env.root.join("homebrew");
-        let list = "Not bundled, needed at run time:\n\
-                    - Homebrew, at /opt/homebrew, with these packages, whose libraries the programs \
-                    name\n  (the version on the build host in brackets):\n  - glib [2.90.2]\n  \
-                    - pixman [0.46.4]\n- macOS 26.0 or later, the newest.\n\
-                    - Links in qemu/, to Homebrew's files, which the library loads (not bundled):\n  \
-                    - qemu/lib/a.dylib -> /opt/homebrew/opt/mesa/lib/a.dylib\n  \
-                    - qemu/lib/b.dylib -> /opt/homebrew/opt/vulkan-loader/lib/b.dylib\n";
-        let all = "QEMU needs packages of Homebrew's that this Mac doesn't have, glib, pixman, mesa, \
-                   vulkan-loader: ";
-        let command = "brew install glib pixman mesa vulkan-loader";
+        let how = || brew_install(&["mesa", "vulkan-loader"], &brew);
+        let command = "run brew install mesa vulkan-loader";
         assert_eq!(
-            homebrew_note(list, &brew).unwrap(),
-            format!("{all}install Homebrew (https://brew.sh), then run {command}")
+            how(),
+            format!("install Homebrew (https://brew.sh), then {command}")
         );
         std::fs::create_dir_all(brew.join("bin")).unwrap();
         std::fs::write(brew.join("bin/brew"), "").unwrap();
-        assert_eq!(
-            homebrew_note(list, &brew).unwrap(),
-            format!("{all}run {command}")
-        );
-        for p in ["glib", "pixman", "vulkan-loader"] {
-            std::fs::create_dir_all(brew.join("opt").join(p)).unwrap();
-        }
-        assert_eq!(
-            homebrew_note(list, &brew).unwrap(),
-            "QEMU needs a package of Homebrew's that this Mac doesn't have, mesa: run brew install \
-             mesa"
-        );
-        std::fs::create_dir_all(brew.join("opt/mesa")).unwrap();
-        assert_eq!(homebrew_note(list, &brew), None);
-        assert_eq!(homebrew_problem(&env.root.join("qemu/bin/qemu")), None);
+        assert_eq!(how(), command);
     }
 
     /// Where no GPU's Vulkan driver is found, the message gives the packages by the distribution, and

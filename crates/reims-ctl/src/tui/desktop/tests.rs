@@ -465,22 +465,20 @@ fn the_hypervisor_platform_is_turned_on_once() {
 fn a_macs_missing_packages_are_installed_from_the_window() {
     let _env = Env::new("desktop-mend");
     let (mut desk, _rx) = session(linux());
-    let qemu = |how: &str| format!("FAIL qemu: QEMU needs more: {how} brew install glib mesa");
-    let vulkan = "FAIL vulkan: a link leads nowhere: run brew install mesa".to_string();
-    let mends = |lines: &[String]| -> Vec<Option<Mend>> {
-        checks_of(lines).into_iter().map(|c| c.mend).collect()
+    let vulkan = |how: &str| {
+        let command = "brew install mesa vulkan-loader";
+        let why = "(VMs run on mesa's KosmicKrisp Vulkan driver)";
+        format!("FAIL vulkan: a link leads nowhere: {how} {command} {why}")
     };
-    let here = [qemu("run"), vulkan.clone()];
-    let all = Mend::Install("brew install glib mesa".into());
-    assert_eq!(mends(&here), [Some(all), None]);
-    let none = [qemu("install Homebrew (https://brew.sh), then run"), vulkan];
-    assert_eq!(mends(&none), [Some(Mend::GetHomebrew), None]);
-    assert_eq!(mends(&["ok   qemu: 11.1".to_string()]), [None]);
-    let other = "FAIL vulkan: run brew install zstd".to_string();
-    let checks = checks_of(&[here[0].clone(), here[1].clone(), other]);
-    let with_first: Vec<bool> = checks.iter().map(|c| c.mended_with(&checks[0])).collect();
-    assert_eq!(with_first, [true, true, false], "glib and mesa are there");
-    assert!(!checks[0].mended_with(&checks[1]), "it mends nothing");
+    let mends = |line: &str| -> Vec<Option<Mend>> {
+        let checks = checks_of(&["ok   qemu: 11.2".to_string(), line.to_string()]);
+        checks.into_iter().map(|c| c.mend).collect()
+    };
+    let here = [vulkan("run")];
+    let all = Mend::Install("brew install mesa vulkan-loader".into());
+    assert_eq!(mends(&here[0]), [None, Some(all)]);
+    let none = vulkan("install Homebrew (https://brew.sh), then run");
+    assert_eq!(mends(&none), [None, Some(Mend::GetHomebrew)]);
 
     told(&mut desk, Event::Checks(checks_of(&here)));
     told(&mut desk, Event::Ask(Ask::Focus(false)));
@@ -488,7 +486,10 @@ fn a_macs_missing_packages_are_installed_from_the_window() {
     assert!(desk.checks.is_some(), "nothing was begun");
     told(&mut desk, Event::Ask(Ask::Mend));
     let said = desk.board().status.unwrap().0;
-    assert!(said.starts_with("brew install glib mesa runs"), "{said}");
+    assert!(
+        said.starts_with("brew install mesa vulkan-loader runs"),
+        "{said}"
+    );
     for lines in [&here[..], &["ok   qemu: 11.1".to_string()]] {
         told(&mut desk, Event::Ask(Ask::Focus(false)));
         told(&mut desk, Event::Ask(Ask::Focus(true)));
