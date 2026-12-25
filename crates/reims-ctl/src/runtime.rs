@@ -8357,19 +8357,27 @@ mod tests {
         crate::testenv::unattended_socket(&sock);
         let timeout = Duration::from_secs(4);
         let qemu = f.qemu.clone();
+        let (asked, at_asked) = std::sync::mpsc::channel();
         let guest = std::thread::spawn(move || {
-            // Past the timeout, QEMU takes connections again.
-            std::thread::sleep(timeout * 3 / 2);
+            // Past twice the timeout, QEMU takes connections again.
+            std::thread::sleep(timeout * 2);
             std::fs::rename(&away, &sock).unwrap();
-            // The guest shuts down past twice the timeout, and within it of being asked.
-            std::thread::sleep(timeout * 5 / 8);
+            // The guest shuts down well within the timeout of being asked.
+            at_asked.recv().unwrap();
+            std::thread::sleep(timeout / 4);
             let taken = qemu.lock().unwrap().take();
             let mut qemu = taken.expect("no quit was sent");
             let _ = qemu.kill();
             let _ = qemu.wait();
         });
         let mut steps = Vec::new();
-        let off = stop(&f.vm, false, Some(timeout), |s| steps.push(s.to_string())).unwrap();
+        let off = stop(&f.vm, false, Some(timeout), |s| {
+            if s == KEYS_SENT {
+                asked.send(()).unwrap();
+            }
+            steps.push(s.to_string());
+        })
+        .unwrap();
         guest.join().unwrap();
         assert_eq!(off, Off::Shut);
         assert_eq!(steps.last().unwrap(), "shut down", "{steps:?}");
@@ -8994,7 +9002,7 @@ mod tests {
             dir: d.clone(),
             config: toml::from_str(&config).unwrap(),
         };
-        let qemu = || test_qemu(&vm.pidfile(), 10);
+        let qemu = || test_qemu(&vm.pidfile(), 30);
         let mut running = qemu();
         // Outside the VM's directory on Windows, as every VM's (vm::qmp_socket_outside).
         std::fs::create_dir_all(vm.qmp_socket().parent().unwrap()).unwrap();
@@ -9008,6 +9016,10 @@ mod tests {
                 })
             })
         };
+        let until = Instant::now() + Duration::from_secs(8);
+        while asked.lock().unwrap().len() < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::thread::sleep(Duration::from_secs(1));
         let commands = asked.lock().unwrap().clone();
         let waited = alive(running.id() as i32);

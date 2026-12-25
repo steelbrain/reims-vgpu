@@ -3871,17 +3871,15 @@ pub(crate) mod tests {
         let theirs = other.join().unwrap();
         assert_eq!(Registry::load().unwrap().vms.len(), theirs + 1);
 
-        let stuck = changing_by_another();
-        let held = std::thread::spawn(move || {
-            std::thread::sleep(CHANGE_TELL + Duration::from_millis(500));
-            drop(stuck);
-        });
+        // Let go of once the wait has said for whom it waits.
+        let mut stuck = Some(changing_by_another());
         let mut said = Vec::new();
-        Registry::change_once_free(&mut |s| said.push(s.to_string()), |reg| {
-            reg.add("made", Path::new("/vms/made"))
-        })
-        .unwrap();
-        held.join().unwrap();
+        let mut progress = |s: &str| {
+            said.push(s.to_string());
+            drop(stuck.take());
+        };
+        Registry::change_once_free(&mut progress, |reg| reg.add("made", Path::new("/vms/made")))
+            .unwrap();
         assert_eq!(
             said,
             [

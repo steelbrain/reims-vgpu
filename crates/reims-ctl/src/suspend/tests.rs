@@ -633,17 +633,17 @@ fn a_stop_waits_for_the_suspend_under_way() {
     assert!(under_way(&vm));
     let second = Lock::new(&vm).err().map(|e| format!("{e:#}"));
     assert_eq!(second.as_deref(), Some("t is being suspended already"));
-    let ends = std::thread::spawn({
-        let vm = vm.clone();
-        move || {
-            std::thread::sleep(Duration::from_millis(300));
+    // It ends once the stop has said that it waits.
+    let mut lock = Some(lock);
+    let mut said = Vec::new();
+    let off = end_with(&vm, &mut |s| {
+        said.push(s.to_string());
+        if let Some(lock) = lock.take() {
             std::fs::create_dir(vm.dir.join(DIR)).unwrap();
             drop(lock);
         }
-    });
-    let mut said = Vec::new();
-    let off = end_with(&vm, &mut |s| said.push(s.to_string())).unwrap();
-    ends.join().unwrap();
+    })
+    .unwrap();
     assert_eq!(off, runtime::Off::Shut);
     assert!(!under_way(&vm));
     assert!(said[0].starts_with("it is being suspended, and turns off by itself once it is saved"));

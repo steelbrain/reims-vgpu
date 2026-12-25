@@ -1076,8 +1076,11 @@ mod tests {
                             a_quit_waits_for_an_opening_in_progress_and_runs_no_job_after_it";
         if std::env::var("RVG_UI_EXIT_CHILD").as_deref() == Ok(TEST) {
             let (began, at_begin) = std::sync::mpsc::channel();
+            let (go, at_go) = std::sync::mpsc::channel();
             queue(move || {
                 began.send(()).unwrap();
+                // Until the short close has answered, then into the long one.
+                at_go.recv().unwrap();
                 std::thread::sleep(Duration::from_millis(300));
                 say("the opening ended");
             });
@@ -1096,9 +1099,10 @@ mod tests {
             let short =
                 exit_gate::close_ahead(clock.now_mono().saturating_add(Duration::from_millis(50)));
             say(&format!("a 50 ms deadline answered {short}"));
+            go.send(()).unwrap();
             let long =
-                exit_gate::close_ahead(clock.now_mono().saturating_add(Duration::from_secs(5)));
-            say(&format!("a 5 s deadline answered {long}"));
+                exit_gate::close_ahead(clock.now_mono().saturating_add(Duration::from_secs(30)));
+            say(&format!("a 30 s deadline answered {long}"));
             // Time for the job behind the opening to run, where it would.
             for _ in 0..500 {
                 if ran.load(Ordering::SeqCst) {
@@ -1122,7 +1126,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {line:?}: {stderr}"))
         };
         assert!(at("a 50 ms deadline answered false") < at("the opening ended"));
-        assert!(at("the opening ended") < at("a 5 s deadline answered true"));
+        assert!(at("the opening ended") < at("a 30 s deadline answered true"));
         assert!(!stderr.contains("a job ran after the close"), "{stderr}");
     }
 

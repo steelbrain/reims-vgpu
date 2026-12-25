@@ -428,6 +428,7 @@ mod tests {
     /// past the connection's timeout; where QEMU closes the connection first, it gives none.
     #[test]
     fn the_wait_for_shutdown_gives_its_reason() {
+        const TIMEOUT: Duration = Duration::from_secs(2);
         let dir = crate::testenv::SocketDir::new("qmp-shutdown");
         let sock = dir.0.join("fb.sock");
         let listener = crate::os::UnixListener::bind(&sock).unwrap();
@@ -438,20 +439,24 @@ mod tests {
                   \"guest-reset\"}}\n",
                 b"",
             ];
-            for (mut conn, last) in listener.incoming().map_while(Result::ok).zip(events) {
+            // The first past the connection's timeout, which is long enough for a loaded host to
+            // answer in.
+            let waits = [TIMEOUT * 3 / 2, Duration::ZERO];
+            let events = events.into_iter().zip(waits);
+            for (mut conn, (last, wait)) in listener.incoming().map_while(Result::ok).zip(events) {
                 let _ = conn.write_all(b"{\"QMP\": {}}\n");
                 let mut reader = BufReader::new(conn.try_clone().unwrap());
                 let mut line = String::new();
                 let _ = reader.read_line(&mut line);
                 let _ = conn.write_all(b"{\"return\": {}}\n");
-                std::thread::sleep(Duration::from_millis(300));
+                std::thread::sleep(wait);
                 let _ = conn.write_all(last);
             }
         });
-        let reset = Qmp::connect(&sock, Duration::from_millis(100))
+        let reset = Qmp::connect(&sock, TIMEOUT)
             .and_then(|mut q| q.shutdown_reason())
             .map_err(|e| format!("{e:#}"));
-        let closed = Qmp::connect(&sock, Duration::from_millis(100))
+        let closed = Qmp::connect(&sock, TIMEOUT)
             .and_then(|mut q| q.shutdown_reason())
             .map_err(|e| format!("{e:#}"));
         assert_eq!(reset, Ok(Some("guest-reset".to_string())));

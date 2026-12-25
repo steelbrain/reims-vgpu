@@ -1015,12 +1015,21 @@ struct Claim {
 /// much later), or the marker cannot be opened (on Windows, one that a finished create removed
 /// while its handle stays open), or the filesystem takes no lock.
 fn left_by_interrupted(dir: &Path) -> Option<std::fs::File> {
+    left_and_locked(dir, reims_restore::download::try_lock_let_go)
+}
+
+/// [`left_by_interrupted`], whose marker `lock` locks, as
+/// [`reims_restore::download::try_lock_let_go`] does.
+fn left_and_locked(
+    dir: &Path,
+    mut lock: impl FnMut(&std::fs::File) -> std::io::Result<bool>,
+) -> Option<std::fs::File> {
     let marker = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(dir.join(CREATING))
         .ok()?;
-    let taken = reims_restore::download::try_lock_let_go(&marker);
+    let taken = lock(&marker);
     matches!(taken, Ok(true)).then_some(marker)
 }
 
@@ -4621,7 +4630,7 @@ esac
     /// A claim's lock outlives the claim while a child forked meanwhile holds the marker open,
     /// until the child execs (flock's lock is the open file's, which the fork shares): the next
     /// create waits for it, and takes what the ended create left. A clone of the marker's
-    /// descriptor, let go 100 ms after the claim ends, stands in for the child.
+    /// descriptor, let go while the marker's lock is waited for, stands in for the child.
     #[test]
     fn a_lock_a_forked_child_holds_on_is_waited_out() {
         let _env = crate::testenv::Env::new("claim-held");
@@ -4629,16 +4638,18 @@ esac
         let _ = std::fs::remove_dir_all(&d);
         let first = claim(&d, &mut |_| {}).unwrap();
         std::fs::write(d.join("disk.qcow2"), b"made").unwrap();
-        let child = first._marker.try_clone().unwrap();
+        let mut child = Some(first._marker.try_clone().unwrap());
         drop(first);
-        let exec = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            drop(child);
+        let left = left_and_locked(&d, |marker| {
+            let mut execs = || drop(child.take());
+            reims_restore::download::try_lock_pausing(marker, &mut execs)
         });
+        assert!(left.is_some());
+        assert!(child.is_none(), "the child held it on");
+        drop(left);
         assert!(check_free(&d).is_ok());
         let second = claim(&d, &mut |_| {}).unwrap();
         assert!(!d.join("disk.qcow2").exists());
-        exec.join().unwrap();
         drop(second);
         std::fs::remove_dir_all(&d).unwrap();
     }

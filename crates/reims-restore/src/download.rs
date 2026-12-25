@@ -502,12 +502,20 @@ pub const LOCK_LET_GO: Duration = Duration::from_secs(1);
 /// shares: a lock its holder let go of, its file closed or its process ended, is held on by each
 /// child that another thread of the holder's process forked before, until that child execs.
 pub fn try_lock_let_go(f: &File) -> std::io::Result<bool> {
+    try_lock_pausing(f, &mut || std::thread::sleep(Duration::from_millis(5)))
+}
+
+/// [`try_lock_let_go`], with `pause` between two looks at the lock: once at least, and with a look
+/// after the last, so that a process that stood still for the whole wait looks again.
+pub fn try_lock_pausing(f: &File, pause: &mut dyn FnMut()) -> std::io::Result<bool> {
     let since = std::time::Instant::now();
+    let mut over = false;
     loop {
         match f.try_lock() {
             Ok(()) => return Ok(true),
-            Err(std::fs::TryLockError::WouldBlock) if since.elapsed() < LOCK_LET_GO => {
-                std::thread::sleep(Duration::from_millis(5));
+            Err(std::fs::TryLockError::WouldBlock) if !over => {
+                pause();
+                over = since.elapsed() >= LOCK_LET_GO;
             }
             Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
@@ -1333,14 +1341,15 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         let answers = AtomicUsize::new(0);
         let s = Server::start(move |_, req| {
             if answers.fetch_add(1, Ordering::SeqCst) == 1 {
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(30));
             }
             answer(&fd, None, req)
         });
         let dir = temp_dir("stalled-answer");
         let mut seen = Vec::new();
         let r = download_with(
-            &Client::local_timing_out(Duration::from_millis(300)),
+            // The time every other answer has too, however loaded the host.
+            &Client::local_timing_out(Duration::from_secs(3)),
             &entry(&s, Some(sha1_hex(&d))),
             &dir,
             &mut |ev| seen.push(ev),
@@ -1780,23 +1789,19 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
 
     /// A lock its download let go of is held on by a child forked meanwhile, until the child
     /// execs (flock's lock is the open file's, which the fork shares): the next download waits
-    /// for it rather than say another runs. A clone of the lock's descriptor, let go 100 ms
-    /// after the download's lock, stands in for the child.
+    /// for it rather than say another runs. A clone of the lock's descriptor, let go while the
+    /// next one waits, stands in for the child.
     #[test]
     fn a_lock_a_forked_child_holds_on_is_waited_out() {
         let dir = temp_dir("lock-held");
         std::fs::create_dir_all(&dir).unwrap();
         let held = lock(&dir, NAME).unwrap();
-        let child = held.try_clone().unwrap();
+        let mut child = Some(held.try_clone().unwrap());
         drop(held);
-        let exec = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            drop(child);
-        });
-        let taken = lock(&dir, NAME);
-        exec.join().unwrap();
-        assert!(taken.is_ok(), "{taken:?}");
-        drop(taken);
+        let next = File::open(lock_path(&dir, NAME)).unwrap();
+        let taken = try_lock_pausing(&next, &mut || drop(child.take()));
+        assert!(matches!(taken, Ok(true)), "{taken:?}");
+        assert!(child.is_none(), "the child held it on");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
