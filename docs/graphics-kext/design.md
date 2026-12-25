@@ -6231,6 +6231,54 @@ the thread ran there, that ends within 0.2 ms of the completion of a buffer of
 the queue. The queue's next buffer sends pieces where the waits come to 40 us a
 buffer or more, averaged over about the last 64. How: `RgfxQueueWaits`.
 
+**An OpenGL pass in parts.** The system's OpenGL renderer encodes a frame's
+draws into one command buffer and commits it at the flush, so the GPU stands
+idle while the app draws, and an app that then reads a query waits for the whole
+frame's work. OpenGL lets a draw run at any time after its call. So where the app
+waits for the queue's GPU work, as for the pieces above, the bundle cuts a long
+pass of the renderer's in two as it is encoded and commits the first part, a
+command buffer of its own like any other to the kext and the host. The pass ends
+there with every attachment stored and goes on in the app's buffer with every
+attachment loaded, from the state, the bindings and the uses the first part left.
+The app's own load actions stay the first part's and its store actions the last
+one's. A part is cut at a draw once 32 KiB of ops have gathered.
+- Only the renderer's work: a queue whose descriptor says `isOpenGLQueue`, and a
+  pass whose descriptor says `openGLModeEnabled`. Any other Metal app sees when
+  its buffer runs, and sends pieces instead.
+- The app sees one buffer. A part takes none of the queue's
+  `maxCommandBufferCount` and runs no handler. Where one fails, the app's buffer
+  fails with its error, whatever became of the rest, and `GPUStartTime` is the
+  first part's. A signal the app encodes is in its own buffer.
+- What a part names, and the inline bytes it reads, stay until the host is done
+  with it and with the app's buffer, one let go of uncommitted too.
+- What a draw needs done first, uploads and index work, the renderer encodes into
+  a second buffer, which stays open beside the first and which its flush commits
+  ahead of it. So what that buffer has goes ahead of the part, as a part of its
+  own, and its blit or compute encoder goes on in the app's buffer with the same
+  state. In each of the renderer's calls the work and the CPU's writes for a draw
+  precede the call's first draw, and its queue is its context's own (read in
+  macOS 11.7.11's, 26.7.2's and 27's), so a part has all its draws need. What is
+  encoded later is a later call's, which OpenGL has take effect after the part's
+  draws. Beside any other buffer (one with a pass, more than one, one already
+  enqueued) no pass is cut.
+- The renderer does two more things between a draw and its flush that a draw may
+  depend on. It waits for the back buffer's surface to leave the screen
+  (`IOSurfaceIsInUse`): no pass is cut while a surface it draws to is in use. It
+  fills the levels of a texture that answers YES to `canGenerateMipmapLevels`
+  with the CPU: this device's textures answer NO or nothing, and no pass that
+  draws to one that answers YES is cut.
+- No pass is cut once a query counts in it, as a count is of one pass, nor after
+  an event, a barrier, a fence, an indirect command buffer, a stage but the
+  vertex and the fragment one, or into a resolve, a memoryless attachment or
+  programmed sample positions. The buffer sends pieces from there. The guest's
+  log names each reason a pass went whole for, once in a process.
+- None is cut while the host has more than one buffer of the queue to finish, as
+  the GPU then has work, and a cut costs the thread a commit and the GPU a store
+  and a load.
+
+How: `RgfxEncoder::cut` (`RgfxPassState.cpp`), and "PASSES IN PARTS" in
+`RgfxCommandObjects.mm`.
+
 **Command buffers in flight.** A queue holds `maxCommandBufferCount` buffers
 (64 by default) alive and not completed. `-commandBuffer` blocks past that, as
 Metal's does, which keeps the ring from filling in the common case; `-commit`

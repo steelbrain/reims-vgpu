@@ -246,6 +246,15 @@ struct RgfxKept {
 		os_unfair_lock_unlock(&lock);
 	}
 
+	/// Keeps what `other` keeps too (a part's, RgfxCmdBuffer's rgfxCutPass).
+	void keepAll(RgfxKept &other)
+	{
+		os_unfair_lock_lock(&other.lock);
+		objects = other.objects;
+		resources = other.resources;
+		os_unfair_lock_unlock(&other.lock);
+	}
+
 	/// Lets every object go, outside the lock (a dealloc may run), landed first.
 	void clear()
 	{
@@ -889,6 +898,30 @@ bool beginRenderPass(RgfxEncoder *enc, id<MTLDevice> device, MTLRenderPassDescri
 /// If it is long, its first ops go to the host as they are encoded, where it takes them. Told
 /// before its first op.
 - (void)rgfxSendsPieces;
+/// Its long OpenGL passes may go to the host in parts as they are encoded (PASSES IN PARTS).
+- (void)rgfxCutsPasses;
+/// None of its passes is cut from here, for the reason `why`, which the log names once in the
+/// process: it sends pieces, as a buffer of any other queue does, and so does the one open beside it.
+- (void)rgfxCutsNoPassFor:(const char *)why;
+/// Null where nothing of the buffer keeps it from being cut, else why it never is
+/// (rgfxCutsNoPassFor:).
+- (nullable const char *)rgfxNeverCut;
+/// Whether its passes are cut (rgfxCutsPasses).
+- (BOOL)rgfxCuts;
+/// Whether it is not committed yet.
+- (BOOL)rgfxOpen;
+/// Whether a part of it would run at once (its queue's rgfxPartRunsNow).
+- (BOOL)rgfxPartRunsNow;
+/// Cuts its open render pass and commits the first part, behind what the queue's other open buffer
+/// has. Null where it did, and the rest of the pass goes to its new rgfxBuilder; else why no draw of
+/// it can be cut before (rgfxCutsNoPassFor:).
+- (nullable const char *)rgfxCutPass;
+- (RgfxEncoder *)rgfxBuilder;
+/// Where its encoders' inline bytes go from now.
+- (std::shared_ptr<RgfxUploadArena>)rgfxUploads;
+/// The host is done with a part of it, run from `start` (rgfxHostTime), which failed with the
+/// MTLCommandBufferError `error`, 0 where it did not.
+- (void)rgfxPartDoneFrom:(CFTimeInterval)start error:(NSInteger)error;
 /// Under its queue's order lock: whether it was not yet enqueued; it is from now on.
 - (BOOL)rgfxTakeEnqueue;
 /// Whether it is committed and ready to post (rgfxPost), once every buffer before it is.
@@ -920,6 +953,16 @@ constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 - (nullable RgfxQueueWaits *)rgfxWaits;
 /// The buffers its next command buffers are built in (RgfxMessageStores).
 - (std::shared_ptr<RgfxMessageStores>)rgfxMessageStores;
+/// Whether its buffers' long passes go in parts (PASSES IN PARTS), and whether the host has so
+/// little of its work to finish that a part runs at once.
+- (BOOL)rgfxCutsPasses;
+- (BOOL)rgfxPartRunsNow;
+/// An OpenGL renderer's queue's buffers that are made and not yet committed.
+- (std::vector<RgfxCmdBuffer *>)rgfxOpenBuffers;
+/// A command buffer of it for a part of another, which takes no slot.
+- (nullable RgfxCmdBuffer *)rgfxNewPart;
+/// A buffer of it is on its way to the host (1), or the host is done with it (-1).
+- (void)rgfxCountUnfinished:(int32_t)by;
 /// Takes a committed message's `bytes` into rgfxMessageReserve.
 - (void)rgfxNoteMessageBytes:(uint64_t)bytes;
 /// At the take of the completion of a buffer whose writes are named to the kext: whether its
@@ -1041,6 +1084,10 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	std::once_flag _piecesOnce;
 	std::unique_ptr<RgfxPieces> _pieces;
 	RgfxQueueWaits _waits; // rgfxWaits
+	// Its latest command buffers, those still open among them (rgfxOpenBuffers): under _stateLock.
+	std::vector<__weak RgfxCmdBuffer *> _latestBuffers;
+	// Its command buffers committed the host is not done with (rgfxCountUnfinished:).
+	std::atomic<int32_t> _unfinishedBuffers;
 	// The buffers its last command buffers were built in, made with the queue.
 	std::shared_ptr<RgfxMessageStores> _messageStores;
 	uint64_t _traceId; // globalTraceObjectID
@@ -1393,6 +1440,102 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMessageStores>, rgfxMessageStores, _messageStor
 	return self.sendsPieces ? &_waits : nullptr;
 }
 
+// PASSES IN PARTS. The system's OpenGL renderer encodes a frame's draws into one command buffer and
+// commits it at the flush, so the GPU has nothing to do while the app draws, and an app that then
+// waits for the GPU waits for all of it. OpenGL lets a draw run at any time after its call, and the
+// renderer makes each of its queues with the mark of one (isOpenGLQueue) and each of its passes
+// with that of one (openGLModeEnabled). So on such a queue, where the app lately waited for its GPU
+// work (RgfxQueueWaits), the draws of a pass that has gathered kCutOps bytes of ops go to the host
+// at once as a command buffer of their own, a part: the pass ends there with every attachment
+// stored, and goes on in the app's buffer with every attachment loaded (RgfxEncoder::cut). The
+// app sees one buffer: a part takes none of the queue's slots and runs no handler, and its failure
+// and its start are the app's buffer's.
+//
+// Any other Metal app sees when its buffer runs, so none of its passes is cut. Of what the renderer
+// does between a draw and its flush, two things are not a draw's (read in the renderers of macOS
+// 11.7.11, 26.7.2 and 27):
+// - It waits for the back buffer's surface to go off the screen (IOSurfaceIsInUse): no pass is cut
+//   while a surface it draws to is in use.
+// - It fills a mipmapped texture's levels with the CPU where the texture answers YES to
+//   canGenerateMipmapLevels: no pass is cut where this device's textures answer so.
+//
+// What its draws need done first, uploads and index work, the renderer encodes into a second buffer,
+// which stays open beside the first and which its flush commits ahead of it. So what that one has
+// goes ahead of the part, as a part of its own: its blit or compute encoder ends there and goes on
+// in the app's buffer with the same state. That gives each draw what it has uncut:
+// - The work and the CPU's writes for a draw are there before it: in each of the renderer's calls
+//   every one of them precedes the call's first draw, and its queue is its context's own, whose
+//   calls come one at a time.
+// - What is encoded after a part's draws is a later call's. Uncut it runs before them, so the
+//   renderer already keeps it off what they use; and OpenGL has it take effect after them, as here.
+// No pass is cut beside any other buffer, which this says nothing of: one that has a pass, more than
+// one, or one in its queue's order. So a renderer that did otherwise would have its passes whole, not
+// drawn wrong, and the log names why a pass goes whole, once each.
+//
+// A cut costs the encoding thread a commit, and the GPU a store and a load of the attachments. It
+// brings nothing where the GPU has work: none is made while the host has more than one buffer of the
+// queue to finish, so a GPU the app keeps busy is given no more passes than the app makes.
+//
+// A buffer with a long pass that can not be cut, or not from here on, sends pieces instead
+// (RgfxPieces.hpp).
+- (BOOL)rgfxCutsPasses
+{
+	return _openGLQueue && self.replyReader != nullptr && _maxCount > 2;
+}
+
+RGFX_ANSWERS(BOOL, rgfxPartRunsNow,
+             _unfinishedBuffers.load(std::memory_order_acquire) <= 1 && [self rgfxHeldBuffers] == 0)
+
+- (nullable RgfxCmdBuffer *)rgfxNewPart
+{
+	return [RgfxCmdBuffer commandBufferForQueue:self
+	                                       ring:_submitRing
+	                                    cbObjId:_ids->allocObjId()
+	                                   retained:YES
+	                                     device:self.device
+	                                 serializer:[self serializer]];
+}
+
+- (std::vector<RgfxCmdBuffer *>)rgfxOpenBuffers
+{
+	// Those that are left go outside the lock, which a buffer's end takes (rgfxBodyPool).
+	std::vector<RgfxCmdBuffer *> latest, open;
+	{
+		std::lock_guard<std::mutex> hold(_stateLock);
+		latest.assign(_latestBuffers.begin(), _latestBuffers.end());
+	}
+	for (RgfxCmdBuffer *cb : latest) {
+		if (cb != nil && [cb rgfxOpen])
+			open.push_back(cb);
+	}
+	return open;
+}
+
+// Its next command buffer, `cb`, whose app waited for its GPU work before if `waited`: as it goes to
+// the host while it is encoded, its long passes in parts or its ops in pieces. Two open beside each
+// other are cut together, so one is cut only where the other is.
+- (void)rgfxNoteMade:(RgfxCmdBuffer *)cb waited:(bool)waited
+{
+	bool cuts = waited && [self rgfxCutsPasses];
+	if (_openGLQueue) {
+		const std::vector<RgfxCmdBuffer *> open = [self rgfxOpenBuffers];
+		for (RgfxCmdBuffer *other : open)
+			cuts = cuts && [other rgfxCuts];
+		std::lock_guard<std::mutex> hold(_stateLock);
+		_latestBuffers.assign(open.begin(), open.end());
+		_latestBuffers.push_back(cb);
+	}
+	if (cuts)
+		[cb rgfxCutsPasses];
+	else if (waited)
+		[cb rgfxSendsPieces];
+}
+
+- (void)rgfxCountUnfinished:(int32_t)by
+{
+	_unfinishedBuffers.fetch_add(by, std::memory_order_acq_rel);
+}
+
 // The queue's upload pool, made over its region on first use.
 - (std::shared_ptr<RgfxUploadPool>)rgfxUploadPool
 {
@@ -1520,8 +1663,8 @@ RGFX_ANSWERS(BOOL, rgfxPresents, _presents.load(std::memory_order_acquire))
 	                                                retained:retained
 	                                                  device:self.device
 	                                              serializer:[self serializer]];
-	if (waited)
-		[cb rgfxSendsPieces];
+	if (cb != nil)
+		[self rgfxNoteMade:cb waited:waited];
 	if (slotted) {
 		if (cb != nil)
 			[cb rgfxHoldSlot:_slots];
@@ -1978,6 +2121,10 @@ RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 // The command buffer that made it (commandBuffer), which it holds until its end, and what the
 // buffer tells of it.
 - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+// Its command buffer is cut in two (PASSES IN PARTS): its run of the inline bytes ends with the
+// part, whose they are; and the ops to come go to `enc`, their bytes to `uploads`.
+- (void)rgfxEndUploads;
+- (void)rgfxGoesOnIn:(RgfxEncoder *)enc uploads:(const std::shared_ptr<RgfxUploadArena> &)uploads;
 @end
 // The encoders' inline bytes go to their command buffer's upload arena, handed over as the
 // command buffer vends them.
@@ -1994,6 +2141,10 @@ RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 - (void)rgfxSetTileWidth:(NSUInteger)width height:(NSUInteger)height;
 // Whether its pass is in OpenGL's mode (openGLPass).
 - (void)rgfxSetOpenGLPass:(BOOL)openGL;
+// Its pass, that of `d`, is cut as its draws come (PASSES IN PARTS): null, or why it is not; and the
+// cut.
+- (nullable const char *)rgfxCutsPass:(MTLRenderPassDescriptor *)d;
+- (void)rgfxCutPass;
 // A parallel pass's sub-encoder: `segment` is the stream it writes, its own (SegmentOf), which
 // the pass joins at its end (rgfxSegment).
 - (void)rgfxAdoptSegment:(std::unique_ptr<RgfxEncoder>)segment;
@@ -2276,6 +2427,20 @@ enum RgfxStage : unsigned {
 	// some found no chunk, noted as they go back (rgfxHostDone:).
 	std::shared_ptr<RgfxUploadArena> _uploads;
 	bool _uploadsFailed;
+	// PASSES IN PARTS: whether its passes may be cut; of a part, the buffer it is a part of, which it
+	// keeps until the host is done with it; of a buffer cut, the inline bytes of its parts, which its
+	// own ops may still name (each gives its chunks back as the last of the two lets it go), the
+	// start of its first part, 0 until known, and the error of the first that failed.
+	bool _cutsPasses;
+	RgfxCmdBuffer *_whole;
+	std::vector<std::shared_ptr<RgfxUploadArena>> _partUploads;
+	std::atomic<CFTimeInterval> _partStart;
+	std::atomic<NSInteger> _partError;
+	std::atomic<bool> _closed; // rgfxOpen, no longer
+	// It is among its queue's unfinished buffers (rgfxCountUnfinished:).
+	std::atomic<bool> _countedUnfinished;
+	// The latest blit or compute encoder it made, which its _encoder tells to be open.
+	__unsafe_unretained RgfxCommandEncoder *_latestEncoder;
 	// It is an upload into a texture that no call waits for (rgfxCommitUpload:).
 	bool _isUpload;
 	// It is a getBytes:'s copy (rgfxNoteCpuRead).
@@ -2371,7 +2536,106 @@ enum RgfxStage : unsigned {
 	// completion to come is kept until it comes (the reader holds it), so the host has read the
 	// message from any block given back here, or will never read it.
 	[self rgfxGiveMessageBack];
+	if (_countedUnfinished.exchange(false))
+		[_queue rgfxCountUnfinished:-1];
 	delete _encoder;
+}
+
+- (void)rgfxCutsPasses
+{
+	_cutsPasses = true;
+}
+
+- (void)rgfxCutsNoPassFor:(const char *)why
+{
+	static char site;
+	if (rgfxLogFirst(&site, rgfxLogKindOf(why)))
+		rgfxLogLine(@"RGFX: an OpenGL pass goes to the host whole: %s", why);
+	for (RgfxCmdBuffer *cb : [_queue rgfxOpenBuffers]) {
+		if (!cb->_cutsPasses)
+			continue;
+		cb->_cutsPasses = false;
+		if (!cb->_encoder->inBlock())
+			[cb rgfxSendsPieces];
+	}
+}
+
+RGFX_ANSWERS(BOOL, rgfxCuts, _cutsPasses)
+RGFX_ANSWERS(BOOL, rgfxPartRunsNow, [_queue rgfxPartRunsNow])
+RGFX_ANSWERS(BOOL, rgfxOpen, !_closed.load(std::memory_order_acquire))
+RGFX_ANSWERS(std::shared_ptr<RgfxUploadArena>, rgfxUploads, _uploads)
+
+// Its place in the queue's order is its commit's, so one enqueued holds back what would go first; the
+// status of its encoders and what its residency sets hold are the whole buffer's.
+- (nullable const char *)rgfxNeverCut
+{
+	if (!_cutsPasses)
+		return "a buffer beside it is not cut";
+	if (_enqueued)
+		return "a buffer is in its queue's order";
+	if (_encoderInfos != nil)
+		return "the status of its encoders is asked for";
+	std::lock_guard<std::mutex> hold(_stateLock);
+	return _residencySets != nil ? "it has a residency set" : nullptr;
+}
+
+RGFX_ANSWERS(RgfxEncoder *, rgfxBuilder, _encoder)
+
+// Its ops so far go to the host as a part: null where they did, else why not.
+- (nullable const char *)rgfxCut
+{
+	RgfxCmdBuffer *part = [_queue rgfxNewPart];
+	if (part == nil)
+		return "no command buffer";
+	if (const char *why = _encoder->cut(*part->_encoder))
+		return why;
+	// The part takes the builder that has the ops so far, and this buffer the new one.
+	std::swap(_encoder, part->_encoder);
+	_encoder->setCommandBuffer([self rgfxObjId]);
+	_encoder->setKeeper(&rgfxKeep, &_kept);
+	part->_encoder->setCommandBuffer([part rgfxObjId]);
+	part->_encoder->setKeeper(&rgfxKeep, &part->_kept);
+	// Each holds what the ops so far named until the host is done with it, whichever that is last.
+	part->_kept.keepAll(_kept);
+	std::swap(_uploads, part->_uploads);
+	_partUploads.push_back(part->_uploads);
+	part->_whole = self;
+	[part commit];
+	return nullptr;
+}
+
+- (nullable const char *)rgfxCutPass
+{
+	RgfxCmdBuffer *before = nil;
+	for (RgfxCmdBuffer *cb : [_queue rgfxOpenBuffers]) {
+		if (const char *why = [cb rgfxNeverCut])
+			return why;
+		if (cb == self)
+			continue;
+		if (before != nil)
+			return "two more buffers are open";
+		if (cb->_encoder->renders())
+			return "another buffer with a pass is open";
+		before = cb;
+	}
+	if (before != nil && before->_encoder->hasOps()) {
+		RgfxCommandEncoder *encoder =
+		    before->_encoder->encoderOpen() ? before->_latestEncoder : nil;
+		[encoder rgfxEndUploads];
+		if (const char *why = [before rgfxCut])
+			return why;
+		[encoder rgfxGoesOnIn:before->_encoder uploads:before->_uploads];
+	}
+	return [self rgfxCut];
+}
+
+- (void)rgfxPartDoneFrom:(CFTimeInterval)start error:(NSInteger)error
+{
+	CFTimeInterval unset = 0;
+	_partStart.compare_exchange_strong(unset, start);
+	NSInteger none = 0;
+	if (error != 0)
+		_partError.compare_exchange_strong(none, error);
 }
 
 - (void)rgfxSendsPieces
@@ -2382,6 +2646,8 @@ enum RgfxStage : unsigned {
 // The commit is about to return to the app, whose next wait may be for the GPU (RgfxQueueWaits).
 - (void)rgfxNoteCommitReturns
 {
+	if (_whole != nil)
+		return; // a part's returns to the draw that made it
 	if (RgfxQueueWaits *waits = [_queue rgfxWaits])
 		waits->committed(RgfxQueueWaits::now());
 }
@@ -2450,7 +2716,12 @@ enum RgfxStage : unsigned {
 	[enc rgfxSetCommandBuffer:self];
 	[enc rgfxSetUploads:_uploads];
 	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
-	[enc rgfxSetOpenGLPass:openGLPass(renderPassDescriptor)];
+	const BOOL openGL = openGLPass(renderPassDescriptor);
+	[enc rgfxSetOpenGLPass:openGL];
+	if (openGL && _cutsPasses) {
+		if (const char *why = [enc rgfxCutsPass:renderPassDescriptor])
+			[self rgfxCutsNoPassFor:why];
+	}
 	return enc;
 }
 
@@ -2461,6 +2732,7 @@ enum RgfxStage : unsigned {
 	RgfxComputeCommandEncoder *enc = [[RgfxComputeCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                             device:self.device];
 	[enc rgfxSetCommandBuffer:self];
+	_latestEncoder = enc;
 	[enc rgfxSetUploads:_uploads];
 	return enc;
 }
@@ -2480,6 +2752,7 @@ enum RgfxStage : unsigned {
 	RgfxComputeCommandEncoder *enc = [[RgfxComputeCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                             device:self.device];
 	[enc rgfxSetCommandBuffer:self];
+	_latestEncoder = enc;
 	[enc rgfxSetUploads:_uploads];
 	[enc rgfxSetDispatchType:dispatchType];
 	return enc;
@@ -2547,6 +2820,7 @@ enum RgfxStage : unsigned {
 	RgfxBlitCommandEncoder *enc = [[RgfxBlitCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                       device:self.device];
 	[enc rgfxSetCommandBuffer:self];
+	_latestEncoder = enc;
 	return enc;
 }
 
@@ -2736,6 +3010,10 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	// thread that took it off runs that too.
 	RgfxCommandQueue *queue = _queue;
 	_reader = queue.replyReader;
+	_closed.store(true, std::memory_order_release);
+	_countedUnfinished.store(_reader != nullptr);
+	if (_reader != nullptr)
+		[queue rgfxCountUnfinished:1];
 	if (_reader != nullptr) {
 		// In flight from here to its completion: a destroy asked for from now waits for it
 		// before what its object lay over goes back (RgfxRetireGate).
@@ -3387,9 +3665,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 			[signal.first rgfxNoteSignalled:signal.second];
 	}
 	_uploadsFailed = _uploads != nullptr && _uploads->failed();
-	if (_uploads != nullptr) {
+	// A part's are its whole's too.
+	if (_whole != nil)
+		_uploads = nullptr;
+	else if (_uploads != nullptr)
 		_uploads->giveBack();
-	}
+	_partUploads.clear();
 	// The host read the message and the pieces out of their blocks before it ran the buffer.
 	[self rgfxGiveMessageBack];
 	// A buffer that writes only surfaces in place has its results in their pages now that the
@@ -3441,6 +3722,17 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 		_kept.land();
 	[self rgfxGiveSlotBack];
 	[self rgfxNoteGPUTimes:msg];
+	if (_whole != nil) {
+		// Told as its record is taken, before the whole's own.
+		const NSInteger code = msg->error_code != 0 ? static_cast<NSInteger>(msg->error_code)
+		                                            : MTLCommandBufferErrorInternal;
+		[_whole rgfxPartDoneFrom:_gpuStart.load()
+		                   error:msg->status != RGFX_CB_OK ? code
+		                         : _uploadsFailed          ? MTLCommandBufferErrorOutOfMemory
+		                                                   : 0];
+	}
+	if (_countedUnfinished.exchange(false))
+		[_queue rgfxCountUnfinished:-1];
 	if (RgfxQueueWaits *waits = [_queue rgfxWaits])
 		waits->completes(RgfxQueueWaits::wall());
 	// The host is done with it, a failure included: what destroys asked for while it was in
@@ -3515,6 +3807,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	// The resources it kept are out of flight before it is seen complete, where its take did
 	// not do it.
 	_kept.land();
+	// One with a part that failed fails as the part did, whatever became of the rest.
+	const NSInteger partError = _partError.load();
+	if (partError != 0) {
+		_cbError = [self rgfxNamingEncoders:rgfxCommandBufferError(partError)];
+		_status.store(MTLCommandBufferStatusError);
+	} else
 	// A buffer some of whose inline bytes found no chunk ran without those bindings, so it fails;
 	// so does one with a scheduled signal of a nil event, as Metal's does.
 #if defined(__arm64__)
@@ -3632,7 +3930,9 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 		start = end - static_cast<CFTimeInterval>(msg->gpu_end_ns - msg->gpu_start_ns) / 1e9;
 		start = std::max(start, _kernelEnd.load());
 	}
-	_gpuStart.store(start);
+	// It ran from its first part's start (rgfxPartDoneFrom:error:).
+	const CFTimeInterval partStart = _partStart.load();
+	_gpuStart.store(partStart != 0 ? partStart : start);
 	_gpuEnd.store(end);
 }
 
@@ -4671,6 +4971,15 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 {
 }
 
+- (void)rgfxEndUploads
+{
+}
+
+- (void)rgfxGoesOnIn:(RgfxEncoder *)enc uploads:(const std::shared_ptr<RgfxUploadArena> &)uploads
+{
+	_enc = enc;
+}
+
 // Ends the encoding and answers no program address table, as Metal's base encoders do (read
 // from code, _MTLCommandEncoder and _MTLParallelRenderCommandEncoder, macOS 27.0.1).
 - (nullable id)endEncodingAndRetrieveProgramAddressTable
@@ -4807,6 +5116,82 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 	// The restart the encoder's indexed draws have: the op last sent, or a new encoder's.
 	BOOL _restartEnabled;
 	NSUInteger _restartIndex;
+	// PASSES IN PARTS: the bytes of its buffer's stream from which a draw looks whether to cut the
+	// pass, the last value where none is to, and the surfaces the pass draws to, borrowed, as its
+	// buffer keeps their textures.
+	uint64_t _cutAt;
+	IOSurfaceRef _drawnSurfaces[kRgfxPassColors + 2];
+	size_t _drawnSurfaceCount;
+}
+
+// The ops a part has at the least, and how many more a pass that may not be cut yet gathers before
+// it looks again. A long OpenGL frame has some hundred KB of them, a short one is under the first.
+static constexpr uint64_t kCutOps = 32 * 1024;
+static constexpr uint64_t kCutLook = 8 * 1024;
+
+- (nullable const char *)rgfxCutsPass:(MTLRenderPassDescriptor *)d
+{
+	const auto refuses = [self](MTLRenderPassAttachmentDescriptor *a) -> const char * {
+		const id<MTLTexture> t = a.texture;
+		if (t == nil)
+			return nullptr;
+		if (a.resolveTexture != nil)
+			return "an attachment resolves";
+		if (t.storageMode == MTLStorageModeMemoryless)
+			return "an attachment is in no memory";
+		if ([(id)t respondsToSelector:@selector(canGenerateMipmapLevels)] &&
+		    [(id<RgfxMipmapLevels>)t canGenerateMipmapLevels])
+			return "the CPU may fill an attachment's levels";
+		if (const IOSurfaceRef surface = t.iosurface)
+			_drawnSurfaces[_drawnSurfaceCount++] = surface;
+		return nullptr;
+	};
+	const auto colors = RgfxEntriesOf(d.colorAttachments);
+	for (uint32_t i = 0; i < kRgfxPassColors; i++) {
+		if (const char *why = refuses(colors[i]))
+			return why;
+	}
+	if (const char *why = refuses(d.depthAttachment))
+		return why;
+	if (const char *why = refuses(d.stencilAttachment))
+		return why;
+	_cutAt = std::max(kCutOps, _enc->streamBytes() + kCutLook);
+	return nullptr;
+}
+
+// Before a draw, from `_cutAt` on: the ops so far go to the host where they may.
+- (void)rgfxCutPass
+{
+	_cutAt = _enc->streamBytes() + kCutLook;
+	RgfxCmdBuffer *cb = (RgfxCmdBuffer *)_commandBufferHold;
+	if (![cb rgfxPartRunsNow])
+		return;
+	for (size_t i = 0; i < _drawnSurfaceCount; i++) {
+		if (IOSurfaceIsInUse(_drawnSurfaces[i]))
+			return;
+	}
+	[self rgfxEndUploads];
+	if (const char *why = [cb rgfxCutPass]) {
+		_cutAt = UINT64_MAX;
+		[cb rgfxCutsNoPassFor:why];
+		return;
+	}
+	[self rgfxGoesOnIn:[cb rgfxBuilder] uploads:[cb rgfxUploads]];
+	_cutAt = _enc->streamBytes() + kCutOps;
+	static char site;
+	if (rgfxLogFirst(&site))
+		rgfxLogLine(@"RGFX: an OpenGL pass goes to the host in parts");
+}
+
+- (void)rgfxEndUploads
+{
+	_uploads->release(_uploadCursor);
+}
+
+- (void)rgfxGoesOnIn:(RgfxEncoder *)enc uploads:(const std::shared_ptr<RgfxUploadArena> &)uploads
+{
+	_enc = enc;
+	_uploads = uploads;
 }
 
 // The vertex buffers of `slots` that may be drawn from a copy, no more: their draws may write them.
@@ -4819,6 +5204,8 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 
 - (void)rgfxNoteDrawWrites
 {
+	if (__builtin_expect(_enc->streamBytes() >= _cutAt, 0))
+		[self rgfxCutPass];
 	if (__builtin_expect((_drawnSlots & _air.vertexMayWrite) != 0, 0))
 		[self rgfxEndDrawCopiesAt:_air.vertexMayWrite];
 	_vertexSurfaces.noteWrites(_enc, _air.vertex);
@@ -4864,6 +5251,7 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 		_meshes = [(id)device respondsToSelector:@selector(rgfxMakesMeshPipelines)] &&
 		          [(id<RgfxMeshPipelineDevice>)device rgfxMakesMeshPipelines];
 		_restartIndex = kRgfxRestartAtAllOnes;
+		_cutAt = UINT64_MAX;
 	}
 	return self;
 }
@@ -6109,6 +6497,17 @@ RGFX_ANSWERS(BOOL, isMemorylessRender, NO)
 }
 
 RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
+
+- (void)rgfxEndUploads
+{
+	_uploads->release(_uploadCursor);
+}
+
+- (void)rgfxGoesOnIn:(RgfxEncoder *)enc uploads:(const std::shared_ptr<RgfxUploadArena> &)uploads
+{
+	_enc = enc;
+	_uploads = uploads;
+}
 
 - (void)endEncoding
 {

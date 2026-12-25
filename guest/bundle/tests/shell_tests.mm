@@ -146,6 +146,12 @@
 - (void)__waitUntilCompletedAsync:(void (^)(id<MTLCommandBuffer>))block;
 @end
 
+// What Apple's OpenGL renderer marks its queues and passes with (RgfxMetalPrivate.h).
+@protocol RgfxTestOpenGLMarks
+- (void)setIsOpenGLQueue:(BOOL)openGL;
+- (void)setOpenGLModeEnabled:(BOOL)enabled;
+@end
+
 // MTLLinkedFunctions as macOS 11 has it, with no privateFunctions, which came in macOS 12.
 @interface RgfxLinkedFunctions11 : NSObject
 @property(nonatomic, copy) NSArray<id<MTLFunction>> *functions;
@@ -17010,6 +17016,552 @@ void test_command_buffer_in_pieces()
 	}
 }
 
+// An OpenGL renderer's queue whose app waits for its GPU work, so its long passes go in parts, and
+// what goes on its ring.
+struct PartOp {
+	uint16_t tag;
+	std::vector<uint8_t> body;
+};
+struct PartsRig {
+	std::vector<uint8_t> mem = std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x800000, 0);
+	RgfxRegion region{mem.data(), mem.size()};
+	BlockLog blocks;
+	QueueFixture *f;
+
+	struct Sent {
+		uint64_t cb = 0, seqno = 0;
+		std::vector<PartOp> ops;
+
+		size_t count(uint16_t tag) const
+		{
+			return static_cast<size_t>(std::count_if(
+			    ops.begin(), ops.end(), [tag](const PartOp &op) { return op.tag == tag; }));
+		}
+		const PartOp &first(uint16_t tag) const
+		{
+			const auto at =
+			    std::find_if(ops.begin(), ops.end(), [tag](const PartOp &op) { return op.tag == tag; });
+			CHECK(at != ops.end());
+			return *at;
+		}
+	};
+
+	explicit PartsRig(bool openGL = true, bool waits = true, NSUInteger maxCount = 0)
+	{
+		region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+		f = new QueueFixture(0x8000, maxCount);
+		f->queue.region = &region;
+		f->queue.sendsPieces = YES;
+		MTLCommandQueueDescriptor *d = [MTLCommandQueueDescriptor new];
+		[(id<RgfxTestOpenGLMarks>)d setIsOpenGLQueue:openGL];
+		[f->queue rgfxTakeDescriptor:d];
+		// More than once: a wait counts only where the thread goes on right after the completion
+		// (RgfxQueueWaits::kWakeNs), which a busy machine may keep it from.
+		for (int i = 0; waits && i < 5; i++)
+			waitForGPUWork(*f);
+	}
+
+	RgfxTexture *texture()
+	{
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:16
+		                                                      height:16
+		                                                   mipmapped:NO];
+		desc.usage = MTLTextureUsageRenderTarget;
+		return [RgfxTexture textureWithDescriptor:desc
+		                                     heap:RGFX_OBJ_NONE
+		                               heapOffset:0
+		                                   device:nil
+		                               serializer:&f->ser];
+	}
+
+	static id<MTLRenderCommandEncoder> pass(id<MTLCommandBuffer> cb, id<MTLTexture> target,
+	                                        bool openGL = true)
+	{
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = target;
+		rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+		rp.colorAttachments[0].storeAction = MTLStoreActionDontCare;
+		[(id<RgfxTestOpenGLMarks>)rp setOpenGLModeEnabled:openGL];
+		return [cb renderCommandEncoderWithDescriptor:rp];
+	}
+
+	// `n` draws of 64 bytes of ops each.
+	static void draws(id<MTLRenderCommandEncoder> e, int n)
+	{
+		for (int i = 0; i < n; i++) {
+			[e setCullMode:MTLCullModeBack];
+			[e setCullMode:MTLCullModeNone];
+			[e drawPrimitives:MTLPrimitiveTypeTriangle
+			      vertexStart:static_cast<NSUInteger>(i)
+			      vertexCount:3];
+		}
+	}
+	static constexpr int kPart = 32 * 1024 / 64; // the draws of a part, but for its first ops
+
+	// The command buffers posted since the last call; `pieces` counts what went in pieces.
+	size_t pieces = 0;
+	std::vector<Sent> take()
+	{
+		std::vector<Sent> all;
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		while (f->submit.next(&h, &bytes)) {
+			if (h.type == RGFX_CMD_COMMAND_BUFFER_PIECE) {
+				pieces++;
+				continue;
+			}
+			CHECK(h.type == RGFX_CMD_COMMAND_BUFFER || h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION);
+			if (h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION) {
+				RgfxCommandBufferInRegion ref = {};
+				std::memcpy(&ref, bytes.data(), sizeof(ref));
+				bytes.assign(mem.data() + ref.region_offset,
+				             mem.data() + ref.region_offset + ref.byte_length);
+			}
+			RgfxCommandBuffer head = {};
+			std::memcpy(&head, bytes.data(), sizeof(head));
+			Sent sent;
+			sent.cb = head.cb_obj_id;
+			sent.seqno = h.seqno;
+			for (size_t at = RGFX_COMMAND_BUFFER_OPS_OFFSET; at < bytes.size();) {
+				RgfxOpHeader op = {};
+				std::memcpy(&op, bytes.data() + at, sizeof(op));
+				PartOp one;
+				one.tag = op.tag;
+				one.body.assign(bytes.begin() + static_cast<std::ptrdiff_t>(at + sizeof(op)),
+				                bytes.begin() + static_cast<std::ptrdiff_t>(at + op.len));
+				sent.ops.push_back(one);
+				at += op.len;
+			}
+			all.push_back(sent);
+		}
+		return all;
+	}
+
+	// The host is done with `sent`: at `status`, with the MTLCommandBufferError `error`, having run
+	// for `ns`.
+	void complete(const Sent &sent, uint32_t status = RGFX_CB_OK, uint32_t error = 0,
+	              uint64_t ns = 0)
+	{
+		RgfxCbComplete done = cbComplete(sent.seqno, sent.cb);
+		done.status = status;
+		done.error_code = error;
+		done.gpu_start_ns = 1000;
+		done.gpu_end_ns = 1000 + ns;
+		CHECK(f->completion.postFromHost(&done, sizeof(done)));
+		f->queue.replyReader->pump();
+	}
+
+	static RgfxRenderPassColorAttachment color(const Sent &sent)
+	{
+		RgfxRenderPassColorAttachment a = {};
+		std::memcpy(&a,
+		            sent.first(RGFX_OP_ENCODER_BEGIN_RENDER).body.data() +
+		                RGFX_RENDER_PASS_COLOR_OFFSET,
+		            sizeof(a));
+		return a;
+	}
+};
+
+// The long pass of an OpenGL renderer's buffer goes to the host in parts as it is encoded, each a
+// command buffer of its own that stores what the next loads, and the app's commit carries the rest
+// (PASSES IN PARTS). The app sees its one buffer: not enqueued until it commits, and its handler run
+// once. No third part goes while the host has two to finish.
+void test_an_opengl_pass_in_parts()
+{
+	@autoreleasepool {
+		PartsRig rig;
+		id<MTLTexture> target = rig.texture();
+		const uint64_t targetId = ((RgfxResource *)target).rgfxObjId;
+		id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+		const uint64_t whole = ((RgfxResource *)cb).rgfxObjId;
+		__block int handled = 0;
+		[cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+			CHECK(done == cb);
+			handled++;
+		}];
+		id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, target);
+		PartsRig::draws(e, PartsRig::kPart / 2);
+		CHECK(rig.take().empty());
+		PartsRig::draws(e, PartsRig::kPart);
+		std::vector<PartsRig::Sent> parts = rig.take();
+		CHECK(parts.size() == 1 && parts[0].cb != whole);
+		CHECK(cb.status == MTLCommandBufferStatusNotEnqueued);
+		PartsRig::draws(e, 4 * PartsRig::kPart);
+		for (const PartsRig::Sent &more : rig.take())
+			parts.push_back(more);
+		CHECK(parts.size() == 2);
+		rig.complete(parts[0]);
+		PartsRig::draws(e, PartsRig::kPart);
+		for (const PartsRig::Sent &more : rig.take())
+			parts.push_back(more);
+		CHECK(parts.size() == 3 && handled == 0);
+		[e endEncoding];
+		[cb commit];
+		std::vector<PartsRig::Sent> rest = rig.take();
+		CHECK(rest.size() == 1 && rest[0].cb == whole);
+		parts.push_back(rest[0]);
+		uint64_t seqno = 0;
+		std::vector<uint64_t> drawn, encoded;
+		for (const int n : {PartsRig::kPart / 2, PartsRig::kPart, 4 * PartsRig::kPart, PartsRig::kPart}) {
+			for (int i = 0; i < n; i++)
+				encoded.push_back(static_cast<uint64_t>(i));
+		}
+		for (size_t i = 0; i < parts.size(); i++) {
+			const PartsRig::Sent &part = parts[i];
+			CHECK(part.seqno > seqno);
+			seqno = part.seqno;
+			CHECK(part.count(RGFX_OP_ENCODER_BEGIN_RENDER) == 1 &&
+			      part.count(RGFX_OP_ENCODER_END) == 1);
+			const RgfxRenderPassColorAttachment color = PartsRig::color(part);
+			CHECK(color.texture_obj_id == targetId);
+			CHECK(color.load_action == (i == 0 ? MTLLoadActionClear : MTLLoadActionLoad));
+			CHECK(color.store_action ==
+			      (i + 1 == parts.size() ? MTLStoreActionDontCare : MTLStoreActionStore));
+			// The app's draws, each once and in order.
+			for (const PartOp &op : part.ops) {
+				if (op.tag != RGFX_OP_RENDER_DRAW_PRIMITIVES)
+					continue;
+				RgfxOpDrawPrimitives draw = {};
+				std::memcpy(&draw, op.body.data(), sizeof(draw));
+				drawn.push_back(draw.vertex_start);
+			}
+		}
+		CHECK(drawn == encoded);
+		CHECK(cb.status == MTLCommandBufferStatusCommitted);
+		rig.complete(parts[1]);
+		rig.complete(parts[2]);
+		CHECK(handled == 0 && cb.status == MTLCommandBufferStatusCommitted);
+		rig.complete(parts[3]);
+		[cb waitUntilCompleted];
+		CHECK(handled == 1 && cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
+
+		// The next buffer starts anew, and a short one goes whole.
+		id<MTLCommandBuffer> brief = [rig.f->queue commandBuffer];
+		e = PartsRig::pass(brief, target);
+		PartsRig::draws(e, 10);
+		[e endEncoding];
+		[brief commit];
+		rest = rig.take();
+		CHECK(rest.size() == 1 && rest[0].count(RGFX_OP_RENDER_DRAW_PRIMITIVES) == 10);
+		rig.complete(rest[0]);
+	}
+}
+
+// What OpenGL's draws need done first is in a second buffer, open beside theirs and committed ahead
+// of it: its ops so far go ahead of each part of the pass, whatever encoder it has open, and each
+// buffer's app hears of it once. It adds nothing where it has nothing new.
+void test_an_opengl_pass_in_parts_beside_its_index_work()
+{
+	@autoreleasepool {
+		PartsRig rig;
+		id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+		id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, rig.texture());
+		id<MTLCommandBuffer> before = [rig.f->queue commandBuffer];
+		__block int drawn = 0, dispatched = 0;
+		[cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+			drawn++;
+		}];
+		[before addCompletedHandler:^(id<MTLCommandBuffer>) {
+			dispatched++;
+		}];
+		id<MTLBlitCommandEncoder> blit = [before blitCommandEncoder];
+		[blit endEncoding];
+		id<MTLComputeCommandEncoder> work = [before computeCommandEncoder];
+		std::vector<PartsRig::Sent> sent;
+		const auto take = [&] {
+			for (const PartsRig::Sent &one : rig.take()) {
+				sent.push_back(one);
+				rig.complete(one);
+			}
+		};
+		// Each draw's number is its dispatch's.
+		constexpr int kDraws = 5 * PartsRig::kPart;
+		for (int i = 0; i < kDraws; i++) {
+			const uint32_t bytes[2] = {static_cast<uint32_t>(i), 1};
+			[work setBytes:bytes length:sizeof(bytes) atIndex:3];
+			[work dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(i) + 1, 1, 1)
+			    threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+			[e drawPrimitives:MTLPrimitiveTypeTriangle
+			      vertexStart:static_cast<NSUInteger>(i)
+			      vertexCount:3];
+			if (i % 64 == 0)
+				take();
+		}
+		take();
+		CHECK(sent.size() >= 4 && sent.size() % 2 == 0 && rig.pieces == 0);
+		CHECK(drawn == 0 && dispatched == 0);
+		// Draws alone: the other buffer has nothing new, so it has no part.
+		PartsRig::draws(e, PartsRig::kPart + PartsRig::kPart / 2);
+		take();
+		const size_t beside = sent.size();
+		PartsRig::draws(e, PartsRig::kPart + PartsRig::kPart / 2);
+		take();
+		CHECK(sent.size() > beside);
+		for (size_t i = beside; i < sent.size(); i++)
+			CHECK(sent[i].count(RGFX_OP_ENCODER_BEGIN_RENDER) == 1);
+		[work endEncoding];
+		[before commit];
+		[e endEncoding];
+		[cb commit];
+		take();
+		CHECK(drawn == 1 && dispatched == 1);
+		CHECK(cb.status == MTLCommandBufferStatusCompleted &&
+		      before.status == MTLCommandBufferStatusCompleted);
+
+		// In the order the host runs them each draw comes after its dispatch, and each comes once. A
+		// later call's dispatch, which may write again what an earlier draw reads, comes before that
+		// draw only where it was encoded before the same cut, as uncut it does.
+		std::vector<uint64_t> draws, dispatches;
+		uint64_t seqno = 0;
+		for (const PartsRig::Sent &one : sent) {
+			CHECK(one.seqno > seqno);
+			seqno = one.seqno;
+			CHECK(one.count(RGFX_OP_ENCODER_BEGIN_RENDER) + one.count(RGFX_OP_ENCODER_BEGIN_COMPUTE) == 1);
+			const size_t its = draws.size() + one.count(RGFX_OP_RENDER_DRAW_PRIMITIVES);
+			if (one.count(RGFX_OP_ENCODER_BEGIN_RENDER) != 0 && its < kDraws)
+				CHECK(dispatches.size() == its + 1); // the last its cut's own call's
+			// Its inline bytes' index is bound anew for the first dispatch, as each has its own.
+			bool bound = false;
+			for (const PartOp &op : one.ops) {
+				if (op.tag == RGFX_OP_COMPUTE_SET_BUFFERS)
+					bound = true;
+				if (op.tag == RGFX_OP_COMPUTE_DISPATCH_THREADS) {
+					RgfxComputeOpDispatchThreads d = {};
+					std::memcpy(&d, op.body.data(), sizeof(d));
+					CHECK(bound && d.grid_width == dispatches.size() + 1);
+					dispatches.push_back(d.grid_width);
+				}
+				if (op.tag == RGFX_OP_RENDER_DRAW_PRIMITIVES && draws.size() < kDraws) {
+					RgfxOpDrawPrimitives d = {};
+					std::memcpy(&d, op.body.data(), sizeof(d));
+					CHECK(d.vertex_start == draws.size() && d.vertex_start < dispatches.size());
+					draws.push_back(d.vertex_start);
+				}
+			}
+		}
+		CHECK(dispatches.size() == kDraws && draws.size() == kDraws);
+	}
+}
+
+// No pass goes in parts of a queue that is no OpenGL renderer's, or whose app waits for none of its
+// work; nor one that is not in OpenGL's mode; nor beside a buffer with a pass, or beside two; nor
+// of a buffer already in its queue's order, or beside one; nor one that draws to a surface in use,
+// as one on the screen is; nor one that counts samples, from its first count on. Where a long pass
+// is not to be cut, its buffer sends pieces as other queues' do.
+void test_passes_not_in_parts()
+{
+	@autoreleasepool {
+		// `inPieces`: its first ops go before its commit, which nothing of it runs before.
+		const auto wholeOf = [](PartsRig &rig, bool openGLPass, bool inPieces) {
+			id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+			id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, rig.texture(), openGLPass);
+			PartsRig::draws(e, 4 * PartsRig::kPart);
+			[e endEncoding];
+			CHECK(rig.take().empty() && (rig.pieces != 0) == inPieces);
+			[cb commit];
+			CHECK(rig.take().size() == 1);
+		};
+		{
+			PartsRig other(false);
+			wholeOf(other, true, true);
+			PartsRig idle(true, false);
+			wholeOf(idle, true, false);
+			PartsRig rig;
+			wholeOf(rig, false, false);
+		}
+		// Beside a buffer with a pass of its own, or two of them, or one in its queue's order.
+		for (int which = 0; which < 3; which++) {
+			PartsRig rig;
+			id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+			id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, rig.texture());
+			id<MTLCommandBuffer> other = [rig.f->queue commandBuffer], third = nil;
+			if (which == 0)
+				[PartsRig::pass(other, rig.texture()) endEncoding];
+			else if (which == 1)
+				third = [rig.f->queue commandBuffer];
+			else
+				[other enqueue];
+			PartsRig::draws(e, 2 * PartsRig::kPart);
+			CHECK(rig.take().empty() && rig.pieces != 0);
+			[other commit];
+			[third commit];
+			CHECK(rig.take().size() == (which == 1 ? 2 : 1));
+			PartsRig::draws(e, 2 * PartsRig::kPart);
+			CHECK(rig.take().empty());
+			[e endEncoding];
+			[cb commit];
+			CHECK(rig.take().size() == 1);
+		}
+		{
+			PartsRig rig;
+			id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+			[cb enqueue];
+			id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, rig.texture());
+			PartsRig::draws(e, 2 * PartsRig::kPart);
+			CHECK(rig.take().empty());
+			[e endEncoding];
+			[cb commit];
+			CHECK(rig.take().size() == 1);
+		}
+		{
+			PartsRig rig;
+			IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef) @{
+				(id)kIOSurfaceWidth : @16,
+				(id)kIOSurfaceHeight : @16,
+				(id)kIOSurfaceBytesPerElement : @4,
+				(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('BGRA')),
+			});
+			CHECK(surface != nullptr);
+			MTLTextureDescriptor *desc =
+			    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+			                                                       width:16
+			                                                      height:16
+			                                                   mipmapped:NO];
+			desc.usage = MTLTextureUsageRenderTarget;
+			id<MTLTexture> back = [RgfxIOSurfaceTexture textureWithDescriptor:desc
+			                                                        iosurface:surface
+			                                                            plane:0
+			                                                           region:&rig.region
+			                                                           device:nil
+			                                                       serializer:&rig.f->ser];
+			CHECK(back != nil);
+			IOSurfaceIncrementUseCount(surface);
+			id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+			id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, back);
+			PartsRig::draws(e, 2 * PartsRig::kPart);
+			CHECK(rig.take().empty());
+			IOSurfaceDecrementUseCount(surface);
+			PartsRig::draws(e, PartsRig::kPart);
+			CHECK(rig.take().size() == 1);
+			[e endEncoding];
+			[cb commit];
+			CHECK(rig.take().size() == 1);
+			CFRelease(surface);
+		}
+		{
+			PartsRig rig;
+			id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+			id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, rig.texture());
+			PartsRig::draws(e, PartsRig::kPart + PartsRig::kPart / 4);
+			CHECK(rig.take().size() == 1 && rig.pieces == 0);
+			[e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8];
+			PartsRig::draws(e, 3 * PartsRig::kPart);
+			CHECK(rig.take().empty() && rig.pieces != 0);
+			[e endEncoding];
+			[cb commit];
+			CHECK(rig.take().size() == 1);
+		}
+	}
+}
+
+// A part's failure is its buffer's: the app's buffer fails with the part's error though the host
+// carried out the rest, and it started when its first part did.
+void test_a_part_that_fails()
+{
+	@autoreleasepool {
+		PartsRig rig;
+		id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+		id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, rig.texture());
+		PartsRig::draws(e, PartsRig::kPart + PartsRig::kPart / 4);
+		const std::vector<PartsRig::Sent> part = rig.take();
+		CHECK(part.size() == 1);
+		rig.complete(part[0], RGFX_CB_TIMEOUT, MTLCommandBufferErrorTimeout);
+		CHECK(cb.status == MTLCommandBufferStatusNotEnqueued && cb.error == nil);
+		usleep(2000);
+		[e endEncoding];
+		[cb commit];
+		const std::vector<PartsRig::Sent> rest = rig.take();
+		CHECK(rest.size() == 1 && cb.status == MTLCommandBufferStatusCommitted);
+		rig.complete(rest[0], RGFX_CB_OK, 0, 1000);
+		[cb waitUntilCompleted];
+		CHECK(cb.status == MTLCommandBufferStatusError);
+		CHECK([cb.error.domain isEqualToString:MTLCommandBufferErrorDomain] &&
+		      cb.error.code == MTLCommandBufferErrorTimeout);
+		CHECK(cb.GPUStartTime != 0 && cb.GPUEndTime - cb.GPUStartTime >= 0.002);
+
+		// The next one is whole again.
+		id<MTLCommandBuffer> next = [rig.f->queue commandBuffer];
+		[next commit];
+		rig.complete(rig.take()[0]);
+		[next waitUntilCompleted];
+		CHECK(next.status == MTLCommandBufferStatusCompleted);
+	}
+}
+
+// What a part names, and the inline bytes it is drawn with, stay until the host is done with it and
+// with its buffer, whichever is last: with a buffer let go of uncommitted, and with one whose later
+// draws use what was bound before the cut. A signal the app encodes behind the pass is its buffer's.
+void test_what_a_part_holds()
+{
+	@autoreleasepool {
+		// A queue of few buffers: a part takes no slot of them, so the others can still be made.
+		PartsRig rig(true, true, 3);
+		__weak RgfxTexture *weak = nil;
+		std::vector<PartsRig::Sent> part;
+		@autoreleasepool {
+			RgfxTexture *target = rig.texture();
+			weak = target;
+			id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+			id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, target);
+			PartsRig::draws(e, PartsRig::kPart + PartsRig::kPart / 4);
+			part = rig.take();
+			CHECK(part.size() == 1);
+			[e endEncoding];
+		}
+		CHECK(weak != nil);
+		@autoreleasepool {
+			rig.complete(part[0]);
+		}
+		CHECK(weak == nil);
+
+		waitForGPUWork(*rig.f);
+		RgfxOpSetBuffer inPart = {}, inRest = {}, inNext = {};
+		const uint32_t colors[4] = {1, 2, 3, 4};
+		const auto boundIn = [](const PartsRig::Sent &sent, uint16_t tag, RgfxOpSetBuffer *b) {
+			std::memcpy(b, sent.first(tag).body.data(), sizeof(*b));
+		};
+		id<MTLSharedEvent> event = [RgfxSharedEvent sharedEventWithInitialValue:0
+		                                                                 device:nil
+		                                                             serializer:&rig.f->ser];
+		id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+		id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, rig.texture());
+		[e setVertexBytes:colors length:sizeof(colors) atIndex:3];
+		PartsRig::draws(e, PartsRig::kPart + PartsRig::kPart / 4);
+		part = rig.take();
+		CHECK(part.size() == 1);
+		boundIn(part[0], RGFX_OP_RENDER_SET_VERTEX_BUFFER, &inPart);
+		[e endEncoding];
+		[cb encodeSignalEvent:event value:7];
+		rig.complete(part[0]);
+		// Another buffer's bytes do not lie where the buffer's own binding still reads.
+		id<MTLCommandBuffer> next = [rig.f->queue commandBuffer];
+		id<MTLCommandBuffer> third = [rig.f->queue commandBuffer];
+		CHECK(third != nil);
+		e = PartsRig::pass(next, rig.texture());
+		[e setVertexBytes:colors length:sizeof(colors) atIndex:3];
+		[e endEncoding];
+		[cb commit];
+		const std::vector<PartsRig::Sent> rest = rig.take();
+		CHECK(rest.size() == 1 && part[0].count(RGFX_OP_SIGNAL_EVENT) == 0 &&
+		      rest[0].count(RGFX_OP_SIGNAL_EVENT) == 1);
+		RgfxOpBindRange range = {};
+		const PartOp &bound = rest[0].first(RGFX_OP_RENDER_SET_VERTEX_BUFFERS);
+		std::memcpy(&range, bound.body.data(), sizeof(range));
+		std::memcpy(&inRest, bound.body.data() + sizeof(range), sizeof(RgfxBufferBinding));
+		CHECK(range.location == 3 && range.length == 1);
+		CHECK(inRest.buffer_obj_id == inPart.buffer_obj_id && inRest.offset == inPart.offset);
+		[next commit];
+		const std::vector<PartsRig::Sent> later = rig.take();
+		CHECK(later.size() == 1);
+		boundIn(later[0], RGFX_OP_RENDER_SET_VERTEX_BUFFER, &inNext);
+		CHECK(inNext.buffer_obj_id != inPart.buffer_obj_id);
+		rig.complete(rest[0]);
+		rig.complete(later[0]);
+	}
+}
+
 void test_command_buffer_out_of_line()
 {
 	// Outside the pool: the queue's pool of blocks goes back into the region as the queue goes,
@@ -28366,6 +28918,11 @@ int main(int argc, char **argv)
 		test_uncompleted_buffer_releases();
 		test_command_buffer_out_of_line();
 		test_command_buffer_in_pieces();
+		test_an_opengl_pass_in_parts();
+		test_an_opengl_pass_in_parts_beside_its_index_work();
+	test_passes_not_in_parts();
+		test_a_part_that_fails();
+		test_what_a_part_holds();
 		test_body_pool_keeps_every_block();
 		test_body_pool_keeps_two_kinds();
 		test_completion_expected_before_publish();

@@ -26,7 +26,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <set>
+#include <tuple>
 #include <vector>
 
 #include "RgfxArgumentLayout.hpp"
@@ -3160,6 +3163,565 @@ void test_a_pass_ends_at_a_piece_s_end()
 	CHECK(walk.next(&tag, &flags, &len, &body, &bodyLen) && tag == RGFX_OP_ENCODER_BEGIN_RENDER);
 	CHECK(walk.next(&tag, &flags, &len, &body, &bodyLen) && tag == RGFX_OP_ENCODER_END);
 	CHECK(walk.done());
+}
+
+// What a run of command buffers' ops draws: each draw with the state and bindings it is drawn with,
+// and what each pass loads and stores.
+struct Drawing {
+	using Bytes = std::vector<uint8_t>;
+	using State = std::map<std::pair<uint32_t, uint64_t>, Bytes>;
+	struct Draw {
+		Bytes op;
+		State state;
+		std::set<std::tuple<uint64_t, uint64_t, uint64_t, uint32_t>> uses; // stages, usage, id, kind
+
+		bool operator==(const Draw &o) const
+		{
+			return op == o.op && state == o.state && uses == o.uses;
+		}
+	};
+	struct Pass {
+		RgfxRenderPassDesc desc;
+		std::vector<RgfxRenderPassColorAttachment> colors;
+		std::vector<uint8_t> after; // the records past the colours
+		std::vector<Draw> draws;
+		bool ended = false;
+	};
+	std::vector<Pass> passes;
+
+	template <typename T> static T at(const uint8_t *body, size_t offset)
+	{
+		T value;
+		std::memcpy(&value, body + offset, sizeof(value));
+		return value;
+	}
+
+	explicit Drawing(const std::vector<uint8_t> &ops)
+	{
+		OpWalk walk(ops.data(), ops.size());
+		uint16_t tag = 0, flags = 0;
+		uint32_t len = 0;
+		const uint8_t *body = nullptr;
+		size_t n = 0;
+		Draw now;
+		// A range op's bindings, each at its index under `kind`, with whether it is of the other form.
+		const auto range = [&](uint32_t kind, size_t stride, uint8_t form) {
+			const auto head = at<RgfxOpBindRange>(body, 0);
+			CHECK(n == sizeof(head) + head.length * stride);
+			for (uint64_t i = 0; i < head.length; i++) {
+				Bytes binding(body + sizeof(head) + i * stride, body + sizeof(head) + (i + 1) * stride);
+				binding.push_back(form);
+				now.state[{kind, head.location + i}] = binding;
+			}
+		};
+		const auto buffer = [&](uint32_t kind) {
+			const auto b = at<RgfxOpSetBuffer>(body, 0);
+			Bytes binding(body, body + sizeof(RgfxBufferBinding));
+			binding.push_back(0);
+			now.state[{kind, b.index}] = binding;
+		};
+		const auto offset = [&](uint32_t kind) {
+			const auto b = at<RgfxOpSetBufferOffset>(body, 0);
+			std::memcpy(now.state.at({kind, b.index}).data() + sizeof(uint64_t), &b.offset,
+			            sizeof(b.offset));
+		};
+		while (walk.next(&tag, &flags, &len, &body, &n)) {
+			switch (tag) {
+			case RGFX_OP_ENCODER_BEGIN_RENDER: {
+				Pass pass;
+				pass.desc = at<RgfxRenderPassDesc>(body, 0);
+				size_t to = sizeof(pass.desc);
+				for (uint32_t i = 0; i < pass.desc.color_count; i++, to += sizeof(pass.colors[0]))
+					pass.colors.push_back(at<RgfxRenderPassColorAttachment>(body, to));
+				pass.after.assign(body + to, body + n);
+				passes.push_back(pass);
+				now = {};
+				break;
+			}
+			case RGFX_OP_ENCODER_END:
+				CHECK(!passes.empty() && !passes.back().ended);
+				passes.back().ended = true;
+				break;
+			case RGFX_OP_RENDER_DRAW_PRIMITIVES:
+			case RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE:
+				now.op.assign(body, body + n);
+				passes.back().draws.push_back(now);
+				break;
+			case RGFX_OP_RENDER_SET_VERTEX_BUFFER: buffer(1); break;
+			case RGFX_OP_RENDER_SET_FRAGMENT_BUFFER: buffer(2); break;
+			case RGFX_OP_RENDER_SET_VERTEX_BUFFERS: range(1, sizeof(RgfxBufferBinding), 0); break;
+			case RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS: range(2, sizeof(RgfxBufferBinding), 0); break;
+			case RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET: offset(1); break;
+			case RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET: offset(2); break;
+			case RGFX_OP_RENDER_SET_VERTEX_TEXTURES: range(3, sizeof(RgfxTextureBinding), 0); break;
+			case RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES: range(4, sizeof(RgfxTextureBinding), 0); break;
+			case RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE: {
+				Bytes binding(body, body + sizeof(uint64_t));
+				binding.push_back(0);
+				now.state[{4, at<RgfxOpSetTexture>(body, 0).index}] = binding;
+				break;
+			}
+			case RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES:
+				range(5, sizeof(RgfxSamplerBinding), 0);
+				break;
+			case RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES:
+				range(6, sizeof(RgfxSamplerBinding), 0);
+				break;
+			case RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS:
+				range(5, sizeof(RgfxSamplerLodBinding), 1);
+				break;
+			case RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS:
+				range(6, sizeof(RgfxSamplerLodBinding), 1);
+				break;
+			case RGFX_OP_RENDER_USE_RESOURCES:
+			case RGFX_OP_RENDER_USE_RESOURCES_STAGES: {
+				const bool staged = tag == RGFX_OP_RENDER_USE_RESOURCES_STAGES;
+				const auto head = at<RgfxOpUseResources>(body, 0);
+				const uint64_t stages = staged ? at<RgfxOpUseResourcesStages>(body, 0).stages : 0;
+				size_t to = staged ? sizeof(RgfxOpUseResourcesStages) : sizeof(RgfxOpUseResources);
+				for (uint64_t i = 0; i < head.count; i++, to += sizeof(RgfxResourceBinding)) {
+					const auto r = at<RgfxResourceBinding>(body, to);
+					now.uses.insert({stages, head.usage, r.obj_id, r.kind});
+				}
+				break;
+			}
+			default: {
+				// The rest are one of a kind; the plural of a viewport or a scissor is its singular's.
+				const uint32_t kind = tag == RGFX_OP_RENDER_SET_VIEWPORTS ? RGFX_OP_RENDER_SET_VIEWPORT
+				                      : tag == RGFX_OP_RENDER_SET_SCISSOR_RECTS
+				                          ? RGFX_OP_RENDER_SET_SCISSOR_RECT
+				                          : tag;
+				Bytes value(body, body + n);
+				value.push_back(static_cast<uint8_t>(kind != tag));
+				now.state[{kind, 0}] = value;
+			}
+			}
+		}
+	}
+};
+
+// Puts one op of a pass as OpenGL's renderer makes them, which `pick` picks, on `enc`.
+void putAnyOp(RgfxEncoder &enc, uint32_t pick)
+{
+	const uint64_t v = pick >> 8;
+	const uint32_t index = (pick >> 5) % 12;
+	const RgfxResourceBinding resources[2] = {{v % 7 + 100, 1, 0}, {v % 5 + 200, 2, 0}};
+	switch (pick % 26) {
+	case 0: enc.put(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpSetPipelineState{.pipeline_obj_id = v}); break;
+	case 1: enc.put(RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE, RgfxOpSetDepthStencilState{.depth_stencil_state_obj_id = v}); break;
+	case 2: enc.renderSetViewport(0, 0, static_cast<double>(v), 8, 0, 1); break;
+	case 3: {
+		const RgfxOpViewport two[2] = {{v, 1, 2, 3, 4, 5}, {v, 6, 7, 8, 9, 10}};
+		enc.renderSetViewports(two, 2);
+		break;
+	}
+	case 4: enc.put(RGFX_OP_RENDER_SET_SCISSOR_RECT, RgfxOpScissorRect{.x = v, .y = 1, .width = 2, .height = 3}); break;
+	case 5: putCullModes(enc, v, v + 1); break;
+	case 6: enc.put(RGFX_OP_RENDER_SET_FRONT_FACING_WINDING, RgfxOpSetFrontFacingWinding{.front_facing_winding = v % 2}); break;
+	case 7: enc.renderSetDepthBias(static_cast<float>(v), 1, 2); break;
+	case 8: enc.renderSetBlendColor(static_cast<float>(v), 0, 1, 1); break;
+	case 9: enc.put(RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE, RgfxOpSetStencilFrontReferenceValue{.front_reference_value = static_cast<uint32_t>(v), .back_reference_value = 3}); break;
+	case 10: enc.renderSetPrimitiveRestartEnabled(v, v % 2 != 0); break;
+	case 11: enc.renderSetLineWidth(static_cast<float>(v)); break;
+	case 12: enc.put(RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE, RgfxOpSetVisibilityResultMode{.mode = 0, .offset = v}); break;
+	case 13: enc.put(RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpSetBuffer{.buffer_obj_id = v, .offset = v + 1, .index = index}); break;
+	case 14: enc.put(RGFX_OP_RENDER_SET_FRAGMENT_BUFFER, RgfxOpSetBuffer{.buffer_obj_id = v, .offset = v + 1, .index = index}); break;
+	case 15: {
+		const RgfxBufferBinding two[2] = {{v, 5}, {0, 0}};
+		enc.setBindings(v % 2 ? RGFX_OP_RENDER_SET_VERTEX_BUFFERS : RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS, index, two, 2);
+		break;
+	}
+	case 16: { // an offset is a bound buffer's
+		enc.put(RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpSetBuffer{.buffer_obj_id = v, .offset = 0, .index = index});
+		enc.put(RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET, RgfxOpSetBufferOffset{.offset = v, .index = index});
+		break;
+	}
+	case 17: {
+		const RgfxTextureBinding three[3] = {{v}, {v + 1}, {0}};
+		enc.setBindings(RGFX_OP_RENDER_SET_VERTEX_TEXTURES, index, three, 3);
+		break;
+	}
+	case 18: enc.put(RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE, RgfxOpSetTexture{.texture_obj_id = v, .index = index + 116}); break;
+	case 19: {
+		const RgfxSamplerBinding one = {v};
+		enc.setBindings(v % 2 ? RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES : RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, index, &one, 1);
+		break;
+	}
+	case 20: {
+		const RgfxSamplerLodBinding one = {v, 1, 2};
+		enc.setBindings(v % 2 ? RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS : RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS, index, &one, 1);
+		break;
+	}
+	case 21: enc.renderUseResources(resources, 2, v % 3 + 1); break;
+	case 22: enc.renderUseResourcesStages(resources, 1 + v % 2, 1, v % 3 + 1); break;
+	case 23: enc.put(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE, RgfxOpDrawIndexedPrimitivesBase{.primitive_type = 3, .index_count = v, .index_buffer_obj_id = 9}); break;
+	default: enc.put(RGFX_OP_RENDER_DRAW_PRIMITIVES, RgfxOpDrawPrimitives{.primitive_type = 3, .vertex_start = v, .vertex_count = 3}); break;
+	}
+}
+
+// The ops `enc` holds, as they lie.
+std::vector<uint8_t> opsOf(const RgfxEncoder &enc)
+{
+	return {enc.ops(), enc.ops() + enc.opBytes()};
+}
+
+// A pass cut at any of its ops (cut) draws what it draws whole: each of its draws with the same
+// state, bindings and uses, over the two passes together. The first stores each attachment whatever
+// the app's pass does with it at its end and the second loads what the first stored, whatever the
+// app's pass starts from; the first starts and the second ends as the app's.
+void test_a_cut_pass_draws_as_the_whole()
+{
+	TestRing ring(0x20000);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr);
+	uint32_t random = 12345;
+	const auto next = [&random] {
+		random = random * 1664525u + 1013904223u;
+		return random >> 4;
+	};
+	for (int round = 0; round < 300; round++) {
+		std::vector<uint32_t> picks(next() % 120);
+		for (uint32_t &pick : picks)
+			pick = next();
+		const uint32_t actions = next();
+		const auto begin = [&](RgfxEncoder &enc) {
+			RgfxRenderPassColorAttachment colors[3] = {}; // the middle one a gap
+			for (int i = 0; i < 3; i += 2) {
+				colors[i].texture_obj_id = static_cast<uint64_t>(4 + i);
+				colors[i].load_action = (actions >> i) % 3;
+				colors[i].store_action = (actions >> (i + 4)) % 2 ? 4 : (actions >> (i + 5)) % 2;
+				colors[i].level = 2;
+				colors[i].slice = 1;
+			}
+			RgfxRenderPassDesc desc = {};
+			desc.flags = RGFX_PASS_FLAG_OPENGL_MODE;
+			desc.depth.texture_obj_id = 11;
+			desc.depth.load_action = actions % 3;
+			desc.depth.store_action = (actions >> 9) % 2;
+			if (actions & 0x400) {
+				desc.stencil.texture_obj_id = 11;
+				desc.stencil.load_action = 2;
+				desc.stencil.clear_stencil = 7;
+			}
+			RgfxRenderPassVisibility visibility = {};
+			visibility.buffer_obj_id = 12;
+			enc.beginRenderPass(desc, colors, 3, nullptr, actions & 0x800 ? &visibility : nullptr);
+		};
+		RgfxEncoder whole(writer, 1, 2), first(writer, 1, 2), second(writer, 1, 3), third(writer, 1, 4);
+		RgfxEncoder *to = &first;
+		// An encoder of the buffer's before the pass goes with the first part.
+		for (RgfxEncoder *enc : {&whole, &first}) {
+			enc->beginBlitPass();
+			enc->endEncoder();
+			begin(*enc);
+		}
+		const size_t at = picks.empty() ? 0 : next() % picks.size(), again = at + next() % 40;
+		for (size_t i = 0; i < picks.size(); i++) {
+			if (i == at || i == again) {
+				RgfxEncoder &rest = to == &first ? second : third;
+				CHECK(to->cut(rest) == nullptr);
+				CHECK(!to->encoderOpen() && rest.encoderOpen() && rest.keepStamp() == to->keepStamp());
+				to = &rest;
+			}
+			putAnyOp(whole, picks[i]);
+			putAnyOp(*to, picks[i]);
+		}
+		whole.endEncoder();
+		to->endEncoder();
+		std::vector<uint8_t> all = opsOf(whole), blit = opsOf(first);
+		CHECK(std::equal(blit.begin(), blit.begin() + 16, all.begin()));
+		all.erase(all.begin(), all.begin() + 16);
+		blit.erase(blit.begin(), blit.begin() + 16);
+		const Drawing want(all);
+		std::vector<Drawing::Pass> got = Drawing(blit).passes;
+		for (const RgfxEncoder *part : {&second, &third}) {
+			for (const Drawing::Pass &pass : Drawing(opsOf(*part)).passes)
+				got.push_back(pass);
+		}
+		CHECK(want.passes.size() == 1);
+		const Drawing::Pass &app = want.passes[0];
+		std::vector<Drawing::Draw> draws;
+		for (size_t i = 0; i < got.size(); i++) {
+			const bool starts = i == 0, ends = i + 1 == got.size();
+			const auto part = [&](const auto &its, const auto &whole_) {
+				auto expected = whole_;
+				if (expected.texture_obj_id != 0 && !starts)
+					expected.load_action = 1;
+				if (expected.texture_obj_id != 0 && !ends)
+					expected.store_action = 1;
+				return std::memcmp(&its, &expected, sizeof(its)) == 0;
+			};
+			CHECK(got[i].ended && got[i].after == app.after && got[i].desc.flags == app.desc.flags &&
+			      got[i].colors.size() == app.colors.size());
+			CHECK(part(got[i].desc.depth, app.desc.depth) && part(got[i].desc.stencil, app.desc.stencil));
+			for (size_t c = 0; c < app.colors.size(); c++)
+				CHECK(part(got[i].colors[c], app.colors[c]));
+			draws.insert(draws.end(), got[i].draws.begin(), got[i].draws.end());
+		}
+		CHECK(draws == app.draws);
+	}
+}
+
+// The state a compute encoder's dispatches find: each dispatch's body with what was set last of each
+// kind, and the uses made before it.
+struct Dispatches {
+	std::map<std::pair<uint32_t, uint64_t>, std::vector<uint8_t>> state;
+	std::set<std::tuple<uint64_t, uint64_t, uint32_t>> uses;
+	std::vector<std::tuple<std::vector<uint8_t>, decltype(state), decltype(uses)>> found;
+	int encoders = 0, ended = 0;
+
+	void read(const std::vector<uint8_t> &ops)
+	{
+		OpWalk walk(ops.data(), ops.size());
+		uint16_t tag = 0, flags = 0;
+		uint32_t len = 0;
+		const uint8_t *body = nullptr;
+		size_t n = 0;
+		const auto range = [&](uint32_t kind, size_t stride) {
+			RgfxOpBindRange head;
+			std::memcpy(&head, body, sizeof(head));
+			for (uint64_t i = 0; i < head.length; i++) {
+				const uint8_t *from = body + sizeof(head) + i * stride;
+				state[{kind, head.location + i}].assign(from, from + stride);
+			}
+		};
+		while (walk.next(&tag, &flags, &len, &body, &n)) {
+			switch (tag) {
+			case RGFX_OP_ENCODER_BEGIN_COMPUTE:
+				encoders++;
+				state.clear();
+				uses.clear();
+				state[{tag, 0}].assign(body, body + n); // its dispatch type
+				break;
+			case RGFX_OP_ENCODER_END: ended++; break;
+			case RGFX_OP_COMPUTE_DISPATCH_THREADS:
+			case RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT:
+				found.emplace_back(std::vector<uint8_t>(body, body + n), state, uses);
+				break;
+			case RGFX_OP_COMPUTE_SET_BUFFERS: range(1, sizeof(RgfxBufferBinding)); break;
+			case RGFX_OP_COMPUTE_SET_TEXTURES: range(2, sizeof(RgfxTextureBinding)); break;
+			case RGFX_OP_COMPUTE_SET_SAMPLER_STATES: range(3, sizeof(RgfxSamplerBinding)); break;
+			case RGFX_OP_COMPUTE_SET_TEXTURE: {
+				RgfxOpSetTexture set;
+				std::memcpy(&set, body, sizeof(set));
+				state[{2, set.index}].assign(body, body + sizeof(uint64_t));
+				break;
+			}
+			case RGFX_OP_COMPUTE_SET_BUFFER_OFFSET: {
+				RgfxOpSetBufferOffset set;
+				std::memcpy(&set, body, sizeof(set));
+				std::memcpy(state.at({1, set.index}).data() + sizeof(uint64_t), &set.offset,
+				            sizeof(set.offset));
+				break;
+			}
+			case RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH: {
+				RgfxOpSetThreadgroupLength set;
+				std::memcpy(&set, body, sizeof(set));
+				state[{4, set.index}].assign(body, body + n);
+				break;
+			}
+			case RGFX_OP_COMPUTE_USE_RESOURCES: {
+				RgfxComputeOpUseResources head;
+				std::memcpy(&head, body, sizeof(head));
+				for (uint64_t i = 0; i < head.count; i++) {
+					RgfxComputeResourceRef one;
+					std::memcpy(&one, body + sizeof(head) + i * sizeof(one), sizeof(one));
+					uses.insert({head.usage, one.obj_id, one.kind});
+				}
+				break;
+			}
+			default: state[{tag, 0}].assign(body, body + n);
+			}
+		}
+	}
+};
+
+// Puts one op of a compute encoder as OpenGL's renderer makes them, which `pick` picks, on `enc`.
+void putAnyComputeOp(RgfxEncoder &enc, uint32_t pick)
+{
+	const uint64_t v = pick >> 8;
+	const uint64_t index = (pick >> 5) % 12;
+	const RgfxComputeResourceRef resources[2] = {{1, 0, v % 7 + 100}, {2, 0, v % 5 + 200}};
+	switch (pick % 14) {
+	case 0: enc.put(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxOpSetPipelineState{.pipeline_obj_id = v}); break;
+	case 1: {
+		const RgfxBufferBinding two[2] = {{v, 5}, {0, 0}};
+		enc.setBindings(RGFX_OP_COMPUTE_SET_BUFFERS, index, two, 2);
+		break;
+	}
+	case 2: { // an offset is a bound buffer's
+		const RgfxBufferBinding one = {v, 0};
+		enc.setBindings(RGFX_OP_COMPUTE_SET_BUFFERS, index, &one, 1);
+		enc.put(RGFX_OP_COMPUTE_SET_BUFFER_OFFSET, RgfxOpSetBufferOffset{.offset = v, .index = index});
+		break;
+	}
+	case 3: enc.put(RGFX_OP_COMPUTE_SET_TEXTURE, RgfxOpSetTexture{.texture_obj_id = v, .index = index}); break;
+	case 4: {
+		const RgfxTextureBinding two[2] = {{v}, {v + 1}};
+		enc.setBindings(RGFX_OP_COMPUTE_SET_TEXTURES, index, two, 2);
+		break;
+	}
+	case 5: {
+		const RgfxSamplerBinding one = {v};
+		enc.setBindings(RGFX_OP_COMPUTE_SET_SAMPLER_STATES, index, &one, 1);
+		break;
+	}
+	case 6: enc.put(RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH, RgfxOpSetThreadgroupLength{.length = v, .index = index}); break;
+	case 7: enc.put(RGFX_OP_COMPUTE_SET_STAGE_IN_REGION, RgfxComputeOpSetStageInRegion{.origin_x = v, .width = 3}); break;
+	case 8: enc.computeUseResources(resources, 1 + v % 2, v % 3 + 1); break;
+	case 9: enc.put(RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT, RgfxComputeOpDispatchThreadgroupsIndirect{.indirect_buffer_obj_id = v, .threads_width = 1}); break;
+	default: enc.put(RGFX_OP_COMPUTE_DISPATCH_THREADS, RgfxComputeOpDispatchThreads{.grid_width = v, .threads_width = 1}); break;
+	}
+}
+
+// A compute encoder cut at any of its ops dispatches what it does whole, each dispatch with the same
+// state, bindings and uses. A blit encoder goes on as one, and a stream with no encoder open is cut
+// between two. A stream has ops from its first, and one a cut made from its first of its own.
+void test_a_cut_compute_encoder_dispatches_as_the_whole()
+{
+	TestRing ring(0x20000);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr);
+	uint32_t random = 54321;
+	const auto next = [&random] {
+		random = random * 1664525u + 1013904223u;
+		return random >> 4;
+	};
+	for (int round = 0; round < 300; round++) {
+		RgfxEncoder whole(writer, 1, 2), first(writer, 1, 2), second(writer, 1, 3);
+		const uint32_t type = next() % 2;
+		whole.beginComputePass(type);
+		first.beginComputePass(type);
+		RgfxEncoder *to = &first;
+		const uint32_t count = 1 + next() % 90, at = next() % count;
+		for (uint32_t i = 0; i < count; i++) {
+			if (i == at) {
+				CHECK(first.cut(second) == nullptr);
+				CHECK(!first.encoderOpen() && second.encoderOpen() && !second.hasOps() &&
+				      !second.renders());
+				to = &second;
+			}
+			const uint32_t pick = next();
+			putAnyComputeOp(whole, pick);
+			putAnyComputeOp(*to, pick);
+			CHECK(to->hasOps());
+		}
+		whole.endEncoder();
+		second.endEncoder();
+		Dispatches want, got;
+		want.read(opsOf(whole));
+		got.read(opsOf(first));
+		got.read(opsOf(second));
+		CHECK(want.encoders == 1 && got.encoders == 2 && got.ended == 2);
+		CHECK(got.found == want.found);
+	}
+
+	RgfxEncoder first(writer, 1, 2), second(writer, 1, 3), third(writer, 1, 4);
+	CHECK(!first.hasOps());
+	first.beginBlitPass();
+	first.put(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER, RgfxBlitOpCopyBufferToBuffer{});
+	std::vector<uint8_t> begin = opsOf(first);
+	begin.resize(8);
+	CHECK(first.hasOps() && first.cut(second) == nullptr);
+	CHECK(!first.encoderOpen() && second.encoderOpen() && !second.hasOps() && opsOf(second) == begin);
+	second.endEncoder();
+	CHECK(second.hasOps() && second.cut(third) == nullptr);
+	CHECK(!third.encoderOpen() && !third.hasOps() && third.opBytes() == 0);
+}
+
+// A pass is not cut, and nothing of it changes, after what would not come out the same in a command
+// buffer of its own. A count that starts after a cut is the second part's.
+void test_a_pass_that_is_not_cut()
+{
+	TestRing ring(0x20000);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr);
+	RgfxRenderPassColorAttachment color = {};
+	color.texture_obj_id = 4;
+	const auto refuses = [&](const std::function<void(RgfxEncoder &)> &put) {
+		RgfxEncoder enc(writer, 1, 2), rest(writer, 1, 3);
+		put(enc);
+		const std::vector<uint8_t> before = opsOf(enc);
+		CHECK(enc.cut(rest) != nullptr);
+		CHECK(opsOf(enc) == before && rest.opBytes() == 0 && !rest.encoderOpen());
+	};
+	const auto inPass = [&](const std::function<void(RgfxEncoder &)> &put) {
+		refuses([&](RgfxEncoder &enc) {
+			enc.beginRenderPass(RgfxRenderPassDesc{}, &color, 1);
+			put(enc);
+		});
+	};
+	// A fence's update or wait, or a barrier, in a compute or a blit encoder; a video encoder.
+	for (const uint16_t tag : {RGFX_OP_COMPUTE_UPDATE_FENCE, RGFX_OP_COMPUTE_WAIT_FOR_FENCE}) {
+		refuses([&](RgfxEncoder &enc) {
+			enc.beginComputePass();
+			enc.put(tag, RgfxOpFence{});
+		});
+	}
+	refuses([](RgfxEncoder &enc) {
+		enc.beginComputePass(1);
+		enc.put(RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE, RgfxComputeOpMemoryBarrierScope{});
+	});
+	refuses([](RgfxEncoder &enc) {
+		enc.beginBlitPass();
+		enc.put(RGFX_OP_BLIT_UPDATE_FENCE, RgfxOpFence{});
+	});
+	refuses([](RgfxEncoder &enc) { enc.beginVideoPass(7); });
+	// A counted query, an indirect command buffer, a barrier, a fence, a stage of its own, an offset
+	// of a buffer nothing bound, a store action the app sets before its pass's end.
+	inPass([](RgfxEncoder &enc) {
+		enc.put(RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
+		        RgfxOpSetVisibilityResultMode{.mode = 2, .offset = 8});
+		enc.put(RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
+		        RgfxOpSetVisibilityResultMode{.mode = 0, .offset = 0});
+	});
+	inPass([](RgfxEncoder &enc) {
+		enc.put(RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RgfxOpExecuteCommandsInBuffer{});
+	});
+	inPass([](RgfxEncoder &enc) {
+		enc.put(RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE, RgfxOpMemoryBarrierWithScope{});
+	});
+	inPass([](RgfxEncoder &enc) { enc.put(RGFX_OP_RENDER_WAIT_FOR_FENCE, RgfxOpFenceStages{}); });
+	inPass([](RgfxEncoder &enc) {
+		const RgfxBufferBinding one = {5, 0};
+		enc.setBindings(RGFX_OP_RENDER_SET_TILE_BUFFERS, 0, &one, 1);
+	});
+	inPass([](RgfxEncoder &enc) {
+		enc.put(RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET, RgfxOpSetBufferOffset{.offset = 4, .index = 3});
+	});
+	inPass([](RgfxEncoder &enc) {
+		enc.put(RGFX_OP_RENDER_SET_COLOR_STORE_ACTION, RgfxOpSetColorStoreAction{.store_action = 1});
+	});
+	// A resolve, sample positions, and a signal or a wait before the pass.
+	for (int which = 0; which < 3; which++) {
+		refuses([&](RgfxEncoder &enc) {
+			RgfxRenderPassDesc desc = {};
+			RgfxRenderPassColorAttachment resolved = color;
+			if (which == 0)
+				resolved.resolve_texture_obj_id = 6;
+			else if (which == 1)
+				resolved.store_action = 3;
+			else {
+				desc.depth.texture_obj_id = 7;
+				desc.depth.resolve_texture_obj_id = 8;
+			}
+			enc.beginRenderPass(desc, &resolved, 1);
+		});
+	}
+	refuses([&](RgfxEncoder &enc) {
+		const RgfxRenderPassSamplePositions positions = {};
+		enc.beginRenderPass(RgfxRenderPassDesc{}, &color, 1, &positions);
+	});
+	for (const uint16_t tag : {RGFX_OP_SIGNAL_EVENT, RGFX_OP_WAIT_EVENT}) {
+		refuses([&](RgfxEncoder &enc) {
+			enc.put(tag, RgfxOpEvent{});
+			enc.beginRenderPass(RgfxRenderPassDesc{}, &color, 1);
+		});
+	}
+
+	RgfxEncoder enc(writer, 1, 2), rest(writer, 1, 3), third(writer, 1, 4);
+	enc.beginRenderPass(RgfxRenderPassDesc{}, &color, 1);
+	CHECK(enc.cut(rest) == nullptr);
+	rest.put(RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
+	         RgfxOpSetVisibilityResultMode{.mode = 1, .offset = 8});
+	CHECK(rest.cut(third) != nullptr);
 }
 
 // The guest's times stay the stream's first op, ahead of the pieces' count, and an op longer than a
@@ -7486,6 +8048,9 @@ int main(int argc, char **argv)
 	test_command_buffer_pieces();
 	test_pieces_join_to_the_whole();
 	test_a_pass_ends_at_a_piece_s_end();
+	test_a_cut_pass_draws_as_the_whole();
+	test_a_cut_compute_encoder_dispatches_as_the_whole();
+	test_a_pass_that_is_not_cut();
 	test_pieces_and_the_times_and_a_long_op();
 	test_an_id_written_over_an_op_s_past_pieces();
 	test_a_naming_the_commit_may_change_ends_the_pieces();

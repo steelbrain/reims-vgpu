@@ -278,6 +278,13 @@ NS_ASSUME_NONNULL_END
 - (BOOL)openGLModeEnabled;
 @end
 
+// macOS 27.0.1 Metal.framework — whether a texture has the GPU make its mipmap levels, which the
+// system's OpenGL renderer asks each mipmapped texture it fills: on YES it makes them with the CPU,
+// beside its encoding (RgfxCommandObjects.mm, PASSES IN PARTS).
+@protocol RgfxMipmapLevels <NSObject>
+- (BOOL)canGenerateMipmapLevels;
+@end
+
 // measured: macOS 27 Metal.framework — the initialisers of Metal's own IO command queue
 // (`_MTLIOCommandQueue`, `initWithDevice:descriptor:`, `@32@0:8@16@24`) and of its raw and
 // compressed file handles (`_MTLIOHandleRaw`, `initWithDevice:path:error:uncached:`,

@@ -649,7 +649,8 @@ void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,
                                   const RgfxRenderPassVisibility *visibility,
                                   const RgfxRenderPassRateMap *rate_map)
 {
-	m_encoderOpen = true;
+	opened();
+	m_renders = true;
 	desc.color_count = color_count;
 	desc.flags &= ~(RGFX_PASS_FLAG_SAMPLE_POSITIONS | RGFX_PASS_FLAG_VISIBILITY_RESULT |
 	                RGFX_PASS_FLAG_RATE_MAP);
@@ -690,7 +691,7 @@ void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,
 
 void RgfxEncoder::beginComputePass()
 {
-	m_encoderOpen = true;
+	opened();
 	appendOp(RGFX_OP_ENCODER_BEGIN_COMPUTE); // empty body: Metal's default pass
 }
 
@@ -699,13 +700,13 @@ void RgfxEncoder::beginComputePass(uint32_t dispatch_type)
 	RgfxComputePassDesc d = {};
 	d.dispatch_type = dispatch_type;
 	d.flags = RGFX_COMPUTE_PASS_FLAG_DISPATCH_TYPE;
-	m_encoderOpen = true;
+	opened();
 	appendOp(RGFX_OP_ENCODER_BEGIN_COMPUTE, &d, sizeof(d));
 }
 
 void RgfxEncoder::beginBlitPass()
 {
-	m_encoderOpen = true;
+	opened();
 	appendOp(RGFX_OP_ENCODER_BEGIN_BLIT);
 }
 
@@ -713,7 +714,7 @@ void RgfxEncoder::beginVideoPass(RgfxObjId session)
 {
 	RgfxOpVideoPass b = {};
 	b.session_obj_id = session;
-	m_encoderOpen = true;
+	opened();
 	appendOp(RGFX_OP_ENCODER_BEGIN_VIDEO, &b, sizeof(b));
 }
 
