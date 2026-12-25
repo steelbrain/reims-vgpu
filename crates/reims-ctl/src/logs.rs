@@ -115,7 +115,7 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
 fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -> Result<PathBuf> {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
     let out = crate::paths::downloads_dir().join(format!("reims-ctl-{}-{stamp}.zip", vm.name()));
-    let mut zip = Zip::create(&out, private::Private::for_vm(vm, radios))?;
+    let mut zip = Zip::new(private::Private::for_vm(vm, radios));
     let prefix = format!("reims-ctl-{}-{stamp}", vm.name());
     // First, before vulkaninfo loads the host's GPU, and so before the logs are read: the
     // counts, the build and the pacing line of the 10 s between the two asks.
@@ -176,7 +176,9 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
             zip.add(&format!("{prefix}/logs/{name}"), &data)?;
         }
     }
-    zip.finish()?;
+    // Last, and whole: a stop of the report meanwhile leaves no zip that can't be opened.
+    crate::record::replace(&out, &zip.finish())
+        .with_context(|| format!("write {}", out.display()))?;
     Ok(out)
 }
 
@@ -1052,35 +1054,29 @@ fn strip_display_serials(text: &str) -> String {
         .join("\n")
 }
 
-/// A zip archive, written as it goes: deflated entries, no ZIP64 (each entry is capped well
-/// below 4 GiB). Every entry's contents pass through `private` before compression; entry names
+/// A zip archive, made in memory: deflated entries, no ZIP64 (each entry is capped well below
+/// 4 GiB). Every entry's contents pass through `private` before compression; entry names
 /// stay unchanged.
 struct Zip {
-    file: std::io::BufWriter<std::fs::File>,
-    offset: u32,
+    bytes: Vec<u8>,
     central: Vec<u8>,
     count: u16,
     dos_time: u16,
     dos_date: u16,
-    path: PathBuf,
     private: private::Private,
 }
 
 impl Zip {
-    fn create(path: &Path, private: private::Private) -> Result<Zip> {
-        let file =
-            std::fs::File::create(path).with_context(|| format!("create {}", path.display()))?;
+    fn new(private: private::Private) -> Zip {
         let (dos_time, dos_date) = dos_now();
-        Ok(Zip {
-            file: std::io::BufWriter::new(file),
-            offset: 0,
+        Zip {
+            bytes: Vec::new(),
             central: Vec::new(),
             count: 0,
             dos_time,
             dos_date,
-            path: path.to_path_buf(),
             private,
-        })
+        }
     }
 
     fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
@@ -1101,7 +1097,8 @@ impl Zip {
         enc.write_all(data)?;
         let comp = enc.finish()?;
         let name_b = name.as_bytes();
-        let mut h = Vec::new();
+        let offset = self.bytes.len() as u32;
+        let h = &mut self.bytes;
         h.extend_from_slice(&0x04034b50u32.to_le_bytes());
         h.extend_from_slice(&20u16.to_le_bytes()); // version needed
         h.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 names
@@ -1114,8 +1111,7 @@ impl Zip {
         h.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
         h.extend_from_slice(&0u16.to_le_bytes());
         h.extend_from_slice(name_b);
-        self.file.write_all(&h)?;
-        self.file.write_all(&comp)?;
+        h.extend_from_slice(&comp);
 
         let c = &mut self.central;
         c.extend_from_slice(&0x02014b50u32.to_le_bytes());
@@ -1131,18 +1127,17 @@ impl Zip {
         c.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
         c.extend_from_slice(&[0; 8]); // extra, comment, disk, internal attributes
         c.extend_from_slice(&((0o100644u32) << 16).to_le_bytes()); // external: a regular file
-        c.extend_from_slice(&self.offset.to_le_bytes());
+        c.extend_from_slice(&offset.to_le_bytes());
         c.extend_from_slice(name_b);
 
-        self.offset += (h.len() + comp.len()) as u32;
         self.count += 1;
         Ok(())
     }
 
-    fn finish(mut self) -> Result<()> {
-        let cd_offset = self.offset;
-        self.file.write_all(&self.central)?;
-        let mut e = Vec::new();
+    fn finish(mut self) -> Vec<u8> {
+        let cd_offset = self.bytes.len() as u32;
+        let e = &mut self.bytes;
+        e.extend_from_slice(&self.central);
         e.extend_from_slice(&0x06054b50u32.to_le_bytes());
         e.extend_from_slice(&[0; 4]);
         e.extend_from_slice(&self.count.to_le_bytes());
@@ -1150,11 +1145,7 @@ impl Zip {
         e.extend_from_slice(&(self.central.len() as u32).to_le_bytes());
         e.extend_from_slice(&cd_offset.to_le_bytes());
         e.extend_from_slice(&0u16.to_le_bytes());
-        self.file.write_all(&e)?;
-        self.file
-            .flush()
-            .with_context(|| format!("write {}", self.path.display()))?;
-        Ok(())
+        self.bytes
     }
 }
 
@@ -1960,14 +1951,45 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("reims-ctl-zip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("t.zip");
-        let mut z = Zip::create(&p, private::Private::empty()).unwrap();
+        let mut z = Zip::new(private::Private::empty());
         z.add("a/one.txt", b"hello hello hello").unwrap();
         z.add("a/two.txt", &vec![b'x'; 100_000]).unwrap();
-        z.finish().unwrap();
+        std::fs::write(&p, z.finish()).unwrap();
         if let Ok(o) = Command::new("unzip").arg("-t").arg(&p).output() {
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A report puts its zip in the downloads folder whole, once all it holds is gathered: a stop
+    /// meanwhile, as Ctrl-C is in the seconds a running VM is watched for, leaves no zip that
+    /// can't be opened. The folder is listed by the program the report runs as vulkaninfo.
+    #[test]
+    fn a_report_under_way_has_no_zip_in_the_downloads_folder() {
+        let env = crate::testenv::Env::new("report-under-way");
+        #[cfg(unix)]
+        crate::testenv::no_host_tools(&env);
+        let downloads = env.root.join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        env.set("XDG_DOWNLOAD_DIR", &downloads);
+        let vm = vm_logging(&env, "");
+        let lists = crate::testenv::program(
+            &env.root.join("lists-downloads"),
+            "#!/bin/sh\necho \"downloads: [$(ls -A \"$XDG_DOWNLOAD_DIR\")]\"\n",
+        );
+        let none = wireless::Host::at(&env.root);
+        let zip = bundle_with(&vm, Host::current(), lists.to_str().unwrap(), &none).unwrap();
+        let entries = read_zip_entries(&zip);
+        let (_, listed) = (entries.iter())
+            .find(|(n, _)| n.ends_with("/vulkaninfo.txt"))
+            .unwrap();
+        let listed = String::from_utf8_lossy(listed);
+        assert!(listed.contains("downloads: []"), "{listed}");
+        let left: Vec<_> = std::fs::read_dir(&downloads)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(left, [zip]);
     }
 
     /// Only the four device-access groups appear in the Linux kernel section, never the user's
