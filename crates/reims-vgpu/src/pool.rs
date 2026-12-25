@@ -1214,12 +1214,12 @@ impl Pool {
                 return Err(Error::InvalidArgument);
             }
         }
-        log::info!(
-            "pool: {} MiB at {physical_address:#x} mapped into the guest",
-            p.block.len >> 20
-        );
         let len = p.block.len;
         drop(st);
+        log::info!(
+            "pool: {} MiB at {physical_address:#x} mapped into the guest",
+            len >> 20
+        );
         let piece = trail::Held::over(None, None, [(physical_address, len)]);
         trail::record(trail::Kind::PoolMapped, piece);
         // A take may wait for it.
