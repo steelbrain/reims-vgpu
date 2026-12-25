@@ -258,3 +258,49 @@ fn an_image_fills_its_box() {
     assert_eq!(row, [page, red, red, blue, blue, page]);
     assert_eq!([4, 14, 15].map(|y| pixels.at(10, y)), [page, red, page]);
 }
+
+/// Prints how long a wheel step takes at 3840x2160 and a scale of 2, from its event to the last
+/// pixel in memory. Handing the window's pixels to the system comes on top.
+/// `cargo test --release --manifest-path crates/reims-ctl-gui/Cargo.toml --lib -- --ignored
+/// --nocapture time_a_wheel_step` runs it.
+#[test]
+#[ignore = "it measures, and holds nothing"]
+fn time_a_wheel_step() {
+    for (name, mut app) in pages::all(Mode::Dark, None) {
+        // The pages longer than such a window.
+        if !["13-create-size-more", "31-settings-all"].contains(&name) {
+            continue;
+        }
+        app.size = HD.size();
+        let theme = app.theme();
+        let style = renderer::Style {
+            text_color: theme::tones(&theme).text,
+        };
+        let mut r = Renderer::new(theme::SANS, 16.0.into());
+        let mut ui: UserInterface<'_, Message, iced::Theme, Renderer> =
+            UserInterface::build(app.view(), app.size, Cache::default(), &mut r);
+        let mut pixels = Pixels::new(app.size, 2.0);
+        ui.draw(&mut r, &theme, &style, mouse::Cursor::Unavailable);
+        pixels.draw(&mut r, &[HD]);
+        let mut last = r.layers().to_vec();
+        let at = Point::new(app.size.width * 0.6, app.size.height * 0.5);
+        let cursor = mouse::Cursor::Available(at);
+        let mut took = Vec::new();
+        for step in 0..100 {
+            // Two down and two up, so that each of them moves the page.
+            let y = if step % 4 < 2 { -1.0 } else { 1.0 };
+            let delta = ScrollDelta::Lines { x: 0.0, y };
+            let event = Event::Mouse(mouse::Event::WheelScrolled { delta });
+            let mut said = Vec::new();
+            let start = std::time::Instant::now();
+            ui.update(&[event], cursor, &mut r, &mut clipboard::Null, &mut said);
+            ui.draw(&mut r, &theme, &style, cursor);
+            let changes = damage::diff(&last, r.layers(), |l| vec![l.bounds], Layer::damage);
+            last = r.layers().to_vec();
+            pixels.draw(&mut r, &regions(changes, HD));
+            took.push(start.elapsed());
+        }
+        took.sort();
+        println!("{name}: {:?}, one in 20 over {:?}", took[50], took[95]);
+    }
+}

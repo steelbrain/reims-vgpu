@@ -12,6 +12,10 @@
 # A pixel can differ from the published crate's by 1 or 2 where a translucent one is rounded, by up
 # to a quarter of the way between two colors at the edge of a box that ends between two pixels, and
 # in an image, which lies on whole pixels here.
+#
+# src/drawing.rs of the app holds them: that what is drawn in parts is the page drawn whole, at each
+# scale. Its time_a_wheel_step prints what a step of the wheel costs. A step has 16.7 ms for all of
+# it, and X11 takes a copy of the whole window of that, about 3 ms at 3840x2160 on a laptop's Zen 4.
 name = "iced_tiny_skia"
 version = "0.14.1"
 # Of the published archive, as Cargo.lock had it.
