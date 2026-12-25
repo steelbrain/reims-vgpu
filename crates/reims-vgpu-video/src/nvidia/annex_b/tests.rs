@@ -11,7 +11,7 @@ use crate::core::surfaces::SurfaceError;
 use crate::core::test_memory::{PAGE, Pages, PagesMemory};
 
 use super::*;
-use crate::nvidia::cuda::GpuSelector;
+use crate::nvidia::cuda::{Gpu, GpuSelector};
 use crate::nvidia::nvenc::encoder::tests::{noise, params};
 use crate::nvidia::nvenc::encoder::{EncodeParams, NvencEncoder, RawFrame};
 use crate::vaapi::gated::GatedRuntime;

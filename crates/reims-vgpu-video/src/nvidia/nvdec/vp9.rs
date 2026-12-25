@@ -31,7 +31,6 @@
 //! macroblocks, with its own size in the VP9 parameters, and decodes exactly.
 
 use std::ffi::{c_int, c_short, c_uint, c_ushort};
-use std::sync::Arc;
 
 use crate::codec::vp9::header::{self, FrameHeader, State};
 use crate::codec::vp9::{Accelerator, Format, FrameParams, quant};
@@ -44,8 +43,8 @@ use super::ffi::vp9::CUVIDVP9PICPARAMS;
 use super::ffi::vp9::bits::{frame, segmentation};
 use super::ffi::{self, Zeroed};
 use super::{ChromaFormat, NvdecCodec, decode_capabilities};
-use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
+use crate::nvidia::on_demand::GpuSource;
 
 mod blank;
 
@@ -58,7 +57,7 @@ const NO_REFERENCE: u8 = 0xff;
 
 /// The NVDEC half of the VP9 decoder.
 pub(crate) struct NvdecVp9 {
-    gpu: Arc<Gpu>,
+    gpu: GpuSource,
     /// The decoder, with the spec it was made for.
     decoder: Option<(Decoder, DecoderSpec)>,
     /// The size of the frames of the format last configured, each new picture's.
@@ -73,7 +72,7 @@ pub(crate) struct NvdecVp9 {
 }
 
 impl NvdecVp9 {
-    pub(crate) fn new(gpu: Arc<Gpu>) -> Self {
+    pub(crate) fn new(gpu: GpuSource) -> Self {
         Self {
             gpu,
             decoder: None,
@@ -163,9 +162,10 @@ impl Accelerator for NvdecVp9 {
         }
         if let Some(next) = next_spec(self.decoder.as_ref().map(|(_, made)| made), &spec(format)) {
             (self.decoder, self.mapped) = (None, None);
-            let caps = decode_capabilities(&self.gpu, next.codec, next.chroma, next.bit_depth)?;
+            let caps =
+                decode_capabilities(&*self.gpu.gpu()?, next.codec, next.chroma, next.bit_depth)?;
             self.least = (caps.min_width, caps.min_height);
-            self.decoder = Some((Decoder::new(Arc::clone(&self.gpu), &next)?, next));
+            self.decoder = Some((Decoder::new(&self.gpu, &next)?, next));
         }
         self.size = (format.width, format.height);
         Ok(())

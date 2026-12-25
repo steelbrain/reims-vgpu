@@ -609,6 +609,26 @@ impl<T: Send + Sync + 'static, V: ImportVariant> DeviceImports<T, V> {
         Ok(import)
     }
 
+    /// Drops the imports kept that `goes` names, on this thread, for a backend
+    /// whose device they hold open: one a caller still holds goes as it lets
+    /// go of it, and the next ask makes one again.
+    pub fn drop_where(&self, goes: impl Fn(&T) -> bool) {
+        let gone: Vec<Arc<T>> = {
+            let mut state = self.shared.state.lock();
+            let keys: Vec<ImportKey<V>> = (state.entries.iter())
+                .filter(|(_, (import, _))| goes(import))
+                .map(|(key, _)| *key)
+                .collect();
+            let gone: Vec<Arc<T>> = (keys.iter())
+                .filter_map(|key| state.entries.remove(key).map(|(import, _)| import))
+                .collect();
+            state.dropped += gone.len().to_u64();
+            gone
+        };
+        // Outside the lock: an import's drop may call its driver.
+        drop(gone);
+    }
+
     /// The reaper's sender, starting it if it has not started; `None` where
     /// no thread starts, and imports are then dropped as others are made.
     fn reaper(&self, state: &mut State<T, V>) -> Option<Sender<Reap>> {

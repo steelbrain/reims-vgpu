@@ -24,8 +24,8 @@ use super::decoder::{
 use super::ffi::av1::{CUVIDAV1PICPARAMS, bits};
 use super::ffi::{self, Zeroed};
 use super::{ChromaFormat, NvdecCodec};
-use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
+use crate::nvidia::on_demand::GpuSource;
 
 /// `ref_frame_map`'s entry for a slot that holds no frame, as ffmpeg sends it.
 const NO_FRAME: u8 = 0xff;
@@ -47,14 +47,14 @@ impl Av1Picture {
 
 /// The NVDEC half of the AV1 decoder.
 pub(crate) struct NvdecAv1 {
-    gpu: Arc<Gpu>,
+    gpu: GpuSource,
     decoder: Option<Decoder>,
     /// The frames sent in place, and gathered, as [`InPlace`] counts H.264's and HEVC's.
     pub(crate) in_place: InPlace,
 }
 
 impl NvdecAv1 {
-    pub(crate) fn new(gpu: Arc<Gpu>) -> Self {
+    pub(crate) fn new(gpu: GpuSource) -> Self {
         Self {
             gpu,
             decoder: None,
@@ -83,7 +83,7 @@ impl Accelerator for NvdecAv1 {
 
     fn configure(&mut self, sequence: &SequenceHeader) -> Result<(), Error> {
         self.decoder = None;
-        self.decoder = Some(Decoder::new(Arc::clone(&self.gpu), &spec(sequence))?);
+        self.decoder = Some(Decoder::new(&self.gpu, &spec(sequence))?);
         Ok(())
     }
 

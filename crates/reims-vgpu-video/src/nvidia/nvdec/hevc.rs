@@ -19,7 +19,6 @@
 //! chroma QP offset lists in the picture parameters' range extension fields.
 
 use std::ffi::{c_int, c_ushort};
-use std::sync::Arc;
 
 use crate::codec::PictureRole;
 use crate::codec::hevc::nal::{is_idr, is_irap};
@@ -32,12 +31,12 @@ use super::decoder::{
 };
 use super::ffi::{self, Zeroed};
 use super::{ChromaFormat, NvdecCodec};
-use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
+use crate::nvidia::on_demand::GpuSource;
 
 /// The NVDEC half of the HEVC decoder.
 pub(crate) struct NvdecHevc {
-    gpu: Arc<Gpu>,
+    gpu: GpuSource,
     decoder: Option<Decoder>,
     /// The sample being decoded, for its slices to go to NVDEC in place.
     pub(crate) in_place: InPlace,
@@ -48,7 +47,7 @@ pub(crate) struct NvdecHevc {
 }
 
 impl NvdecHevc {
-    pub(crate) fn new(gpu: Arc<Gpu>) -> Self {
+    pub(crate) fn new(gpu: GpuSource) -> Self {
         Self {
             gpu,
             decoder: None,
@@ -92,7 +91,7 @@ impl Accelerator for NvdecHevc {
                     .to_owned(),
             ));
         }
-        self.decoder = Some(Decoder::new(Arc::clone(&self.gpu), &spec)?);
+        self.decoder = Some(Decoder::new(&self.gpu, &spec)?);
         Ok(())
     }
 

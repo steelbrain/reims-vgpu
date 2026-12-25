@@ -12,7 +12,8 @@
 //! registered it. The first decoders made make the process's, on their
 //! runtime, whose thread drops a registration once its mapping goes. It is
 //! unregistered when the mapping goes, before the hold that keeps the view
-//! mapped is dropped. A write through a kept registration is refused where
+//! mapped is dropped, or when its GPU's idle context is let go
+//! (`crate::nvidia::on_demand`), which it would hold open. A write through a kept registration is refused where
 //! a plane runs past the bytes it pinned ([`Registration::pinned`]), which a
 //! memory of the identity longer than the mapping registered reaches.
 
@@ -146,4 +147,13 @@ pub(crate) fn registered(
         || Registration::new(gpu, memory),
         || "the buffer's mapping went while it was held".to_owned(),
     )
+}
+
+/// Lets go of every registration kept, each of which holds the context of the
+/// GPU that made it: those made on `gpu`. The next picture written into a
+/// buffer registers it again.
+pub(crate) fn drop_registrations(gpu: &Gpu) {
+    if let Some(registrations) = REGISTRATIONS.get() {
+        registrations.drop_where(|kept| kept.gpu.context() == gpu.context());
+    }
 }

@@ -90,8 +90,9 @@
 //! a probe, job 83971).
 //! A decoder whose work missed its deadline is destroyed, never kept. The
 //! kept decoders hold at most [`KEPT_BYTES`] of decode surfaces between
-//! them, the one kept longest destroyed first past it, and the rest stay for
-//! the process: a decoder costs nothing while kept but its memory.
+//! them, the one kept longest destroyed first past it, and the rest stay until
+//! their GPU's idle context is let go (`crate::nvidia::on_demand`): a kept
+//! decoder costs its memory, and holds its GPU's context open.
 //!
 //! **Its waits are bounded** (`crate::nvidia::wait`). A picture's decode is asked
 //! after with `cuvidGetDecodeStatus` until it is no longer in progress,
@@ -135,6 +136,7 @@ use super::{ChromaFormat, Nvdec, NvdecCodec, SurfaceFormat, decode_capabilities}
 use crate::nvidia::cuda::ffi::{CU_MEMORYTYPE_DEVICE, CU_MEMORYTYPE_HOST, CUDA_MEMCPY2D, CUstream};
 use crate::nvidia::cuda::{Gpu, Pinned, Stream};
 use crate::nvidia::error::Error;
+use crate::nvidia::on_demand::GpuSource;
 use crate::nvidia::wait::{self, Calls, Unfinished};
 use crate::video_delay::{self, Delay, Point};
 
@@ -223,6 +225,9 @@ pub(crate) struct DecoderSpec {
 
 struct Inner {
     gpu: Arc<Gpu>,
+    /// What the GPU was had from: a lease lasts while a picture of the decoder
+    /// does, and so past the decoder's return to the kept ones.
+    _source: GpuSource,
     nvdec: &'static Nvdec,
     handle: CUvideodecoder,
     spec: DecoderSpec,
@@ -469,8 +474,22 @@ pub(crate) static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// Destroys every kept decoder, for a test that starts from none.
 #[cfg(test)]
 pub(crate) fn destroy_kept() {
-    let kept: Vec<Made> = KEPT.lock().drain(..).collect();
-    for made in kept {
+    destroy_kept_where(|_| true);
+}
+
+/// Destroys every decoder kept on `gpu`, each of which holds its context.
+pub(crate) fn destroy_kept_on(gpu: &Gpu) {
+    destroy_kept_where(|made| made.gpu.context() == gpu.context());
+}
+
+fn destroy_kept_where(goes: impl Fn(&Made) -> bool) {
+    let gone: Vec<Made> = {
+        let mut kept = KEPT.lock();
+        let (gone, stay) = kept.drain(..).partition(goes);
+        *kept = stay;
+        gone
+    };
+    for made in gone {
         made.destroy();
     }
 }
@@ -616,7 +635,9 @@ impl Decoder {
     /// macroblock count, into the output format of both. A kept one is taken
     /// only then, so a size NVDEC refuses is refused as before, though a larger
     /// kept decoder would hold it.
-    pub(crate) fn new(gpu: Arc<Gpu>, spec: &DecoderSpec) -> Result<Self, Error> {
+    pub(crate) fn new(gpu: impl Into<GpuSource>, spec: &DecoderSpec) -> Result<Self, Error> {
+        let source = gpu.into();
+        let gpu = source.gpu()?;
         let nvdec = Nvdec::get()?;
         let caps = decode_capabilities(&gpu, spec.codec, spec.chroma, spec.bit_depth)?;
         if !caps.supported {
@@ -674,7 +695,7 @@ impl Decoder {
                 Ok(()) => {
                     #[cfg(test)]
                     TAKEN.fetch_add(1, Ordering::Relaxed);
-                    return Ok(Self::of(made, size));
+                    return Ok(Self::of(made, size, source));
                 }
                 Err(e) => {
                     // Destroyed, never kept again; one is made.
@@ -725,12 +746,14 @@ impl Decoder {
                 stream,
             },
             size,
+            source,
         ))
     }
 
     /// The decoder over `made`, made or kept, for pictures of `size`, no
-    /// larger than its surfaces: every surface free.
-    fn of(made: Made, size: (u32, u32)) -> Self {
+    /// larger than its surfaces: every surface free. `source` is what its GPU
+    /// was had from.
+    fn of(made: Made, size: (u32, u32), source: GpuSource) -> Self {
         let Made {
             gpu,
             nvdec,
@@ -744,6 +767,7 @@ impl Decoder {
         Self {
             inner: Arc::new(Inner {
                 gpu,
+                _source: source,
                 nvdec,
                 handle,
                 spec,

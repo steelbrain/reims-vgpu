@@ -12,7 +12,7 @@ use crate::codec::av1::tests::{
     CardFrame, NO_GRAIN, ReadFrame, STREAMS, Stream, WRONG_GRAIN, card_streams, grain_refused,
     judge, samples, without_temporal_delimiters,
 };
-use crate::nvidia::cuda::GpuSelector;
+use crate::nvidia::cuda::{Gpu, GpuSelector};
 use crate::nvidia::nvdec::{ChromaFormat, NvdecCodec, decode_capabilities};
 use crate::vaapi::gated::GatedRuntime;
 

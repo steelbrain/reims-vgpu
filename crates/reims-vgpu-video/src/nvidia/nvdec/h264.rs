@@ -9,7 +9,6 @@
 //! raster order, as ffmpeg keeps them.
 
 use std::ffi::c_int;
-use std::sync::Arc;
 
 use crate::codec::PictureRole;
 use crate::codec::h264::{
@@ -21,19 +20,19 @@ use super::decoder::{
 };
 use super::ffi::{self, Zeroed};
 use super::{ChromaFormat, NvdecCodec};
-use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
+use crate::nvidia::on_demand::GpuSource;
 
 /// The NVDEC half of the H.264 decoder.
 pub(crate) struct NvdecH264 {
-    gpu: Arc<Gpu>,
+    gpu: GpuSource,
     decoder: Option<Decoder>,
     /// The sample being decoded, for its slices to go to NVDEC in place.
     pub(crate) in_place: InPlace,
 }
 
 impl NvdecH264 {
-    pub(crate) fn new(gpu: Arc<Gpu>) -> Self {
+    pub(crate) fn new(gpu: GpuSource) -> Self {
         Self {
             gpu,
             decoder: None,
@@ -64,7 +63,7 @@ impl Accelerator for NvdecH264 {
 
     fn configure(&mut self, sps: &Sps, dpb_frames: usize) -> Result<(), Error> {
         self.decoder = None;
-        self.decoder = Some(Decoder::new(Arc::clone(&self.gpu), &spec(sps, dpb_frames))?);
+        self.decoder = Some(Decoder::new(&self.gpu, &spec(sps, dpb_frames))?);
         Ok(())
     }
 

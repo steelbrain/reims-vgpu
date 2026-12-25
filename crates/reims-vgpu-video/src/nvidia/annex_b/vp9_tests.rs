@@ -13,7 +13,7 @@ use crate::codec::vp9::tests::{
     PROFILE_2_MD5, RESIZE_IVF, RESIZE_MD5, ivf_frames, resize_size,
 };
 use crate::core::runtime::Runtime;
-use crate::nvidia::cuda::GpuSelector;
+use crate::nvidia::cuda::{Gpu, GpuSelector};
 use crate::vaapi::gated::GatedRuntime;
 
 fn gpu() -> Arc<Gpu> {

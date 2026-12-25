@@ -44,7 +44,11 @@ pub(crate) struct Cuda {
     /// Its Windows LUID query (`cuDeviceGetLuid`), where it has it.
     luid: Option<CudaLuid>,
     driver_version: i32,
-    _library: Library,
+    #[cfg_attr(
+        not(any(test, feature = "testkit")),
+        expect(dead_code, reason = "held loaded")
+    )]
+    library: Library,
 }
 
 static CUDA: OnceLock<Result<Cuda, Error>> = OnceLock::new();
@@ -75,7 +79,7 @@ impl Cuda {
             external,
             luid,
             driver_version: 0,
-            _library: library,
+            library,
         };
         // SAFETY: cuInit takes flags, which must be 0.
         let init = unsafe { (cuda.f.cuInit)(0) };
@@ -280,6 +284,28 @@ fn drm_node_pci_address(node: &str) -> Result<String, Error> {
         .and_then(|address| address.to_str())
         .map(str::to_owned)
         .ok_or_else(|| Error::NoDevice(format!("at {node}: no PCI address")))
+}
+
+/// Whether the primary context of the GPU at `address`, a [`DeviceInfo`]'s PCI bus ID, is active,
+/// as CUDA says it (`cuDevicePrimaryCtxGetState`): whoever in the process holds it. For tests.
+#[cfg(any(test, feature = "testkit"))]
+pub fn context_is_active(address: &str) -> Result<bool, Error> {
+    let cuda = Cuda::get()?;
+    let state = ffi::CudaState::load(&cuda.library)?;
+    let address = CString::new(address).map_err(|_| Error::NoDevice(address.to_owned()))?;
+    let mut device: CUdevice = 0;
+    // SAFETY: the pointer is to a live CUdevice; the bus ID is NUL-terminated.
+    cuda.check("cuDeviceGetByPCIBusId", unsafe {
+        (cuda.f.cuDeviceGetByPCIBusId)(&raw mut device, address.as_ptr())
+    })?;
+    let mut flags: std::ffi::c_uint = 0;
+    let mut active: c_int = 0;
+    // SAFETY: the pointers are to live integers of the types the call writes, and the device is a
+    // handle the driver returned.
+    cuda.check("cuDevicePrimaryCtxGetState", unsafe {
+        (state.cuDevicePrimaryCtxGetState)(device, &raw mut flags, &raw mut active)
+    })?;
+    Ok(active != 0)
 }
 
 /// A GPU, with its primary context retained until it is dropped.

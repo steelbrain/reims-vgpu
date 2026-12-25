@@ -100,6 +100,16 @@ functions! {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
+functions! {
+    /// libcuda's answer whether a GPU's primary context is active, for tests: as ffnvcodec's
+    /// header declares it.
+    pub(crate) struct CudaState {
+        cuDevicePrimaryCtxGetState: fn(CUdevice, *mut c_uint, *mut c_int) -> CUresult
+            = c"cuDevicePrimaryCtxGetState";
+    }
+}
+
 functions! {
     /// libcuda's registration of host memory, which ffnvcodec's header does
     /// not declare, so `crate::nvidia::layout` cannot check it: written from the

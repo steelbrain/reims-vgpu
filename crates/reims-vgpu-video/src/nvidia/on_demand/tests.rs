@@ -1,0 +1,215 @@
+//! The context's life with a made-up GPU: when it is opened and let go, and what a lease taken at
+//! each point of it sees.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+
+use super::*;
+use crate::core::runtime::StdRuntime;
+
+/// How long the tests' contexts linger, but where one says otherwise.
+const SHORT: Duration = Duration::from_millis(20);
+
+/// What a test's contexts did.
+#[derive(Default)]
+struct Host {
+    /// Contexts open now, and every one ever opened.
+    open: AtomicUsize,
+    opened: AtomicUsize,
+    /// Whether the next opens fail.
+    refuse: AtomicBool,
+    /// Opens tried.
+    tried: AtomicUsize,
+}
+
+/// A made-up open GPU, which says as it is opened or dropped beside another.
+struct Fake {
+    host: Arc<Host>,
+}
+
+impl Fake {
+    fn open(host: &Arc<Host>) -> Result<Self, Error> {
+        host.tried.fetch_add(1, Ordering::SeqCst);
+        if host.refuse.load(Ordering::SeqCst) {
+            return Err(Error::NoDevice("made up".to_owned()));
+        }
+        let before = host.open.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(before, 0, "a context opened before the last one was let go");
+        host.opened.fetch_add(1, Ordering::SeqCst);
+        Ok(Self {
+            host: Arc::clone(host),
+        })
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.host.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// An on-demand GPU of `host`'s, open, that lingers `linger`.
+fn on_demand(
+    host: &Arc<Host>,
+    linger: Duration,
+    before_let_go: impl Fn(&Arc<Fake>) + Send + Sync + 'static,
+) -> OnDemand<Fake> {
+    let first = Arc::new(Fake::open(host).expect("the first open"));
+    let opens = Arc::clone(host);
+    OnDemand::of(
+        first,
+        &StdRuntime::shared(),
+        linger,
+        Box::new(move || Fake::open(&opens)),
+        Box::new(before_let_go),
+    )
+}
+
+fn eventually(done: impl Fn() -> bool) -> bool {
+    for _ in 0..5000 {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    done()
+}
+
+/// The context the owner handed over goes once it has been idle for its time, is opened again for
+/// a lease, stays while a lease is held past that time, and goes after the last one.
+#[test]
+fn a_context_is_open_while_leased_and_goes_after_the_last_lease() {
+    let host = Arc::new(Host::default());
+    let gpu = on_demand(&host, SHORT, |_| {});
+    let open = || host.open.load(Ordering::SeqCst);
+    assert!(eventually(|| open() == 0 && !gpu.is_open()), "idle, let go");
+    let (first, second) = (gpu.lease(), gpu.lease());
+    first.gpu().expect("opened again");
+    drop(first);
+    std::thread::sleep(SHORT * 3);
+    assert_eq!(open(), 1, "a lease is held");
+    drop(second);
+    assert!(eventually(|| open() == 0), "let go after the last lease");
+    assert_eq!(host.opened.load(Ordering::SeqCst), 2);
+}
+
+/// A lease alone has the context opened, before anything asks for the GPU: the wait for the open
+/// falls into the time a session takes to its first picture.
+#[test]
+fn a_lease_starts_the_open() {
+    let host = Arc::new(Host::default());
+    let gpu = on_demand(&host, SHORT, |_| {});
+    assert!(eventually(|| !gpu.is_open()));
+    let lease = gpu.lease();
+    assert!(eventually(|| host.open.load(Ordering::SeqCst) == 1));
+    drop(lease);
+}
+
+/// An open that fails fails the call that waited for it, with its reason, and the next call has it
+/// tried again: a session that starts after a failure is not told of it.
+#[test]
+fn a_failed_open_fails_one_call_and_the_next_tries_again() {
+    let host = Arc::new(Host::default());
+    let gpu = on_demand(&host, SHORT, |_| {});
+    assert!(eventually(|| !gpu.is_open()));
+    host.refuse.store(true, Ordering::SeqCst);
+    let lease = gpu.lease();
+    let refused = lease.gpu().err();
+    assert_eq!(refused, Some(Error::NoDevice("made up".to_owned())));
+    assert!(lease.gpu().is_err(), "tried again, and refused again");
+    assert_eq!(host.tried.load(Ordering::SeqCst), 3);
+    host.refuse.store(false, Ordering::SeqCst);
+    assert!(lease.gpu().is_ok(), "the same session's next picture");
+    drop(lease);
+    assert!(eventually(|| !gpu.is_open()));
+    host.refuse.store(true, Ordering::SeqCst);
+    let failed = gpu.lease();
+    assert!(eventually(|| host.tried.load(Ordering::SeqCst) == 5));
+    drop(failed);
+    host.refuse.store(false, Ordering::SeqCst);
+    assert!(gpu.lease().gpu().is_ok(), "the next session's start");
+}
+
+/// A lease taken while the context is being let go waits until it is gone, and has a new one
+/// opened: what the old one held is let go before.
+#[test]
+fn a_lease_taken_as_the_context_goes_has_it_opened_after() {
+    let host = Arc::new(Host::default());
+    let (letting_go, in_it) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel();
+    let may_go_on = Mutex::new(may_go_on);
+    let gpu = on_demand(&host, SHORT, move |_| {
+        let _ = letting_go.send(());
+        let _ = may_go_on.lock().recv();
+    });
+    in_it.recv().expect("let go once idle");
+    let lease = gpu.lease();
+    let waits = Arc::clone(&lease);
+    let (got, answer) = mpsc::channel();
+    StdRuntime::thread("waits", move || {
+        let _ = got.send(waits.gpu().is_ok());
+    })
+    .expect("a thread");
+    assert!(answer.recv_timeout(SHORT * 3).is_err(), "it waits");
+    assert_eq!(host.opened.load(Ordering::SeqCst), 1);
+    go_on.send(()).expect("the thread lets go");
+    assert_eq!(answer.recv_timeout(Duration::from_secs(5)), Ok(true));
+    assert_eq!(host.opened.load(Ordering::SeqCst), 2);
+    drop(go_on);
+    drop(lease);
+}
+
+/// Sessions that start and end while the wait for an idle context runs out: each has an open GPU
+/// for as long as it holds its lease, no context is opened before the last one is gone, and the
+/// last one goes.
+#[test]
+fn sessions_that_start_as_the_wait_runs_out_have_an_open_gpu() {
+    let host = Arc::new(Host::default());
+    let linger = Duration::from_micros(200);
+    let gpu = Arc::new(on_demand(&host, linger, |gpu| {
+        assert_eq!(Arc::strong_count(gpu), 1, "let go while a session holds it");
+    }));
+    let sessions: Vec<_> = (0..4_u64)
+        .map(|n| {
+            let gpu = Arc::clone(&gpu);
+            let host = Arc::clone(&host);
+            StdRuntime::thread("sessions", move || {
+                for round in 0..500_u64 {
+                    let lease = gpu.lease();
+                    if round % 3 != 0 {
+                        let open = lease.gpu().expect("an open GPU");
+                        assert_eq!(host.open.load(Ordering::SeqCst), 1);
+                        drop(open);
+                        assert_eq!(host.open.load(Ordering::SeqCst), 1, "still leased");
+                    }
+                    drop(lease);
+                    // Around the time the context lingers, a little on either side.
+                    std::thread::sleep(Duration::from_micros(100 + 37 * ((round + n) % 8)));
+                }
+            })
+            .expect("a thread")
+        })
+        .collect();
+    for session in sessions {
+        session.join().expect("a session");
+    }
+    assert!(eventually(|| !gpu.is_open()), "the last one goes");
+    assert_eq!(host.open.load(Ordering::SeqCst), 0);
+    let opened = host.opened.load(Ordering::SeqCst);
+    assert!(opened > 10, "the wait ran out between sessions: {opened}");
+}
+
+/// The owner's drop lets an idle context go at once, and one a session holds as its lease drops.
+#[test]
+fn a_context_goes_with_its_owner_or_with_the_last_lease_after_it() {
+    let host = Arc::new(Host::default());
+    let hour = Duration::from_secs(3600);
+    drop(on_demand(&host, hour, |_| {}));
+    assert_eq!(host.open.load(Ordering::SeqCst), 0, "idle");
+    let gpu = on_demand(&host, hour, |_| {});
+    let lease = gpu.lease();
+    drop(gpu);
+    assert!(lease.gpu().is_ok(), "held by a session");
+    drop(lease);
+    assert_eq!(host.open.load(Ordering::SeqCst), 0, "its last lease");
+}

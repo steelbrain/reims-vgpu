@@ -184,15 +184,40 @@ pub fn decode_capabilities(
     bit_depth: u32,
 ) -> Result<DecodeCapabilities, Error> {
     let on = &gpu.info().pci_bus_id;
-    let same = |(at, caps): &&(String, DecodeCapabilities)| {
-        at == on && (caps.codec, caps.chroma, caps.bit_depth) == (codec, chroma, bit_depth)
-    };
-    if let Some((_, caps)) = CAPABILITIES.lock().iter().find(same) {
-        return Ok(caps.clone());
+    if let Some(caps) = kept_capabilities(on, codec, chroma, bit_depth) {
+        return Ok(caps);
     }
     let caps = ask_capabilities(gpu, codec, chroma, bit_depth)?;
     CAPABILITIES.lock().push((on.clone(), caps.clone()));
     Ok(caps)
+}
+
+/// NVDEC's answer on `gpu`, asked now whatever is kept: what a test holds the kept answers to.
+#[cfg(any(test, feature = "testkit"))]
+pub fn decode_capabilities_now(
+    gpu: &Gpu,
+    codec: NvdecCodec,
+    chroma: ChromaFormat,
+    bit_depth: u32,
+) -> Result<DecodeCapabilities, Error> {
+    ask_capabilities(gpu, codec, chroma, bit_depth)
+}
+
+/// [`decode_capabilities`]' answer kept for the GPU at `address`, its
+/// [`crate::nvidia::DeviceInfo`]'s PCI bus ID, which needs no open GPU; `None`
+/// where NVDEC was not asked yet, or did not answer.
+pub fn kept_capabilities(
+    address: &str,
+    codec: NvdecCodec,
+    chroma: ChromaFormat,
+    bit_depth: u32,
+) -> Option<DecodeCapabilities> {
+    let kept = CAPABILITIES.lock();
+    (kept.iter())
+        .find(|(at, caps)| {
+            at == address && (caps.codec, caps.chroma, caps.bit_depth) == (codec, chroma, bit_depth)
+        })
+        .map(|(_, caps)| caps.clone())
 }
 
 /// NVDEC's answer on `gpu` for `codec` at `chroma` and `bit_depth`, asked

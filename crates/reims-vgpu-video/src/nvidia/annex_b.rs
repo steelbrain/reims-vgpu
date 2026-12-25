@@ -58,7 +58,6 @@ use crate::core::device_memory::DeviceMemory;
 use crate::core::runtime::Runtime;
 use crate::core::surfaces::crop_within;
 
-use crate::nvidia::cuda::Gpu;
 use crate::nvidia::decode::Failures;
 use crate::nvidia::error::Error;
 use crate::nvidia::external::ImportedBuffer;
@@ -70,6 +69,7 @@ use crate::nvidia::nvdec::decoder::{
 use crate::nvidia::nvdec::h264::NvdecH264;
 use crate::nvidia::nvdec::hevc::NvdecHevc;
 use crate::nvidia::nvdec::vp9::NvdecVp9;
+use crate::nvidia::on_demand::GpuSource;
 use crate::nvidia::wait::Deadline;
 
 /// A codec an [`AnnexBDecoder`] decodes.
@@ -127,29 +127,28 @@ impl AnnexBDecoder {
     /// the one being decoded before a decode finds no free surface.
     pub const SPARE_PICTURES: usize = SPARE_SURFACES;
 
-    /// A decoder of `codec` on `gpu`, with no parameter sets yet. The
+    /// A decoder of `codec` on `gpu`, with no parameter sets yet: a leased one
+    /// ([`crate::nvidia::Lease`]) is waited for at the first picture. The
     /// process's registrations of memory pictures are written into drop on
     /// a thread of `runtime`'s, and the crate's waits on the GPU run on its
     /// clock, unless the crate was handed a runtime before ([`crate::nvidia::use_runtime`],
     /// which the backend's opening calls, or a decoder made before).
-    pub fn new(gpu: &Arc<Gpu>, codec: AnnexBCodec, runtime: &Arc<dyn Runtime>) -> Self {
+    pub fn new(gpu: impl Into<GpuSource>, codec: AnnexBCodec, runtime: &Arc<dyn Runtime>) -> Self {
+        let gpu = gpu.into();
         crate::nvidia::wait::use_runtime(runtime);
         crate::nvidia::zero_copy::make_registrations(runtime);
         let codec = match codec {
-            AnnexBCodec::H264 => Codec::H264(H264Decoder::new(
-                NvdecH264::new(Arc::clone(gpu)),
-                NalFormat::AnnexB,
-            )),
-            AnnexBCodec::Hevc => Codec::Hevc(HevcDecoder::new(
-                NvdecHevc::new(Arc::clone(gpu)),
-                NalFormat::AnnexB,
-            )),
-            AnnexBCodec::Av1(limits) => Codec::Av1(Box::new(Av1Decoder::new(
-                NvdecAv1::new(Arc::clone(gpu)),
-                limits,
-            ))),
+            AnnexBCodec::H264 => {
+                Codec::H264(H264Decoder::new(NvdecH264::new(gpu), NalFormat::AnnexB))
+            }
+            AnnexBCodec::Hevc => {
+                Codec::Hevc(HevcDecoder::new(NvdecHevc::new(gpu), NalFormat::AnnexB))
+            }
+            AnnexBCodec::Av1(limits) => {
+                Codec::Av1(Box::new(Av1Decoder::new(NvdecAv1::new(gpu), limits)))
+            }
             AnnexBCodec::Vp9 => {
-                let decoder = Vp9Decoder::new(NvdecVp9::new(Arc::clone(gpu)));
+                let decoder = Vp9Decoder::new(NvdecVp9::new(gpu));
                 Codec::Vp9(Box::new(decoder))
             }
         };
