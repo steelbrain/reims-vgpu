@@ -186,7 +186,9 @@ inline uint32_t rwlnJoinStands(bool runs, uint32_t ended) { return runs ? kRwlnJ
 // The status of a join that failed, by the device's reason. It is 802.11's own, and macOS makes its
 // error of it: 15 is a wrong password, which it asks for again without trying a second time, 16 a
 // join out of time, and 1 any other failure, tried once more. It has none for a network that is not
-// found, which without an answer would run out of time.
+// found, which without an answer would run out of time. macOS 14 is told 16 of any other failure,
+// as 15 and 26 are (rwlnJoinFailure): of a 1, 14.8.9 makes -3906, the error at which 26.7.2's System
+// Settings asks for the password again.
 inline uint32_t rwlnJoinStatus(uint32_t reason)
 {
 	switch (reason) {
@@ -196,7 +198,7 @@ inline uint32_t rwlnJoinStatus(uint32_t reason)
 	case RWL_JOIN_FAILED_NOT_FOUND:
 		return 16;
 	default:
-		return 1;
+		return RWLN_MACOS < 14 ? 1 : 16;
 	}
 }
 

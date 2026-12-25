@@ -178,12 +178,14 @@ void a_join_that_runs_has_no_end_yet()
 }
 
 // macOS 13 and 11 make "incorrect password" of 15 alone, and give up at once; at 1 they try again.
+// macOS 14 makes -3906 of 1, which newer ones ask for the password at.
 void a_failed_join_says_how()
 {
 	check(rwlnJoinStatus(RWL_JOIN_FAILED_KEY) == 15, "a wrong password");
 	check(rwlnJoinStatus(RWL_JOIN_FAILED_TIMEOUT) == 16, "a join out of time");
 	check(rwlnJoinStatus(RWL_JOIN_FAILED_NOT_FOUND) == 16, "a network that is not there");
-	check(rwlnJoinStatus(RWL_JOIN_FAILED_SECURITY) == 1 && rwlnJoinStatus(~0u) == 1,
+	const uint32_t other = RWLN_MACOS < 14 ? 1 : 16;
+	check(rwlnJoinStatus(RWL_JOIN_FAILED_SECURITY) == other && rwlnJoinStatus(~0u) == other,
 	      "every other failure, and never a wrong password");
 }
 
