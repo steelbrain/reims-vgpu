@@ -101,15 +101,13 @@ rest, and what has been tried.
 A VM's microphone and speaker each follow your computer's default sound device, or you can set each
 one off (it stays silent) or pin it to a named device. `reims-ctl audio-devices` lists the host's
 microphones and speakers, and `reims-ctl set mac --audio-input NAME` or `--audio-output NAME` pins
-one (`off` and `default` are the other two choices); pinning a named device needs a Linux host.
-A pinned microphone records that one device, never another. While its device is unplugged it
-records silence, and after you plug it back in it can stay silent until the VM's next start. A pinned speaker whose device is away uses your computer's default instead, as your desktop
-does. (A reims-ctl older than this one reads a VM set up here but ignores an `off` microphone and
-records the default, so don't start the VM with an older reims-ctl if its microphone is to stay
-off.) One caveat, as with webcams: where you have two
-microphones of the same model, the host can swap their names when you unplug and replug one or
-restart the computer, so a pinned name may come to mean the other; set it again from `reims-ctl
-audio-devices` if that happens.
+one (`off` and `default` are the other two choices); pinning a named device needs a Linux host. A
+pinned microphone records that one device, never another. While its device is unplugged it records
+silence, and after you plug it back in it can stay silent until the VM's next start. A pinned
+speaker whose device is away uses your computer's default instead, as your desktop does. One caveat,
+as with webcams: where you have two microphones of the same model, the host can swap their names
+when you unplug and replug one or restart the computer, so a pinned name may come to mean the other;
+set it again from `reims-ctl audio-devices` if that happens.
 
 If you installed the services that share your computer's Bluetooth and Wi-Fi card with VMs, and they
 are from an earlier version than `reims-ctl`, the terminal interface asks as it opens whether to
