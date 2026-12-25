@@ -97,8 +97,10 @@ CORE_SRCS = src/RgfxObjectModel.cpp src/RgfxCaps.cpp src/RgfxRingWriter.cpp \
 VIDEO_SRCS = src/RgfxVideoDriver.cpp src/RgfxVideoH264.cpp src/RgfxVideoH265.cpp
 VIDEO_OBJ_ARCH = $(VIDEO_SRCS:src/%.cpp=$(BUILD)/obj/$(ARCH)/core/%.o)
 # The whole Metal shell (ObjC++): wrappers + the device. Goes in the bundle. Globbed
-# so each later slice's wrappers + category are picked up with no Makefile edit.
-SHELL_SRCS = $(wildcard src/*.mm)
+# so each later slice's wrappers + category are picked up with no Makefile edit, and
+# sorted, as make's wildcard lists a folder in no fixed order and the link keeps the order:
+# the same sources give the same bytes in every checkout.
+SHELL_SRCS = $(sort $(wildcard src/*.mm))
 
 # Objects are kept per-arch (so the x86_64 and native builds never clobber) and
 # split core/ (C++) vs shell/ (ObjC++) so each compile rule has a unique target
