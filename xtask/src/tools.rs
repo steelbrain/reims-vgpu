@@ -114,6 +114,96 @@ fn json_string(text: &str) -> Option<(String, &str)> {
     }
 }
 
+/// A JSON value, as `check --since` reads Cargo's metadata, where [`json_strings`] is not enough:
+/// which package a value is of counts there. Numbers, booleans and null are [`Json::Other`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Json {
+    Text(String),
+    List(Vec<Json>),
+    Map(Vec<(String, Json)>),
+    Other,
+}
+
+impl Json {
+    /// The value `text` is.
+    pub fn parse(text: &str) -> Option<Json> {
+        let (value, rest) = Json::value(text)?;
+        rest.trim().is_empty().then_some(value)
+    }
+
+    /// The value `text` starts with, and the text after it.
+    fn value(text: &str) -> Option<(Json, &str)> {
+        let text = text.trim_start();
+        match text.chars().next()? {
+            '"' => json_string(text).map(|(s, rest)| (Json::Text(s), rest)),
+            '[' => {
+                let mut list = Vec::new();
+                let rest = Json::items(&text[1..], ']', |text| {
+                    let (value, rest) = Json::value(text)?;
+                    list.push(value);
+                    Some(rest)
+                })?;
+                Some((Json::List(list), rest))
+            }
+            '{' => {
+                let mut map = Vec::new();
+                let rest = Json::items(&text[1..], '}', |text| {
+                    let (key, rest) = json_string(text)?;
+                    let (value, rest) = Json::value(rest.trim_start().strip_prefix(':')?)?;
+                    map.push((key, value));
+                    Some(rest)
+                })?;
+                Some((Json::Map(map), rest))
+            }
+            _ => {
+                let end = text.find([',', ']', '}']).unwrap_or(text.len());
+                let word = text[..end].trim_end();
+                let known =
+                    matches!(word, "null" | "true" | "false") || word.parse::<f64>().is_ok();
+                known.then_some((Json::Other, &text[end..]))
+            }
+        }
+    }
+
+    /// Hands `item` the text at each item up to `end`, for the text after it; the text after `end`.
+    fn items(text: &str, end: char, mut item: impl FnMut(&str) -> Option<&str>) -> Option<&str> {
+        let mut rest = text.trim_start();
+        if let Some(rest) = rest.strip_prefix(end) {
+            return Some(rest);
+        }
+        loop {
+            rest = item(rest)?.trim_start();
+            if let Some(rest) = rest.strip_prefix(end) {
+                return Some(rest);
+            }
+            rest = rest.strip_prefix(',')?.trim_start();
+        }
+    }
+
+    /// The value of `key` in a map.
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Map(map) => map.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Json::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// A list's items: none for anything else.
+    pub fn list(&self) -> &[Json] {
+        match self {
+            Json::List(list) => list,
+            _ => &[],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +236,23 @@ mod tests {
             ["/t/build/a/1/out/a-1", "/t/d\u{e9}ps/c-2\n"]
         );
         assert!(json_strings(json, "binary-id").is_empty());
+    }
+
+    /// Values nest, a value cut short or followed by more is refused, and a key is looked up in
+    /// its own map alone.
+    #[test]
+    fn json_reads_a_document() {
+        let json = r#" {"a": [1, {"b": "x\"}", "c": null}, []], "d": {}, "e": -1.5e3} "#;
+        let read = Json::parse(json).unwrap();
+        let a = read.get("a").unwrap().list();
+        assert_eq!(a.len(), 3);
+        assert_eq!(a[1].get("b").and_then(Json::text), Some("x\"}"));
+        assert_eq!(a[1].get("c"), Some(&Json::Other));
+        assert_eq!(read.get("b"), None);
+        assert_eq!(read.get("d"), Some(&Json::Map(Vec::new())));
+        for broken in ["", "[1", "[1 2]", "{\"a\"}", "{\"a\":1,}", "[] []", "nul"] {
+            assert_eq!(Json::parse(broken), None, "{broken}");
+        }
     }
 
     #[test]

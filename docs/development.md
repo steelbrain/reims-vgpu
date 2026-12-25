@@ -666,7 +666,7 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 | `header [--check]` | `include/reims_vgpu.h` from cbindgen; `--check` fails when the committed header drifts from cbindgen's output |
 | `dist` | the library as a plain library, below |
 | `metallibs` | the Vulkan platform's metallibs and their record, `metallibs.toml`, compiled on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which every build takes them from, but a Mac's where a shader's source changed since |
-| `check` | the paths', the testkit's and README.md's checks, `header --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--lints` runs every step but the tests, and `--tests` the tests alone |
+| `check` | the paths', the testkit's and README.md's checks, `header --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--lints` runs every step but the tests, and `--tests` the tests alone; `--since REV` lints and tests only the crates a change reaches (below) |
 
 `cargo xtask check` tests with the testkit features, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
 and on the Mac and on Linux the Windows target, `x86_64-pc-windows-gnullvm`; it adds both to the
@@ -674,6 +674,17 @@ toolchain itself (`rustup target add`), as `rust-toolchain.toml` lists none, so 
 source downloads its own host's standard library alone. Its cargo steps run in the environment it was started in,
 incremental as cargo's dev and test profiles are, so a check run again after a fix rebuilds what
 the fix changed.
+
+`cargo xtask check --since REV` is the check while a change is being made; the whole one runs once,
+on the batch that lands. It takes the files changed since the branch left REV, uncommitted and new
+ones among them, and runs clippy (for this host, Linux and Windows, as the whole check does) and the
+tests for the crates they are in, the crates that depend on those, and the crates that read them:
+sources name files of other crates and of `guest/`, `tests/` and `docs/`, and
+`xtask/src/since.rs` finds the names. It prints each crate with the reason. A change to a
+`Cargo.toml`, `Cargo.lock`, `.config`, `.cargo` or the toolchain, or to a file no rule there knows,
+takes the whole workspace. The other lints read the whole tree every time. It runs none of `make
+check-ctl`, and says where a change reaches it. This check and the whole one take each other's
+builds.
 
 #### Building through kache
 

@@ -939,6 +939,9 @@ testkits, which the crates' dev-dependencies turn on. On a Mac the check also ru
 and on Linux it runs clippy for `x86_64-pc-windows-gnullvm` too, the Windows the library ships for,
 which type-checks every Windows file the same way.
 
+With `--since REV`, clippy and the tests take only the crates the changes since REV reach
+([development.md](development.md), "Build and test"), and the rest runs as it does without.
+
 ### 13.2 The testkit
 
 `core::testkit`, under `cfg(any(test, feature = "testkit"))`:

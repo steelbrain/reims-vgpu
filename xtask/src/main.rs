@@ -9,6 +9,7 @@ mod handovers;
 mod header;
 mod lint;
 mod metallibs;
+mod since;
 mod tools;
 mod util;
 
@@ -50,7 +51,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "the paths a Windows checkout refuses, core's testkit turned on by dev-dependencies alone, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy and cargo nextest; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
+        about: "the paths a Windows checkout refuses, core's testkit turned on by dev-dependencies alone, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy and cargo nextest; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone; --since REV lints and tests only the crates the changes since REV reach, and says which and why",
         run: cmd_check,
     },
 ];
@@ -152,7 +153,7 @@ fn cargo(args: &[&str]) -> Res<bool> {
 }
 
 /// [`cargo`], with `env` added to Cargo's environment.
-fn cargo_with(args: &[&str], env: &[(&str, &std::path::Path)]) -> Res<bool> {
+fn cargo_with(args: &[&str], env: &[(&str, &Path)]) -> Res<bool> {
     let shown: String = env
         .iter()
         .map(|(k, v)| format!("{k}={} ", v.display()))
@@ -171,8 +172,8 @@ fn cargo_with(args: &[&str], env: &[(&str, &std::path::Path)]) -> Res<bool> {
 /// Clippy over every crate and target kind for `target`, another OS than the host's: every file of
 /// that OS, type-checked with no host of it, as build scripts run here and nothing links. Adds the
 /// target to the toolchain first, which lists none (rust-toolchain.toml); rustup downloads one it
-/// has not once. `env` is added to Cargo's environment.
-fn cross_clippy(target: &str, env: &[(&str, &std::path::Path)]) -> Res<bool> {
+/// has not once. `packages` are [`Packages::args`]'. `env` is added to Cargo's environment.
+fn cross_clippy(target: &str, packages: &[&str], env: &[(&str, &Path)]) -> Res<bool> {
     println!("$ rustup target add {target}");
     let status = std::process::Command::new("rustup")
         .args(["target", "add", target])
@@ -182,21 +183,21 @@ fn cross_clippy(target: &str, env: &[(&str, &std::path::Path)]) -> Res<bool> {
         // A toolchain from elsewhere than rustup may have the target: clippy says where not.
         println!("check: rustup did not add {target}: {status:?}");
     }
-    cargo_with(
-        &[
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--target",
-            target,
-            "--features",
-            CROSS_CHECK_FEATURES,
-            "--",
-            "-D",
-            "warnings",
-        ],
-        env,
-    )
+    let mut args = [
+        &["clippy"],
+        packages,
+        &["--all-targets", "--target", target],
+    ]
+    .concat();
+    // Cargo refuses a feature of a package it isn't told to take.
+    if packages
+        .iter()
+        .any(|p| ["--workspace", since::WINDOW].contains(p))
+    {
+        args.extend(["--features", CROSS_CHECK_FEATURES]);
+    }
+    args.extend(["--", "-D", "warnings"]);
+    cargo_with(&args, env)
 }
 
 /// Runs `make` with `args` from the repository's root: one of the check's steps that are not
@@ -276,16 +277,9 @@ fn symlink(_to: &Path, _at: &Path) -> std::io::Result<()> {
 /// `build/<crate>/<hash>/out` under it. So the paths are nextest's, from `cargo nextest list`
 /// with the run's arguments, which builds the binaries the run then takes. A file Homebrew lacks
 /// is named and not linked, as `vulkan-links` does. False where the list fails or names no binary.
-fn link_mac_test_libs() -> Res<bool> {
-    let args = [
-        "nextest",
-        "list",
-        "--workspace",
-        "--list-type",
-        "binaries-only",
-        "--message-format",
-        "json",
-    ];
+fn link_mac_test_libs(packages: &Packages) -> Res<bool> {
+    let more = ["--list-type", "binaries-only", "--message-format", "json"];
+    let args = [&["nextest", "list"], &packages.args()[..], &more].concat();
     println!("$ cargo {}", args.join(" "));
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = std::process::Command::new(cargo)
@@ -355,9 +349,49 @@ fn check_halves(args: &[String]) -> Res<(bool, bool)> {
     }
 }
 
+/// The packages a cargo step of the check takes: all of the workspace's, or those named.
+enum Packages {
+    Workspace,
+    Named(Vec<String>),
+}
+
+impl Packages {
+    /// Cargo's arguments for them.
+    fn args(&self) -> Vec<&str> {
+        match self {
+            Packages::Workspace => vec!["--workspace"],
+            Packages::Named(names) => names.iter().flat_map(|n| ["-p", n]).collect(),
+        }
+    }
+}
+
+/// The REV of `--since REV`, none without the flag.
+fn since_rev(args: &[String]) -> Res<Option<&str>> {
+    let Some(at) = args.iter().position(|a| a == "--since") else {
+        return Ok(None);
+    };
+    match args.get(at + 1).filter(|rev| !rev.starts_with('-')) {
+        Some(rev) => Ok(Some(rev)),
+        None => Err("--since takes a revision: --since development".to_owned()),
+    }
+}
+
 fn cmd_check(args: &[String]) -> Res<bool> {
     let mut ok = true;
     let (lints, tests) = check_halves(args)?;
+    let since = since_rev(args)?.map(since::selection).transpose()?;
+    let (linted, cross, tested, filter) = match &since {
+        Some(sel) if sel.whole.is_none() => {
+            let (tested, filter) = sel.tests();
+            let linted = Packages::Named(sel.linted());
+            let cross = Packages::Named(sel.cross_linted());
+            (linted, cross, Packages::Named(tested), filter)
+        }
+        _ => {
+            use Packages::Workspace;
+            (Workspace, Workspace, Workspace, None)
+        }
+    };
     if lints {
         // First, as the cheapest: a path Windows refuses stops every checkout there.
         ok &= check_paths()?;
@@ -371,28 +405,36 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         ok &= make(&["-C", "firmware", "prebuilt-check"])?;
         ok &= make(&["-C", "guest", "prebuilt-check"])?;
         ok &= cargo(&["fmt", "--all", "--check"])?;
-        let clippy = |more: &[&str]| {
-            let mut args = vec!["clippy", "--workspace", "--all-targets"];
-            args.extend_from_slice(more);
-            args.extend(["--", "-D", "warnings"]);
-            cargo(&args)
-        };
-        ok &= clippy(&["--all-features"])?;
-        if cfg!(target_os = "macos") {
-            let jemalloc = empty_archive()?;
-            ok &= cross_clippy(LINUX_TARGET, &[(LINUX_JEMALLOC_OVERRIDE, &jemalloc)])?;
-        }
-        if !cfg!(target_os = "windows") {
-            // Nothing else here builds for Windows, which links no jemalloc.
-            ok &= cross_clippy(WINDOWS_TARGET, &[])?;
+        let packages = linted.args();
+        // With none named, clippy would take them all.
+        if !packages.is_empty() {
+            let cross = cross.args();
+            let more = ["--all-targets", "--all-features", "--", "-D", "warnings"];
+            ok &= cargo(&[&["clippy"], &packages[..], &more].concat())?;
+            if cfg!(target_os = "macos") {
+                let jemalloc = empty_archive()?;
+                let env = [(LINUX_JEMALLOC_OVERRIDE, jemalloc.as_path())];
+                ok &= cross_clippy(LINUX_TARGET, &cross, &env)?;
+            }
+            if !cfg!(target_os = "windows") {
+                // Nothing else here builds for Windows, which links no jemalloc.
+                ok &= cross_clippy(WINDOWS_TARGET, &cross, &[])?;
+            }
         }
     }
     if tests {
         if cfg!(target_os = "macos") {
-            ok &= link_mac_test_libs()?;
+            ok &= link_mac_test_libs(&tested)?;
         }
         // The crates' dev-dependencies turn the testkits on.
-        ok &= cargo(&["nextest", "run", "--workspace", "--no-fail-fast"])?;
+        let mut args = [&["nextest", "run"], &tested.args()[..], &["--no-fail-fast"]].concat();
+        if let Some(filter) = &filter {
+            args.extend(["-E", filter]);
+        }
+        ok &= cargo(&args)?;
+    }
+    if let Some(why) = since.as_ref().and_then(|s| s.ctl.as_ref()) {
+        println!("check: this change reaches `make check-ctl` too, not run here: {why}");
     }
     println!("check: {}", if ok { "ok" } else { "FAILED" });
     Ok(ok)
@@ -413,6 +455,23 @@ mod tests {
         assert_eq!(halves(&["--lints"]), Ok((true, false)));
         assert_eq!(halves(&["--tests"]), Ok((false, true)));
         assert!(halves(&["--lints", "--tests"]).is_err());
+    }
+
+    /// `--since` takes the word after it, and is refused without one rather than checking
+    /// everything or nothing.
+    #[test]
+    fn since_takes_a_revision() {
+        let rev = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|a| (*a).to_owned()).collect();
+            since_rev(&args).map(|rev| rev.map(str::to_owned))
+        };
+        assert_eq!(rev(&["--lints"]), Ok(None));
+        assert_eq!(
+            rev(&["--since", "HEAD~1", "--lints"]),
+            Ok(Some("HEAD~1".to_owned()))
+        );
+        assert!(rev(&["--since"]).is_err());
+        assert!(rev(&["--since", "--lints"]).is_err());
     }
 
     /// Text is checked out with LF line ends whatever core.autocrlf says (5fdd3c05f): Git for
