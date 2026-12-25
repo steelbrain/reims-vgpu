@@ -38,8 +38,8 @@ encoders on any GPU, whatever `vaon12` encodes (`open_on_rt` in
 `crates/reims-vgpu/src/graphics/vaapi.rs` opens with `encodes: false`): rt imports no shared
 Direct3D 12 texture, which an encoder's input would be written through. Beside its decoders the
 arm encodes H.264 on the encoder the GPU's driver gives Windows through Media Foundation
-(`graphics/media_foundation.rs`, "H.264 through Media Foundation" below), for low-latency
-sessions alone, where that encoder does what they ask.
+(`graphics/media_foundation.rs`, "H.264 through Media Foundation" below), where that encoder does
+what a guest's sessions ask.
 
 On a Mac host the device's video is VideoToolbox's arm (`graphics/videotoolbox.rs`), and it is
 an arm64 guest's alone, as no x86-64 guest runs on a Mac host: it serves the guest's paravirtual
