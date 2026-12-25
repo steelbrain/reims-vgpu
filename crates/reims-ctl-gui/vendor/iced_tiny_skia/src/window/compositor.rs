@@ -186,6 +186,26 @@ pub fn present(
         })
         .unwrap_or_else(|| vec![Rectangle::with_size(viewport.logical_size())]);
 
+    // reims-vgpu: Where the window draws in another buffer than the one that it
+    // shows, as on Wayland, the system keeps that one whole, and is told what
+    // changed since. A window that is copied to can have lost what it showed.
+    let window = Rectangle::with_size(viewport.logical_size());
+    let changes = (buffer.age() > 1).then(|| {
+        surface
+            .layer_stack
+            .front()
+            .filter(|_| surface.background_color == background_color)
+            .map(|last_layers| {
+                damage::diff(
+                    last_layers,
+                    renderer.layers(),
+                    |layer| vec![layer.bounds],
+                    Layer::damage,
+                )
+            })
+            .map_or_else(|| vec![window], |changes| regions(changes, window))
+    });
+
     if damage.is_empty() {
         if let Some(last_layers) = last_layers {
             surface.layer_stack.push_front(last_layers.clone());
@@ -195,8 +215,7 @@ pub fn present(
         surface.background_color = background_color;
 
         // reims-vgpu: `regions` in place of iced's `damage::group`.
-        let damage =
-            regions(damage, Rectangle::with_size(viewport.logical_size()));
+        let damage = regions(damage, window);
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
@@ -215,7 +234,38 @@ pub fn present(
     }
 
     on_pre_present();
-    buffer.present().map_err(|_| compositor::SurfaceError::Lost)
+
+    match changes {
+        Some(changes) => {
+            let changes: Vec<_> = changes
+                .into_iter()
+                .filter_map(|region| {
+                    pixels(region * viewport.scale_factor(), physical_size)
+                })
+                .collect();
+
+            buffer.present_with_damage(&changes)
+        }
+        None => buffer.present(),
+    }
+    .map_err(|_| compositor::SurfaceError::Lost)
+}
+
+/// reims-vgpu: The pixels of a window of `size` that `region` touches.
+fn pixels(region: Rectangle, size: Size<u32>) -> Option<softbuffer::Rect> {
+    let (x, y) = (region.x.max(0.0) as u32, region.y.max(0.0) as u32);
+    let end = |at: f32, most: u32| (at.ceil() as u32).min(most);
+
+    Some(softbuffer::Rect {
+        x,
+        y,
+        width: NonZeroU32::new(
+            end(region.x + region.width, size.width).checked_sub(x)?,
+        )?,
+        height: NonZeroU32::new(
+            end(region.y + region.height, size.height).checked_sub(y)?,
+        )?,
+    })
 }
 
 /// reims-vgpu: The regions of `window` to draw for `damage`, joined wherever
