@@ -1587,14 +1587,11 @@ impl RtObj<RtCommandBuffer> {
             let flights = Arc::clone(&self.failure.loss.flights);
             // Listed as owed from here where it writes the pages, so what completes behind it on
             // the GPU finds it whichever of their handlers rt begins first (`super::owed_merges`).
-            let mut end = None;
+            let mut listed = None;
             if let Some(merge) = super::copied::merging(&copies, flights, self.resets) {
                 if merges {
-                    let owing = self
-                        .device
-                        .owed_merges()
-                        .owe(self.device.rt(), Box::new(merge));
-                    end = Some(Arc::clone(owing.merge()));
+                    let owing = self.device.owed_merges().owe(&self.rt, Box::new(merge));
+                    listed = Some(Arc::clone(owing.merge()));
                     seen.insert(
                         0,
                         Box::new(move |_made: &rt::CommandBuffer| owing.merge().run()),
@@ -1647,11 +1644,6 @@ impl RtObj<RtCommandBuffer> {
                     settles,
                     Arc::clone(self.device.owed_merges()),
                 ))?;
-                // Beside the guest's last signals, in one submission, before what may begin a new
-                // one (`super::owed_merges`).
-                if let Some(end) = &end {
-                    end.signal(&self.rt)?;
-                }
                 super::copied::declare(&self.rt, &escaped, writes_unbound)?;
                 super::copied::copy_in(&copies);
                 if let Err(error) = self.kept.takes().take(&self.device) {
@@ -1706,6 +1698,10 @@ impl RtObj<RtCommandBuffer> {
             match committed() {
                 Ok(()) => {}
                 Err(error) => {
+                    // Its handlers, which rt drops unrun with it, hold the list's entry of it.
+                    if let Some(listed) = &listed {
+                        self.device.owed_merges().withdraw(listed);
+                    }
                     // rt's ranges are named still, for its next commit that names each buffer.
                     taken.give_back();
                     let raise = rt_raise(sel, &error);
