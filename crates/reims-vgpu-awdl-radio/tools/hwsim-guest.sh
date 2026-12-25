@@ -150,7 +150,8 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
     local what=$1 t u v a b g k s; shift; rm -f up.txt; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; v=$(cat up.txt 2> /dev/null || echo "$t"); is "$what: the computer joins its network" on "$W0"; u=$(ms); sleep 0.5
     a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
     is "$what: the link left for the join" [ -n "$g" ]; is "$what: $s time(s)" [ "$s" -ge 1 -a "$s" -le "${TIMES:-1}" ]
-    if [ -n "$(first 'scan started' "$v")" ]; then is "$what: before the join's first step" [ "${g:-9999999999999}" -le "${a:-0}" ]; else k=$((${g:-9999999999999} - ${a:-0})); is "$what: no search tells of it, so the link was beside the join for $k ms" [ "$k" -le 250 ]; fi
+    b=$(first 'scan started' "$v"); k=$((${g:-9999999999999} - ${a:-0})) # a search right before the first step comes too late: to take the interfaces off takes 20 to 50 ms
+    if [ -n "$b" ] && [ $((${a:-0} - b)) -ge 100 ]; then is "$what: before the join's first step" [ "$k" -le 0 ]; else is "$what: no search tells of it in time, so the link was beside the join for $k ms" [ "$k" -le 250 ]; fi
     [ -z "${OFF:-}" ] || { sleep 12; is "$what: the VM hasn't it beside the connection, which stays" eval '! has && on "$W0"'; return; }
     for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -n 's/^TRY on \([0-9]*\) .*/\1/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
     n=$(offs); sleep 4; is "$what: and both stay" eval 'has && on "$W0" && [ "$(offs)" = "$n" ]'
