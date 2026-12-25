@@ -71,11 +71,16 @@ pub fn sign(body: &[u8]) -> Option<(u32, u32, Sign)> {
     ))
 }
 
+/// When a sign came, and until when it holds.
+type Holds = Option<(u64, u64)>;
+
 /// The joins of one card's host.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Joins {
-    /// The last sign that counted, when it came, and until when it holds.
-    last: Option<(Sign, u64, u64)>,
+    /// The last of each sign that counted: a connection's end, a search and a step.
+    ended: Holds,
+    searches: Holds,
+    steps: Holds,
     /// Whether nothing came of a search by name since the host last joined or lost a network.
     idle: bool,
 }
@@ -83,31 +88,37 @@ pub struct Joins {
 impl Joins {
     /// Takes in a sign that came at `now`, where the host's connection `stands` or not.
     pub fn heard(&mut self, sign: Sign, stands: bool, now: u64) {
-        let until = |lasts: u64| now.saturating_add(lasts);
-        match (sign, self.last) {
-            (Sign::Ended, _) => (self.last, self.idle) = (Some((sign, now, until(ENDED))), false),
-            (Sign::Steps, _) => (self.last, self.idle) = (Some((sign, now, until(STEP))), false),
-            (Sign::Searches, None) if !stands && !self.idle => {
-                self.last = Some((sign, now, until(SEARCH)));
+        let holds = |lasts: u64| Some((now, now.saturating_add(lasts)));
+        match sign {
+            Sign::Ended => (self.ended, self.idle) = (holds(ENDED), false),
+            Sign::Steps => {
+                *self = Joins {
+                    steps: holds(STEP),
+                    ..Joins::default()
+                }
             }
-            (Sign::Searched, Some((Sign::Searches, since, _))) => {
-                self.last = Some((Sign::Searches, since, until(SEARCHED)));
-            }
-            _ => {}
+            Sign::Searches if !stands && !self.idle => self.searches = holds(SEARCH),
+            Sign::Searched if self.searches.is_some() => self.searches = holds(SEARCHED),
+            Sign::Searches | Sign::Searched => {}
         }
     }
 
     /// Whether the host joins a network at `now`, or is about to, where its connection `stands` or not.
     pub fn go_on(&mut self, stands: bool, now: u64) -> bool {
-        let Some((sign, since, until)) = self.last else {
+        let all = [self.ended, self.searches, self.steps];
+        let Some(last) = all.iter().flatten().map(|(since, _)| *since).max() else {
             return false;
         };
-        let stands = stands && now.saturating_sub(since) >= SETTLES;
-        if stands || now >= until {
-            self.idle = !stands && sign == Sign::Searches;
-            self.last = None;
+        if stands && now.saturating_sub(last) >= SETTLES {
+            *self = Joins::default();
+            return false;
         }
-        self.last.is_some()
+        let over = |of: Holds| of.is_some_and(|(_, until)| now >= until);
+        self.idle |= over(self.searches);
+        for of in [&mut self.ended, &mut self.searches, &mut self.steps] {
+            *of = of.filter(|_| !over(*of));
+        }
+        [self.ended, self.searches, self.steps] != [None; 3]
     }
 }
 
@@ -174,6 +185,21 @@ mod tests {
             joins.heard(sign, false, 50 * S);
             assert!(!joins.go_on(false, (50 + lasts) * S), "{sign:?}");
         }
+    }
+
+    #[test]
+    fn a_long_search_after_a_lost_connection_is_waited_for() {
+        let mut joins = Joins::default();
+        joins.heard(Sign::Ended, false, S);
+        joins.heard(Sign::Searches, false, 2 * S);
+        assert!(joins.go_on(false, 25 * S));
+        joins.heard(Sign::Searched, false, 26 * S);
+        assert!(joins.go_on(false, 28 * S - 1) && !joins.go_on(false, 28 * S));
+        // A short one that found nothing leaves the time that the end gave.
+        joins.heard(Sign::Ended, false, 100 * S);
+        joins.heard(Sign::Searches, false, 101 * S);
+        joins.heard(Sign::Searched, false, 102 * S);
+        assert!(joins.go_on(false, 115 * S - 1) && !joins.go_on(false, 115 * S));
     }
 
     #[test]
