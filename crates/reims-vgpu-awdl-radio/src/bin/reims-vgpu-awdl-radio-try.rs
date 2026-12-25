@@ -274,6 +274,25 @@ mod moves {
         came
     }
 
+    /// The node's group owner on the card numbered `other`, on channel 6. A card that has a network
+    /// too may not take it at once.
+    fn its_owner(wifi: &mut Wifi, other: u32) -> u32 {
+        for _ in 0..10 {
+            match wifi.group_owner(other, TWO, 6, 2437) {
+                Ok(owner) => return owner,
+                Err(e) => println!("TRY the node's card takes no group owner: {e}"),
+            }
+            let there = wifi.interfaces().unwrap();
+            println!("TRY its interfaces: {there:?}");
+            let [name, _] = names(other);
+            for left in there.iter().filter(|i| i.name == name) {
+                println!("TRY deleted: {:?}", wifi.delete(left.index.unwrap()));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        panic!("the node has no radio");
+    }
+
     pub fn run(socket: &str, card: u32, other: u32, home: Option<u8>) -> u32 {
         let presence = presence(home);
         let to = home.unwrap_or(149);
@@ -286,7 +305,7 @@ mod moves {
             &format!("it starts on channel 6: {joined:?}"),
         );
         let mut wifi = Wifi::new().unwrap();
-        let owner = wifi.group_owner(other, TWO, 6, 2437).unwrap();
+        let owner = its_owner(&mut wifi, other);
         let listener = wifi.listener(other, TWO).unwrap();
         let packets = Packets::new().unwrap();
         packets.bind(listener).unwrap();
