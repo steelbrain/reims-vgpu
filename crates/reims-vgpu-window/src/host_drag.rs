@@ -3,22 +3,26 @@
 //! A host drag over a guest window is a conversation, not one event at its end: the window tells the
 //! host when files enter it, where each move is, when they leave and where they drop. The events go
 //! over the loopback endpoint `REIMS_VGPU_WINDOW_HOST_DRAG_URL`, each a tiny JSON object. One worker
-//! thread sends them in order, and the window's thread waits for none of them: a host drag's source
-//! is told of a copy as the files drop ([`offered`]), before the launcher has the drop. What the
-//! launcher answers decides two things alone. An enter it refuses, or that reaches no launcher, ends
-//! its part in that drag: the window offers the drag nothing from then on, so that the person sees
-//! the files refused. A drop's answer names the effect, `copy`, `move`, `link` or `none`: where it
-//! names none or fails, the log says so. The person saw the files taken and they do not arrive: the
-//! launcher, which alone knows, tells them.
+//! thread sends them in order. An enter, a leave or a drop always waits its turn, so that every drag
+//! the launcher hears of ends for it; a move that waits gives way to the next one.
+//!
+//! The window's thread waits for none of them: a host drag's source is told of a copy as the files
+//! drop ([`offered`]), before the launcher has the drop. What the launcher answers decides two
+//! things alone. An enter it refuses, or that reaches no launcher, ends its part in that drag: the
+//! window offers the drag nothing from then on, so that the person sees the files refused. A drop's
+//! answer names the effect, `copy`, `move`, `link` or `none`: where it names none or fails, the log
+//! says so. The person saw the files taken and they do not arrive: the launcher, which alone knows,
+//! tells them.
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::OnceLock;
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
+use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 use reims_vgpu_vulkan::core::work::spawn_named;
 use reims_vgpu_vulkan::os::{OsClock, OsThreads};
 
@@ -242,21 +246,49 @@ struct Post {
     event: HostDragEvent,
 }
 
+/// The events that wait for the worker, which takes them from the front.
+#[derive(Default)]
+struct Queue(VecDeque<Post>);
+
+impl Queue {
+    /// `post` waits after the others, or in the place of the last where both are moves of one drag:
+    /// a launcher slower than the pointer hears where it is, not where it was.
+    fn add(&mut self, post: Post) {
+        let mover =
+            |post: &Post| (post.event.phase == DragPhase::Over).then_some(post.event.session);
+        match self.0.back_mut() {
+            Some(last) if mover(last).is_some() && mover(last) == mover(&post) => *last = post,
+            _ => self.0.push_back(post),
+        }
+    }
+}
+
 /// Has the worker post `event` to `url` with `token`, after those posted before it, without waiting:
 /// the window's thread, which OLE calls, neither connects nor writes.
 pub(crate) fn post(url: HostDragUrl, token: Option<HostDragToken>, event: HostDragEvent) {
-    static WORKER: OnceLock<SyncSender<Post>> = OnceLock::new();
-    let sender = WORKER.get_or_init(|| {
-        let (sender, posts) = sync_channel::<Post>(128);
+    static WORKER: Once = Once::new();
+    static WAITING: Mutex<Queue> = Mutex::new(Queue(VecDeque::new()));
+    static ADDED: Condvar = Condvar::new();
+    WORKER.call_once(|| {
         spawn_named(
             &OsThreads::new(),
             "reims-vgpu.host-drag",
             STACK,
-            move || posts.iter().for_each(|post| hand_over(&post)),
+            move || {
+                loop {
+                    let mut waiting = WAITING.lock();
+                    let Some(post) = waiting.0.pop_front() else {
+                        ADDED.wait(&mut waiting);
+                        continue;
+                    };
+                    drop(waiting);
+                    hand_over(&post);
+                }
+            },
         );
-        sender
     });
-    let _ = sender.try_send(Post { url, token, event });
+    WAITING.lock().add(Post { url, token, event });
+    ADDED.notify_one();
 }
 
 /// Sends `post`, unless the launcher refused its drag's enter, and logs what went wrong, with no
@@ -617,6 +649,43 @@ mod tests {
         let drop = answer(&listener, "HTTP/1.1 200 OK\r\n\r\n{\"effect\":\"copy\"}");
         assert!(drop.contains("\"phase\":\"drop\""), "{drop}");
         assert!(offered(1001, true));
+    }
+
+    /// Every enter, leave and drop waits its turn however many do, and of the moves that wait
+    /// together the newest alone
+    #[test]
+    fn a_waiting_move_gives_way_and_no_other_event_does() {
+        let (_, url) = endpoint();
+        let mut queue = Queue::default();
+        let mut add = |session, phase, norm_x| {
+            let (url, token) = (url.clone(), None);
+            let event = HostDragEvent {
+                norm_x,
+                ..moment(session, phase)
+            };
+            queue.add(Post { url, token, event });
+        };
+        let mut want = Vec::new();
+        for session in 1..=500 {
+            let end = if session % 2 == 0 {
+                DragPhase::Drop
+            } else {
+                DragPhase::Leave
+            };
+            add(session, DragPhase::Enter, 0.0);
+            for step in 1..=3 {
+                add(session, DragPhase::Over, f64::from(step));
+            }
+            add(session, end, 4.0);
+            want.extend([
+                (session, DragPhase::Enter, 0.0),
+                (session, DragPhase::Over, 3.0),
+                (session, end, 4.0),
+            ]);
+        }
+        let kept = queue.0.iter().map(|post| &post.event);
+        let kept: Vec<_> = kept.map(|e| (e.session, e.phase, e.norm_x)).collect();
+        assert_eq!(kept, want);
     }
 
     /// A drag is offered a copy over the image alone, and nothing once the launcher refused its

@@ -8,8 +8,13 @@
 //! OLE calls the target on the window's thread, and the drag's source waits for each answer, so none
 //! waits for the launcher: a drop is answered as the copy that was offered. The answer is never a
 //! move, whatever the launcher makes of the files: a source told of one may delete them.
+//!
+//! Every drag the launcher is told of ends for it, with a leave or a drop: where the window goes
+//! with a drag over it, which OLE may not tell a revoked target, the window says the leave ([`remove`]).
 
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
+use std::sync::Arc;
 
 use reims_vgpu_vulkan::core::sync::Mutex;
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
@@ -32,10 +37,18 @@ use crate::host_drag::{
 /// The most files one drag may carry (the same cap as the live drag protocol).
 const PATHS_MAX: usize = 64;
 
+thread_local! {
+    /// The windows' registered targets, on the UI thread.
+    static TARGETS: RefCell<Vec<Arc<Target>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The drop target OLE holds of a window.
+#[implement(IDropTarget)]
+struct WindowDropTarget(Arc<Target>);
+
 /// One registered target: the window it belongs to, the endpoint its events go to and the active
 /// drag's session number.
-#[implement(IDropTarget)]
-struct WindowDropTarget {
+struct Target {
     /// The shell window's id, which maps OLE points to the guest image.
     window_id: u64,
     /// The window handle, for client coordinates.
@@ -48,7 +61,7 @@ struct WindowDropTarget {
     sessions: Mutex<DropSessions>,
 }
 
-impl WindowDropTarget {
+impl Target {
     /// The files of `data` as host paths, or `None` where it carries none or too many.
     ///
     /// # Safety
@@ -123,6 +136,14 @@ impl WindowDropTarget {
             },
         );
     }
+
+    /// The drag over the window, if one is, leaves it.
+    fn leave(&self) {
+        let left = self.sessions.lock().leave();
+        if let Some(session) = left {
+            self.report(session, DragPhase::Leave, (0, 0.0, 0.0, false), Vec::new());
+        }
+    }
 }
 
 impl IDropTarget_Impl for WindowDropTarget_Impl {
@@ -135,19 +156,21 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
     ) -> Result<()> {
         let data = pdataobj.ok()?;
         // SAFETY: OLE supplies a live data object for this call.
-        let Some(paths) = (unsafe { WindowDropTarget::paths_of(data) }) else {
+        let Some(paths) = (unsafe { Target::paths_of(data) }) else {
+            self.0.leave();
             // SAFETY: OLE passes a valid out pointer.
             unsafe { *pdweffect = DROPEFFECT_NONE };
             return Ok(());
         };
-        let (session, replaced) = self.sessions.lock().enter();
+        let (session, replaced) = self.0.sessions.lock().enter();
         if let Some(old) = replaced {
-            self.report(old, DragPhase::Leave, (0, 0.0, 0.0, false), Vec::new());
+            self.0
+                .report(old, DragPhase::Leave, (0, 0.0, 0.0, false), Vec::new());
         }
-        let place = self.point(pt);
+        let place = self.0.point(pt);
         // SAFETY: OLE passes a valid pointer to the effects the source allows.
         unsafe { answer(pdweffect, offered(session, place.3)) };
-        self.report(session, DragPhase::Enter, place, paths);
+        self.0.report(session, DragPhase::Enter, place, paths);
         Ok(())
     }
 
@@ -157,22 +180,20 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let Some(session) = self.sessions.lock().current() else {
+        let Some(session) = self.0.sessions.lock().current() else {
             // SAFETY: OLE passes a valid out pointer.
             unsafe { *pdweffect = DROPEFFECT_NONE };
             return Ok(());
         };
-        let place = self.point(pt);
+        let place = self.0.point(pt);
         // SAFETY: OLE passes a valid pointer to the effects the source allows.
         unsafe { answer(pdweffect, offered(session, place.3)) };
-        self.report(session, DragPhase::Over, place, Vec::new());
+        self.0.report(session, DragPhase::Over, place, Vec::new());
         Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
-        if let Some(session) = self.sessions.lock().leave() {
-            self.report(session, DragPhase::Leave, (0, 0.0, 0.0, false), Vec::new());
-        }
+        self.0.leave();
         Ok(())
     }
 
@@ -183,12 +204,12 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let Some(session) = self.sessions.lock().drop_active() else {
+        let Some(session) = self.0.sessions.lock().drop_active() else {
             // SAFETY: OLE passes a valid out pointer.
             unsafe { *pdweffect = DROPEFFECT_NONE };
             return Ok(());
         };
-        let place = self.point(pt);
+        let place = self.0.point(pt);
         // SAFETY: OLE passes a valid pointer to the effects the source allows.
         let taken = unsafe { answer(pdweffect, offered(session, place.3)) };
         // Files the source is told were not taken do not reach the guest.
@@ -197,7 +218,7 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         } else {
             DragPhase::Leave
         };
-        self.report(session, phase, place, Vec::new());
+        self.0.report(session, phase, place, Vec::new());
         Ok(())
     }
 }
@@ -241,21 +262,23 @@ pub(super) unsafe fn install(sdl: *mut sdl3_sys::everything::SDL_Window, window_
     if hwnd.is_null() {
         return;
     }
-    let target: IDropTarget = WindowDropTarget {
+    let target = Arc::new(Target {
         window_id,
         hwnd: hwnd as usize,
         url,
         token: settings().host_drag_token.clone(),
         sessions: Mutex::new(DropSessions::new()),
-    }
-    .into();
+    });
+    let ole: IDropTarget = WindowDropTarget(Arc::clone(&target)).into();
     // SAFETY: the window's handle on its thread, and the target is live through the call.
-    if let Err(error) = unsafe { RegisterDragDrop(HWND(hwnd), &target) } {
+    if let Err(error) = unsafe { RegisterDragDrop(HWND(hwnd), &ole) } {
         log::warn!("window {window_id}: host drag target did not register: {error}");
+        return;
     }
+    TARGETS.with_borrow_mut(|targets| targets.push(target));
 }
 
-/// Revokes the window's own drop target.
+/// Revokes the window's own drop target, where it has one, and ends the drag over it.
 ///
 /// # Safety
 ///
@@ -263,9 +286,15 @@ pub(super) unsafe fn install(sdl: *mut sdl3_sys::everything::SDL_Window, window_
 pub(super) unsafe fn remove(sdl: *mut sdl3_sys::everything::SDL_Window) {
     // SAFETY: SDL's window, on this thread (the caller's promise).
     let hwnd = unsafe { super::handle_of(sdl) };
-    if hwnd.is_null() {
+    let Some(target) = TARGETS.with_borrow_mut(|targets| {
+        let at = targets
+            .iter()
+            .position(|target| target.hwnd == hwnd as usize)?;
+        Some(targets.swap_remove(at))
+    }) else {
         return;
-    }
-    // SAFETY: the window's handle on its thread; no target there is harmless.
+    };
+    // SAFETY: the window's handle on its thread.
     let _ = unsafe { RevokeDragDrop(HWND(hwnd)) };
+    target.leave();
 }

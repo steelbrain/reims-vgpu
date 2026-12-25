@@ -1242,7 +1242,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN` as the bearer token. The pointer's
   place is its normalized position over the window's image. One worker
   thread sends the reports in order, each within 2 s and a drop within 10 s,
-  and the window's thread waits for none. The host shows a copy while the
+  and the window's thread waits for none. Every enter, leave and drop is
+  sent, a leave too where the window goes with a drag over it; a move that
+  still waits gives way to the next. The host shows a copy while the
   pointer is over the image, and is told of a copy as the files drop, before
   the launcher has the drop; never of a move, after which a file manager may
   delete the files. Where the launcher refuses the enter, or none is there,
@@ -1263,6 +1265,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: host_drag::json_strings_escape_what_json_escapes`,
   `test: host_drag::drop_sessions_replace_leave_and_drop_the_active_drag`,
   `test: host_drag::a_drag_the_launcher_refuses_is_offered_nothing`,
+  `test: host_drag::a_waiting_move_gives_way_and_no_other_event_does`,
   `test: host_drag::a_drop_is_posted_without_waiting_for_its_answer`,
   `test: host_drag::a_drops_answer_ends_at_its_effect_or_the_deadline`,
   `test: host_drag::a_non_finite_fraction_is_written_as_zero`,
