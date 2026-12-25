@@ -609,7 +609,10 @@ answers for the device (`rt_platform::HostGpu`). The arm
   ([bugs.md](bugs.md), D38).
 - **Surfaces.** A picture holds its decode surface until it lands, and
   the session holds no more pictures unlanded than the decoder's spare
-  frames (`SPARE_FRAMES`, 2). The decoder's pool makes a surface only for
+  frames (`SPARE_FRAMES`, 30: half a second at 60 a second), nor than
+  384 MiB of them past two. The pictures past the first wait so only while
+  the GPU is busy with other work, as their copies into their caches are
+  the GPU's. The decoder's pool makes a surface only for
   a picture decoded into one of its own ("Surfaces and readback"): a
   reference, or a picture given no cache target. So a session whose
   pictures land in caches holds surfaces only for its references and the

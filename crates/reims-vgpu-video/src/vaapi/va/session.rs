@@ -14,8 +14,15 @@ use crate::codec::PictureRole;
 /// holds itself. The decoder's pool makes a surface for a picture as it needs
 /// one, whether the DPB, the caller or the picture being decoded holds it, up
 /// to a bound past which a decode finds no free surface
-/// (`Error::OutOfSurfaces`).
-pub const SPARE_FRAMES: usize = 2;
+/// (`Error::OutOfSurfaces`, `super::surface`'s `MAX_SURFACES`), which these, 16 references and
+/// the picture being decoded stay under.
+///
+/// 30 pictures: 500 ms of a stream of 60 a second, the time after which a guest's player whose
+/// decodes are held up decodes fewer pictures (docs/lessons.md, "A decode that waits for the
+/// GPU"). A caller that copies them on the GPU may hold as many while another program keeps the
+/// GPU busy, the decodes going on meanwhile. At 2, one such piece of work of 50 ms held up every
+/// decode behind it.
+pub const SPARE_FRAMES: usize = 30;
 
 /// What one parameter set's (or, for VP9, one format's) pictures are decoded
 /// with.

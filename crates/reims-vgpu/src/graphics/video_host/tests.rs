@@ -97,6 +97,9 @@ enum Picture {
     Fail,
     /// A failure to land once `go` is sent, after its decode was said done.
     FailDone(mpsc::Receiver<()>),
+    /// A failure to land once `go` is sent, after its decode was said done and `told` sent: a copy
+    /// the GPU failed after the pictures behind it were decoded.
+    DoneFail(mpsc::Sender<()>, mpsc::Receiver<()>),
     /// As `Fill`, once `go` is sent, after its decode was said done and `told` sent: the rest of
     /// a landing behind its decode, as the VA-API arm's video processing and its draw on Windows.
     DoneGated(u8, Log, mpsc::Sender<()>, mpsc::Receiver<()>),
@@ -242,10 +245,18 @@ impl HostPicture<P> for Picture {
                 to.decode_done();
                 Err("the GPU failed the copy".into())
             }
+            Picture::DoneFail(told, go) => {
+                to.decode_done();
+                let _ = told.send(());
+                // Let go of too, where its test failed.
+                let _ = go.recv();
+                Err("the GPU failed the copy".into())
+            }
             Picture::DoneGated(n, log, told, go) => {
                 to.decode_done();
-                told.send(()).unwrap();
-                go.recv().unwrap();
+                let _ = told.send(());
+                // Let go of too, where its test failed.
+                let _ = go.recv();
                 fill(to, n, &log)
             }
             Picture::FailedFill(n, log) => {
@@ -496,7 +507,7 @@ fn land_in(
 ) -> Result<Way, BackendError> {
     let clock = StdRuntime::shared();
     let landed = Arc::new(Landed::default());
-    let (way, _, _) = land(Box::new(picture), output, stage, &*clock, &landed)?;
+    let (way, _, _) = land(Box::new(picture), output, stage, &*clock, (&landed, &|| {}))?;
     Ok(way)
 }
 
@@ -1655,6 +1666,200 @@ fn a_picture_landed_behind_its_decode_done_is_posted_then_and_signalled_once_lan
     );
     assert!(!landed.failed());
     assert_eq!(s.counts.lock().failed, 0);
+}
+
+/// Pictures of [`Picture::DoneGated`] each, as many as asked, a session's answers: what hears each
+/// one's wait for its copy begin, its decode told done, and what lets each one's copy end.
+#[expect(clippy::type_complexity, reason = "a test's three lists")]
+fn copies_held(
+    n: u8,
+    log: &Log,
+) -> (
+    Vec<Result<Option<Picture>, BackendError>>,
+    Vec<mpsc::Receiver<()>>,
+    Vec<mpsc::Sender<()>>,
+) {
+    let (mut pictures, mut heard, mut go) = (Vec::new(), Vec::new(), Vec::new());
+    for fill in 1..=n {
+        let (told, hears) = mpsc::channel();
+        let (lets, gate) = mpsc::channel();
+        let picture = Picture::DoneGated(fill, Arc::clone(log), told, gate);
+        pictures.push(Ok(Some(picture)));
+        heard.push(hears);
+        go.push(lets);
+    }
+    (pictures, heard, go)
+}
+
+/// A decode of `bitstream` into `cache`, its memory `life`'s, on `s`, its command buffer's
+/// completion armed at its decode, as its commit arms it.
+fn decode_into(
+    s: &HostVideoSession<P>,
+    bitstream: &FakeBuffer,
+    cache: &FakeBuffer,
+    life: &MemoryLife,
+) -> Arc<Landed> {
+    let (mut luma, chroma) = planes(cache, cache, 128);
+    luma.cache = Some(life.identity());
+    let landed = (s.decode(&decode(bitstream, (luma, chroma))).unwrap()).landed;
+    let landed = landed.unwrap();
+    landed.arm_answering();
+    landed
+}
+
+/// Whether the completion armed at `landed`'s decode is posted within 10 s.
+fn posted_soon(landed: &Landed) -> bool {
+    (0..10_000).any(|_| {
+        landed.posted() || {
+            std::thread::sleep(Duration::from_millis(1));
+            false
+        }
+    })
+}
+
+/// The mistake this pins: a picture's landing waited for the GPU's copy of it into its output's
+/// caches before the next picture's began, and a decode past two pictures so held waited too. So
+/// another program that kept the GPU busy held up every decode, the guest's player was told of
+/// none for half a second twice over, decoded key frames alone from then on, and a live stream,
+/// which sends no more of them, stood for good. The decodes go on and are told done while every
+/// copy waits; the pictures are signalled in decode order, whichever copy could end first, and
+/// each one's wait for its own copy, which its backend bounds, begins once those before it landed.
+#[test]
+fn decodes_go_on_while_the_copies_of_the_pictures_before_them_wait() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let (pictures, heard, go) = copies_held(6, &log);
+    let s = session(&p, pictures, &log);
+    // Dropped before the session, whose end waits for its pictures, where the test fails.
+    let go = go;
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let outputs: Vec<_> = (0..6)
+        .map(|_| (buffer(&p, 16384, PRIVATE), MemoryLife::new()))
+        .collect();
+    let landed: Vec<_> = (outputs.iter())
+        .map(|(cache, life)| decode_into(&s, &bitstream, cache, life))
+        .collect();
+    for (n, landed) in landed.iter().enumerate() {
+        assert!(posted_soon(landed), "decode {n} waited for an earlier copy");
+    }
+    // The later copies could end first: none is signalled, or waited for, before the first.
+    for go in go[1..].iter().rev() {
+        go.send(()).unwrap();
+    }
+    heard[0].recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(heard[1].recv_timeout(Duration::from_millis(50)).is_err());
+    assert_eq!(event_of(&s).signaled_value(), 0, "no copy ended");
+    go[0].send(()).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(6, 10_000));
+    assert!(landed.iter().all(|landed| !landed.failed()));
+}
+
+/// A picture into the output an earlier one's copy still writes lands after it: its own write
+/// waits for the earlier one's landing whole, while pictures into other outputs wait for none.
+#[test]
+fn a_picture_into_an_output_still_written_waits_for_the_one_before_it_there() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let (pictures, heard, go) = copies_held(2, &log);
+    let s = session(&p, pictures, &log);
+    // Dropped before the session, whose end waits for its pictures, where the test fails.
+    let go = go;
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let (cache, life) = (buffer(&p, 16384, PRIVATE), MemoryLife::new());
+    let _first = decode_into(&s, &bitstream, &cache, &life);
+    heard[0].recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = decode_into(&s, &bitstream, &cache, &life);
+    assert!(heard[1].recv_timeout(Duration::from_millis(100)).is_err());
+    assert!(!second.posted(), "its landing began over the first's");
+    go[0].send(()).unwrap();
+    heard[1].recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(event_of(&s).signaled_value() >= 1, "after the first landed");
+    go[1].send(()).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
+}
+
+/// A picture whose copy fails after the next picture's command buffer completed at its decode too
+/// fails the first decode after them whose has not, counted once ([`CARRIED_CODE`]).
+#[test]
+fn a_failure_after_the_next_completion_at_its_decode_fails_the_one_after() {
+    let before = counted(CARRIED_CODE);
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let (told, hears) = mpsc::channel();
+    let (lets_fail, gate) = mpsc::channel();
+    let (held, _heard, go) = copies_held(1, &log);
+    let mut pictures = vec![Ok(Some(Picture::DoneFail(told, gate)))];
+    pictures.extend(held);
+    let s = session(&p, pictures, &log);
+    // Dropped before the session, whose end waits for its pictures, where the test fails.
+    let (fails, go) = (lets_fail, go);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let outputs = [0; 2].map(|_| (buffer(&p, 16384, PRIVATE), MemoryLife::new()));
+    let [first, second] =
+        (outputs.each_ref()).map(|(cache, life)| decode_into(&s, &bitstream, cache, life));
+    hears.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(posted_soon(&second));
+    fails.send(()).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
+    go[0].send(()).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
+    assert!(first.failed() && first.posted() && second.posted());
+    assert_eq!(counted(CARRIED_CODE), before, "no decode took it yet");
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    let d = || decode(&bitstream, planes(&pages, &pages, 96));
+    let (third, fourth) = (s.decode(&d()).unwrap(), s.decode(&d()).unwrap());
+    assert!(event_of(&s).wait_until_signaled_value(4, 10_000));
+    assert!(third.landed.is_some_and(|landed| landed.failed()));
+    assert!(fourth.landed.is_some_and(|landed| !landed.failed()));
+    assert_eq!(counted(CARRIED_CODE), before + 1);
+    assert_eq!(s.counts.lock().failed, 1);
+}
+
+/// A session let go of while the copies of its last pictures wait ends once each has landed, in
+/// order, its event at the last one's value: what a reset, a closed context and a torn down
+/// decoder come to.
+#[test]
+fn a_session_s_end_waits_for_the_copies_still_held() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let (pictures, _heard, go) = copies_held(4, &log);
+    let s = session(&p, pictures, &log);
+    // Dropped before the session, whose end waits for its pictures, where the test fails.
+    let go = go;
+    let event = event_of(&s).clone_ref();
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let outputs = [0; 4].map(|_| (buffer(&p, 16384, PRIVATE), MemoryLife::new()));
+    for (cache, life) in &outputs {
+        assert!(posted_soon(&decode_into(&s, &bitstream, cache, life)));
+    }
+    std::thread::scope(|scope| {
+        let ended = scope.spawn(move || drop(s));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!ended.is_finished(), "the end waited for no copy");
+        for go in go.iter().rev() {
+            go.send(()).unwrap();
+        }
+    });
+    assert_eq!(event.signaled_value(), 4);
+    let landed = |s: &&Seen| matches!(s, Seen::Landed { .. });
+    assert_eq!(log.lock().iter().filter(landed).count(), 4);
+}
+
+/// The pictures a session holds unlanded are the decoder's spares at the most, fewer where they
+/// are large, and two at the least where the decoder spares them.
+#[test]
+fn the_pictures_held_unlanded_are_bounded_by_the_spares_and_their_bytes() {
+    let nv12 = |width: u64, height: u64| width * height * 3 / 2;
+    assert_eq!(unlanded_of(30, nv12(1920, 1088)), 30);
+    assert_eq!(unlanded_of(30, nv12(3840, 2160)), 30);
+    assert_eq!(unlanded_of(30, 2 * nv12(3840, 2160)), 16);
+    assert_eq!(unlanded_of(30, 2 * nv12(16384, 16384)), 2);
+    assert_eq!(unlanded_of(1, nv12(1920, 1088)), 1);
+    assert_eq!(unlanded_of(2, nv12(1920, 1088)), 2);
 }
 
 /// A picture the hardware answered failed that its backend lands all the same lands as any, its

@@ -1584,8 +1584,8 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
         Ok(frame.map(|frame| Box::new(VaPassed(frame)) as Box<dyn PassedPicture>))
     }
 
-    /// A picture holds its decode surface until it lands, and the decoder's pool keeps its spare
-    /// surfaces for the frames its caller holds.
+    /// A picture holds its decode surface until it lands, and the decoder's pool makes one more
+    /// where none is free, as many as [`SPARE_FRAMES`] beyond its own.
     fn most_unlanded(&self) -> usize {
         SPARE_FRAMES
     }
@@ -1956,7 +1956,9 @@ impl PassedPicture for VaPassed {
 }
 
 impl<P: Platform> HostPicture<P> for VaPicture<P> {
-    fn land(self: Box<Self>, to: &mut Landing<'_, P>) -> Result<(), BackendError> {
+    fn land(mut self: Box<Self>, to: &mut Landing<'_, P>) -> Result<(), BackendError> {
+        // The time it waited for its landing, behind the pictures before it, is none of its work's.
+        self.frame.landing_begins();
         // Decoded into its output's cache: there once its decode is done, and the device's
         // reads of the cache see it once the platform acquired what the driver wrote. A decode
         // that failed is said written all the same; one that stalled once the work the stall
@@ -1971,6 +1973,7 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
             }
             to.luma.external_write_done()?;
             to.decoded_there();
+            to.decode_done();
             return Ok(());
         }
         // Into its cache's surface over Direct3D 11 textures: drawn there from the shared

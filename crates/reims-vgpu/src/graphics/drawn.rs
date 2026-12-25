@@ -47,8 +47,9 @@
 //! is refused, it is flushed and waits on an event query instead, counted too
 //! ([`QUERIED_CODE`]). Each is a degradation, the first failure of each call logged there. A
 //! picture's draw, and a clear after a draw that failed, wait by the deadline of the picture's
-//! frame, [`DEVICE_WAIT`] from its first wait, which its decode's sync waited by too
-//! (`Frame::deadline`), so that the landing's work has one deadline; a clear at a commit, which
+//! frame, [`DEVICE_WAIT`] from its landing's first wait, which its decode's sync waited by too
+//! (`Frame::deadline`), so that the landing's work has one deadline, the time it waited for the
+//! pictures before it to land left out (`Frame::leave_out`); a clear at a commit, which
 //! lands no frame, by `DEVICE_WAIT` from its start. The draws are made with [`DRAW_HOLD`] as
 //! their hold: where the GPU has not finished one by its deadline, its fence or event query still
 //! answering, its wait holds up to that long more, as a landing whose hardware work stalled does
@@ -157,14 +158,12 @@ impl DrawnPlanes {
         memory: &dyn ImportedSurfaceMemory,
         decoded: &mut dyn FnMut(),
     ) -> Result<(), String> {
-        // The frame's one deadline, which its decode's sync waits by (the module doc, "A wait
-        // that fails").
-        let due = frame.deadline();
         let drawn = frame
             .sync()
             .map_err(|error| DrawError::Failed(error.to_string()))
             .and_then(|()| {
-                decoded();
+                // The pictures before this one, which it may wait for, are none of its time.
+                frame.leave_out(decoded);
                 let texture = (frame.texture()).ok_or_else(|| {
                     DrawError::Failed("the picture lies in no shared texture".to_owned())
                 })?;
@@ -173,11 +172,16 @@ impl DrawnPlanes {
                 if extent.0 < size.0 || extent.1 < size.1 {
                     self.targets.owe_zeros();
                 }
+                // The frame's one deadline, which its decode's sync waited by (the module doc, "A
+                // wait that fails").
+                let due = frame.deadline();
                 (self.draw).draw(&texture, frame.crop_origin(), &self.targets, extent, due)
             });
         match drawn {
             Ok(how) => waited(how),
-            Err(DrawError::Failed(why)) => return Err(self.not_drawn(memory, why, due)),
+            Err(DrawError::Failed(why)) => {
+                return Err(self.not_drawn(memory, why, frame.deadline()));
+            }
             Err(DrawError::Unwaited(why)) => unwaited(&why),
         }
         reims_vgpu_vulkan::answer::count_kind(DRAWN_CODE);

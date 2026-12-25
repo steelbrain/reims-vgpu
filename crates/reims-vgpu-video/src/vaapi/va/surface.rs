@@ -62,6 +62,10 @@ mod stall;
 /// than exhausting video memory.
 const MAX_SURFACES: usize = 48;
 
+/// A caller that holds the frames a decoder spares it never runs its pool out: 16 references, the
+/// picture being decoded and those.
+const _: () = assert!(16 + 1 + super::session::SPARE_FRAMES <= MAX_SURFACES);
+
 /// What a pool's surfaces hold: 4:2:0 in two planes, luma then
 /// interleaved Cb/Cr, or 4:2:2 or 4:4:4 packed in one (va_fourcc.h's layouts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

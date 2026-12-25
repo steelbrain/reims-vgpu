@@ -66,10 +66,25 @@
 //!   (`SurfaceTarget::zeros`), has them cleared whole the same way, so they read the zeros the
 //!   fill would have left ([`land_pictures`]).
 //!
+//!   **No picture's landing waits for the copy of the one before it.** A picture whose landing
+//!   tells of its decode done ([`Landing::decode_done`]) has the GPU's work into its output's
+//!   caches issued by then, and nothing left but that work. The landing thread that lands it
+//!   then gives the session's turn to land ([`Turn`]) to another, which takes the next picture:
+//!   its copy goes to the GPU behind the last one's, and its decode is told done as the hardware
+//!   finishes it, whatever else the GPU is at. On a Mac the video hardware writes a decode's
+//!   output with no GPU work, so a program that keeps the GPU busy holds up no decode. A guest's
+//!   player that sees its decodes held for half a second twice decodes key frames alone from
+//!   then on, and a live stream, which sends no more of them, stands for good (docs/lessons.md,
+//!   "A decode that waits for the GPU"). The pictures are signalled in decode order all
+//!   the same, each after the one before it ([`Order`]), a picture into an output an earlier one
+//!   still lands in waits for that one, and every other landing keeps the turn to its end. A
+//!   picture's own copy is waited for once those before it have landed, and its deadline counts
+//!   from then: many copies behind a busy GPU are no stall of the last one's.
+//!
 //!   A picture holds the hardware's surface until it has landed, so the session holds no more
-//!   pictures unlanded than the decoder spares ([`HostDecoder::most_unlanded`]): a decode past
-//!   them waits, once its picture is decoded, for the oldest to land. The landing waits only
-//!   for the hardware, so the wait ends.
+//!   pictures unlanded than the decoder spares ([`HostDecoder::most_unlanded`]), nor than
+//!   [`UNLANDED_BYTES`] of them past two: a decode past them waits, once its picture is decoded,
+//!   for the oldest to land. The landing waits only for the hardware, so the wait ends.
 //! - **A picture of the stream that does not decode** is answered with no picture
 //!   ([`picture_error`], which the backend answers as its error, [`NotDecoded`], and the session
 //!   takes as no picture), its command buffer completing as any other: one whose bytes do not
@@ -98,8 +113,8 @@
 //!   counts a report at the default level holds.
 //! - **The event** is a shared event, as the host signals it: the runtime holds a command
 //!   buffer's wait for it on the host until the value is reached.
-//! - **An end** ([`Drop`]) closes the landing thread's queue and waits up to [`TEARDOWN_WAIT`]
-//!   for the last value: the thread lands every picture it was given first. A picture keeps
+//! - **An end** ([`Drop`]) closes the landing threads' queue and waits up to [`TEARDOWN_WAIT`]
+//!   for the last value: the threads land every picture they were given first. A picture keeps
 //!   alive what it lands from, so a decoder may go before its last pictures land.
 //! - **A session saved** ([`GraphicsVideoSession::saved`]), of a VM that is suspended, is the part
 //!   of its stream its decoder's state follows from, not the hardware's pictures: from the last
@@ -122,6 +137,7 @@
 #![allow(dead_code, reason = "each of the host's video arms uses a part of it")]
 
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Weak, mpsc};
 use std::time::Duration;
@@ -150,7 +166,7 @@ use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
-use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 
 use super::decode::SurfaceTarget;
 use super::decode::{
@@ -165,6 +181,12 @@ use super::video_blit::{Blits, Unblitted, encode_blits, finish};
 /// it, the longest a landing whose work stalled holds before the process dies, so that an end
 /// waits a held landing out. Ours.
 pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(15);
+
+/// The most bytes of pictures a session holds unlanded past two, whatever more of them its
+/// decoder spares ([`HostDecoder::most_unlanded`]): 30 pictures of 3840x2160 at 8 bits, half a
+/// second of 60 a second, and 16 at 10 bits. Each is a surface of the hardware's, made as the GPU
+/// falls behind and kept by the decoder's pool from then on. Ours.
+const UNLANDED_BYTES: u64 = 384 << 20;
 
 /// How long a picture's landing that failed in device caches when the hardware's work ran past
 /// its deadline waits for that work to be let go, before it acquires the caches
@@ -196,8 +218,9 @@ const FAILURES_LOGGED: u64 = 8;
 
 /// The code of a picture that did not land after its command buffer completed at its decode
 /// (`super::decode`'s video module docs, "Completed at the decode"), carried to the session's
-/// next decode, which fails in its stead, its command buffer completing as one whose picture did
-/// not land, so that the guest is told of the failure one decode late: counted as the next
+/// next decode whose own has not, which fails in its stead, its command buffer completing as one
+/// whose picture did not land, so that the guest is told of the failure a decode or more late:
+/// counted as the next
 /// decode takes it (docs/conventions.md, "Each degradation is logged once per boot, then
 /// counted").
 pub(crate) const CARRIED_CODE: &str = "video-landing-failure-carried";
@@ -525,6 +548,8 @@ impl Extent {
 
 /// A picture's landing in its decode's output ([`HostPicture::land`]).
 pub(crate) struct Landing<'a, P: Platform> {
+    /// Gives the session's turn to land to the next picture ([`Lander::give_turn`]), once.
+    next: &'a dyn Fn(),
     /// The output's luma plane.
     pub(crate) luma: &'a OutputPlane<P>,
     /// The output's chroma plane.
@@ -570,14 +595,19 @@ struct Staged {
 
 impl<P: Platform> Landing<'_, P> {
     /// Says that the picture's decode is done, and what is left of its landing is GPU work into
-    /// the output's device caches, which every reader of the output waits for: where both planes
-    /// lie in caches, the command buffer that waits for the picture may post its completion now
-    /// ([`Landed::decoded`]; `super::decode`'s video module docs, "Completed at the decode"). Said
-    /// by the VA-API arm's video processing into the caches, and on Windows by its draw into a
-    /// cache's surface over Direct3D 11 textures (`super::vaapi`, `super::drawn`).
+    /// the output's device caches, issued already or by this thread next, which every reader of
+    /// the output waits for: where both planes lie in caches, the command buffer that waits for
+    /// the picture may post its completion now ([`Landed::decoded`]; `super::decode`'s video
+    /// module docs, "Completed at the decode"), and the session's next picture lands beside the
+    /// rest of this one's landing (the module docs, "Landing"). Returns once the pictures before
+    /// this one have landed, whose GPU work comes first, so that a deadline from here is of this
+    /// one's work alone. Said by the VA-API arm's video
+    /// processing into the caches and its decode there, and on Windows by its draw into a cache's
+    /// surface over Direct3D 11 textures (`super::vaapi`, `super::drawn`).
     pub(crate) fn decode_done(&self) {
         if self.luma.cached && self.chroma.cached {
             self.landed.decoded();
+            (self.next)();
         }
     }
 
@@ -1038,7 +1068,7 @@ pub(crate) fn vp9_entry(
     entry
 }
 
-/// What the landing thread keeps from one picture to the next: the staging buffer and the queue
+/// What a landing thread keeps from one picture to the next: the staging buffer and the queue
 /// its copies into device caches go on, each made at the first picture that needs it.
 struct Stage<P: Platform> {
     device: P::Device,
@@ -1659,15 +1689,15 @@ pub(crate) struct HostVideoSession<P: Platform> {
     state: Mutex<State<P>>,
     event: P::SharedEvent,
     counts: Arc<Mutex<Counts>>,
-    landing: Option<std::thread::JoinHandle<()>>,
+    lander: Arc<Lander<P>>,
     /// The session's clock, which each decode's take is timed on ([`Job::taken`]).
     clock: Arc<dyn Runtime>,
 }
 
-/// A session's decoder, the landing thread's queue, and the last value a decode answered.
+/// A session's decoder, the landing threads' queue, and the last value a decode answered.
 struct State<P: Platform> {
     decoder: Box<dyn HostDecoder<P>>,
-    jobs: Option<mpsc::SyncSender<Job<P>>>,
+    jobs: Option<mpsc::Sender<Job<P>>>,
     value: u64,
     /// The outputs its decodes landed in, logged at its end.
     outputs: Outputs,
@@ -1766,29 +1796,24 @@ impl<P: Platform> HostVideoSession<P> {
             log::warn!("hardware video: {name}: no shared event for a session");
             return None;
         };
-        // The landing thread holds the picture it lands, and the queue the rest.
-        let (jobs, taken) = mpsc::sync_channel(decoder.most_unlanded().max(1) - 1);
+        // The queue is bounded by each decode's wait for room ([`Lander::wait_for_room`]).
+        let (jobs, turn) = mpsc::channel();
         let counts = Arc::new(Mutex::new(Counts::default()));
-        let stage = Stage {
+        let lander = Arc::new(Lander {
+            turn: Mutex::new(turn),
+            order: Mutex::new(Order::default()),
+            signalled: Condvar::new(),
+            most_threads: decoder.most_unlanded().max(1),
             device: device.clone_ref(),
-            queue: None,
-            buffer: None,
-            unmade: false,
-        };
-        let landing = {
-            let (event, counts, clock) =
-                (event.clone_ref(), Arc::clone(&counts), Arc::clone(&clock));
-            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-land", move || {
-                land_pictures(&taken, stage, &*clock, &event, &counts, name)
-            })
-        };
-        let landing = match landing {
-            Ok(landing) => landing,
-            Err(error) => {
-                log::warn!("hardware video: {name}: no landing thread for a session ({error})");
-                return None;
-            }
-        };
+            clock: Arc::clone(&clock),
+            event: event.clone_ref(),
+            counts: Arc::clone(&counts),
+            name,
+        });
+        if let Err(error) = lander.add_thread() {
+            log::warn!("hardware video: {name}: no landing thread for a session ({error})");
+            return None;
+        }
         log::info!(
             "hardware video: {name}: a session started, of {}",
             codec_says(codec)
@@ -1807,7 +1832,7 @@ impl<P: Platform> HostVideoSession<P> {
             }),
             event,
             counts,
-            landing: Some(landing),
+            lander,
             clock,
         })
     }
@@ -1951,6 +1976,7 @@ impl<P: Platform> HostVideoSession<P> {
             },
         };
         state.outputs.saw(&output);
+        let most = most_unlanded(state.decoder.most_unlanded(), &output);
         let skipped = picture.is_none();
         let value = state.value + 1;
         let landed = Arc::new(Landed::default());
@@ -1962,9 +1988,10 @@ impl<P: Platform> HostVideoSession<P> {
             landed: Arc::clone(&landed),
             taken: self.clock.now(),
         };
+        self.lander.wait_for_room(value, most);
         let sent = (state.jobs.as_ref()).is_some_and(|jobs| jobs.send(job).is_ok());
         if !sent {
-            return Err(decode_fault("the session's landing thread is gone"));
+            return Err(decode_fault("the session's landing threads are gone"));
         }
         state.value = value;
         Ok(Decoded {
@@ -1985,17 +2012,13 @@ impl<P: Platform> Drop for HostVideoSession<P> {
         let millis = u64::try_from(TEARDOWN_WAIT.as_millis()).unwrap_or(u64::MAX);
         let landed = last == 0 || self.event.wait_until_signaled_value(last, millis);
         let name = self.name;
-        match self.landing.take() {
-            Some(thread) if landed => {
-                if thread.join().is_err() {
-                    log::error!("hardware video: {name}: a session's landing thread panicked");
-                }
-            }
-            Some(_) => log::error!(
+        if landed {
+            self.lander.end();
+        } else {
+            log::error!(
                 "hardware video: {name}: a session's last picture did not land within \
                  {TEARDOWN_WAIT:?}"
-            ),
-            None => {}
+            );
         }
         let counts = self.counts.lock();
         let landed = (Way::ALL.iter().zip(counts.landed))
@@ -2052,21 +2075,185 @@ impl<P: Platform> Drop for HostVideoSession<P> {
     }
 }
 
-/// The landing thread: lands each decode's picture in its output, in the order the decodes were
-/// taken, and signals each one's value.
-fn land_pictures<P: Platform>(
-    jobs: &mpsc::Receiver<Job<P>>,
-    mut stage: Stage<P>,
-    clock: &dyn Runtime,
-    event: &P::SharedEvent,
-    counts: &Mutex<Counts>,
+/// The most pictures a session whose decoder spares `spared` of them ([`HostDecoder::most_unlanded`])
+/// holds unlanded, `output` the last decode's: as many as [`UNLANDED_BYTES`] hold, two at the
+/// least, and no more than the decoder spares.
+fn most_unlanded<P: Platform>(spared: usize, output: &DecodeOutput<P>) -> u64 {
+    let plane = |p: &OutputPlane<P>| p.bytes_per_row.saturating_mul(p.rows_held);
+    unlanded_of(
+        spared,
+        plane(&output.luma).saturating_add(plane(&output.chroma)),
+    )
+}
+
+/// [`most_unlanded`], of pictures of `bytes`.
+fn unlanded_of(spared: usize, bytes: u64) -> u64 {
+    let spared = u64::try_from(spared.max(1)).unwrap_or(u64::MAX);
+    spared.min((UNLANDED_BYTES / bytes.max(1)).max(2))
+}
+
+/// The turn to land a session's next picture: the queue its decodes' pictures come in, held by the
+/// thread that takes the next one until that picture's decode is told done with nothing left but
+/// the GPU's work ([`Landing::decode_done`]), or until its landing ended.
+type Turn<'a, P> = MutexGuard<'a, mpsc::Receiver<Job<P>>>;
+
+/// What a session's landing threads share. The first is the session's own; another is added,
+/// up to `most_threads`, where a turn is given with no thread idle to take it, so a session whose
+/// copies end before its next pictures come has two.
+struct Lander<P: Platform> {
+    /// The queue, taken in turns ([`Turn`]).
+    turn: Mutex<mpsc::Receiver<Job<P>>>,
+    order: Mutex<Order>,
+    /// Told as a picture is signalled ([`Order::signalled`]).
+    signalled: Condvar,
+    /// As many threads as the decoder spares pictures, each landing one.
+    most_threads: usize,
+    device: P::Device,
+    clock: Arc<dyn Runtime>,
+    event: P::SharedEvent,
+    counts: Arc<Mutex<Counts>>,
     name: &'static str,
-) {
-    // A picture did not land after its command buffer completed at its decode: the next decode
-    // fails in its stead ([`CARRIED_CODE`]), or, where the session ends first, the guest is never
-    // told ([`UNTOLD_CODE`]).
-    let mut carried = false;
-    for job in jobs {
+}
+
+/// The order of a session's landings, and its threads.
+#[derive(Default)]
+struct Order {
+    /// The value signalled last: a picture is signalled once the one before it is.
+    signalled: u64,
+    /// The values not signalled whose landing began, and each one's output, by its memory's
+    /// identity ([`output_key`]).
+    landing: Vec<(u64, Option<u64>)>,
+    /// A picture did not land after its command buffer completed at its decode: the next decode
+    /// not completed so fails in its stead ([`CARRIED_CODE`]), or, where the session ends first,
+    /// the guest is never told ([`UNTOLD_CODE`]).
+    carried: bool,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    /// The threads that wait for a turn, or are about to.
+    idle: usize,
+}
+
+/// The memory a picture lands in, by its identity's key; `None` where it has none.
+fn output_key<P: Platform>(output: &DecodeOutput<P>) -> Option<u64> {
+    output.luma.cache.as_ref().map(MemoryIdentity::key)
+}
+
+impl<P: Platform> Lander<P> {
+    /// Adds a landing thread, idle.
+    fn add_thread(self: &Arc<Self>) -> std::io::Result<()> {
+        let mut order = self.order.lock();
+        let lander = Arc::clone(self);
+        let thread =
+            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-land", move || {
+                land_pictures(&lander);
+            })?;
+        order.threads.push(thread);
+        order.idle += 1;
+        Ok(())
+    }
+
+    /// Gives `turn` to an idle thread, adding one where none is, up to [`Self::most_threads`]:
+    /// where none can be had, this thread takes the next turn itself once its landing ends.
+    fn give_turn(self: &Arc<Self>, turn: Turn<'_, P>) {
+        let add = {
+            let order = self.order.lock();
+            order.idle == 0 && order.threads.len() < self.most_threads
+        };
+        drop(turn);
+        if add && let Err(error) = self.add_thread() {
+            log::debug!(
+                "hardware video: {}: no further landing thread for a session ({error})",
+                self.name
+            );
+        }
+    }
+
+    /// Waits until the decode of `value` leaves at most `most` pictures unlanded, itself among
+    /// them.
+    fn wait_for_room(&self, value: u64, most: u64) {
+        let mut order = self.order.lock();
+        while value.saturating_sub(order.signalled) > most {
+            self.signalled.wait(&mut order);
+        }
+    }
+
+    /// Notes the landing of `value` in the output `key` begun, once no earlier picture still
+    /// lands there, nor any where either has no identity: what is left of an earlier one's
+    /// landing would come over this one's. Answers whether the failure of the picture before it is
+    /// carried to it, which it takes ([`Order::carried`]).
+    fn begin(&self, value: u64, key: Option<u64>) -> bool {
+        let mut order = self.order.lock();
+        let same =
+            |&(_, other): &(u64, Option<u64>)| key.is_none() || other.is_none() || other == key;
+        while order.landing.iter().any(same) {
+            self.signalled.wait(&mut order);
+        }
+        order.landing.push((value, key));
+        order.signalled + 1 == value && std::mem::take(&mut order.carried)
+    }
+
+    /// Waits until every picture before `value` is signalled.
+    fn wait_for_those_before(&self, value: u64) {
+        let mut order = self.order.lock();
+        while order.signalled + 1 < value {
+            self.signalled.wait(&mut order);
+        }
+    }
+
+    /// Waits until every picture before `value` is signalled, and answers whether a failure is
+    /// carried past them ([`Order::carried`]), taking it.
+    fn wait_for_earlier(&self, value: u64) -> bool {
+        self.wait_for_those_before(value);
+        std::mem::take(&mut self.order.lock().carried)
+    }
+
+    /// Signals `value`, its landing over, `carried` its failure or an earlier one's to carry on.
+    fn signal(&self, value: u64, carried: bool) {
+        self.event.set_signaled_value(value);
+        let mut order = self.order.lock();
+        order.signalled = value;
+        order.carried = carried;
+        order.landing.retain(|&(landing, _)| landing != value);
+        self.signalled.notify_all();
+    }
+
+    /// The session's end, its queue closed and its last picture signalled: joins its threads.
+    fn end(&self) {
+        let name = self.name;
+        loop {
+            let Some(thread) = self.order.lock().threads.pop() else {
+                break;
+            };
+            if thread.join().is_err() {
+                log::error!("hardware video: {name}: a session's landing thread panicked");
+            }
+        }
+        // A failure no decode took: its command buffer completed as landed.
+        if self.order.lock().carried {
+            reims_vgpu_vulkan::counted_warn!(
+                UNTOLD_CODE,
+                "hardware video: {name}: a session ended after a picture that did not land, whose \
+                 command buffer completed at its decode as landed: the guest was never told",
+            );
+        }
+    }
+}
+
+/// A landing thread: lands decodes' pictures in their outputs, taking each in the order the
+/// decodes were taken, and signals each one's value after the ones before it.
+fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
+    let (name, clock) = (lander.name, &*lander.clock);
+    let mut stage = Stage {
+        device: lander.device.clone_ref(),
+        queue: None,
+        buffer: None,
+        unmade: false,
+    };
+    loop {
+        let turn = lander.turn.lock();
+        lander.order.lock().idle -= 1;
+        let Ok(job) = turn.recv() else {
+            return;
+        };
         // A step of the exit gate's: the process's exit waits for the picture landing, and one
         // after the exit began parks the thread before the hardware's calls.
         let Some(_step) = reims_vgpu_vulkan::exit_gate::step() else {
@@ -2080,22 +2267,43 @@ fn land_pictures<P: Platform>(
             landed,
             taken,
         } = job;
-        if std::mem::take(&mut carried) {
+        if lander.begin(value, output_key(&output)) {
             // Before its landing, which then posts no completion at its decode: its command
             // buffer completes failed, at its end.
             landed.fail();
             reims_vgpu_vulkan::answer::count_kind(CARRIED_CODE);
         }
+        let turn = Cell::new(Some(turn));
+        let next = || {
+            if let Some(turn) = turn.take() {
+                lander.give_turn(turn);
+            }
+            // The GPU makes the copies one after another, and the backend gives this one's its
+            // time from here (`Frame::leave_out`): not while those before it are still to come.
+            lander.wait_for_those_before(value);
+        };
         // What the landing keeps of the hardware's work that ran past its deadline, from here.
         let since = KeptMark::here();
-        match picture.map(|picture| land(picture, &output, &mut stage, clock, &landed)) {
+        let answer =
+            picture.map(|picture| land(picture, &output, &mut stage, clock, (&landed, &next)));
+        // The pictures before it have landed: a failure of theirs after this one began, which
+        // their command buffers did not tell, is this one's to tell where its own has not
+        // completed at its decode, and the next one's otherwise.
+        let mut carried = lander.wait_for_earlier(value);
+        if carried {
+            carried = landed.fail();
+            if !carried {
+                reims_vgpu_vulkan::answer::count_kind(CARRIED_CODE);
+            }
+        }
+        match answer {
             None => {
-                counts.lock().skipped += 1;
+                lander.counts.lock().skipped += 1;
                 reims_vgpu_vulkan::answer::count_kind(HANDED_UNDECODED_CODE);
             }
             Some(Ok((way, hardware_failed, cpu))) => {
                 reims_vgpu_vulkan::answer::count_measure(HANDED_LANDED_CODE);
-                let mut counts = counts.lock();
+                let mut counts = lander.counts.lock();
                 if let Some(took) = cpu {
                     counts.cpu_copies += 1;
                     counts.cpu_total += took;
@@ -2130,8 +2338,9 @@ fn land_pictures<P: Platform>(
                 clear_unlanded(&output, &mut stage, name);
                 // Before the signal: the command buffer waiting for it completes failed, or,
                 // where it completed at the decode already, the next decode's does.
-                carried = landed.fail();
-                if carried {
+                let untold = landed.fail();
+                carried |= untold;
+                if untold {
                     // Once per process, at its level; the rest at debug, counted where the next
                     // decode takes it, or where the session ends before one.
                     log::warn!(
@@ -2142,7 +2351,7 @@ fn land_pictures<P: Platform>(
                     );
                 }
                 reims_vgpu_vulkan::answer::count_kind(HANDED_FAILED_CODE);
-                let mut counts = counts.lock();
+                let mut counts = lander.counts.lock();
                 counts.failed += 1;
                 counts.unmade += u64::from(unmade);
                 if counts.failed <= FAILURES_LOGGED {
@@ -2155,20 +2364,15 @@ fn land_pictures<P: Platform>(
         }
         // The output's holds go, and its bracket ends, before the guest may read it.
         drop((output, _bitstream));
-        event.set_signaled_value(value);
+        lander.signal(value, carried);
         let took = clock.now().saturating_duration_since(taken);
-        let mut counts = counts.lock();
-        counts.to_land += took;
-        counts.to_land_most = counts.to_land_most.max(took);
-        counts.signalled += 1;
-    }
-    // The session ended with a failure no decode took: its command buffer completed as landed.
-    if carried {
-        reims_vgpu_vulkan::counted_warn!(
-            UNTOLD_CODE,
-            "hardware video: {name}: a session ended after a picture that did not land, whose \
-             command buffer completed at its decode as landed: the guest was never told",
-        );
+        {
+            let mut counts = lander.counts.lock();
+            counts.to_land += took;
+            counts.to_land_most = counts.to_land_most.max(took);
+            counts.signalled += 1;
+        }
+        lander.order.lock().idle += 1;
     }
 }
 
@@ -2196,15 +2400,17 @@ fn clear_unlanded<P: Platform>(output: &DecodeOutput<P>, stage: &mut Stage<P>, n
 /// how, what the hardware answered where it failed the decode and the picture landed all the
 /// same ([`Landing::hardware_failed`]), and how long the CPU's copy took where the CPU copied it
 /// (from its start to the end of [`Landing::copy_rows`], or to the picture's landing's return).
-/// `landed` is told where the decode is done before the landing ends ([`Landing::decode_done`]).
+/// `landed` is told where the decode is done before the landing ends ([`Landing::decode_done`]),
+/// and then `next` called.
 fn land<P: Platform>(
     picture: Box<dyn HostPicture<P>>,
     output: &DecodeOutput<P>,
     stage: &mut Stage<P>,
     clock: &dyn Runtime,
-    landed: &Arc<Landed>,
+    (landed, next): (&Arc<Landed>, &dyn Fn()),
 ) -> Result<(Way, Option<String>, Option<Duration>), BackendError> {
     let mut landing = Landing {
+        next,
         luma: &output.luma,
         chroma: &output.chroma,
         stage,

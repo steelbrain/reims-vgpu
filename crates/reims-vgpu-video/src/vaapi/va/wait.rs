@@ -31,7 +31,12 @@
 //! deadline of the frame in hand on its thread ([`by`], [`current`]). So a frame is answered within one deadline of its first
 //! wait, however many calls and questions it makes: for a decoder's first
 //! frame, its first `vaEndPicture`, whose answer is waited for. A question
-//! asked past the deadline is asked once: work done by then is done.
+//! asked past the deadline is asked once: work done by then is done. A frame
+//! that lands apart from its call has one of its own from its landing's
+//! start (`super::Frame::landing_begins`), and what the landing waits for of
+//! the frames landed before it is none of its time
+//! ([`Deadline::leave_out`]): a busy GPU that many frames' runs wait for one
+//! after another stalls none of them.
 //!
 //! What a decoder or an encoder does once a wait of its has passed its
 //! deadline: that frame fails as a malfunction ([`Error::Stalled`]), and
@@ -47,13 +52,14 @@
 //! (`super::calls`).
 
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub(crate) use crate::core::device_wait::Unfinished;
 use crate::core::device_wait::{self, DEVICE_WAIT, Lingering};
-use crate::core::runtime::MonoTime;
+use crate::core::runtime::{MonoTime, Runtime};
+use crate::core::sync::Mutex;
 use crate::video_delay::Delay;
 
 use super::display::{Display, Error, check};
@@ -107,13 +113,23 @@ impl Work {
 /// One deadline that several waits share, [`wait`] from the first of them
 /// to ask (module docs). A clone shares it.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Deadline(Arc<OnceLock<MonoTime>>);
+pub(crate) struct Deadline(Arc<Mutex<Option<MonoTime>>>);
 
 impl Deadline {
     /// The deadline, on `display`'s clock: [`wait`] from the first time it
     /// was asked for.
     pub(crate) fn at(&self, display: &Display) -> MonoTime {
-        *self.0.get_or_init(|| deadline(display))
+        *self.0.lock().get_or_insert_with(|| deadline(display))
+    }
+
+    /// `body`, a wait for other frames' work, the time it takes none of this deadline's.
+    pub(crate) fn leave_out(&self, clock: &dyn Runtime, body: impl FnOnce()) {
+        let from = clock.now();
+        body();
+        let took = clock.now().saturating_duration_since(from);
+        if let Some(deadline) = &mut *self.0.lock() {
+            *deadline = deadline.saturating_add(took);
+        }
     }
 }
 
@@ -340,6 +356,26 @@ pub(crate) mod tests {
 
     /// How many works were kept, process-wide, ever.
     pub(crate) static KEPT_EVER: AtomicUsize = AtomicUsize::new(0);
+
+    /// What a frame's landing waits for of the frames before it moves its deadline by as long,
+    /// a passed one too; one not begun stays so.
+    #[test]
+    fn a_wait_for_the_frames_before_is_none_of_a_deadline() {
+        use crate::core::runtime::Runtime as _;
+        use crate::core::runtime::virtual_time::VirtualRuntime;
+
+        let clock = VirtualRuntime::default();
+        let deadline = super::Deadline::default();
+        deadline.leave_out(&clock, || clock.advance(Duration::from_secs(1)));
+        assert_eq!(*deadline.0.lock(), None);
+        let due = clock.deadline_in(super::DEVICE_WAIT);
+        *deadline.0.lock() = Some(due);
+        for n in 1..=2 {
+            deadline.leave_out(&clock, || clock.advance(super::DEVICE_WAIT));
+            let moved = due.saturating_add(super::DEVICE_WAIT * n);
+            assert_eq!(*deadline.0.lock(), Some(moved));
+        }
+    }
 
     /// Whether `ready` holds within 5 s, asked every millisecond.
     pub(crate) fn within_5_s(mut ready: impl FnMut() -> bool) -> bool {

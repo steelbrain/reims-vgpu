@@ -537,8 +537,9 @@ run under these:
   read;
 - the decoder's lock, with the download's answer slot, at a `SURFACE_DOWNLOAD` answered at once;
 - a command buffer's `CB_SUBMITTED` latch, wherever that is posted;
-- on a picture landing thread, the run of the video processing that copies a decoded picture into
-  its output's device caches, at the decode's completion posted as the decode is done;
+- on a picture landing thread, its session's turn to land a picture, and the run of the video
+  processing that copies a decoded picture into its output's device caches, at the decode's
+  completion posted as the decode is done;
 - the presents' queue, at a present answered at once with no window.
 
 No function of the device takes any of them, but a STATUS write of 0 and

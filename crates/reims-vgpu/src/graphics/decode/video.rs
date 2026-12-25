@@ -32,14 +32,15 @@
 //! another queue, a blit or copy from it among them, a lock's download, a present), the queue's
 //! later work, the drain of its context and its place among the queue's buffers in flight. Such
 //! a `CB_COMPLETE` carries no GPU times (0 for each), and is posted on the thread that tells of
-//! the decode done (the VA-API arm's picture landing thread, `reims-vgpu.graphics-video-land`),
+//! the decode done (one of the session's picture landing threads, `reims-vgpu.graphics-video-land`),
 //! or on the buffer's lane where the decode was done before its commit. A picture that then fails
 //! to land (its copy, or a draw and the CPU's copy after it), its buffer completed already as
-//! landed, fails the session's next decode in its stead, whose buffer completes failed at its
-//! platform end: the guest is told of the failure one picture late
-//! (`super::super::video_host::CARRIED_CODE`, counted as a degradation). Where the session ends
-//! before another decode, its last picture's among them, no command buffer is left to fail, and
-//! the guest is never told (`super::super::video_host::UNTOLD_CODE`, counted and logged).
+//! landed, fails in its stead the session's next decode whose buffer has not completed so by
+//! then, which completes failed at its platform end: the guest is told of the failure a picture
+//! late, or more where a busy GPU held the copy (`super::super::video_host::CARRIED_CODE`,
+//! counted as a degradation). Where the session ends before another decode, its last picture's
+//! among them, no command buffer is left to fail, and the guest is never told
+//! (`super::super::video_host::UNTOLD_CODE`, counted and logged).
 //!
 //! **A walk that faults after a hand-off.** Once the session has answered a decode's or an
 //! encode's value, its work runs whatever becomes of the command buffer: the landing writes the

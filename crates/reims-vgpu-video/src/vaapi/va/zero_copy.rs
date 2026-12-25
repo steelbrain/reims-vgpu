@@ -678,7 +678,9 @@ fn write_planes(
     let (decoded, ran) = runs_behind_the_decode(
         || frame.surface.sync_by(deadline),
         |issued: &mut dyn FnMut()| {
-            import.run(frame.surface.id(), x, y, w, (deadline, delay), issued)
+            // The deadline as it is once the decode is told done (`Frame::leave_out`).
+            let due = || wait::current(display);
+            import.run(frame.surface.id(), x, y, w, (&due, delay), issued)
         },
         decoded_now,
     );
@@ -790,7 +792,8 @@ impl GuestImport {
     /// One run from `source`'s region of `width` columns and the frame's
     /// rows at (`x`, `y`) into each strip, `between` once they are all
     /// issued, then a wait for their dma-bufs' fences and their syncs, until
-    /// `deadline`, the runs done no earlier than `delay` (a test's, [`Point::WriteWait`]): then
+    /// `due`'s deadline, asked for after `between`, the runs done no earlier than `delay` (a
+    /// test's, [`Point::WriteWait`]): then
     /// the frame is in the guest's pages. Where a run's issue
     /// fails, `between` is not called and the runs issued before it are
     /// waited for all the same, its error the answer once they are done, so
@@ -804,7 +807,7 @@ impl GuestImport {
         x: i16,
         y: i16,
         width: u16,
-        (deadline, delay): (MonoTime, Delay),
+        (due, delay): (&dyn Fn() -> MonoTime, Delay),
         between: impl FnOnce(),
     ) -> Result<(), Error> {
         let Some(shared) = &self.context else {
@@ -833,6 +836,7 @@ impl GuestImport {
         if failed.is_none() {
             between();
         }
+        let deadline = due();
         // The runs' fences, waited for with no lock of the driver's held,
         // so that the display's other calls go on meanwhile (`fence.rs`).
         #[cfg(unix)]
@@ -939,8 +943,15 @@ pub(crate) fn trial(
     let Ok(columns) = u16::try_from(width) else {
         return Err("a trial too wide for a video-processing region".to_owned());
     };
-    let due = (wait::deadline(display), Delay::none());
-    match import.run(source.id(), 0, 0, columns, due, || {}) {
+    let deadline = wait::deadline(display);
+    match import.run(
+        source.id(),
+        0,
+        0,
+        columns,
+        (&|| deadline, Delay::none()),
+        || {},
+    ) {
         Ok(()) => Ok(()),
         Err(Error::Stalled(what)) => {
             let works = import.works();
@@ -1900,9 +1911,16 @@ mod tests {
                 i16::try_from(frame.rect.y).expect("y"),
             );
             let columns = u16::try_from(layout.width).expect("columns");
-            let due = (wait::deadline(&display), Delay::none());
-            (import.run(frame.surface.id(), x, y, columns, due, || {}))
-                .unwrap_or_else(|error| panic!("{what}: the run: {error}"));
+            let deadline = wait::deadline(&display);
+            (import.run(
+                frame.surface.id(),
+                x,
+                y,
+                columns,
+                (&|| deadline, Delay::none()),
+                || {},
+            ))
+            .unwrap_or_else(|error| panic!("{what}: the run: {error}"));
             let (w, h) = (layout.width as usize, layout.height as usize);
             let chroma_at = pitch * h;
             let held = memory.memory.lock();

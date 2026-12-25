@@ -29,7 +29,8 @@ pub struct Frame {
     pub(crate) coded_size: (u32, u32),
     pub(crate) full_range: bool,
     /// The deadline of the decode call that gave the frame, which its
-    /// waits and read back share (`super::wait`).
+    /// waits and read back share (`super::wait`), until its landing begins
+    /// ([`Frame::landing_begins`]).
     pub(crate) deadline: Deadline,
 }
 
@@ -190,6 +191,19 @@ impl Frame {
     /// has one deadline.
     pub fn deadline(&self) -> MonoTime {
         self.deadline.at(self.surface.display())
+    }
+
+    /// Gives the frame a deadline of its own, from the first wait after this: its landing begins
+    /// now, apart from the decode call that gave it, however long it waited for that.
+    pub fn landing_begins(&mut self) {
+        self.deadline = Deadline::default();
+    }
+
+    /// `body`, which may wait for the frames landed before this one, the time it takes none of
+    /// the frame's work's ([`Self::deadline`]).
+    pub fn leave_out(&self, body: impl FnOnce()) {
+        let clock = &**self.surface.display().runtime();
+        self.deadline.leave_out(clock, body);
     }
 
     /// Waits until the frame is decoded.
@@ -500,6 +514,8 @@ impl Frame {
     /// [`Self::write_to_guest`], calling `decoded` once the frame's decode is done and the runs
     /// that write it are issued behind it, before they are waited for: from then on the write is
     /// the GPU's work alone. Not called where the decode failed, or the runs were not issued.
+    /// It may wait for the frames written before this one, whose runs the GPU makes first: the
+    /// time it takes is none of the frame's deadline ([`Self::leave_out`]).
     pub fn write_to_guest_telling(
         &self,
         target: &GuestTarget<'_>,
@@ -513,6 +529,7 @@ impl Frame {
             target.height().min(coded_height.saturating_sub(rect.y)),
         );
         wait::by(&self.deadline, || {
+            let decoded = &mut || self.leave_out(&mut *decoded);
             super::zero_copy::write(self, target, &writes.0, size, decoded)
         })
     }
