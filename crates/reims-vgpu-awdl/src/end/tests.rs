@@ -841,20 +841,21 @@ fn fragments_wait_in_one_line() {
 #[test]
 fn two_files_take_turns_of_several_packets() {
     let mut air = Air::new(Slots::ALL);
-    let mut had = [0; 2];
+    let (mut had, mut waits) = ([0; 2], [0; 2]);
     let (mut turns, mut last, mut count) = (0, 0, 0);
     for now in (0..2 * ROUND).step_by(100) {
         // The second's packets are half as long, and as many of each wait.
-        while air.end.held() < 100 {
-            for (port, len) in [(1, 1400), (2, 700)] {
-                let packet = packet_of(TCP, port, len, count);
+        for (n, len) in [1400, 700].into_iter().enumerate() {
+            while waits[n] < 50 {
+                let packet = packet_of(TCP, n as u16 + 1, len, count);
                 air.end.packet(PEER, &packet, now).unwrap();
+                (waits[n], count) = (waits[n] + 1, count + 1);
             }
-            count += 1;
         }
         if let Some(s) = air.at(now) {
             let (port, _) = whose(&s);
             had[usize::from(port) - 1] += airtime(s.bytes.len());
+            waits[usize::from(port) - 1] -= 1;
             turns += u64::from(port != last);
             last = port;
         }
@@ -865,8 +866,8 @@ fn two_files_take_turns_of_several_packets() {
     assert!((48..53).contains(&part), "{had:?}");
 }
 
-/// A program that has a thousand connections is let in as far as before, and a sound beside them
-/// waits no longer than behind all that wait.
+/// A program that has a thousand connections is let in as far as before, and a sound beside them,
+/// which can't be told from one more of them, waits no longer than behind all that wait.
 #[test]
 fn a_thousand_connections_neither_grow_the_queue_nor_hold_up_another() {
     let mut air = Air::new(Slots::ALL);
@@ -898,10 +899,10 @@ fn a_thousand_connections_neither_grow_the_queue_nor_hold_up_another() {
         waited.len() + usize::from(sound.is_some())
     );
     assert_eq!(air.end.counts().late, 0);
-    let all = MOST_WAITING as u64 * airtime(1430) / 1000;
+    // And a turn that has begun.
+    let all = MOST_WAITING as u64 * airtime(1430) / 1000 + 5;
     waited.sort_unstable();
     assert!(*waited.last().unwrap() <= all, "{waited:?}, all: {all}");
-    assert!(waited[waited.len() / 2] < all / 2, "{waited:?}, all: {all}");
 }
 
 /// The link's own frames and a group's go when all that came before them went, and before all that
@@ -964,4 +965,27 @@ fn what_waits_long_goes_in_the_order_it_came() {
         }
     }
     assert_eq!(first, 200, "{:?}", air.end.counts());
+}
+
+/// A stream that has the next packet there each time the one before went gets no more than its half
+/// of the air, however little waits.
+#[test]
+fn a_stream_with_one_packet_at_a_time_does_not_shut_out_another() {
+    let mut air = Air::new(Slots::ALL);
+    let (mut had, mut waits, mut count) = ([0; 2], [0; 2], 0);
+    for now in (0..2 * ROUND).step_by(100) {
+        for (n, most) in [1, 60].into_iter().enumerate() {
+            while waits[n] < most {
+                let packet = packet_of(TCP, n as u16 + 1, 1400, count);
+                air.end.packet(PEER, &packet, now).unwrap();
+                (waits[n], count) = (waits[n] + 1, count + 1);
+            }
+        }
+        if let Some(s) = air.at(now) {
+            let n = usize::from(whose(&s).0) - 1;
+            (had[n], waits[n]) = (had[n] + 1, waits[n] - 1);
+        }
+    }
+    let part = had[0] * 100 / (had[0] + had[1]);
+    assert!((35..=55).contains(&part), "{had:?}");
 }

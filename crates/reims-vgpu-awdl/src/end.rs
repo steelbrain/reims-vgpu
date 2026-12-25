@@ -15,7 +15,7 @@ use crate::frame::{self, Is, Refused};
 use crate::peers::{Part, Peers};
 use crate::sequence::SLOTS;
 use crate::template::{Served, Template};
-use crate::turns::{Connection, Firsts, Place, Turns};
+use crate::turns::{Connection, Place, Turns};
 
 /// How long a frame keeps clear of the start and end of a node's stay, slots in a row on one
 /// channel, as nodes are still changing channel then (owly's specification, AWDL-16).
@@ -257,8 +257,8 @@ struct Waiting {
     until: u64,
     /// Its place among those that wait: one that comes back goes before those that came after it.
     order: u64,
-    /// Where a packet for one node waits for its connection's turn. A frame without one goes once all
-    /// that came before it went, and none that came after it goes before it.
+    /// Where a packet for one node stands in its connection's turns. A frame without that goes once
+    /// all that came before it went, and none that came after it goes before it.
     place: Option<Place>,
     /// How often the radio had it, and when last.
     tries: u8,
@@ -640,11 +640,14 @@ impl End {
     fn wait(&mut self, to: Address, what: What, due: Due, until: u64) {
         let place = match &what {
             What::Data(packet) if !to.is_group() => {
-                // One with the radio may come back, before those of its connection that came since.
+                let connection = Connection::of(packet);
+                // One with the radio may come back, and goes before this one then.
                 let given = self.with_radio.iter().filter_map(|w| w.packet.as_ref());
                 let all = self.waiting.iter().chain(given.map(|(w, _)| w));
-                let held = all.filter_map(|w| Some((w.place?, w.lasts())));
-                Some(Place::behind(Connection::of(packet), held))
+                let own = all.filter(|w| w.place.is_some_and(|p| p.connection() == connection));
+                let last = own.max_by_key(|w| w.order).and_then(|w| w.place);
+                let lasts = airtime(packet.len());
+                Some(self.turns.place(connection, last, lasts))
             }
             _ => None,
         };
@@ -794,26 +797,29 @@ impl End {
     }
 
     /// Which of those that wait goes, of all that can now, `into_slot` microseconds into the slot
-    /// and with the radio's `own` stay: one of the connection whose turn it is, and of that the one
-    /// that came first.
+    /// and with the radio's `own` stay: the first of the connection whose turn it is.
     fn turn(&mut self, now: u64, into_slot: u64, own: Stay) -> Option<usize> {
         let slot_since = now.saturating_sub(into_slot);
-        let mut firsts = Firsts::default();
+        let mut next: Option<(usize, Place)> = None;
         for (at, w) in self.waiting.iter().enumerate() {
-            if w.place.is_some_and(|p| firsts.has(p)) || !self.can_go(w, now, slot_since, own) {
+            let sooner = match (w.place, next) {
+                (Some(place), Some((_, next))) => self.turns.when(place) < self.turns.when(next),
+                _ => true,
+            };
+            if !sooner || !self.can_go(w, now, slot_since, own) {
                 continue;
             }
-            let lets_by = w.place.filter(|_| {
-                let waited = DATA_WAITS.saturating_sub(w.until.saturating_sub(now));
-                !firsts.is_empty() || waited < LETS_BY
-            });
-            match lets_by {
-                Some(place) => firsts.add(place, at, w.lasts()),
-                None if firsts.is_empty() => return Some(at),
-                None => break,
+            let waited = DATA_WAITS.saturating_sub(w.until.saturating_sub(now));
+            match (w.place, next) {
+                (Some(place), Some(_)) => next = Some((at, place)),
+                (Some(place), None) if waited < LETS_BY => next = Some((at, place)),
+                (_, None) => return Some(at),
+                (None, Some(_)) => break,
             }
         }
-        self.turns.next(&firsts)
+        let (at, place) = next?;
+        self.turns.goes(place);
+        Some(at)
     }
 
     /// Whether `w` can go now, in the slot that started at `slot_since`.
