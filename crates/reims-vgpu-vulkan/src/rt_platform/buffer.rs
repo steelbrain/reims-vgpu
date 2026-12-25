@@ -6231,13 +6231,19 @@ mod tests {
         let page = all.page;
         all.write(1);
         let every: Vec<_> = (0..all.members.len()).collect();
+        // As a guest's own buffers are made, in which it holds addresses: those alone are merged.
+        let codes = crate::answer::MadeCodes {
+            made: "rt-imports-a-scattered-test",
+            live_most: "rt-imports-a-scattered-test-live-most",
+            addressed: true,
+        };
         let bytes_of = |pages: &[u64]| pages.len().to_u64() * page;
         let buffers: Vec<_> = (all.members.iter())
             .map(|(first, pages)| {
                 // SAFETY: the test's own pages, never freed.
                 let bytes = unsafe { HostRange::new(*first, bytes_of(pages)) };
-                let made = device.new_buffer_over_host_memory(bytes, 0, None);
-                made.expect("a buffer over the pages")
+                let make = || device.new_buffer_over_host_memory(bytes, 0, None);
+                crate::answer::making_as(codes, make).expect("a buffer over the pages")
             })
             .collect();
         let again = |b: &RtObj<RtBuffer>| device.known_blocks().import_again(b.rt().block());
