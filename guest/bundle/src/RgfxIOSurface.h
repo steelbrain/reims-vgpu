@@ -260,6 +260,9 @@ bool rgfxIOSurfaceKeepReclaim(void);
 /// keep's own sweep, and the tests' passing of its time.
 void rgfxIOSurfaceKeepSweepAt(uint64_t nowNs);
 
+/// Use this time for new textures and sweep only at the tests' call. Zero restores the clock.
+void rgfxIOSurfaceKeepTimeForTests(uint64_t nowNs);
+
 /// Whether the keep keeps a cached block's view while another process holds its surface, as
 /// WindowServer's does (RgfxIOSurface.mm): for the tests.
 void rgfxIOSurfaceKeepCountClients(bool on);
