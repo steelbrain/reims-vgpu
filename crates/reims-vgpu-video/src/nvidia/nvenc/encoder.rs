@@ -1823,6 +1823,7 @@ pub(crate) mod tests {
     #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
     fn a_session_asked_at_a_level_too_low_is_made_at_one_that_holds_it()
     -> Result<(), Box<dyn std::error::Error>> {
+        use crate::codec::h264::bits::Unescape;
         use crate::nvidia::cuda::GpuSelector;
 
         let gpu = Arc::new(Gpu::open(&GpuSelector::First)?);
@@ -1844,11 +1845,10 @@ pub(crate) mod tests {
             let units = crate::codec::encode::nal::split_annex_b(encoder.sequence_parameters());
             let level = match profile.codec() {
                 // level_idc after the header and two bytes; general_level_idc after the header,
-                // a byte and the eleven of the profile (7.3.3).
+                // a byte and the eleven of the profile (7.3.3), whose zeros are escaped.
                 Codec::H264 => (units.iter().find(|unit| unit[0] & 0x1f == 7)).map(|sps| sps[3]),
-                Codec::Hevc => {
-                    (units.iter().find(|unit| (unit[0] >> 1) & 0x3f == 33)).map(|sps| sps[14])
-                }
+                Codec::Hevc => (units.iter().find(|unit| (unit[0] >> 1) & 0x3f == 33))
+                    .and_then(|sps| Unescape::new(sps).nth(14)),
             };
             eprintln!("{profile:?} asked at {asked}: {level:?}");
             assert!(level.is_some_and(|level| level >= holds), "{level:?}");
