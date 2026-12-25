@@ -1,6 +1,7 @@
 //! Whether the host joins a network on a card, or is about to, as far as the kernel tells. The link
 //! was shown beside connections that were there before it ([`crate::shown`]), and beside none that was
-//! being made, so it leaves the card for that long and is back once the connection stands.
+//! being made, so it leaves every card for that long. Once the connection stands it is back where the
+//! card's driver was shown to keep both, and elsewhere once the computer is off the network.
 //!
 //! What tells of a join, the earliest first:
 //! - a connection's end: a computer that lost one, or that went to sleep, joins again soon;

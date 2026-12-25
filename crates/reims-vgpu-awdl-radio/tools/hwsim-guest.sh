@@ -62,6 +62,17 @@ join() { # join INTERFACE
 on() { iw dev "$1" link | grep -q '^Connected'; }
 TAB='	' # what is between the words of the service's file
 asks() { nobody /rvg/reims-vgpu-awdl-radio --check --guests "/run/awdl/$N0"; } # what the service says of its card, as its user asks it
+# With a driver that was not shown to keep both, the link leaves for a join just as early, and stays off until a minute after the connection.
+unshown() {
+  local b k n t was how; with_joins iwlmld; stays "case 23"
+  while read -r b k how; do
+    was="case 23, channel $b, $how"; network "$W1" theirs "$b" "$k"; back 1500 "$was"; OFF=1 joined "$was" "$how"
+    leaves; t=$(ms); back 1500 "$was: after the connection"; t=$(($(ms) - t)); is "$was: that is a minute later, not $t ms" [ "$t" -ge 50000 ]
+    nmcli --wait 10 connection delete id theirs > /dev/null
+  done <<< $'36 a up\n6 bg fresh'
+  n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; back 400 "case 23: after searches by name that no join follows"; is "case 23: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
+  parts; kill "$E"; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
+}
 logged() { journalctl -u "awdl$N0" -o cat | grep -q "$1"; }
 finish() {
   echo "RH_LOGS"; journalctl -u "awdl*" -o short-monotonic | sed 's/ rvg-guest / /; s/reims-vgpu-awdl-radio\[/r[/' | grep -v 'Start\|Stopp\|Deactivat\|Consumed\|Closed\|Listening' | cut -c1-170 | tail -80
@@ -90,7 +101,7 @@ guard() {
   is "case 15: a guest is told to ask again" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0"); is "case 15: it was not tried" [ "$(tries)" = 0 ]; is "case 15: the connection stays" on "$W0"; same "case 15, beside a connection"
   nmcli --wait 10 connection down id mine > /dev/null; asks > no.txt; sed 's/^/RH   /' no.txt; is "case 15: right after the connection it is left alone still" grep -q 'a moment ago. Wait a minute' no.txt; is "case 15: and not tried" [ "$(tries)" = 0 ]
   sleep 61; look > before.txt; is "case 15: a minute later the card can" asks; is "case 15: which is kept as a try alone" grep -q "${TAB}alone${TAB}0${TAB}" "$KEPT"; is "case 15: after one try" [ "$(tries)" = 1 ]; same "case 15, the try alone"
-  hold "$N0"; is "case 15: the computer joins its network beside the link" join "$W0"; told "case 15, a connection comes"; is "case 15: the connection stays" on "$W0"; is "case 15: why is in the log" logged 'alone again: the host uses the card itself'
+  hold "$N0"; is "case 15: the computer joins its network beside the link" join "$W0"; told "case 15, a connection comes"; is "case 15: the connection stays" on "$W0"; is "case 15: why is in the log" logged 'alone again: the host joins a network'
   is "case 15: that is held against nobody" grep -q "${TAB}alone${TAB}0${TAB}" "$KEPT"; is "case 15: and the card is off again" eval '! asks > /dev/null'
   systemctl stop "awdl$N0.service"; sed -i "s/${TAB}alone${TAB}/${TAB}can${TAB}/" "$KEPT"; is "case 15: a card that an earlier version found to stand both is used beside the connection" asks; hold "$N0"; is "case 15: and carries the link there" on "$W0"; kill -9 $H; wait $H 2> /dev/null
   nmcli --wait 10 connection down id mine > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
@@ -123,8 +134,8 @@ guard() {
 }
 
 # The link was shown beside connections that were there before it, so it is off the card while the computer joins a network (src/joins.rs).
-joins() {
-  local a b g k n t u was offs; cards 2; KEPT=/var/lib/private/awdl$N0/cards; service "$N0"; is "case 18: the card can" asks
+with_joins() { # with_joins [DRIVER]: the service with a card of that driver's name, and what the cases below are made of
+  cards 2; KEPT=/var/lib/private/awdl$N0/cards; service "$N0" ${1:-}; is "the card can" asks
   iw event -t > seen.txt & E=$!; ms() { date +%s%3N; }
   stays() { : > stay.txt; setpriv --reuid nobody --regid nobody --clear-groups /rvg/reims-vgpu-awdl-radio-try stay "/run/awdl/$N0" 900 > stay.txt 2>&1 & S=$!; back 100 "$1"; } # a guest that asks again as macOS does
   parts() { kill "$S" 2> /dev/null; wait "$S" 2> /dev/null; }
@@ -139,6 +150,7 @@ joins() {
     a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
     is "$what: the link left for the join" [ -n "$g" ]; is "$what: $s time(s)" [ "$s" -ge 1 -a "$s" -le "${TIMES:-1}" ]
     if [ -n "$(first 'scan started' "$v")" ]; then is "$what: before the join's first step" [ "${g:-9999999999999}" -le "${a:-0}" ]; else k=$((${g:-9999999999999} - ${a:-0})); is "$what: no search tells of it, so the link was beside the join for $k ms" [ "$k" -le 250 ]; fi
+    [ -z "${OFF:-}" ] || { sleep 12; is "$what: the VM hasn't it beside the connection, which stays" eval '! has && on "$W0"'; return; }
     for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -n 's/^TRY on \([0-9]*\) .*/\1/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
     n=$(offs); sleep 4; is "$what: and both stay" eval 'has && on "$W0" && [ "$(offs)" = "$n" ]'
   }
@@ -146,6 +158,10 @@ joins() {
   leaves() { nmcli --wait 10 connection down id mine > /dev/null; sleep 0.5; }
   list() { local k; for k in $(seq 1 40); do iw dev "$W0" scan > /dev/null 2>&1 && break; sleep 0.5; done; } # a list of the networks near, once nothing else searches
   fresh() { list; up; } # the user picks it from a list that was just made
+  named() { local k; for k in $(seq 1 120); do iw dev "$W0" scan trigger ssid "$1" ssid "" > /dev/null 2>&1 && return; sleep 0.5; done; bad "no search began"; }
+}
+joins() {
+  local a b g k n t u was; with_joins
   for b in "36 a" "6 bg"; do
     was="case 18, a network on channel ${b% *}"; network "$W1" theirs $b; stays "$was, a computer on no network"
     joined "$was, joined after a long time" up
@@ -163,7 +179,6 @@ joins() {
   wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 40); do nmcli --wait 20 connection up id theirs > /dev/null 2>&1 && break; sleep 0.5; done; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; TIMES=2 joined "case 19, NetworkManager's sleep and wake" wakes # it tries the network once before that is back
   nmcli connection modify --temporary id mine connection.autoconnect no
   rh "case 20: searches by name that no join follows"
-  named() { local k; for k in $(seq 1 120); do iw dev "$W0" scan trigger ssid "$1" ssid "" > /dev/null 2>&1 && return; sleep 0.5; done; bad "case 20: no search began"; }
   n=$(offs); for k in 1 2 3; do named rvg-made-up; sleep 2; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
   leaves; back 400 "case 20, on no network again"; n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; back 400 "case 20: after those of a computer on no network"; is "case 20: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
   rh "case 21: how long a join takes with a VM that wants the link, and with none"; on "$W0" || join "$W0"
@@ -185,6 +200,7 @@ nmcli --wait 5 connection add save no type wifi con-name mine autoconnect no ssi
   ipv4.method manual ipv4.addresses 192.0.2.2/29 ipv4.never-default yes ipv6.method disabled > /dev/null
 if [ -e just-guard ]; then guard; finish; exit; fi
 if [ -e just-joins ]; then joins; finish; exit; fi
+if [ -e just-unshown ]; then unshown; finish; exit; fi
 cards 2
 nobody /rvg/reims-vgpu-awdl-radio --check; is "a plain user is told that the card can" [ $? = 0 ]
 sysctl -qw net.ipv4.conf.all.rp_filter=0 # the least any interface has: the node that means harm is to find that it isn't this which stops it

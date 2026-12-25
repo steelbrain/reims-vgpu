@@ -304,7 +304,6 @@ the card stopped it
 the host's own connection needs its channel
 the host's own connection is gone
 the host uses the card itself
-the host joins a network, or is about to, and the link is back after that
 its frames don't go out there
 
 [over]

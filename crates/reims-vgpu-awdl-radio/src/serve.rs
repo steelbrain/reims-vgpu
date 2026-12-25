@@ -210,13 +210,6 @@ fn kept_off(driver: &str, known: Option<Found>, uses: &[Use], lately: bool) -> O
 }
 
 impl InUse {
-    /// Whether the link may be on the card beside a connection of the host's, on some band.
-    fn stands_some(&self) -> bool {
-        let driver = self.seat.as_ref().map(|seat| &*seat.driver);
-        let shown = driver.is_some_and(|driver| !shown::bands(driver).is_empty());
-        shown || self.known == Some(Found::Can)
-    }
-
     /// Whether the link may stay on the card beside these uses of the host's.
     fn stays(&self, uses: &[Use]) -> bool {
         let driver = self.seat.as_ref().map(|seat| &*seat.driver);
@@ -513,8 +506,8 @@ struct Service {
     /// A card that lost the host's connection with the link on it, to be asked whether it still works
     /// where no connection comes back.
     doubt: Option<Doubt>,
-    /// When the computer was last seen to use a card whose driver was not shown to stand that.
-    seen: Option<u64>,
+    /// When the computer was last seen to use each card, by its number.
+    seen: BTreeMap<u32, u64>,
     /// Why there was no radio for a guest, as the log last said so: a guest asks every few seconds.
     no: String,
 }
@@ -591,7 +584,7 @@ pub fn run(given: Given) -> io::Result<()> {
         joins: Often::new(JOINS, JOINS_AT_ONCE),
         hosts: BTreeMap::new(),
         doubt: None,
-        seen: None,
+        seen: BTreeMap::new(),
         no: String::new(),
     };
     let result = service.serve();
@@ -872,10 +865,11 @@ impl Service {
             let seat_card = here.card.number;
             let now = self.now();
             let uses = card::uses(&here.card, &here.there);
-            let lately = self.seen.is_some_and(|at| now.saturating_sub(at) < QUIET);
+            let lately =
+                (self.seen.get(&seat_card)).is_some_and(|at| now.saturating_sub(*at) < QUIET);
             if let Some(off) = kept_off(&seat.driver, known, &uses, lately) {
                 if !uses.is_empty() {
-                    self.seen = Some(now);
+                    self.seen.insert(seat_card, now);
                 }
                 why = why.or(off);
                 continue;
@@ -1182,6 +1176,9 @@ impl Service {
             let stands =
                 |(i, stands): &(Interface, Option<bool>)| i.card == *card && *stands == Some(true);
             let stands = stations.iter().any(stands);
+            if *sign == Sign::Ended {
+                self.seen.insert(*card, now);
+            }
             (self.hosts.entry(*card).or_default()).heard(*sign, stands, now);
         }
     }
@@ -1195,6 +1192,9 @@ impl Service {
             stations.iter().any(its)
         };
         let (stands, made) = (its(true), its(false));
+        if stands || made {
+            self.seen.insert(card, now);
+        }
         let host = self.hosts.entry(card).or_default();
         // One that is being made, which no event told of: the service was not there yet.
         if made && !stands && !host.go_on(false, now) {
@@ -1916,8 +1916,8 @@ impl Service {
             self.leave_the_card("the card stopped it");
             return;
         }
-        let (number, some) = (used.card.number, used.stands_some());
-        if some && stands.is_ok() && self.joins_on(number) {
+        let number = used.card.number;
+        if stands.is_ok() && self.joins_on(number) {
             self.leave_for_a_join();
             return;
         }
@@ -1925,7 +1925,7 @@ impl Service {
         let Err(why) = stands else {
             let there = used.radio.there().unwrap_or_default();
             if !used.stays(&card::uses(&used.card, &there)) {
-                self.seen = Some(now);
+                self.seen.insert(number, now);
                 self.let_go("the host uses the card itself");
                 return;
             }
@@ -1948,16 +1948,17 @@ impl Service {
         });
     }
 
-    /// Gives the card back for as long as the host joins a network. Where the host lost its connection
-    /// with the link on the card, that may have stopped: it is asked later, as a question now would
-    /// keep the host from joining.
+    /// Gives the card back for as long as the host joins a network, whatever its driver: where that
+    /// was not shown to keep both, the link stays off for the connection too. Where the host lost
+    /// its connection with the link on the card, that may have stopped: it is asked later, as a
+    /// question now would keep the host from joining.
     fn leave_for_a_join(&mut self) {
         let Some(used) = &mut self.radio else { return };
         let open = Open {
             lost: used.lost,
             dumps: std::mem::take(&mut used.dumps),
         };
-        let why = "the host joins a network, or is about to, and the link is back after that";
+        let why = "the host joins a network, or is about to";
         let left = self.let_go(why);
         let since = self.now();
         let older = self.doubt.take();

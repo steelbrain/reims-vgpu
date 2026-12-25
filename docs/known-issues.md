@@ -595,8 +595,8 @@ VM](wireless.md)):
   `reims-ctl`: VMs you start then no longer use the earlier service. A VM that runs meanwhile does,
   so shut it down first.
 - A file that the VM sends or receives by AirDrop breaks off when your computer joins a Wi-Fi network,
-  and AirDrop stays off in the VM while your computer is connected there. About a minute after you
-  disconnect, the VM has AirDrop again, and you can send the file once more.
+  and AirDrop stays off in the VM while your computer is connected there. Within about three
+  minutes after you disconnect, the VM has AirDrop again, and you can send the file once more.
 - If AirDrop's service is from a nightly before 26 December 2026, your computer could lose its Wi-Fi
   as the service was installed and as a VM started. Update `reims-ctl`: VMs you start then no longer
   use that service. A VM that runs meanwhile does, so shut it down, or renew the service with

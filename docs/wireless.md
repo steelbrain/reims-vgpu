@@ -174,8 +174,8 @@ With any other card, do this to use AirDrop:
 
 The VM is then online over your computer's cable. Don't join a Wi-Fi network in the VM, as your
 computer's card would connect to it. When your computer connects to Wi-Fi while the VM runs, AirDrop
-in the VM stops, a file that was under way breaks off, and your connection goes on. About a minute
-after you disconnect again, the VM has AirDrop back by itself.
+in the VM stops, a file that was under way breaks off, and your connection goes on. Within about
+three minutes after you disconnect again, the VM has AirDrop back by itself.
 
 AirDrop leaves the card as your computer begins to look for a network to join. At times nothing tells
 of a join before it begins, as when you pick a network from a list that was just made. AirDrop's link
