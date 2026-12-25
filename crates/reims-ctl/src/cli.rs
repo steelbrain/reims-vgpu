@@ -3025,7 +3025,13 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
                 }
                 (Some(n), _) => n.clone(),
                 (None, Some(f)) => paths::tilde(f),
-                _ => "automatic: the only GPU, or a discrete one before an integrated one".into(),
+                _ => match runtime::picked_gpu(vm) {
+                    Some((gpu, true)) => format!("automatic: {gpu}"),
+                    Some((gpu, false)) => format!("automatic: {gpu} at its last start"),
+                    None => {
+                        "automatic: the only GPU, or a discrete one before an integrated one".into()
+                    }
+                },
             },
         );
     }
@@ -5785,6 +5791,57 @@ mod tests {
         let _ = qemu.kill();
         let _ = qemu.wait();
         assert_eq!(gpu(&vm), "NVIDIA GeForce RTX 3090");
+    }
+
+    /// The summary names the GPU the library picked where the settings leave it automatic, by the
+    /// log of the VM's run or of its last one; and the rule where no log names one, or where the
+    /// GPU was picked in the settings then.
+    #[test]
+    fn the_summary_names_the_gpu_that_automatic_picked() {
+        let env = Env::new("gpu-automatic");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let mut vm = Vm::load(&dir).unwrap();
+        vm.config.graphics = Some(vm::Graphics::ReimsVgpu);
+        let host = Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let gpu = |vm: &Vm| {
+            let said = describe(vm, host, None);
+            said.into_iter().find(|(k, _)| k == "gpu").unwrap().1
+        };
+        let rule = "automatic: the only GPU, or a discrete one before an integrated one";
+        assert_eq!(gpu(&vm), rule);
+        let log = vm.qemu_log();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let picks = |n: &str, why: &str| {
+            let said = format!(
+                "started t {n}\n----\nreims-vgpu INFO x: Vulkan device 0: Radeon 780M (integrated)\n\
+                 reims-vgpu INFO x: the library's GPU is Vulkan device 1, NVIDIA RTX 3090 (NV): \
+                 {why}\n"
+            );
+            std::fs::write(&log, said).unwrap();
+        };
+        picks(
+            "once",
+            "first of the candidates by kind (discrete, integrated, virtual, CPU), then in the \
+             loader's order; passed over Vulkan device 2, old: too old",
+        );
+        assert_eq!(
+            gpu(&vm),
+            "automatic: NVIDIA RTX 3090 (NV) at its last start"
+        );
+        assert!(runtime::guest_drivers_warning(&vm).is_empty());
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 30);
+        assert_eq!(gpu(&vm), "automatic: NVIDIA RTX 3090 (NV)");
+        picks(
+            "again",
+            "MESA_VK_DEVICE_SELECT names it (10de:2204), as the host's user picked",
+        );
+        assert_eq!(gpu(&vm), rule);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
     }
 
     /// `set --refresh-rate` takes a number of hertz, which the VM's settings keep and its summary

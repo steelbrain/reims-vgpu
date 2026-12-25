@@ -438,7 +438,8 @@ fn draws_on_cpu(seen: &[Seen], picked: Option<(usize, Why)>) -> Option<String> {
 }
 
 /// The log line of the device of `seen` `picked`, with why, and each device the runtime makes
-/// that was passed over as no candidate, with why (the module doc).
+/// that was passed over as no candidate, with why (the module doc). reims-ctl reads the GPU's name
+/// in it, in QEMU's log (docs/api.md, "The GPU's line").
 fn choice_line(seen: &[Seen], picked: Option<(usize, Why)>) -> String {
     let mut line = match picked.and_then(|(at, why)| Some((at, seen.get(at)?, why))) {
         Some((at, device, why)) => format!(

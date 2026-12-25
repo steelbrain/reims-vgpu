@@ -991,8 +991,8 @@ impl Forward {
 #[serde(default)]
 pub struct Logs {
     /// The library's log at `level`, the guest's serial console and QEMU's timestamps, into
-    /// `logs/`. Off, QEMU's log still keeps QEMU's own errors, and the library's warnings and
-    /// device resets, which reims-ctl's warnings read.
+    /// `logs/`. Off, QEMU's log still keeps QEMU's own errors, and the library's warnings,
+    /// device resets and pick of a GPU, which reims-ctl's warnings and `show` read.
     pub enabled: bool,
     /// `REIMS_VGPU_LOG`'s filter: a level, and `target=level` pairs.
     pub level: String,

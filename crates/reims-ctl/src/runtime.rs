@@ -1490,6 +1490,12 @@ const RUNS_ON: &str = " was not found, so the VM runs on ";
 const DRAWS_ON_CPU: &str = "drawing on the CPU, which is very slow: ";
 const CPU_RUNS_ON: &str = "the VM runs on ";
 
+/// How the library's line starts that names the GPU it picked, before that GPU's number (docs/api.md,
+/// "The GPU's line"), and what its reason holds where a variable named the GPU, as the settings of
+/// a VM whose GPU is picked do.
+const GPU_IS: &str = "the library's GPU is Vulkan device ";
+const NAMED: &str = " names it (";
+
 /// How the library's warning starts that the host's graphics driver was updated under the VM, so its
 /// compile helper finds another than QEMU's (docs/api.md, "The GPU's line").
 const DRIVER_UPDATED: &str = "the graphics driver on this computer seems ";
@@ -1510,6 +1516,8 @@ pub struct GuestDrivers {
     pub other_gpu: Option<(String, String)>,
     /// The CPU implementation the VM is drawn by.
     pub on_cpu: Option<String>,
+    /// The GPU the library picked by itself.
+    pub picked: Option<String>,
     /// The host's graphics driver was updated while the VM ran, and its heavy GPU work fails.
     pub driver_updated: bool,
 }
@@ -1532,6 +1540,10 @@ impl GuestDrivers {
             self.other_gpu = gpus.map(|(asked, on)| (asked.into(), on.into()));
         } else if let Some((_, said)) = line.split_once(DRAWS_ON_CPU) {
             self.on_cpu = said.trim_end().strip_prefix(CPU_RUNS_ON).map(Into::into);
+        } else if let Some((_, said)) = line.split_once(GPU_IS) {
+            let gpu = said.split_once(", ").and_then(|(_, g)| g.split_once(": "));
+            let gpu = gpu.filter(|(_, why)| !why.contains(NAMED));
+            self.picked = gpu.map(|(name, _)| name.into());
         } else if let Some(i) = line.find(BUNDLE_NOT_USED) {
             self.bundle = Some(line[i + BUNDLE_NOT_USED.len()..].trim_end().to_string());
         } else if line.contains(BUNDLE_USED) {
@@ -1625,6 +1637,14 @@ pub fn on_cpu(vm: &Vm) -> Option<String> {
     (vm.config.gpu.name.as_ref() != Some(&on)).then_some(on)
 }
 
+/// The GPU the library picked by itself for `vm`, and whether `vm` runs on it now, or did at its last
+/// start. None where its log names none: it never started, its GPU was picked in its settings then,
+/// or the library was an older one or logged less.
+pub fn picked_gpu(vm: &Vm) -> Option<(String, bool)> {
+    let gpu = guest_drivers_in(&vm.qemu_log()).picked?;
+    Some((gpu, pid(vm).is_some()))
+}
+
 /// What to tell of the VM `name` that is drawn on the CPU, by `cpu` ([`on_cpu`]).
 pub fn on_cpu_warning(name: &str, cpu: &str) -> String {
     format!(
@@ -1637,7 +1657,9 @@ pub fn on_cpu_warning(name: &str, cpu: &str) -> String {
 /// drivers are of another build, or that its window stopped ([`guest_drivers_in`]): of the run
 /// going on, or, for the drivers, of the last one.
 pub fn guest_drivers_warning(vm: &Vm) -> Vec<String> {
-    let said = guest_drivers_in(&vm.qemu_log());
+    let mut said = guest_drivers_in(&vm.qemu_log());
+    // Nothing to warn of.
+    said.picked = None;
     if said == GuestDrivers::default() {
         return Vec::new();
     }

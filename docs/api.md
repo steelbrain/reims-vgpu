@@ -234,6 +234,10 @@ threads' CPU time; `reims-ctl report` calls it twice, 10 s apart.
 
 ### The GPU's line
 
+As the library chooses its GPU it says so once, at info (`reims_vgpu_vulkan::device_choice`):
+`the library's GPU is Vulkan device <n>, <name>: <why>`. reims-ctl has it logged with a VM's logs
+off too, and `show` and the interfaces' details name that GPU where a VM's is automatic.
+
 Where the host's user's selection variables (`MESA_VK_DEVICE_SELECT` and its kin, which reims-ctl
 sets for a VM whose GPU is picked) name a GPU and none names one the library can use, the library
 opens the one it would with none of them set and warns, once as it chooses:
