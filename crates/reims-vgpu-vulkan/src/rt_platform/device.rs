@@ -95,6 +95,9 @@ use super::{RtObj, RtPlatform};
 /// The log target of the device's lines.
 const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
 
+/// The runtime's thread that submits a device's work.
+const SUBMIT_THREAD: &str = "m2v-submit";
+
 /// The threads the runtime serves a device with, which it starts itself with the device: the one
 /// that submits, the one that hears of each completion, the one that does its work for what the
 /// host makes due while it waits on the GPU, the one that destroys and the one that makes memory.
@@ -102,7 +105,7 @@ const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
 /// (architecture 6.5). The runtime's other threads end with a call that waits for them, which
 /// their panic goes on in, or do nothing a caller waits for.
 pub const RUNTIME_THREADS: [&str; 5] = [
-    "m2v-submit",
+    SUBMIT_THREAD,
     "m2v-complete",
     "m2v-host",
     "m2v-reaper",
@@ -1267,6 +1270,10 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
     let memory_limit = options.host_memory_limit;
     let shared_limit = memory_limit.filter(|_| shares);
     let device = rt::Device::new(physical, options)?;
+    // A guest's commit waits for rt's submit thread, which runs none of the platform's code to ask
+    // for itself (`crate::os`'s "The wake slice"): it is there, and named, once the device is.
+    #[cfg(target_os = "linux")]
+    crate::os::give_wake_slice(SUBMIT_THREAD);
     // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
     // from its files from the first (`buffer`'s docs, "Pages no pin takes").
     #[cfg(target_os = "linux")]
@@ -3394,6 +3401,18 @@ mod tests {
         let mut known = RUNTIME_THREADS;
         known.sort_unstable();
         assert_eq!(named, known);
+    }
+
+    /// The runtime's submit thread, which every commit of the guest's waits for, runs with the wake
+    /// slice from the device's making, before any command buffer: it may run no handler of ours,
+    /// from which it could ask. A rename of it shows here
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_runtime_s_submit_thread_has_the_wake_slice_from_the_device_s_making_on_vulkan() {
+        let platform = RtPlatform::new();
+        let _device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let slices = crate::os::slices_of(SUBMIT_THREAD);
+        assert_eq!(slices, [crate::os::WAKE_SLICE_NS]);
     }
 
     /// The rt platform's device on the GPU the test holds: made once and answered at every ask,

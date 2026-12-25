@@ -62,10 +62,10 @@
 //! starts ([`ask_wake_slice`]): the device's control, ring 0, queue and refresh threads
 //! (`reims_vgpu_graphics::threads::on_start`, which `reims-vgpu` sets), and the
 //! threads that run a command buffer's handlers, which post onto the guest's queues and raise its
-//! interrupt: rt's submit thread, from the first scheduled handler it runs, and rt's completion
-//! thread and the platform's `reims-vgpu.rt-handed-on`, from the first completed handler each
-//! runs (`rt_platform::command`'s commit and `hand_on`). QEMU's KVM vCPU
-//! threads and its main loop ask the same in QEMU. The UI thread keeps the kernel's slice. The
+//! interrupt: each of rt's, and the platform's `reims-vgpu.rt-handed-on`, from the first handler it
+//! runs (`rt_platform::command`'s commit and `hand_on`). rt's submit thread, which a guest's commit
+//! waits for, runs none and cannot ask: the platform asks for it as it makes the device, by its
+//! name ([`give_wake_slice`]). QEMU's KVM vCPU threads and its main loop ask the same in QEMU. The UI thread keeps the kernel's slice. The
 //! lane, compile, into-pages and decode
 //! workers' threads do long work and keep the kernel's slice: a short one would make them preempt
 //! and be preempted far more often, and no waiter feels their wakes. The ask sets
@@ -211,13 +211,18 @@ pub fn ask_wake_slice() {
     if ASKED.with(|asked| asked.replace(true)) {
         return;
     }
-    let outcome = set_wake_slice();
+    let outcome = set_wake_slice(0);
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("unnamed");
     log::debug!(
         "thread {} {name} asks for the wake slice: {outcome:?} ns",
         thread_id()
     );
+    log_class(name, outcome);
+}
+
+/// Logs the `outcome` of the first ask for a thread of the class of `name`.
+fn log_class(name: &str, outcome: std::io::Result<u64>) {
     let class = thread_class(name).to_owned();
     {
         let mut logged = LOGGED.lock();
@@ -235,6 +240,22 @@ pub fn ask_wake_slice() {
         Err(e) => log::warn!(
             "{class} threads keep the scheduler's CPU slice: sched_setattr refused {asked} us ({e})"
         ),
+    }
+}
+
+/// Asks for the wake slice ([`ask_wake_slice`]) for each thread of the process named `name`, one on
+/// the guest's wake path that runs no code of ours: the first one's outcome is logged.
+pub(crate) fn give_wake_slice(name: &str) {
+    for thread in super::thread_times() {
+        if thread.name != name {
+            continue;
+        }
+        let Ok(tid) = i32::try_from(thread.id) else {
+            continue;
+        };
+        let outcome = set_wake_slice(tid);
+        log::debug!("thread {tid} {name} is given the wake slice: {outcome:?} ns");
+        log_class(name, outcome);
     }
 }
 
@@ -258,10 +279,10 @@ fn thread_class(name: &str) -> &str {
     }
 }
 
-/// Asks the wake slice for the calling thread, its policy and nice as the kernel reads them now,
-/// with `SCHED_FLAG_RESET_ON_FORK`: the slice it reads back after.
-fn set_wake_slice() -> std::io::Result<u64> {
-    let mut request = read_slice()?;
+/// Asks the wake slice for the thread `tid`, 0 for the calling one, its policy and nice as the
+/// kernel reads them now, with `SCHED_FLAG_RESET_ON_FORK`: the slice it reads back after.
+fn set_wake_slice(tid: i32) -> std::io::Result<u64> {
+    let mut request = read_slice(tid)?;
     if ![libc::SCHED_OTHER, libc::SCHED_BATCH, libc::SCHED_IDLE]
         .iter()
         .any(|fair| u32::try_from(*fair).is_ok_and(|fair| fair == request.sched_policy))
@@ -276,22 +297,30 @@ fn set_wake_slice() -> std::io::Result<u64> {
     request.sched_runtime = WAKE_SLICE_NS;
     request.sched_deadline = 0;
     request.sched_period = 0;
-    // SAFETY: the calling thread's attributes, from a live `sched_attr` of the size it names.
-    let rc = unsafe { libc::syscall(libc::SYS_sched_setattr, 0, std::ptr::from_ref(&request), 0) };
+    // SAFETY: the thread's attributes, from a live `sched_attr` of the size it names.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_sched_setattr,
+            tid,
+            std::ptr::from_ref(&request),
+            0,
+        )
+    };
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(read_slice()?.sched_runtime)
+    Ok(read_slice(tid)?.sched_runtime)
 }
 
-/// The calling thread's policy, nice, flags and slice, as `sched_getattr` reads them.
-fn read_slice() -> std::io::Result<SliceAttr> {
+/// The policy, nice, flags and slice of the thread `tid`, 0 for the calling one, as `sched_getattr`
+/// reads them.
+fn read_slice(tid: i32) -> std::io::Result<SliceAttr> {
     let mut attr = SliceAttr::default();
-    // SAFETY: the calling thread's attributes, into a live `sched_attr` of the size given.
+    // SAFETY: the thread's attributes, into a live `sched_attr` of the size given.
     let rc = unsafe {
         libc::syscall(
             libc::SYS_sched_getattr,
-            0,
+            tid,
             std::ptr::from_mut(&mut attr),
             size_of::<SliceAttr>(),
             0,
@@ -308,7 +337,17 @@ fn read_slice() -> std::io::Result<SliceAttr> {
 /// of the threads that ask for the wake slice.
 #[cfg(test)]
 pub(crate) fn own_slice() -> u64 {
-    read_slice().map_or(0, |attr| attr.sched_runtime)
+    read_slice(0).map_or(0, |attr| attr.sched_runtime)
+}
+
+/// The CPU slice of each thread of the process named `name`, for the tests.
+#[cfg(test)]
+pub(crate) fn slices_of(name: &str) -> Vec<u64> {
+    (super::thread_times().into_iter())
+        .filter(|thread| thread.name == name)
+        .filter_map(|thread| read_slice(i32::try_from(thread.id).ok()?).ok())
+        .map(|attr| attr.sched_runtime)
+        .collect()
 }
 
 /// The request that sets the calling thread's utilization floor to `floor`, leaving its policy,
@@ -506,7 +545,7 @@ mod tests {
         let kernels = kernels_slice();
         let child_of = |flags: u64| {
             (std::thread::Builder::new().spawn(move || {
-                let mut request = read_slice().unwrap();
+                let mut request = read_slice(0).unwrap();
                 request.size = u32::try_from(size_of::<SliceAttr>()).unwrap();
                 request.sched_flags = flags;
                 request.sched_runtime = WAKE_SLICE_NS;

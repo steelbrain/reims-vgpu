@@ -100,10 +100,13 @@ pub(crate) use host_os::keep_thread_name;
 /// more is followed by a trim of the heap on a thread of its own, which hands back to Linux the
 /// memory the make's translation left free (`os/linux/heap_trim.rs`); nothing on other hosts.
 pub use host_os::make_ended;
-/// The calling thread's CPU slice, for the tests of the threads that ask for the wake slice, on
-/// Linux (`os/linux/hints.rs`).
+/// Asks for the wake slice for the process's threads of a name, on Linux (`os/linux/hints.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::give_wake_slice;
+/// The calling thread's CPU slice, and those of the process's threads of a name, for the tests of
+/// the threads that ask for the wake slice, on Linux (`os/linux/hints.rs`).
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use host_os::own_slice;
+pub(crate) use host_os::{own_slice, slices_of};
 /// The calling thread, one on the guest's wake path, asks the scheduler for the shortest CPU slice
 /// it grants, on Linux (`os/linux/hints.rs`, "The wake slice"); and the slice it asks.
 #[cfg(target_os = "linux")]

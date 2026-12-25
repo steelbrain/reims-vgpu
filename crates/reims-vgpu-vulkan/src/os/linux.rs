@@ -29,9 +29,10 @@ pub(crate) use device_lend::{dma_buf_of_members, dma_bufs_of_host, runs_behind, 
 #[cfg(test)]
 pub(crate) use dma_buf::scattered::Scattered;
 pub use heap_trim::make_ended;
-#[cfg(test)]
-pub(crate) use hints::own_slice;
+pub(crate) use hints::give_wake_slice;
 pub use hints::{WAKE_SLICE_NS, ask_wake_slice};
+#[cfg(test)]
+pub(crate) use hints::{own_slice, slices_of};
 #[cfg(test)]
 pub(crate) use import::{FreshImports, imports_need_files, several_dma_bufs_refused};
 pub(crate) use import::{learn_dma_buf_granule, views_need_files, views_past_one_dma_buf};
