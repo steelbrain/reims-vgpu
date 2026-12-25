@@ -2420,7 +2420,10 @@ fn dma_buf(
             let first = at.as_ptr().addr().to_u64().wrapping_sub(skip);
             let again = None;
             let len = block.len;
-            mapped.0.lock().insert(block.id, Mapped { first, len, again });
+            mapped
+                .0
+                .lock()
+                .insert(block.id, Mapped { first, len, again });
             Ok((block, skip))
         }
         Err(refusal) => Err(DmaBufNo::Rt(refusal)),
@@ -2509,7 +2512,10 @@ fn dma_bufs(
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64();
             let again = None;
-            mapped.0.lock().insert(block.id, Mapped { first, len, again });
+            mapped
+                .0
+                .lock()
+                .insert(block.id, Mapped { first, len, again });
             crate::answer::count_measure(IMPORTS_DMA_BUFS);
             if first_time!() {
                 log::info!(
@@ -2569,7 +2575,10 @@ fn dma_bufs_bound(
     let _ = id.set(block.id);
     let first = at.as_ptr().addr().to_u64();
     let again = super::again::capture_of(&block);
-    mapped.0.lock().insert(block.id, Mapped { first, len, again });
+    mapped
+        .0
+        .lock()
+        .insert(block.id, Mapped { first, len, again });
     if several {
         crate::answer::count_measure(IMPORTS_DMA_BUFS);
         log::debug!(target: TARGET, "{sel}: {len} bytes imported as several dma-bufs");
