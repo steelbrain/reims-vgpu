@@ -899,8 +899,9 @@ fn a_thousand_connections_neither_grow_the_queue_nor_hold_up_another() {
         waited.len() + usize::from(sound.is_some())
     );
     assert_eq!(air.end.counts().late, 0);
-    // And a turn that has begun.
-    let all = MOST_WAITING as u64 * airtime(1430) / 1000 + 5;
+    // The air is asked every 100 us, and a turn that has begun goes on.
+    let each = airtime(1430).next_multiple_of(100);
+    let all = (MOST_WAITING as u64 * each + 5_000) / 1000;
     waited.sort_unstable();
     assert!(*waited.last().unwrap() <= all, "{waited:?}, all: {all}");
 }
