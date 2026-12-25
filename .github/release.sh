@@ -993,7 +993,8 @@ EOF
 }
 
 notes() { # weekly|nightly VERSION COMMIT DIR
-  local kind=$1 version=$2 commit=$3 dir=$4 qemu_sha url os run
+  local kind=$1 version=$2 commit=$3 dir=$4 qemu_sha url os run channel=''
+  [[ $kind != nightly ]] || channel=' -s -- --channel nightly'
   qemu_sha=$(git -C "$ROOT" rev-parse "$commit:vendor/qemu")
   url=$(git -C "$ROOT" config -f .gitmodules submodule.vendor/qemu.url)
   case $kind in
@@ -1019,9 +1020,11 @@ $(desktop_lacks)
 - macOS binaries are ad-hoc signed, not notarized. They come with the libraries of Homebrew's that
   QEMU and reims-vgpu load, Mesa's Vulkan driver among them, which THIRD-PARTY.txt lists with
   their versions, licences and source; Homebrew itself is not needed.
-  A browser marks a download as quarantined, and macOS then refuses to run the programs; after
-  unpacking, remove the mark with:
-  xattr -dr com.apple.quarantine reims-vgpu-$version-macos-arm64
+  macOS opens nothing that a browser downloaded and Apple has not checked until you allow it. This
+  line, in Terminal, downloads the archive and unpacks it with nothing to allow:
+  curl -fsSL https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.sh | sh$channel
+  For one you downloaded in a browser, open bin/reims-ctl, then choose Open Anyway in System
+  Settings, under Privacy & Security. macOS can ask again for other files in the folder.
 - Windows binaries come with the MSYS2 libraries QEMU loads, which THIRD-PARTY.txt lists with
   their versions and licences. The source of each of those MSYS2 packages is MSYS2's own source
   package, at the version THIRD-PARTY.txt lists.
