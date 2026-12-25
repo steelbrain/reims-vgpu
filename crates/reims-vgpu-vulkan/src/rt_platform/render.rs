@@ -30,13 +30,14 @@
 //!   `uint` at its position there (the position itself without one). An indexed patch draw's
 //!   control point `j` of that patch is the vertex the index at `patch_id * N + j` of its
 //!   control-point index buffer names, `N` the function's control points per patch, each index
-//!   of the state's control-point index type. Metal's refusals, each drawing nothing, counted
-//!   (`rt-refused-metal`): a patch index buffer offset that is not a multiple of 4
-//!   (`Refusal::PatchIndexBufferOffset`), a control-point index buffer offset that is not a
-//!   multiple of the index size (`Refusal::ControlPointIndexBufferOffset`), a patch draw through
-//!   a state whose control-point index type is not `None` (`Refusal::PatchDrawWithIndexType`),
-//!   and an indexed patch draw through one whose type is `None`
-//!   (`Refusal::IndexedPatchDrawWithoutIndexType`).
+//!   of the state's control-point index type. A function that states no count (`[[patch(quad)]]`)
+//!   has the draw's `numberOfPatchControlPoints`, which changes nothing for any other. Metal's
+//!   refusals, each drawing nothing, counted (`rt-refused-metal`): a patch index buffer offset
+//!   that is not a multiple of 4 (`Refusal::PatchIndexBufferOffset`), a control-point index buffer
+//!   offset that is not a multiple of the index size (`Refusal::ControlPointIndexBufferOffset`), a
+//!   patch draw through a state whose control-point index type is not `None`
+//!   (`Refusal::PatchDrawWithIndexType`), and an indexed patch draw through one whose type is
+//!   `None` (`Refusal::IndexedPatchDrawWithoutIndexType`).
 //! - **Attribute strides** (`setVertexBufferOffset:attributeStride:atIndex:`,
 //!   `setVertexBuffers:offsets:attributeStrides:withRange:`) are rt's stride-taking binds, which
 //!   keep the stride with the binding: a layout of `MTLBufferLayoutStrideDynamic` at the slot
@@ -5332,16 +5333,17 @@ mod tests {
     /// storage element, a draw whose fragment function writes a texture beyond its slots (through
     /// an argument buffer) is rt's refusal, which draws nothing and is counted under
     /// `rt-refused-gap`, as the compute encoder's dispatch of a kernel that writes the same texture
-    /// at a slot is, wherever that dispatch is, and also for an 8-bit sRGB texture and an `A8Unorm`
-    /// one, whose write beyond the slots has no storage element on any device (rt's storage
-    /// aliases, `StorageElementCase::SlotAlias`, where a slot's write is stored). A kernel's write
-    /// of that texture at a slot is stored through its UNORM twin exactly where the device's own
+    /// at a slot is, wherever that dispatch is and nowhere else. A kernel's write of an 8-bit sRGB
+    /// texture at a slot is stored through its UNORM twin exactly where the device's own
     /// answers say so ([`twin_stores`]), and is rt's refusal, counted, elsewhere: a driver that
     /// makes no such extended image for an 8-bit sRGB texture made for shader writes leaves it no
     /// storage element (rt's known gaps of textures; Intel's Windows driver on the UHD 630 answers
     /// no). The same draw before the declaration, after a declaration for reading alone, and after
     /// a declared write of a texture with a storage element draws, and so does a draw of a function
-    /// that reaches no texture beyond its slots after the declared write.
+    /// that reaches no texture beyond its slots after the declared write. Where a slot's write of
+    /// the format is stored, so is the draw's write through the argument buffer of a texture of
+    /// that format, declared written: an 8-bit sRGB one's and an `A8Unorm` one's too, which rt
+    /// stores through another format's view, as Metal stores both.
     #[test]
     fn a_draw_after_a_declared_write_of_a_texture_with_no_storage_element_is_refused_on_vulkan() {
         // `MTLResourceUsageRead`, `MTLResourceUsageWrite` and `MTLRenderStageFragment`.
@@ -5379,10 +5381,11 @@ mod tests {
         };
         let every = |texel: [u8; 4]| -> [u8; 64] { std::array::from_fn(|i| texel[i % 4]) };
         let (red, green) = (every([255, 0, 0, 255]), every([0, 255, 0, 255]));
-        // A new 1 x 1 Shared `RGBA8Unorm` texture of shader-read and shader-write usage, which
-        // reads zero, and a Shared argument buffer of its resource ID.
-        let fresh = || {
+        // A new 1 x 1 Shared texture of `pixel_format` and of shader-read and shader-write usage,
+        // which reads zero, and a Shared argument buffer of its resource ID.
+        let fresh_of = |pixel_format: u64| {
             let written = texture(TextureDesc {
+                pixel_format,
                 usage: 3,
                 resource_options: Some(0),
                 ..TextureDesc::default()
@@ -5397,6 +5400,8 @@ mod tests {
             }
             (written, argument)
         };
+        // One of `RGBA8Unorm`.
+        let fresh = || fresh_of(70);
         let texel = |written: &RtObj<RtTexture>| {
             let mut texel = [0u8; 4];
             written.read_pixels(&mut texel, 4);
@@ -5450,21 +5455,16 @@ mod tests {
             });
             let unstored = stores_none(&candidate);
             // `RGBA8Unorm_sRGB` and `BGRA8Unorm_sRGB`: stored at a slot through the UNORM twin
-            // exactly where the device's answers say so, and no storage element beyond the
-            // slots.
-            let twin = twin_stores(&device, format);
-            let srgb8 = twin.is_some();
-            if let Some(stored) = twin {
+            // exactly where the device's answers say so.
+            if let Some(stored) = twin_stores(&device, format) {
                 eprintln!("{format}: the device stores a slot's write through its twin: {stored}");
                 assert_eq!(
                     !unstored, stored,
                     "{format}: whether a slot's write is stored"
                 );
             }
-            // An 8-bit sRGB texture and an `A8Unorm` one, which rt holds in red, have no storage
-            // element at their resource IDs on any device, whether or not a slot's write is
-            // stored (through rt's storage alias of the format, where the device has one).
-            let declared_refused = unstored || srgb8 || format == 1;
+            // A texture has beyond the slots the storage element it has at one.
+            let declared_refused = unstored;
             let declared = [Some(ResourceRef::Texture(&candidate))];
 
             // A declared write, then the draw: rt's gap where the texture has no storage
@@ -5559,6 +5559,27 @@ mod tests {
             if declared_refused {
                 refused.push(format);
             }
+
+            // A draw that writes a texture of the format itself through the argument buffer, the
+            // write declared: stored where a slot's write of such a texture is, magenta's codes
+            // the same in UNORM and sRGB, and its alpha alone in `A8Unorm`'s one byte.
+            let own_refused = stores_none(&fresh_of(format).0);
+            let (written, argument) = fresh_of(format);
+            let declared_written = [Some(ResourceRef::Texture(&written))];
+            let before = counted(gap);
+            let mut cmds = vec![RenderCmd::UseResources {
+                resources: &declared_written,
+                usage: WRITE,
+            }];
+            cmds.extend(drawn(&writing, &vertices, &argument));
+            assert_eq!(run(&made(), &pass(&target, 2), cmds), done);
+            assert_eq!(counted(gap), before + u64::from(own_refused), "{format}");
+            let written_texel = match (own_refused, format) {
+                (true, _) => [0; 4],
+                (false, 1) => [255, 0, 0, 0],
+                (false, _) => magenta,
+            };
+            assert_eq!(texel(&written), written_texel, "{format}: its own write");
         }
         eprintln!("the pixel formats a declared write refused draws after: {refused:?}");
     }
