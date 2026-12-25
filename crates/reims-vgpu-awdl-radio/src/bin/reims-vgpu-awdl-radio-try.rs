@@ -639,6 +639,7 @@ mod beside {
                 ),
             );
             seldom(guests, alone, own, peer, said);
+            idle(guests, alone, own, peer, said);
         }
     }
 
@@ -666,6 +667,33 @@ mod beside {
         );
         let good = quiet >= most * 0.97 && (0.45..0.65).contains(&(call / most));
         said.is(good, &what);
+    }
+
+    /// What a computer sends that nobody uses costs the guest nothing: a packet every 150 ms, and 12
+    /// at once every 1.5 s.
+    fn idle(guests: &Guests, alone: f64, own: IpAddr, peer: IpAddr, said: &mut Said) {
+        let ms = Duration::from_millis;
+        std::thread::sleep(ms(1500));
+        guests.floods.store(true, Ordering::Relaxed);
+        std::thread::sleep(ms(1000));
+        let socket = UdpSocket::bind(SocketAddr::new(own, 0)).unwrap();
+        let to = UdpSocket::bind(SocketAddr::new(peer, 0)).unwrap();
+        socket.connect(to.local_addr().unwrap()).unwrap();
+        let began = Instant::now();
+        for n in 0..40 {
+            for _ in 0..if n % 10 == 5 { 12 } else { 1 } {
+                socket.send(&[0; VOICE]).unwrap();
+            }
+            std::thread::sleep(ms(150));
+        }
+        let lasts = began.elapsed();
+        guests.floods.store(false, Ordering::Relaxed);
+        std::thread::sleep(ms(500));
+        let of = guests.rate(began, lasts) / alone;
+        said.is(
+            of > 0.97,
+            &format!("beside a computer that nobody uses the guest has all it had: {of:.2}"),
+        );
     }
 
     fn as_before(load: Load, plain: Came, came: Came, when: &str, said: &mut Said) {
