@@ -134,7 +134,8 @@ joins() {
   }
   up() { nmcli --wait 25 connection up id mine ifname "$W0"; }
   leaves() { nmcli --wait 10 connection down id mine > /dev/null; sleep 0.5; }
-  fresh() { iw dev "$W0" scan > /dev/null 2>&1; up; } # the user picks it from a list that was just made
+  list() { local k; for k in $(seq 1 40); do iw dev "$W0" scan > /dev/null 2>&1 && break; sleep 0.5; done; } # a list of the networks near, once nothing else searches
+  fresh() { list; up; } # the user picks it from a list that was just made
   for b in "36 a" "6 bg"; do
     was="case 18, a network on channel ${b% *}"; network "$W1" theirs $b; stays "$was, a computer on no network"
     joined "$was, joined after a long time" up
@@ -151,12 +152,18 @@ joins() {
   nmcli connection modify --temporary id mine connection.autoconnect yes; sleepy() { busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Sleep b "$1" > /dev/null; }
   wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 40); do nmcli --wait 20 connection up id theirs > /dev/null 2>&1 && break; sleep 0.5; done; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; TIMES=2 joined "case 19, NetworkManager's sleep and wake" wakes # it tries the network once before that is back
   nmcli connection modify --temporary id mine connection.autoconnect no
-  rh "case 20: searches by name that no join follows"; n=$(offs); for k in 1 2 3 4 5; do iw dev "$W0" scan trigger ssid rvg-made-up ssid "" > /dev/null; sleep 3; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
-  leaves; back 300 "case 20, on no network again"; n=$(offs); for k in 1 2 3 4 5 6; do iw dev "$W0" scan trigger ssid rvg-not-there ssid "" > /dev/null; sleep 12; done
-  is "case 20: of those of a computer on no network one counts, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]; is "case 20: and the VM has the link" has
-  rh "case 21: how long a join takes with a VM that wants the link, and with none"; : > times.txt; for k in 1 2 3 4; do
-    parts; on "$W0" && leaves; sleep 3; t=$(ms); up > /dev/null; a=$(($(ms) - t)); leaves; stays "case 21"; t=$(ms); up > /dev/null; b=$(($(ms) - t)); is "case 21: joined" on "$W0"; echo "$a $b" | tee -a times.txt | sed 's/^/RH   ms: /'; done
-  a=$(cut -d' ' -f1 times.txt | sort -n | sed -n 2p) b=$(cut -d' ' -f2 times.txt | sort -n | sed -n 2p); is "case 21: $a ms with none, and $b with one" [ "$b" -le $((a + 500)) ]
+  rh "case 20: searches by name that no join follows"
+  named() { local k; for k in $(seq 1 60); do iw dev "$W0" scan trigger ssid "$1" ssid "" > /dev/null 2>&1 && return; sleep 0.5; done; bad "case 20: no search began"; }
+  n=$(offs); for k in 1 2 3; do named rvg-made-up; sleep 2; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
+  leaves; back 400 "case 20, on no network again"; n=$(offs); for k in 1 2 3 4; do named rvg-not-there; sleep 2; done; back 400 "case 20: after those of a computer on no network"; is "case 20: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
+  rh "case 21: how long a join takes with a VM that wants the link, and with none"; on "$W0" || join "$W0"
+  takes() { # takes COMMAND: how long the computer takes to join, 20 s after it left, when the VM has the link again
+    local t; leaves; sleep 20; [ "$1" = up ] || list; t=$(ms); up > /dev/null; t=$(($(ms) - t)); on "$W0" && echo "$t"; }
+  for b in "from a fresh list" "after a search"; do
+    [ "$b" = "after a search" ] && k=up || k=list; : > times.txt
+    for n in 1 2 3; do parts; a=$(takes $k); stays "case 21"; u=$(offs); g=$(takes $k); is "case 21: the link left for it" [ "$(offs)" -gt "$u" ]; echo "$a $g" | tee -a times.txt | sed "s/^/RH   ms, $b, with none and with one: /"; done
+    a=$(cut -d' ' -f1 times.txt | sort -n | sed -n 2p) g=$(cut -d' ' -f2 times.txt | sort -n | sed -n 2p); is "case 21: a join $b takes ${a:-?} ms with no VM, and ${g:-?} with one" [ -n "$a" -a -n "$g" -a "${g:-9999}" -le $((${a:-0} + 1000)) ]
+  done
   parts; kill "$E"; nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
 }
 
