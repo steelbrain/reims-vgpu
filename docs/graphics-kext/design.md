@@ -132,11 +132,13 @@ It was built in stages, which the sections are named after:
      device has `RGFX_FEATURE_SURFACE_PAGES`, the host reads and writes a
      surface's own guest pages (Decided 14, "The pages"), through the guest
      RAM's map QEMU gives it.
-   - VRAM mapped into the guest was considered and dropped. It needed
-     resizable BAR, and was good for guest writes only:
+   - VRAM mapped into the guest was considered and dropped. It needs
+     resizable BAR, and is good for guest writes only:
      measured on amdgpu, CPU reads from VRAM run at 15 MiB/s with memcpy,
-     against about 10 GiB/s for writes. It returns only if a measured frame
-     shows the GPU's reads of Shared memory across PCIe costing.
+     against about 10 GiB/s for writes. It was built and measured for the
+     vertices an OpenGL game streams, and dropped again: the CPU's writes
+     cost what the GPU's reads saved (docs/lessons.md, "The platform and the
+     runtime").
    - The BAR is one host memory region that the device reserves at start and
      registers with KVM once. Its blocks are ranges inside it, so making or
      freeing one never changes the VM's memory map. The pool's blocks do not
