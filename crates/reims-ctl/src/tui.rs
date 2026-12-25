@@ -94,6 +94,7 @@ pub fn run() -> Result<()> {
         }
         hook(info);
     }));
+    app.look_at_services();
     let result = app.run(&mut terminal);
     let _ = app.hand_over();
     crate::os::restore_terminal();
@@ -412,6 +413,10 @@ enum Action {
     Snapshots(String),
     /// Installs the host's Bluetooth sharing service, for the VM ([`sharing_offer`]).
     InstallSharing(String),
+    /// Puts this version's sharing services in the place of the older ones ([`services_offer`]).
+    RenewServices,
+    /// Keeps the older ones, and that these were asked about.
+    PutOffServices,
     Quit,
 }
 
@@ -486,6 +491,20 @@ struct HostWireless {
     install_service: fn(Host) -> Result<String>,
 }
 
+/// What the host answers of its sharing services where they are an older install's; a test answers for
+/// it.
+#[derive(Clone, Copy)]
+struct HostServices {
+    /// The question whether to renew them; None where none is older.
+    asked: fn() -> Option<String>,
+    /// Whether the user said "not now" to it.
+    put_off: fn() -> bool,
+    /// Keeps that they did.
+    keep_put_off: fn() -> Result<()>,
+    /// Renews them, on the plain terminal.
+    renew: fn() -> Result<String>,
+}
+
 struct App {
     host: Host,
     rows: Vec<VmRow>,
@@ -525,6 +544,14 @@ struct App {
     /// open.
     wireless_on: Option<String>,
     host_wireless: HostWireless,
+    host_services: HostServices,
+    /// Whether the host's sharing services are an older install's, as the terminal interface alone
+    /// looks ([`App::look_at_services`]): the window asks about them in its own way.
+    old_services: bool,
+    /// The question whether to renew them waits until no other view is open.
+    ask_services: bool,
+    /// The run loop is to renew them, as sudo needs the terminal.
+    pending_services: bool,
     /// The macOS versions reims-util downloads, read when the first x86-64 VM's form opens.
     macos_versions: Option<Result<Vec<reims_util::Version>, String>>,
     /// Apple's catalog of IPSWs, once read.
@@ -589,6 +616,15 @@ impl App {
                 offers_service: crate::wireless::can_install_the_service,
                 install_service: |host| bluetooth_sharing::install(host, &|_| true),
             },
+            host_services: HostServices {
+                asked: bluetooth_sharing::renewal_asked,
+                put_off: bluetooth_sharing::renewal_put_off,
+                keep_put_off: bluetooth_sharing::put_off_renewal,
+                renew: || bluetooth_sharing::renew(bluetooth_sharing::Asks::Terminal),
+            },
+            old_services: false,
+            ask_services: false,
+            pending_services: false,
             macos_versions: None,
             ipsw_catalog: None,
             ipsws_asked: false,
@@ -1136,6 +1172,9 @@ impl App {
             if let Some(vm) = self.pending_sharing.take() {
                 self.install_sharing(terminal, &vm)?;
             }
+            if std::mem::take(&mut self.pending_services) {
+                self.renew_services(terminal)?;
+            }
             while let Ok(m) = self.rx.try_recv() {
                 self.message(m);
             }
@@ -1195,6 +1234,40 @@ impl App {
             Ok(said) => self.say(&said, Level::Ok),
             Err(e) => self.failed(vm, format!("{e:#}")),
         }
+        let _ = self.reload();
+        self.open_waiting();
+        Ok(())
+    }
+
+    /// Looks whether the host's sharing services are an older install's, as the terminal interface
+    /// opens: it then asks once whether to renew them, unless the user said "not now" to these
+    /// before, and offers it by a key for as long as they are.
+    fn look_at_services(&mut self) {
+        self.old_services = (self.host_services.asked)().is_some();
+        self.ask_services = self.old_services && !(self.host_services.put_off)();
+        self.open_waiting();
+    }
+
+    /// Opens the question whether to renew the host's older services, where they still are older.
+    fn ask_services(&mut self) {
+        match (self.host_services.asked)() {
+            Some(asked) => self.overlay = Some(services_offer(asked)),
+            None => {
+                self.old_services = false;
+                self.say("the services are this version's already", Level::Info);
+            }
+        }
+    }
+
+    /// Renews the host's older services on the plain terminal, where sudo asks for the password:
+    /// [`services_offer`] had the yes to it.
+    fn renew_services(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let HostServices { asked, renew, .. } = self.host_services;
+        match self.on_plain_terminal(terminal, renew)? {
+            Ok(said) => self.say(&said, Level::Ok),
+            Err(e) => self.failed("services", format!("{e:#}")),
+        }
+        self.old_services = asked().is_some();
         let _ = self.reload();
         self.open_waiting();
         Ok(())
@@ -1358,8 +1431,9 @@ impl App {
         self.open_waiting();
     }
 
-    /// Opens a form whose work failed, shows an error the status line cut, or offers the Bluetooth
-    /// sharing service for a VM whose wireless was turned on, once no other view is open.
+    /// Opens a form whose work failed, shows an error the status line cut, offers the Bluetooth
+    /// sharing service for a VM whose wireless was turned on, or asks about older services, once no
+    /// other view is open.
     fn open_waiting(&mut self) {
         if self.overlay.is_some() {
             return;
@@ -1378,6 +1452,8 @@ impl App {
                 .is_some_and(|v| (self.host_wireless.offers_service)(&v, self.host))
         {
             self.overlay = Some(sharing_offer(vm, bluetooth_sharing::what_here(self.host)));
+        } else if std::mem::take(&mut self.ask_services) {
+            self.ask_services();
         }
     }
 
@@ -1394,7 +1470,13 @@ impl App {
             KeyCode::Left | KeyCode::Up | KeyCode::BackTab => (choice + n - 1) % n,
             KeyCode::Right | KeyCode::Down | KeyCode::Tab => (choice + 1) % n,
             KeyCode::Enter => return self.act(options[choice].1.clone()),
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') => return,
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') => {
+                // Closed without an answer, the question about the services is put off too.
+                if matches!(options[0].1, Action::PutOffServices) {
+                    self.act(Action::PutOffServices);
+                }
+                return;
+            }
             _ => choice,
         };
         self.overlay = Some(Overlay::Confirm {
@@ -1682,6 +1764,7 @@ impl App {
             KeyCode::Enter => self.open_menu(None, k.modifiers.contains(KeyModifiers::CONTROL)),
             KeyCode::Delete => self.ask_delete(),
             KeyCode::Char('u') => self.ask_update(),
+            KeyCode::Char('B') if self.old_services => self.ask_services(),
             KeyCode::Char('D') => self.open_downloads(),
             KeyCode::Char('r') => {
                 let _ = self.reload();
@@ -1751,6 +1834,11 @@ impl App {
             }
             Action::Quit => self.quit = true,
             Action::InstallSharing(vm) => self.pending_sharing = Some(vm),
+            Action::RenewServices => self.pending_services = true,
+            Action::PutOffServices => match (self.host_services.keep_put_off)() {
+                Ok(()) => self.say("not now: B updates the services later", Level::Info),
+                Err(e) => self.failed("services", format!("{e:#}")),
+            },
             Action::Snapshots(vm) => self.open_snapshots_of(&vm),
             Action::TakeSnapshot { vm, name, copy } => self.take_snapshot(&vm, name, copy),
             Action::RestoreSnapshot { vm, snapshot } => {
@@ -3252,7 +3340,7 @@ impl App {
             Some((s, _)) if cells::width(s) + 1 > width => 2,
             _ => 1,
         };
-        let hints = key_hints();
+        let hints = key_hints(self.old_services);
         let hint_rows = if hints.width() > width { 2 } else { 1 };
         let [header, body, status, keys] = Layout::vertical([
             Constraint::Length(1),
@@ -3536,8 +3624,10 @@ fn cut_in_status(vm: &str, e: &str) -> bool {
 
 /// The main screen's key hints: the everyday keys, the VM's menu, and the help, which lists
 /// the rest.
-fn key_hints() -> Line<'static> {
-    let keys = [
+///
+/// Where `old_services`, B is among them.
+fn key_hints(old_services: bool) -> Line<'static> {
+    let mut keys = vec![
         ("n", "new"),
         ("Enter", "menu"),
         ("s", "start"),
@@ -3545,6 +3635,9 @@ fn key_hints() -> Line<'static> {
         ("u", "update"),
         ("?", "help"),
     ];
+    if old_services {
+        keys.insert(5, ("B", "update services"));
+    }
     // Non-breaking spaces inside each hint, so a narrow terminal wraps between hints only.
     let mut spans = Vec::new();
     for (k, what) in keys {
@@ -3583,6 +3676,20 @@ fn sharing_offer(vm: String, what: &str) -> Overlay {
             ("Install", Action::InstallSharing(vm)),
         ],
         choice: 0,
+    }
+}
+
+/// The question whether to renew the host's older sharing services, which `asked` puts
+/// ([`bluetooth_sharing::renewal_asked`]).
+fn services_offer(asked: String) -> Overlay {
+    Overlay::Confirm {
+        title: "Update the services you installed?".into(),
+        body: format!("{asked}\n\nIf not now, B asks this again."),
+        options: vec![
+            ("Not now", Action::PutOffServices),
+            ("Update", Action::RenewServices),
+        ],
+        choice: 1,
     }
 }
 
@@ -4293,6 +4400,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               checkout where you built it from one. If you update it from another terminal
               while this one is open, s, n, c and U offer to restart it first: until it
               restarts, it would give VMs macOS drivers that don't match the new QEMU
+  B           update the services that share this host's Bluetooth and Wi-Fi card with VMs,
+              where the ones you installed are older than this reims-ctl. reims-ctl update
+              does it too
   r           reload the list
   ?           this help
   q           quit; running VMs keep running
@@ -5594,7 +5704,7 @@ mod tests {
 
     #[test]
     fn key_hints_fit_an_80_column_terminal() {
-        assert!(key_hints().width() <= 80);
+        assert!([false, true].map(key_hints).iter().all(|h| h.width() <= 80));
     }
 
     /// A stopped VM's row, whose files do not exist.
@@ -6573,6 +6683,111 @@ mod tests {
         let ended = std::fs::read_to_string(env.root.join("ended"));
         assert_eq!(ended.ok().as_deref(), Some("Ok(())"), "{status}");
         assert!(status.success(), "{status}");
+    }
+
+    /// A host whose sharing services are an older install's, of which the user put off none.
+    const OLDER: HostServices = HostServices {
+        asked: || Some("Older ones.".into()),
+        put_off: || false,
+        keep_put_off: || Ok(()),
+        renew: || bail!("a test renews nothing"),
+    };
+
+    /// Whether the question about older services is open.
+    fn asks_of_services(app: &App) -> bool {
+        matches!(&app.overlay, Some(Overlay::Confirm { body, .. })
+            if body == "Older ones.\n\nIf not now, B asks this again.")
+    }
+
+    /// The terminal interface asks about older services as it opens, whatever its VMs have on: Enter
+    /// has the run loop renew them, and any other end of the question keeps them and that they were
+    /// asked about. B asks again, for as long as they are older.
+    #[test]
+    fn older_services_are_asked_about_as_the_interface_opens() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static KEPT: AtomicUsize = AtomicUsize::new(0);
+        let open = || {
+            let mut app = test_app(Vec::new());
+            app.host_services = HostServices {
+                keep_put_off: || {
+                    KEPT.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                },
+                ..OLDER
+            };
+            app.look_at_services();
+            assert!(asks_of_services(&app));
+            app
+        };
+        let mut app = open();
+        press(&mut app, [KeyCode::Enter]);
+        assert!(app.pending_services && app.overlay.is_none());
+        assert_eq!(KEPT.load(Ordering::Relaxed), 0);
+        let ends = [
+            vec![KeyCode::Left, KeyCode::Enter],
+            vec![KeyCode::Esc],
+            vec![KeyCode::Char('n')],
+        ];
+        for (before, keys) in ends.into_iter().enumerate() {
+            let mut app = open();
+            press(&mut app, keys);
+            assert!(!app.pending_services && app.overlay.is_none());
+            assert_eq!(KEPT.load(Ordering::Relaxed), before + 1);
+            press(&mut app, [KeyCode::Char('B')]);
+            assert!(asks_of_services(&app));
+        }
+        // Renewed meanwhile, as by an update in another terminal.
+        let mut app = open();
+        press(&mut app, [KeyCode::Esc]);
+        app.host_services.asked = || None;
+        press(&mut app, [KeyCode::Char('B')]);
+        assert!(app.overlay.is_none() && !app.old_services);
+    }
+
+    /// Services the user put off before are not asked about again, but B does; this version's own
+    /// neither are nor have the key. What is open as the interface opens comes first.
+    #[test]
+    fn services_put_off_or_not_older_are_not_asked_about() {
+        let hints = |app: &App| key_hints(app.old_services).to_string();
+        let mut app = test_app(Vec::new());
+        app.host_services = HostServices {
+            put_off: || true,
+            ..OLDER
+        };
+        app.look_at_services();
+        assert!(app.overlay.is_none() && hints(&app).contains("update\u{a0}services") == false);
+        assert!(hints(&app).contains("update services"));
+        press(&mut app, [KeyCode::Char('B')]);
+        assert!(asks_of_services(&app));
+
+        let mut app = test_app(Vec::new());
+        app.host_services = HostServices {
+            asked: || None,
+            ..OLDER
+        };
+        app.look_at_services();
+        press(&mut app, [KeyCode::Char('B')]);
+        assert!(app.overlay.is_none() && !hints(&app).contains("services"));
+
+        let mut app = test_app(Vec::new());
+        app.host_services = OLDER;
+        app.overlay = Some(help());
+        app.look_at_services();
+        assert!(matches!(app.overlay, Some(Overlay::Text { .. })));
+        press(&mut app, [KeyCode::Esc]);
+        assert!(asks_of_services(&app));
+    }
+
+    /// The window, which has a card of its own for older services, shares this App and never opens the
+    /// question: none waits until the terminal interface looks for it.
+    #[test]
+    fn the_window_never_opens_the_terminals_question() {
+        let mut app = test_app(vec![vm_row("t")]);
+        app.host_services = OLDER;
+        app.open_waiting();
+        press(&mut app, [KeyCode::Char('?'), KeyCode::Esc]);
+        app.message(Msg::Done("t".into(), 1, Ok("done".to_string().into())));
+        assert!(app.overlay.is_none() && !app.old_services);
     }
 
     /// The edit form's extra QEMU args and extra environment refuse a backslash typed outside

@@ -616,24 +616,43 @@ impl Old {
 
     /// What an update says before it renews them, with what that does to the VMs that `run`.
     fn begins(self, run: &[(String, crate::wireless::Uses)]) -> String {
-        let (services, they) = match self {
-            Old::Bluetooth => ("Bluetooth sharing service", "it runs"),
-            Old::AirDrop => ("AirDrop service", "it runs"),
-            Old::Both => ("Bluetooth sharing and AirDrop services", "they run"),
-        };
-        let programs = if self == Old::Both {
-            "programs"
+        let begins = format!("Updating this host's {} too. {}", self.named(), self.sudo());
+        let lines: Vec<_> = std::iter::once(begins).chain(self.touches(run)).collect();
+        lines.join("\n")
+    }
+
+    /// What the terminal interface says as it asks whether to renew them.
+    fn asked(self, run: &[(String, crate::wireless::Uses)]) -> String {
+        let newer = if self == Old::Both {
+            "newer ones"
         } else {
-            "program"
+            "a newer one"
         };
-        let begins = format!(
-            "Updating this host's {services} too. sudo may ask for your password, as only root can \
-             replace the {programs} {they}."
+        let asked = format!(
+            "You installed this host's {} with an earlier version of reims-vgpu, and this version \
+             brings {newer}. {}",
+            self.named(),
+            self.sudo()
         );
-        std::iter::once(begins)
-            .chain(self.touches(run))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let parts: Vec<_> = std::iter::once(asked).chain(self.touches(run)).collect();
+        parts.join("\n\n")
+    }
+
+    fn named(self) -> &'static str {
+        match self {
+            Old::Bluetooth => "Bluetooth sharing service",
+            Old::AirDrop => "AirDrop service",
+            Old::Both => "Bluetooth sharing and AirDrop services",
+        }
+    }
+
+    /// Why a renewal at a terminal takes a password.
+    fn sudo(self) -> String {
+        let programs = match self {
+            Old::Both => "programs they run",
+            _ => "program it runs",
+        };
+        format!("sudo may ask for your password, as only root can replace the {programs}.")
     }
 
     /// What a renewal of them does to the VMs that `run`, each with what it has of the services;
@@ -884,6 +903,12 @@ pub fn renewal_begins() -> Option<String> {
     Some(Old::here()?.begins(&that_run()))
 }
 
+/// What the terminal interface says as it asks whether to renew them; None where [`renewal`] tells of
+/// nothing.
+pub fn renewal_asked() -> Option<String> {
+    Some(Old::here()?.asked(&that_run()))
+}
+
 /// The user's VMs, each with what it uses of the services now.
 fn that_run() -> Vec<(String, crate::wireless::Uses)> {
     let vms = crate::vm::Registry::load().unwrap_or_default().vms;
@@ -895,14 +920,12 @@ fn that_run() -> Vec<(String, crate::wireless::Uses)> {
 
 /// Whether the user said "not now" to a renewal ([`put_off_renewal`]) and the services this install
 /// carries are still those of then: the next ones are asked about again.
-#[allow(dead_code)]
 pub fn renewal_put_off() -> bool {
     let put_off = std::fs::read_to_string(put_off_file()).ok();
     put_off.is_some_and(|version| carried_version().is_some_and(|now| now == version.trim()))
 }
 
 /// Keeps that the user said "not now" to the renewal of the services this install carries.
-#[allow(dead_code)]
 pub fn put_off_renewal() -> Result<()> {
     let version = carried_version().context("no service to renew with")?;
     let file = put_off_file();
