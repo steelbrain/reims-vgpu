@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <tuple>
 
@@ -28,6 +29,9 @@ constexpr size_t kNameLength = 2 * kHash + sizeof kSuffix - 1;
 // A file of the directory that is no entry (a write's own file, RgfxWriteFileWhole's, left by a
 // process that ended in it) goes at the next trim once it is this old.
 constexpr double kStaleFile = 3600;
+// An entry whose time is this near to now is not marked used again: past the cap entries go in the
+// order of their last use, to the hour.
+constexpr double kMarkedLately = 3600;
 
 void append(std::string &key, char tag, const void *bytes, size_t length)
 {
@@ -194,6 +198,24 @@ void RgfxGLStore::putLater(std::string key, std::vector<uint8_t> value)
 	});
 }
 
+void RgfxGLStore::markLater(const std::string &path, bool remove)
+{
+	if (marks_.fetch_add(1) >= kQueuedMarks) {
+		marks_--;
+		return;
+	}
+	auto *file = new std::string(path);
+	dispatch_async(writes_->queue, ^{
+		// The mark is the entry's first byte, its magic's, written over itself (RgfxTouchFile).
+		if (remove)
+			RgfxRemoveFile(*file);
+		else if (!off())
+			RgfxTouchFile(*file, static_cast<uint8_t>(kEntryMagic[0]));
+		marks_--;
+		delete file;
+	});
+}
+
 void RgfxGLStore::drain()
 {
 	{
@@ -265,7 +287,8 @@ bool RgfxGLStore::get(const std::string &key, std::vector<uint8_t> &value)
 		return false;
 	const std::string path = pathOf(key);
 	std::vector<uint8_t> data;
-	if (const int error = RgfxReadFile(path, data)) {
+	double modified = 0;
+	if (const int error = RgfxReadFile(path, data, &modified)) {
 		if (!isMissing(error))
 			refuse(describe("could not read", path, error));
 		return false;
@@ -293,13 +316,13 @@ bool RgfxGLStore::get(const std::string &key, std::vector<uint8_t> &value)
 		}
 	}
 	if (!bad.empty()) {
-		RgfxRemoveFile(path);
+		markLater(path, true);
 		fail("the entry " + path + " " + bad + "; removed");
 		return false;
 	}
-	// Used now: past the cap the least recently used go first. The entry's first byte, its magic's,
-	// written over itself (RgfxTouchFile).
-	RgfxTouchFile(path, static_cast<uint8_t>(kEntryMagic[0]));
+	// Used now: past the cap the least recently used go first.
+	if (std::fabs(RgfxFileClockNow() - modified) > kMarkedLately)
+		markLater(path, false);
 	value.assign(bytes + kHeader + keyLength, bytes + kHeader + keyLength + valueLength);
 	return true;
 }

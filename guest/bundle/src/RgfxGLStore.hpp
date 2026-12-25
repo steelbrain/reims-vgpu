@@ -25,6 +25,12 @@
  * lowered again in a later run.
  * The entries' bytes are capped: past the cap the least recently used are dropped, oldest first,
  * until three quarters of it are left; a read marks its entry used.
+ * A read that finds its entry waits for nothing else: the mark is a write to the entry's file, so
+ * it is queued behind the entries' writes, and only where the entry's time is not of the last hour
+ * (measured: one such write, on the app's thread, held a game's frame for 3.5 s in its close).
+ * Removing an entry that does not read whole is queued too. At most kQueuedMarks of
+ * these wait at once and one past them is dropped, as are those a process ends before: the entry
+ * then keeps its old time, or is removed at a later read.
  *
  * Every failure (no directory, a refused read or write, an entry that does not read whole) leaves
  * the variant to the lowering, as without a store; the store says the first one once
@@ -84,12 +90,16 @@ public:
 	/// bytes of entries, for lowerings of `identity` (RgfxGLLoweringIdentity).
 	RgfxGLStore(std::string directory, uint64_t capBytes, std::string identity = std::string());
 
-	/// Waits for the writes putLater queued.
+	/// Waits for what is queued.
 	~RgfxGLStore();
+
+	/// The marks and removals get() queues that may wait at once.
+	static constexpr size_t kQueuedMarks = 1024;
 
 	/// The value kept under `key`, in `value`, and marks the entry used. False where there is
 	/// none, or where the entry does not read whole, with its hash and the key asked for (the
-	/// entry is then removed).
+	/// entry is then removed). It waits for the entry's read alone: the mark and the removal are
+	/// made later, on the store's queue.
 	bool get(const std::string &key, std::vector<uint8_t> &value);
 
 	/// Keeps `value` under `key`, in place of any entry there, and drops the least recently used
@@ -101,10 +111,10 @@ public:
 	/// bytes, and where the store is off.
 	void putLater(std::string key, std::vector<uint8_t> value);
 
-	/// Waits until the writes putLater queued before it are done.
+	/// Waits until what get() and putLater queued before it is done.
 	void drain();
 
-	/// For tests: holds the queued writes, none starting until it is called with false, as in a
+	/// For tests: holds what is queued, none starting until it is called with false, as in a
 	/// process that ends with writes queued. drain() waits for none while they are held.
 	void holdWrites(bool held);
 
@@ -126,7 +136,10 @@ public:
 	const std::string &identity() const { return identity_; }
 
 private:
-	struct Writes; // the queue putLater's writes go to (RgfxGLStore.mm)
+	struct Writes; // the queue get()'s marks and removals and putLater's writes go to (RgfxGLStore.mm)
+
+	/// Queues marking the entry's file at `path` used, or with `remove` removing it.
+	void markLater(const std::string &path, bool remove);
 
 	void trim(); // without lock_ held: it lists the directory and removes files
 	bool off();
@@ -136,6 +149,7 @@ private:
 	const std::string identity_;
 	std::unique_ptr<Writes> writes_;
 	std::atomic<uint64_t> queued_{0}; // the bytes of the writes queued and not done
+	std::atomic<size_t> marks_{0};    // the marks and removals queued and not done
 	std::atomic<bool> off_{false};    // refused: nothing is read or written; read without lock_, so
 	                                  // a read waits on no write's trim
 	std::mutex lock_;                 // guards everything below

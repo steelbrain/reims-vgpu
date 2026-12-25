@@ -449,6 +449,59 @@ void test_queued_writes_lose_only_their_own()
 	CHECK(!store.takeFirstFailure(failure) && !next.takeFirstFailure(failure));
 }
 
+// A hit answers while what the store queued waits, as behind a slow disk: the mark of its use is
+// made later, only where the entry was not marked lately, and one past the bound is dropped. An
+// entry that does not read whole is a miss at once, and is removed later.
+void test_hits_wait_for_no_write()
+{
+	ScratchDirectory scratch;
+	const std::string dir = scratch.path + "/gl";
+	const std::vector<uint8_t> value(100, 7);
+	RgfxGLStore store(dir, 1 << 20);
+	for (uint8_t n = 1; n <= 4; n++)
+		CHECK(store.put(keyOf(n), value));
+	struct timeval now;
+	gettimeofday(&now, nullptr);
+	const auto timeOf = [&](uint8_t n) {
+		struct stat st;
+		CHECK(stat(store.pathOf(keyOf(n)).c_str(), &st) == 0);
+		return st.st_mtimespec.tv_sec;
+	};
+	const time_t old = now.tv_sec - 10000, lately = now.tv_sec - 60;
+	setTime(store.pathOf(keyOf(1)), old);
+	setTime(store.pathOf(keyOf(2)), lately);
+	setTime(store.pathOf(keyOf(3)), old);
+	const std::vector<uint8_t> whole = readFile(store.pathOf(keyOf(1)));
+	writeFile(store.pathOf(keyOf(4)), {1, 2, 3});
+
+	store.holdWrites(true);
+	std::vector<uint8_t> got;
+	CHECK(store.get(keyOf(1), got) && got == value);
+	CHECK(store.get(keyOf(2), got) && got == value);
+	CHECK(!store.get(keyOf(4), got));
+	CHECK(timeOf(1) == old && timeOf(2) == lately);
+	CHECK(readFile(store.pathOf(keyOf(4))).size() == 3);
+	store.holdWrites(false);
+	store.drain();
+	CHECK(timeOf(1) >= now.tv_sec && timeOf(2) == lately);
+	CHECK(readFile(store.pathOf(keyOf(1))) == whole);
+	struct stat st;
+	CHECK(stat(store.pathOf(keyOf(4)).c_str(), &st) != 0);
+
+	// As many marks as may wait, and one past them.
+	setTime(store.pathOf(keyOf(1)), old);
+	store.holdWrites(true);
+	for (size_t i = 0; i < RgfxGLStore::kQueuedMarks; i++)
+		CHECK(store.get(keyOf(1), got));
+	CHECK(store.get(keyOf(3), got) && got == value);
+	store.holdWrites(false);
+	store.drain();
+	CHECK(timeOf(1) >= now.tv_sec && timeOf(3) == old);
+	CHECK(store.get(keyOf(3), got) && got == value);
+	store.drain();
+	CHECK(timeOf(3) >= now.tv_sec);
+}
+
 // Queued writes keep the cap and its order: past it the least recently used go first. The writes
 // queued at once hold at most the cap's bytes, and one past them is dropped, its variant lowered
 // again in a later run.
@@ -616,6 +669,7 @@ void rgfxGLStoreTests()
 		test_refused_read_turns_store_off();
 		test_cap_drops_least_recently_used();
 		test_queued_writes_lose_only_their_own();
+		test_hits_wait_for_no_write();
 		test_queued_writes_keep_the_cap();
 		test_concurrent_writes_are_whole();
 		test_memo_answers_repeats();

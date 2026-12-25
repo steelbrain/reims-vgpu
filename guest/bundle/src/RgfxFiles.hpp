@@ -31,8 +31,9 @@
 #include <string>
 #include <vector>
 
-/// The bytes of the file at `path`, in `out`.
-int RgfxReadFile(const std::string &path, std::vector<uint8_t> &out);
+/// The bytes of the file at `path`, in `out`, and where given, its modification time in
+/// `modified`, on RgfxFileClockNow's clock.
+int RgfxReadFile(const std::string &path, std::vector<uint8_t> &out, double *modified = nullptr);
 
 /// Writes `length` bytes at `bytes` to `path`, whole: to a new file of its own in the same
 /// directory (".rgfx-<16 hex digits>.tmp"), then renamed over `path`. A reader sees the old file
@@ -69,7 +70,7 @@ struct RgfxDirectoryFile {
 /// and directories are left out.
 int RgfxListFiles(const std::string &directory, std::vector<RgfxDirectoryFile> &out);
 
-/// Now, in seconds since 1970, on the clock RgfxListFiles' times are on.
+/// Now, in seconds since 1970, on the clock RgfxListFiles' and RgfxReadFile's times are on.
 double RgfxFileClockNow();
 
 #endif // RGFX_FILES_HPP_

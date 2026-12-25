@@ -54,9 +54,15 @@ int makeOne(const std::string &path)
 	return S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
 }
 
+// The modification time `st` gives, in seconds since 1970.
+double secondsOf(const struct stat &st)
+{
+	return static_cast<double>(st.st_mtimespec.tv_sec) + static_cast<double>(st.st_mtimespec.tv_nsec) / 1e9;
+}
+
 } // namespace
 
-int RgfxReadFile(const std::string &path, std::vector<uint8_t> &out)
+int RgfxReadFile(const std::string &path, std::vector<uint8_t> &out, double *modified)
 {
 	const int fd = openRetrying(path.c_str(), O_RDONLY | O_CLOEXEC, 0);
 	if (fd < 0)
@@ -96,6 +102,8 @@ int RgfxReadFile(const std::string &path, std::vector<uint8_t> &out)
 	close(fd);
 	bytes.resize(have);
 	out = std::move(bytes);
+	if (modified)
+		*modified = secondsOf(st);
 	return 0;
 }
 
@@ -206,7 +214,7 @@ int RgfxListFiles(const std::string &directory, std::vector<RgfxDirectoryFile> &
 		RgfxDirectoryFile f;
 		f.name = name;
 		f.size = static_cast<uint64_t>(st.st_size);
-		f.modified = static_cast<double>(st.st_mtimespec.tv_sec) + static_cast<double>(st.st_mtimespec.tv_nsec) / 1e9;
+		f.modified = secondsOf(st);
 		out.push_back(std::move(f));
 	}
 	closedir(d);
