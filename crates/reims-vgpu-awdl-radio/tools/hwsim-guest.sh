@@ -140,8 +140,15 @@ rh "case 12: a file goes on the connection's channel"; cards 2 3; service "$N0";
 is "case 12: and the connection stays" on "$W0"; same "case 12"
 rh "case 14: the host looks for networks while a file goes"; look > before.txt; iw event > seen.txt & E=$!
 ends() { sed -nE "s/^$W0 .*scan (finished|aborted).*/\1/p" seen.txt | tr '\n' ' '; } # how each of the host's searches ended
-search() { local n k; n=$(ends | wc -w); for k in $(seq 1 50); do iw dev "$W0" scan trigger "$@" > /dev/null 2>&1 && break; sleep 0.1; done; for k in $(seq 1 100); do [ "$(ends | wc -w)" -le "$n" ] || break; sleep 0.1; done; ends | awk '{print $NF}'; }
-/rvg/reims-vgpu-awdl-radio-try file "/run/awdl/$N0" "$N2" 36 40 > file.txt 2>&1 & F=$!; for k in $(seq 1 100); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; sleep 1
+begun() { grep -c "^$W0 .*scan started" seen.txt; }
+# Begins a search and says how that very one ended. The card has one at a time, so its end is the first after its beginning, whatever else searches; beside a file one takes over 10 s.
+search() {
+  local n k e=""; for k in $(seq 1 300); do n=$(begun); iw dev "$W0" scan trigger "$@" > /dev/null 2>&1 && break; sleep 0.1; done
+  for k in $(seq 1 600); do
+    e=$(awk -v w="$W0 " -v n="$n" 'index($0, w) != 1 { next } /scan started/ { s++ } s > n && /scan (finished|aborted)/ { print(/scan aborted/ ? "aborted" : "finished"); exit }' seen.txt); [ -z "$e" ] || break; sleep 0.1
+  done; echo "$e"
+}
+/rvg/reims-vgpu-awdl-radio-try file "/run/awdl/$N0" "$N2" 36 70 > file.txt 2>&1 & F=$!; for k in $(seq 1 100); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; sleep 1
 is "case 14: the first goes through" [ "$(search)" = finished ]; is "case 14: the next is stopped" [ "$(search)" = aborted ]; is "case 14: and the one after it" [ "$(search)" = aborted ]
 is "case 14: one that looks for a network by name goes through" [ "$(search ssid rvg-made-up)" = finished ]; is "case 14: the connection stays" on "$W0"
 nmcli --wait 10 connection down id mine > /dev/null; is "case 14: the host leaves its network and is back on it at the first try" nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null; is "case 14: the file still goes" kill -0 $F
