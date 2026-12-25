@@ -773,17 +773,18 @@ If you write the program, compile with `MPSGraphOptimizationLevel0`, or use macO
 
 ## macOS 13 installed with the offline installer doesn't reach the desktop
 
-This is fixed for new VMs, but a VM you already installed keeps the problem until you repair it. In
-release 2026-12-22.6f5b0c8 and older ones, and in nightly 2026-12-24.fbc266b and older ones, macOS 13
-from the offline installer (`--macos 13.7.8 --offline`, or Offline in the create form) installs, but
-it can't make your account's home folder. Setup Assistant takes your name and password and then
-stays on Select Your Time Zone. After a restart, the login window takes your password and shows only
-a spinner. macOS's own installer marks the top of the disk as protected, and macOS then refuses new
-folders in Users and in Volumes, so discs, disk images and files you send don't show up in Finder
-either. We saw all this on macOS 13.7.8. macOS 13 installed with the online installer, which is the
-default, doesn't have this problem.
+This is fixed for new VMs. A VM installed by an older reims-ctl keeps the problem until you repair it:
+one by release 2026-12-22.6f5b0c8 or an earlier one, or by a nightly up to 24 December 2026.
 
-For a new VM, run `reims-ctl update` first, or `reims-ctl update --channel nightly` if no newer
+With those, macOS 13 from the offline installer (`--macos 13.7.8 --offline`, or Offline in the
+create form) installs, but it can't make your account's home folder. Setup Assistant takes your name
+and password and then stays on Select Your Time Zone. After a restart, the login window takes your
+password and shows only a spinner. macOS's own installer marks the top of the disk as protected, and
+macOS then refuses new folders in Users and in Volumes, so discs, disk images and files you send
+don't show up in Finder either. We saw all this on macOS 13.7.8. With the online installer, which is
+the default, macOS 13 makes the home folder.
+
+Before you make a new VM, run `reims-ctl update`, or `reims-ctl update --channel nightly` if no newer
 weekly release is out yet. An offline installer you already downloaded is mended as you create the
 VM, with no new download.
 
