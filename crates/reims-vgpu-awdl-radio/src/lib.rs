@@ -25,9 +25,11 @@
 //!
 //! **It goes where the guest's peer is.** The link starts on channel 6, where every node comes by,
 //! though one may be there in few slots of a round. While data flows it goes to the meeting channel
-//! where the node at its other end is most ([`reims_vgpu_awdl::follow`]), and then comes back. It
-//! goes only where the card may begin to send, by its driver's word of the rules of the place
-//! ([`card::others`]), and nowhere beside a connection whose channel it shares.
+//! where the node at its other end is most ([`reims_vgpu_awdl::follow`]), and then comes back. In a
+//! session, as macOS has for AirPlay, no node comes by channel 6, and it goes where the guest's own
+//! plan has it as soon as the guest says so. It goes only where the card may begin to send, by its
+//! driver's word of the rules of the place ([`card::others`]), and nowhere beside a connection whose
+//! channel it shares.
 //!
 //! **A card is tried first** (the module `trial`), and what came out is kept ([`memory`]): no driver
 //! says whether its card stands this. A card that stops working, then or with a guest, is left alone

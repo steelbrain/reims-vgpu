@@ -152,6 +152,16 @@ impl Sequence {
         Slots(bits)
     }
 
+    /// The channel of each slot in turn, 0 for none.
+    pub fn channels(&self) -> [u8; SLOTS] {
+        self.entries.map(|e| e.channel)
+    }
+
+    /// Whether it is on no channel at all.
+    pub fn empty(&self) -> bool {
+        self.entries.iter().all(|e| e.channel == 0)
+    }
+
     /// Whether it is on one channel in every slot.
     pub fn whole(&self) -> bool {
         let first = self.entries.first().map_or(0, |e| e.channel);

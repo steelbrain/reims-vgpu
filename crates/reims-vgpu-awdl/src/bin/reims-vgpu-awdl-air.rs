@@ -1,4 +1,5 @@
-//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL [more] [copies] [mac] [moves] [home] [slow]]]`: a made-up air for the guests of one
+//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL [WORD...]]]`, the words `more`, `copies`, `mac`,
+//! `moves`, `home`, `plain` and `slow`: a made-up air for the guests of one
 //! computer ([`reims_vgpu_awdl::hub`]). Each QEMU whose reims-wlan device has AWDL over SOCKET is a
 //! radio on it, on CHANNEL, which is 6, 44 or 149, and 6 where none is given. One frame in LOSE is lost, or
 //! none. With `more` the guests are told that the radios hear 802.11n and 802.11ac, which changes
@@ -6,6 +7,9 @@
 //! With `mac`, whoever connects to SOCKET.mac has a Mac's place, which is on several channels in
 //! turn. With `moves`, the other radios go where that one is most while data flows, and with `home`
 //! they and the Mac have their own connections on one channel, where the Mac then is nearly always.
+//! While SOCKET.networks is there, a file of two channels, those are the channels of their connection,
+//! 0 for none, and of the Mac's, looked at twice a second. In a session, as macOS has for AirPlay, each is where
+//! its guest's own macOS plans it. With `plain` the guests are told of no such session.
 //! With `slow` each frame keeps the air as long as one did between two real cards, about 1.05 ms.
 //! The proof boots' alone: it touches no radio.
 //!
@@ -35,7 +39,7 @@ mod unix {
     use std::process::ExitCode;
     use std::time::Duration;
 
-    use reims_vgpu_awdl::hub::Hub;
+    use reims_vgpu_awdl::hub::{Hub, Networks};
 
     pub fn main() -> ExitCode {
         let mut args = std::env::args().skip(1);
@@ -43,9 +47,8 @@ mod unix {
         let lose = args.next().map_or(Ok(0), |n| n.parse());
         let channel = args.next().map_or(Ok(6), |n| n.parse());
         let words: Vec<_> = args.collect();
-        let known = words
-            .iter()
-            .all(|w| ["more", "copies", "mac", "moves", "home", "slow"].contains(&w.as_str()));
+        let all = ["more", "copies", "mac", "moves", "home", "plain", "slow"];
+        let known = words.iter().all(|w| all.contains(&w.as_str()));
         let (Some(socket), Ok(lose), Ok(channel @ (6 | 44 | 149)), true) =
             (socket, lose, channel, known)
         else {
@@ -59,6 +62,47 @@ mod unix {
                 ExitCode::FAILURE
             }
         }
+    }
+
+    /// The networks in a file's `text`.
+    fn networks(text: &str) -> Option<Networks> {
+        let mut words = text.split_whitespace();
+        let mut channel = || words.next()?.parse().ok();
+        let (ours, theirs) = (channel()?, channel()?);
+        Some(Networks {
+            ours: Some(ours).filter(|c| *c != 0),
+            theirs,
+        })
+    }
+
+    /// Has the two be on the networks that the file at `path` names, whenever it names others.
+    fn follow_the_networks(hub: &Hub, path: String) -> std::io::Result<()> {
+        let hub = hub.clone();
+        let mut last = None;
+        let mut look = move || {
+            let now = std::fs::read_to_string(&path).ok();
+            let now = now.as_deref().and_then(networks);
+            if let Some(n) = now.filter(|_| now != last) {
+                println!("reims-vgpu-awdl-air: the two are on {n:?}");
+                hub.on(n);
+                last = now;
+            }
+        };
+        // The first guest is told by it already.
+        look();
+        #[allow(
+            clippy::disallowed_types,
+            reason = "a thread of the made-up air's, which calls no driver"
+        )]
+        std::thread::Builder::new()
+            .name("reims-vgpu.awdl-networks".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    look();
+                }
+            })?;
+        Ok(())
     }
 
     fn run(socket: &str, channel: u8, lose: u32, words: &[String]) -> std::io::Result<()> {
@@ -76,6 +120,10 @@ mod unix {
         }
         if words.iter().any(|w| w == "home") {
             hub.moves_home();
+            follow_the_networks(&hub, format!("{socket}.networks"))?;
+        }
+        if words.iter().any(|w| w == "plain") {
+            hub.no_sessions();
         }
         if words.iter().any(|w| w == "slow") {
             hub.slows(Duration::from_micros(830));

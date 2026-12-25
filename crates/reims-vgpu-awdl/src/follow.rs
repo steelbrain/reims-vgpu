@@ -13,9 +13,13 @@
 //! a slot there is worth two elsewhere, and a phone that sends or takes a file goes to its access
 //! point's channel for 15 of 16 slots where the other one is there.
 //!
-//! Two nodes that begin a session on one channel, as macOS does for AirPlay, are there in all 16 slots
-//! from the same second on, before the first packet of it (measured). So the radio goes at once
-//! where a node that its guest just exchanged a frame with is in every slot.
+//! A session, as macOS has for AirPlay, is planned by both sides from the same moment on, for the
+//! channels of their two networks and for 149, before the first packet of it (measured: 24 ms apart).
+//! It alone has no slot on channel 6, where every other plan of macOS's has at least one, so a radio
+//! that stays there hears nothing more of the other. The guest's own plan says it
+//! ([`Follow::plans`]): the radio goes at once where that is most, and comes back as it ends.
+//! Where the guest's process says no plan, it goes where a node that its guest just exchanged a
+//! frame with is in every slot, as in a session with no network on either side.
 //!
 //! A Mac follows in part: with 6 as the channel both are on, 4 of its slots are there that go to
 //! 149 or its access point's channel once this radio says that one (by all four plans that one said
@@ -29,8 +33,10 @@ use std::collections::BTreeMap;
 
 use crate::bytes::Address;
 use crate::peers::MOST;
-use crate::sequence::{Sequence, Slots};
+use crate::sequence::{SLOTS, Sequence, Slots};
 
+/// The channel every node visits, but in a session.
+const MEETS: u8 = 6;
 /// How many data frames within [`WHILE`] to or from a node are a transfer. What finds a device and
 /// agrees with it is less.
 const MANY: u32 = 16;
@@ -92,6 +98,8 @@ pub struct Follow {
     own: Option<u8>,
     channel: u8,
     nodes: BTreeMap<Address, Node>,
+    /// The guest's own plan while that is a session's.
+    session: Option<Sequence>,
     /// The channel that is better, and since when.
     better: Option<(u8, u64)>,
     /// When it may move again, and how often it moved from home.
@@ -107,9 +115,19 @@ impl Follow {
             own: None,
             channel: home,
             nodes: BTreeMap::new(),
+            session: None,
             better: None,
             rests: 0,
             moves: 0,
+        }
+    }
+
+    /// For the same guest's radio that starts again on `home`.
+    #[must_use]
+    pub fn again(&self, home: u8) -> Follow {
+        Follow {
+            session: self.session,
+            ..Follow::new(home)
         }
     }
 
@@ -126,6 +144,22 @@ impl Follow {
     /// The host's own connection is on `channel`, or there is none.
     pub fn own(&mut self, channel: Option<u8>) {
         self.own = channel;
+    }
+
+    /// The channel of the host's own connection.
+    #[cfg(test)]
+    pub fn is_own(&self) -> Option<u8> {
+        self.own
+    }
+
+    /// The guest itself plans to be on the channels of `sequence` from now on.
+    pub fn plans(&mut self, sequence: Sequence) {
+        self.session = (sequence.on(MEETS).none() && !sequence.empty()).then_some(sequence);
+    }
+
+    /// The channels of the session that the guest plans now.
+    pub fn session(&self) -> Option<[u8; SLOTS]> {
+        self.session.map(|s| s.channels())
     }
 
     /// The node at `from` said at `now` that it is on the channels of `sequence`.
@@ -184,8 +218,12 @@ impl Follow {
     }
 
     /// In how many slots of a round the node that exchanges data and is on `channel` least is
-    /// there. None where no node does.
+    /// there. None where no node does. In a session those are the guest's own, as both sides plan it
+    /// alike.
     pub fn slots(&self, channel: u8, now: u64) -> Option<u32> {
+        if let Some(session) = &self.session {
+            return Some(session.on(channel).count());
+        }
         let busy = self.nodes.values().filter(|n| n.counts(now));
         busy.map(|n| n.on(channel)).min()
     }
@@ -193,6 +231,9 @@ impl Follow {
     /// The same once the radio is on `channel`. To the host's own come the slots along that came at
     /// the last move, but where the node isn't there by itself.
     fn slots_then(&self, channel: u8, now: u64) -> Option<u32> {
+        if self.session.is_some() {
+            return self.slots(channel, now);
+        }
         let busy = self.nodes.values().filter(|n| n.counts(now));
         let then = |n: &Node| {
             let there = n.on(channel);
@@ -241,8 +282,11 @@ impl Follow {
         self.better = Some((best, since));
         // One that is there alone is in no slot here, and isn't between two plans.
         let whole = self.slots(best, now) == Some(Slots::ALL.count());
-        let holds = if whole { 0 } else { HOLDS };
-        (now >= self.rests && now.saturating_sub(since) >= holds).then_some(best)
+        // Nor is a session that is in no slot here, and nothing of it comes until the radio goes.
+        let silent = self.session.is_some_and(|s| s.on(self.channel).none());
+        let holds = if whole || silent { 0 } else { HOLDS };
+        let rested = now >= self.rests || silent;
+        (rested && now.saturating_sub(since) >= holds).then_some(best)
     }
 
     /// The radio is on `channel` since `now`.
@@ -442,6 +486,63 @@ mod tests {
         f.met(node(1), now);
         (0..MANY).for_each(|_| f.data(node(2), now));
         assert_eq!(f.next(&ALL, now), None);
+    }
+
+    #[test]
+    fn it_goes_at_once_where_its_own_guest_plans_a_session_and_comes_back() {
+        let twice = |half: [u8; 8]| Sequence::over(std::array::from_fn(|slot| half[slot % 8]));
+        let idle = twice([6, 0, 149, 0, 0, 0, 0, 0]);
+        let first = |own: Option<u8>, plan: Sequence| {
+            let (mut f, may) = (Follow::new(6), [own.unwrap_or(6), 6, 44, 149]);
+            f.own(own);
+            f.plans(idle);
+            assert_eq!(f.next(&may, S), None);
+            f.plans(plan);
+            let to = f.next(&may, S);
+            if let Some(to) = to {
+                f.moved(to, S);
+                assert_eq!(f.next(&may, 60 * S), None, "nothing said of the other yet");
+            }
+            to
+        };
+        // Both on 157, on two networks, on none, and in the 2.4 GHz band.
+        let on_157 = twice([157, 157, 149, 149, 157, 157, 157, 157]);
+        assert_eq!(first(Some(157), on_157), Some(157));
+        let two = twice([149, 149, 149, 149, 36, 36, 157, 157]);
+        assert_eq!(
+            [157, 36].map(|c| first(Some(c), two)),
+            [Some(157), Some(36)]
+        );
+        assert_eq!(first(None, twice([149; 8])), Some(149));
+        assert_eq!(
+            first(Some(6), twice([149, 149, 149, 149, 6, 6, 6, 6])),
+            None
+        );
+
+        // Right after another move, and beside a file with a node that is on 6 alone: nothing of the
+        // session comes until it goes.
+        let may = [157, 6, 44, 149];
+        let mut f = Follow::new(6);
+        f.own(Some(157));
+        f.heard(node(2), sequence(&[(6, 16)]), S);
+        (0..MANY).for_each(|_| f.data(node(2), S));
+        f.moved(6, S);
+        assert!(f.rests > S);
+        assert_eq!(f.next(&may, S), None);
+        f.plans(on_157);
+        assert_eq!(f.next(&may, S), Some(157));
+        f.moved(157, S);
+        // The card tried again on another channel is the same guest's.
+        assert_eq!(f.again(6).next(&may, S), Some(157));
+        f.plans(idle);
+        f.plans(on_157);
+        assert_eq!(f.next(&may, 2 * S), None);
+        // It ends, and a guest that is on no channel for a moment has none.
+        for over in [idle, twice([0; 8])] {
+            let mut f = f.clone();
+            f.plans(over);
+            assert_eq!(f.next(&may, 10 * S), Some(6));
+        }
     }
 
     #[test]

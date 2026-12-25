@@ -2,8 +2,8 @@
 //! connects is a radio on it, all on one channel in every slot. Two guests on one computer meet over
 //! it with no radio of the host's touched. The proof boots' and the tests'.
 //!
-//! One of them may have a Mac's place ([`Hub::serve_mac`]): it is on several channels in turn, as
-//! a Mac beside its access point was measured to be, and the others' radios may move to where it is
+//! One of them may have a Mac's place ([`Hub::serve_mac`]): it is on several channels in turn, by
+//! the plan of its guest's own macOS as a Mac is, and the others' radios may move to where it is
 //! most, as the service of a host's own card does.
 
 use std::collections::BTreeMap;
@@ -30,18 +30,35 @@ const SIGNAL: i8 = -40;
 /// How long a guest's process may leave its stream unread before it is let go of.
 const UNREAD: Duration = Duration::from_millis(500);
 
-/// The channels of the Mac's place, by the counts of a real one while a file went (12-24): 6 in 5
-/// slots, 149 in 7, its access point's 157 in 4. Which slots they were is not known; that 6 is on
+/// The channels of the Mac's place until its guest says its plan, by the counts of a real one while a
+/// file went (12-24): 6 in 5 slots, 149 in 7, its access point's 157 in 4. Which slots they were is not known; that 6 is on
 /// in slot 8 is so of every sequence of Apple's that was seen.
 const MAC: [u8; 16] = [
     149, 149, 149, 149, 149, 149, 149, 157, 6, 6, 6, 6, 6, 157, 157, 157,
 ];
-/// The Mac's place while a file goes on its access point's own channel, [`HOME`], as a phone was seen
-/// to have it: there in every slot but the one on channel 6.
-const AT_HOME: [u8; 16] = [
-    HOME, HOME, HOME, HOME, HOME, HOME, HOME, HOME, 6, HOME, HOME, HOME, HOME, HOME, HOME, HOME,
-];
 const HOME: u8 = 157;
+
+/// The networks that the two computers are on, by their channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Networks {
+    /// The radios' own, where they are on one.
+    pub ours: Option<u8>,
+    /// The Mac's.
+    pub theirs: u8,
+}
+
+impl Networks {
+    /// The Mac's channels where nothing goes, or a file on another channel than its own.
+    fn away(self) -> [u8; 16] {
+        MAC.map(|c| if c == HOME { self.theirs } else { c })
+    }
+
+    /// The same while a file goes on its access point's own channel, as a phone was seen to have
+    /// it: there in every slot but the one on channel 6.
+    fn at_home(self) -> [u8; 16] {
+        std::array::from_fn(|slot| if slot == 8 { 6 } else { self.theirs })
+    }
+}
 /// How long a move takes, in which the radio hears and sends nothing.
 const MOVE: Duration = Duration::from_millis(100);
 
@@ -100,8 +117,10 @@ struct State {
     mac: Option<u32>,
     /// Its channels now.
     mac_on: [u8; 16],
-    /// Whether the radios' own connection is on [`HOME`] too.
-    home: bool,
+    /// The networks, where the radios' own connection is on one too.
+    networks: Option<Networks>,
+    /// What the guest in the Mac's place plans itself, once it said so: its channels then are those.
+    planned: Option<[u8; 16]>,
     there: Peers,
     start: Instant,
     streams: BTreeMap<u32, UnixStream>,
@@ -134,7 +153,8 @@ impl Hub {
             follows: BTreeMap::new(),
             mac: None,
             mac_on: MAC,
-            home: false,
+            networks: None,
+            planned: None,
             there: Peers::new(channel),
             start: now(),
             streams: BTreeMap::new(),
@@ -182,10 +202,35 @@ impl Hub {
     /// computers at one access point.
     pub fn moves_home(&self) {
         self.moves();
+        self.on(Networks {
+            ours: Some(HOME),
+            theirs: HOME,
+        });
+    }
+
+    /// Tells the guests that start from now on of no session on one channel, which macOS wants for
+    /// AirPlay, as the service of a host's own card does where the link can have none.
+    pub fn no_sessions(&self) {
         let mut state = self.0.lock();
-        state.home = true;
-        // That connection keeps a radio from staying on 149.
-        state.plan.channels = Channels::ALL;
+        state.plan.channels = Channels(state.plan.channels.0 & !Channels::SOLO.0);
+    }
+
+    /// The two computers are on these networks from now on. A guest that starts now is told of the
+    /// channels that the service of a host there has the link on.
+    pub fn on(&self, networks: Networks) {
+        let mut state = self.0.lock();
+        state.networks = Some(networks);
+        let meets = match networks.ours {
+            Some(channel @ (6 | 44 | 149)) => Channels::of(channel),
+            _ => Channels::ALL,
+        };
+        let solo = state.plan.channels.0 & Channels::SOLO.0;
+        state.plan.channels = Channels(meets.0 | solo);
+        for follow in state.follows.values_mut() {
+            follow.own(networks.ours);
+        }
+        let channel = state.there_on();
+        state.places_the_mac(channel);
     }
 
     /// Serves one stream in the Mac's place until it ends.
@@ -243,6 +288,9 @@ impl Hub {
         s.streams.remove(&number);
         s.addresses.remove(&number);
         s.follows.remove(&number);
+        if s.mac == Some(number) {
+            s.planned = None;
+        }
         s.met.retain(|(a, b), _| *a != number && *b != number);
     }
 
@@ -315,16 +363,28 @@ impl State {
             }
             _ => {}
         }
-        let all = [HOME, 6, 44, 149];
-        let may = all.get(usize::from(!self.home)..).unwrap_or_default();
-        let Some(channel) = follow.next(may, time) else {
+        self.goes(number);
+    }
+
+    /// Moves the radio numbered `number` where its choice of a channel says so.
+    fn goes(&mut self, number: u32) {
+        let time = self.time();
+        let Some(follow) = self.follows.get_mut(&number) else {
+            return;
+        };
+        let own = self.networks.and_then(|n| n.ours);
+        let planned = follow.session().into_iter().flatten().filter(|c| *c != 0);
+        let may: Vec<u8> = (own.into_iter().chain([6, 44, 149]))
+            .chain(planned)
+            .collect();
+        let Some(channel) = follow.next(&may, time) else {
             return;
         };
         println!("reims-vgpu-awdl-air: a radio moves to channel {channel}");
         std::thread::sleep(MOVE);
         follow.moved(channel, time);
-        self.mac_on = if channel == HOME { AT_HOME } else { MAC };
         self.there.serve(channel);
+        self.mac_on = self.plan_of_the_mac(channel);
         let others: Vec<(u32, Address)> = self.addresses.iter().map(|(n, a)| (*n, *a)).collect();
         for (n, address) in others {
             if n == number || self.mac == Some(n) {
@@ -332,6 +392,50 @@ impl State {
                 let served = self.served(n, channel);
                 self.tell(n, &Report::Moved(served));
             }
+        }
+    }
+
+    /// The channel the radios that move are on.
+    fn there_on(&self) -> u8 {
+        let mut all = self.follows.values();
+        all.next().map_or(self.channel, Follow::channel)
+    }
+
+    /// The Mac's channels while the others' radios are on `channel`.
+    fn plan_of_the_mac(&self, channel: u8) -> [u8; 16] {
+        if let Some(planned) = self.planned {
+            return planned;
+        }
+        match self.networks {
+            None => MAC,
+            Some(n) if n.ours == Some(n.theirs) && n.theirs == channel => n.at_home(),
+            Some(n) => n.away(),
+        }
+    }
+
+    /// Has the Mac's place on the channels it has now, and tells its guest's process of others.
+    fn places_the_mac(&mut self, channel: u8) {
+        let plan = self.plan_of_the_mac(channel);
+        if plan == self.mac_on {
+            return;
+        }
+        self.mac_on = plan;
+        if let Some(mac) = self.mac.filter(|n| self.addresses.contains_key(n)) {
+            let served = self.served(mac, channel);
+            self.tell(mac, &Report::Moved(served));
+        }
+    }
+
+    /// The guest of the radio numbered `number` plans to be on `channels`: the Mac's place is there, and
+    /// another's radio may go there.
+    fn plans(&mut self, number: u32, channels: [u8; 16]) {
+        if self.mac == Some(number) {
+            self.planned = Some(channels);
+            let channel = self.there_on();
+            self.places_the_mac(channel);
+        } else if let Some(follow) = self.follows.get_mut(&number) {
+            follow.plans(Sequence::over(channels));
+            self.goes(number);
         }
     }
 
@@ -377,7 +481,11 @@ impl State {
                 self.tell(number, &Report::Can(true, says.into()));
             }
             Order::Which => {
-                let plan = self.plan;
+                let mut plan = self.plan;
+                if self.mac == Some(number) {
+                    // A Mac's own card does all that macOS plans.
+                    plan.channels = Channels(Channels::ALL.0 | Channels::SOLO.0);
+                }
                 self.tell(number, &Report::May(plan));
             }
             // A guest that doesn't plan for the channel would meet no one there.
@@ -390,7 +498,7 @@ impl State {
                     self.came.insert(number, self.time());
                     if self.moves && channels.moves() && self.mac != Some(number) {
                         let mut follow = Follow::new(self.channel);
-                        follow.own(self.home.then_some(HOME));
+                        follow.own(self.networks.and_then(|n| n.ours));
                         self.follows.insert(number, follow);
                     }
                     let served = self.served(number, self.channel);
@@ -399,6 +507,7 @@ impl State {
                     self.tell(number, &Report::Refused);
                 }
             }
+            Order::Plans(channels) => self.plans(number, channels),
             Order::Send {
                 number: frame,
                 one,
@@ -509,6 +618,17 @@ mod tests {
 
     impl Guest {
         fn new(hub: &Hub, number: u32) -> Guest {
+            Guest::served(hub, move |hub, stream| hub.serve(number, stream))
+        }
+
+        fn in_the_macs_place(hub: &Hub, number: u32) -> Guest {
+            Guest::served(hub, move |hub, stream| hub.serve_mac(number, stream))
+        }
+
+        fn served(
+            hub: &Hub,
+            serve: impl FnOnce(&Hub, UnixStream) + std::marker::Send + 'static,
+        ) -> Guest {
             let (ours, its) = UnixStream::pair().unwrap();
             ours.set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
@@ -518,7 +638,7 @@ mod tests {
                 reason = "a test's thread, which calls no driver"
             )]
             std::thread::Builder::new()
-                .spawn(move || hub.serve(number, its))
+                .spawn(move || serve(&hub, its))
                 .unwrap();
             Guest {
                 stream: ours,
@@ -598,29 +718,78 @@ mod tests {
     fn a_radio_goes_to_the_channel_of_the_access_point_both_use() {
         let hub = Hub::new(6, 0);
         hub.moves_home();
+        assert!(hub.0.lock().plan.channels.solo());
+        hub.no_sessions();
         assert_eq!(hub.0.lock().plan.channels, Channels::ALL);
         meets(&hub, HOME, Slots(!(1 << 8)));
+    }
+
+    #[test]
+    fn a_session_is_where_both_guests_plan_it() {
+        // On one network, and where the radio's computer is on none.
+        for (ours, theirs) in [(Some(157), 157), (None, 36)] {
+            let hub = Hub::new(6, 0);
+            hub.moves_home();
+            hub.on(Networks { ours, theirs });
+            hub.no_sessions();
+            let mut one = Guest::new(&hub, 2);
+            let mut mac = Guest::in_the_macs_place(&hub, 1);
+            for (n, guest) in [(1, &mut one), (2, &mut mac)] {
+                guest.say(&Order::Which);
+                // The other is a Mac, which has them whatever the radios here can do.
+                let solo = |p: Plan| p.channels.solo() == (n == 2);
+                assert!(matches!(guest.hear(), Some(Report::May(p)) if solo(p)));
+                guest.say(&Order::Join(node(n), Channels::ALL.and_moves()));
+                assert!(matches!(guest.hear(), Some(Report::Joined(_))));
+            }
+            let half = [theirs, theirs, 149, 149, theirs, theirs, theirs, theirs];
+            let plan = std::array::from_fn(|slot| half[slot % 8]);
+            // The Mac's place leaves channel 6 first: nothing it says is heard there.
+            mac.say(&Order::Plans(plan));
+            let served = |channel, slots| Some(Report::Moved(Served { channel, slots }));
+            assert_eq!(mac.hear(), served(6, Slots::default()));
+            one.say(&Order::Plans(plan));
+            assert_eq!(one.hear(), served(theirs, Slots::ALL));
+            assert_eq!(mac.hear(), served(theirs, Slots(0xf3f3)));
+            // And as it ends both are back.
+            let idle = std::array::from_fn(|slot| if slot % 8 == 0 { 6 } else { 0 });
+            one.say(&Order::Plans(idle));
+            assert_eq!(one.hear(), served(6, Slots::ALL));
+            assert_eq!(mac.hear(), served(6, Slots::default()));
+            mac.say(&Order::Plans(idle));
+            assert_eq!(mac.hear(), served(6, Slots(0x0101)));
+        }
+    }
+
+    #[test]
+    fn a_host_that_goes_to_another_network_takes_the_choice_of_a_channel_along() {
+        let hub = Hub::new(6, 0);
+        hub.moves_home();
+        let mut one = Guest::new(&hub, 2);
+        one.say(&Order::Join(node(1), Channels::ALL.and_moves()));
+        assert!(matches!(one.hear(), Some(Report::Joined(_))));
+        let own = |hub: &Hub| {
+            hub.0
+                .lock()
+                .follows
+                .values()
+                .map(Follow::is_own)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(own(&hub), [Some(157)]);
+        hub.on(Networks {
+            ours: Some(36),
+            theirs: 157,
+        });
+        assert_eq!(own(&hub), [Some(36)]);
     }
 
     /// Two guests of `hub`, one in the Mac's place, exchange data until the other's radio goes to
     /// `channel`, where the Mac is in `slots` then.
     fn meets(hub: &Hub, channel: u8, slots: Slots) {
+        let its_own = hub.0.lock().networks.map_or(HOME, |n| n.theirs);
         let mut one = Guest::new(hub, 2);
-        let (ours, its) = UnixStream::pair().unwrap();
-        ours.set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let of_mac = hub.clone();
-        #[allow(
-            clippy::disallowed_types,
-            reason = "a test's thread, which calls no driver"
-        )]
-        std::thread::Builder::new()
-            .spawn(move || of_mac.serve_mac(1, its))
-            .unwrap();
-        let mut two = Guest {
-            stream: ours,
-            inbox: Inbox::default(),
-        };
+        let mut two = Guest::in_the_macs_place(hub, 1);
         let part = |channel| Served {
             channel,
             slots: Sequence::over(MAC).on(channel),
@@ -657,7 +826,7 @@ mod tests {
                     if let Ok(Is::Action(a)) = frame::read(&bytes).map(|f| f.is) {
                         let e = element::first(&a.elements, element::SEQUENCE).unwrap();
                         let s = Sequence::read(e.value).unwrap();
-                        said |= [6, 149, 157].map(|c| s.on(c).count()) == [5, 7, 4];
+                        said |= [6, 149, its_own].map(|c| s.on(c).count()) == [5, 7, 4];
                     }
                     None
                 }
@@ -666,7 +835,7 @@ mod tests {
         });
         assert_eq!((moved, said), (Some(there(channel)), true));
         let its = std::iter::from_fn(|| two.hear()).find_map(|r| match r {
-            Report::Moved(served) => Some(served),
+            Report::Moved(served) if served.channel == channel => Some(served),
             _ => None,
         });
         assert_eq!(its, Some(Served { channel, slots }));

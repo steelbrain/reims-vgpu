@@ -23,7 +23,7 @@ use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
 use reims_vgpu_awdl::template::Served;
 
 use crate::card::{
-    Card, Interface, LeftOut, MEETING, No, connections, others, own, place, plan, too_wide,
+    Card, Interface, LeftOut, MEETING, No, connections, others, own, place, plan, planned, too_wide,
 };
 use crate::check;
 use crate::gate::{self, Often};
@@ -145,6 +145,8 @@ struct InUse {
     /// The channels it may be on in turn, by their numbers and frequencies, none where it stays, and
     /// which of them is best now.
     may: Vec<(u8, u32)>,
+    /// And those of the session that the guest plans now ([`planned`]).
+    planned: Vec<(u8, u32)>,
     /// The frequency it started on.
     first: u32,
     follow: Follow,
@@ -159,6 +161,19 @@ struct InUse {
     came: Came,
     /// The frames by which the nodes near find each other.
     presence: Came,
+}
+
+impl InUse {
+    /// Takes the channels of the session that the guest plans now, where there is one.
+    fn takes_the_plan(&mut self) {
+        let Some(plan) = self.follow.session() else {
+            self.planned.clear();
+            return;
+        };
+        if let Ok(there) = self.radio.there() {
+            self.planned = planned(&self.card, &there, &plan, self.first);
+        }
+    }
 }
 
 /// What became of the frames for one node, for the log: how fast the link was, and why.
@@ -636,6 +651,14 @@ impl Service {
                 let Some(heard) = outcome else { return };
                 Report::Sent { number, heard }
             }
+            Order::Plans(channels) => {
+                let has_radio = self.guests.get(n).is_some_and(|g| g.has_radio);
+                if let Some(used) = self.radio.as_mut().filter(|_| has_radio) {
+                    used.follow.plans(Sequence::over(channels));
+                    used.takes_the_plan();
+                }
+                return;
+            }
         };
         if let Some(guest) = self.guests.get_mut(n) {
             guest.write(&answer.bytes());
@@ -968,6 +991,7 @@ impl Service {
                 channels,
                 around: now,
                 may,
+                planned: Vec::new(),
                 first: mhz,
                 follow,
                 flow: Flow::default(),
@@ -1090,12 +1114,13 @@ impl Service {
     fn follow(&mut self) {
         let now = self.now();
         let Some(used) = &mut self.radio else { return };
-        let numbers: Vec<_> = used.may.iter().map(|(channel, _)| *channel).collect();
+        let may: Vec<_> = used.may.iter().chain(&used.planned).copied().collect();
+        let numbers: Vec<_> = may.iter().map(|(channel, _)| *channel).collect();
         let from = used.follow.channel();
         let Some(channel) = used.follow.next(&numbers, now) else {
             return;
         };
-        let Some(to) = used.may.iter().copied().find(|(c, _)| *c == channel) else {
+        let Some(to) = may.iter().copied().find(|(c, _)| *c == channel) else {
             return;
         };
         let slots = |channel| used.follow.slots(channel, now).unwrap_or(0);
@@ -1113,6 +1138,7 @@ impl Service {
             // Not there again.
             Some(false) => {
                 used.may.retain(|(c, _)| *c != channel);
+                used.planned.retain(|(c, _)| *c != channel);
                 used.card.leave_out(to.1);
             }
             None => self.look(true),
@@ -1187,9 +1213,10 @@ impl Service {
             log::info!("the direct link goes to channel {channel}");
             used.first = mhz;
             used.may = others(&used.card, &there, used.channels, mhz);
-            used.follow = Follow::new(channel);
+            used.follow = used.follow.again(channel);
             used.follow
                 .own(own(&used.card, &there).map(|(channel, _)| channel));
+            used.takes_the_plan();
             return;
         }
         self.let_go("its frames don't go out there");
@@ -1529,6 +1556,7 @@ impl Service {
         if !may.is_empty() || used.follow.channel() == used.follow.home() {
             used.may = may;
         }
+        used.takes_the_plan();
     }
 
     /// Gives the card back, and says what to ask it by.

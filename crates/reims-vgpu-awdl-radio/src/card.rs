@@ -475,6 +475,27 @@ pub fn others(
     all
 }
 
+/// The channels of a session that the link may go to beside those, by number and frequency, where it
+/// started on the one at `mhz`: `plan`'s, which are of the two sides' networks. The host needs none of
+/// its own there.
+pub fn planned(card: &Card, interfaces: &[Interface], plan: &[u8], mhz: u32) -> Vec<(u8, u32)> {
+    if card.channels < 2 || connected(card, interfaces, mhz) {
+        return Vec::new();
+    }
+    let mut all: Vec<(u8, u32)> = Vec::new();
+    for channel in plan {
+        let of = |base: u32| base.saturating_add(u32::from(*channel).saturating_mul(5));
+        let at = [2407, 5000].map(of);
+        let at = at.iter().find(|mhz| number_of(**mhz) == Some(*channel));
+        if let Some(mhz) = at.filter(|mhz| carries(card, interfaces, **mhz))
+            && !all.contains(&(*channel, *mhz))
+        {
+            all.push((*channel, *mhz));
+        }
+    }
+    all
+}
+
 /// What a guest that starts now is to plan for on `card`: the connection's channel, where the link
 /// would share it, and else every meeting channel it may be on in turn ([`others`]). On any other
 /// the guest goes by what it is told then, which its macOS takes as well.
@@ -648,6 +669,29 @@ mod tests {
         }
         assert_eq!(plan(&card, &[]).channels, Channels::C44);
         assert!(keeps(&card, &on(5180), 2437));
+    }
+
+    #[test]
+    fn a_session_s_channels_are_those_of_its_plan_that_the_card_may_start_on() {
+        let kinds = [STATION, GROUP_OWNER];
+        let both = [limit(2, &kinds)];
+        let all = [2437, 5180, 5785].map(|mhz| frequency(mhz, &[]));
+        let not = [frequency(5745, &[3]), frequency(5500, &[5])];
+        let of = |channels| {
+            let combination = combination(&both, 2, channels);
+            card(&kinds, &[combination], &[&all[..], &not].concat())
+        };
+        let card = of(2);
+        // Two networks', 149 where the card may only listen, a radar's, and none.
+        let plan = [149, 149, 36, 36, 157, 157, 100, 0];
+        let may = [(36, 5180), (157, 5785)];
+        assert_eq!(planned(&card, &[], &plan, 2437), may);
+        assert_eq!(planned(&card, &[], &[6, 6, 149], 2437), [(6, 2437)]);
+        // A link on the connection's channel stays there, and so does one on a card with one channel.
+        let there = [interface(STATION, &[5180])];
+        assert!(planned(&card, &there, &plan, 5180).is_empty());
+        assert_eq!(planned(&card, &there, &plan, 2437), may);
+        assert!(planned(&of(1), &[], &plan, 2437).is_empty());
     }
 
     #[test]

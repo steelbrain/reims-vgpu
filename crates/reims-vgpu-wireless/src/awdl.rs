@@ -226,6 +226,8 @@ struct State {
     /// apart.
     write: Option<Link>,
     stream: u64,
+    /// Where the guest would be in each window, as the stream was told.
+    planned: Option<[u8; SLOTS]>,
     events: VecDeque<Vec<u8>>,
     frames: VecDeque<Vec<u8>>,
     /// The end may hold more than found room in these two.
@@ -328,6 +330,7 @@ impl Awdl {
                 power: Power::Off,
                 write: None,
                 stream: 0,
+                planned: None,
                 events: VecDeque::new(),
                 frames: VecDeque::new(),
                 held: false,
@@ -584,6 +587,7 @@ impl State {
             }
         }
         self.power = Power::Off;
+        self.planned = None;
         if let Some(link) = self.write.take() {
             (link.close)();
         }
@@ -727,7 +731,8 @@ impl State {
         };
         let at = micros(*start, now());
         match request {
-            Request::Power(_) | Request::Wish => {}
+            Request::Power(_) => {}
+            Request::Wish(channels) => self.plans(channels),
             Request::Role(standing) => end.follow(standing),
             Request::Asked { id, asked } => {
                 let taken = match asked {
@@ -756,6 +761,19 @@ impl State {
                     self.answer(records::refused(id));
                 }
             }
+        }
+    }
+
+    /// Tells the service where the guest would be, as that changes, where the guest was told of
+    /// sessions on one channel: macOS sets the same again every second.
+    fn plans(&mut self, channels: [u8; SLOTS]) {
+        if !self.plan.channels.solo() || self.planned.replace(channels) == Some(channels) {
+            return;
+        }
+        let order = Order::Plans(channels).bytes();
+        // A stream that takes no more fails at the next frame, which ends the link.
+        if let Some(link) = &mut self.write {
+            let _ = link.write.write_all(&order);
         }
     }
 

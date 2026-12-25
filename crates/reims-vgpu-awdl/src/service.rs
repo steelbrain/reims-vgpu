@@ -9,7 +9,7 @@
 //! read, ends the stream.
 
 use crate::bytes::{Address, Reader};
-use crate::sequence::Slots;
+use crate::sequence::{SLOTS, Slots};
 use crate::template::Served;
 
 /// The longest message after its length: the longest frame of the link, an action frame's head and
@@ -59,7 +59,7 @@ impl Channels {
         self.0 & Channels::MOVES.0 != 0
     }
 
-    /// Whether the radio can stay on channel 149 for a session ([`Channels::SOLO`]).
+    /// Whether the radio can stay on one channel for a session ([`Channels::SOLO`]).
     pub fn solo(self) -> bool {
         self.0 & Channels::SOLO.0 != 0
     }
@@ -103,6 +103,10 @@ pub enum Order {
         /// The frame, from its frame control field on.
         bytes: Vec<u8>,
     },
+    /// The guest's macOS plans to be on these channels from now on, one a slot, 0 for none. Only a
+    /// guest that was told of sessions on one channel ([`Channels::SOLO`]) has it said: for one the
+    /// radio goes where the guest plans to be, and no longer waits for data there.
+    Plans([u8; SLOTS]),
 }
 
 /// A message from the service.
@@ -170,6 +174,7 @@ impl Order {
             Order::Send { number, one, bytes } => {
                 message(2, &[&number.to_le_bytes(), &[u8::from(*one)], bytes])
             }
+            Order::Plans(channels) => message(5, &[channels]),
         }
     }
 
@@ -180,6 +185,7 @@ impl Order {
             1 => Order::Join(r.address()?, Channels(r.u8()?)),
             3 => Order::Which,
             4 => Order::Can,
+            5 => Order::Plans(r.array()?),
             2 => {
                 return Some(Order::Send {
                     number: r.array().map(u64::from_le_bytes)?,
@@ -321,6 +327,7 @@ mod tests {
                 one: true,
                 bytes: bytes.clone(),
             },
+            Order::Plans(std::array::from_fn(|slot| slot as u8)),
         ] {
             assert_eq!(Order::read(&whole(&order.bytes())), Some(order));
         }
@@ -402,6 +409,7 @@ mod tests {
             &[9],
             &[1, 2, 3],
             &[3, 0],
+            &[5, 6, 6],
             &[6],
             &[7, 1, 0xff],
             &[2, 0],

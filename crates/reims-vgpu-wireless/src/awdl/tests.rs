@@ -31,6 +31,10 @@ struct Guest {
 
 impl Guest {
     fn new(connect: impl Fn() -> io::Result<Link> + Send + Sync + 'static) -> Guest {
+        Guest::told(on_44(), connect)
+    }
+
+    fn told(plan: Plan, connect: impl Fn() -> io::Result<Link> + Send + Sync + 'static) -> Guest {
         let woken = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&woken);
         let wake = move || {
@@ -38,7 +42,7 @@ impl Guest {
         };
         let files = Files::default();
         Guest {
-            awdl: Awdl::new(wake, connect, on_44(), files.clone()).unwrap(),
+            awdl: Awdl::new(wake, connect, plan, files.clone()).unwrap(),
             files,
             woken,
             events: Vec::new(),
@@ -215,6 +219,16 @@ fn template(id: u32, elements: &[u8]) -> Vec<u8> {
         [(offset_of!(RwlAwdlTemplate, period), &110_u32.to_le_bytes())];
     let size = size_of::<RwlAwdlTemplate>();
     request(RWL_AWDL_REQUEST_TEMPLATE, id, size, &fields, elements)
+}
+
+/// The guest would be on `channels`, a channel and its band in each window.
+fn sequence(channels: [(u8, u8); SLOTS]) -> Vec<u8> {
+    let at = |window| offset_of!(RwlAwdlSequence, windows) + window * size_of::<RwlAwdlChannel>();
+    let places = channels.map(|(channel, band)| [channel, band]);
+    let fields = places.iter().enumerate();
+    let fields: Vec<(usize, &[u8])> = fields.map(|(n, p)| (at(n), &p[..])).collect();
+    let size = size_of::<RwlAwdlSequence>();
+    request(RWL_AWDL_REQUEST_SEQUENCE, 0, size, &fields, &[])
 }
 
 fn send(id: u32, to: [u8; 6], elements: &[u8]) -> Vec<u8> {
@@ -429,6 +443,64 @@ fn what_the_guest_asks_before_the_radio_is_there_is_asked_after() {
     one.awdl.request(&power(1, ONE));
     one.awdl.request(&template(1, &elements(b"\x03\x03one")));
     two.event(RWL_AWDL_EVENT_FRAME, |_| true);
+}
+
+#[test]
+fn the_service_is_told_where_the_guest_would_be_as_that_changes() {
+    // What the service of a guest that was told `channels` reads after its join, until a frame.
+    let told = |channels: u8| {
+        let (give, take) = std::sync::mpsc::channel();
+        let give = Mutex::new(give);
+        let plan = Plan {
+            channels: Channels(channels),
+            ..Plan::default()
+        };
+        let mut guest = Guest::told(plan, move || {
+            let (ours, its) = UnixStream::pair()?;
+            let _ = give.lock().send(its);
+            let close = ours.try_clone()?;
+            Ok(Link {
+                read: Box::new(ours.try_clone()?),
+                write: Box::new(ours),
+                close: Box::new(move || drop(close.shutdown(std::net::Shutdown::Both))),
+            })
+        });
+        guest.awdl.request(&power(1, ONE));
+        // Asked before the radio is there, and twice as macOS does every second.
+        let of = |n: usize, there| if n % 8 == 0 { there } else { (0, 0) };
+        let idle = sequence(std::array::from_fn(|n| of(n, (6, RWL_BAND_2))));
+        guest.awdl.request(&idle);
+        guest.awdl.request(&idle);
+        let mut its = take.recv_timeout(PATIENCE).unwrap();
+        its.set_read_timeout(Some(PATIENCE)).unwrap();
+        let on = reims_vgpu_awdl::template::Served {
+            channel: 6,
+            slots: reims_vgpu_awdl::sequence::Slots::ALL,
+        };
+        its.write_all(&Report::Joined(on).bytes()).unwrap();
+        assert_eq!(guest.state(), (RWL_AWDL_ON, ONE));
+        // A session, with one window where no radio of the link can be.
+        let session = |n| [(157, RWL_BAND_5), (37, RWL_BAND_6)][usize::from(n == 3)];
+        guest.awdl.request(&sequence(std::array::from_fn(session)));
+        guest.awdl.request(&idle);
+        guest.awdl.request(&send(5, TWO, &elements(b"\x03\x03one")));
+        let (mut inbox, mut buffer, mut plans) = (Inbox::default(), [0; 4096], Vec::new());
+        loop {
+            match inbox.message().unwrap().map(|m| Order::read(&m).unwrap()) {
+                Some(Order::Plans(channels)) => plans.push(channels),
+                Some(Order::Send { .. }) => return plans,
+                Some(_) => {}
+                None => {
+                    let len = its.read(&mut buffer).unwrap();
+                    inbox.take(&buffer[..len]);
+                }
+            }
+        }
+    };
+    let idle = std::array::from_fn(|n| if n % 8 == 0 { 6 } else { 0 });
+    let session = std::array::from_fn(|n| if n == 3 { 0 } else { 157 });
+    assert_eq!(told(0x43), [idle, session, idle]);
+    assert!(told(3).is_empty(), "it was told of no session");
 }
 
 #[test]

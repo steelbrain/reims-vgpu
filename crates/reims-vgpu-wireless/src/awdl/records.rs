@@ -7,7 +7,7 @@ use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::clock::SLOT;
 use reims_vgpu_awdl::election::Standing;
 use reims_vgpu_awdl::end::{Outcome, Time, When};
-use reims_vgpu_awdl::sequence::Slots;
+use reims_vgpu_awdl::sequence::{SLOTS, Slots};
 
 use crate::station::wire::*;
 
@@ -21,9 +21,9 @@ pub(super) enum Request {
     Power(Option<Address>),
     /// Whose time to follow, and what the frames say of the election.
     Role(Standing),
-    /// Where the guest would be in each window. The radio stays where it is, and the clock says
-    /// so.
-    Wish,
+    /// The channel the guest would be on in each window, 0 for none. The radio may be elsewhere,
+    /// and the clock says so.
+    Wish([u8; SLOTS]),
     /// One the guest may hear of again by its id.
     Asked {
         /// The guest's number for it.
@@ -151,7 +151,20 @@ pub(super) fn read(record: &[u8]) -> Option<Request> {
             }
         }
         RWL_AWDL_REQUEST_SEQUENCE if record.len() >= size_of::<RwlAwdlSequence>() => {
-            return Some(Request::Wish);
+            return Some(Request::Wish(std::array::from_fn(|window| {
+                let of = |field| {
+                    offset_of!(RwlAwdlSequence, windows)
+                        + window * size_of::<RwlAwdlChannel>()
+                        + field
+                };
+                let channel = at(record, of(offset_of!(RwlAwdlChannel, channel)));
+                let band = at(record, of(offset_of!(RwlAwdlChannel, band)));
+                match (channel, band) {
+                    // Its numbers are used again in the 6 GHz band, where the link has none.
+                    (Some([channel]), Some([RWL_BAND_2 | RWL_BAND_5])) => channel,
+                    _ => 0,
+                }
+            })));
         }
         _ => return None,
     };
