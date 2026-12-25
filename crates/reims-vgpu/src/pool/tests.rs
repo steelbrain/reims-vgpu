@@ -2767,3 +2767,169 @@ fn a_quiesce_returns_while_a_take_s_worker_waits_for_its_next() {
     assert_eq!(quiesced, Ok(()));
     assert!(workers > 0, "the take's worker still runs");
 }
+
+/// A pool of `length` bytes whose clock the test moves, a headroom and `past` pieces above it live
+/// and empty since the clock's 0, and its delay [`RELEASE_DELAY`]: the clock stands at 0, so the
+/// pool's thread gives none back until the test moves it.
+fn emptied(host: &Arc<Host>, hand: &Hand, length: u64, past: u64) -> Pool {
+    let range = PoolConfig {
+        physical_address: BASE,
+        physical_length: length,
+    };
+    let (pool, _blocks) = pool_at(range, host, RELEASE_DELAY, hand.clock());
+    for i in 0..KEPT + past {
+        pool.grow(BLOCK_LEN);
+        host.wait_for(usize::try_from(i + 1).unwrap());
+        pool.added(BASE + i * BLOCK_LEN).unwrap();
+    }
+    pool
+}
+
+/// The clock at `d` past its 0.
+fn at(d: Duration) -> MonoTime {
+    MonoTime::from_nanos(u64::try_from(d.as_nanos()).unwrap())
+}
+
+const MS: Duration = Duration::from_millis(1);
+
+/// While the guest presents, an empty piece above the headroom stays past [`RELEASE_DELAY`]; the
+/// first [`GAP`] with nothing presented and nothing committed lets every one past the delay go
+#[test]
+fn a_drawing_guest_s_empty_pieces_go_back_at_its_first_pause() {
+    let (host, hand) = (Arc::new(Host::default()), Hand::default());
+    let pool = emptied(&host, &hand, 64 << 30, 2);
+    let shared = &pool.shared;
+    let last = RELEASE_DELAY * 4;
+    shared.presented.set(at(last));
+    shared.committed.set(at(last));
+    let st = shared.state.lock();
+    // The pool's thread looks again as the pause would be long enough.
+    assert_eq!(shared.due(&st, at(last)), (None, Some(GAP)));
+    assert_eq!(shared.due(&st, at(last + GAP - MS)), (None, Some(MS)));
+    assert_eq!(shared.due(&st, at(last + GAP)), (Some(PAST), None));
+    drop(st);
+    // The pool's thread gives both back at once, neither waiting for the other's turn or remove.
+    hand.on(last + GAP);
+    shared.wake();
+    let n = KEPT_CALLS + 2;
+    assert_eq!(
+        host.wait_for(n + 2)[n..],
+        [
+            Call::Remove(PAST, BLOCK_LEN),
+            Call::Remove(PAST + BLOCK_LEN, BLOCK_LEN)
+        ]
+    );
+    assert_eq!(pool.live(), headroom_pieces());
+}
+
+/// A piece emptied just before a pause still stands empty for [`RELEASE_DELAY`]
+#[test]
+fn a_pause_takes_back_no_piece_within_the_delay() {
+    let (host, hand) = (Arc::new(Host::default()), Hand::default());
+    let pool = emptied(&host, &hand, 64 << 30, 1);
+    pool.shared.presented.set(at(MS));
+    let st = pool.shared.state.lock();
+    let left = RELEASE_DELAY - GAP * 2;
+    assert_eq!(pool.shared.due(&st, at(GAP * 2)), (None, Some(left)));
+}
+
+/// A guest that draws with no pause gives back a piece that stood empty for [`DRAWING_DELAY`], and
+/// the next one [`RELEASE_DELAY`] after it
+#[test]
+fn a_guest_that_never_pauses_gives_its_pieces_back_one_at_a_time() {
+    let (host, hand) = (Arc::new(Host::default()), Hand::default());
+    let pool = emptied(&host, &hand, 64 << 30, 2);
+    let shared = &pool.shared;
+    let mut st = shared.state.lock();
+    let due = |st: &State, now: Duration| {
+        shared.presented.set(at(now));
+        shared.due(st, at(now))
+    };
+    let first = DRAWING_DELAY;
+    assert_eq!(due(&st, first - MS), (None, Some(MS)));
+    assert_eq!(due(&st, first), (Some(PAST), None));
+    st.send_back(PAST, at(first));
+    st.last_back = Some(at(first));
+    assert_eq!(due(&st, first), (None, Some(GAP)));
+    assert_eq!(due(&st, first + RELEASE_DELAY - MS), (None, Some(MS)));
+    let second = first + RELEASE_DELAY;
+    assert_eq!(due(&st, second), (Some(PAST + BLOCK_LEN), None));
+}
+
+/// A guest that commits command buffers and presents nothing, as a render with no window drawing
+/// does, however long ago its last present, gives its pieces back one at a time, a delay apart,
+/// never all at once; once it commits nothing for [`GAP`] the rest go
+#[test]
+fn a_guest_that_works_and_shows_nothing_gives_its_pieces_back_one_at_a_time() {
+    let (host, hand) = (Arc::new(Host::default()), Hand::default());
+    let pool = emptied(&host, &hand, 64 << 30, 3);
+    let shared = &pool.shared;
+    shared.presented.set(at(MS));
+    let mut st = shared.state.lock();
+    let due = |st: &State, now: Duration| {
+        shared.committed.set(at(now));
+        shared.due(st, at(now))
+    };
+    let first = RELEASE_DELAY;
+    assert_eq!(due(&st, first - MS), (None, Some(MS)));
+    assert_eq!(due(&st, first), (Some(PAST), None));
+    st.send_back(PAST, at(first));
+    st.last_back = Some(at(first));
+    assert_eq!(due(&st, first), (None, Some(GAP)));
+    assert_eq!(due(&st, first * 2 - MS), (None, Some(MS)));
+    assert_eq!(due(&st, first * 2), (Some(PAST + BLOCK_LEN), None));
+    st.send_back(PAST + BLOCK_LEN, at(first * 2));
+    st.last_back = Some(at(first * 2));
+    assert_eq!(due(&st, first * 2), (None, Some(GAP)));
+    let paused = first * 2 + GAP;
+    let last = PAST + 2 * BLOCK_LEN;
+    assert_eq!(shared.due(&st, at(paused)), (Some(last), None));
+}
+
+/// Where the pieces fill more than half of the pool's range, the ones past [`RELEASE_DELAY`] go
+/// back at once though the guest draws, so that a longer take finds room; at half they stay
+#[test]
+fn a_drawing_guest_holds_no_more_than_half_the_range() {
+    for (length, stays) in [
+        (2 * (KEPT + 2) * BLOCK_LEN, true),
+        (2 * (KEPT + 2) * BLOCK_LEN - 2 * MIB, false),
+    ] {
+        let (host, hand) = (Arc::new(Host::default()), Hand::default());
+        let pool = emptied(&host, &hand, length, 2);
+        pool.shared.presented.set(at(RELEASE_DELAY));
+        let st = pool.shared.state.lock();
+        let due = pool.shared.due(&st, at(RELEASE_DELAY));
+        let want = if stays {
+            (None, Some(GAP))
+        } else {
+            (Some(PAST), None)
+        };
+        assert_eq!(due, want, "{length:#x}");
+    }
+}
+
+/// A piece longer than a unit that a drawing guest emptied takes the next ask of its length: no
+/// block of the source's is taken for it, and the host maps nothing more
+#[test]
+fn a_held_piece_longer_than_a_unit_is_used_again() {
+    let (host, hand) = (Arc::new(Host::default()), Hand::default());
+    let pool = emptied(&host, &hand, 64 << 30, 0);
+    let ledger = pool.ledger();
+    let long = 2 * BLOCK_LEN;
+    let rx = take(&ledger, 1, long);
+    let calls = host.wait_for(KEPT_CALLS + 1);
+    assert_eq!(calls[KEPT_CALLS], Call::Add(PAST, long));
+    pool.added(PAST).unwrap();
+    assert_eq!(answer(&rx), Some((PAST - BASE, long)));
+    let Give::Given(carve) = ledger.give(1, PAST - BASE, long, |_, _| false) else {
+        panic!("not given");
+    };
+    ledger.free(&[carve]);
+    // Well past the delay, the guest still draws.
+    hand.on(RELEASE_DELAY * 4);
+    ledger.presented();
+    pool.shared.wake();
+    let rx = take(&ledger, 2, long);
+    assert_eq!(answer(&rx), Some((PAST - BASE, long)));
+    assert_eq!(host.calls().len(), KEPT_CALLS + 1);
+}

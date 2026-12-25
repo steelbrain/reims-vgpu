@@ -472,6 +472,25 @@ impl PoolLedger {
         asked
     }
 
+    /// The guest presents a surface: the empty pieces above the headroom stay while it draws (the
+    /// pool's module doc, "While the guest draws"). Takes no lock.
+    pub(crate) fn presented(&self) {
+        self.shared.presented.set((self.shared.now)());
+    }
+
+    /// The guest committed a command buffer: the empty pieces above the headroom go back one at
+    /// a time while it works (the pool's module doc, "While the guest draws"). Takes no lock.
+    pub(crate) fn committed(&self) {
+        self.shared.committed.set((self.shared.now)());
+    }
+
+    /// Whether the guest presented a surface yet, and whether it committed a command buffer.
+    #[cfg(test)]
+    pub(crate) fn told(&self) -> (bool, bool) {
+        let told = |last: &super::Last| last.0.load(std::sync::atomic::Ordering::Relaxed) != 0;
+        (told(&self.shared.presented), told(&self.shared.committed))
+    }
+
     /// The pool's first guest physical address, which a block's offset counts from.
     fn base(&self) -> u64 {
         self.shared.range.physical_address

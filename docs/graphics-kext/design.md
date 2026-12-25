@@ -5344,7 +5344,12 @@ device's life, and the kext reads it once.
   64 MiB of empty pieces ahead of the takes from the kext's take of `POOL`
   on (`Host::pool_taken`), each 16 MiB, metal2vulkan-runtime's unit, so a take
   grows the pool only where those pieces have no room for it, as a take longer
-  than a unit does. The answer is
+  than a unit does. An empty piece above them goes back to rt 5 s after it
+  emptied, but while the guest presents, such pieces stay until its first half
+  second with no present and no committed command buffer, or for 5 minutes,
+  since a driver's free may hold a frame's submits; a guest that commits and
+  presents nothing gives them back one every 5 s (`pool.rs`, "While the guest
+  draws"). The answer is
   the block's offset in the pool and its length, the bytes asked for rounded
   up to 64 KiB, every byte zero, or `REFUSED` where the pool has no room;
   where the guest took `POOL_ADDRESSES` (below), also its GPU address. The

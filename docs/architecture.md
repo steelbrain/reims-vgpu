@@ -1063,7 +1063,9 @@ the length asked (rt's 64 KiB, or the GPU's `bufferImageGranularity` where large
 and carves stay on 64 KiB. The pool keeps 64 MiB of empty pieces as headroom
 (`HEADROOM`), from the guest driver's take of `POOL` on (`Host::pool_taken`), so the guest's first
 takes find them, and gives a piece above them that stays empty past `RELEASE_DELAY` back to the
-source, which keeps it ready or frees it. Before a block goes back the pool takes its piece out of
+source, which keeps it ready or frees it. While the guest draws, those pieces stay until its first
+half second with no present and no commit, or 5 minutes, as a driver's free may hold a frame's
+submits (`pool.rs`, "While the guest draws"). Before a block goes back the pool takes its piece out of
 the lookups, asks the host to remove it (`pool_remove`) once the device's holds on it are gone, and
 gives the block back once the host says it is out (`pool_removed`), its thread waiting for neither
 meanwhile, so the source may free any block it gets back at once: no guest access and no thread

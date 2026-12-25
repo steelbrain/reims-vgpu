@@ -18014,6 +18014,39 @@ fn a_guest_s_pool_block_is_taken_held_by_its_heap_and_given_back() {
     assert_eq!(device.decoder_object_count(), 0);
 }
 
+/// The pool learns of the guest's work, which its empty pieces wait for: of each command buffer
+/// the host commits and each surface presented, and of neither before the first
+#[test]
+fn the_pool_is_told_of_each_commit_and_present() {
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            raise_interrupt: Some(Arc::new(|_| {})),
+            pool_add: Some(Arc::new(|_, _, _| {})),
+            pool_remove: Some(Arc::new(|_, _| {})),
+            ..GraphicsCallbacks::default()
+        },
+        pool: Some(PoolConfig {
+            physical_address: 52 << 30,
+            physical_length: 4 << 30,
+        }),
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
+    let ledger = (device.control.shared_pool.clone()).expect("the pool is offered");
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    assert_eq!(ledger.told(), (false, false));
+    ring.send(&device, command_buffer_at(obj(1, 1), obj(1, 9), 1));
+    assert!(
+        eventually(|| ledger.told() == (false, true)),
+        "the commit was not told"
+    );
+    guest.send(&device, present_surface(0x77));
+    assert!(
+        eventually(|| ledger.told() == (true, true)),
+        "the present was not told"
+    );
+}
+
 /// A heap over a block of the Shared pool whose create the platform refuses for want of memory
 /// stands refused for memory (`decode::refused::Cause::Memory`), so a command buffer that names it
 /// fails with Metal's out-of-memory error, as a heap's over the guest's memory does

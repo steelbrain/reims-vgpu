@@ -5927,6 +5927,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     Ok(Err(e)) => Ok(Err(e)),
                     Err(raise) => Err(raise),
                 };
+                // The pool gives its empty pieces back between the guest's work (`pool`, "While the
+                // guest draws").
+                if let Some(pool) = &control.shared_pool {
+                    pool.committed();
+                }
                 // Committed to rt: the presents' late-show lines keep when, with its walk's start.
                 if let (Some(walked), Some(queue)) = (walked, poster.queue_obj_id())
                     && matches!(outcome, Ok(Ok(())))
@@ -6935,6 +6940,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             answer.answer(RGFX_STATUS_INVALID_ARGUMENT);
             return;
         };
+        // The pool keeps its empty pieces while the guest draws (`pool`, "While the guest draws").
+        if let Some(pool) = &self.shared_pool {
+            pool.presented();
+        }
         if iosurface_id == 0 {
             let color = staging.lock().take();
             self.presents
