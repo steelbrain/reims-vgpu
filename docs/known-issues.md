@@ -582,6 +582,18 @@ VM](wireless.md)):
   at a time. In macOS 12.7.6, 13.7.8, 14.8.9 and 14.8.10, a VM received files from a macOS 26 VM,
   but couldn't send it any ([AirDrop](wireless.md#airdrop)). `reims-ctl show` says whether a VM has
   it. The guest has to be discoverable by Everyone, unless it has an Apple Account.
+- AirDrop in a VM is off for now while your computer uses its Wi-Fi card itself, for a connection or
+  a hotspot, whichever card it is. On one computer, whose Intel card uses the driver `iwlmld`, the
+  card stopped when AirDrop was tried beside the computer's connection, and the computer was off its
+  Wi-Fi for some seconds. To use AirDrop, connect your computer by cable, disconnect it from Wi-Fi,
+  turn off its hotspot, and start the VM a minute later ([AirDrop](wireless.md#airdrop)). Wi-Fi in
+  the VM isn't affected.
+- If AirDrop's service is from a nightly before 26 December 2026, your computer could lose its Wi-Fi
+  for some seconds as the service was installed and as a VM started. Update `reims-ctl`: VMs you
+  start then no longer use that service. A VM that runs meanwhile does, so shut it down, or renew
+  the service with `reims-ctl bluetooth-sharing install`. If your card stopped or lost the
+  connection once, AirDrop stays off for that card. `reims-ctl bluetooth-sharing remove` takes the
+  service out, and the one that shares your Bluetooth with it.
 - While the VM sends or receives a file by AirDrop on a 5 GHz channel, a device that uses only
   2.4 GHz for AirDrop can't find the VM. It can again a few seconds after the transfer.
 - In macOS 14, another device can appear in the VM's AirDrop right after it sent the VM a file. If

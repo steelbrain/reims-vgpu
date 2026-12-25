@@ -151,6 +151,20 @@ On a Linux host, an Intel Mac VM with wireless on has AirDrop too, where your co
 can do it. There's nothing more to turn on. `reims-ctl show mac` says in its AirDrop line whether
 the VM has it, and if not, why.
 
+**For now AirDrop is off while your computer uses its Wi-Fi card itself**, for a connection or a
+hotspot, whichever card it is. On one computer, whose Intel card uses the driver `iwlmld`, the card
+stopped when the VM's AirDrop was tried beside the computer's own connection, and the computer was
+off its Wi-Fi for some seconds. We haven't shown yet that any card's driver keeps a connection
+beside AirDrop. To use AirDrop:
+
+1. Connect your computer to the network by cable.
+2. Disconnect it from Wi-Fi, and turn off its hotspot. Leave Wi-Fi itself switched on.
+3. Wait a minute, then start the VM.
+
+The VM is then online over your computer's cable. Don't join a Wi-Fi network in the VM, as your
+computer's card would connect to it. When your computer connects to Wi-Fi while the VM runs, AirDrop
+in the VM stops and your connection goes on.
+
 In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder choose AirDrop, and Everyone under
 "Allow me to be discovered by". Contacts Only needs an Apple Account in the guest.
 
@@ -166,33 +180,35 @@ release with a macOS 26.7.2 VM:
 | 13.7.8, 12.7.6 | yes | no: the other VM didn't appear in the share sheet |
 | 11.7.11 | yes | yes |
 
-AirDrop sends files straight from one device to another, over a second link that your Wi-Fi card
-keeps beside its own connection. A second small system service sets that link up, and `reims-ctl`
-installs it together with the Bluetooth one, with one question and one password. If you have the
-Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's. `reims-ctl update`
-renews both services. If `reims-ctl` says one is from an earlier version, run the install command
-again: with an older AirDrop service, large files may not arrive.
+AirDrop sends files straight from one device to another, over a link of its own that your Wi-Fi card
+keeps. A second small system service sets that link up, and `reims-ctl` installs it together with
+the Bluetooth one, with one question and one password. If you have the Bluetooth service already,
+`reims-ctl bluetooth-sharing install` adds AirDrop's. `reims-ctl update` renews both services. If
+`reims-ctl` says one is from an earlier version, run the install command again. An AirDrop service
+from an earlier nightly can cut your computer off its Wi-Fi for some seconds, so VMs you start no
+longer use it until you've renewed it.
 
-- Right after the install, the service tries your card for some seconds. If the card can't keep the
-  second link beside its connection, the VM has Wi-Fi and Bluetooth without AirDrop.
+- The service tries your card once, for some seconds, while your computer doesn't use it. If the
+  card can't do it, the VM has Wi-Fi and Bluetooth without AirDrop.
+- If your card stops, or your computer loses its connection, right as AirDrop begins, the service
+  turns AirDrop off for that card for good, also after a restart or a new kernel. Leaving a network
+  yourself doesn't count. To try the card again, remove the services and install them again.
+- A card that an earlier nightly tried beside your connection, and that kept it, goes on doing both
+  until your computer gets another Linux kernel. Beside a connection, the link can't use every
+  channel your computer may be connected on. It uses none that is shared with radars, as 52 to 144
+  are, and none of the 6 GHz band. A connection of 80 or 160 MHz also takes neighbouring channels
+  in, and the rules of some countries let the card only listen on one of them. The link then stays
+  off your connection's channel, and `reims-ctl show mac` says so.
 - AirDrop needs a card whose Linux driver lets programs listen to other devices. The driver of
   Qualcomm's WCN6855 family, `ath11k`, doesn't, so a VM there has Wi-Fi and Bluetooth without
   AirDrop. We read this in the driver's source and haven't tried such a card.
-- If your computer's own Wi-Fi hangs while a VM uses the link, the service turns AirDrop off for
-  that card for good. To try the card again, remove the services and install them again.
 - One VM can use AirDrop at a time, so two VMs on one computer can't send to each other.
-- While a file goes to or from the VM, the link moves from channel 6 to where the other device spends
-  most of its time: channel 44 or 149, or the channel your computer is connected on. A third device
-  that is only on channel 6 finds the VM again a few seconds after the transfer.
+- While a file goes to or from the VM, the link moves from channel 6 to where the other device
+  spends most of its time, channel 44 or 149. A third device that is only on channel 6 finds the VM
+  again a few seconds after the transfer.
 - While a file goes over the link, your computer looks for Wi-Fi networks only about every two
-  minutes, as each search interrupts the transfer. Joining a network works as always, and nothing in
-  your network settings changes.
-- The link can't use every channel your computer may be connected on. It uses none that is shared
-  with radars, as 52 to 144 are, and none of the 6 GHz band. A connection of 80 or 160 MHz also takes
-  neighbouring channels in, and the rules of some countries let the card only listen on one of them.
-  On channels 36 to 48 a connection of 160 MHz always takes in such channels. The link then stays off
-  your connection's channel, and `reims-ctl show mac` says so. If you set your router to 80 MHz
-  there, the link can share the channel.
+  minutes, as each search interrupts the transfer. Joining a network works as always and ends
+  AirDrop in the VM, and nothing in your network settings changes.
 - A device that looks for others to send to announces itself over Bluetooth LE. A VM that hears this
   shows itself over the second link, so it can receive. An Intel Mac VM announces itself in macOS
   15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins
@@ -233,12 +249,12 @@ others:
 3. On the other device, choose the VM under Screen Mirroring. The VM asks whether to accept it.
 4. The first time, the VM shows a code of four digits. Type it on the other device.
 
-Your computer's Wi-Fi card has to be free for this. It is while your computer isn't connected to
-Wi-Fi, or is connected on channel 149, and has no hotspot on another one. The VM looks once, as it
-starts. If the card isn't free, the VM doesn't appear in the other device's Screen Mirroring list, and
-nothing in the VM says why; AirDrop still works. `reims-ctl show mac` says in its AirPlay line whether
-a VM that starts now can have it, and why not. If your computer joins a network on another channel
-later, AirPlay to the VM can break until you shut the VM down and start it again.
+Your computer's Wi-Fi card has to be free for this, as for [AirDrop](#airdrop): for now your
+computer must not be connected to Wi-Fi, nor have a hotspot. The VM looks once, as it starts. If the
+card isn't free, the VM doesn't appear in the other device's Screen Mirroring list, and nothing in
+the VM says why. `reims-ctl show mac` says in its AirPlay line whether a VM that starts now can have
+it, and why not. If your computer joins a network later, AirPlay to the VM ends until you leave that
+network, shut the VM down and start it again.
 
 ## Send us a report
 
