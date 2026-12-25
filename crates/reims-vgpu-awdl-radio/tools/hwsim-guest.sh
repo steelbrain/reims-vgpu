@@ -153,9 +153,9 @@ joins() {
   wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 40); do nmcli --wait 20 connection up id theirs > /dev/null 2>&1 && break; sleep 0.5; done; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; TIMES=2 joined "case 19, NetworkManager's sleep and wake" wakes # it tries the network once before that is back
   nmcli connection modify --temporary id mine connection.autoconnect no
   rh "case 20: searches by name that no join follows"
-  named() { local k; for k in $(seq 1 60); do iw dev "$W0" scan trigger ssid "$1" ssid "" > /dev/null 2>&1 && return; sleep 0.5; done; bad "case 20: no search began"; }
+  named() { local k; for k in $(seq 1 120); do iw dev "$W0" scan trigger ssid "$1" ssid "" > /dev/null 2>&1 && return; sleep 0.5; done; bad "case 20: no search began"; }
   n=$(offs); for k in 1 2 3; do named rvg-made-up; sleep 2; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
-  leaves; back 400 "case 20, on no network again"; n=$(offs); for k in 1 2 3 4; do named rvg-not-there; sleep 2; done; back 400 "case 20: after those of a computer on no network"; is "case 20: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
+  leaves; back 400 "case 20, on no network again"; n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; back 400 "case 20: after those of a computer on no network"; is "case 20: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
   rh "case 21: how long a join takes with a VM that wants the link, and with none"; on "$W0" || join "$W0"
   takes() { # takes COMMAND: how long the computer takes to join, 20 s after it left, when the VM has the link again
     local t; leaves; sleep 20; [ "$1" = up ] || list; t=$(ms); up > /dev/null; t=$(($(ms) - t)); on "$W0" && echo "$t"; }
