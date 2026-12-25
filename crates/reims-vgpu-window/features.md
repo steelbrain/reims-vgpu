@@ -1331,7 +1331,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `manual` (on a Windows host: files staged by hand, dragged from the guest
   to an Explorer window and to the desktop, a folder of thousands of files,
   one let go before they are marked, cancelled with Escape, and the VM
-  turned off in a drag)
+  turned off in a drag; still to do: no drag out has been made by hand since
+  folders go out and a thread of the request's own marks the files)
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the
