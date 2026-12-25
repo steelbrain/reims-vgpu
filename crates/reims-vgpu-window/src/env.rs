@@ -16,9 +16,9 @@
 //!   host drag-in off, logged once without the value. Default: off.
 //! - `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN`: the bearer token such drag events carry; empty is
 //!   none. Default: none.
-//! - `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the full path of a directory: on a Windows host, files a
-//!   launcher stages there for a drag that leaves the guest go out as the host's own drag
-//!   (`crate::drag_out`). A path that is not absolute leaves it off, and so does a host other
+//! - `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the full path of a directory: on a Windows host, files and
+//!   folders a launcher stages there for a drag that leaves the guest go out as the host's own
+//!   drag (`crate::drag_out`). A path that is not absolute leaves it off, and so does a host other
 //!   than Windows, each logged once. Default: off.
 
 use std::path::PathBuf;

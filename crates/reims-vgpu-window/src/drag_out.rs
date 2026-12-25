@@ -661,6 +661,7 @@ mod tests {
             (taken, go, ended)
         };
         let (taken, go, ended) = start(&file);
+        assert_eq!(taken.generation, 5);
         assert_eq!(taken.step(true), Step::Wait);
         go.send(()).unwrap();
         ended.recv().unwrap();
