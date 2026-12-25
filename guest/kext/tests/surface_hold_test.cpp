@@ -63,12 +63,17 @@ int main()
 	check(RGFX_FEATURE_EXT_MANAGED_PLACE == (1u << 10), "the host's pick is bit 10");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_MANAGED_PLACE) == RGFX_FEATURE_EXT_MANAGED_PLACE,
 	      "the host's pick taken where offered, by both kexts");
+	// The host's later pick of an image of its own for one (bit 12), taken where offered by both.
+	check(RGFX_FEATURE_EXT_MANAGED_OWN_COPY == (1u << 12), "the later pick is bit 12");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_MANAGED_OWN_COPY) ==
+	          RGFX_FEATURE_EXT_MANAGED_OWN_COPY,
+	      "the later pick taken where offered, by both kexts");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	           RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	           RGFX_FEATURE_EXT_TEXTURE_CREATOR |
 	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED) |
-	           RGFX_FEATURE_EXT_MANAGED_PLACE),
+	           RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY),
 	      "no unknown bit taken");
 	// Displays connected or not (bit 4): the x86-64 kext takes it only where BAR 5 maps the
 	// scanouts' whole span, where the displays after display 0 then scan out; the arm64e kext

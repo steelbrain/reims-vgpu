@@ -55,9 +55,11 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // RgfxFeatures.hpp); TEXTURE_CREATOR (bit 7), both kexts, with which the bundle names each
 // texture over a buffer's creator and tells the host every tiled texture's changes
 // (rgfxCreatorKextWord); RESUMED (bit 8, kRgfxResumedTaken), the x86-64 kext alone, by which the
-// host says the VM came back from a suspend (RgfxResumed.hpp); and MANAGED_PLACE (bit 10), both
+// host says the VM came back from a suspend (RgfxResumed.hpp); MANAGED_PLACE (bit 10), both
 // kexts, with which the host picks which Managed textures are two copies and the bundle asks it
-// which a texture is (rgfxManagedPlaceKextWord). Bit 1, the hold with its word in
+// which a texture is (rgfxManagedPlaceKextWord); and MANAGED_OWN_COPY (bit 12), both kexts, with
+// which the host may make two copies of one later, as the bundle answers the ID of a view of it
+// where MANAGED_PLACE was taken (-[RgfxTexture rgfxShaderIndex]). Bit 1, the hold with its word in
 // the block's header, which hosts built before the word moved offer, is never taken, so such a host
 // gives this kext no hold. A host that offers no DISPLAY_RATE lists its screen's rate alone, and is
 // told none; one that offers no QUEUE_COUNT is sent no count, and makes each queue as it did before
@@ -68,7 +70,7 @@ inline uint32_t rgfxDriverFeaturesExt(uint32_t offered, uint64_t scanoutsBar = 0
 	uint32_t carried = RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	                   RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	                   RGFX_FEATURE_EXT_TEXTURE_CREATOR | kRgfxResumedTaken |
-	                   RGFX_FEATURE_EXT_MANAGED_PLACE;
+	                   RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY;
 	if (!RGFX_GUEST_ARM64 && scanoutsBar >= RGFX_SCANOUTS_SPAN)
 		carried |= RGFX_FEATURE_EXT_DISPLAY_CONNECT;
 	return offered & carried;

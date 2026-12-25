@@ -1293,6 +1293,13 @@ enum RgfxManagedReads : uint8_t {
 	// Which of its two copies a Managed texture's CPU reads take, a RgfxManagedReads
 	// (rgfxManagedReadsGpuCopy); read and written with relaxed atomics.
 	uint8_t _managedReads;
+	// Whether the host may give the texture, a Managed one over its CPU copy, an image of its own
+	// at an index of the host's (RGFX_FEATURE_EXT_MANAGED_OWN_COPY); the index its ID answers
+	// then, 0 until it is first read; and the object id of the view whose index that is, 0 where
+	// it is the texture's (rgfxShaderIndex). The last is written under _shareLock.
+	BOOL _mayGetOwnCopy;
+	std::atomic<uint64_t> _shaderIndex;
+	RgfxObjId _idView;
 	// The buffer a texture made over one lies in (kept), its offset and bytes per row, and the
 	// guest's creator that made it (an RGFX_TEXTURE_CREATOR_*; 0 for a texture over no buffer).
 	id<MTLBuffer> _buffer;
@@ -1319,7 +1326,8 @@ enum RgfxManagedReads : uint8_t {
 	// A shared texture's (sharedTextureWithDescriptor:, textureFromSharedHandle:): the kext's
 	// calls, borrowed from the device as the serializer is; its token, made at its first handle,
 	// or the handle's for one opened, kept while the texture lives; and whether the kext named the
-	// texture by it, under _shareLock once made (a lock of the texture's own: an app may hold the
+	// texture by it, under _shareLock once made (a lock of the texture's own, which the first
+	// read of a Managed texture's ID takes too: an app may hold the
 	// texture's runtime lock, tests/bundle_sync_check.sh). Null and NO for any other texture.
 	const RgfxTextureShareLink *_share;
 	IOSurfaceRef _shareToken;
@@ -1421,6 +1429,8 @@ bool rgfxShadersReadBorders(void)
 		t->_managedReads = shares && !mayLieOver                      ? kRgfxManagedReadsGpuCopy
 		                   : shares && serializer->asksManagedPlace() ? kRgfxManagedReadsAsked
 		                                                              : kRgfxManagedReadsCpuCopy;
+		t->_mayGetOwnCopy = t->_managedReads == kRgfxManagedReadsAsked &&
+		                    rgfxManagedMayGetOwnCopy(desc);
 		[t rgfxTakeDescriptor:descriptor];
 	}
 	return t;
@@ -1836,6 +1846,11 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		CFRelease(_shareToken);
 	RgfxSerializer *serializer = _serializer;
 	uint64_t resourceId = _resourceId;
+	// The view its ID answers goes first, as a view the app made would.
+	if (_idView != 0 && serializer != nullptr) {
+		const uint64_t index = _shaderIndex.load(std::memory_order_relaxed);
+		serializer->destroy(_idView, [serializer, index] { serializer->releaseResourceId(index); });
+	}
 	uint64_t address = _gpuAddress; // a device-placed texture's, picked by its create
 	// A view keeps its texture until then too, so the host drops the view first.
 	id<MTLBuffer> buffer = _buffer;
@@ -1886,13 +1901,48 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 	    static_cast<MTLTextureSwizzle>((_desc.swizzle >> 24) & 0xff));
 }
 
-// The index the host knows the texture by, and above it what a shader that reads the texture through
+// The index a shader reads the texture at through an argument buffer: the one the host numbered
+// the texture by, but for a Managed texture the host may give an image of its own
+// (RGFX_FEATURE_EXT_MANAGED_OWN_COPY). That one's image is at an index the bundle is not told, so
+// the texture answers the index of a view of it, whole and in its own format, made at the first
+// read and kept for the texture's life, as the host keeps the storage under a view where it is.
+// The app sees no view: it takes no uniqueIdentifier and answers nothing. With no view made (no
+// resource id left, or the ring refused it), the ask of the texture's place keeps it over its CPU
+// copy, at its own index. Every read answers the same index.
+- (uint64_t)rgfxShaderIndex
+{
+	if (!_mayGetOwnCopy)
+		return _resourceId;
+	uint64_t index = _shaderIndex.load(std::memory_order_acquire);
+	if (index != 0)
+		return index;
+	std::lock_guard<std::mutex> hold(_shareLock);
+	index = _shaderIndex.load(std::memory_order_relaxed);
+	if (index != 0)
+		return index;
+	RgfxTextureView msg = {};
+	msg.parent_obj_id = [self rgfxObjId];
+	msg.pixel_format = _desc.pixel_format;
+	const RgfxCreated view = _serializer->createTextureView(msg);
+	if (view.resource_id != 0 && !_serializer->refused(view)) {
+		_idView = view.obj_id;
+		index = view.resource_id;
+	} else {
+		[self rgfxManagedReadsGpuCopy];
+		index = _resourceId;
+	}
+	_shaderIndex.store(index, std::memory_order_release);
+	return index;
+}
+
+// The index the host knows the texture by (rgfxShaderIndex), and above it what a shader that reads the texture through
 // an argument buffer takes of its format and swizzle, 0 where it needs none (RgfxTextureWord.hpp).
 - (MTLResourceID)gpuResourceID
 {
 	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_RESOURCE_ID);
 	MTLResourceID rid;
-	rid._impl = _resourceId == 0 ? 0 : static_cast<uint64_t>(_word) << 32 | _resourceId;
+	const uint64_t index = [self rgfxShaderIndex];
+	rid._impl = index == 0 ? 0 : static_cast<uint64_t>(_word) << 32 | index;
 	return rid;
 }
 
@@ -3140,7 +3190,7 @@ RGFX_ANSWERS(uint64_t, gpuHandle, [self gpuResourceID]._impl)
 - (uint64_t)resourceIndex
 {
 	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_RESOURCE_ID);
-	return _resourceId;
+	return [self rgfxShaderIndex];
 }
 
 // Six faces for a cube texture and a cube array's, one for any other, as Metal's IOAccel texture

@@ -2435,6 +2435,8 @@ only where no negotiation can carry it.
   bundle as their feature bit 1 << 28 `ManagedPlace`.
 - Bit 75, `PIPELINE_AWAIT`: "When an asynchronous create's handler is called",
   below.
+- Bit 76, `MANAGED_OWN_COPY`: "Managed storage", below. The kexts take it where
+  they take `MANAGED_PLACE`, whose feature bit tells the bundle of both.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed
@@ -5970,7 +5972,8 @@ a texture's a Shared buffer of the slabs where the device takes
   - A texture in place is a linear image, which a GPU draws into slowly: on a
     Radeon 780M the passes into a game's two such targets took 0.6 ms of a
     3.2 ms frame (measured). So the host makes two copies of one in place that
-    a render pass's attachment or a blit writes: at a later command buffer's
+    a render pass's attachment or a blit writes, where the guest took
+    `MANAGED_OWN_COPY`: at a later command buffer's
     begin it gives it an image of the GPU's own, which that buffer fills with
     the texture's bytes before anything else
     (`crates/reims-vgpu/src/graphics/decode/own_copy.rs`). It does not where
@@ -5984,7 +5987,7 @@ a texture's a Shared buffer of the slabs where the device takes
     an index of the host's. The bundle therefore answers a texture's
     `gpuResourceID`, where it could be given one, with that of a view of it
     the bundle makes at the first read and keeps for the texture's life
-    (`-[RgfxTexture gpuResourceID]`): the view keeps the texture in place, or
+    (`-[RgfxTexture rgfxShaderIndex]`): the view keeps the texture in place, or
     is one of the image where it has one.
   - The texture's record in a suspended VM's file holds the host's pick, as
     the two copies' flag (`RGFX_MANAGED_TEXTURE_TWO_COPIES`, which a guest's

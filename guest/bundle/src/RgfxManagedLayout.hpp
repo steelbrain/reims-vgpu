@@ -9,6 +9,7 @@
  *   no CPU copy.
  * - rgfxManagedLiesOverCopy(): whether the host may lay a texture over its CPU copy where the GPU
  *   shares the CPU's memory.
+ * - rgfxManagedMayGetOwnCopy(): whether the host may give such a texture an image of its own later.
  * - RgfxManagedLayout: where each level and slice lies in the copy. The host computes the same
  *   layout from the create's fields (crates/reims-vgpu-graphics/src/managed.rs, whose test holds the
  *   cases tests/shell_tests.mm does): every level in order; each level its slices (the array's
@@ -116,6 +117,17 @@ inline bool rgfxManagedLiesOverCopy(const RgfxTextureDescriptor &desc,
 	const bool shaped = (desc.texture_type == 2 /* MTLTextureType2D */ && desc.array_length <= 1) ||
 	                    desc.texture_type == 3 /* MTLTextureType2DArray */;
 	return block.linear && shaped && desc.mipmap_level_count == 1 && desc.sample_count <= 1;
+}
+
+/// Whether the host may give a Managed texture of `desc` that lies over its CPU copy an image of its
+/// own once a pass draws into it (RGFX_FEATURE_EXT_MANAGED_OWN_COPY): one 2D slice, a pass can draw
+/// into it (its usage says so, or is Unknown), and its hazards are tracked, as the host asks
+/// (may_change in crates/reims-vgpu/src/graphics/decode/own_copy.rs).
+inline bool rgfxManagedMayGetOwnCopy(const RgfxTextureDescriptor &desc)
+{
+	return desc.texture_type == 2 /* MTLTextureType2D */ &&
+	       ((desc.usage & 4 /* MTLTextureUsageRenderTarget */) != 0 || desc.usage == 0) &&
+	       (desc.options & 0x300) != 0x100 /* MTLResourceHazardTrackingModeUntracked */;
 }
 
 /// Where one level of a CPU copy lies.

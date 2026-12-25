@@ -18288,6 +18288,168 @@ void test_managed_texture_asks_the_host_its_place()
 	drainRing(fx.ring);
 }
 
+// The host may give a Managed texture over its CPU copy an image of its own once a pass draws into
+// it (RGFX_FEATURE_EXT_MANAGED_OWN_COPY), at an index the bundle is not told. So the first read of
+// the ID of one a pass can draw into, by any of its getters, makes a view of it, whole and in its
+// format, whose index each read answers from then on, with the texture's word above it. The app
+// sees no view: the next texture takes the next uniqueIdentifier. It is destroyed before the
+// texture, with it. One the host never gives an image answers its own index and makes no view: one
+// no pass draws into, one of untracked hazards, an array, and any on a GPU of its own memory or
+// where the host does not pick. With no resource id left for the view, the host is asked the
+// texture's place, which keeps it over its copy, and it answers its own index from then on.
+void test_managed_target_answers_the_id_of_a_view()
+{
+	Fixture fx;
+	std::vector<uint8_t> mem(0x800000);
+	RgfxRegion region(mem.data(), mem.size());
+	struct Case {
+		BOOL unified;
+		bool asks;
+		MTLTextureUsage usage;
+		MTLTextureType type;
+		MTLHazardTrackingMode hazards;
+		bool view;
+	};
+	auto asks = [](id of, NSString *getter) {
+		return ((uint64_t (*)(id, SEL))objc_msgSend)(of, NSSelectorFromString(getter));
+	};
+	const MTLTextureUsage target = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	const Case cases[] = {
+	    {YES, true, target, MTLTextureType2D, MTLHazardTrackingModeDefault, true},
+	    {YES, true, MTLTextureUsageUnknown, MTLTextureType2D, MTLHazardTrackingModeTracked, true},
+	    {YES, true, MTLTextureUsageShaderRead, MTLTextureType2D, MTLHazardTrackingModeDefault,
+	     false},
+	    {YES, true, target, MTLTextureType2D, MTLHazardTrackingModeUntracked, false},
+	    {YES, true, target, MTLTextureType2DArray, MTLHazardTrackingModeDefault, false},
+	    {YES, false, target, MTLTextureType2D, MTLHazardTrackingModeDefault, false},
+	    {NO, true, target, MTLTextureType2D, MTLHazardTrackingModeDefault, false},
+	};
+	for (const Case &c : cases) {
+		for (int first = 0; first < 3; first++) {
+			RgfxObjId texture = 0, view = 0;
+			@autoreleasepool {
+				fx.ser.setAsksManagedPlace(c.asks);
+				RgfxUnifiedAnswerDevice *device = [RgfxUnifiedAnswerDevice new];
+				device.unified = c.unified;
+				MTLTextureDescriptor *desc = [MTLTextureDescriptor
+				    texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+				                                 width:64
+				                                height:16
+				                             mipmapped:NO];
+				desc.usage = c.usage;
+				desc.textureType = c.type;
+				desc.arrayLength = c.type == MTLTextureType2DArray ? 2 : 1;
+				desc.storageMode = MTLStorageModeManaged;
+				desc.hazardTrackingMode = c.hazards;
+				auto make = [&] {
+					return [RgfxTexture managedTextureWithDescriptor:desc
+					                                          region:&region
+					                                           slabs:nullptr
+					                                          device:(id<MTLDevice>)device
+					                                      serializer:&fx.ser];
+				};
+				RgfxTexture *tex = make();
+				CHECK(tex != nil);
+				tex.label = @"target";
+				texture = tex.rgfxObjId;
+				expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+				auto create = expectMessage<RgfxManagedTextureCreate>(
+				    fx.ring, RGFX_CMD_MANAGED_TEXTURE_CREATE);
+				drainRing(fx.ring); // its label
+				id<RgfxMetalTextureInternals> spi = (id<RgfxMetalTextureInternals>)tex;
+				auto read = [&](int getter) -> uint64_t {
+					switch (getter) {
+					case 0:
+						return tex.gpuResourceID._impl & 0xffffffff;
+					case 1:
+						return asks(tex, @"resourceIndex");
+					default:
+						return asks(tex, @"gpuHandle") & 0xffffffff;
+					}
+				};
+				const uint64_t index = read(first);
+				if (c.view) {
+					auto made = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
+					view = made.obj_id;
+					CHECK(made.parent_obj_id == texture && made.flags == 0);
+					CHECK(made.pixel_format == MTLPixelFormatRGBA8Unorm);
+					CHECK(index == made.resource_id && index != create.resource_id);
+				} else {
+					CHECK(index == create.resource_id);
+				}
+				for (int getter : {0, 1, 2, 0})
+					CHECK(read(getter) == index);
+				RgfxMsgHeader extra = {};
+				std::vector<uint8_t> extraBytes;
+				CHECK(!fx.ring.next(&extra, &extraBytes));
+				CHECK([tex.label isEqualToString:@"target"] && tex.usage == c.usage);
+				CHECK(tex.parentTexture == nil);
+				RgfxTexture *next = make();
+				CHECK([(id<RgfxMetalTextureInternals>)next uniqueIdentifier] ==
+				      [spi uniqueIdentifier] + 1);
+				drainRing(fx.ring);
+				tex = nil;
+				spi = nil;
+			}
+			// The view's destroy before its texture's.
+			std::vector<RgfxObjId> gone;
+			RgfxMsgHeader header = {};
+			std::vector<uint8_t> bytes;
+			while (fx.ring.next(&header, &bytes)) {
+				if (header.type != RGFX_CMD_OBJECT_DESTROY)
+					continue;
+				RgfxObjectDestroy m = {};
+				std::memcpy(&m, bytes.data(), sizeof(m));
+				if (m.obj_id == texture || (view != 0 && m.obj_id == view))
+					gone.push_back(m.obj_id);
+			}
+			CHECK(gone == (c.view ? std::vector<RgfxObjId>{view, texture}
+			                      : std::vector<RgfxObjId>{texture}));
+		}
+	}
+	fx.ser.setAsksManagedPlace(true);
+	int asked = 0;
+	fx.ser.setAsker(
+	    [](void *c, const void *, uint32_t, void *reply, uint32_t, uint32_t *replySize) {
+		    ++*static_cast<int *>(c);
+		    RgfxComplete answer = {};
+		    answer.header = {RGFX_EVT_COMPLETE, sizeof(answer), 7};
+		    answer.status = RGFX_STATUS_OK;
+		    std::memcpy(reply, &answer, sizeof(answer));
+		    *replySize = sizeof(answer);
+		    return true;
+	    },
+	    &asked);
+	@autoreleasepool {
+		RgfxUnifiedAnswerDevice *device = [RgfxUnifiedAnswerDevice new];
+		device.unified = YES;
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:64
+		                                                      height:16
+		                                                   mipmapped:NO];
+		desc.usage = target;
+		desc.storageMode = MTLStorageModeManaged;
+		RgfxTexture *tex = [RgfxTexture managedTextureWithDescriptor:desc
+		                                                      region:&region
+		                                                       slabs:nullptr
+		                                                      device:(id<MTLDevice>)device
+		                                                  serializer:&fx.ser];
+		expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+		auto create =
+		    expectMessage<RgfxManagedTextureCreate>(fx.ring, RGFX_CMD_MANAGED_TEXTURE_CREATE);
+		uint64_t last = 0;
+		while (const uint64_t id = fx.ids.allocResourceId())
+			last = id;
+		CHECK((tex.gpuResourceID._impl & 0xffffffff) == create.resource_id && asked == 1);
+		fx.ser.releaseResourceId(last);
+		CHECK(asks(tex, @"resourceIndex") == create.resource_id && asked == 1);
+	}
+	fx.ser.setAsker(nullptr, nullptr);
+	fx.ser.setAsksManagedPlace(false);
+	drainRing(fx.ring);
+}
+
 // Where the device took RGFX_FEATURE_MANAGED_TEXTURE_SLABS, a Managed texture's CPU copy is a
 // Shared buffer of the slabs, as a device buffer of its size is: two copies share one slab's block
 // of the region, not a block each, each names its own buffer in its MANAGED_TEXTURE_CREATE, reads
@@ -27443,6 +27605,7 @@ int main(int argc, char **argv)
 		test_managed_texture_cpu_copy();
 		test_managed_texture_reads_on_unified_memory();
 		test_managed_texture_asks_the_host_its_place();
+		test_managed_target_answers_the_id_of_a_view();
 		test_managed_texture_cpu_copy_in_slabs();
 		test_objects_destroyed_as_let_go();
 		test_function_keeps_its_library();
