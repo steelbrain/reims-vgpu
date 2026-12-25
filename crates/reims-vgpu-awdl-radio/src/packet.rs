@@ -13,8 +13,9 @@ use reims_vgpu_awdl::frame::NETWORK;
 const ALL: u16 = 3_u16.to_be();
 /// The room for frames that wait to be read: a tenth of a second of the fastest the link gets.
 const ROOM: libc::c_int = 1 << 20;
-/// The longest frame of a listener, header included.
-pub const LONGEST: usize = 4096;
+/// The longest frame of a listener, header included: 802.11ac's longest is 11,454 bytes, which a
+/// node reaches by joining several packets in one.
+pub const LONGEST: usize = 12 * 1024;
 /// PACKET_IGNORE_OUTGOING: what is sent here doesn't come back, but as the card's outcome.
 const IGNORE_OUTGOING: libc::c_int = 23;
 

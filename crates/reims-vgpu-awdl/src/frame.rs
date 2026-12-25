@@ -207,25 +207,52 @@ fn packet(body: &[u8]) -> Result<Vec<u8>, Refused> {
     Ok(r.rest().to_vec())
 }
 
-/// The frames in an aggregate: each its two addresses, its length and its body, from a multiple of
+/// The packets in an aggregate, and whom each is for.
+fn aggregated(r: Reader<'_>) -> Result<Vec<(Address, Vec<u8>)>, Refused> {
+    let parts = parts(r)?.into_iter();
+    parts.map(|(to, body)| Ok((to, packet(body)?))).collect()
+}
+
+/// The parts of an aggregate: each its two addresses, its length and its body, from a multiple of
 /// four bytes on.
-fn aggregated(mut r: Reader<'_>) -> Result<Vec<(Address, Vec<u8>)>, Refused> {
-    let mut packets = Vec::new();
+fn parts(mut r: Reader<'_>) -> Result<Vec<(Address, &[u8])>, Refused> {
+    let mut parts = Vec::new();
     while !r.is_empty() {
-        if packets.len() >= MOST_JOINED {
+        if parts.len() >= MOST_JOINED {
             return Err(Refused::Long);
         }
         let to = r.address().ok_or(Refused::Short)?;
         r.address().ok_or(Refused::Short)?;
         let len = usize::from(r.be16().ok_or(Refused::Short)?);
-        packets.push((to, packet(r.take(len).ok_or(Refused::Short)?)?));
+        parts.push((to, r.take(len).ok_or(Refused::Short)?));
         // 14 bytes of head and the body, filled up to a multiple of four; the last needs none.
         let fill = len.wrapping_add(14).wrapping_neg() & 3;
         if r.take(fill).is_none() {
             break;
         }
     }
-    Ok(packets)
+    Ok(parts)
+}
+
+/// The frames that `bytes`, one that holds several packets, is taken apart into, each with the
+/// whole one's number: what the cards that do that by themselves hand on. None where it is no such
+/// frame, or doesn't add up.
+pub fn apart(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    read(bytes).ok()?;
+    let (head, rest) = bytes.split_at_checked(24)?;
+    let (&[first, second], body) = rest.split_first_chunk()?;
+    if head.first() != Some(&0x88) || first & 0x80 == 0 {
+        return None;
+    }
+    let parts = parts(Reader::new(body)).ok()?.into_iter();
+    let one = |(to, body): (Address, &[u8])| {
+        let mut frame = head.to_vec();
+        frame.get_mut(4..10)?.copy_from_slice(&to.0);
+        frame.extend([first & !0x80, second]);
+        frame.extend(body);
+        Some(frame)
+    };
+    parts.map(one).collect()
 }
 
 /// The front of an 802.11 frame of the link's. The card numbers the frames it sends.
@@ -378,6 +405,32 @@ mod tests {
             .map(|(_, p)| p)
             .collect();
         assert_eq!(got, packets);
+    }
+
+    #[test]
+    fn an_aggregate_is_taken_apart_into_frames_under_its_number() {
+        let packets: [&[u8]; 3] = [&[0x60; 1499], &[0x60; 1500], &[0x60; 43]];
+        let mut whole = aggregate(&packets);
+        whole[1] = 0x08;
+        whole[22] = 0x30;
+        whole[24] |= 5;
+        let frames = apart(&whole).unwrap();
+        assert_eq!(frames.len(), 3);
+        for (frame, packet) in frames.iter().zip(packets) {
+            let got = read(frame).unwrap();
+            assert_eq!((got.number, got.again), (0x30, true));
+            assert_eq!(data(frame).packets, [(B, packet.to_vec())]);
+            assert_eq!(frame[24], 5, "its priority");
+        }
+        // The second goes to a group.
+        whole[26 + 1532..][..6].copy_from_slice(&[0x33, 0x33, 0, 0, 0, 0xfb]);
+        let to_all = &data(&apart(&whole).unwrap()[1]).packets[0];
+        assert!(to_all.0.is_group());
+        for len in [0, 23, 25, 40, 1555, 1571, whole.len() - 1] {
+            assert_eq!(apart(&whole[..len]), None, "{len}");
+        }
+        assert_eq!(apart(&frames[0]), None);
+        assert_eq!(apart(&write_data(B, A, 0, packets[0])), None);
     }
 
     #[test]

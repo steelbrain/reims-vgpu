@@ -83,10 +83,21 @@ pub fn cleared(mut frame: Vec<u8>) -> Vec<u8> {
 }
 
 /// Whether a frame heard is short enough for the guest's end, which ends the stream at a message
-/// that is longer than its longest: an action frame's head and longest body. A longer one is an
-/// aggregate, which nothing sends a node that says nothing of taking them.
-pub fn carried(frame: &[u8]) -> bool {
+/// that is longer than its longest: an action frame's head and longest body.
+fn carried(frame: &[u8]) -> bool {
     frame.len() <= LONGEST_BODY.saturating_add(24)
+}
+
+/// What the guest's end gets of a frame heard: the frame itself, or where that is too long, and
+/// several packets are joined in it, a frame for each. Most cards take such a one apart themselves.
+/// Nothing of another frame that is too long.
+pub fn heard(frame: &[u8]) -> Vec<Vec<u8>> {
+    if carried(frame) {
+        return vec![frame.to_vec()];
+    }
+    let mut parts = frame::apart(frame).unwrap_or_default();
+    parts.retain(|part| carried(part));
+    parts
 }
 
 /// The rate that is taken for a frame for one node before the card says, 12 Mbit/s in halves of one.
@@ -281,6 +292,30 @@ mod tests {
         for longer in [LONGEST, LONGEST + 1, 7935] {
             assert!(!carried(&vec![0; longer]));
         }
+    }
+
+    #[test]
+    fn a_joined_frame_that_is_too_long_reaches_the_guest_in_parts() {
+        let packets = [[0x60; 1500], [0x61; 1500], [0x62; 1500]];
+        let mut whole = write_data(ME, PEER, 0, &[])[..24].to_vec();
+        whole[0] = 0x88;
+        whole.extend([0x80, 0]);
+        for packet in packets {
+            whole.extend([ME.0, PEER.0].concat());
+            whole.extend(1516_u16.to_be_bytes());
+            whole.extend(&write_data(ME, PEER, 7, &packet)[24..]);
+            whole.extend([0; 2]);
+        }
+        let parts = heard(&whole);
+        let came = parts.iter().map(|p| match frame::read(p).unwrap().is {
+            Is::Data(d) => d.packets,
+            Is::Action(_) => panic!(),
+        });
+        assert!(parts.iter().all(|p| carried(p)));
+        assert!(came.eq(packets.map(|p| vec![(ME, p.to_vec())])));
+        assert_eq!(heard(&whole[..whole.len() - 3]), [[0; 0]; 0], "cut short");
+        assert_eq!(heard(&whole[..2328]), [&whole[..2328]], "short enough");
+        assert_eq!(heard(&[0xd0; 2329]), [[0; 0]; 0]);
     }
 
     #[test]

@@ -1281,7 +1281,7 @@ impl Service {
                 ..
             } = used;
             let from = got.frame.get(10..16);
-            let report = if let Some(heard) = got.sent {
+            let reports = if let Some(heard) = got.sent {
                 let Some(flight) = radio.outcome(&got, now) else {
                     continue;
                 };
@@ -1289,11 +1289,12 @@ impl Service {
                 let Some(number) = flight.number else {
                     continue;
                 };
-                Report::Sent { number, heard }
+                vec![Report::Sent { number, heard }]
             } else if from == Some(&radio.address.0) {
                 continue;
             } else {
-                if !gate::carried(got.frame) {
+                let frames = gate::heard(got.frame);
+                if frames.is_empty() {
                     count(&mut self.counts.long, "frames longer than the link has");
                     continue;
                 }
@@ -1316,15 +1317,19 @@ impl Service {
                         _ => {}
                     }
                 }
-                Report::Heard {
-                    ago: got.time.map_or(0, |time| radio.stamp.ago(time, now)),
+                let ago = got.time.map_or(0, |time| radio.stamp.ago(time, now));
+                let report = |bytes| Report::Heard {
+                    ago,
                     exact: got.time.is_some(),
                     signal: got.signal,
-                    bytes: got.frame.to_vec(),
-                }
+                    bytes,
+                };
+                frames.into_iter().map(report).collect()
             };
             if let Some(guest) = self.guests.iter_mut().find(|g| g.has_radio) {
-                guest.write(&report.bytes());
+                for report in reports {
+                    guest.write(&report.bytes());
+                }
             }
         }
     }
