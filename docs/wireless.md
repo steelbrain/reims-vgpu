@@ -210,12 +210,6 @@ you've renewed it.
 - If your card stops, or your computer loses its connection, right as AirDrop begins, the service
   turns AirDrop off for that card for good, also after a restart or a new kernel. Leaving a network
   yourself doesn't count. To try the card again, remove the services and install them again.
-- A card that an earlier nightly tried beside your connection, and that kept it, goes on doing both
-  until your computer gets another Linux kernel. Beside a connection, the link can't use every
-  channel your computer may be connected on. It uses none that is shared with radars, as 52 to 144
-  are, and none of the 6 GHz band. A connection of 80 or 160 MHz also takes neighbouring channels
-  in, and the rules of some countries let the card only listen on one of them. The link then stays
-  off your connection's channel, and `reims-ctl show mac` says so.
 - AirDrop needs a card whose Linux driver lets programs listen to other devices. The driver of
   Qualcomm's WCN6855 family, `ath11k`, doesn't, so a VM there has Wi-Fi and Bluetooth without
   AirDrop. We read this in the driver's source and haven't tried such a card.
@@ -267,12 +261,11 @@ others:
 4. The first time, the VM shows a code of four digits. Type it on the other device.
 
 Your computer's Wi-Fi card has to be free for this, and not one of MediaTek's ([AirDrop](#airdrop)):
-your computer must not be connected to Wi-Fi, nor have a hotspot. Where an earlier nightly found
-that your card keeps both, a connection on channel 149 may stay, which we haven't tried with
-AirPlay. The VM looks once, as it starts. If the card isn't free, the VM doesn't appear in the other
-device's Screen Mirroring list, and nothing in the VM says why. `reims-ctl show mac` says in its
-AirPlay line whether a VM that starts now can have it, and why not. If your computer joins a network
-later, AirPlay to the VM ends until you leave that network, shut the VM down and start it again.
+your computer must not be connected to Wi-Fi, nor have a hotspot. The VM looks once, as it starts.
+If the card isn't free, the VM doesn't appear in the other device's Screen Mirroring list, and
+nothing in the VM says why. `reims-ctl show mac` says in its AirPlay line whether a VM that starts
+now can have it, and why not. If your computer joins a network later, AirPlay to the VM ends until
+you leave that network, shut the VM down and start it again.
 
 ## Send us a report
 

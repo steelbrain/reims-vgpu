@@ -103,8 +103,9 @@ guard() {
   sleep 61; look > before.txt; is "case 15: a minute later the card can" asks; is "case 15: which is kept as a try alone" grep -q "${TAB}alone${TAB}0${TAB}" "$KEPT"; is "case 15: after one try" [ "$(tries)" = 1 ]; same "case 15, the try alone"
   hold "$N0"; is "case 15: the computer joins its network beside the link" join "$W0"; told "case 15, a connection comes"; is "case 15: the connection stays" on "$W0"; is "case 15: why is in the log" logged 'alone again: the host joins a network'
   is "case 15: that is held against nobody" grep -q "${TAB}alone${TAB}0${TAB}" "$KEPT"; is "case 15: and the card is off again" eval '! asks > /dev/null'
-  systemctl stop "awdl$N0.service"; sed -i "s/${TAB}alone${TAB}/${TAB}can${TAB}/" "$KEPT"; is "case 15: a card that an earlier version found to stand both is used beside the connection" asks; hold "$N0"; is "case 15: and carries the link there" on "$W0"; kill -9 $H; wait $H 2> /dev/null
-  nmcli --wait 10 connection down id mine > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
+  systemctl stop "awdl$N0.service"; sed -i "s/${TAB}alone${TAB}/${TAB}can${TAB}/" "$KEPT"; n=$(tries); is "case 15: a card that an earlier version found to stand both is off beside the connection" eval '! asks > /dev/null'; is "case 15: which stays" on "$W0"
+  nmcli --wait 10 connection down id mine > /dev/null; systemctl stop "awdl$N0.service"; is "case 15: and the card can once the computer doesn't use it" asks; is "case 15: with no other try" [ "$(tries)" = "$n" ]
+  systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
 
   rh "case 16: how a connection ends"; service "$N0"; is "case 16: the card has a connection" join "$W0"; is "case 16: the card can" asks
   hold "$N0"; nmcli --wait 10 connection down id mine > /dev/null; told "case 16, the user leaves the network"; is "case 16: the log says so" logged "direct link: ended, reason 3 from this computer"; is "case 16: the card can still" asks

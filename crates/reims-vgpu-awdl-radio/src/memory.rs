@@ -1,6 +1,7 @@
 //! What the service has found out about each card, which it keeps from one run to the next in a
-//! small text file. No driver says whether its card can carry the link beside a connection, so the
-//! service tries each card (`crate::trial`) and goes by what it finds.
+//! small text file. No driver says whether its card can carry the link, so the service tries each card
+//! (`crate::trial`) and goes by what it finds. A good try says nothing of the link beside a connection
+//! of the computer's: for that its driver has to be a shown one ([`crate::shown`]).
 //!
 //! A card that cost the computer its connection, or stopped, or with which the whole computer went
 //! down, is left alone from then on: after one time, on every kernel, and for as long as the file is
@@ -20,10 +21,8 @@ const VERDICT: u8 = 2;
 /// What a try of a card came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
-    /// It took the link and its frames, and went on working beside the host's connection.
+    /// It took the link and its frames, and went on working.
     Can,
-    /// It did so with no connection of the host's, which says nothing of one ([`crate::shown`]).
-    Alone,
     /// Its driver, or the kernel, refused the link.
     Cannot,
     /// The host's connection, or its whole interface, was gone after it, or the card's driver had
@@ -35,12 +34,15 @@ pub enum Found {
     Hung,
 }
 
-/// The words of the file. A card that was "silent" may have been asked on a channel where the rules
-/// let it send nothing, so that word of an earlier version's says nothing, and its line is left out.
+/// The words of the file, of which the first for a finding is written. An earlier version wrote
+/// "can" for a card it had tried beside a connection, which kept that, and gave it the link beside
+/// one from then on. No join was tried so, and the word says no more now than "alone". A card that
+/// was "silent" may have been asked on a channel where the rules let it send nothing, so that word
+/// of an earlier version's says nothing, and its line is left out.
 const WORDS: [(&str, Option<Found>); 7] = [
     ("untried", None),
+    ("alone", Some(Found::Can)),
     ("can", Some(Found::Can)),
-    ("alone", Some(Found::Alone)),
     ("cannot", Some(Found::Cannot)),
     ("lost", Some(Found::Lost)),
     ("mute", Some(Found::Silent)),
@@ -166,7 +168,7 @@ impl Memory {
         // One finding for this start and one for this kernel are not two in a row.
         let silent = |found| found == Some(Found::Silent);
         let bad = match found {
-            Found::Can | Found::Alone => 0,
+            Found::Can => 0,
             _ if silent(Some(found)) != silent(line.found) => 1,
             _ => line.bad.saturating_add(1),
         };
@@ -187,7 +189,7 @@ impl Memory {
         let found = line.found?;
         let holds = match found {
             Found::Lost | Found::Hung => true,
-            Found::Can | Found::Alone => same,
+            Found::Can => same,
             Found::Silent => same && line.start == start && line.bad >= VERDICT,
             Found::Cannot => same && line.bad >= VERDICT,
         };
@@ -242,10 +244,8 @@ mod tests {
     #[test]
     fn a_good_card_stays_good_until_the_kernel_is_another() {
         assert_eq!(after(&[]), None);
-        for good in [Can, Alone] {
-            assert_eq!(after(&[(Finds(good), "7.3", "before")]), Some(good));
-            assert_eq!(after(&[(Finds(good), "7.2", "today")]), None);
-        }
+        assert_eq!(after(&[(Finds(Can), "7.3", "before")]), Some(Can));
+        assert_eq!(after(&[(Finds(Can), "7.2", "today")]), None);
     }
 
     #[test]
@@ -274,9 +274,12 @@ mod tests {
             let found = m.of("a card", "7.3", "today").unwrap();
             assert!(found.is_for_good(), "{text}");
         }
-        // And what it found to be good on this one.
-        let m = Memory::read("a card\tcan\t0\t-\t7.3\tbefore\n", "today");
-        assert_eq!(m.of("a card", "7.3", "today"), Some(Can));
+        // And what it found to be good on this one, by either word.
+        for word in ["can", "alone"] {
+            let m = Memory::read(&format!("a card\t{word}\t0\t-\t7.3\tbefore\n"), "today");
+            assert_eq!(m.of("a card", "7.3", "today"), Some(Can));
+            assert_eq!(m.text(), "a card\talone\t0\t-\t7.3\tbefore\n");
+        }
     }
 
     #[test]
@@ -343,7 +346,7 @@ mod tests {
 
     #[test]
     fn the_file_has_an_end_and_what_is_no_line_is_left_out() {
-        let good = "x\tcan\t0\t-\t7\tday";
+        let good = "x\talone\t0\t-\t7\tday";
         let text = format!(
             "x\nx\tcan\t0\t-\t7\nx\twhat\t0\t-\t7\tday\nx\tcan\tmany\t-\t7\tday\n\n{good}\tmore\n"
         );

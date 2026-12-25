@@ -113,7 +113,7 @@ pub fn driver_s(
 /// [`driver_s`]'s `about` where nothing is known of the cards but their drivers.
 pub fn by_its_driver(card: &mut Card, _: &mut Vec<Interface>) -> Stands {
     let driver = Seat::of(card.number).map_or_else(String::new, |seat| seat.driver);
-    Stands { driver, can: false }
+    Stands { driver }
 }
 
 /// What is known of a card beside a connection of the computer's.
@@ -122,19 +122,17 @@ pub struct Stands {
     /// Its driver's name, by which a run may have shown it ([`shown`]). Empty where the kernel doesn't
     /// tell it.
     pub driver: String,
-    /// Whether this very card was found to stand it by an earlier version.
-    pub can: bool,
 }
 
 impl Stands {
     /// Whether it stands all these.
     fn all(&self, uses: &[Use]) -> bool {
-        self.can || shown::keeps(&self.driver, uses)
+        shown::keeps(&self.driver, uses)
     }
 
     /// Whether it stands a connection on any band.
     fn every(&self) -> bool {
-        self.can || shown::on_every_band(&self.driver)
+        shown::on_every_band(&self.driver)
     }
 
     /// Whether the link stays off it altogether.
@@ -282,7 +280,9 @@ mod tests {
 
     const PLACE: Result<(u8, u32), No> = Ok((6, 2437));
 
-    fn card(channels: u32, place: Result<(u8, u32), No>, can: bool, used: bool) -> Said {
+    /// One whose driver was `shown` for connections on every band, or for none, and which the computer
+    /// uses for one on 6 GHz.
+    fn card(channels: u32, place: Result<(u8, u32), No>, shown: bool, used: bool) -> Said {
         let six = Use {
             connection: true,
             mhz: 6295,
@@ -292,15 +292,14 @@ mod tests {
             place,
             uses: if used { vec![six] } else { Vec::new() },
             stands: Stands {
-                driver: "iwlmld".into(),
-                can,
+                driver: if shown { "mac80211_hwsim" } else { "iwlmld" }.into(),
             },
         }
     }
 
     #[test]
     fn a_card_whose_driver_was_not_shown_can_only_while_the_computer_does_not_use_it() {
-        for (channels, place, found, used, can, part) in [
+        for (channels, place, shown, used, can, part) in [
             (2, PLACE, true, true, true, "beside its own connection"),
             (2, PLACE, false, false, true, "doesn't use that card itself"),
             (2, PLACE, false, true, false, "off for now while"),
@@ -308,7 +307,7 @@ mod tests {
             (1, Err(No::Now), false, false, false, "off for now on"),
             (1, PLACE, false, true, false, "off for now while"),
         ] {
-            let said = card(channels, place, found, used);
+            let said = card(channels, place, shown, used);
             let has = said.has_a_place();
             let (says, did) = told(&[said]);
             assert_eq!((did, says.contains(part)), (can, true), "{says}");
@@ -344,17 +343,17 @@ mod tests {
         }
     }
 
-    /// Connected or not, and also where an earlier version wrote down that the card can.
+    /// Connected or not.
     #[test]
     fn a_card_that_gets_no_link_is_told_as_that_and_hides_no_other() {
-        let stops = |place, can, used| {
-            let mut its = card(2, place, can, used);
+        let stops = |place, used| {
+            let mut its = card(2, place, false, used);
             its.stands.driver = "mt7921e".into();
             its
         };
         for place in [PLACE, Err(No::Now), Err(No::Listener), Err(No::Card)] {
-            for (found, used) in [(true, true), (true, false), (false, true), (false, false)] {
-                let its = stops(place, found, used);
+            for used in [true, false] {
+                let its = stops(place, used);
                 assert!(!its.has_a_place());
                 let (says, can) = told(&[its]);
                 let part = "whether the computer uses the card or not";
@@ -362,7 +361,7 @@ mod tests {
                 assert!(says.contains("this one's, mt7921e, stopped"), "{says}");
             }
         }
-        let with = |other| told(&[stops(PLACE, true, false), other]);
+        let with = |other| told(&[stops(PLACE, false), other]);
         assert!(with(card(2, PLACE, false, false)).1);
         let (says, can) = with(card(2, PLACE, false, true));
         assert!(!can && says.contains("driver iwlmld keeps"), "{says}");

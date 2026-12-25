@@ -157,8 +157,6 @@ struct InUse {
     mhz: u32,
     /// Whether the host's connection was lost since, by nobody's choice.
     lost: bool,
-    /// What was known of the card as the link came to it.
-    known: Option<Found>,
     /// What the card's crashes had left before ([`Seat::dumps`]).
     dumps: BTreeSet<OsString>,
     /// What the guest was told of as it started.
@@ -186,22 +184,16 @@ struct InUse {
     presence: Came,
 }
 
-/// Whether the link may be on a card with this `driver` beside these `uses` of the host's: its driver
-/// was shown to stand them, or an earlier version tried this very card, on this kernel, and it `Can`.
-fn keeps(driver: &str, known: Option<Found>, uses: &[Use]) -> bool {
-    shown::keeps(driver, uses) || known == Some(Found::Can)
-}
-
 /// Why a card gets no link because of what the computer does with it, by its `driver` and what is
 /// `known` of it: `uses` are the computer's now, and `lately` says that it had one a moment ago
 /// that the driver was not shown to stand. A verdict that is against the card is another reason.
 fn kept_off(driver: &str, known: Option<Found>, uses: &[Use], lately: bool) -> Option<Why> {
-    let bad = known.is_some_and(|found| !matches!(found, Found::Can | Found::Alone));
+    let bad = known.is_some_and(|found| found != Found::Can);
     if bad {
         None
     } else if !uses.is_empty() {
-        (!keeps(driver, known, uses)).then(|| Why::InUse(driver.into()))
-    } else if lately && known != Some(Found::Can) && !shown::on_every_band(driver) {
+        (!shown::keeps(driver, uses)).then(|| Why::InUse(driver.into()))
+    } else if lately && !shown::on_every_band(driver) {
         let says = "the computer used it a moment ago. Wait a minute, and start the VM again";
         Some(Why::Now(says.into()))
     } else {
@@ -213,7 +205,7 @@ impl InUse {
     /// Whether the link may stay on the card beside these uses of the host's.
     fn stays(&self, uses: &[Use]) -> bool {
         let driver = self.seat.as_ref().map(|seat| &*seat.driver);
-        uses.is_empty() || keeps(driver.unwrap_or_default(), self.known, uses)
+        uses.is_empty() || shown::keeps(driver.unwrap_or_default(), uses)
     }
 
     /// Whether the card crashed since it has the link.
@@ -404,7 +396,7 @@ impl std::fmt::Display for Why {
 /// What one bad try of a card came to, in words.
 fn once(found: Found) -> &'static str {
     match found {
-        Found::Can | Found::Alone => "it can",
+        Found::Can => "it can",
         Found::Cannot => "its driver refused",
         Found::Lost => "it stopped, or the connection was lost",
         Found::Silent => {
@@ -875,7 +867,7 @@ impl Service {
                 continue;
             }
             match known {
-                Some(Found::Can | Found::Alone) => return Ok(here),
+                Some(Found::Can) => return Ok(here),
                 None if !tries => return Ok(here),
                 None if self.now() < self.tries => {
                     let says = "it was tried a moment ago, and that came to nothing";
@@ -955,14 +947,10 @@ impl Service {
                 self.keep();
             }
             (Ok(Done::Tried(Ok(found))), _) => {
-                let found = match found {
-                    Found::Can if !shown::on_every_band(&seat.driver) => Found::Alone,
-                    found => found,
-                };
                 log::info!("the Wi-Fi card was tried: {found:?}");
                 self.note(&seat, found);
                 // One that isn't good may be no verdict yet, and is not tried again at once.
-                if !matches!(found, Found::Can | Found::Alone) {
+                if found != Found::Can {
                     self.tries = self.now().saturating_add(AGAIN);
                 }
                 if self.known(&seat).is_none() {
@@ -1088,7 +1076,6 @@ impl Service {
                 }
                 service.leave_out(card, there);
                 Seat::of(card.number).map_or_else(Default::default, |seat| check::Stands {
-                    can: service.known(&seat) == Some(Found::Can),
                     driver: seat.driver,
                 })
             });
@@ -1301,7 +1288,6 @@ impl Service {
             };
             let seat = Seat::of(card.number);
             let dumps = seat.as_ref().map(Seat::dumps).unwrap_or_default();
-            let known = seat.as_ref().and_then(|seat| self.known(seat));
             let now = self.now();
             if !self.joins.may(now) {
                 return Err(Why::Now("it is asked for too often".into()));
@@ -1320,7 +1306,6 @@ impl Service {
                 station,
                 mhz,
                 lost: false,
-                known,
                 dumps,
                 channels,
                 around: now,
@@ -2059,7 +2044,8 @@ mod tests {
         };
         let shown = "mac80211_hwsim";
         for driver in ["iwlmld", ""] {
-            for known in [None, Some(Found::Alone)] {
+            // Also where an earlier version tried it beside a connection, and wrote that down.
+            for known in [None, Some(Found::Can)] {
                 let off = of(driver, known, true, false);
                 assert!(off == Some(Why::InUse(driver.into())), "{driver:?}");
                 let off = of(driver, known, false, true);
@@ -2069,8 +2055,7 @@ mod tests {
         }
         for used in [true, false] {
             assert!(of(shown, None, used, true).is_none());
-            // An earlier version tried it beside the connection.
-            assert!(of("iwlmld", Some(Found::Can), used, true).is_none());
+            assert!(of(shown, Some(Found::Can), used, true).is_none());
             // Its verdict is the reason to tell.
             for bad in [Found::Lost, Found::Hung, Found::Silent, Found::Cannot] {
                 assert!(of("iwlmld", Some(bad), used, true).is_none());
