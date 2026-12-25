@@ -29,6 +29,7 @@
 #include <set>
 #include <vector>
 
+#import "RgfxDescriptorRead.h"
 #import "RgfxFunction.h"
 #import "RgfxInterop.h"
 #import "RgfxLibrary.h"
@@ -157,8 +158,9 @@ RgfxArchiveEntry vertexKey(MTLRenderPipelineDescriptor *d)
 // The color attachments as a fragment function's compile keys them.
 template <typename Attachments> void addColors(RgfxArchiveKey &k, Attachments *colors)
 {
+	const auto entries = RgfxEntriesOf(colors);
 	for (NSUInteger i = 0; i < kColorAttachments; i++) {
-		MTLRenderPipelineColorAttachmentDescriptor *c = colors[i];
+		MTLRenderPipelineColorAttachmentDescriptor *c = entries[i];
 		k.u64(static_cast<uint64_t>(c.pixelFormat));
 		if (c.pixelFormat == MTLPixelFormatInvalid)
 			continue;
@@ -557,6 +559,9 @@ RGFX_ANSWERS(NSUInteger, options, _options)
 			*error = refusal;
 		return NO;
 	}
+	// A copy is read, as its colour attachments' array makes the entries it is asked for
+	// (RgfxDescriptorRead.h) and has no way to be asked without.
+	descriptor = [descriptor copy];
 	[self rgfxAdd:recordedKey(kRgfxArchiveTile, (RgfxFunction *)descriptor.tileFunction,
 	                          formatsOf(descriptor.colorAttachments), descriptor.rasterSampleCount)];
 	return YES;

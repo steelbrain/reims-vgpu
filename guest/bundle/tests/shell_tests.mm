@@ -27560,6 +27560,7 @@ int rgfxQueueTimings(int rounds);
 void rgfxCreateTests();
 void rgfxDrawCopyTests();
 void rgfxKnownPipelineTests();
+void rgfxDescriptorTests();
 void rgfxIcbTests();
 void rgfxGLTests();
 void rgfxClModeTests();
@@ -27932,6 +27933,7 @@ int main(int argc, char **argv)
 		rgfxResidencyTests(argv[0]); // tests/residency_tests.mm
 		rgfxCreateTests();        // tests/create_tests.mm
 		rgfxKnownPipelineTests(); // tests/known_pipeline_tests.mm
+		rgfxDescriptorTests(); // tests/descriptor_tests.mm
 		rgfxDrawCopyTests();      // tests/draw_copy_tests.mm
 		rgfxIcbTests();           // tests/icb_tests.mm
 		rgfxGLTests();            // tests/gl_tests.mm

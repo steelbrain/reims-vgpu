@@ -39,6 +39,7 @@
 #include "RgfxLogOnce.hpp"
 #import "RgfxBuffer.h"
 #import "RgfxComputePipelineState.h"
+#import "RgfxDescriptorRead.h"
 #import "RgfxEvent.h"
 #import "RgfxSharedEvent.h"
 #import "RgfxIOSurface.h"
@@ -740,8 +741,9 @@ RgfxRenderTargetSize rgfxTargetSize(MTLRenderPassDescriptor *d)
 		size.height =
 		    std::min<uint64_t>(size.height, std::max<NSUInteger>(1, texture.height >> a.level));
 	};
-	for (uint32_t i = 0; i < 8; i++)
-		meet(d.colorAttachments[i]);
+	const auto attachments = RgfxEntriesOf(d.colorAttachments);
+	for (uint32_t i = 0; i < kRgfxPassColors; i++)
+		meet(attachments[i]);
 	meet(d.depthAttachment);
 	meet(d.stencilAttachment);
 	if (size.width == UINT64_MAX)
@@ -772,7 +774,7 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 	*desc = {};
 
 	uint32_t count = 0;
-	MTLRenderPassColorAttachmentDescriptorArray *attachments = d.colorAttachments;
+	const auto attachments = RgfxEntriesOf(d.colorAttachments);
 	for (uint32_t i = 0; i < kRgfxPassColors; i++) {
 		MTLRenderPassColorAttachmentDescriptor *attachment = attachments[i];
 		textures->colors[i].texture = attachment.texture;
@@ -782,7 +784,11 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 		}
 	}
 	for (uint32_t i = 0; i < count; i++) {
-		fillColor(&colors[i], attachments[i], textures->colors[i]);
+		MTLRenderPassColorAttachmentDescriptor *attachment = attachments[i];
+		if (attachment != nil)
+			fillColor(&colors[i], attachment, textures->colors[i]);
+		else
+			colors[i] = {}; // a gap the app never made: no texture
 	}
 
 	uint32_t flags = 0;

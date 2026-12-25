@@ -15,6 +15,7 @@
 
 #include <objc/message.h>
 
+#import "RgfxDescriptorRead.h"
 #import "RgfxFunction.h"
 #import "RgfxGLFunction.h"
 #import "RgfxMetalError.h"
@@ -82,8 +83,9 @@ uint32_t fillColors(MTLRenderPipelineColorAttachmentDescriptorArray *attachments
                     RgfxColorAttachmentDesc (&colors)[8])
 {
 	uint32_t ncolor = 0;
+	const auto entries = RgfxEntriesOf(attachments);
 	for (uint32_t i = 0; i < 8; i++) {
-		MTLRenderPipelineColorAttachmentDescriptor *ca = attachments[i];
+		MTLRenderPipelineColorAttachmentDescriptor *ca = entries[i];
 		if (ca.pixelFormat == MTLPixelFormatInvalid) {
 			continue;
 		}

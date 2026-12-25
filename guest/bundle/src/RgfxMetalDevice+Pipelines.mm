@@ -10,6 +10,7 @@
 #import "RgfxBinaryArchive.h"
 #import "RgfxBlockCall.h"
 #import "RgfxComputePipelineState.h"
+#import "RgfxDescriptorRead.h"
 #import "RgfxDynamicLibrary.h"
 #import "RgfxInterop.h"
 #import "RgfxLibrary.h"
@@ -1109,7 +1110,7 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 	                                                                   error:error];
 	if (reflection)
 		*reflection = state != nil ? RgfxComputePipelineReflectionOf(descriptor.computeFunction,
-		                                                             descriptor.stageInputDescriptor, options)
+		                                                             RgfxStageInputOf(descriptor), options)
 		                           : nil;
 	return state;
 }
@@ -1130,7 +1131,7 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 		MTLComputePipelineReflection *reflection = nil;
 		if (state != nil)
 			reflection = RgfxComputePipelineReflectionOf(descriptor.computeFunction,
-			                                             descriptor.stageInputDescriptor, options);
+			                                             RgfxStageInputOf(descriptor), options);
 		[self rgfxOnceCompiled:state
 		                  call:^{
 			                  if (completionHandler)
@@ -1194,7 +1195,7 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 			MTLComputePipelineDescriptor *d = descriptor;
 			state = [self rgfxComputePipelineForDescriptor:d options:options error:&err];
 			if (state != nil)
-				reflection = RgfxComputePipelineReflectionOf(d.computeFunction, d.stageInputDescriptor, options);
+				reflection = RgfxComputePipelineReflectionOf(d.computeFunction, RgfxStageInputOf(d), options);
 		} else {
 			RGFX_UNSUPPORTED_ERROR(&err, "precompiled compute pipelines of another descriptor");
 		}

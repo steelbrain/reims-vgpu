@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#import "RgfxDescriptorRead.h"
 #import "RgfxDynamicLibrary.h"
 #import "RgfxFunction.h"
 #import "RgfxLibrary.h"
@@ -470,10 +471,10 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	// kernel: the pipeline is one of the variant made a kernel under the stage input descriptor,
 	// which takes no stage input (RgfxGLStageInKernel). The device's creators answer the
 	// reflection of the descriptor's own function and stage input descriptor, as for any other.
+	MTLStageInputOutputDescriptor *stageInput = RgfxStageInputOf(descriptor);
 	id<MTLFunction> stageInKernel = nil;
 	NSError *stageInRefusal = nil;
-	if (RgfxGLStageInKernel(descriptor.computeFunction, descriptor.stageInputDescriptor, &stageInKernel,
-	                        &stageInRefusal)) {
+	if (RgfxGLStageInKernel(descriptor.computeFunction, stageInput, &stageInKernel, &stageInRefusal)) {
 		if (stageInKernel == nil) {
 			if (error)
 				*error = stageInRefusal;
@@ -557,7 +558,6 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 
 	std::vector<RgfxVertexBufferLayout> layouts;
 	std::vector<RgfxVertexAttribute> attributes;
-	MTLStageInputOutputDescriptor *stageInput = descriptor.stageInputDescriptor;
 	readStageInput(stageInput, layouts, attributes);
 	p.stage_input_layouts = layouts.empty() ? nullptr : layouts.data();
 	p.stage_input_layout_count = static_cast<uint32_t>(layouts.size());

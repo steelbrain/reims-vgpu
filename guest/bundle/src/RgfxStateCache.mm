@@ -222,6 +222,9 @@ NSString *rgfxStateLabel(NSString *label)
 {
 	if (_serializer == nullptr || descriptor == nil)
 		return nil;
+	// A copy is read: a face's getter makes the face where the app set none, which changes the
+	// descriptor's hash (RgfxDescriptorRead.h).
+	descriptor = [descriptor copy];
 	RgfxStateKey<RgfxDepthStencilKeyState> key = {};
 	key.state.depth_compare = static_cast<uint32_t>(descriptor.depthCompareFunction);
 	key.state.depth_write_enabled = descriptor.depthWriteEnabled ? 1u : 0u;
