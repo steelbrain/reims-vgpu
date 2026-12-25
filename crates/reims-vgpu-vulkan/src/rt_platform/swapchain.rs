@@ -2538,13 +2538,20 @@ mod tests {
     /// No event can hold such a frame back until the host has made its resize: a present waits for
     /// its frame to be scheduled, which one behind an unsignalled event is not. So the fills are
     /// about 50 ms at first, and where a frame had ended before its resize had an image, as on a
-    /// loaded host, the test starts again with a new swapchain and twice the fills. A resize
-    /// that waits for the frame before it is late at every length. The resizes past
-    /// [`RETIRED`], each of which may wait for the oldest frame, or for the queue to idle, are made
-    /// and their frames looked at, and not counted. On macOS a new size waits for the old frames.
-    /// On Windows a driver may wait for them itself (`crate::swapchain`'s module doc, "Size"), so
-    /// there the test asks for every frame, no refusal and a live device, and only says how often
-    /// the image was there.
+    /// loaded host, the test starts again with a new swapchain and twice the fills. A resize that
+    /// waits for the frame before it is late at every length.
+    ///
+    /// A driver that renders on the CPU (lavapipe) ends the frame inside `vkQueuePresentKHR`
+    /// (Mesa's `wsi_common_queue_present` waits for it where the device is a software one), so no
+    /// presented frame runs at a resize there. The work in front of the resize is then a command
+    /// buffer of the same fills, submitted once the frame was presented: a resize that waits for
+    /// the queue is late behind it.
+    ///
+    /// The resizes past [`RETIRED`], each of which may wait for the oldest frame, or for the queue
+    /// to idle, are made and their frames looked at, and not counted. On macOS a new size waits for
+    /// the old frames. On Windows a driver may wait for them itself (`crate::swapchain`'s module
+    /// doc, "Size"), so there the test asks for every frame, no refusal and a live device, and only
+    /// says how often the image was there.
     #[test]
     #[allow(clippy::disallowed_methods)] // a measurement of the GPU's work
     fn a_resize_takes_its_next_image_while_the_old_frame_renders_on_vulkan() {
@@ -2578,6 +2585,13 @@ mod tests {
         timed.wait_until_completed();
         let per_fill = t0.elapsed().as_secs_f64() / 16.0;
         let first = (0.05 / per_fill.max(1e-6)).clamp(2.0, 4096.0) as u64;
+        let on_the_cpu = {
+            let raw = device.rt().raw();
+            // SAFETY: the instance listed the physical device and is alive.
+            let properties =
+                unsafe { (raw.instance).get_physical_device_properties(raw.physical_device) };
+            properties.device_type == vk::PhysicalDeviceType::CPU
+        };
 
         let sizes = [(64, 48), (80, 40)];
         let mut behind = 0;
@@ -2589,6 +2603,8 @@ mod tests {
             let made = unsafe { RtSwapchain::new(&device, surface) };
             let mut swapchain = made.expect("a swapchain over the surface");
             let mut frames: Vec<(RtObj<RtCommandBuffer>, _, u64)> = Vec::new();
+            // What runs in front of the next resize: the last frame, or the work behind it.
+            let mut running: Option<RtObj<RtCommandBuffer>> = None;
             behind = 0;
             for n in 0..FRAMES {
                 let (width, height) = sizes[n % 2];
@@ -2596,8 +2612,8 @@ mod tests {
                 let (width, height) = (width.unsigned_abs(), height.unsigned_abs());
                 let size = (u64::from(width), u64::from(height));
                 let frame = take(&mut swapchain, size);
-                let runs =
-                    (frames.last()).is_some_and(|f| f.0.status() != CommandBufferStatus::COMPLETED);
+                let runs = (running.as_ref())
+                    .is_some_and(|work| work.status() != CommandBufferStatus::COMPLETED);
                 assert_eq!(swapchain.extent(), Some(size), "frame {n}");
                 behind += usize::from(runs && n <= RETIRED);
                 let texture = swapchain.texture(frame).expect("the frame's drawable");
@@ -2605,7 +2621,8 @@ mod tests {
                 let read = device.new_buffer_of_length(length, 0);
                 let read = read.expect("a Shared buffer");
                 let made = queue.command_buffer().expect("a command buffer");
-                fills(&made, if n < RETIRED { first << doubled } else { first });
+                let count = if n < RETIRED { first << doubled } else { first };
+                fills(&made, if on_the_cpu { 1 } else { count });
                 let mut pass = rt::RenderPassDescriptor::default();
                 let attachment = &mut pass.color_attachments[0];
                 attachment.texture = Some(texture.rt().clone());
@@ -2635,10 +2652,22 @@ mod tests {
                 assert!(swapchain.encode_ready(frame, &made), "frame {n}");
                 assert_eq!(made.commit(), Ok(()));
                 assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
+                running = Some(if on_the_cpu {
+                    let work = queue.command_buffer().expect("a command buffer");
+                    fills(&work, count);
+                    assert_eq!(work.commit(), Ok(()));
+                    work.wait_until_scheduled();
+                    work
+                } else {
+                    made.clone()
+                });
                 frames.push((made, read, length));
                 if !cfg!(windows) && n <= RETIRED && behind < n {
                     break;
                 }
+            }
+            if let Some(work) = running {
+                work.wait_until_completed();
             }
             for (n, (made, read, length)) in frames.iter().enumerate() {
                 made.wait_until_completed();
