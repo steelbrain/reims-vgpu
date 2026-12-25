@@ -197,6 +197,9 @@ private:
 	// Tells macOS of the link the host has, once the data path is up.
 	void announce();
 	void withdraw();
+#if RWLN_SAYS_CHANNEL
+	void sayChannel(bool there);
+#endif
 	void setState(bool up);
 	// Has macOS ask for the link the host has: soon, and then on a thread of its own.
 	void takeSoon();

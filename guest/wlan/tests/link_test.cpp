@@ -338,6 +338,42 @@ void macos_knows_the_end_of_what_it_left()
 }
 #endif
 
+#if RWLN_SAYS_CHANNEL
+// AWDL is told the channel once for each link and each move, and 0 between two links.
+void awdl_is_told_the_channel_of_each_link()
+{
+	Driver d;
+	auto says = [&d](bool none, bool channel) {
+		const bool gone = d.link.saysNoChannel(); // the pass's order
+		return gone == none && d.link.saysChannel() == channel;
+	};
+	check(says(false, false), "no link yet");
+	d.takes = true;
+	d.comes(false);
+	d.back();
+	check(d.there() && says(false, true), "a link that came up");
+	check(says(false, false), "once");
+	d.link.channelMoved();
+	check(says(false, true) && says(false, false), "another channel, once");
+	d.leave();
+	d.link.channelMoved();
+	check(!d.there() && says(true, false) && says(false, false), "none after a leave, once");
+	d.back();
+	check(d.there() && says(false, true), "and the same network, back after it");
+	d.leave();
+	d.back();
+	check(says(true, true), "a link that went and came between two passes");
+	d.leave();
+	d.back();
+	check(says(true, true), "and again");
+	d.leave();
+	says(true, false);
+	d.back();
+	d.leave();
+	check(says(false, false), "nothing of one that was gone before the pass");
+}
+#endif
+
 } // namespace
 
 int main()
@@ -351,6 +387,9 @@ int main()
 	the_host_moves_between_access_points();
 #if RWLN_MACOS < 15
 	macos_knows_the_end_of_what_it_left();
+#endif
+#if RWLN_SAYS_CHANNEL
+	awdl_is_told_the_channel_of_each_link();
 #endif
 	std::printf("link_test: OK (%d checks)\n", checks);
 	return 0;

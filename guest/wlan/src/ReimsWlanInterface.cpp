@@ -680,6 +680,12 @@ void ReimsWlanInterface::service()
 	}
 	if (enabled && hostLink.due())
 		takeSoon();
+#if RWLN_SAYS_CHANNEL
+	if (hostLink.saysNoChannel())
+		sayChannel(false);
+	if (hostLink.saysChannel())
+		sayChannel(true);
+#endif
 	const Frames frames = takeFrames();
 	restartTransmit();
 	if (device->transmit.broken || device->request.broken || device->receive.broken ||
@@ -911,7 +917,7 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 #endif
 		withdraw();
 	}
-#if RWLN_TELLS_MOVES
+#if RWLN_TELLS_MOVES || RWLN_SAYS_CHANNEL
 	uint8_t was[kRwlnChannelSize], is[kRwlnChannelSize];
 	rwlnPutChannel(was, network);
 	rwlnPutChannel(is, now);
@@ -920,10 +926,13 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 	network = now;
 	memcpy(elements, record + sizeof(RwlLink), now.elements_length);
 	IOLockUnlock(linkLock);
-#if RWLN_TELLS_MOVES
 	// macOS asks for the channel as the link comes up, and AWDL plans by it from then on.
+#if RWLN_TELLS_MOVES
 	if (hostLink.told && memcmp(was, is, sizeof(is)) != 0)
 		tell(kRwlnChannelMoved, is, sizeof(is));
+#elif RWLN_SAYS_CHANNEL
+	if (memcmp(was, is, sizeof(is)) != 0)
+		hostLink.channelMoved();
 #endif
 	quality = rwlnGet<RwlQuality>(record, offsetof(RwlLink, quality));
 	hostLink.came(answers);
@@ -1037,8 +1046,12 @@ void ReimsWlanInterface::takeLink()
 		if (uptimeMs() < takeAt)
 			return kIOReturnSuccess; // put off while this waited for the gate
 		takeDue = false;
-		if (published && hostLink.due() && enabled && powered && joinId == 0)
+		if (published && hostLink.due() && enabled && powered && joinId == 0) {
 			announce();
+#if RWLN_SAYS_CHANNEL
+			serviceSoon();
+#endif
+		}
 		return kIOReturnSuccess;
 	});
 }
@@ -1094,6 +1107,19 @@ void ReimsWlanInterface::announce()
 	setMeasure(rwlnLinkMeasure(quality.signal));
 	reportSoon();
 }
+
+#if RWLN_SAYS_CHANNEL
+// AWDL asks for the channel (getCHANNEL) at a number the family did not have.
+void ReimsWlanInterface::sayChannel(bool there)
+{
+	alignas(4) uint8_t is[kRwlnChannelSize] = {};
+	if (there)
+		rwlnPutChannel(is, network);
+	else
+		rwlnPut<uint32_t>(is, 0, 1);
+	controller->setInfraChannel(reinterpret_cast<apple80211_channel *>(is));
+}
+#endif
 
 void ReimsWlanInterface::withdraw()
 {

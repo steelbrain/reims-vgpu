@@ -24,6 +24,7 @@ class IO80211Interface;
 class IO80211SkywalkInterface;
 class IO80211VirtualInterface;
 class IOSkywalkInterface;
+struct apple80211_channel;
 #ifndef RWLN_ENUM_IO80211CountryCodeOp
 #define RWLN_ENUM_IO80211CountryCodeOp
 enum IO80211CountryCodeOp : uint32_t {};
@@ -144,6 +145,8 @@ public:
 	virtual void _RESERVEDIO80211Controller13();
 	virtual void _RESERVEDIO80211Controller14();
 	virtual void _RESERVEDIO80211Controller15();
+
+	void setInfraChannel(apple80211_channel *channel);
 
 protected:
 	// 16 bytes more on macOS 11.

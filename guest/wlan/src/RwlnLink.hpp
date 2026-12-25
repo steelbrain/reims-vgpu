@@ -50,6 +50,11 @@ struct RwlnLink {
 	// macOS left the link it was last told of, for whatever cause, so its end is no surprise to it.
 	bool parted;
 #endif
+#if RWLN_SAYS_CHANNEL
+	// AWDL was told of the link's channel, is to be told that the link is gone, and of the channel of
+	// the one there is (channelMoved).
+	bool channelSaid, channelGone, channelDue;
+#endif
 
 	// The device has a link, the answer to a join or not. One told again is as it was.
 	void came(bool joined)
@@ -93,9 +98,41 @@ struct RwlnLink {
 #if RWLN_MACOS < 15
 		parted = false;
 #endif
+#if RWLN_SAYS_CHANNEL
+		channelDue = true;
+#endif
 	}
 	// macOS was told of its end.
-	void ended() { told = shown = leaving = false; }
+	void ended()
+	{
+		told = shown = leaving = false;
+#if RWLN_SAYS_CHANNEL
+		channelGone |= channelSaid;
+		channelSaid = channelDue = false;
+#endif
+	}
+#if RWLN_SAYS_CHANNEL
+	// AWDL on macOS 14.8.9 and 13.7.8 reads the network's channel as it starts and as a link ends, and
+	// not as one comes up. Wi-Fi turned on starts it 0.5 s ahead of the link, so that it went by no
+	// network from then on. So the family is told the channel of each link, and that of the network
+	// the host moved to. It passes on only a number that is not the last one, so it is told 0 for a
+	// link that ended. The driver's next pass says both, in this order, where no call of macOS's is
+	// under way; each of these is true once.
+	void channelMoved() { channelDue = told; }
+	bool saysNoChannel()
+	{
+		const bool says = channelGone;
+		channelGone = false;
+		return says;
+	}
+	bool saysChannel()
+	{
+		const bool says = channelDue;
+		channelSaid |= says;
+		channelDue = false;
+		return says;
+	}
+#endif
 
 	// macOS leaves, with or without a join under way. Whether the host's station is to hear of it: a
 	// join under way ends, and so does a link the guest joined. The host's own is macOS's again after
