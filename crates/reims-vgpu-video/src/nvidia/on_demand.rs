@@ -5,7 +5,8 @@
 //!   it (2026-12-25): on an RTX 2080 a load that fills the GPU ran in P2 with its memory at
 //!   6,800 MHz while the context was retained, 3.2 % longer than in P0 at 7,000 MHz, where it ran
 //!   before the retain and at once after the release. `cuInit` alone changed nothing, so libcuda
-//!   stays loaded and initialised. On an RTX 5080 a retained context changed no such load's clocks.
+//!   stays loaded and initialised. An RTX 3090 did the same, 9,501 of 9,751 MHz and up to 2.7 %
+//!   longer. On an RTX 5080 a retained context changed no such load's clocks.
 //! - **Opened** as the first lease is taken, on a thread of its own: the retain took 0.09 to
 //!   0.3 s on those GPUs, and up to 0.7 s on a busy host. What needs the GPU waits for it
 //!   ([`Lease::gpu`]): a session's first decode, or an encoder's make. An open that failed fails

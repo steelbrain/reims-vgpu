@@ -159,8 +159,10 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   context holds some GPUs' memory below its full clock: with it retained, a
   Vulkan load that fills an RTX 2080 ran at 6,800 of 7,000 MHz and took 3.2 %
   longer (2.710 to 2.796 ms a command buffer), and was back at its full clock
-  and time at once after the release (**measured**, potluck job 128168); an RTX
-  5080's clocks under such a load were the same either way (job 128140). The
+  and time at once after the release (**measured**, potluck job 128168). An RTX
+  3090 did the same: 9,501 of 9,751 MHz, blits 2.7 % and copies 1.6 % longer
+  (**measured**, job 128838). An RTX 5080's clocks under such a load were the
+  same either way (job 128140). The
   arm opens the context as the device is made, for the caps and the trial
   import below, and lets it go when no session comes; before that it has NVDEC
   answer the caps that only a stream's check asks, so that the check opens
