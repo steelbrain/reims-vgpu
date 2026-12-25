@@ -73,8 +73,9 @@ template <typename Work> void underGate(ReimsWlan *adapter, Work work)
 
 // --- The adapter's ------------------------------------------------------------------------------
 
-// Who makes and who ends the interface is settled under the gate (RwlnOne.hpp), and each does it with
-// the gate free, as the family may wait for another thread in any call here.
+// Who makes and who ends the interface is settled under the gate (RwlnOne.hpp). Neither takes the gate
+// for the work itself: the family may wait for another thread in any call here, and lets go of a gate
+// that it came with.
 
 IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
 {

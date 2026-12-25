@@ -1,7 +1,7 @@
 /*
  * The one AWDL interface an adapter has at a time, from before it is made until its memory at the
  * device is freed. macOS's family lets go of the gate inside many of its calls, and an interface is
- * made and ended by such calls: so nobody holds the gate over making or ending it, and this says who
+ * made and ended by such calls: the gate alone does not keep two threads apart there, so this says who
  * does either. Whoever is told to make it or to end it is the only one that does.
  *
  * Every method is called under the adapter's gate. Nothing here needs the kernel, so the native
