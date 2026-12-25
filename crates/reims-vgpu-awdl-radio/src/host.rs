@@ -4,6 +4,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// How many packets the interface called `name` has sent.
+pub fn sent(name: &str) -> Option<u64> {
+    let of = Path::new("/sys/class/net").join(name);
+    word(&of.join("statistics/tx_packets"))?.parse().ok()
+}
+
 /// A card as it sits in the computer.
 #[derive(Clone, Debug)]
 pub struct Seat {

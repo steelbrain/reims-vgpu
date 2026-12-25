@@ -117,16 +117,30 @@ pub fn kept(len: usize, rate: Option<u8>, retries: Option<u8>, heard: bool) -> u
     once(len, rate.unwrap_or(RATE)).saturating_mul(tries)
 }
 
-/// A guest's share of the air: half of the time.
+/// A guest's share of the air: half of the time while the host uses its own connection on the card,
+/// and nine tenths while it doesn't. Among others' devices the card waits its turn for each frame as
+/// any does.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Share {
     /// When the frames sent so far are paid for.
     paid: u64,
+    /// Whether the host leaves its own connection alone.
+    alone: bool,
 }
 
 impl Share {
-    /// Whether a frame that lasts `lasts` may go at `now`, both in microseconds. It is paid for
-    /// with twice its time.
+    /// Whether the host leaves its own connection alone from now on.
+    pub fn is_alone(&mut self, alone: bool) {
+        self.alone = alone;
+    }
+
+    /// What a frame that lasts `lasts` is paid for with.
+    fn cost(&self, lasts: u64) -> u64 {
+        let more = if self.alone { lasts / 9 } else { lasts };
+        lasts.saturating_add(more)
+    }
+
+    /// Whether a frame that lasts `lasts` may go at `now`, both in microseconds.
     pub fn take(&mut self, lasts: u64, now: u64) -> bool {
         self.within(AHEAD, lasts, now)
     }
@@ -148,17 +162,16 @@ impl Share {
     /// When all is paid for once a frame that lasts `lasts` went at `now`.
     fn after(&self, lasts: u64, now: u64) -> u64 {
         let paid = self.paid.max(now);
-        paid.saturating_add(lasts.saturating_mul(2))
+        paid.saturating_add(self.cost(lasts))
     }
 
     /// A frame that was taken for lasting `taken` lasted `kept`, as is known at `now`.
     pub fn settle(&mut self, taken: u64, kept: u64, now: u64) {
-        let twice = |lasts: u64| lasts.saturating_mul(2);
         self.paid = if kept >= taken {
-            let paid = self.paid.max(now);
-            paid.saturating_add(twice(kept.saturating_sub(taken)))
+            self.after(kept.saturating_sub(taken), now)
         } else {
-            self.paid.saturating_sub(twice(taken.saturating_sub(kept)))
+            self.paid
+                .saturating_sub(self.cost(taken.saturating_sub(kept)))
         };
     }
 
@@ -276,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_that_sends_all_the_time_has_half_of_it() {
+    fn a_guest_that_sends_all_the_time_has_half_of_it_or_nearly_all_where_the_host_sends_nothing() {
         let mut share = Share::default();
         let mut sent = 0;
         for now in (0..10_000_000).step_by(100) {
@@ -288,6 +301,17 @@ mod tests {
         // It saves nothing up in a quiet time but one burst.
         let burst = (0..1_000).filter(|_| share.take(1_000, 60_000_000)).count();
         assert_eq!(burst, 125);
+        let (mut share, mut sent) = (Share::default(), [0, 0]);
+        for now in (0..20_000_000).step_by(100) {
+            let host_sends = now >= 10_000_000;
+            share.is_alone(!host_sends);
+            while share.take(1_000, now) {
+                sent[usize::from(host_sends)] += 1_000;
+            }
+        }
+        assert!((8_900_000..9_300_000).contains(&sent[0]), "{sent:?}");
+        // From the moment on that the host sends.
+        assert!((4_900_000..5_100_000).contains(&sent[1]), "{sent:?}");
     }
 
     #[test]

@@ -6,9 +6,11 @@ use std::io;
 use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::frame::write_data;
 
-use crate::card::{Card, Interface, LeftOut, STATION, carries, keeps};
+use crate::busy::Busy;
+use crate::card::{Card, Interface, LeftOut, STATION, carries, connections, keeps};
 use crate::flights::{Flight, Flights};
 use crate::gate::{self, Often};
+use crate::host;
 use crate::kernel::{self, Wifi};
 use crate::near::Near;
 use crate::pace::{Frame, Pace};
@@ -110,6 +112,12 @@ fn takes(flights: &Flights, known: &[Known], to: Address) -> bool {
     flights.room() && flights.of(to) < if late { FEW } else { MANY }
 }
 
+/// The names of the interfaces that have the host's connections on `card`.
+fn names_of(card: &Card, there: &[Interface]) -> Vec<String> {
+    let all = connections(card, there).into_iter();
+    all.map(|i| i.name).collect()
+}
+
 /// Why a radio doesn't stand any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fell {
@@ -179,6 +187,9 @@ pub struct Radio {
     connected: bool,
     /// Since when that is gone.
     away: Option<u64>,
+    /// The interfaces that have it, and whether the host uses it.
+    own: Vec<String>,
+    busy: Busy,
     /// When the card last said what became of a frame, or began on its channel.
     said: u64,
     /// The service's own frame is for this address, which no node has.
@@ -208,6 +219,8 @@ impl Radio {
         packets.bind(listener)?;
         Ok(Radio {
             connected: connected(&card, &there),
+            own: names_of(&card, &there),
+            busy: Busy::default(),
             wifi,
             card,
             at: (channel, mhz),
@@ -386,6 +399,16 @@ impl Radio {
         self.pace.wait(|f| self.takes(f.to()), now)
     }
 
+    /// Has the guest's share of the air go by whether the host uses its own connection.
+    pub fn shares(&mut self, now: u64) {
+        if self.busy.is_due(now) {
+            let sent = self.own.iter().filter_map(|name| host::sent(name));
+            self.busy.count(sent.fold(0, u64::saturating_add), now);
+        }
+        let alone = self.own.is_empty() || !self.busy.is(now);
+        self.pace.share.is_alone(alone);
+    }
+
     /// Lets go of the frames the card never said anything of. They are paid for as ones no node
     /// heard, and the card forgets their nodes, and with them what the kernel still keeps for one
     /// that is said to sleep. Where nothing was said of any frame meanwhile, the service sends one of
@@ -481,6 +504,7 @@ impl Radio {
         if mhz > SLOW && !carries(&self.card, &there, mhz) {
             self.mute = Some(LeftOut::Wide);
         }
+        self.own = names_of(&self.card, &there);
         if connected(&self.card, &there) {
             (self.connected, self.away) = (true, None);
         } else if self.connected && now.saturating_sub(*self.away.get_or_insert(now)) >= AWAY {

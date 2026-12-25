@@ -988,6 +988,7 @@ impl Service {
         let frame = Frame { bytes, ..frame };
         // What the card never said anything of makes room.
         radio.count_the_lost(now);
+        radio.shares(now);
         // An action frame waits for nothing, and would be lost to its node's few.
         let takes = !frame.one
             || radio.takes(frame.to())
@@ -1013,8 +1014,9 @@ impl Service {
     fn send_held(&mut self) {
         loop {
             let now = self.now();
-            let radio = self.radio.as_mut();
-            let Some((frame, goes)) = radio.and_then(|r| r.radio.next(now)) else {
+            let Some(used) = &mut self.radio else { return };
+            used.radio.shares(now);
+            let Some((frame, goes)) = used.radio.next(now) else {
                 return;
             };
             let number = frame.number;
