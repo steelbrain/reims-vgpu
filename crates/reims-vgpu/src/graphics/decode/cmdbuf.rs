@@ -2924,8 +2924,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             )
         });
         // Register the submission and completion paths and commit: no scheduled or completed
-        // handler, so the platform posts the buffer's records from the threads that submit it
-        // and see it complete, waking no handler thread; and none to submit where its records
+        // handler, so the platform posts the buffer's records from the runtime's own threads, as
+        // they tell of it, waking no handler thread; and none to submit where its records
         // went at its take and it holds nothing.
         // Its records go at its commit where the platform may hold it, or a buffer before it on
         // its queue, for a buffer of another queue on the GPU ([`Line`]); else at its scheduling,

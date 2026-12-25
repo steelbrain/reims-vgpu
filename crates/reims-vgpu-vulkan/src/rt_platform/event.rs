@@ -1,11 +1,11 @@
 //! The rt platform's shared events: rt's `SharedEvent`, whose value is the higher of what the GPU
 //! signalled and what the host set, and only rises.
 //!
-//! **Notifications** run on rt's completion thread, the one that runs the device's completed
-//! handlers, in turn with them, where Metal runs each on its listener's dispatch queue: the
-//! listener ([`super::Listener`]) names no thread of its own. A notification for a value reached
-//! already runs there too, soon after the ask, never on the asking thread. A wait in one for a
-//! value that thread has not yet seen is refused, counted, and answers false.
+//! **Notifications** run on rt's completion thread (`super::command`'s docs, "Handlers"), one at a
+//! time and in turn with the device's handlers, where Metal runs each on its listener's dispatch
+//! queue: the listener ([`super::Listener`]) names no thread of its own. A notification for a value
+//! reached already runs there too, soon after the ask, never on the asking thread. One may wait for
+//! a value not yet reached, as anywhere, and the device's work goes on meanwhile.
 
 use std::time::Duration;
 
@@ -118,7 +118,8 @@ mod tests {
     /// A shared event on the GPU the test holds: set from the host, its value only rises; a wait
     /// answers true for a value reached and false at its timeout for one not; a notification
     /// runs off the asking thread once the value reaches its own, and soon for one reached
-    /// already; a wait in a notification for a value not reached refused, counted, false.
+    /// already; a wait in a notification for a value not reached false at its timeout, and not
+    /// refused.
     #[test]
     fn shared_events_on_vulkan() {
         let platform = RtPlatform::new();
@@ -149,19 +150,18 @@ mod tests {
         let ran = told.recv_timeout(Duration::from_secs(10));
         assert_ne!(ran.expect("the notification of a value reached ran"), asker);
 
-        // rt's refusal on a rule of its own (`Refusal::WaitOnOwnThread`).
+        // A wait like any other: rt has another thread see the device's work meanwhile.
         let (metal, ours) = (RtRefusal::Refused.code(), RtRefusal::Ours.code());
         let before = (counted(metal), counted(ours));
         let (tell, told) = mpsc::channel::<bool>();
         let again = event.clone_ref();
         let wait = move || {
-            let _ = tell.send(again.wait_until_signaled_value(100, 1000));
+            let _ = tell.send(again.wait_until_signaled_value(100, 50));
         };
         event.notify_listener(&listener, 5, Box::new(wait));
         let waited = told.recv_timeout(Duration::from_secs(10));
         assert_eq!(waited, Ok(false));
-        assert_eq!(counted(ours), before.1 + 1);
-        assert_eq!(counted(metal), before.0);
+        assert_eq!((counted(metal), counted(ours)), before);
     }
 
     /// On the GPU the test holds: a notification posts to the guest and raises its interrupt, so

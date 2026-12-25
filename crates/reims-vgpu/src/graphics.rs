@@ -5506,8 +5506,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let signal: SignalSink = Arc::new(move |record: RgfxEventSignalled, then: Then| {
             signal_poster.post_unwaiting(record.as_bytes(), Some(then));
         });
-        // A buffer's submission handler posts these, on rt's submit thread or, for a buffer rt fails
-        // before it takes its work, on the thread that finds it complete. A buffer's transition to
+        // A buffer's submission handler posts these, on rt's completion thread, or, for a buffer rt
+        // fails before it takes its work, its completion handler. A buffer's transition to
         // scheduled, and every later one of its queue, waits for its submission handlers, and a wait
         // for room there would hold the record's mutex, which the buffer's completion handler takes:
         // none waits.
@@ -7169,10 +7169,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         reims_vgpu_vulkan::core::trace::event(kind, values);
     }
 
-    /// Where the trace is on, on the runtime's threads: its submit thread, which runs a command
-    /// buffer's submission and scheduled handlers, and its completion thread, which runs its
-    /// completed handlers but those handed on (`reims-vgpu.rt-handed-on`), post onto the buffer's
-    /// queue's ring and raise its vector inline; the others run no handler.
+    /// Where the trace is on, on the runtime's threads: those of its completion side, which run a
+    /// command buffer's handlers but the completed ones handed on (`reims-vgpu.rt-handed-on`),
+    /// post onto the buffer's queue's ring and raise its vector inline; the others run no
+    /// handler.
     fn times_posts_here(&self) -> bool {
         reims_vgpu_vulkan::core::trace::on()
             && std::thread::current().name().is_some_and(serves_a_device)

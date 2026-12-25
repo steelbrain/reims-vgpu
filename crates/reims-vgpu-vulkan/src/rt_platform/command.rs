@@ -1,19 +1,23 @@
 //! The rt platform's command buffers ([`RtCommandBuffer`]): rt's, each recorded as it is encoded
 //! and handed to rt's submit thread at its commit.
 //!
-//! - **Handlers.** rt runs a command buffer's scheduled handlers on its submit thread before the
-//!   submission goes to the driver (after it, for one that presents a drawable), one held at
-//!   `Committed` for a shared event's value among them, once the submit thread stages it; and its
-//!   completed handlers on its completion thread, each kind in the order added. (That is the thread
-//!   that waits on the GPU, `m2v-complete`, or, for what the host makes due while it waits,
-//!   `m2v-host`: one at a time, so handlers and notifications follow one another as on one.) Core's
+//! - **Handlers.** rt runs a command buffer's scheduled handlers once its submit thread has
+//!   scheduled it (for one that presents a drawable, once its submission has gone to the driver),
+//!   and its completed handlers after them, once the GPU has finished it, each kind in the order
+//!   added. All run on the threads of rt's completion side, called its completion thread here: the
+//!   one that waits on the GPU, `m2v-complete`, `m2v-host` for what comes due while it waits, or an
+//!   `m2v-standby` while a handler keeps one of those. A queue's handlers run one at a time, in its
+//!   order. Those of two queues, and notifications, begin in the order they came due, one once the
+//!   one before it returned, has run for 10 ms or waits in a call of rt's: so two may overlap, and
+//!   nothing that one owes another queue is left to its handler (`super::owed_merges`). Core's
 //!   submission handlers run before its scheduled handlers, and its completion-seen handlers before
 //!   its completed handlers, whatever the order they were added in: so the command buffer holds
 //!   each kind until its commit, which hands rt one scheduled handler that runs the submission
 //!   handlers and then the scheduled ones, and one completed handler that runs the completion-seen
-//!   handlers and then the completed ones. A submission handler therefore runs on rt's submit
-//!   thread, never inside the commit. A handler added after the commit is Metal's refusal
-//!   (its validation stops it): counted (`rt-refused-metal`), and it never runs.
+//!   handlers and then the completed ones. A submission handler therefore runs on rt's completion
+//!   thread, never inside the commit, and does not hold the submission back. A handler added after
+//!   the commit is Metal's refusal (its validation stops it): counted (`rt-refused-metal`), and it
+//!   never runs.
 //! - **What a completed handler learns**: rt's status and error then, and its GPU times, in
 //!   nanoseconds of rt's host clock (`metal2vulkan_runtime::host_time`); none where either is 0,
 //!   as for a command buffer that ended with an error. rt's errors are Metal's
@@ -1610,7 +1614,7 @@ impl RtObj<RtCommandBuffer> {
             let committed = || -> Result<(), rt::Error> {
                 if !submission.is_empty() {
                     let handlers = run(submission);
-                    // rt's submit thread posts onto the guest's queues and raises its interrupt
+                    // rt's completion thread posts onto the guest's queues and raises its interrupt
                     // from the handlers it runs: on the guest's wake path
                     // (`crate::os::ask_wake_slice`).
                     let asking = move |made: &rt::CommandBuffer| {
@@ -1764,7 +1768,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         self.hold("addScheduledHandler:", |h| &mut h.scheduled, handler);
     }
 
-    /// Run first of the scheduled handlers, on rt's submit thread as the command buffer is
+    /// Run first of the scheduled handlers, on rt's completion thread once the command buffer is
     /// scheduled: rt fixes its place in its queue's order at the commit.
     fn add_submission_handler(&self, block: ScheduledHandler) {
         let handler = scheduled(block);
@@ -1974,8 +1978,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     }
 
     /// rt's wait, then the wait for its completed handlers handed on ([`hand_on`]); none,
-    /// counted, where rt refuses it (in a scheduled handler, or on rt's completion thread for a
-    /// command buffer not yet completed, which it would never see), and so on the queue of
+    /// counted, where rt refuses it (in a handler of its own queue, which it completes behind), and
+    /// so for any command buffer not yet completed on the queue of
     /// handlers handed on, as on rt's thread (the module's docs, "Handed on"); and none where rt
     /// refused its commit, as it has ended. In a process that records, it returns once the
     /// recorder took what the command buffer's GPU work wrote
@@ -2150,6 +2154,7 @@ mod tests {
     use crate::core::platform::event::SharedEvent as _;
     use crate::core::platform::resource::Buffer as _;
     use crate::core::platform::types::NsRange;
+    use crate::rt_platform::device::STANDBY_THREADS;
     use crate::rt_platform::{RtBuffer, RtQueue};
 
     /// rt's errors are Metal's, in Metal's command buffer domain, as Metal answers its GPU's
@@ -3195,15 +3200,15 @@ mod tests {
         assert_eq!((made.status(), answered(made.error())), failed);
     }
 
-    /// On the GPU the test holds: rt's submit and completion threads run a command buffer's
-    /// scheduled and completed handlers, which post onto the guest's queues and raise its
-    /// interrupt, so each runs them with the wake slice (`crate::os::ask_wake_slice`), under the
-    /// name rt gives it, which the slice's lines know it by. A rename of rt's threads, a handler
-    /// moved off them, or one run before the thread asked shows here. Either thread that completes
-    /// may run the completed handler: `m2v-host` does where the other still waits on the GPU.
+    /// On the GPU the test holds: rt's completion side runs a command buffer's scheduled and
+    /// completed handlers, which post onto the guest's queues and raise its interrupt, so each
+    /// runs with the wake slice (`crate::os::ask_wake_slice`), under a name rt gives a thread of
+    /// that side, which the slice's lines know it by. A rename of rt's threads, a handler moved off
+    /// them, or one run before the thread asked shows here. Any of them may run either: `m2v-host`
+    /// does where `m2v-complete` waits on the GPU.
     #[cfg(target_os = "linux")]
     #[test]
-    fn rt_s_submit_and_completion_threads_run_handlers_with_the_wake_slice_on_vulkan() {
+    fn rt_s_completion_threads_run_handlers_with_the_wake_slice_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
@@ -3215,26 +3220,23 @@ mod tests {
             let name = std::thread::current().name().map(str::to_owned);
             ran.lock().push((handler, name, crate::os::own_slice()));
         };
-        let (on_submit, on_complete) = (Arc::clone(&ran), Arc::clone(&ran));
-        let scheduled: ScheduledHandler = Box::new(move || note(&on_submit, "scheduled"));
+        let (at_schedule, at_end) = (Arc::clone(&ran), Arc::clone(&ran));
+        let scheduled: ScheduledHandler = Box::new(move || note(&at_schedule, "scheduled"));
         let completed: CompletedHandler =
-            Box::new(move |_: CompletedInfo| note(&on_complete, "completed"));
+            Box::new(move |_: CompletedInfo| note(&at_end, "completed"));
         made.add_scheduled_handler(scheduled);
         made.add_completed_handler(completed);
         assert_eq!(made.commit(), Ok(()));
         made.wait_until_completed();
         let wake = crate::os::WAKE_SLICE_NS;
-        let thread = |name: &str| Some(name.to_owned());
         let ran = ran.lock();
-        let on_host = (ran.get(1)).is_some_and(|(_, name, _)| *name == thread("m2v-host"));
-        let completes = if on_host { "m2v-host" } else { "m2v-complete" };
-        assert_eq!(
-            *ran,
-            [
-                ("scheduled", thread("m2v-submit"), wake),
-                ("completed", thread(completes), wake),
-            ]
-        );
+        let kinds: Vec<_> = ran.iter().map(|(kind, _, slice)| (*kind, *slice)).collect();
+        assert_eq!(kinds, [("scheduled", wake), ("completed", wake)]);
+        for (kind, name, _) in ran.iter() {
+            let completes = ["m2v-complete", "m2v-host", STANDBY_THREADS];
+            let name = name.as_deref().unwrap_or("unnamed");
+            assert!(completes.contains(&name), "{kind} on {name}");
+        }
     }
 
     /// Command buffers on the GPU the test holds: handlers in core's order whatever the order
@@ -3335,7 +3337,8 @@ mod tests {
         nil.wait_until_completed();
         assert_eq!(nil.status(), CommandBufferStatus::COMPLETED);
 
-        // A wait in a scheduled handler: rt's refusal on a rule of its own.
+        // A wait in a scheduled handler for its own command buffer's end: rt's refusal on a rule of
+        // its own.
         let (ours, before) = (RtRefusal::Ours.code(), counted(metal));
         let ours_before = counted(ours);
         let waiter = made(&queue);

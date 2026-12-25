@@ -102,8 +102,8 @@ argument offset without the arguments' bytes after it (`Refusal::IndirectArgumen
 offset off a multiple of 4 is Metal's documented refusal, `Refusal::IndirectOffset`, counted as
 Metal's), a buffer offset set on an empty slot (`Refusal::NoBufferAtIndex`),
 a Managed buffer's modified range past its end (`Refusal::ModifiedRange`), a wait in a
-scheduled handler or on rt's own thread (`Refusal::InScheduledHandler`,
-`Refusal::WaitOnOwnThread`), a sampler state placed at an index the guest did not reserve
+handler for what comes only once the handler has returned
+(`Refusal::WaitOnOwnThread`), a sampler state placed at an index the guest did not reserve
 (`Refusal::IndicesNotGranted`), a visible function table's set of entries past its size
 (`Refusal::FunctionTableIndex`), which sets none of them, and a texture buffer not over a buffer
 its consumer places (`Refusal::TextureBufferNotOverBuffer`): rt makes a texture buffer only over
@@ -199,7 +199,7 @@ the call (measured by metal2vulkan on the M3 Max), and what Metal runs after one
 validation layer is not measured (`rt_platform/compute.rs`). A render pass that resolves into a texture made without
 `RenderTarget` usage that rt can resolve into neither in place nor through a resolve image is
 refused (`Gap::RenderPass`, `ResolveUsage`) and skipped whole (below), where Metal resolves into a
-texture of any usage: a depth or stencil texture, a colour texture of a type other than 2D, 2D
+texture of any usage: a colour texture of a type other than 2D, 2D
 array, cube and cube array or of a format the device's optimal image does not render, a texture
 in place over a dma-buf's import, and a view of another pixel format of a texture in place over a
 buffer whose linear image takes no attachment usage. A resolve into a texture in place over a
@@ -211,12 +211,15 @@ pass and frees with the texture, and the pass's end copies the render area's tex
 buffer at the texture's pitch, leaving the bytes past each row's texels as they were. That is a
 copy Metal does not make, one a pass (1,440,000 bytes for a 600 x 600 `BGRA8Unorm_sRGB` pass),
 counted `rt-resolve-copies` and `rt-resolve-copy-bytes`, with the images at their highest,
-`rt-resolve-images-most` and `rt-resolve-image-bytes-most` (`rt_platform/device.rs`). It is a copy, not a value difference: the buffer's bytes after the pass are the
-resolve's, as in place. So is a blit copy between a buffer and a texture at an offset that no Vulkan
-copy takes, where Metal copies once: the first column of a 16-bit depth at an offset off a multiple
-of 4, up to three of a stencil, and the whole region of a compressed format at an offset or with
-rows of no whole number of its blocks go through a block of rt's own, counted `rt-aside-copies` and
-`rt-aside-copy-bytes`. The boot diagnostics (`rt_platform/diag.rs`, lines that start
+`rt-resolve-images-most` and `rt-resolve-image-bytes-most` (`rt_platform/device.rs`). So is a
+resolve into a depth or stencil texture made without `RenderTarget` usage: its resolve image is of
+the level, and the copy takes the aspects resolved. It is a copy, not a value difference: the
+buffer's bytes after the pass are the resolve's, as in place. So is a blit copy between a buffer and
+a texture at an offset that no Vulkan copy takes, where Metal copies once: the first column of a
+16-bit depth at an offset off a multiple of 4, up to three of a stencil, and the whole region of a
+compressed format at an offset or with rows of no whole number of its blocks go through a block of
+rt's own, counted `rt-aside-copies` and `rt-aside-copy-bytes`.
+The boot diagnostics (`rt_platform/diag.rs`, lines that start
 `reims-vgpu: rt-diag`) add what the call asked of rt where its site names it. Their refusals
 line counts the translator's refusals by the feature each refused, `Translation-<feature>`
 (metal2vulkan's `Feature`'s variant, as `Translation-DivergentInterpolation`), or by its

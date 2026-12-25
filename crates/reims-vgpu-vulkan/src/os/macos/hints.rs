@@ -33,11 +33,10 @@
 //!   take its commands off the ring, its queues' threads, which serve them and post what they
 //!   completed, and its refresh threads, whose vblanks pace the guest's frames
 //!   (`reims_vgpu_graphics::threads::on_start`, which `reims-vgpu` sets);
-//! - rt's submit thread, from the first scheduled handler it runs: it hands each command buffer to
-//!   the driver, and its handlers post onto the guest's queues;
-//! - rt's completion and host threads and the platform's `reims-vgpu.rt-handed-on`, from the first
-//!   completed handler or notification each runs, which post the guest's completions and raise its
-//!   interrupt.
+//! - rt's threads that run handlers and notifications and the platform's
+//!   `reims-vgpu.rt-handed-on`, from the first each runs, which post onto the guest's queues and
+//!   raise its interrupt. rt's submit thread, which hands each command buffer to the driver, runs
+//!   none, and rt itself asks for the class for it.
 //!
 //! The compile, into-pages, decode, pool, video and diagnostics threads carry work no wake waits
 //! for, and stay at the default class.

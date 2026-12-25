@@ -1,8 +1,8 @@
-//! The time our completed handler holds rt's completion thread: rt runs a command buffer's
-//! completed handlers on that thread, one after another, and `super::command`'s `hand_on` runs the
-//! platform's there inline unless it hands them on (`super::command`'s docs, "Handed on"). While
-//! one runs, no other command buffer of the device completes. A diagnostic: which lines the host
-//! writes is free under the contract.
+//! The time our completed handler holds rt's completion thread (`super::command`'s docs,
+//! "Handlers"): `super::command`'s `hand_on` runs the platform's completed handlers there inline
+//! unless it hands them on (its docs, "Handed on"). While one runs, no other command buffer of its
+//! queue completes, and none of the device's for the first 10 ms. A diagnostic: which lines the
+//! host writes is free under the contract.
 //!
 //! - **What is kept.** Each inline run ([`time`]): how many ran, those over 1 ms and over 16 ms,
 //!   the longest, and a histogram of their times from which the line reads its p50 and p99, each

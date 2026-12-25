@@ -8856,12 +8856,16 @@ mod tests {
         let (source, filled) = (of(), of());
         // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
         unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
-        for behind in [false, true] {
+        for behind in [true, false] {
             let c = over_a_copy(&device, false);
             let event = device.new_event().expect("an event");
+            let (begin, began) = std::sync::mpsc::channel();
             let (go, stopped) = std::sync::mpsc::channel::<()>();
+            let (end, ended) = std::sync::mpsc::channel();
             let stay = move || {
-                let _ = stopped.recv_timeout(std::time::Duration::from_secs(2));
+                let _ = begin.send(());
+                let seen = stopped.recv_timeout(std::time::Duration::from_secs(2));
+                let _ = end.send(seen.is_ok());
             };
             let blit = |commands: &RtObj<RtCommandBuffer>, cmd| {
                 let encoder = commands.blit_encoder().expect("a blit encoder");
@@ -8879,6 +8883,8 @@ mod tests {
                 blit(&stays, fill());
                 stays.add_completed_handler(Box::new(move |_: CompletedInfo| stay()));
                 assert_eq!(stays.commit(), Ok(()));
+                // With no merge due yet, so on rt's thread, not among the handlers handed on.
+                assert_eq!(began.recv(), Ok(()));
             } else {
                 *device.owed_merges().stop.lock() = Some(Box::new(stay));
             }
@@ -8912,6 +8918,7 @@ mod tests {
                 Some(true),
                 "behind one that stays: {behind}"
             );
+            assert_eq!(ended.recv(), Ok(true), "run in the stop: {behind}");
             first.wait_until_completed();
             assert_eq!(read(HostPtr::from_addr(pages), 64), [0x77; 64]);
         }
