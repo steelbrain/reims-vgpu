@@ -1329,7 +1329,8 @@ fn a_managed_texture_given_its_own_copy_comes_back_with_it() {
     };
     use reims_vgpu_graphics::ops::{RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END};
 
-    let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY);
+    let mut vm =
+        Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY);
     vm.send(resource_id_chunk(1, 7));
     let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
     let [cpu, target, from] = [10, 11, 12].map(|n| obj(1, n));
