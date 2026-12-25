@@ -585,7 +585,7 @@ impl Station {
         let (to, reported) = mpsc::channel();
         let to = Mutex::new(to);
         let reports: Reports = Arc::new(move |report| to.lock().send(report).unwrap_or(()));
-        let radio = NetworkManager::on(SYSTEM_BUS.into(), reports, true).unwrap();
+        let radio = NetworkManager::on(SYSTEM_BUS.into(), reports, Files::default(), true).unwrap();
         say("the radio started");
         Station { radio, reported }
     }

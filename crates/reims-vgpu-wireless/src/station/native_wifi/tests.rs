@@ -282,6 +282,7 @@ impl Played {
                     station(report);
                 }
             }),
+            Files::default(),
             Box::new(move || {
                 let all = opens.lock().fails.get("all").copied();
                 let service: Box<dyn Calls> = Box::new(Service(opens.clone()));
@@ -1523,7 +1524,7 @@ fn a_station_on_the_radio() {
                 to(report);
                 let _ = reports.send(shown);
             });
-            on(to, opened)
+            on(to, Files::default(), opened)
         };
         let station = Station::new(|| {}, make).unwrap();
         let hear = || hears.recv_timeout(WAIT).unwrap();

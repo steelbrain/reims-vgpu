@@ -15,6 +15,7 @@ use super::calls::{
 };
 use super::points::{self, Heard, Ways, dbm, heard};
 use super::profile::{New, Saved, free_name};
+use crate::awdl::Files;
 
 /// A scan is answered after this long with what is known: a driver is to be done within 4 s, by
 /// the documentation of `WlanScan`.
@@ -124,6 +125,7 @@ struct Told {
 
 pub(super) struct Follower {
     reports: Reports,
+    files: Files,
     open: Open,
     /// None while the service is gone.
     calls: Option<Box<dyn Calls>>,
@@ -178,9 +180,10 @@ pub(super) struct Follower {
 }
 
 impl Follower {
-    pub(super) fn new(reports: Reports, open: Open) -> Follower {
+    pub(super) fn new(reports: Reports, files: Files, open: Open) -> Follower {
         Follower {
             reports,
+            files,
             open,
             calls: None,
             again: None,
@@ -1117,7 +1120,7 @@ impl Does for Follower {
                 || self.kept.of(name, self.on()).next().is_some()
                 || self.heard.iter().any(last)
         });
-        let goes = crate::awdl::carries(now);
+        let goes = self.files.go(now);
         if !self.scans.due(on, goes, name, heard, now) {
             self.networks(true, now);
             return;

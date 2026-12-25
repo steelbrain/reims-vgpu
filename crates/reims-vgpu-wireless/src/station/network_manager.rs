@@ -78,6 +78,7 @@ use self::bus::{Incoming, Message};
 use self::follow::Follower;
 use super::host::{Asker, Does, Look, Waiting, Way, Word, now, thread};
 use super::{Join, Name, Radio, Reports};
+use crate::awdl::Files;
 
 /// The system bus.
 pub(crate) const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
@@ -224,18 +225,23 @@ pub struct NetworkManager;
 
 impl NetworkManager {
     /// The host's radio, whose connection, where there is one, is reported before this returns.
-    /// Its threads end once it is dropped.
+    /// Its threads end once it is dropped. It scans less while one of `files` goes.
     ///
     /// # Errors
     /// A [`Refusal`], within 10 s, or the host's own where it starts no thread.
-    pub fn start(reports: Reports) -> io::Result<Box<dyn Radio>> {
-        Self::on(PathBuf::from(SYSTEM_BUS), reports, false)
+    pub fn start(reports: Reports, files: Files) -> io::Result<Box<dyn Radio>> {
+        Self::on(PathBuf::from(SYSTEM_BUS), reports, files, false)
     }
 
     /// The radio by the bus at `path`. A trial's own connections take no routes and leave
     /// nothing behind ([`Follower::new`]).
-    fn on(path: PathBuf, reports: Reports, trial: bool) -> io::Result<Box<dyn Radio>> {
-        let mut follower = Follower::new(reports, user(), trial);
+    fn on(
+        path: PathBuf,
+        reports: Reports,
+        files: Files,
+        trial: bool,
+    ) -> io::Result<Box<dyn Radio>> {
+        let mut follower = Follower::new(reports, files, user(), trial);
         let incoming = connect(&path, &mut follower)?;
         // Only a session that has all it takes starts; later, what it lacks may come back.
         follower.ready().unwrap_or(Err(Refusal::NoAnswer))?;

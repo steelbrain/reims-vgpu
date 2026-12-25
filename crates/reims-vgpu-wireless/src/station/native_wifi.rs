@@ -97,6 +97,7 @@ use self::calls::{Calls, Code, Id, Notice};
 use self::follow::Follower;
 use super::host::{Asker, Does, Waiting, Word, now, thread};
 use super::{Radio, Reports};
+use crate::awdl::Files;
 
 /// Windows has said all the radio needs to start after this long, or does not answer.
 const START_WITHIN: Duration = Duration::from_secs(10);
@@ -157,19 +158,20 @@ pub struct NativeWifi;
 
 impl NativeWifi {
     /// The host's radio, whose connection, where there is one, is reported before this returns.
-    /// Its thread ends once it is dropped.
+    /// Its thread ends once it is dropped. It scans less while one of `files` goes.
     ///
     /// # Errors
     /// A [`Refusal`], within 10 s, or the host's own where it starts no thread.
     #[cfg(windows)]
-    pub fn start(reports: Reports) -> io::Result<Box<dyn Radio>> {
-        on(reports, wlan::open)
+    pub fn start(reports: Reports, files: Files) -> io::Result<Box<dyn Radio>> {
+        on(reports, files, wlan::open)
     }
 }
 
 /// The radio by the service `open` gives, on the radio's own thread.
 fn on(
     reports: Reports,
+    files: Files,
     open: impl Fn(&Tell) -> Result<Box<dyn Calls>, Code> + Send + 'static,
 ) -> io::Result<Box<dyn Radio>> {
     let (told, hears) = mpsc::channel();
@@ -182,7 +184,7 @@ fn on(
             // Told after the radio's end, it is for nobody.
             let _ = tells.send(Told::Notice(radio, notice));
         });
-        let mut follower = Follower::new(reports, Box::new(move || open(&tell)));
+        let mut follower = Follower::new(reports, files, Box::new(move || open(&tell)));
         let ready = follower.begin(now());
         let started = ready.is_ok();
         // Nobody waits any more where Windows took too long.

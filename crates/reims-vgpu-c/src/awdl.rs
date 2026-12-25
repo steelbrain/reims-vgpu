@@ -5,8 +5,9 @@
 //! never reach the host's network.
 
 use std::ffi::{CStr, c_char, c_void};
+use std::sync::LazyLock;
 
-use reims_vgpu_wireless::awdl::Awdl;
+use reims_vgpu_wireless::awdl::{Awdl, Files};
 
 use crate::status::{RVG_ERR_HOST_RESOURCES, RVG_ERR_INVALID_ARGUMENT, RVG_OK, RvgStatus};
 use crate::table::Ctx;
@@ -94,6 +95,14 @@ pub unsafe extern "C" fn rvg_awdl_create(
     })
 }
 
+/// The files that go over the guest's direct link. A process runs one guest, and the host makes its
+/// AWDL and its station apart, in either order, so what one is to know of the other is the
+/// process's.
+pub(crate) fn files() -> Files {
+    static FILES: LazyLock<Files> = LazyLock::new(Files::default);
+    FILES.clone()
+}
+
 /// rvg_awdl_create's body.
 ///
 /// # Safety
@@ -129,6 +138,7 @@ unsafe fn create(config: *const RvgAwdlConfig, awdl: *mut *mut RvgAwdl) -> RvgSt
         },
         reims_vgpu_wireless::awdl::service_at(socket),
         reims_vgpu_wireless::awdl::plan_at(socket),
+        files(),
     );
     let inner = match made {
         Ok(inner) => inner,

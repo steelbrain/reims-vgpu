@@ -208,11 +208,11 @@ enum Power {
 }
 
 /// A data frame for one node goes or comes at `now`, by the clock that began at `start`.
-fn data(flow: &mut Flow, start: Instant, now: Instant) {
+fn data(flow: &mut Flow, files: &Files, start: Instant, now: Instant) {
     let at = micros(start, now);
     flow.data(at);
     if flow.goes(at) {
-        *WENT.lock() = Some(now);
+        files.went(now);
     }
 }
 
@@ -220,6 +220,7 @@ struct State {
     connect: Connect,
     /// What the guest was told to plan for.
     plan: Plan,
+    files: Files,
     power: Power,
     /// The stream while there is one, and its number, so that a word of an older one is told
     /// apart.
@@ -269,22 +270,24 @@ fn now() -> Instant {
     Instant::now()
 }
 
-/// When a file last went over a direct link of this process's.
-static WENT: Mutex<Option<Instant>> = Mutex::new(None);
+/// The files that go over a guest's direct link. The guest's [`Awdl`] notes them, and the host's
+/// Wi-Fi, which has a clone of the same, asks, as its scans take the radio away from them.
+#[derive(Clone, Default)]
+pub struct Files(Arc<Mutex<Option<Instant>>>);
 
-/// Whether a file goes over the guest's direct link at `now`. The Wi-Fi of the hosts that have a
-/// station asks.
-#[cfg(any(target_os = "linux", windows, test))]
-pub(crate) fn carries(now: Instant) -> bool {
-    let went = *WENT.lock();
-    let since = went.and_then(|went| now.checked_duration_since(went));
-    since.is_some_and(|since| since < IDLE)
-}
+impl Files {
+    /// One went at `at`.
+    pub(crate) fn went(&self, at: Instant) {
+        *self.0.lock() = Some(at);
+    }
 
-/// One went at `at`, for the tests of a Linux host's station.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn went(at: Instant) {
-    *WENT.lock() = Some(at);
+    /// Whether one goes at `now`.
+    #[cfg(any(target_os = "linux", windows, test))]
+    pub(crate) fn go(&self, now: Instant) -> bool {
+        let went = *self.0.lock();
+        let since = went.and_then(|went| now.checked_duration_since(went));
+        since.is_some_and(|since| since < IDLE)
+    }
 }
 
 /// The microseconds from `start` until `at`.
@@ -306,7 +309,8 @@ impl Awdl {
     /// [`plan_at`] gives. `connect` makes a stream to the service with the
     /// radio each time the guest turns it on, on a thread of its own. `wake` is called, on any thread and under no lock of
     /// this device's, as an event comes where none waits to be taken, or a frame where none does,
-    /// and as there is room again after [`Self::send`] had none.
+    /// and as there is room again after [`Self::send`] had none. The files that go are noted in
+    /// `files`.
     ///
     /// # Errors
     /// The host's, where it starts no thread.
@@ -314,11 +318,13 @@ impl Awdl {
         wake: impl Fn() + Send + Sync + 'static,
         connect: impl Fn() -> io::Result<Link> + Send + Sync + 'static,
         plan: Plan,
+        files: Files,
     ) -> io::Result<Awdl> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 connect: Arc::new(connect),
                 plan,
+                files,
                 power: Power::Off,
                 write: None,
                 stream: 0,
@@ -701,7 +707,7 @@ impl State {
                 Power::On { end, start, flow },
             ) => {
                 if matches!(bytes[..], [0x08 | 0x88, _, _, _, to, ..] if to & 1 == 0) {
-                    data(flow, *start, at);
+                    data(flow, &self.files, *start, at);
                 }
                 let heard = micros(*start, at).saturating_sub(ago.into());
                 end.heard(&bytes, heard, exact, signal);
@@ -758,7 +764,7 @@ impl State {
         if let Power::On { end, start, flow } = &mut self.power {
             let now = now();
             if frame.first().is_some_and(|to| to & 1 == 0) {
-                data(flow, *start, now);
+                data(flow, &self.files, *start, now);
             }
             self.turned_back = end.ethernet(frame, micros(*start, now)).is_err();
             return !self.turned_back;

@@ -17,6 +17,7 @@ use super::bus::{self, Arg, BUS, Head, Message, Value};
 use super::networks::{self, Heard, MODE_STATION};
 use super::objects::{ACCESS_POINT, ACTIVE, DEVICE, Objects, PROFILE, WIRELESS};
 use super::strength::Strength;
+use crate::awdl::Files;
 
 /// NetworkManager's name, and its main interface's.
 pub(super) const MANAGER: &str = "org.freedesktop.NetworkManager";
@@ -204,6 +205,7 @@ enum Standing {
 
 pub(super) struct Follower {
     reports: Reports,
+    files: Files,
     /// The user new profiles belong to, by name.
     user: Option<String>,
     /// A trial's connections take no routes, are never made by themselves, are never saved, and
@@ -261,9 +263,15 @@ pub(super) struct Follower {
 }
 
 impl Follower {
-    pub(super) fn new(reports: Reports, user: Option<String>, trial: bool) -> Follower {
+    pub(super) fn new(
+        reports: Reports,
+        files: Files,
+        user: Option<String>,
+        trial: bool,
+    ) -> Follower {
         Follower {
             reports,
+            files,
             user,
             trial,
             bus: None,
@@ -1047,7 +1055,7 @@ impl Follower {
             heard.any(|(_, heard)| heard.network.name == *name)
                 || self.kept_of(name).next().is_some()
         });
-        let goes = crate::awdl::carries(now);
+        let goes = self.files.go(now);
         if !self.scans.due(on, goes, name, heard, now) {
             self.networks();
             return;

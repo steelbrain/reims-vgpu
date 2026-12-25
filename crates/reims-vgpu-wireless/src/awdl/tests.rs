@@ -24,6 +24,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// A guest: its device's host side, and what its kext took from it.
 struct Guest {
     awdl: Awdl,
+    files: Files,
     woken: Arc<AtomicUsize>,
     events: Vec<Vec<u8>>,
 }
@@ -35,8 +36,10 @@ impl Guest {
         let wake = move || {
             count.fetch_add(1, Ordering::Relaxed);
         };
+        let files = Files::default();
         Guest {
-            awdl: Awdl::new(wake, connect, on_44()).unwrap(),
+            awdl: Awdl::new(wake, connect, on_44(), files.clone()).unwrap(),
+            files,
             woken,
             events: Vec::new(),
         }
@@ -301,6 +304,22 @@ fn meet(mut one: Guest, mut two: Guest) {
     one.awdl.request(&power(0, ONE));
     one.events.clear();
     assert_eq!(one.state(), (RWL_AWDL_OFF, ONE));
+}
+
+#[test]
+fn a_file_is_noted_for_the_host_s_wi_fi_of_the_guest_it_goes_from() {
+    let hub = Hub::default();
+    let (mut one, two) = (Guest::on(&hub, 0), Guest::on(&hub, 1));
+    one.awdl.request(&power(1, ONE));
+    assert_eq!(one.state(), (RWL_AWDL_ON, ONE));
+    assert!(one.awdl.send(&packet(TWO, 0)));
+    assert!(!one.files.go(now()), "one packet is no file");
+    for n in 1..32 {
+        assert!(one.awdl.send(&packet(TWO, n)));
+    }
+    assert!(one.files.go(now()));
+    assert!(!one.files.go(now() + IDLE), "it is over");
+    assert!(!two.files.go(now()), "another guest's");
 }
 
 #[test]

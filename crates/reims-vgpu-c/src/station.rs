@@ -162,13 +162,16 @@ unsafe fn create(config: *const RvgStationConfig, station: *mut *mut RvgStation)
 /// The host's own radio.
 #[cfg(target_os = "linux")]
 fn host_radio(reports: Reports) -> std::io::Result<Box<dyn Radio>> {
-    reims_vgpu_wireless::station::network_manager::NetworkManager::start(reports)
+    reims_vgpu_wireless::station::network_manager::NetworkManager::start(
+        reports,
+        crate::awdl::files(),
+    )
 }
 
 /// The host's own radio.
 #[cfg(windows)]
 fn host_radio(reports: Reports) -> std::io::Result<Box<dyn Radio>> {
-    reims_vgpu_wireless::station::native_wifi::NativeWifi::start(reports)
+    reims_vgpu_wireless::station::native_wifi::NativeWifi::start(reports, crate::awdl::files())
 }
 
 /// No radio of the host's is built for here, and `create` has refused it.
