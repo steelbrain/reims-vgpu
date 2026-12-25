@@ -15,6 +15,15 @@
 # what it writes names its OUT_DIR, as SDL3's library does. Without kache the build is cargo's own:
 # nothing in the repository needs kache, and it is never Cargo's configured wrapper
 # (docs/development.md, "Building through kache").
+# A job that metal2vulkan was carried to (`potluck dispatch --carry CHECKOUT@COMMIT`) has the commit put
+# into cargo's databases, where cargo finds one that is not on the public repository yet.
+if [ -n "${POTLUCK_MIRROR_metal2vulkan:-}" ]; then
+  for db in "${CARGO_HOME:-$HOME/.cargo}"/git/db/metal2vulkan-*; do
+    [ ! -d "$db" ] || git -C "$db" fetch -q "$POTLUCK_MIRROR_metal2vulkan" \
+      "+$(sed -n 's/^metal2vulkan = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml):refs/carried/metal2vulkan" || true
+  done
+  unset db
+fi
 # A shell that sourced an earlier version keeps no incremental switch of its own.
 unset CARGO_INCREMENTAL KACHE_ADAPTIVE_INCREMENTAL
 if command -v kache > /dev/null 2>&1; then

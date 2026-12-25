@@ -333,6 +333,14 @@ def driver(repo):
     return ["--carry", named, "--env", f"MAC_DRIVER={name}@{commit}"]
 
 
+def runtime(main, tip):
+    """What carries metal2vulkan at the commit TIP pins, from its checkout beside MAIN: a job then builds on a
+    commit that is not public yet (dev-env.sh). published() still holds the push until it is."""
+    beside, rev = Path(main).parent / "metal2vulkan", pin(main, tip)
+    here = beside.is_dir() and git("cat-file", "-e", f"{rev}^{{commit}}", cwd=beside, check=False).returncode == 0
+    return [f"{beside}@{rev}"] if here else []
+
+
 def archive_line(leg, repo, cards=()):
     """(the call of test-archive.sh for LEG, the kinds that no machine is named for). It is given every machine
     of a kind, but where CARDS (--card) names one, that with room now first."""
@@ -367,6 +375,7 @@ class Landing:
     def __init__(self, repo, out, options, base):
         self.repo, self.out, self.options, self.base = repo, out, options, base
         self.tree = out / "tree"
+        self.runtime = []
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.live = set()
@@ -383,7 +392,8 @@ class Landing:
         key = (f"land-{tip[:12]}-{name}-{number}-{hashlib.sha256(' '.join([*words, text]).encode()).hexdigest()[:8]}"
                f"{again}")
         (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
-        carry = (driver(self.repo) if "mac-tests.sh build" in text else [])
+        carry = (driver(self.repo) if "mac-tests.sh build" in text else []) + [
+            x for named in self.runtime for x in ("--carry", named)]
         line = dispatch_line(leg, step, words) + [*extra, *carry] + ["--key", key, "--label", f"land={name}",
                                                                 "--", "bash", "-lc", text]
         answer = log.with_suffix(".dispatch")
@@ -463,7 +473,8 @@ class Landing:
         for kind in missing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
-        code, log = self.here(name, ["env", "PRIORITY=5", f"OUT={logs}", f"LANE=land-{name}", *line])
+        code, log = self.here(name, ["env", "PRIORITY=5", f"OUT={logs}", f"LANE=land-{name}",
+                                     *(f"CARRY={named}" for named in self.runtime), *line])
         if code == 0:  # each card's is held for a run again of what failed
             for workspace in re.findall(r"^     done with it: potluck release (\S+)$", log.read_text(errors="replace"), re.M):
                 subprocess.run(["potluck", "release", workspace], capture_output=True, stdin=subprocess.DEVNULL)
@@ -811,7 +822,9 @@ def main():
         stop(f"the change asks for a guest's boot ({'; '.join(plan.boots)}): --boot CMD, or --no-boot WHY")
     if o.no_boot:
         say(f"no boot: {o.no_boot}")
-    if o.push:
+    if plan.pin:
+        landing.runtime = runtime(main_checkout, landing.head())
+    elif o.push:
         published(tree, plan)
     only = None
     # A stop of the script ends its jobs too, and first, as the legs' threads wait for them.
@@ -831,6 +844,8 @@ def main():
                 if not o.push:
                     say(f"every leg is green at {landing.head()}; --push lands it")
                     return 0
+                if plan.pin:
+                    published(tree, plan)
                 if push(main_checkout, tree, url):
                     break
                 now = remote_heads(url)["development"]
@@ -849,7 +864,7 @@ def main():
         landing.cancel()
         say("stopped, its jobs cancelled")
         return 1
-    if not plan.windows:
+    if not plan.windows or any("windows-tests.sh" in command for command in o.boot):
         remove(main_checkout, out)
         return 0
     say("the Windows host's tests")

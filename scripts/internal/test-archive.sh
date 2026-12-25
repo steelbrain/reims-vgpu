@@ -27,7 +27,8 @@
 #
 # Environment: PRIORITY (the jobs' potluck priority, default 3), LANE (their `lane` label, default
 # test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 12 and 8), OUT (where the
-# jobs' logs go, default target/test-archive). A card's workspace stays held for an hour, with the
+# jobs' logs go, default target/test-archive), CARRY (CHECKOUT@COMMIT, a metal2vulkan not public yet,
+# which the build takes: dev-env.sh). A card's workspace stays held for an hour, with the
 # archive in it, for a run again of what failed; the script prints the command.
 #
 # In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARD/CARDS [NEXTEST-ARGS...]`,
@@ -199,7 +200,7 @@ job() {
 }
 
 start=$(date +%s)
-job build "$build_on" --timeout 30m --ram "${BUILD_RAM:-12}" --cpu 16 -- \
+job build "$build_on" --timeout 30m --ram "${BUILD_RAM:-12}" --cpu 16 ${CARRY:+--carry "$CARRY"} -- \
   bash -lc "exec $script --job build '$dir'"
 rc=$?
 grep '^test-archive: ' "$out/build.log"
