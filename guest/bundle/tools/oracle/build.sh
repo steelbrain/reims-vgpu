@@ -61,6 +61,8 @@ cp "$here/oracle_failways.sh" "$out/"
 xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework Metal \
 	-framework IOSurface -framework Foundation "$here/oracle_twinwrites.m" -o "$out/oracle_twinwrites"
 cp "$here/oracle_twinwrites.sh" "$out/"
+xcrun clang -arch "$arch" -mmacosx-version-min=12.0 -fobjc-arc -Wall -framework Metal \
+	-framework IOSurface -framework Foundation "$here/oracle_suite.m" -o "$out/oracle_suite"
 xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework Metal \
 	-framework IOSurface -framework CoreVideo -framework Foundation "$here/oracle_surfresolve.m" \
 	-o "$out/oracle_surfresolve"
