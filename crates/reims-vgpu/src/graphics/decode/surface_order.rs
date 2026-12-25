@@ -2464,6 +2464,80 @@ mod tests {
         );
     }
 
+    /// The waits of a buffer whose first ops came before it, in a piece already recorded, go to the
+    /// GPU ahead of them: in a command buffer of their own, committed right before the piece's, the
+    /// two one buffer to the guest
+    #[test]
+    fn a_buffer_s_waits_go_ahead_of_its_pieces() {
+        use super::super::early::EarlyBuffers;
+        use reims_vgpu_graphics::ops::{
+            RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END, RGFX_OP_PIECES_BEFORE,
+            RgfxOpPiecesBefore, RgfxRenderPassDesc,
+        };
+        use reims_vgpu_graphics::wire::{RGFX_EVT_CB_COMPLETE, RgfxCommandBufferPiece};
+        let op = |tag, body: &[u8]| {
+            let len = (8 + body.len()) as u32;
+            let header = RgfxOpHeader { tag, flags: 0, len };
+            [header.as_bytes(), body].concat()
+        };
+        let mut r = rig();
+        let posted = posting(&mut r);
+        let (outcome, _) = r.commit(A, 5, &ops(Some(&[]), &[]));
+        assert_eq!(outcome, Ok(()));
+
+        let pass = op(
+            RGFX_OP_ENCODER_BEGIN_RENDER,
+            RgfxRenderPassDesc::default().as_bytes(),
+        );
+        let early = EarlyBuffers::default();
+        let piece = RgfxCommandBufferPiece {
+            cb_obj_id: cb(B, 2),
+            op_bytes: pass.len() as u32,
+            ..RgfxCommandBufferPiece::default()
+        };
+        let taken = early.take(&sender(&r, B), B, &piece, pass.clone(), false);
+        taken.expect("recorded").0.record();
+
+        let before = RgfxOpPiecesBefore {
+            op_bytes: pass.len() as u64,
+        };
+        let rest = [
+            op(RGFX_OP_PIECES_BEFORE, before.as_bytes()),
+            op(RGFX_OP_ENCODER_END, &[]),
+        ]
+        .concat();
+        let whole = message(B, 2, &ops(Some(&[(A, 5)]), &rest));
+        let (whole, its) = early.commit(B, whole);
+        r.dec.set_context(Some(context(B)));
+        let mark = r.p.call_log().mark();
+        let begun = r.dec.begin_taken(&r.device, &whole, Some(B), false);
+        let mut begun = begun.unwrap().unwrap();
+        begun.pieces(its.expect("its pieces"));
+        let done = r.dec.finish_command_buffer(&r.device, &whole, begun);
+        assert_eq!(done.unwrap(), Ok(()));
+        r.dec.end_message();
+
+        let calls = r.p.call_log().since(mark);
+        let on = |sel: &str| {
+            let mut of = calls.iter().filter(|c| c.sel == sel);
+            let call = of.next().unwrap_or_else(|| panic!("no {sel}: {calls:?}"));
+            assert!(of.next().is_none(), "two of {sel}: {calls:?}");
+            (call.seq, call.obj)
+        };
+        let ((_, waits), (first, part), (last, piece)) = (on(WAIT), on("commitPart"), on("commit"));
+        assert_eq!(waits, part, "the wait is in the part");
+        assert_ne!(part, piece);
+        assert!(first < last, "the part went after the piece's");
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(
+            of(&posted, &[cb(B, 2)])
+                .iter()
+                .filter(|(ty, _)| *ty == RGFX_EVT_CB_COMPLETE)
+                .count(),
+            1
+        );
+    }
+
     /// A decoder for a message of `queue`'s, as the host makes one for each.
     fn sender(r: &Rig, queue: u64) -> GraphicsDecoder<FakePlatform> {
         (r.dec.decoders()).sender(Some(context(queue)), r.dec.sinks.clone())

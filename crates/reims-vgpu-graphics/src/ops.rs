@@ -172,6 +172,15 @@ pub const RGFX_OP_GUEST_TIMES: u16 = 0x000e;
 /// names: the bundle gives a chunk back to its pool only once the buffer that used it has
 /// completed. Before its first encoder, once.
 pub const RGFX_OP_UPLOADS_WRITTEN: u16 = 0x000f;
+/// Op `PIECES_BEFORE` ([`RgfxOpPiecesBefore`]), where the guest took
+/// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`](crate::wire::RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES):
+/// the command buffer's first ops went in its
+/// [`RGFX_CMD_COMMAND_BUFFER_PIECE`](crate::wire::RGFX_CMD_COMMAND_BUFFER_PIECE)s, on the same ring
+/// before its message, and its message's other ops follow them, inside the encoder the pieces left
+/// open where they did. Among the message's ops before its first encoder's, once; a message
+/// without it is a buffer of no pieces. A count that is not what the host took of the buffer's
+/// pieces fails the buffer.
+pub const RGFX_OP_PIECES_BEFORE: u16 = 0x0010;
 
 /// [`RgfxOpSurfaceUse::flags`]: the command buffer may write the surface.
 pub const RGFX_SURFACE_USE_WRITES: u32 = 1 << 0;
@@ -183,6 +192,16 @@ pub const RGFX_SURFACE_USE_WRITES: u32 = 1 << 0;
 /// copied into the pages: a fill would lose that buffer's writes. Set only by a guest that took
 /// [`RGFX_FEATURE_SURFACE_REFILL`](crate::wire::RGFX_FEATURE_SURFACE_REFILL).
 pub const RGFX_SURFACE_USE_REFILL: u32 = 1 << 1;
+
+/// The body of [`RGFX_OP_PIECES_BEFORE`].
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxOpPiecesBefore {
+    /// The bytes of ops the buffer's pieces hold, 1 or more.
+    pub op_bytes: u64,
+}
 
 /// The body of [`RGFX_OP_SURFACE_USE`].
 #[repr(C)]

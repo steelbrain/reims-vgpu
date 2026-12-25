@@ -6065,8 +6065,8 @@ mod tests {
     /// no-copy buffers of a page over a file's pages, each made with an import of its own, lie on one
     /// merged import once they lived a while and command buffers completed with nothing in flight.
     /// Each keeps its address and its bytes: the GPU reads and writes the pages the CPU does there,
-    /// and each deallocator runs once its own buffer went. Elsewhere, unchecked, and the test says
-    /// so.
+    /// for a command buffer recorded before the merge and committed after it too, and each
+    /// deallocator runs once its own buffer went. Elsewhere, unchecked, and the test says so.
     #[cfg(target_os = "linux")]
     #[test]
     fn imports_merged_into_one_keep_addresses_and_bytes_on_vulkan() {
@@ -6117,8 +6117,8 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let of = |length| (device.new_buffer_of_length(length, 0)).expect("a buffer");
         let (out, source) = (of(BUFFERS * page), of(page));
-        // Copies `size` bytes each, one command buffer, waited for.
-        let copies = |ranges: &[(&RtObj<RtBuffer>, u64, &RtObj<RtBuffer>, u64)], size: u64| {
+        // One command buffer that copies `size` bytes each, not committed.
+        let recorded = |ranges: &[(&RtObj<RtBuffer>, u64, &RtObj<RtBuffer>, u64)], size: u64| {
             let commands = queue.command_buffer().expect("a command buffer");
             let encoder = commands.blit_encoder().expect("a blit encoder");
             for &(from, source_offset, to, destination_offset) in ranges {
@@ -6138,6 +6138,11 @@ mod tests {
                 encoder.encode(BlitCmd::EndEncoding),
                 crate::core::platform::Encoded::RECORDED
             );
+            commands
+        };
+        // The same, committed and waited for.
+        let copies = |ranges: &[(&RtObj<RtBuffer>, u64, &RtObj<RtBuffer>, u64)], size: u64| {
+            let commands = recorded(ranges, size);
             assert_eq!(commands.commit(), Ok(()));
             commands.wait_until_completed();
         };
@@ -6162,6 +6167,14 @@ mod tests {
         device.known_blocks().merges().all_settled();
         read_all(&buffers);
         (0..BUFFERS).for_each(|i| shows(i, byte(i)));
+        // One recorded before the merge and committed after it, as a guest's long command buffer is
+        // recorded while the guest encodes it: it holds up no merge, and reads and writes the pages.
+        let kept = of(page);
+        let member = |i: usize| buffers[i].as_ref().expect("made");
+        let early = recorded(
+            &[(member(7), 0, &kept, 0), (&source, 0, member(8), 0)],
+            page,
+        );
         // Each command buffer completes with nothing else in flight.
         let merged = waits_for(|| {
             read_all(&buffers);
@@ -6186,12 +6199,23 @@ mod tests {
         unsafe { at(3).as_ptr::<u8>().write_bytes(0xaa, page.to_usize()) };
         // SAFETY: the Shared buffer's bytes, mapped while it lives.
         unsafe { (source.contents().as_ptr::<u8>()).write_bytes(0xbb, page.to_usize()) };
+        // SAFETY: the test's own pages, which no work of the GPU's uses now.
+        unsafe { at(7).as_ptr::<u8>().write_bytes(0xcc, page.to_usize()) };
+        assert_eq!(early.commit(), Ok(()));
+        early.wait_until_completed();
+        let seen = read(kept.contents(), page.to_usize());
+        assert_eq!(
+            seen,
+            vec![0xcc; page.to_usize()],
+            "recorded before the merge"
+        );
         copies(&[(&source, 0, buffers[5].as_ref().expect("made"), 0)], page);
         read_all(&buffers);
         for i in 0..BUFFERS {
             let byte = match i {
                 3 => 0xaa,
-                5 => 0xbb,
+                5 | 8 => 0xbb,
+                7 => 0xcc,
                 _ => byte(i),
             };
             shows(i, byte);

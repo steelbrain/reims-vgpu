@@ -332,6 +332,10 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
         ],
         Leaves::Elsewhere("the queue's counts: a save waits for each buffer's completion"),
     ),
+    (
+        &["COMMAND_BUFFER_PIECE"],
+        Leaves::Elsewhere("the host's: a save writes the ops of each buffer not yet committed"),
+    ),
 ];
 
 /// The wire's commands by their names after `RGFX_CMD_`, from its source.

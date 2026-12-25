@@ -32,6 +32,9 @@
 //!   So each buffer placed before the change names the texture in place, and each placed from it on
 //!   the texture's own copy. A buffer that finds itself out of order leaves the ask for a later
 //!   one.
+//!   What was recorded of a buffer's pieces before its begin ([`super::early`]) names what stood
+//!   then: where a texture was changed since, by a buffer before it or by itself, the recording is
+//!   let go of, and its walk records those ops again ([`Places::changes`]).
 //! - **The contents.** The buffer that changes a texture copies its bytes into the new one at its
 //!   head, before anything of its own ([`GraphicsDecoder::seed_own_copies`]). It is committed after
 //!   every buffer of its process placed before it, each of which may still write the bytes, and
@@ -185,6 +188,8 @@ pub(crate) struct Places {
     asked: Mutex<Vec<u64>>,
     /// What the begins decided.
     decided: Mutex<Decided>,
+    /// How many textures were changed, raised under `decided`'s lock.
+    changes: AtomicU64,
 }
 
 /// What a process's command buffers decided at their begins.
@@ -244,6 +249,12 @@ impl Places {
         }
     }
 
+    /// How many of the process's textures were changed. One that reads it before it takes a view of
+    /// the table misses no change its view lacks.
+    pub(super) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
     /// A walk found the texture `obj_id` drawn into: a command buffer begun after it changes it.
     fn ask(&self, obj_id: u64) {
         self.asked.lock().push(obj_id);
@@ -294,6 +305,11 @@ impl<P: Platform> Default for Seeds<P> {
 }
 
 impl<P: Platform> Seeds<P> {
+    /// Whether the command buffer owes none.
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
     /// The command buffer that holds them, or its first part, is committed.
     pub(super) fn committed(&self) {
         self.0.borrow_mut().clear();
@@ -393,6 +409,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let asked = std::mem::take(&mut *places.asked.lock());
             for id in asked {
                 if let Some((clock, old)) = self.give_own_copy(device, &context, id) {
+                    places.changes.fetch_add(1, Ordering::AcqRel);
                     decided.changed.push((id, clock));
                     replaced.push(old);
                 }
@@ -427,6 +444,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
         }
         decided.decide(place.number);
+        self.own_changes.set(places.changes());
         place.places = None;
         drop(decided);
         drop(replaced);
@@ -1080,6 +1098,83 @@ mod tests {
         let calls = r.p.call_log().since(mark);
         assert!(calls.iter().any(|c| c.sel.contains("toBuffer:")));
         assert_eq!(r.dec.context_state(1).unwrap().gone_len(), 0);
+    }
+
+    /// A buffer whose pass into the target came ahead of its commit ([`super::super::early`]) draws
+    /// where every buffer from the change on does: a change by itself, as its pieces asked for it,
+    /// or by another queue's buffer placed before it, has its walk record the pass again. One whose
+    /// pieces came after the change keeps what is recorded.
+    #[test]
+    fn a_pass_recorded_before_the_change_is_recorded_again() {
+        use reims_vgpu_graphics::ops::{RGFX_OP_PIECES_BEFORE, RgfxOpPiecesBefore};
+        use reims_vgpu_graphics::wire::RgfxCommandBufferPiece;
+
+        use super::super::early::EarlyBuffers;
+
+        fn carry_out(r: &Rig<FakePlatform>, queue: usize, message: &[u8]) {
+            let mut dec = r.sender();
+            let begun = (dec.begin_taken(&r.device, message, Some(QUEUES[queue]), false))
+                .unwrap()
+                .unwrap();
+            let done = dec.finish_command_buffer(&r.device, message, begun);
+            assert_eq!(done.unwrap(), Ok(()));
+        }
+        /// Records a pass into the target as the piece of the first queue's next buffer, carries
+        /// out a buffer of `between` on the second, and commits the first: the work committed, and
+        /// how many passes were recorded for it.
+        fn pieced(r: &mut Rig<FakePlatform>, between: Option<&[u8]>) -> (Vec<Vec<Work>>, usize) {
+            let mark = r.p.call_log().mark();
+            let ops = pass(TARGET, None);
+            let before = ops.len() as u64;
+            let pieces = RgfxOpPiecesBefore { op_bytes: before };
+            let message = r.next(0, &op(RGFX_OP_PIECES_BEFORE, pieces.as_bytes()));
+            let piece = RgfxCommandBufferPiece {
+                cb_obj_id: QUEUES[0] + 0x100 * r.seqnos[0],
+                op_bytes: ops.len() as u32,
+                ..RgfxCommandBufferPiece::default()
+            };
+            let early = EarlyBuffers::default();
+            let taken = early.take(&r.sender(), QUEUES[0], &piece, ops, false);
+            taken.expect("the piece is recorded").0.record();
+            if let Some(between) = between {
+                let message = r.next(1, between);
+                carry_out(r, 1, &message);
+            }
+            let (message, held) = early.commit(QUEUES[0], message);
+            let mut dec = r.sender();
+            let begun = dec.begin_taken(&r.device, &message, Some(QUEUES[0]), false);
+            let mut begun = begun.unwrap().unwrap();
+            begun.pieces(held.expect("the buffer's pieces"));
+            let done = dec.finish_command_buffer(&r.device, &message, begun);
+            assert_eq!(done.unwrap(), Ok(()));
+            drop(dec);
+            let calls = r.p.call_log().since(mark);
+            let passes = |c: &&Call| c.sel == "renderCommandEncoderWithDescriptor:";
+            (committed(&calls), calls.iter().filter(passes).count())
+        }
+
+        // By itself.
+        let mut r = rig();
+        let in_place = r.id();
+        let (work, passes) = pieced(&mut r, None);
+        let own = r.id();
+        assert_ne!(own, in_place);
+        assert_eq!(work, [[Work::Copy(in_place, own), Work::Pass(own)]]);
+        assert_eq!(passes, 2);
+        // Its next buffer's pieces came after the change.
+        assert_eq!(pieced(&mut r, None), (vec![vec![Work::Pass(own)]], 1));
+
+        // By the buffer of another queue.
+        let mut r = rig();
+        let in_place = r.id();
+        let (work, passes) = pieced(&mut r, Some(&[]));
+        let own = r.id();
+        assert_ne!(own, in_place);
+        assert_eq!(
+            work,
+            [vec![Work::Copy(in_place, own)], vec![Work::Pass(own)]]
+        );
+        assert_eq!(passes, 2);
     }
 
     /// The buffer that changed the target fails in its walk: its stand-in holds the copy of the

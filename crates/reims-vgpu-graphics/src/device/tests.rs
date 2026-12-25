@@ -2306,6 +2306,9 @@ impl Host for QueueTestHost {
     fn features(&self) -> u64 {
         RGFX_FEATURE_SCHEDULED_ASK
     }
+    fn features_ext(&self) -> u32 {
+        RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES
+    }
     fn raise_interrupt(&self, vector: u32) {
         self.vectors.lock().push(vector);
     }
@@ -2313,6 +2316,15 @@ impl Host for QueueTestHost {
         let (ask, _) = RgfxScheduledAsk::read_from_prefix(message).unwrap();
         self.handed.lock().push(ask.header.r#type);
         self.buffers.lock().push(message.to_vec());
+    }
+    fn command_buffer_piece(
+        &self,
+        _completion: &crate::device::CompletionPoster,
+        piece: &RgfxCommandBufferPiece,
+        ops: Vec<u8>,
+    ) {
+        self.handed.lock().push(piece.header.r#type);
+        self.buffers.lock().push(ops);
     }
     fn context_closed(&self, context: u32, answer: crate::device::CompleteAnswer) {
         self.closed.lock().push(context);
@@ -2904,6 +2916,69 @@ fn hands_no_destroy_after_the_close(
         !log[closed..].contains(&(RGFX_CMD_OBJECT_DESTROY, QUEUE)),
         "a destroy handed after the close: {log:?}"
     );
+}
+
+/// A `COMMAND_BUFFER_PIECE` hands the host the ops in the block it names, in its place among the
+/// queue's command buffers, and one that abandons its buffer none, reading no block. One that
+/// names no whole ops, or no block its process holds, is refused, and so is every piece of a guest
+/// that did not take `COMMAND_BUFFER_PIECES`; the ring goes on each time, and nothing is posted.
+#[test]
+fn a_command_buffer_s_pieces_are_taken_from_their_blocks() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    const BLOCK: u64 = QUEUE_COMPLETE + 0x10_0000;
+    const OTHER: u64 = BLOCK + 0x10_0000;
+    let piece = |region_offset, op_bytes, flags| {
+        let size = size_of::<RgfxCommandBufferPiece>();
+        RgfxCommandBufferPiece {
+            header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER_PIECE, size, 0),
+            cb_obj_id: 100,
+            region_offset,
+            before: 0,
+            op_bytes,
+            flags,
+        }
+        .as_bytes()
+        .to_vec()
+    };
+    for took in [true, false] {
+        let seen = QueueTestSeen::new();
+        let mut rig = Rig::with_host(seen.host());
+        if took {
+            (rig.device).mmio_write(
+                RGFX_REG_DRIVER_FEATURES_EXT.into(),
+                RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES,
+            );
+        }
+        rig.start();
+        let seqno = send_queue_create(&mut rig, QUEUE);
+        assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+        rig.send(block_message(RGFX_CMD_BLOCK_GRANT, 5, BLOCK, 0x1_0000));
+        rig.send(block_message(RGFX_CMD_BLOCK_GRANT, 6, OTHER, 0x1_0000));
+        let ops: Vec<u8> = (0..32).collect();
+        rig.region().write(BLOCK + 64, &ops);
+        rig.region().write(OTHER, &ops);
+        let mut at = publish_queue_message(&rig, 0, 1, piece(BLOCK + 64, 32, 0));
+        for (n, refused) in [(BLOCK + 60, 32), (BLOCK, 0), (BLOCK, 12), (OTHER, 32)]
+            .into_iter()
+            .enumerate()
+        {
+            at = publish_queue_message(&rig, at, 2 + n as u64, piece(refused.0, refused.1, 0));
+        }
+        at = publish_queue_message(&rig, at, 6, command_buffer(QUEUE, 100, 6));
+        publish_queue_message(&rig, at, 7, piece(0, 0, RGFX_PIECE_ABANDONED));
+        let events = queue_events(&rig, 1);
+        assert_eq!((events[0].1, events[0].2), (6, 100));
+        wait_queue_idle(&rig);
+        let handed = seen.handed.lock().clone();
+        let (piece, buffer) = (RGFX_CMD_COMMAND_BUFFER_PIECE, RGFX_CMD_COMMAND_BUFFER);
+        if took {
+            assert_eq!(handed, [RGFX_CMD_QUEUE_CREATE, piece, buffer, piece]);
+            assert_eq!(seen.buffers.lock()[0], ops);
+            assert_eq!(seen.buffers.lock()[2], Vec::<u8>::new());
+        } else {
+            assert_eq!(handed, [RGFX_CMD_QUEUE_CREATE, buffer]);
+        }
+    }
 }
 
 /// A `COMMAND_BUFFER_IN_REGION` hands the host the whole `COMMAND_BUFFER` message in the block it

@@ -88,7 +88,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_EVT_COMPLETE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
-    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
+    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES,
+    RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES, RGFX_FEATURE_EXT_DISPLAY_RATE,
     RGFX_FEATURE_EXT_MANAGED_OWN_COPY, RGFX_FEATURE_EXT_MANAGED_PLACE,
     RGFX_FEATURE_EXT_PIPELINE_AWAIT, RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED,
     RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
@@ -107,18 +108,18 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_SURFACE_DEFERRED, RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER,
     RGFX_FEATURE_SURFACE_PAGES, RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
-    RGFX_FEATURE_VT_MESSAGES, RGFX_RESOURCE_ID_SMALL_CHUNK, RGFX_RESOURCE_ID_SMALL_CHUNKS,
-    RGFX_SCANOUTS_SPAN, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK,
-    RGFX_STATUS_REFUSED, RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET,
-    RGFX_VIDEO_CAPS_OUTPUT_CACHED, RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264,
-    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE,
-    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
-    RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
-    RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease, RgfxBufferOverPages,
-    RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry, RgfxComplete,
-    RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun,
-    RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxScheduledAsk,
-    RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
+    RGFX_FEATURE_VT_MESSAGES, RGFX_PIECE_ABANDONED, RGFX_RESOURCE_ID_SMALL_CHUNK,
+    RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SCANOUTS_SPAN, RGFX_STATUS_INVALID_ARGUMENT,
+    RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_VIDEO_CAPS_CODECS,
+    RGFX_VIDEO_CAPS_OFFSET, RGFX_VIDEO_CAPS_OUTPUT_CACHED, RGFX_VIDEO_CAPS_VERSION,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
+    RGFX_VIDEO_ENCODE, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
+    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
+    RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease,
+    RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry,
+    RgfxCommandBufferPiece, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup,
+    RgfxMsgHeader, RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
+    RgfxScheduledAsk, RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
     RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_graphics::{
@@ -165,6 +166,7 @@ pub(crate) use crate::graphics::compile::{
 };
 use crate::graphics::completion::{cb_failed, cb_out_of_memory};
 use crate::graphics::decode::answers::Answer;
+use crate::graphics::decode::early::EarlyBuffers;
 use crate::graphics::decode::prepass::{Ahead, Prepass, WalkEnd};
 use crate::graphics::decode::shares::ListenSink;
 use crate::graphics::decode::surface_pages::PagesOf;
@@ -1310,6 +1312,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 device: gpu_device,
                 presents,
                 queue_sinks: RwLock::default(),
+                early: EarlyBuffers::default(),
                 presented,
                 colors: (0..count).map(|_| Mutex::default()).collect(),
                 pool,
@@ -1348,6 +1351,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_EXT_TEXTURE_CREATOR
                 | RGFX_FEATURE_EXT_RESUMED
                 | RGFX_FEATURE_EXT_PIPELINE_AWAIT
+                | RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES
                 | managed_features(unified_memory)
                 // A device of one memory may make an image in place over the guest's
                 // pages it imports by copying the bytes out and back, so it offers the hold that
@@ -2040,6 +2044,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             )
         })?;
         control.icb_worker.flush();
+        // No command buffer still encoded is left recorded: its pieces' ops are walked at its commit.
+        control.early.end_recordings();
         let decoder = control.decoder();
         decoder.flush_workers();
         // Before the flush too, which waits for the work that may write a cache with no bound.
@@ -2287,6 +2293,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         staging: staging.lock().clone(),
                     })
                     .collect(),
+                early: control.early.saved(),
                 live_values,
             };
             let export_time = control.pool.now().saturating_duration_since(started);
@@ -2870,6 +2877,9 @@ struct GraphicsControl<P: ApiPlatform> {
     /// made for ([`Self::queue_sinks`]). An entry goes with its queue's destroy, its context's
     /// close or the device's reset.
     queue_sinks: RwLock<HashMap<u64, (CompletionPoster, Sinks)>>,
+    /// The command buffers whose first ops came and which are not committed yet (`decode::early`).
+    /// A buffer goes with its queue's destroy, its context's close and a reset too.
+    early: EarlyBuffers<P>,
     /// Each display colour's `DISPLAY_COLOR` parts staged since the display's last present, which
     /// its next one takes (`color`): on the display's presents' lane, in ring order with them.
     /// Display `i`'s at index `i`.
@@ -4166,6 +4176,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             self.queue_sinks
                 .write()
                 .retain(|&queue, _| decode::context_of(queue) != context);
+            // The command buffers its processes were still encoding, before its blocks go: what is
+            // recorded of them names some.
+            self.early.close(context);
             // Its blocks of the Shared pool go back to it once its command buffers have finished,
             // before the kext hears of the close's end.
             let gone = (self.shared_pool.as_ref())
@@ -4437,6 +4450,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 self.private_blocks.reset();
                 self.presents.reset();
                 self.queue_sinks.write().clear();
+                self.early.end(|_| true);
                 for color in &self.colors {
                     color.lock().reset();
                 }
@@ -5092,6 +5106,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         };
         self.decoder()
             .restore_shares(&snap.shares, &events, &listen);
+        self.early.restore(&snap.early);
         Ok(())
     }
 
@@ -5390,6 +5405,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     if poster.queue_obj_id() == Some(obj_id) {
                         self.presents.queue_gone(obj_id);
                         self.queue_sinks.write().remove(&obj_id);
+                        self.early.end(|queue| queue == obj_id);
                     }
                 }
                 // An ICB_WRITE's records and an ICB_SLOTS's slots run on the control ring, ahead
@@ -5661,6 +5677,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             if poster.stale() {
                 return;
             }
+            // Its first ops, where they came before it.
+            let (message, early) = match poster.queue_obj_id() {
+                Some(queue) => self.early.commit(queue, message),
+                None => (message, None),
+            };
             let sinks = self.queue_sinks(poster);
             let mut decoder = (self.decoders).sender(Some(sender_context(poster, &message)), sinks);
             // Alone on its ring as it is taken: nothing behind it waits for the service thread.
@@ -5686,7 +5707,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let mut begun =
                 refusing(|| decoder.begin_taken(&self.device, &message, queue, to_lane));
             let read = match &mut begun {
-                Ok(Ok(b)) => b.take_read(),
+                Ok(Ok(b)) => {
+                    if let Some(early) = early {
+                        b.pieces(early);
+                    }
+                    b.take_read()
+                }
                 _ => None,
             };
             let (ahead, waits) = read.unwrap_or_default();
@@ -5822,6 +5848,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let begun_whole = matches!(&begun, Ok(Ok(_)));
         let here = match &begun {
             Ok(Ok(_)) if !walk.made || !walk.awaited.is_empty() => false,
+            Ok(Ok(b)) if !b.pieces_idle() => false,
             Ok(Ok(b)) if b.ordered() => decoder.turn_is_next(),
             Ok(Ok(_)) => {
                 (message.len() <= self.inline_walk_max.load(Ordering::Relaxed) || walk.alone)
@@ -6014,6 +6041,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }) {
             return Err(Count::AskCompile);
         }
+        // One whose first ops came before it, and are not all with its recording, is answered as it
+        // is begun: what its begin waits for is in them, and nothing here has read them.
+        if let Some(queue) = poster.queue_obj_id()
+            && !(messages.iter()).all(|message| self.early.recorded_whole(queue, message))
+        {
+            return Err(Count::AskPlain);
+        }
         let context = sender_context(poster, asker);
         if (self.pages_buffers).try_any(std::iter::once(pages_context(context))) != Some(false) {
             return Err(Count::AskSurface);
@@ -6034,6 +6068,50 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             }
             false => (self.decoders).answer_at_doorbell(context, messages, post, want),
         }
+    }
+
+    /// [`Host::command_buffer_piece`]: takes `ops`, those of `piece`, of a command buffer the
+    /// process of the queue `poster` posts onto still encodes, on the queue's service thread, and
+    /// has the queue's lane record them where they may be (`decode::early`); or lets go of the
+    /// buffer, where the piece says it is abandoned.
+    fn command_buffer_piece(
+        &self,
+        poster: &CompletionPoster,
+        piece: &RgfxCommandBufferPiece,
+        ops: Vec<u8>,
+    ) {
+        let Some(queue) = poster.queue_obj_id() else {
+            return;
+        };
+        entry::run(|| {
+            // As a command buffer's ([`Self::begin_command_buffer`]): held to the end of its walk.
+            let carried = Carried {
+                _gate: self.reset_gate.read_arc(),
+                _walk: (self.walks).begin(queue, piece.header.seqno),
+            };
+            if poster.stale() {
+                return;
+            }
+            if piece.flags & RGFX_PIECE_ABANDONED != 0 {
+                self.early.abandon(queue, piece.cb_obj_id);
+                return;
+            }
+            // Asked before the piece's view of the tables is taken: a pipeline stored between the
+            // two is in it.
+            let compiles = self.pending.named_in(&ops);
+            let context = decode::context_of(queue);
+            let decoder = (self.decoders).sender(Some(context), self.queue_sinks(poster));
+            let taken = (self.early).take(&decoder, queue, piece, ops, compiles);
+            if let Some((early, lane)) = taken {
+                lane.run(Box::new(move || {
+                    entry::run(|| {
+                        early.record();
+                        drop(early);
+                        drop(carried);
+                    });
+                }));
+            }
+        });
     }
 
     /// [`Host::scheduled_ask`]: a thread of the process of the queue `poster` posts onto waits for
@@ -7289,6 +7367,18 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn place_command_buffer(&self, completion: &CompletionPoster, message: &[u8]) -> bool {
         stepped(|| self.control.place_command_buffer(completion, message))
+    }
+
+    fn command_buffer_piece(
+        &self,
+        completion: &CompletionPoster,
+        piece: &RgfxCommandBufferPiece,
+        ops: Vec<u8>,
+    ) {
+        stepped(|| {
+            (self.control).wait_for_pages_buffers(completion, piece.as_bytes());
+            (self.control).command_buffer_piece(completion, piece, ops);
+        });
     }
 
     fn scheduled_ask(&self, completion: &CompletionPoster, message: &[u8]) {

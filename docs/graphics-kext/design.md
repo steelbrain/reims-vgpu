@@ -2439,6 +2439,9 @@ only where no negotiation can carry it.
   below.
 - Bit 76, `MANAGED_OWN_COPY`: "Managed storage", below. The kexts take it where
   they take `MANAGED_PLACE`, whose feature bit tells the bundle of both.
+- Bit 77, `COMMAND_BUFFER_PIECES`: "A command buffer in pieces", below. The
+  kexts pass it to the bundle as their feature bit 1 << 30
+  `CommandBufferPieces`.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed
@@ -6133,9 +6136,71 @@ back at each completion beyond a few kept cost a later buffer a block
 allocation, a mapping into the process and a grant and release on the control
 ring. Measured on an RTX 5080 host, an out-of-line buffer costs what an inline
 one does, about 2.1 to 2.5 us a dispatch, up to 2000 in flight either way.
-Encoders do not stream as they end yet (Decided 3): that needs a command buffer
-in several messages, which the wire does not have. The whole buffer goes at its commit. Metal sets no maximum size, so
-nothing is refused for size.
+Metal sets no maximum size, so nothing is refused for size.
+
+**A command buffer in pieces.** Where the guest took `COMMAND_BUFFER_PIECES`,
+the first ops of a buffer its process still encodes go to the host before its
+commit, in `COMMAND_BUFFER_PIECE` messages on its queue's submission ring
+(0x304: the buffer's `ObjId`, the block and the length of the piece's ops, and
+how many bytes of ops the pieces before it held). Its `COMMAND_BUFFER` then
+carries the ops after them, and a `PIECES_BEFORE` op ahead of its first
+encoder's with the bytes of ops its pieces held. The host records a piece as it
+comes, so at the commit only the last ops are left to walk, and the GPU gets the
+buffer that much sooner: at ultra settings an OpenGL game's one long render pass
+took 0.55 ms to walk after its commit, on an RTX 2080 host (measured).
+- To the guest the buffer is the one its message would have been had it held
+  every op. A piece is answered nothing, takes no place in its queue's order,
+  commits nothing and waits for nothing. The buffer's turn, its waits, the
+  fills of the device caches it uses and its answers are its
+  `COMMAND_BUFFER`'s. A fault of a piece's ops shows at the buffer's commit.
+- A buffer whose pieces were all handed to its recording may get its place and
+  its `CB_SUBMITTED` ahead of its begin, at its doorbell or as its queue's
+  thread takes it, as one of no pieces may: a recorded piece holds nothing a
+  begin waits for. One with a piece that was kept gets both at its begin. Where
+  a piece faulted, the guest gets the `CB_SUBMITTED` and then the buffer's
+  failure, as for any fault of a walk.
+- The host records on, on the queue's lane, while a piece holds render encoders
+  and their ops alone. The first that holds anything else, an indirect command
+  buffer's commands, or the name of a pipeline still compiling, ends the
+  recording: its ops and those after it are kept, and walked at the commit. A
+  queue records one buffer at a time, and keeps the pieces of any other.
+- What a piece's ops name is what its context's table held as the piece was
+  taken, after every ring-0 message published before it, as for a command
+  buffer ("What a walk sees").
+- The host copies a piece out of its block as it takes it. The process keeps the
+  block until the buffer completes.
+- A buffer that is never committed is let go of by a last piece,
+  `RGFX_PIECE_ABANDONED`, or with its queue, its process or the device's reset:
+  its encoder is ended and its host command buffer dropped, uncommitted.
+- What a queue keeps is bounded: 8 buffers with pieces and no `COMMAND_BUFFER`
+  yet, and 16 MiB of ops in their pieces. The buffer of a piece past either
+  fails at its commit.
+- A suspend's snapshot holds a buffer still encoded as its pieces' ops; the VM
+  that resumes from it walks them at the buffer's commit.
+- `RGFX_PIECE_MAY_RUN` leaves the host free to start the GPU on the ops so far
+  before the commit. No guest sets it and no host acts on it yet.
+
+How: `decode/early.rs`.
+
+The bundle sends a piece each time a buffer's ops fill 32 KiB, on the thread
+that encodes, and posts the creates it holds first, as a commit does. A buffer
+of fewer ops sends none, and its message is what it is without the bit. One
+buffer a queue sends pieces at a time, at most 8 MiB of them. The buffer's rest
+goes whole at its commit from the first op that is not a render encoder's, or
+is an indirect command buffer's draw, from a parallel pass's sub-encoder, and
+from a piece that would have to wait: the ring full, or no block to be had. The
+pieces of a buffer lie one after another in blocks of its queue's pool. Those
+of a buffer let go of go back once a later buffer of the queue has completed,
+as the host may still have to read them. How: the bundle's `RgfxPieces`.
+
+It sends them only where the app waits for the queue's GPU work, as they bring
+nothing sooner to an app that does not, and cost its thread 0.05 ms a frame of
+3.5 buffers (measured: an OpenGL game at normal settings, a 26.7.2 guest on a
+Radeon 780M host). A wait is a sleep of the thread between a commit's
+return and the making of the queue's next buffer, 0.1 ms or more and longer than
+the thread ran there, that ends within 0.2 ms of the completion of a buffer of
+the queue. The queue's next buffer sends pieces where the waits come to 40 us a
+buffer or more, averaged over about the last 64. How: `RgfxQueueWaits`.
 
 **Command buffers in flight.** A queue holds `maxCommandBufferCount` buffers
 (64 by default) alive and not completed. `-commandBuffer` blocks past that, as

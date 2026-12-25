@@ -178,11 +178,12 @@ use reims_vgpu_graphics::ops::{
     RGFX_OP_COMMIT_ORDER, RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_COMPUTE,
     RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_BEGIN_VIDEO, RGFX_OP_ENCODER_END,
     RGFX_OP_GROUP_BLIT, RGFX_OP_GROUP_COMPUTE, RGFX_OP_GROUP_FRAMING, RGFX_OP_GROUP_RENDER,
-    RGFX_OP_GROUP_VIDEO, RGFX_OP_GUEST_TIMES, RGFX_OP_QUEUE_BARRIER, RGFX_OP_SCHEDULED_WANTED,
-    RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE,
-    RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
-    RGFX_PASS_FLAG_OPENGL_MODE, RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH,
-    RGFX_PASS_FLAG_RT_SIZE, RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
+    RGFX_OP_GROUP_VIDEO, RGFX_OP_GUEST_TIMES, RGFX_OP_PIECES_BEFORE, RGFX_OP_QUEUE_BARRIER,
+    RGFX_OP_SCHEDULED_WANTED, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER,
+    RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT,
+    RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_OPENGL_MODE,
+    RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE,
+    RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
     RGFX_PASS_MAX_SAMPLE_POSITIONS, RGFX_RENDER_PASS_COLOR_OFFSET, RgfxCommandBuffer,
     RgfxComputePassDesc, RgfxOpEvent, RgfxOpHeader, RgfxOpQueueBarrier, RgfxOpSurfaceUse,
     RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassRateMap,
@@ -225,6 +226,7 @@ use super::super::completion::{
 use super::super::{present, rt_now};
 use super::commit_order::Until;
 use super::completions::{CompletionTurn, Completions, Post};
+use super::early::{Early, Recording};
 use super::early_copy::EarlyCopy;
 use super::helpers::{Hand, Slots};
 use super::lane::{Lane, Turn};
@@ -265,7 +267,7 @@ const RENDER_STAGE_FRAGMENT: u64 = 0x2;
 /// go to the guest as the GPU reaches them or once it finishes ([`Signals`]), the events it
 /// waits for, and the decodes of its video encoders, whose sessions' events it waits for too.
 #[derive(Default)]
-struct EventOps {
+pub(super) struct EventOps {
     /// Each (shared event, value) the buffer signals, in stream order.
     signals: Finisher,
     /// Each (event, value) the buffer waits for, in stream order.
@@ -819,7 +821,7 @@ fn leaving(handler: CompletedHandler, in_flight: InFlight) -> CompletedHandler {
 }
 
 /// A command buffer's walk where it may be committed in parts ([`super::split`]).
-struct Splitting {
+pub(super) struct Splitting {
     /// Its context.
     context: u32,
     /// Its queue's count of command buffers made and not completed ([`InFlight`]).
@@ -1024,6 +1026,11 @@ pub(crate) struct Begun<P: Platform> {
     work_names: Arc<WorkNames>,
     /// The copy of its upload chunks committed ahead of its walk ([`super::early_copy`]).
     early_copy: Option<EarlyCopy>,
+    /// Its command buffer holds what its begin put there: fills of device caches, copies into the
+    /// textures it changed ([`super::own_copy`]), or waits for buffers of other queues.
+    filled: bool,
+    /// Its pieces, which came before it ([`super::early`]).
+    early: Option<Arc<Early<P>>>,
 }
 
 /// A command buffer's turn of its completion post, taken by the first of its completion handler
@@ -1094,6 +1101,18 @@ fn ahead_at_decode(take: &Take) -> Option<(u64, u64)> {
 }
 
 impl<P: Platform> Begun<P> {
+    /// Its first ops came before it, in `early`'s pieces ([`super::early`]): its walk goes on from
+    /// what is recorded of them, on one thread.
+    pub(crate) fn pieces(&mut self, early: Arc<Early<P>>) {
+        self.may_deal = false;
+        self.early = Some(early);
+    }
+
+    /// Its walk waits for no walk of its pieces', and has none of theirs to do.
+    pub(crate) fn pieces_idle(&self) -> bool {
+        self.early.as_ref().is_none_or(|early| early.idle())
+    }
+
     /// It holds a video encoder, so it is walked in its turn.
     pub(crate) fn ordered(&self) -> bool {
         self.ordered
@@ -1869,7 +1888,7 @@ fn completed_with(handler: CompletedHandler, ordered: Option<Arc<Held>>) -> Comp
 
 /// The encoder the walk currently holds open, one at a time, between an
 /// `ENCODER_BEGIN_*` and the matching `ENCODER_END`.
-enum OpenEncoder<P: Platform> {
+pub(super) enum OpenEncoder<P: Platform> {
     /// A render encoder, and what its ops' checks read of its pass.
     Render(P::RenderEncoder, render::PassFacts),
     /// A compute encoder, and its slots that hold an object whose create the host refused.
@@ -2622,6 +2641,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             may_deal: take.may_deal(),
             work_names,
             early_copy,
+            filled: !take.uses.is_empty() || waits_for_order || !self.seeds.is_empty(),
+            early: None,
         };
         // A thread of its process that waits for it, or for a buffer behind it on its queue, to be
         // scheduled may ask for its record from now.
@@ -2677,11 +2698,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             may_deal,
             work_names,
             early_copy,
+            filled,
+            early,
             ..
         } = begun;
         // Its walk notes the first pipeline states its encoders set in its names
         // ([`Self::pipeline_set`]).
-        *self.work_names.borrow_mut() = Some(work_names);
+        *self.work_names.borrow_mut() = Some(Arc::clone(&work_names));
         // Its video ops' waits on the CPU wait for no copy of a cache asked after its begin
         // ([`Self::wait_for_cache`]).
         self.walk_counted.set(counted);
@@ -2717,16 +2740,47 @@ impl<P: Platform> GraphicsDecoder<P> {
         if ordered {
             self.wait_turn();
         }
+        // What is recorded of its pieces ([`super::early`]), its command buffer the buffer's from
+        // here on; its begin's, where that holds anything, goes ahead of it as a part of its own.
+        self.pieces_held.set(early.is_some());
+        // Recorded again, ahead of its own ops, where a texture was changed since.
+        let again = (early.as_ref()).and_then(|early| early.outdated(self.own_changes.get()));
+        let again = again.map(|first| [&first, ops].concat());
+        let ops = again.as_deref().unwrap_or(ops);
+        let mut recorded = early.and_then(|early| early.finish());
+        let mut cb = cb;
+        let mut ahead_of_pieces = None;
+        if let Some(recorded) = recorded.as_mut() {
+            match recorded.fault.take() {
+                None => {}
+                Some(Ok(e)) => return Ok(Err(e)),
+                Some(Err(raise)) => return Err(raise),
+            }
+            if let (Some(its), Some(place)) = (recorded.cb.take(), recorded.place.take()) {
+                if let Some(escapes) = self.escapes(context_of(queue_obj_id)) {
+                    its.reaches_escaped(&escapes);
+                }
+                its.names_work(&work_names);
+                let begun = std::mem::replace(&mut cb, its);
+                ahead_of_pieces = filled.then_some((begun, place));
+            }
+        }
         // Committed in parts as it is walked, where it may be ([`super::split`]): a buffer of a
         // context whose walk is not ordered, that waits for no event and is behind none that does.
-        let mut split = (!ordered && !whole)
+        // Not one whose begin's command buffer goes ahead of its pieces': that is its one part.
+        let mut split = (!ordered && !whole && ahead_of_pieces.is_none())
             .then_some(self.context)
             .flatten()
             .map(|context| Splitting {
                 context,
                 in_flight: Arc::clone(&in_flight.count),
                 out: Arc::clone(&in_flight.out),
-                since: self.shared.platform.clock().now_mono(),
+                // Its first part's walk is its pieces' too.
+                since: MonoTime::from_nanos(
+                    (self.shared.platform.clock().now_mono().as_nanos()).saturating_sub(
+                        (recorded.as_ref()).map_or(0, |r| r.walked.as_nanos() as u64),
+                    ),
+                ),
                 hold: None,
                 parts: None,
                 whole: false,
@@ -2734,7 +2788,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 marks: Arc::clone(&marks),
                 paced: true,
             });
-        let mut cb = cb;
         // Dealt to two threads at once, where it may be cut and its queue holds room for a command
         // buffer of each chunk but its first ([`super::split`], "Two threads at once"); in two
         // chunks, one a thread, where work its queue committed before is not yet complete
@@ -2765,7 +2818,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                 &mut events,
                 &mut split,
             )?,
-            None => self.walk_ops(ops, &mut cb, &mut events, &mut split)?,
+            None => match recorded {
+                Some(recorded) => {
+                    self.walk_after(recorded, ops, &mut cb, &mut events, &mut split)?
+                }
+                None => self.walk_ops(ops, &mut cb, &mut events, &mut split)?,
+            },
         };
         // Its decodes that land by the host's own work, kept from now, before its commit raises
         // its queue's mark, for the buffers of other queues that come after it
@@ -2780,6 +2838,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Its parts' gate, held to its last commit, and their outcome, which its last part's
         // completion makes the buffer's.
         let (parts, split_hold) = split.map_or((None, None), |s| (s.parts, s.hold));
+        // Or the part its begin's command buffer is, ahead of its pieces': committed right before
+        // it, below.
+        let (parts, ahead_of_pieces) = match ahead_of_pieces {
+            None => (parts, None),
+            Some((begun, place)) => {
+                let parts = Arc::new(Parts::on(Arc::clone(&rate)));
+                begun.add_completion_seen_handler(parts.part_handler(place.commits(), None));
+                (Some(parts), Some(begun))
+            }
+        };
         // What it named of objects whose create the host refused, which its completion tells the
         // guest ([`GraphicsDecoder::told`]).
         let told = self.told.take();
@@ -2878,7 +2946,12 @@ impl<P: Platform> GraphicsDecoder<P> {
             if let Some(order_hold) = &order_hold {
                 order_hold.queue.fetch_add(1, Ordering::AcqRel);
             }
-            let committed = commit_holding(held.as_deref(), || cb.commit());
+            let committed = commit_holding(held.as_deref(), || {
+                if let Some(begun) = &ahead_of_pieces {
+                    begun.commit_part()?;
+                }
+                cb.commit()
+            });
             if committed.is_err()
                 && let Some(order_hold) = &order_hold
             {
@@ -3866,7 +3939,22 @@ impl<P: Platform> GraphicsDecoder<P> {
         split: &mut Option<Splitting>,
     ) -> RaiseResult<Result<(), DecodeError>> {
         self.walk_begins(ops);
-        self.walk_range(ops, cb, events, split)
+        self.walk_range(ops, None, cb, events, split)
+    }
+
+    /// [`Self::walk_ops`] for a command buffer whose first ops `recorded` holds, walked into `cb`
+    /// ([`super::early`]): its walk goes on from theirs, in the encoder they left open.
+    fn walk_after(
+        &self,
+        mut recorded: Recording<P>,
+        ops: &[u8],
+        cb: &mut P::CommandBuffer,
+        events: &mut EventOps,
+        split: &mut Option<Splitting>,
+    ) -> RaiseResult<Result<(), DecodeError>> {
+        self.walk_begins(ops);
+        self.take_over(&recorded.decoder);
+        self.walk_range(ops, recorded.encoder.take(), cb, events, split)
     }
 
     /// What a command buffer's walk does once, before its first op, whatever ranges it is
@@ -3890,16 +3978,17 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.events_walked.set(0);
     }
 
-    /// [`Self::walk_ops`]' walk of `ops`, the whole of a command buffer's op stream or a range
-    /// of it that starts at an encoder's begin, after what it does once ([`Self::walk_begins`]).
+    /// [`Self::walk_ops`]' walk of `ops`, the whole of a command buffer's op stream, a range of it
+    /// that starts at an encoder's begin, or its rest, inside `encoder` where what is before it
+    /// left one open, after what it does once ([`Self::walk_begins`]).
     fn walk_range(
         &self,
         ops: &[u8],
+        mut encoder: Option<OpenEncoder<P>>,
         cb: &mut P::CommandBuffer,
         events: &mut EventOps,
         split: &mut Option<Splitting>,
     ) -> RaiseResult<Result<(), DecodeError>> {
-        let mut encoder: Option<OpenEncoder<P>> = None;
         let walked = refusing(|| self.walk(ops, cb, &mut encoder, events, split));
         if let Some(open) = encoder.take() {
             end_abandoned(open);
@@ -4072,7 +4161,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         let clock = self.shared.platform.clock();
         for k in (0..n).filter(|&k| !deal.helper[k]) {
             let began = clock.now_mono();
-            let outcome = self.walk_range(&ops[deal.chunks[k].clone()], cb, events, &mut None);
+            let chunk = &ops[deal.chunks[k].clone()];
+            let outcome = self.walk_range(chunk, None, cb, events, &mut None);
             let walk = clock.now_mono().saturating_duration_since(began);
             deal.stats.walk_here += walk;
             // No helper took its chunks: they are walked here, as a whole walk goes on from the
@@ -4089,7 +4179,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 let rest = &ops[deal.chunks[1].start..];
                 self.split_here(cb, split, rest)?;
-                return self.walk_range(rest, cb, events, split);
+                return self.walk_range(rest, None, cb, events, split);
             }
             let began = began.saturating_duration_since(deal.handed);
             let walked = self.walked(None, outcome, began, walk);
@@ -4157,7 +4247,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             let began = clock.now_mono();
             let mut events = EventOps::default();
-            let outcome = self.walk_range(&bytes[range], &mut cb, &mut events, &mut None);
+            let outcome = self.walk_range(&bytes[range], None, &mut cb, &mut events, &mut None);
             let walk = clock.now_mono().saturating_duration_since(began);
             let began = began.saturating_duration_since(handed);
             let walked = self.walked(Some((cb, Some(place))), outcome, began, walk);
@@ -4351,7 +4441,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// [`NAMES_RECENT`] it read is not looked at again.
     ///
     /// [`View::find_all`]: super::tables::View::find_all
-    fn find_named(&self, ops: &[u8]) {
+    pub(super) fn find_named(&self, ops: &[u8]) {
         let Some(context) = self.context else {
             return;
         };
@@ -4495,6 +4585,24 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// the buffer in parts ([`Self::split_here`]), each next part then `cb`.
     fn walk(
         &self,
+        ops: &[u8],
+        cb: &mut P::CommandBuffer,
+        encoder: &mut Option<OpenEncoder<P>>,
+        events: &mut EventOps,
+        split: &mut Option<Splitting>,
+    ) -> RaiseResult<Result<(), DecodeError>> {
+        if let Err(e) = self.walk_open(ops, cb, encoder, events, split)? {
+            return Ok(Err(e));
+        }
+        if encoder.is_some() {
+            return Err(op_fault("the op stream ended with an encoder still open"));
+        }
+        Ok(Ok(()))
+    }
+
+    /// [`Self::walk`] of ops that may end inside an encoder, which is `encoder` then.
+    pub(super) fn walk_open(
+        &self,
         mut ops: &[u8],
         cb: &mut P::CommandBuffer,
         encoder: &mut Option<OpenEncoder<P>>,
@@ -4595,9 +4703,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             {
                 index += 1;
             }
-        }
-        if encoder.is_some() {
-            return Err(op_fault("the op stream ended with an encoder still open"));
         }
         Ok(Ok(()))
     }
@@ -4998,6 +5103,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             | RGFX_OP_COMMIT_ORDER
             | RGFX_OP_GUEST_TIMES
             | RGFX_OP_UPLOADS_WRITTEN => {}
+            // The ops before it are walked ahead of it, wherever it lies ([`super::early`]).
+            RGFX_OP_PIECES_BEFORE if self.pieces_held.get() => {}
+            RGFX_OP_PIECES_BEFORE => {
+                return Err(op_fault(
+                    "PIECES_BEFORE: the pieces that came are not the buffer's",
+                ));
+            }
             _ => return Err(unknown_op(tag)),
         }
         Ok(())
@@ -5204,7 +5316,7 @@ fn event_signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
 
 /// Ends `open`, an encoder a walk left open as it stopped, in a refusal scope of its own: its
 /// command buffer is never committed, and what the end answers is not the guest's.
-fn end_abandoned<P: Platform>(open: OpenEncoder<P>) {
+pub(super) fn end_abandoned<P: Platform>(open: OpenEncoder<P>) {
     let _ = refusing(|| {
         match open {
             OpenEncoder::Render(enc, _) => enc.encode(RenderCmd::EndEncoding).go_on(),
@@ -5245,7 +5357,7 @@ fn unknown_op(tag: u16) -> Raise {
 /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
 /// header is cut short, or its length is under the body's offset, no multiple of 8, or past the
 /// stream's end, a malformed op.
-fn next_op(ops: &[u8]) -> Option<(u16, &[u8], usize)> {
+pub(super) fn next_op(ops: &[u8]) -> Option<(u16, &[u8], usize)> {
     let h = read::<RgfxOpHeader>(ops)?;
     let len = h.len as usize;
     if len < RGFX_OP_BODY_OFFSET as usize || !len.is_multiple_of(8) || len > ops.len() {
@@ -5737,7 +5849,7 @@ fn clear_color(bits: [u64; 4]) -> ClearColor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use reims_vgpu_graphics::ops::render::{
@@ -5785,7 +5897,7 @@ mod tests {
     use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 
     /// One op: its header then its body, `len` the whole op.
-    fn op(tag: u16, body: &[u8]) -> Vec<u8> {
+    pub(in crate::graphics::decode) fn op(tag: u16, body: &[u8]) -> Vec<u8> {
         let mut v = body_of(&RgfxOpHeader {
             tag,
             flags: 0,
@@ -5797,7 +5909,8 @@ mod tests {
 
     /// A fresh decoder with a queue (id 1), two buffers (2 vertex, 3 index) and two
     /// textures (4 colour attachment, 5 fragment) already created.
-    fn setup() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>) {
+    pub(in crate::graphics::decode) fn setup() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>)
+    {
         setup_over(0x10000)
     }
 
@@ -5880,7 +5993,7 @@ mod tests {
     }
 
     /// The reference render ops, as the op stream carries them.
-    fn render_ops() -> Vec<u8> {
+    pub(in crate::graphics::decode) fn render_ops() -> Vec<u8> {
         let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
         ops.extend(op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
@@ -5951,7 +6064,11 @@ mod tests {
 
     /// A `COMMAND_BUFFER` message for queue 1, command buffer `cb_obj_id`, carrying
     /// `ops`.
-    fn command_buffer_message(cb_obj_id: u64, seqno: u64, ops: &[u8]) -> Vec<u8> {
+    pub(in crate::graphics::decode) fn command_buffer_message(
+        cb_obj_id: u64,
+        seqno: u64,
+        ops: &[u8],
+    ) -> Vec<u8> {
         let m = RgfxCommandBuffer {
             header: RgfxMsgHeader::of(
                 RGFX_CMD_COMMAND_BUFFER,
@@ -5969,7 +6086,7 @@ mod tests {
 
     /// A draw's two ops: `SET_VERTEX_BUFFER` of `buffer` at `offset`, index 0, then
     /// `DRAW_PRIMITIVES` of `count` triangles' vertices from `start`.
-    fn draw_ops(buffer: u64, offset: u64, start: u64) -> Vec<u8> {
+    pub(in crate::graphics::decode) fn draw_ops(buffer: u64, offset: u64, start: u64) -> Vec<u8> {
         let mut ops = op(
             RGFX_OP_RENDER_SET_VERTEX_BUFFER,
             RgfxOpSetBuffer {
@@ -6010,7 +6127,7 @@ mod tests {
     }
 
     /// A render pass of `draws`, the ops between `ENCODER_BEGIN_RENDER` and `ENCODER_END`.
-    fn pass_of(draws: &[u8]) -> Vec<u8> {
+    pub(in crate::graphics::decode) fn pass_of(draws: &[u8]) -> Vec<u8> {
         let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
         ops.extend(op(
             RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,

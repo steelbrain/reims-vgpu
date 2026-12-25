@@ -226,6 +226,7 @@ mod dispatch_cost;
 #[cfg(test)]
 pub(super) mod draw_cost;
 mod dynamic_library;
+pub(crate) mod early;
 mod early_copy;
 mod escape;
 mod function_table;
@@ -1869,6 +1870,9 @@ pub struct GraphicsDecoder<P: Platform> {
     /// The copies the command buffer owes the textures it gave one of the platform's own, until it
     /// or its first part is committed ([`own_copy`]).
     seeds: own_copy::Seeds<P>,
+    /// How many textures its process's command buffers had changed so when it decided
+    /// ([`own_copy::Places::changes`]).
+    own_changes: Cell<u64>,
     /// Its command buffer's queue's marks and its seqno, from its begin: the queue's begun mark
     /// rises to the seqno once it takes its place among the tickets, and its commit mark as the
     /// message ends, before its turn passes ([`commit_order`]).
@@ -1945,6 +1949,9 @@ pub struct GraphicsDecoder<P: Platform> {
     /// How many of its command buffer's event ops (`WAIT_EVENT`, `SIGNAL_EVENT`) its walk has
     /// passed: where each hand-off lies among them ([`video::HandOff::events_before`]).
     events_walked: Cell<usize>,
+    /// The command buffer's first ops came before it and are walked, or are ahead of its message's
+    /// ([`early`]): its `PIECES_BEFORE` is met.
+    pieces_held: Cell<bool>,
 }
 
 /// The slice of a wait for a lock within the time `within` answers left ([`taken_within`]).
@@ -2237,6 +2244,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             commit_after: RefCell::new(Vec::new()),
             place: RefCell::new(None),
             seeds: own_copy::Seeds::default(),
+            own_changes: Cell::new(0),
             committed: RefCell::new(None),
             recent: Recent::new(),
             recording: record::Recording::default(),
@@ -2256,6 +2264,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             untaken: RefCell::new(None),
             handed_off: RefCell::new(Vec::new()),
             events_walked: Cell::new(0),
+            pieces_held: Cell::new(false),
         }
     }
 
@@ -2281,6 +2290,45 @@ impl<P: Platform> GraphicsDecoder<P> {
         let twin = GraphicsDecoder::on(Arc::clone(&self.shared), self.context, self.sinks.clone());
         *twin.views.borrow_mut() = self.views.borrow().iter().map(View::twin).collect();
         twin
+    }
+
+    /// A handle on this decoder's state that walks the pieces of a command buffer of the message's
+    /// context, on queue `queue` ([`early`]): it names what each piece's handle does
+    /// ([`Self::name_through`]), and has nothing else of the message's.
+    fn for_pieces(&self, queue: u64) -> Self {
+        let walks = GraphicsDecoder::on(Arc::clone(&self.shared), self.context, self.sinks.clone());
+        walks.walk_queue.set(queue);
+        walks
+    }
+
+    /// The views the message names through, which it names nothing through from here on.
+    fn take_views(&self) -> Vec<View<P>> {
+        self.recent.clear();
+        self.views.take()
+    }
+
+    /// Names through `views`, letting go of those before them. No name found before is held: each
+    /// op of a walk holds its own while it runs alone.
+    fn name_through(&self, views: Vec<View<P>>) {
+        self.recent.clear();
+        drop(self.views.replace(views));
+    }
+
+    /// Takes over what `pieces`, the walk of the command buffer's pieces, noted, as this handle's
+    /// walk goes on from it ([`early`]).
+    fn take_over(&self, pieces: &Self) {
+        self.shapes_written.replace(pieces.shapes_written.take());
+        self.shapes_named.replace(pieces.shapes_named.take());
+        self.over_caches.replace(pieces.over_caches.take());
+        self.failed.set(pieces.failed.get());
+        self.told.set(pieces.told.get());
+        self.encoder_shapes.replace(pieces.encoder_shapes.take());
+        (self.encoder_unshaped).replace(pieces.encoder_unshaped.take());
+        self.slot_shapes.replace(pieces.slot_shapes.take());
+        self.slot_pipeline.set(pieces.slot_pipeline.get());
+        self.slot_addresses.replace(pieces.slot_addresses.take());
+        self.in_blit.set(pieces.in_blit.get());
+        self.firsts.set(pieces.firsts.get());
     }
 
     /// A handle on this decoder's state for a message from `context`, its records going to
@@ -2311,6 +2359,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.commit_after.get_mut().clear();
         self.place.get_mut().take();
         self.seeds.end();
+        self.own_changes.set(0);
         self.turn.get_mut().take();
         self.posted_at_doorbell.set(false);
         self.walk_queue.set(0);
@@ -2324,6 +2373,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.untaken.get_mut().take();
         self.handed_off.get_mut().clear();
         self.events_walked.set(0);
+        self.pieces_held.set(false);
     }
 
     /// The walk about to run makes `untaken`, its pre-pass's shapes no compile thread took, at

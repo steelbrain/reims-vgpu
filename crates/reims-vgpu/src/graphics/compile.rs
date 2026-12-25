@@ -1674,6 +1674,13 @@ impl Pending {
         named.iter().any(|id| ids.get(id).is_some_and(compiles))
     }
 
+    /// Whether the ops `ops` of a command buffer's piece name a pipeline that is pending, one whose
+    /// equal lived as its create began among them.
+    pub(crate) fn named_in(&self, ops: &[u8]) -> bool {
+        let ids = self.ids.lock();
+        !ids.is_empty() && pipelines_in(ops).any(|id| ids.contains_key(&id))
+    }
+
     /// The pipelines the command buffer `message` names that are pending and not cancelled, each
     /// once: those its walk waits for ([`Self::wait_on_lane`]). Empty, allocating nothing, where
     /// none is pending.
@@ -1796,20 +1803,25 @@ pub(crate) fn icb_write_pipelines(message: &[u8]) -> Vec<u64> {
 /// `SET_RENDER_PIPELINE_STATE` and `SET_COMPUTE_PIPELINE_STATE`'s, nil left out. The walk stops at
 /// an op it cannot step past; the decoder refuses such a stream itself.
 fn pipelines_named(message: &[u8]) -> impl Iterator<Item = u64> + '_ {
-    let end = RgfxCommandBuffer::read_from_prefix(message)
+    let ops = RgfxCommandBuffer::read_from_prefix(message)
         .ok()
-        .map(|(cb, _)| {
+        .and_then(|(cb, _)| {
             let start = RGFX_COMMAND_BUFFER_OPS_OFFSET as usize;
-            usize::try_from(cb.op_bytes)
+            let end = usize::try_from(cb.op_bytes)
                 .ok()
                 .and_then(|n| start.checked_add(n))
-                .map_or(message.len(), |end| end.min(message.len()))
+                .map_or(message.len(), |end| end.min(message.len()));
+            message.get(start..end)
         });
-    let mut at = RGFX_COMMAND_BUFFER_OPS_OFFSET as usize;
+    pipelines_in(ops.unwrap_or_default())
+}
+
+/// [`pipelines_named`]'s, of an op stream.
+fn pipelines_in(ops: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    let mut at = 0;
     std::iter::from_fn(move || {
-        let end = end?;
         loop {
-            let op = message.get(at..end)?;
+            let op = ops.get(at..)?;
             let (header, _) = RgfxOpHeader::read_from_prefix(op).ok()?;
             let len = header.len as usize;
             if len < RGFX_OP_BODY_OFFSET as usize || !len.is_multiple_of(8) || len > op.len() {

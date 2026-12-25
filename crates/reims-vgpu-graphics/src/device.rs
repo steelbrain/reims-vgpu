@@ -423,7 +423,8 @@ pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
     | RGFX_FEATURE_EXT_TEXTURE_CREATOR
     | RGFX_FEATURE_EXT_RESUMED
     | RGFX_FEATURE_EXT_MANAGED_PLACE
-    | RGFX_FEATURE_EXT_MANAGED_OWN_COPY;
+    | RGFX_FEATURE_EXT_MANAGED_OWN_COPY
+    | RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES;
 
 /// The `RGFX_QUEUE_*` flags the host carries out, each with the feature of bits 0 to 63 the guest's
 /// driver must take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_QUIET_SCHEDULED`] (the
@@ -886,6 +887,20 @@ pub trait Host: Send + Sync + 'static {
     /// nothing.
     fn scheduled_ask(&self, completion: &CompletionPoster, message: &[u8]) {
         let _ = (completion, message);
+    }
+
+    /// Hands a `COMMAND_BUFFER_PIECE` from a command queue's own submission ring to the host, on the
+    /// queue's service thread, in the ring's order with the queue's command buffers: `ops` is the
+    /// copy the device took of its ops out of the region (the region's module doc), once ring 0's
+    /// messages before it are carried out, as [`Host::command_buffer`]'s message is taken; empty
+    /// for one that says its buffer is abandoned. Nothing is posted for it. The default drops it.
+    fn command_buffer_piece(
+        &self,
+        completion: &CompletionPoster,
+        piece: &RgfxCommandBufferPiece,
+        ops: Vec<u8>,
+    ) {
+        let _ = (completion, piece, ops);
     }
 
     /// Offers the host the `COMMAND_BUFFER`s `messages` at the head of a command queue's
@@ -6871,6 +6886,14 @@ impl Shared {
             }
             let message = match next {
                 Ok(Some(message)) if is_command_buffer(message.header.r#type) => message,
+                // The first ops of a buffer still encoded: they name what ring 0 made before
+                // them, so they wait for it below as a buffer does.
+                Ok(Some(message))
+                    if message.header.r#type == RGFX_CMD_COMMAND_BUFFER_PIECE
+                        && self.driver_took_ext(RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES) =>
+                {
+                    message
+                }
                 // A thread waits for a buffer of the queue handed over before it to be
                 // scheduled: handed to the host at once, with the queue's claim held, as the
                 // buffer it names is begun.
@@ -6894,7 +6917,10 @@ impl Shared {
                 }
                 Ok(None) | Err(_) => return true,
             };
-            queue.begun(&message.header);
+            let piece = message.header.r#type == RGFX_CMD_COMMAND_BUFFER_PIECE;
+            if !piece {
+                queue.begun(&message.header);
+            }
             let take = if timed {
                 queue.trip.took(taken_ns)
             } else {
@@ -7006,6 +7032,10 @@ impl Shared {
             // A reset since the queue was made ended it: nothing more of it goes to the host.
             if self.epoch.load(Ordering::Acquire) != queue.epoch {
                 return true;
+            }
+            if piece {
+                self.command_buffer_piece(queue, poster, &message);
+                continue;
             }
             // A buffer too large for the ring: its message, from the block, with nothing held,
             // once the block's grant (posted before the buffer) has been carried out.
@@ -7188,6 +7218,39 @@ impl Shared {
                 .answer_command_buffer(&poster, &[&offer.message()]);
         }
         true
+    }
+
+    /// Hands the host the `COMMAND_BUFFER_PIECE` `message` of `queue`'s ring, its ops copied out of
+    /// their block once ([`Host::command_buffer_piece`]). One that names no whole ops in a block of
+    /// the queue's process ([`Region::held_by`]) is refused, and its buffer then fails at its
+    /// `COMMAND_BUFFER`, which counts the ops of its pieces.
+    fn command_buffer_piece(
+        &self,
+        queue: &QueueShared,
+        poster: &CompletionPoster,
+        message: &Message,
+    ) {
+        let piece = RgfxCommandBufferPiece::read_from_prefix(&message.bytes).ok();
+        let read = piece.and_then(|(piece, _)| {
+            if piece.flags & RGFX_PIECE_ABANDONED != 0 {
+                return Some((piece, Vec::new()));
+            }
+            let whole = piece.region_offset.is_multiple_of(8)
+                && piece.op_bytes != 0
+                && piece.op_bytes.is_multiple_of(8);
+            let length = usize::try_from(piece.op_bytes).ok().filter(|_| whole)?;
+            let ops = (self.region).read_held(queue.context, piece.region_offset, length)?;
+            Some((piece, ops))
+        });
+        match read {
+            Some((piece, ops)) => self.host.command_buffer_piece(poster, &piece, ops),
+            None => log::warn!(
+                "queue {:#x}'s submission ring carried a COMMAND_BUFFER_PIECE (seqno {}) that \
+                 names no whole ops in a block of its process's: refused",
+                queue.obj_id,
+                message.header.seqno
+            ),
+        }
     }
 
     /// The `COMMAND_BUFFER` message a `COMMAND_BUFFER_IN_REGION` `reference` on `queue`'s ring

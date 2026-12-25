@@ -9163,6 +9163,257 @@ fn render_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64, event
     bytes
 }
 
+/// The bytes of op `tag` with `body`.
+fn an_op(tag: u16, body: &[u8]) -> Vec<u8> {
+    use reims_vgpu_graphics::ops::RgfxOpHeader;
+
+    let len = (size_of::<RgfxOpHeader>() + body.len()) as u32;
+    [RgfxOpHeader { tag, flags: 0, len }.as_bytes(), body].concat()
+}
+
+/// A `COMMAND_BUFFER_PIECE` that starts buffer `cb_obj_id`, and the bytes of its ops: one op, which
+/// opens a render pass of no attachments, and then `more`, written at region offset `at`, a block
+/// of the queue's process.
+fn first_piece(
+    device: &GraphicsDevice<FakePlatform>,
+    cb_obj_id: u64,
+    at: u64,
+    more: &[u8],
+) -> (Vec<u8>, u64) {
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
+        RGFX_PASS_FLAG_RT_SIZE, RgfxRenderPassDesc,
+    };
+
+    let pass = RgfxRenderPassDesc {
+        flags: RGFX_PASS_FLAG_RT_SIZE | RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
+        render_target_width: 64,
+        render_target_height: 64,
+        default_raster_sample_count: 1,
+        ..RgfxRenderPassDesc::default()
+    };
+    let begin = an_op(RGFX_OP_ENCODER_BEGIN_RENDER, pass.as_bytes());
+    let ops = [begin.as_slice(), more].concat();
+    // SAFETY: the block lies inside the device's region, mapped at its base while the device
+    // lives, and nothing else writes it.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            ops.as_ptr(),
+            device.region_base().add(at as usize),
+            ops.len(),
+        );
+    }
+    let piece = RgfxCommandBufferPiece {
+        header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER_PIECE, 0, 0),
+        cb_obj_id,
+        region_offset: at,
+        before: 0,
+        op_bytes: ops.len() as u32,
+        flags: 0,
+    };
+    (piece.as_bytes().to_vec(), ops.len() as u64)
+}
+
+/// The `COMMAND_BUFFER` of buffer `cb_obj_id` of queue `queue_obj_id`, whose pieces hold `before`
+/// bytes of ops, with `ops` after them.
+fn after_pieces(queue_obj_id: u64, cb_obj_id: u64, before: u64, ops: &[u8]) -> Vec<u8> {
+    use reims_vgpu_graphics::ops::{RGFX_OP_PIECES_BEFORE, RgfxOpPiecesBefore};
+
+    let pieces = RgfxOpPiecesBefore { op_bytes: before };
+    let ops = [&an_op(RGFX_OP_PIECES_BEFORE, pieces.as_bytes()), ops].concat();
+    let mut message = RgfxCommandBuffer {
+        header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, 0, 0),
+        queue_obj_id,
+        cb_obj_id,
+        op_bytes: ops.len() as u64,
+    }
+    .as_bytes()
+    .to_vec();
+    message.extend(ops);
+    message
+}
+
+/// The first ops of a buffer its process still encodes are recorded as they come on its queue's
+/// ring, and its commit goes on from them and completes; one still open as its queue is destroyed,
+/// its process ends or the device is reset is let go of there: its encoder ended, nothing of it
+/// committed or kept
+#[test]
+fn a_buffer_in_pieces_completes_and_one_left_open_goes_with_its_queue_process_or_device() {
+    use reims_vgpu_graphics::ops::RGFX_OP_ENCODER_END;
+
+    const SUBMIT_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
+    const PIECES: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    type End = fn(&GraphicsDevice<FakePlatform>, &mut Guest);
+    let ends: [End; 3] = [
+        |device, guest| guest.send(device, object_destroy(obj(1, 1))),
+        |device, guest| guest.send(device, context_close(1)),
+        |device, _| device.reset(),
+    ];
+    for (n, end) in ends.into_iter().enumerate() {
+        let raised = Arc::new(AtomicU32::new(0));
+        let (device, platform) = headless_on(&raised);
+        device.mmio_write(
+            RGFX_REG_DRIVER_FEATURES_EXT.into(),
+            RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES,
+        );
+        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+        let mut guest = Guest::new(&device);
+        let rings = (SUBMIT_OFF, COMPLETE_OFF);
+        assert_eq!(
+            create_queue(&device, &mut guest, 1, 1, rings, RING_DATA, 0),
+            RGFX_STATUS_OK
+        );
+        guest.send(&device, block_grant(1, PIECES, 0x1_0000));
+        carried_out_of(&device, &mut guest, 1);
+        let mut ring = QueueRing::new(&device, SUBMIT_OFF, COMPLETE_OFF, u64::from(RING_DATA));
+        let count = |sel: &str| platform.call_log().calls_to(sel).len();
+        let opened = |n| eventually(|| count("renderCommandEncoderWithDescriptor:") == n);
+
+        let (piece, before) = first_piece(&device, 100, PIECES, &[]);
+        ring.send(&device, piece);
+        assert!(opened(1), "the piece was not recorded before its commit");
+        assert_eq!(count("commit"), 0);
+        let end_pass = an_op(RGFX_OP_ENCODER_END, &[]);
+        let message = after_pieces(obj(1, 1), 100, before, &end_pass);
+        ring.send(&device, message);
+        assert!(complete_until_event(&platform, &mut ring), "no completion");
+        let done = RgfxCbComplete::read_from_bytes(&ring.event().unwrap()).unwrap();
+        assert_eq!((done.cb_obj_id, done.status), (100, RGFX_CB_OK));
+        assert_eq!((count("endEncoding"), count("commit")), (1, 1));
+        assert_eq!(device.control.early.counts(), (0, 0));
+
+        ring.send(&device, first_piece(&device, 101, PIECES + 0x1000, &[]).0);
+        assert!(opened(2), "the second buffer was not recorded");
+        assert_eq!(device.control.early.counts(), (1, 1));
+        end(&device, &mut guest);
+        assert!(
+            eventually(|| device.control.early.counts() == (0, 0) && count("endEncoding") == 2),
+            "end {n} left the open buffer"
+        );
+        assert_eq!(count("commit"), 1, "end {n} committed the open buffer");
+    }
+}
+
+/// A buffer in pieces has its place where its `COMMAND_BUFFER` came, behind one committed after its
+/// first piece; where every piece was recorded a doorbell's thread answers it there, before its
+/// begin, as one of no pieces, and it completes. A fault of a recorded piece fails its buffer after
+/// that answer, and the buffer behind it runs. One with a piece that was kept is answered by its
+/// queue's thread alone.
+///
+/// The write answers a buffer only where no thread holds a lock it tries
+/// ([`a_doorbell_write_answers_a_command_buffer_on_its_thread`]), so each kind is sent until one is
+/// answered there, 64 times at most.
+#[test]
+fn a_buffer_of_recorded_pieces_is_answered_at_its_doorbell_in_its_place() {
+    use reims_vgpu_graphics::ops::render::{
+        RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpSetPipelineState,
+    };
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END, RGFX_OP_SUBMITTED,
+    };
+
+    const SUBMIT_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
+    const PIECES: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    let raised = Arc::new(super::Mutex::new(Vec::<Option<String>>::new()));
+    let record = Arc::clone(&raised);
+    let platform = Arc::new(FakePlatform::new());
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            raise_interrupt: Some(Arc::new(move |vector| {
+                if vector == 1 {
+                    let name = std::thread::current().name().map(str::to_owned);
+                    record.lock().push(name);
+                }
+            })),
+            ..GraphicsCallbacks::default()
+        },
+        window: None,
+        memory_map: None,
+        guest_arch: GuestArch::X86_64,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let (rings, queue) = ((SUBMIT_OFF, COMPLETE_OFF), obj(1, 1));
+    assert_eq!(
+        create_queue(&device, &mut guest, 1, 1, rings, RING_DATA, 1),
+        RGFX_STATUS_OK
+    );
+    guest.send(&device, block_grant(1, PIECES, 0x1_0000));
+    carried_out_of(&device, &mut guest, 1);
+    let mut ring = QueueRing::new(&device, SUBMIT_OFF, COMPLETE_OFF, u64::from(RING_DATA));
+    let here = std::thread::current().name().map(str::to_owned);
+    let event = |ring: &mut QueueRing| {
+        assert!(complete_until_event(&platform, ring), "no event");
+        ring.event().unwrap()
+    };
+
+    let end_pass = an_op(RGFX_OP_ENCODER_END, &[]);
+    let unknown = RgfxOpSetPipelineState {
+        pipeline_obj_id: obj(1, 77),
+    };
+    let fault = an_op(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, unknown.as_bytes());
+    let blit = [end_pass.clone(), an_op(RGFX_OP_ENCODER_BEGIN_BLIT, &[])].concat();
+    let asks = [end_pass, an_op(RGFX_OP_SUBMITTED, &[])].concat();
+    let (mut cb, mut committed) = (100, Vec::new());
+    // What follows the pass's begin in the piece; whether the piece is recorded; the most sent.
+    for (more, recorded, most) in [
+        (&[][..], true, 64),
+        (&fault[..], true, 64),
+        (&blit[..], false, 8),
+    ] {
+        let mut answered = false;
+        for _ in 0..most {
+            let (piece, before) = first_piece(&device, cb, PIECES, more);
+            ring.send(&device, piece);
+            assert!(
+                eventually(|| device.control.early.counts() == (1, usize::from(recorded))),
+                "the piece was not taken as it is to be"
+            );
+            // Another buffer, committed between the two.
+            ring.send(&device, command_buffer(queue, cb + 1));
+            let done = RgfxCbComplete::read_from_bytes(&event(&mut ring)).unwrap();
+            assert_eq!((done.cb_obj_id, done.status), (cb + 1, RGFX_CB_OK));
+
+            wait_idle(&device, SUBMIT_OFF);
+            ring.arm();
+            let raises = raised.lock().len();
+            ring.publish(after_pieces(queue, cb, before, &asks));
+            device.mmio_write_taking(RGFX_REG_DOORBELL.into(), SUBMIT_OFF as u32);
+            answered = raised.lock()[raises..].contains(&here);
+            let submitted = RgfxCbSubmitted::read_from_bytes(&event(&mut ring)).unwrap();
+            assert_eq!(
+                (submitted.header.r#type, submitted.cb_obj_id),
+                (RGFX_EVT_CB_SUBMITTED, cb)
+            );
+            let done = RgfxCbComplete::read_from_bytes(&event(&mut ring)).unwrap();
+            assert_eq!(
+                (done.header.r#type, done.cb_obj_id),
+                (RGFX_EVT_CB_COMPLETE, cb)
+            );
+            assert_eq!(done.status == RGFX_CB_OK, more != fault, "buffer {cb}");
+            committed.extend([cb + 1, cb]);
+            cb += 2;
+            if answered {
+                break;
+            }
+        }
+        assert_eq!(answered, recorded, "at the doorbell, with {more:?}");
+    }
+    let scheduled: Vec<u64> = ring.scheduled.iter().map(|s| s.1).collect();
+    assert_eq!(scheduled, committed, "in the order they were committed");
+    assert_eq!(device.control.early.counts(), (0, 0));
+}
+
 /// A command buffer whose draw sets a render pipeline the host refused (a create the bundle
 /// posts unanswered, as one equal to an accepted create, "Known pipeline creates") is carried out
 /// as Metal would carry it out with the pipeline made, but for the draw, which is dropped: it

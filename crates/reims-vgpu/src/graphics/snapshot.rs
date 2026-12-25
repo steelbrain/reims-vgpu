@@ -38,6 +38,7 @@ use crate::refused::Refused;
 use crate::snapshot_bytes::{Reader, Writer, damaged};
 
 use super::color::{self, ColorStaging, DisplayColor, Table};
+use super::decode::early::SavedEarly;
 use super::decode::object_blocks::{SavedDropped, SavedKept};
 use super::decode::record::{Holds, TextureHeld};
 use super::decode::shared_textures::SavedStorage;
@@ -48,7 +49,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 14;
+pub(crate) const SNAPSHOT_VERSION: u32 = 15;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -205,6 +206,8 @@ pub(crate) struct VgpuSnapshot {
     pub(crate) next_identifier: u64,
     /// What each display shows, display `i`'s at index `i`.
     pub(crate) displays: Vec<SavedDisplay>,
+    /// The command buffers the guest's processes were still encoding whose first ops had come.
+    pub(crate) early: Vec<SavedEarly>,
     pub(crate) live_values: LiveValues,
 }
 
@@ -755,6 +758,11 @@ impl VgpuSnapshot {
         e.u64(self.next_identifier);
 
         e.list(&self.displays, Enc::display);
+        e.list(&self.early, |e, early| {
+            e.u64(early.queue_obj_id);
+            e.u64(early.cb_obj_id);
+            e.bytes(&early.ops);
+        });
 
         let live = &self.live_values;
         for events in [&live.events, &live.shared_events] {
@@ -984,6 +992,13 @@ impl VgpuSnapshot {
         let next_identifier = d.u64()?;
 
         let displays = d.read_vec(16, Dec::display)?;
+        let early = d.read_vec(24, |d| {
+            Some(SavedEarly {
+                queue_obj_id: d.u64()?,
+                cb_obj_id: d.u64()?,
+                ops: d.bytes()?,
+            })
+        })?;
 
         let live_values = LiveValues {
             events: d.read_vec(16, |d| Some((d.u64()?, d.u64()?)))?,
@@ -1014,6 +1029,7 @@ impl VgpuSnapshot {
             kept_commands,
             next_identifier,
             displays,
+            early,
             live_values,
         })
     }
@@ -1132,6 +1148,7 @@ mod tests {
             kept_commands: Vec::new(),
             next_identifier: 0,
             displays: Vec::new(),
+            early: Vec::new(),
             live_values: LiveValues::default(),
         }
     }
@@ -1145,10 +1162,10 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 162);
+        assert_eq!(encoded.len(), 166);
         for offset in [
             12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 122, 126,
-            138, 142, 146, 150, 154, 158,
+            138, 142, 146, 150, 154, 158, 162,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -1157,6 +1174,20 @@ mod tests {
                 "oversized count at offset {offset} must fail cleanly"
             );
         }
+    }
+
+    /// The command buffers still encoded come back with their pieces' ops
+    #[test]
+    fn buffers_still_encoded_come_back_with_their_ops() {
+        let early = |cb_obj_id, ops: &[u8]| SavedEarly {
+            queue_obj_id: 1 << 40 | 9,
+            cb_obj_id,
+            ops: ops.to_vec(),
+        };
+        let mut snap = empty_snapshot();
+        snap.early = vec![early(100, &[7; 24]), early(101, &[])];
+        let back = VgpuSnapshot::decode(&snap.encode()).unwrap().early;
+        assert_eq!(back, snap.early);
     }
 
     /// Each display's colour comes back with what is staged of the next, every float's bits kept;
