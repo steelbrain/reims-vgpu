@@ -112,7 +112,7 @@ LEGS = {
     # tests, which hold the docs and the records to the code.
     "lints": Leg("lints", [Step(
         "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask",
-        25, 5)], cheap=True),
+        25, 7)], cheap=True),
     # Clippy and rustdoc for the Mac, whose files no other system reads. No lint runs on the Mac: it is a
     # person's computer, and three landings' lints there at once brought it to a load of 240.
     "lints-mac": Leg("linux", [Step("scripts/internal/mac-lints.sh library", 25, 6)], cheap=True),
