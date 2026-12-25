@@ -70,18 +70,23 @@ const HEAD: usize = 6;
 impl Sequence {
     /// `channel` in every slot of `slots`, and no channel in the others.
     pub fn one(channel: u8, slots: Slots) -> Sequence {
-        let mut entries = [Entry::default(); SLOTS];
-        for (slot, entry) in entries.iter_mut().enumerate() {
+        let mut channels = [0; SLOTS];
+        for (slot, c) in channels.iter_mut().enumerate() {
             if slots.has(slot) {
-                *entry = Entry {
-                    channel,
-                    other: class(channel),
-                };
+                *c = channel;
             }
         }
+        Sequence::over(channels)
+    }
+
+    /// The channel of each slot in turn, 0 for none.
+    pub fn over(channels: [u8; SLOTS]) -> Sequence {
         Sequence {
             form: Form::Classed,
-            entries,
+            entries: channels.map(|channel| Entry {
+                channel,
+                other: class(channel),
+            }),
         }
     }
 
@@ -196,6 +201,19 @@ mod tests {
         15, 3, 0, 3, 0xff, 0xff, 44, 0x80, 44, 0x80, 44, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6,
         0x51, 44, 0x80, 44, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
+
+    /// macOS drops a node whose sequence names a channel with operating class 0.
+    #[test]
+    fn a_sequence_of_several_channels_has_the_class_of_each() {
+        let mut channels = [0; SLOTS];
+        channels[..5].copy_from_slice(&[6, 44, 149, 157, 0]);
+        let s = Sequence::over(channels);
+        let bytes = [6, 81, 44, 115, 149, 124, 157, 124, 0, 0];
+        assert_eq!(s.bytes()[HEAD..HEAD + 10], bytes);
+        assert_eq!(Sequence::read(&s.bytes()), Some(s));
+        assert_eq!(s.on(149), Slots(0b100));
+        assert_eq!(Sequence::one(6, Slots::ALL), Sequence::over([6; SLOTS]));
+    }
 
     #[test]
     fn a_sequence_reads_and_writes_the_same_bytes() {

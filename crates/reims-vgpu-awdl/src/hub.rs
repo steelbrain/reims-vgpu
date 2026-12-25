@@ -39,15 +39,6 @@ const MAC: [u8; 16] = [
 /// How long a move takes, in which the radio hears and sends nothing.
 const MOVE: Duration = Duration::from_millis(100);
 
-/// The Mac's sequence.
-fn mac() -> Sequence {
-    let mut value = Sequence::one(0, Slots::default()).bytes();
-    for (entry, channel) in value.iter_mut().skip(6).step_by(2).zip(MAC) {
-        *entry = channel;
-    }
-    Sequence::read(&value).unwrap_or(Sequence::one(6, Slots::ALL))
-}
-
 /// An action frame of the Mac's place with its whole sequence in it: its end writes the part on the
 /// one channel that the others are on.
 fn whole(bytes: Vec<u8>) -> Vec<u8> {
@@ -71,7 +62,7 @@ fn whole(bytes: Vec<u8>) -> Vec<u8> {
     }
     let mut bytes = bytes;
     for at in places {
-        crate::bytes::put(&mut bytes, at, &mac().bytes());
+        crate::bytes::put(&mut bytes, at, &Sequence::over(MAC).bytes());
     }
     bytes
 }
@@ -257,7 +248,7 @@ impl State {
     /// What the radio numbered `number` serves on `channel`.
     fn served(&self, number: u32, channel: u8) -> Served {
         let slots = if self.mac == Some(number) {
-            mac().on(channel)
+            Sequence::over(MAC).on(channel)
         } else {
             Slots::ALL
         };
@@ -549,7 +540,7 @@ mod tests {
         };
         let part = |channel| Served {
             channel,
-            slots: mac().on(channel),
+            slots: Sequence::over(MAC).on(channel),
         };
         // Asked first, so that its stream has the Mac's place.
         two.say(&Order::Which);
