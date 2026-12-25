@@ -4,8 +4,9 @@
 //! Every node visits channel 6, but one that has a second meeting channel, or an access point on
 //! another channel, may be there in few slots: a Mac in 5 of 16, and in 149 in 7, or in 1 and 2
 //! (measured on one). A radio that stays on 6 has as few for a file. So it starts where it meets
-//! everyone, moves while there is much to carry, and goes back. In a long transfer it comes by
-//! channel 6 now and then ([`AWAY`]): a node that is there alone finds it within that time.
+//! everyone, moves while there is much to carry, and goes back once nothing is. It doesn't come by
+//! channel 6 in between: each visit stops the transfer for as long as it lasts, so a node that is on
+//! channel 6 alone finds it after the transfer.
 //!
 //! Best of all is the channel of the host's own connection ([`Follow::own`]), where a node names
 //! it, as it does where both use one access point: the card has no other channel to serve then, so
@@ -31,10 +32,6 @@ const WHILE: u64 = 1_000_000;
 /// How long a node counts as exchanging data after that, in microseconds: a pause between two
 /// files is shorter, and a radio that is back is found again.
 const BUSY: u64 = 5_000_000;
-/// The longest that the radio is away from its first channel in one go, and how long it is there
-/// then, in microseconds.
-pub const AWAY: u64 = 60_000_000;
-const THERE: u64 = 3_000_000;
 /// How much better another channel must be, as a move costs some of a round: a third at least, and
 /// this many halves of a slot.
 const MORE: u32 = 2;
@@ -78,8 +75,6 @@ pub struct Follow {
     /// When it may move again, and how often it moved from home.
     rests: u64,
     moves: u32,
-    /// Since when it is on its channel.
-    since: u64,
 }
 
 impl Follow {
@@ -93,7 +88,6 @@ impl Follow {
             better: None,
             rests: 0,
             moves: 0,
-            since: 0,
         }
     }
 
@@ -198,9 +192,6 @@ impl Follow {
             }
             return may.contains(&self.home).then_some(self.home);
         };
-        if self.stays_away(now) && may.contains(&self.home) {
-            return Some(self.home);
-        }
         let worth = |channel: u8| self.worth(channel, now).unwrap_or(0);
         // Of two that are as good, the first named.
         let best = may.iter().copied().rev().max_by_key(|c| worth(*c));
@@ -220,22 +211,12 @@ impl Follow {
         (now >= self.rests && now.saturating_sub(since) >= HOLDS).then_some(best)
     }
 
-    /// Whether it has been away from its first channel for as long as it may.
-    fn stays_away(&self, now: u64) -> bool {
-        self.channel != self.home && now.saturating_sub(self.since) >= AWAY
-    }
-
     /// The radio is on `channel` since `now`.
     pub fn moved(&mut self, channel: u8, now: u64) {
-        let comes_by = channel == self.home && self.stays_away(now);
         for node in self.nodes.values_mut().filter(|n| n.busy > now) {
             node.moved = Some((channel, node.sequence.on(channel).count(), now));
         }
-        (self.channel, self.better, self.since) = (channel, None, now);
-        if comes_by {
-            self.rests = now.saturating_add(THERE);
-            return;
-        }
+        (self.channel, self.better) = (channel, None);
         // It came back as nothing was to carry, so the next file finds it ready to move.
         if channel == self.home && self.slots(channel, now).is_none() {
             (self.rests, self.moves) = (now, 0);
@@ -403,22 +384,12 @@ mod tests {
     }
 
     #[test]
-    fn in_a_long_transfer_it_is_on_channel_6_every_minute() {
+    fn a_long_transfer_is_not_stopped_by_a_visit_to_channel_6() {
         let (mut f, mut now) = (Follow::new(6), 0);
         let moves = goes(&mut f, 1, mac(), true, &mut now, 300_000_000);
-        let (mut left, mut away) = (None, 0);
-        for (at, channel) in &moves {
-            match (channel, left) {
-                (149, None) => left = Some(*at),
-                (6, Some(since)) => {
-                    assert!(at - since <= AWAY + 20_000, "{since} to {at}");
-                    (left, away) = (None, away + at - since);
-                }
-                other => panic!("{other:?}"),
-            }
-        }
-        // Most of the time it is where the file goes fastest.
-        assert!(moves.len() > 7 && away > 230_000_000, "{away}, {moves:?}");
+        assert!(matches!(moves[..], [(_, 149)]), "{moves:?}");
+        let moves = goes(&mut f, 1, mac(), false, &mut now, 10_000_000);
+        assert!(matches!(moves[..], [(_, 6)]), "back after it, {moves:?}");
     }
 
     #[test]
