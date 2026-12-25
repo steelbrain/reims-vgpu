@@ -48,9 +48,10 @@ told() { # told CASE: the guest that held it is told that it is over
   local k; for k in $(seq 1 200); do grep -q '^TRY ended' hold.txt && break; sleep 0.1; done
   if grep -qE "^TRY ended: (Ok\(Some\(Busy|Err)" hold.txt; then ok "$1: the guest is told, after about $((k * 100 - 100)) ms"; else bad "$1: the guest is not told"; fi; kill "$H" 2> /dev/null; wait "$H" 2> /dev/null
 }
+KEY=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word)
 network() { # network CARD-INTERFACE NAME CHANNEL BAND [WIDTH]: an access point on a made-up card, NetworkManager's
   nmcli --wait 20 connection add save no type wifi con-name "$2" ifname "$1" autoconnect no ssid rvg-made-up wifi.mode ap wifi.band "$4" wifi.channel "$3" ${5:+wifi.channel-width "$5"} \
-    wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word ipv4.method manual ipv4.addresses 192.0.2.1/29 ipv4.never-default yes ipv6.method disabled > /dev/null &&
+    "${KEY[@]}" ipv4.method manual ipv4.addresses 192.0.2.1/29 ipv4.never-default yes ipv6.method disabled > /dev/null &&
     nmcli --wait 20 connection up id "$2" > /dev/null || bad "no made-up network on channel $3"
 }
 join() { # join INTERFACE
@@ -189,6 +190,9 @@ nmcli --wait 10 connection delete id wide > /dev/null
 # cards share no air, so this shows when the guest's share changes and what is lost on the way to a card, not what a real card's air costs.
 rh "case 13: the host uses its connection beside a guest that sends all it can"; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/*; cards 2 3; service "$N0"; service "$N2"
 for n in "$N0" "$N2"; do is "case 13: card $n can" nobody /rvg/reims-vgpu-awdl-radio --check --guests "/run/awdl/$n"; done
+# Without a password: the made-up card's driver encrypts by itself, at times finds no room in a packet for it, with a warning of the kernel's, and drops the
+# packet each time it is sent again. A download then stands still for good, whoever else is on the card, and more often on a busy machine.
+KEY=(); nmcli connection modify --temporary id mine remove wifi-sec || bad "case 13: the profile"
 network "$W1" theirs 6 bg; is "case 13: the card has a connection" join "$W0"
 sysctl -qw net.ipv4.conf.all.accept_local=1; ip rule add pref 100 lookup local; ip rule add pref 10 iif lo to 192.0.2.1 lookup 201; ip rule add pref 10 iif lo to 192.0.2.2 lookup 202; ip rule del pref 0
 ip route add 192.0.2.1 dev "$W0" src 192.0.2.2 table 201; ip route add 192.0.2.2 dev "$W1" src 192.0.2.1 table 202
