@@ -363,8 +363,8 @@ struct RwlnAwdlClock {
 	// starts. Where the host serves the plan in none of the four, those that the plan leaves empty are
 	// told of with no channel.
 	//
-	// That is macOS 26's, on x86-64. Else macOS is told of each window the host is somewhere in: it sets
-	// its plan again there too, and the other way has not run on it.
+	// That is for macOS 14 and newer, on x86-64. Else macOS is told of each window the host is somewhere
+	// in: the other way has not run there.
 	enum Told { kNothing, kServed, kEmpty };
 	Told told(uint32_t of, const RwlAwdlSequence &plan) const
 	{

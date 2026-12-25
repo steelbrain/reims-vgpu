@@ -56,9 +56,9 @@
 // Whether macOS waits for an answer of the driver's to a request about a peer (../RwlnAwdl.hpp).
 #define RWLN_AWDL_TELLS_PEERS (!RWLN_SKYWALK || RWLN_AWDL_AIRPLAY)
 
-// Whether macOS is told only of the windows that its own plan has (../RwlnAwdl.hpp, told): macOS 26
-// on x86-64, where that has run.
-#if RWLN_MACOS >= 26 && !defined(__arm64e__) && !defined(RWLN_TEST_ARM64E)
+// Whether macOS is told only of the windows that its own plan has (../RwlnAwdl.hpp, told): macOS 14
+// and newer on x86-64, where that has run.
+#if RWLN_MACOS >= 14 && !defined(__arm64e__) && !defined(RWLN_TEST_ARM64E)
 #define RWLN_AWDL_KEEPS_PLAN 1
 #else
 #define RWLN_AWDL_KEEPS_PLAN 0

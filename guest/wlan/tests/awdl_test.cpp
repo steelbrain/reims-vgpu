@@ -252,7 +252,7 @@ void clocks()
 }
 
 #if RWLN_AWDL_KEEPS_PLAN
-// macOS 26 counts a window told of at another channel than its plan has there, and sets its idle plan
+// macOS counts a window told of at another channel than its plan has there, and sets its idle plan
 // for each second with one.
 void windowsOfThePlan()
 {
