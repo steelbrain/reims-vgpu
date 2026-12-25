@@ -72,17 +72,17 @@ finish() {
 }
 # A card is tried beside a connection only where its driver was shown to stand it (src/shown.rs), and one lost connection, stopped card or crash is the last.
 guard() {
-  local A k n; cards 2; KEPT=/var/lib/private/awdl$N0/cards
-  tries() { journalctl -u "awdl$N0" -o cat | grep -c 'is tried once'; }
+  local A k n T=0; cards 2; KEPT=/var/lib/private/awdl$N0/cards
+  tries() { echo $(($(journalctl -u "awdl$N0" -o cat | grep -c 'is tried once') - T)); }
   again() { systemctl stop "awdl$N0.service"; rm -f "$KEPT"; } # the service has seen no card
   rh "case 22: a driver that gets no link"; service "$N0"; is "case 22: an earlier version found that the card can" asks; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/*
-  sed -i "s/${TAB}alone${TAB}/${TAB}can${TAB}/" "$KEPT"; is "case 22: and wrote it down" grep -q "${TAB}can${TAB}" "$KEPT"; n=$(tries); service "$N0" mt7921e; network "$W1" theirs 36 a; look > before.txt
+  sed -i "s/${TAB}alone${TAB}/${TAB}can${TAB}/" "$KEPT"; is "case 22: and wrote it down" grep -q "${TAB}can${TAB}" "$KEPT"; n=$(tries); service "$N0" mt7921e; network "$W1" theirs 36 a
   for k in found untried; do for A in unused connected; do
-    [ $A = unused ] || { is "case 22: the card has a connection" join "$W0"; look > before.txt; }
+    [ $A = unused ] || is "case 22: the card has a connection" join "$W0"; look > before.txt
     is "case 22, $k, $A: it is not used" eval '! asks > no.txt'; sed 's/^/RH   /' no.txt; is "case 22, $k, $A: its user is told why" grep -q "off for now on this computer's Wi-Fi card, .* family as this one's, mt7921e, stopped" no.txt
     is "case 22, $k, $A: a guest is refused" grep -q 'Some(Refused)' <(try ask "/run/awdl/$N0"); same "case 22, $k, $A"
   done; is "case 22, $k: the connection stays" on "$W0"; nmcli --wait 10 connection down id mine > /dev/null; again; done
-  is "case 22: the log says why" logged "with the driver mt7921e may stop for good"; is "case 22: nothing was tried" [ "$(tries)" = "$n" ]
+  is "case 22: the log says why" logged "with the driver mt7921e may stop for good"; is "case 22: nothing was tried" [ "$(tries)" = "$n" ]; T=$n
   nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
 
   rh "case 15: a driver that was not shown to stand it"; service "$N0" iwlmld; network "$W1" theirs 36 a; is "case 15: the card has a connection" join "$W0"; look > before.txt
