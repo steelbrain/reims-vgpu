@@ -17,6 +17,8 @@
 #include <emmintrin.h>
 #endif
 
+#include "RgfxPieces.hpp"
+
 namespace {
 
 /// The f32 bits of `value`, as a float field travels on the wire.
@@ -171,6 +173,10 @@ RgfxEncoder::RgfxEncoder(SegmentOf of)
 
 RgfxEncoder::~RgfxEncoder()
 {
+	if (m_pieces != nullptr) {
+		abandonPieces();
+		m_pieces->leave(std::move(m_pieceBlocks));
+	}
 	freeStore();
 }
 
@@ -190,8 +196,17 @@ void RgfxEncoder::grow(size_t n)
 			backToStore(n);
 		return;
 	}
+	if (m_piecing && m_cur != m_ops &&
+	    static_cast<size_t>(m_cur - m_ops) + n > RgfxPieces::kPieceOps) {
+		if (!sendPiece())
+			endPieces();
+		else
+			endRoomAtPiece(n);
+		if (static_cast<size_t>(m_end - m_cur) >= n)
+			return;
+	}
 	const size_t used = static_cast<size_t>(m_cur - m_store);
-	size_t size = std::max(used + n, 2 * static_cast<size_t>(m_end - m_store));
+	size_t size = std::max(used + n, 2 * m_storeSize);
 	// A message that outgrows its ring grows to its queue's guess at once (setMessageBlocks), so
 	// a large one is not copied again at each doubling. Past kPiecesFrom it goes to a block, of the
 	// guess too, and the builder's own buffer is the piece the rest of it is built in.
@@ -200,7 +215,7 @@ void RgfxEncoder::grow(size_t n)
 		                         static_cast<uint64_t>(m_cur - m_ops) + n;
 		const size_t guess = kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET + m_sizeHint;
 		if (message <= kPiecesFrom) {
-			if (!m_ring->fits(static_cast<uint32_t>(message)))
+			if (!m_piecing && !m_ring->fits(static_cast<uint32_t>(message)))
 				size = std::max(size, guess);
 			size = std::min(size, kHeadroom + kPiecesFrom);
 		} else {
@@ -212,6 +227,7 @@ void RgfxEncoder::grow(size_t n)
 				                m_prefix + static_cast<size_t>(m_sent));
 				m_block = block;
 				m_inBlock = true;
+				m_piecing = false; // one op past a piece's length by far: the rest goes at the commit
 				pieceOf(n);
 				return;
 			}
@@ -228,6 +244,74 @@ void RgfxEncoder::grow(size_t n)
 	m_store = to;
 	m_storeSize = size;
 	m_end = to + size;
+	endRoomAtPiece(n);
+}
+
+void RgfxEncoder::setPieces(RgfxPieces *pieces)
+{
+	m_pieces = pieces;
+	m_piecing = m_pieces != nullptr;
+	endRoomAtPiece(0);
+}
+
+void RgfxEncoder::endRoomAtPiece(size_t n)
+{
+	if (!m_piecing)
+		return;
+	const size_t room = static_cast<size_t>(m_store + m_storeSize - m_ops);
+	const size_t ops = static_cast<size_t>(m_cur - m_ops);
+	m_end = m_ops + std::min(room, std::max(RgfxPieces::kPieceOps, ops + n));
+}
+
+void RgfxEncoder::endPieces()
+{
+	if (!m_piecing)
+		return;
+	m_piecing = false;
+	m_end = m_store + m_storeSize;
+}
+
+bool RgfxEncoder::sendPiece()
+{
+	const size_t n = static_cast<size_t>(m_cur - m_ops);
+	if (m_pieced + n > RgfxPieces::kBufferOps || !rgfxPieceTakes(m_ops, n))
+		return false;
+	if (m_pieced == 0 && !m_pieces->begin())
+		return false;
+	if (!m_pieces->send(m_head.cb_obj_id, m_pieced, m_ops, n, m_sizeHint, m_pieceBlocks,
+	                    &m_pieceFilled)) {
+		if (m_pieced == 0)
+			m_pieces->ended();
+		return false;
+	}
+	m_pieced += n;
+	m_cur = m_ops;
+	return true;
+}
+
+void RgfxEncoder::abandonPieces()
+{
+	if (m_pieced == 0)
+		return;
+	m_pieces->abandon(m_head.cb_obj_id);
+	m_pieced = 0;
+	m_piecesTold = false;
+}
+
+void RgfxEncoder::takePieceBlocks(std::vector<RgfxMessageBlock> &blocks)
+{
+	if (m_pieces == nullptr)
+		return;
+	blocks.insert(blocks.end(), m_pieceBlocks.begin(), m_pieceBlocks.end());
+	m_pieceBlocks.clear();
+	m_pieceFilled = 0;
+	m_pieces->takeLeft(blocks);
+}
+
+void RgfxEncoder::leavePieceBlocks(std::vector<RgfxMessageBlock> &blocks)
+{
+	if (m_pieces != nullptr)
+		m_pieces->leave(std::move(blocks));
 }
 
 void RgfxEncoder::pieceOf(size_t n)
@@ -368,6 +452,7 @@ bool RgfxEncoder::prependGuestTimes()
 
 uint8_t *RgfxEncoder::prependRoom(size_t bytes)
 {
+	endPieces(); // what is put first is the message's
 	// Before the header's room: the ops move up where the room before them is short.
 	if (m_inBlock) {
 		const size_t room =
@@ -413,8 +498,32 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
                          const std::function<void(uint64_t)> &beforePublish,
                          RgfxMessageBlock *held, RgfxPublishVia *via)
 {
+	if (!postMessage(out_seqno, whileWaiting, beforePublish, held, via))
+		return false;
+	// The host has the pieces' message: the queue's next buffer may send its own.
+	if (m_pieced != 0) {
+		m_pieced = 0;
+		m_piecesTold = false;
+		m_pieces->ended();
+	}
+	return true;
+}
+
+bool RgfxEncoder::postMessage(uint64_t *out_seqno, const std::function<void()> &whileWaiting,
+                              const std::function<void(uint64_t)> &beforePublish,
+                              RgfxMessageBlock *held, RgfxPublishVia *via)
+{
 	if (m_ring == nullptr || messageSize() > UINT32_MAX)
 		return false;
+	endPieces();
+	if (m_pieced != 0 && !m_piecesTold) {
+		m_piecesTold = true;
+		uint8_t *at = prependRoom(kPiecesBeforeBytes);
+		putHeader(at, RGFX_OP_PIECES_BEFORE, kPiecesBeforeBytes);
+		RgfxOpPiecesBefore before = {};
+		before.op_bytes = m_pieced;
+		std::memcpy(at + RGFX_OP_BODY_OFFSET, &before, sizeof(before));
+	}
 	// The guest's times go first, the last op put there: the posted time is stamped as the
 	// message goes on the ring, the last write before its publish.
 	const bool timed = prependGuestTimes();
@@ -507,6 +616,9 @@ bool RgfxEncoder::leaveEvents()
 {
 	if (m_ring == nullptr || m_ops == nullptr)
 		return false;
+	// None of the pieces' ops is an event's (rgfxPieceTakes): they go with the rest.
+	endPieces();
+	abandonPieces();
 	if (m_inBlock)
 		backToStore(0);
 	uint8_t *const ops = m_ops - m_prefix;
@@ -910,6 +1022,7 @@ template <typename T> void appendAll(std::vector<T> &to, std::vector<T> &from)
 void RgfxEncoder::appendSegment(RgfxEncoder &segment, uint32_t reset,
                                 const RgfxRenderTargetSize &target)
 {
+	endPieces(); // a segment is copied by length, not op by op
 	// Metal's default of each kind the segment before set (MTLRenderCommandEncoder.h).
 	if (reset & kRgfxRenderStateCullMode)
 		put(RGFX_OP_RENDER_SET_CULL_MODE, RgfxOpSetCullMode{.cull_mode = 0}); // MTLCullModeNone

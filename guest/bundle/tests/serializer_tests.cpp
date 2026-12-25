@@ -45,6 +45,7 @@
 #include "RgfxGLCaller.hpp"
 #include "RgfxMpsCaller.hpp"
 #include "RgfxObjectModel.hpp"
+#include "RgfxPieces.hpp"
 #include <chrono>
 #include <thread>
 
@@ -2937,6 +2938,551 @@ void test_command_buffer_stores()
 		CHECK(store != nullptr && size > 200 * 40);
 		std::free(store);
 	}
+}
+
+// A long command buffer's first ops go to the host in COMMAND_BUFFER_PIECEs as they are encoded
+// (RgfxPieces.hpp), RgfxPieces::kPieceOps bytes at a time, and its message holds the ops after
+// them behind a PIECES_BEFORE that counts theirs: joined, they are byte for byte the ops of the
+// same buffer with none sent. The tests' ops are all 16 bytes, a pass's begin and end apart.
+constexpr size_t kPieceTestOp = RGFX_OP_BODY_OFFSET + sizeof(RgfxOpSetCullMode);
+static_assert(RgfxPieces::kPieceOps % kPieceTestOp == 0, "a piece holds whole ops of the tests'");
+
+// A queue's ring, its blocks and its pieces, and what the host reads off the ring.
+struct PieceRig {
+	TestRing ring;
+	RgfxRingWriter writer;
+	std::shared_ptr<TestBlocks> blocks = std::make_shared<TestBlocks>();
+	bool live = true;
+	bool ready = true;
+	int asked = 0; // how often the held creates were posted
+	RgfxPieces pieces;
+	std::vector<uint8_t> sent;                 // the ops of the pieces, joined
+	std::vector<uint32_t> lengths;             // each piece's
+	std::vector<uint64_t> abandoned;           // the buffers let go of
+	std::vector<uint8_t> message;              // the last buffer's message
+
+	explicit PieceRig(uint32_t ringBytes = 0x20000)
+	    : ring(ringBytes), writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr),
+	      pieces(
+	          writer, blocks, [this] { return live; },
+	          [this] {
+		          asked++;
+		          return ready;
+	          })
+	{
+		ring.setConsumerIdle(1);
+	}
+
+	// Takes what the ring holds: the pieces, each following the ones before it, and the messages.
+	void take()
+	{
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		while (ring.next(&h, &bytes)) {
+			if (h.type == RGFX_CMD_COMMAND_BUFFER_PIECE) {
+				RgfxCommandBufferPiece p = {};
+				CHECK(bytes.size() == sizeof(p));
+				std::memcpy(&p, bytes.data(), sizeof(p));
+				CHECK((p.flags & RGFX_PIECE_MAY_RUN) == 0);
+				if (p.flags == RGFX_PIECE_ABANDONED) {
+					CHECK(p.op_bytes == 0 && p.region_offset == 0);
+					abandoned.push_back(p.cb_obj_id);
+					continue;
+				}
+				CHECK(p.flags == 0 && p.op_bytes != 0 && p.op_bytes % 8 == 0 &&
+				      p.region_offset % 8 == 0 && p.before == sent.size());
+				const uint8_t *at = blocks->mem.data() + p.region_offset;
+				sent.insert(sent.end(), at, at + p.op_bytes);
+				lengths.push_back(p.op_bytes);
+			} else if (h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION) {
+				RgfxCommandBufferInRegion ref = {};
+				std::memcpy(&ref, bytes.data(), sizeof(ref));
+				const uint8_t *at = blocks->mem.data() + ref.region_offset;
+				message.assign(at, at + ref.byte_length);
+			} else {
+				CHECK(h.type == RGFX_CMD_COMMAND_BUFFER);
+				message = bytes;
+			}
+		}
+	}
+
+	// The message's ops.
+	std::vector<uint8_t> rest() const
+	{
+		return {message.begin() + RGFX_COMMAND_BUFFER_OPS_OFFSET, message.end()};
+	}
+};
+
+// Draws' state `from` to `to`, the op count of a test's pass.
+void putCullModes(RgfxEncoder &enc, size_t from, size_t to)
+{
+	for (size_t i = from; i < to; i++)
+		enc.put(RGFX_OP_RENDER_SET_CULL_MODE, RgfxOpSetCullMode{.cull_mode = i});
+}
+
+void beginTestPass(RgfxEncoder &enc)
+{
+	RgfxRenderPassColorAttachment color = {};
+	color.texture_obj_id = 4;
+	enc.beginRenderPass(RgfxRenderPassDesc{}, &color, 1);
+}
+
+// The first op of `ops`, taken out, which counts `before` bytes of pieces.
+void takePiecesBefore(std::vector<uint8_t> &ops, uint64_t before)
+{
+	RgfxOpHeader op = {};
+	RgfxOpPiecesBefore body = {};
+	CHECK(ops.size() >= sizeof(op) + sizeof(body));
+	std::memcpy(&op, ops.data(), sizeof(op));
+	std::memcpy(&body, ops.data() + sizeof(op), sizeof(body));
+	CHECK(op.tag == RGFX_OP_PIECES_BEFORE && op.len == sizeof(op) + sizeof(body));
+	CHECK(body.op_bytes == before);
+	ops.erase(ops.begin(), ops.begin() + op.len);
+}
+
+void test_pieces_join_to_the_whole()
+{
+	// The same buffer on a queue that sends pieces and on one that does not: passes from a few ops
+	// to past a megabyte, the longest that goes whole and one an op longer, with ops put first at the
+	// commit.
+	const size_t begin = RGFX_OP_BODY_OFFSET + sizeof(RgfxRenderPassDesc) +
+	                     sizeof(RgfxRenderPassColorAttachment);
+	const size_t longest = (RgfxPieces::kPieceOps - begin - sizeof(RgfxOpHeader)) / kPieceTestOp;
+	for (const size_t ops : {size_t{1}, size_t{100}, longest, longest + 1, size_t{2048},
+	                         size_t{10000}, size_t{70000}}) {
+		for (const bool second : {false, true}) {
+			const auto encode = [&](RgfxEncoder &enc) {
+				beginTestPass(enc);
+				putCullModes(enc, 0, ops);
+				enc.endEncoder();
+				if (second) {
+					beginTestPass(enc);
+					putCullModes(enc, 7, 9);
+					enc.endEncoder();
+				}
+				std::vector<RgfxOpSurfaceUse> uses(100);
+				for (size_t i = 0; i < uses.size(); i++)
+					uses[i].block_offset = i;
+				enc.prependSurfaceUses(uses.data(), uses.size());
+				enc.appendSubmitted();
+			};
+			PieceRig whole, rig;
+			std::vector<uint8_t> all;
+			RgfxMessageBlock held = {};
+			{
+				RgfxEncoder enc(whole.writer, 1, 2, 0x100);
+				enc.setMessageBlocks(whole.blocks, 0x100);
+				encode(enc);
+				CHECK(enc.piecedBytes() == 0 && enc.finish(nullptr, {}, {}, &held));
+				whole.take();
+				all = whole.rest();
+			}
+			RgfxEncoder enc(rig.writer, 1, 2, 0x100);
+			enc.setMessageBlocks(rig.blocks, 0x100);
+			enc.setPieces(&rig.pieces);
+			encode(enc);
+			rig.take();
+			CHECK(rig.message.empty() && enc.piecedBytes() == rig.sent.size());
+			std::vector<RgfxMessageBlock> pieceBlocks;
+			enc.takePieceBlocks(pieceBlocks);
+			held = {};
+			const uint64_t size = enc.messageSize();
+			CHECK(enc.finish(nullptr, {}, {}, &held));
+			rig.take();
+			CHECK(rig.message.size() == size);
+			std::vector<uint8_t> rest = rig.rest();
+			CHECK(whole.lengths.empty() && whole.asked == 0);
+			// A piece goes only once an op does not fit it. A buffer that fits one is what it is
+			// with none sent, to the byte.
+			const size_t passes = begin + ops * kPieceTestOp + sizeof(RgfxOpHeader);
+			if (passes + (second ? begin + 2 * kPieceTestOp + sizeof(RgfxOpHeader) : 0) <=
+			    RgfxPieces::kPieceOps)
+				CHECK(rig.sent.empty() && rig.message == whole.message);
+			else
+				CHECK(!rig.sent.empty());
+			for (const uint32_t n : rig.lengths)
+				CHECK(n <= RgfxPieces::kPieceOps && n > RgfxPieces::kPieceOps - begin);
+			CHECK(rig.asked == static_cast<int>(rig.lengths.size()));
+			if (!rig.sent.empty())
+				takePiecesBefore(rest, rig.sent.size());
+			// The uses a commit puts first lead the message's own ops; the pieces' go before the
+			// rest of the pass.
+			const size_t uses = 100 * (RGFX_OP_BODY_OFFSET + sizeof(RgfxOpSurfaceUse));
+			std::vector<uint8_t> joined(rest.begin(), rest.begin() + uses);
+			joined.insert(joined.end(), rig.sent.begin(), rig.sent.end());
+			joined.insert(joined.end(), rest.begin() + uses, rest.end());
+			CHECK(joined == all);
+			CHECK(rig.abandoned.empty());
+			// Every block a piece lies in is the caller's, none given back yet.
+			CHECK(pieceBlocks.empty() == rig.sent.empty() && rig.blocks->given.empty());
+		}
+	}
+}
+
+// A pass whose ops fill a piece to its last byte goes at the next op, its end the piece's.
+void test_a_pass_ends_at_a_piece_s_end()
+{
+	PieceRig rig;
+	RgfxEncoder enc(rig.writer, 1, 2, 0);
+	enc.setMessageBlocks(rig.blocks, 0);
+	enc.setPieces(&rig.pieces);
+	beginTestPass(enc);
+	// Made up to a piece's length with ends, ops of 8 bytes, as nothing here reads them.
+	const size_t end = sizeof(RgfxOpHeader);
+	while (enc.opBytes() + kPieceTestOp + end <= RgfxPieces::kPieceOps)
+		putCullModes(enc, 0, 1);
+	while (enc.opBytes() + end < RgfxPieces::kPieceOps)
+		enc.endEncoder();
+	enc.endEncoder();
+	CHECK(enc.opBytes() == RgfxPieces::kPieceOps && enc.piecedBytes() == 0);
+	rig.take();
+	CHECK(rig.lengths.empty());
+	beginTestPass(enc);
+	CHECK(enc.piecedBytes() == RgfxPieces::kPieceOps);
+	rig.take();
+	CHECK(rig.lengths == std::vector<uint32_t>{static_cast<uint32_t>(RgfxPieces::kPieceOps)});
+	RgfxOpHeader last = {};
+	std::memcpy(&last, rig.sent.data() + rig.sent.size() - sizeof(last), sizeof(last));
+	CHECK(last.tag == RGFX_OP_ENCODER_END && enc.encoderOpen());
+	enc.endEncoder();
+	std::vector<RgfxMessageBlock> blocks;
+	enc.takePieceBlocks(blocks);
+	CHECK(enc.finish());
+	rig.take();
+	std::vector<uint8_t> rest = rig.rest();
+	takePiecesBefore(rest, RgfxPieces::kPieceOps);
+	OpWalk walk(rest.data(), rest.size());
+	uint16_t tag = 0, flags = 0;
+	uint32_t len = 0;
+	const uint8_t *body = nullptr;
+	size_t bodyLen = 0;
+	CHECK(walk.next(&tag, &flags, &len, &body, &bodyLen) && tag == RGFX_OP_ENCODER_BEGIN_RENDER);
+	CHECK(walk.next(&tag, &flags, &len, &body, &bodyLen) && tag == RGFX_OP_ENCODER_END);
+	CHECK(walk.done());
+}
+
+// The guest's times stay the stream's first op, ahead of the pieces' count, and an op longer than a
+// piece goes in one of its own.
+void test_pieces_and_the_times_and_a_long_op()
+{
+	PieceRig rig;
+	RgfxEncoder enc(rig.writer, 1, 2, 0);
+	enc.setMessageBlocks(rig.blocks, 0);
+	enc.setPieces(&rig.pieces);
+	enc.stampGuestTimes(5);
+	beginTestPass(enc);
+	putCullModes(enc, 0, 3);
+	std::vector<RgfxResourceBinding> named(3 * RgfxPieces::kPieceOps / sizeof(RgfxResourceBinding));
+	enc.renderUseResources(named.data(), static_cast<uint32_t>(named.size()), 1);
+	putCullModes(enc, 3, 4);
+	rig.take();
+	CHECK(rig.lengths.size() == 2 && rig.lengths[1] > 3 * RgfxPieces::kPieceOps);
+	enc.endEncoder();
+	std::vector<RgfxMessageBlock> blocks;
+	enc.takePieceBlocks(blocks);
+	CHECK(!blocks.empty() && enc.finish());
+	rig.take();
+	std::vector<uint8_t> rest = rig.rest();
+	RgfxOpHeader first = {};
+	std::memcpy(&first, rest.data(), sizeof(first));
+	CHECK(first.tag == RGFX_OP_GUEST_TIMES);
+	rest.erase(rest.begin(), rest.begin() + first.len);
+	takePiecesBefore(rest, rig.sent.size());
+	CHECK(rest.size() == kPieceTestOp + sizeof(RgfxOpHeader));
+}
+
+// A buffer let go of with pieces sent is told abandoned, its blocks kept for the queue's next
+// buffer posted, which gives them back as it completes; where the ring is full, the host is told
+// before the queue sends pieces again.
+void test_abandoned_pieces()
+{
+	PieceRig rig(0x400);
+	{
+		RgfxEncoder enc(rig.writer, 1, 21, 0);
+		enc.setMessageBlocks(rig.blocks, 0);
+		enc.setPieces(&rig.pieces);
+		beginTestPass(enc);
+		putCullModes(enc, 0, 5000);
+		CHECK(enc.piecedBytes() > RgfxPieces::kPieceOps);
+	}
+	rig.take();
+	CHECK(!rig.sent.empty() && rig.abandoned == std::vector<uint64_t>{21});
+	const size_t left = rig.blocks->taken.size();
+	CHECK(left != 0 && rig.blocks->given.empty());
+	{
+		// A buffer of no pieces takes them.
+		RgfxEncoder enc(rig.writer, 1, 22, 0);
+		enc.setMessageBlocks(rig.blocks, 0);
+		enc.setPieces(&rig.pieces);
+		beginTestPass(enc);
+		enc.endEncoder();
+		std::vector<RgfxMessageBlock> blocks;
+		enc.takePieceBlocks(blocks);
+		CHECK(blocks.size() == left);
+		CHECK(enc.finish());
+		// And one whose message never went leaves them again.
+		enc.leavePieceBlocks(blocks);
+		CHECK(blocks.empty());
+	}
+	rig.take();
+	CHECK(rig.abandoned.size() == 1);
+
+	// The ring fills once the pieces are on it: the ABANDONED waits, and no piece goes before it.
+	rig.sent.clear();
+	RgfxCommandBufferPiece filler = {}; // as long as what is to find no room
+	{
+		RgfxEncoder enc(rig.writer, 1, 23, 0);
+		enc.setMessageBlocks(rig.blocks, 0);
+		enc.setPieces(&rig.pieces);
+		beginTestPass(enc);
+		putCullModes(enc, 0, 2100);
+		CHECK(enc.piecedBytes() != 0);
+		while (rig.writer.tryPost(RGFX_CMD_COMMAND_BUFFER, &filler, sizeof(filler), nullptr)) {
+		}
+	}
+	const auto encode = [&](uint64_t cb) {
+		RgfxEncoder enc(rig.writer, 1, cb, 0);
+		enc.setMessageBlocks(rig.blocks, 0);
+		enc.setPieces(&rig.pieces);
+		beginTestPass(enc);
+		putCullModes(enc, 0, 2100);
+		return enc.piecedBytes() != 0;
+	};
+	CHECK(!encode(24)); // still full: none of its ops goes ahead
+	rig.take();
+	CHECK(rig.abandoned.size() == 1);
+	rig.sent.clear();
+	CHECK(encode(25));
+	rig.take();
+	CHECK((rig.abandoned == std::vector<uint64_t>{21, 23, 25}));
+
+	// Its device stopped: nothing touches the ring, whose words may be gone.
+	{
+		RgfxEncoder enc(rig.writer, 1, 26, 0);
+		enc.setMessageBlocks(rig.blocks, 0);
+		enc.setPieces(&rig.pieces);
+		beginTestPass(enc);
+		rig.sent.clear();
+		putCullModes(enc, 0, 2100);
+		CHECK(enc.piecedBytes() != 0);
+		rig.take();
+		rig.live = false;
+	}
+	CHECK(!encode(27));
+	rig.take();
+	CHECK(rig.abandoned.size() == 3);
+}
+
+// The app waited for a queue's GPU work where, from a commit's return to the next buffer made on the
+// same thread, a buffer of the queue finished, the thread slept 0.1 ms or more, and longer than it
+// ran, and it went on within 0.2 ms of that completion. A queue whose buffers wait 40 us on average
+// sends pieces, and no longer once they do not.
+void test_queue_waits()
+{
+	using Waits = RgfxQueueWaits;
+	// Whether the next buffer sends pieces after a commit on thread 1, a buffer finished `before`
+	// ns before the next is made (none where it is 0), and `slept` and `ran` ns on `thread`.
+	uint64_t clock = 1000000000;
+	const auto next = [&clock](Waits &waits, uint64_t before, uint64_t slept, uint64_t ran,
+	                           uint64_t thread = 1) {
+		const uint64_t start = clock, end = start + slept + ran;
+		clock = end + 1000;
+		waits.committed({.thread = 1, .wall = start, .ran = 700});
+		if (before != 0)
+			waits.completes(end - before);
+		return waits.makes({.thread = thread, .wall = end, .ran = 700 + ran});
+	};
+	constexpr uint64_t kLong = 2 * Waits::kLately * Waits::kWorthNs; // worth pieces at once
+	Waits none;
+	CHECK(!none.makes({.thread = 1, .wall = 1 << 30, .ran = 1}));
+	CHECK(!next(none, 0, kLong, 20000));                      // the host finished nothing
+	CHECK(!next(none, 30000, Waits::kWaitNs - 1, 20000));     // too short
+	CHECK(!next(none, 30000, kLong, kLong));                  // it ran as long
+	CHECK(!next(none, Waits::kWakeNs + 20001, kLong, 20000)); // it slept on after the completion
+	CHECK(!next(none, 30000, kLong, 20000, 2));               // another thread
+	// The thread's own next buffer, made after another thread's, still tells.
+	CHECK(none.makes({.thread = 1, .wall = clock, .ran = 20700}));
+	Waits one;
+	CHECK(next(one, Waits::kWakeNs + 20000, kLong, 20000));
+	// Short waits each time are not worth it, nor are long ones now and then.
+	int sent = 0;
+	for (int i = 0; i < 1000; i++)
+		sent += next(one, 30000, 40000, 30000);
+	CHECK(sent > 0 && sent < 64);
+	Waits seldom, often;
+	sent = 0;
+	for (int i = 0; i < 1000; i++) {
+		sent += next(seldom, 30000, i % 59 == 0 ? 1000000 : 0, 30000);
+		if (i >= 200)
+			CHECK(next(often, 30000, i % 9 == 0 ? 1000000 : 0, 30000));
+		else
+			next(often, 30000, i % 9 == 0 ? 1000000 : 0, 30000);
+	}
+	CHECK(sent == 0);
+	// No wait counts for more than kMostNs, however long the app idles.
+	CHECK(next(seldom, 30000, 1000000000, 0));
+	for (int i = 0; i < 128; i++)
+		next(seldom, 30000, 0, 30000);
+	CHECK(!next(seldom, 30000, 0, 30000));
+
+	// The thread's clocks: a sleep is not run.
+	Waits real;
+	real.committed(Waits::now());
+	usleep(8000);
+	real.completes(Waits::wall());
+	CHECK(real.makes(Waits::now()));
+}
+
+// One buffer of a queue sends pieces at a time; the others' ops go whole, and the next to start
+// once it is on its ring sends its own. None goes past the most a buffer sends, from an op a piece
+// does not take, where the kext refused what the ops may name, or where the region has no block:
+// the buffer's message holds the rest, and joined they are the whole.
+void test_pieces_end_where_they_must()
+{
+	const auto start = [](PieceRig &rig, uint64_t cb) {
+		auto enc = std::make_unique<RgfxEncoder>(rig.writer, 1, cb, 0);
+		enc->setMessageBlocks(rig.blocks, 0);
+		enc->setPieces(&rig.pieces);
+		return enc;
+	};
+	const auto post = [](PieceRig &rig, RgfxEncoder &enc) {
+		std::vector<RgfxMessageBlock> blocks;
+		RgfxMessageBlock held = {};
+		enc.takePieceBlocks(blocks);
+		CHECK(enc.finish(nullptr, {}, {}, &held));
+		rig.take();
+		std::vector<uint8_t> rest = rig.rest();
+		if (!rig.sent.empty())
+			takePiecesBefore(rest, rig.sent.size());
+		return rest;
+	};
+	{
+		PieceRig rig;
+		auto one = start(rig, 31), two = start(rig, 32);
+		beginTestPass(*one);
+		beginTestPass(*two);
+		putCullModes(*one, 0, 3000);
+		putCullModes(*two, 0, 9000);
+		CHECK(one->piecedBytes() != 0 && two->piecedBytes() == 0);
+		one->endEncoder();
+		two->endEncoder();
+		post(rig, *one);
+		rig.sent.clear();
+		const std::vector<uint8_t> whole = post(rig, *two);
+		CHECK(rig.sent.empty() && whole.size() > 9000 * kPieceTestOp);
+		auto three = start(rig, 33);
+		beginTestPass(*three);
+		putCullModes(*three, 0, 3000);
+		CHECK(three->piecedBytes() != 0);
+	}
+	{
+		// Past the most a buffer sends.
+		PieceRig rig;
+		rig.blocks->mem.resize(0x4000000);
+		auto enc = start(rig, 34);
+		beginTestPass(*enc);
+		const size_t ops = RgfxPieces::kBufferOps / kPieceTestOp + 5000;
+		putCullModes(*enc, 0, ops);
+		enc->endEncoder();
+		CHECK(enc->piecedBytes() <= RgfxPieces::kBufferOps &&
+		      enc->piecedBytes() > RgfxPieces::kBufferOps - RgfxPieces::kPieceOps);
+		const std::vector<uint8_t> rest = post(rig, *enc);
+		CHECK(rig.sent.size() + rest.size() > ops * kPieceTestOp);
+	}
+	{
+		// A blit encoder's ops, behind a render pass's pieces.
+		PieceRig rig;
+		auto enc = start(rig, 35);
+		beginTestPass(*enc);
+		putCullModes(*enc, 0, 3000);
+		enc->endEncoder();
+		const uint64_t sent = enc->piecedBytes();
+		enc->beginBlitPass();
+		for (int i = 0; i < 5000; i++)
+			putFill(*enc, 9, 0, 4, 1);
+		enc->endEncoder();
+		CHECK(sent != 0 && enc->piecedBytes() == sent);
+		CHECK(post(rig, *enc).size() > 5000 * 40);
+	}
+	{
+		PieceRig rig;
+		rig.ready = false;
+		auto enc = start(rig, 36);
+		beginTestPass(*enc);
+		putCullModes(*enc, 0, 9000);
+		CHECK(enc->piecedBytes() == 0 && rig.asked == 1);
+	}
+	{
+		PieceRig rig;
+		rig.blocks->refuse = true;
+		auto enc = start(rig, 37);
+		beginTestPass(*enc);
+		putCullModes(*enc, 0, 9000);
+		CHECK(enc->piecedBytes() == 0);
+		rig.blocks->refuse = false;
+		enc->endEncoder();
+		post(rig, *enc);
+		CHECK(rig.sent.empty());
+		// The queue's next buffer sends its own.
+		auto next = start(rig, 38);
+		beginTestPass(*next);
+		putCullModes(*next, 0, 9000);
+		CHECK(next->piecedBytes() != 0);
+	}
+	{
+		// A parallel pass's segment, whose ops are copied by their length.
+		PieceRig rig;
+		auto enc = start(rig, 39);
+		beginTestPass(*enc);
+		putCullModes(*enc, 0, 3000);
+		const uint64_t sent = enc->piecedBytes();
+		RgfxEncoder segment(RgfxEncoder::SegmentOf{*enc});
+		putCullModes(segment, 0, 9000);
+		enc->appendSegment(segment, 0, {});
+		enc->endEncoder();
+		CHECK(sent != 0 && enc->piecedBytes() == sent);
+		CHECK(post(rig, *enc).size() > 9000 * kPieceTestOp);
+	}
+	// What may go: whole render ops, but an indirect command buffer's draws.
+	{
+		PieceRig rig;
+		RgfxEncoder enc(rig.writer, 1, 40, 0x1000);
+		beginTestPass(enc);
+		putCullModes(enc, 0, 3);
+		CHECK(rgfxPieceTakes(enc.ops(), enc.opBytes()));
+		CHECK(!rgfxPieceTakes(enc.ops(), enc.opBytes() - 8));
+		for (const uint16_t tag : {uint16_t{RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER},
+		                           uint16_t{RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT},
+		                           uint16_t{RGFX_OP_SIGNAL_EVENT}, uint16_t{RGFX_OP_SUBMITTED},
+		                           uint16_t{RGFX_OP_ENCODER_BEGIN_COMPUTE}}) {
+			const RgfxOpHeader op = {tag, 0, sizeof(RgfxOpHeader)};
+			CHECK(!rgfxPieceTakes(reinterpret_cast<const uint8_t *>(&op), sizeof(op)));
+		}
+	}
+}
+
+// A buffer whose message never went leaves its events alone (leaveEvents): its pieces are told
+// abandoned ahead of the message in its place, which counts none.
+void test_events_alone_leave_the_pieces()
+{
+	PieceRig rig;
+	RgfxEncoder enc(rig.writer, 1, 41, 0);
+	enc.setMessageBlocks(rig.blocks, 0);
+	enc.setPieces(&rig.pieces);
+	beginTestPass(enc);
+	putCullModes(enc, 0, 9000);
+	enc.endEncoder();
+	enc.put(RGFX_OP_SIGNAL_EVENT, RgfxOpEvent{});
+	CHECK(enc.piecedBytes() != 0);
+	rig.take();
+	CHECK(enc.leaveEvents() && enc.piecedBytes() == 0);
+	CHECK(enc.finish());
+	rig.take();
+	CHECK(rig.abandoned == std::vector<uint64_t>{41});
+	const std::vector<uint8_t> rest = rig.rest();
+	RgfxOpHeader only = {};
+	std::memcpy(&only, rest.data(), sizeof(only));
+	CHECK(only.tag == RGFX_OP_SIGNAL_EVENT && only.len == rest.size());
 }
 
 // Past 512 KiB, a command buffer's ops are built a piece at a time in the builder's own buffer: a
@@ -6780,6 +7326,13 @@ int main(int argc, char **argv)
 	test_command_buffer_storage();
 	test_command_buffer_stores();
 	test_command_buffer_pieces();
+	test_pieces_join_to_the_whole();
+	test_a_pass_ends_at_a_piece_s_end();
+	test_pieces_and_the_times_and_a_long_op();
+	test_abandoned_pieces();
+	test_queue_waits();
+	test_pieces_end_where_they_must();
+	test_events_alone_leave_the_pieces();
 	test_command_buffer_block_kinds();
 	test_copy_to_block();
 	test_ring_stamps_the_posted_time_before_the_publish();

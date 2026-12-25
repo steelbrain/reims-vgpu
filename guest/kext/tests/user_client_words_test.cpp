@@ -332,8 +332,8 @@ static void features()
 		uint64_t(1) << 27, // not used
 		kRgfxKextFeatureManagedPlace,
 		kRgfxKextFeaturePipelineAwait,
-		uint64_t(1) << 30, // not used here, nor is the next
-		uint64_t(1) << 31,
+		kRgfxKextFeatureCommandBufferPieces,
+		uint64_t(1) << 31, // not used
 		kRgfxKextFeaturePoolWriteCombined,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)

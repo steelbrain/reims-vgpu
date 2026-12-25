@@ -16,6 +16,7 @@
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
+#include "../../kext/src/RgfxUserClientABI.hpp" // kRgfxKextFeatureCommandBufferPieces
 
 namespace {
 // A queue's submission and completion ring byte-ring sizes (each a power of two). The
@@ -115,6 +116,10 @@ RGFX_ANSWERS(nullable id<MTLCommandQueue>, newCommandQueue,
 	// Its command buffers carry the guest's times, for the host's split of the time before it
 	// takes them, where the device's word holds GUEST_TIMES.
 	queue.stampsGuestTimes = caps != nullptr && (caps->features() & RGFX_FEATURE_GUEST_TIMES) != 0;
+	// A long buffer's first ops go to the host as the app encodes, where the kext took the
+	// messages they go in (RgfxPieces.hpp).
+	queue.sendsPieces =
+	    caps != nullptr && (caps->kextFeatures() & kRgfxKextFeatureCommandBufferPieces) != 0;
 	// A commit that finds the queue's ring full waits for the host's room record on the queue's
 	// completion ring, which the reader hands to the ring's writer (RgfxRingWriter::post). The
 	// reader stops the wait at the device's stop (RgfxReplyReader::stop).

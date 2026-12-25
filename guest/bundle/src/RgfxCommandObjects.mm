@@ -70,6 +70,7 @@
 std::atomic<uint64_t> gRgfxGpuNsPending{0};
 
 #include "RgfxCommitOrder.hpp"
+#include "RgfxPieces.hpp"
 #include "RgfxCompletionThread.hpp"
 #include "RgfxEncoder.hpp"
 #include "RgfxMemoryShadow.hpp"
@@ -884,6 +885,9 @@ bool beginRenderPass(RgfxEncoder *enc, id<MTLDevice> device, MTLRenderPassDescri
 /// The buffer holds one of its queue's `slots` (maxCommandBufferCount), given back once it
 /// completes, or at its dealloc where it never does.
 - (void)rgfxHoldSlot:(dispatch_semaphore_t)slots;
+/// If it is long, its first ops go to the host as they are encoded, where it takes them. Told
+/// before its first op.
+- (void)rgfxSendsPieces;
 /// Under its queue's order lock: whether it was not yet enqueued; it is from now on.
 - (BOOL)rgfxTakeEnqueue;
 /// Whether it is committed and ready to post (rgfxPost), once every buffer before it is.
@@ -908,6 +912,11 @@ constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 @interface RgfxCommandQueue ()
 - (std::shared_ptr<RgfxUploadPool>)rgfxUploadPool;
 - (std::shared_ptr<RgfxBodyPool>)rgfxBodyPool;
+/// Its command buffers' first ops, sent before their commits (RgfxPieces.hpp), in blocks of `pool`,
+/// the queue's.
+- (nullable RgfxPieces *)rgfxPiecesIn:(const std::shared_ptr<RgfxBodyPool> &)pool;
+/// Whether the app lately waited for its GPU work, where it sends pieces; null where it sends none.
+- (nullable RgfxQueueWaits *)rgfxWaits;
 /// The buffers its next command buffers are built in (RgfxMessageStores).
 - (std::shared_ptr<RgfxMessageStores>)rgfxMessageStores;
 /// Takes a committed message's `bytes` into rgfxMessageReserve.
@@ -1026,6 +1035,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// The blocks of its command buffers too large for its ring (RgfxUploads.h), made with the
 	// first such buffer, over the queue's region.
 	std::shared_ptr<RgfxBodyPool> _bodyPool;
+	// Its command buffers' first ops, sent before they are committed (rgfxPieces), made with the
+	// first command buffer where the kext took COMMAND_BUFFER_PIECES.
+	std::once_flag _piecesOnce;
+	std::unique_ptr<RgfxPieces> _pieces;
+	RgfxQueueWaits _waits; // rgfxWaits
 	// The buffers its last command buffers were built in, made with the queue.
 	std::shared_ptr<RgfxMessageStores> _messageStores;
 	uint64_t _traceId; // globalTraceObjectID
@@ -1353,6 +1367,31 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMessageStores>, rgfxMessageStores, _messageStor
 	return _bodyPool;
 }
 
+// Its command buffers' pieces, made with its first command buffer: null where the kext did not take
+// COMMAND_BUFFER_PIECES. Its buffers' builders borrow them, as each buffer keeps the queue alive.
+- (nullable RgfxPieces *)rgfxPiecesIn:(const std::shared_ptr<RgfxBodyPool> &)pool
+{
+	if (!self.sendsPieces || pool == nullptr)
+		return nullptr;
+	std::call_once(_piecesOnce, [&] {
+		__unsafe_unretained RgfxCommandQueue *queue = self;
+		RgfxSerializer *serializer = [self serializer];
+		self->_pieces = std::make_unique<RgfxPieces>(
+		    *self->_submitRing, pool,
+		    [queue] {
+			    RgfxReplyReader *reader = queue.replyReader;
+			    return reader == nullptr || !reader->stopped();
+		    },
+		    [serializer] { return serializer->postHeldCreates(); });
+	});
+	return _pieces.get();
+}
+
+- (nullable RgfxQueueWaits *)rgfxWaits
+{
+	return self.sendsPieces ? &_waits : nullptr;
+}
+
 // The queue's upload pool, made over its region on first use.
 - (std::shared_ptr<RgfxUploadPool>)rgfxUploadPool
 {
@@ -1471,6 +1510,8 @@ RGFX_ANSWERS(BOOL, rgfxPresents, _presents.load(std::memory_order_acquire))
 	bool slotted = self.replyReader != nullptr;
 	if (slotted)
 		[self rgfxTakeSlot];
+	RgfxQueueWaits *waits = [self rgfxWaits];
+	const bool waited = waits != nullptr && waits->makes(RgfxQueueWaits::now());
 	uint64_t cbObjId = _ids->allocObjId();
 	RgfxCmdBuffer *cb = [RgfxCmdBuffer commandBufferForQueue:self
 	                                                    ring:_submitRing
@@ -1478,6 +1519,8 @@ RGFX_ANSWERS(BOOL, rgfxPresents, _presents.load(std::memory_order_acquire))
 	                                                retained:retained
 	                                                  device:self.device
 	                                              serializer:[self serializer]];
+	if (waited)
+		[cb rgfxSendsPieces];
 	if (slotted) {
 		if (cb != nil)
 			[cb rgfxHoldSlot:_slots];
@@ -2151,6 +2194,9 @@ enum RgfxStage : unsigned {
 	// it completes.
 	std::shared_ptr<RgfxBodyPool> _bodyPool;
 	RgfxBodyBlock _body;
+	// The blocks its pieces lie in until it completes, with those of the queue's buffers let go of
+	// uncommitted, which the host has read by then (RgfxPieces.hpp).
+	std::vector<RgfxMessageBlock> _pieceBlocks;
 	// What its encoders named, kept from the encode until it completes or goes, so nothing it
 	// names leaves the host before it runs, as Metal's buffer with retained references keeps what
 	// it encodes.
@@ -2289,7 +2335,8 @@ enum RgfxStage : unsigned {
 			cb->_encoder->stampGuestTimes(rgfxGuestClockNs());
 		// Past its ring, the message grows to the size of the queue's recent largest at once, and
 		// goes to a block of the queue's pool, at the commit or, a large one, as it grows.
-		cb->_encoder->setMessageBlocks([queue rgfxBodyPool], reserve);
+		const std::shared_ptr<RgfxBodyPool> pool = [queue rgfxBodyPool];
+		cb->_encoder->setMessageBlocks(pool, reserve);
 		// One with unretained references keeps them too, though it answers retainedReferences
 		// NO: the host must not drop an object before a buffer that names it has run.
 		cb->_encoder->setKeeper(&rgfxKeep, &cb->_kept);
@@ -2320,11 +2367,35 @@ enum RgfxStage : unsigned {
 	// And the block its message lay in, as its completion would have: a buffer posted with a
 	// completion to come is kept until it comes (the reader holds it), so the host has read the
 	// message from any block given back here, or will never read it.
+	[self rgfxGiveMessageBack];
+	delete _encoder;
+}
+
+- (void)rgfxSendsPieces
+{
+	_encoder->setPieces([_queue rgfxPiecesIn:[_queue rgfxBodyPool]]);
+}
+
+// The commit is about to return to the app, whose next wait may be for the GPU (RgfxQueueWaits).
+- (void)rgfxNoteCommitReturns
+{
+	if (RgfxQueueWaits *waits = [_queue rgfxWaits])
+		waits->committed(RgfxQueueWaits::now());
+}
+
+// The blocks its message and its pieces lay in go back to the queue's pool.
+- (void)rgfxGiveMessageBack
+{
 	if (_bodyPool != nullptr) {
 		_bodyPool->giveBack(_body);
 		_bodyPool = nullptr;
 	}
-	delete _encoder;
+	if (_pieceBlocks.empty())
+		return;
+	const std::shared_ptr<RgfxBodyPool> pool = [_queue rgfxBodyPool];
+	for (const RgfxMessageBlock &block : _pieceBlocks)
+		pool->giveBack(block);
+	_pieceBlocks.clear();
 }
 
 // Out of the process's command buffers in flight, once: the destroys' give-backs that waited
@@ -2691,6 +2762,9 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	// unless a buffer before it is not yet committed.
 	_readyToPost.store(true, std::memory_order_release);
 	[queue rgfxPostReady];
+	// One that waits for its submission returns after that (commitAndWaitUntilSubmitted).
+	if (!_waitsSubmitted)
+		[self rgfxNoteCommitReturns];
 }
 
 // Posts the committed buffer's message on its queue's submission ring, on the thread of the
@@ -2839,7 +2913,8 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	// The block is the buffer's before the host can see it: its completion may come before the
 	// post returns.
 	const uint64_t messageBytes = _encoder->messageSize();
-	[queue rgfxNoteMessageBytes:messageBytes];
+	[queue rgfxNoteMessageBytes:messageBytes + _encoder->piecedBytes()];
+	_encoder->takePieceBlocks(_pieceBlocks);
 	const bool outOfLine = !_encoder->fitsRing();
 	if (outOfLine)
 		_bodyPool = [queue rgfxBodyPool];
@@ -3012,6 +3087,8 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 		              here:NO];
 	}
 	if (!posted) {
+		// The host may not have read its pieces yet: their blocks wait for a later buffer.
+		_encoder->leavePieceBlocks(_pieceBlocks);
 		// No block for it: the buffer fails as Metal's does when memory runs out. Behind a
 		// create or a write into an object the kext never took (its control ring stayed full, or
 		// the device stopped), or where the device stopped as it waited for room on its ring
@@ -3310,11 +3387,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	if (_uploads != nullptr) {
 		_uploads->giveBack();
 	}
-	// The host read the message out of its block before it ran the buffer.
-	if (_bodyPool != nullptr) {
-		_bodyPool->giveBack(_body);
-		_bodyPool = nullptr;
-	}
+	// The host read the message and the pieces out of their blocks before it ran the buffer.
+	[self rgfxGiveMessageBack];
 	// A buffer that writes only surfaces in place has its results in their pages now that the
 	// device has completed it: its writes retire here, so a CPU lock waiting for them goes on
 	// at once, not behind the queue's earlier handlers. The retire is also that lock's wake: the
@@ -3364,6 +3438,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 		_kept.land();
 	[self rgfxGiveSlotBack];
 	[self rgfxNoteGPUTimes:msg];
+	if (RgfxQueueWaits *waits = [_queue rgfxWaits])
+		waits->completes(RgfxQueueWaits::wall());
 	// The host is done with it, a failure included: what destroys asked for while it was in
 	// flight lay over may go to new objects.
 	[self rgfxLeaveFlight];
@@ -3601,6 +3677,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 		_waitsSubmitted = YES;
 	[self commit];
 	[self rgfxWaitFor:_submitted reached:&_submittedReached];
+	[self rgfxNoteCommitReturns];
 	return self.status != MTLCommandBufferStatusError;
 }
 

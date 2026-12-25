@@ -57,20 +57,24 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // (rgfxCreatorKextWord); RESUMED (bit 8, kRgfxResumedTaken), the x86-64 kext alone, by which the
 // host says the VM came back from a suspend (RgfxResumed.hpp); MANAGED_PLACE (bit 10), both
 // kexts, with which the host picks which Managed textures are two copies and the bundle asks it
-// which a texture is (rgfxManagedPlaceKextWord); and MANAGED_OWN_COPY (bit 12), both kexts, with
+// which a texture is (rgfxManagedPlaceKextWord); MANAGED_OWN_COPY (bit 12), both kexts, with
 // which the host may make two copies of one later, as the bundle answers the ID of a view of it
-// where MANAGED_PLACE was taken (-[RgfxTexture rgfxShaderIndex]). Bit 1, the hold with its word in
+// where MANAGED_PLACE was taken (-[RgfxTexture rgfxShaderIndex]); and COMMAND_BUFFER_PIECES
+// (bit 13), both kexts, with which the bundle sends a long command buffer's first ops before its
+// commit (rgfxPiecesKextWord). Bit 1, the hold with its word in
 // the block's header, which hosts built before the word moved offer, is never taken, so such a host
 // gives this kext no hold. A host that offers no DISPLAY_RATE lists its screen's rate alone, and is
 // told none; one that offers no QUEUE_COUNT is sent no count, and makes each queue as it did before
 // the bit; one that offers no TEXTURE_CREATOR is sent the messages as before the bit; and one that
-// offers no MANAGED_PLACE is asked nothing of a Managed texture's place.
+// offers no MANAGED_PLACE is asked nothing of a Managed texture's place. One that offers no
+// COMMAND_BUFFER_PIECES gets every command buffer whole.
 inline uint32_t rgfxDriverFeaturesExt(uint32_t offered, uint64_t scanoutsBar = 0)
 {
 	uint32_t carried = RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	                   RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	                   RGFX_FEATURE_EXT_TEXTURE_CREATOR | kRgfxResumedTaken |
-	                   RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY;
+	                   RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY |
+	                   RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES;
 	if (!RGFX_GUEST_ARM64 && scanoutsBar >= RGFX_SCANOUTS_SPAN)
 		carried |= RGFX_FEATURE_EXT_DISPLAY_CONNECT;
 	return offered & carried;
@@ -107,6 +111,17 @@ inline uint64_t rgfxManagedPlaceKextWord(uint64_t kext, uint32_t takenExt)
 	return (takenExt & RGFX_FEATURE_EXT_MANAGED_PLACE) != 0
 	           ? kext | kRgfxKextFeatureManagedPlace
 	           : kext & ~static_cast<uint64_t>(kRgfxKextFeatureManagedPlace);
+}
+
+// The kext's word the Features call answers (`kext`) with kRgfxKextFeatureCommandBufferPieces where
+// the kext took COMMAND_BUFFER_PIECES (`takenExt`, DRIVER_FEATURES_EXT as it reads), and without it
+// otherwise: the host then takes COMMAND_BUFFER_PIECEs on a queue's ring; one that does not offer
+// it is sent none.
+inline uint64_t rgfxPiecesKextWord(uint64_t kext, uint32_t takenExt)
+{
+	return (takenExt & RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES) != 0
+	           ? kext | kRgfxKextFeatureCommandBufferPieces
+	           : kext & ~static_cast<uint64_t>(kRgfxKextFeatureCommandBufferPieces);
 }
 
 // Whether a Submit (kRgfxAccelMethodSubmit) of message type `type` with kRgfxSubmitAnswered may

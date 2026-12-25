@@ -16869,6 +16869,147 @@ void test_body_pool_keeps_two_kinds()
 	CHECK(source.released.size() == 4);
 }
 
+// Has the app wait for the GPU work of the fixture's queue, so its next buffers send pieces
+// (RgfxQueueWaits).
+static void waitForGPUWork(QueueFixture &f)
+{
+	RgfxCbComplete done = {};
+	@autoreleasepool {
+		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+		[cb commit];
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(f.submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+		done = cbComplete(h.seqno, ((RgfxResource *)cb).rgfxObjId);
+		usleep(8000);
+		CHECK(f.completion.postFromHost(&done, sizeof(done)));
+		[cb waitUntilCompleted];
+	}
+}
+
+// A queue that sends pieces (sendsPieces) hands a long render pass's first ops on as they are
+// encoded, behind what the control ring holds, and its commit carries the rest, once the app waited
+// for the queue's GPU work, and none before. The blocks go back
+// to the queue's pool as the buffer completes. A buffer let go of uncommitted is told abandoned,
+// and its blocks go back with the next buffer of the queue. A queue that sends none is as before.
+void test_command_buffer_in_pieces()
+{
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x400000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	@autoreleasepool {
+		const auto encode = [](id<MTLCommandBuffer> cb, int ops) {
+			MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+			rp.colorAttachments[0].texture = handle(42);
+			id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+			for (int i = 0; i < ops; i++)
+				[e setViewport:MTLViewport{static_cast<double>(i), 0, 8, 8, 0, 1}];
+			[e endEncoding];
+		};
+		struct Seen {
+			std::vector<RgfxCommandBufferPiece> pieces;
+			uint64_t messages = 0, seqno = 0, before = 0;
+		};
+		const auto take = [&mem](QueueFixture &f) {
+			Seen seen;
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			while (f.submit.next(&h, &bytes)) {
+				if (h.type == RGFX_CMD_COMMAND_BUFFER_PIECE) {
+					RgfxCommandBufferPiece p = {};
+					std::memcpy(&p, bytes.data(), sizeof(p));
+					seen.pieces.push_back(p);
+					continue;
+				}
+				seen.messages++;
+				seen.seqno = h.seqno;
+				const uint8_t *message = bytes.data();
+				if (h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION) {
+					RgfxCommandBufferInRegion ref = {};
+					std::memcpy(&ref, bytes.data(), sizeof(ref));
+					message = mem.data() + ref.region_offset;
+				}
+				RgfxOpHeader op = {};
+				std::memcpy(&op, message + RGFX_COMMAND_BUFFER_OPS_OFFSET, sizeof(op));
+				if (op.tag == RGFX_OP_PIECES_BEFORE)
+					std::memcpy(&seen.before, message + RGFX_COMMAND_BUFFER_OPS_OFFSET + sizeof(op),
+					            sizeof(seen.before));
+			}
+			return seen;
+		};
+		const auto complete = [](QueueFixture &f, id<MTLCommandBuffer> cb, uint64_t seqno) {
+			RgfxCbComplete done = cbComplete(seqno, ((RgfxResource *)cb).rgfxObjId);
+			CHECK(f.completion.postFromHost(&done, sizeof(done)));
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusCompleted);
+		};
+
+		QueueFixture f;
+		f.queue.region = &region;
+		f.queue.sendsPieces = YES;
+		waitForGPUWork(f);
+		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+		encode(cb, 2000); // of 56 bytes
+		Seen seen = take(f);
+		CHECK(seen.messages == 0 && seen.pieces.size() == 3);
+		uint64_t sent = 0;
+		for (const RgfxCommandBufferPiece &p : seen.pieces) {
+			CHECK(p.cb_obj_id == ((RgfxResource *)cb).rgfxObjId && p.before == sent && p.flags == 0);
+			sent += p.op_bytes;
+		}
+		[cb commit];
+		seen = take(f);
+		CHECK(seen.messages == 1 && seen.pieces.empty() && seen.before == sent);
+		const size_t made = blocks.allocated.size();
+		CHECK(made != 0);
+		complete(f, cb, seen.seqno);
+
+		// The next takes the same blocks, and goes uncommitted.
+		uint64_t gone = 0;
+		@autoreleasepool {
+			id<MTLCommandBuffer> dropped = [f.queue commandBuffer];
+			gone = ((RgfxResource *)dropped).rgfxObjId;
+			encode(dropped, 2000);
+		}
+		seen = take(f);
+		CHECK(seen.messages == 0 && seen.pieces.size() == 4 &&
+		      seen.pieces.back().flags == RGFX_PIECE_ABANDONED &&
+		      seen.pieces.back().cb_obj_id == gone);
+		const size_t most = blocks.allocated.size();
+		// A short one goes whole, and gives the blocks back as it completes.
+		id<MTLCommandBuffer> brief = [f.queue commandBuffer];
+		encode(brief, 10);
+		[brief commit];
+		seen = take(f);
+		CHECK(seen.messages == 1 && seen.pieces.empty() && seen.before == 0);
+		complete(f, brief, seen.seqno);
+		id<MTLCommandBuffer> last = [f.queue commandBuffer];
+		encode(last, 2000);
+		[last commit];
+		seen = take(f);
+		CHECK(seen.messages == 1 && seen.pieces.size() == 3 && seen.before == sent);
+		complete(f, last, seen.seqno);
+		CHECK(blocks.allocated.size() <= most + 1 && blocks.released.empty());
+
+		// None where the app waited for nothing of the queue's, nor on a queue that sends none.
+		for (const bool sends : {true, false}) {
+			QueueFixture g;
+			g.queue.region = &region;
+			g.queue.sendsPieces = sends;
+			if (!sends)
+				waitForGPUWork(g);
+			id<MTLCommandBuffer> whole = [g.queue commandBuffer];
+			encode(whole, 2000);
+			CHECK(take(g).pieces.empty());
+			[whole commit];
+			seen = take(g);
+			CHECK(seen.messages == 1 && seen.pieces.empty() && seen.before == 0);
+			complete(g, whole, seen.seqno);
+		}
+	}
+}
+
 void test_command_buffer_out_of_line()
 {
 	// Outside the pool: the queue's pool of blocks goes back into the region as the queue goes,
@@ -27842,6 +27983,7 @@ int main(int argc, char **argv)
 		test_completion_thread_stops();
 		test_uncompleted_buffer_releases();
 		test_command_buffer_out_of_line();
+		test_command_buffer_in_pieces();
 		test_body_pool_keeps_every_block();
 		test_body_pool_keeps_two_kinds();
 		test_completion_expected_before_publish();

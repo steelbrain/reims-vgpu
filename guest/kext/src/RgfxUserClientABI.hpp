@@ -572,6 +572,11 @@ enum {
 	// pipeline; set only where the device offers RGFX_FEATURE_EXT_PIPELINE_AWAIT in FEATURES_EXT
 	// (rgfxAwaitKextWord, RgfxSubmitGate.hpp); the x86-64 and arm64e kexts.
 	kRgfxKextFeaturePipelineAwait = 1 << 29,
+	// COMMAND_BUFFER_PIECE on a queue's own submission ring, which the bundle writes itself: the
+	// first ops of a command buffer its process still encodes; set only where the kext took
+	// RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES in DRIVER_FEATURES_EXT (rgfxPiecesKextWord,
+	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
+	kRgfxKextFeatureCommandBufferPieces = 1 << 30,
 	// PoolTake's (16) second input, kRgfxPoolTakeWriteCombined: the block mapped write-combined;
 	// the x86-64 kext (RgfxRegionMapping.hpp).
 	kRgfxKextFeaturePoolWriteCombined = 1ull << 32,

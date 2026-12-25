@@ -114,6 +114,10 @@ private:
 	size_t m_count = 0;
 };
 
+/// A queue's command buffers whose first ops go to the host before they are committed
+/// (RgfxPieces.hpp).
+class RgfxPieces;
+
 /// The kinds of render state an encoder sets that Metal gives a defined default at each
 /// encoder's start (MTLRenderCommandEncoder.h; for the two SPI setters, what an encoder draws
 /// before any call), each with the op that sets it: what a parallel pass sets back between its
@@ -217,6 +221,25 @@ public:
 		m_blocks = std::move(blocks);
 		m_sizeHint = hint;
 	}
+
+	/// Where the kext took COMMAND_BUFFER_PIECES: the queue's `pieces` (borrowed; null for none, the
+	/// default), through which every
+	/// RgfxPieces::kPieceOps bytes of the op stream go to the host as they are made, at the op that
+	/// would go past them. The message then holds the ops after them, behind a PIECES_BEFORE that
+	/// counts theirs. From the first ops a piece does not take (rgfxPieceTakes), a parallel pass's
+	/// segment, a piece that did not go, or the first op put first at the commit, no more go. A
+	/// buffer of fewer ops sends none. One whose builder goes with pieces sent and no message
+	/// posted is told abandoned. Set once, before the first op.
+	void setPieces(RgfxPieces *pieces);
+	/// The bytes of ops sent in pieces.
+	uint64_t piecedBytes() const { return m_pieced; }
+	/// Moves the blocks the buffer's pieces lie in to `blocks`, and with them those the queue's
+	/// abandoned buffers left (RgfxPieces::takeLeft): the caller's before the message is posted,
+	/// given back to the pool as the buffer completes, or left (leavePieceBlocks) where it never
+	/// went on its ring.
+	void takePieceBlocks(std::vector<RgfxMessageBlock> &blocks);
+	/// Leaves `blocks` to the queue, as the host may still have to read them (RgfxPieces::leave).
+	void leavePieceBlocks(std::vector<RgfxMessageBlock> &blocks);
 
 	// --- framing --------------------------------------------------------------
 
@@ -359,10 +382,12 @@ public:
 	}
 
 	/// The finished message's length: the header, the op stream and the surface uses before it,
-	/// and the guest's times finish() puts first (stampGuestTimes).
+	/// and the guest's times and the count of its pieces' ops finish() puts first (stampGuestTimes,
+	/// setPieces). The pieces' ops are not in it.
 	uint64_t messageSize() const
 	{
-		return RGFX_COMMAND_BUFFER_OPS_OFFSET + opBytes() + (m_timesPending ? kGuestTimesBytes : 0);
+		return RGFX_COMMAND_BUFFER_OPS_OFFSET + opBytes() + (m_timesPending ? kGuestTimesBytes : 0) +
+		       (m_pieced != 0 && !m_piecesTold ? kPiecesBeforeBytes : 0);
 	}
 
 	/// The bytes the message holds before it grows, or before it goes to a larger block.
@@ -379,7 +404,7 @@ public:
 	/// or for good where it is given none.
 	bool inBlock() const { return m_inBlock; }
 
-	/// The op-stream bytes appended so far (the message size less the header).
+	/// The op-stream bytes the message holds so far (its size less the header).
 	uint64_t opBytes() const { return m_sent + static_cast<uint64_t>(m_cur - m_ops) + m_prefix; }
 
 	/// Where the op stream starts, the surface uses put first, then the ops: opBytes() of it lie
@@ -599,6 +624,22 @@ private:
 	static constexpr size_t kGuestTimesBytes = RGFX_OP_BODY_OFFSET + sizeof(RgfxOpGuestTimes);
 	/// Puts the guest's times first where they are to go (stampGuestTimes), once: whether it did.
 	bool prependGuestTimes();
+	/// The bytes the count of the pieces' ops takes in the stream.
+	static constexpr size_t kPiecesBeforeBytes = RGFX_OP_BODY_OFFSET + sizeof(RgfxOpPiecesBefore);
+
+	/// finish()'s post of the message.
+	bool postMessage(uint64_t *out_seqno, const std::function<void()> &whileWaiting,
+	                 const std::function<void(uint64_t)> &beforePublish, RgfxMessageBlock *held,
+	                 RgfxPublishVia *via);
+	/// Sends the ops in the builder's own buffer as a piece, whole: whether they went.
+	bool sendPiece();
+	/// No op from here goes in a piece: the builder's own buffer grows as with none (setPieces).
+	void endPieces();
+	/// Where ops go in pieces, ends the room for them at a piece's length, or `n` bytes past the
+	/// last op where that is more.
+	void endRoomAtPiece(size_t n);
+	/// Tells the host that the pieces sent are of no message, where any were.
+	void abandonPieces();
 
 	// The render state the op `tag` sets (kRgfxRenderState*), 0 for any other op.
 	static constexpr uint32_t renderStateOf(uint16_t tag)
@@ -737,6 +778,15 @@ private:
 	std::shared_ptr<RgfxMessageBlocks> m_blocks;
 	std::shared_ptr<RgfxMessageStores> m_stores;
 	uint64_t m_sizeHint = 0;
+	// The queue's pieces (setPieces), whether the next ops may still go in one, the bytes of ops
+	// sent, whether the stream holds their count, and the blocks they lie in, the last one filled
+	// so far.
+	RgfxPieces *m_pieces = nullptr;
+	bool m_piecing = false;
+	bool m_piecesTold = false;
+	uint64_t m_pieced = 0;
+	uint64_t m_pieceFilled = 0;
+	std::vector<RgfxMessageBlock> m_pieceBlocks;
 	uint32_t m_renderStateSet = 0;
 	// Whether an encoder is open (encoderOpen).
 	bool m_encoderOpen = false;

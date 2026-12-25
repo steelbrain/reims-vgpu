@@ -254,6 +254,7 @@ const HeldElsewhere kHeldElsewhere[] = {
     {"RGFX_OP_COMMIT_ORDER", "serializer_tests.cpp"},
     {"RGFX_OP_UPLOADS_WRITTEN", "test_inline_bytes_managed"},
     {"RGFX_OP_GUEST_TIMES", "serializer_tests.cpp"},
+    {"RGFX_OP_PIECES_BEFORE", "serializer_tests.cpp"},
     {"RGFX_OP_SUBMITTED", "shell_tests.mm"},
     {"RGFX_OP_SCHEDULED_WANTED", "shell_tests.mm"},
     {"RGFX_OP_SIGNAL_EVENT", "shell_tests.mm"},

@@ -147,6 +147,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// each buffer by. NO by default.
 @property(nonatomic) BOOL stampsGuestTimes;
 
+/// Whether the first ops of its long command buffers go to the host before their commits
+/// (RgfxPieces.hpp), where the kext took COMMAND_BUFFER_PIECES
+/// (kRgfxKextFeatureCommandBufferPieces). Set before the queue's first command buffer; NO by
+/// default.
+@property(nonatomic) BOOL sendsPieces;
+
 /// The bytes the queue guesses a new command buffer's message takes (RgfxEncoder): the
 /// largest of the queue's recent messages, as its command buffers committed them. Each smaller
 /// one takes an eighth off, so one large buffer does not hold it. A message has room for it
