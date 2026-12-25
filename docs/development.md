@@ -56,6 +56,9 @@ scripts/internal/           what developing the project runs
                             through kache where it is installed (below)
   test-archive.sh           the workspace's tests on several Linux GPUs from
                             one build (below)
+  land.py                   lands finished branches: the checks, then the push
+  mac-tests.sh              the library's tests on a Mac's GPU, in land.py's
+                            jobs
   new-worktree.sh           a new worktree on a new branch
   lane-gate/guest/webgl.html
                             a page that checks a guest's WebGL, which the
