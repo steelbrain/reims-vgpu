@@ -5983,7 +5983,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
 
     /// [`Host::place_command_buffer`]: the `COMMAND_BUFFER` `message`'s place among its queue's
     /// buffers as the queue's service thread takes it, and its answer where it asks for one
-    /// (`decode`'s [`Decoders::place_at_take`]), under [`Self::answer_command_buffer`]'s conditions.
+    /// (`decode`'s [`Decoders::place_at_take`]), under [`Self::answer_command_buffer`]'s
+    /// conditions.
     fn place_command_buffer(&self, poster: &CompletionPoster, message: &[u8]) -> bool {
         self.answer_buffers(poster, &[message], true) == Ok(1)
     }

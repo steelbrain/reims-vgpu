@@ -1586,6 +1586,10 @@ impl<P: Platform> Decoders<P> {
     /// it uses, as a buffer answered behind it reads nothing of it. The buffers behind it may then
     /// be answered while it is begun. Whether it has its place, given here or before, by an answer
     /// it had as it waited for ring 0.
+    ///
+    /// The rest of its begin may still fail once it is answered, its command buffer refused by a
+    /// lost device: the guest then gets its `CB_SUBMITTED` and its failure after it, as it does
+    /// for a buffer answered at its take whose walk fails.
     pub(crate) fn place_at_take(
         &self,
         context: u32,
@@ -1740,9 +1744,9 @@ impl<P: Platform> Decoders<P> {
             let Some(mut kept) = counts.answered.try_lock() else {
                 return 0;
             };
-            // Kept there still: nothing, or the one before these alone, which its queue's thread
+            // Placed and not begun: none, or the one before these alone, which its queue's thread
             // begins now, not among those in flight yet.
-            let begins = kept.len();
+            let begins = kept.len() + usize::from(counts.begins.load(Ordering::Acquire));
             if begins != 0 && (taken || begins > 1 || kept.iter().any(|kept| !kept.taken)) {
                 return 0;
             }
@@ -1982,6 +1986,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let same = read::<RgfxCommandBuffer>(message)
             .is_some_and(|m| m.header.seqno == answered.seqno && m.cb_obj_id == answered.cb_obj_id);
         if same && answered.resets == self.shared.closed.resets() {
+            counts.begins.store(true, Ordering::Release);
             return Some(answered);
         }
         let behind = std::mem::take(&mut *kept);
@@ -2036,6 +2041,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
         }
         let begun = self.begin_command_buffer(device, message, drain);
+        if let Some(counts) = queue.and_then(|queue| self.queue_counts(queue)) {
+            counts.begins.store(false, Ordering::Release);
+        }
         // However far its begin got, a buffer that names it waits for it no more before its own
         // begin, only before its commit ([`super::commit_order`]); and one whose `SURFACE_ORDER`
         // names it waits no more than its prepared mark ([`Until::Prepared`]).
@@ -11387,7 +11395,11 @@ mod tests {
                 .filter_map(|r| (r.1 == cb).then_some(r.0))
                 .collect()
         };
-        assert_eq!(of(102), [SUB, SCHED, RGFX_EVT_CB_COMPLETE]);
+        assert_eq!(
+            of(102),
+            [SCHED, RGFX_EVT_CB_COMPLETE],
+            "it asks for nothing"
+        );
         assert_eq!(of(103), [SUB, SCHED, RGFX_EVT_CB_COMPLETE]);
         let at = |cb: u64| (posted.lock().iter()).position(|r| (r.0, r.1) == (SCHED, cb));
         assert!(at(102) < at(103), "scheduled in the queue's order");
@@ -11400,13 +11412,43 @@ mod tests {
         assert_eq!(posted.lock().len(), 2);
         p.world().complete_all(CompleteOn::Caller);
 
+        // Behind one whose begin stands in the platform's `commandBuffer`, which counts nothing
+        // of it yet: the same.
+        posted.lock().clear();
+        let held = HeldCall::new();
+        p.script().push("commandBuffer", Step::Hold(held.clone()));
+        assert!(place(&dec, &plain(106)));
+        let mut sender = dec.decoders().sender(Some(0), dec.sinks.clone());
+        let (q, message) = (Arc::clone(&p), plain(106));
+        let begins = std::thread::spawn(move || {
+            let device = q.device();
+            let begun = (sender.begin_taken(&device, &message, Some(1), false))
+                .unwrap()
+                .unwrap();
+            let done = sender.finish_command_buffer(&device, &message, begun);
+            assert_eq!(done.unwrap(), Ok(()));
+        });
+        assert!(held.reached(std::time::Duration::from_secs(60)));
+        assert!(answer(&dec, &asking(107, 107), &posted, true));
+        assert!(!answer(&dec, &asking(108, 108), &posted, true));
+        assert_eq!(
+            *posted.lock(),
+            [(SUB, 107, 107)],
+            "its CB_SCHEDULED alone waits"
+        );
+        held.open();
+        begins.join().unwrap();
+        carry_out(&mut dec, &asking(107, 107));
+        p.world().complete_all(CompleteOn::Caller);
+        assert!(at(106) < at(107), "scheduled in the queue's order");
+
         // Left to the begin: a wait for an event, a held queue.
         let mut waits = event_op(RGFX_OP_WAIT_EVENT, 7, 1);
         waits.extend(render_ops());
-        assert!(!place(&dec, &command_buffer_message(106, 106, &waits)));
+        assert!(!place(&dec, &command_buffer_message(109, 109, &waits)));
         let held = Arc::clone(&dec.queue_counts(1).unwrap().held);
         held.fetch_add(1, Ordering::AcqRel);
-        assert!(!place(&dec, &plain(107)), "behind a held buffer");
+        assert!(!place(&dec, &plain(110)), "behind a held buffer");
         held.fetch_sub(1, Ordering::AcqRel);
         assert!(!let_go_of_answer(&dec), "nothing taken");
     }

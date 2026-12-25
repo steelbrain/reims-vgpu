@@ -119,6 +119,10 @@ pub(crate) struct QueueCounts {
     /// every buffer an answer places and the one its queue's thread begins meanwhile, as an answer
     /// allocates nothing.
     pub(crate) answered: Mutex<VecDeque<super::cmdbuf::Answered>>,
+    /// A command buffer given its place before is taken off `answered` and is still being begun:
+    /// not among those in flight yet, nor among those owed a `CB_SCHEDULED` ([`Self::line`]). Set
+    /// with `answered` locked.
+    pub(crate) begins: AtomicBool,
 }
 
 impl QueueCounts {
@@ -138,6 +142,7 @@ impl QueueCounts {
             completions: Arc::default(),
             lane,
             answered: Mutex::new(VecDeque::with_capacity(DOORBELL_BUFFERS + 1)),
+            begins: AtomicBool::new(false),
         }
     }
 
