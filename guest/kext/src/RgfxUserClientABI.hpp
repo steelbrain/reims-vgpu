@@ -161,8 +161,9 @@ enum {
 	// waits for its answer however long the host takes, then maps the block into the process,
 	// read and write and write-back, as its own range: every byte of it reads zero, the host's
 	// zeroing at the take. A second input, where the kext's word holds
-	// kRgfxKextFeaturePoolWriteCombined, is the take's flags (kRgfxPoolTakeWriteCombined). The process names the block by its pool offset (HEAP_OVER_POOL) and
-	// gives it back through PoolGive; the context's close gives back every block it still holds.
+	// kRgfxKextFeaturePoolWriteCombined, is the take's flags (kRgfxPoolTakeWriteCombined). The
+	// process names the block by its pool offset (HEAP_OVER_POOL) and gives it back through
+	// PoolGive; the context's close gives back every block it still holds.
 	// kIOReturnUnsupported where the device has no pool; kIOReturnBadArgument for 0 bytes or
 	// past RGFX_POOL_TAKE_MAX, or where the context is not open; kIOReturnNoMemory where the
 	// pool has no room for the block (RGFX_STATUS_REFUSED) or the process got no mapping of it,
@@ -573,7 +574,7 @@ enum {
 	kRgfxKextFeaturePipelineAwait = 1 << 29,
 	// PoolTake's (16) second input, kRgfxPoolTakeWriteCombined: the block mapped write-combined;
 	// the x86-64 kext (RgfxRegionMapping.hpp).
-	kRgfxKextFeaturePoolWriteCombined = 1 << 30,
+	kRgfxKextFeaturePoolWriteCombined = 1ull << 32,
 };
 
 // PoolTake's flags.
