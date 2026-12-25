@@ -789,6 +789,10 @@ void RgfxAccelerator::stop(IOService *provider)
 		IOLockUnlock(bundle.lock);
 		thread_call_free(bundle.call);
 	}
+	// The HEVC encoder's nub hangs off IOResources, which stays (publishHevcEncoder).
+	if (hevcEncoder)
+		hevcEncoder->terminate();
+	OSSafeReleaseNULL(hevcEncoder);
 	// The framebuffer stops calling queueFilter, queueInterrupt and the release hook (and lets
 	// this accelerator go).
 	if (ReimsGraphics *fb = copyFramebuffer()) {
@@ -1184,11 +1188,19 @@ void RgfxAccelerator::publishVideoCodecs()
 // name alone: the last service named IntelAccelerator whose IOGVACodec names an Intel generation
 // ("Gen9" picks the driver at AppleIntelSKLGraphicsVADriver.bundle, which RgfxGate links to the
 // bundle), with IOGVAHEVCEncode and IOVARendererID on it, and VideoToolbox lists that encoder
-// with the capabilities IOGVAHEVCEncodeCapabilities carries. The nub is a plain IOService, a
-// child of the accelerator, with no IODVDBundleName, which AppleGVA's own loader skips: no Metal
-// device, no framebuffer, and none of AppleGVA's other routes moves to it (their Intel route
-// looks only under IGPU@2 or GFX0@2). It lists Main, and Main 10 where the host encodes it, up to
-// the host encoder's level (rgfxHevcEncode).
+// with the capabilities IOGVAHEVCEncodeCapabilities carries. The nub is a plain IOService with no
+// IODVDBundleName, which AppleGVA's own loader skips: no Metal device, no framebuffer, and none
+// of AppleGVA's other routes moves to it (their Intel route looks only under IGPU@2 or GFX0@2).
+// It lists Main, and Main 10 where the host encodes it, up to the host encoder's level
+// (rgfxHevcEncode).
+//
+// The nub hangs off IOResources and not off the accelerator. VideoToolbox lists the encoder once
+// for each GPU it finds IOGVAHEVCEncode on or below: for the service named IntelAccelerator with
+// no GPU named, and for a Metal device in a slot by the device's registry ID. The plug-in looks
+// for an Intel GPU only for a session that names none, and VideoToolbox walks its GPUs in the
+// order of a dictionary keyed by registry IDs, which change at each boot: with the nub below the
+// accelerator, a GPU in a slot had no hardware HEVC encoder in the boots that listed it first
+// (read in macOS 26.7.2's VideoToolbox and in the plug-in; measured, one boot in seven).
 //
 // IOGVAHEVCEncode tells the plug-in the depths, as a number: 2, an Intel GPU's of 8 and 10 bits
 // (Kaby Lake and later), or 1, one's of 8 bits alone (Skylake). At 1 the plug-in asks VideoToolbox
@@ -1230,6 +1242,10 @@ void RgfxAccelerator::publishHevcEncoder()
 	                  capabilities->setObject("VTRating", rating) &&
 	                  capabilities->setObject("VTQualityRating", quality) &&
 	                  nub->setProperty("IOGVAHEVCEncodeCapabilities", capabilities);
+	// VideoToolbox reads the capabilities of an encoder that names no GPU from the one it takes for
+	// the built-in one, the nub, or this where it is not in a slot either.
+	if (made)
+		setProperty("IOGVAHEVCEncodeCapabilities", capabilities);
 	OSSafeReleaseNULL(profileDetail);
 	OSSafeReleaseNULL(main10Profile);
 	OSSafeReleaseNULL(mainProfile);
@@ -1239,8 +1255,11 @@ void RgfxAccelerator::publishHevcEncoder()
 	OSSafeReleaseNULL(capabilities);
 	OSSafeReleaseNULL(details);
 	OSSafeReleaseNULL(profiles);
-	if (made && nub->attach(this)) {
+	IOService *resources = IOService::getResourceService();
+	if (made && resources && nub->attach(resources)) {
 		nub->registerService();
+		hevcEncoder = nub;
+		hevcEncoder->retain();
 		IOLog("RgfxAccelerator: HEVC encode, %s, level %u\n",
 		      hevcEncodeMain10 ? "Main and Main 10" : "Main alone", level);
 	} else {

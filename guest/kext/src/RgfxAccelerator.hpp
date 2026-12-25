@@ -867,6 +867,8 @@ private:
 	uint32_t hevcEncodeLevel = 0;
 	// Whether that encoder encodes Main 10 beside Main.
 	bool hevcEncodeMain10 = false;
+	// The nub publishHevcEncoder registered for that encoder, retained until the stop.
+	IOService *hevcEncoder = nullptr;
 	IOMemoryMap *registerMap;
 	volatile UInt8 *registers;
 	IODeviceMemory *region;
