@@ -216,6 +216,10 @@ need no network in common. There's nothing to turn on in `reims-ctl`.
 through, for ten minutes at the longest, and the sound had short drop-outs. Ending it and connecting
 again worked. We haven't tried it with a real iPhone, iPad or Mac, nor over a real Wi-Fi card.
 
+If the other device is on a Wi-Fi network, the sound drops out about twice a second, unless that
+network is on channel 149; the picture goes on. Disconnect the other device from Wi-Fi while it shows
+its screen, and the sound is whole.
+
 If another program keeps the VM's GPU busy, the picture can stand still. End the mirroring and
 connect again. On an AMD or NVIDIA GPU it takes work of about 0.7 seconds at a time, and on an
 Intel GPU about 0.1 seconds.
@@ -229,12 +233,12 @@ others:
 3. On the other device, choose the VM under Screen Mirroring. The VM asks whether to accept it.
 4. The first time, the VM shows a code of four digits. Type it on the other device.
 
-Your computer's Wi-Fi card has to stay on channel 149 for this. It can only while your computer isn't
-connected to Wi-Fi, or is connected on that channel, and has no hotspot on another one. The VM looks
-once, as it starts. If the card can't stay there, the VM doesn't appear in the other device's Screen
-Mirroring list, and nothing in the VM says why; AirDrop still works. If your computer or the VM joins
-a network on another channel later, AirPlay to the VM breaks until you shut the VM down and start it
-again.
+Your computer's Wi-Fi card has to be free for this. It is while your computer isn't connected to
+Wi-Fi, or is connected on channel 149, and has no hotspot on another one. The VM looks once, as it
+starts. If the card isn't free, the VM doesn't appear in the other device's Screen Mirroring list, and
+nothing in the VM says why; AirDrop still works. `reims-ctl show mac` says in its AirPlay line whether
+a VM that starts now can have it, and why not. If your computer joins a network on another channel
+later, AirPlay to the VM can break until you shut the VM down and start it again.
 
 ## Send us a report
 
