@@ -476,8 +476,8 @@ void link()
 	rwlnPutCapabilities(can.data(), true, RWL_AWDL_CHANNEL_149);
 	check(does(29) && !does(51), "and on two bands where the host may use the second");
 	rwlnPutCapabilities(can.data(), true, RWL_AWDL_SOLO);
-	check(!does(29) && does(51) == (RWLN_MACOS >= 26) &&
-	          (RWLN_MACOS < 26 || does(89)) && can[end] == 0xee,
+	check(!does(29) && does(51) == !!RWLN_AWDL_AIRPLAY &&
+	          (kIs.capabilities <= 4 + 89 / 8 || does(89) == !!RWLN_AWDL_AIRPLAY) && can[end] == 0xee,
 	      "on one channel alone, and AirPlay's receiver, where the radio has the time, on macOS 26");
 	rwlnPutCapabilities(can.data(), false, RWL_AWDL_SOLO);
 	check(!does(32) && !does(51), "and never without AWDL");
