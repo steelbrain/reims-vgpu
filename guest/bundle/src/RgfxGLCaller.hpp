@@ -53,18 +53,27 @@ constexpr uint64_t rgfxGLBufferLength(uint64_t length, uint64_t workingSet)
 /// system's extensions. A copy of it anywhere else is not.
 bool rgfxIsGLRendererImage(const char *path);
 
-/// Whether a buffer the renderer asks for with `length` and `options` is one of its stream buffers:
-/// Shared, of the default CPU cache mode and 16 MiB or a power of two more (GLRDataBufferManager's
-/// first length, doubled where a command buffer's data does not fit). It copies a command buffer's
-/// vertices, indices and uniforms into one, uses as many in turn as it has command buffers in flight,
-/// and reads none of them: 3,358 sampled accesses of a game's were all stores (measured: macOS 26.7.2
-/// on a Radeon 780M host).
-constexpr bool rgfxGLStreamBuffer(uint64_t length, uint64_t options)
-{
-	return options == 0 && length >= 16ull << 20 && (length & (length - 1)) == 0;
-}
+/// Whether the function named `symbol` of the image at `path` is one of the renderer's class that
+/// makes its stream buffers, GLRDataBufferManager. The renderer copies a command buffer's vertices,
+/// indices and uniforms into one, uses as many in turn as it has command buffers in flight, and
+/// reads none of them: 3,358 sampled accesses of a game's were all stores (measured: macOS 26.7.2 on
+/// a Radeon 780M host). No app reads one: what glMapBuffer hands out is the memory of the app's own
+/// buffer object, over which the renderer makes a no-copy buffer (measured: macOS 27).
+///
+/// The name tells them from the renderer's other Shared buffers of the same sizes and options, its
+/// staging for textures, which it reads where glReadPixels converts what it copied (the same). An
+/// image with no such name has no stream buffers known.
+bool rgfxIsGLStreamFunction(const char *path, const char *symbol);
+
+/// The least length of a stream buffer kept out of the CPU's caches: under the settings the
+/// device's class gets, the renderer's first has it, and one that a command buffer's data does not
+/// fit is followed by one of twice the length.
+constexpr uint64_t kRgfxGLStreamBytes = 16ull << 20;
 
 /// Whether the image that holds `returnAddress` is the system's OpenGL renderer.
 bool rgfxCalledByGLRenderer(const void *returnAddress);
+
+/// Whether the code at `returnAddress` makes one of the renderer's stream buffers.
+bool rgfxCalledByGLStreams(const void *returnAddress);
 
 #endif // RGFX_GL_CALLER_HPP_

@@ -1069,10 +1069,16 @@ void test_mps_names()
 	CHECK(!rgfxIsGLRendererImage((system + "OpenGL.framework/Versions/A/OpenGL").c_str()));
 	CHECK(!rgfxIsGLRendererImage(""));
 	CHECK(!rgfxIsGLRendererImage(nullptr));
-	// Its stream buffers: 16 MiB or a power of two more, no option set.
-	CHECK(rgfxGLStreamBuffer(16ull << 20, 0) && rgfxGLStreamBuffer(64ull << 20, 0));
-	CHECK(!rgfxGLStreamBuffer(8ull << 20, 0) && !rgfxGLStreamBuffer(24ull << 20, 0));
-	CHECK(!rgfxGLStreamBuffer(16ull << 20, 1) && !rgfxGLStreamBuffer(0, 0));
+	// The maker of its stream buffers, and not of the staging it reads glReadPixels' texels from.
+	const std::string renderer = gl + "Contents/MacOS/AppleMetalOpenGLRenderer";
+	const char *const streams = "_ZN20GLRDataBufferManager23allocDataBufferUnlockedEmPm";
+	CHECK(rgfxIsGLStreamFunction(renderer.c_str(), streams));
+	CHECK(!rgfxIsGLStreamFunction(renderer.c_str(), "_ZN25GLRBufferResourceFreePool19allocBufferResourceEj"));
+	CHECK(!rgfxIsGLStreamFunction(renderer.c_str(), nullptr));
+	CHECK(!rgfxIsGLStreamFunction("/Applications/A.app/Contents/MacOS/A", streams));
+	CHECK(!rgfxIsGLStreamFunction(nullptr, streams));
+	CHECK(!rgfxCalledByGLStreams(nullptr));
+	CHECK(!rgfxCalledByGLStreams(reinterpret_cast<const void *>(&test_metal_names)));
 	CHECK(!rgfxCalledByGLRenderer(nullptr));
 	CHECK(!rgfxCalledByGLRenderer(reinterpret_cast<const void *>(&test_metal_names)));
 }

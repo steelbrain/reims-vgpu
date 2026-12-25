@@ -142,8 +142,8 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 	// where the region has no room (RgfxBuffer.h).
 	// The OpenGL renderer's stream buffers lie in write-combined memory: a frame's data written
 	// there takes no room in the CPU's caches from the app's own.
-	const BOOL streamed = rgfxGLStreamBuffer(length, options) &&
-	                      rgfxCalledByGLRenderer(__builtin_return_address(0));
+	const BOOL streamed = length >= kRgfxGLStreamBytes && options == 0 &&
+	                      rgfxCalledByGLStreams(__builtin_return_address(0));
 	id<MTLBuffer> buffer = [RgfxBuffer bufferForDeviceWithLength:length
 	                                                     options:options
 	                                                       bytes:nullptr

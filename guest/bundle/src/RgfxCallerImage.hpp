@@ -1,7 +1,7 @@
 /*
- * rgfxCalledByImage: whether the code that calls the device is in an image `IsImage` names, by the
- * caller's return address, for the answers of the device that differ for one image of the system's
- * (RgfxMpsCaller.hpp, RgfxGLCaller.hpp). Our own C++.
+ * rgfxCalledBy and rgfxCalledByImage: whether the code that calls the device is what `Is` names, or
+ * in an image `IsImage` names, by the caller's return address, for the answers of the device that
+ * differ for one caller of the system's (RgfxMpsCaller.hpp, RgfxGLCaller.hpp). Our own C++.
  */
 
 #ifndef RGFX_CALLER_IMAGE_HPP_
@@ -14,9 +14,10 @@
 #include <ptrauth.h>
 #endif
 
-/// Whether `IsImage` answers yes for the path of the image that holds `returnAddress`. An address's
-/// answer is kept, so a caller asked about again costs one load of memory.
-template <bool (*IsImage)(const char *path)> bool rgfxCalledByImage(const void *returnAddress)
+/// Whether `Is` answers yes for the path of the image that holds `returnAddress` and the symbol at
+/// or below it, null where the image names none. An address's answer is kept, so a caller asked
+/// about again costs one load of memory.
+template <bool (*Is)(const char *path, const char *symbol)> bool rgfxCalledBy(const void *returnAddress)
 {
 #if __has_feature(ptrauth_calls)
 	returnAddress = ptrauth_strip(returnAddress, ptrauth_key_return_address);
@@ -31,9 +32,20 @@ template <bool (*IsImage)(const char *path)> bool rgfxCalledByImage(const void *
 	if (was != 0 && was >> 1 == address)
 		return (was & 1) != 0;
 	Dl_info info;
-	const bool is = dladdr(returnAddress, &info) != 0 && IsImage(info.dli_fname);
+	const bool is = dladdr(returnAddress, &info) != 0 && Is(info.dli_fname, info.dli_sname);
 	slot.store(address << 1 | static_cast<uintptr_t>(is), std::memory_order_relaxed);
 	return is;
+}
+
+template <bool (*IsImage)(const char *path)> bool rgfxIsAnyOfImage(const char *path, const char *)
+{
+	return IsImage(path);
+}
+
+/// Whether `IsImage` answers yes for the path of the image that holds `returnAddress`.
+template <bool (*IsImage)(const char *path)> bool rgfxCalledByImage(const void *returnAddress)
+{
+	return rgfxCalledBy<rgfxIsAnyOfImage<IsImage>>(returnAddress);
 }
 
 #endif // RGFX_CALLER_IMAGE_HPP_
