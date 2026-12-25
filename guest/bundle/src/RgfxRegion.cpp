@@ -90,7 +90,7 @@ RgfxRegion::SurfaceBlock RgfxRegion::acquireSurface(const void *plane, uint64_t 
 		releaseSurface(offset);
 		return out;
 	}
-	out.block = {offset, m_base + offset, size, true, 0};
+	out.block = {offset, m_base + offset, size, true, 0, false};
 	out.serial = serial;
 	out.fresh = fresh;
 	return out;
@@ -129,7 +129,7 @@ RgfxRegion::SurfaceBlock RgfxRegion::acquireSurfacePages(const void *base, uint6
 		*answer = kPagesRefused;
 		return out;
 	}
-	out.block = {offset, m_base + offset, size, true, 0};
+	out.block = {offset, m_base + offset, size, true, 0, false};
 	out.serial = serial;
 	out.fresh = fresh;
 	out.cached = cached;
@@ -309,8 +309,10 @@ RgfxRegion::Block RgfxRegion::acquirePages(const void *address, uint64_t length,
 		given = m_pagesBlock(m_pagesBlockContext, address, length, how, &offset, &size,
 		                     &gpuAddress);
 	}
-	if (!given)
+	if (!given) {
+		out.cannotWire = size == kPagesCannotWire;
 		return out; // ok == false
+	}
 	if (offset < m_floor || offset > m_size || size > m_size - offset) {
 		release(offset);
 		return out;

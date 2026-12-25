@@ -33,7 +33,9 @@
 #include <mach/mach_vm.h>
 #include <memory>
 #include <mutex>
+#include <sys/sysctl.h>
 #include <time.h>
+#include <unistd.h>
 #include <vector>
 
 #include "RgfxAllocationCount.hpp"
@@ -53,6 +55,7 @@
 #include "RgfxSerializer.hpp"
 #include "RgfxSlabs.hpp"
 #include "RgfxVideoChannel.hpp"
+#include "RgfxWireRoom.hpp"
 
 // The accelerator's user-client protocol, the kext's own header: its type, its selectors and
 // the kext's own feature bits.
@@ -687,21 +690,62 @@ static_assert(RgfxRegion::kPagesWritable == kRgfxPagesWritable &&
                   RgfxRegion::kPagesWhyShift == kRgfxPagesWhyShift,
               "the region's pages block ways are the kext's");
 
+// Whether the guest has room to wire `length` more bytes (RgfxWireRoom.hpp), waiting up to 2 s for
+// it: the pages of a buffer let go of, or of a process that ended, are unwired once the device has
+// let go of them. True where the kernel gives no count. WindowServer, which draws every program's
+// windows, always has room.
+bool rgfxRoomToWire(uint64_t length)
+{
+	static RgfxWireRoom &room = *new RgfxWireRoom(); // never destroyed
+	static const uint64_t memory = [] {
+		uint64_t bytes = 0;
+		size_t size = sizeof(bytes);
+		return sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0 ? bytes : 0;
+	}();
+	static const bool windowServer = [] {
+		const char *name = getprogname();
+		return name != nullptr && strcmp(name, "WindowServer") == 0;
+	}();
+	if (length < RgfxWireRoom::kLarge || memory == 0 || windowServer)
+		return true;
+	static const mach_port_t host = mach_host_self();
+	for (int waits = 0;; waits++) {
+		vm_statistics64_data_t counts = {};
+		mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+		if (host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&counts),
+		                      &count) != KERN_SUCCESS)
+			return true;
+		if (room.take(memory, static_cast<uint64_t>(counts.wire_count) * vm_kernel_page_size,
+		              length))
+			return true;
+		if (waits == 20)
+			return false;
+		usleep(100000);
+	}
+}
+
 // The region's pages block source (RgfxRegion::setPagesBlockSource): the kext's pages block of
 // the process's own memory (kRgfxAccelMethodPagesBlock) with the GPU address the device gave the
 // block's view (RgfxBuffer's bufferOverPagesOf places its buffers there), false where the kext
-// makes none, for any reason, and the memory then takes a shadow.
+// makes none, for any reason, and the memory then takes a shadow; but where the guest has too
+// little memory left to wire, the kext is asked for a block of memory that is wired already alone
+// (kRgfxPagesWiredAlready), as another process's over memory both share is, and where it makes
+// none, the app's buffer is nil.
 bool rgfxKextPagesBlock(void *context, const void *address, uint64_t length, uint32_t how,
                         uint64_t *offset, uint64_t *size, uint64_t *gpuAddress)
 {
 	io_connect_t conn = rgfxKextConn(context);
-	uint64_t in[3] = {reinterpret_cast<uintptr_t>(address), length, how};
+	const bool room = rgfxRoomToWire(length);
+	uint64_t in[3] = {reinterpret_cast<uintptr_t>(address), length,
+	                  how | (room ? 0u : static_cast<uint32_t>(kRgfxPagesWiredAlready))};
 	uint64_t out[3] = {};
 	uint32_t outCount = 3;
 	kern_return_t kr =
 	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodPagesBlock, in, 3, out, &outCount);
-	if (kr != KERN_SUCCESS || outCount != 3)
+	if (kr != KERN_SUCCESS || outCount != 3) {
+		*size = room ? 0 : RgfxRegion::kPagesCannotWire;
 		return false;
+	}
 	*offset = out[0];
 	*size = out[1];
 	*gpuAddress = out[2];

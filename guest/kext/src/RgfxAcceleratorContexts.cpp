@@ -571,6 +571,8 @@ void noteReleases();
 void noteZeroing();
 void unwire(void *pages);
 bool soleHolderAlone(IOMemoryDescriptor *md, UInt64 length);
+bool pagesWiredAlready(task_t task, const RgfxPagesRange &range, UInt64 page,
+                       IODirection direction);
 bool releaseAnswered(OSObject *, UInt64 seqno, UInt32 status);
 
 // The releases in flight (RgfxReleaseTable.hpp), made at the first context's open, under
@@ -2120,6 +2122,30 @@ bool soleHolderAlone(IOMemoryDescriptor *md, UInt64 length)
 	return alone;
 }
 
+// Whether a pages block wires the memory of `range` in `task` already
+// (rgfxBlockWiresPages): one of its length whose first page is the range's, as another process's
+// over memory both map is. The first `page` is wired for the look alone. Two mappings with one
+// first page and one length whose other pages differ pass as one: the block then wires more than
+// was left, as it would with no bound, and is right in every other way.
+bool pagesWiredAlready(task_t task, const RgfxPagesRange &range, UInt64 page, IODirection direction)
+{
+	IOMemoryDescriptor *md =
+	    IOMemoryDescriptor::withAddressRange(range.base, page, direction, task);
+	if (!md)
+		return false;
+	bool wired = false;
+	if (md->prepare(direction) == kIOReturnSuccess) {
+		IOByteCount bytes = 0;
+		const addr64_t first = md->getPhysicalSegment(0, &bytes, kIOMemoryMapperNone);
+		IOLockLock(contextLock);
+		wired = first && rgfxBlockWiresPages(blockTable, first, range.length);
+		IOLockUnlock(contextLock);
+		md->complete(direction);
+	}
+	md->release();
+	return wired;
+}
+
 // Writes the `count` runs of `runs` at region offset `at` (page aligned) for the device,
 // write-back as the processes map the region, through the kept mapping of the blocks' range, else
 // a kernel mapping of their pages (writeBackSpan): false where none could be had.
@@ -3484,7 +3510,9 @@ IOReturn RgfxAccelerator::pagesBlock(RgfxAcceleratorUserClient *client, UInt32 c
 	// Read-only memory only where the host keeps the GPU's writes out of it: the GPU's writes
 	// would otherwise land in pages the process cannot write, a file's among them; unchanging
 	// memory only where the host knows its mark.
-	const RgfxPagesWiring wiring = rgfxPagesWiring(how, featureWord());
+	const bool wiredAlready = (how & kRgfxPagesWiredAlready) != 0;
+	const RgfxPagesWiring wiring =
+	    rgfxPagesWiring(how & ~static_cast<UInt64>(kRgfxPagesWiredAlready), featureWord());
 	if (wiring.access == RgfxPagesAccess::kBadArgument)
 		return kIOReturnBadArgument;
 	if (wiring.access == RgfxPagesAccess::kRefused)
@@ -3506,6 +3534,10 @@ IOReturn RgfxAccelerator::pagesBlock(RgfxAcceleratorUserClient *client, UInt32 c
 	// private mapping's pages the wire copies for the process (RgfxPagesBlock.hpp).
 	const IODirection direction =
 	    wiring.access == RgfxPagesAccess::kRead ? kIODirectionOut : kIODirectionOutIn;
+	// The guest has too little memory left to wire, as the bundle found: a block only over memory
+	// another one wires already, which takes no more.
+	if (wiredAlready && !pagesWiredAlready(task, range, rangePage, direction))
+		return kIOReturnCannotWire;
 	// Writable memory's make is counted from before its wire, so a sole holder's block made while
 	// it is in flight sees it (soleHolderAlone).
 	const bool writableMake = direction == kIODirectionOutIn;
@@ -3611,6 +3643,8 @@ IOReturn RgfxAccelerator::pagesBlockOver(RgfxAcceleratorUserClient *client, UInt
 		return phys;
 	};
 	const uint32_t count = rgfxPagesRuns(length, segment, nullptr, 0);
+	uint64_t firstBytes = 0;
+	const UInt64 first = segment(0, &firstBytes);
 	if (!count) {
 		unwire(wired);
 		if (writableMake) {
@@ -3629,8 +3663,10 @@ IOReturn RgfxAccelerator::pagesBlockOver(RgfxAcceleratorUserClient *client, UInt
 	IOLockLock(contextLock);
 	const RgfxBlockResult made = rgfxBlockAlloc(blockTable, client, context, bytes, kPage, &at,
 	                                            &pin, client->isWindowServer());
-	if (made == kRgfxBlockOk)
+	if (made == kRgfxBlockOk) {
 		rgfxBlockSetWired(blockTable, at, wired);
+		rgfxBlockSetPages(blockTable, at, first, length);
+	}
 	if (writableMake)
 		writableMakes--;
 	IOLockUnlock(contextLock);

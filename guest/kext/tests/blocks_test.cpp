@@ -153,6 +153,41 @@ int main()
 		check(!rgfxBlockNextRelease(x.t, &release, nullptr), "and is not posted again");
 	}
 	{
+		// Memory a pages block wires already (rgfxBlockWiresPages): the same first page and bytes,
+		// any process's, until its last block is out of the table.
+		Table x;
+		int wire = 0;
+		uint64_t mine = 0, theirs = 0;
+		rgfxBlockAlloc(x.t, a, 1, 0x1000, 0x1000, &mine);
+		check(!rgfxBlockWiresPages(x.t, 0, 0), "a block of no pages wires none");
+		rgfxBlockSetPages(x.t, mine, 0x400000, 0x8000);
+		check(!rgfxBlockWiresPages(x.t, 0x400000, 0x8000), "nor one whose pages are not wired yet");
+		rgfxBlockSetWired(x.t, mine, &wire);
+		check(rgfxBlockWiresPages(x.t, 0x400000, 0x8000), "a live block's pages are wired");
+		check(!rgfxBlockWiresPages(x.t, 0x400000, 0x9000) &&
+		          !rgfxBlockWiresPages(x.t, 0x401000, 0x8000),
+		      "more of them, or others, are not known to be");
+		rgfxBlockAlloc(x.t, b, 2, 0x1000, 0x1000, &theirs);
+		rgfxBlockSetPages(x.t, theirs, 0x400000, 0x8000);
+		rgfxBlockSetWired(x.t, theirs, &wire);
+		RgfxBlock release;
+		rgfxBlockFree(x.t, a, mine);
+		rgfxBlockNextRelease(x.t, &release, nullptr);
+		rgfxBlockReleased(x.t, mine, release.serial, true);
+		check(rgfxBlockWiresPages(x.t, 0x400000, 0x8000), "the other's block keeps them wired");
+		const char closing = 0;
+		rgfxBlockHand(x.t, b, &closing);
+		while (rgfxBlockTakeWired(x.t, &closing)) {
+		}
+		check(!rgfxBlockWiresPages(x.t, 0x400000, 0x8000), "until its process's end unwires them");
+		// The offset's next block is a new one, of no pages.
+		uint64_t again = 0;
+		check(rgfxBlockAlloc(x.t, a, 1, 0x1000, 0x1000, &again) == kRgfxBlockOk && again == mine,
+		      "the offset is given out again");
+		rgfxBlockSetWired(x.t, again, &wire);
+		check(!rgfxBlockWiresPages(x.t, 0x400000, 0x8000), "with none of the old block's pages");
+	}
+	{
 		// A pinned block is not freed; an unpin of a block gone since touches nothing.
 		Table x;
 		uint64_t at = 0;

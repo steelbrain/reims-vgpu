@@ -679,6 +679,20 @@ was the driver's allocation. On a Radeon RX 550, an app waited 65 ms, 64.4 ms of
 We measured these before a change to how QEMU handles such a request, and we'll update them once
 we've measured again. The driver's part stays either way. We don't know of a workaround yet.
 
+## A program that needs nearly all of the VM's memory for its GPU work gets an error
+
+Every buffer of an OpenCL program, and many a large one of other programs, such as a language model
+that runs on the GPU, keeps its full size of the VM's memory for as long as the program holds it. A
+buffer that would leave the rest of macOS less than 768 MB isn't made, and the program shows an
+error or ends, where it would stop the whole VM. In a VM of 8 GB, that is after about 6 GB of
+buffers, and in one of 4 GB after about 2 GB. Give the VM more memory to run the program (Shut Down,
+then the VM's edit form). To see whether this happened since the VM started, run this in the guest's
+Terminal:
+
+```sh
+log show --last boot --predicate 'eventMessage CONTAINS "makes no buffer over"'
+```
+
 ## Preview and Quick Look quit when they show a 3D model on an Apple silicon guest
 
 On an Apple silicon (arm64) guest running macOS 27, opening a 3D model, such as a `.usdz` file, in

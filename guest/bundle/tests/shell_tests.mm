@@ -19397,6 +19397,55 @@ void test_a_texture_over_pages_the_device_refuses_is_nil()
 	vm_deallocate(mach_task_self(), app, 0x40000);
 }
 
+// A no-copy buffer the guest has too little memory left to wire is nil in each storage mode, with
+// nothing sent and no slab taken: a copy of the memory would take as much again. One the kext
+// makes no block of for another reason lies over a slab's range, as before.
+void test_a_no_copy_buffer_the_guest_has_no_memory_for_is_nil()
+{
+	vm_address_t app = 0;
+	CHECK(vm_allocate(mach_task_self(), &app, 0x40000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
+	@autoreleasepool {
+	QueueFixture f;
+	(void)expectQueueCreate(f.control);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0xff);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	RgfxRegionSlabSource slabSource(region, f.ser);
+	RgfxSlabs slabs(slabSource);
+	struct Pages {
+		bool cannotWire = true;
+		static bool block(void *c, const void *, uint64_t, uint32_t, uint64_t *, uint64_t *size,
+		                  uint64_t *)
+		{
+			*size = static_cast<Pages *>(c)->cannotWire ? RgfxRegion::kPagesCannotWire : 0;
+			return false;
+		}
+	} pages;
+	region.setPagesBlockSource(&Pages::block, &pages);
+	auto make = [&](MTLResourceOptions options) -> RgfxBuffer * {
+		return [RgfxBuffer bufferWithBytesNoCopy:reinterpret_cast<void *>(app)
+		                                  length:0x10000
+		                                 options:options
+		                             deallocator:nil
+		                               maxLength:0
+		                                  region:&region
+		                                   slabs:&slabs
+		                                  device:nil
+		                              serializer:&f.ser];
+	};
+	@autoreleasepool {
+	CHECK(make(MTLResourceStorageModeManaged) == nil);
+	CHECK(make(MTLResourceStorageModeShared) == nil);
+	CHECK(blocks.allocated.empty());
+	pages.cannotWire = false;
+	CHECK(make(MTLResourceStorageModeShared) != nil && !blocks.allocated.empty());
+	}
+	drainRing(f.control);
+	}
+	vm_deallocate(mach_task_self(), app, 0x40000);
+}
+
 // Two no-copy buffers over the same writable bytes of the app's (Apple's OpenCL makes a Shared one
 // over its staging pages at each write; here a Shared and a Managed one) lie over one pages
 // block (RgfxRegion::acquirePages): the kext asked once, and two BUFFER_OVER_PAGES naming that
@@ -28093,6 +28142,7 @@ int main(int argc, char **argv)
 		test_no_copy_buffers_past_max_buffer_length_are_nil();
 		test_no_copy_buffers_in_place();
 		test_a_texture_over_pages_the_device_refuses_is_nil();
+		test_a_no_copy_buffer_the_guest_has_no_memory_for_is_nil();
 		test_no_copy_buffers_over_the_same_bytes_share_a_block();
 		test_no_copy_buffers_lie_at_the_host_s_address();
 		test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_first();

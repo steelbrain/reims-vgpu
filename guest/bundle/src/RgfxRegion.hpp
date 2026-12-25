@@ -64,13 +64,16 @@ public:
 	/// `gpuAddress` is the GPU address the device gave a pages block's view
 	/// (acquirePages, RGFX_FEATURE_IMPORT_ADDRESSES), which a joined block shares; 0 where it
 	/// gave none, where it answered the block before its view had one
-	/// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER), and for every other block.
+	/// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER), and for every other block. `cannotWire`, where `ok`
+	/// is false: a pages block refused as the guest has too little memory left to wire
+	/// (PagesBlockFn).
 	struct Block {
 		uint64_t offset;
 		volatile uint8_t *ptr;
 		uint64_t size;
 		bool ok;
 		uint64_t gpuAddress;
+		bool cannotWire;
 	};
 
 	/// A submission + completion ring pair for a queue. The offsets and data sizes
@@ -274,8 +277,10 @@ public:
 	/// process, which the kext wires for the block's life and the device maps in place from the
 	/// first of them, the memory as `how` says (kPagesWritable): its region offset and size, and
 	/// the GPU address the device gave the view of its pages in `*gpuAddress`, 0 where none
-	/// (RGFX_FEATURE_IMPORT_ADDRESSES); or false where it gives none. Its blocks go back through
-	/// the block source's release (release()). Called with `context`, from any thread.
+	/// (RGFX_FEATURE_IMPORT_ADDRESSES); or false where it gives none, with kPagesCannotWire in
+	/// `*size` where the guest has too little memory left to wire (RgfxWireRoom.hpp). Its blocks
+	/// go back through the block source's release (release()). Called with `context`, from any thread.
+	static const uint64_t kPagesCannotWire = UINT64_MAX;
 	typedef bool (*PagesBlockFn)(void *context, const void *address, uint64_t length,
 	                             uint32_t how, uint64_t *offset, uint64_t *size,
 	                             uint64_t *gpuAddress);

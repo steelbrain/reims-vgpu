@@ -5555,6 +5555,22 @@ to the range are dropped at the next such commit, as Metal's are dropped. The
 bundle counts the commits that sync each kind, the bytes and the time, and logs
 the process's totals at the info level within a minute of a change.
 
+**The memory a large no-copy buffer leaves.** The kext wires a no-copy buffer's
+pages for the buffer's life, and wired pages can be neither compressed nor
+written out, so large ones take memory from the whole guest: each buffer of
+Apple's OpenCL is such a one (measured: 5 GiB of buffers wired 5 GiB of a macOS
+26.7.2 guest's 8), and a guest of 8 GiB with 7 GiB of them stopped (macOS
+11.7.10). So the bundle makes one of 16 MiB or more only where it leaves 768 MiB
+of the guest's memory unwired, whoever wired the rest, by the kernel's own count
+of wired pages (`RgfxWireRoom.hpp`, which says what a guest did with less).
+Where it would leave less, the bundle waits up to 2 s for memory on its way back
+(a released buffer's, an ended process's), then asks the kext for a block over
+memory another block wires already (`kRgfxPagesWiredAlready`), as another
+process's over memory both map is. The kext refuses any other, and the app's
+buffer is nil, as Metal answers one it cannot place, with no copy in a slab; the
+bundle logs a process's first. Smaller buffers and WindowServer's are made as
+before.
+
 **Unchanging pages.** Read-only memory under a no-copy buffer is read from a
 copy where the host's GPU cannot import it as it is, so memory that provably
 cannot change is named so, and the host reads it once (`UNCHANGING_PAGES`).

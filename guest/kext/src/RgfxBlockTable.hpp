@@ -81,6 +81,10 @@ struct RgfxBlock {
 	// the table (its release answered OK, rgfxBlockReleased; a pages block's owner's close
 	// answered, rgfxBlockTakeWired). Null for any other block.
 	void *wired;
+	// For a pages block: the bytes of a process's memory `wired` wires, and the guest physical
+	// address of the first of them (rgfxBlockSetPages). 0 for any other block.
+	uint64_t pagesBytes;
+	uint64_t pagesFirst;
 	// Made for a client that may take the reserve (rgfxBlockAlloc's `mayReserve`): counted in
 	// the table's reservedCount and reservedBytes while it is in the table.
 	bool reserved;
@@ -208,6 +212,8 @@ inline RgfxBlockResult rgfxBlockAlloc(RgfxBlockTable &t, const void *owner, uint
 			b.state = kRgfxBlockLive;
 			b.refused = false;
 			b.wired = nullptr;
+			b.pagesBytes = 0;
+			b.pagesFirst = 0;
 			b.reserved = mayReserve;
 			b.freedAt = 0;
 			t.count++;
@@ -319,6 +325,30 @@ inline bool rgfxBlockSetWired(RgfxBlockTable &t, uint64_t offset, void *wired)
 		return false;
 	t.blocks[at].wired = wired;
 	return true;
+}
+
+// The pages block at `offset` wires `bytes` of a process's memory, the first at guest physical
+// address `first`, for as long as it holds its wired pages (rgfxBlockSetWired).
+inline void rgfxBlockSetPages(RgfxBlockTable &t, uint64_t offset, uint64_t first, uint64_t bytes)
+{
+	int64_t at = rgfxBlockIndex(t, offset);
+	if (at < 0)
+		return;
+	t.blocks[at].pagesFirst = first;
+	t.blocks[at].pagesBytes = bytes;
+}
+
+// Whether a pages block of the table wires the `bytes` of memory whose first lies at guest physical
+// address `first`: one more block over them, as another process's over memory both map is, wires no
+// more of the guest's memory.
+inline bool rgfxBlockWiresPages(const RgfxBlockTable &t, uint64_t first, uint64_t bytes)
+{
+	for (uint32_t i = 0; bytes != 0 && i < t.count; i++) {
+		const RgfxBlock &b = t.blocks[i];
+		if (b.pagesFirst == first && b.pagesBytes == bytes && b.wired != nullptr)
+			return true;
+	}
+	return false;
 }
 
 // The block at `offset`, which stays in the table, holds `wire`, a wiring of pages the device may

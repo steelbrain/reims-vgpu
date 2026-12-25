@@ -83,6 +83,7 @@ enum {
 	// for a why with writable or unchanging memory, and for memory named a sole holder's that is
 	// not named unchanging alone; kIOReturnNotPermitted for memory named a sole holder's whose pages
 	// a writable block of the kext's covers, or while a block of writable memory is being made;
+	// kIOReturnCannotWire for memory to be wired already (kRgfxPagesWiredAlready) that is not;
 	// kIOReturnNoSpace or kIOReturnNoResources where the region or the kext's table has no room
 	// for the block.
 	kRgfxAccelMethodPagesBlock = 4,
@@ -419,6 +420,9 @@ enum {
 // unchanging, in the bits from
 // kRgfxPagesWhyShift (kRgfxPagesWhyMask), why not: one of the wire's RGFX_PAGES_WHY_* values, a
 // diagnostic the block's SURFACE_PAGES carries to the host (RGFX_SURFACE_PAGES_WHY_SHIFT).
+// kRgfxPagesWiredAlready, with any memory: the guest has too little memory left to wire
+// (the bundle's RgfxWireRoom.hpp), so the block is made only over memory that a pages block
+// wires already, another process's over memory both map among them.
 enum {
 	kRgfxPagesWritable = 1 << 0,
 	kRgfxPagesUnchanging = 1 << 1,
@@ -426,6 +430,7 @@ enum {
 	kRgfxPagesSoleHolder = 1 << 3,
 	kRgfxPagesHowBits =
 	    kRgfxPagesWritable | kRgfxPagesUnchanging | kRgfxPagesCopyOnWrite | kRgfxPagesSoleHolder,
+	kRgfxPagesWiredAlready = 1 << 4,
 	kRgfxPagesWhyShift = 8,
 	kRgfxPagesWhyMask = 0xf << kRgfxPagesWhyShift,
 };

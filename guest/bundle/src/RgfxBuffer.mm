@@ -561,16 +561,29 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	// a shadow in a slab below, which never writes back to read-only memory.
 	const bool managed = (options & MTLResourceStorageModeMask) == MTLResourceStorageModeManaged;
 	if (pointer != nullptr && (writable || !managed) && region->hasPagesBlocks()) {
+		bool cannotWire = false;
 		RgfxBuffer *inPlace = [RgfxBuffer bufferOverPagesOf:pointer
 		                                             length:length
 		                                            options:options
 		                                           writable:writable
+		                                         cannotWire:&cannotWire
 		                                        deallocator:appDeallocator
 		                                             region:region
 		                                             device:device
 		                                         serializer:serializer];
 		if (inPlace != nil)
 			return inPlace;
+		// The guest has too little memory left to wire: nil, as Metal answers a buffer it cannot
+		// place. A shadow would take the bytes again.
+		if (cannotWire) {
+			static std::atomic<bool> logged;
+			if (!logged.exchange(true))
+				rgfxLogLine(@"RgfxBuffer: Metal makes no buffer over %lu MiB of the program's memory: "
+				             "too little of this Mac's memory would be left unwired (the process's "
+				             "first)",
+				            static_cast<unsigned long>(length >> 20));
+			return nil;
+		}
 	}
 	// The GPU's copy is a range of a slab, as a device buffer of these options takes
 	// (RgfxSlabs.hpp). The shadow writes all of it from the memory, so only a null pointer's is
@@ -622,7 +635,8 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 
 // A no-copy buffer over the app's own pages (bufferWithBytesNoCopy): a pages block of them, and a
 // buffer over its view at the pointer's offset in its page, which keeps the block until the host
-// has dropped the buffer. Nil where the kext gives no block, or the device never got a create.
+// has dropped the buffer. Nil where the kext gives no block, or the device never got a create;
+// `*cannotWire` is set where the guest has too little memory left to wire (RgfxWireRoom.hpp).
 // A Managed one is a Managed buffer whose CPU copy is a Shared one over the view
 // (MANAGED_BUFFER_CREATE), which the host makes two copies where its GPU has memory of its own,
 // as Metal keeps the AMD 5300M's no-copy Managed buffer (its GPU sees a CPU write only after a
@@ -651,6 +665,7 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
                            length:(NSUInteger)length
                           options:(MTLResourceOptions)options
                          writable:(bool)writable
+                       cannotWire:(bool *)cannotWire
                       deallocator:(void (^)(void *, NSUInteger))appDeallocator
                            region:(RgfxRegion *)region
                            device:(id<MTLDevice>)device
@@ -659,6 +674,7 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	const MTLResourceOptions hostOptions = writable ? options : options | kBit24;
 	const uint32_t join = (hostOptions & kBit24) != 0 ? kPagesJoinBit24 : kPagesJoin;
 	RgfxRegion::Block block = region->acquirePages(pointer, length, writable, join);
+	*cannotWire = !block.ok && block.cannotWire;
 	if (!block.ok)
 		return nil;
 	// The block's view starts at the page of the pointer's first byte, of the kext's page.

@@ -53,6 +53,7 @@
 #include "RgfxRingWriter.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxSerializer.hpp"
+#include "RgfxWireRoom.hpp"
 #include "reims_graphics_wire.h"
 #include "rgfx_argument_reply.hpp"
 #include "rgfx_long_wait_writer.hpp"
@@ -6233,12 +6234,17 @@ void test_region_pages_blocks()
 		uint64_t length = 0;
 		bool writable = false;
 		uint64_t offset = 0;
+		bool refuses = false, cannotWire = false;
 		std::vector<uint64_t> released;
 		static bool block(void *c, const void *address, uint64_t length, uint32_t how,
 		                  uint64_t *offset, uint64_t *size, uint64_t *gpuAddress)
 		{
 			const bool writable = (how & RgfxRegion::kPagesWritable) != 0;
 			Source *s = static_cast<Source *>(c);
+			if (s->refuses) {
+				*size = s->cannotWire ? RgfxRegion::kPagesCannotWire : 0;
+				return false;
+			}
 			s->address = address;
 			s->length = length;
 			s->writable = writable;
@@ -6265,6 +6271,14 @@ void test_region_pages_blocks()
 	src.offset = mem.size() - 0x800;
 	CHECK(!region.acquirePages(&marker, 0x4000, false).ok && !src.writable);
 	CHECK(src.released.size() == 1 && src.released[0] == mem.size() - 0x800);
+	// Refused: told apart where the guest has too little memory left to wire.
+	src.refuses = true;
+	b = region.acquirePages(&marker, 0x4000, true);
+	CHECK(!b.ok && !b.cannotWire);
+	src.cannotWire = true;
+	b = region.acquirePages(&marker, 0x4000, true);
+	CHECK(!b.ok && b.cannotWire);
+	CHECK(src.released.size() == 1);
 }
 
 // A pages block asked with a join (RgfxRegion::acquirePages) is given again for the same bytes,
@@ -7266,6 +7280,26 @@ void test_the_stop_ends_the_waiting_writes()
 	CHECK(taken.size() == 1 && WriteRoute::typeOf(taken[0]) == RGFX_CMD_OBJECT_DESTROY);
 }
 
+// The room for large no-copy buffers (RgfxWireRoom): one is made where 768 MiB of the guest's memory
+// stays unwired, whoever wired the rest, and room given back is there again at the next count.
+void test_wire_room()
+{
+	constexpr uint64_t gib = 1ull << 30, mib = 1ull << 20, memory = 8 * gib;
+	constexpr uint64_t least = RgfxWireRoom::kLeast;
+	RgfxWireRoom room;
+	CHECK(room.take(memory, gib, 6 * gib));
+	// To the last byte, and none further; no sum wraps.
+	CHECK(!room.take(memory, 7 * gib, gib - least + 1));
+	CHECK(room.take(memory, 7 * gib, gib - least));
+	CHECK(!room.take(memory, gib + 1, UINT64_MAX));
+	CHECK(!room.take(memory, memory - least + 1, 16 * mib) && !room.take(memory, 2 * memory, mib));
+	// An older count answered again: what was taken since it is still held.
+	CHECK(room.take(memory, 2 * gib, 3 * gib) && room.take(memory, 2 * gib, 2 * gib));
+	CHECK(!room.take(memory, 2 * gib, gib));
+	// The next count tells what is wired: let go of, or its process ended, it is room again.
+	CHECK(room.take(memory, gib, 6 * gib));
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 3 && std::strcmp(argv[1], "--fair-share") == 0)
@@ -7274,6 +7308,7 @@ int main(int argc, char **argv)
 	test_private_address_picks();
 	test_private_heaps_align_from_their_block();
 	test_obj_ids_are_given_once();
+	test_wire_room();
 	test_region_pages_blocks();
 	test_region_pages_joins();
 	test_region_pages_join_over_remapped_memory();
