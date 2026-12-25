@@ -9,6 +9,19 @@
 //! A run holds for the bands the connection was on: that Intel card stopped beside one on 6 GHz. And it
 //! holds for a connection alone, not for a hotspot of the computer's.
 //!
+//! `iwlmvm` is in by one run on one card, an Intel AX200 (firmware 77.563a6e92.0, Linux 7.3.8), which
+//! was connected all the while (measured): beside a network of 80 MHz on channel 149, and beside ones
+//! of 20 MHz on channels 1, 153 and 6, in 6 of 6 tries of the card, 28 starts of the link and 48 moves
+//! of it between channels, 259 s together. The connection never went, and was silent for no half
+//! second. The run says nothing of
+//! - another card of this driver, or other firmware;
+//! - a wide network on channels 36 to 48 or on 2.4 GHz;
+//! - a transfer: no other node was there to answer on the link;
+//! - a connection that comes up while the link is on the card: each was there before it.
+//!
+//! So the first try on another card may still cost the computer its connection for some seconds. The
+//! service then leaves that card alone for good ([`crate::memory`]).
+//!
 //! Where a connection comes while such a card has the link, the kernel's first word of it is that of
 //! the access point's entry (net/mac80211/mlme.c, `ieee80211_prep_connection`, which gives the
 //! interface its channel), and it holds its lock until the first authentication is on its way: the
@@ -32,11 +45,19 @@ const EVERY: &[Band] = &[Band::Two, Band::Five, Band::Six];
 /// The drivers that kept a connection beside the link, on which bands, and what showed it. A driver
 /// comes in with a run on a real card that was connected all the while: runs on cards with no
 /// connection say nothing here.
-const SHOWN: &[(&str, &[Band], &str)] = &[(
-    "mac80211_hwsim",
-    EVERY,
-    "the kernel's made-up card: tools/hwsim-guest.sh, case 9",
-)];
+const SHOWN: &[(&str, &[Band], &str)] = &[
+    (
+        "mac80211_hwsim",
+        EVERY,
+        "the kernel's made-up card: tools/hwsim-guest.sh, case 9",
+    ),
+    (
+        "iwlmvm",
+        &[Band::Two, Band::Five],
+        "an Intel AX200, firmware 77, Linux 7.3.8: 28 starts and 48 moves beside a connection on \
+         channels 149, 153, 1 and 6",
+    ),
+];
 
 impl Band {
     /// That of a channel at `mhz`.
@@ -100,9 +121,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_real_card_s_driver_was_shown_yet() {
+    fn the_drivers_shown_are_those_of_a_run_on_the_bands_of_its_connections() {
         assert!(on_every_band("mac80211_hwsim"));
-        for driver in ["iwlmld", "iwlmvm", "iwlwifi", "mt7921e", "ath11k_pci", ""] {
+        assert_eq!(bands("iwlmvm"), [Band::Two, Band::Five]);
+        assert!(!on_every_band("iwlmvm"));
+        for driver in ["iwlmld", "iwldvm", "iwlwifi", "mt7921e", "ath11k_pci", ""] {
             assert!(bands(driver).is_empty(), "{driver}");
         }
     }
@@ -116,6 +139,17 @@ mod tests {
             assert!(keeps("mac80211_hwsim", &uses(mhz, true)), "{mhz:?}");
             assert_eq!(keeps("iwlmld", &uses(mhz, true)), mhz.is_empty());
         }
+        for (mhz, stands) in [
+            (&[][..], true),
+            (&[2437], true),
+            (&[5745], true),
+            (&[2412, 5220], true),
+            (&[6295], false),
+            (&[5745, 6295], false),
+        ] {
+            assert_eq!(keeps("iwlmvm", &uses(mhz, true)), stands, "{mhz:?}");
+        }
+        assert!(!keeps("iwlmvm", &uses(&[5745], false)), "a hotspot");
         assert!(!keeps("mac80211_hwsim", &uses(&[2437], false)), "a hotspot");
         let bands = [2412, 2484, 5180, 5885, 5955, 7115].map(Band::of);
         let [two, five, six] = [Band::Two, Band::Five, Band::Six];

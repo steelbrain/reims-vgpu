@@ -151,11 +151,21 @@ On a Linux host, an Intel Mac VM with wireless on has AirDrop too, where your co
 can do it. There's nothing more to turn on. `reims-ctl show mac` says in its AirDrop line whether
 the VM has it, and if not, why.
 
-**For now AirDrop is off while your computer uses its Wi-Fi card itself**, for a connection or a
-hotspot, whichever card it is. On one computer, whose Intel card uses the driver `iwlmld`, the card
-stopped when the VM's AirDrop was tried beside the computer's own connection, and the computer was
-off its Wi-Fi for some seconds. We haven't shown yet that any card's driver keeps a connection
-beside AirDrop. To use AirDrop:
+**With most Wi-Fi cards AirDrop is off for now while your computer uses the card itself**, for a
+connection or a hotspot. On one computer, whose Intel card uses the driver `iwlmld`, the card stopped
+when the VM's AirDrop was tried beside the computer's own connection, and the computer was off its
+Wi-Fi for some seconds. So AirDrop is on beside your connection only with a driver that we've shown
+to keep one. `reims-ctl show mac` says which it is for your computer.
+
+So far that is Intel's `iwlmvm`, while your computer is connected on 2.4 or 5 GHz and has no hotspot.
+We've shown it on one card, an Intel AX200 with firmware 77 on Linux 7.3.8: the connection held for
+the 4 minutes that AirDrop's link was on the card beside it, on a network 80 MHz wide on channel 149
+and on ones of 20 MHz on channels 1, 6 and 153. No other device was there, so we haven't tried a
+file beside a connection. Nor have we tried another card with this driver, a wide network on 2.4 GHz
+or on channels 36 to 48, or a computer that connects while AirDrop's link is on. On another card,
+the first try may interrupt your Wi-Fi for some seconds. AirDrop then stays off for that card.
+
+With any other card, or on 6 GHz, or with a hotspot, do this to use AirDrop:
 
 1. Connect your computer to the network by cable.
 2. Disconnect it from Wi-Fi, and turn off its hotspot. Leave Wi-Fi itself switched on.
@@ -163,7 +173,7 @@ beside AirDrop. To use AirDrop:
 
 The VM is then online over your computer's cable. Don't join a Wi-Fi network in the VM, as your
 computer's card would connect to it. When your computer connects to Wi-Fi while the VM runs, AirDrop
-in the VM stops and your connection goes on.
+in the VM stops and your connection goes on, unless your card's driver is one that keeps both.
 
 In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder choose AirDrop, and Everyone under
 "Allow me to be discovered by". Contacts Only needs an Apple Account in the guest.
@@ -188,8 +198,9 @@ the Bluetooth one, with one question and one password. If you have the Bluetooth
 from an earlier nightly can cut your computer off its Wi-Fi for some seconds, so VMs you start no
 longer use it until you've renewed it.
 
-- The service tries your card once, for some seconds, while your computer doesn't use it. If the
-  card can't do it, the VM has Wi-Fi and Bluetooth without AirDrop.
+- The service tries your card once, for some seconds, while your computer doesn't use it, or, with a
+  driver that keeps both, also beside your connection. If the card can't do it, the VM has Wi-Fi and
+  Bluetooth without AirDrop.
 - If your card stops, or your computer loses its connection, right as AirDrop begins, the service
   turns AirDrop off for that card for good, also after a restart or a new kernel. Leaving a network
   yourself doesn't count. To try the card again, remove the services and install them again.
@@ -207,8 +218,8 @@ longer use it until you've renewed it.
   spends most of its time, channel 44 or 149. A third device that is only on channel 6 finds the VM
   again a few seconds after the transfer.
 - While a file goes over the link, your computer looks for Wi-Fi networks only about every two
-  minutes, as each search interrupts the transfer. Joining a network works as always and ends
-  AirDrop in the VM, and nothing in your network settings changes.
+  minutes, as each search interrupts the transfer. Joining a network works as always. It ends
+  AirDrop in the VM, unless your card's driver keeps both. Nothing in your network settings changes.
 - A device that looks for others to send to announces itself over Bluetooth LE. A VM that hears this
   shows itself over the second link, so it can receive. An Intel Mac VM announces itself in macOS
   15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins
@@ -249,8 +260,9 @@ others:
 3. On the other device, choose the VM under Screen Mirroring. The VM asks whether to accept it.
 4. The first time, the VM shows a code of four digits. Type it on the other device.
 
-Your computer's Wi-Fi card has to be free for this, as for [AirDrop](#airdrop): for now your
-computer must not be connected to Wi-Fi, nor have a hotspot. The VM looks once, as it starts. If the
+Your computer's Wi-Fi card has to be free for this: your computer must not be connected to Wi-Fi, nor
+have a hotspot. Where the card's driver keeps a connection beside [AirDrop](#airdrop), one on channel
+149 may stay, which we haven't tried with AirPlay. The VM looks once, as it starts. If the
 card isn't free, the VM doesn't appear in the other device's Screen Mirroring list, and nothing in
 the VM says why. `reims-ctl show mac` says in its AirPlay line whether a VM that starts now can have
 it, and why not. If your computer joins a network later, AirPlay to the VM ends until you leave that

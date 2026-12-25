@@ -582,12 +582,18 @@ VM](wireless.md)):
   at a time. In macOS 12.7.6, 13.7.8, 14.8.9 and 14.8.10, a VM received files from a macOS 26 VM,
   but couldn't send it any ([AirDrop](wireless.md#airdrop)). `reims-ctl show` says whether a VM has
   it. The guest has to be discoverable by Everyone, unless it has an Apple Account.
-- AirDrop in a VM is off for now while your computer uses its Wi-Fi card itself, for a connection or
-  a hotspot, whichever card it is. On one computer, whose Intel card uses the driver `iwlmld`, the
-  card stopped when AirDrop was tried beside the computer's connection, and the computer was off its
+- With most Wi-Fi cards, AirDrop in a VM is off for now while your computer uses the card itself, for
+  a connection or a hotspot. On one computer, whose Intel card uses the driver `iwlmld`, the card
+  stopped when AirDrop was tried beside the computer's connection, and the computer was off its
   Wi-Fi for some seconds. To use AirDrop, connect your computer by cable, disconnect it from Wi-Fi,
   turn off its hotspot, and start the VM a minute later ([AirDrop](wireless.md#airdrop)). Wi-Fi in
   the VM isn't affected.
+- With Intel's driver `iwlmvm`, AirDrop is on also while your computer is connected on 2.4 or 5 GHz.
+  We've shown that on one card only, an AX200. If you have another card with this driver, your
+  computer may lose its Wi-Fi for some seconds as your first VM with AirDrop starts. The service then
+  leaves the card alone for good, also after a restart or an update: your Wi-Fi goes on, and AirDrop
+  in the VM is off, for which `reims-ctl show` gives the reason. To rule even the first time out,
+  connect your computer by cable and disconnect it from Wi-Fi before you start the VM.
 - If AirDrop's service is from a nightly before 26 December 2026, your computer could lose its Wi-Fi
   for some seconds as the service was installed and as a VM started. Update `reims-ctl`: VMs you
   start then no longer use that service. A VM that runs meanwhile does, so shut it down, or renew

@@ -329,6 +329,33 @@ mod tests {
     }
 
     #[test]
+    fn a_card_that_was_shown_on_some_bands_can_beside_a_connection_on_one_of_them() {
+        let on = |mhz: &[u32], connection| {
+            let mut its = card(2, PLACE, false, false);
+            its.stands.driver = "iwlmvm".into();
+            its.uses = mhz.iter().map(|&mhz| Use { connection, mhz }).collect();
+            told(&[its])
+        };
+        for (mhz, connection, can) in [
+            (&[][..], true, true),
+            (&[2437], true, true),
+            (&[5745], true, true),
+            (&[6295], true, false),
+            (&[5745, 6295], true, false),
+            (&[5745], false, false),
+        ] {
+            let (says, did) = on(mhz, connection);
+            let part = if can {
+                "also while the computer is connected on 2.4 or 5 GHz."
+            } else {
+                "driver iwlmvm keeps a connection beside AirDrop's link on 2.4 or 5 GHz, and not on \
+                 another band or with a hotspot"
+            };
+            assert_eq!((did, says.contains(part)), (can, true), "{mhz:?}: {says}");
+        }
+    }
+
+    #[test]
     fn a_second_line_says_whether_a_vm_is_offered_for_airplay_and_why_not() {
         let lines = |airplay| {
             let (says, can) = ("It can.".into(), true);
