@@ -26,6 +26,8 @@ and moves origin's development and master to it.
                 LAND_TIP set, dispatches its own potluck job and passes with exit 0
   --no-boot WHY the plan asks for a boot and the change cannot alter what a guest sees: say why
   --fixes-ci    this landing mends the red run on master, which otherwise stops a push
+  --after TIP   stack on TIP, the tip of a landing still under way, and check now: the push waits until
+                origin has TIP. Where that landing ends red, stop this one
   --again LEG   run LEG again though its job at this tip ended
   --dry-run     print the legs and their commands, and dispatch nothing
   --range A..B  with --dry-run, the legs of a range already in the history
@@ -579,18 +581,19 @@ def remote_heads(url):
     return heads
 
 
-def rebase(tree, base, commit, name):
-    """Puts COMMIT on BASE in TREE. One that descends from BASE is taken as it is."""
+def rebase(tree, base, commit, name, after=None):
+    """Puts COMMIT on BASE in TREE, from AFTER on where given. One that descends from BASE is taken as it is."""
     git("reset", "-q", "--hard", commit, cwd=tree)
     if git("merge-base", "--is-ancestor", base, commit, cwd=tree, check=False).returncode == 0:
         return
-    fork = git("merge-base", base, commit, cwd=tree)
+    fork = after or git("merge-base", base, commit, cwd=tree)
     if git("rev-list", "--merges", f"{fork}..{commit}", cwd=tree):
         stop(f"{name} holds a merge and is behind {base[:12]}: make its merge again on that")
     for attempt in range(3):
         # The files just written can look changed until git reads them again, on network storage above all.
         git("update-index", "-q", "--really-refresh", cwd=tree, check=False)
-        r = git("rebase", "-q", base, cwd=tree, check=False)  # it leaves out what BASE has already
+        # It leaves out what BASE has already.
+        r = git("rebase", "-q", *(("--onto", base, after) if after else (base,)), cwd=tree, check=False)
         if r.returncode == 0:
             return
         names = git("diff", "--name-only", "--diff-filter=U", cwd=tree)
@@ -601,10 +604,10 @@ def rebase(tree, base, commit, name):
     stop(f"{name} on {base[:12]}: {r.stderr.strip()}")
 
 
-def freeze(repo, main, url, branches):
-    """(the landing's directory, the base): its tree holds BRANCHES rebased on origin's development."""
+def freeze(repo, main, url, branches, after):
+    """(the landing's directory, the base): its tree holds BRANCHES rebased on origin's development, or on AFTER."""
     commits = [git("rev-parse", "--verify", f"{b}^{{commit}}", cwd=repo) for b in branches]
-    base = remote_heads(url)["development"]
+    base = after or remote_heads(url)["development"]
     name = hashlib.sha256(" ".join([base, *commits]).encode()).hexdigest()[:12]
     out = Path(main) / "target/land" / name
     tree = out / "tree"
@@ -613,7 +616,8 @@ def freeze(repo, main, url, branches):
         out.mkdir(parents=True, exist_ok=True)
         # A worktree of the main checkout, not a clone: potluck keeps a copy of each repository on
         # each machine, by its path, and a clone's would be copied whole before its first job.
-        git("fetch", "-q", "--no-tags", url, base, cwd=main)
+        if not after:
+            git("fetch", "-q", "--no-tags", url, base, cwd=main)
         if repo != main:
             git("fetch", "-q", "--no-tags", str(repo), *branches, cwd=main)
         git("worktree", "add", "-q", "-b", f"steelbrain/landing-{name}", str(tree), base, cwd=main)
@@ -630,6 +634,20 @@ def remove(main, out):
     git("worktree", "remove", "--force", str(out / "tree"), cwd=main, check=False)
     git("branch", "-q", "-D", f"steelbrain/landing-{out.name}", cwd=main, check=False)
     (out / "frozen").unlink(missing_ok=True)
+
+
+def moved(url, after, landing):
+    """Origin's development, once it has AFTER, another landing's tip, or a commit that AFTER is not built on."""
+    told = time.time() - 900
+    while True:
+        now = remote_heads(url)["development"]
+        if not after or now == after or git("merge-base", "--is-ancestor", now, after, cwd=landing.tree,
+                                            check=False).returncode:
+            return now
+        if time.time() - told >= 900:
+            told = time.time()
+            say(f"every leg is green at {landing.head()}: it waits for {after[:12]} to land")
+        time.sleep(20)
 
 
 def refuse_skip(tree, plan):
@@ -705,6 +723,7 @@ def main():
     for flag in ("--boot", "--again"):
         p.add_argument(flag, action="append", default=[])
     p.add_argument("--no-boot")
+    p.add_argument("--after")
     p.add_argument("--range")
     o = p.parse_args()
     repo = git("rev-parse", "--show-toplevel")
@@ -728,7 +747,8 @@ def main():
         red = ci_is_red(url)
         if red:
             stop(f"GitHub's CI is red at {red['headSha'][:12]} ({red['url']}): mend it first (--fixes-ci for that landing)")
-    out, base = freeze(repo, main_checkout, url, o.branches)
+    after = git("rev-parse", "--verify", f"{o.after}^{{commit}}", cwd=main_checkout) if o.after else None
+    out, base = freeze(repo, main_checkout, url, o.branches, after)
     landing = Landing(repo, out, o)
     tree = landing.tree
     say(f"frozen: {landing.head()} on {base[:12]}, {out}")
@@ -753,8 +773,8 @@ def main():
             if not landing.run(plan, only):
                 say("not landed")
                 return 1
-            now = remote_heads(url)["development"]
-            if now == base:
+            now = moved(url, after if o.push else None, landing)
+            if now == base or (after and not o.push):
                 if not o.push:
                     say(f"every leg is green at {landing.head()}; --push lands it")
                     return 0
@@ -764,7 +784,8 @@ def main():
             # What came in was checked as it landed, so only a leg that both sides ask for is run again.
             git("fetch", "-q", "--no-tags", url, now, cwd=tree)
             before = landing.head()
-            rebase(tree, now, before, "the landing")
+            rebase(tree, now, before, "the landing", after)
+            after = None
             came = Plan(tree, before, landing.head())
             base, plan = now, Plan(tree, now, landing.head())
             refuse_skip(tree, plan)
