@@ -774,7 +774,7 @@ If you write the program, compile with `MPSGraphOptimizationLevel0`, or use macO
 ## macOS 13 installed with the offline installer doesn't reach the desktop
 
 This is fixed for new VMs. A VM installed by an older reims-ctl keeps the problem until you repair it:
-one by release 2026-12-22.6f5b0c8 or an earlier one, or by a nightly up to 24 December 2026.
+one by release 2026-12-22.6f5b0c8 or an earlier one, or by a nightly up to 25 December 2026.
 
 With those, macOS 13 from the offline installer (`--macos 13.7.8 --offline`, or Offline in the
 create form) installs, but it can't make your account's home folder. Setup Assistant takes your name
