@@ -1,11 +1,12 @@
-//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL [more] [copies] [mac] [moves] [slow]]]`: a made-up air for the guests of one
+//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL [more] [copies] [mac] [moves] [home] [slow]]]`: a made-up air for the guests of one
 //! computer ([`reims_vgpu_awdl::hub`]). Each QEMU whose reims-wlan device has AWDL over SOCKET is a
 //! radio on it, on CHANNEL, which is 6, 44 or 149, and 6 where none is given. One frame in LOSE is lost, or
 //! none. With `more` the guests are told that the radios hear 802.11n and 802.11ac, which changes
 //! nothing on the air. With `copies`, data for a group goes to each guest by its own address alone.
 //! With `mac`, whoever connects to SOCKET.mac has a Mac's place, which is on several channels in
-//! turn. With `moves`, the other radios go where that one is most while data flows. With `slow`
-//! each frame keeps the air as long as one did with a real card, about 2.5 ms.
+//! turn. With `moves`, the other radios go where that one is most while data flows, and with `home`
+//! they and the Mac have their own connections on one channel, where the Mac then is nearly always.
+//! With `slow` each frame keeps the air as long as one did between two real cards, about 1.05 ms.
 //! The proof boots' alone: it touches no radio.
 //!
 //! It makes SOCKET, readable and writable by its own user alone, and goes on until it is ended.
@@ -41,7 +42,7 @@ mod unix {
         let words: Vec<_> = args.collect();
         let known = words
             .iter()
-            .all(|w| ["more", "copies", "mac", "moves", "slow"].contains(&w.as_str()));
+            .all(|w| ["more", "copies", "mac", "moves", "home", "slow"].contains(&w.as_str()));
         let (Some(socket), Ok(lose), Ok(channel @ (6 | 44 | 149)), true) =
             (socket, lose, channel, known)
         else {
@@ -70,8 +71,11 @@ mod unix {
         if words.iter().any(|w| w == "moves") {
             hub.moves();
         }
+        if words.iter().any(|w| w == "home") {
+            hub.moves_home();
+        }
         if words.iter().any(|w| w == "slow") {
-            hub.slows(Duration::from_micros(2_200));
+            hub.slows(Duration::from_micros(830));
         }
         if words.iter().any(|w| w == "mac") {
             let its = format!("{socket}.mac");

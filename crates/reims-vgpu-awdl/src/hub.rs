@@ -36,12 +36,18 @@ const UNREAD: Duration = Duration::from_millis(500);
 const MAC: [u8; 16] = [
     149, 149, 149, 149, 149, 149, 149, 157, 6, 6, 6, 6, 6, 157, 157, 157,
 ];
+/// The Mac's place while a file goes on its access point's own channel, [`HOME`], as a phone was seen
+/// to have it: there in every slot but the one on channel 6.
+const AT_HOME: [u8; 16] = [
+    HOME, HOME, HOME, HOME, HOME, HOME, HOME, HOME, 6, HOME, HOME, HOME, HOME, HOME, HOME, HOME,
+];
+const HOME: u8 = 157;
 /// How long a move takes, in which the radio hears and sends nothing.
 const MOVE: Duration = Duration::from_millis(100);
 
-/// An action frame of the Mac's place with its whole sequence in it: its end writes the part on the
-/// one channel that the others are on.
-fn whole(bytes: Vec<u8>) -> Vec<u8> {
+/// An action frame of the Mac's place with its whole sequence in it, over `channels`: its end writes
+/// the part on the one channel that the others are on.
+fn whole(bytes: Vec<u8>, channels: [u8; 16]) -> Vec<u8> {
     let mut places = Vec::new();
     if let Ok(frame) = frame::read(&bytes)
         && let Is::Action(a) = frame.is
@@ -62,7 +68,7 @@ fn whole(bytes: Vec<u8>) -> Vec<u8> {
     }
     let mut bytes = bytes;
     for at in places {
-        crate::bytes::put(&mut bytes, at, &Sequence::over(MAC).bytes());
+        crate::bytes::put(&mut bytes, at, &Sequence::over(channels).bytes());
     }
     bytes
 }
@@ -92,6 +98,10 @@ struct State {
     /// The radio in the Mac's place, and when that is on the others' channel by its own word: it
     /// hears nothing at any other time.
     mac: Option<u32>,
+    /// Its channels now.
+    mac_on: [u8; 16],
+    /// Whether the radios' own connection is on [`HOME`] too.
+    home: bool,
     there: Peers,
     start: Instant,
     streams: BTreeMap<u32, UnixStream>,
@@ -119,6 +129,8 @@ impl Hub {
             moves: false,
             follows: BTreeMap::new(),
             mac: None,
+            mac_on: MAC,
+            home: false,
             there: Peers::new(channel),
             start: now(),
             streams: BTreeMap::new(),
@@ -157,6 +169,13 @@ impl Hub {
         let mut state = self.0.lock();
         state.moves = true;
         state.plan.channels = Channels::ALL;
+    }
+
+    /// The same, where the radios' own connection and the Mac's are on one channel, as those of two
+    /// computers at one access point.
+    pub fn moves_home(&self) {
+        self.moves();
+        self.0.lock().home = true;
     }
 
     /// Serves one stream in the Mac's place until it ends.
@@ -248,7 +267,7 @@ impl State {
     /// What the radio numbered `number` serves on `channel`.
     fn served(&self, number: u32, channel: u8) -> Served {
         let slots = if self.mac == Some(number) {
-            Sequence::over(MAC).on(channel)
+            Sequence::over(self.mac_on).on(channel)
         } else {
             Slots::ALL
         };
@@ -280,12 +299,15 @@ impl State {
             }
             _ => {}
         }
-        let Some(channel) = follow.next(&[6, 44, 149], time) else {
+        let all = [HOME, 6, 44, 149];
+        let may = all.get(usize::from(!self.home)..).unwrap_or_default();
+        let Some(channel) = follow.next(may, time) else {
             return;
         };
         println!("reims-vgpu-awdl-air: a radio moves to channel {channel}");
         std::thread::sleep(MOVE);
         follow.moved(channel, time);
+        self.mac_on = if channel == HOME { AT_HOME } else { MAC };
         self.there.serve(channel);
         let others: Vec<(u32, Address)> = self.addresses.iter().map(|(n, a)| (*n, *a)).collect();
         for (n, address) in others {
@@ -326,7 +348,9 @@ impl State {
                 if address.is_one_node() && self.air.join(number, self.channel, address) {
                     self.addresses.insert(number, address);
                     if self.moves && channels.moves() && self.mac != Some(number) {
-                        self.follows.insert(number, Follow::new(self.channel));
+                        let mut follow = Follow::new(self.channel);
+                        follow.own(self.home.then_some(HOME));
+                        self.follows.insert(number, follow);
                     }
                     let served = self.served(number, self.channel);
                     self.tell(number, &Report::Joined(served));
@@ -346,7 +370,7 @@ impl State {
                     .and_then(|a| a.try_into().ok())
                     .map(Address);
                 let bytes = if self.mac == Some(number) {
-                    let bytes = whole(bytes);
+                    let bytes = whole(bytes, self.mac_on);
                     if let Ok(Is::Action(a)) = frame::read(&bytes).map(|f| f.is) {
                         let now = self.time();
                         self.there.action(a.from, &a.elements, 0, now);
@@ -522,7 +546,20 @@ mod tests {
     fn a_radio_goes_where_the_mac_is_most_and_its_guest_is_told() {
         let hub = Hub::new(6, 0);
         hub.moves();
-        let mut one = Guest::new(&hub, 2);
+        meets(&hub, 149, Sequence::over(MAC).on(149));
+    }
+
+    #[test]
+    fn a_radio_goes_to_the_channel_of_the_access_point_both_use() {
+        let hub = Hub::new(6, 0);
+        hub.moves_home();
+        meets(&hub, HOME, Slots(!(1 << 8)));
+    }
+
+    /// Two guests of `hub`, one in the Mac's place, exchange data until the other's radio goes to
+    /// `channel`, where the Mac is in `slots` then.
+    fn meets(hub: &Hub, channel: u8, slots: Slots) {
+        let mut one = Guest::new(hub, 2);
         let (ours, its) = UnixStream::pair().unwrap();
         ours.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
@@ -581,12 +618,12 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         });
-        assert_eq!((moved, said), (Some(there(149)), true));
+        assert_eq!((moved, said), (Some(there(channel)), true));
         let its = std::iter::from_fn(|| two.hear()).find_map(|r| match r {
             Report::Moved(served) => Some(served),
             _ => None,
         });
-        assert_eq!(its, Some(part(149)));
+        assert_eq!(its, Some(Served { channel, slots }));
     }
 
     #[test]
