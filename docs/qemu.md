@@ -1069,7 +1069,7 @@ wait. No guest panicked or restarted:
 
 The longest waits are of what a fast drive had let wait as it slowed down: up to
 256 MiB, which take 9 s at 30 MB/s. In an earlier run of the first load a flush
-waited 7.58 s and a write 8.78 s, and 128 MiB were behind again 43 s after the
+waited 7.58 s and a write 8.78 s, and 128 MiB were behind again 53 s after the
 drop: a round beside a flush of the guest's found its work done and passed for a
 fast drive's. Such a round now raises no limit.
 
