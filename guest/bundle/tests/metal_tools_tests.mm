@@ -13,7 +13,8 @@
 // device of the bundle's over a stand-in for the kext and the host: a region in plain memory, a
 // create taken at once, and a thread that completes each command buffer and signals its shared
 // events. No GPU work runs.
-//   plain       the workload with no tool on, so a failure below is the tool's
+//   plain       the workload with no tool on, so a failure below is the tool's, and the errors
+//               of the device's libraries
 //   validation  a correct workload, and a description of each object. The layer ends the process
 //               at anything it takes for a mistake, so the case passes where it reports none.
 //   capturable  the workload with the capture layer loaded and no capture under way
@@ -174,8 +175,11 @@ void runHost()
 	}
 }
 
+// Whether the host refuses each library, as it does bytes that are none.
+std::atomic<bool> g_refuseLibraries{false};
+
 // The control ring's messages: a queue's rings are kept, a pipeline's create answered, and every
-// other create taken.
+// other create taken, but a library's while g_refuseLibraries is set.
 bool takeControl(void *, const void *message, uint32_t, uint64_t *seqno, uint32_t *status)
 {
 	static std::atomic<uint64_t> last{0};
@@ -184,6 +188,8 @@ bool takeControl(void *, const void *message, uint32_t, uint64_t *seqno, uint32_
 		*status = RGFX_STATUS_OK;
 	RgfxMsgHeader header;
 	std::memcpy(&header, message, sizeof(header));
+	if (header.type == RGFX_CMD_LIBRARY_CREATE && g_refuseLibraries && status != nullptr)
+		*status = RGFX_STATUS_REFUSED;
 	const bool compute = header.type == RGFX_CMD_COMPUTE_PIPELINE_CREATE;
 	if (header.type == RGFX_CMD_QUEUE_CREATE) {
 		RgfxQueueCreate create;
@@ -565,6 +571,58 @@ void checkDocument(NSURL *url)
 }
 
 // One case, in its own process: main's `--case NAME DRIVER CLASS BUNDLE SHADERS`.
+// The errors of a library that cannot be made are Metal's own, by domain, code and words, as an app
+// may tell a library that is not there from one that does not read by them. Each step's answer was
+// measured on macOS 27.0.1, the M3 Max (tools/oracle/oracle_errors.m, libraries).
+void runLibraryErrors(id<MTLDevice> device)
+{
+	const auto is = [](const char *what, id<MTLLibrary> made, NSError *error, MTLLibraryError code,
+	                   NSString *words) {
+		const bool same = made == nil && [error.domain isEqualToString:MTLLibraryErrorDomain] &&
+		                  error.code == static_cast<NSInteger>(code) &&
+		                  [error.userInfo isEqual:@{NSLocalizedDescriptionKey : words}];
+		if (!same)
+			std::fprintf(stderr, "metal_tools_tests: a library of %s: %s\n", what,
+			             error.description.UTF8String ?: "no error");
+		CHECK(same);
+	};
+	NSError *error = nil;
+	dispatch_data_t none = nil;
+	id<MTLLibrary> made = [device newLibraryWithData:(dispatch_data_t _Nonnull)none error:&error];
+	is("nil data", made, error, MTLLibraryErrorUnsupported, @"data should not be null");
+
+	NSBundle *bare = [NSBundle bundleForClass:NSObject.class];
+	error = nil;
+	made = [device newDefaultLibraryWithBundle:bare error:&error];
+	is("a bundle that holds none", made, error, MTLLibraryErrorFileNotFound, @"no default library was found");
+	CHECK([device newDefaultLibraryWithBundle:bare error:nil] == nil && [device newDefaultLibrary] == nil);
+
+	g_refuseLibraries = true;
+	const uint8_t zeros[64] = {};
+	const struct {
+		const char *what;
+		size_t length;
+		NSString *words;
+	} cases[] = {
+	    {"64 zeros", sizeof zeros, @"Invalid library file"},
+	    {"no bytes", 0, @"Invalid library file (unexpected end of file)"},
+	};
+	for (const auto &c : cases) {
+		error = nil;
+		made = [device newLibraryWithData:dispatch_data_create(zeros, c.length, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT)
+		                            error:&error];
+		is(c.what, made, error, MTLLibraryErrorUnsupported, c.words);
+	}
+	NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory()
+	                                         stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+	CHECK([[NSData dataWithBytes:zeros length:sizeof zeros] writeToURL:file atomically:NO]);
+	error = nil;
+	made = [device newLibraryWithURL:file error:&error];
+	is("a file of 64 zeros", made, error, MTLLibraryErrorUnsupported, @"Invalid library file");
+	[NSFileManager.defaultManager removeItemAtURL:file error:nil];
+	g_refuseLibraries = false;
+}
+
 int runCase(const std::string &name, const char *driver, const char *driverClass, const char *bundle,
             NSString *shaders)
 {
@@ -606,6 +664,8 @@ int runCase(const std::string &name, const char *driver, const char *driverClass
 	}
 	runWorkload(device, shaders, name == "validation");
 	runObjects(device, shaders);
+	if (!wrapped)
+		runLibraryErrors(device);
 	if (captures) {
 		[manager stopCapture];
 		CHECK(!manager.isCapturing);

@@ -215,10 +215,14 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 		if (status == kRgfxNoAnswer)
 			*error = RgfxMakeError(RgfxMetalErrorRingFull, @"library: the device ring stayed full");
 		else
-			*error = RgfxMakeError(RgfxMetalErrorRefused,
-			                       [NSString stringWithFormat:@"library: the device refused the "
-			                                                  @"library (status %u)",
-			                                                  status]);
+			*error = RgfxInvalidLibraryError(length);
+	}
+	if (lib == nil && status != kRgfxNoAnswer) {
+		static const int refusedSite = 0;
+		if (rgfxLogFirst(&refusedSite))
+			rgfxLogLine(@"RGFX: library: the device refused a library of %lu bytes, status %u (logged "
+			            @"once a process)",
+			            (unsigned long)length, status);
 	}
 	return lib;
 }
@@ -228,7 +232,7 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 {
 	if (data == nil) {
 		if (error)
-			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor, @"newLibraryWithData: nil data");
+			*error = RgfxNullLibraryDataError();
 		return nil;
 	}
 	// Map the (possibly non-contiguous) dispatch_data_t to one byte range, then
@@ -526,9 +530,7 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	NSURL *url = [bundle URLForResource:@"default" withExtension:@"metallib"];
 	if (url == nil) {
 		if (error)
-			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor,
-			                       [NSString stringWithFormat:@"no default.metallib in %@",
-			                                                  bundle.bundlePath]);
+			*error = RgfxNoDefaultLibraryError();
 		return nil;
 	}
 	return [self newLibraryWithURL:url error:error];

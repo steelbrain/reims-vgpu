@@ -90,3 +90,18 @@ NSData *RgfxLibraryFileData(NSString *path, NSError *__autoreleasing *error)
 		*error = answer;
 	return data;
 }
+
+NSError *RgfxNullLibraryDataError()
+{
+	return libraryError(MTLLibraryErrorUnsupported, @"data should not be null");
+}
+
+NSError *RgfxInvalidLibraryError(size_t length)
+{
+	return length == 0 ? endOfFile() : libraryError(MTLLibraryErrorUnsupported, @"Invalid library file");
+}
+
+NSError *RgfxNoDefaultLibraryError()
+{
+	return libraryError(MTLLibraryErrorFileNotFound, @"no default library was found");
+}

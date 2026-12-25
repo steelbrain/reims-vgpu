@@ -477,7 +477,7 @@ creator returns, as the M3 does.
 
 ## Q8: errors and refusals
 
-Probe: `oracle_errors DEVICE [purgeable|creates|residency|timeout|bounds]`.
+Probe: `oracle_errors DEVICE [purgeable|creates|residency|timeout|bounds|libraries]`.
 
 | failure | AMD | Intel 630 |
 |---|---|---|
@@ -535,6 +535,23 @@ nil: a buffer of a length, of bytes or over the caller's bytes, a heap, the tile
 device's no-copy buffer), and a Placement heap's buffer or texture past the heap's size, the
 texture's bytes the host's answer to `heapTextureSizeAndAlignWithDescriptor:`. Nil costs the host
 least, and is what the app's resource then shows. **Relaxation: none.**
+
+The libraries that cannot be made (`libraries`, each step in a child process of its own), on the M3
+Max under macOS 27.0.1; the x86 Macs are not measured. Each answer is nil with an error of
+`MTLLibraryErrorDomain` whose `userInfo` holds its description alone:
+
+| library | code | description |
+|---|---|---|
+| nil data | 1 | "data should not be null" |
+| no bytes, in memory or as a file | 1 | "Invalid library file (unexpected end of file)" |
+| 64 bytes of 0 or of 0xA5, or a .metallib cut at 16 bytes, at half or 1 byte short, in memory or as a file | 1 | "Invalid library file" |
+| `newDefaultLibraryWithBundle:error:` of a bundle that holds none | 6 | "no default library was found" |
+
+A .metallib whose functions' bitcode is overwritten is made, with all its functions' names.
+`newDefaultLibrary` of a process that has none is nil.
+
+Our stack: the same errors (`RgfxLibraryFile.h`), `tests/metal_tools_tests.mm` holding them, but for
+a .metallib whose bitcode does not match its hash, which the host refuses as an invalid library file.
 
 ## Q9: limits and formats
 
