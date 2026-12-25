@@ -2,8 +2,8 @@
 //! in it while that is to do, and behind one switch all the rest.
 
 use super::{
-    E, EDGE, PAGE, SIDE, body, button, capital, card, error, fact, heading, named, problem_with,
-    progress, quiet, small, title,
+    E, EDGE, PAGE, SIDE, body, button, capital, card, error, fact, heading, host, named,
+    problem_with, progress, quiet, small, title,
 };
 use crate::app::{App, Message};
 use crate::icon::{self, Icon};
@@ -11,7 +11,7 @@ use crate::theme::{self, MONO, STRONG, tones};
 use crate::widget::{Look as Button, press};
 use iced::widget::{column, container, image, row, space, text};
 use iced::{Center, Color, Element, Fill, FillPortion, Size, Theme, border};
-use reims_ctl::desktop::{Ask, Card, Look, More, Problem, VmCommand};
+use reims_ctl::desktop::{Ask, Board, Card, Look, More, Problem, VmCommand};
 
 /// What is offered beside the main thing to do, in this order, with the icon and label of each.
 const BESIDE: &[(VmCommand, Icon, &str)] = &[
@@ -21,7 +21,7 @@ const BESIDE: &[(VmCommand, Icon, &str)] = &[
     (VmCommand::Usb, icon::USB, "USB devices"),
 ];
 
-pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
+pub fn page<'a>(app: &'a App, board: &'a Board, card: &'a Card) -> E<'a> {
     let head = row![
         column![title(card.name.as_str()), state(card)]
             .spacing(3)
@@ -38,7 +38,7 @@ pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
         guide: None,
     };
     let more = card.more.as_ref().unwrap_or(&NONE);
-    let mut all = column![].spacing(18);
+    let mut all = column![].spacing(18).push(host::opening(board));
     if card.look == Look::Busy {
         let mut work = column![progress(&capital(&card.word))].spacing(12);
         if let Some(secs) = card.save_within {
@@ -127,7 +127,12 @@ fn height(app: &App, card: &Card) -> f32 {
     let notices: f32 = (card.more.iter().flat_map(|m| &m.problems))
         .map(notice)
         .sum();
-    (app.size.height - 330.0 - notices).max(250.0)
+    let old = app
+        .board
+        .as_ref()
+        .and_then(host::opening)
+        .map_or(0.0, |_| 118.0);
+    (app.size.height - 330.0 - notices - old).max(250.0)
 }
 
 /// How wide the page is: a wide window has the screen as large as its height takes, and the rest

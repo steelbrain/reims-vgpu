@@ -12,7 +12,7 @@
 //! it: what was changed from elsewhere is read as the window gets the focus or the mouse.
 
 use super::*;
-use crate::screen;
+use crate::{bluetooth_sharing, screen};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Condvar, Mutex};
 
@@ -83,6 +83,10 @@ pub enum Ask {
     TurnOn,
     /// Mends the [`Check`] that says how: see [`Mend`].
     Mend,
+    /// Installs this computer's [`Services`] again.
+    RenewServices,
+    /// Leaves them as they are; no notice of them opens with the window again.
+    ServicesLater,
     Update,
     /// Ends, once the person agreed where work runs.
     Quit,
@@ -150,6 +154,22 @@ pub struct Board {
     pub checks: Option<Vec<Check>>,
     /// Windows is asked to turn its Hypervisor Platform on, or does.
     pub turning_on: bool,
+    /// The services installed on this computer that are from an earlier reims-ctl.
+    pub services: Option<Services>,
+}
+
+/// This computer's Bluetooth sharing service, or AirDrop's, or both, from an earlier reims-ctl. A
+/// reims-ctl update can leave them, as an install of them takes the person's password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Services {
+    /// Which, and that they are old.
+    pub said: String,
+    /// What an update of them does to the VMs that run and use them.
+    pub touches: Option<String>,
+    /// The person said that it can wait.
+    pub put_off: bool,
+    /// They are being installed again.
+    pub busy: bool,
 }
 
 /// A kind of VM.
@@ -461,6 +481,10 @@ enum Event {
     Checks(Vec<Check>),
     /// Windows turned its Hypervisor Platform on, or why not.
     TurnedOn(Result<(), String>),
+    /// This computer's services that are old.
+    Services(Option<Services>),
+    /// They are installed again, or why not; None where the desktop can't ask for the password.
+    Renewed(Result<String, Option<String>>),
 }
 
 type Sink = Box<dyn FnMut(Update) + Send>;
@@ -496,6 +520,9 @@ struct Desk {
     /// The person was sent to a terminal window or a page to mend a check, and the host is checked
     /// again as they come back.
     mending: bool,
+    services: Option<Services>,
+    /// The QEMUs that ran when they were looked at.
+    services_ran: Vec<i32>,
 }
 
 /// The session: until the App quits.
@@ -518,6 +545,7 @@ fn run(tx: &Sender<Event>, rx: &Receiver<Event>, mut sink: Sink) {
     }
     let mut desk = Desk::new(app, tx.clone());
     desk.check_host();
+    desk.look_at_services();
     let mut shown = None;
     // While work runs, the session's end (SIGTERM, as at a logout) has it finished or undone
     // first, as in the terminal interface.
@@ -594,6 +622,8 @@ impl Desk {
             turning_on: false,
             turned_on: false,
             mending: false,
+            services: None,
+            services_ran: Vec::new(),
         }
     }
 
@@ -619,6 +649,10 @@ impl Desk {
             self.reload();
         } else if due {
             self.app.refresh_state();
+        }
+        // An update of them does something else to the VMs that run now.
+        if self.services.is_some() && self.services_ran != self.running() {
+            self.look_at_services();
         }
     }
 
@@ -686,6 +720,25 @@ impl Desk {
                         Level::Warn,
                     ),
                 }
+            }
+            Event::Services(services) => {
+                if !self.renewing() {
+                    self.services = services;
+                }
+            }
+            Event::Renewed(r) => {
+                if let Some(s) = &mut self.services {
+                    s.busy = false;
+                }
+                match r {
+                    Ok(said) => {
+                        self.services = None;
+                        self.app.say(&said, Level::Ok);
+                    }
+                    Err(Some(e)) => self.app.say(&e, Level::Warn),
+                    Err(None) => self.in_terminal(&["bluetooth-sharing", "install"]),
+                }
+                self.look_at_services();
             }
             Event::Ask(ask) => {
                 self.ask(ask);
@@ -765,6 +818,10 @@ impl Desk {
                     // What was begun may go on yet, so it is looked at each time until it is done.
                     if self.mending && self.checks.is_some() {
                         self.check_host();
+                    }
+                    // A terminal may have renewed them meanwhile.
+                    if self.services.is_some() {
+                        self.look_at_services();
                     }
                     if self.app.overlay.is_none()
                         && !self.offered
@@ -950,6 +1007,8 @@ impl Desk {
             Ask::Check => self.check_host(),
             Ask::TurnOn => self.turn_on(),
             Ask::Mend => self.mend(),
+            Ask::RenewServices => self.renew_services(),
+            Ask::ServicesLater => self.put_services_off(),
             Ask::Update => app.ask_update(),
             Ask::Quit => app.try_quit(),
         }
@@ -1162,6 +1221,61 @@ impl Desk {
         });
     }
 
+    /// The QEMUs of the VMs that run.
+    fn running(&self) -> Vec<i32> {
+        self.app.rows.iter().filter_map(|r| r.pid).collect()
+    }
+
+    fn renewing(&self) -> bool {
+        self.services.as_ref().is_some_and(|s| s.busy)
+    }
+
+    /// Has a thread look for services of an earlier reims-ctl on this computer.
+    fn look_at_services(&mut self) {
+        if self.app.host.os != Os::Linux || self.renewing() {
+            return;
+        }
+        self.services_ran = self.running();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let services = bluetooth_sharing::renewal().map(|said| Services {
+                said: out_of_date(&said),
+                touches: bluetooth_sharing::renewal_touches()
+                    .map(|t| format!("During the update: {}", plain(&t))),
+                put_off: bluetooth_sharing::renewal_put_off(),
+                busy: false,
+            });
+            let _ = tx.send(Event::Services(services));
+        });
+    }
+
+    /// Has a thread install them again, for which the desktop asks for the person's password in a
+    /// window of its own; where it can't, a terminal window does.
+    fn renew_services(&mut self) {
+        let Some(services) = self.services.as_mut().filter(|s| !s.busy) else {
+            return;
+        };
+        services.busy = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let r = bluetooth_sharing::renew(bluetooth_sharing::Asks::Window);
+            let why = |e: anyhow::Error| {
+                (!e.is::<bluetooth_sharing::NoDialog>()).then(|| format!("{e:#}"))
+            };
+            let _ = tx.send(Event::Renewed(r.map_err(why)));
+        });
+    }
+
+    fn put_services_off(&mut self) {
+        let Some(services) = self.services.as_mut().filter(|s| !s.busy) else {
+            return;
+        };
+        services.put_off = true;
+        // One that can't be kept is asked about again when the window opens again.
+        let _ = bluetooth_sharing::put_off_renewal();
+        self.app.say(LATER, Level::Info);
+    }
+
     /// Does what the App left for a terminal: a command that asks there, or shows its work there,
     /// runs in a terminal of its own, or is told, to run by hand, where none opens.
     fn on_no_terminal(&mut self) {
@@ -1243,6 +1357,7 @@ impl Desk {
             dialog: self.dialog(),
             checks: self.checks.clone(),
             turning_on: self.turning_on,
+            services: self.services.clone(),
         }
     }
 
@@ -1515,6 +1630,16 @@ const NO_SOUND: &str = "Audio is off. Without it, Safari in this VM can't play Y
 /// ([`runtime::launch_note`]).
 const CUT: &str = "Shut this VM down before you shut this computer down: it would lose its power \
                    with it, and what is unsaved in it.";
+
+/// What is said once the person put an update of [`Services`] off.
+const LATER: &str = "you can update them at any time under This computer";
+
+/// What [`bluetooth_sharing::renewal`] says in a few words, without the command that a button stands
+/// for.
+fn out_of_date(said: &str) -> String {
+    let what = said.split_once(": ").map_or(said, |(what, _)| what);
+    plain(what).replace("from an earlier version of reims-vgpu", "out of date")
+}
 
 /// The Windows Hypervisor Platform's line in reims-ctl doctor.
 const PLATFORM: &str = "hypervisor platform";

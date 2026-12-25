@@ -1,13 +1,15 @@
 //! This computer: the welcome while there is no VM, and what reims-ctl doctor finds.
 
-use super::{E, body, button, card, commands, heading, named, problem, quiet, small, title};
+use super::{
+    E, body, button, card, commands, heading, named, problem, problem_with, quiet, small, title,
+};
 use crate::app::Message;
 use crate::icon;
 use crate::theme::STRONG;
 use crate::widget::Look;
 use iced::widget::{column, container, row, space, text};
 use iced::{Center, Fill};
-use reims_ctl::desktop::{Ask, Board, Check, Mend};
+use reims_ctl::desktop::{Ask, Board, Check, Mend, Services};
 
 /// The window's first page.
 pub fn welcome(board: &Board) -> E<'_> {
@@ -21,7 +23,8 @@ pub fn welcome(board: &Board) -> E<'_> {
         ),
     ]
     .spacing(18)
-    .max_width(560);
+    .max_width(560)
+    .push(opening(board));
     // What stands in a VM's way comes before the button that makes one.
     if !bad.is_empty() {
         let mends = bad.iter().find(|c| c.mend.is_some());
@@ -81,6 +84,7 @@ pub fn page(board: &Board) -> E<'_> {
             list
         }
     });
+    all = all.push(board.services.as_ref().map(|s| services(s, false)));
     all = all.push(
         row![
             button(Look::Plain, Some(icon::REFRESH), "Check again")
@@ -98,6 +102,27 @@ pub fn page(board: &Board) -> E<'_> {
         all.into(),
         None,
     )
+}
+
+/// The notice of old [`Services`] that stands over the window's first page, until the person puts
+/// their update off: then it is on this computer's page alone.
+pub fn opening(board: &Board) -> Option<E<'_>> {
+    let old = board.services.as_ref().filter(|s| !s.put_off);
+    old.map(|s| services(s, true))
+}
+
+/// Old [`Services`], with what updates them, and `later`, where it can wait.
+fn services(s: &Services, later: bool) -> E<'_> {
+    let label = if s.busy { "Updating…" } else { "Update now" };
+    let renew = (!s.busy).then_some(Message::Ask(Ask::RenewServices));
+    let mut row = row![button(Look::Plain, None, label).on_maybe(renew)].spacing(10);
+    if later && !s.busy {
+        row = row.push(button(Look::Quiet, None, "Not now").on(Message::Ask(Ask::ServicesLater)));
+    }
+    let row = row.push(small("Your system may ask for your password."));
+    let below = column![].spacing(10).push(s.touches.as_deref().map(small));
+    let below = below.push(row.align_y(Center));
+    problem_with(&s.said, Some(below.into()))
 }
 
 /// The button that has Homebrew install what `c` says this Mac lacks, or that leads to Homebrew.

@@ -905,7 +905,6 @@ pub fn renewal() -> Option<String> {
 
 /// What the [`renew`] of the services that [`renewal`] tells of does to the VMs that run now, in
 /// whole sentences; None where none of them uses those services.
-#[allow(dead_code)]
 pub fn renewal_touches() -> Option<String> {
     Old::here()?.touches(&that_run())
 }
@@ -1048,7 +1047,6 @@ pub enum Asks {
     /// sudo, at the terminal reims-ctl runs in.
     Terminal,
     /// The desktop, in a window of its own, by polkit's pkexec.
-    #[allow(dead_code)]
     Window,
 }
 
@@ -1063,7 +1061,10 @@ pub fn renew(asks: Asks) -> Result<String> {
     };
     let airdrop = program.with_file_name(airdrop::NAME);
     let (parts, programs) = files.renewed(old, &program, &airdrop, user())?;
-    put_there(&parts, &programs, asks).map_err(|e| anyhow!("Not updated: {e:#}"))?;
+    put_there(&parts, &programs, asks).map_err(|e| match e.downcast::<NoDialog>() {
+        Ok(e) => NoDialog(format!("Not updated: {e}")).into(),
+        Err(e) => anyhow!("Not updated: {e:#}"),
+    })?;
     for part in &parts {
         if files.state_of(part.service) != State::Ready {
             bail!(
@@ -1197,9 +1198,26 @@ fn as_root(script: &str, input: Stdio, leaves: &str) -> Result<()> {
     }
 }
 
+/// Why the desktop asked for no password: it has nothing that does, as a session with no polkit
+/// agent. A terminal can ask for it.
+#[derive(Debug)]
+pub struct NoDialog(String);
+
+impl std::fmt::Display for NoDialog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoDialog {}
+
 /// What [`by_the_desktop`] has pkexec's shell run: the script it is given, any failure of which is a
 /// 1, as 126 and 127 are pkexec's own.
 const ITS_FAILURE: &str = "/bin/sh -c \"$0\" || exit 1";
+
+/// The last word of what pkexec runs, which the shell ignores: the desktop's question shows the
+/// command by its first 38 characters and its last 37, so it ends in this.
+const WHAT_FOR: &str = "reims-ctl updates your VMs' services";
 
 /// Runs the shell script `script` as root by polkit's `pkexec`, with `input` as its standard input:
 /// the desktop asks for the password in a window of its own. pkexec never asks on the terminal this
@@ -1208,28 +1226,33 @@ fn by_the_desktop(pkexec: &Path, script: &str, input: Stdio) -> Result<()> {
     let mut asked = Command::new(pkexec);
     asked
         .args(["--disable-internal-agent", "/bin/sh", "-c", ITS_FAILURE])
-        .arg(script)
+        .args([script, WHAT_FOR])
         // One that /etc/shells has not, pkexec refuses.
         .env_remove("SHELL")
         .stdin(input)
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let ended = match asked.output() {
-        Err(e) if e.kind() == ErrorKind::NotFound => bail!(
+        Err(e) if e.kind() == ErrorKind::NotFound => bail!(NoDialog(format!(
             "this desktop has no pkexec to ask for your password with. Run {INSTALL} in a terminal"
-        ),
+        ))),
         ended => ended.context("run pkexec")?,
     };
+    let said = String::from_utf8_lossy(&ended.stderr);
     match ended.status.code() {
         Some(0) => Ok(()),
         // pkexec(1), "RETURN VALUE".
         Some(126) => bail!("the question for the password was closed"),
-        Some(127) => bail!(
-            "this desktop took no administrator's password. Run {INSTALL} in a terminal, which asks \
-             for it there"
-        ),
+        // pkexec's own words for a wrong password, and for a user who may not run it at all. Its 127
+        // is also that nothing here could ask.
+        Some(127) if said.contains("Not authorized") => {
+            bail!("no administrator's password was given")
+        }
+        Some(127) => bail!(NoDialog(format!(
+            "this desktop has nothing that asks for your password. Run {INSTALL} in a terminal, \
+             which asks for it there"
+        ))),
         _ => {
-            let said = String::from_utf8_lossy(&ended.stderr);
             let last = said.lines().rfind(|l| !l.trim().is_empty());
             bail!("{}", last.unwrap_or("the install ended early"))
         }

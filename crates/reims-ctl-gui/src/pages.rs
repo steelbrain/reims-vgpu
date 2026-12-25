@@ -6,8 +6,8 @@ use iced::Size;
 use iced::theme::Mode;
 use iced::widget::image;
 use reims_ctl::desktop::{
-    Answer, Board, Check, Device, Dialog, Download, Look, Mend, Problem, Shot, TextOf, Tone,
-    samples,
+    Answer, Board, Check, Device, Dialog, Download, Look, Mend, Problem, Services, Shot, TextOf,
+    Tone, samples,
 };
 
 const X86_64: &str = "q35-x86_64";
@@ -253,6 +253,24 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         pictured(a);
         a.size = Size::new(780.0, 540.0);
     });
+    let mut old = installed(true);
+    let services = Services {
+        said: "this computer's Bluetooth sharing and AirDrop services are out of date".into(),
+        touches: Some(
+            "During the update: Bluetooth devices of tahoe, and this computer's own, disconnect \
+             for some seconds. They stay paired, and Bluetooth comes back by itself."
+                .into(),
+        ),
+        put_off: false,
+        busy: false,
+    };
+    old.services = Some(services.clone());
+    add("28-vm-old-services", old.clone(), &pictured);
+    old.services = Some(Services {
+        busy: true,
+        ..services.clone()
+    });
+    add("29-vm-updating-services", old, &pictured);
 
     add("30-settings", samples::settings(), &same);
     add("31-settings-all", samples::settings(), &every);
@@ -374,6 +392,11 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         ),
         &same,
     );
+    wrong.services = Some(Services {
+        touches: None,
+        put_off: true,
+        ..services
+    });
     add("50-host", wrong, &|a| a.page = Page::Host);
     let mut names = installed(false);
     names.vms[0].name = "仮想マシン テスト جهاز 🍎".into();

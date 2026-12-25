@@ -501,6 +501,65 @@ fn a_macs_missing_packages_are_installed_from_the_window() {
     assert_eq!(desk.board().status, None, "no command runs any more");
 }
 
+/// Services of an earlier reims-ctl have a notice, which the person can put off, and which an
+/// update of them takes away; one that did not come about leaves it, with why.
+#[test]
+fn old_services_are_updated_from_the_window() {
+    let _env = Env::new("desktop-services");
+    let (mut desk, _rx) = session(linux());
+    let said = "this host's Bluetooth sharing service is from an earlier version of reims-vgpu: \
+                reims-ctl bluetooth-sharing install renews it";
+    let old = Services {
+        said: out_of_date(said),
+        touches: None,
+        put_off: false,
+        busy: false,
+    };
+    assert_eq!(
+        old.said,
+        "this computer's Bluetooth sharing service is out of date"
+    );
+    let found = || Event::Services(Some(old.clone()));
+    assert_eq!(desk.board().services, None);
+    told(&mut desk, found());
+    assert_eq!(desk.board().services, Some(old.clone()));
+
+    let busy = |desk: &mut Desk| desk.services.as_mut().unwrap().busy = true;
+    busy(&mut desk);
+    told(&mut desk, found());
+    told(&mut desk, Event::Ask(Ask::ServicesLater));
+    let services = desk.board().services.unwrap();
+    assert!(services.busy && !services.put_off, "it is under way");
+    told(
+        &mut desk,
+        Event::Renewed(Err(Some("Not updated: why".into()))),
+    );
+    assert_eq!(desk.board().services, Some(old.clone()));
+    let status = desk.board().status.unwrap();
+    assert_eq!(status, ("Not updated: why".to_string(), Tone::Warn));
+
+    // No terminal opens in a test, so the command is shown.
+    busy(&mut desk);
+    told(&mut desk, Event::Renewed(Err(None)));
+    assert_eq!(desk.board().services, Some(old.clone()));
+    let shown = desk.board().dialog;
+    assert!(
+        matches!(&shown, Some(Dialog::Text { text, .. })
+            if text.contains("reims-ctl bluetooth-sharing install")),
+        "{shown:?}"
+    );
+    told(&mut desk, Event::Ask(Ask::Close));
+
+    told(&mut desk, Event::Ask(Ask::ServicesLater));
+    assert!(desk.board().services.unwrap().put_off);
+    assert!(desk.board().status.unwrap().0.contains("This computer"));
+
+    busy(&mut desk);
+    told(&mut desk, Event::Renewed(Ok("It is updated".into())));
+    assert_eq!(desk.board().services, None);
+    assert_eq!(desk.board().status.unwrap().1, Tone::Ok);
+}
+
 /// The screen that shows is looked at often while its VM starts, seldom from then on, and without
 /// the focus not at all by then; and none where none shows.
 #[test]

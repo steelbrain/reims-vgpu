@@ -565,11 +565,26 @@ fn the_desktop_asks_for_the_password() {
     }
     let refused = |code: u8| asked(&format!("echo Error >&2; exit {code}"), &copies).unwrap_err();
     assert_eq!(refused(126), "the question for the password was closed");
-    assert!(refused(127).starts_with("this desktop took no administrator's password. "));
+    assert!(refused(127).starts_with("this desktop has nothing that asks for your password. "));
     assert!(refused(127).contains(INSTALL));
     fs::remove_file(&pkexec).unwrap();
     let none = by_the_desktop(&pkexec, &copies, Stdio::null()).unwrap_err();
     assert!(none.to_string().contains("no pkexec") && none.to_string().contains(INSTALL));
+    // A terminal can ask where the desktop can't; one the person closed or mistyped in is not asked
+    // again.
+    assert!(none.is::<NoDialog>());
+    let as_another = "Error executing command as another user:";
+    for (code, says, no_dialog) in [
+        (127, "No authentication agent found.", true),
+        (127, "Not authorized", false),
+        (126, "Request dismissed", false),
+        (1, "", false),
+    ] {
+        let stand_in = format!("#!/bin/sh\necho '{as_another} {says}' >&2\nexit {code}\n");
+        crate::testenv::program(&pkexec, &stand_in);
+        let e = by_the_desktop(&pkexec, "", Stdio::null()).unwrap_err();
+        assert_eq!(e.is::<NoDialog>(), no_dialog, "{code} {says}");
+    }
 }
 
 /// An install that fails half way puts back what was there, whole, and starts it again; one on a

@@ -95,7 +95,7 @@ fn main<'a>(app: &'a App, board: &'a Board) -> E<'a> {
         Some(Dialog::Downloads { rows, total }) => lists::downloads(rows, total),
         _ if app.page == Page::Host => host::page(board),
         _ => match selected(board) {
-            Some(card) => vm::page(app, card),
+            Some(card) => vm::page(app, board, card),
             None => host::welcome(board),
         },
     }
