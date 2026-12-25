@@ -590,10 +590,10 @@ VM](wireless.md)):
 - With a MediaTek Wi-Fi card, AirDrop and AirPlay in a VM are off for now, whether your computer
   uses the card or not. That's any card whose driver's name begins with `mt76` or `mt79`, such as
   `mt7921e`, USB adapters included. In our test such a card stopped as the computer joined a network
-  while AirDrop's link was on the card. It didn't come back by itself, and held up the computer's
-  network. We don't know yet why. `reims-ctl show` says so for your card. If you installed AirDrop's
-  service before, update `reims-ctl`: VMs you start then no longer use the earlier service. A VM
-  that runs meanwhile does, so shut it down first.
+  while AirDrop's link was on the card. It held up the computer's network, and didn't work again even
+  after the computer was restarted. We don't know yet why. `reims-ctl show` says so for your card. If
+  you installed AirDrop's service before, update `reims-ctl`: VMs you start then no longer use the
+  earlier service. A VM that runs meanwhile does, so shut it down first.
 - A file that the VM sends or receives by AirDrop breaks off when your computer joins a Wi-Fi network,
   and AirDrop stays off in the VM while your computer is connected there. Within about three
   minutes after you disconnect, the VM has AirDrop again, and you can send the file once more.
