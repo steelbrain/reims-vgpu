@@ -3,23 +3,30 @@
 //!
 //! A command buffer whose use of a copy of host pages can write it merges the GPU's writes back
 //! into the pages as it completes (`super::copied`), first of its completed handlers. A command
-//! buffer of another queue that waited on the GPU for it, by an event, has run once the GPU
-//! reached its end, and the guest may take its completion as word that the first one's writes are in
-//! the pages. rt begins the two's handlers in that order but does not wait for the first: one that
-//! has run for a while (10 ms) lets the next queue's begin, and so does one that holds back the
-//! first's behind it in its queue. So what the first owes is known from its commit, not from its
-//! handler: it is listed here before rt has it, with an event of the platform's own that it signals
-//! behind its last command. A command buffer that completes finds each merge listed whose event the
-//! GPU has reached and which has not run ([`OwedMerges::due`]), and its handlers run behind them
+//! buffer of another queue that waited on the GPU for it, by an event, has run once the GPU reached
+//! its end, and the guest may take its completion as word that the first one's writes are in the
+//! pages. rt begins the two's handlers in that order but does not wait for the first: one that has
+//! run for a while (10 ms) lets the next queue's begin, and so does one that holds back the first's
+//! behind it in its queue. So what the first owes is known from its commit, not from its handler:
+//! it is listed here before rt has it, with an event of the platform's own that it signals behind
+//! its last command. A command buffer that completes finds each merge listed whose event the GPU
+//! has reached and which has not run ([`OwedMerges::due`]), and its handlers run behind them
 //! (`super::command`'s docs, "Handed on"), whoever's handler came first. One the GPU has not
 //! reached is no matter of a command buffer that completed: none waits for another queue's work.
 //!
 //! The event is signalled beside the signals the guest encoded behind its last encoder. rt keeps a
 //! command buffer's signals with the commands before them, in one part of a submission, and begins
 //! a new part only at a command or a wait behind a signal: so what waited for such a signal of the
-//! guest's completes with this event reached too. A signal in the middle, with an encoder or a wait
-//! behind it, is another matter: what waited for it may complete while the command buffer still
-//! runs, and its completion says nothing of the copies, which are merged once at its end.
+//! guest's completes with this event reached too. (No test holds that: one would have to end a
+//! command buffer between two submissions, which nothing here can force.) A signal in the middle,
+//! with an encoder or a wait behind it, is another matter: what waited for it may complete while
+//! the command buffer still runs, and its completion says nothing of the copies, which are merged
+//! once at its end.
+//!
+//! Where the device's Shared memory is not host-coherent, reading the event's value makes rt
+//! invalidate what the command buffers behind it may have written, before their own handlers: what
+//! they bind, and the escaped copies declared to rt at their commits (`super::copied`, "Declared to
+//! rt"). So a merge reads the GPU's bytes on whichever handler it runs.
 //!
 //! A merge runs once, on whichever handler comes to it first, and one that comes to it as it runs
 //! waits for it. It leaves the list with its own command buffer's handlers, or as rt refuses that

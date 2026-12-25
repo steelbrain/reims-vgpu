@@ -1440,8 +1440,8 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
     Taken(taken)
 }
 
-/// The merge, to run first of a command buffer's completed handlers, that writes back into the pages
-/// of each of `copies`, those it uses, that a use of it can write the bytes the GPU changed in
+/// The merge, to run first of a command buffer's completed handlers, that writes back into the
+/// pages of each of `copies`, those it uses, that a use of it can write the bytes the GPU changed in
 /// the copy, or writes the whole of one of unchanging pages again from them (the module's docs),
 /// and that holds every one of `copies` until it ran ("Released"); `None` where it uses none.
 /// Where `flights`, its device's, has seen a reset begin or end since `resets`, the count as the

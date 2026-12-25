@@ -128,9 +128,10 @@
 //!   each queue's completed handlers run in the order rt completes its command buffers, as
 //!   before. So do those of a command buffer that completes while a merge is due that an earlier
 //!   one owes, of whichever queue, and the merge runs first (`super::owed_merges`): rt may begin
-//!   its handlers before it has begun the other's. `waitUntilCompleted` returns once they ran, as rt's does for those it runs; on that
-//!   queue, as on rt's thread, it answers at once for a command buffer completed and is rt's
-//!   refusal for one not yet completed (`WaitOnOwnThread`), which would wait for itself.
+//!   its handlers before it has begun the other's. `waitUntilCompleted` returns once they ran, as
+//!   rt's does for those it runs; on that queue, as on rt's thread, it answers at once for a
+//!   command buffer completed and is rt's refusal for one not yet completed (`WaitOnOwnThread`),
+//!   which would wait for itself.
 //! - **What it keeps**: the pipeline states its encoders set ([`Kept`]), from their set until it
 //!   completes, released after its completed handlers ran. It keeps no texture or sampler state:
 //!   an index of the platform's own their release gives back waits for every command buffer
@@ -530,10 +531,10 @@ impl SettleMark {
 /// rt's completed handler that runs `handlers`, a command buffer's (the module's docs, "Handed
 /// on"): on rt's completion thread, unless `merges` (the first of them merges a copy back),
 /// handlers handed on are yet to run or a merge `owed` is due, when it hands them on to
-/// [`HANDED_ON`], behind the merges due, `handed` holding them yet to run until they ran. Once they ran, wherever they ran, the command buffer settles
-/// (`settle`). Each run there is a step of the exit gate
-/// (`crate::exit_gate`), and parks for good once the process's exit closed it. A run on rt's
-/// thread is timed (`super::handler_times`). Its `card`'s record is made as it enters
+/// [`HANDED_ON`], behind the merges due, `handed` holding them yet to run until they ran. Once they
+/// ran, wherever they ran, the command buffer settles (`settle`). Each run there is a step of the
+/// exit gate (`crate::exit_gate`), and parks for good once the process's exit closed it. A run on
+/// rt's thread is timed (`super::handler_times`). Its `card`'s record is made as it enters
 /// (`core::trip`).
 fn hand_on(
     handlers: impl FnOnce(&rt::CommandBuffer) + Send + 'static,
@@ -1568,8 +1569,8 @@ impl RtObj<RtCommandBuffer> {
             super::copied::refine_writes(&mut copies, &self.rt, writes_unbound);
             let merges = super::copied::writes(&copies);
             let flights = Arc::clone(&self.failure.loss.flights);
-            // Listed as owed from here where it writes the pages, so what completes behind it on the
-            // GPU finds it whichever of their handlers rt begins first (`super::owed_merges`).
+            // Listed as owed from here where it writes the pages, so what completes behind it on
+            // the GPU finds it whichever of their handlers rt begins first (`super::owed_merges`).
             let mut end = None;
             if let Some(merge) = super::copied::merging(&copies, flights, self.resets) {
                 if merges {

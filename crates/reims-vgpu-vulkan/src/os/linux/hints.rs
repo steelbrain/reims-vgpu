@@ -65,8 +65,8 @@
 //! interrupt: each of rt's, and the platform's `reims-vgpu.rt-handed-on`, from the first handler it
 //! runs (`rt_platform::command`'s commit and `hand_on`). rt's submit thread, which a guest's commit
 //! waits for, runs none and cannot ask: the platform asks for it as it makes the device, by its
-//! name ([`give_wake_slice`]). QEMU's KVM vCPU threads and its main loop ask the same in QEMU. The UI thread keeps the kernel's slice. The
-//! lane, compile, into-pages and decode
+//! name ([`give_wake_slice`]). QEMU's KVM vCPU threads and its main loop ask the same in QEMU. The
+//! UI thread keeps the kernel's slice. The lane, compile, into-pages and decode
 //! workers' threads do long work and keep the kernel's slice: a short one would make them preempt
 //! and be preempted far more often, and no waiter feels their wakes. The ask sets
 //! `SCHED_FLAG_RESET_ON_FORK`, so the kernel starts each thread an asking thread makes at its own

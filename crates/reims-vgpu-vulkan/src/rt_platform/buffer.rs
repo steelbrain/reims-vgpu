@@ -8835,11 +8835,11 @@ mod tests {
         }
     }
 
-    /// On the GPU the test holds: a command buffer that waited for one of another queue, by an event
-    /// that one signals, runs its completed handlers with the other's copy merged back into the
-    /// pages, though the other's own handlers have not merged it: they are stopped as they begin, or
-    /// are behind an earlier one of their queue that stays (`super::super::owed_merges`). The stop
-    /// ends once the second's have run.
+    /// On the GPU the test holds: a command buffer that waited for one of another queue, by an
+    /// event that one signals, runs its completed handlers with the other's copy merged back into
+    /// the pages, though the other's own handlers have not merged it: they are stopped as they
+    /// begin, or are behind an earlier one of their queue that stays (`super::super::owed_merges`).
+    /// The stop ends once the second's have run.
     #[test]
     fn a_command_buffer_completes_behind_the_merge_of_the_one_it_waited_for_on_vulkan() {
         use crate::core::platform::Encoded;
