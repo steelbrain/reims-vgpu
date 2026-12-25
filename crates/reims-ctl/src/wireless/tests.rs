@@ -214,6 +214,25 @@ fn a_running_vm_with_the_card_is_not_told_of_this_session() {
     assert_eq!(as_it_runs(gone, || panic!("asked of QEMU")), gone);
 }
 
+/// What a VM that runs has of the sharing services is read off its QEMU's command, whose arguments a
+/// NUL ends each, and one that doesn't run has nothing of them.
+#[test]
+fn a_running_vm_says_which_services_it_uses() {
+    let used = |args: &[&str]| used(&args.join("\0"));
+    let of = |bluetooth, airdrop| Uses { bluetooth, airdrop };
+    let (wifi, bluetooth) = ("reims-wlan,id=wlan", "usb-reims-bt,id=bt,bus=btusb.0");
+    assert_eq!(used(&["qemu", "-device", wifi]), of(false, false));
+    assert_eq!(
+        used(&["-device", wifi, "-device", bluetooth]),
+        of(true, false)
+    );
+    let airdrop = format!("{wifi},awdl={}", bluetooth_sharing::AIRDROP_SOCKET);
+    assert_eq!(
+        used(&["-device", &airdrop, "-device", bluetooth]),
+        of(true, true)
+    );
+}
+
 /// A VM with its network off gets no Wi-Fi, and one on a QEMU without the card none either; its
 /// Bluetooth is a matter of its own: the adapter first, then QEMU's, then the service.
 #[test]

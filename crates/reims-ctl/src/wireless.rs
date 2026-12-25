@@ -612,8 +612,33 @@ fn as_it_runs(halves: Halves, has_the_card: impl Fn() -> bool) -> Halves {
 
 /// Whether `vm` runs with the Wi-Fi card, by its QEMU's command.
 fn runs_with_the_card(vm: &Vm) -> bool {
-    let command = crate::runtime::pid(vm).and_then(crate::os::cmdline);
-    command.is_some_and(|c| String::from_utf8_lossy(&c).contains(WIFI_DEVICE))
+    command(vm).is_some_and(|c| c.contains(WIFI_DEVICE))
+}
+
+/// The command of the QEMU `vm` runs on, while it runs.
+fn command(vm: &Vm) -> Option<String> {
+    let command = crate::runtime::pid(vm).and_then(crate::os::cmdline)?;
+    Some(String::from_utf8_lossy(&command).into_owned())
+}
+
+/// What a VM that runs has of the host's sharing services.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Uses {
+    pub bluetooth: bool,
+    pub airdrop: bool,
+}
+
+/// What `vm` has of them now: nothing where it doesn't run.
+pub fn uses(vm: &Vm) -> Uses {
+    command(vm).map_or_else(Uses::default, |c| used(&c))
+}
+
+/// What the QEMU of this `command` has of them.
+fn used(command: &str) -> Uses {
+    Uses {
+        bluetooth: command.contains(BLUETOOTH_DEVICE),
+        airdrop: command.contains(bluetooth_sharing::AIRDROP_SOCKET),
+    }
 }
 
 /// The devices a start of `vm` on `host` gives it.

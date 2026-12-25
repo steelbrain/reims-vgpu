@@ -433,6 +433,123 @@ fn an_update_of_either_program_is_told_of_as_that_service() {
     }
 }
 
+/// A renewal puts the new program of each older service there and no other's: with AirDrop's alone
+/// older, the one that serves Bluetooth goes on.
+#[test]
+fn a_renewal_replaces_the_older_services_alone() {
+    let env = crate::testenv::Env::new("bluetooth-renew");
+    let files = files(&env.root);
+    let folder = env.root.join("carried");
+    fs::create_dir_all(&folder).unwrap();
+    let (bluetooth, airdrop) = (folder.join(NAME), folder.join(airdrop::NAME));
+    let put = |old| {
+        let (parts, programs) = files.renewed(old, &bluetooth, &airdrop, 1000).unwrap();
+        let bytes: Vec<u8> = programs.iter().flat_map(|p| fs::read(p).unwrap()).collect();
+        let input = env.root.join("input");
+        fs::write(&input, bytes).unwrap();
+        let opened = Stdio::from(fs::File::open(&input).unwrap());
+        run(&env.root, &install_script(&parts), opened)
+    };
+    fs::write(&bluetooth, "b1").unwrap();
+    fs::write(&airdrop, "a1").unwrap();
+    assert!(put(Old::Both).0);
+    fs::write(&bluetooth, "b2").unwrap();
+    fs::write(&airdrop, "a2 longer").unwrap();
+    let there =
+        || [&files.bluetooth, &files.airdrop].map(|s| fs::read_to_string(&s.program).unwrap());
+    let (done, ran) = put(Old::AirDrop);
+    assert!(done && !ran.contains(NAME), "{ran}");
+    assert_eq!(there(), ["b1", "a2 longer"]);
+    let (done, ran) = put(Old::Bluetooth);
+    assert!(done && !ran.contains(airdrop::NAME), "{ran}");
+    assert_eq!(there(), ["b2", "a2 longer"]);
+}
+
+/// A "not now" holds for the services this install carries then: another program of either, or
+/// another user's units, is another version.
+#[test]
+fn a_version_is_of_both_programs_and_their_units() {
+    let env = crate::testenv::Env::new("bluetooth-version");
+    let files = files(&env.root);
+    let program = env.root.join(NAME);
+    assert_eq!(files.version(&program, 1000), None);
+    fs::write(&program, "b1").unwrap();
+    let version = |user| files.version(&program, user).unwrap();
+    let alone = version(1000);
+    fs::write(env.root.join(airdrop::NAME), "a1").unwrap();
+    let both = version(1000);
+    assert!(both == version(1000) && both.len() == 64);
+    assert!(both != alone && both != version(1001));
+    fs::write(&program, "b2").unwrap();
+    assert_ne!(both, version(1000));
+    // Nothing was put off here, and with no service to renew with nothing can be.
+    let nothing = "there is no service to put off";
+    assert!(
+        !renewal_put_off() && put_off_renewal().is_err(),
+        "{nothing}"
+    );
+}
+
+/// What a renewal does to the VMs that run is said of those that use the service it replaces, and
+/// nothing where none does.
+#[test]
+fn a_renewal_says_what_it_does_to_the_vms_that_run() {
+    use crate::wireless::Uses;
+    let vm = |name: &str, bluetooth, airdrop| (name.to_string(), Uses { bluetooth, airdrop });
+    let run = [
+        vm("a", true, true),
+        vm("b", false, false),
+        vm("c", true, false),
+    ];
+    let bluetooth = |vms| {
+        format!(
+            "Bluetooth devices of {vms}, and this host's own, disconnect for some seconds. They \
+             stay paired, and Bluetooth comes back by itself."
+        )
+    };
+    let airdrop = "A file under way over AirDrop in a may not arrive: send it again. AirDrop comes \
+                   back by itself.";
+    assert_eq!(Old::Bluetooth.touches(&run), Some(bluetooth("a and c")));
+    assert_eq!(Old::AirDrop.touches(&run).as_deref(), Some(airdrop));
+    let both = format!("{} {airdrop}", bluetooth("a"));
+    assert_eq!(Old::Both.touches(&run[..2]), Some(both));
+    assert_eq!(Old::Both.touches(&run[1..2]), None);
+    assert_eq!(Old::AirDrop.touches(&run[1..]), None);
+}
+
+/// The desktop's question for the password runs the script with the programs on its input, and each
+/// way it can end without one is told in words of its own. A stand-in for pkexec runs what it is
+/// given as the test's user.
+#[test]
+fn the_desktop_asks_for_the_password() {
+    let env = crate::testenv::Env::new("bluetooth-pkexec");
+    let pkexec = env.root.join("pkexec");
+    let asked = |stand_in: &str, script: &str| {
+        crate::testenv::program(&pkexec, &format!("#!/bin/sh\n{stand_in}\n"));
+        let input = env.root.join("input");
+        fs::write(&input, "the program").unwrap();
+        let opened = Stdio::from(fs::File::open(&input).unwrap());
+        by_the_desktop(&pkexec, script, opened).map_err(|e| format!("{e:#}"))
+    };
+    let runs = "[ \"$1\" = --disable-internal-agent ] || exit 9\nshift\nexec \"$@\"";
+    let out = env.root.join("out");
+    let copies = format!("cat >'{}'", out.display());
+    assert_eq!(asked(runs, &copies), Ok(()));
+    assert_eq!(fs::read_to_string(&out).unwrap(), "the program");
+    // The script's own end, whatever its number.
+    for code in [1, 126, 127] {
+        let fails = format!("echo first >&2; echo 'what was there is back' >&2; exit {code}");
+        assert_eq!(asked(runs, &fails), Err("what was there is back".into()));
+    }
+    let refused = |code: u8| asked(&format!("echo Error >&2; exit {code}"), &copies).unwrap_err();
+    assert_eq!(refused(126), "the question for the password was closed");
+    assert!(refused(127).starts_with("this desktop took no administrator's password. "));
+    assert!(refused(127).contains(INSTALL));
+    fs::remove_file(&pkexec).unwrap();
+    let none = by_the_desktop(&pkexec, &copies, Stdio::null()).unwrap_err();
+    assert!(none.to_string().contains("no pkexec") && none.to_string().contains(INSTALL));
+}
+
 /// An install that fails half way puts back what was there, whole, and starts it again; one on a
 /// host without the service leaves none of it. No file of the install's own stays either way. In
 /// dash too, some hosts' sh, where the test's host has it.
