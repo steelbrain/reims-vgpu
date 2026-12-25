@@ -162,12 +162,24 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   and time at once after the release (**measured**, potluck job 128168). An RTX
   3090 did the same: 9,501 of 9,751 MHz, blits 2.7 % and copies 1.6 % longer
   (**measured**, job 128838). An RTX 5080's clocks under such a load were the
-  same either way (job 128140). The
+  same either way (job 128140). Under a load that leaves the GPU idle most of
+  the time the context does the opposite, as it holds the clocks up: a command
+  buffer took 0.166 ms with it and 0.42 to 0.67 ms without on the RTX 3090,
+  0.348 and 0.512 ms on the RTX 2080, 0.183 and 0.252 ms on the RTX 5080 (the
+  same jobs). Letting it go gives a light load the clocks a native host gives
+  it, and so longer command buffers than it had beside the context. The
   arm opens the context as the device is made, for the caps and the trial
   import below, and lets it go when no session comes; before that it has NVDEC
   answer the caps that only a stream's check asks, so that the check opens
   nothing. A session opens it again on a thread of its own as the session is
-  made, and the first picture waits for that. Letting it go drops the kept
+  made: 0.09 to 0.3 s, and 479 ms on a host that ran three builds
+  (**measured**). The first picture waits for that, on a thread of the
+  session's (`reims-vgpu.graphics-video-open`), as an encoder's first frame
+  does on its encode thread and a VideoToolbox decoder's on its session's. No
+  thread that takes or commits a guest's command buffers waits, and no lock is
+  held meanwhile ("While the hardware opens",
+  `crates/reims-vgpu/src/graphics/video_host.rs`), so what waits in the guest is
+  what waits for that picture. Letting it go drops the kept
   decoders, the registrations of guest memory and the imported caches, which a
   later session makes again. A session that an app keeps open but idle, as a
   paused video's in a browser, keeps the context open.
