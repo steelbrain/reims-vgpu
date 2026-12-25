@@ -122,7 +122,8 @@ fn hardware(text: &[u8]) -> Option<(usize, Vec<u8>)> {
 /// The IP address `text` starts with, in `line`: its length there and its text. None for one that
 /// tells nothing: this computer's own (127.0.0.1), none (0.0.0.0) and those of QEMU's own network,
 /// 10.0.2.0/24 and fec0::/64. A public one of four numbers in a line that names a version or a
-/// driver is a version.
+/// driver is a version, and so is one with a `-` after it in a line that names Linux: a kernel's
+/// release, as WSL's `6.18.58.1-microsoft-standard-WSL2`.
 fn ip(text: &[u8], line: &[u8]) -> Option<(usize, String)> {
     let run = |is: fn(&u8) -> bool| {
         let len = text.iter().take_while(|b| is(b)).count();
@@ -139,9 +140,9 @@ fn ip(text: &[u8], line: &[u8]) -> Option<(usize, String)> {
             || ip.octets()[..3] == [10, 0, 2];
         let near = ip.is_private() || ip.is_link_local();
         let line = line.to_ascii_lowercase();
-        let version = [&b"version"[..], b"driver", b"vulkan"]
-            .iter()
-            .any(|word| line.windows(word.len()).any(|w| w == *word));
+        let names = |word: &[u8]| line.windows(word.len()).any(|w| w == word);
+        let kernel = text.get(said.len()) == Some(&b'-') && names(b"linux");
+        let version = kernel || names(b"version") || names(b"driver") || names(b"vulkan");
         (!nobodys && (near || !version)).then(|| (said.len(), ip.to_string()))
     });
     let six = || {
@@ -194,6 +195,11 @@ mod tests {
                 "to <IP 1>. Then <IP 4>:80",
             ),
             ("8 groups 02:00:00:0a:00:00:00:0b", "8 groups <address 3>"),
+            // Beside Linux's name, but no kernel's release.
+            (
+                "linux: 203.0.113.9 and 192.168.7.1-lan",
+                "linux: <IP 4> and <IP 1>-lan",
+            ),
             // No digit, as a C++ name, but more parts.
             (
                 "from fdab:cdef::feed:beef, dead::beef:cafe",
@@ -206,6 +212,7 @@ mod tests {
             "at 12:34:56.789, 2026-12-24T10:11:12Z, 0000:02:00.0, 10de:2204",
             "127.0.0.1:5900 0.0.0.0 10.0.2.15 fec0::2 ::1 00:00:00:00:00:00 ff:ff:ff:ff:ff:ff",
             "driver version 31.0.15.4 macOS 26.7.2 vulkan 1.4.32.0",
+            "Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC x86_64",
             "std::add::dead IONScanManager::startScan() cafe::Beef",
             "4a2b8c1d-0e3f-4a5b-8c6d-7e8f9a0b1c2d 1-2-3-4-5-6",
             "x02:00:0a:00:0b:0c",
