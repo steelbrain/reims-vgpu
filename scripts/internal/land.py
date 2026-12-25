@@ -39,7 +39,8 @@ Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 not
 4 landed, and the Windows host's tests are red.
 
 Machines: git's configuration names those that a leg of each kind (mac, linux, amd, nvidia, intel)
-may take, one value each, in the order to try them, and a landing takes the first with room:
+may take, one value each, in the order to try them, and a landing takes the first with room, leaving one that
+a queued job wants to itself where there is another:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
 Without any, a leg on the Mac or without a GPU goes to any such machine, and the Linux GPUs' tests
@@ -309,9 +310,10 @@ def place(kind, ram, repo, workspace=None):
     status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True).stdout
     try:
         status = json.loads(status)
-        # A machine whose queue a job of a landing's priority holds the line of starts nothing behind it.
+        # A machine is left to a job that waits to have it alone: each job that starts there meanwhile
+        # keeps it waiting, and behind one that holds the line none starts.
         held = {j["spec"]["on"].get("node") for j in status["queued"]
-                if j["spec"].get("hold_line") and j["spec"]["priority"] >= 5}
+                if j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line")}
         nodes = {n["facts"]["node"]: {**n, "exclusive_job": n["exclusive_job"] or n["facts"]["node"] in held}
                  for n in status["nodes"] if n["alive"]}
     except (ValueError, KeyError):

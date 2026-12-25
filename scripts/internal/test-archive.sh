@@ -8,9 +8,10 @@
 #
 # CARD is what `potluck dispatch --gpu` takes, best a vendor:device, and /NODE the machine it must
 # be in, where several have one. With several joined by commas, the first to have room does the
-# work: the first named is asked alone for ten seconds, then all of them. NEXTEST-ARGS go to `cargo nextest run` in each card's job
-# (`-E 'package(reims-vgpu-vulkan)'`, `--run-ignored only`). It runs from a clean checkout, at its
-# HEAD, prints each card's result and fails where the build or a card's tests did.
+# work: the first named is asked alone for ten seconds, then all of them. A machine that a queued
+# job wants to itself is not asked where another is named. NEXTEST-ARGS go to `cargo nextest run`
+# in each card's job (`-E 'package(reims-vgpu-vulkan)'`, `--run-ignored only`). It runs from a clean
+# checkout, at its HEAD, prints each card's result and fails where the build or a card's tests did.
 #
 # The archive goes from the build to the runs over network storage every Linux node mounts at the
 # same path (DIR/test-archives below), in a directory of the run's own, where it stays only until
@@ -169,11 +170,26 @@ send() {
   say "$name: job $id"
 }
 
+# unclaimed PLACE[,PLACE...]: the places on no machine that a queued job wants to itself, or all of
+# them where each is on one.
+unclaimed() {
+  potluck status --json 2> /dev/null | python3 -I -c '
+import json, sys
+places = sys.argv[1].split(",")
+try:
+    queued = json.load(sys.stdin)["queued"]
+    wanted = {j["spec"]["on"].get("node") for j in queued
+              if j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line")}
+except (ValueError, KeyError):
+    wanted = set()
+print(",".join([p for p in places if p.rpartition("/")[2] not in wanted] or places))' "$1"
+}
+
 # job NAME PLACE[,PLACE...] DISPATCH-ARGS...: has the first of the places with room do the job, waits,
 # and returns its exit code, its log in $out/NAME.log and the place in $out/NAME.place.
 job() {
   local name=$1 places at=0 n id state ids=() began=$SECONDS
-  IFS=, read -ra places <<< "$2"
+  IFS=, read -ra places <<< "$(unclaimed "$2")"
   shift 2
   send "$name" "${places[0]}" "$@" || return
   ids=("$id")
