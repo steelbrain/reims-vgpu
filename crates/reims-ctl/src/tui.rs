@@ -5267,7 +5267,9 @@ mod tests {
                 drop(restore);
             });
             std::fs::write(dir.join("ended"), format!("{:?}", run())).unwrap();
-            return;
+            // Not by a return: the test harness would print to the closed terminal, and end with
+            // 101 where that fails.
+            std::process::exit(0);
         }
         let env = crate::testenv::Env::new("tui-closed");
         let name = "tui::tests::a_closed_terminal_ends_the_interface_as_a_quit_does";
