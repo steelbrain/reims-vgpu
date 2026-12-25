@@ -62,6 +62,7 @@ pub mod flights;
 pub mod gate;
 #[cfg(target_os = "linux")]
 pub mod host;
+pub mod joins;
 #[cfg(target_os = "linux")]
 pub mod kernel;
 pub mod memory;

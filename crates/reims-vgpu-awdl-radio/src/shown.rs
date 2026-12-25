@@ -17,7 +17,9 @@
 //! - another card of this driver, or other firmware;
 //! - a wide network on channels 36 to 48 or on 2.4 GHz;
 //! - a transfer: no other node was there to answer on the link;
-//! - a connection that comes up while the link is on the card: each was there before it.
+//! - a connection that comes up while the link is on the card: each was there before it. So the link
+//!   leaves the card for as long as the computer joins a network ([`crate::joins`]), but not as it goes
+//!   from one access point of its network to another, which nothing tells of before.
 //!
 //! So the first try on another card may still cost the computer its connection for some seconds. The
 //! service then leaves that card alone for good ([`crate::memory`]).

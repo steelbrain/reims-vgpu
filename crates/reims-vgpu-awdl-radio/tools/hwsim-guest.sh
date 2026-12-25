@@ -112,6 +112,54 @@ guard() {
   nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
 }
 
+# The link was shown beside connections that were there before it, so it is off the card while the computer joins a network (src/joins.rs).
+joins() {
+  local a b g k n t u was offs; cards 2; KEPT=/var/lib/private/awdl$N0/cards; service "$N0"; is "case 18: the card can" asks
+  iw event -t > seen.txt & E=$!; ms() { date +%s%3N; }
+  stays() { : > stay.txt; setpriv --reuid nobody --regid nobody --clear-groups /rvg/reims-vgpu-awdl-radio-try stay "/run/awdl/$N0" 900 > stay.txt 2>&1 & S=$!; back 100 "$1"; } # a guest that asks again as macOS does
+  parts() { kill "$S" 2> /dev/null; wait "$S" 2> /dev/null; }
+  has() { [ "$(grep -oE '^TRY (on|off)' stay.txt | tail -1)" = "TRY on" ]; }
+  offs() { grep -c '^TRY off' stay.txt; }
+  back() { local k; for k in $(seq 1 "$1"); do has && break; sleep 0.1; done; is "$2: the VM has the link, after about $((k * 100 - 100)) ms" has; } # back TENTHS WHAT
+  first() { awk -v t="$2" -v w="$W0 " -v what="$1" 'index($0, w) && $0 ~ what && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; } # first WHAT SINCE: when the kernel told of it, in ms since 1970
+  left() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '/alone again: the host joins/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }'; }
+  # joined WHAT before|any COMMAND...: the computer joins with the link on the card. It has to be off before the connection stands, or before the join's first step, and the VM has it again within seconds.
+  joined() {
+    local what=$1 when=$2 t u a b g k; shift 2; t=$(ms); "$@" > join.txt 2>&1; is "$what: the computer joins its network" on "$W0"; u=$(ms); sleep 0.5
+    a=$(first 'new station|: auth|: assoc' "$t") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, a search after $(( $(first 'scan started' "$t" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"
+    is "$what: the link left for the join" [ -n "$g" ]; is "$what: before the connection stood" [ "${g:-9999999999999}" -lt "${b:-0}" ]; [ "$when" = any ] || is "$what: before the join's first step" [ "${g:-9999999999999}" -le "${a:-0}" ]
+    [ "$when" = before ] || rh "$what: the link was beside the join for $((${g:-0} > ${a:-0} ? g - a : 0)) ms"
+    for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -n 's/^TRY on \([0-9]*\) .*/\1/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
+    n=$(offs); sleep 4; is "$what: and both stay" eval 'has && on "$W0" && [ "$(offs)" = "$n" ]'
+  }
+  up() { nmcli --wait 25 connection up id mine ifname "$W0"; }
+  leaves() { nmcli --wait 10 connection down id mine > /dev/null; sleep 0.5; }
+  fresh() { iw dev "$W0" scan > /dev/null 2>&1; up; } # the user picks it from a list that was just made
+  for b in "36 a" "6 bg"; do
+    was="case 18, a network on channel ${b% *}"; network "$W1" theirs $b; stays "$was, a computer on no network"
+    joined "$was, joined after a long time" any up
+    n=$(offs); leaves; is "$was: the link is off as the computer leaves" eval '[ "$(offs)" -gt "$n" ] && ! has'; back 300 "$was, a while after that"
+    joined "$was, joined from a fresh list" any fresh; joined "$was, left and joined at once" before eval 'leaves; up'
+    parts; leaves; nmcli --wait 10 connection delete id theirs > /dev/null
+  done
+  rh "case 19: a join that fails, a connection that is lost, and a wake"; network "$W1" theirs 36 a; stays "case 19"; nmcli connection modify --temporary id mine wifi-sec.psk another-word
+  t=$(ms); up > join.txt 2>&1; is "case 19: with a wrong password it doesn't join" eval '! on "$W0"'; is "case 19: the link left for that" [ -n "$(left "$t")" ]; back 400 "case 19: after the join that failed"; sleep 5; is "case 19: and keeps it" has
+  nmcli connection modify --temporary id mine wifi-sec.psk "${KEY[3]}"; joined "case 19, with the right one" any up; sleep 21 # a loss right after the link came would be the link's doing
+  n=$(offs); ip link set "$W1" down; for k in $(seq 1 200); do [ "$(offs)" -gt "$n" ] && break; sleep 0.1; done; is "case 19: the link is off as the connection is lost" [ "$(offs)" -gt "$n" ]; sleep 3
+  ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"; back 300 "case 19: after the lost connection came back"; is "case 19: the connection stays" on "$W0"
+  is "case 19: the loss is held against nobody" eval '! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'; sleep 6; is "case 19: nor is it later" eval 'has && ! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'
+  nmcli connection modify --temporary id mine connection.autoconnect yes; sleepy() { busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Sleep b "$1" > /dev/null; }
+  wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; joined "case 19, NetworkManager's sleep and wake" before wakes
+  nmcli connection modify --temporary id mine connection.autoconnect no
+  rh "case 20: searches by name that no join follows"; n=$(offs); for k in 1 2 3 4 5; do iw dev "$W0" scan trigger ssid rvg-made-up ssid "" > /dev/null; sleep 3; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
+  leaves; back 300 "case 20, on no network again"; n=$(offs); for k in 1 2 3 4 5 6; do iw dev "$W0" scan trigger ssid rvg-not-there ssid "" > /dev/null; sleep 12; done
+  is "case 20: of those of a computer on no network one counts, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]; is "case 20: and the VM has the link" has
+  rh "case 21: how long a join takes with a VM that wants the link, and with none"; : > times.txt; for k in 1 2 3 4; do
+    parts; on "$W0" && leaves; sleep 3; t=$(ms); up > /dev/null; a=$(($(ms) - t)); leaves; stays "case 21"; t=$(ms); up > /dev/null; b=$(($(ms) - t)); is "case 21: joined" on "$W0"; echo "$a $b" | tee -a times.txt | sed 's/^/RH   ms: /'; done
+  a=$(cut -d' ' -f1 times.txt | sort -n | sed -n 2p) b=$(cut -d' ' -f2 times.txt | sort -n | sed -n 2p); is "case 21: $a ms with none, and $b with one" [ "$b" -le $((a + 500)) ]
+  parts; kill "$E"; nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
+}
+
 rh "guest up: $(uname -r), $(systemctl --version | head -1), NetworkManager $(systemctl is-active NetworkManager)"
 ip link add cable type dummy && ip link set cable up && ip address add 198.51.100.2/24 dev cable && ip route add default via 198.51.100.1
 mkdir -p /var/lib/private; mount -t tmpfs -o mode=700 tmpfs /var/lib/private # the machine's own is root's, which the guest's root can't read
@@ -119,6 +167,7 @@ iw reg set US; mkdir -p /run/awdl; chmod 755 /run/awdl /rvg; chmod 755 /rvg/reim
 nmcli --wait 5 connection add save no type wifi con-name mine autoconnect no ssid rvg-made-up wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word \
   ipv4.method manual ipv4.addresses 192.0.2.2/29 ipv4.never-default yes ipv6.method disabled > /dev/null
 if [ -e just-guard ]; then guard; finish; exit; fi
+if [ -e just-joins ]; then joins; finish; exit; fi
 cards 2
 nobody /rvg/reims-vgpu-awdl-radio --check; is "a plain user is told that the card can" [ $? = 0 ]
 sysctl -qw net.ipv4.conf.all.rp_filter=0 # the least any interface has: the node that means harm is to find that it isn't this which stops it
@@ -204,8 +253,9 @@ search() {
 /rvg/reims-vgpu-awdl-radio-try file "/run/awdl/$N0" "$N2" 36 70 > file.txt 2>&1 & F=$!; for k in $(seq 1 100); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; sleep 1
 is "case 14: the first goes through" [ "$(search)" = finished ]; is "case 14: the next is stopped" [ "$(search)" = aborted ]; is "case 14: and the one after it" [ "$(search)" = aborted ]
 is "case 14: one that looks for a network by name goes through" [ "$(search ssid rvg-made-up)" = finished ]; is "case 14: the connection stays" on "$W0"
-nmcli --wait 10 connection down id mine > /dev/null; is "case 14: the host leaves its network and is back on it at the first try" nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null; is "case 14: the file still goes" kill -0 $F
+is "case 14: the file still goes" kill -0 $F
 wait $F; r=$?; sed 's/^/RH   /' file.txt; is "case 14: the file went" [ $r = 0 ]; is "case 14: after the file the host searches as ever" [ "$(search)" = finished ]; rh "the searches: $(ends)"
+hold "$N0"; nmcli --wait 10 connection down id mine > /dev/null; told "case 14, the host leaves its network, where a file would break off"; is "case 14: and is back on it at the first try" nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null
 kill $E; is "case 14: that is in the log" logged "the host's searches stopped: [2-9]"; same "case 14"
 nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/*
 

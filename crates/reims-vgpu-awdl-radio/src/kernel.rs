@@ -176,12 +176,12 @@ fn family(socket: &mut Socket) -> io::Result<(u16, Vec<(String, u32)>)> {
 }
 
 /// The events of the host's Wi-Fi: connections that come, move and end, access points that stop,
-/// interfaces made and deleted.
+/// interfaces made and deleted, and the searches for networks.
 ///
 /// # Errors
 /// The kernel's, or that it has no Wi-Fi.
 pub fn events() -> io::Result<Socket> {
-    events_of(["mlme", "config"])
+    events_of(&["mlme", "config", "scan"])
 }
 
 /// The events of the searches for networks, and of the joins.
@@ -189,10 +189,10 @@ pub fn events() -> io::Result<Socket> {
 /// # Errors
 /// The kernel's, or that it has no Wi-Fi.
 pub fn searches() -> io::Result<Socket> {
-    events_of(["scan", "mlme"])
+    events_of(&["scan", "mlme"])
 }
 
-fn events_of(names: [&str; 2]) -> io::Result<Socket> {
+fn events_of(names: &[&str]) -> io::Result<Socket> {
     let mut socket = Socket::new(libc::NETLINK_GENERIC)?;
     let (_, groups) = family(&mut socket)?;
     for (name, group) in groups {

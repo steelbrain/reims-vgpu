@@ -53,6 +53,12 @@ pub enum Word {
     Joins,
 }
 
+/// Whether the event in `body` is of a search alone: that one begins, ends or is given up.
+pub fn is_one(body: &[u8]) -> bool {
+    let kind = body.first();
+    kind.is_some_and(|kind| [BEGINS, ENDS, GIVEN_UP].contains(kind))
+}
+
 /// What the event in `body` says of the card numbered `card`. Nothing of the interfaces numbered
 /// `ours`, on which the nodes near come and go.
 pub fn word(body: &[u8], card: u32, ours: [u32; 2]) -> Option<Word> {

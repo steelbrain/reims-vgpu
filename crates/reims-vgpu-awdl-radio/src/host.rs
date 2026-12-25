@@ -124,6 +124,13 @@ pub fn up(name: &str) -> bool {
     flags.is_some_and(|f| f & 1 != 0)
 }
 
+/// Whether the interface named `name` carries what is sent: a station's does once its connection
+/// stands, its keys agreed on (RFC 2863's "up", which who joins tells the kernel then).
+pub fn carries(name: &str) -> bool {
+    let is = word(&Path::new("/sys/class/net").join(name).join("operstate"));
+    is.is_some_and(|is| !["down", "dormant", "lowerlayerdown", "notpresent"].contains(&&*is))
+}
+
 /// The kernel's release.
 pub fn release() -> String {
     word(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_default()

@@ -898,6 +898,8 @@ mod unix {
     use std::os::unix::net::UnixStream;
     use std::process::ExitCode;
     use std::time::{Duration, Instant};
+    #[cfg(target_os = "linux")]
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use reims_vgpu_awdl::Address;
     use reims_vgpu_awdl::frame::{LONGEST_PACKET, begin_body, write_action, write_data};
@@ -987,6 +989,35 @@ mod unix {
             println!("TRY {} {what}", if good { "ok:" } else { "RED:" });
             self.red += u32::from(!good);
         }
+    }
+
+    /// A guest as our macOS driver is one: where it has no link, or no longer, it asks again, five
+    /// seconds later and twice as long after each further no (guest/wlan/src/RwlnAwdl.hpp,
+    /// `rwlnAwdlAgainMs`). Each word has the time, in milliseconds since 1970.
+    #[cfg(target_os = "linux")]
+    fn stay(socket: &str, seconds: u64) -> u32 {
+        let at = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let end = Instant::now() + Duration::from_secs(seconds);
+        let left = || end.saturating_duration_since(Instant::now());
+        let mut noes = 0;
+        while !left().is_zero() {
+            let mut guest = Guest::at(socket);
+            match guest.join_and_move(ONE) {
+                Some(Report::Joined(served)) => {
+                    println!("TRY on {} on channel {}", at().as_millis(), served.channel);
+                    noes = 0;
+                    while let Ok(Some(
+                        Report::Heard { .. } | Report::Moved(_) | Report::Sent { .. },
+                    )) = guest.hear(left())
+                    {}
+                    println!("TRY off {}", at().as_millis());
+                }
+                other => println!("TRY no {} {other:?}", at().as_millis()),
+            }
+            std::thread::sleep(Duration::from_secs(5 << noes.min(4)).min(left()));
+            noes += 1;
+        }
+        0
     }
 
     /// Everything a guest hears for a while.
@@ -1716,6 +1747,8 @@ mod unix {
                 }
                 u32::from(!held)
             }
+            #[cfg(target_os = "linux")]
+            Some("stay") => stay(&args[1], args[2].parse().unwrap()),
             Some("ask") => {
                 let mut guest = Guest::at(&args[1]);
                 guest.say(&Order::Which);
@@ -1731,6 +1764,7 @@ mod unix {
             _ => {
                 eprintln!(
                     "usage: reims-vgpu-awdl-radio-try talk SOCKET SOCKET | hold SOCKET [6|44|moves] | \
+                     stay SOCKET SECONDS | \
                      ask SOCKET | node SOCKET one|two SECONDS | \
                      flood SOCKET SOCKET | as SOCKET ADDRESS | \
                      reach SOCKET CARD OTHER-CARD HOST-ADDRESS | \

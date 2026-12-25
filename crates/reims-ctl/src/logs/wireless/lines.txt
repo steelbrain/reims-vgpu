@@ -284,6 +284,7 @@ the host uses the Wi-Fi card itself, and its driver wasn't shown to stand both
 the computer used it a moment ago. Wait a minute, and start the VM again
 the Wi-Fi card's driver refuses it
 the Wi-Fi card is being tried
+the host joins a network, or is about to
 the Wi-Fi card has one channel, and the computer's connection needs it
 the Wi-Fi card's driver has no second link beside a connection
 the Wi-Fi card's driver doesn't let programs listen to other devices
@@ -301,6 +302,7 @@ the card stopped it
 the host's own connection needs its channel
 the host's own connection is gone
 the host uses the card itself
+the host joins a network, or is about to, and the link is back after that
 its frames don't go out there
 
 [over]
