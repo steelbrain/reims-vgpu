@@ -8,10 +8,10 @@ rh() { echo "RH $(cut -d' ' -f1 /proc/uptime) $*"; }
 ok() { rh "ok: $*"; }
 bad() { rh "RED: $*"; red=$((red + 1)); }
 is() { local w=$1; shift; if "$@"; then ok "$w"; else bad "$w"; fi; }
-cards() { # cards CHANNELS: two made-up cards that can be on this many channels at once
-  modprobe -r mac80211_hwsim 2> /dev/null; modprobe mac80211_hwsim radios=2 channels="$1" || bad "no made-up cards"
-  P0=$(ls /sys/class/ieee80211 | sort -V | sed -n 1p) P1=$(ls /sys/class/ieee80211 | sort -V | sed -n 2p)
-  N0=${P0#phy} N1=${P1#phy} W0=$(ls /sys/class/ieee80211/"$P0"/device/net | head -1) W1=$(ls /sys/class/ieee80211/"$P1"/device/net | head -1)
+cards() { # cards CHANNELS [CARDS]: made-up cards that can be on this many channels at once, two or more
+  modprobe -r mac80211_hwsim 2> /dev/null; modprobe mac80211_hwsim radios="${2:-2}" channels="$1" || bad "no made-up cards"
+  P0=$(ls /sys/class/ieee80211 | sort -V | sed -n 1p) P1=$(ls /sys/class/ieee80211 | sort -V | sed -n 2p) P2=$(ls /sys/class/ieee80211 | sort -V | sed -n 3p)
+  N0=${P0#phy} N1=${P1#phy} N2=${P2#phy} W0=$(ls /sys/class/ieee80211/"$P0"/device/net | head -1) W1=$(ls /sys/class/ieee80211/"$P1"/device/net | head -1)
   sleep 4; rh "cards $P0 $W0, $P1 $W1, on $1 channel(s) at once"
 }
 SHUTS='sch_ingress|cls_matchall|act_gact' # what the kernel loads to shut the group owner, and keeps: the one thing that stays
@@ -123,7 +123,6 @@ systemctl stop "awdl$N0.service"; rm -f "$KEPT"; is "case 9: and the card can ag
 hold "$N0"; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'; sleep 5
 is "case 9: the connection stays" on "$W0"; grep -o 'channel: [0-9]*' hold.txt; kill -9 $H; wait $H 2> /dev/null; same "case 9"
 hold "$N0" 44; is "case 9: a guest that was told of 44 starts on 6 beside a connection elsewhere" grep -q 'channel: 6' hold.txt; is "case 9: and the connection stays" on "$W0"; kill -9 $H; wait $H 2> /dev/null; same "case 9, a guest told of 44"
-/rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N1" 36 > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 9: the radio goes to the connection's channel while data flows with a node that is there, and comes back" [ $r = 0 ]; is "case 9: and the connection stays" on "$W0"; same "case 9, the connection's channel"
 hold "$N0"; kill -9 "$(pid "$N0")"; told "case 9"; systemctl reset-failed; same "case 9, the service killed"; is "case 9: and the connection stays" on "$W0"
 nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 44 a; is "case 9: the network is on channel 44" join "$W0"
 hold "$N0"; is "case 9: the link shares its channel" grep -q 'channel: 44' hold.txt; is "case 9: the connection stays there" on "$W0"; kill -9 $H; wait $H 2> /dev/null
@@ -133,6 +132,12 @@ for k in 1 2; do on "$W0" || join "$W0"; hold "$N0"; nmcli --wait 10 connection 
 is "case 9: a card that costs the connection twice is not used again" eval '! asks'; grep -q '	lost	2	' "$KEPT" || bad "case 9: and that is not kept"; systemctl stop "awdl$N0.service"; rm -f "$KEPT"
 nmcli --wait 10 connection delete id theirs > /dev/null
 systemctl stop "awdl$N0.socket" "awdl$N1.socket" "awdl$N0.service" "awdl$N1.service" 2> /dev/null; is "case 9: the sockets go with their units" [ -z "$(ls /run/awdl)" ]; rm -f /run/awdl/*
+
+# The kernel takes no group owner beside an access point on a made-up card, so the node has a card of its own.
+rh "case 12: a file goes on the connection's channel"; cards 2 3; service "$N0"; is "case 12: the card can" asks; network "$W1" theirs 36 a; is "case 12: the card has a connection" join "$W0"; look > before.txt
+/rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N2" 36 > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 12: the radio goes to the connection's channel while data flows with a node that is there, and comes back" [ $r = 0 ]
+is "case 12: and the connection stays" on "$W0"; same "case 12"
+nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/*
 
 rh "case 10: a card with one channel"; cards 1; nobody /rvg/reims-vgpu-awdl-radio --check --card "$N0"
 service "$N0"; is "case 10: no place with no connection" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0")
