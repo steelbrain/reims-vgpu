@@ -116,7 +116,9 @@
 //! ([`MANAGED_OVER_DMA_BUF`]): where the GPU keeps a device copy, rt fills it by a GPU copy from
 //! the block at the commit that takes the ranges named since, as over any Shared block. Each
 //! import is counted by the way it was made or refused ([`IMPORTS_POINTER`], [`IMPORTS_DMA_BUF`],
-//! [`IMPORTS_COPIED`], [`IMPORTS_REFUSED`]).
+//! [`IMPORTS_COPIED`], [`IMPORTS_REFUSED`]). The imports of one dma-buf bound behind a buffer that
+//! live a while are merged into few, their blocks and addresses as they were (`super::merge`), as
+//! amdgpu takes each live import in every submission.
 //!
 //! **Pages no pin takes** (Linux). A view of a guest's pages of more than one run may be mapped
 //! through udmabuf's dma-bufs (`crate::os::linux`'s `vm` docs, "Views through dma-bufs"): a
