@@ -60,6 +60,7 @@ use reims_vgpu_graphics::ops::{
 use reims_vgpu_graphics::wire::{
     RGFX_PIECED_BUFFERS_MAX, RGFX_PIECED_BYTES_MAX, RgfxCommandBufferPiece,
 };
+use reims_vgpu_vulkan::answer::Counter;
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandQueue as _;
@@ -74,6 +75,13 @@ use super::cmdbuf::{
 use super::lane::Lane;
 use super::tables::View;
 use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read, refusing};
+
+/// The measure of the command buffers recorded from their pieces before their commits.
+static RECORDED: Counter = Counter::new("command-buffers-recorded-early");
+
+/// The measure of the recordings let go of for a texture changed since, whose ops were recorded
+/// again at the commit ([`Early::outdated`]).
+const RECORDED_AGAIN: &str = "command-buffers-recorded-again";
 
 /// The buffers whose pieces came and which are not committed yet, by their queue and their id.
 pub(crate) struct EarlyBuffers<P: Platform> {
@@ -295,6 +303,7 @@ impl<P: Platform> Early<P> {
         for piece in waiting {
             recording.walk(piece);
         }
+        RECORDED.count();
         Some(recording)
     }
 
@@ -304,6 +313,7 @@ impl<P: Platform> Early<P> {
     pub(super) fn outdated(&self, changes: u64) -> Option<Vec<u8>> {
         let outdated = (self.recording.lock().as_ref()).is_some_and(|r| r.changes != changes);
         outdated.then(|| {
+            reims_vgpu_vulkan::answer::count_measure(RECORDED_AGAIN);
             self.drop_recording();
             std::mem::take(&mut self.taken.lock().ops)
         })
