@@ -64,7 +64,7 @@ pub enum How {
 impl std::fmt::Display for How {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            How::Older(halves) => write!(f, "{} Mbit/s", halves / 2),
+            How::Older(halves) => write!(f, "older rate {}", halves / 2),
             How::Ht(mcs) => write!(f, "802.11n MCS {mcs}"),
             How::Vht(mcs, streams) => write!(f, "802.11ac MCS {mcs} x{streams}"),
         }
@@ -241,7 +241,7 @@ mod tests {
         let b = header(&[1 << 2], &[108]);
         let got = read(&b).unwrap();
         assert_eq!((got.how, got.rate), (Some(How::Older(108)), Some(108)));
-        assert_eq!(How::Older(108).to_string(), "54 Mbit/s");
+        assert_eq!(How::Older(108).to_string(), "older rate 54");
     }
 
     #[test]

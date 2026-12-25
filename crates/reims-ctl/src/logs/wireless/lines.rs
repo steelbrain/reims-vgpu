@@ -206,6 +206,10 @@ mod tests {
             "left out: 0 refused, 1 past the share, 2 longer than the kernel takes, 3 not sent, 4 \
              to nodes the card won't know, 5 to nodes that aren't there, 6 too long to hear",
             "no radio for a VM's direct link: the Wi-Fi card is being tried",
+            "the direct link goes to channel 157, where its node is in 15 of 16 slots, from channel \
+             6, where it is in 1",
+            "data heard for the VM: 900 frames, 12 sent again, 880 by older rate 54",
+            "data heard for the VM: 900 frames, 12 sent again, 880 by 802.11ac MCS 7 x2",
         ] {
             says("airdrop", whole, Some(whole));
         }

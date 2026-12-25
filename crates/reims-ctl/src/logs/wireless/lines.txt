@@ -224,6 +224,8 @@ left out: frames longer than the link has
 left out: {n} refused, {n} past the share, {n} longer than the kernel takes, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
 left out: {n} refused, {n} past the share, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
 sent: {n} frames for one node, {n} acknowledged, {n} sent again, {n} Mbit/s and {n} us each
+data heard for the VM: {n} frames, {n} sent again, {n} by {rate}
+data heard for the VM: {n} frames, {n} sent again
 the host's Wi-Fi is not watched: {error}
 an interface of an earlier run was still there
 a VM's process sent what is no message
@@ -246,7 +248,7 @@ a VM's process doesn't read what its link hears
 a VM's packets longer than {n} bytes stay off its direct link: the kernel leaves its interface at 1500: {error}
 the Wi-Fi card doesn't take the direct link: {error}
 the Wi-Fi card doesn't take the direct link to channel {n}: {error}
-the direct link goes to channel {n}, where its node is in {n} of 16 slots
+the direct link goes to channel {n}, where its node is in {n} of 16 slots, from channel {n}, where it is in {n}
 the direct link goes to channel {n}
 the direct link leaves channel {n}: {off}
 the direct link: {off}
@@ -282,6 +284,11 @@ the card stopped it
 the host's own connection needs its channel
 the host's own connection is gone
 its frames don't go out there
+
+[rate]
+older rate {n}
+802.11n MCS {n}
+802.11ac MCS {n} x{n}
 
 [off]
 It stays off channel {n}, where the computer is connected: the connection takes neighbouring channels in, and the rules for this place let the card only listen on one of them.

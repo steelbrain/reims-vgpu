@@ -188,7 +188,7 @@ impl std::fmt::Display for Sent {
     }
 }
 
-/// How the nodes' data for the guest came, for the log.
+/// How the nodes' data for the guest came, for the log, with the rate that most of it had.
 #[derive(Clone, Debug, Default)]
 struct Came {
     frames: u64,
@@ -213,11 +213,8 @@ impl Came {
 impl std::fmt::Display for Came {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} frames, {} sent again", self.frames, self.again)?;
-        let mut all: Vec<_> = self.how.iter().collect();
-        all.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
-        all.iter()
-            .take(4)
-            .try_for_each(|(how, count)| write!(f, ", {count} at {how}"))
+        let most = self.how.iter().max_by_key(|(_, count)| **count);
+        most.map_or(Ok(()), |(how, count)| write!(f, ", {count} by {how}"))
     }
 }
 
