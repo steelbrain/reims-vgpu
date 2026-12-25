@@ -94,7 +94,7 @@
 //! are the platform's, and its runtime carries them with the host copy's bytes.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use reims_vgpu_graphics::managed::LinearLayout;
 use reims_vgpu_graphics::ops::RgfxUploadWritten;
@@ -182,6 +182,15 @@ pub(crate) struct ManagedCopy<P: Platform> {
     /// its GPU copy holds what the uploads from its CPU copy brought, its make's, then each
     /// refill's ([`GraphicsDecoder::refill_managed`]). Unread for any other.
     pub(super) gpu_as_of: AtomicU64,
+    /// A `Managed` texture laid in place over its CPU copy on unified memory that no use has
+    /// claimed yet, so it may still be promoted to the platform's own tiled texture the first
+    /// time it is used as a render-target attachment or a blit destination
+    /// ([`GraphicsDecoder::texture_for_target`]). Cleared the first time it is used any other way
+    /// (a CPU access, a view, its resource id, a shader bind) or reached by a path that is not a
+    /// target use, which locks it in place. Always `false` for a texture of two copies, for a
+    /// buffer, and off unified memory. An eligible texture has no contents yet (no use has
+    /// touched it), so promoting it swaps no live object and seeds nothing.
+    pub(super) eligible: AtomicBool,
     /// A texture of two copies, counted live on the line of the copies so far while this lives
     /// (`copy_counts::two_copies`), where that is on; `None` for any other.
     _counted: Option<copy_counts::TwoCopies>,
@@ -619,6 +628,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             layout: None,
             ram: bytes.ram,
             gpu_as_of: AtomicU64::new(0),
+            eligible: AtomicBool::new(false),
             _counted: None,
         });
         self.store(obj_id, entry);
@@ -818,7 +828,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Some(Some(texture)) => {
                     self.count_texture_pick(m.gpu_address);
                     let copy = (bytes, None, layout, made_at);
-                    return self.store_managed_texture(m.obj_id, texture, span, copy);
+                    // In place over its CPU copy on unified memory: eligible to be promoted to
+                    // the platform's own tiled texture on a first use as a target.
+                    return self.store_managed_texture(m.obj_id, texture, span, copy, true);
                 }
                 Some(None) => log_two_copies_on_unified_memory(&m),
                 // Its record holds the pick, for the texture made again.
@@ -835,7 +847,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ok(texture) => {
                 self.count_texture_pick(m.gpu_address);
                 let copy = (bytes, Some(cpu), layout, made_at);
-                self.store_managed_texture(m.obj_id, texture, span, copy)
+                // Already the platform's own texture (two copies): never promoted.
+                self.store_managed_texture(m.obj_id, texture, span, copy, false)
             }
             Err(cause) => Err(DecodeError::refused_for(cause).into()),
         }
@@ -850,6 +863,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         texture: P::Texture,
         span: Option<(u64, u64)>,
         (bytes, cpu, layout, made_at): (GuestBytes, Option<P::Buffer>, LinearLayout, u64),
+        eligible: bool,
     ) -> Handled {
         let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
         let counted = (cpu.as_ref()).and_then(|_| copy_counts::two_copies(layout.size()));
@@ -860,6 +874,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             layout: Some(layout),
             ram: bytes.ram,
             gpu_as_of: AtomicU64::new(made_at),
+            eligible: AtomicBool::new(eligible),
             _counted: counted,
         });
         self.store(obj_id, entry);
@@ -883,6 +898,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         else {
             return Err(DecodeError::BadReference.into());
         };
+        // A CPU write claims the texture in place: it is no longer a candidate for the own-copy
+        // promotion a first target use would make. (R3: xstreamf may add an exception for an
+        // initial full-level zero-fill replaceRegion of a not-yet-target texture, which would be
+        // carried over on a later promote instead of locking it here.)
+        copy.eligible.store(false, Ordering::Release);
         let Some(layout) = &copy.layout else {
             return Err(DecodeError::BadReference.into());
         };
