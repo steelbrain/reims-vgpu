@@ -420,14 +420,35 @@ struct Work {
 /// What a card that gave the link up is asked by whether it still works: the card, the host's own
 /// interface there, the channel's frequency, and what its crashes had left before.
 struct Doubt {
-    /// When it gave the link up, and whether the host had lost its connection.
+    /// When it gave the link up.
     since: u64,
-    lost: bool,
+    open: Open,
     seat: Seat,
     card: Card,
     station: Option<Interface>,
     mhz: u32,
+}
+
+/// What is not settled yet about a card that gave the link up: whether the host had lost its
+/// connection, and what the card's crashes had left before the link came.
+#[derive(Debug, Default, PartialEq)]
+struct Open {
+    lost: bool,
     dumps: BTreeSet<OsString>,
+}
+
+impl Open {
+    /// This of the card named `card`, with what was still open about an `older` time. A crash of then
+    /// may have left its dump only as the link was back, and was there already when that began.
+    fn with(self, card: &str, older: Option<(String, Open)>) -> Open {
+        match older {
+            Some((of, older)) if of == card => Open {
+                lost: self.lost || older.lost,
+                dumps: older.dumps,
+            },
+            _ => self,
+        }
+    }
 }
 
 struct Guest {
@@ -1169,7 +1190,7 @@ impl Service {
         let Some(doubt) = self.doubt.take() else {
             return;
         };
-        if !doubt.seat.dumps().is_subset(&doubt.dumps) {
+        if !doubt.seat.dumps().is_subset(&doubt.open.dumps) {
             log::warn!("the Wi-Fi card crashed with a VM's direct link: it gets none any more");
             self.note(&doubt.seat, Found::Lost);
             if self
@@ -1181,7 +1202,7 @@ impl Service {
             }
             return;
         }
-        if !doubt.lost {
+        if !doubt.open.lost {
             return;
         }
         let there = Wifi::new().and_then(|mut wifi| wifi.interfaces());
@@ -1199,11 +1220,11 @@ impl Service {
                 card,
                 station,
                 mhz,
-                dumps,
+                open,
                 ..
             } = doubt;
             let after = trial::after(&seat, &card, station.as_ref(), mhz);
-            let crashed = !seat.dumps().is_subset(&dumps);
+            let crashed = !seat.dumps().is_subset(&open.dumps);
             Done::After(match after {
                 After::Works | After::Unknown | After::Down if crashed => After::Again,
                 after => after,
@@ -1890,12 +1911,11 @@ impl Service {
         };
         self.ask_after(Doubt {
             since: now,
-            lost: true,
+            open: Open { lost: true, dumps },
             seat,
             card,
             station,
             mhz,
-            dumps,
         });
     }
 
@@ -1904,18 +1924,21 @@ impl Service {
     /// keep the host from joining.
     fn leave_for_a_join(&mut self) {
         let Some(used) = &mut self.radio else { return };
-        let (lost, dumps) = (used.lost, std::mem::take(&mut used.dumps));
+        let open = Open {
+            lost: used.lost,
+            dumps: std::mem::take(&mut used.dumps),
+        };
         let why = "the host joins a network, or is about to, and the link is back after that";
         let left = self.let_go(why);
         let since = self.now();
+        let older = self.doubt.take();
         self.doubt = left.map(|(seat, card, station, mhz)| Doubt {
             since,
-            lost,
+            open: open.with(&seat.name, older.map(|d| (d.seat.name, d.open))),
             seat,
             card,
             station,
             mhz,
-            dumps,
         });
     }
 
@@ -2027,5 +2050,24 @@ mod tests {
         let says = |driver: &str| Why::InUse(driver.into()).to_string();
         assert!(says("iwlmld").contains("its driver iwlmld wasn't shown"));
         assert!(says("").contains("its driver wasn't shown"));
+    }
+
+    #[test]
+    fn a_card_that_gives_the_link_up_twice_answers_for_the_first_time_too() {
+        let open = |lost, dumps: &[&str]| Open {
+            lost,
+            dumps: dumps.iter().map(OsString::from).collect(),
+        };
+        // It crashed with the first link, and the dump was there as the second came.
+        let second = || open(false, &["old", "crash"]);
+        let first = |lost| Some(("a".to_string(), open(lost, &["old"])));
+        assert_eq!(second().with("a", first(false)), open(false, &["old"]));
+        // The connection it lost then is still to be asked about.
+        assert_eq!(second().with("a", first(true)), open(true, &["old"]));
+        let lost = open(true, &[]).with("a", first(false));
+        assert_eq!(lost, open(true, &["old"]));
+        // Another card's is none of its own, and there may be none.
+        assert_eq!(second().with("b", first(true)), second());
+        assert_eq!(second().with("a", None), second());
     }
 }
