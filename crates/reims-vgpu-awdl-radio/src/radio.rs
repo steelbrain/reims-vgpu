@@ -4,15 +4,16 @@
 use std::io;
 
 use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::frame::write_data;
 
-use crate::card::{Card, Interface, STATION, keeps};
+use crate::card::{Card, Interface, LeftOut, STATION, carries, keeps};
 use crate::flights::{Flight, Flights};
 use crate::gate::{self, Often};
 use crate::kernel::{self, Wifi};
 use crate::near::Near;
 use crate::pace::{Frame, Pace};
 use crate::packet::Packets;
-use crate::radiotap::Got;
+use crate::radiotap::{self, Got};
 use crate::stamp::Stamp;
 
 /// The most nodes the card knows for the guest at once, the most a guest's end keeps.
@@ -34,6 +35,13 @@ const ASKS: u64 = 200_000;
 /// do something, and a guest could name another with each frame.
 const NEW: u64 = 50_000;
 const NEW_AT_ONCE: u64 = 16;
+/// How long the card may say nothing of any frame on a channel above this frequency, in
+/// microseconds, before it is asked by one of the service's own whether frames go out there. The
+/// rules may let it send nothing any more, and the kernel then drops each without a word. A frame
+/// for no node in particular has no outcome with some drivers, so a guest that finds no node is
+/// not told by its own.
+const QUIET: u64 = 10_000_000;
+const SLOW: u32 = 5_000;
 /// How long the host's connection may be away, in microseconds, before the card is asked whether
 /// it still works. One that moves to another access point is back before.
 const AWAY: u64 = 5_000_000;
@@ -171,6 +179,14 @@ pub struct Radio {
     connected: bool,
     /// Since when that is gone.
     away: Option<u64>,
+    /// When the card last said what became of a frame, or began on its channel.
+    said: u64,
+    /// The service's own frame is for this address, which no node has.
+    asks: Option<Address>,
+    /// Whether one is to go now.
+    doubts: bool,
+    /// Why no frame goes out on the channel, where that is so.
+    mute: Option<LeftOut>,
 }
 
 impl Radio {
@@ -208,7 +224,55 @@ impl Radio {
             since: now,
             looked: now,
             away: None,
+            said: now,
+            asks: None,
+            doubts: mhz > SLOW,
+            mute: None,
         })
+    }
+
+    /// Where it is, by the channel's number and frequency.
+    pub fn at(&self) -> (u8, u32) {
+        self.at
+    }
+
+    /// Why the link is to leave its channel, where no frame of its goes out there.
+    pub fn mute(&self) -> Option<LeftOut> {
+        self.mute
+    }
+
+    /// Every interface there is but its own two.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn there(&mut self) -> io::Result<Vec<Interface>> {
+        let mut there = self.wifi.interfaces()?;
+        let own = [self.owner, self.listener].map(Some);
+        there.retain(|i| !own.contains(&i.index));
+        Ok(there)
+    }
+
+    /// Sends a frame for a node that isn't there, where it is not known whether any goes out: a card
+    /// that sends says within a moment that no one acknowledged it, and the kernel, where it drops
+    /// the frames, says nothing.
+    pub fn ask(&mut self, packets: &Packets, now: u64) {
+        let (_, mhz) = self.at;
+        self.doubts |= mhz > SLOW && now.saturating_sub(self.said) >= QUIET;
+        if !self.doubts || self.asks.is_some() || !self.flights.room() {
+            return;
+        }
+        self.doubts = false;
+        // Counted from here where it can't be asked.
+        self.said = now;
+        let Ok(nobody) = random() else { return };
+        if self.know(nobody, now).is_err() {
+            return;
+        }
+        let frame = write_data(nobody, self.address, 0, &[0x60; 40]);
+        if packets.send(&radiotap::for_one(&frame)).is_ok() {
+            self.flights.add(None, frame, now);
+            self.asks = Some(nobody);
+        }
     }
 
     /// Has the group owner go on on the channel `to`, by its number and frequency, and says whether
@@ -232,6 +296,7 @@ impl Radio {
             log::warn!("the direct link doesn't leave its channel: {e}");
             return Ok((false, lost));
         }
+        (self.said, self.asks, self.mute) = (now, None, None);
         // Some cards start their clock again.
         self.stamp = Stamp::default();
         self.since = now;
@@ -240,9 +305,11 @@ impl Radio {
             log::warn!("the Wi-Fi card doesn't take the direct link to channel {channel}: {e}");
             let (channel, mhz) = self.at;
             self.wifi.begin(self.owner, self.address, channel, mhz)?;
+            self.doubts = mhz > SLOW;
             return Ok((false, lost));
         }
         self.at = to;
+        self.doubts = mhz > SLOW;
         Ok((true, lost))
     }
 
@@ -293,6 +360,12 @@ impl Radio {
     pub fn outcome(&mut self, got: &Got<'_>, now: u64) -> Option<Flight> {
         let flight = self.flights.back(got.frame)?;
         self.settle(&flight, Some(got), now);
+        self.said = now;
+        if self.asks == Some(flight.to()) {
+            self.asks = None;
+            self.forget(flight.to());
+            return None;
+        }
         Some(flight)
     }
 
@@ -315,16 +388,31 @@ impl Radio {
 
     /// Lets go of the frames the card never said anything of. They are paid for as ones no node
     /// heard, and the card forgets their nodes, and with them what the kernel still keeps for one
-    /// that is said to sleep.
+    /// that is said to sleep. Where nothing was said of any frame meanwhile, the service sends one of
+    /// its own ([`Radio::ask`]), and where nothing is said of that either, none goes out.
     pub fn count_the_lost(&mut self, now: u64) {
+        let (_, mhz) = self.at;
         while let Some(flight) = self.flights.lost(now) {
             self.settle(&flight, None, now);
-            let to = flight.to();
-            if let Some(at) = self.known.iter().position(|k| k.address == to) {
-                self.known.swap_remove(at);
-                if let Err(e) = self.wifi.forget(self.owner, to) {
-                    log::warn!("a node is not forgotten: {e}");
+            let quiet = mhz > SLOW && self.said <= flight.since;
+            if self.asks == Some(flight.to()) {
+                self.asks = None;
+                if quiet {
+                    self.mute = Some(LeftOut::Silent);
                 }
+            } else if quiet {
+                self.doubts = true;
+            }
+            self.forget(flight.to());
+        }
+    }
+
+    /// Has the card forget the node at `to`, where it knows it.
+    fn forget(&mut self, to: Address) {
+        if let Some(at) = self.known.iter().position(|k| k.address == to) {
+            self.known.swap_remove(at);
+            if let Err(e) = self.wifi.forget(self.owner, to) {
+                log::warn!("a node is not forgotten: {e}");
             }
         }
     }
@@ -388,6 +476,10 @@ impl Radio {
         }
         if !keeps(&self.card, &there, mhz) {
             return Err(Fell::Channel);
+        }
+        // The connection may have come to its channel, or be wider there than before.
+        if mhz > SLOW && !carries(&self.card, &there, mhz) {
+            self.mute = Some(LeftOut::Wide);
         }
         if connected(&self.card, &there) {
             (self.connected, self.away) = (true, None);

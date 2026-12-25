@@ -43,7 +43,6 @@ mod given {
     pub const STA_FLAGS2: u16 = 67;
     pub const AP_ISOLATE: u16 = 96;
     pub const HIDDEN_SSID: u16 = 126;
-    pub const CHANNEL_WIDTH: u16 = 159;
     pub const SPLIT_WIPHY_DUMP: u16 = 174;
     pub const SOCKET_OWNER: u16 = 204;
 }
@@ -312,7 +311,7 @@ impl Wifi {
             .with(given::SSID, NAME)
             .number(given::HIDDEN_SSID, 1)
             .number(attribute::WIPHY_FREQ, mhz)
-            .number(given::CHANNEL_WIDTH, 0);
+            .number(attribute::CHANNEL_WIDTH, 0);
         self.ask(command::START_AP, 0, &a)?;
         self.isolate(owner, true)
     }

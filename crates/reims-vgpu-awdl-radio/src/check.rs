@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Report};
 
-use crate::card::{Card, No, place};
+use crate::card::{Card, LeftOut, No, place, too_wide};
 use crate::kernel::Wifi;
 
 /// The longest the service is waited for: longer than its try of a card that hangs.
@@ -51,11 +51,15 @@ pub fn driver_s(only: Option<u32>) -> io::Result<(String, bool)> {
     let mut wifi = Wifi::new()?;
     let (cards, there) = (wifi.cards()?, wifi.interfaces()?);
     let of = |card: &Card| place(card, &there, Channels::ALL);
-    let said: Vec<_> = (cards.iter())
-        .filter(|c| only.is_none_or(|n| n == c.number))
-        .map(|c| (c.channels, of(c)))
-        .collect();
-    Ok(told(&said))
+    let cards = || (cards.iter()).filter(|c| only.is_none_or(|n| n == c.number));
+    let said: Vec<_> = cards().map(|c| (c.channels, of(c))).collect();
+    let (says, can) = told(&said);
+    let wide = cards().find_map(|c| too_wide(c, &there)).filter(|_| can);
+    let says = match wide {
+        Some(channel) => format!("{says} {}", LeftOut::Wide.says(channel)),
+        None => says,
+    };
+    Ok((says, can))
 }
 
 /// How many channels a card has, and its place for the link or why it has none.

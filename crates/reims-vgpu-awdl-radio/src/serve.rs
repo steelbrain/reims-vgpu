@@ -20,7 +20,9 @@ use reims_vgpu_awdl::sequence::{Sequence, Slots};
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
 use reims_vgpu_awdl::template::Served;
 
-use crate::card::{Card, Interface, MEETING, No, others, place, plan};
+use crate::card::{
+    Card, Interface, LeftOut, MEETING, No, connections, others, place, plan, too_wide,
+};
 use crate::check;
 use crate::gate::{self, Often};
 use crate::host::{self, Seat};
@@ -114,6 +116,15 @@ impl std::fmt::Display for Counts {
     }
 }
 
+/// A meeting channel of a card's, and the host's connections on that card at the time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Spot {
+    card: u32,
+    channel: u8,
+    mhz: u32,
+    connections: Vec<Interface>,
+}
+
 /// The radio a guest has, and what the card is asked by whether it still works once it is given up.
 struct InUse {
     radio: Radio,
@@ -121,6 +132,8 @@ struct InUse {
     seat: Option<Seat>,
     station: Option<Interface>,
     mhz: u32,
+    /// What the guest was told of as it started.
+    channels: Channels,
     /// When the addresses in reach were looked up.
     around: u64,
     /// The channels it may be on in turn, none where it stays, and which of them is best now.
@@ -228,8 +241,8 @@ enum Done {
 /// What the second thread is at.
 struct Work {
     seat: Seat,
-    /// Whether it is a try, and since when.
-    tries: bool,
+    /// Where it tries the card, None where it only asks whether that still works, and since when.
+    tries: Option<Spot>,
     since: u64,
     /// Its stream's other end goes with the thread.
     ends: UnixStream,
@@ -255,6 +268,9 @@ struct Service {
     memory: Memory,
     /// From when on a card may be tried.
     tries: u64,
+    /// The channels on which a card was silent, each left out while the host's connections on the
+    /// card stay as they were.
+    silent: Vec<Spot>,
     /// What a guest was told last to plan for.
     plan: Plan,
     counts: Counts,
@@ -332,6 +348,7 @@ pub fn run(given: Given) -> io::Result<()> {
         work: None,
         memory,
         tries: 0,
+        silent: Vec::new(),
         plan: Plan::default(),
         counts: Counts::default(),
         start: now(),
@@ -433,6 +450,7 @@ impl Service {
                 }
             }
             self.send_held();
+            self.leave_the_silent();
             self.follow();
             if came(1) {
                 self.accept();
@@ -559,8 +577,9 @@ impl Service {
         let mut cards = wifi.cards().map_err(passing(asks))?;
         cards.retain(|c| self.given.card.is_none_or(|n| n == c.number));
         let mut why = Why::No(No::Card);
-        for card in cards {
+        for mut card in cards {
             let there = wifi.interfaces().map_err(passing(asks))?;
+            self.leave_out(&mut card, &there);
             let (channel, mhz) = match place(&card, &there, channels) {
                 Ok(at) => at,
                 Err(no) => {
@@ -600,11 +619,17 @@ impl Service {
     fn try_card(&mut self, seat: Seat, here: Place) -> Result<(), Why> {
         log::info!("the Wi-Fi card is tried once");
         self.plan = plan(&here.card, &here.there);
+        let spot = Spot {
+            card: here.card.number,
+            channel: here.channel,
+            mhz: here.mhz,
+            connections: connections(&here.card, &here.there),
+        };
         (self.memory).begins(&seat.name, &host::release(), &host::start());
         self.keep();
         let packets = Arc::clone(&self.given.packets);
         let of = seat.clone();
-        self.start(seat, true, move || {
+        self.start(seat, Some(spot), move || {
             Done::Tried(trial::run(&of, here, &packets))
         })
         .map_err(passing("no thread to try the card on"))
@@ -614,7 +639,7 @@ impl Service {
     fn start(
         &mut self,
         seat: Seat,
-        tries: bool,
+        tries: Option<Spot>,
         find_out: impl FnOnce() -> Done + Send + 'static,
     ) -> io::Result<()> {
         let (ends, its) = UnixStream::pair()?;
@@ -644,8 +669,16 @@ impl Service {
         let Some(work) = self.work.take() else { return };
         let seat = work.seat;
         let mut nothing = None;
-        match work.done.recv() {
-            Ok(Done::Tried(Ok(found))) => {
+        // Off channel 6 it may be the rules that keep the card from sending, which says nothing about
+        // the card: it is tried on another channel before anything is held against it.
+        let elsewhere = work.tries.filter(|at| at.mhz != MEETING[0].1);
+        match (work.done.recv(), elsewhere) {
+            (Ok(Done::Tried(Ok(Found::Silent))), Some(at)) => {
+                self.is_silent(at);
+                self.memory.let_be(&seat.name);
+                self.keep();
+            }
+            (Ok(Done::Tried(Ok(found))), _) => {
                 log::info!("the Wi-Fi card was tried: {found:?}");
                 self.note(&seat, found, false);
                 // One that isn't good is no verdict at once, and is not tried again at once.
@@ -662,25 +695,25 @@ impl Service {
                     );
                 }
             }
-            Ok(Done::Tried(Err(why))) => nothing = Some(why),
-            Ok(Done::After(After::Hung)) => {
+            (Ok(Done::Tried(Err(why))), _) => nothing = Some(why),
+            (Ok(Done::After(After::Hung)), _) => {
                 log::warn!(
                     "the Wi-Fi card stopped working with a VM's direct link: it gets none until \
                      the computer starts again"
                 );
                 self.note(&seat, Found::Hung, false);
             }
-            Ok(Done::After(After::Again)) => {
+            (Ok(Done::After(After::Again)), _) => {
                 log::warn!("the Wi-Fi card stopped with a VM's direct link, and works again");
                 self.note(&seat, Found::Lost, false);
             }
-            Ok(Done::After(_)) if self.costs >= 2 => {
+            (Ok(Done::After(_)), _) if self.costs >= 2 => {
                 log::warn!("the Wi-Fi card's own connection doesn't stand a VM's direct link");
                 self.note(&seat, Found::Lost, true);
             }
-            Ok(Done::After(_)) => {}
+            (Ok(Done::After(_)), _) => {}
             // It ended with no word, as it broke.
-            Err(_) => nothing = Some("the try broke off".into()),
+            (Err(_), _) => nothing = Some("the try broke off".into()),
         }
         if nothing.is_some() {
             self.tries = self.now().saturating_add(AGAIN);
@@ -694,7 +727,7 @@ impl Service {
     /// than one does: the card may be what holds it up.
     fn leave_the_try(&mut self) {
         let Some(work) = self.work.take() else { return };
-        if work.tries && self.now().saturating_sub(work.since) < ANSWERS {
+        if work.tries.is_some() && self.now().saturating_sub(work.since) < ANSWERS {
             self.memory.let_be(&work.seat.name);
             self.keep();
         }
@@ -770,7 +803,13 @@ impl Service {
         let asked = || check::driver_s(self.given.card).map_err(passing("the kernel"));
         let why = match place {
             Ok(()) | Err(Why::No(_)) => match asked() {
-                Ok(said) => return Some(said),
+                Ok((mut says, can)) => {
+                    let of = |s: &&Spot| self.given.card.is_none_or(|n| n == s.card);
+                    for spot in self.silent.iter().filter(of) {
+                        says = format!("{says} {}", LeftOut::Silent.says(spot.channel));
+                    }
+                    return Some((says, can));
+                }
                 Err(why) => why,
             },
             Err(Why::Trying) => return None,
@@ -822,6 +861,7 @@ impl Service {
         }
         let made = self.place(channels, true).and_then(|place| {
             let (card, mhz, channel) = (place.card.clone(), place.mhz, place.channel);
+            let wide = too_wide(&card, &place.there);
             let station = trial::station(&card, &place.there);
             // An end that takes no move is told of none.
             let may = if channels.moves() {
@@ -844,19 +884,23 @@ impl Service {
                 seat,
                 station,
                 mhz,
+                channels,
                 around: now,
                 may,
                 follow: Follow::new(channel),
                 sent: Sent::default(),
             };
-            Ok((used, channel))
+            Ok((used, channel, wide))
         });
         match made {
-            Ok((radio, channel)) => {
+            Ok((radio, channel, wide)) => {
                 self.no.clear();
                 log::info!(
                     "the Wi-Fi card is shared with a VM's direct link, on channel {channel}"
                 );
+                if let Some(channel) = wide {
+                    log::info!("the direct link: {}", LeftOut::Wide.says(channel));
+                }
                 self.radio = Some(radio);
                 if let Some(guest) = self.guests.get_mut(n) {
                     guest.has_radio = true;
@@ -959,42 +1003,125 @@ impl Service {
         let Some(to) = MEETING.iter().copied().find(|(c, _)| *c == channel) else {
             return;
         };
-        let mut news = Vec::new();
-        match used.radio.go(to, now) {
-            Ok((went, lost)) => {
-                let numbers = lost.iter().filter_map(|f| f.number);
-                news.extend(numbers.map(|number| Report::Sent {
-                    number,
-                    heard: false,
-                }));
-                if went {
-                    let slots = used.follow.slots(channel, now).unwrap_or(0);
-                    log::info!(
-                        "the direct link goes to channel {channel}, where its node is in {slots} \
-                         of 16 slots"
-                    );
-                    used.mhz = to.1;
-                    used.follow.moved(channel, now);
-                    news.push(Report::Moved(Served {
-                        channel,
-                        slots: Slots::ALL,
-                    }));
-                } else {
-                    // Not there again.
-                    used.may.retain(|c| *c != channel);
-                }
+        let slots = used.follow.slots(channel, now).unwrap_or(0);
+        let went = self.go(to);
+        let Some(used) = &mut self.radio else { return };
+        match went {
+            Some(true) => {
+                log::info!(
+                    "the direct link goes to channel {channel}, where its node is in {slots} of \
+                     16 slots"
+                );
+                used.follow.moved(channel, now);
             }
-            Err(e) => {
-                log::warn!("the direct link is on no channel: {e}");
-                self.look(true);
-                return;
-            }
+            // Not there again.
+            Some(false) => used.may.retain(|c| *c != channel),
+            None => self.look(true),
+        }
+    }
+
+    /// Has the radio go to the channel `to`, by its number and frequency, and tells the guest.
+    /// Whether it did, None where it is on no channel now.
+    fn go(&mut self, to: (u8, u32)) -> Option<bool> {
+        let now = self.now();
+        let used = self.radio.as_mut()?;
+        let (went, lost) = used
+            .radio
+            .go(to, now)
+            .inspect_err(|e| log::warn!("the direct link is on no channel: {e}"))
+            .ok()?;
+        let numbers = lost.iter().filter_map(|f| f.number);
+        let sent = |number| Report::Sent {
+            number,
+            heard: false,
+        };
+        let mut news: Vec<Report> = numbers.map(sent).collect();
+        if went {
+            let (channel, mhz) = to;
+            used.mhz = mhz;
+            news.push(Report::Moved(Served {
+                channel,
+                slots: Slots::ALL,
+            }));
         }
         if let Some(guest) = self.guests.iter_mut().find(|g| g.has_radio) {
             for report in news {
                 guest.write(&report.bytes());
             }
         }
+        Some(went)
+    }
+
+    /// Has the link leave a channel on which none of its frames go out, for one the card has a place
+    /// for it on. A guest whose end takes no move, or a card with no other place, loses the radio:
+    /// the guest asks for it again.
+    fn leave_the_silent(&mut self) {
+        let now = self.now();
+        let Some(used) = &mut self.radio else { return };
+        used.radio.count_the_lost(now);
+        used.radio.ask(&self.given.packets, now);
+        let (Some(why), (channel, mhz)) = (used.radio.mute(), used.radio.at()) else {
+            return;
+        };
+        log::warn!(
+            "the direct link leaves channel {channel}: {}",
+            why.says(channel)
+        );
+        let there = used.radio.there().unwrap_or_default();
+        if why == LeftOut::Silent {
+            let spot = Spot {
+                card: used.card.number,
+                channel,
+                mhz,
+                connections: connections(&used.card, &there),
+            };
+            used.card.leave_out(mhz);
+            self.silent.push(spot);
+        }
+        let to = place(&used.card, &there, used.channels);
+        let to = to.ok().filter(|_| used.channels.moves());
+        if let Some(to) = to
+            && self.go(to) == Some(true)
+            && let Some(used) = &mut self.radio
+        {
+            let (channel, mhz) = to;
+            log::info!("the direct link goes to channel {channel}");
+            used.may = others(&used.card, &there, used.channels, mhz);
+            used.follow = Follow::new(channel);
+            return;
+        }
+        self.let_go("its frames don't go out there");
+    }
+
+    /// Has the link stay off the channel at `at`, where the card was silent.
+    fn is_silent(&mut self, at: Spot) {
+        log::warn!(
+            "the Wi-Fi card is tried again on another channel: {}",
+            LeftOut::Silent.says(at.channel)
+        );
+        self.silent.push(at);
+    }
+
+    /// Leaves out the channels on which `card` was silent, for as long as the host's connections on
+    /// it are what they were then.
+    fn leave_out(&mut self, card: &mut Card, there: &[Interface]) {
+        let now = connections(card, there);
+        self.silent
+            .retain(|s| s.card != card.number || s.connections == now);
+        for spot in self.silent.iter().filter(|s| s.card == card.number) {
+            card.leave_out(spot.mhz);
+        }
+    }
+
+    /// Gives the card back, and tells the guest that had it. What to ask the card by.
+    fn let_go(&mut self, why: &str) -> Option<(Seat, Card, Option<Interface>, u32)> {
+        let used = self.give_back(why);
+        for guest in self.guests.iter_mut().filter(|g| g.has_radio) {
+            guest.has_radio = false;
+            guest.write(&Report::Busy.bytes());
+            guest.gone = true;
+        }
+        used
     }
 
     /// Gives a frame to the card. Its outcome, None for one node's: the card tells that later. No
@@ -1173,19 +1300,14 @@ impl Service {
         let Err(why) = stands else {
             return;
         };
-        let used = self.give_back(&why.to_string());
-        for guest in self.guests.iter_mut().filter(|g| g.has_radio) {
-            guest.has_radio = false;
-            guest.write(&Report::Busy.bytes());
-            guest.gone = true;
-        }
+        let used = self.let_go(&why.to_string());
         // A card that stopped by itself may have stopped altogether.
         let Some((seat, card, station, mhz)) = used else {
             return;
         };
         let of = seat.clone();
         let ask = move || Done::After(trial::after(&of, &card, station.as_ref(), mhz));
-        if let Err(e) = self.start(seat, false, ask) {
+        if let Err(e) = self.start(seat, None, ask) {
             log::warn!("the Wi-Fi card isn't asked whether it still works: {e}");
         }
     }

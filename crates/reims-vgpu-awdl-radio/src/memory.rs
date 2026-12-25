@@ -29,13 +29,14 @@ pub enum Found {
     Hung,
 }
 
-/// The words of the file.
+/// The words of the file. A card that was "silent" may have been asked on a channel where the rules
+/// let it send nothing, so that word of an earlier version's says nothing, and its line is left out.
 const WORDS: [(&str, Option<Found>); 6] = [
     ("untried", None),
     ("can", Some(Found::Can)),
     ("cannot", Some(Found::Cannot)),
     ("lost", Some(Found::Lost)),
-    ("silent", Some(Found::Silent)),
+    ("mute", Some(Found::Silent)),
     ("hung", Some(Found::Hung)),
 ];
 /// The word where a try is going on, and where none is.
@@ -280,6 +281,14 @@ mod tests {
         assert_eq!(after(&[silent("today"), lost()]), None);
         assert_eq!(after(&[lost(), silent("today")]), None);
         assert_eq!(after(&[silent("today"), lost(), lost()]), Some(Lost));
+    }
+
+    #[test]
+    fn a_card_an_earlier_version_found_silent_is_tried_again() {
+        let text = "a card\tsilent\t2\t-\t7.3\ttoday\nother\tlost\t2\t-\t7.3\ttoday\n";
+        let m = Memory::read(text, "today");
+        assert_eq!(m.of("a card", "7.3", "today"), None);
+        assert_eq!(m.of("other", "7.3", "today"), Some(Lost));
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! service of its own. The tests' alone.
 //!
 //! `talk SOCKET SOCKET` has a guest on each, which send each other every kind of frame, and then
-//! two whole nodes that elect a master and exchange packets. `hold SOCKET [6|44]` joins, says `held`, and
-//! says how it ended once it does; with a channel as a guest that was told of it when it started. `ask SOCKET`
+//! two whole nodes that elect a master and exchange packets. `hold SOCKET [6|44|moves]` joins, says `held`, and
+//! says how it ended once it does; with a channel as a guest that was told of it when it started, and
+//! with `moves` as one whose process takes a move, which ends it too. `ask SOCKET`
 //! says which channels the radio may be on, joins and says the answer. `node SOCKET one|two SECONDS` is
 //! one of two whole nodes on two computers, started within 20 s of each other: they meet, `one` sends
 //! `two` 2 MB, then `two` sends as much back, and each sends a packet to a group twice a second. It
@@ -1113,6 +1114,7 @@ mod unix {
                 let mut ask = || match args.get(2).map(String::as_str) {
                     None => guest.join(ONE),
                     Some("6") => guest.join_on(ONE, Channels::default()),
+                    Some("moves") => guest.join_on(ONE, Channels::ALL.and_moves()),
                     Some(_) => guest.join_on(ONE, Channels::C44),
                 };
                 // The card may just be asked whether it still works.
@@ -1149,7 +1151,7 @@ mod unix {
             }
             _ => {
                 eprintln!(
-                    "usage: reims-vgpu-awdl-radio-try talk SOCKET SOCKET | hold SOCKET [6|44] | \
+                    "usage: reims-vgpu-awdl-radio-try talk SOCKET SOCKET | hold SOCKET [6|44|moves] | \
                      ask SOCKET | node SOCKET one|two SECONDS | \
                      flood SOCKET SOCKET | as SOCKET ADDRESS | \
                      reach SOCKET CARD OTHER-CARD HOST-ADDRESS | \

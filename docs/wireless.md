@@ -184,6 +184,9 @@ again: with an older AirDrop service, large files may not arrive.
 - While a file goes to or from the VM, the link may move from channel 6 to 44 or 149, where the other
   device spends more of its time. A third device that is only on channel 6 may then not find the VM
   for up to 20 seconds.
+- Where your computer is connected on channel 44 or 149, the link shares that channel. A connection
+  of 80 or 160 MHz takes neighbouring channels in, and the rules of some countries let the card only
+  listen on one of them. The link then stays on channel 6, and `reims-ctl show mac` says so.
 - A device that looks for others to send to announces itself over Bluetooth LE. A VM that hears this
   shows itself over the second link, so it can receive. An Intel Mac VM announces itself in macOS
   15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins

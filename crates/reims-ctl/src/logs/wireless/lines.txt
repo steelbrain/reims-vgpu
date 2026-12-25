@@ -247,6 +247,10 @@ a VM's packets longer than {n} bytes stay off its direct link: the kernel leaves
 the Wi-Fi card doesn't take the direct link: {error}
 the Wi-Fi card doesn't take the direct link to channel {n}: {error}
 the direct link goes to channel {n}, where its node is in {n} of 16 slots
+the direct link goes to channel {n}
+the direct link leaves channel {n}: {off}
+the direct link: {off}
+the Wi-Fi card is tried again on another channel: {off}
 the direct link doesn't leave its channel: {error}
 the direct link is on no channel: {error}
 a node is not forgotten: {error}
@@ -277,6 +281,11 @@ the kernel doesn't say how its Wi-Fi is
 the card stopped it
 the host's own connection needs its channel
 the host's own connection is gone
+its frames don't go out there
+
+[off]
+It stays off channel {n}, where the computer is connected: the connection takes neighbouring channels in, and the rules for this place let the card only listen on one of them.
+It stays off channel {n} until the computer's connection changes: the card gave no sign there that it sent anything.
 
 [found]
 Can
@@ -288,6 +297,8 @@ Hung
 [card]
 This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.
 This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel.
+This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection. {off}
+This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel. {off}
 This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no link of its own on channel 6, 44 or 149.
 This computer has no Wi-Fi card.
 This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no second link beside a connection.
