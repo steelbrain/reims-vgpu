@@ -29,7 +29,7 @@ use std::borrow::BorrowMut;
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use crate::core::platform::values::BufferDeallocator;
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
@@ -648,6 +648,9 @@ pub struct FakeObj {
     handles: AtomicI64,
     state: Mutex<State>,
     cv: Condvar,
+    /// What [`RenderPipeline::hold`](crate::core::platform::resource::RenderPipeline::hold) gave
+    /// it, held as long as it lives.
+    pub(super) held: OnceLock<Arc<dyn Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for FakeObj {
@@ -1569,6 +1572,7 @@ impl World {
                 ..State::default()
             }),
             cv: Condvar::new(),
+            held: OnceLock::new(),
         });
         let mut reg = self.registry.lock();
         reg.retain(|w| w.strong_count() > 0);

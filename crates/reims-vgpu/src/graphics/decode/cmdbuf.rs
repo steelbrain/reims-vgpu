@@ -60,10 +60,15 @@
 //! drawable's present among the ways, while the compile runs, and WindowServer's next frame,
 //! which waits on the GPU for the surface's writer, would keep every app off the display until
 //! the compile ends, minutes in a compile helper. On a Mac the pipeline's create returns once it
-//! is compiled, so the surface is handed over after it. So does one with a dispatch whose pipeline
-//! is not made yet ([`super::prepass`], "Before the buffer is answered"), which a Mac makes at the
-//! state's create too, and one behind such a buffer on its queue, as an app's that computes an
-//! image in one buffer and draws it into its drawable in the next. Its process waits for nothing of
+//! is compiled, so the surface is handed over after it. A render pipeline whose equal lives is no
+//! such compile, though its store is still to come ([`super::super::compile`], "An equal create"):
+//! nothing is compiled for it, and its buffer is answered at its take, where an OpenGL game's
+//! frame, which names a state created anew for each copy of what it drew, else waits out the walk
+//! of each copy's buffer. A buffer with a dispatch whose pipeline is not made yet
+//! ([`super::prepass`], "Before the buffer is answered"), which a Mac makes at the state's create
+//! too, waits so as well, and so does one behind such a buffer on its queue, as an app's that
+//! computes an image in one buffer and draws it into its drawable in the next. Its process waits
+//! for nothing of
 //! its own by it: both waits end by the host's compile alone, which needs no later message of the
 //! guest's, and a buffer that waits for an event the process has yet to signal got its records at
 //! its scheduling already. A buffer that follows an upload of its process's holds a `SURFACE_ORDER`

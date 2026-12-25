@@ -48,6 +48,9 @@
 //!   interface of each, `texture_accesses`). A state writes no slot of a stage it has no function
 //!   of, and none has a tile function.
 
+use std::any::Any;
+use std::sync::{Arc, OnceLock};
+
 use metal2vulkan::metal::{
     BlendFactor, BlendOperation, ColorWriteMask, PixelFormat, PrimitiveTopologyClass,
     TessellationControlPointIndexType, TessellationFactorFormat, TessellationFactorStepFunction,
@@ -118,6 +121,8 @@ pub struct RtRenderPipeline {
     /// kind of rt's refusals of a draw of it names (`super::render`): the names alone, which keep
     /// none of a library the guest released.
     functions: Named,
+    /// What [`RenderPipeline::hold`] gave it.
+    held: OnceLock<Arc<dyn Any + Send + Sync>>,
 }
 
 /// A render pipeline state's rasterization fields as its descriptor set them, for the first line
@@ -721,6 +726,7 @@ fn state(
         raster: shape.raster,
         formats: shape.formats,
         functions: shape.functions,
+        held: OnceLock::new(),
     }))
 }
 
@@ -827,6 +833,12 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
     /// that make fails too.
     fn finish(&self) -> Result<(), String> {
         super::pipeline::finished(self.rt.finish_pipeline())
+    }
+
+    /// Held beside rt's state, in the object every command buffer that set it keeps
+    /// (`super::command`'s `Kept`).
+    fn hold(&self, held: Arc<dyn Any + Send + Sync>) {
+        let _first = self.held.set(held);
     }
 }
 

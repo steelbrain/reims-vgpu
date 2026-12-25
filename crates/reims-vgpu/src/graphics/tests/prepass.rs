@@ -399,7 +399,7 @@ fn a_surface_s_buffer_is_answered_once_the_pipelines_of_its_dispatches_are_made(
 
 /// Waits for queue 1 to count none of its buffers among those that wait for a compile: the last
 /// one's job ends after its completion.
-fn none_compiles(device: &GraphicsDevice<FakePlatform>) {
+pub(super) fn none_compiles(device: &GraphicsDevice<FakePlatform>) {
     // The queue's own and the one answered here.
     let counts = || device.control.decoder().compiling(obj(CONTEXT, 1));
     assert!(

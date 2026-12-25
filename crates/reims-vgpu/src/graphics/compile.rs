@@ -145,6 +145,15 @@
 //! reset ends every buffer's wait as it begins ([`Pending::resetting`]), and no compile begun
 //! before it is stored, nor finished where its finish had not begun.
 //!
+//! **An equal create.** An app may create a render state again for each use of it, as Apple's
+//! OpenGL renderer does for each copy between textures. Where a pipeline of the same content
+//! lives, made whole ([`MadeKeys`]), the platform compiles nothing for the create. A command
+//! buffer that names its pipeline still waits on its lane for the store, but counts as one that
+//! waits for no compile ([`Pending::compiles`], [`Pending::no_compile_named_by`]): it is answered
+//! as it is taken, an IOSurface it uses or not (`decode::cmdbuf`, "Submission"). Should the last
+//! equal go between the create's begin and its make, the make compiles the content again behind
+//! that answer, the driver's pipeline cache holding it.
+//!
 //! **An await.** Metal calls an asynchronous create's handler once the driver has compiled the
 //! pipeline, and the create's reply comes before that. So the guest's bundle asks, once it has the
 //! reply, to be told when the pipeline is no longer pending (`PIPELINE_AWAIT`,
@@ -189,8 +198,8 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use reims_vgpu_graphics::icb::{
@@ -210,6 +219,8 @@ use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::exit_gate;
 use zerocopy::FromBytes;
+
+use crate::graphics::decode::PipelineKey;
 
 /// The fewest and most driver threads of a device's pool, which has one thread more
 /// ([`driver_threads`]).
@@ -1343,6 +1354,63 @@ pub(crate) struct Ticket {
     n: u64,
 }
 
+/// A pending pipeline's newest create, as [`Pending`] keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Create {
+    /// Whether a destroy or a close cancelled it.
+    cancelled: bool,
+    /// Its ticket's number.
+    n: u64,
+    /// Whether a pipeline of its content lived as it began ([`MadeKeys`]).
+    made_before: bool,
+}
+
+/// The contents of the render pipelines that were made whole and still live, by their creates'
+/// keys (`decode::pipeline_key`), which name every byte of a create's descriptor, its functions
+/// and their constants among them, and its libraries by their content.
+///
+/// An app may create a state again for each use of it, as Apple's OpenGL renderer does for each
+/// copy between textures; the platform makes nothing for one whose equal lives. So a buffer that
+/// names such a state is not held as one that waits for a compile is ([`Pending::compiles`]).
+///
+/// Every live pipeline of a content holds the content's one token
+/// ([`RenderPipeline::hold`](reims_vgpu_vulkan::core::platform::resource::RenderPipeline::hold)),
+/// a command buffer that set the pipeline lengthening its life to its completion; the set holds
+/// none, so a content whose last pipeline went is no longer in it. A create that was refused,
+/// whose finish failed or has not ended, whose create carries no key, or of a compute pipeline,
+/// whose dispatches make pipelines of their own, is never in it.
+#[derive(Default)]
+struct MadeKeys {
+    /// Each content's token.
+    tokens: HashMap<PipelineKey, Weak<()>>,
+    /// The size at which an insert next drops the entries whose pipelines all went.
+    sweep_at: usize,
+}
+
+impl MadeKeys {
+    /// The least [`Self::sweep_at`].
+    const SWEEP: usize = 256;
+
+    /// The token of the content `key`, made where none of its pipelines lives.
+    fn token(&mut self, key: PipelineKey) -> Arc<()> {
+        if let Some(token) = self.tokens.get(&key).and_then(Weak::upgrade) {
+            return token;
+        }
+        if self.tokens.len() >= self.sweep_at.max(Self::SWEEP) {
+            self.tokens.retain(|_, token| token.strong_count() > 0);
+            self.sweep_at = 2 * self.tokens.len();
+        }
+        let token = Arc::new(());
+        self.tokens.insert(key, Arc::downgrade(&token));
+        token
+    }
+
+    /// Whether a pipeline of the content `key` lives.
+    fn lives(&self, key: &PipelineKey) -> bool {
+        (self.tokens.get(key)).is_some_and(|token| token.strong_count() > 0)
+    }
+}
+
 /// The pipelines being compiled, by id: each id's newest create, by its ticket ([`Ticket`]), and
 /// whether a destroy or a close cancelled it; the device's reset forgets them all.
 ///
@@ -1353,8 +1421,10 @@ pub(crate) struct Ticket {
 /// for the newest create's store, as the guest's order of the creates has it.
 #[derive(Default)]
 pub(crate) struct Pending {
-    /// Each pending id's newest create: whether it was cancelled, and its ticket's number.
-    ids: Mutex<HashMap<u64, (bool, u64)>>,
+    /// Each pending id's newest create.
+    ids: Mutex<HashMap<u64, Create>>,
+    /// The contents of the pipelines made and living.
+    made: Mutex<MadeKeys>,
     /// Set under the lock before the first insert, cleared there after the last removal.
     /// A create and a later destroy of its id run in order on the context's lane, even
     /// when a queue's thread helps it. So the destroy cannot read an empty table from
@@ -1380,16 +1450,35 @@ pub(crate) struct Pending {
 pub(crate) type OnEnd = Box<dyn FnOnce() + Send>;
 
 impl Pending {
-    /// `obj_id` is being compiled: its create's ticket, which its [`Self::live`] and
-    /// [`Self::finish`] name. The create takes the id's entry from any older one still compiling.
-    pub(crate) fn begin(&self, obj_id: u64) -> Ticket {
+    /// `obj_id` is being compiled, its create of key `key`, where it has one: its create's
+    /// ticket, which its [`Self::live`] and [`Self::finish`] name. The create takes the id's entry
+    /// from any older one still compiling.
+    pub(crate) fn begin(&self, obj_id: u64, key: Option<&PipelineKey>) -> Ticket {
+        let made_before = key.is_some_and(|key| self.made.lock().lives(key));
         let mut ids = self.ids.lock();
         let n = self.tickets.fetch_add(1, Ordering::Relaxed);
         if ids.is_empty() {
             self.nonempty.store(true, Ordering::Release);
         }
-        ids.insert(obj_id, (false, n));
+        let create = Create {
+            cancelled: false,
+            n,
+            made_before,
+        };
+        ids.insert(obj_id, create);
         Ticket { obj_id, n }
+    }
+
+    /// What a render pipeline whose make has ended, its create of key `key`, is to hold as long as
+    /// it lives, so an equal create begun meanwhile is known for one ([`MadeKeys`]).
+    pub(crate) fn made(&self, key: PipelineKey) -> Arc<()> {
+        self.made.lock().token(key)
+    }
+
+    /// Whether a pipeline made of a create of key `key` lives ([`MadeKeys`]).
+    #[cfg(test)]
+    pub(crate) fn made_lives(&self, key: &PipelineKey) -> bool {
+        self.made.lock().lives(key)
     }
 
     /// An `OBJECT_DESTROY` of `obj_id`: the id's newest create's pipeline is not stored when its
@@ -1399,10 +1488,10 @@ impl Pending {
             return;
         }
         let mut ids = self.ids.lock();
-        if let Some((cancelled, _)) = ids.get_mut(&obj_id)
-            && !*cancelled
+        if let Some(create) = ids.get_mut(&obj_id)
+            && !create.cancelled
         {
-            *cancelled = true;
+            create.cancelled = true;
             let ended = self.awaits.lock().remove(&obj_id);
             drop(ids);
             self.done.notify_all();
@@ -1447,9 +1536,9 @@ impl Pending {
     pub(crate) fn cancel_context(&self, context: u32) {
         let of_context = |id: u64| id >> RGFX_CONTEXT_OBJ_ID_SHIFT == u64::from(context);
         let mut ids = self.ids.lock();
-        for (&id, (cancelled, _)) in ids.iter_mut() {
+        for (&id, create) in ids.iter_mut() {
             if of_context(id) {
-                *cancelled = true;
+                create.cancelled = true;
             }
         }
         let ended: Vec<Vec<OnEnd>> = (self.awaits.lock())
@@ -1520,13 +1609,14 @@ impl Pending {
     /// stage's fill ends (`GraphicsControl::compile`).
     pub(crate) fn to_store(&self) -> usize {
         let ids = self.ids.lock();
-        ids.values().filter(|(cancelled, _)| !cancelled).count()
+        ids.values().filter(|create| !create.cancelled).count()
     }
 
     /// Whether the compiled pipeline of the create `ticket` is to be stored: the create is its
     /// id's newest, pending, and not cancelled.
     pub(crate) fn live(&self, ticket: Ticket) -> bool {
-        self.ids.lock().get(&ticket.obj_id) == Some(&(false, ticket.n))
+        (self.ids.lock().get(&ticket.obj_id))
+            .is_some_and(|create| !create.cancelled && create.n == ticket.n)
     }
 
     /// The compile of the create `ticket` is done (and its pipeline stored, where it is live):
@@ -1534,7 +1624,7 @@ impl Pending {
     pub(crate) fn finish(&self, ticket: Ticket) {
         let mut ids = self.ids.lock();
         let mut ended = None;
-        if ids.get(&ticket.obj_id).is_some_and(|&(_, n)| n == ticket.n) {
+        if (ids.get(&ticket.obj_id)).is_some_and(|create| create.n == ticket.n) {
             ids.remove(&ticket.obj_id);
             if ids.is_empty() {
                 self.nonempty.store(false, Ordering::Release);
@@ -1546,13 +1636,27 @@ impl Pending {
         self.end(ended);
     }
 
-    /// Whether no pipeline the command buffer `message` names is pending, answered waiting for
+    /// Whether the command buffer `message` names no pending pipeline but ones whose equal lived
+    /// as their creates began, which nothing is compiled for ([`MadeKeys`]), answered waiting for
     /// nothing and allocating nothing: false where another thread holds the table.
-    pub(crate) fn none_named_by(&self, message: &[u8]) -> bool {
+    pub(crate) fn no_compile_named_by(&self, message: &[u8]) -> bool {
         let Some(ids) = self.ids.try_lock() else {
             return false;
         };
-        ids.is_empty() || !pipelines_named(message).any(|id| ids.contains_key(&id))
+        let known = |id: u64| ids.get(&id).is_none_or(|create| create.made_before);
+        ids.is_empty() || pipelines_named(message).all(known)
+    }
+
+    /// Whether any of the pipelines `named`, those a command buffer named that were pending
+    /// ([`Self::named_by`]), is still to be compiled: pending, not cancelled, and none of its
+    /// content lived as its create began ([`MadeKeys`]).
+    pub(crate) fn compiles(&self, named: &[u64]) -> bool {
+        if named.is_empty() {
+            return false;
+        }
+        let ids = self.ids.lock();
+        let compiles = |create: &Create| !create.cancelled && !create.made_before;
+        named.iter().any(|id| ids.get(id).is_some_and(compiles))
     }
 
     /// The pipelines the command buffer `message` names that are pending and not cancelled, each
@@ -1593,8 +1697,8 @@ impl Pending {
 }
 
 /// Whether `id` is pending in `ids`, a [`Pending`]'s, and not cancelled.
-fn uncancelled(ids: &HashMap<u64, (bool, u64)>, id: u64) -> bool {
-    ids.get(&id).is_some_and(|&(cancelled, _)| !cancelled)
+fn uncancelled(ids: &HashMap<u64, Create>, id: u64) -> bool {
+    ids.get(&id).is_some_and(|create| !create.cancelled)
 }
 
 impl Pending {
@@ -1949,9 +2053,9 @@ mod tests {
             });
         };
         check();
-        pending.finish(pending.begin(1));
+        pending.finish(pending.begin(1, None));
         check();
-        pending.begin(1);
+        pending.begin(1, None);
         pending.resetting();
         pending.reset();
         check();
@@ -1960,7 +2064,7 @@ mod tests {
     #[test]
     fn cancel_wakes_waiters_only_on_the_first_cancel_of_a_pending_id() {
         let pending = Pending::default();
-        let ticket = pending.begin(1);
+        let ticket = pending.begin(1, None);
         for (id, wakes) in [(2, false), (1, true), (1, false)] {
             let (tx, rx) = mpsc::channel();
             std::thread::scope(|scope| {
@@ -1985,7 +2089,7 @@ mod tests {
     #[test]
     fn cancel_after_a_create_on_another_thread_survives_an_older_finish() {
         let pending = Pending::default();
-        let old = pending.begin(1);
+        let old = pending.begin(1, None);
         let (tx, rx) = mpsc::channel();
         let other = std::thread::scope(|scope| {
             // The old finish can empty the table before the create or find its
@@ -1993,8 +2097,8 @@ mod tests {
             // racing an insert for another context.
             scope.spawn(|| pending.finish(old));
             let create = scope.spawn(|| {
-                tx.send(pending.begin(1)).unwrap();
-                pending.begin(obj(2, 1))
+                tx.send(pending.begin(1, None)).unwrap();
+                pending.begin(obj(2, 1), None)
             });
             let new = rx.recv().unwrap();
             pending.cancel(1);
@@ -2005,6 +2109,49 @@ mod tests {
         assert!(pending.live(other));
         pending.cancel(other.obj_id);
         assert!(!pending.live(other));
+    }
+
+    #[test]
+    fn a_create_is_known_by_its_content_while_a_pipeline_of_it_lives() {
+        let pending = Pending::default();
+        let (key, mut other) = ([7; 32], [7; 32]);
+        other[31] = 8;
+        let compiles = |key: Option<&PipelineKey>| {
+            let ticket = pending.begin(1, key);
+            let compiles = pending.compiles(&[1]);
+            pending.finish(ticket);
+            assert!(!pending.compiles(&[1]), "one no longer pending");
+            compiles
+        };
+        assert!(compiles(Some(&key)), "the first create");
+        let held = pending.made(key);
+        assert!(!compiles(Some(&key)));
+        assert!(compiles(Some(&other)), "another content");
+        assert!(compiles(None), "a create with no key");
+        // Two pipelines of the content live: it goes with the last.
+        let second = pending.made(key);
+        drop(held);
+        assert!(!compiles(Some(&key)));
+        drop(second);
+        assert!(compiles(Some(&key)), "no pipeline of it lives");
+    }
+
+    #[test]
+    fn the_known_contents_are_bounded_by_those_that_live() {
+        let mut made = MadeKeys::default();
+        let key = |n: u64| {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&n.to_le_bytes());
+            key
+        };
+        let lasting: Vec<_> = (0..10).map(|n| made.token(key(n))).collect();
+        for n in 10..10_000 {
+            drop(made.token(key(n)));
+            assert!(made.tokens.len() <= MadeKeys::SWEEP);
+        }
+        assert!((0..10).all(|n| made.lives(&key(n))));
+        drop(lasting);
+        assert!(!made.lives(&key(0)));
     }
 
     /// The order compiles start in, by name.
@@ -2469,7 +2616,7 @@ mod tests {
             "its turn at the driver, which makes 1 others"
         );
         let pending = Pending::default();
-        let ticket = pending.begin(id);
+        let ticket = pending.begin(id, None);
         std::thread::scope(|scope| {
             scope.spawn(|| pending.wait_on_lane(&[id], &pool));
             // However long the host lets the waiter stand, it ends only once its line is there.

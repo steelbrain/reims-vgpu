@@ -4,6 +4,7 @@
 //! state's raising getters) log their selector and arguments and consult the script; the free
 //! getters read the models.
 
+use std::any::Any;
 use std::sync::Arc;
 
 use super::super::calllog::Arg;
@@ -1110,6 +1111,10 @@ impl RenderPipeline for Fk<kind::RenderPipeline> {
             self.id(),
             <kind::RenderPipeline as Kind>::CLASS,
         )
+    }
+
+    fn hold(&self, held: Arc<dyn Any + Send + Sync>) {
+        let _first = self.obj().held.set(held);
     }
 }
 

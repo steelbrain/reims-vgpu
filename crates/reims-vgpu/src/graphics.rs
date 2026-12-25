@@ -5670,10 +5670,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             // One that uses an IOSurface, of a process that does not draw the display, waits for
             // its compiles, and those of the buffers before it on its queue, before it is
             // answered: a pipeline's one names, or one a dispatch waits for, which the begin reads.
+            // A pipeline whose equal lives is stored with nothing compiled ([`Pending::compiles`]).
             let holds = self.pool.favoured() != Some(sender_context(poster, &message));
-            (decoder.hold_for_makes).set(holds && awaited.is_empty());
+            let compiles = self.pending.compiles(&awaited);
+            (decoder.hold_for_makes).set(holds && !compiles);
             // From before its begin, which reads it, until that wait ends.
-            let compiling = (queue.filter(|_| holds && !awaited.is_empty()))
+            let compiling = (queue.filter(|_| holds && compiles))
                 .and_then(|queue| decoder.compiling(queue));
             let mut begun =
                 refusing(|| decoder.begin_taken(&self.device, &message, queue, to_lane));
@@ -5952,7 +5954,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// where it gets that at its take and nothing need be waited for or allocated (`decode`'s
     /// [`Decoders::answer_at_doorbell`]): it runs on that queue, no
     /// reset is under way, every lock it takes is free, each tried, no pipeline it names is still
-    /// compiling, and no no-copy buffer of its context is being made on the surface worker
+    /// compiling but one whose equal lives ([`Pending::no_compile_named_by`]), and no no-copy buffer of its context is being made on the surface worker
     /// ([`Self::start_over_pages`]), which its begin waits for. Its `CB_SUBMITTED` is
     /// posted through `poster` waiting for nothing, and its `CB_SCHEDULED` after it where no buffer
     /// before it on its queue owes its own, once
@@ -5965,7 +5967,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             self.presents
                 .buffer_seen(queue, message_identity(message).1);
         }
-        if foreign_queue(poster, message) || !self.pending.none_named_by(message) {
+        if foreign_queue(poster, message) || !self.pending.no_compile_named_by(message) {
             return false;
         }
         let context = sender_context(poster, message);
@@ -6022,7 +6024,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let decoder = self.sender(poster, message);
             let prepared = decoder
                 .prepare_pipeline(message)
-                .map(|job| (self.pending.begin(job.obj_id), job));
+                .map(|job| (self.pending.begin(job.obj_id, job.key()), job));
             // One the bundle posted unanswered stands refused: its draws are dropped, and the
             // command buffers that name it run the rest and fail with Metal's invalid-resource
             // error (`decode::refused`). Under the reset gate, as every store is.
@@ -6235,8 +6237,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             ..
         } = creating;
         let live = || self.pending.live(ticket);
-        if live() {
-            compiled.finish(seqno);
+        if live() && compiled.finish(seqno) {
+            compiled.hold(|key| self.pending.made(key));
         }
         // Stored where no destroy, close or reset cancelled it and its ticket is its id's newest,
         // under the lock of its table, which its destroy removes from after cancelling it; a reset

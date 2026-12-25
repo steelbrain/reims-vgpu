@@ -6795,6 +6795,11 @@ impl<P: Platform> PipelineJob<P> {
         &self.what
     }
 
+    /// The create's key, where it has one.
+    pub(crate) fn key(&self) -> Option<&PipelineKey> {
+        self.key.as_ref()
+    }
+
     /// Another job of the same compute pipeline create, its handles taken again, to make it once
     /// more after its stage's fill (`GraphicsControl::compile`); `None` for a render or mesh
     /// create, whose make no stage's fill holds.
@@ -7188,15 +7193,15 @@ impl<P: Platform> CompiledPipeline<P> {
     /// failure ([`FINISH_FAILED`]): counted, the first of the process logged at warn, it changes
     /// nothing the create answers, and the pipeline is stored as made, its draws and dispatches
     /// making what the finish left again at their encode and, where that make fails too, failing
-    /// as an encode the platform refuses.
-    pub(crate) fn finish(&self, seqno: u64) {
+    /// as an encode the platform refuses. Whether it succeeded, or had nothing to finish.
+    pub(crate) fn finish(&self, seqno: u64) -> bool {
         let finished = match &self.handle {
             Some(ObjHandle::RenderPipeline(pipeline)) => refusing(|| Ok(pipeline.finish())),
             Some(ObjHandle::ComputePipeline(pipeline)) => refusing(|| Ok(pipeline.finish())),
-            _ => return,
+            _ => return true,
         };
         let Err(error) = finished.unwrap_or_else(|raise| Err(raise.to_string())) else {
-            return;
+            return true;
         };
         reims_vgpu_vulkan::counted_warn!(
             FINISH_FAILED,
@@ -7205,6 +7210,15 @@ impl<P: Platform> CompiledPipeline<P> {
              encode",
             self.obj_id
         );
+        false
+    }
+
+    /// Has a made render pipeline whose create has a key hold what `token` answers for the key,
+    /// as long as it lives ([`RenderPipeline::hold`]); any other holds nothing.
+    pub(crate) fn hold(&self, token: impl FnOnce(PipelineKey) -> Arc<()>) {
+        if let (Some(ObjHandle::RenderPipeline(pipeline)), Some(key)) = (&self.handle, self.key) {
+            pipeline.hold(token(key));
+        }
     }
 }
 

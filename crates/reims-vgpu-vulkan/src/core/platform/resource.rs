@@ -9,6 +9,9 @@
 //! raises at. A handle argument core can pass as nil is `Option<&P::X>`; one it never passes as nil
 //! is `&P::X`.
 
+use std::any::Any;
+use std::sync::Arc;
+
 use super::host_range::HostRange;
 use super::made_again::ImportCapture;
 use super::texture_contents::{Contents, ContentsInfo};
@@ -658,6 +661,10 @@ pub trait RenderPipeline: Handle {
     /// of the state then makes what is left again at its encode, failing as an encode the
     /// platform refuses fails. A second call does nothing.
     fn finish(&self) -> Result<(), String>;
+    /// No Metal counterpart: the state holds `held` for its own life, which a command buffer that
+    /// sets it lengthens to its completion, and drops it as it goes. The first call's is held, and
+    /// a later one's is not.
+    fn hold(&self, held: Arc<dyn Any + Send + Sync>);
 }
 
 /// One function-constant value, keyed by its index (`setConstantValue:type:atIndex:`).

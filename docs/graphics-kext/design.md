@@ -6222,7 +6222,11 @@ answered before the driver's compile, where a Mac's returns after it. Answered a
 buffer's process would hand the surface over, its drawable's present among the ways ("Present
 hold"), and WindowServer's next frames, which wait on the GPU for the surface's writer, would
 keep every app off the display until the compile ended. The buffers of the process that draws the
-display are left out: its frame waits for them either way.
+display are left out: its frame waits for them either way. So is a render pipeline that no compile
+is run for, one whose create equals that of a pipeline made and still living ("Known pipeline
+creates"): its buffer is answered at its take, and its walk waits for the pipeline's store
+(`a_surface_s_buffer_naming_an_equal_of_a_living_pipeline_is_answered_as_it_is_taken`). Apple's
+OpenGL renderer creates its copies' state anew for every copy between textures.
 
 A guest whose bundle sends no such op never sees the event,
 and a bundle sends it only where the bit is set, which it reads in the device info's

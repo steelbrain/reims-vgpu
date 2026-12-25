@@ -21,6 +21,7 @@ use crate::refused::kind;
 
 mod create_waits;
 mod displays;
+mod equal_creates;
 mod frames;
 mod full_ring;
 mod prepass;
