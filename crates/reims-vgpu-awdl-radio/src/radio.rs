@@ -16,6 +16,7 @@ use crate::near::Near;
 use crate::pace::{Frame, Pace};
 use crate::packet::Packets;
 use crate::radiotap::{self, Got};
+use crate::session;
 use crate::stamp::Stamp;
 
 /// The most nodes the card knows for the guest at once, the most a guest's end keeps.
@@ -37,6 +38,10 @@ const ASKS: u64 = 200_000;
 /// do something, and a guest could name another with each frame.
 const NEW: u64 = 50_000;
 const NEW_AT_ONCE: u64 = 16;
+/// How often a node that asks for block acknowledgement is answered, in microseconds, and how many
+/// times at once: a Mac may ask for each of its eight priorities, and anyone near can ask.
+const DECLINES: u64 = 50_000;
+const DECLINES_AT_ONCE: u64 = 16;
 /// How long the card may say nothing of any frame on a channel above this frequency, in
 /// microseconds, before it is asked by one of the service's own whether frames go out there. The
 /// rules may let it send nothing any more, and the kernel then drops each without a word. A frame
@@ -168,6 +173,9 @@ pub struct Radio {
     pub address: Address,
     known: Vec<Known>,
     new: Often,
+    /// Its answers to nodes that ask for block acknowledgement, and how often they did.
+    pub declines: Often,
+    pub sessions: session::Counts,
     /// The addresses that are no node's of the link's: the host's own, and those of the access
     /// points in reach, the one it is connected to among them.
     others: Vec<Address>,
@@ -229,6 +237,8 @@ impl Radio {
             address,
             known: Vec::new(),
             new: Often::new(NEW, NEW_AT_ONCE),
+            declines: Often::new(DECLINES, DECLINES_AT_ONCE),
+            sessions: session::Counts::default(),
             others: Vec::new(),
             near: Near::default(),
             flights: Flights::default(),

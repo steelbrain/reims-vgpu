@@ -73,6 +73,7 @@ pub mod radio;
 pub mod radiotap;
 #[cfg(target_os = "linux")]
 pub mod serve;
+pub mod session;
 pub mod stamp;
 #[cfg(target_os = "linux")]
 pub mod trial;

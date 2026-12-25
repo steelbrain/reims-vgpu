@@ -226,6 +226,8 @@ left out: {n} refused, {n} past the share, {n} not sent, {n} to nodes the card w
 sent: {n} frames for one node, {n} acknowledged, {n} sent again, {n} Mbit/s and {n} us each
 data heard for the VM: {n} frames, {n} sent again, {n} by {rate}
 data heard for the VM: {n} frames, {n} sent again
+a node asks for block acknowledgement, which the direct link has none of
+block acknowledgement was asked for {n} times, {n} of them by another network's address, {n} declined
 the host's Wi-Fi is not watched: {error}
 an interface of an earlier run was still there
 a VM's process sent what is no message

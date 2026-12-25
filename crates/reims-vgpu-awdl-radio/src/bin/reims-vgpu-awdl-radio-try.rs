@@ -51,14 +51,14 @@ mod reach {
     use std::io::ErrorKind;
     use std::net::{Ipv4Addr, UdpSocket};
     use std::process::Command;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use reims_vgpu_awdl::Address;
-    use reims_vgpu_awdl::frame::write_data;
+    use reims_vgpu_awdl::frame::{NETWORK, write_data};
     use reims_vgpu_awdl::service::{Order, Report};
     use reims_vgpu_awdl_radio::kernel::{Wifi, names};
-    use reims_vgpu_awdl_radio::packet::Packets;
-    use reims_vgpu_awdl_radio::radiotap;
+    use reims_vgpu_awdl_radio::packet::{LONGEST, Packets};
+    use reims_vgpu_awdl_radio::{radiotap, session};
 
     use crate::unix::{Guest, NOBODY, ONE, Said, TWO, all};
 
@@ -84,6 +84,30 @@ mod reach {
         frame.extend([0, 0, 0xaa, 0xaa, 3, 0, 0, 0, 8, 0]);
         frame.extend(ip);
         frame
+    }
+
+    /// Asks the guest for block acknowledgement by a frame with `network` as its third address, and
+    /// says how long it took until that was declined.
+    fn asks(packets: &Packets, network: Address) -> Option<Duration> {
+        let mut frame = vec![session::ACTION, 0, 0, 0];
+        for a in [ONE, TWO, network] {
+            frame.extend(a.0);
+        }
+        frame.extend([0, 0, session::CATEGORY, 0, 9, 0x16, 0x10, 0, 0, 0, 0]);
+        packets.send(&radiotap::for_one(&frame)).unwrap();
+        let start = Instant::now();
+        let mut buffer = [0; LONGEST];
+        while start.elapsed() < Duration::from_secs(1) {
+            while let Some(got) = packets.next(&mut buffer) {
+                let frame = radiotap::read(got).unwrap().frame;
+                let answer = [session::CATEGORY, 1, 9, 37, 0];
+                if frame[4..16] == [TWO.0, ONE.0].concat() && frame[24..].starts_with(&answer) {
+                    return Some(start.elapsed());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
     }
 
     pub fn run(socket: &str, card: u32, other: u32, address: Ipv4Addr) -> u32 {
@@ -114,6 +138,13 @@ mod reach {
         let listener = wifi.listener(other, TWO).unwrap();
         let packets = Packets::new().unwrap();
         packets.bind(listener).unwrap();
+        for network in [NETWORK, TWO] {
+            let declined = asks(&packets, network);
+            said.is(
+                declined.is_some_and(|after| after < Duration::from_millis(100)),
+                &format!("block acknowledgement is declined, after {declined:?}"),
+            );
+        }
         let host = UdpSocket::bind("0.0.0.0:0").unwrap();
         host.set_read_timeout(Some(Duration::from_millis(500)))
             .unwrap();

@@ -9,6 +9,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use reims_vgpu_awdl::frame::NETWORK;
 
+use crate::session;
+
 /// Every protocol, as it is on the wire.
 const ALL: u16 = 3_u16.to_be();
 /// The room for frames that wait to be read: a tenth of a second of the fastest the link gets.
@@ -31,8 +33,9 @@ fn checked(result: libc::c_int) -> io::Result<()> {
 }
 
 /// The filter: past the radiotap header, whose length is its third and fourth byte, the frame's
-/// third address is the link's network.
-fn filter() -> [libc::sock_filter; 12] {
+/// third address is the link's network, or it is one by which nodes agree on block acknowledgement
+/// ([`crate::session`]), whose third address may be another.
+fn filter() -> [libc::sock_filter; 17] {
     let op = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).unwrap_or(0),
         jt: 0,
@@ -57,6 +60,11 @@ fn filter() -> [libc::sock_filter; 12] {
         unless(u32::from_be_bytes([a, b, c, d]), 3),
         op(libc::BPF_LD | libc::BPF_H | libc::BPF_IND, 20),
         unless(u16::from_be_bytes([e, f]).into(), 1),
+        op(libc::BPF_RET | libc::BPF_K, 1 << 18),
+        op(libc::BPF_LD | libc::BPF_B | libc::BPF_IND, 0),
+        unless(session::ACTION.into(), 3),
+        op(libc::BPF_LD | libc::BPF_B | libc::BPF_IND, 24),
+        unless(session::CATEGORY.into(), 1),
         op(libc::BPF_RET | libc::BPF_K, 1 << 18),
         op(libc::BPF_RET | libc::BPF_K, 0),
     ]
@@ -218,6 +226,7 @@ mod tests {
             let loaded = match u32::from(i.code) {
                 0x30 => load(i.k, 1),
                 0x40 => load(x + i.k, 4),
+                0x50 => load(x + i.k, 1),
                 0x48 => load(x + i.k, 2),
                 0x64 => Some(a << i.k),
                 0x4c => Some(a | x),
@@ -240,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn the_filter_passes_the_link_s_network_alone() {
+    fn the_filter_passes_the_link_s_network_and_what_nodes_agree_on_alone() {
         for header in [8, 12, 300_usize] {
             let mut packet = vec![0_u8; header];
             packet[2..4].copy_from_slice(&(header as u16).to_le_bytes());
@@ -254,6 +263,16 @@ mod tests {
                 assert_eq!(run(&other), 0);
             }
             assert_eq!(run(&packet[..header + 20]), 0);
+            // An action frame of another network, by its category.
+            packet[header + 16..header + 22].fill(2);
+            packet[header + 24] = session::CATEGORY;
+            assert!(run(&packet) > 4096);
+            for (at, value) in [(0, 0x80), (24, 4)] {
+                let mut other = packet.clone();
+                other[header + at] = value;
+                assert_eq!(run(&other), 0);
+            }
+            assert_eq!(run(&packet[..header + 24]), 0);
         }
         assert_eq!(run(&[]), 0);
     }

@@ -90,6 +90,7 @@ try node "/run/awdl/$N0" one 40 > one.txt 2>&1 & T=$!; sleep 2; try node "/run/a
 is "case 1: two whole nodes, each its own program" [ $r = 0 ]; same "case 1, the nodes"
 rh "loaded after: $(lsmod | grep -cE "^($SHUTS) ") of the 3"
 /rvg/reims-vgpu-awdl-radio-try reach "/run/awdl/$N0" "$N0" "$N1" 198.51.100.2 > reach.txt 2>&1; r=$?; sed 's/^/RH   /' reach.txt; is "case 1: no node reaches the host" [ $r = 0 ]; same "case 1, the node that means harm"
+is "case 1: a session is declined, and counted" logged "block acknowledgement was asked for 2 times, 1 of them by another network's address, 2 declined"
 /rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N1" > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 1: the radio goes where a Mac is most, and comes back" [ $r = 0 ]; same "case 1, the radio that moves"
 try flood "/run/awdl/$N0" "/run/awdl/$N1" > flood.txt 2>&1; r=$?; sed 's/^/RH   /' flood.txt; is "case 1: a guest that sends all it can" [ $r = 0 ]; same "case 1, the guest that sends all it can"
 if [ -e wireless-tests ]; then

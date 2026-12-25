@@ -35,6 +35,7 @@ use crate::pace::{Frame, Turn};
 use crate::packet::{self, Packets};
 use crate::radio::{Place, Radio};
 use crate::radiotap::{self, How};
+use crate::session::{self, Asked};
 use crate::trial::{self, After};
 
 /// The most guests' processes at once. One has the radio, and the others are told so.
@@ -1292,6 +1293,11 @@ impl Service {
                 vec![Report::Sent { number, heard }]
             } else if from == Some(&radio.address.0) {
                 continue;
+            } else if session::is(got.frame) {
+                if let Some(asked) = session::asked(got.frame, radio.address) {
+                    self.decline(&asked, now);
+                }
+                continue;
             } else {
                 let frames = gate::heard(got.frame);
                 if frames.is_empty() {
@@ -1332,6 +1338,40 @@ impl Service {
                 }
             }
         }
+    }
+
+    /// Declines the session that a node `asked` for, unless the kernel answers it.
+    fn decline(&mut self, asked: &Asked, now: u64) {
+        let Some(InUse { radio, .. }) = &mut self.radio else {
+            return;
+        };
+        if radio.sessions == session::Counts::default() {
+            log::info!("a node asks for block acknowledgement, which the direct link has none of");
+        }
+        radio.sessions.add(asked);
+        let Some(answer) = &asked.answer else { return };
+        let frame = Frame {
+            number: 0,
+            one: true,
+            bytes: answer.clone(),
+        };
+        let to = frame.to();
+        let lasts = gate::airtime(answer.len());
+        if !radio.is_node(to)
+            || !radio.declines.may(now)
+            || !radio.flights.room()
+            || !radio.pace.share.take_ahead(lasts, now)
+            || radio.know(to, now).is_err()
+        {
+            return;
+        }
+        let whole = radiotap::for_one(answer);
+        if let Err(e) = self.given.packets.send(&whole) {
+            untaken(&mut self.counts, whole.len(), &e);
+            return;
+        }
+        radio.flights.add(None, frame.bytes, now);
+        radio.sessions.declined = radio.sessions.declined.saturating_add(1);
     }
 
     /// Whether the radio is still what it was, on an event of the host's Wi-Fi's and now and then.
@@ -1393,6 +1433,7 @@ impl Service {
     /// Gives the card back, and says what to ask it by.
     fn give_back(&mut self, why: &str) -> Option<(Seat, Card, Option<Interface>, u32)> {
         let used = self.radio.take()?;
+        let sessions = used.radio.sessions;
         used.radio.end();
         log::info!("the Wi-Fi card is the host's alone again: {why}");
         // Each VM's own, so its log says the whole of what it lost.
@@ -1402,6 +1443,9 @@ impl Service {
         }
         if used.came.frames > 0 {
             log::info!("data heard for the VM: {}", used.came);
+        }
+        if sessions != session::Counts::default() {
+            log::info!("block acknowledgement was asked for {sessions}");
         }
         Some((used.seat?, used.card, used.station, used.mhz))
     }
