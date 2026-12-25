@@ -191,8 +191,8 @@ send() {
   say "$name: job $id"
 }
 
-# unclaimed PLACE[,PLACE...]: the places on no machine that a queued job wants to itself, or all of
-# them where each is on one.
+# unclaimed PLACE[,PLACE...]: how many of the places are on no machine that a queued job wants to
+# itself, or all where each is on one, and then all of them, those first.
 unclaimed() {
   potluck status --json 2> /dev/null | python3 -I -c '
 import json, sys
@@ -203,24 +203,31 @@ try:
               if j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line")}
 except (ValueError, KeyError):
     wanted = set()
-print(",".join([p for p in places if p.rpartition("/")[2] not in wanted] or places))' "$1"
+places.sort(key=lambda p: p.rpartition("/")[2] in wanted)
+own = sum(p.rpartition("/")[2] not in wanted for p in places)
+print(own or len(places), ",".join(places))' "$1"
 }
 
 # job NAME PLACE[,PLACE...] DISPATCH-ARGS...: has the first of the places with room do the job, waits,
-# and returns its exit code, its log in $out/NAME.log and the place in $out/NAME.place.
+# and returns its exit code, its log in $out/NAME.log and the place in $out/NAME.place. It is sent to
+# the first place, after 10 s to the others on machines that no job waits to have to itself, and after
+# a minute to every one: a job there keeps the one that waits from starting, but the machines left to
+# this one were full for that minute.
 job() {
-  local name=$1 places at=0 n id state ids=() began=$SECONDS
-  IFS=, read -ra places <<< "$(unclaimed "$2")"
+  local name=$1 places at=0 n id state ids=() began=$SECONDS own to
+  read -r own places <<< "$(unclaimed "$2")"
+  IFS=, read -ra places <<< "$places"
   shift 2
   send "$name" "${places[0]}" "$@" || return
   ids=("$id")
   while [ ${#places[@]} -gt 1 ]; do
-    if [ ${#ids[@]} = 1 ] && [ $((SECONDS - began)) -ge 10 ]; then
-      for ((n = 1; n < ${#places[@]}; n++)); do
-        send "$name-or-$n" "${places[n]}" "$@" || id=
-        ids+=("$id")
-      done
-    fi
+    to=1
+    [ $((SECONDS - began)) -lt 10 ] || to=$own
+    [ $((SECONDS - began)) -lt 60 ] || to=${#places[@]}
+    for ((n = ${#ids[@]}; n < to; n++)); do
+      send "$name-or-$n" "${places[n]}" "$@" || id=
+      ids+=("$id")
+    done
     for n in "${!ids[@]}"; do
       [ -n "${ids[n]}" ] || continue
       state=$(potluck why "${ids[n]}" 2> /dev/null | sed -n "s/^job ${ids[n]} //p" | head -1)
