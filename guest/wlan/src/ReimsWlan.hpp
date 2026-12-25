@@ -17,6 +17,7 @@
 #pragma once
 
 #include "RwlnDevice.hpp"
+#include "RwlnOne.hpp"
 #include "abi/Release.h"
 #if RWLN_SKYWALK
 #include "abi/CoreCapture.h"
@@ -30,6 +31,25 @@
 class IO80211DynamicBufferPool;
 class ReimsWlanAwdl;
 class ReimsWlanInterface;
+class ReimsWlan;
+
+// Everything here goes by one gate, the adapter's. That macOS's family uses it for an interface of
+// the adapter's too is an assumption of ours, no rule of Apple's: the registry says whether it holds
+// ("OneGate", 1 where it does), and the guest's log where it does not. `its` is the loop the family
+// has the interface on.
+void rwlnSayGate(IOService *interface, const ReimsWlan *adapter, const IOWorkLoop *its);
+
+// What both kinds of adapter have for AWDL's interface (ReimsWlanAwdl.cpp). Of a release's own are the
+// three that call its family: startAwdl() makes one as far as it can still be thrown away, or answers
+// null, showAwdl() gives it to macOS once it is published, and hideAwdl() takes it from there again.
+#define RWLN_AWDL_OWNER                                                                            \
+	IOReturn newAwdl(const uint8_t address[6]);                                                    \
+	void endAwdl(ReimsWlanAwdl *gone);                                                             \
+	void stopAwdl(); /* as the adapter goes: waits for one that is being made or ended */          \
+	ReimsWlanAwdl *heldAwdl(); /* retained, or none */                                             \
+	ReimsWlanAwdl *startAwdl(const uint8_t address[6]);                                            \
+	void showAwdl(ReimsWlanAwdl *made);                                                            \
+	void hideAwdl(ReimsWlanAwdl *gone);
 
 #if RWLN_SKYWALK
 class ReimsWlan : public IO80211Controller {
@@ -75,7 +95,8 @@ public:
 #if RWLN_AWDL
 	// macOS asks for its AWDL interface, under an address of its own: the interface's name.
 	IOReturn makeAwdl(const uint8_t address[6], char *name, size_t size);
-	void dropAwdl();
+	// Ends AWDL's interface: `which`, where it is still that one, or whichever there is.
+	void dropAwdl(ReimsWlanAwdl *which);
 	// The buffers of the frames AWDL hears, under the gate. They are the adapter's, one pool for all
 	// the interfaces macOS makes and ends, and kept: the family gives them back late.
 	IO80211DynamicBufferPool *awdlHeard();
@@ -95,7 +116,7 @@ private:
 	bool makeInterface();
 	void dropInterface();
 #if RWLN_AWDL
-	ReimsWlanAwdl *heldAwdl();
+	RWLN_AWDL_OWNER
 #endif
 
 	RwlnDevice device;
@@ -112,8 +133,7 @@ private:
 #endif
 	ReimsWlanInterface *interface;
 #if RWLN_AWDL
-	ReimsWlanAwdl *awdl;
-	bool awdlGoes; // its rings are being freed
+	RwlnOne<ReimsWlanAwdl> direct;
 	IO80211DynamicBufferPool *heardPool;
 #endif
 
@@ -208,7 +228,8 @@ public:
 	IOReturn enableVirtualInterface(IO80211VirtualInterface *which) override;
 	IOReturn disableVirtualInterface(IO80211VirtualInterface *which) override;
 
-	void dropAwdl();
+	// Ends AWDL's interface: `which`, where it is still that one, or whichever there is.
+	void dropAwdl(ReimsWlanAwdl *which);
 	void interrupted(); // the device interrupted, for either of its sides
 	uint32_t awdlChannels() const { return device.awdlChannels(); }
 	RwlnAbilities awdlAbilities() const { return device.awdlAbilities(); }
@@ -219,9 +240,8 @@ private:
 #if RWLN_AWDL
 	// macOS asks for its AWDL interface, under an address of its own: the interface's name.
 	IOReturn makeAwdl(const uint8_t address[6], char *name, size_t size);
-	ReimsWlanAwdl *heldAwdl();
-	ReimsWlanAwdl *awdl;
-	bool awdlGoes; // its rings are being freed
+	RWLN_AWDL_OWNER
+	RwlnOne<ReimsWlanAwdl> direct;
 #endif
 	IOReturn take(int number, bool set, void *data); // the request, in a block of kRwlnBlockMax
 	void refuse(int number, bool set);               // counts one the adapter does not take

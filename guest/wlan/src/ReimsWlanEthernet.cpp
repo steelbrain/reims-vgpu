@@ -144,7 +144,7 @@ void ReimsWlan::dropInterface()
 void ReimsWlan::stop(IOService *provider)
 {
 #if RWLN_AWDL
-	dropAwdl();
+	stopAwdl();
 #endif
 	device.stop();
 	dropInterface();
@@ -319,9 +319,9 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 				if (interface)
 					interface->setPower(want != 0);
 #if RWLN_AWDL
-				if (ReimsWlanAwdl *const direct = want != 0 ? heldAwdl() : nullptr) {
-					direct->powered();
-					direct->release();
+				if (ReimsWlanAwdl *const own = want != 0 ? heldAwdl() : nullptr) {
+					own->powered();
+					own->release();
 				}
 #endif
 			}
@@ -426,6 +426,7 @@ bool ReimsWlanInterface::publish()
 		unpublish();
 		return false;
 	}
+	rwlnSayGate(this, controller, getWorkLoop());
 	// From here on the guest has Wi-Fi, and the device's state says so to the host.
 	gated([this] {
 		published = true;

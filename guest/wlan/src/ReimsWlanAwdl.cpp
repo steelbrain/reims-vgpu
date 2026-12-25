@@ -53,7 +53,129 @@ uint64_t uptime()
 	return now;
 }
 
+// Under the adapter's gate. An adapter that never started may have none, and nobody asks it then.
+template <typename Work> void underGate(ReimsWlan *adapter, Work work)
+{
+	IOWorkLoop *const gate = adapter->getWorkLoop();
+	if (!gate) {
+		work();
+		return;
+	}
+	gate->runAction(
+	    [](OSObject *, void *context, void *, void *, void *) -> IOReturn {
+		    (*static_cast<Work *>(context))();
+		    return kIOReturnSuccess;
+	    },
+	    adapter, &work, nullptr, nullptr, nullptr);
+}
+
 } // namespace
+
+// --- The adapter's ------------------------------------------------------------------------------
+
+// Who makes and who ends the interface is settled under the gate (RwlnOne.hpp), and each does it with
+// the gate free, as the family may wait for another thread in any call here.
+
+IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
+{
+	bool makes = false;
+	underGate(this, [this, &makes] { makes = direct.begins(); });
+	if (makes)
+		if (const IOReturn result = newAwdl(address); result != kIOReturnSuccess)
+			return result;
+	ReimsWlanAwdl *held = heldAwdl();
+	const bool there = held && held->there(); // not where it is being made or ended, or was refused
+	if (there) {
+		// It may have no name yet: awdl0 is what it will get.
+		const char *const now = held->getBSDName();
+		strlcpy(name, now && *now ? now : "awdl0", size);
+	}
+	OSSafeReleaseNULL(held);
+	return there ? kIOReturnSuccess : kIOReturnError;
+}
+
+IOReturn ReimsWlan::newAwdl(const uint8_t address[6])
+{
+	static const uint8_t kNone[6] = {};
+	IOReturn result = kIOReturnSuccess;
+	ReimsWlanAwdl *made = nullptr;
+	if (!device.awdlOffered())
+		result = kIOReturnUnsupported;
+	else if ((address[0] & 1) || memcmp(address, kNone, 6) == 0)
+		result = kIOReturnBadArgument;
+	else if (!device.makeAwdl())
+		result = kIOReturnNoMemory;
+	else if (!(made = startAwdl(address)))
+		result = kIOReturnError;
+	if (!made) {
+		device.awdl.drop();
+		underGate(this, [this] { direct.gone(); });
+		return result;
+	}
+	underGate(this, [this, made] { direct.shows(made); });
+	// Once started it goes the way macOS ends it, also where the rest of it could not be made.
+	const bool there = made->publish();
+	if (there)
+		showAwdl(made);
+	else
+		device.awdl.drop();
+	bool stays = false;
+	underGate(this, [this, made, &stays] { stays = direct.made(made->over()); });
+	if (!stays)
+		endAwdl(made);
+	return there && stays ? kIOReturnSuccess : kIOReturnError;
+}
+
+void ReimsWlan::dropAwdl(ReimsWlanAwdl *which)
+{
+	ReimsWlanAwdl *gone = nullptr;
+	underGate(this, [this, which, &gone] { gone = direct.ends(which); });
+	if (gone)
+		endAwdl(gone);
+}
+
+// The adapter keeps the interface until the rings are freed, as another made meanwhile would be given
+// the rings that go.
+void ReimsWlan::endAwdl(ReimsWlanAwdl *gone)
+{
+	gone->unpublish();
+	hideAwdl(gone);
+	device.awdl.drop();
+	underGate(this, [this] { direct.gone(); });
+	gone->release();
+}
+
+void ReimsWlan::stopAwdl()
+{
+	constexpr uint32_t kWaitMs = 10000;
+	dropAwdl(nullptr);
+	bool none = false;
+	for (uint32_t ms = 0; ms < kWaitMs; ms++) {
+		underGate(this, [this, &none] { none = direct.none(); });
+		if (none)
+			return;
+		IOSleep(1);
+	}
+	IOLog("ReimsWlan: AWDL has not ended as its adapter goes\n");
+}
+
+ReimsWlanAwdl *ReimsWlan::heldAwdl()
+{
+	ReimsWlanAwdl *held = nullptr;
+	underGate(this, [this, &held] {
+		held = direct.now();
+		if (held)
+			held->retain();
+	});
+	return held;
+}
+
+// On the gate, as the station's interrupt runs there.
+void ReimsWlan::interrupted()
+{
+	if (ReimsWlanAwdl *const own = direct.now())
+		own->serviceSoon();
+}
 
 uint64_t ReimsWlanAwdl::uptimeUs()
 {
@@ -192,6 +314,7 @@ bool ReimsWlanAwdl::publish()
 		unpublish();
 		return false;
 	}
+	rwlnSayGate(this, controller, queue);
 	registerService(kIOServiceAsynchronous);
 	setRunningState(false);
 #else // macOS 13's family has registered it by now
@@ -203,6 +326,7 @@ bool ReimsWlanAwdl::publish()
 		unpublish();
 		return false;
 	}
+	rwlnSayGate(this, controller, getWorkLoop());
 #endif
 	// As with the station's (ReimsWlanInterface::publish), the network stack holds the interface by
 	// now, so it stays where the device refuses its side: one that hears nobody, until the device
@@ -266,8 +390,10 @@ void ReimsWlanAwdl::unpublish()
 
 void ReimsWlanAwdl::stop(IOService *provider)
 {
-	unpublish();
-	controller->dropAwdl(); // which may stay, and make another
+	// The adapter ends it, or whoever makes it does, who looks at over(): one thread alone. The adapter
+	// may stay, and make another.
+	__atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
+	controller->dropAwdl(this);
 	super::stop(provider);
 }
 

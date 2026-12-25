@@ -4,6 +4,7 @@
 
 #include "ReimsWlan.hpp"
 
+#include <IOKit/IOCommandGate.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPM.h>
@@ -107,6 +108,16 @@ bool stationAddress(const uint8_t address[6])
 }
 
 } // namespace
+
+void rwlnSayGate(IOService *interface, const ReimsWlan *adapter, const IOWorkLoop *its)
+{
+	const IOWorkLoop *const own = adapter->getWorkLoop();
+	const IOCommandGate *const gate = adapter->getCommandGate();
+	const bool one = its == own && gate && gate->getWorkLoop() == own;
+	interface->setProperty("OneGate", one ? 1 : 2, 32);
+	if (!one)
+		IOLog("ReimsWlan: %s is on another gate than its adapter\n", interface->getName());
+}
 
 uint64_t ReimsWlanInterface::uptimeMs()
 {
@@ -330,6 +341,7 @@ bool ReimsWlanInterface::publish()
 			what = "the network stack refused it";
 	}
 	if (!what) {
+		rwlnSayGate(this, controller, queue);
 		registerService(kIOServiceAsynchronous);
 		setRunningState(false);
 		// From here on the guest has Wi-Fi, and the device's state says so to the host. One that

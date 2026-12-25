@@ -365,54 +365,31 @@ void ReimsWlan::dropInterface()
 }
 
 #if RWLN_AWDL
-IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
+ReimsWlanAwdl *ReimsWlan::startAwdl(const uint8_t address[6])
 {
-	ReimsWlanAwdl *held = heldAwdl();
-	if (held && !held->there()) { // macOS ends it, or it could not be made
-		held->release();
-		return kIOReturnError;
+	ReimsWlanAwdl *made = ReimsWlanAwdl::withController(this, &device.awdl, address);
+	if (made && !made->begin()) {
+		made->detach(this);
+		OSSafeReleaseNULL(made);
 	}
-	if (!held) {
-		static const uint8_t kNone[6] = {};
-		if (!device.awdlOffered())
-			return kIOReturnUnsupported;
-		if ((address[0] & 1) || memcmp(address, kNone, 6) == 0)
-			return kIOReturnBadArgument;
-		if (!device.makeAwdl())
-			return kIOReturnNoMemory;
-		ReimsWlanAwdl *made = ReimsWlanAwdl::withController(this, &device.awdl, address);
-		if (!made || !made->begin()) {
-			if (made)
-				made->detach(this);
-			OSSafeReleaseNULL(made);
-			device.awdl.drop();
-			return kIOReturnError;
-		}
-		// Once started it goes the way macOS ends it, also where the rest of it could not be made.
-		awdl = made;
-		if (!made->publish()) {
-			device.awdl.drop();
-			return kIOReturnError;
-		}
-		setAwdlInterface(made);
-		// The network stack now attaches the interface and names it.
-		made->deferBSDAttach(false);
-		held = heldAwdl();
-	}
-	// It may have no name yet: awdl0 is what it will get.
-	if (!held)
-		return kIOReturnError;
-	const char *const now = held->getBSDName();
-	strlcpy(name, now && *now ? now : "awdl0", size);
-	held->release();
-	return kIOReturnSuccess;
+	return made;
 }
+
+void ReimsWlan::showAwdl(ReimsWlanAwdl *made)
+{
+	setAwdlInterface(made);
+	// The network stack now attaches the interface and names it.
+	made->deferBSDAttach(false);
+}
+
+void ReimsWlan::hideAwdl(ReimsWlanAwdl *) { setAwdlInterface(nullptr); }
 
 #if RWLN_MACOS < 15
 void ReimsWlan::tellAwdlChannel(void *channel)
 {
-	if (awdl && awdl->there())
-		awdl->reportDataPathEvents(kRwlnChannelMoved, channel, kRwlnChannelSize, true);
+	ReimsWlanAwdl *const own = direct.now();
+	if (own && own->there())
+		own->reportDataPathEvents(kRwlnChannelMoved, channel, kRwlnChannelSize, true);
 }
 
 IOReturn ReimsWlan::setVirtualHardwareAddress(IO80211VirtualInterface *of, ether_addr *address)
@@ -424,46 +401,6 @@ IOReturn ReimsWlan::setVirtualHardwareAddress(IO80211VirtualInterface *of, ether
 	return result;
 }
 #endif
-
-// The interface, retained, or none.
-ReimsWlanAwdl *ReimsWlan::heldAwdl()
-{
-	ReimsWlanAwdl *held = nullptr;
-	workQueue->runAction(
-	    [](OSObject *owner, void *to, void *, void *, void *) -> IOReturn {
-		    auto *self = static_cast<ReimsWlan *>(owner);
-		    if (self->awdl)
-			    self->awdl->retain();
-		    *static_cast<ReimsWlanAwdl **>(to) = self->awdl;
-		    return kIOReturnSuccess;
-	    },
-	    this, &held, nullptr, nullptr, nullptr);
-	return held;
-}
-
-// The adapter's, as it goes, and the interface's own, where macOS ends that alone. The adapter keeps
-// the interface until the rings are freed, as makeAwdl makes no other meanwhile: it would be given
-// the rings that go. The interrupt's handler looks at it under the gate.
-void ReimsWlan::dropAwdl()
-{
-	if (!awdl || __atomic_exchange_n(&awdlGoes, true, __ATOMIC_ACQ_REL))
-		return;
-	ReimsWlanAwdl *const gone = awdl;
-	if (gone) {
-		gone->unpublish();
-		setAwdlInterface(nullptr);
-		device.awdl.drop();
-		workQueue->runAction(
-		    [](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
-			    static_cast<ReimsWlan *>(owner)->awdl = nullptr;
-			    return kIOReturnSuccess;
-		    },
-		    this, nullptr, nullptr, nullptr, nullptr);
-	}
-	__atomic_store_n(&awdlGoes, false, __ATOMIC_RELEASE);
-	if (gone)
-		gone->release();
-}
 
 IO80211DynamicBufferPool *ReimsWlan::awdlHeard()
 {
@@ -477,17 +414,12 @@ IO80211DynamicBufferPool *ReimsWlan::awdlHeard()
 	return heardPool;
 }
 
-void ReimsWlan::interrupted()
-{
-	if (awdl)
-		awdl->serviceSoon();
-}
 #endif
 
 void ReimsWlan::stop(IOService *provider)
 {
 #if RWLN_AWDL
-	dropAwdl();
+	stopAwdl();
 #endif
 	device.stop();
 	dropInterface();
@@ -497,7 +429,8 @@ void ReimsWlan::stop(IOService *provider)
 void ReimsWlan::free()
 {
 #if RWLN_AWDL
-	dropAwdl();
+	if (direct.now())
+		dropAwdl(nullptr);
 #endif
 	dropInterface();
 #if RWLN_MACOS >= 15

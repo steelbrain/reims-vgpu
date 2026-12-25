@@ -31,99 +31,32 @@ IO80211VirtualInterface *ReimsWlan::createVirtualInterface(ether_addr *address, 
 	return address ? ReimsWlanAwdl::withController(this, &device.awdl, address->octet) : nullptr;
 }
 
-IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
+ReimsWlanAwdl *ReimsWlan::startAwdl(const uint8_t address[6])
 {
-	ReimsWlanAwdl *held = heldAwdl();
-	if (held && !held->there()) { // macOS ends it, or it could not be made
-		held->release();
-		return kIOReturnError;
-	}
-	if (!held) {
-		static const uint8_t kNone[6] = {};
-		if (!device.awdlOffered())
-			return kIOReturnUnsupported;
-		if ((address[0] & 1) || memcmp(address, kNone, 6) == 0)
-			return kIOReturnBadArgument;
-		if (!device.makeAwdl())
-			return kIOReturnNoMemory;
-		ether_addr own;
-		memcpy(&own, address, 6);
-		// The family has createVirtualInterface() make it, attaches it and makes its network
-		// interface.
-		IO80211VirtualInterface *made = nullptr;
-		if (!attachVirtualInterface(&made, &own, ReimsWlanAwdl::kInterfaceRole, false) || !made) {
-			device.awdl.drop();
-			return kIOReturnError;
-		}
-		// Once attached it goes the way macOS ends it, also where the rest of it could not be made.
-		awdl = static_cast<ReimsWlanAwdl *>(made);
-		if (!awdl->publish()) {
-			device.awdl.drop();
-			return kIOReturnError;
-		}
-		made->registerService();
-		held = heldAwdl();
-	}
-	if (!held)
-		return kIOReturnError;
-	const char *const now = held->getBSDName();
-	strlcpy(name, now && *now ? now : "awdl0", size);
-	held->release();
-	return kIOReturnSuccess;
+	ether_addr own;
+	memcpy(&own, address, 6);
+	// The family has createVirtualInterface() make it, attaches it and makes its network interface.
+	IO80211VirtualInterface *made = nullptr;
+	return attachVirtualInterface(&made, &own, ReimsWlanAwdl::kInterfaceRole, false)
+	           ? static_cast<ReimsWlanAwdl *>(made)
+	           : nullptr;
 }
 
-// The interface, retained, or none.
-ReimsWlanAwdl *ReimsWlan::heldAwdl()
-{
-	ReimsWlanAwdl *held = nullptr;
-	loop->runAction(
-	    [](OSObject *owner, void *to, void *, void *, void *) -> IOReturn {
-		    auto *self = static_cast<ReimsWlan *>(owner);
-		    if (self->awdl)
-			    self->awdl->retain();
-		    *static_cast<ReimsWlanAwdl **>(to) = self->awdl;
-		    return kIOReturnSuccess;
-	    },
-	    this, &held, nullptr, nullptr, nullptr);
-	return held;
-}
+void ReimsWlan::showAwdl(ReimsWlanAwdl *made) { made->registerService(); }
 
-// The adapter's, as it goes, and the interface's own, where macOS ends that alone: as on the later
-// releases, the adapter keeps the interface until the rings are freed.
-void ReimsWlan::dropAwdl()
+void ReimsWlan::hideAwdl(ReimsWlanAwdl *gone)
 {
-	if (!awdl || __atomic_exchange_n(&awdlGoes, true, __ATOMIC_ACQ_REL))
-		return;
-	ReimsWlanAwdl *const gone = awdl;
-	if (gone) {
-		gone->unpublish();
-		if (!gone->isInactive())
-			detachVirtualInterface(gone, false);
-		device.awdl.drop();
-		loop->runAction(
-		    [](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
-			    static_cast<ReimsWlan *>(owner)->awdl = nullptr;
-			    return kIOReturnSuccess;
-		    },
-		    this, nullptr, nullptr, nullptr, nullptr);
-	}
-	__atomic_store_n(&awdlGoes, false, __ATOMIC_RELEASE);
-	if (gone)
-		gone->release();
-}
-
-void ReimsWlan::interrupted()
-{
-	if (awdl)
-		awdl->serviceSoon();
+	if (!gone->isInactive())
+		detachVirtualInterface(gone, false);
 }
 
 // On the family's gate, which is the adapter's work loop's.
 IOReturn ReimsWlan::requestPacketTx(void *which, uint32_t count)
 {
-	if (!awdl || which != static_cast<IO80211VirtualInterface *>(awdl))
+	ReimsWlanAwdl *const own = direct.now();
+	if (!own || which != static_cast<IO80211VirtualInterface *>(own))
 		return IO80211Controller::requestPacketTx(which, count);
-	awdl->send();
+	own->send();
 	return kIOReturnSuccess;
 }
 

@@ -58,6 +58,7 @@ public:
 	// False: macOS has no awdl0, and the interface stays, out of use, until the adapter goes.
 	bool publish();
 	bool there() const { return published; }
+	bool over() const { return __atomic_load_n(&stopping, __ATOMIC_ACQUIRE); } // macOS ends it
 	// The reverse, from wherever it got to. The queue and the timers stay until it is freed, as a
 	// request of macOS's may still be under way.
 	void unpublish();
@@ -209,6 +210,7 @@ private:
 
 	bool published, enabled;
 	bool ended; // unpublished
+	bool stopping;
 	uint32_t refusals; // of the device's side in a row
 	uint32_t failures; // in all, of one that ran
 	uint32_t busies;   // how often in a row the host could not have AWDL on
