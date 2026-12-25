@@ -5700,6 +5700,99 @@ mod tests {
         assert_eq!(counted(unbuilt), before + 2, "503 twice, 542 never");
     }
 
+    /// A kernel's write at a slot of a two-plane texture, over plane 0 of a 4 x 2 surface a Shared
+    /// buffer stands for, on the GPU the test holds: of a 4:2:0 one, `RGB8_420_2P` and
+    /// `YCBCR8_420_2P`, it changes no byte of either plane and its command buffer completes, as
+    /// Metal's; of a 4:4:4 one, `RGB8_444_2P`, whose planes Metal writes, it is rt's gap, counted,
+    /// and writes nothing.
+    #[test]
+    fn a_kernel_s_write_of_a_4_2_0_two_plane_texture_leaves_its_planes_on_vulkan() {
+        use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::{CommandBufferStatus, MtlSize};
+        const TEXWRITE: &[u8] =
+            include_bytes!("../../../../tests/shaders/compute_texwrite.metallib");
+        const LENGTH: u64 = 4096;
+        // `MTLTextureUsageShaderRead` and `MTLTextureUsageShaderWrite`.
+        const USAGE: u64 = 0x3;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(TEXWRITE);
+        let library = library.expect("a metallib").expect("a library");
+        let function = library.new_function("tex_write");
+        let function = function.expect("a function of the table");
+        let state = device.new_compute_pipeline_state_for_function(Some(&function));
+        let state = state.expect("a compute state").expect("a compute state");
+        let gap = RtRefusal::Gap.code();
+        for (pf, os_type, refused) in [(540, b"420f", 0), (500, b"420v", 0), (542, b"444f", 1)] {
+            let buffer = device.new_buffer_of_length(LENGTH, 0);
+            let buffer = buffer.expect("a Shared buffer");
+            // SAFETY: a Shared buffer's contents are mapped, LENGTH bytes long.
+            unsafe {
+                let at = buffer.contents().as_ptr::<u8>();
+                at.write_bytes(0x5a, LENGTH.to_usize());
+            }
+            let desc = platform.texture_descriptor(&TextureDesc {
+                pixel_format: pf,
+                width: 4,
+                height: 2,
+                usage: USAGE,
+                ..TextureDesc::default()
+            });
+            let at = SurfacePlane {
+                plane: 0,
+                offset: 0,
+                bytes_per_row: 256,
+                planar: true,
+                facts: Some(SurfaceFacts {
+                    pixel_format: u32::from_be_bytes(*os_type),
+                    plane_count: 2,
+                    width: 4,
+                    height: 2,
+                    chroma_offset: 512,
+                    chroma_bytes_per_row: 256,
+                    ycbcr_matrix: None,
+                }),
+            };
+            let Some(texture) = buffer.new_texture_over_surface_plane(&desc, at) else {
+                eprintln!("SKIPPED {pf}: the device holds no second-plane array");
+                continue;
+            };
+            let before = counted(gap);
+            let cb = queue.command_buffer().expect("a command buffer");
+            let encoder = cb.compute_encoder().expect("a compute encoder");
+            for cmd in [
+                ComputeCmd::SetComputePipelineState {
+                    state: Some(&state),
+                },
+                ComputeCmd::SetTextures {
+                    textures: &[Some(&texture)],
+                    range: NsRange::new(0, 1),
+                },
+                ComputeCmd::DispatchThreads {
+                    threads_per_grid: MtlSize::new(4, 2, 1),
+                    threads_per_threadgroup: MtlSize::new(4, 2, 1),
+                },
+                ComputeCmd::EndEncoding,
+            ] {
+                encoder.encode(cmd).go_on();
+            }
+            assert_eq!(cb.commit(), Ok(()));
+            cb.wait_until_completed();
+            assert_eq!(counted(gap) - before, refused, "{pf}: its refusals");
+            if refused == 0 {
+                assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{pf}");
+            }
+            assert_eq!(
+                read(buffer.contents(), LENGTH.to_usize()),
+                vec![0x5a; LENGTH.to_usize()],
+                "{pf}: its planes"
+            );
+        }
+    }
+
     /// On Linux, on the GPU the test holds: the no-copy buffer of a make a guest holds addresses
     /// in, over a page, over a view of pages in more runs than one dma-buf takes, and over pages
     /// with no file behind them, which go to a copy, says what takes its memory again. The GPU's

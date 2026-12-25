@@ -27,10 +27,9 @@
 //!   stencil made without `RenderTarget` usage, one out of either made without `ShaderRead` usage,
 //!   and one out of a colour the device has no element left to read through (`Gap::TextureBytes`),
 //!   each counted (`rt-refused-gap`).
-//! - **`synchronizeTexture:slice:level:`** synchronizes the whole texture, rt's one form: the
-//!   other slices' and levels' bytes the host reads take the GPU's too, which for a Managed
-//!   texture whose host writes reached the GPU (`replaceRegion`, `didModifyRange`) are the
-//!   bytes they hold.
+//! - **`synchronizeTexture:slice:level:`** is rt's, of one slice of one level. A texture over a
+//!   Managed buffer has one of each, so its bytes the host reads take the GPU's whole. One of a
+//!   slice or a level the texture lacks records nothing, counted (`rt-refused-ours`).
 //! - **Indirect command buffers** (`super::icb`): a reset of a range of commands
 //!   (`resetCommandsInBuffer:withRange:`) is rt's, each command then drawing nothing, and so is a
 //!   copy of a range from one buffer to another
@@ -899,8 +898,12 @@ fn encode(
                 e.synchronize_resource(rt::Resource::IndirectCommandBuffer(icb.rt()))?;
             }
         },
-        BlitCmd::SynchronizeTexture { texture, .. } => {
-            e.synchronize_resource(rt::Resource::Texture(texture.rt()))?;
+        BlitCmd::SynchronizeTexture {
+            texture,
+            slice,
+            level,
+        } => {
+            e.synchronize_texture(texture.rt(), narrow(slice)?, narrow(level)?)?;
         }
         BlitCmd::UpdateFence { fence } => e.update_fence(fence)?,
         BlitCmd::WaitForFence { fence } => e.wait_for_fence(fence)?,
@@ -1877,6 +1880,19 @@ mod tests {
         assert_eq!(blit(&queue, cmds), done);
         assert_eq!(read(&managed, 64), [0x77; 64]);
         assert_eq!(counted(metal), before);
+
+        // A slice and a level the texture lacks, rt's refusals, and a slice past rt's 32 bits,
+        // Metal's; none fails the command buffer.
+        let ours = counted(RtRefusal::Ours.code());
+        let lacking =
+            [(1, 0), (0, 1), (1 << 32, 0)].map(|(slice, level)| BlitCmd::SynchronizeTexture {
+                texture: &kept,
+                slice,
+                level,
+            });
+        assert_eq!(blit(&queue, lacking.into()), done);
+        assert_eq!(counted(RtRefusal::Ours.code()), ours + 2);
+        assert_eq!(counted(metal), before + 1);
 
         // What encodes nothing: the bytes stay as they were.
         let before = [counted(metal), counted(unbuilt)];

@@ -246,6 +246,8 @@ counts! {
     "rt-resolves" resolves;
     "rt-resolve-copies" resolve_copies, degrades;
     "rt-resolve-copy-bytes" resolve_copy_bytes;
+    "rt-aside-copies" aside_copies, degrades;
+    "rt-aside-copy-bytes" aside_copy_bytes;
     "rt-plane-copies-in" plane_copies_in, degrades;
     "rt-plane-copy-in-bytes" plane_copy_in_bytes;
     "rt-plane-copies-out" plane_copies_out, degrades;
