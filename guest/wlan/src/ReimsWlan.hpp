@@ -87,6 +87,7 @@ public:
 #endif
 
 private:
+	void shareGate();
 	bool makeLogger();
 	bool makeFaultReporter();
 	bool makeInterface();
@@ -96,7 +97,9 @@ private:
 #endif
 
 	RwlnDevice device;
+	IOWorkLoop *startLoop; // the PCI slot's, or one of the adapter's own
 	IO80211WorkQueue *workQueue;
+	bool gateShared; // IO80211Controller's start returned: from then on the work loop is the queue
 	CCPipe *logPipe;
 	CCStream *logStream;
 	CCPipe *faultPipe;

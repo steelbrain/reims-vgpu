@@ -8,6 +8,7 @@
 #include "RwlnPayloads.hpp"
 #include "RwlnTypes.hpp"
 
+#include <IOKit/IOCommandGate.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/network/IONetworkMedium.h>
 #include <libkern/version.h>
@@ -216,8 +217,13 @@ bool ReimsWlan::start(IOService *provider)
 		device.close();
 		return false;
 	}
+	startLoop = provider->getWorkLoop();
+	if (!startLoop)
+		startLoop = IOWorkLoop::workLoop();
+	else
+		startLoop->retain();
 	// Without a log and a fault reporter the kernel panics as the adapter starts.
-	if (!createWorkQueue() || !makeLogger() || !makeFaultReporter()) {
+	if (!startLoop || !createWorkQueue() || !makeLogger() || !makeFaultReporter()) {
 		IOLog("ReimsWlan: not started: no work queue, log or fault reporter\n");
 		device.close();
 		return false;
@@ -227,6 +233,7 @@ bool ReimsWlan::start(IOService *provider)
 		device.close();
 		return false;
 	}
+	shareGate();
 
 	// One medium, Wi-Fi's automatic one: the network stack fails its media requests without any.
 	OSDictionary *media = OSDictionary::withCapacity(1);
@@ -495,6 +502,7 @@ void ReimsWlan::free()
 	drop(logStream);
 	drop(logPipe);
 	OSSafeReleaseNULL(workQueue);
+	OSSafeReleaseNULL(startLoop);
 	device.close();
 	super::free();
 }
@@ -508,12 +516,29 @@ bool ReimsWlan::createWorkQueue()
 
 IO80211WorkQueue *ReimsWlan::getWorkQueue() const { return workQueue; }
 
-// From the start on. The network controller makes its command gate on what this answers as it starts,
-// and macOS's Wi-Fi family goes through that gate with the queue's gate held, and waits there with
-// the queue's let go. On a loop of its own the command gate stayed closed meanwhile: a request that
-// then took the queue waited for the command gate, what the first one waited for needed the queue,
-// and Wi-Fi hung until the next boot.
-IOWorkLoop *ReimsWlan::getWorkLoop() const { return workQueue; }
+// The queue, but as the network controller starts: it asks the loop for its thread then, and panics
+// on the queue, which has none.
+IOWorkLoop *ReimsWlan::getWorkLoop() const { return gateShared ? workQueue : startLoop; }
+
+// The network controller has made its command gate on the loop it started with, and keeps it there.
+// macOS's Wi-Fi family goes through that gate with the queue's gate held, and waits there with the
+// queue's let go. On a loop of its own the command gate stayed closed meanwhile: a request that then
+// took the queue waited for the command gate, what the first one waited for needed the queue, and
+// Wi-Fi hung until the next boot. So the command gate moves to the queue, before macOS has an
+// interface to ask anything of.
+void ReimsWlan::shareGate()
+{
+	gateShared = true;
+	IOCommandGate *gate = getCommandGate();
+	IOWorkLoop *loop = gate ? gate->getWorkLoop() : nullptr;
+	if (!loop || loop == workQueue)
+		return;
+	loop->removeEventSource(gate);
+	if (workQueue->addEventSource(gate) == kIOReturnSuccess)
+		return;
+	loop->addEventSource(gate);
+	IOLog("ReimsWlan: the network controller's gate was not moved to the Wi-Fi queue\n");
+}
 
 CCLogStream *ReimsWlan::getLogger() const { return reinterpret_cast<CCLogStream *>(logStream); }
 #if RWLN_MACOS >= 15
