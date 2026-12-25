@@ -691,7 +691,8 @@ impl Form {
                         text.replace_range(cut..b, "");
                         *cursor = text[..cut].chars().count();
                     }
-                    KeyCode::Char(c) if !ctrl => {
+                    // Windows reports AltGr, which types `\` and `@` on many layouts, as both.
+                    KeyCode::Char(c) if !ctrl || k.modifiers.contains(KeyModifiers::ALT) => {
                         let b = byte(text, *cursor);
                         text.insert(b, c);
                         *cursor += 1;
@@ -1381,6 +1382,24 @@ mod tests {
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(at.x - 2, at.y)].symbol(), "末");
         assert_eq!(buffer[(at.x, at.y)].symbol(), " ");
+    }
+
+    /// Windows reports AltGr as Control and Alt held: the character it makes is typed, and
+    /// Control alone types none.
+    #[test]
+    fn a_field_takes_the_characters_of_altgr() {
+        let mut form = Form::new("t", "save", vec![Field::path("iso", "Image", "", "")]);
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for (c, held) in [
+            ('C', KeyModifiers::SHIFT),
+            (':', KeyModifiers::SHIFT),
+            ('\\', altgr),
+            ('x', KeyModifiers::CONTROL),
+            ('@', altgr),
+        ] {
+            form.handle_key(KeyEvent::new(KeyCode::Char(c), held));
+        }
+        assert_eq!(form.text("iso"), r"C:\@");
     }
 
     #[test]

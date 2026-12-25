@@ -340,9 +340,11 @@ pub fn key(k: &KeyEvent, extra: Mods) -> Key {
 }
 
 /// Whether a key press is the viewer's own disconnect, Control-]. Without the kitty keyboard
-/// protocol a terminal sends it as the byte 0x1d, which crossterm reports as Control-5.
+/// protocol a terminal sends it as the byte 0x1d, which crossterm reports as Control-5. With Alt
+/// held too it is none: so Windows reports AltGr, which types `]` on many layouts.
 pub fn is_disconnect(k: &KeyEvent, enhanced: bool) -> bool {
     k.modifiers.contains(KeyModifiers::CONTROL)
+        && !k.modifiers.contains(KeyModifiers::ALT)
         && (k.code == KeyCode::Char(']') || (!enhanced && k.code == KeyCode::Char('5')))
 }
 
@@ -491,6 +493,9 @@ mod tests {
         let ctrl = KeyModifiers::CONTROL;
         assert!(is_disconnect(&press(KeyCode::Char(']'), ctrl), true));
         assert!(is_disconnect(&press(KeyCode::Char('5'), ctrl), false));
+        // AltGr-9 on a German keyboard, as Windows reports it.
+        let altgr = ctrl | KeyModifiers::ALT;
+        assert!(!is_disconnect(&press(KeyCode::Char(']'), altgr), false));
         // With the kitty keyboard protocol Control-5 is Control-5.
         assert!(!is_disconnect(&press(KeyCode::Char('5'), ctrl), true));
         assert!(!is_disconnect(
