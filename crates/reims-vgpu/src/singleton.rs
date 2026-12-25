@@ -148,6 +148,9 @@ mod tests {
             let _ours = reims_vgpu_vulkan::core::work::enter_ours();
             let r: Result<(), _> = refusing(|| panic!("in a guest op"));
             assert_eq!(r.unwrap_err().id, DeathId::Panic);
+            // This child writes the next line itself, not through the log's thread, which may still
+            // have the refused panic's line to write.
+            reims_vgpu_vulkan::core::logging::finish();
             let _ = std::io::Write::write_all(&mut std::io::stderr(), b"the process goes on\n");
             panic!("outside every scope");
         }

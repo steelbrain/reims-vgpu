@@ -248,7 +248,8 @@ pub fn write_last(lines: &str) {
 }
 
 /// Waits until every line given so far is on stderr, [`writer::FINISH_BOUND`] at most and once a
-/// process at that: for the process's end ([`writer`]).
+/// process at that: for the process's end ([`writer`]), and for a test's child that writes on stderr
+/// itself and has its lines read in order with the library's.
 pub fn finish() {
     STDERR.finish();
 }
