@@ -999,12 +999,12 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
             let mut streams = Vec::new();
             for filled in [false, true] {
                 let filler = if filled {
-                    Ok(Filler::new(device, &video.gpu, &video.runtime))
+                    Ok(Filler::new(device, video.lease(), &video.runtime))
                 } else {
                     Err("uploaded by the test".to_owned())
                 };
                 let encoder = NvencHostEncoder::<P>::new(
-                    &video.gpu,
+                    video.lease(),
                     codec,
                     &video.encoders,
                     entry,
@@ -1174,12 +1174,12 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
         drawn: None,
     };
     let encoder = NvencHostEncoder::<P>::new(
-        &video.gpu,
+        video.lease(),
         codec,
         &video.encoders,
         entry,
         &caps,
-        Ok(Filler::new(device, &video.gpu, &video.runtime)),
+        Ok(Filler::new(device, video.lease(), &video.runtime)),
     );
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
@@ -1325,12 +1325,12 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
         drawn: None,
     };
     let encoder = NvencHostEncoder::<P>::new(
-        &video.gpu,
+        video.lease(),
         codec,
         &video.encoders,
         entry,
         &caps,
-        Ok(Filler::new(device, &video.gpu, &video.runtime)),
+        Ok(Filler::new(device, video.lease(), &video.runtime)),
     );
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
@@ -1432,7 +1432,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
     } else {
         AnnexBCodec::Hevc
     };
-    let mut decoder = AnnexBDecoder::new(&video.gpu, of_codec, &video.runtime);
+    let mut decoder = AnnexBDecoder::new(video.lease(), of_codec, &video.runtime);
     let mut sets = Vec::new();
     for (_, unit) in (nal_units(codec, &units[0].1).iter())
         .filter(|(kind, _)| parameter_set_types(codec).contains(kind))
@@ -1623,10 +1623,16 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
         #[cfg(windows)]
         drawn: None,
     };
-    let mut filler = Filler::new(device, &video.gpu, &video.runtime);
+    let mut filler = Filler::new(device, video.lease(), &video.runtime);
     filler.refuse_copies = 1;
-    let encoder =
-        NvencHostEncoder::<P>::new(&video.gpu, codec, &video.encoders, entry, &caps, Ok(filler));
+    let encoder = NvencHostEncoder::<P>::new(
+        video.lease(),
+        codec,
+        &video.encoders,
+        entry,
+        &caps,
+        Ok(filler),
+    );
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
     let sent = Box::new(Arc::clone(&encoder));
@@ -1736,9 +1742,15 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
         #[cfg(windows)]
         drawn: None,
     };
-    let filler = Filler::new(device, &video.gpu, &video.runtime);
-    let encoder =
-        NvencHostEncoder::<P>::new(&video.gpu, codec, &video.encoders, entry, &caps, Ok(filler));
+    let filler = Filler::new(device, video.lease(), &video.runtime);
+    let encoder = NvencHostEncoder::<P>::new(
+        video.lease(),
+        codec,
+        &video.encoders,
+        entry,
+        &caps,
+        Ok(filler),
+    );
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
     let sent = Box::new(Arc::clone(&encoder));

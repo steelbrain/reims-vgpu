@@ -71,8 +71,8 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_video::codec::encode::Profile;
 use reims_vgpu_video::nvidia::{
-    Bitstream, DeviceFrame, EncodeParams, EncodeProfileSupport, Gpu, NvencEncoder, PictureType,
-    RawFrame, Tuning, codes_in_place,
+    Bitstream, DeviceFrame, EncodeParams, EncodeProfileSupport, Gpu, GpuSource, NvencEncoder,
+    PictureType, RawFrame, Tuning, codes_in_place,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 
@@ -395,7 +395,8 @@ impl EncodeChecks for NvencChecks {
 
 /// A session's encoder on NVENC ([`HostEncoder`]).
 pub(super) struct NvencHostEncoder<P: Platform> {
-    gpu: Arc<Gpu>,
+    /// Where its encoders have their GPU from: the session's lease.
+    gpu: GpuSource,
     checks: NvencChecks,
     made: MadeEncoder<NvencEncoder>,
     /// Whether the next frame is made an IDR picture: the guest did not get the last one, which
@@ -412,7 +413,7 @@ impl<P: Platform> NvencHostEncoder<P> {
     /// `encode` list them, its frames written into memory NVENC reads by `filler` where it is
     /// given (or why not).
     pub(super) fn new(
-        gpu: &Arc<Gpu>,
+        gpu: impl Into<GpuSource>,
         codec: u32,
         supports: &[EncodeProfileSupport],
         entry: &RgfxVideoCodecCaps,
@@ -420,7 +421,7 @@ impl<P: Platform> NvencHostEncoder<P> {
         filler: Result<Filler<P>, String>,
     ) -> Self {
         Self {
-            gpu: Arc::clone(gpu),
+            gpu: gpu.into(),
             checks: NvencChecks {
                 codec,
                 profiles: (supports.iter())
@@ -493,13 +494,13 @@ impl<P: Platform> NvencHostEncoder<P> {
 /// An encoder of `codec` on `gpu` for `settings`, one that codes frames in place where `in_place`
 /// (module doc).
 fn made(
-    gpu: &Arc<Gpu>,
+    gpu: &GpuSource,
     codec: u32,
     in_place: bool,
     settings: &RgfxVideoEncodeSettings,
 ) -> Result<NvencEncoder, BackendError> {
     let params = params_of(codec, settings)?;
-    let gpu = Arc::clone(gpu);
+    let gpu = gpu.gpu()?;
     let mut encoder = if settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0 {
         NvencEncoder::new_interactive(gpu, &params)?
     } else if in_place {

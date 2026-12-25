@@ -44,7 +44,7 @@
 use std::sync::Arc;
 
 use reims_vgpu_video::core::runtime::Runtime;
-use reims_vgpu_video::nvidia::{Gpu, ImportedBuffer};
+use reims_vgpu_video::nvidia::{GpuSource, ImportedBuffer};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
@@ -105,7 +105,8 @@ struct Input<P: Platform> {
 /// An encode session's fills of its frames into memory NVENC reads (module doc).
 pub(in super::super) struct Filler<P: Platform> {
     device: P::Device,
-    gpu: Arc<Gpu>,
+    /// Where its memory's importer is had from: the session's lease.
+    gpu: GpuSource,
     queue: Option<P::CommandQueue>,
     input: Option<Input<P>>,
     /// Why no input is made, once a make was refused: the session's later frames are declined
@@ -128,12 +129,12 @@ impl<P: Platform> Filler<P> {
     /// on `runtime`'s clock.
     pub(in super::super) fn new(
         device: &P::Device,
-        gpu: &Arc<Gpu>,
+        gpu: impl Into<GpuSource>,
         runtime: &Arc<dyn Runtime>,
     ) -> Self {
         Self {
             device: device.clone_ref(),
-            gpu: Arc::clone(gpu),
+            gpu: gpu.into(),
             queue: None,
             input: None,
             refused: None,
@@ -278,7 +279,8 @@ impl<P: Platform> Filler<P> {
             .ok_or_else(|| format!("an input of {rows} rows at {pitch}"))?;
         let buffer = exportable::<P>(&self.device, length, None, SurfaceHandle::Opaque)?;
         let exported = buffer.export_memory()?;
-        let import = super::super::import_exported(exported, &self.gpu)?;
+        let gpu = self.gpu.gpu().map_err(|error| error.to_string())?;
+        let import = super::super::import_exported(exported, &gpu)?;
         let import = Arc::new(import.holding(Box::new(buffer.clone_ref())));
         Ok(Input {
             buffer,

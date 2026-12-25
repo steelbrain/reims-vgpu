@@ -8,6 +8,15 @@
 //!   line at info, and the device's video goes to the next arm (`super::video_choice`). One video
 //!   a platform device, shared by its sessions while one lives, the rt platform's: NVENC's input
 //!   is handed to CUDA by the platform's release after each frame's copy (`encode::fill`).
+//! - **The GPU's CUDA context is open only while a session uses it**
+//!   (`reims_vgpu_video::nvidia::OnDemand`), as an idle one holds some GPUs' memory below its full
+//!   clock: an RTX 2080's at 6,800 of 7,000 MHz, by which a load that fills the GPU took 3.2 %
+//!   longer. The video opens it for the caps and the trial import below, and lets it go ten
+//!   seconds after its last session, an encoder's or a decoder's, or after the open where none
+//!   came. A session's start has it opened on a thread, and its first picture waits for that. An
+//!   open that fails fails the picture, or the encoder's make, that waited, as a decoder NVDEC
+//!   does not make does, and the next one tries again. A session a guest's app keeps open but
+//!   idle, as a paused video's in a browser, keeps the context open, and the clock down.
 //! - **The decode caps** are NVDEC's own answers (`cuvidGetDecoderCaps`): H.264's Baseline, Main and
 //!   High where NVDEC decodes H.264 at 8 bits, and HEVC's Main where it decodes HEVC at 8 bits
 //!   and Main 10 where it does at 10, each into its format (NV12, P010), at the least of their
@@ -115,8 +124,9 @@ use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::core::surfaces::SurfaceLayout;
 use reims_vgpu_video::nvidia::{
     AnnexBCodec, AnnexBDecoder, AnnexBPicture, ChromaFormat, DecodeCapabilities, DevicePlane,
-    EncodeProfileSupport, Gpu, GpuSelector, ImportedBuffer, MemoryPlane, NvdecCodec, ReadPlane,
-    SurfaceFormat, Unwritten, decode_capabilities, encode_profiles,
+    EncodeProfileSupport, Gpu, GpuSelector, GpuSource, ImportedBuffer, MemoryPlane, NvdecCodec,
+    OnDemand, ReadPlane, SurfaceFormat, Unwritten, decode_capabilities, encode_profiles,
+    kept_capabilities,
 };
 use reims_vgpu_video::paravirt::{Decoded, Encoder, EncoderConfig, LandedBy, Stream};
 use reims_vgpu_vulkan::core::platform::Handle as _;
@@ -201,7 +211,10 @@ struct Shared<P: Platform>(Arc<NvidiaVideo<P>>);
 
 /// NVDEC on a platform device's GPU, and what it answers.
 struct NvidiaVideo<P: Platform> {
-    gpu: Arc<Gpu>,
+    /// The GPU, its context open while a session uses it (module doc).
+    gpu: OnDemand,
+    /// Its PCI address, which NVDEC's kept caps are asked by.
+    address: String,
     /// The platform device, whose queues copy staged planes into device caches.
     device: P::Device,
     /// The caps of H.264's decode; `None` where NVDEC has none.
@@ -222,7 +235,7 @@ struct NvidiaVideo<P: Platform> {
     /// CUDA's imports of the device caches pictures land in, by each cache's identity; `None`
     /// where CUDA imports no exportable buffer of the device ([`imports_caches`]), and pictures
     /// land in the surfaces' pages.
-    imports: Option<DeviceImports<ImportedBuffer>>,
+    imports: Option<Arc<DeviceImports<ImportedBuffer>>>,
     /// The kernel that writes VideoToolbox's 4:4:4 pictures into their surfaces' two planes, for
     /// the device's decoders (module doc).
     gathers: Arc<Pipeline<P>>,
@@ -361,9 +374,18 @@ impl<P: Platform> NvidiaVideo<P> {
             encodes(RGFX_VIDEO_CODEC_HEVC),
         );
         super::av1::said(NAME, &address, av1);
-        let imports = imports_caches::<P>(device, &gpu, runtime);
+        let imports = imports_caches::<P>(device, &gpu, runtime).map(Arc::new);
+        let address = gpu.info().pci_bus_id.clone();
+        let kept = imports.clone();
+        let gpu = OnDemand::new(gpu, runtime, move |gpu| {
+            ask_ahead(gpu);
+            if let Some(kept) = &kept {
+                kept.drop_where(|_| true);
+            }
+        });
         Some(Self {
             gpu,
+            address,
             device: device.clone_ref(),
             h264,
             hevc,
@@ -379,13 +401,42 @@ impl<P: Platform> NvidiaVideo<P> {
 }
 
 impl<P: Platform> NvidiaVideo<P> {
-    /// A new encode session's GPU filler, where CUDA imports the device's exportable buffers
-    /// (`encode`'s module doc), or why it has none.
-    fn filler(&self) -> Result<encode::Filler<P>, String> {
+    /// A new session's lease of the GPU, whose context opens now, on a thread of its own, where
+    /// it is not open (module doc).
+    fn lease(&self) -> GpuSource {
+        self.gpu.lease().into()
+    }
+
+    /// The open GPU, for a test: its context stays open while the test holds it.
+    #[cfg(test)]
+    fn open_gpu(&self) -> Arc<Gpu> {
+        self.lease().gpu().expect("the GPU's context")
+    }
+
+    /// The filler of a new encode session on `gpu`, its lease, where CUDA imports the device's
+    /// exportable buffers (`encode`'s module doc), or why it has none.
+    fn filler(&self, gpu: &GpuSource) -> Result<encode::Filler<P>, String> {
         match self.imports {
-            Some(_) => Ok(encode::Filler::new(&self.device, &self.gpu, &self.runtime)),
+            Some(_) => Ok(encode::Filler::new(&self.device, gpu, &self.runtime)),
             None => Err("CUDA imports no exportable buffer of the device".to_owned()),
         }
+    }
+
+    /// NVDEC's caps of `codec` at `chroma` and `bits`, or why it answers none: the kept answer,
+    /// which the open, [`ask_ahead`] or an earlier stream asked, with no context opened; else asked
+    /// now, on a context opened for it.
+    fn decode_caps(
+        &self,
+        codec: NvdecCodec,
+        chroma: ChromaFormat,
+        bits: u32,
+    ) -> Result<DecodeCapabilities, String> {
+        if let Some(caps) = kept_capabilities(&self.address, codec, chroma, bits) {
+            return Ok(caps);
+        }
+        (self.lease().gpu())
+            .and_then(|gpu| decode_capabilities(&gpu, codec, chroma, bits))
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -451,6 +502,30 @@ fn import_exported(exported: ExportedMemory, gpu: &Arc<Gpu>) -> Result<ImportedB
         exported.dedicated,
     )
     .map_err(|error| format!("CUDA's import of an exportable buffer: {error}"))
+}
+
+/// NVDEC's caps that a stream's check may ask ([`declines`], [`declines_vp9`]) and the open does
+/// not: HEVC's range extensions' and VP9's at 12 bits.
+const ASKED_AHEAD: [(NvdecCodec, ChromaFormat, u32); 8] = [
+    (NvdecCodec::Hevc, ChromaFormat::Yuv420, 12),
+    (NvdecCodec::Hevc, ChromaFormat::Yuv422, 8),
+    (NvdecCodec::Hevc, ChromaFormat::Yuv422, 10),
+    (NvdecCodec::Hevc, ChromaFormat::Yuv422, 12),
+    (NvdecCodec::Hevc, ChromaFormat::Yuv444, 8),
+    (NvdecCodec::Hevc, ChromaFormat::Yuv444, 10),
+    (NvdecCodec::Hevc, ChromaFormat::Yuv444, 12),
+    (NvdecCodec::Vp9, ChromaFormat::Yuv420, 12),
+];
+
+/// Has the video crate keep the caps of [`ASKED_AHEAD`], before `gpu`'s context goes: 6 to 9 ms
+/// each the first time (`decode_capabilities`), so not as the video opens. One NVDEC does not
+/// answer is asked again by the stream's check.
+fn ask_ahead(gpu: &Gpu) {
+    for (codec, chroma, bits) in ASKED_AHEAD {
+        if let Err(error) = decode_capabilities(gpu, codec, chroma, bits) {
+            log::debug!("{NAME}'s caps of {codec:?} {chroma:?} at {bits} bits: {error}");
+        }
+    }
 }
 
 /// What NVDEC answers for `codec` at 4:2:0 and `bit_depth`, where it decodes it; a refused
@@ -662,13 +737,14 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         if direction == RGFX_VIDEO_ENCODE {
             let entry = (video.encode.iter()).find(|c| c.codec == codec)?;
             let caps = encode::encode_caps(entry, &video.encoders);
+            let gpu = video.lease();
             let encoder = encode::NvencHostEncoder::new(
-                &video.gpu,
+                &gpu,
                 codec,
                 &video.encoders,
                 entry,
                 &caps,
-                video.filler(),
+                video.filler(&gpu),
             );
             let session = HostEncodeSession::new(
                 &video.device,
@@ -685,7 +761,8 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
             RGFX_VIDEO_CODEC_HEVC if video.hevc.is_some() => AnnexBCodec::Hevc,
             _ => return None,
         };
-        let mut annex_b = AnnexBDecoder::new(&video.gpu, annex_b, &video.runtime);
+        let gpu = video.lease();
+        let mut annex_b = AnnexBDecoder::new(&gpu, annex_b, &video.runtime);
         // A picture NVDEC failed lands as NVDEC left it, and the pictures after it decode from
         // it, as a Mac's hardware decoders hand them on, H.264's and HEVC's: rather than as zeros
         // where AppleGVA's H.264 path reports no failure (docs/video/bugs.md, D25), or as a
@@ -693,6 +770,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         annex_b.copy_failed_pictures();
         let decoder = NvdecDecoder {
             decoder: annex_b,
+            gpu,
             video: Arc::clone(video),
             declined: Arc::new(AtomicBool::new(false)),
         };
@@ -721,7 +799,8 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         config: &EncoderConfig,
     ) -> Result<Box<dyn GuestEncoder<P>>, VideoError> {
         let video = &self.0;
-        let encoder = encode::NvGuestEncoder::new(&video.gpu, config, video.filler())?;
+        let gpu = video.lease();
+        let encoder = encode::NvGuestEncoder::new(&gpu, config, video.filler(&gpu))?;
         Ok(Box::new(encoder))
     }
 
@@ -741,11 +820,12 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
             RGFX_VIDEO_CODEC_VP9 if video.vp9.is_some() => AnnexBCodec::Vp9,
             _ => return None,
         };
-        let mut decoder = AnnexBDecoder::new(&video.gpu, annex_b, &video.runtime);
+        let gpu = video.lease();
+        let mut decoder = AnnexBDecoder::new(&gpu, annex_b, &video.runtime);
         decoder.lands_range_extensions();
         let gathers = match &video.imports {
             Some(_) => Ok(Gathers {
-                gpu: Arc::clone(&video.gpu),
+                gpu,
                 gatherer: Gatherer::new(Arc::clone(&video.gathers)),
                 scratch: None,
                 ended: None,
@@ -767,10 +847,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         if codec == HOST_VIDEO_CODEC_AV1 {
             return super::av1::declines(NAME, self.0.av1, stream);
         }
-        let gpu = &self.0.gpu;
-        let caps = |codec, chroma, bits| {
-            decode_capabilities(gpu, codec, chroma, bits).map_err(|error| error.to_string())
-        };
+        let caps = |codec, chroma, bits| self.0.decode_caps(codec, chroma, bits);
         if codec == RGFX_VIDEO_CODEC_VP9 {
             return declines_vp9(self.0.vp9.as_ref(), &caps, stream);
         }
@@ -781,6 +858,8 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
 /// One session's decoder.
 struct NvdecDecoder<P: Platform> {
     decoder: AnnexBDecoder,
+    /// Its lease of the GPU, which its pictures share.
+    gpu: GpuSource,
     /// The video it decodes on, whose imports of device caches its pictures land in.
     video: Arc<NvidiaVideo<P>>,
     /// Whether a picture of the session found its pages or its caches out of CUDA's reach, which
@@ -806,6 +885,7 @@ impl<P: Platform> HostDecoder<P> for NvdecDecoder<P> {
         Ok(picture.map(|picture| {
             Box::new(NvdecPicture {
                 picture,
+                gpu: self.gpu.clone(),
                 video: Arc::clone(&self.video),
                 declined: Arc::clone(&self.declined),
             }) as Box<dyn HostPicture<P>>
@@ -835,6 +915,7 @@ impl<P: Platform> Drop for NvdecDecoder<P> {
 /// A picture NVDEC decoded, as the session lands it.
 struct NvdecPicture<P: Platform> {
     picture: AnnexBPicture,
+    gpu: GpuSource,
     video: Arc<NvidiaVideo<P>>,
     declined: Arc<AtomicBool>,
 }
@@ -924,7 +1005,7 @@ impl<P: Platform> NvdecPicture<P> {
         let (Some(luma_cache), Some(chroma_cache)) = (&luma.cache, &chroma.cache) else {
             return Ok(false);
         };
-        let gpu = &self.video.gpu;
+        let gpu = &self.gpu.gpu()?;
         let imported = |plane: &OutputPlane<P>, cache: &MemoryIdentity| {
             imports.get_or_make(
                 cache,
@@ -1101,7 +1182,8 @@ struct NvGuestDecoder<P: Platform> {
 /// A VideoToolbox decoder's GPU writes of its 4:4:4 pictures (module doc): its gatherer, and its
 /// scratch, made at its first 4:4:4 picture and made again for a larger one.
 struct Gathers<P: Platform> {
-    gpu: Arc<Gpu>,
+    /// The decoder's lease of the GPU.
+    gpu: GpuSource,
     gatherer: Gatherer<P>,
     scratch: Option<Scratch<P>>,
     /// Why its GPU writes ended, if they did: the scratch's refusal (module doc).
@@ -1171,7 +1253,8 @@ impl<P: Platform> Gathers<P> {
             Err(Unblitted::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),
             Err(why) => return Err(format!("the scratch's {why}")),
         }
-        let import = Arc::new(import::<P>(&buffer, &self.gpu)?);
+        let gpu = self.gpu.gpu().map_err(|error| error.to_string())?;
+        let import = Arc::new(import::<P>(&buffer, &gpu)?);
         self.scratch = Some(Scratch {
             buffer,
             import,

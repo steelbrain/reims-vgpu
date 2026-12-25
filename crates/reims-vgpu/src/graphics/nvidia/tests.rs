@@ -33,6 +33,8 @@ use crate::graphics::video_choice::tested_gpu::Arm;
 use crate::graphics::video_pass::STORAGE_PRIVATE;
 use crate::graphics::vt::region_layout;
 
+mod context;
+
 /// What the GPU's copies must leave as it was: the bytes past each row.
 const UNTOUCHED: u8 = 0xee;
 
@@ -136,7 +138,7 @@ fn the_rt_platforms_caps_name_what_nvdec_decodes_and_nvenc_encodes() {
         let gpu = super::super::video_choice::rt_nvidia_gpu(&device);
         let nvdec = NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
             .expect("NVDEC on the device's GPU");
-        let decodes = |codec, bit_depth| supported(&nvdec.gpu, codec, bit_depth).is_some();
+        let decodes = |codec, bit_depth| supported(&nvdec.open_gpu(), codec, bit_depth).is_some();
         let mut expected = Vec::new();
         if decodes(NvdecCodec::H264, 8) {
             expected.push((RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH));
@@ -227,7 +229,7 @@ fn lands_in_an_imported_device_cache<P: Platform>(
     let imported = (imports.get_or_make(
         &life.identity(),
         0,
-        || import::<P>(&cache, &video.gpu),
+        || import::<P>(&cache, &video.open_gpu()),
         || "gone".to_owned(),
     ))
     .expect("the cache's import");
@@ -246,9 +248,8 @@ fn lands_in_an_imported_device_cache<P: Platform>(
         (Profile::HevcMain, AnnexBCodec::Hevc),
     ] {
         let params = params(profile, width, 1080);
-        let mut encoder =
-            NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
-        let mut decoder = AnnexBDecoder::new(&video.gpu, codec, runtime);
+        let mut encoder = NvencEncoder::new(video.open_gpu(), &params).expect("an NVENC session");
+        let mut decoder = AnnexBDecoder::new(video.lease(), codec, runtime);
         decoder
             .parameter_sets(encoder.sequence_parameters())
             .expect("the parameter sets");
@@ -397,7 +398,7 @@ fn an_encode_first_processs_waits_run_on_the_arms_runtime() {
                 .expect("NVDEC on the device's GPU");
             let params = params(Profile::H264High, 1920, 1080);
             let mut encoder =
-                NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
+                NvencEncoder::new(video.open_gpu(), &params).expect("an NVENC session");
             let (luma, chroma) = frame(1920, 1080, 0);
             let packet = (encoder.encode(&RawFrame {
                 luma: (&luma, 1920),
@@ -507,13 +508,13 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                 let at = format!("{codec:?} at {width}x{height}, {pitch}-byte rows");
                 let params = params(profile, width, height);
                 let mut encoder =
-                    NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
+                    NvencEncoder::new(video.open_gpu(), &params).expect("an NVENC session");
                 let mut guest = NvGuestDecoder::<RtPlatform> {
-                    decoder: AnnexBDecoder::new(&video.gpu, codec, &runtime),
+                    decoder: AnnexBDecoder::new(video.lease(), codec, &runtime),
                     gathers: Err("a 4:2:0 stream's".to_owned()),
                     gathered: 0,
                 };
-                let mut reference = AnnexBDecoder::new(&video.gpu, codec, &runtime);
+                let mut reference = AnnexBDecoder::new(video.lease(), codec, &runtime);
                 reference
                     .parameter_sets(encoder.sequence_parameters())
                     .expect("the parameter sets");
@@ -752,13 +753,13 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces
             let at = format!("{codec:?}");
             let params = params(profile, width, height);
             let mut encoder =
-                NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
+                NvencEncoder::new(video.open_gpu(), &params).expect("an NVENC session");
             let mut guest = NvGuestDecoder::<RtPlatform> {
-                decoder: AnnexBDecoder::new(&video.gpu, codec, &runtime),
+                decoder: AnnexBDecoder::new(video.lease(), codec, &runtime),
                 gathers: Err("a 4:2:0 stream's".to_owned()),
                 gathered: 0,
             };
-            let mut reference = AnnexBDecoder::new(&video.gpu, codec, &runtime);
+            let mut reference = AnnexBDecoder::new(video.lease(), codec, &runtime);
             reference
                 .parameter_sets(encoder.sequence_parameters())
                 .expect("the parameter sets");
@@ -959,7 +960,7 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
                 buffer: None,
                 buffer_on_ask: None,
             };
-            let mut decoder = AnnexBDecoder::new(&video.gpu, AnnexBCodec::Hevc, &runtime);
+            let mut decoder = AnnexBDecoder::new(video.lease(), AnnexBCodec::Hevc, &runtime);
             decoder.lands_range_extensions();
             let mut guest = NvGuestDecoder::<RtPlatform> {
                 decoder,
@@ -1105,12 +1106,12 @@ fn with_a_4_4_4_decoder(
             buffer: Some(&surface),
             buffer_on_ask: None,
         };
-        let mut decoder = AnnexBDecoder::new(&video.gpu, AnnexBCodec::Hevc, &runtime);
+        let mut decoder = AnnexBDecoder::new(video.lease(), AnnexBCodec::Hevc, &runtime);
         decoder.lands_range_extensions();
         let mut guest = NvGuestDecoder::<RtPlatform> {
             decoder,
             gathers: Ok(Gathers {
-                gpu: Arc::clone(&video.gpu),
+                gpu: video.lease(),
                 gatherer: Gatherer::new(Arc::clone(&video.gathers)),
                 scratch: None,
                 ended: None,

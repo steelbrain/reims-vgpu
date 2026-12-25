@@ -2,6 +2,8 @@
 //! of NVENC's access units; on the NVIDIA host, frames read from lent surfaces by the CPU and
 //! copied by the GPU code alike and decode back.
 
+use std::sync::Arc;
+
 use reims_vgpu_video::codec::encode::nal::{self, START_CODE};
 use reims_vgpu_video::codec::encode::{
     ColourDescription, EncoderSettings, FrameRate, Profile, RateControl,
@@ -370,11 +372,11 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
                     matrix: 9,
                 });
                 let open = |filler| {
-                    NvGuestEncoder::<RtPlatform>::new(&video.gpu, &config, filler)
+                    NvGuestEncoder::<RtPlatform>::new(video.lease(), &config, filler)
                         .expect("a guest encoder")
                 };
                 let mut by_cpu = open(Err("read by the CPU in this test".to_owned()));
-                let mut by_gpu = open(video.filler());
+                let mut by_gpu = open(video.filler(&video.lease()));
                 let (mut read, mut filled) = (Vec::new(), Vec::new());
                 let mut sources = Vec::new();
                 for n in 0..12usize {
@@ -444,7 +446,7 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
                     assert_eq!((sample.id, sample.pts, sample.dts), (id, at, at));
                 }
                 let mut decoder = AnnexBDecoder::new(
-                    &video.gpu,
+                    video.lease(),
                     match encoder.codec {
                         Codec::H264 => AnnexBCodec::H264,
                         Codec::Hevc => AnnexBCodec::Hevc,
@@ -517,8 +519,9 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
             settings,
             quality: Some(0.5),
         };
-        let mut guest = NvGuestEncoder::<RtPlatform>::new(&video.gpu, &config, video.filler())
-            .expect("a guest encoder");
+        let mut guest =
+            NvGuestEncoder::<RtPlatform>::new(video.lease(), &config, video.filler(&video.lease()))
+                .expect("a guest encoder");
         // Frame 2 never reaches NVENC, so frame 4's encode is the fourth waited for.
         let late = (Schedule::new())
             .with(Point::EncodeWait, 1, Duration::from_secs(6))

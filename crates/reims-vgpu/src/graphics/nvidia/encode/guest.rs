@@ -27,8 +27,6 @@
 //!   sequence keeping its settings to its end, as the VA-API arm's. Past the first frame a
 //!   constant QP, a `Quality`'s, stays as it is.
 
-use std::sync::Arc;
-
 use reims_vgpu_video::codec::encode::gop::KeyFrames;
 use reims_vgpu_video::codec::encode::record::Record;
 use reims_vgpu_video::codec::encode::{
@@ -36,7 +34,7 @@ use reims_vgpu_video::codec::encode::{
 };
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::nvidia::{
-    Bitstream, EncodeParams, EncodeProfileSupport, Gpu, NvencEncoder, PictureType, RawFrame,
+    Bitstream, EncodeParams, EncodeProfileSupport, GpuSource, NvencEncoder, PictureType, RawFrame,
 };
 use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, SourceFrame};
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -146,7 +144,8 @@ impl Samples {
 /// A VideoToolbox paravirtual encoder on NVENC (module doc), its source frames read from the
 /// surfaces the guest lends.
 pub(in super::super) struct NvGuestEncoder<P: Platform> {
-    gpu: Arc<Gpu>,
+    /// Where its encoders have their GPU from: the session's lease.
+    gpu: GpuSource,
     encoder: NvencEncoder,
     config: EncoderConfig,
     samples: Samples,
@@ -164,14 +163,15 @@ impl<P: Platform> NvGuestEncoder<P> {
     /// An encoder of `config` on `gpu`, its frames written into memory NVENC reads by `filler`
     /// where it is given (or why not).
     pub(in super::super) fn new(
-        gpu: &Arc<Gpu>,
+        gpu: impl Into<GpuSource>,
         config: &EncoderConfig,
         filler: Result<Filler<P>, String>,
     ) -> Result<Self, VideoError> {
-        let (encoder, record) = Self::made(gpu, config)?;
+        let gpu = gpu.into();
+        let (encoder, record) = Self::made(&gpu, config)?;
         let settings = &config.settings;
         Ok(Self {
-            gpu: Arc::clone(gpu),
+            gpu,
             encoder,
             config: config.clone(),
             samples: Samples {
@@ -189,9 +189,10 @@ impl<P: Platform> NvGuestEncoder<P> {
     }
 
     /// NVENC's encoder of `config` on `gpu`, and the record of the parameter sets it gives.
-    fn made(gpu: &Arc<Gpu>, config: &EncoderConfig) -> Result<(NvencEncoder, Record), VideoError> {
-        let encoder =
-            NvencEncoder::new(Arc::clone(gpu), &params_of(config)).map_err(video_error)?;
+    fn made(gpu: &GpuSource, config: &EncoderConfig) -> Result<(NvencEncoder, Record), VideoError> {
+        let encoder = (gpu.gpu())
+            .and_then(|gpu| NvencEncoder::new(gpu, &params_of(config)))
+            .map_err(video_error)?;
         let codec = config.settings.profile.codec();
         let record = Record::of_annex_b(codec, encoder.sequence_parameters()).ok_or_else(|| {
             VideoError::Malfunction("NVENC's parameter sets make no configuration record".into())
