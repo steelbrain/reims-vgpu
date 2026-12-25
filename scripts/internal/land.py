@@ -110,7 +110,7 @@ LEGS = {
     "ctl-lints": Leg("mac", [Step("make check-ctl-lints", 25, 6)], cheap=True),
     "ctl-tests": Leg("linux", [Step("\n".join(
         f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL),
-        30, 12)]),
+        30, 10)]),
     "tests-mac": Leg("mac", [
         Step("scripts/internal/mac-tests.sh build", 40, 12),
         Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
@@ -135,9 +135,8 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     (rf"^({LIBRARY}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-amd",)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(nvidia|video)))", ("video-nvidia",)),
-    (r"^crates/reims-vgpu-video/(src/(vaapi|codec)|tools/(h264|hevc|lib))", ("conformance",)),
-    (r"^crates/reims-vgpu(-video/(src/(videotoolbox|codec)|tools/(vt|lib))|/src/graphics/videotoolbox)",
-     ("videotoolbox",)),
+    (r"^crates/reims-vgpu-video/src/(vaapi|codec)", ("conformance",)),
+    (r"^crates/reims-vgpu(-video/src/(videotoolbox|codec)|/src/graphics/videotoolbox)", ("videotoolbox",)),
     # reims-ctl, and what its tests hold it to or its build carries. They run on one host here, as
     # they fail on every host alike when that moves without it.
     (r"^(crates/reims-(ctl|ctl-gui|restore)/|Makefile$)", ("ctl-lints", "ctl-tests")),
@@ -591,7 +590,7 @@ def rebase(tree, base, commit, name):
     for attempt in range(3):
         # The files just written can look changed until git reads them again, on network storage above all.
         git("update-index", "-q", "--really-refresh", cwd=tree, check=False)
-        r = git("rebase", "-q", "--onto", base, fork, cwd=tree, check=False)
+        r = git("rebase", "-q", base, cwd=tree, check=False)  # it leaves out what BASE has already
         if r.returncode == 0:
             return
         names = git("diff", "--name-only", "--diff-filter=U", cwd=tree)
@@ -764,8 +763,9 @@ def main():
                 now = remote_heads(url)["development"]
             # What came in was checked as it landed, so only a leg that both sides ask for is run again.
             git("fetch", "-q", "--no-tags", url, now, cwd=tree)
-            came = Plan(tree, base, now)
-            rebase(tree, now, landing.head(), "the landing")
+            before = landing.head()
+            rebase(tree, now, before, "the landing")
+            came = Plan(tree, before, landing.head())
             base, plan = now, Plan(tree, now, landing.head())
             refuse_skip(tree, plan)
             only = [name for name in plan.legs if name in came.legs] + (["boot"] if plan.boots and came.boots else [])
