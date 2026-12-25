@@ -5216,6 +5216,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             open_gl: desc.flags & RGFX_PASS_FLAG_OPENGL_MODE != 0,
             ..render::PassFacts::default()
         };
+        pass.open_gl_mode_enabled = facts.open_gl;
         if desc.flags & RGFX_PASS_FLAG_VISIBILITY_RESULT != 0 {
             let v = body
                 .get(off..off + size_of::<RgfxRenderPassVisibility>())
@@ -14064,6 +14065,21 @@ pub(super) mod tests {
             RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
             RgfxOpSetVisibilityResultMode { mode, offset }.as_bytes(),
         )
+    }
+
+    /// A pass in OpenGL's mode is one to the platform, whose draws then keep OpenGL's clip space,
+    /// and any other pass is not.
+    #[test]
+    fn a_pass_in_opengl_s_mode_is_one_to_the_platform() {
+        let (_p, dec) = setup();
+        for (flags, want) in [(0, false), (RGFX_PASS_FLAG_OPENGL_MODE, true)] {
+            let body = begin_render_body();
+            let (mut head, rest) = RgfxRenderPassDesc::read_from_prefix(&body).unwrap();
+            head.flags |= flags;
+            let body = [head.as_bytes(), rest].concat();
+            let (pass, facts) = dec.build_render_pass(&body, |_| true).unwrap();
+            assert_eq!((pass.open_gl_mode_enabled, facts.open_gl), (want, want));
+        }
     }
 
     /// A pass in OpenGL's mode starts with lists that restart at the all-ones index as strips do;

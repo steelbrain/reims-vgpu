@@ -1062,6 +1062,12 @@ pub struct RenderPassDesc<'a, P: Platform> {
     /// `MTLVisibilityResultType` (macOS 26): 0 `Reset`, 1 `Accumulate`.
     pub visibility_result_type: u32,
     pub rasterization_rate_map: Option<&'a P::RateMap>,
+    /// `openGLModeEnabled` (SPI), which macOS's OpenGL renderer sets on each of its passes: the
+    /// pass's draws keep the depths of OpenGL's clip space, z from -w to w, where Metal's others
+    /// keep 0 to w. The mapping to the viewport's depths is the same, so a z of -w lands as far
+    /// before the near depth as the far one lies behind it. The pipeline's property of the name
+    /// changes none of it (measured with plain Metal calls on the M3 Max, macOS 27.0.1).
+    pub open_gl_mode_enabled: bool,
 }
 
 impl<P: Platform> Default for RenderPassDesc<'_, P> {
@@ -1078,6 +1084,7 @@ impl<P: Platform> Default for RenderPassDesc<'_, P> {
             visibility_result_buffer: None,
             visibility_result_type: 0,
             rasterization_rate_map: None,
+            open_gl_mode_enabled: false,
         }
     }
 }
@@ -1118,6 +1125,7 @@ impl<P: Platform> fmt::Debug for RenderPassDesc<'_, P> {
                 "rasterization_rate_map",
                 &id_of(self.rasterization_rate_map),
             )
+            .field("open_gl_mode_enabled", &self.open_gl_mode_enabled)
             .finish()
     }
 }
