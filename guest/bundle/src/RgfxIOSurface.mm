@@ -1724,6 +1724,12 @@ Keep &keep()
 	return *k;
 }
 
+/// The time the keep goes by: the clock's, or the tests' (rgfxIOSurfaceKeepTimeForTests).
+uint64_t keepNow(const Keep &k)
+{
+	return k.testNow ? k.testNow : nowNs();
+}
+
 /// Trim the oldest first. A byte eviction or a return to eight teaches us nothing about the
 /// count limit. Only record a view still within 50 ms of its last texture.
 void trim(Keep &k, uint64_t now, bool learn, std::vector<std::shared_ptr<RgfxSurfaceShadow>> *gone)
@@ -1764,14 +1770,14 @@ void expire(Keep &k, uint64_t now, bool all, std::vector<std::shared_ptr<RgfxSur
 }
 
 /// Lets go of the views due to go at `now`, or all of them; their blocks go back outside the
-/// keep's lock, as the views die.
+/// keep's lock, as the views die. `now` 0 is the keep's own time.
 void sweep(uint64_t now, bool all)
 {
 	Keep &k = keep();
 	std::vector<std::shared_ptr<RgfxSurfaceShadow>> gone;
 	{
 		std::lock_guard<std::mutex> g(k.lock);
-		expire(k, now, all, &gone);
+		expire(k, now ? now : keepNow(k), all, &gone);
 	}
 }
 
@@ -1808,7 +1814,7 @@ void keepView(const std::shared_ptr<RgfxSurfaceShadow> &view)
 	Keep &k = keep();
 	std::vector<std::shared_ptr<RgfxSurfaceShadow>> gone;
 	std::lock_guard<std::mutex> g(k.lock);
-	const uint64_t now = k.testNow ? k.testNow : nowNs();
+	const uint64_t now = keepNow(k);
 	expire(k, now, false, &gone);
 	const bool windowServer = countsClients();
 	const uint64_t bytes = IOSurfaceGetAllocSize(view->surface);
@@ -2044,9 +2050,8 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 	     state == MTLPurgeableStateNonVolatile)) {
 		_shadow->keepVolatile.store(state != MTLPurgeableStateNonVolatile,
 		                            std::memory_order_relaxed);
-		// WindowServer also drops the rest of the keep and its eviction history on purge.
 		if (state != MTLPurgeableStateNonVolatile)
-			sweep(nowNs(), countsClients());
+			sweep(0, false);
 	}
 	return [super setPurgeableState:state];
 }

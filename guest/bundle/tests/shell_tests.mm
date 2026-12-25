@@ -26269,14 +26269,17 @@ void test_iosurface_keep_adaptive()
 	CHECK(rgfxIOSurfaceKeepReclaim());
 	drainRing(fx.ring);
 	CHECK(src.live() == 0 && !rgfxIOSurfaceKeepReclaim());
+	// One surface set volatile takes its own view alone: the others stay, and so does the wide
+	// limit, so the next pass asks for that one's block and no other.
 	widen();
 	@autoreleasepool {
 		[over(0) setPurgeableState:MTLPurgeableStateVolatile];
 	}
 	drainRing(fx.ring);
-	CHECK(src.live() == 0);
-	pass(0, 9);
-	CHECK(src.live() == 8);
+	CHECK(src.live() == 32);
+	const int others = src.asked;
+	pass(0, 33);
+	CHECK(src.asked == others + 1 && src.live() == 33);
 	flush();
 
 	rgfxIOSurfaceKeepCountClients(false);
