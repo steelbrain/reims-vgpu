@@ -136,7 +136,8 @@ fn kernels(before: &[u8], after: &[u8]) -> bool {
 /// The IP address that starts at `at` in `input`: its length there and its text. None for one that
 /// tells nothing: this computer's own (127.0.0.1), none (0.0.0.0) and those of QEMU's own network,
 /// 10.0.2.0/24 and fec0::/64. A public one of four numbers in a line that names a version or a
-/// driver is a version, and so is a kernel's release ([`kernels`]).
+/// driver is a version, and so is a kernel's release ([`kernels`]); no driver is named where QEMU is
+/// given one, `driver=nbd,server.host=ADDRESS` or as JSON, whose quotes a VM's settings escape.
 fn ip(input: &[u8], at: usize) -> Option<(usize, String)> {
     let text = &input[at..];
     let run = |is: fn(&u8) -> bool| {
@@ -155,7 +156,12 @@ fn ip(input: &[u8], at: usize) -> Option<(usize, String)> {
         let near = ip.is_private() || ip.is_link_local();
         let (before, from) = line(input, at);
         let whole = [before, from].concat().to_ascii_lowercase();
-        let names = |word: &[u8]| whole.windows(word.len()).any(|w| w == word);
+        let names = |word: &[u8]| {
+            let mut ends = (word.len()..=whole.len()).filter(|&end| whole[..end].ends_with(word));
+            ends.any(|end| {
+                word != b"driver" || !matches!(whole.get(end), Some(b'=' | b'"' | b'\\'))
+            })
+        };
         let kernel = kernels(before, &from[said.len()..]);
         let version = kernel || names(b"version") || names(b"driver") || names(b"vulkan");
         (!nobodys && (near || !version)).then(|| (said.len(), ip.to_string()))
@@ -221,6 +227,19 @@ mod tests {
                 "Linux guest at <IP 4>-lan, archlinux <IP 4>-1",
             ),
             ("ssh linux:203.0.113.9-22", "ssh linux:<IP 4>-22"),
+            // Of a user's own QEMU arguments.
+            (
+                "-blockdev driver=nbd,server.host=203.0.113.9",
+                "-blockdev driver=nbd,server.host=<IP 4>",
+            ),
+            (
+                r#"{"driver":"nbd","server":{"host":"203.0.113.9"}}"#,
+                r#"{"driver":"nbd","server":{"host":"<IP 4>"}}"#,
+            ),
+            (
+                r#"\"driver\":\"nbd\",\"host\":\"203.0.113.9\""#,
+                r#"\"driver\":\"nbd\",\"host\":\"<IP 4>\""#,
+            ),
             // No digit, as a C++ name, but more parts.
             (
                 "from fdab:cdef::feed:beef, dead::beef:cafe",
@@ -232,6 +251,7 @@ mod tests {
         for stays in [
             "at 12:34:56.789, 2026-12-24T10:11:12Z, 0000:02:00.0, 10de:2204",
             "127.0.0.1:5900 0.0.0.0 10.0.2.15 fec0::2 ::1 00:00:00:00:00:00 ff:ff:ff:ff:ff:ff",
+            "driverVersion = 31.0.15.4, DriverVersion : 31.0.15.4, driver 31.0.15.4",
             "driver version 31.0.15.4 macOS 26.7.2 vulkan 1.4.32.0",
             "Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC x86_64",
             "uname: Linux 6.18.58.1-custom+ x86_64",
