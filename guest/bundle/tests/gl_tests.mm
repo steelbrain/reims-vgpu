@@ -2167,8 +2167,8 @@ RgfxAirEntry entryOf(const RgfxGLLowered &lowered)
 // The kernel of a draw's transform feedback in the generator's shape (our own text): the thread
 // position, a stage input, the captured vertices' buffer, the index buffer the stage input steps by,
 // which its code reads nowhere, and the draw's command, a constant struct with no size stated.
-// Normalized, its pipeline's reflection lists the buffers this Mac's Metal lists, by which the
-// renderer binds them: with none, no vertex was captured.
+// Normalized, its pipeline's reflection lists the kernel's own buffers, by which the renderer binds
+// them: with none, no vertex was captured.
 void test_feedback_kernel_reflected()
 {
 	std::string text = kStageInModuleHead;
@@ -2228,7 +2228,12 @@ void test_feedback_kernel_reflected()
 	input.indexType = MTLIndexTypeUInt32;
 	input.indexBufferIndex = 19;
 	descriptor.stageInputDescriptor = input;
-	// Each argument as "NAME:INDEX", "-" after one the kernel does not use.
+	// Each argument as "NAME:INDEX", "-" after one the kernel does not use. Ours has every buffer of
+	// the kernel's own at Metal's index. It differs in two ways: Metal also lists the buffer the
+	// descriptor's indexed step reads, and it knows from the code that the kernel leaves its own
+	// argument of that buffer unread, where the module does not say so.
+	const char kOurs[] = "stageInBuffer.0:2 captured:0 index:19 command:20 ";
+	const char kMetals[] = "stageInBuffer.0:2 stageInBuffer.1:19 captured:0 index:19- command:20 ";
 	auto listed = [](id reflection) {
 		std::string all;
 		for (MTLArgument *a in (NSArray *)[reflection valueForKey:@"arguments"])
@@ -2269,9 +2274,10 @@ void test_feedback_kernel_reflected()
 		fprintf(stderr, "feedback kernel: no reflection: %s\n", reason.UTF8String ?: "");
 	CHECK(reflected);
 	const std::string ours = reflected ? listed(RgfxComputePipelineReflectionMake(stage, &reason)) : std::string();
-	if (ours != listed(theirs))
+	if (ours != kOurs || listed(theirs) != kMetals)
 		fprintf(stderr, "feedback kernel: ours lists \"%s\", Metal \"%s\"\n", ours.c_str(), listed(theirs).c_str());
-	CHECK(!ours.empty() && ours == listed(theirs));
+	CHECK(ours == kOurs);
+	CHECK(listed(theirs) == kMetals);
 }
 
 // What `metal` draws at a pixel with a triangle over the whole target through `vertex` and
