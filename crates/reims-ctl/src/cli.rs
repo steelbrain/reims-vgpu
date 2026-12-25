@@ -6047,7 +6047,11 @@ mod tests {
         .unwrap();
         let script = std::fs::read_to_string(&out).unwrap();
         assert!(
-            script.contains("export WAYLAND_DISPLAY=wayland-1"),
+            script.contains(if cfg!(windows) {
+                "\nset \"WAYLAND_DISPLAY=wayland-1\"\r\n"
+            } else {
+                "\nexport WAYLAND_DISPLAY=wayland-1\n"
+            }),
             "{script}"
         );
         assert!(script.contains("127.0.0.1:15,display=gfx"), "{script}");
