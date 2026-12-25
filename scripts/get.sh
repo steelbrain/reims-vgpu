@@ -11,7 +11,8 @@
 #
 # It runs as you, never as root. The archive is checked against the
 # release's SHA256SUMS before it is unpacked. What reims-ctl doctor finds missing on this computer
-# is listed, with what installs it, and left to you. Where the folder holds a reims-ctl already, it
+# is listed, with what installs it, and left to you; on a Mac with Homebrew it asks whether to have
+# Homebrew install it. Where the folder holds a reims-ctl already, it
 # runs that one's own update. Where ~/.local/bin is on your PATH, a file there starts it as
 # reims-ctl; elsewhere the line that puts it on your PATH is shown. docs/uninstall.md says what to
 # delete to uninstall.
@@ -121,11 +122,8 @@ get() {
 
   # doctor fails where a check does, and says each in a line.
   lacks=''
-  [ -n "$marked" ] || lacks=$("$ctl" doctor 2>/dev/null | sed -n 's/^FAIL */  - /p') || true
-  if [ -n "$lacks" ]; then
-    say "A VM needs this from your computer first:"
-    printf '%s\n' "$lacks"
-  fi
+  [ -n "$marked" ] || missing
+  if [ "$platform" = macos-arm64 ] && [ -n "$lacks" ] && with_brew; then missing; fi
   by_name
   say "reims-ctl is in $dir. In a terminal, run $run; its update command updates it"
   if [ -n "$marked" ]; then
@@ -135,6 +133,29 @@ get() {
     say "Opening it. It's among your apps from now on"
     "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
   fi
+}
+
+# Lists what doctor finds missing, in `lacks`.
+missing() {
+  lacks=$("$ctl" doctor 2>/dev/null | sed -n 's/^FAIL */  - /p') || true
+  [ -n "$lacks" ] || return 0
+  say "A VM needs this from your computer first:"
+  printf '%s\n' "$lacks"
+}
+
+# Has Homebrew install the packages that `lacks` names, once the person agrees. This script is the
+# shell's input where curl hands it over, so they are asked on the terminal itself; with none, and
+# without Homebrew, nothing is asked.
+with_brew() {
+  packages=$(printf '%s\n' "$lacks" | sed -n 's/.*brew install \([a-z0-9@+._ -]*\).*/\1/p' | tr ' ' '\n' | sort -u | tr '\n' ' ')
+  packages=$(echo $packages)
+  brew=$(command -v brew) || brew=/opt/homebrew/bin/brew
+  [ -n "$packages" ] && [ -x "$brew" ] && (: </dev/tty >/dev/tty) 2>/dev/null || return 1
+  printf '==> Install them now with Homebrew (brew install %s)? [Y/n] ' "$packages" >/dev/tty
+  read -r answer </dev/tty || return 1
+  case $answer in '' | [yY]*) ;; *) return 1 ;; esac
+  # One word a package. Homebrew asks the same again unless it is told not to.
+  HOMEBREW_NO_ASK=1 "$brew" install $packages </dev/tty || say "Homebrew did not install them all: its own lines above say why"
 }
 
 # Has a terminal start the reims-ctl at $ctl by its name, or says how; `run` is what to type for it.
