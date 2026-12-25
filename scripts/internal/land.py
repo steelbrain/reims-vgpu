@@ -437,10 +437,6 @@ class Landing:
         streams = git("config", "--get", "land.streams", cwd=self.repo, check=False).stdout.strip()
         if streams and "conformance.sh" in text:
             carry += ["--env", f"STREAMS={streams}"]
-        # A landing waits for its GPU tests last. One bound to a machine by its workspace has no other to go to,
-        # and jobs behind it in the queue would start past it for as long as each fits.
-        if step.gpu and "--workspace" in extra:
-            carry.append("--hold-line")
         line = dispatch_line(leg, step, words) + [*extra, *carry] + ["--key", key, "--label", f"land={name}",
                                                                 "--", "bash", "-lc", text]
         answer = log.with_suffix(".dispatch")
@@ -521,7 +517,7 @@ class Landing:
         for kind in missing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
-        code, log = self.here(name, ["env", "PRIORITY=5", "HOLD_LINE=1", f"OUT={logs}", f"LANE=land-{name}",
+        code, log = self.here(name, ["env", "PRIORITY=5", f"OUT={logs}", f"LANE=land-{name}",
                                      *(f"CARRY={named}" for named in self.runtime), *line])
         if code == 0:  # each card's is held for a run again of what failed
             for workspace in re.findall(r"^     done with it: potluck release (\S+)$", log.read_text(errors="replace"), re.M):
