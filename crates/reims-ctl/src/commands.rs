@@ -215,7 +215,7 @@ mod tests {
         );
         let lack = |library: &str, id: &str| {
             let list = "- libepoxy.so.0 [libepoxy0]\n";
-            install::packages_note(&[library.to_string()], list, &format!("ID={id}\n"))
+            install::packages_note("QEMU", &[library.to_string()], list, &format!("ID={id}\n"))
         };
         let epoxy = "libepoxy.so.0";
         for (id, command) in [

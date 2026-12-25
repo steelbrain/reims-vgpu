@@ -4382,6 +4382,13 @@ fn doctor_on(
         crate::host::Os::Mac => {}
         crate::host::Os::Linux | crate::host::Os::Other => {}
     }
+    // reims-ctl's own window, which ends without a word where the desktop lacks a library of its.
+    #[cfg(target_os = "linux")]
+    if crate::app_entry::has_window()
+        && let Some(note) = install::window_note()
+    {
+        line(false, "window", note);
+    }
     if profile == Profile::Q35X86_64 {
         // What makes a new VM's OpenCore image, with its OVMF, and downloads its installer.
         match reims_util::binary() {

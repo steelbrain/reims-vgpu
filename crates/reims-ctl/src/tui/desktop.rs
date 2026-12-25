@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Condvar, Mutex};
 
+#[cfg(target_os = "linux")]
+pub use crate::install::window_note;
 pub use runtime::InstallGuide;
 
 /// reims-ctl's version, as `reims-ctl --version` gives it.

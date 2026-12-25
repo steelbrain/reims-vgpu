@@ -645,7 +645,7 @@ pub fn library_note(qemu: &Path, said: &str) -> Option<String> {
     if !libraries.iter().any(|l| l == named) {
         libraries.insert(0, named.to_string());
     }
-    Some(packages_note(&libraries, &list, &os_release()))
+    Some(packages_note("QEMU", &libraries, &list, &os_release()))
 }
 
 /// Homebrew's directory on an Apple silicon Mac.
@@ -783,9 +783,9 @@ fn not_found(trace: &str) -> Vec<String> {
     trace.lines().filter_map(name).collect()
 }
 
-/// Arch Linux's packages of the libraries a release archive's programs load, by its package lists
-/// of 2026-12-24.
-const ARCH_PACKAGES: [(&str, &[&str]); 14] = [
+/// Arch Linux's packages of the libraries a release archive's programs load, reims-ctl's window's
+/// ([`WINDOW_LIBRARIES`]) among them, by its package lists of 2026-12-24.
+const ARCH_PACKAGES: [(&str, &[&str]); 20] = [
     ("dtc", &["libfdt.so.1"]),
     ("libslirp", &["libslirp.so.0"]),
     ("spice", &["libspice-server.so.1"]),
@@ -796,16 +796,66 @@ const ARCH_PACKAGES: [(&str, &[&str]); 14] = [
     ("gtk3", &["libgtk-3.so.0", "libgdk-3.so.0"]),
     ("cairo", &["libcairo.so.2"]),
     ("gdk-pixbuf2", &["libgdk_pixbuf-2.0.so.0"]),
-    ("libx11", &["libX11.so.6"]),
+    ("libx11", &["libX11.so.6", "libX11-xcb.so.1"]),
     ("alsa-lib", &["libasound.so.2"]),
     ("libpulse", &["libpulse.so.0"]),
     ("libpipewire", &["libpipewire-0.3.so.0"]),
+    ("wayland", &["libwayland-client.so.0"]),
+    ("libxkbcommon", &["libxkbcommon.so.0"]),
+    ("libxkbcommon-x11", &["libxkbcommon-x11.so.0"]),
+    ("libxcb", &["libxcb.so.1"]),
+    ("libxcursor", &["libXcursor.so.1"]),
+    ("libxi", &["libXi.so.6"]),
 ];
 
-/// How to install `libraries`, which a release archive's QEMU loads and this system lacks: by
-/// `list`, the archive's THIRD-PARTY.txt, which names Debian's package of each, on the
-/// distribution `os_release` names, an /etc/os-release.
-pub fn packages_note(libraries: &[String], list: &str, os_release: &str) -> String {
+/// The libraries reims-ctl's window opens as it runs, on Wayland and on X11. Its program names none
+/// of them, so it starts without one and then ends: on an X11 desktop that lacks libxkbcommon-x11,
+/// as a minimal Ubuntu 24.04 does, no window came and nothing said why. With each its package of
+/// Debian and Ubuntu, in the form of a release archive's THIRD-PARTY.txt ([`packages_note`]).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const WINDOW_LIBRARIES: [&str; 2] = [
+    "- libwayland-client.so.0 [libwayland-client0]\n- libxkbcommon.so.0 [libxkbcommon0]\n",
+    "- libX11.so.6 [libx11-6]\n- libX11-xcb.so.1 [libx11-xcb1]\n- libxcb.so.1 [libxcb1]\n\
+     - libXcursor.so.1 [libxcursor1]\n- libXi.so.6 [libxi6]\n- libxkbcommon.so.0 [libxkbcommon0]\n\
+     - libxkbcommon-x11.so.0 [libxkbcommon-x11-0]\n",
+];
+
+/// Why reims-ctl's window can't open on this desktop, and what installs the libraries it lacks;
+/// None where it has them all, or there is no desktop. As the window does (winit), it takes
+/// Wayland where the session has it, and X11 else.
+#[cfg(target_os = "linux")]
+pub fn window_note() -> Option<String> {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let list = if set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET") {
+        WINDOW_LIBRARIES[0]
+    } else if set("DISPLAY") {
+        WINDOW_LIBRARIES[1]
+    } else {
+        return None;
+    };
+    window_lacks(list, crate::os::loads, &os_release())
+}
+
+/// [`window_note`] of the libraries of `list`, by whether each `loads`, on the distribution
+/// `os_release` names.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn window_lacks(list: &str, loads: fn(&str) -> bool, os_release: &str) -> Option<String> {
+    let names = list
+        .lines()
+        .filter_map(|l| l.strip_prefix("- ")?.split(' ').next());
+    let lacks: Vec<String> = names.filter(|l| !loads(l)).map(String::from).collect();
+    (!lacks.is_empty()).then(|| packages_note("reims-ctl's window", &lacks, list, os_release))
+}
+
+/// How to install `libraries`, which `needs_them`, a release archive's QEMU or window, loads and
+/// this system lacks: by `list`, the archive's THIRD-PARTY.txt, which names Debian's package of
+/// each, on the distribution `os_release` names, an /etc/os-release.
+pub fn packages_note(
+    needs_them: &str,
+    libraries: &[String],
+    list: &str,
+    os_release: &str,
+) -> String {
     let (what, it, the_package) = match libraries.len() {
         1 => ("a library", "it", "the package that has it"),
         _ => ("libraries", "them", "the packages that have them"),
@@ -851,7 +901,8 @@ pub fn packages_note(libraries: &[String], list: &str, os_release: &str) -> Stri
     };
     let how = how.unwrap_or_default();
     format!(
-        "QEMU needs {what} this system doesn't have, {}. To get {it}, install {the_package}{how}",
+        "{needs_them} needs {what} this system doesn't have, {}. To get {it}, install \
+         {the_package}{how}",
         libraries.join(", ")
     )
 }
@@ -869,7 +920,7 @@ mod tests {
         let list = "  - libepoxy.so.0 [libepoxy0]\n  - libgdk-3.so.0 [libgtk-3-0t64]\n  \
                     - libgtk-3.so.0 [libgtk-3-0t64]\n";
         let install = |libraries: &[String], os_release: &str| {
-            let said = packages_note(libraries, list, os_release);
+            let said = packages_note("QEMU", libraries, list, os_release);
             said.split_once("install the package")
                 .unwrap()
                 .1
@@ -900,7 +951,7 @@ mod tests {
             );
         }
         assert_eq!(
-            packages_note(&linux, list, "ID=debian\n"),
+            packages_note("QEMU", &linux, list, "ID=debian\n"),
             "QEMU needs libraries this system doesn't have, libepoxy.so.0, libgtk-3.so.0, \
              libgdk-3.so.0. To get them, install the packages that have them: sudo apt install \
              libepoxy0 libgtk-3-0t64"
@@ -919,6 +970,52 @@ mod tests {
             arch(&["libfdt.so.1", "libnew.so.1"]),
             "s that have them, which pacman -F libfdt.so.1 libnew.so.1 names after sudo pacman -Fy"
         );
+    }
+
+    /// Where a desktop lacks a library that reims-ctl's window opens as it runs, what the window
+    /// needs and the package that has it are named, on each distribution the archives run on; with
+    /// all of them, nothing is.
+    #[test]
+    fn a_library_the_window_lacks_names_what_installs_it() {
+        let [wayland, x11] = WINDOW_LIBRARIES;
+        for list in [wayland, x11] {
+            assert_eq!(window_lacks(list, |_| true, "ID=ubuntu\n"), None);
+        }
+        let without_one = |l: &str| l != "libxkbcommon-x11.so.0";
+        for (os_release, how) in [
+            ("ID=ubuntu\n", "sudo apt install libxkbcommon-x11-0"),
+            (
+                "ID=fedora\n",
+                "sudo dnf install 'libxkbcommon-x11.so.0()(64bit)'",
+            ),
+            ("ID=arch\n", "sudo pacman -S --needed libxkbcommon-x11"),
+        ] {
+            assert_eq!(
+                window_lacks(x11, without_one, os_release).unwrap(),
+                format!(
+                    "reims-ctl's window needs a library this system doesn't have, \
+                     libxkbcommon-x11.so.0. To get it, install the package that has it: {how}"
+                )
+            );
+            assert_eq!(window_lacks(wayland, without_one, os_release), None);
+        }
+        // Each has its package on Debian and on Arch Linux.
+        for (list, debian, arch) in [
+            (
+                wayland,
+                "libwayland-client0 libxkbcommon0",
+                "wayland libxkbcommon",
+            ),
+            (
+                x11,
+                "libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxkbcommon0 libxkbcommon-x11-0",
+                "libx11 libxcb libxcursor libxi libxkbcommon libxkbcommon-x11",
+            ),
+        ] {
+            let none = |os_release: &str| window_lacks(list, |_| false, os_release).unwrap();
+            assert!(none("ID=debian\n").ends_with(&format!(": sudo apt install {debian}")));
+            assert!(none("ID=arch\n").ends_with(&format!(": sudo pacman -S --needed {arch}")));
+        }
     }
 
     /// The command that installs packages of Homebrew's, and where Homebrew itself comes from on a

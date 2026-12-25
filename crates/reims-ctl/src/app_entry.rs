@@ -57,6 +57,12 @@ impl Programs {
     }
 }
 
+/// Whether the install that this program is of has the desktop interface.
+#[cfg(target_os = "linux")]
+pub fn has_window() -> bool {
+    Programs::here().is_some_and(|p| p.gui.is_some())
+}
+
 /// The entry that opens the program at `bin`; None where no entry can name that path: one not
 /// UTF-8, or with a line's end in it.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

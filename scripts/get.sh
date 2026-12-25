@@ -130,8 +130,13 @@ get() {
     say "macOS will say that Apple could not verify reims-ctl, as the app this shell is in marks what it downloads. Close that message, then choose Open Anyway in System Settings, under Privacy & Security. macOS can ask again for the other programs in the folder, QEMU among them"
   fi
   if [ -x "$dir/bin/reims-ctl-gui" ] && desktop; then
-    say "Opening it. It's among your apps from now on"
-    "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
+    case $lacks in
+      *"  - window: "*) say "Its window needs the package named above. Once that is installed, this opens it: $dir/bin/reims-ctl-gui" ;;
+      *)
+        say "Opening it. It's among your apps from now on"
+        "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
+        ;;
+    esac
   fi
 }
 

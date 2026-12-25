@@ -51,6 +51,8 @@ depends=(
     vulkan-icd-loader vulkan-tools
     libx11 libxext libxrandr libxcursor libxi libxfixes libxss libxtst libxkbcommon
     wayland libdecor mesa libdrm dbus systemd-libs gtk3
+    # What reims-ctl-gui opens as it runs on X11, beside those above.
+    libxkbcommon-x11
     # The dialog in which reims-ctl-gui has a file chosen.
     xdg-desktop-portal-gtk
 )

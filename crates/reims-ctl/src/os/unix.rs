@@ -1178,6 +1178,17 @@ impl Drop for AtInterrupt {
     }
 }
 
+/// Whether the system's loader finds the library `name` and opens it; it then stays open.
+#[cfg(target_os = "linux")]
+pub fn loads(name: &str) -> bool {
+    let Ok(name) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    // SAFETY: the name is NUL-terminated, and the libraries asked for are a desktop's own, whose
+    // initialisers every program with a window there runs.
+    !unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LAZY) }.is_null()
+}
+
 /// The version of glibc this system has; None on a system without one.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn glibc() -> Option<(u32, u32)> {
