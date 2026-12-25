@@ -542,7 +542,8 @@ fn an_airdrop_service_from_before_is_asked_nothing_and_given_to_no_vm() {
 }
 
 /// A renewal puts the new program of each older service there and no other's: with AirDrop's alone
-/// older, the one that serves Bluetooth goes on.
+/// older, the one that serves Bluetooth goes on. What AirDrop's wrote down of the Wi-Fi cards stays, so
+/// that one which cost the computer its connection isn't tried again by the new program.
 #[test]
 fn a_renewal_replaces_the_older_services_alone() {
     let env = crate::testenv::Env::new("bluetooth-renew");
@@ -561,6 +562,10 @@ fn a_renewal_replaces_the_older_services_alone() {
     fs::write(&bluetooth, "b1").unwrap();
     fs::write(&airdrop, "a1").unwrap();
     assert!(put(Old::Both).0);
+    let [kept, link] = &files.airdrop_kept;
+    fs::create_dir_all(kept).unwrap();
+    fs::write(kept.join("cards"), "a card, for good").unwrap();
+    symlink(kept, link).unwrap();
     fs::write(&bluetooth, "b2").unwrap();
     fs::write(&airdrop, "a2 longer").unwrap();
     let there =
@@ -571,6 +576,8 @@ fn a_renewal_replaces_the_older_services_alone() {
     let (done, ran) = put(Old::Bluetooth);
     assert!(done && !ran.contains(airdrop::NAME), "{ran}");
     assert_eq!(there(), ["b2", "a2 longer"]);
+    let still = fs::read_to_string(link.join("cards"));
+    assert_eq!(still.unwrap(), "a card, for good");
 }
 
 /// A "not now" holds for the services this install carries then: another program of either, or
