@@ -1795,7 +1795,11 @@ enum Waiting<P: Platform> {
     Sets(Vec<u8>),
     /// A decode, its picture still to come, and where its access unit lies in its bitstream's
     /// buffer.
-    Decode { job: Job<P>, offset: u64, size: u64 },
+    Decode {
+        job: Box<Job<P>>,
+        offset: u64,
+        size: u64,
+    },
 }
 
 /// A session's decoder, and what it was handed.
@@ -2159,6 +2163,7 @@ impl<P: Platform> HostVideoSession<P> {
             taken: self.clock.now(),
         };
         if let Some(waiting) = &mut state.waiting {
+            let job = Box::new(job);
             waiting.push_back(Waiting::Decode { job, offset, size });
         } else {
             self.lander.wait_for_room(value, most);
@@ -2228,7 +2233,7 @@ fn hand_on<P: Platform>(
         };
         lander.wait_for_room(job.value, most);
         // The landing threads take jobs until every sender is gone, this one's among them.
-        if jobs.send(job).is_err() {
+        if jobs.send(*job).is_err() {
             return;
         }
     }
