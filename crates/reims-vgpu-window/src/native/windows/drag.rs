@@ -14,8 +14,10 @@
 //! window's keyboard grab is let go for the drag: SDL's hook would keep Escape from OLE's loop
 //! (read from SDL 3.4.22's code, `WIN_KeyboardHookProc`).
 //!
-//! The VM's own windows take no drop meanwhile: SDL makes each a drop target, which would take the
-//! files back into the VM's window and have them told as dropped.
+//! The VM's own windows take no drop meanwhile ([`running`]): where a launcher takes files dropped on
+//! them (`super::drop`), each is a drop target, which would take the files back into the VM and have
+//! them told as dropped. SDL makes none of them one: its drop events stay off
+//! (`crate::sdl::gate_drop_events`).
 
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
@@ -24,8 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sdl3_sys::everything::{
-    SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_TEXT, SDL_EventEnabled, SDL_GetTicks,
-    SDL_GetWindowKeyboardGrab, SDL_ResetKeyboard, SDL_SetEventEnabled, SDL_SetWindowKeyboardGrab,
+    SDL_GetTicks, SDL_GetWindowKeyboardGrab, SDL_ResetKeyboard, SDL_SetWindowKeyboardGrab,
 };
 use windows::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL,
@@ -58,6 +59,14 @@ thread_local! {
     static LIFT: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// When the UI thread looks at the exchange.
     static WATCH: RefCell<Watch> = RefCell::new(Watch::default());
+    /// Whether OLE's drag of files out of a window runs ([`running`]).
+    static RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the host drags files out of one of the VM's windows, on the UI thread, which every
+/// window's drop target is called on: none takes them back.
+pub(super) fn running() -> bool {
+    RUNNING.get()
 }
 
 /// The window a drag that may leave the guest is under way in, and whether it is at an edge of
@@ -175,19 +184,7 @@ fn drag_out(id: u64, files: &[PathBuf]) -> bool {
         window.title(),
         files.len()
     );
-    // SDL's windows are drop targets while either event is on.
-    let drops = [SDL_EVENT_DROP_FILE.0, SDL_EVENT_DROP_TEXT.0]
-        // SAFETY: SDL's video runs on this thread; its event types are its own constants.
-        .map(|kind| (kind, unsafe { SDL_EventEnabled(kind) }));
-    for (kind, _) in drops {
-        // SAFETY: as above.
-        unsafe { SDL_SetEventEnabled(kind, false) };
-    }
     let (answer, effect) = ole_drag(files, Arc::clone(&window));
-    for (kind, enabled) in drops {
-        // SAFETY: as above.
-        unsafe { SDL_SetEventEnabled(kind, enabled) };
-    }
     let dropped = answer == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE;
     log::info!(
         "window {:?}: the drag out of the guest ended ({answer:?}): {}",
@@ -205,15 +202,22 @@ fn drag_out(id: u64, files: &[PathBuf]) -> bool {
 /// (read from SDL 3.4.22's code, `WIN_VideoInit`): OLE's answer, an error where it did not start,
 /// and the effect the drag ended with.
 fn ole_drag(files: &[PathBuf], window: Arc<Window>) -> (HRESULT, DROPEFFECT) {
-    let data: IDataObject = DragFiles {
-        bytes: hdrop_payload(files),
-    }
-    .into();
+    let data = data_of(files);
     let source: IDropSource = DragSource { window }.into();
     let mut effect = DROPEFFECT_NONE;
+    RUNNING.set(true);
     // SAFETY: both objects live for the call, and `effect` is its out parameter.
     let answer = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) };
+    RUNNING.set(false);
     (answer, effect)
+}
+
+/// The data object of a drag of `files`.
+fn data_of(files: &[PathBuf]) -> IDataObject {
+    DragFiles {
+        bytes: hdrop_payload(files),
+    }
+    .into()
 }
 
 /// The Windows `CF_HDROP` (`DROPFILES`) payload of `paths`: a 20-byte header (`pFiles = 20`,
@@ -447,8 +451,22 @@ impl IEnumFORMATETC_Impl for FormatEtcEnumerator_Impl {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// What `enter` answers of the data object of a drag of `files`, first as from another program,
+    /// then as the one that runs out of the VM's own window.
+    pub(in super::super) fn entered<T>(
+        files: &[PathBuf],
+        enter: impl Fn(&IDataObject) -> T,
+    ) -> [T; 2] {
+        let data = data_of(files);
+        let others = enter(&data);
+        RUNNING.set(true);
+        let own = enter(&data);
+        RUNNING.set(false);
+        [others, own]
+    }
 
     /// A file is marked as from the internet, its own bytes as they were
     #[test]

@@ -1269,6 +1269,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: host_drag::a_drop_is_posted_without_waiting_for_its_answer`,
   `test: host_drag::a_drops_answer_ends_at_its_effect_or_the_deadline`,
   `test: host_drag::a_non_finite_fraction_is_written_as_zero`,
+  `test: native::windows::drop::a_source_is_told_of_a_copy_or_nothing`,
   `test: env::the_host_drag_url_is_the_loopback_url_or_off`,
   `test: env::the_host_drag_token_is_the_trimmed_value_or_none`,
   `test: env::the_token_never_shows_in_debug`,
@@ -1317,6 +1318,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: input::a_drag_may_leave_the_guest_at_an_edge_with_the_left_button_alone`,
   `test: input::a_drag_toward_another_display_stays_in_the_guest`,
   `test: env::the_drag_out_directory_is_a_full_path_or_off`,
+  `test: native::windows::drop::a_window_takes_no_drag_out_of_the_vm`,
   `test: native::windows::drag::the_hdrop_payload_is_the_header_then_wide_paths_and_a_last_nul`,
   `manual` (on a Windows host: files staged by hand, dragged from the guest
   to an Explorer window and to the desktop, cancelled with Escape, and the

@@ -155,8 +155,11 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
         let data = pdataobj.ok()?;
+        // The files of a drag out of the VM's own window go to any other target.
+        let own = super::drag::running();
         // SAFETY: OLE supplies a live data object for this call.
-        let Some(paths) = (unsafe { Target::paths_of(data) }) else {
+        let paths = (!own).then(|| unsafe { Target::paths_of(data) }).flatten();
+        let Some(paths) = paths else {
             self.0.leave();
             // SAFETY: OLE passes a valid out pointer.
             unsafe { *pdweffect = DROPEFFECT_NONE };
@@ -297,4 +300,67 @@ pub(super) unsafe fn remove(sdl: *mut sdl3_sys::everything::SDL_Window) {
     // SAFETY: the window's handle on its thread.
     let _ = unsafe { RevokeDragDrop(HWND(hwnd)) };
     target.leave();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use windows::Win32::System::Ole::DROPEFFECT_MOVE;
+    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+
+    use super::*;
+
+    /// A target of no window, whose events reach no launcher, and its shared half.
+    fn target() -> (Arc<Target>, IDropTarget) {
+        let target = Arc::new(Target {
+            window_id: 0,
+            hwnd: 0,
+            url: HostDragUrl {
+                port: 1,
+                path: String::from("/"),
+            },
+            token: None,
+            sessions: Mutex::new(DropSessions::new()),
+        });
+        let ole = WindowDropTarget(Arc::clone(&target)).into();
+        (target, ole)
+    }
+
+    /// A drag of files from another program is a session of the window's, and the VM's own drag of
+    /// the same files out of a window is none and is answered nothing
+    #[test]
+    fn a_window_takes_no_drag_out_of_the_vm() {
+        let files = [PathBuf::from("C:\\a b\\c.txt")];
+        let sessions = super::super::drag::tests::entered(&files, |data| {
+            // SAFETY: `data` is a live data object.
+            let paths = unsafe { Target::paths_of(data) };
+            assert_eq!(paths, Some(vec![String::from("C:\\a b\\c.txt")]));
+            let (target, ole) = target();
+            let mut effect = DROPEFFECT_COPY;
+            let at = POINTL::default();
+            // SAFETY: a live data object, and an effect to answer at.
+            unsafe { ole.DragEnter(data, MODIFIERKEYS_FLAGS(0), at, &mut effect) }.unwrap();
+            // No image is under the pointer.
+            assert_eq!(effect, DROPEFFECT_NONE);
+            target.sessions.lock().current().is_some()
+        });
+        assert_eq!(sessions, [true, false]);
+    }
+
+    /// A drag's source is told of a copy where one is offered and it allows it, and never of
+    /// anything else
+    #[test]
+    fn a_source_is_told_of_a_copy_or_nothing() {
+        for (allowed, offered, told) in [
+            (DROPEFFECT_COPY | DROPEFFECT_MOVE, true, DROPEFFECT_COPY),
+            (DROPEFFECT_COPY | DROPEFFECT_MOVE, false, DROPEFFECT_NONE),
+            (DROPEFFECT_MOVE, true, DROPEFFECT_NONE),
+        ] {
+            let mut effect = allowed;
+            // SAFETY: the effect is this test's.
+            let copy = unsafe { answer(&mut effect, offered) };
+            assert_eq!((effect, copy), (told, told == DROPEFFECT_COPY));
+        }
+    }
 }
