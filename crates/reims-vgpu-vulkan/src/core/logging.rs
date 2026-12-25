@@ -53,14 +53,13 @@
 mod writer;
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-use crate::core::sync::Mutex;
+use crate::core::sync::{Mutex, lock_unless_orphaned};
 use writer::{Room, Writer};
 
 /// The environment variable that turns the stderr logger on, and holds its filter.
@@ -228,9 +227,7 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
 }
 
 /// The process's writer of stderr.
-static STDERR: Writer = Writer::new(|bytes| {
-    let _ = std::io::stderr().write_all(bytes);
-});
+static STDERR: Writer = Writer::new(crate::os::write_stderr, crate::os::threads_ended);
 
 /// Has `lines`, whole lines with their newlines, one or several, written on stderr, each after
 /// their time ([`LineTime::now`]) and a space ([`timed`]), in one write, so they never interleave
@@ -263,6 +260,26 @@ pub fn settle_in_a_fault(pause: impl Fn()) {
         }
         pause();
     }
+}
+
+/// Waits until every line given so far is on stderr, [`writer::FINISH_BOUND`] at most, in a process
+/// that goes on: after a lost device's report, which no end of the process may lose, a crash of the
+/// driver's right behind it among them.
+pub fn settle() {
+    STDERR.settle();
+}
+
+/// The process's end began: no line waits longer than [`writer::FINISH_BOUND`] for another thread
+/// from here on ([`writer`]).
+pub fn end() {
+    STDERR.end();
+}
+
+/// Has a thread take the queue's lock, give `lines` under it and keep it for good, for a test's
+/// child: what an ended thread leaves, or one that stands.
+#[cfg(test)]
+pub(crate) fn keep_the_lock(lines: &str) {
+    STDERR.keep_the_lock(timed(LineTime::now(), lines));
 }
 
 fn give(room: Room, lines: &str) {
@@ -542,7 +559,7 @@ impl Log for Logger {
             return;
         }
         // The hook is called without the lock: it may write lines of its own, or be replaced.
-        let hook = self.hook.lock().clone();
+        let hook = self.hook();
         let up_to = self.level(record.target(), hook.as_ref().map(|(level, _)| *level));
         if record.level() > up_to {
             return;
@@ -550,7 +567,9 @@ impl Log for Logger {
         // A warn or error line after its kind's first is a debug line, counted (the module
         // docs).
         let site = Site::of(record);
-        let first = (site.as_ref()).is_none_or(|site| self.kinds.lock().note(site));
+        let first = (site.as_ref()).is_none_or(|site| {
+            lock_unless_orphaned(&self.kinds).is_none_or(|mut kinds| kinds.note(site))
+        });
         let level = if first { record.level() } else { Level::Debug };
         if level > up_to {
             return;
@@ -558,8 +577,10 @@ impl Log for Logger {
         let mut message = String::new();
         // A `Display` impl that fails leaves what it wrote.
         let _ = write!(message, "{}", record.args());
-        if let (true, Some(site)) = (first, &site) {
-            self.kinds.lock().describe(site, record.target(), &message);
+        if let (true, Some(site)) = (first, &site)
+            && let Some(mut kinds) = lock_unless_orphaned(&self.kinds)
+        {
+            kinds.describe(site, record.target(), &message);
         }
         write_to(hook, level, record.target(), &message);
     }
@@ -587,15 +608,22 @@ fn write_to(hook: Option<HookEntry>, level: Level, target: &str, message: &str) 
 }
 
 impl Logger {
+    /// The hook, if there is one, and none where an ended thread held its lock
+    /// ([`lock_unless_orphaned`]).
+    fn hook(&self) -> Option<HookEntry> {
+        lock_unless_orphaned(&self.hook).and_then(|hook| hook.clone())
+    }
+
     /// Writes the line counting the lines that came after their kind's first since the last
     /// such line, where any did ([`Kinds::repeats`]): a summary, at info, under
     /// [`REPEATS_TARGET`], where the filter takes it.
     fn write_repeats(&self) {
-        let hook = self.hook.lock().clone();
+        let hook = self.hook();
         if Level::Info > self.level(REPEATS_TARGET, hook.as_ref().map(|(level, _)| *level)) {
             return;
         }
-        let Some(line) = self.kinds.lock().repeats() else {
+        let kinds = lock_unless_orphaned(&self.kinds);
+        let Some(line) = kinds.and_then(|mut kinds| kinds.repeats()) else {
             return;
         };
         write_to(hook, Level::Info, REPEATS_TARGET, &line);

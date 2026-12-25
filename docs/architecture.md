@@ -1001,7 +1001,9 @@ Apple's paravirtualized device.
 - **What waits is bounded and written at the end.** Past 8 MiB waiting, debug and trace lines are
   left out first, and one line counts them. A death, a panic of the library's, the exit and a
   quiesce that has the host end with `_exit` write what waits before they go on, for 2 s at most.
-  A signal's death loses what waits.
+  A signal's death loses what waits. In a DLL on Windows,
+  whose exit handlers run once the system ended the other threads, the thread that is left writes
+  it and waits for nothing (`os/windows/exit.rs`).
 - **Once per kind.** The library's logger writes a warn or error line, and an info line that names
   a `kind`, once per kind: its call site and the class of the cause it names
   (`kind:% = error`), the later ones at debug and counted. Its count of them, and the degradation

@@ -209,8 +209,11 @@ were given to it, so no thread of the host's or the guest's ever waits for the f
 (the Vulkan crate's `core::logging`, `writer`). Up to 10 MiB of lines wait in memory; past 8 MiB
 debug and trace lines are left out first, and a line says how many were. The library's own ends of
 the process (a death, a panic), its hook at `exit` and an `rvg_quiesce_for_exit` that answers false
-write what waits before they go on, for 2 s at most. A process that ends in any other way, by a
-signal or by an `abort` or `_exit` of the host's, loses the lines that wait then.
+write what waits before they go on, for 2 s at most. A lost device's report is written before the
+thread that gives it goes on. In a DLL on Windows the hook runs once the system ended the process's
+other threads, and the thread that is left writes what waits itself, waiting for nothing. A process
+that ends in any other way, by a signal or by an `abort` or `_exit` of the host's, loses the lines
+that wait then.
 
 ### The time on each line
 

@@ -7,3 +7,14 @@ pub use parking_lot::{
     Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard, RwLock, RwLockReadGuard,
     WaitTimeoutResult,
 };
+
+/// Locks `mutex`; or, where the system ended the process's other threads
+/// (`crate::os::threads_ended`), whose locks nobody lets go of, only if none of them held it, and
+/// `None` if one did: for what the process's exit writes.
+pub fn lock_unless_orphaned<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    if crate::os::threads_ended() {
+        mutex.try_lock()
+    } else {
+        Some(mutex.lock())
+    }
+}

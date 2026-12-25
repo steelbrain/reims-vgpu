@@ -906,6 +906,9 @@ impl DeviceLoss {
         if let Some(line) = AT_LOSS.get() {
             say_lost(&line(self.luid));
         }
+        // The report is in the log before anything else happens here: a driver that lost its device
+        // may crash next, and no crash waits for the log's writer.
+        crate::core::logging::settle();
     }
 }
 

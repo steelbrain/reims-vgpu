@@ -3,10 +3,12 @@
 //!
 //! A process exits (`exit`, or the end of `main`) on one thread, which runs the exit handlers
 //! and the loaded libraries' destructors in the reverse order of their registration, while every
-//! other thread goes on. On Windows the C library's `exit` and the end of `main` run the exit
-//! handlers too, before the system ends the other threads, but `std::process::exit` is
-//! `ExitProcess` there, which runs none of them: a process that ends through it never runs the
-//! hook (QEMU ends through the C library's). A call into what a driver's destructors freed ends the process: on the
+//! other thread goes on. On Windows the C library's `exit` and the end of `main` run a program's
+//! exit handlers too, before the system ends the other threads, but `std::process::exit` is
+//! `ExitProcess` there, which runs none of them: a program that ends through it never runs the
+//! hook (QEMU ends through the C library's). A DLL's exit handlers run there as `ExitProcess`
+//! detaches it, once the system ended the other threads: the hook then waits for no step and for
+//! no lock (`crate::os::threads_ended`), as none of them ends or is let go of any more. A call into what a driver's destructors freed ends the process: on the
 //! RTX 5080 Laptop GPU (NVIDIA 615.71.09), a thread of the library's that touched the device
 //! segfaulted 79 times in a six-minute run of the workspace's tests, in processes whose tests had
 //! passed, and test processes ended with `SIGSEGV` inside `libnvidia-glvkspirv.so`, the driver's
@@ -421,6 +423,7 @@ impl Drop for Step {
 ///
 /// Then it waits for the log's writer (`crate::core::logging::finish`), as the hook does.
 pub fn write_counts_ahead() {
+    crate::core::logging::end();
     if !HOOK_RAN.swap(true, Ordering::SeqCst) {
         crate::answer::write_counts();
     }
@@ -433,7 +436,11 @@ pub fn write_counts_ahead() {
 /// (`crate::core::logging::finish`). A later run finds it ran and waits for the writer alone; a
 /// gate closed ahead of the exit ([`close_ahead`]) leaves it its wait, which finds no step where
 /// that one ended in time, and its counts.
+///
+/// Nothing in it waits without a bound: not for a step, and from its begin on not for the log
+/// (`crate::core::logging::end`).
 extern "C" fn at_exit() {
+    crate::core::logging::end();
     if HOOK_RAN.swap(true, Ordering::SeqCst) {
         // What the exit handlers since its first run wrote.
         crate::core::logging::finish();
@@ -450,7 +457,8 @@ extern "C" fn at_exit() {
 /// docs).
 fn wait_for_others() {
     let others = others_in_progress;
-    if others() == 0 {
+    // A step of a thread the system ended stays in progress, and calls no driver any more.
+    if others() == 0 || crate::os::threads_ended() {
         return;
     }
     let clock = crate::os::OsClock::new();
@@ -506,6 +514,31 @@ mod tests {
             .env("RVG_EXIT_CHILD", test)
             .output()
             .unwrap()
+    }
+
+    /// [`child`], ended where it does not end by itself within a minute: how its log and its status
+    /// are then, `None` for one that had to be ended.
+    fn child_that_ends(test: &str) -> (String, Option<i32>) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env("RVG_EXIT_CHILD", test)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let clock = crate::os::OsClock::new();
+        let until = clock.now_mono().saturating_add(Duration::from_secs(60));
+        while child.try_wait().unwrap().is_none() {
+            if clock.now_mono() > until {
+                child.kill().unwrap();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // What the child writes is far less than a pipe holds.
+        let out = child.wait_with_output().unwrap();
+        let log = String::from_utf8_lossy(&out.stderr).into_owned();
+        (log, out.status.code())
     }
 
     /// Whether this process is the child of `test`.
@@ -638,6 +671,95 @@ mod tests {
                 "inside a step {inside}: {stderr}"
             );
         }
+    }
+
+    /// A thread that holds the log's lock for good holds the exit up for its bound alone, and the
+    /// counts are in the log all the same
+    #[test]
+    fn a_log_lock_never_let_go_of_holds_no_exit_for_good() {
+        const TEST: &str = "exit_gate::tests::a_log_lock_never_let_go_of_holds_no_exit_for_good";
+        const CODE: &str = "exit-gate-test-lock-held";
+        if is_child(TEST) {
+            arm();
+            crate::answer::count_kind(CODE);
+            crate::core::logging::keep_the_lock("reims-vgpu: the holder's line\n");
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let (log, status) = child_that_ends(TEST);
+        assert_eq!(status, Some(0), "{log}");
+        assert!(log.contains(&format!("{CODE} 1")), "{log}");
+    }
+
+    /// The hook of a DLL runs once Windows ended the other threads: with one ended while it held
+    /// the log's lock, another in a making, std's lock of stderr in its hands, and the log's writer
+    /// in the middle of a line, the exit ends at once, and every line given is in the log, and the
+    /// counts after them
+    #[cfg(windows)]
+    #[test]
+    fn a_hook_run_once_the_threads_are_ended_writes_what_waits_and_ends() {
+        const TEST: &str = "exit_gate::tests::\
+                            a_hook_run_once_the_threads_are_ended_writes_what_waits_and_ends";
+        const CODE: &str = "exit-gate-test-threads-ended";
+        /// Whether the process's end runs the hook, as a DLL's detach does.
+        static RUNS_THE_HOOK: AtomicBool = AtomicBool::new(false);
+        /// The program's callback of the loader's, which runs at the process's end among the DLLs'
+        /// detaches, once the other threads are ended.
+        unsafe extern "system" fn at_detach(
+            _: *mut std::ffi::c_void,
+            reason: u32,
+            _: *mut std::ffi::c_void,
+        ) {
+            const DLL_PROCESS_DETACH: u32 = 0;
+            if reason == DLL_PROCESS_DETACH && RUNS_THE_HOOK.load(Ordering::SeqCst) {
+                assert!(crate::os::threads_ended());
+                at_exit();
+            }
+        }
+        #[used]
+        // SAFETY: the section of the loader's callbacks, each a function of this type.
+        #[unsafe(link_section = ".CRT$XLD")]
+        static CALLBACK: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            u32,
+            *mut std::ffi::c_void,
+        ) = at_detach;
+        if is_child(TEST) {
+            crate::answer::count_kind(CODE);
+            let (began, at_begin) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("in a making".into())
+                .spawn(move || {
+                    let _step = making().unwrap();
+                    let _stderr = std::io::stderr().lock();
+                    began.send(()).unwrap();
+                    stay();
+                })
+                .unwrap();
+            at_begin.recv().unwrap();
+            // The writer waits for std's lock with it.
+            crate::core::logging::write_stderr("reims-vgpu: the first line\n");
+            crate::core::logging::keep_the_lock("reims-vgpu: the second line\n");
+            RUNS_THE_HOOK.store(true, Ordering::SeqCst);
+            std::process::exit(0);
+        }
+        let clock = crate::os::OsClock::new();
+        let began = clock.now_mono();
+        let (log, status) = child_that_ends(TEST);
+        let took = clock.now_mono().saturating_duration_since(began);
+        assert_eq!(status, Some(0), "{log}");
+        assert!(took < BOUND, "it waited, {took:?}: {log}");
+        let lines: Vec<&str> = log.lines().map(crate::core::logging::untimed).collect();
+        assert_eq!(
+            lines.get(..2),
+            Some(&["reims-vgpu: the first line", "reims-vgpu: the second line"][..]),
+            "{log}"
+        );
+        assert!(
+            lines[2].starts_with("reims-vgpu: degradation counts:")
+                && lines[2].contains(&format!("{CODE} 1")),
+            "{log}"
+        );
     }
 
     /// A gate closed ahead of the exit waits for a step in progress on another thread until its

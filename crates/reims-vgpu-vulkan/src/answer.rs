@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
+use crate::core::sync::lock_unless_orphaned;
 
 /// Whether a test of this crate dies where the platform answers as when memory runs out
 /// (`out_of_host_memory`, on Linux and Windows): it does, but where [`relaxed`] runs it on its
@@ -593,8 +594,12 @@ pub fn counted(code: &str) -> u64 {
 /// The degradations this process counted, the calls answered as when memory runs out
 /// (`out-of-host-memory`, [`out_of_host_memory_count`]) among them, then its measures, each as
 /// [`counts`] gives them, read under one hold of the counts.
+///
+/// None where a thread the system ended held the counts ([`lock_unless_orphaned`]).
 fn counts_by_sort() -> [Vec<(String, u64)>; 2] {
-    let counted = COUNTED.lock();
+    let Some(counted) = lock_unless_orphaned(&COUNTED) else {
+        return Default::default();
+    };
     let of = |sort: Sort| {
         (counted.kinds.iter())
             .filter(move |(.., s)| *s == sort)
@@ -654,10 +659,12 @@ static COUNTS_WRITTEN: crate::core::sync::Mutex<String> =
 /// write them, on any thread (`reims-vgpu`'s reset and `GraphicsDevice::write_counts`,
 /// [`crate::exit_gate`]). The rt platform's over-copy amounts, its command buffers held for room,
 /// its cache writes, its translations, its compute dispatches and its gauges at their highest are
-/// folded into the counts first (`rt_platform::device::fold_metrics`).
+/// folded into the counts first (`rt_platform::device::fold_metrics`). Where the system ended the
+/// process's other threads (`crate::os::threads_ended`), one of which may have held a lock of rt's
+/// for good, the counts are as the last fold left them, with no line of rt's diagnostics.
 pub fn write_counts() {
     crate::core::logging::write_repeats();
-    {
+    if !crate::os::threads_ended() {
         crate::rt_platform::device::fold_metrics();
         crate::rt_platform::diag::write();
     }
@@ -708,12 +715,15 @@ fn write_counts_lines(due: impl FnOnce(&[Vec<(String, u64)>; 2], &str, &str) -> 
     let Some(lines) = counts_lines(&counts) else {
         return;
     };
-    let mut written = COUNTS_WRITTEN.lock();
-    if !due(&counts, &written, &lines) {
+    // Where an ended thread held it, they are written, though it may have written the same.
+    let mut written = lock_unless_orphaned(&COUNTS_WRITTEN);
+    if (written.as_ref()).is_some_and(|written| !due(&counts, written, &lines)) {
         return;
     }
     crate::core::logging::write_stderr(&lines);
-    *written = lines;
+    if let Some(written) = &mut written {
+        **written = lines;
+    }
 }
 
 #[cfg(test)]

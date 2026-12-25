@@ -53,6 +53,23 @@ use windows as host_os;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Whether the system ended every thread of the process but this one, at its exit, and what one
+/// writes on stderr then (`os/windows/exit.rs`).
+#[cfg(windows)]
+pub(crate) use host_os::{threads_ended, write_stderr};
+/// Whether the system ended every thread of the process but this one before the exit handlers run:
+/// never here, where they run while the others go on.
+#[cfg(not(windows))]
+pub(crate) fn threads_ended() -> bool {
+    false
+}
+/// Writes `bytes` on stderr, in one write where the file takes them so. What it does not take is
+/// lost: there is nowhere else to say it.
+#[cfg(not(windows))]
+pub(crate) fn write_stderr(bytes: &[u8]) {
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), bytes);
+}
+
 #[cfg(unix)]
 use home::cache_directory as host_cache_directory;
 #[cfg(windows)]
