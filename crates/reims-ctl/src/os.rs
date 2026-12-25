@@ -28,7 +28,10 @@ pub fn connect_within(
 /// and then the end, and whose writes fail at once: none of them waits for a timeout.
 pub fn unless_closed(set: std::io::Result<()>) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
-    if set.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::EINVAL)) {
+    if set
+        .as_ref()
+        .is_err_and(|e| e.raw_os_error() == Some(libc::EINVAL))
+    {
         return Ok(());
     }
     set
