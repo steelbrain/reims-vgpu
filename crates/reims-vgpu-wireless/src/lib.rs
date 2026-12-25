@@ -18,3 +18,5 @@ mod requests;
 pub mod station;
 #[cfg(test)]
 mod test_log;
+#[cfg(all(test, unix))]
+mod test_socket;

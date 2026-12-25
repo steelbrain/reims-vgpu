@@ -179,18 +179,11 @@ struct Socket(PathBuf);
 static SOCKETS: AtomicUsize = AtomicUsize::new(0);
 
 impl Socket {
-    /// A new socket's path, the test's alone. A socket's path is at most 104 bytes on macOS
-    /// (108 on Linux), so a long temporary directory gives way to /tmp.
+    /// A new socket's path, the test's alone.
     fn new() -> Socket {
         let n = SOCKETS.fetch_add(1, Ordering::Relaxed);
         let name = format!("rvg-bt-guests-{}-{n}", std::process::id());
-        let dir = std::env::temp_dir();
-        let dir = if dir.as_os_str().len() > 64 {
-            PathBuf::from("/tmp")
-        } else {
-            dir
-        };
-        let path = dir.join(name);
+        let path = crate::test_socket::path(&name);
         let _ = std::fs::remove_file(&path);
         Socket(path)
     }

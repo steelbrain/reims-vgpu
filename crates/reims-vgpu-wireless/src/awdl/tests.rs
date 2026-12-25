@@ -339,7 +339,7 @@ fn a_guest_with_no_service_is_told_so_and_can_ask_again() {
 /// A socket's path of this test's own.
 fn socket(name: &str) -> String {
     let name = format!("rvg-awdl-{}-{name}", std::process::id());
-    std::env::temp_dir().join(name).to_str().unwrap().into()
+    crate::test_socket::path(&name).to_str().unwrap().into()
 }
 
 #[test]

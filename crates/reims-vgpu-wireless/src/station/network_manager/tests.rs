@@ -2456,8 +2456,8 @@ struct Place(PathBuf);
 
 impl Place {
     fn new(name: &str) -> Place {
-        // Not TMPDIR's folder: a socket's path has 107 bytes at most.
-        let place = PathBuf::from(format!("/tmp/reims-nm-{}-{name}", std::process::id()));
+        let name = format!("reims-nm-{}-{name}", std::process::id());
+        let place = crate::test_socket::path(&name);
         std::fs::create_dir(&place).unwrap();
         Place(place)
     }

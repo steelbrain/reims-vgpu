@@ -106,6 +106,10 @@ pub mod sco;
 pub mod service;
 #[cfg(unix)]
 pub mod switch;
+/// Where the tests' sockets are, as reims-vgpu-wireless's tests have it.
+#[cfg(all(test, unix))]
+#[path = "../../reims-vgpu-wireless/src/test_socket.rs"]
+mod test_socket;
 #[cfg(any(test, feature = "testkit"))]
 pub mod tier2;
 #[cfg(any(test, feature = "testkit"))]

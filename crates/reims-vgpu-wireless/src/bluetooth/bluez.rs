@@ -73,7 +73,7 @@ mod tests {
     /// What [`has_on`] says of hci3 where the bus answers its call with `kind` and `error`.
     #[expect(clippy::disallowed_methods, reason = "the test's bus runs beside it")]
     fn answered(kind: u8, error: Option<&str>) -> io::Result<Has> {
-        let path = std::env::temp_dir().join(format!("rvg-bluez-{}", std::process::id()));
+        let path = crate::test_socket::path(&format!("rvg-bluez-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let head = bus::Head {

@@ -110,7 +110,9 @@ mod tests {
 
     #[test]
     fn a_card_is_named_by_its_place_and_numbers() {
-        let root = std::env::temp_dir().join(format!("rvg-seat-{}", std::process::id()));
+        // The links below name what they lead to in full.
+        let dir = std::path::absolute(std::env::temp_dir()).unwrap();
+        let root = dir.join(format!("rvg-seat-{}", std::process::id()));
         let write = |path: &str, text: &str| {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
