@@ -268,7 +268,7 @@ nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0
 
 rh "case 10: a card with one channel"; cards 1; nobody /rvg/reims-vgpu-awdl-radio --check --card "$N0"
 service "$N0"; is "case 10: no place with no connection" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0")
-network "$W1" theirs 6 bg; is "case 10: the card has a connection" join "$W0"
+network "$W1" theirs 6 bg; is "case 10: the card has a connection" join "$W0"; sleep 1 # just after a join it can't be tried yet
 is "case 10: the card can" asks; hold "$N0"; is "case 10: the link shares channel 6" grep -q 'channel: 6' hold.txt
 nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" other 11 bg; told "case 10, the network moves to channel 11"
 is "case 10: the connection comes back there" join "$W0"; is "case 10: with no interface of ours" [ -z "$(ip -o link | grep rvg-awdl)" ]
