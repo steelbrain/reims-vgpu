@@ -13310,9 +13310,14 @@ lacks {part}"
     /// stage it asks the helper for, and the later create of that kernel, under the same key, asks
     /// for no helper again. A create that gives constant values, or none of a constant its kernel
     /// declares, guesses at nothing, and that kernel is not guessed at.
+    ///
+    /// On a device whose driver keeps no pipeline cache data (lavapipe's), rt makes no stage past
+    /// its bound, with or without a helper: there each create is refused with no fill asked for and
+    /// nothing held, and the rest is skipped.
     #[test]
     fn on_vulkan_a_held_create_s_guess_is_the_later_create_s_own_stage() {
         use crate::platform::ApiPlatform as _;
+        use metal2vulkan_runtime as rt;
         use reims_vgpu_vulkan::core::platform::stage::{Asked, Site, making};
         use reims_vgpu_vulkan::core::sync::Mutex;
         let platform = reims_vgpu_vulkan::RtPlatform::process();
@@ -13334,17 +13339,18 @@ lacks {part}"
             dec.decode(&device, &library_create(1, HEAVY)).unwrap(),
             Ok(())
         );
-        // How many guesses the held create of `name` with `constants` hands out, each run.
-        let mut create = |name: &str, constants: &[RgfxFunctionConstant]| -> usize {
+        // How many guesses the create of `name` with `constants`, refused, hands out, each run;
+        // `None` where it is not held.
+        let mut create = |name: &str, constants: &[RgfxFunctionConstant]| -> Option<usize> {
             let bytes = compute_create_with(100, name, constants);
             let (decoded, held) = making(|| dec.decode(&device, &bytes).unwrap());
             assert_eq!(decoded, Err(DecodeError::Refused), "{name}");
-            let guesses = held.expect("a create held for its stage's fill").guesses;
+            let guesses = held?.guesses;
             let handed = guesses.len();
             for guess in guesses {
                 guess();
             }
-            handed
+            Some(handed)
         };
         let mut value = [0; reims_vgpu_graphics::wire::RGFX_FUNCTION_CONSTANT_VALUE_BYTES];
         value[..4].copy_from_slice(&5f32.to_le_bytes());
@@ -13355,17 +13361,35 @@ lacks {part}"
         };
         let sites = || -> Vec<Site> { asked.lock().iter().map(|(_, site, _)| *site).collect() };
 
-        assert_eq!(create("heavy_shifted", &[shift]), 0);
-        assert_eq!(create("heavy_shifted", &[]), 0);
+        // rt's own answer for one of the kernels, which asks for no fill.
+        let heavy = rt::Library::from_metallib(HEAVY).unwrap();
+        let heavy = rt::FunctionDescriptor::new(heavy.function("heavy_first").unwrap());
+        let heavy = rt::ComputePipelineDescriptor::new(rt::StageSource::Function(heavy));
+        let answer = (device.rt()).new_compute_pipeline_state(&heavy, |_| Ok(Vec::new()));
+        if let Err(rt::Error::Unsupported(rt::Gap::StageSize {
+            cause: rt::StageGap::NoPipelineCache,
+            ..
+        })) = answer
+        {
+            for name in ["heavy_first", "heavy_second", "heavy_shifted"] {
+                assert_eq!(create(name, &[]), None, "{name}");
+            }
+            assert_eq!(sites(), []);
+            eprintln!("skipped: the device's driver keeps no pipeline cache data: no create held");
+            return;
+        }
+
+        assert_eq!(create("heavy_shifted", &[shift]), Some(0));
+        assert_eq!(create("heavy_shifted", &[]), Some(0));
         assert_eq!(sites(), [Site::Make; 2]);
 
-        assert_eq!(create("heavy_first", &[]), 1);
+        assert_eq!(create("heavy_first", &[]), Some(1));
         let after = [Site::Make, Site::Make, Site::Make, Site::Guess];
         assert_eq!(sites(), after);
         let guessed = || asked.lock()[3].2.ask().now();
         assert_eq!(guessed(), Asked::Guessed);
 
-        assert_eq!(create("heavy_second", &[]), 0);
+        assert_eq!(create("heavy_second", &[]), Some(0));
         assert_eq!(
             sites(),
             after,
