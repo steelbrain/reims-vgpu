@@ -265,7 +265,8 @@ mod moves {
     }
 
     /// Both are there for `lasts`, or until the guest's radio moves where `until_moved`, and
-    /// exchange data where they `talk`, each frame with the next `number`.
+    /// exchange data where they `talk`, each frame with the next `number`. `presence` is as the
+    /// listener takes it.
     fn go(
         guest: &mut Guest,
         packets: &Packets,
@@ -281,7 +282,7 @@ mod moves {
                 break;
             }
             if turn % 10 == 0 {
-                let _ = packets.send(&radiotap::for_all(presence, 0));
+                let _ = packets.send(presence);
             }
             if talk {
                 let count = u16::try_from(*number % 0xffff).unwrap();
@@ -311,9 +312,9 @@ mod moves {
     }
 
     pub fn run(socket: &str, card: u32, other: u32, home: Option<u8>) -> u32 {
-        let presence = presence(home);
         let to = home.unwrap_or(149);
         let mhz = 5000 + 5 * u32::from(to);
+        let presence = radiotap::for_all(&presence(home), 0, mhz);
         let mut said = Said { red: 0 };
         let mut guest = Guest::at(socket);
         let joined = guest.join_and_move(ONE);

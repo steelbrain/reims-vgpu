@@ -120,7 +120,8 @@ pub fn airtime(len: usize) -> u64 {
     once(len, RATE)
 }
 
-/// The same for a frame for a group, which goes out once.
+/// The same for a frame for a group, which goes out once. It is counted at the slowest rate it goes
+/// out at, though a faster one may be named (`radiotap::for_all`).
 pub fn airtime_for_all(len: usize) -> u64 {
     once(len, GROUPS_RATE)
 }

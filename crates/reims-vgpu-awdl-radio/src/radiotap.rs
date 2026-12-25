@@ -50,6 +50,17 @@ const BAD: u8 = 0x40;
 const FAILED: u16 = 1;
 /// The rate of a frame for a group, 6 Mbit/s in halves of one: any node of either band can hear it.
 pub const GROUPS_RATE: u8 = 12;
+/// The rate to name for it in the 5 GHz band, 24 Mbit/s, so that Intel's cards send 6. The kernel
+/// gives the driver a named rate as its place in the band's list, which starts with 6 there. Intel's
+/// drivers look that place up in their list of all rates, where the four that only the 2.4 GHz band
+/// has come first (`iwl_mvm_get_inject_tx_rate` and `iwl_mld_get_inject_tx_rate`, read in Linux 6.6
+/// to 7.3): 6 Mbit/s becomes 1, which the 5 GHz band doesn't have, and 24 becomes 6. With 6 named,
+/// another card heard no frame for all of an Intel card's in this band, in six tries of six. That the
+/// wrong rate is the reason is inferred. A driver that looks it up right sends 24, which every card
+/// of the band takes.
+const NAMED_ON_5_GHZ: u8 = 48;
+/// A frequency between the 2.4 GHz band's channels and the 5 GHz band's, in MHz.
+const BETWEEN: u32 = 3000;
 /// How a frame came, or was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum How {
@@ -168,8 +179,14 @@ pub fn for_one(frame: &[u8]) -> Vec<u8> {
 /// `frame` as the listener sends it to a group: at a rate all can hear, and by the first two of the
 /// card's `antennas`, a bit each. With none named a driver picks one and keeps it, which on one card
 /// was one that no other heard: of 90 frames each, 0 were heard with none named, 73 with both. One
-/// that the card doesn't have is never named, as a driver may pass it on as it is.
-pub fn for_all(frame: &[u8], antennas: u32) -> Vec<u8> {
+/// that the card doesn't have is never named, as a driver may pass it on as it is. The channel is
+/// at `mhz`.
+pub fn for_all(frame: &[u8], antennas: u32, mhz: u32) -> Vec<u8> {
+    let rate = if mhz > BETWEEN {
+        NAMED_ON_5_GHZ
+    } else {
+        GROUPS_RATE
+    };
     let has = |antenna: u8| (antennas >> antenna & 1 != 0).then_some(antenna);
     let (first, second) = match (has(0), has(1)) {
         (None, second) => (second, None),
@@ -188,7 +205,7 @@ pub fn for_all(frame: &[u8], antennas: u32) -> Vec<u8> {
         b.extend((1_u32 << ANTENNA).to_le_bytes());
     }
     // The rate, the antenna, no wish about how it is sent, and the other antenna.
-    b.extend([GROUPS_RATE, first.unwrap_or(0), 0, 0]);
+    b.extend([rate, first.unwrap_or(0), 0, 0]);
     b.extend(second);
     b.extend(frame);
     b
@@ -287,7 +304,7 @@ mod tests {
         assert_eq!((got.sent, got.rate), (Some(true), None));
         assert_eq!(got.frame, [1, 2, 3]);
         for antennas in 0..16 {
-            let all = for_all(&[1, 2, 3], antennas);
+            let all = for_all(&[1, 2, 3], antennas, 2437);
             let got = read(&all).unwrap();
             assert_eq!((got.sent, got.rate), (Some(true), Some(GROUPS_RATE)));
             assert_eq!(got.frame, [1, 2, 3]);
@@ -296,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_frame_for_a_group_names_the_antennas_the_card_has_and_no_other() {
-        let head = |antennas: u32| for_all(&[], antennas);
+        let head = |antennas: u32| for_all(&[], antennas, 2437);
         // The very head that was measured on a card with two.
         let both = [
             0,
@@ -331,6 +348,25 @@ mod tests {
             assert_eq!(
                 head(none),
                 [0, 0, 12, 0, 4, 0x80, 0, 0, GROUPS_RATE, 0, 0, 0]
+            );
+        }
+    }
+
+    #[test]
+    fn on_5_ghz_a_frame_for_a_group_names_the_rate_that_intel_s_driver_sends_as_6() {
+        // The band's rates in Mbit/s, as every card has them, and those of Intel's driver's table.
+        let band = [6, 9, 12, 18, 24, 36, 48, 54];
+        let table = [1, 2, 5, 11, 6, 9, 12, 18, 24, 36, 48, 54];
+        for mhz in [5180, 5220, 5745, 5805] {
+            let rate = read(&for_all(&[], 0b11, mhz)).unwrap().rate.unwrap();
+            let place = band.iter().position(|r| r * 2 == rate).unwrap();
+            assert_eq!(table[place] * 2, GROUPS_RATE, "{mhz}");
+        }
+        // On 2.4 GHz a rate has one place in both.
+        for mhz in [2412, 2437, 2472] {
+            assert_eq!(
+                read(&for_all(&[], 0b11, mhz)).unwrap().rate,
+                Some(GROUPS_RATE)
             );
         }
     }
