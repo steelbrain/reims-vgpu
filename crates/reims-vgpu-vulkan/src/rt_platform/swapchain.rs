@@ -2533,16 +2533,24 @@ mod tests {
 
     /// A window resized at each frame, while the frame before it still renders on the GPU: the new
     /// size's image is there before that frame has ended, and every frame holds its clear once it
-    /// has. Each frame clears its drawable behind fills of a buffer that take about 50 ms, and is
-    /// presented before they end. On macOS a new size waits for the old frames. On Windows a driver
-    /// may wait for them itself (`crate::swapchain`'s module doc, "Size"), so there the test asks
-    /// for every frame, no refusal and a live device, and only says how often the image was there.
+    /// has. Each frame clears its drawable behind fills of a buffer, and is presented before they
+    /// end. No event can hold such a frame back until the host has made its resize: a present waits
+    /// for its frame to be scheduled, which one behind an unsignalled event is not. So the fills,
+    /// about 50 ms of them at first, double after each resize that the frame before had not
+    /// outlasted, however fast the device or loaded the host, and a resize counts only where that
+    /// frame ran as it began. On macOS a new size waits for the old frames. On Windows a driver may
+    /// wait for them itself (`crate::swapchain`'s module doc, "Size"), so there the test asks for
+    /// every frame, no refusal and a live device, and only says how often the image was there.
     #[test]
     #[allow(clippy::disallowed_methods)] // a measurement of the GPU's work
     fn a_resize_takes_its_next_image_while_the_old_frame_renders_on_vulkan() {
         const PRIVATE: u64 = 2 << 4;
         const FILL: u64 = 64 << 20;
-        const FRAMES: usize = 12;
+        /// The resizes that count, and the most frames the test takes to make them.
+        const RESIZES: usize = 11;
+        const FRAMES: usize = 40;
+        /// How often the fills double: to about 1.6 s of them, below any driver's timeout.
+        const DOUBLINGS: u32 = 5;
         if !crate::os::SHORT_WAITS {
             eprintln!("skipped: a window of a new size waits for its old frames on this OS");
             return;
@@ -2574,26 +2582,37 @@ mod tests {
         assert_eq!(timed.commit(), Ok(()));
         timed.wait_until_completed();
         let per_fill = t0.elapsed().as_secs_f64() / 16.0;
-        let count = (0.05 / per_fill.max(1e-6)).clamp(2.0, 4096.0) as u64;
+        let first = (0.05 / per_fill.max(1e-6)).clamp(2.0, 4096.0) as u64;
 
         let mut frames: Vec<(RtObj<RtCommandBuffer>, _, u64)> = Vec::new();
-        let mut behind = 0;
+        let (mut resizes, mut behind, mut doubled) = (0, 0, 0);
+        let runs =
+            |frame: &RtObj<RtCommandBuffer>| frame.status() != CommandBufferStatus::COMPLETED;
         for n in 0..FRAMES {
+            if resizes == RESIZES {
+                break;
+            }
             let (width, height) = sizes[n % 2];
             stage.fit((width, height));
             let (width, height) = (width.unsigned_abs(), height.unsigned_abs());
             let size = (u64::from(width), u64::from(height));
+            let ran = frames.last().is_some_and(|(last, ..)| runs(last));
             let frame = take(&mut swapchain, size);
             assert_eq!(swapchain.extent(), Some(size), "frame {n}");
             if let Some((last, ..)) = frames.last() {
-                behind += usize::from(last.status() != CommandBufferStatus::COMPLETED);
+                resizes += usize::from(ran);
+                if runs(last) {
+                    behind += 1;
+                } else if doubled < DOUBLINGS && !cfg!(windows) {
+                    doubled += 1;
+                }
             }
             let texture = swapchain.texture(frame).expect("the frame's drawable");
             let length = size.0 * size.1 * 4;
             let read = device.new_buffer_of_length(length, 0);
             let read = read.expect("a Shared buffer");
             let made = queue.command_buffer().expect("a command buffer");
-            fills(&made, count);
+            fills(&made, first << doubled);
             let mut pass = rt::RenderPassDescriptor::default();
             let attachment = &mut pass.color_attachments[0];
             attachment.texture = Some(texture.rt().clone());
@@ -2638,16 +2657,21 @@ mod tests {
         let images = swapchain.chain.as_ref().map(|c| c.images.len());
         let fifo = swapchain.mode == vk::PresentModeKHR::FIFO;
         println!(
-            "resized with the frame before running: {behind} of {} times, {count} fills a frame, \
-             FIFO {fifo}, {images:?} images, present fences {}, a present wait {}",
-            FRAMES - 1,
+            "resized with the frame before running: {behind} of {resizes} times in {} frames, \
+             {first} fills a frame, doubled {doubled} times, FIFO {fifo}, {images:?} images, \
+             present fences {}, a present wait {}",
+            frames.len(),
             swapchain.has_present_fences(),
             device.has_present_wait()
         );
         // Past `RETIRED` old swapchains a take waits for the oldest's frames, or without present
         // fences for the queue to idle.
         let enough = cfg!(windows) || behind >= RETIRED;
-        assert!(enough, "{behind} of {} times", FRAMES - 1);
+        assert!(
+            enough,
+            "{behind} of {resizes} times in {} frames",
+            frames.len()
+        );
         drop(swapchain);
         assert!(!device.is_lost());
         assert_eq!(refusals(), before);
