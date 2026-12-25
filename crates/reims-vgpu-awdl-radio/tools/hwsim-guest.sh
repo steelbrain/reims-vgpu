@@ -60,7 +60,7 @@ join() { # join INTERFACE
   local k; for k in 1 2 3 4 5 6; do nmcli --wait 15 connection up id mine ifname "$1" > join.txt 2>&1 && return 0; sleep 1; done; cat join.txt; return 1
 }
 on() { iw dev "$1" link | grep -q '^Connected'; }
-T='	'
+TAB='	' # what is between the words of the service's file
 asks() { nobody /rvg/reims-vgpu-awdl-radio --check --guests "/run/awdl/$N0"; } # what the service says of its card, as its user asks it
 logged() { journalctl -u "awdl$N0" -o cat | grep -q "$1"; }
 finish() {
@@ -79,20 +79,20 @@ guard() {
   is "case 15: it is not used" eval '! asks > no.txt'; sed 's/^/RH   /' no.txt; is "case 15: its user is told why and what to do" grep -q 'off for now while .* driver iwlmld .* by cable, disconnect it from Wi-Fi, turn off its hotspot' no.txt
   is "case 15: a guest is told to ask again" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0"); is "case 15: it was not tried" [ "$(tries)" = 0 ]; is "case 15: the connection stays" on "$W0"; same "case 15, beside a connection"
   nmcli --wait 10 connection down id mine > /dev/null; asks > no.txt; sed 's/^/RH   /' no.txt; is "case 15: right after the connection it is left alone still" grep -q 'a moment ago. Wait a minute' no.txt; is "case 15: and not tried" [ "$(tries)" = 0 ]
-  sleep 61; look > before.txt; is "case 15: a minute later the card can" asks; is "case 15: which is kept as a try alone" grep -q "${T}alone${T}0$T" "$KEPT"; is "case 15: after one try" [ "$(tries)" = 1 ]; same "case 15, the try alone"
+  sleep 61; look > before.txt; is "case 15: a minute later the card can" asks; is "case 15: which is kept as a try alone" grep -q "${TAB}alone${TAB}0${TAB}" "$KEPT"; is "case 15: after one try" [ "$(tries)" = 1 ]; same "case 15, the try alone"
   hold "$N0"; is "case 15: the computer joins its network beside the link" join "$W0"; told "case 15, a connection comes"; is "case 15: the connection stays" on "$W0"; is "case 15: why is in the log" logged 'alone again: the host uses the card itself'
-  is "case 15: that is held against nobody" grep -q "${T}alone${T}0$T" "$KEPT"; is "case 15: and the card is off again" eval '! asks > /dev/null'
-  systemctl stop "awdl$N0.service"; sed -i "s/${T}alone$T/${T}can$T/" "$KEPT"; is "case 15: a card that an earlier version found to stand both is used beside the connection" asks; hold "$N0"; is "case 15: and carries the link there" on "$W0"; kill -9 $H; wait $H 2> /dev/null
+  is "case 15: that is held against nobody" grep -q "${TAB}alone${TAB}0${TAB}" "$KEPT"; is "case 15: and the card is off again" eval '! asks > /dev/null'
+  systemctl stop "awdl$N0.service"; sed -i "s/${TAB}alone${TAB}/${TAB}can${TAB}/" "$KEPT"; is "case 15: a card that an earlier version found to stand both is used beside the connection" asks; hold "$N0"; is "case 15: and carries the link there" on "$W0"; kill -9 $H; wait $H 2> /dev/null
   nmcli --wait 10 connection down id mine > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
 
   rh "case 16: how a connection ends"; service "$N0"; is "case 16: the card has a connection" join "$W0"; is "case 16: the card can" asks
   hold "$N0"; nmcli --wait 10 connection down id mine > /dev/null; told "case 16, the user leaves the network"; is "case 16: the log says so" logged "direct link: ended, reason 3 from this computer"; is "case 16: the card can still" asks
-  again; join "$W0"; asks > no.txt & A=$!; sleep 2; nmcli --wait 10 connection down id mine > /dev/null; is "case 16: a try during which the user leaves the network is no yes" eval '! wait $A'; sed 's/^/RH   /' no.txt; is "case 16: and counts for nothing" grep -q "${T}untried${T}0$T" "$KEPT"; again; is "case 16: the card can" asks
+  again; join "$W0"; asks > no.txt & A=$!; sleep 2; nmcli --wait 10 connection down id mine > /dev/null; is "case 16: a try during which the user leaves the network is no yes" eval '! wait $A'; sed 's/^/RH   /' no.txt; is "case 16: and counts for nothing" grep -q "${TAB}untried${TAB}0${TAB}" "$KEPT"; again; is "case 16: the card can" asks
   join "$W0"; hold "$N0"; nmcli --wait 10 connection down id theirs > /dev/null; told "case 16, the network is switched off"; is "case 16: the log says so" logged "direct link: ended, .*from the network"; is "case 16: the card can still" asks
   nmcli --wait 20 connection up id theirs > /dev/null; join "$W0"; n=$(tries); hold "$N0"; ip link set "$W1" down; told "case 16, the network is heard no more"; is "case 16: the log says so" logged "direct link: lost, reason 4 from this computer"
-  is "case 16: the card is off after one" eval '! asks > no.txt'; sed 's/^/RH   /' no.txt; is "case 16: its user is told that it isn't tried again" grep -q "stopped when it carried .* It isn't tried again" no.txt; is "case 16: which is kept" grep -q "${T}lost${T}1$T" "$KEPT"
+  is "case 16: the card is off after one" eval '! asks > no.txt'; sed 's/^/RH   /' no.txt; is "case 16: its user is told that it isn't tried again" grep -q "stopped when it carried .* It isn't tried again" no.txt; is "case 16: which is kept" grep -q "${TAB}lost${TAB}1${TAB}" "$KEPT"
   is "case 16: a guest is refused" grep -q 'Some(Refused)' <(try ask "/run/awdl/$N0"); is "case 16: nothing is tried" [ "$(tries)" = "$n" ]
-  systemctl stop "awdl$N0.service"; sed -i "s/${T}lost${T}1$T.*/${T}lost${T}1$T-${T}6.1.0-older${T}another start/" "$KEPT"; is "case 16: nor on another kernel, or by a file of an earlier version" eval '! asks > /dev/null'; is "case 16: which tries nothing" [ "$(tries)" = "$n" ]
+  systemctl stop "awdl$N0.service"; sed -i "s/${TAB}lost${TAB}1${TAB}.*/${TAB}lost${TAB}1${TAB}-${TAB}6.1.0-older${TAB}another start/" "$KEPT"; is "case 16: nor on another kernel, or by a file of an earlier version" eval '! asks > /dev/null'; is "case 16: which tries nothing" [ "$(tries)" = "$n" ]
   again; ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"
 
   rh "case 17: the card's driver stops it"; D=$(readlink -f /sys/class/ieee80211/"$P0"/device); is "case 17: the card can" asks; hold "$N0"
@@ -100,13 +100,13 @@ guard() {
     mount -t tmpfs none /sys/class/devcoredump; mkdir /sys/class/devcoredump/devcd1; ln -s "$D" /sys/class/devcoredump/devcd1/failing_device; told "case 17, a crash under the link"
     is "case 17: the log says so" logged "crashed with a VM's direct link"; is "case 17: the card is off after one" eval '! asks > /dev/null'; is "case 17: the connection stays" on "$W0"
     again; is "case 17: a crash of before the try counts for nothing" asks; again; asks > /dev/null & A=$!; sleep 1.5; mkdir /sys/class/devcoredump/devcd2; ln -s "$D" /sys/class/devcoredump/devcd2/failing_device
-    is "case 17: one under the try is no yes" eval '! wait $A'; is "case 17: and the last" grep -q "${T}lost${T}1$T" "$KEPT"; umount /sys/class/devcoredump
+    is "case 17: one under the try is no yes" eval '! wait $A'; is "case 17: and the last" grep -q "${TAB}lost${TAB}1${TAB}" "$KEPT"; umount /sys/class/devcoredump
   else rh "case 17: this kernel keeps no crashes"; fi
   for k in try link; do # the driver takes the card's interfaces out and makes the card anew, with another number
     again; [ $k = try ] || asks > /dev/null; n=$(tries); if [ $k = try ]; then asks > /dev/null & A=$!; sleep 1.5; else hold "$N0"; fi
     mount -t tmpfs none "$D/ieee80211"; mkdir "$D/ieee80211/phy99"; echo 99 > "$D/ieee80211/phy99/index"; iw dev "rvg-awdl$N0" del
     if [ $k = try ]; then is "case 17: a card made anew under the try is no yes" eval '! wait $A'; else told "case 17, a card made anew under the link"; sleep 2; fi
-    umount "$D/ieee80211"; is "case 17: it is off after one, in the $k" grep -q "${T}lost${T}1$T" "$KEPT"; is "case 17: and asked again it stays off" eval '! asks > /dev/null'; [ $k = link ] || n=$((n + 1)); is "case 17: with no other try" [ "$(tries)" = "$n" ]
+    umount "$D/ieee80211"; is "case 17: it is off after one, in the $k" grep -q "${TAB}lost${TAB}1${TAB}" "$KEPT"; is "case 17: and asked again it stays off" eval '! asks > /dev/null'; [ $k = link ] || n=$((n + 1)); is "case 17: with no other try" [ "$(tries)" = "$n" ]
   done
   again; is "case 17: a card whose service was removed and installed again is tried anew" asks
   nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
@@ -162,16 +162,16 @@ rh "case 7: Wi-Fi is switched off"; hold "$N0"; nmcli radio wifi off; told "case
 rh "case 8: the service ends by itself"; sleep 32; is "case 8: no service runs with no guest" [ "$(systemctl is-active "awdl$N0.service")" = inactive ]; hold "$N0"; ok "case 8: and starts again"; kill -9 $H; wait $H 2> /dev/null; same "case 8"
 
 rh "case 8: a card that hung once"; systemctl stop "awdl$N0.service"; sed -i 's/	can	/	hung	/' "$KEPT"; is "case 8: is not to be used" eval '! asks'; is "case 8: nor by a guest" grep -q 'Some(Refused)' <(try ask "/run/awdl/$N0")
-systemctl stop "awdl$N0.service"; sed -i "s/$T[^$T]*\$/${T}another start/" "$KEPT"; is "case 8: nor once the computer started again" eval '! asks'
+systemctl stop "awdl$N0.service"; sed -i "s/${TAB}[^${TAB}]*\$/${TAB}another start/" "$KEPT"; is "case 8: nor once the computer started again" eval '! asks'
 systemctl stop "awdl$N0.service"; rm -f "$KEPT"; same "case 8, the card that hung"
 
 rh "case 9: beside a connection on channel 36"; network "$W1" theirs 36 a; is "case 9: the card has a connection" join "$W0"
 look > before.txt; is "case 9: a try beside it" asks; is "case 9: the connection stood it" on "$W0"; same "case 9, the try"
 systemctl stop "awdl$N0.service"; rm -f "$KEPT"; asks > /dev/null & A=$!; sleep 1.5; cut -f2- "$KEPT" | sed 's/^/RH   /'; is "case 9: a try is written down as it begins" grep -q '	trying	' "$KEPT"; systemctl stop "awdl$N0.service"; wait $A; is "case 9: and is none once the service is stopped" grep -q '	untried	0	-	' "$KEPT"
-sed -i "s/untried${T}0${T}-\\(.*\\)$T[^$T]*\$/untried${T}0${T}trying\\1${T}another start/" "$KEPT"; is "case 9: a card with which the computer went down once is left alone" eval '! asks'; same "case 9, the tries"
+sed -i "s/untried${TAB}0${TAB}-\\(.*\\)${TAB}[^${TAB}]*\$/untried${TAB}0${TAB}trying\\1${TAB}another start/" "$KEPT"; is "case 9: a card with which the computer went down once is left alone" eval '! asks'; same "case 9, the tries"
 for k in 1 2; do # the link ends by itself during a try: nothing is found out about the card's frames
   systemctl stop "awdl$N0.service"; [ $k = 2 ] || rm -f "$KEPT"; asks > silent.txt & A=$!; sleep 1.5; try ask "/run/awdl/$N0" > ask.txt; iw dev "rvg-awdl$N0" del; is "case 9: a try whose link ends by itself is no yes, time $k" eval '! wait $A'; sed 's/^/RH   /' silent.txt
-  is "case 9: a guest that asks during it is told the plan" grep -q 'May(Plan.*ht: \[188' ask.txt; is "case 9: and that is counted, $k" grep -q "${T}mute$T$k$T" "$KEPT"
+  is "case 9: a guest that asks during it is told the plan" grep -q 'May(Plan.*ht: \[188' ask.txt; is "case 9: and that is counted, $k" grep -q "${TAB}mute${TAB}$k${TAB}" "$KEPT"
   n=$(journalctl -u "awdl$N0" -o cat | grep -c 'is tried once'); is "case 9: a question right after has a no" eval '! asks'; is "case 9: and tries nothing" [ "$(journalctl -u "awdl$N0" -o cat | grep -c 'is tried once')" = "$n" ]
 done
 is "case 9: that is in the log" eval 'journalctl -u "awdl$N0" -o cat | grep -q "left alone until the computer starts again"'; same "case 9, the card that says nothing"
@@ -232,7 +232,7 @@ again() { nmcli --wait 10 connection down id mine > /dev/null; asks > /dev/null;
 again; hold "$N0" moves; is "case 11: and is shared after that" grep -q 'channel: 44' hold.txt; abroad
 for k in $(seq 1 200); do grep -q '^TRY ended' hold.txt && break; sleep 0.1; done; is "case 11: a guest that takes a move is moved to channel 6, after about $((k * 100 - 100)) ms" grep -q '^TRY ended: Ok(Some(Moved(Served { channel: 6,' hold.txt; wait $H 2> /dev/null
 rh "case 11: a try that says nothing on channel 44"; iw reg set US; sleep 1; again; systemctl stop "awdl$N0.service"; rm -f "$KEPT"; asks > silent.txt & A=$!; sleep 1.5; is "case 11: the try is on 44" grep -q 'channel 44 ' <(iw dev "rvg-awdl$N0" info); iw dev "rvg-awdl$N0" del
-is "case 11: the card is tried on channel 6 before any verdict" wait $A; sed 's/^/RH   /' silent.txt "$KEPT"; is "case 11: and its user is told" grep -q 'stays off channel 44 until' silent.txt; is "case 11: nothing is held against it" grep -q "${T}can${T}0$T" "$KEPT"
+is "case 11: the card is tried on channel 6 before any verdict" wait $A; sed 's/^/RH   /' silent.txt "$KEPT"; is "case 11: and its user is told" grep -q 'stays off channel 44 until' silent.txt; is "case 11: nothing is held against it" grep -q "${TAB}can${TAB}0${TAB}" "$KEPT"
 hold "$N0"; is "case 11: the link is on channel 6 then" grep -q 'channel: 6,' hold.txt; kill -9 $H; wait $H 2> /dev/null; is "case 11: and the connection stays" on "$W0"
 nmcli --wait 10 connection delete id wide > /dev/null
 
