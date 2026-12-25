@@ -1276,6 +1276,7 @@ impl Service {
             return Some(copies > 0);
         }
         if one {
+            follow.met(to, now);
             if !Frame::acts(&bytes) {
                 follow.data(to, now);
                 flow.data(now);
@@ -1355,6 +1356,9 @@ impl Service {
                 }
                 let from = from.and_then(|a| a.try_into().ok()).map(Address);
                 if let Some(from) = from.filter(|from| radio.is_node(*from)) {
+                    if got.frame.get(4..10) == Some(&radio.address.0) {
+                        follow.met(from, now);
+                    }
                     match frame::read(got.frame).map(|f| f.is) {
                         // A whole frame by which nodes find each other, from no access point.
                         Ok(Is::Action(a)) => {

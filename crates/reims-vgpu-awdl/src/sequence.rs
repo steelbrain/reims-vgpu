@@ -152,6 +152,12 @@ impl Sequence {
         Slots(bits)
     }
 
+    /// Whether it is on one channel in every slot.
+    pub fn whole(&self) -> bool {
+        let first = self.entries.first().map_or(0, |e| e.channel);
+        first != 0 && self.on(first) == Slots::ALL
+    }
+
     /// The same sequence as a radio serves it that stays on `channel` and is there in `slots`: that
     /// channel in those slots, as this sequence writes it where it does, and none in the others. A
     /// peer sends into every slot it believes both are on, so a slot named and not served loses

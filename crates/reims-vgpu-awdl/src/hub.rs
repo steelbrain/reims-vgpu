@@ -292,6 +292,10 @@ impl State {
         let Some(follow) = self.follows.get_mut(&number) else {
             return;
         };
+        let address = |at: usize| Some(Address(*bytes.get(at..)?.first_chunk()?));
+        if let (Some(to), Some(from)) = (address(4).filter(|a| !a.is_group()), address(10)) {
+            follow.met(if from == own { to } else { from }, time);
+        }
         match frame::read(bytes).map(|f| f.is) {
             Ok(Is::Action(a)) if a.from != own => {
                 let said = element::first(&a.elements, element::SEQUENCE);

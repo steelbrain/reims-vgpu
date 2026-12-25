@@ -13,6 +13,10 @@
 //! a slot there is worth two elsewhere, and a phone that sends or takes a file goes to its access
 //! point's channel for 15 of 16 slots where the other one is there.
 //!
+//! Two nodes that begin a session on one channel, as macOS does for AirPlay, are there in all 16 slots
+//! from the same second on, before the first packet of it (measured). So the radio goes at once
+//! where a node that its guest just exchanged a frame with is in every slot.
+//!
 //! A Mac follows in part: with 6 as the channel both are on, 4 of its slots are there that go to
 //! 149 or its access point's channel once this radio says that one (by all four plans that one said
 //! in 1,574 frames, and by its code). So each move shows how many slots of a node come along, and
@@ -25,7 +29,7 @@ use std::collections::BTreeMap;
 
 use crate::bytes::Address;
 use crate::peers::MOST;
-use crate::sequence::Sequence;
+use crate::sequence::{Sequence, Slots};
 
 /// How many data frames within [`WHILE`] to or from a node are a transfer. What finds a device and
 /// agrees with it is less.
@@ -63,6 +67,21 @@ struct Node {
     data: (u32, u64),
     /// Until when it counts as exchanging data.
     busy: u64,
+    /// The same by any frame between the two, where it is on one channel alone.
+    met: u64,
+}
+
+impl Node {
+    /// In how many slots it is on `channel`.
+    fn on(&self, channel: u8) -> u32 {
+        self.sequence.on(channel).count()
+    }
+
+    /// Whether the radio goes by it at `now`: a transfer is under way, or it began a session on one
+    /// channel.
+    fn counts(&self, now: u64) -> bool {
+        self.busy > now || self.met > now && self.sequence.whole()
+    }
 }
 
 /// The nodes near, and the channel the radio is on.
@@ -123,7 +142,8 @@ impl Follow {
             return;
         }
         if self.nodes.len() >= MOST {
-            let oldest = self.nodes.iter().min_by_key(|(_, n)| (n.busy, n.heard));
+            let age = |n: &Node| (n.busy.max(n.met), n.heard);
+            let oldest = self.nodes.iter().min_by_key(|(_, n)| age(n));
             let Some(oldest) = oldest.map(|(a, _)| *a) else {
                 return;
             };
@@ -136,11 +156,19 @@ impl Follow {
             heard: now,
             data: (0, now),
             busy: 0,
+            met: 0,
         };
         self.nodes.insert(from, node);
     }
 
-    /// A data frame went to, or came from, the node at `with`.
+    /// A frame for one went to, or came from, the node at `with`.
+    pub fn met(&mut self, with: Address, now: u64) {
+        if let Some(node) = self.nodes.get_mut(&with) {
+            node.met = now.saturating_add(BUSY);
+        }
+    }
+
+    /// That frame was data.
     pub fn data(&mut self, with: Address, now: u64) {
         let Some(node) = self.nodes.get_mut(&with) else {
             return;
@@ -158,20 +186,20 @@ impl Follow {
     /// In how many slots of a round the node that exchanges data and is on `channel` least is
     /// there. None where no node does.
     pub fn slots(&self, channel: u8, now: u64) -> Option<u32> {
-        let busy = self.nodes.values().filter(|n| n.busy > now);
-        busy.map(|n| n.sequence.on(channel).count()).min()
+        let busy = self.nodes.values().filter(|n| n.counts(now));
+        busy.map(|n| n.on(channel)).min()
     }
 
     /// The same once the radio is on `channel`. To the host's own come the slots along that came at
     /// the last move, but where the node isn't there by itself.
     fn slots_then(&self, channel: u8, now: u64) -> Option<u32> {
-        let busy = self.nodes.values().filter(|n| n.busy > now);
+        let busy = self.nodes.values().filter(|n| n.counts(now));
         let then = |n: &Node| {
-            let there = n.sequence.on(channel).count();
+            let there = n.on(channel);
             if channel == self.channel || Some(channel) != self.own || there == 0 {
                 return there;
             }
-            there.saturating_add(n.along.min(n.sequence.on(self.channel).count()))
+            there.saturating_add(n.along.min(n.on(self.channel)))
         };
         busy.map(then).min()
     }
@@ -211,13 +239,16 @@ impl Follow {
             _ => now,
         };
         self.better = Some((best, since));
-        (now >= self.rests && now.saturating_sub(since) >= HOLDS).then_some(best)
+        // One that is there alone is in no slot here, and isn't between two plans.
+        let whole = self.slots(best, now) == Some(Slots::ALL.count());
+        let holds = if whole { 0 } else { HOLDS };
+        (now >= self.rests && now.saturating_sub(since) >= holds).then_some(best)
     }
 
     /// The radio is on `channel` since `now`.
     pub fn moved(&mut self, channel: u8, now: u64) {
-        for node in self.nodes.values_mut().filter(|n| n.busy > now) {
-            node.moved = Some((channel, node.sequence.on(channel).count(), now));
+        for node in self.nodes.values_mut().filter(|n| n.counts(now)) {
+            node.moved = Some((channel, node.on(channel), now));
         }
         (self.channel, self.better) = (channel, None);
         // It came back as nothing was to carry, so the next file finds it ready to move.
@@ -237,6 +268,7 @@ mod tests {
     use crate::sequence::Slots;
 
     const ALL: [u8; 3] = [6, 44, 149];
+    const S: u64 = 1_000_000;
 
     fn node(n: u8) -> Address {
         Address([2, 0, 0, 0, 0, n])
@@ -372,6 +404,44 @@ mod tests {
         // One that doesn't: it is on 149 more, and stays in 4 on the other.
         let stays = |_| sequence(&[(6, 1), (149, 11), (157, 4)]);
         assert_eq!(run(Some(157), stays), [149, 157, 149], "it tries once");
+    }
+
+    #[test]
+    fn it_goes_at_once_where_a_session_on_one_channel_begins_and_comes_back() {
+        let (mut f, mut now) = (Follow::new(6), S);
+        let few = sequence(&[(6, 2), (149, 2)]);
+        let whole = sequence(&[(149, 16)]);
+        // A stranger's session is not this radio's.
+        f.heard(node(2), whole, now);
+        f.heard(node(1), few, now);
+        f.met(node(1), now);
+        assert_eq!(f.next(&ALL, now), None);
+        // One frame of the two, and no data yet.
+        now += 100_000;
+        f.heard(node(1), whole, now);
+        assert_eq!(f.next(&[6, 44], now), None, "the link may not be there");
+        assert_eq!(f.next(&ALL, now), Some(149));
+        f.moved(149, now);
+        for _ in 0..30 {
+            now += S;
+            f.heard(node(1), whole, now);
+            assert_eq!(f.next(&ALL, now), None);
+            f.met(node(1), now);
+        }
+        // The session is over: back at once by a plan that has no slot there, and by silence.
+        let mut over = f.clone();
+        over.heard(node(1), sequence(&[(6, 16)]), now);
+        over.met(node(1), now);
+        assert_eq!(over.next(&ALL, now), Some(6));
+        f.heard(node(1), few, now);
+        assert_eq!(f.next(&ALL, now), Some(6));
+        // Beside a file with a node that is on 6 alone it stays.
+        let mut f = Follow::new(6);
+        f.heard(node(1), whole, now);
+        f.heard(node(2), sequence(&[(6, 16)]), now);
+        f.met(node(1), now);
+        (0..MANY).for_each(|_| f.data(node(2), now));
+        assert_eq!(f.next(&ALL, now), None);
     }
 
     #[test]
