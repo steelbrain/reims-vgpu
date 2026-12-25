@@ -21,6 +21,14 @@ use crate::status::{RVG_ERR_INVALID_ARGUMENT, RVG_OK, RvgStatus};
 use crate::table::Ctx;
 use crate::{ffi, handle, null_handle, sized};
 
+/// The arbiter's socket, which a device that may share the host's adapter connects to.
+#[cfg(not(test))]
+const ARBITER: &str = sharing::SOCKET;
+/// A path where nothing listens: where the arbiter is installed, a connect to its own socket
+/// starts it, and it takes the host's adapter.
+#[cfg(test)]
+const ARBITER: &str = "/nonexistent/reims-vgpu-bt-arbiter/guests";
+
 /// The most of the controller's bytes the library keeps waiting for the guest; past it, an
 /// answer is dropped whole and counted.
 pub const RVG_BLUETOOTH_MAX_PENDING: u32 = 0x1_0000;
@@ -157,7 +165,7 @@ pub unsafe extern "C" fn rvg_bluetooth_device_create(
                 let sharing = Sharing {
                     identity: c.identity,
                     sets: sharing::uses_sets(std::env::var_os(sharing::SETS_VAR).as_deref()),
-                    socket: sharing::SOCKET.into(),
+                    socket: ARBITER.into(),
                     host: Arc::new(host),
                 };
                 Device::sharing(config, sharing)
