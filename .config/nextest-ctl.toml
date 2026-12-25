@@ -1,8 +1,8 @@
 # How cargo-nextest runs the tests of reims-ctl's three workspaces for `make check-ctl`.
 #
 # A test that runs past five minutes is ended, so a stuck one fails the run by its name: on GitHub's
-# macOS runner one stood for an hour, with the next commits' runs waiting behind it and no log to
-# read, as GitHub shows none of a job that runs (2026-12-25). All of them together take two and a
-# half minutes there.
+# macOS runner the step that runs them stood for over an hour, with the next commits' runs waiting
+# behind it and no log to read, as GitHub shows none of a job that runs (2026-12-25). The slowest
+# takes 68 s there.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 5 }
