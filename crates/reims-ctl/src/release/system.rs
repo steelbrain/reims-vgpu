@@ -113,7 +113,8 @@ pub(super) fn command(channels: &Path, kind: Kind, version: &str, root: bool) ->
     c
 }
 
-fn is_root() -> bool {
+/// Whether this user is root.
+pub fn is_root() -> bool {
     #[cfg(unix)]
     return crate::os::uid() == 0;
     #[cfg(not(unix))]

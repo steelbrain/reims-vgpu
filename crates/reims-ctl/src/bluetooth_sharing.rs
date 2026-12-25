@@ -410,10 +410,15 @@ impl Files {
     /// Which services at hand are older than an install of `program`, with AirDrop's beside it, for
     /// `user`. None where Bluetooth's is not at hand: what is said of that comes first.
     fn old(&self, program: &Path, user: u32) -> Option<Old> {
-        if self.state() != State::Ready {
+        self.old_where(program, user, State::Ready)
+    }
+
+    /// [`Files::old`] of the services that stand as `at_hand`.
+    fn old_where(&self, program: &Path, user: u32, at_hand: State) -> Option<Old> {
+        if self.state() != at_hand {
             return None;
         }
-        let airdrop = self.airdrop_state() == State::Ready
+        let airdrop = self.airdrop_state() == at_hand
             && self.airdrop_stale(&program.with_file_name(airdrop::NAME), user);
         match (self.stale(program, user), airdrop) {
             (true, true) => Some(Old::Both),
@@ -597,6 +602,14 @@ impl Old {
         )
     }
 
+    /// [`Old::says`], to root.
+    fn says_to_root(self) -> String {
+        format!(
+            "{}. Run that as the user who runs the VMs, without sudo",
+            self.says()
+        )
+    }
+
     fn bluetooth(self) -> bool {
         self != Old::AirDrop
     }
@@ -616,7 +629,7 @@ impl Old {
 
     /// What an update says before it renews them, with what that does to the VMs that `run`.
     fn begins(self, run: &[(String, crate::wireless::Uses)]) -> String {
-        let begins = format!("Updating this host's {} too. {}", self.named(), self.sudo());
+        let begins = format!("Updating this host's {}. {}", self.named(), self.sudo());
         let lines: Vec<_> = std::iter::once(begins).chain(self.touches(run)).collect();
         lines.join("\n")
     }
@@ -938,6 +951,28 @@ pub fn put_off_renewal() -> Result<()> {
 
 fn put_off_file() -> PathBuf {
     crate::paths::config_dir().join(PUT_OFF)
+}
+
+/// [`renewal`] for root, as in `sudo reims-ctl update`, for whom no service is: of the user's whose
+/// they are, who is to renew them.
+pub fn renewal_told_to_root() -> Option<String> {
+    let files = Files::host();
+    let whose = owner(&files.bluetooth.socket).filter(|_| user() == 0)?;
+    let old = files.old_where(&beside_qemu().ok()?, whose, State::AnotherUsers)?;
+    Some(old.says_to_root())
+}
+
+/// The user whose the file at `path` is.
+#[cfg(unix)]
+fn owner(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| m.uid())
+}
+
+/// No Windows host has the service.
+#[cfg(windows)]
+fn owner(_: &Path) -> Option<u32> {
+    None
 }
 
 /// The version of the services this install carries.

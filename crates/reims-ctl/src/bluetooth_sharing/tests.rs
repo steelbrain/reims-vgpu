@@ -407,6 +407,16 @@ fn an_update_of_either_program_is_told_of_as_that_service() {
     assert_eq!(carry("b2", "a1"), Some(Old::Bluetooth));
     assert_eq!(carry("b2", "a2"), Some(Old::Both));
     assert_eq!(carry("b1", "a2"), Some(Old::AirDrop));
+    // Root is told of them as another user's, by whose units they are older.
+    let to_root = |user, at_hand| files.old_where(&carried, user, at_hand);
+    assert_eq!(to_root(1000, State::AnotherUsers), None);
+    assert_eq!(to_root(1000, State::Ready), Some(Old::AirDrop));
+    assert_eq!(owner(&files.bluetooth.socket), Some(crate::os::uid()));
+    assert_eq!(
+        Old::AirDrop.says_to_root(),
+        "this host's AirDrop service is from an earlier version of reims-vgpu: reims-ctl \
+         bluetooth-sharing install renews it. Run that as the user who runs the VMs, without sudo"
+    );
     fs::remove_file(&airdrops).unwrap();
     assert_eq!(files.old(&carried, 1000), None);
     listen(&[&files.bluetooth]);
@@ -516,7 +526,7 @@ fn a_renewal_says_what_it_does_to_the_vms_that_run() {
     assert_eq!(Old::Both.touches(&run[1..2]), None);
     assert_eq!(Old::AirDrop.touches(&run[1..]), None);
     // An update says it after what it asks the password for.
-    let begins = "Updating this host's AirDrop service too. sudo may ask for your password, as only \
+    let begins = "Updating this host's AirDrop service. sudo may ask for your password, as only \
                   root can replace the program it runs.";
     assert_eq!(Old::AirDrop.begins(&run[1..]), begins);
     assert_eq!(Old::AirDrop.begins(&run), format!("{begins}\n{airdrop}"));
