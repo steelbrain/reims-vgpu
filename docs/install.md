@@ -50,10 +50,22 @@ Platform and you've restarted, and on a Mac there's nothing to prepare at all.
 
 On Linux and Windows, download the archive for your computer from the
 [releases page](https://github.com/steelbrain/reims-vgpu/releases), unpack it into a folder of
-yours, and keep that folder whole. There's nothing else to install: run `bin/reims-ctl` in it. Its
-`THIRD-PARTY.txt` lists what it needs from your system, and `reims-ctl doctor` checks your computer
-and the install. The examples in these docs say `reims-ctl` alone, as if that `bin` folder were on
-your `PATH`.
+yours, and keep that folder whole. Then run `bin/reims-ctl` in it. The examples in these docs say
+`reims-ctl` alone, as if that `bin` folder were on your `PATH`.
+
+On Windows there's nothing else to install. On Linux the programs use your distribution's own
+libraries, so its updates cover them. Debian, Ubuntu, Arch Linux and openSUSE with GNOME or KDE
+Plasma, and Fedora KDE, come with all of them but three, which you install once:
+
+| your system | command |
+|---|---|
+| Debian, Ubuntu | `sudo apt install libfdt1 libslirp0 libspice-server1` |
+| Arch Linux | `sudo pacman -S --needed dtc libslirp spice` |
+| Fedora | `sudo dnf install libfdt libslirp spice-server` |
+| openSUSE | `sudo zypper install libfdt1 libslirp0 libspice-server1` |
+
+`reims-ctl doctor` checks your computer and the install, and the archive's `THIRD-PARTY.txt` lists
+every library it takes from your system, for one with less on it.
 
 On a Mac, or to build it yourself anywhere, see [install-from-source.md](install-from-source.md).
 
