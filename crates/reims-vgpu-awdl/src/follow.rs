@@ -196,6 +196,11 @@ impl Follow {
             self.rests = now.saturating_add(THERE);
             return;
         }
+        // It came back as nothing was to carry, so the next file finds it ready to move.
+        if channel == self.home && self.slots(channel, now).is_none() {
+            (self.rests, self.moves) = (now, 0);
+            return;
+        }
         let times = 1_u64.checked_shl(self.moves.min(DOUBLES)).unwrap_or(1);
         self.rests = now.saturating_add(RESTS.saturating_mul(times));
         self.moves = self.moves.saturating_add(1);
@@ -267,6 +272,17 @@ mod tests {
             panic!("{moves:?}");
         };
         assert!((4_000_000..6_000_000).contains(&at), "{at}");
+        // The next file right after that waits no longer than the first.
+        let (mut f, mut now) = (Follow::new(6), 0);
+        goes(&mut f, 1, mac(), true, &mut now, 5_000_000);
+        while f.channel() != 6 {
+            goes(&mut f, 1, mac(), false, &mut now, 20_000);
+        }
+        let moves = goes(&mut f, 1, mac(), true, &mut now, 5_000_000);
+        assert!(
+            matches!(moves[..], [(at, 149)] if at < 1_000_000),
+            "{moves:?}"
+        );
     }
 
     #[test]
