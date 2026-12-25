@@ -36,7 +36,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::core::sync::Mutex;
-#[cfg(target_os = "linux")]
 use {
     super::{RtDevice, RtObj},
     crate::core::platform::Handle as _,
@@ -69,10 +68,8 @@ pub(super) enum Moved<B> {
     All,
     /// A submission has not completed: none moved.
     InFlight,
-    /// This one is never moved: none moved.
+    /// This one is not moved now or later, as it cannot be or is gone: none moved.
     Fixed(B),
-    /// This one is gone: none moved.
-    Gone(B),
     /// The device moves none.
     Never,
 }
@@ -296,6 +293,14 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
         }
     }
 
+    /// How many live blocks lie on a merged import, and on how many of them.
+    #[cfg(test)]
+    pub(super) fn on_merged(&self) -> (usize, usize) {
+        let state = self.state.lock();
+        let on = state.members.values().filter_map(|member| member.on);
+        (on.count(), state.merged.len())
+    }
+
     /// Whether anything is to be done, now or later: a command buffer committed while nothing is
     /// need not ask as it completes.
     pub(super) fn idle(&self) -> bool {
@@ -335,10 +340,6 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
                 if let Some(member) = state.members.get_mut(&block) {
                     member.fixed = true;
                 }
-                0
-            }
-            Moved::Gone(block) => {
-                moving.left.retain(|&(left, _)| left != block);
                 0
             }
             Moved::Never => {
@@ -431,13 +432,7 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
     }
 }
 
-/// Whether the runtime moves blocks from one import onto another.
-// TODO: metal2vulkan-runtime's `Device::move_blocks`, which the pinned commit does not have.
-#[cfg(target_os = "linux")]
-pub(super) const MOVES: bool = false;
-
 /// The merged imports made, and the most live at once.
-#[cfg(target_os = "linux")]
 const MERGED: crate::answer::MadeCodes = crate::answer::MadeCodes {
     made: "rt-imports-merged",
     live_most: "rt-imports-merged-live-most",
@@ -445,13 +440,11 @@ const MERGED: crate::answer::MadeCodes = crate::answer::MadeCodes {
 };
 
 /// rt's half of the merges of `device`, whose dma-bufs are bound in granules of `granule`.
-#[cfg(target_os = "linux")]
 struct RtMover<'a> {
     device: &'a rt::Device,
     granule: u64,
 }
 
-#[cfg(target_os = "linux")]
 impl Mover for RtMover<'_> {
     type Block = rt::BlockId;
     type Onto = rt::Block;
@@ -485,13 +478,36 @@ impl Mover for RtMover<'_> {
         }
     }
 
-    fn move_blocks(&self, _onto: &rt::Block, _blocks: &[(rt::BlockId, u64)]) -> Moved<rt::BlockId> {
+    fn move_blocks(&self, onto: &rt::Block, blocks: &[(rt::BlockId, u64)]) -> Moved<rt::BlockId> {
+        use rt::{BlockMoveRefused as Refused, Error, Refusal};
+        let error = match self.device.move_blocks(onto, blocks) {
+            Ok(()) => return Moved::All,
+            Err(error) => error,
+        };
+        match error {
+            Error::Refused(Refusal::BlockMove { block, cause }) => match cause {
+                Refused::InFlight => return Moved::InFlight,
+                Refused::Gone => return Moved::Fixed(block),
+                Refused::Onto => {}
+                Refused::NotSparse
+                | Refused::Repeated
+                | Refused::Offset { .. }
+                | Refused::Range { .. }
+                | Refused::MemoryType => {
+                    log::debug!(target: super::TARGET, "an import stays by itself: {error}");
+                    return Moved::Fixed(block);
+                }
+            },
+            // The device is going.
+            Error::Quiesced => return Moved::Never,
+            _ => {}
+        }
+        log::warn!(target: super::TARGET, "no more imports are merged into one: {error}");
         Moved::Never
     }
 }
 
 /// A command buffer of `device`'s completed: the merges do what is due ([`Merges::due`]).
-#[cfg(target_os = "linux")]
 pub(super) fn completed(device: &RtObj<RtDevice>) {
     use crate::core::platform::os::{Clock as _, Threads as _};
     let Some(granule) = device.rt().dma_buf_replay_granule() else {
@@ -666,13 +682,13 @@ mod tests {
         assert_eq!(held(&merges, &fake), [10, 10, 10]);
     }
 
-    /// While a submission is in flight nothing moves, and the next completion tries again; a block
-    /// that cannot move and one gone are left out, and the others move
+    /// While a submission is in flight nothing moves, and the next completion tries again; blocks
+    /// that cannot move are left out, as is one gone, and the others move
     #[test]
     fn a_refused_move_is_tried_again_without_what_refused_it() {
         let (merges, fake) = (Merges::default(), Fake::default());
         made(&merges, 0..10, 0);
-        *fake.answers.borrow_mut() = vec![Moved::Gone(9), Moved::Fixed(7), Moved::InFlight];
+        *fake.answers.borrow_mut() = vec![Moved::Fixed(9), Moved::Fixed(7), Moved::InFlight];
         merges.gone(3);
         settle(&merges, &fake, SETTLED);
         let on: Vec<u32> = fake.lies.borrow().keys().copied().collect();

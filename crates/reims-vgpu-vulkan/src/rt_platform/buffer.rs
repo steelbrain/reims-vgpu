@@ -2601,7 +2601,7 @@ fn dma_bufs_bound(
         .live
         .lock()
         .insert(block.id, Mapped { first, len, again });
-    if !several && super::merge::MOVES {
+    if !several {
         let now = crate::os::OsClock::new().now_mono().as_nanos();
         mapped.merges.made(block.id, (first, len), now);
     }
@@ -6057,6 +6057,154 @@ mod tests {
         let ran = || released.load(Ordering::Acquire);
         assert!(waits_for(ran), "the known import's release ran");
         assert!(!device.known_blocks().is_dma_buf(id));
+    }
+
+    /// On Linux, on the GPU the test holds, where rt binds dma-bufs at addresses it takes again:
+    /// no-copy buffers of a page over a file's pages, each made with an import of its own, lie on one
+    /// merged import once they lived a while and command buffers completed with nothing in flight.
+    /// Each keeps its address and its bytes: the GPU reads and writes the pages the CPU does there,
+    /// and each deallocator runs once its own buffer went. Elsewhere, unchecked, and the test says
+    /// so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn imports_merged_into_one_keep_addresses_and_bytes_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+
+        const BUFFERS: u64 = 12;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        if device.rt().dma_buf_replay_granule().is_none() {
+            eprintln!("rt binds no dma-bufs at addresses it takes again here: unchecked");
+            return;
+        }
+        let page = device.facts().page_size;
+        let ram = crate::os::allocate_aliasable(2 * BUFFERS * page).expect("pages of a file");
+        let codes = crate::answer::MadeCodes {
+            made: "rt-imports-a-merge-test",
+            live_most: "rt-imports-a-merge-test-live-most",
+            addressed: true,
+        };
+        let byte = |i: u64| 0x10 + u8::try_from(i).expect("a few");
+        let gone: Vec<_> = (0..BUFFERS)
+            .map(|_| Arc::new(AtomicBool::new(false)))
+            .collect();
+        // Every other page, so each is a run of its own.
+        let mut buffers: Vec<_> = (0..BUFFERS)
+            .map(|i| {
+                let at = ram.wrapping_add(2 * i * page);
+                // SAFETY: fresh pages of the test's own, never freed.
+                unsafe { at.as_ptr::<u8>().write_bytes(byte(i), page.to_usize()) };
+                // SAFETY: as above.
+                let bytes = unsafe { HostRange::new(at, page) };
+                let ran = Arc::clone(&gone[i.to_usize()]);
+                let run = Box::new(move || ran.store(true, Ordering::Release));
+                let made = crate::answer::making_as(codes, || {
+                    device.new_buffer_over_host_memory(bytes, 0, Some(run))
+                });
+                Some(made.expect("a buffer over a page"))
+            })
+            .collect();
+        let first = buffers[0].as_ref().expect("made").rt().block();
+        if device.known_blocks().import_again(first).is_none() {
+            eprintln!("the host makes no dma-buf of a file's pages here: unchecked");
+            return;
+        }
+        let addresses: Vec<_> = (buffers.iter().flatten())
+            .map(|b| b.gpu_address())
+            .collect();
+        let queue = device.new_command_queue().expect("a command queue");
+        let of = |length| (device.new_buffer_of_length(length, 0)).expect("a buffer");
+        let (out, source) = (of(BUFFERS * page), of(page));
+        // Copies `size` bytes each, one command buffer, waited for.
+        let copies = |ranges: &[(&RtObj<RtBuffer>, u64, &RtObj<RtBuffer>, u64)], size: u64| {
+            let commands = queue.command_buffer().expect("a command buffer");
+            let encoder = commands.blit_encoder().expect("a blit encoder");
+            for &(from, source_offset, to, destination_offset) in ranges {
+                let copy = BlitCmd::CopyBufferToBuffer {
+                    source_buffer: Some(from),
+                    source_offset,
+                    destination_buffer: Some(to),
+                    destination_offset,
+                    size,
+                };
+                assert_eq!(
+                    encoder.encode(copy),
+                    crate::core::platform::Encoded::RECORDED
+                );
+            }
+            assert_eq!(
+                encoder.encode(BlitCmd::EndEncoding),
+                crate::core::platform::Encoded::RECORDED
+            );
+            assert_eq!(commands.commit(), Ok(()));
+            commands.wait_until_completed();
+        };
+        // Each buffer's bytes, as the GPU reads them.
+        let read_all = |buffers: &[Option<RtObj<RtBuffer>>]| {
+            // SAFETY: the Shared buffer's bytes, mapped while it lives.
+            unsafe {
+                (out.contents().as_ptr::<u8>()).write_bytes(0, (BUFFERS * page).to_usize());
+            }
+            let ranges: Vec<_> = (0..)
+                .zip(buffers)
+                .filter_map(|(i, buffer)| Some((buffer.as_ref()?, 0, &out, i * page)))
+                .collect();
+            copies(&ranges, page);
+        };
+        let shows = |i: u64, byte: u8| {
+            let read = read(out.contents().wrapping_add(i * page), page.to_usize());
+            assert_eq!(read, vec![byte; page.to_usize()], "buffer {i}");
+        };
+
+        read_all(&buffers);
+        (0..BUFFERS).for_each(|i| shows(i, byte(i)));
+        // Each command buffer completes with nothing else in flight.
+        let merged = waits_for(|| {
+            read_all(&buffers);
+            device.known_blocks().merges().on_merged() == (BUFFERS.to_usize(), 1)
+        });
+        assert!(merged, "every import merged");
+        eprintln!("{BUFFERS} imports merged into one");
+        read_all(&buffers);
+        (0..BUFFERS).for_each(|i| shows(i, byte(i)));
+        let after: Vec<_> = (buffers.iter().flatten())
+            .map(|b| b.gpu_address())
+            .collect();
+        assert_eq!(after, addresses);
+
+        // The CPU's bytes and the GPU's are each other's, in the pages of that buffer alone.
+        let at = |i: u64| ram.wrapping_add(2 * i * page);
+        // SAFETY: the test's own pages, which no work of the GPU's uses now.
+        unsafe { at(3).as_ptr::<u8>().write_bytes(0xaa, page.to_usize()) };
+        // SAFETY: the Shared buffer's bytes, mapped while it lives.
+        unsafe { (source.contents().as_ptr::<u8>()).write_bytes(0xbb, page.to_usize()) };
+        copies(&[(&source, 0, buffers[5].as_ref().expect("made"), 0)], page);
+        read_all(&buffers);
+        for i in 0..BUFFERS {
+            let byte = match i {
+                3 => 0xaa,
+                5 => 0xbb,
+                _ => byte(i),
+            };
+            shows(i, byte);
+            assert_eq!(read(at(i), page.to_usize()), vec![byte; page.to_usize()]);
+            let between = read(at(i).wrapping_add(page), page.to_usize());
+            assert_eq!(
+                between,
+                vec![0; page.to_usize()],
+                "the page after buffer {i}"
+            );
+        }
+
+        // One goes: its deallocator runs, and the others stay as they are.
+        buffers[4] = None;
+        assert!(waits_for(|| gone[4].load(Ordering::Acquire)));
+        assert_eq!(gone.iter().filter(|g| g.load(Ordering::Acquire)).count(), 1);
+        read_all(&buffers);
+        shows(4, 0);
+        shows(6, byte(6));
+        buffers.clear();
+        assert!(waits_for(|| gone.iter().all(|g| g.load(Ordering::Acquire))));
     }
 
     /// On Linux, on the GPU the test holds, a no-copy buffer over a view of two runs of a file's
