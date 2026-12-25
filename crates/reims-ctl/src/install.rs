@@ -836,7 +836,7 @@ pub fn window_note() -> Option<String> {
     window_lacks(list, crate::os::loads, &os_release())
 }
 
-/// [`window_note`] of the libraries of `list`, by whether each `loads`, on the distribution
+/// `window_note` of the libraries of `list`, by whether each `loads`, on the distribution
 /// `os_release` names.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn window_lacks(list: &str, loads: fn(&str) -> bool, os_release: &str) -> Option<String> {
