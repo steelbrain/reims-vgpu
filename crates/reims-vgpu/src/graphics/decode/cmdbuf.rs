@@ -11425,25 +11425,25 @@ mod tests {
         p.script().push("commandBuffer", Step::Hold(held.clone()));
         assert!(place(&dec, &plain(106)));
         let mut sender = dec.decoders().sender(Some(0), dec.sinks.clone());
-        let (q, message) = (Arc::clone(&p), plain(106));
-        let begins = std::thread::spawn(move || {
-            let device = q.device();
-            let begun = (sender.begin_taken(&device, &message, Some(1), false))
-                .unwrap()
-                .unwrap();
-            let done = sender.finish_command_buffer(&device, &message, begun);
-            assert_eq!(done.unwrap(), Ok(()));
+        let message = plain(106);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let begun = (sender.begin_taken(&device, &message, Some(1), false))
+                    .unwrap()
+                    .unwrap();
+                let done = sender.finish_command_buffer(&device, &message, begun);
+                assert_eq!(done.unwrap(), Ok(()));
+            });
+            assert!(held.reached(std::time::Duration::from_secs(60)));
+            assert!(answer(&dec, &asking(107, 107), &posted, true));
+            assert!(!answer(&dec, &asking(108, 108), &posted, true));
+            assert_eq!(
+                *posted.lock(),
+                [(SUB, 107, 107)],
+                "its CB_SCHEDULED alone waits"
+            );
+            held.open();
         });
-        assert!(held.reached(std::time::Duration::from_secs(60)));
-        assert!(answer(&dec, &asking(107, 107), &posted, true));
-        assert!(!answer(&dec, &asking(108, 108), &posted, true));
-        assert_eq!(
-            *posted.lock(),
-            [(SUB, 107, 107)],
-            "its CB_SCHEDULED alone waits"
-        );
-        held.open();
-        begins.join().unwrap();
         carry_out(&mut dec, &asking(107, 107));
         p.world().complete_all(CompleteOn::Caller);
         assert!(at(106) < at(107), "scheduled in the queue's order");
