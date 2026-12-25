@@ -14,7 +14,8 @@ workspace = true
 # The test-only delays at named points of the arms and the sessions (`video_delay`), the
 # paravirtual protocol's key names (`paravirt::names`) and the render node a test of VA-API opens
 # (`vaapi::tested_node`), for the host-only harness of reims-vgpu's tests, whose `testkit` feature
-# turns this on. Without it the delays are empty inline functions.
+# turns this on; and the memory the examples' `--targets` decodes into (`vaapi::TargetMemory`),
+# which tools/lib.sh builds them with. Without it the delays are empty inline functions.
 testkit = []
 
 [dependencies]

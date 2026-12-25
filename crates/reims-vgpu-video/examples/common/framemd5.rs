@@ -22,6 +22,13 @@
 //! - `--skip N` starts at the `N`th access unit (decode order), as a seek
 //!   would. The RASL pictures an HEVC stream then skips give no frame, and
 //!   are counted on stderr.
+//! - `--targets`, on Linux, decodes each picture of a format the driver's
+//!   check of decodes into targets passes into memory of the example's, as
+//!   the VA-API arm decodes into a guest's output, hashes it from there and
+//!   overwrites it at once, while the stream still predicts from it. The
+//!   memory written last is the next picture's. A picture that went
+//!   elsewhere ends the run, and stderr says how many lay in the memory
+//!   ([`targets`]). It needs the crate's `testkit` feature.
 
 use std::collections::VecDeque;
 use std::process::ExitCode;
@@ -32,7 +39,9 @@ use reims_vgpu_video::codec::h264::nal::LengthPrefixed;
 use reims_vgpu_video::codec::hevc;
 use reims_vgpu_video::core::backend::Chroma;
 use reims_vgpu_video::core::runtime::{Runtime, StdRuntime};
-use reims_vgpu_video::vaapi::{Display, Error, Frame, PlaneRows, ReadbackTimes};
+use reims_vgpu_video::vaapi::{
+    Display, Error, Frame, PlaneRows, ReadbackTimes, TargetCodec, TargetFor,
+};
 use reims_vgpu_video_conformance::md5::{Md5, self_test};
 use reims_vgpu_video_conformance::mp4::Track;
 
@@ -40,10 +49,45 @@ use reims_vgpu_video_conformance::mp4::Track;
 #[path = "adapter.rs"]
 mod adapter;
 
+#[cfg(all(unix, feature = "testkit"))]
+#[path = "targets.rs"]
+mod targets;
+
+/// What `--targets` needs where there is none: no picture is handed a
+/// target.
+#[cfg(not(all(unix, feature = "testkit")))]
+mod targets {
+    use super::{Display, Frame, TargetCodec, TargetFor};
+
+    pub struct Targets;
+
+    impl Targets {
+        pub fn new(_: &Display, _: TargetCodec) -> Result<Targets, String> {
+            Err("--targets needs Linux and the crate's testkit feature".into())
+        }
+
+        pub fn target_for(&self, _: u64) -> Option<TargetFor> {
+            None
+        }
+
+        pub fn take(&mut self, _: &Frame, _: [&mut [u8]; 2], _: usize) -> Result<bool, String> {
+            Ok(false)
+        }
+
+        pub fn summary(&self) -> String {
+            String::new()
+        }
+    }
+}
+
+use targets::Targets;
+
 /// A codec's decoder, and how its streams are read.
 pub trait Decode: Sized {
     /// The example's name, which its usage and errors begin with.
     const NAME: &'static str;
+    /// Whose targets' check `--targets` asks.
+    const CODEC: TargetCodec;
     /// The byte of the codec's record whose low two bits are the NAL
     /// lengths' size less one.
     const LENGTH_SIZE_BYTE: usize;
@@ -55,7 +99,12 @@ pub trait Decode: Sized {
     fn new(display: &Display, record: &[u8]) -> Result<Self, Error>;
     fn new_annex_b(display: &Display) -> Self;
     fn set_output_order(&mut self, order: OutputOrder);
-    fn decode(&mut self, sample: &[u8], id: u64) -> Result<Vec<Frame>, Error>;
+    fn decode_into(
+        &mut self,
+        sample: &[u8],
+        id: u64,
+        target: Option<TargetFor>,
+    ) -> Result<Vec<Frame>, Error>;
     fn flush(&mut self) -> Result<Vec<Frame>, Error>;
     fn profile_name(&self) -> Option<&'static str>;
 }
@@ -79,6 +128,7 @@ struct Options {
     stride_pad: usize,
     hold: usize,
     skip: usize,
+    targets: bool,
 }
 
 fn options(name: &str) -> Result<Options, String> {
@@ -92,6 +142,7 @@ fn options(name: &str) -> Result<Options, String> {
         stride_pad: 0,
         hold: 0,
         skip: 0,
+        targets: false,
     };
     while let Some(arg) = args.next() {
         let mut number = |option: &str| -> Result<usize, String> {
@@ -111,6 +162,7 @@ fn options(name: &str) -> Result<Options, String> {
             "--stride-pad" => options.stride_pad = number("--stride-pad")?,
             "--hold" => options.hold = number("--hold")?,
             "--skip" => options.skip = number("--skip")?,
+            "--targets" => options.targets = true,
             _ => positional.push(arg),
         }
     }
@@ -149,6 +201,8 @@ struct Reader {
     /// The readback's stages, as the frames' pool counted them.
     stages: ReadbackTimes,
     bit_depth: u32,
+    /// The memory the pictures are decoded into, with `--targets`.
+    targets: Option<Targets>,
 }
 
 impl Reader {
@@ -168,26 +222,32 @@ impl Reader {
         self.y.resize(stride * h, 0);
         self.uv.resize(uv_stride * uv_h, 0);
         let start = StdRuntime.now();
-        let back = frame.read_back().map_err(|e| e.to_string())?;
-        let y = PlaneRows {
-            bytes: &mut self.y,
-            bytes_per_row: stride,
-            rows: h,
-            row_bytes: w,
+        let in_target = match &mut self.targets {
+            Some(targets) => targets.take(frame, [&mut self.y, &mut self.uv], self.pad)?,
+            None => false,
         };
-        let uv = PlaneRows {
-            bytes: &mut self.uv,
-            bytes_per_row: uv_stride,
-            rows: uv_h,
-            row_bytes: uv_w,
-        };
-        if frame.is_packed() {
-            back.copy_packed_into(y, uv)
-        } else {
-            back.copy_into(y, uv)
+        if !in_target {
+            let back = frame.read_back().map_err(|e| e.to_string())?;
+            let y = PlaneRows {
+                bytes: &mut self.y,
+                bytes_per_row: stride,
+                rows: h,
+                row_bytes: w,
+            };
+            let uv = PlaneRows {
+                bytes: &mut self.uv,
+                bytes_per_row: uv_stride,
+                rows: uv_h,
+                row_bytes: uv_w,
+            };
+            if frame.is_packed() {
+                back.copy_packed_into(y, uv)
+            } else {
+                back.copy_into(y, uv)
+            }
+            .map_err(|e| e.to_string())?;
+            drop(back);
         }
-        .map_err(|e| e.to_string())?;
-        drop(back);
         self.readback += StdRuntime.elapsed_since(start);
         self.stages = frame.readback_times();
         let mut md5 = Md5::new();
@@ -256,12 +316,18 @@ fn run<D: Decode>() -> Result<(), String> {
         readback: Duration::ZERO,
         stages: ReadbackTimes::default(),
         bit_depth: 0,
+        targets: match options.targets {
+            true => Some(Targets::new(&display, D::CODEC)?),
+            false => None,
+        },
     };
     let mut held = VecDeque::new();
     let mut skipped = 0usize;
     let start = StdRuntime.now();
     for (id, sample) in samples.iter().enumerate().skip(options.skip) {
-        let frames = match decoder.decode(sample, id as u64) {
+        let id = id as u64;
+        let target = reader.targets.as_ref().and_then(|t| t.target_for(id));
+        let frames = match decoder.decode_into(sample, id, target) {
             Ok(frames) => frames,
             Err(Error::HevcBitstream(hevc::Error::SkippedLeadingPicture)) => {
                 skipped += 1;
@@ -281,6 +347,9 @@ fn run<D: Decode>() -> Result<(), String> {
     }
     for frame in decoder.flush().map_err(|e| e.to_string())? {
         reader.emit(&frame)?;
+    }
+    if let Some(targets) = &reader.targets {
+        eprintln!("{}", targets.summary());
     }
     let total = StdRuntime.elapsed_since(start);
     let stages = reader.stages;

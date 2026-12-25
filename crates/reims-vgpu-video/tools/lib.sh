@@ -7,6 +7,11 @@
 # unless set), cargo's PATH and the environment developers' builds run in
 # (scripts/internal/dev-env.sh), and gives the checks their verdicts:
 # `check` and `run` count a failure in `failed`, which the script exits with.
+#
+# With RVGV_TARGETS=1 every stream is decoded into memory of the example's
+# (its `--targets`), as the VA-API arm decodes into a guest's outputs, each
+# picture's overwritten as soon as it is read, while the stream still
+# predicts from it.
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
@@ -15,12 +20,16 @@ cd "$root" # which dev-env.sh is sourced from
 source scripts/internal/dev-env.sh
 cd "$OLDPWD"
 failed=0
+targets=()
+if [[ ${RVGV_TARGETS:-0} == 1 ]]; then targets=(--targets); fi
 
-# build PACKAGE EXAMPLE...: builds the package's examples, release.
+# build PACKAGE EXAMPLE...: builds the package's examples, release, the
+# decoders' with `--targets`, which their crate's testkit feature has.
 build() {
   local package=$1 example args=()
   shift
   for example in "$@"; do args+=(--example "$example"); done
+  if [[ $package == reims-vgpu-video ]]; then args+=(--features testkit); fi
   (cd "$root" && cargo build --quiet --release -p "$package" "${args[@]}")
 }
 
@@ -62,7 +71,8 @@ check() {
   fi
 }
 
-# run INPUT LABEL [OPTION]...: `$tool NODE INPUT OPTION...` into
+# run INPUT LABEL [OPTION]...: `$tool NODE INPUT OPTION...`, with
+# RVGV_TARGETS=1 into targets, into
 # `$out/LABEL.frames` and `$out/LABEL.log`, and each frame's MD5, its
 # line's last field, into `$out/LABEL.md5`. A run that fails is a FAIL,
 # counted in `failed`, and returns 1.
@@ -70,8 +80,9 @@ run() {
   local input=$1 label=$2
   shift 2
   local log=$out/$label.log
-  if "$tool" "$node" "$input" "$@" > "$out/$label.frames" 2> "$log"; then
+  if "$tool" "$node" "$input" "$@" "${targets[@]}" > "$out/$label.frames" 2> "$log"; then
     awk '{ print $NF }' "$out/$label.frames" > "$out/$label.md5"
+    if ((${#targets[@]})); then echo "     $(grep ' in targets' "$log")"; fi
     echo "     $(tail -n1 "$log")"
     return 0
   fi

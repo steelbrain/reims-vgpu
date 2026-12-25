@@ -685,21 +685,22 @@ fn a_coded_layout_holds_the_rows_the_planes_hold_below_the_crop() {
     assert_eq!((crop.width, crop.height), (layout.width, layout.height));
 }
 
-/// References are kept apart from their caches: a reference picture is given no cache to be decoded
-/// into, and a picture no later one predicts from is. A session counts each picture by its role in
-/// the line it logs at its end, and logs none where it asked a cache for no picture.
+/// A session counts each picture it asked a cache for by its role, and those decoded there, in the
+/// line it logs at its end, and logs none where it asked a cache for no picture.
 #[test]
-fn references_are_kept_apart_from_their_caches_and_counted() {
+fn pictures_asked_a_cache_for_are_counted_by_role() {
     use PictureRole::{NonReference, Reference};
 
     let roles = RoleCounts::default();
     assert_eq!(roles.line(), None);
-    assert!(!roles.count(Reference));
-    assert!(roles.count(NonReference));
-    assert!(!roles.count(Reference));
+    for (role, decoded) in [(Reference, true), (NonReference, false), (Reference, false)] {
+        roles.count(role, decoded);
+    }
     let line = roles.line().expect("a line");
     assert!(
-        line.ends_with("2 references, decoded in the decoder's own surfaces, and 1 non-references"),
+        line.ends_with(
+            "2 references, 1 decoded into them, and 1 non-references, 0 decoded into them"
+        ),
         "{line}"
     );
 }
@@ -753,9 +754,9 @@ fn caches_are_dma_bufs_where_either_of_the_drivers_checks_passed() {
 /// driver answers them, the encode sessions' frames written into their encoders' inputs by the
 /// GPU (`fill`); and it writes into the device's caches where the driver's check of decodes into
 /// targets passed a codec, or its import check a format: rt's exported blocks, as dma-bufs, take
-/// the pictures no later one predicts from, decoded there, or the pictures the driver's video
-/// processing writes there. A driver that lists no encode entrypoint for H.264 or HEVC, one that
-/// decodes alone, is answered no encoder, which it says on stderr.
+/// the pictures decoded there, or those the driver's video processing writes there. A driver that
+/// lists no encode entrypoint for H.264 or HEVC, one that decodes alone, is answered no encoder,
+/// which it says on stderr.
 /// The rt device must be of a GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
@@ -816,6 +817,182 @@ fn the_rt_platforms_va_api_arm_answers_the_drivers_decoders_and_encoders() {
             writes.nv12(),
             writes.p010()
         );
+    });
+}
+
+/// Every picture of a stream is decoded into its output's device cache, those later ones predict
+/// from too, and is the stream's own there though each cache is written over as soon as it is
+/// read, as a guest that is done with a picture reuses its surface while the stream still
+/// predicts from it: our H.264 High stream over three caches in turn, on a driver whose check of
+/// decodes into targets passed H.264's. No picture waits for a copy then, which behind another
+/// program's work on the GPU held a live stream's decodes until its player gave up (docs/lessons.md,
+/// "A decode that waits for the GPU").
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn every_picture_is_decoded_into_its_cache_and_outlives_what_the_guest_writes_there() {
+    use reims_vgpu_video::codec::h264::nal::access_units;
+    use reims_vgpu_video::core::device_memory::MemoryLife;
+    use reims_vgpu_video_conformance::md5::Md5;
+    use reims_vgpu_vulkan::RtPlatform;
+    use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+    use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+    use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+    use reims_vgpu_vulkan::core::platform::event::EventRef;
+    use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
+    use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
+
+    use crate::graphics::decode::{GraphicsVideoSession as _, VideoDecode, VideoPlane};
+    use crate::graphics::video_pass::STORAGE_PRIVATE;
+
+    const STREAM: &[u8] = include_bytes!("../video_harness/streams/high-640x360.264");
+    const MD5S: &str = include_str!("../video_harness/streams/high-640x360.md5");
+    /// The rows' pitch, the coded picture's luma rows, and where the chroma plane starts.
+    const PITCH: usize = 768;
+    const ROWS: usize = 368;
+    const CHROMA: usize = PITCH * ROWS;
+    const LEN: usize = CHROMA + PITCH * ROWS / 2;
+
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
+        let gpu = device.host_gpu();
+        let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
+        let node = node.expect("a render node");
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let display = Display::open(&node, Arc::clone(&runtime)).expect("a VA display");
+        let writes = display.import_writes();
+        let targets = CacheTargets::new(&device, &display, &runtime, None, &writes);
+        let targets = targets.filter(|targets| {
+            (targets.checks)
+                .passed(TargetCodec::H264, TargetFormat::Nv12)
+                .is_ok()
+        });
+        let Some(targets) = targets else {
+            eprintln!("not run: the driver's check passed no H.264 decode into a target");
+            return;
+        };
+        let roles = Arc::new(RoleCounts::default());
+        let decoder = VaDecoder::<RtPlatform> {
+            stream: VaStream::new(Codec::H264(H264Decoder::new_annex_b(&display))),
+            imports: Arc::new(GuestWrites::new(&display)),
+            copier: Err("none for the test".to_owned()),
+            targets: Some(Arc::new(targets)),
+            roles: Arc::clone(&roles),
+        };
+        let codec = RGFX_VIDEO_CODEC_H264;
+        let session = HostVideoSession::new(&device, runtime, codec, NAME, Box::new(decoder));
+        let session = session.expect("a session");
+        let queue = device.new_command_queue().expect("a queue");
+        let blit_and_wait = |cmd: BlitCmd<'_, RtPlatform>, what: &str| {
+            let cb = queue.command_buffer().expect("a command buffer");
+            let blit = cb.blit_encoder().expect("a blit encoder");
+            blit.encode(cmd).go_on();
+            blit.encode(BlitCmd::EndEncoding).go_on();
+            cb.commit().expect("the commit");
+            cb.wait_until_completed();
+            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
+        };
+        let shared = |len: usize| {
+            let made = device.new_buffer_of_length(len as u64, 0);
+            made.expect("a Shared buffer")
+        };
+        let (bitstream, back) = (shared(1 << 20), shared(LEN));
+        let caches = [(); 3].map(|()| {
+            let made = device.new_exportable_buffer_of_length(
+                LEN as u64,
+                STORAGE_PRIVATE,
+                Some(0),
+                SurfaceHandle::DmaBuf,
+                false,
+            );
+            (made.expect("a dma-buf cache"), MemoryLife::new())
+        });
+        let units = access_units(STREAM);
+        let md5s: Vec<&str> = MD5S.lines().collect();
+        assert_eq!(units.len(), md5s.len());
+        for (n, unit) in units.iter().enumerate() {
+            let (cache, life) = &caches[n % caches.len()];
+            // SAFETY: the buffer's 1 MiB, which the session's last decode, signalled, let go of.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    unit.as_ptr(),
+                    bitstream.contents().as_ptr::<u8>(),
+                    unit.len(),
+                );
+            }
+            let plane = |offset: usize, width, height| VideoPlane {
+                buffer: cache,
+                offset: offset as u64,
+                bytes_per_row: PITCH as u64,
+                row_bytes: 640,
+                width,
+                height,
+                cached: true,
+                pages: None,
+                cache: Some(life.identity()),
+                image: None,
+                surface: None,
+                #[cfg(windows)]
+                drawn: None,
+            };
+            let done = session.decode(&VideoDecode {
+                bitstream: &bitstream,
+                offset: 0,
+                size: unit.len() as u64,
+                luma: plane(0, 640, 360),
+                chroma: plane(CHROMA, 320, 180),
+                output_rows: ROWS as u32,
+            });
+            let done = done.expect("a decode");
+            let EventRef::Shared(event) = session.event() else {
+                panic!("a plain event");
+            };
+            assert!(event.wait_until_signaled_value(done.value, 10_000), "{n}");
+            blit_and_wait(
+                BlitCmd::CopyBufferToBuffer {
+                    source_buffer: Some(cache),
+                    source_offset: 0,
+                    destination_buffer: Some(&back),
+                    destination_offset: 0,
+                    size: LEN as u64,
+                },
+                "the copy back",
+            );
+            blit_and_wait(
+                BlitCmd::FillBuffer {
+                    buffer: cache,
+                    range: NsRange {
+                        location: 0,
+                        length: LEN as u64,
+                    },
+                    value: UNTOUCHED,
+                },
+                "the guest's writes",
+            );
+            let mut md5 = Md5::new();
+            for (at, rows) in [(0, 360), (CHROMA, 180)] {
+                for row in 0..rows {
+                    // SAFETY: a row of the copy, whose command buffer completed.
+                    md5.update(unsafe {
+                        let row = back.contents().as_ptr::<u8>().add(at + row * PITCH);
+                        std::slice::from_raw_parts(row, 640)
+                    });
+                }
+            }
+            assert_eq!(md5.hex(), md5s[n], "picture {n}");
+        }
+        drop(session);
+        for (role, of) in [
+            ("references", &roles.references),
+            ("others", &roles.non_references),
+        ] {
+            let [asked, decoded] = [&of.asked, &of.decoded].map(|c| c.load(Ordering::Relaxed));
+            assert_eq!(asked, decoded, "{role} not decoded into their caches");
+            println!("{decoded} {role} decoded into their caches");
+        }
+        assert!(roles.references.asked.load(Ordering::Relaxed) > 0);
     });
 }
 

@@ -188,9 +188,7 @@ const Y_COLUMN_WIDTH: u64 = 16;
 /// picture's shape and whether a later picture may predict from it (its [`PictureRole`]), as the
 /// decoder makes the decode's picture; `None` where the caller has none for it, and the picture
 /// is decoded into a surface of the decoder's own. A target of another shape is not used, as if
-/// `None` were answered. A caller that keeps every picture it may read again apart from the
-/// driver answers `None` for a reference picture: the decoder then reads it as a reference from
-/// its own surface alone.
+/// `None` were answered.
 pub type TargetFor = Box<dyn FnOnce(TargetShape, PictureRole) -> Option<Target> + Send>;
 
 /// The height a target of a picture `height` rows tall, its planes at `luma` and `chroma`, is

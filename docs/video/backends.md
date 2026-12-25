@@ -137,7 +137,9 @@ The decoders against software references, stream by stream, on the host's hardwa
 `tools/hevc-check.sh [render node]`: each stream's frames, decoded by `examples/h264-framemd5`
 and `examples/hevc-framemd5` from its MP4 and its Annex B form, against ffmpeg's software
 decode, MD5 by MD5, and the streams the decoder must refuse refused ([vaapi.md](vaapi.md),
-"Testing"). Beside the streams, each script writes `refused.txt`, the streams the decoder refuses
+"Testing"). With `RVGV_TARGETS=1` each picture is decoded into memory of the example's, as the arm
+decodes it into a guest's output, and written over as soon as it is read, while the stream still
+predicts from it. Beside the streams, each script writes `refused.txt`, the streams the decoder refuses
 on every host, a line each with the pictures it decodes before its refusal and what the refusal
 says, and hevc-check.sh `range-extensions.txt`, the range extensions' streams. The tests that
 decode the streams elsewhere, `vaapi::va::d3d11`'s on the Windows host and reims-vgpu's VA-API

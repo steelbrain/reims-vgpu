@@ -34,13 +34,14 @@ fn main() {
 #[cfg(any(target_os = "linux", windows))]
 mod stream {
     use reims_vgpu_video::codec::hevc::{OutputOrder, hvcc::DecoderConfiguration, nal};
-    use reims_vgpu_video::vaapi::{Display, Error, Frame, HevcDecoder};
+    use reims_vgpu_video::vaapi::{Display, Error, Frame, HevcDecoder, TargetCodec, TargetFor};
     use reims_vgpu_video_conformance::mp4::{self, Track};
 
     use super::framemd5::Decode;
 
     impl Decode for HevcDecoder {
         const NAME: &'static str = "hevc-framemd5";
+        const CODEC: TargetCodec = TargetCodec::Hevc;
         const LENGTH_SIZE_BYTE: usize = 21;
 
         fn track(file: &[u8]) -> Result<Track, String> {
@@ -73,8 +74,13 @@ mod stream {
             Self::set_output_order(self, order);
         }
 
-        fn decode(&mut self, sample: &[u8], id: u64) -> Result<Vec<Frame>, Error> {
-            Self::decode(self, sample, id)
+        fn decode_into(
+            &mut self,
+            sample: &[u8],
+            id: u64,
+            target: Option<TargetFor>,
+        ) -> Result<Vec<Frame>, Error> {
+            Self::decode_into(self, sample, id, target)
         }
 
         fn flush(&mut self) -> Result<Vec<Frame>, Error> {

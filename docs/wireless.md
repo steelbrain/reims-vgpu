@@ -216,7 +216,9 @@ need no network in common. There's nothing to turn on in `reims-ctl`.
 through, for ten minutes at the longest, and the sound had short drop-outs. Ending it and connecting
 again worked. We haven't tried it with a real iPhone, iPad or Mac, nor over a real Wi-Fi card.
 
-If the VM's GPU is very busy, the picture can stand still. End the mirroring and connect again.
+If another program keeps the VM's GPU busy, the picture can stand still. End the mirroring and
+connect again. On an AMD or NVIDIA GPU it takes work of about 0.7 seconds at a time, and on an
+Intel GPU about 0.1 seconds.
 
 At first macOS lets only devices with your own Apple Account show their screen in the VM. To let
 others:

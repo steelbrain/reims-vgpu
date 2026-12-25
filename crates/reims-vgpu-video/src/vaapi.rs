@@ -49,6 +49,10 @@ pub use va::{
     TargetShape, TargetTiling,
 };
 
+/// Memory a decode's target is imported over, laid out as the targets' check lays it.
+#[cfg(all(unix, feature = "testkit"))]
+pub use va::TargetMemory;
+
 /// The tests' runtime with an exit gate, which the NVIDIA arm's tests run on too.
 #[cfg(test)]
 pub(crate) use va::gated;

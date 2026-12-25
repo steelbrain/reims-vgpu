@@ -25,10 +25,9 @@
 //! Steps 1 to 4 leave out the stream's picture that no later one predicts from
 //! (`streams::Stream::non_reference`). Then, in a decoder of its own:
 //! 5. The pictures before that one into the decoder's own surfaces, and that one into a new
-//!    target over memory of its own, C, as a host that keeps references apart from its targets
-//!    hands a decoder targets (`PictureRole::NonReference` alone): exact. Where it is not, no
-//!    decode of the codec and format is handed a target, and the caller lands each such picture
-//!    from the decoder's own surface, as it lands a reference.
+//!    target over memory of its own, C, as a decoder is handed targets some of whose pictures'
+//!    outputs lie in no device cache: exact. Where it is not, no decode of the codec and format
+//!    is handed a target, and the caller lands each picture from the decoder's own surface.
 //!
 //! The memory is laid out with each plane's rows a multiple of 256 bytes apart (the least pitch
 //! of 256 bytes at or past the rows' samples), the luma plane 256 bytes into the dma-buf, and the
@@ -249,9 +248,9 @@ fn write(file: &Path, key: &str, checks: &TargetChecks) -> std::io::Result<()> {
 }
 
 /// Memory of the check's own for a target of `shape`, laid out as the module docs say, every byte
-/// [`UNWRITTEN`].
+/// [`UNWRITTEN`]; the conformance suite's too (`examples/common/framemd5.rs`).
 #[cfg(unix)]
-struct Laid {
+pub struct Laid {
     memory: HostMemory,
     planes: [TargetPlane; 2],
     shape: TargetShape,
@@ -259,7 +258,8 @@ struct Laid {
 
 #[cfg(unix)]
 impl Laid {
-    fn new(shape: TargetShape) -> Result<Laid, String> {
+    /// New memory for a target of `shape`: `Err` with why there is none.
+    pub fn new(shape: TargetShape) -> Result<Laid, String> {
         let (width, height) = shape.coded;
         let row = u64::from(width) * shape.format.bytes_per_sample();
         let pitch = row.next_multiple_of(ALIGNMENT);
@@ -283,8 +283,24 @@ impl Laid {
         })
     }
 
-    /// A new import of the memory as a target on `display`.
-    fn import(&self, display: &Display) -> Result<Target, String> {
+    /// The shape it was made for.
+    #[cfg(feature = "testkit")]
+    pub fn shape(&self) -> TargetShape {
+        self.shape
+    }
+
+    /// The bytes of `width` samples from sample `x` of row `y` of `plane` (0 luma, 1 the
+    /// interleaved chroma, a pair of samples counted as two).
+    #[cfg(feature = "testkit")]
+    pub fn samples(&self, plane: usize, x: usize, y: usize, width: usize) -> &[u8] {
+        let sample = usize::try_from(self.shape.format.bytes_per_sample()).unwrap_or(usize::MAX);
+        let (first, _, _, pitch) = self.rows()[plane];
+        let start = first + y * pitch + x * sample;
+        &self.memory.bytes()[start..start + width * sample]
+    }
+
+    /// A new import of the memory as a target on `display`: `Err` with why it was refused.
+    pub fn import(&self, display: &Display) -> Result<Target, String> {
         let size = u64::try_from(self.memory.len()).unwrap_or(u64::MAX);
         Target::import(
             display,
@@ -367,7 +383,7 @@ impl Laid {
     }
 
     /// Every sample of the planes' rows overwritten with [`SCRIBBLE`].
-    fn scribble(&mut self) {
+    pub fn scribble(&mut self) {
         let rows = self.rows();
         let bytes = self.memory.bytes_mut();
         for (first, count, row, pitch) in rows {

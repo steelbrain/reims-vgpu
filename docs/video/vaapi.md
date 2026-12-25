@@ -502,10 +502,10 @@ answers for the device (`rt_platform::HostGpu`). The arm
      as a dma-buf, where the arm writes into caches (the driver's check of
      decodes into targets passed a codec, or the import check a format) and
      this picture was not decoded there: its codec and format failed the
-     check, as HEVC Main 10 into P010 does on an RX 550's radeonsi (a
-     picture whose reference's target was overwritten), and every kind does
-     on iHD, whose decodes write their render target Y-tiled
-     ([bugs.md](bugs.md), U30), or its planes do not lie as a target's
+     check, as HEVC Main 10 into P010 does on an RX 550's radeonsi (the
+     check's stream decodes wrong there from its second picture, into the
+     driver's own surfaces too), and every kind does on iHD, whose decodes
+     write their render target Y-tiled ([bugs.md](bugs.md), U30), or its planes do not lie as a target's
      must. iHD's run writes a cache's surface, whose luma plane lies at its
      memory's first byte and its chroma plane whole rows after it, a
      picture whose rows are not whole 64 bytes (1080 wide) out to the next
@@ -1921,6 +1921,14 @@ and the oracles below:
 crates/reims-vgpu-video/tools/h264-check.sh /dev/dri/renderD128
 crates/reims-vgpu-video/tools/hevc-check.sh /dev/dri/renderD128
 ```
+
+With `RVGV_TARGETS=1` each decodes the same streams into targets
+(`common/framemd5.rs`'s `--targets`): each picture of a codec and format
+the driver's check passes, references too, goes into memory of the
+example's, is hashed there and is written over at once, and the memory
+written over last takes the next picture. So a driver that read one
+reference from its target would fail. A picture that went elsewhere ends
+the run. Run both ways after a change to the decoders.
 
 Streams, references and logs go to `build/h264-check/` and
 `build/hevc-check/` (or `RVGV_H264_OUT` and `RVGV_HEVC_OUT`), which are

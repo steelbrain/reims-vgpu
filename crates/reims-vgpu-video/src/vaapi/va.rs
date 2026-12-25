@@ -88,6 +88,8 @@ pub use readback::ReadbackTimes;
 pub use removed::removed_reasons;
 pub use session::SPARE_FRAMES;
 pub use target::{Target, TargetFor, TargetFormat, TargetPlane, TargetShape, TargetTiling};
+#[cfg(all(unix, feature = "testkit"))]
+pub use target_check::Laid as TargetMemory;
 pub use target_check::{ALIGNMENT as TARGET_ALIGNMENT, TargetChecks, TargetCodec};
 pub use vp9::{Vp9Decoder, vp9_decoder};
 pub use zero_copy::PackedTarget;
