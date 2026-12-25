@@ -472,6 +472,10 @@ four runs of 8 GB each. Seldom, where macOS writes very much at just the wrong m
 still wait until a save is done, which took up to 1.6 seconds there. Nothing is lost, and the VM goes
 on by itself.
 
+On a drive slower than macOS writes, such as a hard disk or a small SSD, a large copy or install in
+the VM runs at the drive's own speed after its first moments. The VM holds macOS back there on
+purpose: macOS restarts by itself if its disk takes too long to save.
+
 ## Your Wi-Fi and Bluetooth in a VM have limits
 
 With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth ([Wi-Fi and Bluetooth in a
@@ -1151,6 +1155,13 @@ We've installed updates this way on macOS 14, 15 and 26, and gone from macOS 13.
 restarts and shows a progress bar for about ten minutes, so leave the VM running until it's done.
 After an update, macOS may ask for your password and a few questions, among them your Apple Account,
 which you can skip: choose Other Sign-In Options, then Sign in Later in Settings.
+
+## An older reims-vgpu can lose a macOS upgrade on a slow drive
+
+In an Intel Mac VM, macOS 15.8.2's upgrade to 26.6.2 once ended in the macOS it started from, with no
+message on the screen. The VM's drive was slower than macOS wrote, macOS waited too long for it to
+save, and restarted. If an upgrade ends like that, run `reims-ctl update`, shut the VM down and start
+it again, and then upgrade once more: a VM now keeps such waits short.
 
 ## An Intel Mac VM on vmware-svga isn't offered macOS updates
 
