@@ -282,6 +282,19 @@ impl Radio {
         there.retain(|i| !own.contains(&i.index));
     }
 
+    /// Gives the card `frame`, `whole` with its radiotap header, unless its driver is not made for it
+    /// ([`gate::unfit`]). All that goes out by the radio goes through here.
+    ///
+    /// # Errors
+    /// That, or the kernel's ([`Packets::send`]).
+    pub fn send(&self, packets: &Packets, frame: &[u8], whole: &[u8]) -> io::Result<()> {
+        let known = |to: Address| self.known.iter().any(|k| k.address == to);
+        match gate::unfit(frame, known) {
+            Some(why) => Err(io::Error::other(why)),
+            None => packets.send(whole),
+        }
+    }
+
     /// Sends a frame for a node that isn't there, where it is not known whether any goes out: a card
     /// that sends says within a moment that no one acknowledged it, and the kernel, where it drops
     /// the frames, says nothing.
@@ -299,7 +312,8 @@ impl Radio {
             return;
         }
         let frame = write_data(nobody, self.address, 0, &[0x60; 40]);
-        if packets.send(&radiotap::for_one(&frame)).is_ok() {
+        let whole = radiotap::for_one(&frame);
+        if self.send(packets, &frame, &whole).is_ok() {
             self.flights.add(None, frame, now);
             self.asks = Some(nobody);
         }

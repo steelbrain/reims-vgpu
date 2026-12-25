@@ -136,11 +136,14 @@ fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
     radio.know(nobody, 0)?;
     // The version of the link's and the kind of a node, which every node's frame has.
     let body = [begin_body(0), vec![0x15, 2, 0, 0x34, 1]].concat();
-    let group = radiotap::for_all(&write_action(Address::ALL, own, &body), antennas, mhz);
+    let all = write_action(Address::ALL, own, &body);
+    let group = radiotap::for_all(&all, antennas, mhz);
     let mut taken = true;
     for number in 0..4 {
         let one = write_data(nobody, own, number, &[0x60; 40]);
-        taken &= packets.send(&group).is_ok() && packets.send(&radiotap::for_one(&one)).is_ok();
+        let whole = radiotap::for_one(&one);
+        taken &= radio.send(packets, &all, &group).is_ok();
+        taken &= radio.send(packets, &one, &whole).is_ok();
         radio.flights.add(Some(number.into()), one, 0);
     }
     let end = serve::after(FRAMES);

@@ -1229,6 +1229,7 @@ impl Service {
     /// Gives a frame to the card. Its outcome, None for one node's: the card tells that later. No
     /// node acknowledges a group's frame, and some drivers never say that it is out.
     fn transmit(&mut self, frame: Frame) -> Option<bool> {
+        self.look_again();
         let to = frame.to();
         let Frame { number, one, bytes } = frame;
         let now = self.now();
@@ -1268,7 +1269,7 @@ impl Service {
             let lasts = gate::airtime(copy.len());
             if radio.pace.share.take_ahead(lasts, now) && radio.know(node, now).is_ok() {
                 let whole = radiotap::for_one(&copy);
-                if let Err(e) = self.given.packets.send(&whole) {
+                if let Err(e) = radio.send(&self.given.packets, &copy, &whole) {
                     untaken(&mut self.counts, whole.len(), &e);
                     continue;
                 }
@@ -1304,7 +1305,7 @@ impl Service {
         } else {
             radiotap::for_all(&bytes, card.antennas, radio.at().1)
         };
-        if let Err(e) = self.given.packets.send(&whole) {
+        if let Err(e) = radio.send(&self.given.packets, &bytes, &whole) {
             untaken(&mut self.counts, whole.len(), &e);
             return Some(false);
         }
@@ -1402,6 +1403,7 @@ impl Service {
 
     /// Declines the session that a node `asked` for, unless the kernel answers it.
     fn decline(&mut self, asked: &Asked, now: u64) {
+        self.look_again();
         let Some(InUse { radio, .. }) = &mut self.radio else {
             return;
         };
@@ -1426,7 +1428,7 @@ impl Service {
             return;
         }
         let whole = radiotap::for_one(answer);
-        if let Err(e) = self.given.packets.send(&whole) {
+        if let Err(e) = radio.send(&self.given.packets, answer, &whole) {
             untaken(&mut self.counts, whole.len(), &e);
             return;
         }
@@ -1462,6 +1464,15 @@ impl Service {
             log::info!("the host's searches for networks wait while a file goes over the link");
         }
         used.stopped = used.stopped.saturating_add(1);
+    }
+
+    /// Looks whether the radio is still what it was right before a frame goes, where the kernel said
+    /// anything since: once it took the group owner away, as it does when the host sleeps, the card
+    /// has none of its nodes either ([`gate::unfit`]).
+    fn look_again(&mut self) {
+        if self.events.as_ref().is_some_and(Socket::events) {
+            self.look(true);
+        }
     }
 
     /// Whether the radio is still what it was, on an event of the host's Wi-Fi's and now and then.

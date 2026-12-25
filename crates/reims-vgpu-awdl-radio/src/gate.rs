@@ -71,6 +71,34 @@ pub fn passes(bytes: &[u8], own: Address) -> Option<Address> {
     (from == own && to != own && to != Address([0; 6])).then_some(to)
 }
 
+/// An action or data frame's header, and the most a driver takes after it: the longest frame that
+/// is not several joined (IEEE80211_MAX_DATA_LEN).
+const HEADER: usize = 24;
+const MOST: usize = 2304;
+
+/// What of `frame` a card's driver is not made for, None where nothing is. Every frame the service
+/// sends goes by this, its own and a guest's, as mac80211 checks none that comes from a listener.
+/// Intel's driver complains in the kernel's log, which stays marked until the host restarts, of one
+/// for a node that the card doesn't have as one of the group owner's, `known`, and of one that is
+/// too long (`iwl_mvm_get_ctrl_vif_queue` and `iwl_mvm_tx_skb_non_sta`, read in Linux 7.3), and of
+/// a priority or a rate that these two kinds of frames can't have.
+pub fn unfit(frame: &[u8], known: impl FnOnce(Address) -> bool) -> Option<&'static str> {
+    let head = frame.first_chunk::<HEADER>();
+    let Some([kind, flags, _, _, a, b, c, d, e, f, ..]) = head else {
+        return Some("it is not whole");
+    };
+    let to = Address([*a, *b, *c, *d, *e, *f]);
+    if !KINDS.contains(kind) || *flags != 0 {
+        Some("it is of a kind the link has none of")
+    } else if frame.len() > HEADER.saturating_add(MOST) {
+        Some("it is too long")
+    } else if to.is_one_node() && !known(to) {
+        Some("it is for a node the card doesn't know")
+    } else {
+        None
+    }
+}
+
 /// `frame` with nothing in the two fields that are the card's to write: how long everyone on the
 /// channel is to stay silent for it, which a card may send as it stands, and its number.
 pub fn cleared(mut frame: Vec<u8>) -> Vec<u8> {
@@ -251,6 +279,34 @@ mod tests {
         assert_eq!(changed(16, NETWORK.0[0] ^ 1), None, "another network");
         assert_eq!(changed(24, 4), None, "another vendor's or a public action");
         assert_eq!(changed(28, 9), None, "Apple's, but not the link's");
+    }
+
+    #[test]
+    fn no_frame_goes_that_a_driver_is_not_made_for() {
+        let all = |_: Address| true;
+        let one = |to: Address| to == PEER;
+        let data = write_data(PEER, ME, 7, &[0x60; 60]);
+        for good in [action(Address::ALL, ME), action(PEER, ME), data.clone()] {
+            assert_eq!(unfit(&good, one), None);
+        }
+        // For a node that was forgotten, or never known, whatever the frame. A group is no node.
+        for lost in [action(PEER, ME), data.clone()] {
+            assert!(unfit(&lost, |_| false).is_some());
+        }
+        assert_eq!(unfit(&action(Address::ALL, ME), |_| false), None);
+        for len in 0..HEADER {
+            assert!(unfit(&data[..len], all).is_some());
+        }
+        // One with a priority, which may be none there is or say that packets are joined, a control
+        // frame, and one whose header is longer.
+        for (at, value) in [(0, 0x88), (0, 0xb4), (1, 0x80), (1, 3)] {
+            let mut bad = data.clone();
+            bad[at] = value;
+            assert!(unfit(&bad, all).is_some());
+        }
+        let long = |len: usize| [&data[..HEADER], &vec![0; len]].concat();
+        assert_eq!(unfit(&long(MOST), all), None);
+        assert!(unfit(&long(MOST + 1), all).is_some());
     }
 
     #[test]
