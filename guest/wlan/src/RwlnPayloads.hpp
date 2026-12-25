@@ -128,6 +128,15 @@ inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, 
 	return flags;
 }
 
+// Whether the interface tells macOS that its network is on another channel (kRwlnChannelMoved). On
+// macOS 14 and older the family's interface has no case for that message, and on arm64 it is not
+// known what is made of it.
+#if RWLN_MACOS >= 15 && defined(__x86_64__)
+#define RWLN_TELLS_MOVES 1
+#else
+#define RWLN_TELLS_MOVES 0
+#endif
+
 // A network's channel as macOS has one: a version, the number and those flags.
 static constexpr size_t kRwlnChannelSize = 0x0c;
 inline void rwlnPutChannel(void *data, const RwlNetwork &network)

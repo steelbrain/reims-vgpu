@@ -907,16 +907,20 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 #endif
 		withdraw();
 	}
+#if RWLN_TELLS_MOVES
 	uint8_t was[kRwlnChannelSize], is[kRwlnChannelSize];
 	rwlnPutChannel(was, network);
 	rwlnPutChannel(is, now);
+#endif
 	IOLockLock(linkLock);
 	network = now;
 	memcpy(elements, record + sizeof(RwlLink), now.elements_length);
 	IOLockUnlock(linkLock);
+#if RWLN_TELLS_MOVES
 	// macOS asks for the channel as the link comes up, and AWDL plans by it from then on.
 	if (hostLink.told && memcmp(was, is, sizeof(is)) != 0)
 		tell(kRwlnChannelMoved, is, sizeof(is));
+#endif
 	quality = rwlnGet<RwlQuality>(record, offsetof(RwlLink, quality));
 	hostLink.came(answers);
 	takeDue = false; // a try that is far off gives way to one that comes soon
