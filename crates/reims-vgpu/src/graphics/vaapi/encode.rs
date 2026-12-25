@@ -226,8 +226,10 @@ const WIDE: [u32; 2] = [2, 4];
 /// gave film 0.5 to 1.2 dB more and a desktop 1.6 to 3.8 dB more than 16 and 17, the middle of the
 /// range, at the same pace; 4 gave up to 0.4 dB more than 2 at half its pace at 3840x2160; 1 was
 /// worse than either, and 32 is what the driver does with no level (measured with ffmpeg, Mesa
-/// 26.3.2, 2026-12-24). So there `quality` picks one of three: the last level below the middle,
-/// and [`WIDE`]'s from the middle and from three quarters up.
+/// 26.3.2, 2026-12-24). A macOS 26.7.2 guest's H.264 on a Radeon 780M gained less from 2: film
+/// 0.03 to 0.31 dB in as many bytes, and a desktop 0.16 to 1.01 dB in up to 8.4 % fewer (1280x720
+/// and 1920x1080, 0.8 to 10 Mbit/s, 2026-12-24). So on a wide range `quality` picks one of three:
+/// the last level below the middle, and [`WIDE`]'s from the middle and from three quarters up.
 fn quality_level(quality: u32, range: Option<u32>) -> Option<u32> {
     let levels = range.filter(|&r| r > 0)?;
     if levels > SCALE {
