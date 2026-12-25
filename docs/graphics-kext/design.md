@@ -7365,8 +7365,8 @@ OpenGL reads it nowhere), so the renderer reads a longer one than the 2 GiB
 every other caller does: what a Mac with the host GPU's memory answers, but at
 most four times the longest buffer the host makes, so the host makes every
 allocation OpenCL allows (`rgfxGLBufferLength`, `RgfxGLCaller.hpp`). macOS 11's
-OpenCL goes by the card's memory instead: 11.7.10 answered 1 GiB on a card of
-4 GiB, whatever length the renderer read (measured; macOS 12 to 15 are not).
+OpenCL does not follow that length: 11.7.10 answered 1 GiB on a card of 4 GiB
+and on one of 24 GiB (measured; macOS 12 to 15 are not).
 
 **The renderer's settings.** The renderer picks a set of per-vendor settings
 for a device when it makes its first context (macOS
