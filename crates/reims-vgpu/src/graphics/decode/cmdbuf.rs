@@ -11435,14 +11435,13 @@ mod tests {
                 assert_eq!(done.unwrap(), Ok(()));
             });
             assert!(held.reached(std::time::Duration::from_secs(60)));
-            assert!(answer(&dec, &asking(107, 107), &posted, true));
-            assert!(!answer(&dec, &asking(108, 108), &posted, true));
-            assert_eq!(
-                *posted.lock(),
-                [(SUB, 107, 107)],
-                "its CB_SCHEDULED alone waits"
-            );
+            // The call is let go before anything fails, as the scope waits for its thread.
+            let next = answer(&dec, &asking(107, 107), &posted, true);
+            let behind = answer(&dec, &asking(108, 108), &posted, true);
+            let records = posted.lock().clone();
             held.open();
+            assert!(next && !behind);
+            assert_eq!(records, [(SUB, 107, 107)], "its CB_SCHEDULED alone waits");
         });
         carry_out(&mut dec, &asking(107, 107));
         p.world().complete_all(CompleteOn::Caller);
