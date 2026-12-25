@@ -24,6 +24,8 @@ The VM boots into macOS Recovery, which first asks which language to use, as a M
 (`--prev-lang en-US:0` at create picks one for it). Pick Reinstall macOS, and Macintosh HD as the
 disk; with the offline installer, run `sh /Volumes/Installer/install-macos.sh` in Terminal
 instead. A new VM's disk comes formatted for macOS, so there is no need to erase it in Disk Utility.
+Should an installer show no disk to install onto, erase the VM's disk there as APFS (the QEMU NVMe
+Ctrl Media; the others are the installer and OpenCore's).
 Once macOS is installed,
 `reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
 the VM first, and `reims-ctl set mac --network` turns the network of one made without it on
