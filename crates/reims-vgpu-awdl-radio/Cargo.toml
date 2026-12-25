@@ -13,12 +13,12 @@ workspace = true
 [dependencies]
 # The link's frames, and what the service and a guest's process say to each other.
 reims-vgpu-awdl.workspace = true
-# What the service made and gave back, and the first of each thing left out.
-log.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Netlink, the packet socket and poll(2).
 libc.workspace = true
+# What the service made and gave back, and the first of each thing left out.
+log.workspace = true
 # What a service takes from systemd: its socket, its stop and the word that it is ready.
 reims-vgpu-bt-arbiter.workspace = true
 
