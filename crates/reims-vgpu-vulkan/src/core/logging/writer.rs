@@ -534,14 +534,19 @@ mod tests {
             |bytes| write(&LEFT_OUT, bytes),
             || ENDED.load(Ordering::SeqCst),
         );
+        let stand = |n| {
+            while STANDING.load(Ordering::SeqCst) < n {
+                std::thread::yield_now();
+            }
+        };
         HELD.give(Room::Kept, "the line being written\n".into());
+        // Before the lock goes for good: the writer takes its line under it.
+        stand(1);
         HELD.give(Room::Detail, "a debug line\n".into());
         HELD.keep_the_lock("a line given under the lock\n".into());
         FULL.give(Room::Kept, "a line\n".into());
         FULL.give(Room::Detail, "\n".repeat(DETAIL_MOST));
-        while STANDING.load(Ordering::SeqCst) < 2 {
-            std::thread::yield_now();
-        }
+        stand(2);
         ENDED.store(true, Ordering::SeqCst);
         HELD.give(Room::Kept, "the counts\n".into());
         HELD.finish_within(LONG);
