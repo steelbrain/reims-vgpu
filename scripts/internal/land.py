@@ -19,7 +19,7 @@ and moves origin's development and master to it.
    came in asks for it too. A leg both do not ask for keeps its result.
 6. With --push, development and master move to the tip in one push, without force, and are read
    back. The main checkout's development follows where it is checked out and clean, and the Windows
-   host's tests run after it.
+   host's tests run after it, but where a later landing that runs them too gets there first.
 
   --push        push once every leg is green; without it the landing ends there
   --boot CMD    a guest boot as a leg: CMD runs here with the shell, in the frozen tree, with
@@ -464,6 +464,9 @@ class Landing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
         code, log = self.here(name, ["env", "PRIORITY=5", f"OUT={logs}", f"LANE=land-{name}", *line])
+        if code == 0:  # each card's is held for a run again of what failed
+            for workspace in re.findall(r"^     done with it: potluck release (\S+)$", log.read_text(errors="replace"), re.M):
+                subprocess.run(["potluck", "release", workspace], capture_output=True, stdin=subprocess.DEVNULL)
         if code == 0 or self.stopping.is_set():
             return code, log
         # A card's few failures run once more alone, in the workspace that has the archive.
@@ -739,6 +742,31 @@ def push(main, tree, url):
     return True
 
 
+def windows(main, out, url):
+    """The exit code of the Windows host's tests at the landed tip; None where a later landing replaced them."""
+    tip = git("rev-parse", "HEAD", cwd=out / "tree")
+    log = out / "windows-tests.log"
+    with open(log, "w") as f:
+        run = subprocess.Popen(["bash", "scripts/internal/windows-tests.sh"], cwd=out / "tree", stdout=f,
+                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "OUT": str(out)})
+        while run.poll() is None:
+            time.sleep(30)
+            jobs = re.findall(r"^windows-tests: (?:build|tests) (\S+)", log.read_text(errors="replace"), re.M)
+            why = [subprocess.run(["potluck", "why", j], capture_output=True, text=True).stdout for j in jobs]
+            if any(re.search(r"^job \S+ is (running|starting)", w, re.M) for w in why):
+                continue
+            heads = git("ls-remote", "--heads", url, "development", cwd=main, check=False).stdout.split()
+            if jobs and heads and heads[0] != tip:
+                git("fetch", "-q", "--no-tags", url, heads[0], cwd=main, check=False)
+                if Plan(main, tip, heads[0]).windows:
+                    for job in reversed(jobs):
+                        subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+                    run.terminate()
+                    run.wait()
+                    return None
+    return run.returncode
+
+
 def main():
     p = argparse.ArgumentParser(usage="land.py [--push] [--boot CMD]... BRANCH...", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -825,13 +853,11 @@ def main():
         remove(main_checkout, out)
         return 0
     say("the Windows host's tests")
-    log = out / "windows-tests.log"
-    with open(log, "w") as f:
-        windows = subprocess.run(["bash", "scripts/internal/windows-tests.sh"], cwd=tree, stdout=f, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, env={**os.environ, "OUT": str(out)}).returncode
+    code = windows(main_checkout, out, url)
     remove(main_checkout, out)
-    say(f"the Windows host's tests: {'green' if windows == 0 else 'RED, mend it forward'}, {log}")
-    return 4 if windows else 0
+    say("the Windows host's tests: " + ("left to a later landing" if code is None else "green" if code == 0
+                                        else f"RED, mend it forward, {out / 'windows-tests.log'}"))
+    return 4 if code else 0
 
 
 if __name__ == "__main__":
