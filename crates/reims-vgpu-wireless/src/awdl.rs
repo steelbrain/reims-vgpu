@@ -29,8 +29,9 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use reims_vgpu_awdl::Address;
-use reims_vgpu_awdl::end::{Came, Counts, End, Event, MOST_WAITING};
+use reims_vgpu_awdl::end::{Came, Counts, End, Event, MOST_WAITING, Tried};
 use reims_vgpu_awdl::frame::{IPV6, LONGEST_PACKET, Refused};
+use reims_vgpu_awdl::sequence::SLOTS;
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
 
 use records::{Asked, Request, State as Told};
@@ -226,6 +227,8 @@ struct State {
     before: [u64; LEFT_OUT],
     /// How the other nodes' data came before AWDL was off last, since the device's last reset.
     came: Came,
+    /// What became of the guest's data, by the slot it went out in, in the same time.
+    tried: [Tried; SLOTS],
     /// What the log has said once each, as why the guest had no radio: it asks again and again.
     warned: Vec<&'static str>,
     /// The device is gone, and the thread is to end.
@@ -297,6 +300,7 @@ impl Awdl {
                 said: [0; LEFT_OUT],
                 before: [0; LEFT_OUT],
                 came: Came::default(),
+                tried: [Tried::default(); SLOTS],
                 warned: Vec::new(),
                 over: false,
             }),
@@ -539,6 +543,9 @@ impl State {
         self.early = 0;
         if let Power::On { end, .. } = &self.power {
             self.came.add(end.came());
+            for (all, tried) in self.tried.iter_mut().zip(end.tried()) {
+                all.add(tried);
+            }
         }
         self.power = Power::Off;
         if let Some(link) = self.write.take() {
@@ -869,6 +876,21 @@ impl State {
             log::info!(
                 target: "reims_vgpu::awdl",
                 "awdl: data heard: {joined} joined frames of {parts} packets, {copies} copies"
+            );
+        }
+        let tried = std::mem::take(&mut self.tried);
+        let slots: Vec<_> = (0_u32..)
+            .zip(tried)
+            .filter_map(|(slot, t)| {
+                let each = t.took.checked_div(t.frames)?;
+                Some(format!("{slot}: {}/{}/{each}", t.frames, t.unheard))
+            })
+            .collect();
+        if !slots.is_empty() {
+            log::info!(
+                target: "reims_vgpu::awdl",
+                "awdl: data sent by slot, frames/not acknowledged/us each: {}",
+                slots.join(", ")
             );
         }
     }
