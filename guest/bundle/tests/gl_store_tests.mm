@@ -390,6 +390,7 @@ void test_cap_drops_least_recently_used()
 	// Entry 1, the oldest, is read: it is the newest now.
 	std::vector<uint8_t> got;
 	CHECK(store.get(keyOf(1), got) && got == value);
+	store.drain(); // the mark is made on the store's queue
 	writeFile(dir + "/.tmp.1.0", {1});
 	setTime(dir + "/.tmp.1.0", t0);
 	writeFile(dir + "/.tmp.2.0", {1});
