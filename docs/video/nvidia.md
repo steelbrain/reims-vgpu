@@ -155,7 +155,7 @@ The device's arm chooses the runtime device's own GPU, by its PCI address,
 where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
 
 - **The GPU's context is open only while a session uses it**
-  (`nvidia::OnDemand`), and for ten seconds after the last one. An idle
+  (`nvidia::OnDemand`), and for a minute after the last one. An idle
   context holds some GPUs' memory below its full clock: with it retained, a
   Vulkan load that fills an RTX 2080 ran at 6,800 of 7,000 MHz and took 3.2 %
   longer (2.710 to 2.796 ms a command buffer), and was back at its full clock
@@ -179,16 +179,17 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   thread that takes or commits a guest's command buffers waits, and no lock is
   held meanwhile ("While the hardware opens",
   `crates/reims-vgpu/src/graphics/video_host.rs`), so what waits in the guest is
-  what waits for that picture. **What a start costs**, on an RTX 2080 beside
-  nothing else, two boots each way (**measured**, job 130560): the first picture
-  of a session made more than ten seconds after the last one was decoded 0.12 to
-  0.16 s after the app began to make the session, and 7 to 10 ms after it with
-  the context kept open. A player's first decode came 0.13 to 0.14 s after its
-  session's make, against 6 to 7 ms, so it played 0.13 s later; in one of the
-  two boots 0.26 s, nearly half of it before the session was made. No picture
-  was dropped after that, and a session made within the ten seconds started as
-  before. A game's full load ran at 7,000 MHz in place of 6,800, 1.2 % less time
-  a command buffer. Letting it go drops the kept
+  what waits for that picture. **What it costs**: one opening, where a
+  video starts after a minute without one. On an RTX 2080 beside nothing else,
+  two boots each way (**measured**, job 130560, with a linger of ten seconds),
+  the first picture was then decoded 121 to 155 ms after the app began to make
+  its session, against 7 to 10 ms with the context kept open, so 0.11 to 0.15 s
+  later. A player's video played 0.13 s later; in one of the two boots 0.26 s,
+  nearly half of it before its session was made. No picture was dropped after
+  that, and a session made while the context lingered started as before.
+  **What it gains**: a full load ran at 7,000 MHz in place of 6,800 in the same
+  boots, 1.2 % less time a command buffer in the guest; on the RTX 3090 the
+  clocks and times above; on the RTX 5080 nothing. Letting it go drops the kept
   decoders, the registrations of guest memory and the imported caches, which a
   later session makes again. A session that an app keeps open but idle, as a
   paused video's in a browser, keeps the context open.

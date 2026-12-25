@@ -16,7 +16,8 @@
 //!   for asks first whether it would wait ([`GpuSource::opening`]). An open that failed fails
 //!   the one call that waited for it, and the next tries again.
 //! - **Let go** once no lease has been held for the time it lingers, on a thread of its own, so
-//!   that a player that makes one session after another opens it once. First what else holds the
+//!   that a player that makes one session after another opens it once, and one that skips through
+//!   videos with pauses between them too. First what else holds the
 //!   GPU goes, which outlives the sessions that made it: the kept decoders (`nvdec::decoder`), the
 //!   registrations of guest memory (`zero_copy`), and the owner's own ([`OnDemand::new`]'s
 //!   `before_let_go`).
@@ -35,8 +36,10 @@ use crate::core::sync::Mutex;
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
 
-/// How long the context stays open once its last lease is dropped.
-const LINGER: Duration = Duration::from_secs(10);
+/// How long the context stays open once its last lease is dropped. The first picture after it went
+/// comes 0.11 to 0.15 s later (**measured**, `docs/video/nvidia.md`), which a person who starts one
+/// video after another should not pay at each; a game has its clocks back a minute after a video.
+const LINGER: Duration = Duration::from_secs(60);
 
 /// The name of the thread that opens a context for a lease (ours).
 const OPEN_THREAD_NAME: &str = "reims-vgpu-video.nvidia-open";
