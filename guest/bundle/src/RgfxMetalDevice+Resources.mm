@@ -7,6 +7,7 @@
 #import "RgfxMetalDevice+Resources.h"
 #include "RgfxLog.hpp"
 
+#include "RgfxAngleCaller.hpp"
 #import "RgfxBlockCall.h"
 #import "RgfxBuffer.h"
 #import "RgfxHeap.h"
@@ -103,6 +104,16 @@ const char *bufferCause(NSUInteger length, MTLResourceOptions options, NSUIntege
 	return "no room in the slabs, or the device never got the create";
 }
 
+// Lets `buffer` be drawn from a copy in the GPU's memory (RgfxChooseDrawCopies) where the code at
+// `caller` is ANGLE's, the buffer is Shared, and the GPU has memory of its own.
+void letDrawCopy(RgfxMetalDevice *device, id<MTLBuffer> buffer, MTLResourceOptions options,
+                 const void *caller)
+{
+	if (buffer != nil && (options & MTLResourceStorageModeMask) == MTLResourceStorageModeShared &&
+	    ![device hasUnifiedMemory] && rgfxCalledByAngle(caller))
+		[(RgfxBuffer *)buffer rgfxLetDrawCopy];
+}
+
 // Why the device's no-copy buffer factory answered nil for `length` (RgfxBuffer's
 // bufferWithBytesNoCopy:..., which says no more).
 const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
@@ -135,6 +146,7 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 	if (buffer == nil)
 		noteNil("newBufferWithLength:options:",
 		        bufferCause(length, options, [self maxBufferLength]), bufferAsked(length, options));
+	letDrawCopy(self, buffer, options, __builtin_return_address(0));
 	return RgfxCounted(self, buffer);
 }
 
@@ -162,6 +174,7 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 		            ? "bytes for a Private buffer"
 		            : bufferCause(length, options, [self maxBufferLength]),
 		        bufferAsked(length, options));
+	letDrawCopy(self, buffer, options, __builtin_return_address(0));
 	return RgfxCounted(self, buffer);
 }
 

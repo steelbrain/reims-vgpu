@@ -35,6 +35,9 @@ struct RgfxStageArguments {
 	const RgfxAirFunction *_Nullable fragment;
 	const RgfxAirFunction *_Nullable object;
 	const RgfxAirFunction *_Nullable mesh;
+	// The buffer indices the vertex function may write (rgfxBuffersMayWrite): every one where no
+	// pipeline says.
+	uint32_t vertexMayWrite = UINT32_MAX;
 };
 #endif
 

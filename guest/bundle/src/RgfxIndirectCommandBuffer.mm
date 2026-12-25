@@ -574,6 +574,7 @@ RGFX_LOG_UNRECOGNIZED
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
 	const uint64_t b = RgfxResourceId(buffer);
+	RgfxEndDrawCopies(buffer); // its pipeline may write it
 	RgfxIcbSlotTable *s = live(_slots);
 	if (s != nullptr && s->setBuffer(_index, index, b, offset, 0, false))
 		return;
@@ -583,6 +584,7 @@ RGFX_LOG_UNRECOGNIZED
 - (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
 	const uint64_t b = RgfxResourceId(buffer);
+	RgfxEndDrawCopies(buffer); // its pipeline may write it
 	RgfxIcbSlotTable *s = live(_slots);
 	if (s != nullptr && s->setFragmentBuffer(_index, index, b, offset))
 		return;
@@ -595,6 +597,7 @@ RGFX_LOG_UNRECOGNIZED
                 atIndex:(NSUInteger)index
 {
 	const uint64_t b = RgfxResourceId(buffer);
+	RgfxEndDrawCopies(buffer); // its pipeline may write it
 	RgfxIcbSlotTable *s = live(_slots);
 	if (s != nullptr && s->setBuffer(_index, index, b, offset, stride, true))
 		return;
@@ -1032,6 +1035,7 @@ RGFX_LOG_UNRECOGNIZED
 - (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
 	const uint64_t b = RgfxResourceId(buffer);
+	RgfxEndDrawCopies(buffer); // its pipeline may write it
 	RgfxIcbSlotTable *s = live(_slots);
 	if (s != nullptr && s->setBuffer(_index, index, b, offset, 0, false))
 		return;
@@ -1044,6 +1048,7 @@ RGFX_LOG_UNRECOGNIZED
                 atIndex:(NSUInteger)index
 {
 	const uint64_t b = RgfxResourceId(buffer);
+	RgfxEndDrawCopies(buffer); // its pipeline may write it
 	RgfxIcbSlotTable *s = live(_slots);
 	if (s != nullptr && s->setBuffer(_index, index, b, offset, stride, true))
 		return;

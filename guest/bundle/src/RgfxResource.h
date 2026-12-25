@@ -72,6 +72,10 @@ NS_ASSUME_NONNULL_BEGIN
 	// The RGFX_RESOURCE_KIND_* of the object, plus one, kept at the first useResource: or barrier
 	// that names it (rgfxResourceKind); 0 before. Read and written by atomic builtins.
 	uint8_t _rgfxKind;
+	// Whether the object is a buffer command buffers may draw from a copy of it in the GPU's
+	// memory (RgfxChooseDrawCopies, RgfxBuffer.h): set as one of ANGLE's is made, cleared for good
+	// by what may change it unheard (RgfxEndDrawCopies). Read and written by atomic builtins.
+	uint8_t _rgfxDrawCopies;
 	// The command buffers in flight that name the object's memory: submitted and not yet
 	// complete (RgfxInFlightBegin, RgfxInFlightEnd), counted where `_rgfxInFlightAt` points: at
 	// `_rgfxInFlight`, or at the count of the object whose memory it lies over (a view's texture,
@@ -222,6 +226,29 @@ inline void RgfxEscapes(__unsafe_unretained RgfxResource *_Nonnull r, uint32_t k
 		[r rgfxNoteEscape:kind];
 }
 
+/// The slow path of RgfxEndDrawCopies.
+void RgfxEndDrawCopiesOf(RgfxResource *_Nonnull buffer);
+
+/// Whether the process ever had a buffer command buffers may draw from a copy of it: where it had
+/// none, one load answers for every object an encoder names.
+extern std::atomic<bool> gRgfxAnyDrawCopies;
+
+/// Whether `obj` is a buffer command buffers may draw from a copy of it (`_rgfxDrawCopies`).
+inline bool RgfxMayDrawCopy(__unsafe_unretained id _Nullable obj)
+{
+	return gRgfxAnyDrawCopies.load(std::memory_order_relaxed) && RgfxIsResource(obj) &&
+	       __atomic_load_n(&((RgfxResource *)obj)->_rgfxDrawCopies, __ATOMIC_RELAXED) != 0;
+}
+
+/// Every act by which the GPU may write `obj`, or by which its bytes may be reached or changed with
+/// no question asked of it: no command buffer committed after it draws a copy of it, for good. A
+/// load for any object that is no such buffer.
+inline void RgfxEndDrawCopies(__unsafe_unretained id _Nullable obj)
+{
+	if (RgfxMayDrawCopy(obj))
+		RgfxEndDrawCopiesOf((RgfxResource *)obj);
+}
+
 /// The protection options `descriptor` (a texture's or a heap's) asks for: its
 /// `protectionOptions` where it answers one, else 0.
 uint64_t rgfxProtectionAskedOf(id _Nullable descriptor);
@@ -266,6 +293,10 @@ void RgfxResourceWaitsStop(void);
 		return static_cast<MTLStorageMode>((self.resourceOptions & MTLResourceStorageModeMask) >>  \
 		                                   MTLResourceStorageModeShift);                           \
 	}                                                                                              \
+	RGFX_RESOURCE_MODES_BUT_STORAGE
+
+/// The same but for `storageMode`, for a class that answers that itself.
+#define RGFX_RESOURCE_MODES_BUT_STORAGE                                                            \
 	-(MTLCPUCacheMode)cpuCacheMode                                                                 \
 	{                                                                                              \
 		return static_cast<MTLCPUCacheMode>(                                                       \

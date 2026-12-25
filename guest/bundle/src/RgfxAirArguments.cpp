@@ -3345,6 +3345,23 @@ bool rgfxReadAirVisible(const uint8_t *bitcode, size_t size, std::vector<RgfxAir
 	return readModule(bitcode, size, m) && visibleOf(m, out);
 }
 
+uint32_t rgfxBuffersMayWrite(const RgfxAirFunction *function)
+{
+	if (function == nullptr || !function->argumentsRead)
+		return UINT32_MAX;
+	uint32_t mask = 0;
+	for (const RgfxAirArgument &a : function->arguments) {
+		if ((a.kind != RgfxAirKind::Buffer && a.kind != RgfxAirKind::IndirectBuffer) ||
+		    a.access == RgfxAirAccess::Read)
+			continue;
+		if (a.anyIndex || a.anyCount)
+			return UINT32_MAX;
+		for (uint64_t i = a.index; i < 32 && i < static_cast<uint64_t>(a.index) + a.count; i++)
+			mask |= 1u << i;
+	}
+	return mask;
+}
+
 bool rgfxReadAirFunctions(const uint8_t *bitcode, size_t size, std::vector<RgfxAirFunction> &out)
 {
 	out.clear();

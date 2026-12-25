@@ -127,6 +127,11 @@ struct RgfxAirFunction {
 	uint32_t maxTotalThreads = 0;
 };
 
+// The buffer binding indices 0 to 31 `function` may write, a bit an index: those of its buffer
+// arguments it does not only read. Every one where that is not known: no function, arguments that did
+// not read, or a written one whose index or count function constants set.
+uint32_t rgfxBuffersMayWrite(const RgfxAirFunction *function);
+
 // The entry points of the AIR module at `bitcode` (raw bitcode, or in LLVM's wrapper header),
 // each with its own answer: an entry point whose arguments the reader does not follow is listed,
 // `argumentsRead` false, beside the others, and one whose node names no function of the module is

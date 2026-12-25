@@ -2655,6 +2655,54 @@ void test_command_buffer_storage()
 		CHECK(inOrder);
 	}
 
+	// An id written over an op's (renameAt), wherever the message lies by then: in the builder's
+	// buffer, and in the block and the piece of one past kPiecesFrom. The surface uses put first
+	// before and after it move nothing of it.
+	for (const int count : {3, 30000}) {
+		blocks->taken.clear();
+		blocks->given.clear();
+		blocks->next = 0;
+		RgfxEncoder enc(writer, 1, 6);
+		enc.setMessageBlocks(blocks, 0);
+		enc.beginBlitPass();
+		std::vector<uint64_t> at;
+		for (int i = 0; i < count; i++) {
+			at.push_back(enc.streamBytes() + RGFX_OP_BODY_OFFSET);
+			putFill(enc, static_cast<RgfxObjId>(i), 0, 4, 1);
+		}
+		enc.endEncoder();
+		CHECK(enc.inBlock() == (count > 3));
+		std::vector<RgfxOpSurfaceUse> u = uses(100, 1000);
+		enc.prependSurfaceUses(u.data(), 50);
+		for (int i = 0; i < count; i += i < count - 10 ? 97 : 1)
+			enc.renameAt(at[i], static_cast<RgfxObjId>(1000000 + i));
+		enc.prependSurfaceUses(u.data() + 50, 50);
+		RgfxMessageBlock held = {};
+		CHECK(enc.finish(nullptr, {}, {}, &held));
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(ring.next(&h, &bytes));
+		const uint8_t *message = bytes.data();
+		size_t size = bytes.size();
+		if (h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION) {
+			RgfxCommandBufferInRegion ref = {};
+			std::memcpy(&ref, bytes.data(), sizeof(ref));
+			message = blocks->mem.data() + ref.region_offset;
+			size = ref.byte_length;
+		}
+		std::vector<uint16_t> tags;
+		std::vector<uint64_t> words;
+		CHECK(walkOps(message + RGFX_COMMAND_BUFFER_OPS_OFFSET, size - RGFX_COMMAND_BUFFER_OPS_OFFSET,
+		              &tags, &words));
+		CHECK(tags.size() == 100 + static_cast<size_t>(count) + 2);
+		std::vector<uint64_t> want(static_cast<size_t>(count));
+		for (int i = 0; i < count; i++)
+			want[i] = i;
+		for (int i = 0; i < count; i += i < count - 10 ? 97 : 1)
+			want[i] = 1000000 + i;
+		CHECK(std::equal(want.begin(), want.end(), words.begin() + 101));
+	}
+
 	// Past the ring with no block to be had: built in a buffer of its own, and not posted.
 	{
 		blocks->refuse = true;

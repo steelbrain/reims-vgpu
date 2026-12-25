@@ -1539,6 +1539,7 @@ bool rgfxShadersReadBorders(void)
 	if (serializer == nullptr || descriptor == nil || buffer == nil) {
 		return nil;
 	}
+	RgfxEndDrawCopies(buffer); // the texture's writes are the buffer's
 	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
 	// Over a buffer over the app's own pages, the create returns once the device made the
 	// texture, where the kext takes such creates answered: a make over pages may copy their bytes

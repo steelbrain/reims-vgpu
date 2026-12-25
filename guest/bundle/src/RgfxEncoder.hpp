@@ -162,9 +162,10 @@ struct RgfxRenderTargetSize {
 /// past that, what there is of it is copied there at once, and the rest is still built in the
 /// builder's own buffer, a piece of kPiece bytes that stays in the CPU's nearest cache: a full
 /// piece is copied to its place in the block in one run, and the commit copies the last piece alone.
-/// No op is changed once it is made: the header and the ops a commit puts first lie at the
-/// message's start, in the block's room for them. No op is built in the block itself: the host
-/// read the block's lines last, and an op written there cost 2 to 8 ns more than in the builder's
+/// No op is changed once it is made, but for the id of a buffer drawn from its copy, which the
+/// commit writes over the buffer's own (renameAt): the header and the ops a commit puts first lie
+/// at the message's start, in the block's room for them. No op is built in the block itself: the
+/// host read the block's lines last, and an op written there cost 2 to 8 ns more than in the builder's
 /// buffer (encode_probe, 10,000 calls a buffer, a 26.7.2 guest of a Ryzen host). A block pieces go
 /// to is write-back memory, as the message is read back out of one it outgrows (roomInBlock); one a
 /// whole message is copied to at the commit is write-combined where the kext maps parts so. Each op
@@ -509,6 +510,39 @@ public:
 		if (m_keep != nullptr)
 			m_named[namedSlot(object)] = {object, id};
 	}
+	/// A naming of a buffer the command buffer draws from, which its commit may answer with the
+	/// buffer's copy in the GPU's memory (the Metal shell's RgfxChooseDrawCopies): the buffer,
+	/// borrowed as the command buffer keeps it, and where in the op stream its id lies (kNoNaming: the
+	/// command buffer draws from it, and no naming is to change).
+	struct Drawn {
+		const void *buffer;
+		uint64_t at;
+	};
+	static constexpr uint64_t kNoNaming = UINT64_MAX;
+	/// The bytes of ops so far, from the first op an encoder made: where the next op goes.
+	uint64_t streamBytes() const
+	{
+		return (m_inBlock ? m_sent : 0) + static_cast<uint64_t>(m_cur - m_ops);
+	}
+	/// Records a Drawn. Nothing in a segment, whose ops move as it is joined, nor where nothing is
+	/// kept (no keeper): every naming stays the buffer's own.
+	void noteDrawn(const void *buffer, uint64_t at)
+	{
+		if (m_ring != nullptr && m_keep != nullptr)
+			m_drawn.push_back({buffer, at});
+	}
+	/// The namings recorded so far, which the caller now holds.
+	std::vector<Drawn> takeDrawn() { return std::move(m_drawn); }
+	/// Writes `id` over the id at `at` in the stream (streamBytes as its op was put, plus its place
+	/// in the op), in the block where the message went to one a piece at a time.
+	void renameAt(uint64_t at, RgfxObjId id)
+	{
+		uint8_t *to = m_ops + at;
+		if (m_inBlock)
+			to = at < m_sent ? const_cast<uint8_t *>(m_block.ptr) + m_blockOps + at
+			                 : m_ops + (at - m_sent);
+		std::memcpy(to, &id, sizeof(id));
+	}
 	/// Records that the command buffer uses the copy of app memory `shadow` (a no-copy
 	/// buffer's; RgfxMemoryShadow.hpp), which its commit syncs in, and, where `writes`, its
 	/// completion writes back. Held until taken.
@@ -700,6 +734,7 @@ private:
 	std::vector<std::shared_ptr<void>> m_surfaceUses;
 	std::vector<std::shared_ptr<void>> m_surfaceSyncs;
 	std::vector<RgfxShadowUse> m_shadowUses;
+	std::vector<Drawn> m_drawn;
 	bool m_indirectTextureWrites = false;
 	void (*m_keep)(void *, const void *, bool) = nullptr;
 	void *m_keepContext = nullptr;

@@ -913,16 +913,33 @@ int main()
 		      "every_access: texture " + std::to_string(i) + (wantWrites[i] ? " is" : " is not") +
 		          " written");
 
+	// The buffers it may write: the device one at 0; the constant at 1 no, nor a texture's index.
+	const uint32_t buffers = rgfxBuffersMayWrite(&all);
+	check((buffers & 1) != 0 && (buffers & 2) == 0 && (buffers & ~0xfu) == 0,
+	      "every_access: buffer 0 may be written, 1 and those past 3 not");
+
 	const RgfxAirFunction none = entry(lib, "no_texture");
 	check(none.stage == RgfxAirStage::Kernel && none.arguments.size() == 1, "no_texture: one buffer");
 	expect(none, RgfxAirKind::Buffer, 3, 1, RgfxAirAccess::ReadWrite, "a device buffer at 3");
 	check(!rgfxAirWritesTexture(none, 0), "no_texture writes no texture");
+	check(rgfxBuffersMayWrite(&none) == 1u << 3, "no_texture may write the buffer at 3 alone");
+	check(rgfxBuffersMayWrite(nullptr) == UINT32_MAX, "no function known may write any buffer");
+	{
+		RgfxAirFunction unread;
+		unread.argumentsRead = false;
+		check(rgfxBuffersMayWrite(&unread) == UINT32_MAX, "arguments not read may write any buffer");
+		RgfxAirFunction anywhere = none;
+		anywhere.arguments[0].anyIndex = true;
+		check(rgfxBuffersMayWrite(&anywhere) == UINT32_MAX,
+		      "a written buffer at an index of constants may be any");
+	}
 
 	const RgfxAirFunction vertex = entry(lib, "reads_in_vertex");
 	check(vertex.stage == RgfxAirStage::Vertex && vertex.arguments.size() == 1,
 	      "reads_in_vertex: a vertex function of one texture");
 	expect(vertex, RgfxAirKind::Texture, 7, 1, RgfxAirAccess::Sample, "a sampled texture at 7");
 	check(!rgfxAirWritesTexture(vertex, 7), "reads_in_vertex writes no texture");
+	check(rgfxBuffersMayWrite(&vertex) == 0, "reads_in_vertex writes no buffer");
 
 	const RgfxAirFunction fragment = entry(lib, "writes_in_fragment");
 	check(fragment.stage == RgfxAirStage::Fragment && fragment.arguments.size() == 3,

@@ -296,6 +296,7 @@ template <RgfxNaming how>
 __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsafe_unretained id obj,
                                                         bool *overSurface = nullptr)
 {
+	// (Of a buffer drawn from a copy no id is noted, below, so each write of it is seen here.)
 	uint64_t id = 0;
 	if (enc != nullptr && enc->namedBefore((__bridge const void *)obj, &id))
 		return id; // kept, and over no copy (RgfxEncoder::namedNote)
@@ -307,6 +308,9 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
 	__unsafe_unretained RgfxResource *r = (RgfxResource *)obj;
 	const bool surface = r->_rgfxSurfaceRoot != nil;
 	const bool shadows = RgfxMemoryShadow::anyLive();
+	const bool copies = __atomic_load_n(&r->_rgfxDrawCopies, __ATOMIC_RELAXED) != 0;
+	if (copies && (how == kRgfxWrites || how == kRgfxBinds))
+		RgfxEndDrawCopiesOf(r);
 	if (how != kRgfxNamed) {
 		if (overSurface != nullptr)
 			*overSurface = surface;
@@ -324,7 +328,7 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
 		}
 		// With no copy of app memory alive, this one has none, and never will: a resource's
 		// copy is made with it.
-		if (!surface && !shadows)
+		if (!surface && !shadows && !copies)
 			enc->namedNote((__bridge const void *)obj, id);
 	}
 	return id;
@@ -363,11 +367,23 @@ uint64_t rgfxBinds(RgfxEncoder *enc, __unsafe_unretained id obj, bool *overSurfa
 uint64_t rgfxUses(RgfxEncoder *enc, __unsafe_unretained id obj, MTLResourceUsage usage)
 {
 	const bool writes = (usage & MTLResourceUsageWrite) != 0;
-	if (writes)
+	if (writes) {
 		rgfxIOSurfaceNoteWrite(enc, obj);
+		RgfxEndDrawCopies(obj);
+	}
 	rgfxNoteShadowUse(enc, obj, writes);
 	rgfxIOSurfaceNoteUse(enc, obj);
 	return rgfxNamed(enc, obj);
+}
+
+/// Records that the op about to be put draws by the indices of `buffer`, named at `field` of its
+/// body, where it may be drawn from a copy (RgfxNoteDrawn).
+__attribute__((always_inline)) inline void rgfxNoteIndices(RgfxEncoder *enc,
+                                                           __unsafe_unretained id buffer,
+                                                           size_t field)
+{
+	if (__builtin_expect(RgfxMayDrawCopy(buffer), 0))
+		RgfxNoteDrawn(*enc, (RgfxBuffer *)buffer, enc->streamBytes() + RGFX_OP_BODY_OFFSET + field);
 }
 
 // A stage's bindings, for `op`, the stage's array op of the kind (RgfxEncoder::setBindings), each
@@ -1879,6 +1895,7 @@ RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 // At a draw: each stage's bound textures over IOSurfaces its function writes, as written. Direct:
 // a draw calls it with no message.
 - (void)rgfxNoteDrawWrites __attribute__((objc_direct));
+- (void)rgfxEndDrawCopiesAt:(uint32_t)slots __attribute__((objc_direct));
 // At an execute of an indirect command buffer: what its commands may write
 // (RgfxSurfaceBindings::noteIndirectWrites).
 - (void)rgfxNoteIndirectWrites __attribute__((objc_direct));
@@ -2525,6 +2542,8 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	// sets' members as their last commits left them.
 	[self rgfxNoteResidentSurfaces];
 #endif
+	// Which of the buffers it draws are drawn from their copies in the GPU's memory.
+	RgfxChooseDrawCopies(*_encoder);
 	// The IOSurface copies the CPU changed since they last synced take the surfaces'
 	// pages before the GPU reads them; the copies this buffer writes go back at its
 	// completion.
@@ -4567,6 +4586,10 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 	RgfxSurfaceBindings _meshSurfaces;
 	// The pipeline's functions' arguments, by stage, borrowed from `_pipeline`, which holds them.
 	RgfxStageArguments _air;
+	// The vertex buffers bound that may be drawn from a copy (RgfxMayDrawCopy), borrowed, and a bit
+	// for each one's index.
+	uint32_t _drawnSlots;
+	__unsafe_unretained RgfxBuffer *_drawn[32];
 	// Whether the host makes mesh pipelines, so the object and mesh stages' commands are sent.
 	BOOL _meshes;
 	// Whether its pass is in OpenGL's mode, where a restart that is not enabled is off.
@@ -4576,8 +4599,18 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 	NSUInteger _restartIndex;
 }
 
+// The vertex buffers of `slots` that may be drawn from a copy, no more: their draws may write them.
+- (void)rgfxEndDrawCopiesAt:(uint32_t)slots
+{
+	for (uint32_t left = slots & _drawnSlots; left != 0; left &= left - 1)
+		RgfxEndDrawCopies(_drawn[__builtin_ctz(left)]);
+	_drawnSlots &= ~slots;
+}
+
 - (void)rgfxNoteDrawWrites
 {
+	if (__builtin_expect((_drawnSlots & _air.vertexMayWrite) != 0, 0))
+		[self rgfxEndDrawCopiesAt:_air.vertexMayWrite];
 	_vertexSurfaces.noteWrites(_enc, _air.vertex);
 	_fragmentSurfaces.noteWrites(_enc, _air.fragment);
 	_objectSurfaces.noteWrites(_enc, _air.object);
@@ -4586,6 +4619,9 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 
 - (void)rgfxNoteIndirectWrites
 {
+	// The commands of an indirect command buffer have pipelines of their own.
+	if (__builtin_expect(_drawnSlots != 0, 0))
+		[self rgfxEndDrawCopiesAt:UINT32_MAX];
 	_vertexSurfaces.noteIndirectWrites(_enc);
 	_fragmentSurfaces.noteIndirectWrites(_enc);
 	_objectSurfaces.noteIndirectWrites(_enc);
@@ -4790,9 +4826,21 @@ RGFX_STORE_ACTIONS
 RGFX_STAGE_BINDINGS(Vertex, VERTEX, &_vertexSurfaces)
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
 {
+	// A buffer that may be drawn from a copy is read here, and its draws tell which write it
+	// (rgfxNoteDrawWrites). An index past the 32 draws from no copy.
+	const bool copies = RgfxMayDrawCopy(buffer) && index < 32;
+	const uint64_t at = copies ? _enc->streamBytes() : 0;
 	_enc->put(RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-	          RgfxOpSetBuffer{.buffer_obj_id = rgfxBinds(_enc, buffer), .offset = offset,
-	                          .index = index});
+	          RgfxOpSetBuffer{.buffer_obj_id = copies ? rgfxReads(_enc, buffer) : rgfxBinds(_enc, buffer),
+	                          .offset = offset, .index = index});
+	if (copies) {
+		_drawnSlots |= 1u << index;
+		_drawn[index] = (RgfxBuffer *)buffer;
+		RgfxNoteDrawn(*_enc, _drawn[index],
+		              at + RGFX_OP_BODY_OFFSET + offsetof(RgfxOpSetBuffer, buffer_obj_id));
+	} else if (index < 32) {
+		_drawnSlots &= ~(1u << index);
+	}
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)buffer
                  offset:(NSUInteger)offset
@@ -4939,6 +4987,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
             indexBufferOffset:(NSUInteger)indexBufferOffset
 {
 	[self rgfxNoteDrawWrites];
+	rgfxNoteIndices(_enc, indexBuffer, offsetof(RgfxOpDrawIndexedPrimitives, index_buffer_obj_id));
 	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES,
 	          RgfxOpDrawIndexedPrimitives{.primitive_type = static_cast<uint64_t>(primitiveType),
 	                                      .index_count = indexCount,
@@ -4954,6 +5003,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                 instanceCount:(NSUInteger)instanceCount
 {
 	[self rgfxNoteDrawWrites];
+	rgfxNoteIndices(_enc, indexBuffer, offsetof(RgfxOpDrawIndexedPrimitivesInstances, index_buffer_obj_id));
 	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES,
 	          RgfxOpDrawIndexedPrimitivesInstances{
 	              .primitive_type = static_cast<uint64_t>(primitiveType), .index_count = indexCount,
@@ -4971,6 +5021,7 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                  baseInstance:(NSUInteger)baseInstance
 {
 	[self rgfxNoteDrawWrites];
+	rgfxNoteIndices(_enc, indexBuffer, offsetof(RgfxOpDrawIndexedPrimitivesBase, index_buffer_obj_id));
 	_enc->put(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
 	          RgfxOpDrawIndexedPrimitivesBase{
 	              .primitive_type = static_cast<uint64_t>(primitiveType), .index_count = indexCount,

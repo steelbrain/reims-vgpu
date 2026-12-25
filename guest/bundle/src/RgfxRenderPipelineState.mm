@@ -286,6 +286,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 @implementation RgfxRenderPipelineState {
 	// Its functions' arguments; null where unknown.
 	std::shared_ptr<const RgfxAirFunction> _vertexAir;
+	uint32_t _vertexMayWrite; // rgfxBuffersMayWrite of it
 	std::shared_ptr<const RgfxAirFunction> _fragmentAir;
 	// A mesh render pipeline's: its object and mesh functions' arguments (none for a vertex and
 	// fragment pipeline), whether it has an object function, the sizes its descriptor required,
@@ -476,6 +477,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		state->_supportIndirectCommandBuffers = descriptor.supportIndirectCommandBuffers;
 		[state rgfxTakeRoundingOf:descriptor];
 		state->_vertexAir = stageArguments(descriptor.vertexFunction);
+		state->_vertexMayWrite = rgfxBuffersMayWrite(state->_vertexAir.get());
 		state->_fragmentAir = stageArguments(descriptor.fragmentFunction);
 		[state rgfxTakePost:post known:known];
 	}
@@ -653,6 +655,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		state->_meshAir = stageArguments(descriptor.meshFunction);
 		state->_fragmentAir = stageArguments(descriptor.fragmentFunction);
 		state->_vertexAir = stageArguments(nil);
+		state->_vertexMayWrite = rgfxBuffersMayWrite(state->_vertexAir.get());
 		if ([descriptor respondsToSelector:@selector(requiredThreadsPerObjectThreadgroup)]) {
 			state->_requiredObject = descriptor.requiredThreadsPerObjectThreadgroup;
 			state->_requiredMesh = descriptor.requiredThreadsPerMeshThreadgroup;
@@ -672,6 +675,7 @@ RGFX_ANSWERS(std::shared_ptr<const RgfxAirFunction>, rgfxMeshAirFunction,
 {
 	RgfxStageArguments a;
 	a.vertex = _vertexAir.get();
+	a.vertexMayWrite = _vertexMayWrite;
 	a.fragment = _fragmentAir.get();
 	a.object = _mesh ? _objectAir.get() : noStageArguments().get();
 	a.mesh = _mesh ? _meshAir.get() : noStageArguments().get();

@@ -5872,6 +5872,32 @@ a texture's a Shared buffer of the slabs where the device takes
 - Ring 0 is carried out before any later command buffer of the process, on any
   queue, so a range message is ordered before every command buffer committed
   after it, as Metal promises.
+- **ANGLE's Shared buffers are drawn from a Managed copy.** WebKit and Chromium
+  run WebGL on ANGLE, which keeps what a page fills once, as most meshes are, in
+  Shared buffers, but for AMD's vendor alone, where they are Managed. On a GPU
+  with memory of its own each draw then read the whole mesh over the bus: on a
+  Radeon RX 550, a page of 57 MB of meshes took 21 ms of GPU time a frame, and
+  2.7 ms with the meshes in the card's memory. AMD's vendor is not stated for it: ANGLE
+  then also stages every update of a buffer in a blit of its own, which ends the
+  render pass (21 command buffers a frame for 3 on a page of 300 updates). So
+  the bundle keeps the copy, and the app sees the Shared buffer it asked for.
+  - Which buffers: a Shared one ANGLE's image makes (`RgfxAngleCaller.hpp`) on a
+    GPU that does not share the CPU's memory. The command buffer after the eighth
+    that drew it, as vertices or indices, with no question asked of it, draws
+    from a Managed buffer the bundle makes over the same bytes
+    (`MANAGED_BUFFER_CREATE`), and so does each one after.
+  - Every CPU write of ANGLE's comes with a question of the buffer: its
+    `contents` before, its `storageMode` after. One asked before there is a copy
+    starts the count again; one asked later puts the buffer back in place for
+    good, so a buffer is copied in once at most.
+  - The draws are encoded with the buffer's own id, and the commit writes the
+    copy's over it (`RgfxChooseDrawCopies`), so a write between the two is drawn,
+    as Metal draws it. The buffer's lock orders a question against a commit.
+  - What the GPU may write, or reach by an address, has no copy again, a draw
+    encoded before that in the same command buffer included: a buffer bound to
+    any stage but the vertex one or at an index the vertex function may write, a
+    blit's destination, one named by an indirect command buffer or used with a
+    write usage, one whose `gpuAddress` was read, and one under a texture.
 - Where the platform refuses a buffer, or a texture's GPU copy, the create is
   refused, as Metal's answers nil. Metal makes Managed resources past a
   discrete GPU's memory (measured on the AMD 5300M: 12 GiB of Managed buffers,
