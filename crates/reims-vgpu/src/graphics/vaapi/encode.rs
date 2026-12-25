@@ -228,8 +228,11 @@ const WIDE: [u32; 2] = [2, 4];
 /// worse than either, and 32 is what the driver does with no level (measured with ffmpeg, Mesa
 /// 26.3.2, 2026-12-24). A macOS 26.7.2 guest's H.264 on a Radeon 780M gained less from 2: film
 /// 0.03 to 0.31 dB in as many bytes, and a desktop 0.16 to 1.01 dB in up to 8.4 % fewer (1280x720
-/// and 1920x1080, 0.8 to 10 Mbit/s, 2026-12-24). So on a wide range `quality` picks one of three:
-/// the last level below the middle, and [`WIDE`]'s from the middle and from three quarters up.
+/// and 1920x1080, 0.8 to 10 Mbit/s, 2026-12-24). Its HEVC there came the same in size and PSNR at 2
+/// as at the middle in twelve cases: that guest codes at a constant QP, where the driver leaves
+/// out the middle's one tool, and with SAO, for which it raises the middle's preset to 2's on VCN
+/// 2 to 4 (read, Mesa 26.3.2). So on a wide range `quality` picks one of three: the last level
+/// below the middle, and [`WIDE`]'s from the middle and from three quarters up.
 fn quality_level(quality: u32, range: Option<u32>) -> Option<u32> {
     let levels = range.filter(|&r| r > 0)?;
     if levels > SCALE {
