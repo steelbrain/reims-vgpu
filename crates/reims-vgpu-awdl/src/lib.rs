@@ -12,6 +12,7 @@
 //!   round, as the followed node's frames give it;
 //! - [`template`] is a frame of the guest's, with its timers written as it is sent;
 //! - [`peers`] is who was heard, and when each is on this radio's channel;
+//! - `turns` is which of the guest's connections has the radio next;
 //! - [`follow`] is which channel a radio that moves is best on, and [`flow`] whether a file goes;
 //! - [`end`] is the whole: the guest's orders and the radio's frames in, frames for the radio and
 //!   events for the guest out.
@@ -66,5 +67,6 @@ pub mod sequence;
 pub mod service;
 pub mod station;
 pub mod template;
+mod turns;
 
 pub use bytes::Address;

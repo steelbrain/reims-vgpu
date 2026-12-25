@@ -664,3 +664,304 @@ fn a_radio_that_moves_sends_where_its_node_is_and_says_so() {
     });
     assert_eq!(told, Some(there));
 }
+
+const TCP: u8 = 6;
+const UDP: u8 = 17;
+
+/// A packet of `len` bytes from port `port`, whose last three bytes are its number.
+fn packet_of(carries: u8, port: u16, len: usize, number: u32) -> Vec<u8> {
+    let mut p = vec![0; len];
+    p[0] = 0x60;
+    p[6] = carries;
+    p[8..40].fill(0xfe);
+    p[40..42].copy_from_slice(&port.to_be_bytes());
+    p[len - 3..].copy_from_slice(&number.to_be_bytes()[1..]);
+    p
+}
+
+/// Whose the packet in one of the guest's frames is, and its number.
+fn whose(s: &Send) -> (u16, u32) {
+    let n = s.bytes.last_chunk::<3>().unwrap();
+    let port = s.bytes.windows(34).position(|w| w[..32] == [0xfe; 32]);
+    let port = port.map_or(0, |at| {
+        u16::from_be_bytes([s.bytes[at + 32], s.bytes[at + 33]])
+    });
+    (port, u32::from_be_bytes([0, n[0], n[1], n[2]]))
+}
+
+/// A radio that takes as long for a frame as that keeps the air.
+struct Air {
+    end: End,
+    busy: u64,
+    said: u64,
+    slots: Slots,
+}
+
+impl Air {
+    fn new(slots: Slots) -> Air {
+        Air {
+            end: End::new(ME, ALL, 0),
+            busy: 0,
+            said: 0,
+            slots,
+        }
+    }
+
+    /// The frame that is out at `now`, if one is.
+    fn at(&mut self, now: u64) -> Option<Send> {
+        if now >= self.said {
+            self.end
+                .heard(&peer_says(self.slots, 0, now), now, true, None);
+            self.said = now + 100_000;
+        }
+        let send = (now >= self.busy).then(|| self.end.next_frame(now))??;
+        self.busy = now + airtime(send.bytes.len());
+        self.end.sent(send.number, true, now);
+        Some(send)
+    }
+}
+
+/// How long each packet of a sound waited, in milliseconds, in order: 88 a second of 812 bytes, by
+/// their own connection or the pictures', which have 60 packets waiting all the time.
+fn sound_beside_pictures(slots: Slots, own: bool) -> Vec<u64> {
+    const EACH: u64 = 11_400;
+    let mut air = Air::new(slots);
+    let (mut sounds, mut pictures, mut waited) = (0, 0, Vec::new());
+    for now in (0..20 * ROUND).step_by(100) {
+        while air.end.held() < 60 {
+            let picture = packet_of(TCP, 1, 1400, pictures);
+            air.end.packet(PEER, &picture, now).unwrap();
+            pictures += 1;
+        }
+        if now >= u64::from(sounds) * EACH {
+            let (carries, port) = if own { (UDP, 2) } else { (TCP, 1) };
+            let sound = packet_of(carries, port, 812, sounds);
+            air.end.packet(PEER, &sound, now).unwrap();
+            sounds += 1;
+        }
+        if let Some(s) = air.at(now)
+            && s.bytes.len() < 1000
+        {
+            assert_eq!(whose(&s).1, waited.len() as u32, "in order");
+            waited.push((now - waited.len() as u64 * EACH) / 1000);
+        }
+    }
+    assert_eq!(air.end.counts().late, 0);
+    waited.sort_unstable();
+    waited
+}
+
+#[test]
+fn a_sound_does_not_wait_behind_pictures() {
+    let most = |waited: &[u64], percent: usize| waited[(waited.len() - 1) * percent / 100];
+    // With the pictures' packets it stands behind all of them, as all once did.
+    let before = sound_beside_pictures(Slots::ALL, false);
+    assert!(most(&before, 50) >= 50, "{}", most(&before, 50));
+    let now = sound_beside_pictures(Slots::ALL, true);
+    // Three packets of a turn that has begun, and the one on the air.
+    assert!(most(&now, 100) <= 6, "{}", most(&now, 100));
+}
+
+/// The node is there in 11 slots of 16, and the longest that it is not is two in a row.
+#[test]
+fn a_sound_waits_for_its_node_and_not_behind_pictures_too() {
+    let slots = Slots(0b1111_0011_1101_0011);
+    let away = 2 * SLOT / 1000 + 2 * GUARD / 1000;
+    let before = sound_beside_pictures(slots, false);
+    let now = sound_beside_pictures(slots, true);
+    let late = |waited: &[u64]| waited.iter().filter(|w| **w > 85).count() * 100 / waited.len();
+    assert!(before.last().unwrap() > &(away + 50), "{before:?}");
+    // What came while the node was away goes at once: 13 packets, the pictures' turns between them.
+    assert!(now.last().unwrap() <= &(away + 10), "{now:?}");
+    assert!(late(&before) > 35, "{}", late(&before));
+    assert!(late(&now) < 15, "{}", late(&now));
+}
+
+/// Every order in which packets go that are of one connection, or that aren't told apart, is the one
+/// they came in, with the radio's losses too.
+#[test]
+fn one_connection_alone_has_the_order_it_came_in() {
+    let mut fragment = packet_of(TCP, 1, 1400, 0);
+    fragment[6] = 44;
+    let odd = [0x60; 1400].to_vec();
+    for like in [packet_of(TCP, 1, 1400, 0), fragment, odd] {
+        let mut end = End::new(ME, ALL, 0);
+        end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+        // Those without ports differ in what would be the ports, and in who sends.
+        let plain = like[6] == TCP;
+        let (mut given, mut out) = (0..200_u8, Vec::new());
+        for now in (GUARD..GUARD + 6 * SLOT).step_by(1_000) {
+            if let Some(n) = given.next() {
+                let mut packet = like.clone();
+                if !plain {
+                    packet[40] = n;
+                }
+                *packet.last_mut().unwrap() = n;
+                end.packet(PEER, &packet, now).unwrap();
+            }
+            if let Some(s) = end.next_frame(now) {
+                let heard = now % 7_000 != 0;
+                end.sent(s.number, heard, now);
+                if heard {
+                    out.push(which(&s));
+                }
+            }
+        }
+        assert_eq!(out, (0..200).collect::<Vec<_>>());
+    }
+}
+
+/// A fragment without ports isn't told from others of its kind, and goes beside its connection's
+/// whole packets, none lost, none before one of its own that came first.
+#[test]
+fn fragments_wait_in_one_line() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+    for n in 0..60 {
+        let mut packet = packet_of(UDP, n % 3, 1400, n.into());
+        if n % 3 == 0 {
+            packet[6] = 44;
+        }
+        end.packet(PEER, &packet, 0).unwrap();
+    }
+    let mut now = GUARD;
+    let sent = sends(&mut end, &mut now, 3 * GUARD);
+    let mut of = [const { Vec::new() }; 3];
+    for (_, s) in &sent {
+        let (port, number) = whose(s);
+        of[usize::from(port)].push(number);
+    }
+    for (port, numbers) in (0..).zip(of) {
+        let came = (0..20).map(|n| 3 * n + port);
+        assert_eq!(numbers, came.collect::<Vec<u32>>());
+    }
+}
+
+/// Two files have the air by halves, each in turns of several packets, however long the packets are.
+#[test]
+fn two_files_take_turns_of_several_packets() {
+    let mut air = Air::new(Slots::ALL);
+    let mut had = [0; 2];
+    let (mut turns, mut last, mut count) = (0, 0, 0);
+    for now in (0..2 * ROUND).step_by(100) {
+        // The second's packets are half as long, and as many of each wait.
+        while air.end.held() < 100 {
+            for (port, len) in [(1, 1400), (2, 700)] {
+                let packet = packet_of(TCP, port, len, count);
+                air.end.packet(PEER, &packet, now).unwrap();
+            }
+            count += 1;
+        }
+        if let Some(s) = air.at(now) {
+            let (port, _) = whose(&s);
+            had[usize::from(port) - 1] += airtime(s.bytes.len());
+            turns += u64::from(port != last);
+            last = port;
+        }
+    }
+    let all: u64 = had.iter().sum();
+    assert!(all / turns > 3_500, "{turns} turns of {all}");
+    let part = had[0] * 100 / all;
+    assert!((48..53).contains(&part), "{had:?}");
+}
+
+/// A program that has a thousand connections is let in as far as before, and a sound beside them
+/// waits no longer than behind all that wait.
+#[test]
+fn a_thousand_connections_neither_grow_the_queue_nor_hold_up_another() {
+    let mut air = Air::new(Slots::ALL);
+    let (mut next, mut sound, mut refused) = (0_u32, None, 0);
+    let mut waited = Vec::new();
+    for now in (0..8 * ROUND).step_by(100) {
+        // Room for the sound, which comes to the same door.
+        while air.end.held() < MOST_WAITING - 1 {
+            let port = 1000 + (next % 1000) as u16;
+            let packet = packet_of(TCP, port, 1400, next);
+            air.end.packet(PEER, &packet, now).unwrap();
+            next += 1;
+        }
+        if sound.is_none() && now % 50_000 == 0 {
+            let packet = packet_of(UDP, 2, 812, 0);
+            air.end.packet(PEER, &packet, now).unwrap();
+            sound = Some(now);
+            let more = packet_of(TCP, 3, 1400, 0);
+            refused += u32::from(air.end.packet(PEER, &more, now) == Err(Full));
+        }
+        if let Some(s) = air.at(now)
+            && whose(&s).0 == 2
+        {
+            waited.push((now - sound.take().unwrap()) / 1000);
+        }
+    }
+    assert_eq!(
+        refused as usize,
+        waited.len() + usize::from(sound.is_some())
+    );
+    assert_eq!(air.end.counts().late, 0);
+    let all = MOST_WAITING as u64 * airtime(1430) / 1000;
+    waited.sort_unstable();
+    assert!(*waited.last().unwrap() <= all, "{waited:?}, all: {all}");
+    assert!(waited[waited.len() / 2] < all / 2, "{waited:?}, all: {all}");
+}
+
+/// The link's own frames and a group's go when all that came before them went, and before all that
+/// came after them.
+#[test]
+fn what_is_for_all_and_the_links_own_frames_keep_their_place() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+    let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
+    let now = GUARD;
+    let both = |end: &mut End, n| {
+        for port in [1, 1, 1, 1, 1, 1, 2] {
+            let packet = packet_of(TCP, port, 1400, n);
+            end.packet(PEER, &packet, now).unwrap();
+        }
+    };
+    both(&mut end, 0);
+    end.packet(group, &packet_of(UDP, 3, 200, 0), now).unwrap();
+    both(&mut end, 1);
+    end.action(7, PEER, FULL, &[], When::Now, 0, now)
+        .unwrap()
+        .unwrap();
+    both(&mut end, 2);
+    let mut at = now;
+    let sent = sends(&mut end, &mut at, now + GUARD);
+    let of = |s: &Send| match s.one {
+        None => 100,
+        Some(_) if s.bytes.len() < 1000 => 200,
+        Some(_) => whose(s).1,
+    };
+    let order: Vec<_> = sent.iter().map(|(_, s)| of(s)).collect();
+    let part = |n| [n; 7];
+    let want = [&part(0)[..], &[100], &part(1), &[200], &part(2)].concat();
+    assert_eq!(order, want);
+}
+
+/// A connection that has much waiting, beside others that never stop, loses nothing by its turns.
+#[test]
+fn what_waits_long_goes_in_the_order_it_came() {
+    // One slot in four, so that the queue is long.
+    let mut air = Air::new(Slots(0x1111));
+    for n in 0..200 {
+        air.end
+            .packet(PEER, &packet_of(TCP, 1, 1400, n), 0)
+            .unwrap();
+    }
+    let (mut next, mut first) = (0, 0);
+    for now in (0..4 * ROUND).step_by(100) {
+        while air.end.held() < MOST_WAITING && next < 5_000 {
+            let port = 2 + (next % 6) as u16;
+            let packet = packet_of(UDP, port, 1400, next);
+            air.end.packet(PEER, &packet, now).unwrap();
+            next += 1;
+        }
+        if let Some(s) = air.at(now)
+            && whose(&s).0 == 1
+        {
+            assert_eq!(whose(&s).1, first);
+            first += 1;
+        }
+    }
+    assert_eq!(first, 200, "{:?}", air.end.counts());
+}

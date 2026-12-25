@@ -15,6 +15,7 @@ use crate::frame::{self, Is, Refused};
 use crate::peers::{Part, Peers};
 use crate::sequence::SLOTS;
 use crate::template::{Served, Template};
+use crate::turns::{Connection, Firsts, Place, Turns};
 
 /// How long a frame keeps clear of the start and end of a node's stay, slots in a row on one
 /// channel, as nodes are still changing channel then (owly's specification, AWDL-16).
@@ -32,6 +33,9 @@ pub const MOST_WITH_RADIO: usize = 16;
 /// How long a data frame waits for its node: two rounds, so a node that visits this channel once a
 /// round gets two chances.
 pub const DATA_WAITS: u64 = 2 * ROUND;
+/// How long a packet lets those of other connections go before it. An older one goes in the order in
+/// which all came, so that it has the rest of [`DATA_WAITS`] to itself and those that came before it.
+const LETS_BY: u64 = ROUND;
 /// How often a packet goes to the radio, which itself sends a frame several times before it says that
 /// no node acknowledged it: twice at once, and then once in each later slot its node is here in. A
 /// node that left its channel early has the packet at its next stay so, and a radio that refuses each
@@ -253,9 +257,22 @@ struct Waiting {
     until: u64,
     /// Its place among those that wait: one that comes back goes before those that came after it.
     order: u64,
+    /// Where a packet for one node waits for its connection's turn. A frame without one goes once all
+    /// that came before it went, and none that came after it goes before it.
+    place: Option<Place>,
     /// How often the radio had it, and when last.
     tries: u8,
     tried: u64,
+}
+
+impl Waiting {
+    /// How long it keeps the air, about and at most.
+    fn lasts(&self) -> u64 {
+        airtime(match &self.what {
+            What::Data(packet) => packet.len(),
+            What::Action(..) => frame::LONGEST_BODY,
+        })
+    }
 }
 
 /// A frame the radio has.
@@ -302,6 +319,7 @@ pub struct End {
     periodic: Option<Periodic>,
     repeated: Option<Repeated>,
     waiting: VecDeque<Waiting>,
+    turns: Turns,
     with_radio: Vec<WithRadio>,
     events: VecDeque<Event>,
     /// The outcomes, apart from the other events so that none is lost: there are never more than
@@ -331,6 +349,7 @@ impl End {
             periodic: None,
             repeated: None,
             waiting: VecDeque::new(),
+            turns: Turns::default(),
             with_radio: Vec::new(),
             events: VecDeque::new(),
             outcomes: VecDeque::new(),
@@ -619,6 +638,16 @@ impl End {
 
     /// Has a frame of the guest's wait for its time, behind the others.
     fn wait(&mut self, to: Address, what: What, due: Due, until: u64) {
+        let place = match &what {
+            What::Data(packet) if !to.is_group() => {
+                // One with the radio may come back, before those of its connection that came since.
+                let given = self.with_radio.iter().filter_map(|w| w.packet.as_ref());
+                let all = self.waiting.iter().chain(given.map(|(w, _)| w));
+                let held = all.filter_map(|w| Some((w.place?, w.lasts())));
+                Some(Place::behind(Connection::of(packet), held))
+            }
+            _ => None,
+        };
         let order = self.waited;
         self.waited = order.wrapping_add(1);
         self.waiting.push_back(Waiting {
@@ -627,6 +656,7 @@ impl End {
             due,
             until,
             order,
+            place,
             tries: 0,
             tried: 0,
         });
@@ -738,30 +768,7 @@ impl End {
                 }));
             }
         }
-        // In the order they came: the first that can go now, so each node's stay in order.
-        let slot_since = now.saturating_sub(m.into_slot());
-        let at = self.waiting.iter().position(|w| {
-            if w.tries >= AT_ONCE && w.tried >= slot_since {
-                return false;
-            }
-            let lasts = airtime(match &w.what {
-                What::Data(packet) => packet.len(),
-                What::Action(..) => frame::LONGEST_BODY,
-            });
-            match w.due {
-                Due::From(time) => time <= now,
-                Due::WithPeer => {
-                    let here = if w.to.is_group() {
-                        // With no node known, a group's frame has no better time than now.
-                        let any = self.peers.any_here(now);
-                        any.or(self.peers.is_empty().then_some(own))
-                    } else {
-                        self.peers.here(w.to, now)
-                    };
-                    here.is_some_and(|here| self.fits(here.with(own), lasts))
-                }
-            }
-        })?;
+        let at = self.turn(now, m.into_slot(), own)?;
         let mut w = self.waiting.remove(at)?;
         Some(match &w.what {
             What::Data(packet) => {
@@ -784,6 +791,49 @@ impl End {
                 })
             }
         })
+    }
+
+    /// Which of those that wait goes, of all that can now, `into_slot` microseconds into the slot
+    /// and with the radio's `own` stay: one of the connection whose turn it is, and of that the one
+    /// that came first.
+    fn turn(&mut self, now: u64, into_slot: u64, own: Stay) -> Option<usize> {
+        let slot_since = now.saturating_sub(into_slot);
+        let mut firsts = Firsts::default();
+        for (at, w) in self.waiting.iter().enumerate() {
+            if w.place.is_some_and(|p| firsts.has(p)) || !self.can_go(w, now, slot_since, own) {
+                continue;
+            }
+            let lets_by = w.place.filter(|_| {
+                let waited = DATA_WAITS.saturating_sub(w.until.saturating_sub(now));
+                !firsts.is_empty() || waited < LETS_BY
+            });
+            match lets_by {
+                Some(place) => firsts.add(place, at, w.lasts()),
+                None if firsts.is_empty() => return Some(at),
+                None => break,
+            }
+        }
+        self.turns.next(&firsts)
+    }
+
+    /// Whether `w` can go now, in the slot that started at `slot_since`.
+    fn can_go(&self, w: &Waiting, now: u64, slot_since: u64, own: Stay) -> bool {
+        if w.tries >= AT_ONCE && w.tried >= slot_since {
+            return false;
+        }
+        match w.due {
+            Due::From(time) => time <= now,
+            Due::WithPeer => {
+                let here = if w.to.is_group() {
+                    // With no node known, a group's frame has no better time than now.
+                    let any = self.peers.any_here(now);
+                    any.or(self.peers.is_empty().then_some(own))
+                } else {
+                    self.peers.here(w.to, now)
+                };
+                here.is_some_and(|here| self.fits(here.with(own), w.lasts()))
+            }
+        }
     }
 
     /// Hands a frame to the radio.
