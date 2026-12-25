@@ -275,6 +275,13 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     let mut suspended = installed(false);
     let card = &mut suspended.vms[0];
     (card.look, card.word) = (Look::Suspended, "suspended".into());
+    if let Some(more) = &mut card.more {
+        more.state = "suspended since 2026-12-25 09:14:03: Start VM brings it back where it was. \
+                      Do that before you update this computer's graphics driver or its system: \
+                      after an update it can't be brought back, only booted fresh, and what was \
+                      unsaved in its open apps is lost"
+            .into();
+    }
     let why = "tahoe is suspended, and its settings can't change until it is back. Start it first.";
     use reims_ctl::desktop::VmCommand as C;
     card.blocked = [C::Edit, C::Usb, C::Disks, C::ToggleLogs, C::UpdateOpencore]

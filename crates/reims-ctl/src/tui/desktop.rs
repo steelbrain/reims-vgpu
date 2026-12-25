@@ -1787,6 +1787,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (" (reims-ctl eject {})", ""),
     (
+        "reims-ctl start {} brings it back",
+        "Start VM brings it back",
+    ),
+    (
         "reims-ctl doctor says why",
         "This computer, at the left, says why",
     ),

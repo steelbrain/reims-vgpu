@@ -48,11 +48,32 @@ fn a_window_names_no_key_of_the_terminal() {
             "with reims-ctl set mac; and --memory SIZE",
             "with reims-ctl set mac; and --memory SIZE",
         ),
+        (
+            "suspended since noon: reims-ctl start my.mac brings it back where it was. Do",
+            "suspended since noon: Start VM brings it back where it was. Do",
+        ),
         ("(x) at the start", "(x) at the start"),
         ("ends in (", "ends in ("),
     ] {
         assert_eq!(plain(keyed), said);
     }
+}
+
+/// A suspended VM's details give the state its card has.
+#[test]
+fn the_details_of_a_suspended_vm_say_suspended() {
+    let env = Env::new("desktop-suspended");
+    let mut desk = samples::desk();
+    let row = &mut desk.app.rows[0];
+    let vm = row.vm.as_mut().unwrap();
+    vm.dir = env.root.join("tahoe");
+    row.dir = vm.dir.clone();
+    std::fs::create_dir_all(vm.dir.join("suspended")).unwrap();
+    let card = desk.board().vms.remove(0);
+    assert_eq!((card.look, &*card.word), (Look::Suspended, "suspended"));
+    let state = card.more.unwrap().state;
+    assert!(state.starts_with("suspended"), "{state}");
+    assert!(!state.contains("reims-ctl start"), "{state}");
 }
 
 fn session(host: Host) -> (Desk, Receiver<Event>) {
