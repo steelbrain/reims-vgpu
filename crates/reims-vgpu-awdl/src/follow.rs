@@ -11,6 +11,11 @@
 //! it, as it does where both use one access point: the card has no other channel to serve then, so
 //! a slot there is worth two elsewhere, and a phone that sends or takes a file goes to its access
 //! point's channel for 15 of 16 slots where the other one is there.
+//!
+//! A Mac follows in part: with 6 as the channel both are on, 4 of its slots are there that go to
+//! 149 or its access point's channel once this radio says that one (by all four plans that one said
+//! in 1,574 frames, and by its code). So each move shows how many slots of a node come along, and
+//! the next channel is worth those too.
 
 use std::collections::BTreeMap;
 
@@ -40,10 +45,19 @@ const HOLDS: u64 = 500_000;
 /// times as long, so that a node that changes all the time moves the radio seldom.
 const RESTS: u64 = 5_000_000;
 const DOUBLES: u32 = 2;
+/// How many slots of a node come along with this radio at most, and how long after a move they are
+/// counted, in microseconds.
+const ALONG: u32 = 4;
+const SETTLES: u64 = 2_000_000;
+
 /// One node.
 #[derive(Clone, Debug)]
 struct Node {
     sequence: Sequence,
+    /// How many of its slots came along at the last move.
+    along: u32,
+    /// The last move: to which channel, in how many slots it was there before, and when.
+    moved: Option<(u8, u32, u64)>,
     heard: u64,
     /// The data frames since a moment.
     data: (u32, u64),
@@ -102,6 +116,13 @@ impl Follow {
     pub fn heard(&mut self, from: Address, sequence: Sequence, now: u64) {
         if let Some(node) = self.nodes.get_mut(&from) {
             (node.sequence, node.heard) = (sequence, now);
+            if let Some((channel, before, at)) = node.moved
+                && now.saturating_sub(at) >= SETTLES
+            {
+                let after = sequence.on(channel).count();
+                node.along = after.saturating_sub(before).min(ALONG);
+                node.moved = None;
+            }
             return;
         }
         if self.nodes.len() >= MOST {
@@ -113,6 +134,8 @@ impl Follow {
         }
         let node = Node {
             sequence,
+            along: 0,
+            moved: None,
             heard: now,
             data: (0, now),
             busy: 0,
@@ -142,12 +165,26 @@ impl Follow {
         busy.map(|n| n.sequence.on(channel).count()).min()
     }
 
+    /// The same once the radio is on `channel`, with the slots that come along from its channel now.
+    /// A node takes none to a channel that it isn't on by itself.
+    fn slots_then(&self, channel: u8, now: u64) -> Option<u32> {
+        let busy = self.nodes.values().filter(|n| n.busy > now);
+        let then = |n: &Node| {
+            let there = n.sequence.on(channel).count();
+            if channel == self.channel || there == 0 {
+                return there;
+            }
+            there.saturating_add(n.along.min(n.sequence.on(self.channel).count()))
+        };
+        busy.map(then).min()
+    }
+
     /// What `channel` is worth, in halves of a slot: a card whose connection is elsewhere has half
     /// of its time for it.
     fn worth(&self, channel: u8, now: u64) -> Option<u32> {
         let whole = self.own.is_none_or(|own| own == channel);
         let of = |slots: u32| slots.saturating_mul(if whole { 2 } else { 1 });
-        self.slots(channel, now).map(of)
+        self.slots_then(channel, now).map(of)
     }
 
     /// The channel to move to at `now`, of those in `may`, which are the ones the radio may send
@@ -191,6 +228,9 @@ impl Follow {
     /// The radio is on `channel` since `now`.
     pub fn moved(&mut self, channel: u8, now: u64) {
         let comes_by = channel == self.home && self.stays_away(now);
+        for node in self.nodes.values_mut().filter(|n| n.busy > now) {
+            node.moved = Some((channel, node.sequence.on(channel).count(), now));
+        }
         (self.channel, self.better, self.since) = (channel, None, now);
         if comes_by {
             self.rests = now.saturating_add(THERE);
@@ -308,6 +348,46 @@ mod tests {
         let phone = sequence(&[(36, 15), (6, 1)]);
         assert_eq!(first(Some(36), phone, &[36, 6]), Some(36));
         assert_eq!(first(Some(6), mac(), &all[1..]), None);
+    }
+
+    /// A Mac whose access point is on 157 while a file goes, by where the other side is.
+    fn follows(on: u8) -> Sequence {
+        match on {
+            149 => sequence(&[(6, 1), (149, 11), (157, 4)]),
+            157 => sequence(&[(6, 1), (149, 7), (157, 8)]),
+            _ => mac(),
+        }
+    }
+
+    #[test]
+    fn it_goes_on_to_the_host_s_own_channel_where_a_mac_s_slots_come_along() {
+        let run = |own: Option<u8>, says: fn(u8) -> Sequence| {
+            let (mut f, mut moves) = (Follow::new(6), Vec::new());
+            f.own(own);
+            for n in 0..2_500 {
+                let now = n * 20_000;
+                // As the file begins it is on its access point's channel in no slot yet.
+                let first = sequence(&[(6, 2), (149, 4)]);
+                let says = if n < 60 { first } else { says(f.channel()) };
+                f.heard(node(1), says, now);
+                f.data(node(1), now);
+                let may: &[u8] = if own.is_some() {
+                    &[157, 6, 44, 149]
+                } else {
+                    &ALL
+                };
+                if let Some(channel) = f.next(may, now) {
+                    moves.push(channel);
+                    f.moved(channel, now);
+                }
+            }
+            moves
+        };
+        assert_eq!(run(Some(157), follows), [149, 157]);
+        assert_eq!(run(None, follows), [149]);
+        // One that doesn't: it is on 149 more, and stays in 4 on the other.
+        let stays = |_| sequence(&[(6, 1), (149, 11), (157, 4)]);
+        assert_eq!(run(Some(157), stays), [149, 157, 149], "it tries once");
     }
 
     #[test]
