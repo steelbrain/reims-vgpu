@@ -44,7 +44,7 @@ Arch = "x86_64"
 MinKernel = "25.0.0"
 MaxKernel = ""
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, with AWDL"
-sha256 = "ba20218c0159f111b534722a7f86cac36a521522ff206659248ad964d913519a"
+sha256 = "033fbf79c58cc82ac50698681a10dd61976b310a52ba1ca5e8f64b89d1f78457"
 
 [[kext]]
 BundlePath = "ReimsWlan.kext"
@@ -54,7 +54,7 @@ Arch = "x86_64"
 MinKernel = "25.0.0"
 MaxKernel = ""
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device"
-sha256 = "03e2607c2e36ebd2d7638f15c4cbcd41d6d669349810b7dcd0242b20bf436854"
+sha256 = "22566dd57138fed57422a802382f993a1ef4b59d4dca73f0efec4b8287fc8733"
 
 [[kext]]
 BundlePath = "ReimsWlan15Awdl.kext"
@@ -64,7 +64,7 @@ Arch = "x86_64"
 MinKernel = "24.6.0"
 MaxKernel = "24.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15, with AWDL"
-sha256 = "288bab85ea1a34009cc1c44e82125525dd1cc7998bbb995397eac2ad57f06e8e"
+sha256 = "b832ce408a926171b16283a33ed6aaf5338f883600195271998ef0db1d9f3f62"
 
 [[kext]]
 BundlePath = "ReimsWlan15.kext"
@@ -74,7 +74,7 @@ Arch = "x86_64"
 MinKernel = "24.6.0"
 MaxKernel = "24.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15"
-sha256 = "e757889776b05a23e52b7811b4b02c44780fd1baa2f5cf211abc43ac740bcb62"
+sha256 = "c3d5fc267728d5de9ff279247b9479aa291a5f6162bf68226d2d329ae429618e"
 
 [[kext]]
 BundlePath = "ReimsWlan14Awdl.kext"
@@ -84,7 +84,7 @@ Arch = "x86_64"
 MinKernel = "23.6.0"
 MaxKernel = "23.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14, with AWDL"
-sha256 = "8bec11e97f321223bc3d96e7dfbbc9b21aa74778e679ad5f3d26bf7736d4b00e"
+sha256 = "a4df017bb3ce59a46b984cd58066aa839eb9c73dcf66ce09201882c77f7534c3"
 
 [[kext]]
 BundlePath = "ReimsWlan14.kext"
@@ -94,7 +94,7 @@ Arch = "x86_64"
 MinKernel = "23.6.0"
 MaxKernel = "23.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14"
-sha256 = "7e6dac843d1bd5c56639b328dc2d0e9a8998760baeb52466a511b5f109711961"
+sha256 = "4f02cfa5fa4dcaa5b947db546af616170d7fbfb28e7736ce2a32150eae656c4c"
 
 [[kext]]
 BundlePath = "ReimsWlan13Awdl.kext"
@@ -104,7 +104,7 @@ Arch = "x86_64"
 MinKernel = "22.6.0"
 MaxKernel = "22.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 13, with AWDL"
-sha256 = "a4a8caff530d9213abf9e3d341c51d5d4af8a370642a28237a3f52611cfa11e8"
+sha256 = "1728a7c0794f906e5f4e7fadffbe8aa7e6885ca0b00c684e2d62a0a1cd59571e"
 
 [[kext]]
 BundlePath = "ReimsWlan13.kext"
@@ -114,7 +114,7 @@ Arch = "x86_64"
 MinKernel = "22.6.0"
 MaxKernel = "22.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 13"
-sha256 = "48814f3b590bd462be0006db9321d30f9fcd3610e33de4f5caee25a2fc13a1b3"
+sha256 = "a097cccbc4009a6c7d6eabbdc006305ac8b13dde4490c1b9b199439da8e3a13d"
 
 [[kext]]
 BundlePath = "ReimsWlan12Awdl.kext"
@@ -124,7 +124,7 @@ Arch = "x86_64"
 MinKernel = "21.6.0"
 MaxKernel = "21.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 12, with AWDL"
-sha256 = "b16e615a66b4b10a6dc339b5d616852045faf348df71c7867afdc317ec2f5cb7"
+sha256 = "351a8a7786aa4897ed3e38129d56cba18003d5798db4e92da5c947dac9257e06"
 
 [[kext]]
 BundlePath = "ReimsWlan12.kext"
@@ -134,7 +134,7 @@ Arch = "x86_64"
 MinKernel = "21.6.0"
 MaxKernel = "21.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 12"
-sha256 = "8533a741b98c526ae7ecbb9d9bd85fb5b1e901dc11dc4a261d81b3490a602ff7"
+sha256 = "0c231c3b3a700a2ba692bb042c10d776d9be90866902ea78c49a7fe75a34a277"
 
 [[kext]]
 BundlePath = "ReimsWlan11Awdl.kext"
@@ -144,7 +144,7 @@ Arch = "x86_64"
 MinKernel = "20.6.0"
 MaxKernel = "20.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 11, with AWDL"
-sha256 = "b201cdaa9b4811fdfb76a599c6fceadb82e18d569511640a05339dad05668239"
+sha256 = "f8bf67d7297982c53007f7ad738db65585ae2a9f35f73ab19c98c47a71898bd9"
 
 [[kext]]
 BundlePath = "ReimsWlan11.kext"
@@ -154,4 +154,4 @@ Arch = "x86_64"
 MinKernel = "20.6.0"
 MaxKernel = "20.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 11"
-sha256 = "90293a74017a86e432051ec40922288266189ac54c3aa40a16f7ecf9f2ee61f7"
+sha256 = "b4227cf940eeb255de902a877fd72b77054187a4a0dd0b6550bb28442d0c1899"
