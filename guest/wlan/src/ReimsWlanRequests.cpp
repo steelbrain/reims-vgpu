@@ -496,7 +496,7 @@ IOReturn ReimsWlanInterface::setSCAN_REQ(apple80211_scan_data *data)
 	noted('s', rwlnGet<uint32_t>(data, 0x34),
 	      rwlnGet<uint32_t>(data, 0x44) << 16 | rwlnGet<uint32_t>(data, 0x4c), scan.ssid_length);
 #endif
-	return gated([this, &scan] {
+	return asked([this, &scan] {
 #if RWLN_MACOS < 15
 		if (heardNetworks->answers(scan, uptimeMs())) {
 			partDue = true;
@@ -530,7 +530,7 @@ IOReturn ReimsWlanInterface::setABORT_SCAN(apple80211_abort_scan *)
 {
 	counted(kRequest_setABORT_SCAN);
 #endif
-	return gated([this] {
+	return asked([this] {
 		if (scanId != 0) {
 			scanId = 0;
 			postBare(RWL_REQUEST_SCAN_STOP);
@@ -569,7 +569,7 @@ IOReturn ReimsWlanInterface::setASSOCIATE(apple80211_assoc_data *data)
 			return kIOReturnUnsupported;
 		});
 	}
-	const IOReturn result = gated([this, &join, data] {
+	const IOReturn result = asked([this, &join, data] {
 		// The join this driver had macOS ask for, of the network the host is on: the device is not
 		// asked, and the next pass answers it.
 		if (rwlnKeyIsNone(join) ||
@@ -602,7 +602,7 @@ IOReturn ReimsWlanInterface::setDISASSOCIATE(apple80211_disassoc_data *data)
 	counted(kRequest_setDISASSOCIATE);
 	noted('l', 0, data ? rwlnGet<uint32_t>(data, 4) : ~0u);
 #endif
-	return gated([this, data] {
+	return asked([this, data] {
 		lookAtConsole();
 		const uint32_t spared = hostLink.spared;
 		const uint32_t join = joinId;
@@ -631,7 +631,7 @@ IOReturn ReimsWlanInterface::setDISASSOCIATE(apple80211_disassoc_data *data)
 IOReturn ReimsWlanInterface::setWCL_JOIN_ABORT(RwlnAbortJoin *)
 {
 	counted(kRequest_setWCL_JOIN_ABORT);
-	return gated([this] {
+	return asked([this] {
 		if (const uint32_t id = joinId) {
 			joinId = 0;
 			joinTimer->cancelTimeout();

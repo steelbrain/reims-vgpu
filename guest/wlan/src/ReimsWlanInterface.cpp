@@ -372,9 +372,12 @@ bool ReimsWlanInterface::startDevice()
 // The reverse of publish(), from wherever it got to.
 void ReimsWlanInterface::unpublish()
 {
-	if (!queue)
+	if (!queue || ended)
 		return;
-	gated([this] {
+	const IOReturn first = gated([this]() -> IOReturn {
+		if (ended)
+			return kIOReturnNotOpen;
+		ended = true;
 		published = enabled = false;
 		device->stop();
 #if RWLN_SKYWALK
@@ -385,6 +388,8 @@ void ReimsWlanInterface::unpublish()
 #endif
 		return kIOReturnSuccess;
 	});
+	if (first != kIOReturnSuccess)
+		return;
 	if (sleepInterest) {
 		sleepInterest->remove(); // waits for a call under way
 		sleepInterest = nullptr;
@@ -421,11 +426,6 @@ void ReimsWlanInterface::unpublish()
 			queue->removeEventSource(each);
 #endif
 	drop(interrupt);
-	drop(passTimer);
-	drop(scanTimer);
-	drop(joinTimer);
-	drop(retryTimer);
-	drop(reportTimer);
 #if RWLN_SKYWALK
 	for (IOSkywalkTxSubmissionQueue *&each : submissions)
 		drop(each);
@@ -434,7 +434,6 @@ void ReimsWlanInterface::unpublish()
 	drop(unusedQueue);
 	drop(pool);
 #endif
-	drop(queue);
 }
 
 void ReimsWlanInterface::stop(IOService *provider)
@@ -446,6 +445,13 @@ void ReimsWlanInterface::stop(IOService *provider)
 void ReimsWlanInterface::free()
 {
 	unpublish();
+	// Until here a call may still reach a timer: IOKit has one that is off its loop do nothing.
+	drop(passTimer);
+	drop(scanTimer);
+	drop(joinTimer);
+	drop(retryTimer);
+	drop(reportTimer);
+	drop(queue);
 	if (linkLock)
 		IOLockFree(linkLock);
 #if RWLN_MACOS < 15
@@ -638,7 +644,11 @@ bool ReimsWlanInterface::deliver(const uint8_t *frame, uint32_t length)
 
 // --- The device's side --------------------------------------------------------------------------
 
-void ReimsWlanInterface::serviceSoon() { passTimer->setTimeoutUS(0); }
+void ReimsWlanInterface::serviceSoon()
+{
+	if (published)
+		passTimer->setTimeoutUS(0);
+}
 
 void ReimsWlanInterface::service()
 {
@@ -972,7 +982,7 @@ void ReimsWlanInterface::takeIn(uint32_t ms)
 // the request holds after it.
 void ReimsWlanInterface::takeLink()
 {
-	gated([this] {
+	asked([this] {
 		if (uptimeMs() < takeAt)
 			return kIOReturnSuccess; // put off while this waited for the gate
 		takeDue = false;
@@ -1042,7 +1052,7 @@ void ReimsWlanInterface::takeLink()
 // macOS 14 takes a link that came up by itself, so the host's is told of as one of the driver's.
 void ReimsWlanInterface::takeLink()
 {
-	gated([this] {
+	asked([this] {
 		if (uptimeMs() < takeAt)
 			return kIOReturnSuccess; // put off while this waited for the gate
 		takeDue = false;
@@ -1358,9 +1368,10 @@ void ReimsWlanInterface::followAddress(__ifnet *netif)
 
 // --- The registry's counters --------------------------------------------------------------------
 
+// Outside the gate, as what reads for macOS's family does not wait for it.
 void ReimsWlanInterface::reportSoon()
 {
-	if (reportTimer && !__atomic_exchange_n(&reporting, true, __ATOMIC_RELAXED))
+	if (published && !__atomic_exchange_n(&reporting, true, __ATOMIC_RELAXED))
 		reportTimer->setTimeoutMS(1000);
 }
 

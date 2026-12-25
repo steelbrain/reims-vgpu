@@ -153,9 +153,19 @@ private:
 		    },
 		    this, &work, nullptr, nullptr, nullptr);
 	}
+	// gated(), for what needs the interface published. macOS's family has the interface before it is
+	// published and until it is freed, and nothing says that it asks for nothing meanwhile: what it
+	// asks then is refused, with nothing touched.
+	template <typename Work> IOReturn asked(Work work)
+	{
+		return gated([this, &work]() -> IOReturn {
+			return published ? static_cast<IOReturn>(work()) : kIOReturnNotReady;
+		});
+	}
 
 	bool makeQueues();
 	bool makeSources();
+	// The queue and the timers stay until the interface is freed, as a request may still be under way.
 	void unpublish();
 
 	// The device's side, under the gate.
@@ -238,6 +248,7 @@ private:
 	bool stalled; // the submission queues wait for room
 
 	bool published; // registered, and the device started
+	bool ended;     // unpublished
 	bool enabled;   // the data path is up
 	bool powered;   // as macOS last asked
 	bool readyDue;  // macOS is still to hear that the adapter is up
