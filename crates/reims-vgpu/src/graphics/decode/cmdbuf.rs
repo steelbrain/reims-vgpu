@@ -99,7 +99,10 @@
 //! not ask may lie ahead of it on the ring, still to be taken (macOS's OpenGL commits a compute
 //! buffer that rewrites a draw's indices just ahead of the one that draws, and waits for the second
 //! alone): each takes its turn and its ticket there first, in ring order, where none need wait for
-//! anything at its take either, and its begin takes them the same way. One never begun
+//! anything at its take either, and its begin takes them the same way. A buffer no doorbell
+//! answered gets its place the same way on the service thread as it takes it, and its
+//! `CB_SUBMITTED` where it asks, before the rest of its begin ([`Decoders::place_at_take`]), so a
+//! doorbell may answer the buffer behind it meanwhile. One never begun
 //! (its queue gone, the device reset) lets them go with its queue's entry. A queue's command
 //! buffers made and not completed are counted ([`InFlight`]), and one is answered there only while
 //! its queue holds fewer than [`TAKE_IN_FLIGHT_MAX`], so the platform's `commandBuffer`, which

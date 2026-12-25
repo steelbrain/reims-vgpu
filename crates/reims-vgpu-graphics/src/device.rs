@@ -132,14 +132,15 @@
 //! `DOORBELL_READS` of ring 0's messages are left to read, and every ring-0 message the buffer
 //! waits for is carried out. Otherwise the service thread takes the buffer as it takes any, so
 //! the queue's events keep its order either way. The service thread's hold on the queue's
-//! messages lasts through the host's begin of the buffer it hands over, which places that buffer
-//! among the queue's ([`QueueClaim`]): a host that then walks and commits the buffer on that
-//! thread lets the hold go first, and offers the queue's next buffer there, as a doorbell's
-//! thread does, so a buffer published meanwhile is answered before that walk, not after it.
+//! messages lasts until the buffer it hands over has its place among the queue's ([`QueueClaim`]):
+//! the host gives it that first where it need wait for nothing ([`Host::place_command_buffer`]),
+//! else at its begin. The thread then lets the hold go, and offers the queue's next buffer there,
+//! as a doorbell's thread does, so a buffer published meanwhile is answered before the rest of the
+//! begin, and before the walk where this thread carries that out, not after them.
 //! Until it takes the hold back the thread marks the ring walking (`RGFX_CONSUMER_WALKING`): the
-//! guest rings for a buffer it publishes during the walk that asks for its `CB_SUBMITTED`, and the
+//! guest rings for a buffer it publishes meanwhile that asks for its `CB_SUBMITTED`, and the
 //! doorbell's write answers it there; it rings for nothing else, which the thread takes after the
-//! walk as it would with no doorbell.
+//! buffer as it would with no doorbell.
 //!
 //! **Routed doorbells.** Where the guest's driver took `RGFX_FEATURE_DOORBELL_ASKS`, it rings a
 //! queue's doorbell for a buffer that asks for its `CB_SUBMITTED` with the ring's id and
