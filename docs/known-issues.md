@@ -181,10 +181,13 @@ or has no player for them at all:
   the guest: your GPU's AV1 decoder doesn't decode 4:4:4 or 4:2:2, and its 12-bit pictures would
   lose two bits on the way to the guest.
 - **HEVC encoding on Intel Mac guests, on some GPUs.** An Intel Mac guest encodes HEVC on your
-  GPU if your GPU encodes HEVC at both 8 and 10 bits, at the sizes your GPU encodes, and can
-  encode a frame over again in its place. On a Linux host, GPUs that encode through VA-API can.
-  On a Linux or a Windows host, NVIDIA GPUs can where their driver allows it. With any other GPU,
-  the guest encodes HEVC in software.
+  GPU, at the sizes your GPU encodes, if your GPU can encode a frame over again in its place. On a
+  Linux host, GPUs that encode through VA-API can. On a Linux or a Windows host, NVIDIA GPUs can
+  where their driver allows it. With any other GPU, the guest encodes HEVC in software.
+- **HEVC encoding on Intel Mac guests, where your GPU encodes HEVC at 8 bits only.** An AMD Radeon
+  RX 550 is one such GPU. The guest encodes HEVC on it only for an app that insists on hardware
+  encoding, and only at 8 bits. For every other app, macOS uses its own software encoder, at 8 and
+  10 bits: if it put the GPU first, some apps' 10-bit video would fail or come out at 8 bits.
 - **HEVC encoding on a Windows host with an Intel or AMD GPU.** There the guest encodes HEVC in
   software. Your GPU decodes it, and encodes H.264 where its driver does what macOS asks of it. We
   haven't tried that on an AMD GPU.
