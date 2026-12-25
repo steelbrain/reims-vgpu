@@ -174,10 +174,27 @@ struct InUse {
     presence: Came,
 }
 
-/// Whether the link may stay on the card at `seat` beside a connection of the host's: its driver was
+/// Whether the link may stay on a card with this `driver` beside a connection of the host's: its driver was
 /// shown to stand that, or an earlier version tried this very card, on this kernel, and it `Can`.
-fn keeps(seat: &Seat, known: Option<Found>) -> bool {
-    shown::keeps_a_connection(&seat.driver) || known == Some(Found::Can)
+fn keeps(driver: &str, known: Option<Found>) -> bool {
+    shown::keeps_a_connection(driver) || known == Some(Found::Can)
+}
+
+/// Why a card gets no link because of what the computer does with it, by its `driver`, None where the
+/// kernel doesn't tell it, and what is `known` of it: `used` says that the computer uses it now, and
+/// `lately` that it did a moment ago. A verdict that is against the card is another reason.
+fn kept_off(driver: Option<&str>, known: Option<Found>, used: bool, lately: bool) -> Option<Why> {
+    let bad = known.is_some_and(|found| !matches!(found, Found::Can | Found::Alone));
+    if bad || driver.is_some_and(|driver| keeps(driver, known)) {
+        None
+    } else if used {
+        Some(Why::InUse(driver.unwrap_or_default().into()))
+    } else if lately {
+        let says = "the computer used it a moment ago. Wait a minute, and start the VM again";
+        Some(Why::Now(says.into()))
+    } else {
+        None
+    }
 }
 
 impl InUse {
@@ -300,7 +317,8 @@ enum Why {
     No(No),
     /// It was tried, and is not to be used.
     Tried(Found),
-    /// The computer uses it, and its driver, of this name, was not shown to stand that.
+    /// The computer uses it, and its driver, of this name where the kernel tells it, was not shown to
+    /// stand that.
     InUse(String),
     /// It is being tried, or asked whether it still works.
     Trying,
@@ -320,11 +338,14 @@ impl std::fmt::Display for Why {
                 "the Wi-Fi card stopped with it once, or the host's own connection was lost",
             ),
             Why::Tried(_) => f.write_str("the Wi-Fi card's driver refuses it"),
-            Why::InUse(driver) => write!(
-                f,
-                "the host uses the Wi-Fi card itself, and its driver {driver} wasn't shown to stand \
-                 both"
-            ),
+            Why::InUse(driver) => {
+                let named = check::named(driver);
+                write!(
+                    f,
+                    "the host uses the Wi-Fi card itself, and its driver{named} wasn't shown to \
+                     stand both"
+                )
+            }
             Why::Trying => f.write_str("the Wi-Fi card is being tried"),
             Why::Now(why) => f.write_str(why),
         }
@@ -727,28 +748,23 @@ impl Service {
                 channel,
                 mhz,
             };
+            let seat = Seat::of(card.number);
+            let known = seat.as_ref().and_then(|seat| self.known(seat));
+            let driver = seat.as_ref().map(|seat| &*seat.driver);
+            let now = self.now();
+            let used = card::used(&here.card, &here.there);
+            let lately = self.seen.is_some_and(|at| now.saturating_sub(at) < QUIET);
+            if let Some(off) = kept_off(driver, known, used, lately) {
+                if used {
+                    self.seen = Some(now);
+                }
+                why = off;
+                continue;
+            }
             // One the kernel has no folder of can't be known again.
-            let Some(seat) = Seat::of(card.number) else {
+            let Some(seat) = seat else {
                 return Ok(here);
             };
-            let known = self.known(&seat);
-            if !keeps(&seat, known) && known.is_none_or(|found| found == Found::Alone) {
-                let now = self.now();
-                if card::used(&here.card, &here.there) {
-                    self.seen = Some(now);
-                    why = Why::InUse(seat.driver);
-                    continue;
-                }
-                if self
-                    .seen
-                    .is_some_and(|seen| now.saturating_sub(seen) < QUIET)
-                {
-                    let lately = "the computer used it a moment ago. Wait a minute, and start the VM \
-                                  again";
-                    why = Why::Now(lately.into());
-                    continue;
-                }
-            }
             match known {
                 Some(Found::Can | Found::Alone) => return Ok(here),
                 None if !tries => return Ok(here),
@@ -961,7 +977,7 @@ impl Service {
                 }
                 service.leave_out(card, there);
                 Seat::of(card.number).map_or_else(Default::default, |seat| {
-                    (keeps(&seat, service.known(&seat)), seat.driver)
+                    (keeps(&seat.driver, service.known(&seat)), seat.driver)
                 })
             });
             said.map_err(passing("the kernel"))
@@ -1032,7 +1048,7 @@ impl Service {
             };
             let seat = Seat::of(card.number);
             let dumps = seat.as_ref().map(Seat::dumps).unwrap_or_default();
-            let keeps = (seat.as_ref()).is_some_and(|seat| keeps(seat, self.known(seat)));
+            let keeps = (seat.as_ref()).is_some_and(|seat| keeps(&seat.driver, self.known(seat)));
             let now = self.now();
             if !self.joins.may(now) {
                 return Err(Why::Now("it is asked for too often".into()));
@@ -1726,5 +1742,38 @@ impl Guest {
             log::warn!("a VM's process doesn't read what its link hears");
             self.gone = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_that_the_computer_uses_is_kept_off_unless_its_driver_was_shown() {
+        let of = |driver, known, used, lately| kept_off(driver, known, used, lately);
+        let shown = Some("mac80211_hwsim");
+        for (driver, name) in [(Some("iwlmld"), "iwlmld"), (None, "")] {
+            // One the kernel tells nothing of is none that was shown.
+            for known in [None, Some(Found::Alone)] {
+                let off = of(driver, known, true, false);
+                assert!(off == Some(Why::InUse(name.into())), "{driver:?}");
+                let off = of(driver, known, false, true);
+                assert!(matches!(off, Some(Why::Now(_))), "{driver:?}");
+                assert!(of(driver, known, false, false).is_none(), "{driver:?}");
+            }
+        }
+        for used in [true, false] {
+            assert!(of(shown, None, used, true).is_none());
+            // An earlier version tried it beside the connection.
+            assert!(of(Some("iwlmld"), Some(Found::Can), used, true).is_none());
+            // Its verdict is the reason to tell.
+            for bad in [Found::Lost, Found::Hung, Found::Silent, Found::Cannot] {
+                assert!(of(Some("iwlmld"), Some(bad), used, true).is_none());
+            }
+        }
+        let says = |driver: &str| Why::InUse(driver.into()).to_string();
+        assert!(says("iwlmld").contains("its driver iwlmld wasn't shown"));
+        assert!(says("").contains("its driver wasn't shown"));
     }
 }

@@ -653,6 +653,28 @@ mod tests {
         cards.remove(0)
     }
 
+    #[test]
+    fn the_computer_uses_a_card_by_a_connection_or_a_hotspot_on_any_band() {
+        let card = card(&[STATION], &[], &[]);
+        let of = |of: u32, kind: u32, on: &[u32]| Interface {
+            index: Some(2),
+            name: "x".into(),
+            kind,
+            card: of,
+            on: on.to_vec(),
+            parts: Vec::new(),
+        };
+        let own = card.number;
+        for on in [&[2437][..], &[5220], &[6295], &[5180, 6295]] {
+            assert!(used(&card, &[of(own, STATION, on)]), "{on:?}");
+        }
+        assert!(used(&card, &[of(own, STATION, &[]), of(own, 3, &[2412])]));
+        // No connection, another card's, and a program that listens.
+        assert!(!used(&card, &[]) && !used(&card, &[of(own, STATION, &[])]));
+        assert!(!used(&card, &[of(own + 1, STATION, &[6295])]));
+        assert!(!used(&card, &[of(own, LISTENER, &[6295])]));
+    }
+
     fn two_channels() -> Card {
         let together = [
             limit(1, &[STATION]),

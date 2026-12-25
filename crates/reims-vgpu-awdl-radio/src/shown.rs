@@ -5,6 +5,11 @@
 //! on 6 GHz, twice of two tries, and the computer was off its network for 9 s (measured). So a card
 //! is tried, and has the link, beside a connection only where a run of this project has shown its
 //! driver to keep one so. Any other has it while the computer uses the card for nothing.
+//!
+//! Where a connection comes while such a card has the link, the kernel's first word of it is that of
+//! the access point's entry (net/mac80211/mlme.c, `ieee80211_prep_connection`, which gives the
+//! interface its channel), and it holds its lock until the first authentication is on its way: the
+//! link leaves only after that, and is beside the beginning of the connection for a moment.
 
 /// The drivers that kept a connection beside the link, and what showed it. A driver comes in with a
 /// run on a real card that was connected all the while: runs on cards with no connection say nothing

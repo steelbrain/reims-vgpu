@@ -280,6 +280,7 @@ the Wi-Fi card stopped working with it
 the Wi-Fi card doesn't say what becomes of its frames, or ends it by itself
 the Wi-Fi card stopped with it once, or the host's own connection was lost
 the host uses the Wi-Fi card itself, and its driver {driver} wasn't shown to stand both
+the host uses the Wi-Fi card itself, and its driver wasn't shown to stand both
 the computer used it a moment ago. Wait a minute, and start the VM again
 the Wi-Fi card's driver refuses it
 the Wi-Fi card is being tried
@@ -333,8 +334,10 @@ This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.
 This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel. {off}
 This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer doesn't use that card itself, for a connection or a hotspot.
 This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer doesn't use that card itself, for a connection or a hotspot. {off}
-AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't shown yet that the card's driver, {driver}, keeps a connection beside AirDrop's link. To use AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its hotspot, and start the VM a minute later.
-AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, and we haven't shown yet that its driver, {driver}, keeps a connection beside AirDrop's link.
+AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't shown yet that the card's driver {driver} keeps a connection beside AirDrop's link. To use AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its hotspot, and start the VM a minute later.
+AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't shown yet that the card's driver keeps a connection beside AirDrop's link. To use AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its hotspot, and start the VM a minute later.
+AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, and we haven't shown yet that its driver {driver} keeps a connection beside AirDrop's link.
+AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, and we haven't shown yet that its driver keeps a connection beside AirDrop's link.
 This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no link of its own on channel 6, 44 or 149.
 This computer has no Wi-Fi card.
 This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no second link beside a connection.

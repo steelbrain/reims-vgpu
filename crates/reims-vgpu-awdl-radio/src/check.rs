@@ -117,6 +117,15 @@ pub fn by_its_driver(card: &mut Card, _: &mut Vec<Interface>) -> (bool, String) 
     (shown::keeps_a_connection(&driver), driver)
 }
 
+/// A driver's name, to be put behind "its driver"; nothing where the kernel doesn't tell it.
+pub fn named(driver: &str) -> String {
+    if driver.is_empty() {
+        String::new()
+    } else {
+        format!(" {driver}")
+    }
+}
+
 /// What there is to say of a card.
 struct Said {
     /// How many channels it has.
@@ -156,18 +165,17 @@ fn told(said: &[Said]) -> (String, bool) {
     } else if let Some(card) = one(&|s| s.place.is_ok()) {
         let says = format!(
             "AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't \
-             shown yet that the card's driver, {}, keeps a connection beside AirDrop's link. To use \
+             shown yet that the card's driver{} keeps a connection beside AirDrop's link. To use \
              AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its \
              hotspot, and start the VM a minute later.",
-            card.driver
+            named(&card.driver)
         );
         (says, false)
     } else if let Some(card) = one(&|s| s.place == Err(No::Now)) {
         let says = format!(
             "AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, \
-             and we haven't shown yet that its driver, {}, keeps a connection beside AirDrop's \
-             link.",
-            card.driver
+             and we haven't shown yet that its driver{} keeps a connection beside AirDrop's link.",
+            named(&card.driver)
         );
         (says, false)
     } else if no(No::Channels) {
@@ -233,6 +241,16 @@ mod tests {
             assert_eq!((did, says.contains(part)), (can, true), "{says}");
             assert!(can || !has, "{says}");
         }
+        // One whose driver the kernel doesn't tell.
+        let nameless = Said {
+            driver: String::new(),
+            ..card(2, PLACE, false, true)
+        };
+        let (says, can) = told(&[nameless]);
+        assert!(
+            !can && says.contains("the card's driver keeps a connection"),
+            "{says}"
+        );
     }
 
     #[test]
