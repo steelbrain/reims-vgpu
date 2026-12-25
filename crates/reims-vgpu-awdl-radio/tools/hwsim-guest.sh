@@ -125,14 +125,14 @@ joins() {
   left() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '/alone again: the host joins/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }'; }
   # joined WHAT COMMAND...: the computer joins with the link on the card. That has to be off before the join's first step where a search or an end came before it, and else soon after, and back within seconds.
   joined() {
-    local what=$1 t u a b g k s; shift; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; is "$what: the computer joins its network" on "$W0"; u=$(ms); sleep 0.5
-    a=$(first 'new station|: auth|: assoc' "$t") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, a search after $(( $(first 'scan started' "$t" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
+    local what=$1 t u v a b g k s; shift; rm -f up.txt; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; v=$(cat up.txt 2> /dev/null || echo "$t"); is "$what: the computer joins its network" on "$W0"; u=$(ms); sleep 0.5
+    a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
     is "$what: the link left for the join" [ -n "$g" ]; is "$what: $s time(s)" [ "$s" -ge 1 -a "$s" -le "${TIMES:-1}" ]
-    if [ -n "$(first 'scan started' "$t")" ]; then is "$what: before the join's first step" [ "${g:-9999999999999}" -le "${a:-0}" ]; else k=$((${g:-9999999999999} - ${a:-0})); is "$what: no search tells of it, so the link was beside the join for $k ms" [ "$k" -le 250 ]; fi
+    if [ -n "$(first 'scan started' "$v")" ]; then is "$what: before the join's first step" [ "${g:-9999999999999}" -le "${a:-0}" ]; else k=$((${g:-9999999999999} - ${a:-0})); is "$what: no search tells of it, so the link was beside the join for $k ms" [ "$k" -le 250 ]; fi
     for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -n 's/^TRY on \([0-9]*\) .*/\1/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
     n=$(offs); sleep 4; is "$what: and both stay" eval 'has && on "$W0" && [ "$(offs)" = "$n" ]'
   }
-  up() { nmcli --wait 25 connection up id mine ifname "$W0"; }
+  up() { ms > up.txt; nmcli --wait 25 connection up id mine ifname "$W0"; }
   leaves() { nmcli --wait 10 connection down id mine > /dev/null; sleep 0.5; }
   list() { local k; for k in $(seq 1 40); do iw dev "$W0" scan > /dev/null 2>&1 && break; sleep 0.5; done; } # a list of the networks near, once nothing else searches
   fresh() { list; up; } # the user picks it from a list that was just made
