@@ -34,6 +34,10 @@ starts none.
   rejoins once fixed.
 - Where origin moves meanwhile, the script rebases the tip and runs again
   only the checks that both sides' changes ask for.
+- **Checked ahead, pushed later.** A tip that a call without `--push` found
+  green is pushed with `--checked TIP`, never with a `--skip` that says so: the
+  script compares TIP's tree with the one it pushes, after the last rebase, and
+  runs the cheap checks again where they differ.
 - **After the push, GitHub's CI** runs what the landing left to it
   ([development.md](development.md), "CI"). Read its run when it ends. A red one
   is mended forward at once, before the next landing: `--push` refuses while

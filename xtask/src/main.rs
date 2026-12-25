@@ -7,6 +7,8 @@ mod dist;
 #[cfg(test)]
 mod handovers;
 mod header;
+#[cfg(all(test, unix))]
+mod land;
 mod lint;
 mod metallibs;
 mod since;

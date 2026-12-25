@@ -27,7 +27,11 @@ and moves origin's development and master to it.
   --no-boot WHY the plan asks for a boot and the change cannot alter what a guest sees: say why
   --skip LEG=WHY
                 the plan asks for LEG (or "windows", the Windows host's tests) and the change cannot
-                affect it: say why, as AGENTS.md's "Checking a change" asks
+                affect it: say why, as AGENTS.md's "Checking a change" asks. That it was green at another
+                tip is no such reason: --checked
+  --checked TIP every leg of an earlier call, without --push, was green at TIP: a leg it ran runs again only
+                where the tree to be pushed is not TIP's, and then the cheap ones always, and another where
+                the difference asks for it. The trees are compared after the last rebase
   --fixes-ci    this landing mends the red run on master, which otherwise stops a push
   --card KIND=ID/NODE
                 the tests on the GPUs of KIND run on that card alone, for a change that is about it
@@ -824,6 +828,28 @@ def windows(main, out, url):
     return run.returncode
 
 
+def note_green(out, landing, plan):
+    """Leaves beside the logs which legs the green tip has behind it, for --checked."""
+    legs = [*plan.legs, *(["boot"] if landing.options.boot else [])]
+    (out / f"{landing.head()[:12]}-every-leg").write_text(" ".join(legs) + "\n")
+
+
+def noted(main, tip):
+    """The legs that note_green() left for TIP."""
+    notes = list((Path(main) / "target/land").glob(f"*/{tip[:12]}-every-leg"))
+    if not notes:
+        stop(f"--checked {tip[:12]}: no landing here ended with every leg green at it")
+    return notes[0].read_text().split()
+
+
+def unchecked(tree, plan, tip, checked, done):
+    """The legs of PLAN to run at TIP, where those of DONE were green at CHECKED (--checked)."""
+    if git("rev-parse", f"{tip}^{{tree}}", cwd=tree) == git("rev-parse", f"{checked}^{{tree}}", cwd=tree):
+        return [name for name in plan.legs if name not in done]
+    came = Plan(tree, checked, tip)
+    return [name for name in plan.legs if name not in done or LEGS[name].cheap or name in came.legs]
+
+
 def leave_out(plan, skips):
     """PLAN without the legs that --skip names, each said with its reason."""
     for leg, _, why in (x.partition("=") for x in skips):
@@ -844,6 +870,7 @@ def main():
         p.add_argument(flag, action="append", default=[])
     p.add_argument("--no-boot")
     p.add_argument("--after")
+    p.add_argument("--checked")
     p.add_argument("--range")
     o = p.parse_args()
     repo = git("rev-parse", "--show-toplevel")
@@ -871,13 +898,15 @@ def main():
         if red:
             stop(f"GitHub's CI is red at {red['headSha'][:12]} ({red['url']}): mend it first (--fixes-ci for that landing)")
     after = git("rev-parse", "--verify", f"{o.after}^{{commit}}", cwd=main_checkout) if o.after else None
+    checked = git("rev-parse", "--verify", f"{o.checked}^{{commit}}", cwd=main_checkout) if o.checked else None
+    done = noted(main_checkout, checked) if checked else []
     out, base = freeze(repo, main_checkout, url, o.branches, after)
     landing = Landing(repo, out, o, base)
     tree = landing.tree
     say(f"frozen: {landing.head()} on {base[:12]}, {out}")
     plan = Plan(tree, base, landing.head())
     refuse_skip(tree, plan)
-    if plan.boots and not o.boot and not o.no_boot:
+    if plan.boots and not o.boot and not o.no_boot and "boot" not in done:
         stop(f"the change asks for a guest's boot ({'; '.join(plan.boots)}): --boot CMD, or --no-boot WHY")
     if o.no_boot:
         say(f"no boot: {o.no_boot}")
@@ -887,6 +916,9 @@ def main():
     elif o.push:
         published(tree, plan)
     only = None
+    if checked:
+        only = unchecked(tree, plan, landing.head(), checked, done) + (["boot"] if o.boot else [])
+        say(f"checked at {checked[:12]}; to run: {', '.join(only) or 'nothing, the tree is the same'}")
     # A stop of the script ends its jobs too, and first, as the legs' threads wait for them.
     def end(number, frame):
         landing.stopping.set()
@@ -901,6 +933,7 @@ def main():
                 return 1
             now = moved(url, after if o.push else None, landing)
             if now == base or (after and not o.push):
+                note_green(out, landing, plan)
                 if not o.push:
                     say(f"every leg is green at {landing.head()}; --push lands it")
                     return 0
@@ -918,7 +951,8 @@ def main():
             base, plan = now, leave_out(Plan(tree, now, landing.head()), o.skip)
             landing.base = base
             refuse_skip(tree, plan)
-            only = [name for name in plan.legs if name in came.legs] + (["boot"] if plan.boots and came.boots else [])
+            only = [name for name in plan.legs if name in came.legs or (checked and LEGS[name].cheap)]
+            only += ["boot"] if plan.boots and came.boots else []
             say(f"origin moved to {now[:12]}: the tip is {landing.head()}; to run again: {', '.join(only) or 'nothing'}")
     except KeyboardInterrupt:
         landing.cancel()

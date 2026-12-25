@@ -57,6 +57,7 @@ scripts/internal/           what developing the project runs
   test-archive.sh           the workspace's tests on several Linux GPUs from
                             one build (below)
   land.py                   lands finished branches: the checks, then the push
+                            (land_test.py is its test, which xtask's tests run)
   dispatch.sh               potluck's dispatch for a job that names its machine,
                             and to no machine that takes no job of ours
   mac-lints.sh              clippy and rustdoc for the Mac, and reims-ctl's
