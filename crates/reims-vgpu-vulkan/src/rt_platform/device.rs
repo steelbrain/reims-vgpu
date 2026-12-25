@@ -891,6 +891,8 @@ pub struct RtDevice {
     memory_limit: Option<u64>,
     /// The merges its command buffers owe the guest's pages (`super::owed_merges`).
     owed_merges: Arc<OwedMerges>,
+    /// Its heaps' budgets looked at while it lives (`super::heaps`).
+    _heaps: Option<super::heaps::Watch>,
 }
 
 /// Where a device's GPU lies on the host, as Vulkan answers it, which the host's video opens its
@@ -1367,6 +1369,8 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         facts.name, facts.vendor_id, facts.device_id
     );
     let known = KnownBlocks::default();
+    // SAFETY: the instance listed the device.
+    let heaps = unsafe { super::heaps::watch(&instance, physical.raw()) };
     // rt's record of the last command buffers, which a loss's lines read from the device where
     // rt read no report of the fault (`super::fault`).
     let recorded = device.clone();
@@ -1398,6 +1402,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         guessed: Guessed::default(),
         memory_limit,
         owed_merges: Arc::default(),
+        _heaps: heaps,
     }))
 }
 

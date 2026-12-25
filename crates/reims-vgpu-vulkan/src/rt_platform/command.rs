@@ -922,6 +922,13 @@ impl DeviceLoss {
         for line in self.watch.pipelines(&self.gpu, fault, &held, (when, idle)) {
             say_lost(&line);
         }
+        // The heaps' budgets as the last look before the loss saw them (`super::heaps`).
+        if let Some(heaps) = super::heaps::text() {
+            say_lost(&format!(
+                "reims-vgpu: the rt platform's device on {}, at its loss: {heaps}\n",
+                self.gpu
+            ));
+        }
         // What the GPU's other users answer, read here alone (`at_loss`).
         if let Some(line) = AT_LOSS.get() {
             say_lost(&line(self.luid));

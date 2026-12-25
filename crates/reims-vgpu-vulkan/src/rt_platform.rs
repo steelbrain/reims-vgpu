@@ -61,6 +61,7 @@ pub(crate) mod gauge_log;
 mod guess;
 pub(crate) mod handler_times;
 pub(crate) mod heap;
+mod heaps;
 pub(crate) mod icb;
 pub(crate) mod library;
 #[cfg(target_os = "linux")]

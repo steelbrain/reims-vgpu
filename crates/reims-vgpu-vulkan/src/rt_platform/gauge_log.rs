@@ -8,10 +8,11 @@
 //! - **Always looking.** [`start`] makes the thread at the process's first device's open, whatever
 //!   the log, and each look gives the gauges to the counts line's highest
 //!   (`super::device::note_gauges`), so that the counts line's `rt-<gauge>-most` are the gauges'
-//!   highest at a 5 s look, not only at the counts' folds. A look costs the work the gauges count nothing, once every 5 s: a lock of the
-//!   library's own (the latest device's counters, `super::device::gauges`) around rt's read of
-//!   its gauges, a relaxed load of each of its counters and a read of its clock, which takes no
-//!   lock of rt's and calls no driver; a lock of the gauges' highest; and the degradation counts'
+//!   highest at a 5 s look, not only at the counts' folds. A look costs the work the gauges count
+//!   nothing, once every 5 s: a lock of the library's own (the latest device's counters,
+//!   `super::device::gauges`) around rt's read of its gauges, a relaxed load of each of its
+//!   counters and a read of its clock, which takes no lock of rt's; one query of the driver, of its
+//!   heaps' budgets (`super::heaps`); a lock of the gauges' highest; and the degradation counts'
 //!   lock for each gauge that rose past its highest.
 //! - **Lines asked for by name.** A look writes its lines only where `REIMS_VGPU_LOG` names the
 //!   target itself at debug (`info,reims_vgpu::rt_gauges=debug`: `crate::core::logging::names`),
@@ -247,13 +248,15 @@ struct Looks {
 
 impl Looks {
     /// A look (the module docs): the latest device's gauges, where one was made, to the counts
-    /// line's highest, whatever the log; then, where `logs`, the completed handlers' line, the
-    /// gauges' line, the idle frees' line and the Private peak's line, each where it changed.
+    /// line's highest, whatever the log, and its heaps' budgets (`super::heaps`); then, where
+    /// `logs`, the completed handlers' line, the gauges' line, the idle frees' line and the Private
+    /// peak's line, each where it changed.
     fn look(&mut self, logs: bool) {
         let gauges = super::device::gauges();
         if let Some(gauges) = &gauges {
             super::device::note_gauges(gauges);
         }
+        super::heaps::look();
         if !logs {
             return;
         }
@@ -288,19 +291,13 @@ impl Looks {
 pub(super) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "no driver runs on it: it reads the runtime's counters"
-        )]
-        let spawned = std::thread::Builder::new()
-            .name("reims-vgpu-gauges".into())
-            .spawn(|| {
-                let mut looks = Looks::default();
-                loop {
-                    std::thread::sleep(PERIOD);
-                    looks.look(logs());
-                }
-            });
+        let spawned = crate::core::work::spawn_driver("reims-vgpu-gauges", || {
+            let mut looks = Looks::default();
+            loop {
+                std::thread::sleep(PERIOD);
+                looks.look(logs());
+            }
+        });
         if let Err(error) = spawned {
             log::debug!(target: TARGET, "the gauges' thread was not made: {error}");
         }

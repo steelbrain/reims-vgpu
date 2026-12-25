@@ -41,6 +41,8 @@
 //!   `texture_clears`, `texture_clear_bytes`), and the Private memory it holds now, allocated and
 //!   idle, with its blocks (rt's `Gauges`): what a placed shape's image skips (`texture`, "Placed
 //!   images for views") and what it holds.
+//! - **Heaps.** The driver's account of the process's memory: each heap's budget and usage
+//!   (`super::heaps`).
 //! - **Textures over an imported block**, which rt keeps in an image of their own and copies the
 //!   bytes of into it at each submission that uses them (rt's `over` module), by kind: format,
 //!   size, rows, usage, storage mode, and where their block was imported (the selector, the
@@ -1951,6 +1953,9 @@ pub fn write() {
             blocks
         );
         let _ = writeln!(out, "{}", own_reused_line());
+    }
+    if let Some(heaps) = super::heaps::text() {
+        let _ = writeln!(out, "reims-vgpu: rt-diag heaps: {heaps}");
     }
     let _ = writeln!(out, "{}", export_makes_line(&EXPORT_MAKES.lock()));
     let handlers = super::handler_times::line();
