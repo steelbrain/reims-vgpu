@@ -22,15 +22,19 @@
 //! request left behind never goes out with a later drag.
 //!
 //! What goes out is the guest's, which the host trusts less than itself, so the window refuses a
-//! request whole where it names anything but regular files that lie in the directory, through no
-//! link, or more than [`FILES_MAX`] of them or [`BYTES_MAX`] together, and marks each file as from
-//! the internet before a target gets it.
+//! request whole where it names anything but regular files and folders that lie in the directory,
+//! through no link, or more than [`FILES_MAX`] top-level items, [`ENTRIES_MAX`] entries or
+//! [`BYTES_MAX`] bytes together, and marks each regular file as from the internet before a target
+//! gets it. A folder goes out whole with its tree.
 
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
-/// The most files one drag carries.
+/// The most top-level items one drag carries.
 pub(crate) const FILES_MAX: usize = 64;
+
+/// The most files and folders one drag carries, including the contents of folders.
+pub(crate) const ENTRIES_MAX: usize = 4096;
 
 /// The most bytes the files of one drag hold together: 16 GiB.
 const BYTES_MAX: u64 = 16 << 30;
@@ -205,9 +209,10 @@ fn paths_of(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `paths` where one drag may carry them, else what is wrong: some, at most [`FILES_MAX`], each a
-/// regular file in `dir`, holding at most `most` bytes together. Each is read as a name first, so
-/// none leads the window to another place, a network's among them, to be looked at there.
+/// `paths` where one drag may carry them, else what is wrong: some, at most [`FILES_MAX`] top-level
+/// items, each a regular file or folder in `dir`, the folders holding regular files and folders
+/// only, at most [`ENTRIES_MAX`] entries and `most` bytes together. Each is read as a name first,
+/// so none leads the window to another place, a network's among them, to be looked at there.
 fn checked(dir: &Path, paths: Vec<PathBuf>, most: u64) -> Result<Vec<PathBuf>, &'static str> {
     if paths.is_empty() {
         return Err("it names no file");
@@ -219,34 +224,107 @@ fn checked(dir: &Path, paths: Vec<PathBuf>, most: u64) -> Result<Vec<PathBuf>, &
         .canonicalize()
         .map_err(|_| "its directory cannot be read")?;
     let mut bytes = 0u64;
+    let mut entries = 0usize;
     for path in &paths {
-        let inside = path
-            .strip_prefix(dir)
-            .map_err(|_| "a file is not in the directory")?;
-        // A colon names a stream of a file on Windows.
-        let plain = |part: Component<'_>| matches!(part, Component::Normal(name) if !name.to_string_lossy().contains(':'));
-        if !inside.components().all(plain) {
-            return Err("a file's path is not a plain one");
-        }
+        check_plain_path(dir, path)?;
         let linked = |at: &Path| at.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
         if path.ancestors().take_while(|&at| at != dir).any(linked) {
             return Err("a file is reached through a link");
         }
-        let Some(file) = path.symlink_metadata().ok().filter(|meta| meta.is_file()) else {
+        let Some(entry) = path.symlink_metadata().ok() else {
             return Err("a file is not there, or no regular file");
         };
+        if entry.file_type().is_symlink() || !(entry.is_file() || entry.is_dir()) {
+            return Err("a file is not there, or no regular file");
+        }
         if !path
             .canonicalize()
             .is_ok_and(|real| real.starts_with(&real_dir))
         {
             return Err("a file is not in the directory");
         }
-        bytes = bytes.saturating_add(file.len());
-    }
-    if bytes > most {
-        return Err("its files are too large");
+        count_entry(&mut entries)?;
+        if entry.is_file() {
+            bytes = bytes.saturating_add(entry.len());
+            if bytes > most {
+                return Err("its files are too large");
+            }
+        } else {
+            check_folder(dir, &real_dir, path, &mut bytes, &mut entries, most)?;
+        }
     }
     Ok(paths)
+}
+
+/// `path` is inside `dir` as a plain relative path (no root, no `..`, no colon).
+fn check_plain_path(dir: &Path, path: &Path) -> Result<(), &'static str> {
+    let inside = path
+        .strip_prefix(dir)
+        .map_err(|_| "a file is not in the directory")?;
+    if inside.as_os_str().is_empty() {
+        return Err("a file's path is not a plain one");
+    }
+    // A colon names a stream of a file on Windows.
+    let plain = |part: Component<'_>| matches!(part, Component::Normal(name) if !name.to_string_lossy().contains(':'));
+    if !inside.components().all(plain) {
+        return Err("a file's path is not a plain one");
+    }
+    Ok(())
+}
+
+/// Counts one entry of a drag against [`ENTRIES_MAX`].
+fn count_entry(entries: &mut usize) -> Result<(), &'static str> {
+    *entries = entries.saturating_add(1);
+    if *entries > ENTRIES_MAX {
+        return Err("it names too many entries");
+    }
+    Ok(())
+}
+
+/// Checks a folder tree under `root`: only regular files and folders, no links, plain names,
+/// all inside the exchange directory, counting entries and file bytes.
+fn check_folder(
+    dir: &Path,
+    real_dir: &Path,
+    root: &Path,
+    bytes: &mut u64,
+    entries: &mut usize,
+    most: u64,
+) -> Result<(), &'static str> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let read = std::fs::read_dir(&current).map_err(|_| "a folder cannot be read")?;
+        for entry in read {
+            let entry = entry.map_err(|_| "a folder cannot be read")?;
+            let path = entry.path();
+            check_plain_path(dir, &path)?;
+            let meta = path
+                .symlink_metadata()
+                .map_err(|_| "a file is not there, or no regular file")?;
+            if meta.file_type().is_symlink() {
+                return Err("a file is reached through a link");
+            }
+            if !meta.is_file() && !meta.is_dir() {
+                return Err("a file is not there, or no regular file");
+            }
+            if !path
+                .canonicalize()
+                .is_ok_and(|real| real.starts_with(real_dir))
+            {
+                return Err("a file is not in the directory");
+            }
+            count_entry(entries)?;
+            if meta.is_dir() {
+                pending.push(path);
+            } else {
+                *bytes = bytes.saturating_add(meta.len());
+                if *bytes > most {
+                    return Err("its files are too large");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -353,26 +431,26 @@ mod tests {
         assert_eq!(exchange.take(), None);
     }
 
-    /// Only regular files in the directory go out: no file outside it, by its full path or through
-    /// `..`, no directory, no stream of a file, none that is not there, and no more bytes together
-    /// than the most
+    /// Files and folders in the directory go out: no file outside it, by its full path or through
+    /// `..`, no stream of a file, none that is not there, and no more bytes together than the most
     #[test]
-    fn only_regular_files_in_the_directory_go_out() {
+    fn only_regular_files_and_folders_in_the_directory_go_out() {
         let (dir, other) = (Dir::new("in"), Dir::new("out"));
         let file = dir.put("one", "12345");
         let sub = dir.0.join("sub");
         std::fs::create_dir(&sub).unwrap();
-        let deep = dir.put("sub/two", "12345");
+        dir.put("sub/two", "12345");
         let secret = other.put("secret", "1");
-        let good = vec![file.clone(), deep];
-        assert_eq!(checked(&dir.0, good.clone(), 10), Ok(good.clone()));
-        assert!(checked(&dir.0, good, 9).is_err());
+        let good = vec![file.clone(), sub.clone()];
+        assert_eq!(checked(&dir.0, good.clone(), 10), Ok(good));
+        assert!(checked(&dir.0, vec![file.clone(), sub.clone()], 9).is_err());
+        assert_eq!(checked(&dir.0, vec![sub.clone()], 5), Ok(vec![sub.clone()]));
+        assert!(checked(&dir.0, vec![sub.clone()], 4).is_err());
         let name = other.0.file_name().unwrap();
         for bad in [
             secret,
             dir.0.join("..").join(name).join("secret"),
             dir.0.clone(),
-            sub,
             dir.0.join("one:stream"),
             dir.0.join("gone"),
             PathBuf::from("one"),
@@ -380,6 +458,25 @@ mod tests {
             let files = vec![file.clone(), bad.clone()];
             assert!(checked(&dir.0, files, 100).is_err(), "{bad:?}");
         }
+    }
+
+    /// A folder carries its whole tree; a link inside it refuses the request
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_tree_carries_its_files_and_no_link() {
+        let (dir, other) = (Dir::new("tree"), Dir::new("other-tree"));
+        let nested = dir.0.join("top/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file = dir.put("top/nested/note.txt", "hello");
+        let outside = other.put("outside", "secret");
+        let top = dir.0.join("top");
+        assert_eq!(checked(&dir.0, vec![top.clone()], 5), Ok(vec![top.clone()]));
+        assert!(checked(&dir.0, vec![top.clone()], 4).is_err());
+        std::os::unix::fs::symlink(&file, nested.join("link")).unwrap();
+        assert!(checked(&dir.0, vec![top.clone()], 100).is_err());
+        std::fs::remove_file(nested.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, nested.join("out")).unwrap();
+        assert!(checked(&dir.0, vec![top], 100).is_err());
     }
 
     /// No link goes out, nor a file reached through one, even to a file in the directory
@@ -395,6 +492,10 @@ mod tests {
             let path = dir.0.join(bad);
             assert!(checked(&dir.0, vec![path], 100).is_err(), "{bad}");
         }
+        let nested = dir.0.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::os::unix::fs::symlink(&other.0, nested.join("to-other")).unwrap();
+        assert!(checked(&dir.0, vec![nested], 100).is_err());
     }
 
     /// A request that names no generation, no file, a file that is not there or too many is
