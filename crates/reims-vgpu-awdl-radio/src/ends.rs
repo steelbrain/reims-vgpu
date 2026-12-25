@@ -25,8 +25,9 @@ pub struct End {
     pub card: u32,
     /// Whether one side chose it.
     pub chosen: bool,
-    /// The reason given (IEEE 802.11, table 9-49), and whether the network gave it.
+    /// The reason given (IEEE 802.11, table 9-49).
     pub reason: Option<u16>,
+    /// Whether the network gave it.
     pub by_network: bool,
 }
 
