@@ -8,8 +8,10 @@
 // context, except those named legacy-*, which run in a legacy one. Those named msaa-* draw into a
 // framebuffer of 4 samples, resolved into the one read, and those named point-* draw points. Those
 // named ortho-* draw at a depth of GL's whole clip space, -w to w, under a depth test, and what
-// they leave in the depth buffer is checked too. A
-// case with a draw of its own (the provoking-vertex, primitive-restart, polygon-mode,
+// they leave in the depth buffer is checked too; those named nodepth-* draw at one with no depth
+// buffer. nodepth-too-near fails on a Mac too where the renderer has NVIDIA's settings (forced on
+// an Apple M3 Max): it maps the near plane to 0 itself, and Metal clips at -w in its passes.
+// A case with a draw of its own (the provoking-vertex, primitive-restart, polygon-mode,
 // transform-feedback, multi-draw and validated-class cases) draws with it in place of the quad, and
 // may check more pixels than the centre; one whose GL lacks what it draws prints "NAME: skip (why)"
 // and is not counted. GL_CASES_RENDERER=TEXT runs the cases on the first renderer whose GL_RENDERER
@@ -110,6 +112,12 @@ static void orthoDepth(GLuint p, GLclampd cleared, GLenum test) {
 	glEnable(GL_DEPTH_TEST);
 }
 static void setupOrtho(GLuint p) { orthoDepth(p, 1, GL_LESS); }
+// The same projection with no depth buffer: the framebuffer's is taken off.
+static void setupOrthoNoDepth(GLuint p) {
+	orthoDepth(p, 1, GL_LESS);
+	glDisable(GL_DEPTH_TEST);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+}
 static void setupOrthoReversed(GLuint p) { orthoDepth(p, 0, GL_GEQUAL); }
 static void setupOrthoCleared03(GLuint p) { orthoDepth(p, 0.3, GL_LESS); }
 static void setupOrthoCleared02(GLuint p) { orthoDepth(p, 0.2, GL_LESS); }
@@ -765,6 +773,7 @@ static int drawValidatedClass(GLuint p, const char **skip) {
 // fragment shader writes as its red, is (z + 1) / 2.
 #define VSORTHO(eye) "#version 410\nin vec2 p; uniform mat4 m; void main() { gl_Position = m * vec4(p, -(" eye "), 1.0); }\n"
 #define FSDEPTH "#version 410\nout vec4 o; void main() { o = vec4(gl_FragCoord.z, 1.0, 0.0, 1.0); }\n"
+#define FSPLAIN "#version 410\nout vec4 o; void main() { o = vec4(1.0); }\n"
 
 static const Case kCases[] = {
     {"ortho-near-plane", VSORTHO("0.0"), FSDEPTH, setupOrtho, 0, {0, 255, 0, 255}, 1},
@@ -783,6 +792,9 @@ static const Case kCases[] = {
     {"ortho-depth-range-single", VSORTHO("2.5"), FSDEPTH, setupOrthoRangeSingle, 0, {77, 255, 0, 255}, 1},
     {"ortho-depth-range-reversed", VSORTHO("2.5"), FSDEPTH, setupOrthoRangeReversed, 0, {191, 255, 0, 255}, 1},
     {"ortho-depth-range-reversed-near", VSORTHO("0.1"), FSDEPTH, setupOrthoRangeReversed, 0, {252, 255, 0, 255}, 1},
+    {"nodepth-near-half", VSORTHO("2.5"), FSPLAIN, setupOrthoNoDepth, 0, WHITE, 0},
+    {"nodepth-too-near", VSORTHO("-1.0"), FSPLAIN, setupOrthoNoDepth, 0, CLEARED, 1},
+    {"nodepth-too-far", VSORTHO("11.0"), FSPLAIN, setupOrthoNoDepth, 0, CLEARED, 1},
     {"constant", VS41, FS41("void main() { o = vec4(0.25, 0.5, 0.75, 1.0); }"), NULL, 0, {64, 128, 191, 255}, 1},
     {"varying", VS41, FS41("void main() { o = vec4(uv, 0.0, 1.0); }"), NULL, 0, {128, 128, 0, 255}, 2},
     {"fragcoord", VS41, FS41("void main() { o = vec4(gl_FragCoord.xy / 64.0, 0.0, 1.0); }"), NULL, 0, {129, 129, 0, 255}, 2},
