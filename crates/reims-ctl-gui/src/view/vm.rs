@@ -174,19 +174,10 @@ fn state(card: &Card) -> E<'_> {
     if card.cpus > 0 {
         s.push_str(&format!(
             " · {} CPU cores · {} of memory",
-            card.cpus,
-            gigabytes(&card.memory)
+            card.cpus, card.memory
         ));
     }
     quiet(s).into()
-}
-
-/// "12G", as reims-ctl writes sizes, as a person does.
-fn gigabytes(s: &str) -> String {
-    match s.strip_suffix('G') {
-        Some(n) => format!("{n} GB"),
-        None => s.to_string(),
-    }
 }
 
 pub fn has(card: &Card, c: VmCommand) -> bool {

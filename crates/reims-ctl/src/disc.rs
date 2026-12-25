@@ -90,7 +90,7 @@ fn opened(paths: &[PathBuf]) -> Result<Vec<Sent>> {
             bail!("a disc holds no name longer than {LONGEST_NAME} characters, as {shown} has");
         }
         if is.len() > LONGEST {
-            bail!("{shown} is larger than 4 GiB, the most a file on a disc can be");
+            bail!("{shown} is larger than 4 GB, the most a file on a disc can be");
         }
         let lower = name.to_lowercase();
         if files.iter().any(|f| f.name.to_lowercase() == lower) {

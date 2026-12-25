@@ -378,11 +378,11 @@ impl Form {
             }
             "memory" => {
                 let right = vm::parse_size_mib(text).is_ok_and(|m| m >= vm::LEAST_MEMORY_MIB);
-                unless(right, "Give a size, such as 8G, and no less than 2G.")
+                unless(right, "Give a size, such as 8 GB, and no less than 2 GB.")
             }
             "disk_size" => unless(
                 vm::parse_size_mib(text).is_ok(),
-                "Give a size, such as 128G.",
+                "Give a size, such as 128 GB.",
             ),
             "resolution" => {
                 let shown = vm::Display {
@@ -1131,8 +1131,8 @@ mod tests {
         };
         for (key, right, not) in [
             ("cpus", ["1", "256"], ["", "0"]),
-            ("memory", ["2G", "8 GB"], ["1G", "much"]),
-            ("disk_size", ["64G", "1.5T"], ["", "0"]),
+            ("memory", ["2 GB", "8G"], ["1G", "much"]),
+            ("disk_size", ["64 GB", "1.5T"], ["", "0"]),
             (
                 "resolution",
                 ["1920x1080", "16:9"],

@@ -1133,7 +1133,7 @@ fn too_large(fs: &str, dir: &Path, size: u64, what: &str, then: &str) -> Option<
     let largest = largest_file(fs)?;
     (size > largest).then(|| {
         format!(
-            "{} is on a FAT file system ({fs}), which holds no file of 4 GiB or more, and {what}: \
+            "{} is on a FAT file system ({fs}), which holds no file of 4 GB or more, and {what}: \
              {then}",
             paths::tilde(dir)
         )
@@ -1532,9 +1532,9 @@ fn convert_disk(
 fn gib(bytes: u64) -> String {
     let g = bytes as f64 / (1u64 << 30) as f64;
     if g.fract() == 0.0 {
-        format!("{g} GiB")
+        format!("{g} GB")
     } else {
-        format!("{g:.1} GiB")
+        format!("{g:.1} GB")
     }
 }
 
@@ -2817,14 +2817,14 @@ mod tests {
     #[test]
     fn only_fat_holds_no_file_of_4_gib() {
         let dir = Path::new("/media/u/STICK/vms/t");
-        let what = "the VM's disk grows to 128 GiB";
+        let what = "the VM's disk grows to 128 GB";
         for fs in ["vfat", "msdos", "fat", "FAT", "FAT32"] {
             assert_eq!(too_large(fs, dir, FAT_LARGEST, what, PUT_ELSEWHERE), None);
             assert_eq!(
                 too_large(fs, dir, FAT_LARGEST + 1, what, PUT_ELSEWHERE),
                 Some(format!(
-                    "{} is on a FAT file system ({fs}), which holds no file of 4 GiB or more, and \
-                     the VM's disk grows to 128 GiB: put the VM on another file system (--dir)",
+                    "{} is on a FAT file system ({fs}), which holds no file of 4 GB or more, and \
+                     the VM's disk grows to 128 GB: put the VM on another file system (--dir)",
                     paths::tilde(dir)
                 ))
             );
@@ -2838,8 +2838,8 @@ mod tests {
                 "{fs}"
             );
         }
-        assert_eq!(gib(4 << 30), "4 GiB");
-        assert_eq!(gib(9 << 29), "4.5 GiB");
+        assert_eq!(gib(4 << 30), "4 GB");
+        assert_eq!(gib(9 << 29), "4.5 GB");
     }
 
     /// Stopped, as by Ctrl-C, the conversion of a DMG installer leaves none of the gigabytes it
@@ -2925,8 +2925,8 @@ mod tests {
         assert_eq!(
             format!("{e:#}"),
             format!(
-                "{} is on a FAT file system (FAT32), which holds no file of 4 GiB or more, and the \
-                 raw copy of Install.dmg is 8 GiB: convert it to a raw image on another file \
+                "{} is on a FAT file system (FAT32), which holds no file of 4 GB or more, and the \
+                 raw copy of Install.dmg is 8 GB: convert it to a raw image on another file \
                  system, which the VM uses in place",
                 paths::tilde(&dir)
             )
@@ -2972,7 +2972,7 @@ mod tests {
         };
         let fat = |at: &Path, fs: &str, what: &str, then: &str| {
             format!(
-                "{} is on a FAT file system ({fs}), which holds no file of 4 GiB or more, and \
+                "{} is on a FAT file system ({fs}), which holds no file of 4 GB or more, and \
                  {what}: {then}",
                 paths::tilde(at)
             )
@@ -2980,7 +2980,7 @@ mod tests {
         let given = on_file_system(&[(&stick, "vfat")]);
         assert_eq!(
             refused(new(4 << 10, false)),
-            fat(&dir, "vfat", "the VM's disk grows to 4 GiB", PUT_ELSEWHERE)
+            fat(&dir, "vfat", "the VM's disk grows to 4 GB", PUT_ELSEWHERE)
         );
         // A copy of a qcow2 image grows to its guest's size.
         let image = env.root.join("big.qcow2");
@@ -3002,7 +3002,7 @@ mod tests {
             fat(
                 &dir,
                 "vfat",
-                "the copy of big.qcow2 grows to 8 GiB",
+                "the copy of big.qcow2 grows to 8 GB",
                 PUT_ELSEWHERE
             )
         );
@@ -3024,7 +3024,7 @@ mod tests {
             fat(
                 &stick,
                 "vfat",
-                "the disk held.qcow2 grows to 8 GiB",
+                "the disk held.qcow2 grows to 8 GB",
                 "move it to another file system"
             )
         );
@@ -3082,8 +3082,8 @@ mod tests {
         assert_eq!(
             e,
             format!(
-                "{} is on a FAT file system (msdos), which holds no file of 4 GiB or more, and the \
-                 disk disk.qcow2 grows to 8 GiB: move it to another file system",
+                "{} is on a FAT file system (msdos), which holds no file of 4 GB or more, and the \
+                 disk disk.qcow2 grows to 8 GB: move it to another file system",
                 paths::tilde(&dir)
             )
         );
@@ -4842,7 +4842,7 @@ esac
             progress: &mut dyn FnMut(&str),
             cancel: &std::sync::atomic::AtomicBool,
         ) -> Result<PathBuf> {
-            assert!(!matches!(self, Fake::Large), "a 15 GiB IPSW downloaded");
+            assert!(!matches!(self, Fake::Large), "a 15 GB IPSW downloaded");
             progress("Downloading macOS 27.2.1 (26B131): 0%");
             if let Fake::StopsDownloading = self {
                 while !cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -4895,7 +4895,7 @@ esac
                     )
                 }
                 Fake::Damaged => bail!("Firmware/a.im4p's CRC-32 is 00000001: the IPSW is damaged"),
-                Fake::Large => panic!("a 15 GiB IPSW restored"),
+                Fake::Large => panic!("a 15 GB IPSW restored"),
                 Fake::WaitsForCancel | Fake::StopsDownloading => {
                     while !cancel.load(std::sync::atomic::Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -4954,8 +4954,8 @@ esac
         assert_eq!(
             format!("{e:#}"),
             format!(
-                "{} is on a FAT file system (msdos), which holds no file of 4 GiB or more, and the \
-                 VM's disk is 64 GiB: put the VM on another file system (--dir)",
+                "{} is on a FAT file system (msdos), which holds no file of 4 GB or more, and the \
+                 VM's disk is 64 GB: put the VM on another file system (--dir)",
                 paths::tilde(&dir)
             )
         );
@@ -4972,8 +4972,8 @@ esac
         assert_eq!(
             format!("{e:#}"),
             format!(
-                "{} is on a FAT file system (vfat), which holds no file of 4 GiB or more, and the \
-                 IPSW of macOS 27.2.1 (26B131) is 15 GiB: move it to another file system for the \
+                "{} is on a FAT file system (vfat), which holds no file of 4 GB or more, and the \
+                 IPSW of macOS 27.2.1 (26B131) is 15 GB: move it to another file system for the \
                  download",
                 paths::tilde(&installers)
             )
@@ -4992,9 +4992,9 @@ esac
         for (size_mib, refused) in [
             (
                 30 << 10,
-                "a 30.0 GiB disk is too small for macOS: give it at least 32.0 GiB",
+                "a 30 GB disk is too small for macOS: give it at least 32 GB",
             ),
-            (4 << 20, "a 4096.0 GiB disk is too large: the largest disk"),
+            (4 << 20, "a 4096 GB disk is too large: the largest disk"),
         ] {
             let spec = Spec {
                 ipsw: Some("latest".into()),

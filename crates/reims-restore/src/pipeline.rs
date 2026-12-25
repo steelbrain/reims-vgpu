@@ -124,14 +124,14 @@ pub fn check_disk(size: u64) -> Result<()> {
     ensure!(
         size >= MIN_DISK,
         "a {} disk is too small for macOS: give it at least {}",
-        gib(size),
-        gib(MIN_DISK)
+        given(size),
+        given(MIN_DISK)
     );
     ensure!(
         size <= MAX_DISK,
         "a {} disk is too large: the largest disk an arm64 VM can be made with is {}",
-        gib(size),
-        gib(MAX_DISK)
+        given(size),
+        given(MAX_DISK)
     );
     Ok(())
 }
@@ -531,9 +531,10 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// The size of a disk a person gives in GiB.
-fn gib(bytes: u64) -> String {
-    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+/// The size of a disk a person gives, as they give it: "128 GB" is 128 GiB.
+fn given(bytes: u64) -> String {
+    let n = format!("{:.1}", bytes as f64 / (1u64 << 30) as f64);
+    format!("{} GB", n.strip_suffix(".0").unwrap_or(&n))
 }
 
 /// Refuses a directory that doesn't exist or already holds a restore's files.
@@ -2221,8 +2222,7 @@ mod tests {
         check_disk(MAX_DISK).unwrap();
         assert_eq!(
             check_disk(3 << 40).unwrap_err().to_string(),
-            "a 3072.0 GiB disk is too large: the largest disk an arm64 VM can be made with is \
-             2840.0 GiB"
+            "a 3072 GB disk is too large: the largest disk an arm64 VM can be made with is 2840 GB"
         );
     }
 

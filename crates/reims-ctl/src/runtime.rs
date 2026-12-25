@@ -1250,7 +1250,7 @@ pub fn map_count_note(n: u64, memory_mib: u64) -> Option<String> {
     }
     let uncopied = n.saturating_sub(16_384 + 8_192) / 256;
     Some(format!(
-        "on an NVIDIA GPU, past about {uncopied} MiB of a {} GiB guest's memory the GPU gets \
+        "on an NVIDIA GPU, past about {uncopied} MB of a {} GB guest's memory the GPU gets \
          copies of it, which is slower; sudo sysctl -w vm.max_map_count={raise}, and a file in \
          /etc/sysctl.d to keep it, avoids them",
         memory_mib / 1024
@@ -4312,8 +4312,8 @@ pub fn ram_refused(log: &str, profile: Profile, host: Host) -> Option<RamRefused
 /// `mib` of memory as the notes on a host's memory say it.
 fn gib(mib: u64) -> String {
     match mib % 1024 {
-        0 => format!("{} GiB", mib / 1024),
-        _ => format!("{:.1} GiB", mib as f64 / 1024.0),
+        0 => format!("{} GB", mib / 1024),
+        _ => format!("{:.1} GB", mib as f64 / 1024.0),
     }
 }
 
@@ -5942,7 +5942,7 @@ mod tests {
         assert!(map_count_note(8_388_608, 16 * 1024).is_none());
         let note = map_count_note(65_530, 16 * 1024).unwrap();
         assert!(
-            note.contains("past about 159 MiB of a 16 GiB guest's memory"),
+            note.contains("past about 159 MB of a 16 GB guest's memory"),
             "{note}"
         );
         assert!(note.contains("vm.max_map_count=8388608"), "{note}");
@@ -6219,7 +6219,7 @@ mod tests {
         assert_eq!(
             short_host_note("mac", 8192, 9728, false).as_deref(),
             Some(
-                "mac takes 8 GiB of RAM, which leaves this host 1.5 GiB free, so the whole \
+                "mac takes 8 GB of RAM, which leaves this host 1.5 GB free, so the whole \
                  computer may become slow or stop responding: close programs, or give the VM less \
                  with reims-ctl set mac --memory SIZE"
             )
@@ -6227,7 +6227,7 @@ mod tests {
         for free in [8192, 3584] {
             let note = short_host_note("mac", 8192, free, false).unwrap();
             let has = format!(
-                "mac takes 8 GiB of RAM, and this host has {} free",
+                "mac takes 8 GB of RAM, and this host has {} free",
                 gib(free)
             );
             assert!(note.starts_with(&has), "{note}");
@@ -6254,15 +6254,15 @@ mod tests {
         let note = memory_note("mac", 8192, Some(3584), RamRefused::Silent, false);
         assert!(
             note.starts_with("QEMU ended without an error of its own")
-                && note.contains("mac needs 8 GiB of free memory to start")
-                && note.contains("this host has 3.5 GiB available now")
+                && note.contains("mac needs 8 GB of free memory to start")
+                && note.contains("this host has 3.5 GB available now")
                 && note.contains("reims-ctl set mac --memory SIZE"),
             "{note}"
         );
         let note = memory_note("mac", 8192, Some(3584), RamRefused::Allocation, false);
         assert!(
-            note.starts_with("QEMU could not allocate the VM's RAM: mac needs 8 GiB")
-                && note.contains("this host has 3.5 GiB available now")
+            note.starts_with("QEMU could not allocate the VM's RAM: mac needs 8 GB")
+                && note.contains("this host has 3.5 GB available now")
                 && note.contains("reims-ctl set mac --memory SIZE"),
             "{note}"
         );
@@ -6425,15 +6425,15 @@ mod tests {
         );
         assert_eq!(
             note,
-            "Windows did not give mac its 32 GiB of RAM: QEMU commits all of a VM's RAM as it \
+            "Windows did not give mac its 32 GB of RAM: QEMU commits all of a VM's RAM as it \
              starts, against Windows' commit limit (the host's RAM and page file together), and \
-             Windows can commit 20.5 GiB more now. Close programs to free memory, or give it less \
+             Windows can commit 20.5 GB more now. Close programs to free memory, or give it less \
              with reims-ctl set mac --memory SIZE, and start it again"
         );
         let note = memory_note("mac", 32768, Some(40 * 1024), RamRefused::Commit, false);
         assert!(
             note.ends_with(
-                "Windows can commit 40 GiB more now, enough for it, so starting it again may \
+                "Windows can commit 40 GB more now, enough for it, so starting it again may \
                  work. If it does not, close programs to free memory, or give it less with \
                  reims-ctl set mac --memory SIZE"
             ),

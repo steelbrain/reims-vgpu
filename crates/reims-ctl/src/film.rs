@@ -136,7 +136,7 @@ pub fn record(
         writer.part(&standing, part.since)?;
         (standing, last) = (part, now);
         if writer.bytes > MOST_BYTES {
-            short = Some(format!("it reached {} MiB", MOST_BYTES >> 20));
+            short = Some(format!("it reached {} MB", MOST_BYTES >> 20));
             break;
         }
     }

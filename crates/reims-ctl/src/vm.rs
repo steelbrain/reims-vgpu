@@ -1433,7 +1433,7 @@ impl VmConfig {
             bail!("cpus must be 1 to 256, not {}", self.cpus);
         }
         if self.memory_mib < LEAST_MEMORY_MIB {
-            bail!("memory must be at least 2 GiB, not {} MiB", self.memory_mib);
+            bail!("memory must be at least 2 GB, not {} MB", self.memory_mib);
         }
         self.display.check()?;
         self.gpu.selected()?;
@@ -1753,7 +1753,7 @@ pub fn random_mac() -> String {
     format!("52:54:00:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2])
 }
 
-/// A size such as `8G`, `8GiB`, `512M` or `1.5T`, in MiB; a bare number is GiB.
+/// A size such as `8 GB`, `8G`, `8GiB`, `512M` or `1.5T`, in MiB; a bare number is GiB.
 pub fn parse_size_mib(s: &str) -> Result<u64> {
     let t = s.trim();
     let split = t
@@ -1762,12 +1762,12 @@ pub fn parse_size_mib(s: &str) -> Result<u64> {
     let (num, unit) = t.split_at(split);
     let n: f64 = num
         .parse()
-        .with_context(|| format!("not a size: {s:?} (try 8G or 512M)"))?;
+        .with_context(|| format!("not a size: {s:?} (try 8 GB or 512 MB)"))?;
     let mul = match unit.trim().to_ascii_lowercase().as_str() {
         "" | "g" | "gb" | "gib" => 1024.0,
         "m" | "mb" | "mib" => 1.0,
         "t" | "tb" | "tib" => 1024.0 * 1024.0,
-        _ => bail!("not a size: {s:?} (try 8G or 512M)"),
+        _ => bail!("not a size: {s:?} (try 8 GB or 512 MB)"),
     };
     let mib = (n * mul).round();
     if !(1.0..=1e12).contains(&mib) {
@@ -1776,11 +1776,12 @@ pub fn parse_size_mib(s: &str) -> Result<u64> {
     Ok(mib as u64)
 }
 
+/// `mib` as reims-ctl writes sizes everywhere, "8 GB" or "1536 MB", which [`parse_size_mib`] reads.
 pub fn format_mib(mib: u64) -> String {
     if mib >= 1024 && mib.is_multiple_of(1024) {
-        format!("{}G", mib / 1024)
+        format!("{} GB", mib / 1024)
     } else {
-        format!("{mib}M")
+        format!("{mib} MB")
     }
 }
 
@@ -2700,8 +2701,8 @@ pub(crate) mod tests {
         assert_eq!(parse_size_mib("1T").unwrap(), 1024 * 1024);
         assert!(parse_size_mib("eight").is_err());
         assert!(parse_size_mib("8Q").is_err());
-        assert_eq!(format_mib(8192), "8G");
-        assert_eq!(format_mib(1536), "1536M");
+        assert_eq!(format_mib(8192), "8 GB");
+        assert_eq!(format_mib(1536), "1536 MB");
     }
 
     /// A MAC is what QEMU's mac property takes, and nothing more: a ',' would add options to

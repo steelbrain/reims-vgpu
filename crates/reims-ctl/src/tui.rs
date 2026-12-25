@@ -3023,7 +3023,12 @@ impl App {
                 &create::cpus_help(),
             )
             .over(create::cpus_over()),
-            Field::text("memory", "Memory", &format_mib(c.memory_mib), "Such as 8G."),
+            Field::text(
+                "memory",
+                "Memory",
+                &format_mib(c.memory_mib),
+                "Such as 8 GB.",
+            ),
         ];
         // The displays', the resolution's, borderless's, the refresh rate's and the GPU's fields
         // are reims-vgpu's. An arm64 VM runs on nothing else, so it has them with no graphics to
@@ -4439,7 +4444,7 @@ fn place_fields() -> Vec<Field> {
             "Memory",
             &format_mib(create::default_memory_mib()),
             &format!(
-                "Such as 8G; this host has {}.",
+                "Such as 8 GB; this host has {}.",
                 format_mib(create::host_memory_mib() / 1024 * 1024)
             ),
         ),
