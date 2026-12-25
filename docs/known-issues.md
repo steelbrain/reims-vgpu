@@ -702,20 +702,6 @@ With an AMD GPU on Linux, a shader that asks which side of a shape it draws (`gl
 told "the front" for both sides of shapes drawn as points or lines, because of a fault in the GPU's
 driver, Mesa.
 
-## A LuxMark scene can stop with an error
-
-LuxMark renders 3D scenes with very large OpenCL programs. Builds from December 25 on run the
-scenes that older builds refused. We tried them in macOS 26.7.2:
-
-- **LuxMark 3.1:** all three scenes run on a Radeon 780M and on an RTX 2080, and pass LuxMark's own
-  check of the picture.
-- **LuxMark 4.0 alpha 0:** Wallpaper and Food run on both, and pass the same check. Hall Bench runs
-  and passes it on the 780M. We haven't tried it on the RTX 2080 since the change that lets it run,
-  so we can't say yet whether NVIDIA's driver can compile it in the 3 GB we let a compile take.
-
-Where a scene can't run, LuxMark says `OpenCL ERROR: clCreateKernel(-48)`. The VM and your other
-apps keep running.
-
 ## Ray tracing and Apple GPU features are off in a VM
 
 Programs in a VM can't use Metal's ray tracing, or the features Metal has only on Apple's own GPUs,
