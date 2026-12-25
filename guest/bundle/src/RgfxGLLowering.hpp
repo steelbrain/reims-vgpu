@@ -73,15 +73,19 @@
  *     the generator writes air.center before it;
  *   - a buffer input has the air.address_space `metal` writes, its parameter's pointer's, and,
  *     where it lacks them, the air.arg_type_size and air.arg_type_align_size of the pointer's
- *     pointee (an integer, half, float or double, or a vector or array of them; no size is added
- *     for any other). The generator writes no address space for a uniform buffer, and no pointee
- *     size for one with air.buffer_size, whose pointer it types <4 x float> addrspace(2)* and
- *     names "uchar" (measured: macOS 26.7.1, gl_cases' block case). The device's reflection reads
+ *     pointee (an integer, half, float, double or pointer, or a vector, array or struct of them; no
+ *     size is added for any other). The generator writes no address space for a uniform buffer, and
+ *     no pointee size for one with air.buffer_size, whose pointer it types <4 x float> addrspace(2)*
+ *     and names "uchar" (measured: macOS 26.7.1, gl_cases' block case). The device's reflection reads
  *     both: without them a pipeline had no reflection, and on the RTX 5080 host gl_cases'
  *     uniforms and block cases read black, as did its texture cases, whose fragments have such
  *     a buffer (job 3831; with them, they pass, job 3947). metal2vulkan refuses a size
  *     other than the pointee's allocation size: the type name's size made it refuse the block
- *     case's pipelines, and the renderer drew that case in software (job 3947).
+ *     case's pipelines, and the renderer drew that case in software (job 3947). The kernel that
+ *     writes a draw's transform feedback takes its command as a constant struct, whose pointer the
+ *     generator names "uchar" with no size either (measured: macOS 27.0.1); without one its
+ *     pipeline had no reflection, which tells the renderer the buffers to bind, and the captured
+ *     vertices stayed zeros in every guest.
  * The kernel of a tessellated draw is one Metal compiles in no kernel: its patch control point
  * input names a control point function the generator declares and Metal's own devices define from
  * the compute pipeline's stage input descriptor, and Metal refuses a pipeline of the kernel as it

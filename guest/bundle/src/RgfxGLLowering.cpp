@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <mutex>
 
 namespace {
@@ -456,12 +457,51 @@ std::vector<ParameterType> parameterTypes(const std::string &op)
 	return params;
 }
 
+// The member types of the struct type `t` starts with ("{ i32, <4 x float> }").
+std::vector<std::string> structMembers(const std::string &t)
+{
+	std::vector<std::string> members;
+	std::string member;
+	int depth = 0;
+	for (size_t i = 1; i < t.size(); i++) {
+		const char c = t[i];
+		if (c == '(' || c == '{' || c == '<' || c == '[')
+			depth++;
+		else if (c == ')' || c == '}' || c == '>' || c == ']')
+			depth--;
+		if (depth < 0 || (depth == 0 && c == ',')) {
+			members.push_back(member);
+			member.clear();
+			if (depth < 0)
+				break;
+			continue;
+		}
+		member += c;
+	}
+	return members;
+}
+
+// A module's named structs: each one's name ("%struct.S") and its definition ("{ i32, float }").
+using StructTypes = std::map<std::string, std::string>;
+
+StructTypes structTypes(const std::vector<std::string> &lines)
+{
+	StructTypes types;
+	for (const std::string &line : lines) {
+		const size_t is = line.empty() || line[0] != '%' ? std::string::npos : line.find(" = type ");
+		if (is != std::string::npos)
+			types[line.substr(0, is)] = line.substr(is + 8);
+	}
+	return types;
+}
+
 // The allocation size and alignment of LLVM type `t` in an AIR module's data layout, which
 // metal2vulkan checks a buffer's air.arg_type_size against and `metal` writes: an integer's bytes
 // rounded up to a power of two, half 2, float 4, double 8; a vector its elements' size rounded up
-// to a power of two, aligned to that; an array its count of its element's. False for any other
-// type (a struct, a pointer).
-bool llvmTypeSize(std::string t, uint64_t &size, uint64_t &align)
+// to a power of two, aligned to that; an array its count of its element's; a pointer 8, aligned to
+// that; a struct its members', each at its alignment (a packed one's at 1). `structs` holds the
+// module's named structs (structTypes). False for any other type, an opaque struct among them.
+bool llvmTypeSize(std::string t, const StructTypes &structs, uint64_t &size, uint64_t &align)
 {
 	while (!t.empty() && t.front() == ' ')
 		t.erase(0, 1);
@@ -484,6 +524,31 @@ bool llvmTypeSize(std::string t, uint64_t &size, uint64_t &align)
 		size = align = powerOfTwo((bits + 7) / 8);
 		return true;
 	}
+	if (!t.empty() && t.back() == '*') {
+		size = align = 8;
+		return true;
+	}
+	if (!t.empty() && t.front() == '%') {
+		const auto named = structs.find(t);
+		return named != structs.end() && llvmTypeSize(named->second, structs, size, align);
+	}
+	const bool packed = t.compare(0, 2, "<{") == 0 && t.back() == '>';
+	if (packed || (!t.empty() && t.front() == '{')) {
+		size = 0;
+		align = 1;
+		const std::vector<std::string> members = structMembers(packed ? t.substr(1) : t);
+		for (const std::string &member : members) {
+			uint64_t memberSize = 0, memberAlign = 0;
+			if (!llvmTypeSize(member, structs, memberSize, memberAlign))
+				return false;
+			if (packed)
+				memberAlign = 1;
+			size = (size + memberAlign - 1) / memberAlign * memberAlign + memberSize;
+			align = std::max(align, memberAlign);
+		}
+		size = (size + align - 1) / align * align;
+		return size != 0;
+	}
 	const bool vector = t.size() > 2 && t.front() == '<' && t.back() == '>';
 	const bool array = t.size() > 2 && t.front() == '[' && t.back() == ']';
 	if (!vector && !array)
@@ -497,7 +562,7 @@ bool llvmTypeSize(std::string t, uint64_t &size, uint64_t &align)
 	if (end != inner.c_str() + x || count == 0)
 		return false;
 	uint64_t elementSize = 0, elementAlign = 0;
-	if (!llvmTypeSize(inner.substr(x + 3), elementSize, elementAlign))
+	if (!llvmTypeSize(inner.substr(x + 3), structs, elementSize, elementAlign))
 		return false;
 	if (array) {
 		size = count * elementSize;
@@ -540,31 +605,10 @@ std::string metalTextTypeName(std::string t)
 // ("{ <4 x float>, <2 x float> } (i32, i8*)* @fn"): a struct's members, or the one result.
 std::vector<std::string> resultMembers(const std::string &op)
 {
-	std::vector<std::string> members;
-	if (op.empty() || op.front() != '{') {
-		const size_t open = op.find(" (");
-		if (open != std::string::npos)
-			members.push_back(op.substr(0, open));
-		return members;
-	}
-	std::string member;
-	int depth = 0;
-	for (size_t i = 1; i < op.size(); i++) {
-		const char c = op[i];
-		if (c == '(' || c == '{' || c == '<' || c == '[')
-			depth++;
-		else if (c == ')' || c == '}' || c == '>' || c == ']')
-			depth--;
-		if (depth < 0 || (depth == 0 && c == ',')) {
-			members.push_back(member);
-			member.clear();
-			if (depth < 0)
-				break;
-			continue;
-		}
-		member += c;
-	}
-	return members;
+	if (!op.empty() && op.front() == '{')
+		return structMembers(op);
+	const size_t open = op.find(" (");
+	return open != std::string::npos ? std::vector<std::string>{op.substr(0, open)} : std::vector<std::string>();
 }
 
 // Drops an input's attribute name, which the generator writes as a bare string after its
@@ -625,8 +669,10 @@ bool normalizeControlPointField(std::string &line, const std::string &type)
 
 // Makes one output or input node's text what the rules in RgfxGLLowering.hpp say; true where it
 // changed. `type` is the Metal name of the value's type from the entry point's signature, and
-// `param` an input's parameter in the entry point's function type (parameterTypes).
-bool normalizeNode(std::string &line, bool input, const std::string &type, const ParameterType &param = {})
+// `param` an input's parameter in the entry point's function type (parameterTypes), of the module
+// whose named structs are `structs`.
+bool normalizeNode(std::string &line, bool input, const std::string &type, const StructTypes &structs,
+                   const ParameterType &param = {})
 {
 	NodeText n;
 	if (!splitNode(line, n))
@@ -684,7 +730,7 @@ bool normalizeNode(std::string &line, bool input, const std::string &type, const
 		}
 		uint64_t size = 0, align = 0;
 		if (!hasSize && nameAt != n.ops.size() && param.space >= 0 &&
-		    llvmTypeSize(param.pointee, size, align)) {
+		    llvmTypeSize(param.pointee, structs, size, align)) {
 			n.ops.insert(n.ops.begin() + static_cast<std::ptrdiff_t>(nameAt),
 			             {"!\"air.arg_type_size\"", "i32 " + std::to_string(size),
 			              "!\"air.arg_type_align_size\"", "i32 " + std::to_string(align)});
@@ -936,6 +982,7 @@ bool RgfxGLNormalizeStageText(std::string &text, const RgfxGLSignature &signatur
 	if (entryList < lines.size() && splitNode(lines[entryList], named) && !named.ops.empty() &&
 	    refOp(named.ops[0], entry) && node(entry, e) && e.ops.size() >= 3 && refOp(e.ops[1], outputsAt) &&
 	    refOp(e.ops[2], inputsAt) && node(outputsAt, outputs) && node(inputsAt, inputs)) {
+		const StructTypes structs = structTypes(lines);
 		for (size_t i = 0; i < outputs.ops.size(); i++) {
 			unsigned n = 0;
 			NodeText out;
@@ -946,7 +993,7 @@ bool RgfxGLNormalizeStageText(std::string &text, const RgfxGLSignature &signatur
 			}
 			if (refOp(outputs.ops[i], n) && n < nodeLine.size() && nodeLine[n] < lines.size())
 				changed |= normalizeNode(lines[nodeLine[n]], false,
-				                         i < signature.outputs.size() ? signature.outputs[i] : std::string());
+				                         i < signature.outputs.size() ? signature.outputs[i] : std::string(), structs);
 		}
 		const std::vector<ParameterType> params = parameterTypes(e.ops[0]);
 		for (const std::string &op : inputs.ops) {
@@ -957,7 +1004,7 @@ bool RgfxGLNormalizeStageText(std::string &text, const RgfxGLSignature &signatur
 			changed |= normalizeNode(lines[nodeLine[n]], true,
 			                         param < signature.parameters.size() ? signature.parameters[param]
 			                                                             : std::string(),
-			                         param < params.size() ? params[param] : ParameterType());
+			                         structs, param < params.size() ? params[param] : ParameterType());
 			// A patch control point input's fields, one per member of its control point function's
 			// result, in order.
 			std::string kind;

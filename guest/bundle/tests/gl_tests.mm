@@ -945,7 +945,7 @@ const char kVertexNormalized[] = R"AIR(!air.vertex = !{!10}
 // A fragment stage's buffers in the shapes the generator writes them (measured: macOS 26.7.1, the
 // uniform buffers of gl_cases' shaders): no air.address_space; a uniform block of a known size
 // whose <4 x float> pointer is named "uchar", with no pointee size either. Beside them, a sized
-// i8 buffer, a float3 array and a struct pointee (no size is added for the struct), and a
+// i8 buffer, a float3 array and a pointee of an opaque struct (no size is added for it), and a
 // texture. Our own text.
 const char kBufferText[] = R"AIR(!air.fragment = !{!0}
 !0 = !{{ <4 x float> } (i8 addrspace(2)*, <4 x float> addrspace(2)*, %struct._texture_2d_t addrspace(1)*, i8 addrspace(1)*, [3 x <3 x float>] addrspace(2)*, %struct.S addrspace(1)*)* @__main, !1, !3}
@@ -985,6 +985,41 @@ void test_stage_metadata_normalized()
 		CHECK(RgfxGLNormalizeStageText(text, buffers));
 		CHECK(text == kBufferNormalized);
 		CHECK(!RgfxGLNormalizeStageText(text, buffers));
+	}
+	// The size and alignment of a struct pointee are its members', named or not, packed or not, a
+	// pointer, an array and another struct among them; an opaque or an empty one, and one that holds
+	// either, get none.
+	const struct {
+		const char *pointee;
+		int size, align;
+	} kStructs[] = {{"%struct.S", 56, 4},
+	                {"{ i8, i32 }", 8, 4},
+	                {"<{ i8, i32 }>", 5, 1},
+	                {"%struct.T", 48, 16},
+	                {"[2 x %struct.T]", 96, 16},
+	                {"%struct.P", 16, 8},
+	                {"%struct.O", 0, 0},
+	                {"%struct.E", 0, 0},
+	                {"{ i32, %struct.O }", 0, 0},
+	                {"%struct.none", 0, 0}};
+	for (const auto &c : kStructs) {
+		const std::string head = "%struct.S = type { i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32 }\n"
+		                         "%struct.T = type { <3 x float>, %struct.P }\n"
+		                         "%struct.P = type { float addrspace(1)*, [3 x half] }\n"
+		                         "%struct.O = type opaque\n"
+		                         "%struct.E = type {}\n"
+		                         "!air.kernel = !{!0}\n"
+		                         "!0 = !{void (" +
+		                         std::string(c.pointee) + " addrspace(2)*)* @__main, !1, !2}\n!1 = !{}\n!2 = !{!3}\n";
+		const std::string buffer = "!3 = !{i32 0, !\"air.buffer\", !\"air.location_index\", i32 20, i32 1, !\"air.read\", ";
+		const std::string name = "!\"air.arg_type_name\", !\"uchar\", !\"air.arg_name\", !\"tf_command\"}\n";
+		const std::string sized = "!\"air.arg_type_size\", i32 " + std::to_string(c.size) +
+		                          ", !\"air.arg_type_align_size\", i32 " + std::to_string(c.align) + ", ";
+		RgfxGLSignature command;
+		command.parameters = {""};
+		std::string text = head + buffer + name;
+		CHECK(RgfxGLNormalizeStageText(text, command));
+		CHECK(text == head + buffer + "!\"air.address_space\", i32 2, " + (c.size != 0 ? sized : "") + name);
 	}
 	RgfxGLSignature fragment;
 	fragment.outputs = {"float", "float4"};
@@ -2129,6 +2164,116 @@ RgfxAirEntry entryOf(const RgfxGLLowered &lowered)
 	return ok ? read.entries[0] : RgfxAirEntry();
 }
 
+// The kernel of a draw's transform feedback in the generator's shape (our own text): the thread
+// position, a stage input, the captured vertices' buffer, the index buffer the stage input steps by,
+// which its code reads nowhere, and the draw's command, a constant struct with no size stated.
+// Normalized, its pipeline's reflection lists the buffers this Mac's Metal lists, by which the
+// renderer binds them: with none, no vertex was captured.
+void test_feedback_kernel_reflected()
+{
+	std::string text = kStageInModuleHead;
+	text += "%struct.Command = type { i32, i32, i32 }\n\n"
+	        "define void @capture(<2 x i32> %thread, <4 x float> %color, float addrspace(1)* %out, "
+	        "i32 addrspace(1)* %index, %struct.Command addrspace(2)* %command) {\n"
+	        "entry:\n"
+	        "  %x = extractelement <2 x i32> %thread, i32 0\n"
+	        "  %f = getelementptr %struct.Command, %struct.Command addrspace(2)* %command, i64 0, i32 1\n"
+	        "  %first = load i32, i32 addrspace(2)* %f, align 4\n"
+	        "  %n = add i32 %x, %first\n"
+	        "  %i = zext i32 %n to i64\n"
+	        "  %colors = bitcast float addrspace(1)* %out to <4 x float> addrspace(1)*\n"
+	        "  %p = getelementptr <4 x float>, <4 x float> addrspace(1)* %colors, i64 %i\n"
+	        "  store <4 x float> %color, <4 x float> addrspace(1)* %p, align 4\n"
+	        "  ret void\n"
+	        "}\n\n"
+	        "!air.kernel = !{!0}\n"
+	        "!air.version = !{!8}\n"
+	        "!air.language_version = !{!9}\n"
+	        "!0 = !{void (<2 x i32>, <4 x float>, float addrspace(1)*, i32 addrspace(1)*, "
+	        "%struct.Command addrspace(2)*)* @capture, !1, !2}\n"
+	        "!1 = !{}\n"
+	        "!2 = !{!3, !4, !5, !6, !7}\n"
+	        "!3 = !{i32 0, !\"air.thread_position_in_grid\", !\"air.arg_type_name\", !\"uint2\", !\"air.arg_name\", "
+	        "!\"thread\"}\n"
+	        "!4 = !{i32 1, !\"air.stage_in\", !\"air.location_index\", i32 0, i32 1, !\"attrib_0\", "
+	        "!\"air.arg_type_name\", !\"float4\", !\"air.arg_name\", !\"attrib_0\"}\n"
+	        "!5 = !{i32 2, !\"air.buffer\", !\"air.location_index\", i32 0, i32 1, !\"air.read_write\", "
+	        "!\"air.arg_type_size\", i32 1, !\"air.arg_type_align_size\", i32 1, !\"air.arg_type_name\", !\"uchar\", "
+	        "!\"air.arg_name\", !\"captured\"}\n"
+	        "!6 = !{i32 3, !\"air.buffer\", !\"air.location_index\", i32 19, i32 1, !\"air.read\", "
+	        "!\"air.arg_type_size\", i32 4, !\"air.arg_type_align_size\", i32 4, !\"air.arg_type_name\", !\"uchar\", "
+	        "!\"air.arg_name\", !\"index\"}\n"
+	        "!7 = !{i32 4, !\"air.buffer\", !\"air.location_index\", i32 20, i32 1, !\"air.read\", "
+	        "!\"air.arg_type_name\", !\"uchar\", !\"air.arg_name\", !\"command\"}\n"
+	        "!8 = !{i32 2, i32 3, i32 0}\n"
+	        "!9 = !{!\"OpenGL GLSL\", i32 1, i32 0, i32 0}\n";
+	RgfxGLSignature signature;
+	signature.parameters = {"uint2", "float4", "", "", ""};
+	CHECK(RgfxGLNormalizeStageText(text, signature));
+	RgfxGLLowered lowered;
+	std::string why;
+	const bool made = RgfxGLMetallibOfText(text, RgfxMetallibStage::Kernel, lowered, why);
+	if (!made)
+		fprintf(stderr, "feedback kernel: %s\n", why.c_str());
+	CHECK(made);
+	if (!made)
+		return;
+
+	MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+	MTLStageInputOutputDescriptor *input = [MTLStageInputOutputDescriptor stageInputOutputDescriptor];
+	input.attributes[0].format = MTLAttributeFormatFloat4;
+	input.attributes[0].bufferIndex = 2;
+	input.layouts[2].stride = 24;
+	input.layouts[2].stepFunction = MTLStepFunctionThreadPositionInGridXIndexed;
+	input.indexType = MTLIndexTypeUInt32;
+	input.indexBufferIndex = 19;
+	descriptor.stageInputDescriptor = input;
+	// Each argument as "NAME:INDEX", "-" after one the kernel does not use.
+	auto listed = [](id reflection) {
+		std::string all;
+		for (MTLArgument *a in (NSArray *)[reflection valueForKey:@"arguments"])
+			all += std::string(a.name.UTF8String) + ":" + std::to_string(a.index) + (a.active ? " " : "- ");
+		return all;
+	};
+	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
+	NSError *error = nil;
+	id<MTLLibrary> library = [metal newLibraryWithData:dispatch_data_create(lowered.metallib.data(),
+	                                                                        lowered.metallib.size(), nullptr,
+	                                                                        DISPATCH_DATA_DESTRUCTOR_DEFAULT)
+	                                             error:&error];
+	descriptor.computeFunction = [library newFunctionWithName:@"capture"];
+	MTLComputePipelineReflection *theirs = nil;
+	id<MTLComputePipelineState> state =
+	    descriptor.computeFunction == nil
+	        ? nil
+	        : [metal newComputePipelineStateWithDescriptor:descriptor
+	                                               options:MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo
+	                                            reflection:&theirs
+	                                                 error:&error];
+	if (state == nil)
+		fprintf(stderr, "feedback kernel on Metal: %s\n", error.localizedDescription.UTF8String ?: "no pipeline");
+	CHECK(state != nil);
+
+	const uint8_t *bitcode = nullptr;
+	size_t size = 0;
+	RgfxAirEntries module;
+	CHECK(rgfxMetallibBitcode(lowered.metallib.data(), lowered.metallib.size(), lowered.entry, &bitcode, &size) &&
+	      rgfxReadAirEntries(bitcode, size, module) && module.entries.size() == 1);
+	if (module.entries.size() != 1)
+		return;
+	RgfxStageReflection stage;
+	NSString *reason = nil;
+	const bool reflected = RgfxStageReflectionOfEntry(module, module.entries[0], nullptr, 0, @"stageInBuffer",
+	                                                  RgfxStageInputBuffers(input), stage, &reason);
+	if (!reflected)
+		fprintf(stderr, "feedback kernel: no reflection: %s\n", reason.UTF8String ?: "");
+	CHECK(reflected);
+	const std::string ours = reflected ? listed(RgfxComputePipelineReflectionMake(stage, &reason)) : std::string();
+	if (ours != listed(theirs))
+		fprintf(stderr, "feedback kernel: ours lists \"%s\", Metal \"%s\"\n", ours.c_str(), listed(theirs).c_str());
+	CHECK(!ours.empty() && ours == listed(theirs));
+}
+
 // What `metal` draws at a pixel with a triangle over the whole target through `vertex` and
 // `fragment` (modules' texts), each vertex of attributes 1 and 2 of `formats` holding `words`;
 // empty, with the reason in `why`, where it makes no pipeline.
@@ -2366,6 +2511,7 @@ void rgfxGLTests()
 		test_reflection_answers_return_data();
 		test_stage_metadata_normalized();
 		test_stage_in_specialized();
+		test_feedback_kernel_reflected();
 		test_gl_functions_linked();
 		test_declarations_sorted();
 		test_stage_in_matches_metal();
