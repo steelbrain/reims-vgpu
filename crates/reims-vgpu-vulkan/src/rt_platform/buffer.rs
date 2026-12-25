@@ -939,12 +939,13 @@ pub struct KnownBlocks {
     homes: HostMappings,
 }
 
-/// Interim, until rt takes the mapping of a dma-buf it imports, which it answers no `contents`
-/// for: the host address of the first byte of each live dma-buf import of the device's
-/// ([`import_pages`], the module's docs, "Dma-bufs of the pages"). It is the mapping whose pages
-/// the dma-buf holds (the guest's RAM's, or a view's of it), so the CPU's writes through it and
-/// the GPU's through the import reach the same pages, and each side sees the other's. An import's
-/// entry goes as rt frees it, from its release, which holds this map alone: no handle of rt's.
+/// Interim, until rt takes the mapping of a dma-buf it imports, which it answers no `contents` for:
+/// the host addresses of the pages of each live dma-buf import of the device's, the first and how
+/// many bytes ([`import_pages`], the module's docs, "Dma-bufs of the pages"). It is the mapping
+/// whose pages the dma-buf holds (the guest's RAM's, or a view's of it), so the CPU's writes
+/// through it and the GPU's through the import reach the same pages, and each side sees the
+/// other's. An import's entry goes as rt frees it, from its release, which holds this map alone: no
+/// handle of rt's.
 #[derive(Default, Clone)]
 struct HostMappings(Arc<Mutex<BTreeMap<rt::BlockId, Mapped>>>);
 
@@ -953,6 +954,9 @@ struct HostMappings(Arc<Mutex<BTreeMap<rt::BlockId, Mapped>>>);
 struct Mapped {
     /// The host address of its first byte.
     first: u64,
+    /// How many bytes the host maps there: the pages'. A copy's block is longer, rounded up by
+    /// rt's `take_block`, and what the host maps past the pages is other memory.
+    len: u64,
     /// What takes it at its GPU address again in a later process, for a dma-buf import made for
     /// that (the module's docs, "An address taken again"); `None` for any other.
     again: Option<ImportCapture>,
@@ -962,6 +966,11 @@ impl HostMappings {
     /// The host address of the first byte of the dma-buf import `id`, where it is one.
     fn of(&self, id: rt::BlockId) -> Option<u64> {
         self.0.lock().get(&id).map(|mapped| mapped.first)
+    }
+
+    /// The host addresses the pages of `id` are mapped at, the first and how many, where it is one.
+    fn bytes(&self, id: rt::BlockId) -> Option<(u64, u64)> {
+        (self.0.lock().get(&id)).map(|mapped| (mapped.first, mapped.len))
     }
 
     /// What takes the dma-buf import `id` at its GPU address again, where it was made for that.
@@ -1004,7 +1013,8 @@ impl KnownBlocks {
     }
 
     /// The known block that holds the `length` bytes at GPU address `address`, and their offset
-    /// in it.
+    /// in it. The whole of a block is its own on the GPU, so its `len` bounds it here, as it does
+    /// not bound what the host maps at its address ([`Self::mapping`]).
     pub fn at(&self, address: u64, length: u64) -> Option<(rt::Block, u64)> {
         let known = self.known.lock();
         let (&start, block) = known.range(..=address).next_back()?;
@@ -1027,32 +1037,52 @@ impl KnownBlocks {
     }
 
     /// The known Shared block whose mapping holds the `length` bytes at `first`, and their offset
-    /// in it: rt's, or the host's of a dma-buf import ([`Self::contents_of`]).
+    /// in it: rt's, or the host's of a dma-buf import or of a copy's pages
+    /// ([`Self::contents_of`]). The bytes lie in what the host maps for the block
+    /// ([`Self::host_bytes`]): the memory after a copy's pages, which its block's length covers, is
+    /// another view's as a rule, and a buffer made over the copy's block for it would read the
+    /// copy's zeros and write where no one reads. Where an import and a copy both hold them, the
+    /// import, whose bytes are the memory's own.
     pub fn mapping(&self, first: HostPtr, length: u64) -> Option<(rt::Block, u64)> {
         let first = first.addr().to_u64();
         let known = self.known.lock();
-        known.values().find_map(|block| {
-            let start = self.contents_of(block)?;
-            let offset = first.checked_sub(start)?;
-            let inside = offset
-                .checked_add(length)
-                .is_some_and(|end| end <= block.len);
-            let shared = block.class == rt::MemoryClass::Shared;
-            (shared && inside).then(|| (block.clone(), offset))
-        })
+        let mut copy = None;
+        for block in (known.values()).filter(|block| block.class == rt::MemoryClass::Shared) {
+            let Some((start, len)) = self.host_bytes(block) else {
+                continue;
+            };
+            let offset = first.checked_sub(start);
+            let holds = |&offset: &u64| (offset.checked_add(length)).is_some_and(|end| end <= len);
+            let Some(offset) = offset.filter(holds) else {
+                continue;
+            };
+            if self.home_of(block.id).is_none() {
+                return Some((block.clone(), offset));
+            }
+            copy = copy.or_else(|| Some((block.clone(), offset)));
+        }
+        copy
+    }
+
+    /// The host addresses that show `block`'s bytes, the first and how many: a copy's pages, whose
+    /// block is longer, a dma-buf import's, or the whole of rt's mapping of any other; `None` for
+    /// a block with none ([`Self::contents_of`]).
+    fn host_bytes(&self, block: &rt::Block) -> Option<(u64, u64)> {
+        let home = super::copied::any().then(|| self.homes.bytes(block.id));
+        if let Some(home) = home.flatten() {
+            return Some(home);
+        }
+        match block.contents {
+            Some(at) => Some((at.as_ptr().addr().to_u64(), block.len)),
+            None => self.mapped.bytes(block.id),
+        }
     }
 
     /// The host address of `block`'s first byte: for a copy's block the pages it copies
     /// ([`Self::home_of`]), else rt's mapping of it, else the host's mapping of the pages a dma-buf
     /// import of the device's holds ([`HostMappings`]); `None` for a block with none.
     pub(super) fn contents_of(&self, block: &rt::Block) -> Option<u64> {
-        if let Some(home) = self.home_of(block.id) {
-            return Some(home);
-        }
-        match block.contents {
-            Some(at) => Some(at.as_ptr().addr().to_u64()),
-            None => self.mapped.of(block.id),
-        }
+        self.host_bytes(block).map(|(first, _)| first)
     }
 
     /// What takes the dma-buf import `id` at its GPU address again in a later process, where it
@@ -2389,7 +2419,8 @@ fn dma_buf(
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64().wrapping_sub(skip);
             let again = None;
-            mapped.0.lock().insert(block.id, Mapped { first, again });
+            let len = block.len;
+            mapped.0.lock().insert(block.id, Mapped { first, len, again });
             Ok((block, skip))
         }
         Err(refusal) => Err(DmaBufNo::Rt(refusal)),
@@ -2478,7 +2509,7 @@ fn dma_bufs(
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64();
             let again = None;
-            mapped.0.lock().insert(block.id, Mapped { first, again });
+            mapped.0.lock().insert(block.id, Mapped { first, len, again });
             crate::answer::count_measure(IMPORTS_DMA_BUFS);
             if first_time!() {
                 log::info!(
@@ -2538,7 +2569,7 @@ fn dma_bufs_bound(
     let _ = id.set(block.id);
     let first = at.as_ptr().addr().to_u64();
     let again = super::again::capture_of(&block);
-    mapped.0.lock().insert(block.id, Mapped { first, again });
+    mapped.0.lock().insert(block.id, Mapped { first, len, again });
     if several {
         crate::answer::count_measure(IMPORTS_DMA_BUFS);
         log::debug!(target: TARGET, "{sel}: {len} bytes imported as several dma-bufs");
@@ -2687,7 +2718,8 @@ fn copied(
         Ok(block) => {
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64();
-            (homes.0.lock()).insert(block.id, Mapped { first, again: None });
+            let again = None;
+            (homes.0.lock()).insert(block.id, Mapped { first, len, again });
             super::diag::copy_made(block.id);
             counted!(
                 info, IMPORTS_COPIED, target: TARGET,
@@ -7233,6 +7265,111 @@ mod tests {
             );
             drop(pinned);
             drop(device.known_blocks().forget(block.id));
+        }
+    }
+
+    /// On the GPU the test holds: a buffer over the page after a known copy's lies in its own
+    /// memory, not in the copy's block, whose length rt rounds up past the copied page. Shared or
+    /// Managed, the GPU reads the page's bytes, and what it writes there is in the page once a
+    /// Managed one is synchronized. An OpenCL kernel in a guest read zeros from inputs whose views
+    /// lay after one of a window's read-only pages.
+    #[test]
+    fn a_buffer_after_a_copy_s_pages_lies_in_its_own_memory_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align((3 * page).to_usize(), page.to_usize());
+        let layout = layout.expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, never freed.
+        unsafe { memory.write_bytes(0x11, (3 * page).to_usize()) };
+        let copied = HostPtr::from_ptr(memory);
+        let known = import_known(
+            &device,
+            "a test's view",
+            copied,
+            page,
+            PagesAccess::ReadOnly,
+            || {},
+        );
+        let (block, ..) = known.expect("a copy known to the device");
+        assert!(super::super::copied::of(block.id).is_some(), "a copy");
+        assert!(block.len >= 2 * page, "its block reaches past its page");
+
+        let of = |length| device.new_buffer_of_length(length, 0);
+        let of = |length| of(length).expect("a buffer");
+        for (index, storage) in (1u64..).zip([MANAGED, 0]) {
+            let first = copied.wrapping_add(index * page);
+            // SAFETY: the test's pages, which no command buffer in flight uses.
+            unsafe { first.as_ptr::<u8>().write_bytes(0x33, page.to_usize()) };
+            // SAFETY: the memory is never freed.
+            let bytes = unsafe { HostRange::new(first, page) };
+            let made = device.new_buffer_over_host_memory(bytes, storage << 4, None);
+            let buffer = made.expect("a buffer over the page");
+            let (out, source) = (of(64), of(64));
+            // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
+            unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
+            let copy = |(from, to, destination_offset)| BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(from),
+                source_offset: 0,
+                destination_buffer: Some(to),
+                destination_offset,
+                size: 64,
+            };
+            let mut cmds: Vec<_> = [(&buffer, &out, 0), (&source, &buffer, 128)]
+                .map(copy)
+                .into();
+            if storage == MANAGED {
+                cmds.push(BlitCmd::SynchronizeResource {
+                    resource: Some(crate::core::platform::blit::ResourceRef::Buffer(&buffer)),
+                });
+            }
+            blit_and_wait(&queue, cmds);
+            assert_eq!(read(out.contents(), 64), [0x33; 64], "storage {storage}");
+            let written = read(first.wrapping_add(128), 64);
+            assert_eq!(written, [0x77; 64], "storage {storage}");
+            assert_ne!(buffer.rt().block(), block.id, "storage {storage}");
+        }
+        drop(device.known_blocks().forget(block.id));
+    }
+
+    /// Of a copy and an import of the same page known to the device, whichever was made first, the
+    /// import is the block a buffer over the page lies in: its bytes are the page's own, where the
+    /// copy's are those of its make or its last sync.
+    #[test]
+    fn an_import_of_a_page_comes_before_a_copy_of_it() {
+        use crate::core::num::ToUsize as _;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let page = device.facts().page_size;
+        let access = [PagesAccess::ReadOnly, PagesAccess::Writable];
+        for order in [access, [access[1], access[0]]] {
+            let layout = Layout::from_size_align(page.to_usize(), page.to_usize());
+            // SAFETY: the layout's size is not 0.
+            let memory = unsafe { std::alloc::alloc_zeroed(layout.expect("a layout")) };
+            assert!(!memory.is_null());
+            let first = HostPtr::from_ptr(memory);
+            let blocks = order.map(|access| {
+                let known = import_known(&device, "a test's view", first, page, access, || {});
+                known.expect("a block known to the device").0
+            });
+            let is_copy = |block: &rt::Block| super::super::copied::of(block.id).is_some();
+            let copies = blocks.each_ref().map(is_copy);
+            let (found, offset) = (device.known_blocks().mapping(first, page)).expect("a block");
+            assert_eq!(offset, 0);
+            // A GPU that takes no pointer to the page and no dma-buf of it copies it both times.
+            if copies != [true; 2] {
+                assert!(!is_copy(&found), "{copies:?}");
+            }
+            for block in blocks {
+                drop(device.known_blocks().forget(block.id));
+            }
         }
     }
 
