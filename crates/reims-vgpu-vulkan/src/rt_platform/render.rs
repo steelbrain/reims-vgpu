@@ -136,12 +136,13 @@
 //!   strips restart at the all-ones index under each. The descriptor's `openGLModeEnabled` is the
 //!   pass's: its draws keep z from -w to w, at the depths the viewport gives them, where the device
 //!   can (`Device::supports_open_gl_depth_mode`), but for a viewport whose depth at -w would lie
-//!   outside 0 to 1, where rt clips a draw whose depth shows at 0 as any other: such a one is
-//!   a renderer's that maps z itself. The guest's renderer is given those settings only where rt draws all four on the
-//!   host's device (`Flags`' `supports_gl_raster_modes`), once a process. So a process goes on
-//!   sending them on a device that lacks one only where its VM was resumed there: rt then refuses
-//!   the last vertex, or an index that is not the all-ones one, counted, the first with its line on
-//!   stderr, and draws as before the call, it fills the triangles of points, and it clips at 0.
+//!   outside 0 to 1, where rt clips a draw whose depth shows at 0 as any other: such a one is a
+//!   renderer's that maps z itself. The guest's renderer is given those settings only where rt
+//!   draws all four on the host's device (`Flags`' `supports_gl_raster_modes`), once a process. So
+//!   a process goes on sending them on a device that lacks one only where its VM was resumed there:
+//!   rt then refuses the last vertex, or an index that is not the all-ones one, counted, the first
+//!   with its line on stderr, and draws as before the call, it fills the triangles of points, and
+//!   it clips at 0.
 //! - **Metal's refusals**, each encoding nothing, counted (`rt-refused-metal`): a draw with no
 //!   pipeline state set, or with nil set since; a value no Metal enumeration has (a primitive,
 //!   index or fill type, a cull mode, a winding, a depth clip mode, a store action, a visibility
