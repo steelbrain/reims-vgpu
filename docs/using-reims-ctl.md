@@ -98,6 +98,12 @@ gives the VM the first one that is free, or `--webcam` with a number of the list
 VM runs, the webcam and its microphone are the guest's alone. `reims-ctl webcams --help` says the
 rest, and what has been tried.
 
+If you installed the services that share your computer's Bluetooth and Wi-Fi card with VMs, and they
+are from an earlier version than `reims-ctl`, the terminal interface asks as it opens whether to
+update them. Enter does it there, and `sudo` may ask for your password. After "Not now" it doesn't
+ask again until the next version of the services, and `B` opens the question whenever you like.
+`reims-ctl update` updates them too.
+
 ### Suspend a VM
 
 `reims-ctl suspend` writes a running x86-64 VM's memory to its directory, readable by you alone, and

@@ -3622,10 +3622,8 @@ fn cut_in_status(vm: &str, e: &str) -> bool {
     e.contains('\n') || vm.chars().count() + e.chars().count() > 150
 }
 
-/// The main screen's key hints: the everyday keys, the VM's menu, and the help, which lists
-/// the rest.
-///
-/// Where `old_services`, B is among them.
+/// The main screen's key hints: the everyday keys, the VM's menu, B where the host's sharing
+/// services are older ones (`old_services`), and the help, which lists the rest.
 fn key_hints(old_services: bool) -> Line<'static> {
     let mut keys = vec![
         ("n", "new"),
