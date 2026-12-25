@@ -2154,7 +2154,6 @@ mod tests {
     use crate::core::platform::event::SharedEvent as _;
     use crate::core::platform::resource::Buffer as _;
     use crate::core::platform::types::NsRange;
-    use crate::rt_platform::device::STANDBY_THREADS;
     use crate::rt_platform::{RtBuffer, RtQueue};
 
     /// rt's errors are Metal's, in Metal's command buffer domain, as Metal answers its GPU's
@@ -3209,6 +3208,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rt_s_completion_threads_run_handlers_with_the_wake_slice_on_vulkan() {
+        use crate::rt_platform::device::STANDBY_THREADS;
+
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
