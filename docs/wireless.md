@@ -161,6 +161,7 @@ release with a macOS 26.7.2 VM:
 | macOS | receives files | sends files |
 |---|---|---|
 | 26.7.2 | yes | yes |
+| 26.6.2 | we don't know yet: our test stopped before the file was sent | yes |
 | 15.8.2, 15.8.5 | yes | yes |
 | 14.8.9, 14.8.10 | yes | no: the other VM appeared in the share sheet only right after it had sent a file, and sending to it failed |
 | 13.7.8, 12.7.6 | yes | no: the other VM didn't appear in the share sheet |

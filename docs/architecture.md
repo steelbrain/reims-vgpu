@@ -621,13 +621,14 @@ messages an adapter's firmware causes.
   builds `src/RwlnBuild.hpp` lists. A build is listed once a guest has run on it: macOS 26.6.1,
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a
   wake; macOS 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11 through the same, and 15.7.9 through a
-  login, a join, and Wi-Fi off and on; and 15.8.5 through a login, a join, a person's disconnect and
-  an AirDrop transfer each way, and 14.8.10, whose kernel is 14.8.9's, through the same but for
-  AirDrop, by which it only received, all of these on made-up networks and with no real radio; and
+  login, a join, and Wi-Fi off and on; and 26.6.2 through the same as 26.7.2 but for the wake, and
+  a file sent by AirDrop; and 15.8.5 through a login, a join, a person's disconnect and an AirDrop
+  transfer each way, and 14.8.10, whose kernel is 14.8.9's, through the same but for AirDrop, by
+  which it only received, all of these on made-up networks and with no real radio; and
   arm64 macOS 26.6.2 through a login, joins, Wi-Fi off and on, and a restart, and 14.6.1 through a
   login, joins, and Wi-Fi off and on, on made-up networks too. One that lies between two of those is
   listed without a run where its Wi-Fi is the same as theirs in all that the kext uses: macOS 15.8,
-  15.8.1, 15.8.3, 15.8.4, 26.7.3 and 26.7.4. On another one, Graft refuses it by
+  15.8.1, 15.8.3, 15.8.4, 26.7, 26.7.1, 26.7.3 and 26.7.4. On another one, Graft refuses it by
   name where a class has another size or slot count, or its unanswered requests are in another order
   than in Apple's own Wi-Fi driver, whose classes `src/graft.json` names as siblings. Where all of
   that is the same the kext refuses by itself, as neither can tell that a request's data is laid out
