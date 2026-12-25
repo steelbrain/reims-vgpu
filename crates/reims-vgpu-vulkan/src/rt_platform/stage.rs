@@ -8,7 +8,9 @@
 //! - **The talk** is rt's `Device::fill_stage` over the helper's stdin and stdout, which keeps the
 //!   compile's cache data in the cache directory for the pipeline's later makes, and answers the
 //!   helper's own times (`StageSpans`): its device's creation and its compile, logged with the
-//!   talk's wall time and the module's weight (`StageRequest::weight`).
+//!   talk's wall time and the module's weight (`StageRequest::weight`). For a guess no call had
+//!   joined as its helper started it is `Device::fill_guessed_stage`, whose data the directory lets
+//!   go of before what a make has used.
 //! - **The kept answer fills the stage** as the talk returns it ([`filled`]), with the helper still
 //!   running: what waited for the fill, a held create among it, goes on then. The helper's end can
 //!   come seconds later, as its driver closes and its process exits (**measured**, 6.0 to 6.6 s on
@@ -50,6 +52,9 @@
 //!   breach, is rt's refusal at once (`Gap::StageSize`, counted under `rt-refused-gap`), with no
 //!   helper asked: a create fails, and a dispatch encodes nothing and fails its command buffer
 //!   with `Internal` (1), as the first did (`super::compute`).
+//! - **A guess's helper** (`core::platform::stage`, "A guess's fill") records no breach of its
+//!   own where no call has joined it: its fill then fails, and the call's own fill, once there is
+//!   one, records what it meets. The breach rt kept of a compile the driver failed stands.
 //! - A cancel of the fill kills the helper.
 //!
 //! Where there is no helper to run, no fill starts, and the stage's fill ends
@@ -90,7 +95,9 @@ use ash::vk;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::os::Clock;
-use crate::core::platform::stage::{Cancel, FillDone, FillEnd, Site, StageFills, Start};
+use crate::core::platform::stage::{
+    Ask, Asked, Cancel, FillDone, FillEnd, Site, StageFills, Start,
+};
 use crate::core::sync::Mutex;
 use crate::os::OsClock;
 use crate::os::compile_helper::{
@@ -134,7 +141,7 @@ pub(crate) fn skipped(sel: &'static str, end: FillEnd) -> bool {
     let (code, said, how) = match end {
         FillEnd::Failed => (SKIPPED_FAILED, &SAID_FAILED, "failed"),
         FillEnd::Breached => (SKIPPED_BREACHED, &SAID_BREACHED, "breached"),
-        FillEnd::Filled | FillEnd::Cancelled => return false,
+        FillEnd::Filled | FillEnd::Guessed | FillEnd::Cancelled => return false,
     };
     crate::answer::count_kind(code);
     if !said.swap(true, Ordering::Relaxed) {
@@ -178,16 +185,22 @@ fn timed_fills<K: Eq + std::hash::Hash + Clone + Send + 'static>(start: Start<K>
 }
 
 /// The fills of `device`, whose physical device's `deviceUUID` is `uuid`: each runs the helper
-/// ([`helper_run`]), hands its pipes to rt's `fill_stage`, and records the breach of a helper
-/// killed at the ceiling or its time cap, or dead before its reply (the module's docs).
+/// ([`helper_run`]), hands its pipes to rt's `fill_stage`, or to `fill_guessed_stage` for a guess,
+/// and records the breach of a helper killed at the ceiling or its time cap, or dead before its
+/// reply (the module's docs).
 pub(crate) fn fills(device: rt::Device, uuid: [u8; 16]) -> StageFills<StageKey> {
     let talks = device.clone();
     timed_fills(stage_start(
         move || helper_run(uuid),
-        move |request: &StageKey, to_helper, from_helper| {
+        move |request: &StageKey, asked, to_helper, from_helper| {
             let clock = OsClock::new();
             let began = clock.now_mono();
-            let filled = talks.fill_stage(request, to_helper, from_helper);
+            let filled = match asked {
+                Asked::Now => talks.fill_stage(request, to_helper, from_helper),
+                Asked::Guessed | Asked::Gone => {
+                    talks.fill_guessed_stage(request, to_helper, from_helper)
+                }
+            };
             if let Ok(spans) = &filled {
                 let took = clock.now_mono().saturating_duration_since(began);
                 log::info!(
@@ -228,6 +241,7 @@ fn helper_run(uuid: [u8; 16]) -> Result<HelperRun, String> {
         limits: Limits::of_host(),
         seats: Seats::of_host(dir.join(LOCK)),
         label: String::new(),
+        ask: Ask::of_a_call(),
     })
 }
 
@@ -341,15 +355,23 @@ fn serve_helper(arg: Option<&OsStr>) -> Result<(), String> {
 /// and a breach it names is recorded with `record`.
 fn stage_start<K, S>(
     run: impl Fn() -> Result<HelperRun, String> + Send + Sync + 'static,
-    talk: impl Fn(&K, ChildStdin, ChildStdout) -> Result<S, rt::StageFill> + Send + Sync + 'static,
+    talk: impl Fn(&K, Asked, ChildStdin, ChildStdout) -> Result<S, rt::StageFill>
+    + Send
+    + Sync
+    + 'static,
     record: impl Fn(&K, rt::StageBreach) + Send + Sync + 'static,
 ) -> Start<K>
 where
     K: Clone + fmt::Debug + Send + 'static,
     S: Send + 'static,
 {
-    helper_start(run, talk, filled, move |key: &K, end, said| {
-        let (fill, breach) = fill_end(end, said.as_ref());
+    helper_start(run, talk, filled, move |key: &K, end, said, asked| {
+        let (fill, breach) = match fill_end(end, said.as_ref()) {
+            // What a guess's helper met is recorded only where a call asked for the stage: the
+            // guess ends with nothing kept, and a call's own fill then says it of the stage.
+            (_, Some(_)) if asked != Asked::Now => (FillEnd::Failed, None),
+            ended => ended,
+        };
         if let Some(breach) = breach {
             record(key, breach);
         }
@@ -361,8 +383,14 @@ where
                 Some(Err(refused)) => format!("; its fill: {refused}"),
                 Some(Ok(_)) | None => String::new(),
             };
-            log::warn!(
+            // Ended for another's sake, not for its stage's.
+            let level = match end {
+                HelperEnd::GaveWay { .. } | HelperEnd::Cancelled => log::Level::Info,
+                _ => log::Level::Warn,
+            };
+            log::log!(
                 target: super::TARGET,
+                level,
                 "stage {key:?}: its helper's fill ended {fill:?}, the helper {end:?}{said}"
             );
         }
@@ -413,6 +441,7 @@ fn fill_end<S>(
         (
             _,
             HelperEnd::OverRoom { .. }
+            | HelperEnd::GaveWay { .. }
             | HelperEnd::Ended(_)
             | HelperEnd::NotStarted(_)
             | HelperEnd::Unwatched(_),
@@ -431,14 +460,15 @@ fn of_the_host(result: ash::vk::Result) -> bool {
 }
 
 /// A start of fills ([`Start`]) that runs each in a helper process: what `run` names, or no fill
-/// where it fails, as it says. The helper's talk is `talk`. The fill ends as the talk returns where
-/// `answered` makes an end of its result, and otherwise with what `on_end` makes of the helper's
-/// end and that result, which runs at each helper's end.
+/// where it fails, as it says. The helper's talk is `talk`, told what asks for the fill as it
+/// starts. The fill ends as the talk returns where `answered` makes an end of its result, and
+/// otherwise with what `on_end` makes of the helper's end, that result and what asks for the fill
+/// then, which runs at each helper's end.
 fn helper_start<K, T>(
     run: impl Fn() -> Result<HelperRun, String> + Send + Sync + 'static,
-    talk: impl Fn(&K, ChildStdin, ChildStdout) -> T + Send + Sync + 'static,
+    talk: impl Fn(&K, Asked, ChildStdin, ChildStdout) -> T + Send + Sync + 'static,
     answered: impl Fn(&T) -> Option<FillEnd> + Send + Sync + 'static,
-    on_end: impl Fn(&K, &HelperEnd, Option<T>) -> FillEnd + Send + Sync + 'static,
+    on_end: impl Fn(&K, &HelperEnd, Option<T>, Asked) -> FillEnd + Send + Sync + 'static,
 ) -> Start<K>
 where
     K: Clone + fmt::Debug + Send + 'static,
@@ -464,6 +494,8 @@ where
             "stage {key:?}: its helper's fill starts for {site}"
         );
         run.label = format!("stage {key:?}");
+        run.ask = done.ask();
+        let (ask, starts) = (done.ask(), done.ask());
         let (talk, answered) = (Arc::clone(&talk), Arc::clone(&answered));
         let on_end = Arc::clone(&on_end);
         let (talks, ends) = (key.clone(), key.clone());
@@ -472,7 +504,7 @@ where
         let at_answer = Arc::clone(&done);
         let started = Helper::start(
             run,
-            move |to_helper, from_helper| talk(&talks, to_helper, from_helper),
+            move |to_helper, from_helper| talk(&talks, starts.now(), to_helper, from_helper),
             move |said| {
                 if let Some(end) = answered(said)
                     && let Some(done) = { at_answer.lock().take() }
@@ -484,7 +516,7 @@ where
                 if seen.reads > 0 {
                     footprints_line(&ends, end, seen);
                 }
-                let end = on_end(&ends, end, said);
+                let end = on_end(&ends, end, said, ask.now());
                 if let Some(done) = { done.lock().take() } {
                     done.end(end);
                 }
@@ -566,6 +598,17 @@ mod tests {
     /// How long a test waits for a helper's end.
     const WAIT: Duration = Duration::from_secs(30);
 
+    /// What a `share` stand-in's reply holds.
+    const SERVED: &[u8] = b"the stage's compile";
+
+    /// The variable that names the folder a `share` stand-in is told in.
+    const TOLD: &str = "RVG_STAGE_TOLD";
+
+    /// The file whose being tells a `share` stand-in to go on past `what`.
+    fn told(what: &str) -> PathBuf {
+        PathBuf::from(std::env::var_os(TOLD).unwrap()).join(what)
+    }
+
     /// Where this process is a stand-in, does what [`STAND_IN`] names, and never returns; otherwise
     /// returns at once. A stand-in arms its end with its parent first, as the helper's main does.
     /// - `echo`: writes back what its stdin carries, then exits with 0.
@@ -607,6 +650,21 @@ mod tests {
             std::process::abort();
         } else if mode == "unserved" {
             std::process::exit(i32::from(SERVED_NONE));
+        } else if mode == "share" {
+            // Holds 144 MiB once the test says so, and ends its reply once it says that.
+            let until = |what: &str| {
+                while !told(what).exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            until("hold");
+            let mut held = vec![0_u8; 144 << 20];
+            for page in held.chunks_mut(4096) {
+                page[0] = 1;
+            }
+            until("end");
+            io::stdout().write_all(SERVED).unwrap();
+            drop(held);
         } else if mode == "grow" {
             let mut held = Vec::new();
             for _ in 0..64 {
@@ -645,6 +703,7 @@ mod tests {
             },
             seats: seats_of(test),
             label: format!("test {test}"),
+            ask: Ask::of_a_call(),
         }
     }
 
@@ -670,7 +729,12 @@ mod tests {
 
     /// A talk that says nothing, reads the helper's stdout to its end, and answers that the helper
     /// ended before its reply.
-    fn no_reply(_: &u32, stdin: ChildStdin, mut stdout: ChildStdout) -> Result<(), rt::StageFill> {
+    fn no_reply(
+        _: &u32,
+        _: Asked,
+        stdin: ChildStdin,
+        mut stdout: ChildStdout,
+    ) -> Result<(), rt::StageFill> {
         drop(stdin);
         io::copy(&mut stdout, &mut io::sink()).unwrap_or(0);
         Err(rt::StageFill::Ended)
@@ -704,7 +768,7 @@ mod tests {
     }
 
     /// A talk that writes the stage's key, then reads what the helper writes to its end.
-    fn echo(key: &u32, mut stdin: ChildStdin, mut stdout: ChildStdout) -> Vec<u8> {
+    fn echo(key: &u32, _: Asked, mut stdin: ChildStdin, mut stdout: ChildStdout) -> Vec<u8> {
         stdin.write_all(format!("stage {key}").as_bytes()).unwrap();
         drop(stdin);
         let mut said = Vec::new();
@@ -718,9 +782,9 @@ mod tests {
         let (ends, ended) = mpsc::channel();
         let fills = timed_fills(helper_start(
             || Err("no helper here".to_owned()),
-            |_: &u32, _, _| panic!("a talk with no helper"),
+            |_: &u32, _, _, _| panic!("a talk with no helper"),
             |_| None,
-            move |_, end: &HelperEnd, _: Option<()>| {
+            move |_, end: &HelperEnd, _: Option<()>, _| {
                 ends.send(end.clone()).unwrap();
                 FillEnd::Breached
             },
@@ -742,9 +806,9 @@ mod tests {
                 run.program = PathBuf::from("/nonexistent/rvg-stage-helper");
                 Ok(run)
             },
-            |_: &u32, _, _| panic!("a talk with no process"),
+            |_: &u32, _, _, _| panic!("a talk with no process"),
             |_| None,
-            move |key, end, said: Option<()>| {
+            move |key, end, said: Option<()>, _| {
                 ends.send((*key, end.clone(), said)).unwrap();
                 FillEnd::Failed
             },
@@ -769,7 +833,7 @@ mod tests {
             move || Ok(run_of(test, "echo")),
             echo,
             |_| None,
-            move |key, end, said| {
+            move |key, end, said, _| {
                 ends.send((*key, end.clone(), said)).unwrap();
                 FillEnd::Filled
             },
@@ -909,9 +973,9 @@ mod tests {
         // The stand-in passes a cap of nothing at its first read.
         let fills = timed_fills(stage_start(
             move || Ok(grow_run(test, 1 << 30, 0)),
-            move |key: &u32, stdin, stdout| {
+            move |key: &u32, asked, stdin, stdout| {
                 talks.send(*key).unwrap();
-                no_reply(key, stdin, stdout)
+                no_reply(key, asked, stdin, stdout)
             },
             move |key, breach| records.send((*key, breach)).unwrap(),
         ));
@@ -943,6 +1007,96 @@ mod tests {
         seats_of(test).remove_files();
     }
 
+    /// What a guess's helper met is recorded only where a call joined the guess: with none, the
+    /// fill ends with nothing kept, and the call's own then breaches the stage.
+    #[test]
+    fn a_guess_s_breach_is_recorded_only_for_a_call() {
+        let test = "a_guess_s_breach_is_recorded_only_for_a_call";
+        stand_in();
+        let (records, recorded) = mpsc::channel();
+        let (starts, started) = mpsc::channel();
+        let fills = timed_fills(stage_start(
+            move || {
+                starts.send(()).unwrap();
+                Ok(grow_run(test, 768 << 20, 1 << 40))
+            },
+            no_reply,
+            move |key, breach| records.send((*key, breach)).unwrap(),
+        ));
+        assert!(fills.guess(7, Box::new(|| false)));
+        // Its end is not kept, so a guess starts again only once the first has ended.
+        let clock = OsClock::new();
+        let start = clock.now_mono();
+        while !fills.guess(7, Box::new(|| false)) {
+            let waited = clock.now_mono().saturating_duration_since(start);
+            assert!(waited < WAIT, "the guess ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(recorded.try_recv().is_err());
+        assert_eq!(fills.fill(7, Site::Make).wait(), FillEnd::Breached);
+        let memory = (7, rt::StageBreach::Memory);
+        assert_eq!(recorded.recv_timeout(WAIT).unwrap(), memory);
+        assert_eq!(started.try_iter().count(), 2);
+        seats_of(test).remove_files();
+    }
+
+    /// Three guesses calls joined, whose helpers come to hold more together than one helper may:
+    /// the one started last is killed, and its fill starts again for its call, on a seat, beside
+    /// the two others, which the room then holds and which end no more. Every call's stage is
+    /// filled, and no breach is recorded.
+    #[test]
+    fn joined_guesses_hold_no_more_than_one_helper_until_they_are_admitted() {
+        let test = "joined_guesses_hold_no_more_than_one_helper_until_they_are_admitted";
+        stand_in();
+        let pid = std::process::id();
+        let folder = std::env::temp_dir().join(format!("rvg-stage-{pid}-told"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (records, recorded) = mpsc::channel();
+        let (talks, talked) = mpsc::channel();
+        let tells = folder.clone();
+        let fills = timed_fills(stage_start(
+            move || {
+                let mut run = run_of(test, "share");
+                // Two of the stand-ins fit in it, and three do not.
+                run.limits.memory = 384 << 20;
+                run.seats.count = 12;
+                run.seats.room = Arc::new(|| Some(1 << 40));
+                run.envs.push((OsString::from(TOLD), tells.clone().into()));
+                Ok(run)
+            },
+            move |key: &u32, asked, stdin, mut stdout| {
+                talks.send((*key, asked)).unwrap();
+                drop(stdin);
+                let mut said = Vec::new();
+                let _ = stdout.read_to_end(&mut said);
+                let served = said.windows(SERVED.len()).any(|at| at == SERVED);
+                served.then_some(()).ok_or(rt::StageFill::Ended)
+            },
+            move |key, breach| records.send((*key, breach)).unwrap(),
+        ));
+        for key in [1, 2, 3] {
+            assert!(fills.guess(key, Box::new(|| false)));
+            assert_eq!(talked.recv_timeout(WAIT).unwrap(), (key, Asked::Guessed));
+        }
+        let joined = [1, 2, 3].map(|key| fills.fill(key, Site::Make));
+        std::fs::write(folder.join("hold"), []).unwrap();
+        assert_eq!(talked.recv_timeout(WAIT).unwrap(), (3, Asked::Now));
+        // All three grow past what one may hold again meanwhile.
+        assert!(talked.recv_timeout(Duration::from_secs(2)).is_err());
+        assert!(joined.iter().all(|fill| fill.end().is_none()));
+        std::fs::write(folder.join("end"), []).unwrap();
+        assert_eq!(
+            joined.map(|fill| fill.wait()),
+            [FillEnd::Guessed, FillEnd::Guessed, FillEnd::Filled]
+        );
+        assert!(talked.try_recv().is_err());
+        assert!(recorded.try_recv().is_err());
+        std::fs::remove_dir_all(&folder).unwrap();
+        let mut seats = seats_of(test);
+        seats.count = 12;
+        seats.remove_files();
+    }
+
     /// A helper that aborts before its reply, as one whose driver faults in its compile does,
     /// breaches its stage: the fill ends breached, `StageBreach::Ended` is recorded, and the end is
     /// kept: no helper is asked again.
@@ -954,9 +1108,9 @@ mod tests {
         let (talks, talked) = mpsc::channel();
         let fills = timed_fills(stage_start(
             move || Ok(run_of(test, "abort")),
-            move |key: &u32, stdin, stdout| {
+            move |key: &u32, asked, stdin, stdout| {
                 talks.send(*key).unwrap();
-                no_reply(key, stdin, stdout)
+                no_reply(key, asked, stdin, stdout)
             },
             move |key, breach| records.send((*key, breach)).unwrap(),
         ));
@@ -1002,8 +1156,8 @@ mod tests {
         let (talks, talked) = mpsc::channel();
         let fills = timed_fills(stage_start(
             move || Ok(run_of(test, "echo")),
-            move |key: &u32, stdin, stdout| {
-                talks.send(echo(key, stdin, stdout)).unwrap();
+            move |key: &u32, asked, stdin, stdout| {
+                talks.send(echo(key, asked, stdin, stdout)).unwrap();
                 Err::<(), _>(rt::StageFill::Version)
             },
             move |key, breach| records.send((*key, breach)).unwrap(),
@@ -1082,12 +1236,12 @@ mod tests {
         let (ends, ended) = mpsc::channel();
         let fills = timed_fills(helper_start(
             move || Ok(run_of(test, "sleep")),
-            |_: &u32, stdin, mut stdout| {
+            |_: &u32, _, stdin, mut stdout| {
                 drop(stdin);
                 io::copy(&mut stdout, &mut io::sink()).unwrap_or(0)
             },
             |_| None,
-            move |_, end, _| {
+            move |_, end, _, _| {
                 ends.send(end.clone()).unwrap();
                 FillEnd::Breached
             },
@@ -1112,7 +1266,7 @@ mod tests {
         let mode = format!("linger:{}", go_on.display());
         let (ends, ended) = mpsc::channel();
         // The answer is the line of the stage's key, after the harness's own lines.
-        let answer = |key: &u32, mut stdin: ChildStdin, stdout: ChildStdout| {
+        let answer = |key: &u32, _, mut stdin: ChildStdin, stdout: ChildStdout| {
             let request = format!("stage {key}");
             stdin.write_all(request.as_bytes()).unwrap();
             drop(stdin);
@@ -1125,7 +1279,7 @@ mod tests {
             move || Ok(run_of(test, &mode)),
             answer,
             filled,
-            move |key, end, said| {
+            move |key, end, said, _| {
                 ends.send((*key, end.clone(), said.unwrap())).unwrap();
                 FillEnd::Failed
             },

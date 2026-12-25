@@ -89,6 +89,7 @@ use super::buffer::KnownBlocks;
 use super::device::RtDevice;
 use super::diag::FunctionName;
 use super::function_table::{RtFunctionHandle, RtFunctionTable};
+use super::guess::guesses;
 use super::library::RtFunction;
 use super::stage::{StageKey, UNFILLED_AT_MAKE, counted, stage_of};
 use super::state::value;
@@ -415,11 +416,13 @@ fn make(
     if let Err(error) = &made {
         super::diag::keep_refused_compute(sel, error, descriptor);
         // The kernel's compile for its helper starts now, for the state's next make, which the
-        // make's caller makes at the fill's end (`stage::making`); counted apart from the make's
+        // make's caller makes at the fill's end (`stage::making`), and with it the guesses at the
+        // creates that may follow (`super::guess`); counted apart from the make's
         // refusal (`super::stage`).
         if let Some(stage) = counted(UNFILLED_AT_MAKE, stage_of(error)) {
             let fills = device.stage_fills();
-            stage::refused_for(&fills.fill_since(stage, Site::Make, Some(began)));
+            let fill = fills.fill_since(stage.clone(), Site::Make, Some(began));
+            stage::refused_for(&fill, || guesses(device, descriptor, &stage));
         }
     }
     let kernel = stage_function(&descriptor.kernel);
@@ -515,6 +518,20 @@ impl<'a> Taking<'a> {
         Ok(indices)
     }
 
+    /// Gives back the indices it took: rt's answer is not kept.
+    pub(super) fn give_back(self) {
+        drop(self.lease());
+    }
+
+    /// The lease of the indices it took.
+    fn lease(self) -> Lease {
+        Lease {
+            device: self.device.clone_ref(),
+            samplers: self.samplers,
+            indices: self.indices,
+        }
+    }
+
     /// rt's answer `made` of the creator `sel`, with the lease of the indices it took. `Err` is the
     /// creator's `NSError`, counted under the refusal's kind; the indices go back.
     pub(super) fn made<S>(
@@ -522,14 +539,11 @@ impl<'a> Taking<'a> {
         sel: &'static str,
         made: Result<S, rt::Error>,
     ) -> Result<(S, Lease), NsErrorText> {
-        let lease = Lease {
-            device: self.device.clone_ref(),
-            samplers: self.samplers,
-            indices: self.indices,
-        };
+        let exhausted = self.exhausted;
+        let lease = self.lease();
         match made {
             Ok(state) => Ok((state, lease)),
-            Err(_) if self.exhausted => Err(refused_error_as(
+            Err(_) if exhausted => Err(refused_error_as(
                 sel,
                 RtRefusal::Limit,
                 &"live states and sampler states hold every sampler index",

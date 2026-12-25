@@ -35,6 +35,19 @@
 //!   holder ([`Holding`]), and a dispatch's wait for its fill ([`held`]) runs inside it: a lane's
 //!   thread steps out of the lane's walks while it waits, so the lane's other buffers walk on.
 //!   Where none is installed, the wait is the wait alone.
+//! - **A guess's fill.** A create held for its stage's fill names a kernel, and the program that
+//!   made it often makes the library's other kernels next, one after another as each create is
+//!   answered. So the platform may hand out guesses with the refusal ([`Guess`]): each makes the
+//!   state of another kernel of that library, for nothing but its refusal, and asks for its
+//!   stage's fill at [`StageFills::guess`]. No call waits for that fill until one is refused for
+//!   the stage and joins it ([`Ask`]), so what runs it lets every other fill go first. A guess
+//!   changes no answer: the call it guessed at is refused and joins, or starts, the fill as it
+//!   would have. A guess's fill that failed keeps no end, and one a call joined starts again for
+//!   that call: only what a call asked for tells it no. Nor does one that filled the store keep
+//!   its end, and it ends [`FillEnd::Guessed`]: the store may let go of a compile nothing used
+//!   yet, at once where it is full, so a call made again after it and refused again is refused as
+//!   for the first time, and asks for a fill of its own. Nothing waits for one once its library is
+//!   gone, and it is then cancelled.
 //! - **Cancels.** [`StageFills::suspend`] ends every fill running as cancelled, and cancels what
 //!   runs it, at once; it ends every fill asked for as cancelled too, until its
 //!   [`StageFills::resume`]: a device's reset so waits for no fill, neither one a walk that began
@@ -48,6 +61,7 @@ use std::fmt;
 use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::os::clock::MonoTime;
@@ -65,6 +79,10 @@ pub enum FillEnd {
     /// [`END_KEPT`] later, the store having let go of it, has the stage filled again; one refused
     /// right after the fill never has.
     Filled,
+    /// A guess's fill filled the store ([`Site::Guess`]), which may have let go of the compile
+    /// since: a call made again after it that is refused for the stage asks for its fill, as one
+    /// refused for the first time does. Nothing is kept for its key.
+    Guessed,
     /// The compile passed its memory or time cap, failed, or ended what ran it by a fault before
     /// its answer, and the platform recorded the breach: a make of the stage refuses.
     Breached,
@@ -88,6 +106,9 @@ pub enum Site {
     MakeAhead,
     /// A dispatch, in its walk: it waits for the fill ([`held`]).
     Dispatch,
+    /// A guess at a later create, of another kernel of a held create's library: nothing waits for
+    /// it until a call is refused for its stage ([`StageFills::guess`]).
+    Guess,
 }
 
 impl fmt::Display for Site {
@@ -96,7 +117,71 @@ impl fmt::Display for Site {
             Site::Make => "a state's make",
             Site::MakeAhead => "a dispatch's make ahead",
             Site::Dispatch => "a dispatch",
+            Site::Guess => "a guess at a later create",
         })
+    }
+}
+
+/// Whether anything waits for a fill, now ([`FillDone::ask`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// A call was refused for its stage: it goes as soon as it can.
+    Now,
+    /// It is a guess no call has joined: every fill asked for now goes first.
+    Guessed,
+    /// It is a guess no call has joined, and its library is gone: nothing will join it.
+    Gone,
+}
+
+/// Whether a guess's library is gone, which whatever runs its fill asks every little while.
+pub type Gone = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// A fill's [`Asked`], which whatever runs the fill reads as it goes.
+#[derive(Clone)]
+pub struct Ask(Arc<AskState>);
+
+struct AskState {
+    joined: AtomicBool,
+    gone: Option<Gone>,
+}
+
+impl fmt::Debug for Ask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Ask").field(&self.now()).finish()
+    }
+}
+
+impl Ask {
+    /// A call's.
+    pub fn of_a_call() -> Ask {
+        Ask(Arc::new(AskState {
+            joined: AtomicBool::new(true),
+            gone: None,
+        }))
+    }
+
+    /// A guess's, whose library `gone` answers for.
+    pub fn of_a_guess(gone: Gone) -> Ask {
+        Ask(Arc::new(AskState {
+            joined: AtomicBool::new(false),
+            gone: Some(gone),
+        }))
+    }
+
+    /// What asks for the fill now.
+    pub fn now(&self) -> Asked {
+        if self.0.joined.load(Ordering::Acquire) {
+            Asked::Now
+        } else if self.0.gone.as_ref().is_some_and(|gone| gone()) {
+            Asked::Gone
+        } else {
+            Asked::Guessed
+        }
+    }
+
+    /// A call joined the fill.
+    pub fn joined(&self) {
+        self.0.joined.store(true, Ordering::Release);
     }
 }
 
@@ -129,6 +214,9 @@ struct FillState {
 pub struct Fill {
     state: Mutex<FillState>,
     ended: Condvar,
+    ask: Ask,
+    /// Whether it started for a guess, and has not started again for a call since.
+    guessed: AtomicBool,
 }
 
 impl fmt::Debug for Fill {
@@ -140,17 +228,20 @@ impl fmt::Debug for Fill {
 }
 
 impl Fill {
-    /// A fill still running.
-    fn running() -> Arc<Fill> {
+    /// A fill still running, asked for by `ask`.
+    fn running(ask: Ask) -> Arc<Fill> {
+        let guessed = AtomicBool::new(ask.now() != Asked::Now);
         Arc::new(Fill {
             state: Mutex::new(FillState::default()),
             ended: Condvar::new(),
+            ask,
+            guessed,
         })
     }
 
     /// A fill that has ended with `end`.
     pub fn ended_with(end: FillEnd) -> Arc<Fill> {
-        let fill = Fill::running();
+        let fill = Fill::running(Ask::of_a_call());
         fill.state.lock().end = Some(end);
         fill
     }
@@ -243,6 +334,9 @@ struct FillsState<K> {
 struct Shared<K> {
     state: Mutex<FillsState<K>>,
     start: Start<K>,
+    /// What a test starts the fills with in `start`'s place ([`StageFills::start_with`]).
+    #[cfg(any(test, feature = "testkit"))]
+    instead: std::sync::OnceLock<Start<K>>,
     now: Now,
 }
 
@@ -250,6 +344,7 @@ struct Shared<K> {
 /// [`FillEnd::Failed`]: nothing that loses it leaves a fill that no end would come to.
 pub struct FillDone {
     end: Option<Box<dyn FnOnce(FillEnd) + Send>>,
+    ask: Ask,
 }
 
 impl fmt::Debug for FillDone {
@@ -261,6 +356,11 @@ impl fmt::Debug for FillDone {
 }
 
 impl FillDone {
+    /// What asks for the fill, for whatever runs it to read as it goes.
+    pub fn ask(&self) -> Ask {
+        self.ask.clone()
+    }
+
     /// Ends the fill with `end`, and keeps `end` for its key where the fill still runs (not
     /// cancelled meanwhile) and `end` is not [`FillEnd::Cancelled`].
     pub fn end(mut self, end: FillEnd) {
@@ -278,23 +378,57 @@ impl Drop for FillDone {
     }
 }
 
-impl<K: Eq + Hash> Shared<K> {
-    /// Ends `fill`, the fill of `key`, with `end`: [`FillDone::end`].
-    fn end(&self, key: &K, fill: &Fill, end: FillEnd) {
+impl<K: Eq + Hash + Clone + Send + 'static> Shared<K> {
+    /// Starts what runs `fill`, the fill of `key`, for `site`, with no lock held: a start that
+    /// cannot start ends the fill here.
+    fn start(self: &Arc<Self>, key: &K, fill: &Arc<Fill>, site: Site) {
+        let shared = Arc::downgrade(self);
+        let (theirs, of) = (Arc::clone(fill), key.clone());
+        let done = FillDone {
+            end: Some(Box::new(move |end| match shared.upgrade() {
+                Some(shared) => shared.end(&of, &theirs, end),
+                // The fills are gone, and closed theirs as they went.
+                None => {
+                    let _ = theirs.finish(end);
+                }
+            })),
+            ask: fill.ask.clone(),
+        };
+        let start = &self.start;
+        #[cfg(any(test, feature = "testkit"))]
+        let start = self.instead.get().unwrap_or(start);
+        let cancel = start(key, site, done);
+        fill.hold_cancel(cancel);
+    }
+
+    /// Ends `fill`, the fill of `key`, with `end`: [`FillDone::end`]. A guess's that ended with
+    /// no compile and no breach starts again where a call joined it meanwhile, once, and else
+    /// ends with nothing kept; one that filled the store ends [`FillEnd::Guessed`].
+    fn end(self: &Arc<Self>, key: &K, fill: &Arc<Fill>, end: FillEnd) {
         let at = (self.now)();
-        {
+        let guessed = fill.guessed.swap(false, Ordering::AcqRel);
+        let end = match end {
+            FillEnd::Filled if guessed => FillEnd::Guessed,
+            end => end,
+        };
+        let again = {
             let mut state = self.state.lock();
-            let current = state
-                .running
-                .get(key)
-                .is_some_and(|running| std::ptr::eq(Arc::as_ptr(running), fill));
-            let removed = if current {
+            let current =
+                (state.running.get(key)).is_some_and(|running| Arc::ptr_eq(running, fill));
+            let of_none = matches!(end, FillEnd::Failed | FillEnd::Cancelled);
+            let again = current && of_none && guessed && fill.ask.now() == Asked::Now;
+            let keeps = match end {
+                FillEnd::Cancelled | FillEnd::Guessed => false,
+                FillEnd::Failed => !guessed,
+                FillEnd::Filled | FillEnd::Breached => true,
+            };
+            let removed = if current && !again {
                 state.running.remove_entry(key)
             } else {
                 None
             };
             if let Some((key, _)) = removed
-                && end != FillEnd::Cancelled
+                && keeps
             {
                 let for_the_run = end == FillEnd::Breached;
                 let kept = Kept {
@@ -304,6 +438,11 @@ impl<K: Eq + Hash> Shared<K> {
                 };
                 state.ended.insert(key, kept);
             }
+            again
+        };
+        if again {
+            self.start(key, fill, Site::Make);
+            return;
         }
         // Its cancel is dropped: what ran the fill has ended, or has nothing more to give it.
         let _ = fill.finish(end);
@@ -334,9 +473,18 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
                     suspended: 0,
                 }),
                 start,
+                #[cfg(any(test, feature = "testkit"))]
+                instead: std::sync::OnceLock::new(),
                 now,
             }),
         }
+    }
+
+    /// Has `start` run the fills asked for from now on, for a test that sees a device's fills and
+    /// runs no helper. The first of two stands.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn start_with(&self, start: Start<K>) {
+        let _ = self.shared.instead.set(start);
     }
 
     /// The fill of `key`, asked for by a refusal at `site`: the one running, else one that has
@@ -344,6 +492,20 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
     /// fill started now, for `site`. Returns at once.
     pub fn fill(&self, key: K, site: Site) -> Arc<Fill> {
         self.fill_since(key, site, None)
+    }
+
+    /// The fill of `key` for a guess at a later call ([`Site::Guess`]), as [`Self::fill`]'s, but
+    /// that nothing waits for one it starts until a call joins it: `gone` answers whether the
+    /// guess's library is gone, after which none will. True where it started one.
+    pub fn guess(&self, key: K, gone: Gone) -> bool {
+        let (_, started) = self.ask(key, Site::Guess, None, Ask::of_a_guess(gone));
+        started
+    }
+
+    /// Whether a fill asked for now may start: not while they are suspended, nor once closed.
+    pub fn open(&self) -> bool {
+        let state = self.shared.state.lock();
+        !state.closed && state.suspended == 0
     }
 
     /// The time now by the fills' clock, which a call reads before it is made, for
@@ -357,14 +519,23 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
     /// answer the compile it was given: the end is then kept for the process's run (the module
     /// doc, "One end a key").
     pub fn fill_since(&self, key: K, site: Site, began: Option<MonoTime>) -> Arc<Fill> {
+        self.ask(key, site, began, Ask::of_a_call()).0
+    }
+
+    /// The fill of `key` for `ask` at `site`, a call's that began at `began` where it says so, and
+    /// whether it was started for it.
+    fn ask(&self, key: K, site: Site, began: Option<MonoTime>, ask: Ask) -> (Arc<Fill>, bool) {
         let now = self.now();
         let fill = {
             let mut state = self.shared.state.lock();
             if state.closed || state.suspended > 0 {
-                return Fill::ended_with(FillEnd::Cancelled);
+                return (Fill::ended_with(FillEnd::Cancelled), false);
             }
             if let Some(fill) = state.running.get(&key) {
-                return Arc::clone(fill);
+                if ask.now() == Asked::Now {
+                    fill.ask.joined();
+                }
+                return (Arc::clone(fill), false);
             }
             if let Some(kept) = state.ended.get_mut(&key)
                 && (kept.for_the_run || now.saturating_duration_since(kept.at) < END_KEPT)
@@ -372,27 +543,14 @@ impl<K: Eq + Hash + Clone + Send + 'static> StageFills<K> {
                 if kept.end == FillEnd::Filled && began.is_some_and(|began| began >= kept.at) {
                     kept.for_the_run = true;
                 }
-                return Fill::ended_with(kept.end);
+                return (Fill::ended_with(kept.end), false);
             }
-            let fill = Fill::running();
+            let fill = Fill::running(ask);
             state.running.insert(key.clone(), Arc::clone(&fill));
             fill
         };
-        // Started with no lock held: a start that cannot start ends the fill here.
-        let shared = Arc::downgrade(&self.shared);
-        let (theirs, of) = (Arc::clone(&fill), key.clone());
-        let done = FillDone {
-            end: Some(Box::new(move |end| match shared.upgrade() {
-                Some(shared) => shared.end(&of, &theirs, end),
-                // The fills are gone, and closed theirs as they went.
-                None => {
-                    let _ = theirs.finish(end);
-                }
-            })),
-        };
-        let cancel = (self.shared.start)(&key, site, done);
-        fill.hold_cancel(cancel);
-        fill
+        self.shared.start(&key, &fill, site);
+        (fill, true)
     }
 
     /// Ends every fill running as cancelled, and cancels what runs each; returns at once. Every
@@ -499,6 +657,8 @@ where
                 after_fill(refused)
             })
         }
+        // A refusal after it asks for the stage's fill as the first did, a call's own then.
+        FillEnd::Guessed => held(fills, attempt, stage_of),
         FillEnd::Breached | FillEnd::Failed | FillEnd::Cancelled => Err(after_fill(refused)),
     }
 }
@@ -550,18 +710,41 @@ impl Drop for Holding {
     }
 }
 
+/// A guess at a create that may follow a held one: it makes the state of another kernel of the held
+/// create's library, whose refusal for its stage asks for that stage's fill
+/// ([`StageFills::guess`]), and keeps nothing else. It may take as long as a create's make, and
+/// runs on any thread, once, or never.
+pub type Guess = Box<dyn FnOnce() + Send>;
+
+/// What a make's refusal for a stage not in the store notes ([`refused_for`]).
+pub struct Held {
+    /// The fill it asked for.
+    pub fill: Arc<Fill>,
+    /// The guesses at the creates that may follow, the likeliest to be long first.
+    pub guesses: Vec<Guess>,
+}
+
+impl fmt::Debug for Held {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Held")
+            .field("fill", &self.fill)
+            .field("guesses", &self.guesses.len())
+            .finish()
+    }
+}
+
 thread_local! {
-    /// While a [`making`] runs on the thread: the fill its make's first refusal for a stage noted
+    /// While a [`making`] runs on the thread: what its make's first refusal for a stage noted
     /// ([`refused_for`]), if one has.
-    static MAKING: RefCell<Option<Option<Arc<Fill>>>> = const { RefCell::new(None) };
+    static MAKING: RefCell<Option<Option<Held>>> = const { RefCell::new(None) };
 }
 
 /// Runs `make`, a make of a pipeline state, and answers its answer with the fill that the make's
-/// first refusal for a stage not in the store asked for ([`refused_for`]), if one did. A making
-/// inside `make` answers its own make's fill, which the outer one does not see.
-pub fn making<T>(make: impl FnOnce() -> T) -> (T, Option<Arc<Fill>>) {
+/// first refusal for a stage not in the store asked for, and its guesses ([`refused_for`]), if one
+/// did. A making inside `make` answers its own make's, which the outer one does not see.
+pub fn making<T>(make: impl FnOnce() -> T) -> (T, Option<Held>) {
     /// The outer making's slot, put back where the make returns or unwinds.
-    struct Outer(Option<Option<Arc<Fill>>>);
+    struct Outer(Option<Option<Held>>);
     impl Drop for Outer {
         fn drop(&mut self) {
             let outer = self.0.take();
@@ -570,19 +753,28 @@ pub fn making<T>(make: impl FnOnce() -> T) -> (T, Option<Arc<Fill>>) {
     }
     let outer = Outer(MAKING.with(|slot| slot.replace(Some(None))));
     let answer = make();
-    let fill = MAKING.with(|slot| slot.borrow_mut().take()).flatten();
+    let held = MAKING.with(|slot| slot.borrow_mut().take()).flatten();
     drop(outer);
-    (answer, fill)
+    (answer, held)
 }
 
 /// Notes `fill`, the fill a make's refusal asked for, for the [`making`] the make runs in, where
-/// none was noted before in it. Outside a making it notes nothing.
-pub fn refused_for(fill: &Arc<Fill>) {
-    MAKING.with(|slot| {
-        if let Some(noted @ None) = &mut *slot.borrow_mut() {
-            *noted = Some(Arc::clone(fill));
-        }
-    });
+/// none was noted before in it, with `guesses` where the fill still runs: the create is held for
+/// it. Outside a making it notes nothing.
+pub fn refused_for(fill: &Arc<Fill>, guesses: impl FnOnce() -> Vec<Guess>) {
+    let first = MAKING.with(|slot| matches!(&*slot.borrow(), Some(None)));
+    if !first {
+        return;
+    }
+    let guesses = match fill.end() {
+        None => guesses(),
+        Some(_) => Vec::new(),
+    };
+    let held = Held {
+        fill: Arc::clone(fill),
+        guesses,
+    };
+    MAKING.with(|slot| *slot.borrow_mut() = Some(Some(held)));
 }
 
 #[cfg(test)]
@@ -629,6 +821,12 @@ mod tests {
         fn end(&self, end: FillEnd) {
             let done = self.dones.lock().remove(0);
             done.end(end);
+        }
+
+        /// Whether a call waits for the oldest fill not yet ended.
+        fn waited_for(&self) -> bool {
+            let dones = self.dones.lock();
+            (dones.first()).is_some_and(|done| done.ask().now() == Asked::Now)
         }
 
         fn starts(&self) -> usize {
@@ -935,7 +1133,7 @@ mod tests {
     /// A fill cancelled while its start was still starting it is cancelled as the start returns.
     #[test]
     fn a_fill_cancelled_during_its_start_cancels_what_it_started() {
-        let fill = Fill::running();
+        let fill = Fill::running(Ask::of_a_call());
         let _ = fill.finish(FillEnd::Cancelled);
         let cancels = Arc::new(AtomicUsize::new(0));
         let theirs = Arc::clone(&cancels);
@@ -944,7 +1142,7 @@ mod tests {
         }));
         assert_eq!(cancels.load(Ordering::SeqCst), 1);
         // One that ended otherwise drops it.
-        let filled = Fill::running();
+        let filled = Fill::running(Ask::of_a_call());
         let _ = filled.finish(FillEnd::Filled);
         let theirs = Arc::clone(&cancels);
         filled.hold_cancel(Box::new(move || {
@@ -1078,12 +1276,12 @@ mod tests {
         let first = Fill::ended_with(FillEnd::Filled);
         let second = Fill::ended_with(FillEnd::Breached);
         let (answer, noted) = making(|| {
-            refused_for(&first);
-            refused_for(&second);
+            refused_for(&first, Vec::new);
+            refused_for(&second, Vec::new);
             7
         });
         assert_eq!(answer, 7);
-        assert!(Arc::ptr_eq(&noted.unwrap(), &first));
+        assert!(Arc::ptr_eq(&noted.unwrap().fill, &first));
         let ((), none) = making(|| ());
         assert!(none.is_none());
     }
@@ -1093,17 +1291,175 @@ mod tests {
     #[test]
     fn a_fill_is_noted_for_its_own_making_alone() {
         let stray = Fill::ended_with(FillEnd::Failed);
-        refused_for(&stray);
+        refused_for(&stray, Vec::new);
         let inner = Fill::ended_with(FillEnd::Filled);
         let outer = Fill::ended_with(FillEnd::Breached);
         let (inner_noted, outer_noted) = making(|| {
-            let ((), noted) = making(|| refused_for(&inner));
-            refused_for(&outer);
+            let ((), noted) = making(|| refused_for(&inner, Vec::new));
+            refused_for(&outer, Vec::new);
             noted
         });
-        assert!(Arc::ptr_eq(&inner_noted.unwrap(), &inner));
-        assert!(Arc::ptr_eq(&outer_noted.unwrap(), &outer));
+        assert!(Arc::ptr_eq(&inner_noted.unwrap().fill, &inner));
+        assert!(Arc::ptr_eq(&outer_noted.unwrap().fill, &outer));
         let ((), none) = making(|| ());
         assert!(none.is_none());
+    }
+
+    /// A guess's fill is asked for by nothing until a call is refused for its stage, which joins
+    /// it and starts no other.
+    #[test]
+    fn a_call_joins_a_guesss_fill() {
+        let fake = Fake::default();
+        let fills = fake.fills();
+        assert!(fills.guess(1, Box::new(|| false)));
+        assert!(!fills.guess(1, Box::new(|| false)));
+        let ask = fake.dones.lock()[0].ask();
+        assert_eq!(ask.now(), Asked::Guessed);
+        let fill = fills.fill(1, Site::Make);
+        assert_eq!(ask.now(), Asked::Now);
+        assert_eq!(*fake.sites.lock(), [(1, Site::Guess)]);
+        fake.end(FillEnd::Filled);
+        assert_eq!(fill.wait(), FillEnd::Guessed);
+        assert_eq!(fake.starts(), 1);
+    }
+
+    /// A guess's fill that filled the store keeps no end, joined or not: a call refused for its
+    /// stage right after, as the store let go of the compile, has it filled, and no guess starts
+    /// one after that.
+    #[test]
+    fn a_guess_that_filled_the_store_answers_no_later_refusal() {
+        let fake = Fake::default();
+        let fills = fake.fills();
+        for (stage, joined) in [(1, false), (2, true)] {
+            fills.guess(stage, Box::new(|| false));
+            let before = fills.now();
+            let first = joined.then(|| fills.fill(stage, Site::Make));
+            fake.end(FillEnd::Filled);
+            assert_eq!(
+                first.and_then(|fill| fill.end()),
+                joined.then_some(FillEnd::Guessed)
+            );
+            let own = fills.fill_since(stage, Site::Make, Some(before));
+            assert_eq!(own.end(), None);
+            assert_eq!(fake.sites.lock().last(), Some(&(stage, Site::Make)));
+            fake.end(FillEnd::Filled);
+            assert_eq!(own.end(), Some(FillEnd::Filled));
+            assert!(!fills.guess(stage, Box::new(|| false)));
+        }
+        assert_eq!(fake.starts(), 4);
+    }
+
+    /// A dispatch that joined a guess's fill and is refused again after it, the store having let go
+    /// of the compile, waits for a fill of its own, and is made after that.
+    #[test]
+    fn a_held_call_after_a_guess_waits_for_its_own_fill() {
+        let fake = Fake::default();
+        let fills = fake.fills();
+        fills.guess(1, Box::new(|| false));
+        let mut calls = 0;
+        let mut answers = [Err(1_u32), Err(1), Ok(7)].into_iter();
+        let ends = fake.clone();
+        let made = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for starts in [1, 2] {
+                    while ends.starts() < starts || !ends.waited_for() {
+                        std::thread::yield_now();
+                    }
+                    ends.end(FillEnd::Filled);
+                }
+            });
+            held(
+                &fills,
+                || {
+                    calls += 1;
+                    answers.next().unwrap()
+                },
+                |&stage| Some(stage),
+            )
+        });
+        assert_eq!((made, calls), (Ok(7), 3));
+        assert_eq!(*fake.sites.lock(), [(1, Site::Guess), (1, Site::Dispatch)]);
+    }
+
+    /// A guess's fill that failed with no call joined keeps no end, so the call it guessed at
+    /// starts its own; a breach is the stage's, and is kept.
+    #[test]
+    fn a_failed_guess_tells_no_call_no() {
+        let fake = Fake::default();
+        let fills = fake.fills();
+        fills.guess(1, Box::new(|| false));
+        fake.end(FillEnd::Failed);
+        let fill = fills.fill(1, Site::Make);
+        assert_eq!(fill.end(), None);
+        assert_eq!(*fake.sites.lock(), [(1, Site::Guess), (1, Site::Make)]);
+        fake.end(FillEnd::Failed);
+        assert_eq!(fill.end(), Some(FillEnd::Failed));
+        fills.guess(2, Box::new(|| false));
+        fake.end(FillEnd::Breached);
+        assert_eq!(fills.fill(2, Site::Make).end(), Some(FillEnd::Breached));
+    }
+
+    /// A guess's fill that failed after a call joined it is started again for that call, once: its
+    /// second end is the call's.
+    #[test]
+    fn a_joined_guess_that_failed_is_filled_again_for_its_call() {
+        let fake = Fake::default();
+        let fills = fake.fills();
+        for (stage, second) in [(1, FillEnd::Filled), (2, FillEnd::Failed)] {
+            fills.guess(stage, Box::new(|| false));
+            let fill = fills.fill(stage, Site::Make);
+            fake.end(FillEnd::Failed);
+            assert_eq!(fill.end(), None);
+            assert_eq!(fake.sites.lock().last(), Some(&(stage, Site::Make)));
+            fake.end(second);
+            assert_eq!(fill.end(), Some(second));
+            assert_eq!(fills.fill(stage, Site::Make).end(), Some(second));
+        }
+        assert_eq!(fake.starts(), 4);
+    }
+
+    /// A joined guess's fill a suspend cancelled ends for its call, and starts none again.
+    #[test]
+    fn a_suspend_ends_a_joined_guess() {
+        let fake = Fake::default();
+        let fills = fake.fills();
+        assert!(fills.open());
+        fills.guess(1, Box::new(|| false));
+        let fill = fills.fill(1, Site::Make);
+        fills.suspend();
+        assert!(!fills.open());
+        assert_eq!(fill.wait(), FillEnd::Cancelled);
+        fake.end(FillEnd::Cancelled);
+        assert!(!fills.guess(2, Box::new(|| false)));
+        assert_eq!((fake.starts(), fake.cancels()), (1, 1));
+        fills.resume();
+        assert!(fills.open());
+    }
+
+    /// Nothing asks for a guess's fill whose library is gone, unless a call joined it before.
+    #[test]
+    fn a_guess_goes_with_its_library() {
+        let ask = Ask::of_a_guess(Box::new(|| true));
+        assert_eq!(ask.now(), Asked::Gone);
+        ask.joined();
+        assert_eq!(ask.now(), Asked::Now);
+    }
+
+    /// The guesses of a making's first refusal are handed over with its fill while that runs, and
+    /// are not asked for once it has ended.
+    #[test]
+    fn a_making_hands_over_the_guesses_of_a_running_fill_alone() {
+        let ended = Fill::ended_with(FillEnd::Filled);
+        let guess = || vec![Box::new(|| {}) as Guess];
+        let ((), held) = making(|| refused_for(&ended, || panic!("asked for the guesses")));
+        assert!(held.unwrap().guesses.is_empty());
+        let fake = Fake::default();
+        let fills = fake.fills();
+        let fill = fills.fill(1, Site::Make);
+        let ((), held) = making(|| {
+            refused_for(&fill, guess);
+            refused_for(&fill, || panic!("the second refusal's"));
+        });
+        assert_eq!(held.unwrap().guesses.len(), 1);
     }
 }

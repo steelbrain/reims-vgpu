@@ -13085,20 +13085,7 @@ lacks {part}"
             .iter()
             .enumerate()
             .map(|(n, constants)| {
-                let mut bytes = compute_create(100 + n as u64);
-                let name = b"optional_constant";
-                let at = bytes.len() as u32;
-                bytes.extend_from_slice(name);
-                bytes.resize(bytes.len().next_multiple_of(8), 0);
-                let constants_at = bytes.len() as u32;
-                bytes.extend_from_slice(constants.as_bytes());
-                let size = bytes.len() as u32;
-                edit_head(&mut bytes, |m: &mut RgfxComputePipelineCreate| {
-                    m.header.size = size;
-                    (m.name_offset, m.name_len) = (at, name.len() as u32);
-                    (m.constants_offset, m.constant_count) = (constants_at, constants.len() as u32);
-                });
-                bytes
+                compute_create_with(100 + n as u64, "optional_constant", constants)
             })
             .collect();
         int_kernel_through_the_decoder::<P>(&[OPTIONAL_CONSTANT], creates)
@@ -13152,6 +13139,42 @@ lacks {part}"
         int_kernel_through_the_decoder::<P>(&[LINKED_CALLER, LINKED_OPTIONAL], creates)
     }
 
+    /// The create of library `obj_id` of `bytes`.
+    fn library_create(obj_id: u64, bytes: &[u8]) -> Vec<u8> {
+        let mut m = RgfxLibraryCreate {
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_LIBRARY_CREATE,
+                (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8),
+                obj_id,
+            ),
+            obj_id,
+            byte_length: bytes.len() as u64,
+            ..RgfxLibraryCreate::default()
+        }
+        .as_bytes()
+        .to_vec();
+        m.extend_from_slice(bytes);
+        m.resize(m.len().next_multiple_of(8), 0);
+        m
+    }
+
+    /// The compute create of `obj_id` of library 1's `name` with `constants`.
+    fn compute_create_with(obj_id: u64, name: &str, constants: &[RgfxFunctionConstant]) -> Vec<u8> {
+        let mut bytes = compute_create(obj_id);
+        let at = bytes.len() as u32;
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.resize(bytes.len().next_multiple_of(8), 0);
+        let constants_at = bytes.len() as u32;
+        bytes.extend_from_slice(constants.as_bytes());
+        let size = bytes.len() as u32;
+        edit_head(&mut bytes, |m: &mut RgfxComputePipelineCreate| {
+            m.header.size = size;
+            (m.name_offset, m.name_len) = (at, name.len() as u32);
+            (m.constants_offset, m.constant_count) = (constants_at, constants.len() as u32);
+        });
+        bytes
+    }
+
     /// What the kernel of each of `creates` (compute creates of objects 100 and up, in order)
     /// writes to the first `int` of a buffer of zeros at its index 0, one thread, made through
     /// the decoder on `P` over `libraries` (objects 1 and up): `None` where the create is refused.
@@ -13179,21 +13202,7 @@ lacks {part}"
                 .push((r.reflection.obj_id, r.reflection.status));
         }));
         for (n, bytes) in libraries.iter().enumerate() {
-            let obj_id = 1 + n as u64;
-            let mut m = RgfxLibraryCreate {
-                header: RgfxMsgHeader::of(
-                    RGFX_CMD_LIBRARY_CREATE,
-                    (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8),
-                    obj_id,
-                ),
-                obj_id,
-                byte_length: bytes.len() as u64,
-                ..RgfxLibraryCreate::default()
-            }
-            .as_bytes()
-            .to_vec();
-            m.extend_from_slice(bytes);
-            m.resize(m.len().next_multiple_of(8), 0);
+            let m = library_create(1 + n as u64, bytes);
             assert_eq!(dec.decode(&device, &m).unwrap(), Ok(()));
         }
         let mut made = Vec::new();
@@ -13291,6 +13300,85 @@ lacks {part}"
             linked_optional_through_the_decoder::<reims_vgpu_vulkan::RtPlatform>(&cases),
             [Some(7), Some(5)]
         );
+    }
+
+    /// The tests' kernels past the platform's stage bound (`tests/shaders/compute_heavy.metal`).
+    const HEAVY: &[u8] = include_bytes!("../../../../../tests/shaders/compute_heavy.metallib");
+
+    /// From the wire, a library of large kernels and creates of them: the create held for its
+    /// kernel's compile in the helper guesses at the library's other large kernel alone, whose
+    /// stage it asks the helper for, and the later create of that kernel, under the same key, asks
+    /// for no helper again. A create that gives constant values, or none of a constant its kernel
+    /// declares, guesses at nothing, and that kernel is not guessed at.
+    #[test]
+    fn on_vulkan_a_held_create_s_guess_is_the_later_create_s_own_stage() {
+        use crate::platform::ApiPlatform as _;
+        use reims_vgpu_vulkan::core::platform::stage::{Asked, Site, making};
+        use reims_vgpu_vulkan::core::sync::Mutex;
+        let platform = reims_vgpu_vulkan::RtPlatform::process();
+        let device = platform.metal_device(None).unwrap();
+        // Each fill asked for, by its key and site; none ends.
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let theirs = Arc::clone(&asked);
+        device
+            .stage_fills()
+            .start_with(Box::new(move |key, site, done| {
+                theirs.lock().push((key.clone(), site, done));
+                Box::new(|| {})
+            }));
+        let mut dec = GraphicsDecoder::<reims_vgpu_vulkan::RtPlatform>::new(
+            Arc::clone(&platform),
+            Arc::new(crate::platform::test_region(&*platform, 0x10000)),
+        );
+        assert_eq!(
+            dec.decode(&device, &library_create(1, HEAVY)).unwrap(),
+            Ok(())
+        );
+        // How many guesses the held create of `name` with `constants` hands out, each run.
+        let mut create = |name: &str, constants: &[RgfxFunctionConstant]| -> usize {
+            let bytes = compute_create_with(100, name, constants);
+            let (decoded, held) = making(|| dec.decode(&device, &bytes).unwrap());
+            assert_eq!(decoded, Err(DecodeError::Refused), "{name}");
+            let guesses = held.expect("a create held for its stage's fill").guesses;
+            let handed = guesses.len();
+            for guess in guesses {
+                guess();
+            }
+            handed
+        };
+        let mut value = [0; reims_vgpu_graphics::wire::RGFX_FUNCTION_CONSTANT_VALUE_BYTES];
+        value[..4].copy_from_slice(&5f32.to_le_bytes());
+        let shift = RgfxFunctionConstant {
+            index: 0,
+            data_type: 3,
+            value,
+        };
+        let sites = || -> Vec<Site> { asked.lock().iter().map(|(_, site, _)| *site).collect() };
+
+        assert_eq!(create("heavy_shifted", &[shift]), 0);
+        assert_eq!(create("heavy_shifted", &[]), 0);
+        assert_eq!(sites(), [Site::Make; 2]);
+
+        assert_eq!(create("heavy_first", &[]), 1);
+        let after = [Site::Make, Site::Make, Site::Make, Site::Guess];
+        assert_eq!(sites(), after);
+        let guessed = || asked.lock()[3].2.ask().now();
+        assert_eq!(guessed(), Asked::Guessed);
+
+        assert_eq!(create("heavy_second", &[]), 0);
+        assert_eq!(
+            sites(),
+            after,
+            "the later create asked for a fill of its own"
+        );
+        assert_eq!(
+            guessed(),
+            Asked::Now,
+            "the later create did not join the guess"
+        );
+        let keys: std::collections::HashSet<_> =
+            asked.lock().iter().map(|(key, ..)| key.clone()).collect();
+        assert_eq!(keys.len(), 4);
     }
 
     /// The Vulkan crate's metallib of the readers of a texture (its `ycbcr_probe.metal`), which a

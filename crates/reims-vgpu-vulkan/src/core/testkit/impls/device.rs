@@ -911,8 +911,10 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         let sel = "newComputePipelineStateWithDescriptor:options:reflection:error:";
         let step = self.call(sel, vec![Arg::val(desc), Arg::U64(0)]);
         if let Step::Stage(refused) = step {
-            let fills = self.world().stages().fills();
-            stage::refused_for(&fills.fill(refused, Site::Make));
+            let stages = self.world().stages();
+            stage::refused_for(&stages.fills().fill(refused, Site::Make), || {
+                stages.take_guesses()
+            });
             return Err(stage_refusal(refused));
         }
         let w = self.world().clone();

@@ -10,24 +10,25 @@
 //! made there too.
 //!
 //! **Turns.** Metal compiles each process's pipelines in that process, so one process's burst of
-//! creates delays no other's. The pool's threads serve the processes (contexts) in turns: the
-//! next eligible compile is of the context that owns the scanout where it has one (the context of
-//! the surface the display last presented, WindowServer's), else of the context with the fewest
-//! compiles running, the one longest without a turn among equals: a context goes to the back of
-//! the turns as a compile of it is taken and again as one ends, so a context whose compiles all
-//! ended before a thread took the next goes behind one that waited through them. Each context's
-//! compiles of a kind go in the order it handed them over, apart from the ones asked for
-//! ("Order"). Library makes go before every pipeline compile: a pipeline that
-//! names a library another context is still making waits for it on its thread, and that library
-//! has then always been taken by a thread already. A command buffer's dispatches made ahead of its
-//! walk ([`super::decode::prepass`]) go after both, one make a compile, on every driver thread
-//! ("Threads left for other work") but one at once where there are 4 or fewer and but two where
-//! there are more (one at the least, [`prepass_limit`]); they do not count among a context's
-//! compiles running, and those no thread took by the walk's first dispatch are made on the walk's
-//! thread (`decode::prepass`, "The walk makes the rest"). Each compile's wait and run time is
-//! logged at debug (`reims_vgpu::graphics::compile`), and, in the profiling trace
-//! ([`reims_vgpu_vulkan::core::trace`]), its hand-over, start and end as `cmphand`, `cmpstart`
-//! and `cmpend` events, each with the object's id.
+//! creates delays no other's. The pool's threads serve the processes (contexts) in turns: the next
+//! eligible compile is of the context that owns the scanout where it has one (the context of the
+//! surface the display last presented, WindowServer's), else of the context with the fewest
+//! compiles running, the one longest without a turn among equals: a context goes to the back of the
+//! turns as a compile of it is taken and again as one ends, so a context whose compiles all ended
+//! before a thread took the next goes behind one that waited through them. Each context's compiles
+//! of a kind go in the order it handed them over, apart from the ones asked for ("Order"). Library
+//! makes go before every pipeline compile: a pipeline that names a library another context is still
+//! making waits for it on its thread, and that library has then always been taken by a thread
+//! already. A command buffer's dispatches made ahead of its walk ([`super::decode::prepass`]) go
+//! after both, one make a compile, on every driver thread ("Threads left for other work") but one
+//! at once where there are 4 or fewer and but two where there are more (one at the least,
+//! [`prepass_limit`]); they do not count among a context's compiles running, and those no thread
+//! took by the walk's first dispatch are made on the walk's thread (`decode::prepass`, "The walk
+//! makes the rest"). The guesses at the creates that may follow one held for its stage's fill go
+//! with them, behind those handed over before. Each compile's wait and run time is logged at debug
+//! (`reims_vgpu::graphics::compile`), and, in the profiling trace
+//! ([`reims_vgpu_vulkan::core::trace`]), its hand-over, start and end as `cmphand`, `cmpstart` and
+//! `cmpend` events, each with the object's id.
 //!
 //! **Threads left for other work.** The finishes and pre-passes spend their time in the driver's
 //! compiler, seconds or minutes of it, and nothing takes a thread back from it. Two limits keep
@@ -330,12 +331,20 @@ pub(crate) enum CompileKind {
     /// One dispatch of a `COMMAND_BUFFER`'s pre-pass, made ahead of its walk
     /// ([`super::decode::prepass`]): its object is the command buffer.
     Prepass,
+    /// A guess at a create that may follow one held for its stage's fill
+    /// (`core::platform::stage`, "A guess's fill"): its object is the held pipeline.
+    Guess,
 }
 
 impl CompileKind {
     /// The jobs the driver threads' limits hold ("Threads left for other work").
     fn limited(self) -> bool {
-        matches!(self, Self::Finish | Self::Prepass)
+        self == Self::Finish || self.ahead()
+    }
+
+    /// The jobs nothing waits for, which go last, few at once ("Turns").
+    fn ahead(self) -> bool {
+        matches!(self, Self::Prepass | Self::Guess)
     }
 }
 
@@ -371,7 +380,7 @@ impl CompileOf {
     fn creates_compute(self) -> bool {
         match self.kind {
             CompileKind::Finish => self.compute,
-            CompileKind::Prepass => true,
+            CompileKind::Prepass | CompileKind::Guess => true,
             CompileKind::Library | CompileKind::Pipeline => false,
         }
     }
@@ -469,6 +478,7 @@ struct ContextQueue {
     libraries: VecDeque<Queued>,
     pipelines: VecDeque<Queued>,
     finishes: VecDeque<Queued>,
+    /// The pre-passes' makes and the held creates' guesses.
     prepasses: VecDeque<Queued>,
 }
 
@@ -478,7 +488,7 @@ impl ContextQueue {
             CompileKind::Library => &mut self.libraries,
             CompileKind::Pipeline => &mut self.pipelines,
             CompileKind::Finish => &mut self.finishes,
-            CompileKind::Prepass => &mut self.prepasses,
+            CompileKind::Prepass | CompileKind::Guess => &mut self.prepasses,
         }
     }
 
@@ -489,7 +499,7 @@ impl ContextQueue {
             CompileKind::Library => &self.libraries,
             CompileKind::Pipeline => &self.pipelines,
             CompileKind::Finish => &self.finishes,
-            CompileKind::Prepass => &self.prepasses,
+            CompileKind::Prepass | CompileKind::Guess => &self.prepasses,
         };
         (waiting.iter()).position(|item| !held || item.promoted || !item.of.creates_compute())
     }
@@ -656,7 +666,7 @@ impl PoolState {
     /// creates are `held` back. A finish over its context's limit must not keep an eligible job of
     /// a lower priority waiting.
     fn next_of(&self, kind: CompileKind, promoted: bool, held: bool) -> Option<u32> {
-        if kind == CompileKind::Prepass && self.prepasses_running >= self.prepasses_most {
+        if kind.ahead() && self.prepasses_running >= self.prepasses_most {
             return None;
         }
         let driving = self.computes + self.renders;
@@ -748,7 +758,7 @@ impl PoolState {
             self.turns.push_back(context);
         }
         let n = self.running.entry(context).or_default();
-        if kind == CompileKind::Prepass {
+        if kind.ahead() {
             self.prepasses_running += 1;
         } else {
             n.compiles += 1;
@@ -780,7 +790,7 @@ impl PoolState {
             self.finishing.swap_remove(at);
         }
         if let Some(n) = self.running.get_mut(&context) {
-            if kind == CompileKind::Prepass {
+            if kind.ahead() {
                 self.prepasses_running -= 1;
             } else {
                 n.compiles -= 1;
@@ -958,7 +968,7 @@ impl CompilePool {
                     .position(|&(id, _)| id == of.obj_id);
                 held.is_some_and(|at| state.held_creates.swap_remove(at).1)
             }
-            CompileKind::Library | CompileKind::Prepass => false,
+            CompileKind::Library | CompileKind::Prepass | CompileKind::Guess => false,
         };
         let queue = state.queues.entry(context).or_default();
         let joins = queue.is_empty();
@@ -1232,6 +1242,7 @@ fn kind_name(kind: CompileKind) -> &'static str {
         CompileKind::Pipeline => "pipeline",
         CompileKind::Finish => "pipeline finish",
         CompileKind::Prepass => "command buffer's dispatch made ahead",
+        CompileKind::Guess => "pipeline's guess at a later create",
     }
 }
 
@@ -2888,6 +2899,31 @@ mod tests {
         let mut rest = starts.lock()[9..].to_vec();
         rest.sort();
         assert_eq!(rest, ["finish.1", "prepass.1"]);
+    }
+
+    /// A guess at a later create goes behind every compile something waits for, and in its turn
+    /// among the dispatches made ahead.
+    #[test]
+    fn a_guess_goes_behind_every_compile_waited_for() {
+        use CompileKind::{Finish, Guess, Library, Pipeline, Prepass};
+
+        let pool = pool(1);
+        let starts = Starts::default();
+        let go = occupy(&pool, &starts);
+        for (kind, name) in [
+            (Guess, "guess"),
+            (Prepass, "prepass"),
+            (Finish, "finish"),
+            (Pipeline, "reply"),
+            (Library, "library"),
+        ] {
+            compile(&pool, &starts, kind, 1, name, Duration::ZERO);
+        }
+        drop(go);
+        assert_eq!(
+            &started(&starts, 6)[1..],
+            ["library", "reply", "finish", "guess", "prepass"]
+        );
     }
 
     /// The scanout owner's reply and finish can run even with a promoted finish of the other

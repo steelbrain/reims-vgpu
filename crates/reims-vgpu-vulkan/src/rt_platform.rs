@@ -58,6 +58,7 @@ pub mod fault;
 pub(crate) mod format;
 pub(crate) mod function_table;
 pub(crate) mod gauge_log;
+mod guess;
 pub(crate) mod handler_times;
 pub(crate) mod heap;
 pub(crate) mod icb;

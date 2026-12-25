@@ -10,15 +10,15 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::core::platform::os::clock::MonoTime;
-use crate::core::platform::stage::{Cancel, FillDone, FillEnd, Site, StageFills};
+use crate::core::platform::stage::{Asked, Cancel, FillDone, FillEnd, Guess, Site, StageFills};
 use crate::core::sync::Mutex;
 
 /// The fake's stage fills, and what the test sees of them.
 pub struct FakeStages {
-    fills: StageFills<u64>,
+    fills: Arc<StageFills<u64>>,
     seen: Arc<Seen>,
 }
 
@@ -43,6 +43,12 @@ struct Seen {
     refused: Mutex<Vec<(&'static str, u64)>>,
     /// The stages the next makes ahead refuse, one each, in order.
     prepares: Mutex<VecDeque<u64>>,
+    /// The stages the next held create guesses at.
+    guesses: Mutex<Vec<u64>>,
+    /// The library of the guesses is gone.
+    gone: AtomicBool,
+    /// What each guess runs first, where the test gave it.
+    first: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Default for FakeStages {
@@ -65,7 +71,10 @@ impl FakeStages {
         };
         // Their clock stands still: a failed end is kept for the test.
         let fills = StageFills::new(Box::new(start), Box::new(MonoTime::default));
-        FakeStages { fills, seen }
+        FakeStages {
+            fills: Arc::new(fills),
+            seen,
+        }
     }
 
     /// The fills, which the fake's refusals hand their stage to.
@@ -105,6 +114,49 @@ impl FakeStages {
             }
             None => false,
         }
+    }
+
+    /// Has the next create refused for its stage guess at the creates of `stages`, each to be
+    /// refused for its stage too.
+    pub fn guess_next(&self, stages: &[u64]) {
+        *self.seen.guesses.lock() = stages.to_vec();
+    }
+
+    /// Has each guess from now on run `first` before it asks for its fill.
+    pub fn have_guesses_run(&self, first: impl Fn() + Send + Sync + 'static) {
+        *self.seen.first.lock() = Some(Arc::new(first));
+    }
+
+    /// The library of the guesses made so far goes.
+    pub fn let_go_of_the_library(&self) {
+        self.seen.gone.store(true, Ordering::SeqCst);
+    }
+
+    /// What asks now for the first fill of `stage` the test has not ended; `None` where there is
+    /// none.
+    pub fn asked(&self, stage: u64) -> Option<Asked> {
+        let started = self.seen.started.lock();
+        let of = |(of, _, done): &(u64, Site, Option<FillDone>)| {
+            done.as_ref().filter(|_| *of == stage).map(FillDone::ask)
+        };
+        started.iter().find_map(of).map(|ask| ask.now())
+    }
+
+    /// The guesses a held create hands over, where the test asked ([`Self::guess_next`]).
+    pub(crate) fn take_guesses(&self) -> Vec<Guess> {
+        (std::mem::take(&mut *self.seen.guesses.lock()).into_iter())
+            .map(|stage| -> Guess {
+                let (fills, seen) = (Arc::clone(&self.fills), Arc::clone(&self.seen));
+                Box::new(move || {
+                    let first = seen.first.lock().clone();
+                    if let Some(first) = first {
+                        first();
+                    }
+                    let gone = move || seen.gone.load(Ordering::SeqCst);
+                    fills.guess(stage, Box::new(gone));
+                })
+            })
+            .collect()
     }
 
     /// How many fills a cancel ended.

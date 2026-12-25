@@ -139,7 +139,7 @@ use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::Texture;
-use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
+use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd, Held};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
@@ -6208,11 +6208,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// Compiles a prepared pipeline create, pending under `ticket`, under a library
     /// entry, with no lock held, and settles it ([`Self::settle`]).
     ///
-    /// A compute create whose make the platform refused for a stage whose compile runs outside
-    /// the process, naming the stage's fill ([`stage::making`]), is held instead: it stays
-    /// pending, the pool's thread let go, until that fill ends ([`Self::held_end`]), and is then
-    /// made again, `remade`, once. A remade create settles whatever its make answers, a refusal
-    /// counted ([`compile::HELD_CREATE_REFUSED`]).
+    /// A compute create whose make the platform refused for a stage whose compile runs outside the
+    /// process, naming the stage's fill ([`stage::making`]), is held instead: it stays pending, the
+    /// pool's thread let go, until that fill ends ([`Self::held_end`]), and is then made again,
+    /// `remade`, once; or, after a guess's fill (`FillEnd::Guessed`), as for the first time, as the
+    /// store may have let go of what that filled. The guesses the platform hands out with the
+    /// refusal, at the creates that may follow, go to the pool behind every other compile. A remade
+    /// create settles whatever its make answers, a refusal counted
+    /// ([`compile::HELD_CREATE_REFUSED`]).
     fn compile(
         self: &Arc<Self>,
         job: PipelineJob<P>,
@@ -6223,9 +6226,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         entry::run(|| {
             let creating = Creating::of(&job, ticket);
             let again = if remade { None } else { job.again() };
-            let (compiled, fill) = stage::making(|| compile_refusing::<P>(&self.device, job));
-            match (fill, again) {
-                (Some(fill), Some(again)) if compiled.is_refused() => {
+            let (compiled, held) = stage::making(|| compile_refusing::<P>(&self.device, job));
+            match (held, again) {
+                (Some(Held { fill, guesses }), Some(again)) if compiled.is_refused() => {
                     log::info!(
                         "a pipeline create (seqno {}, object {:#x}) waits for its stage's fill",
                         creating.seqno,
@@ -6233,6 +6236,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     );
                     // What asks for it meanwhile moves its make again ahead.
                     self.pool.hold_create(creating.obj_id);
+                    for guess in guesses {
+                        // Its fill waits for nothing here: one the pool has no thread for is not
+                        // made.
+                        let of = CompileOf::new(CompileKind::Guess, creating.obj_id);
+                        let _ = self
+                            .pool
+                            .submit(of, Box::new(move || Self::guess_alone(guess)));
+                    }
                     let me = Arc::clone(self);
                     fill.on_end(move |end| me.held_end(end, again, creating, poster, compiled));
                 }
@@ -6246,8 +6257,20 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         });
     }
 
+    /// Runs `guess`, at a create that may follow a held one, in a refusal scope of its own: a death
+    /// or a panic in it, over a kernel no program asked for yet, ends that guess alone, and the
+    /// create it guessed at, if one comes, says what it met.
+    fn guess_alone(guess: stage::Guess) {
+        entry::run(|| {
+            if let Err(refusal) = reims_vgpu_vulkan::core::raise::refusals::refusing(guess) {
+                log::info!("a guess at a later pipeline create ended: {refusal}");
+            }
+        });
+    }
+
     /// The end of the fill a held compute create waits for ([`Self::compile`]), on the thread
-    /// that ends it, or at once where it had ended. Where it filled the store and no destroy,
+    /// that ends it, or at once where it had ended. Where it filled the store, for the create or
+    /// for a guess at it, and no destroy,
     /// close or reset cancelled the create, its make, `again`, is made again on the pool; after a
     /// breach or a failed fill, or the create's cancel, the make's first refusal, `first`,
     /// settles it there ([`Self::settle`]), counted after a breach or a failed fill
@@ -6285,13 +6308,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let what = again.what().to_owned();
         let me = Arc::clone(self);
         let settle = move || {
-            if end == FillEnd::Filled && me.pending.live(creating.ticket) {
+            let filled = matches!(end, FillEnd::Filled | FillEnd::Guessed);
+            if filled && me.pending.live(creating.ticket) {
                 drop(first);
-                me.compile(again, creating.ticket, poster, true);
+                me.compile(again, creating.ticket, poster, end == FillEnd::Filled);
             } else {
                 entry::run(|| {
                     drop(again);
-                    if end != FillEnd::Filled {
+                    if !filled {
                         reims_vgpu_vulkan::answer::count_kind(compile::HELD_CREATE_REFUSED);
                     }
                     me.settle(first, creating, &poster);

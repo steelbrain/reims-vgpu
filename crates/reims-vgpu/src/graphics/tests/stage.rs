@@ -16,8 +16,10 @@
 //! create, unstored. Each held create the fills leave refused for good is counted,
 //! once: after a fill that breached or failed, or a make refused again after one that filled.
 
-use reims_vgpu_vulkan::core::platform::stage::{FillEnd, Site};
+use reims_vgpu_vulkan::core::platform::stage::{Asked, FillEnd, Site};
 use reims_vgpu_vulkan::core::testkit::Step;
+use reims_vgpu_vulkan::core::testkit::capture::set_capture_enabled;
+use reims_vgpu_vulkan::core::testkit::child::said_by_a_child;
 
 use super::prepass::{
     CONTEXT, begin, command_buffer_of, completed, end, set_state, threads, with_states,
@@ -298,18 +300,28 @@ fn state_11_pending(device: &GraphicsDevice<FakePlatform>) -> bool {
 }
 
 /// Sends the create of compute state 11 of [`CONTEXT`] over library 10, whose make `platform`
-/// refuses for stage 7, and waits for the stage's fill to start.
+/// refuses for stage 7.
+fn send_the_create_refused_for_stage_7(
+    device: &GraphicsDevice<FakePlatform>,
+    platform: &FakePlatform,
+    guest: &mut Guest,
+) {
+    platform.world().script.push(MAKE, Step::Stage(7));
+    guest.send(
+        device,
+        compute_pipeline_create(obj(CONTEXT, 11), obj(CONTEXT, 10)),
+    );
+}
+
+/// Sends that create ([`send_the_create_refused_for_stage_7`]), and waits for the stage's fill to
+/// start.
 fn create_refused_for_stage_7(
     device: &GraphicsDevice<FakePlatform>,
     platform: &FakePlatform,
     guest: &mut Guest,
 ) {
+    send_the_create_refused_for_stage_7(device, platform, guest);
     let world = platform.world();
-    world.script.push(MAKE, Step::Stage(7));
-    guest.send(
-        device,
-        compute_pipeline_create(obj(CONTEXT, 11), obj(CONTEXT, 10)),
-    );
     assert!(
         eventually(|| world.stages().started_at() == [(7, Site::Make)]),
         "no fill started"
@@ -649,4 +661,101 @@ fn a_quiesce_for_exit_lets_go_of_a_make_held_for_its_stage() {
         device.decoder_objects(),
         device.decoder_refused_ids()
     );
+}
+
+/// A held create hands its library's other kernels to the pool: each guess's fill starts beside its
+/// own with nothing waiting for it, and the create it guessed at, refused for that stage, joins
+/// that fill and is made after it.
+#[test]
+fn a_held_create_starts_the_fills_of_the_creates_guessed_to_follow() {
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    let world = platform.world();
+    world.stages().guess_next(&[8, 9]);
+    send_the_create_refused_for_stage_7(&device, &platform, &mut guest);
+    let guessed = [(7, Site::Make), (8, Site::Guess), (9, Site::Guess)];
+    assert!(
+        eventually(|| world.stages().started_at() == guessed),
+        "{:?}",
+        world.stages().started_at()
+    );
+    assert_eq!(world.stages().asked(8), Some(Asked::Guessed));
+    assert!(world.stages().end(7, FillEnd::Filled));
+    expect_reflection(&mut guest, obj(CONTEXT, 11), RGFX_PIPELINE_OK);
+    world.script.push(MAKE, Step::Stage(8));
+    guest.send(
+        &device,
+        compute_pipeline_create(obj(CONTEXT, 12), obj(CONTEXT, 10)),
+    );
+    assert!(
+        eventually(|| world.stages().asked(8) == Some(Asked::Now)),
+        "the create did not join the guess's fill"
+    );
+    assert!(world.stages().end(8, FillEnd::Filled));
+    expect_reflection(&mut guest, obj(CONTEXT, 12), RGFX_PIPELINE_OK);
+    assert_eq!(world.stages().started_at(), guessed);
+    assert_eq!(world.stages().asked(9), Some(Asked::Guessed));
+    // The store let go of what the last guess filled: the create it guessed at, made again after
+    // that fill and refused again, waits for a fill of its own.
+    world.script.push_n(MAKE, 2, Step::Stage(9));
+    guest.send(
+        &device,
+        compute_pipeline_create(obj(CONTEXT, 13), obj(CONTEXT, 10)),
+    );
+    assert!(eventually(|| world.stages().asked(9) == Some(Asked::Now)));
+    assert!(world.stages().end(9, FillEnd::Filled));
+    assert!(
+        eventually(|| world.stages().started_at().last() == Some(&(9, Site::Make))),
+        "the create refused again started no fill"
+    );
+    assert!(world.stages().end(9, FillEnd::Filled));
+    expect_reflection(&mut guest, obj(CONTEXT, 13), RGFX_PIPELINE_OK);
+}
+
+/// A panic in a guess, a bug met in a kernel no program asked for yet, ends that guess alone: the
+/// create it was handed out with and the ones after it are made. In a process of its own, as a
+/// panic is a test's failure under the test capture.
+#[test]
+fn a_guess_that_panics_ends_alone() {
+    let name = "a_guess_that_panics_ends_alone";
+    let said = said_by_a_child(module_path!(), name, || {
+        let (device, platform, mut guest, _ring) = with_states(&[]);
+        let world = platform.world();
+        world.stages().guess_next(&[8, 9]);
+        let run = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::clone(&run);
+        world.stages().have_guesses_run(move || {
+            runs.fetch_add(1, Ordering::SeqCst);
+            panic!("a guess's own")
+        });
+        set_capture_enabled(false);
+        send_the_create_refused_for_stage_7(&device, &platform, &mut guest);
+        assert!(eventually(|| run.load(Ordering::SeqCst) == 2));
+        assert!(world.stages().end(7, FillEnd::Filled));
+        expect_reflection(&mut guest, obj(CONTEXT, 11), RGFX_PIPELINE_OK);
+        guest.send(
+            &device,
+            compute_pipeline_create(obj(CONTEXT, 12), obj(CONTEXT, 10)),
+        );
+        expect_reflection(&mut guest, obj(CONTEXT, 12), RGFX_PIPELINE_OK);
+        assert_eq!(world.stages().started_at(), [(7, Site::Make)]);
+    });
+    if let Some(said) = said {
+        assert!(said.contains("a guess's own"), "{said}");
+    }
+}
+
+/// A guess's fill is asked for by nothing once its library is gone.
+#[test]
+fn a_guess_s_fill_goes_with_its_library() {
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    let world = platform.world();
+    world.stages().guess_next(&[8]);
+    send_the_create_refused_for_stage_7(&device, &platform, &mut guest);
+    assert!(eventually(
+        || world.stages().asked(8) == Some(Asked::Guessed)
+    ));
+    world.stages().let_go_of_the_library();
+    assert_eq!(world.stages().asked(8), Some(Asked::Gone));
+    assert!(world.stages().end(7, FillEnd::Filled));
+    expect_reflection(&mut guest, obj(CONTEXT, 11), RGFX_PIPELINE_OK);
 }

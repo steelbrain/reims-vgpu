@@ -81,6 +81,7 @@ use super::answers::{self, Facts};
 use super::argument;
 use super::buffer::{self, KnownBlocks};
 use super::command::DeviceLoss;
+use super::guess::Guessed;
 use super::heap;
 use super::library::{self, RtLibrary};
 use super::owed_merges::OwedMerges;
@@ -884,6 +885,8 @@ pub struct RtDevice {
     /// The fills of the stages rt refuses for a compile not in its store (`super::stage`), which
     /// its encoders' dispatches wait for.
     stage_fills: Arc<StageFills<StageKey>>,
+    /// The libraries its held creates' guesses were handed out for (`super::guess`).
+    guessed: Guessed,
     /// rt's `DeviceOptions::host_memory_limit` it was opened with.
     memory_limit: Option<u64>,
     /// The merges its command buffers owe the guest's pages (`super::owed_merges`).
@@ -955,6 +958,11 @@ impl RtDevice {
     /// The fills of the stages rt refuses for a compile not in its store (`super::stage`).
     pub fn stage_fills(&self) -> &Arc<StageFills<StageKey>> {
         &self.stage_fills
+    }
+
+    /// The libraries its held creates' guesses were handed out for (`super::guess`).
+    pub(super) fn guessed(&self) -> &Guessed {
+        &self.guessed
     }
 
     /// Its history of released ranges (`super::fault`), which the tables' objects record their
@@ -1387,6 +1395,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         host_gpu,
         loss,
         stage_fills,
+        guessed: Guessed::default(),
         memory_limit,
         owed_merges: Arc::default(),
     }))

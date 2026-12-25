@@ -33,6 +33,24 @@
 //! that wait tries for a seat, every [`POLL`], reading the host's room again at most every
 //! [`ROOM_POLL`] while the room keeps it waiting.
 //!
+//! **A guess's helper** ([`Asked::Guessed`]) compiles a stage no call waits for yet
+//! (`core::platform::stage`, "A guess's fill"), beside the helper of the create it was guessed
+//! from. It holds none of the host's seats, so it is in no helper's way, another VM's among them,
+//! but by the memory it holds, which their room says. It starts while a seat is free and no helper
+//! asked for waits, on at most one CPU in [`GUESS_CPUS`] of the host's, and where this process's
+//! helpers, each counted at [`GUESS_PART`] or at the most any of them has held yet, whichever
+//! is more, fit with it in the ceiling of one helper and in the host's room, other processes'
+//! helpers at their caps ([`guess_cap`]). So a VM's helpers hold no more with guesses than one
+//! alone may. What a guess's helper holds is free to this process's helpers asked for: once all of
+//! them together pass that ceiling or room, or the room one asked for was given since, the guess's
+//! started last is killed, and nothing is recorded; and all of them are before one asked for waits
+//! for room ([`Place::gives_way`]). One that did not start within [`GUESS_WAIT`], or whose library
+//! is gone, ends cancelled. A guess a call joins is a helper asked for from then on, and counts as
+//! one on a seat to this process's. It was let start within what one helper may hold, though, so
+//! it still ends where they pass that together, after the guesses no call joined, and its fill
+//! starts again for its call, on a seat, where [`admits`] holds the sum. Once another helper took
+//! a seat beside it, the room holds them all at their ceilings, and it ends for no other.
+//!
 //! **The room** ([`room_of_host`]) is what the host can give now less what of the guest's RAM is
 //! not resident yet, which the guest takes as it touches its pages: the host ranges of the guest's
 //! RAM are named to it while a device made over them lives ([`hold_guest_ram`]). What this
@@ -159,6 +177,7 @@ use std::time::Duration;
 
 use crate::core::num::ToU64 as _;
 use crate::core::platform::os::{Clock, Deadline, MonoTime};
+use crate::core::platform::stage::{Ask, Asked};
 use crate::core::raise::refusals::refusing;
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
 use crate::os::OsClock;
@@ -180,6 +199,20 @@ const GAP_MOST: Duration = Duration::from_secs(1);
 /// How often the first helper that waits reads the host's room again while the room keeps it
 /// waiting: a read walks the guest's RAM's pages (`mincore`, `QueryWorkingSetEx`).
 const ROOM_POLL: Duration = Duration::from_secs(1);
+
+/// What a guess's helper is expected to hold until this process's helpers have held more, as a part
+/// of one helper's ceiling ([`Limits::memory`]): a sixth, 512 MiB of 3 GiB. The heaviest kernels'
+/// of a renderer peaked at 351 to 519 MiB (**measured**, five kernels, on an RTX 2080, NVIDIA
+/// 620.85.02).
+const GUESS_PART: u64 = 6;
+
+/// This process's guesses' helpers run on at most one CPU in this many of the host's, one at the
+/// least: each compiles on one thread, and the guest and the other compiles need the rest.
+const GUESS_CPUS: usize = 4;
+
+/// How long a guess's helper waits for a seat before it ends cancelled: the creates it was guessed
+/// for come within seconds of the one held.
+const GUESS_WAIT: Duration = Duration::from_secs(60);
 
 /// The exit code of a helper that ends of its own accord having served no reply: the helper's
 /// main where it found nothing to serve the request on or its pipes failed
@@ -241,6 +274,8 @@ pub(crate) struct HelperRun {
     pub(crate) seats: Seats,
     /// What its lines name it by.
     pub(crate) label: String,
+    /// What asks for it: a call, or a guess until a call joins it.
+    pub(crate) ask: Ask,
 }
 
 /// The host's room beside the guest's RAM, in bytes, as [`Seats::room`] reads it: `None` where
@@ -329,6 +364,33 @@ fn seat_cap(ceiling: u64, beside: Beside) -> u64 {
     }
 }
 
+/// The memory cap of a guess's helper that takes a seat now, `None` where it may not: the most this
+/// process's helpers may hold together, the smaller of one helper's `ceiling` and the host's
+/// `room` with what they hold already, the `others` helpers of other processes at their ceilings;
+/// where it holds each of this process's `running` helpers' footprints and one more, all counted
+/// at `expected` at the least. No room said is none.
+fn guess_cap(
+    ceiling: u64,
+    room: Option<u64>,
+    others: usize,
+    running: &[u64],
+    expected: u64,
+) -> Option<u64> {
+    let sum = |each: &dyn Fn(u64) -> u64| {
+        (running.iter()).fold(0_u64, |sum, &bytes| sum.saturating_add(each(bytes)))
+    };
+    let room = (room?.saturating_add(sum(&|bytes| bytes)))
+        .saturating_sub(ceiling.saturating_mul(others.to_u64()));
+    let cap = ceiling.min(room);
+    let need = sum(&|bytes| bytes.max(expected)).saturating_add(expected);
+    (need <= cap).then_some(cap)
+}
+
+/// How many of this process's guesses' helpers may run at once on a host with `cpus` logical CPUs.
+fn guesses_most(cpus: usize) -> usize {
+    (cpus / const { std::num::NonZeroUsize::new(GUESS_CPUS).unwrap() }).max(1)
+}
+
 /// The host ranges of a hold's guest RAM, each its host address and length.
 type Ranges = Vec<(u64, u64)>;
 
@@ -386,12 +448,62 @@ fn room_of(free: u64, unresident: u64, committable: u64) -> u64 {
 }
 
 /// This process's helpers on one host's seats ([`Seats::guard`]): those that wait for a seat, in
-/// the order they were started, and the last footprint read of each that holds one.
+/// the order they were started, each with what asks for it, those that hold one, and the largest
+/// footprint read of any of them so far.
 #[derive(Debug)]
 struct Line {
     guard: PathBuf,
-    waiting: VecDeque<u64>,
-    running: Vec<(u64, u64)>,
+    waiting: VecDeque<Waiting>,
+    running: Vec<Running>,
+    peak: u64,
+}
+
+/// A helper that waits: its place, what asks for it, and whether it found no room.
+#[derive(Debug)]
+struct Waiting {
+    id: u64,
+    ask: Ask,
+    short: bool,
+}
+
+/// A helper that runs: its place, its last footprint read, what asks for it, whether it holds a
+/// seat, as all but the guesses' do, and whether the host's room was found to hold it at its
+/// ceiling beside the others asked for ([`admits`]): as it took its seat, or, a guess's that a call
+/// joined, as another one took a seat beside it.
+#[derive(Debug)]
+struct Running {
+    id: u64,
+    bytes: u64,
+    cap: u64,
+    ask: Ask,
+    seat: bool,
+    admitted: bool,
+}
+
+impl Line {
+    /// What its running helpers held at their last reads, in bytes.
+    fn bytes(&self) -> u64 {
+        (self.running.iter()).fold(0, |sum, run| sum.saturating_add(run.bytes))
+    }
+
+    /// Its running helpers that hold a seat, and those that hold none and a call asks for: the
+    /// guesses' that one joined.
+    fn asked(&self) -> (usize, usize) {
+        let seats = self.running.iter().filter(|run| run.seat).count();
+        let joined = (self.running.iter())
+            .filter(|run| !run.seat && run.ask.now() == Asked::Now)
+            .count();
+        (seats, joined)
+    }
+
+    /// Its running guesses': how many, and what they held at their last reads.
+    fn guesses(&self) -> (usize, u64) {
+        (self.running.iter())
+            .filter(|run| run.ask.now() != Asked::Now)
+            .fold((0, 0), |(n, sum), run| {
+                (n.saturating_add(1), run.bytes.saturating_add(sum))
+            })
+    }
 }
 
 /// This process's lines, one per seats' guard.
@@ -406,24 +518,32 @@ static NEXT_PLACE: AtomicU64 = AtomicU64::new(0);
 struct Place {
     guard: PathBuf,
     id: u64,
+    ask: Ask,
 }
 
 impl Place {
-    /// A place at the back of the line on `guard`.
-    fn join(guard: &Path) -> Place {
+    /// A place at the back of the line on `guard`, of a helper `ask` asks for.
+    fn join(guard: &Path, ask: Ask) -> Place {
         let id = NEXT_PLACE.fetch_add(1, Ordering::Relaxed);
+        let waiting = Waiting {
+            id,
+            ask: ask.clone(),
+            short: false,
+        };
         let mut lines = LINES.lock();
         match lines.iter_mut().find(|line| line.guard == guard) {
-            Some(line) => line.waiting.push_back(id),
+            Some(line) => line.waiting.push_back(waiting),
             None => lines.push(Line {
                 guard: guard.to_path_buf(),
-                waiting: VecDeque::from([id]),
+                waiting: VecDeque::from([waiting]),
                 running: Vec::new(),
+                peak: 0,
             }),
         }
         Place {
             guard: guard.to_path_buf(),
             id,
+            ask,
         }
     }
 
@@ -434,47 +554,93 @@ impl Place {
             .map_or_else(R::default, f)
     }
 
-    /// Whether it is the first of the helpers that wait.
+    /// Whether it is the first of the helpers that wait: of those asked for, or of the guesses'
+    /// where none asked for waits.
     fn first(&self) -> bool {
-        self.with(|line| line.waiting.front() == Some(&self.id))
-    }
-
-    /// What this process's helpers that hold a seat on its guard hold now, in bytes.
-    fn ours(&self) -> u64 {
         self.with(|line| {
-            (line.running.iter())
-                .map(|&(_, bytes)| bytes)
-                .fold(0, u64::saturating_add)
+            let mut waiting = line.waiting.iter();
+            let asked = waiting
+                .clone()
+                .find(|helper| helper.ask.now() == Asked::Now);
+            (asked.or_else(|| waiting.next())).is_some_and(|helper| helper.id == self.id)
         })
     }
 
-    /// It took a seat.
-    fn seated(&self) {
-        self.with(|line| self.seat_in(line));
+    /// It found no room, and waits.
+    fn waits_for_room(&self) {
+        self.with(|line| {
+            if let Some(helper) = line.waiting.iter_mut().find(|helper| helper.id == self.id) {
+                helper.short = true;
+            }
+        });
+    }
+
+    /// Whether this guess's helper is to end now, with what this process's helpers hold together
+    /// and the most they may: where one asked for waits for room and no call joined this one, or
+    /// where they hold more than the smallest of their memory caps and this one is the first to
+    /// go: the last started of the guesses' no call joined, then of those one joined, but for the
+    /// ones admitted since. A cap is what the process's helpers might hold together as that helper
+    /// started: the guesses' is ([`guess_cap`]), and one asked for alone has the room with the
+    /// guesses' memory in it.
+    fn gives_way(&self) -> Option<(u64, u64)> {
+        self.with(|line| {
+            let first = (line.running.iter())
+                .filter(|run| !run.admitted)
+                .max_by_key(|run| (run.ask.now() != Asked::Now, run.id))
+                .map(|run| run.id);
+            let (bytes, most) = (line.bytes(), line.running.iter().map(|run| run.cap).min()?);
+            let short = self.ask.now() != Asked::Now
+                && (line.waiting.iter())
+                    .any(|helper| helper.short && helper.ask.now() == Asked::Now);
+            (short || first == Some(self.id) && bytes > most).then_some((bytes, most))
+        })
+    }
+
+    /// The guesses' helpers a call joined are admitted: the room holds them at their ceilings
+    /// beside one that takes a seat now.
+    fn admits_the_joined(&self) {
+        self.with(|line| {
+            for run in &mut line.running {
+                run.admitted |= run.ask.now() == Asked::Now;
+            }
+        });
+    }
+
+    /// It starts at the memory cap `cap`, on a seat where `seat` says so.
+    fn seated(&self, cap: u64, seat: bool) {
+        self.with(|line| self.seat_in(line, cap, seat));
     }
 
     /// It took a seat, if none of its process's helpers holds one on its guard: whether it did.
-    fn seated_alone(&self) -> bool {
+    fn seated_alone(&self, cap: u64) -> bool {
         self.with(|line| {
             let alone = line.running.is_empty();
             if alone {
-                self.seat_in(line);
+                self.seat_in(line, cap, true);
             }
             alone
         })
     }
 
     /// Moves it, in its `line`, from those that wait to those that run.
-    fn seat_in(&self, line: &mut Line) {
-        line.waiting.retain(|&id| id != self.id);
-        line.running.push((self.id, 0));
+    fn seat_in(&self, line: &mut Line, cap: u64, seat: bool) {
+        line.waiting.retain(|helper| helper.id != self.id);
+        line.running.push(Running {
+            id: self.id,
+            bytes: 0,
+            cap,
+            ask: self.ask.clone(),
+            seat,
+            admitted: seat,
+        });
     }
 
     /// Its process's footprint read `bytes`.
     fn read(&self, bytes: u64) {
         self.with(|line| {
-            if let Some(run) = line.running.iter_mut().find(|(id, _)| *id == self.id) {
-                run.1 = bytes;
+            line.peak = line.peak.max(bytes);
+            if let Some(run) = line.running.iter_mut().find(|run| run.id == self.id) {
+                run.bytes = bytes;
             }
         });
     }
@@ -484,10 +650,9 @@ impl Drop for Place {
     fn drop(&mut self) {
         let mut lines = LINES.lock();
         if let Some(line) = lines.iter_mut().find(|line| line.guard == self.guard) {
-            line.waiting.retain(|&id| id != self.id);
-            line.running.retain(|&(id, _)| id != self.id);
+            line.waiting.retain(|helper| helper.id != self.id);
+            line.running.retain(|run| run.id != self.id);
         }
-        lines.retain(|line| !line.waiting.is_empty() || !line.running.is_empty());
     }
 }
 
@@ -508,6 +673,13 @@ pub(crate) enum HelperEnd {
         /// The footprint read that crossed the cap, in bytes.
         bytes: u64,
         /// The cap, in bytes.
+        cap: u64,
+    },
+    /// It was a guess's, and was killed for the others ([`Place::gives_way`]).
+    GaveWay {
+        /// What this process's helpers held together, in bytes.
+        bytes: u64,
+        /// The most they may, in bytes.
         cap: u64,
     },
     /// It was killed at its time cap.
@@ -622,7 +794,7 @@ impl Helper {
         let theirs = Arc::clone(&shared);
         // Its place is taken here, on the caller's thread, so the helpers wait in the order they
         // were started, whatever order their threads run in.
-        let place = Place::join(&run.seats.guard);
+        let place = Place::join(&run.seats.guard, run.ask.clone());
         crate::core::work::spawn_driver("reims-vgpu.compile-helper", move || {
             let (end, footprints, said) = watch(run, (talk, answered), place, &theirs);
             theirs.state.lock().end = Some(end.clone());
@@ -687,7 +859,8 @@ fn watch<T: Send + 'static>(
 }
 
 /// What a helper took a seat beside: how many seats other helpers held, the room read where it
-/// was read, and what this process's running helpers held then.
+/// was read, and what this process's running helpers held then. To a helper asked for, what the
+/// guesses' hold is part of the room, and of nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Beside {
     held: usize,
@@ -700,6 +873,8 @@ struct Beside {
 enum Tried {
     /// It holds seat `n`, taken beside what it says.
     Seated(usize, Beside),
+    /// It starts with no seat, a guess's, beside what it says and at the memory cap.
+    Unseated(Beside, u64),
     /// The guard or every seat is held.
     Full,
     /// A seat is free, but the room does not admit it beside the others: `Some` where the room
@@ -708,15 +883,16 @@ enum Tried {
 }
 
 /// Takes a seat of `run`'s for the helper at `place`: once it is the first of this process's
-/// helpers that wait, a seat is free and [`admits`] lets it start beside the running helpers,
-/// tried every [`POLL`], the room read at most every [`ROOM_POLL`] beside them; with the helper's
-/// memory cap ([`seat_cap`]); `None` where it was cancelled first.
+/// helpers that wait, a seat is free and [`admits`] lets it start beside the running helpers, tried
+/// every [`POLL`], the room read at most every [`ROOM_POLL`] beside them; with the helper's memory
+/// cap ([`seat_cap`]), a guess's with no seat ([`guess_cap`]); `None` where it was cancelled first,
+/// or is a guess's whose library is gone or that waited [`GUESS_WAIT`].
 fn take_seat(
     run: &HelperRun,
     place: &Place,
     shared: &Shared,
     clock: &OsClock,
-) -> io::Result<Option<(File, u64)>> {
+) -> io::Result<Option<(Option<File>, u64)>> {
     let seats = &run.seats;
     if let Some(dir) = seats.guard.parent() {
         std::fs::create_dir_all(dir)?;
@@ -727,9 +903,15 @@ fn take_seat(
         .collect::<io::Result<Vec<File>>>()?;
     let mut room_read: Option<MonoTime> = None;
     let mut said_waiting = false;
+    let began = clock.now_mono();
     let mut state = shared.state.lock();
     loop {
-        if state.cancelled {
+        let over = match run.ask.now() {
+            Asked::Now => false,
+            Asked::Guessed => clock.now_mono().saturating_duration_since(began) >= GUESS_WAIT,
+            Asked::Gone => true,
+        };
+        if state.cancelled || over {
             return Ok(None);
         }
         if place.first() {
@@ -741,6 +923,15 @@ fn take_seat(
                 try_seat(seats, ceiling, place, &guard, &files, may_read)
             });
             match tried {
+                Tried::Unseated(beside, cap) => {
+                    log::info!(
+                        "{}: its helper, a guess's, starts beside {} seats held: {}",
+                        run.label,
+                        beside.held,
+                        room_line(beside, cap)
+                    );
+                    return Ok(Some((None, cap)));
+                }
                 Tried::Seated(n, beside) => {
                     let cap = seat_cap(ceiling, beside);
                     // Alone at the ceiling at debug; beside others, or below the ceiling, at info.
@@ -757,7 +948,7 @@ fn take_seat(
                         seats.count,
                         room_line(beside, cap)
                     );
-                    return Ok(Some((files.swap_remove(n), cap)));
+                    return Ok(Some((Some(files.swap_remove(n)), cap)));
                 }
                 Tried::NoRoom(Some(beside)) => {
                     room_read = Some(now);
@@ -826,7 +1017,7 @@ fn try_seat(
     may_read: bool,
 ) -> Tried {
     try_locked_seat(seats, cap, place, guard, files, may_read)
-        .unwrap_or_else(|e| seat_without_locks(seats, place, &e))
+        .unwrap_or_else(|e| seat_without_locks(seats, cap, place, &e))
 }
 
 /// Counts the helpers that took a seat without its lock ([`seat_without_locks`]).
@@ -834,8 +1025,10 @@ const NO_LOCKS: &str = "compile-helper-without-locks";
 
 /// A seat where the seats' files take no lock, as `e` says: the first one, for one helper of this
 /// process at a time, as other processes' are not known of.
-fn seat_without_locks(seats: &Seats, place: &Place, e: &io::Error) -> Tried {
-    if !place.seated_alone() {
+///
+/// A guess's takes none, as it would keep one asked for waiting.
+fn seat_without_locks(seats: &Seats, cap: u64, place: &Place, e: &io::Error) -> Tried {
+    if place.ask.now() != Asked::Now || !place.seated_alone(cap) {
         return Tried::Full;
     }
     crate::counted_warn!(
@@ -895,30 +1088,72 @@ fn count_and_take(
     let Some((&seat, others)) = free.split_first() else {
         return Ok(Tried::Full);
     };
-    let beside = match held {
-        // No seat is held, so none of this process's helpers runs.
-        0 => Beside {
-            held,
-            room: (seats.room)(),
-            ours: 0,
-        },
-        _ if !may_read => {
-            unlock(files, &free);
-            return Ok(Tried::NoRoom(None));
-        }
-        _ => Beside {
-            held,
-            room: (seats.room)(),
-            ours: place.ours(),
-        },
-    };
-    if !admits(held, cap, beside.room, beside.ours) {
+    let (ours, joined) = place.with(|line| line.asked());
+    let guess = place.ask.now() != Asked::Now;
+    // The helpers asked for that run: those on the seats, and a guess's that a call joined.
+    let asked = held.saturating_add(joined);
+    if !may_read && (guess || asked > 0) {
         unlock(files, &free);
+        return Ok(Tried::NoRoom(None));
+    }
+    let room = (seats.room)();
+    if guess {
+        unlock(files, &free);
+        return Ok(start_guess(
+            seats,
+            cap,
+            place,
+            held.saturating_sub(ours),
+            room,
+        ));
+    }
+    let (bytes, (_, freed)) = place.with(|line| (line.bytes(), line.guesses()));
+    let beside = Beside {
+        held: asked,
+        room: room.map(|room| room.saturating_add(freed)),
+        ours: bytes.saturating_sub(freed),
+    };
+    if !admits(asked, cap, beside.room, beside.ours) {
+        unlock(files, &free);
+        place.waits_for_room();
         return Ok(Tried::NoRoom(Some(beside)));
     }
     unlock(files, others);
-    place.seated();
+    if asked > 0 {
+        place.admits_the_joined();
+    }
+    place.seated(seat_cap(cap, beside), true);
     Ok(Tried::Seated(seat, beside))
+}
+
+/// Starts the guess's helper at `place` with no seat, beside this process's helpers and the
+/// `others` of other processes, where [`guess_cap`] and [`guesses_most`] let it.
+fn start_guess(
+    seats: &Seats,
+    ceiling: u64,
+    place: &Place,
+    others: usize,
+    room: Option<u64>,
+) -> Tried {
+    let (running, peak, guesses) = place.with(|line| {
+        let running: Vec<u64> = line.running.iter().map(|run| run.bytes).collect();
+        (running, line.peak, line.guesses().0)
+    });
+    let beside = Beside {
+        held: others.saturating_add(running.len()).saturating_sub(guesses),
+        room,
+        ours: (running.iter()).fold(0, |sum, &bytes| sum.saturating_add(bytes)),
+    };
+    let expected = peak.max(ceiling / GUESS_PART);
+    let cap = guess_cap(ceiling, room, others, &running, expected)
+        .filter(|_| guesses < guesses_most(seats.count));
+    match cap {
+        Some(cap) => {
+            place.seated(cap, false);
+            Tried::Unseated(beside, cap)
+        }
+        None => Tried::NoRoom(Some(beside)),
+    }
 }
 
 /// Frees the seats `taken` of `files`. A seat that stays locked frees at the files' close.
@@ -1067,7 +1302,8 @@ impl Caps {
 }
 
 /// Polls the process every [`POLL`] until it ends, or kills it at a cancel, past its memory cap,
-/// at its time cap, or where its footprint cannot be read; with what its footprint's reads saw,
+/// at its time cap, a guess's where its library is gone or it gives way ([`Place::gives_way`]), or
+/// where its footprint cannot be read; with what its footprint's reads saw,
 /// each read also kept at its `place` for the room of the helpers that wait.
 fn poll(
     child: &mut Child,
@@ -1087,7 +1323,8 @@ fn poll(
             break end;
         }
         let ran = awake.read(clock.now_mono());
-        let killed = if shared.state.lock().cancelled {
+        let gone = place.ask.now() == Asked::Gone;
+        let killed = if gone || shared.state.lock().cancelled {
             Some(HelperEnd::Cancelled)
         } else {
             let read = watched.footprint().inspect(|&bytes| {
@@ -1096,7 +1333,10 @@ fn poll(
             });
             match read {
                 Ok(bytes) if bytes > caps.memory => Some(caps.past_memory(bytes)),
-                Ok(_) => (ran >= caps.time).then_some(HelperEnd::OverTime),
+                Ok(_) => match place.gives_way() {
+                    Some((bytes, cap)) => Some(HelperEnd::GaveWay { bytes, cap }),
+                    None => (ran >= caps.time).then_some(HelperEnd::OverTime),
+                },
                 // A process that ended since the look above has no footprint to read.
                 Err(e) => match ended(child) {
                     Some(end) => break end,
