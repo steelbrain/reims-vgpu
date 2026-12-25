@@ -26,6 +26,8 @@ pub use device_lend::{
     mappings_held,
 };
 pub(crate) use device_lend::{dma_buf_of_members, dma_bufs_of_host, runs_behind, through_dma_bufs};
+#[cfg(test)]
+pub(crate) use dma_buf::scattered::Scattered;
 pub use heap_trim::make_ended;
 #[cfg(test)]
 pub(crate) use hints::own_slice;

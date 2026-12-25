@@ -66,6 +66,8 @@ pub use compile_helper::{GuestRamHeld, hold_guest_ram};
 /// (`os/linux/vm.rs`).
 #[cfg(target_os = "linux")]
 pub use host_os::RegionMemory;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use host_os::Scattered;
 #[cfg(test)]
 pub(crate) use host_os::allocate_aliasable;
 /// The calling thread, one on the guest's wake path, asks for the user-initiated QoS class, the

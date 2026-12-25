@@ -6209,6 +6209,177 @@ mod tests {
         assert!(waits_for(|| gone.iter().all(|g| g.load(Ordering::Acquire))));
     }
 
+    /// On Linux, on the GPU the test holds, where rt binds dma-bufs at addresses it takes again:
+    /// no-copy buffers over memory in pieces, one of 300 pages in 225 runs, some over pages of each
+    /// other's ([`crate::os::Scattered`]), lie on one merged import, and each reads and writes at
+    /// each place the page it did, as the CPU sees it in its file, and no other. So do two textures
+    /// over one of them, in place: one made before the merge, whose image stays on the import the
+    /// buffer came with, and one made after it. Elsewhere, unchecked, and the test says so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scattered_imports_merged_into_one_keep_every_page_on_vulkan() {
+        use crate::core::num::{ToU64 as _, ToUsize as _};
+        use crate::core::platform::types::{MtlOrigin, MtlSize};
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        if device.rt().dma_buf_replay_granule().is_none() {
+            eprintln!("rt binds no dma-bufs at addresses it takes again here: unchecked");
+            return;
+        }
+        let all = crate::os::Scattered::new();
+        let page = all.page;
+        all.write(1);
+        let every: Vec<_> = (0..all.members.len()).collect();
+        let bytes_of = |pages: &[u64]| pages.len().to_u64() * page;
+        let buffers: Vec<_> = (all.members.iter())
+            .map(|(first, pages)| {
+                // SAFETY: the test's own pages, never freed.
+                let bytes = unsafe { HostRange::new(*first, bytes_of(pages)) };
+                let made = device.new_buffer_over_host_memory(bytes, 0, None);
+                made.expect("a buffer over the pages")
+            })
+            .collect();
+        let again = |b: &RtObj<RtBuffer>| device.known_blocks().import_again(b.rt().block());
+        if buffers.iter().any(|b| again(b).is_none()) {
+            eprintln!("the host makes no dma-buf of these pages here: unchecked");
+            return;
+        }
+        let addresses = || buffers.iter().map(|b| b.gpu_address()).collect::<Vec<_>>();
+        let made_at = addresses();
+
+        // Each member's bytes in the Shared buffers the GPU reads them into and writes them from.
+        let mut total = 0;
+        let starts: Vec<_> = (all.members.iter())
+            .map(|(_, pages)| {
+                total += bytes_of(pages);
+                total - bytes_of(pages)
+            })
+            .collect();
+        let queue = device.new_command_queue().expect("a command queue");
+        let of = || (device.new_buffer_of_length(total, 0)).expect("a buffer");
+        let (out, source) = (of(), of());
+        let fills = |member: usize, round: u32| {
+            let pages = all.members[member].1.iter();
+            let bytes: Vec<u8> = pages.flat_map(|&n| all.pattern(n, round)).collect();
+            let at = source.contents().wrapping_add(starts[member]);
+            // SAFETY: the Shared buffer's bytes, mapped while it lives, which no work uses now.
+            unsafe { (at.as_ptr::<u8>()).copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+        };
+        let read_out = |member: usize, round: u32| {
+            let pages = &all.members[member].1;
+            let at = out.contents().wrapping_add(starts[member]);
+            let read = read(at, bytes_of(pages).to_usize());
+            for (i, (&n, read)) in (pages.iter())
+                .zip(read.chunks_exact(page.to_usize()))
+                .enumerate()
+            {
+                assert!(
+                    read == all.pattern(n, round),
+                    "page {i} of member {member} in round {round}: not {n}"
+                );
+            }
+        };
+        // Copies every member out, or in.
+        let copies = |out_of_them: bool| {
+            let copy = |(member, buffer)| {
+                let (from, to) = match out_of_them {
+                    true => ((buffer, 0), (&out, starts[member])),
+                    false => ((&source, starts[member]), (buffer, 0)),
+                };
+                BlitCmd::CopyBufferToBuffer {
+                    source_buffer: Some(from.0),
+                    source_offset: from.1,
+                    destination_buffer: Some(to.0),
+                    destination_offset: to.1,
+                    size: bytes_of(&all.members[member].1),
+                }
+            };
+            blit_and_wait(&queue, buffers.iter().enumerate().map(copy).collect());
+        };
+        let reads = |round: u32| {
+            copies(true);
+            every.iter().for_each(|&member| read_out(member, round));
+        };
+        // A texture over all ten pages of one member, each a run of its own.
+        let over = crate::os::Scattered::REVERSED;
+        let align = device
+            .rt()
+            .minimum_linear_texture_alignment(rt::PixelFormat::BGRA8Unorm);
+        let pitch = 256_u64.next_multiple_of(align.expect("BGRA8Unorm's alignment"));
+        let len = bytes_of(&all.members[over].1);
+        let texture = || {
+            let descriptor = platform.texture_descriptor(&TextureDesc {
+                pixel_format: 80,
+                width: pitch / 4,
+                height: len / pitch,
+                usage: 0x1,
+                ..TextureDesc::default()
+            });
+            let made = buffers[over].new_texture(&descriptor, 0, pitch);
+            made.expect("a texture over the buffer")
+        };
+        let size = MtlSize::new(pitch / 4, len / pitch, 1);
+        let over_copies = || device.rt().counters().metrics().over_copies;
+        let before = over_copies();
+
+        let older = texture();
+        reads(1);
+        // Each command buffer completes with nothing else in flight.
+        let merged = waits_for(|| {
+            copies(true);
+            device.known_blocks().merges().on_merged() == (every.len(), 1)
+        });
+        assert!(merged, "every import merged");
+        assert_eq!(addresses(), made_at);
+        reads(1);
+        // The CPU writes and the GPU reads, then the GPU writes and the CPU reads.
+        all.write(2);
+        reads(2);
+        every.iter().for_each(|&member| fills(member, 3));
+        copies(false);
+        all.shows(&every, 3, 2);
+        reads(3);
+
+        let newer = texture();
+        for (texture, round) in [(&older, 4), (&newer, 6)] {
+            all.write(round);
+            let read = BlitCmd::CopyTextureToBuffer {
+                source_texture: Some(texture),
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::new(0, 0, 0),
+                source_size: size,
+                destination_buffer: Some(&out),
+                destination_offset: starts[over],
+                destination_bytes_per_row: pitch,
+                destination_bytes_per_image: len,
+                options: None,
+            };
+            blit_and_wait(&queue, vec![read]);
+            read_out(over, round);
+            fills(over, round + 1);
+            let write = BlitCmd::CopyBufferToTexture {
+                source_buffer: Some(&source),
+                source_offset: starts[over],
+                source_bytes_per_row: pitch,
+                source_bytes_per_image: len,
+                source_size: size,
+                destination_texture: Some(texture),
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: MtlOrigin::new(0, 0, 0),
+                options: None,
+            };
+            blit_and_wait(&queue, vec![write]);
+            all.shows(&[over], round + 1, round);
+            copies(true);
+            read_out(over, round + 1);
+        }
+        assert_eq!(over_copies(), before, "the textures lie in place");
+        eprintln!("{} scattered imports merged into one", every.len());
+    }
+
     /// On Linux, on the GPU the test holds, a no-copy buffer over a view of two runs of a file's
     /// pages, out of order, which the library maps through a dma-buf where udmabuf is the
     /// process's ("Pages no pin takes"): its pointer never goes to rt while a page of it lies in
