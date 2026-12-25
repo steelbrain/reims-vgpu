@@ -627,7 +627,7 @@ fn a_macos_without_a_driver_is_named() {
         says(x86, &["27.0"]).unwrap(),
         "No Wi-Fi in macOS 27.0: we have no driver for its Wi-Fi card yet, so the VM stays online \
          over its wired network. Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 14.8.10, \
-         15.7.9, 15.8.2, 15.8.5, 26.6.1, 26.6.2, 26.7.2 and 26.7.5"
+         15.7.9, 15.8.2, 15.8.5, 26.6.1, 26.7.2 and 26.7.5"
     );
     let older = says(x86, &["14.3.1", "15.6.1"]).unwrap();
     assert!(older.contains("in macOS 14.3.1 and 15.6.1: we"), "{older}");

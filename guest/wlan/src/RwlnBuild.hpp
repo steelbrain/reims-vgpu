@@ -38,7 +38,6 @@ static constexpr const char *kRwlnKernels[] = {
     "xnu-11417.140.69.714.21~3", // macOS 15.8.5 (24H350); 15.8.4 (24H326) too
 #elif RWLN_MACOS >= 26
     "xnu-12377.161.13~4",        // macOS 26.6.1 (25G76)
-    "xnu-12377.161.14~5",        // macOS 26.6.2 (25G83)
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332); 26.7.3 (25G342) too
     "xnu-12377.161.15.702.20~3", // macOS 26.7.5 (25G450); 26.7.4 (25G429) too
 #elif RWLN_MACOS >= 15
