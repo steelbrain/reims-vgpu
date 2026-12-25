@@ -41,7 +41,8 @@ and moves origin's development and master to it.
   --dry-run     print the legs and their commands, and dispatch nothing
   --range A..B  with --dry-run, the legs of a range already in the history
 
-A second call for the same branches on the same development joins the jobs the first queued.
+A second call for the same branches on the same development joins the jobs the first queued. A call that is
+stopped (SIGINT, SIGTERM) or meets a red leg cancels its jobs; one that is killed leaves them to a second call.
 Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 nothing started;
 4 landed, and the Windows host's tests are red.
 
@@ -61,6 +62,8 @@ Linux machine has, where the conformance suite keeps its streams between runs
 """
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -537,23 +540,35 @@ class Landing:
         return (0 if passed and all(passed) else code), log
 
     def here(self, name, command):
-        """(exit code, log) of COMMAND run here, in the frozen tree. What it passed at this tip it need not again."""
+        """(exit code, log) of COMMAND run here, in the frozen tree. What it passed at this tip it need not again,
+        and where another call runs it, this one waits for that and then takes its answer or runs it itself."""
         log = self.out / f"{self.head()[:12]}-{name}.log"
         green = log.with_suffix(".green")
-        if green.exists() and name not in self.options.again:
-            return 0, log
-        say(f"{name}: {shlex.join(command)}")
-        with open(log, "w") as f:
-            run = subprocess.Popen(command, cwd=self.tree, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
-                                   env={**os.environ, "LAND_TIP": self.head()})
-            while run.poll() is None:
+        with open(log.with_suffix(".lock"), "w") as lock:
+            told = False
+            while not taken(lock):
                 if self.stopping.is_set():
-                    run.terminate()
-                    for job in re.findall(r": job (\S+)$", log.read_text(errors="replace"), re.M):
-                        subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
-                time.sleep(2)
-        if run.returncode == 0:
-            green.touch()
+                    return 130, log
+                if not told:
+                    say(f"{name}: another call runs it: waits for that")
+                    told = True
+                time.sleep(1)
+            if green.exists() and name not in self.options.again:
+                return 0, log
+            say(f"{name}: {shlex.join(command)}")
+            with open(log, "w") as f:
+                # In a process group of its own: a script's parts in the background end with it.
+                run = subprocess.Popen(command, cwd=self.tree, stdin=subprocess.DEVNULL, stdout=f,
+                                       stderr=subprocess.STDOUT, start_new_session=True,
+                                       env={**os.environ, "LAND_TIP": self.head()})
+                while run.poll() is None:
+                    if self.stopping.is_set():
+                        end_group(run)
+                        for job in jobs_of(log):
+                            subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+                    time.sleep(1)
+            if run.returncode == 0:
+                green.touch()
         return run.returncode, log
 
     def run_leg(self, name):
@@ -639,6 +654,36 @@ class Landing:
         with self.lock:
             for job in self.live:
                 subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def taken(lock):
+    """Whether this process has the lock on the file LOCK now, which its end lets go of."""
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def end_group(run):
+    """Ends RUN and every process of its group, and returns once RUN ended: it sends no job after that."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(run.pid, signal.SIGTERM)
+    try:
+        run.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(run.pid, signal.SIGKILL)
+        run.wait()
+
+
+def jobs_of(log):
+    """The jobs a script run here sent: those LOG names, and those of the dispatches' answers beside it, where
+    test-archive.sh leaves them, one sent as the script ended among them."""
+    jobs = re.findall(r": job (\S+)$", log.read_text(errors="replace"), re.M)
+    for answer in sorted(log.with_suffix("").glob("*.json")):
+        jobs += re.findall(r'"job": ?"([\w-]+)"', answer.read_text(errors="replace"))
+    return list(dict.fromkeys(jobs))
 
 
 def reds(log):

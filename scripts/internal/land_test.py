@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
-landing would run are noted instead. xtask's tests run it."""
+landing would run are noted instead. And a leg's script run here: its jobs where the landing is stopped, and a
+second call beside it. xtask's tests run it."""
 
 import contextlib
 import importlib.util
@@ -9,6 +10,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -123,6 +127,79 @@ class Checked(unittest.TestCase):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.land("--push", "--checked", "change", "change")
         self.assertEqual(self.runs, [])
+
+
+class Here(unittest.TestCase):
+    """A leg whose script runs beside land.py and sends its jobs itself."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name).resolve()
+        (self.root / "tree").mkdir()
+        potluck = self.root / "bin/potluck"
+        potluck.parent.mkdir()
+        potluck.write_text(f'#!/bin/sh\necho "$*" >> {self.root}/potluck.said\n')
+        potluck.chmod(0o755)
+        for patch in (mock.patch.dict(os.environ, PATH=f"{potluck.parent}:{os.environ['PATH']}"),
+                      mock.patch.object(land.Landing, "head", lambda _: "0" * 40),
+                      mock.patch.object(land, "say", lambda _: None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def landing(self):
+        return land.Landing(self.root, self.root, types.SimpleNamespace(again=[]), "base")
+
+    def begin(self, landing, script):
+        """LANDING's run of SCRIPT on a thread, and the list its exit code goes to."""
+        codes = []
+        thread = threading.Thread(target=lambda: codes.append(landing.here("cards", ["bash", "-c", script])[0]))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(landing.stopping.set)
+        return thread, codes
+
+    def until(self, path):
+        for _ in range(600):
+            if path.exists():
+                return
+            time.sleep(0.05)
+        self.fail(f"no {path.name}")
+
+    def test_a_stop_ends_the_scripts_background_and_cancels_every_job_it_sent(self):
+        landing = self.landing()
+        answers = self.root / f"{'0' * 12}-cards"
+        answers.mkdir()
+        thread, codes = self.begin(landing, f"""
+            echo 'test-archive: 1-a: job a-1'
+            echo '{{"job":"a-2"}}' > '{answers}/1-a-or-1.json'
+            sleep 300 &
+            echo $! > '{self.root}/background'
+            touch '{self.root}/ready'
+            wait""")
+        self.until(self.root / "ready")
+        landing.stopping.set()
+        thread.join(30)
+        self.assertEqual(len(codes), 1)
+        self.assertNotEqual(codes[0], 0)
+        self.assertEqual((self.root / "potluck.said").read_text(), "cancel a-1\ncancel a-2\n")
+        with self.assertRaises(ProcessLookupError):
+            for _ in range(100):  # init may take a moment to reap it
+                os.kill(int((self.root / "background").read_text()), 0)
+                time.sleep(0.05)
+
+    def test_a_second_call_waits_for_the_first_ones_cards_and_runs_none(self):
+        script = f"echo ran >> '{self.root}/runs'; until [ -e '{self.root}/go' ]; do sleep 0.05; done"
+        first, first_codes = self.begin(self.landing(), script)
+        self.until(self.root / "runs")
+        second, second_codes = self.begin(self.landing(), script)
+        time.sleep(0.5)
+        self.assertEqual(second_codes, [])
+        (self.root / "go").touch()
+        first.join(30)
+        second.join(30)
+        self.assertEqual((first_codes, second_codes), ([0], [0]))
+        self.assertEqual((self.root / "runs").read_text(), "ran\n")
 
 
 if __name__ == "__main__":
