@@ -93,6 +93,8 @@ rh "loaded after: $(lsmod | grep -cE "^($SHUTS) ") of the 3"
 is "case 1: a session is declined, and counted" logged "block acknowledgement was asked for 2 times, 1 of them by another network's address, 2 declined"
 /rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N1" > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 1: the radio goes where a Mac is most, and comes back" [ $r = 0 ]; is "case 1: the log says at which rate a node's presence came" logged "said of themselves: .* by older rate 6"; journalctl -u "awdl$N0" -o cat | grep -E "sent: |data heard|of themselves" | tail -3 | sed "s/^/RH   /"; same "case 1, the radio that moves"
 try flood "/run/awdl/$N0" "/run/awdl/$N1" > flood.txt 2>&1; r=$?; sed 's/^/RH   /' flood.txt; is "case 1: a guest that sends all it can" [ $r = 0 ]; same "case 1, the guest that sends all it can"
+may() { try ask "/run/awdl/$N0" 2>&1 | tee -a may.txt | grep '^TRY may:'; }; : > may.txt; ALONE=$(may); same "case 1, one that asks"; hold "$N0" 6; BESIDE=$(may); sed 's/^/RH   /' may.txt
+is "case 1: a guest that starts while another has the link is told of the same channels as one that starts alone" [ -n "$ALONE" -a "$BESIDE" = "$ALONE" ]; is "case 1: and the first keeps it" eval '! grep -q "^TRY ended" hold.txt'; kill "$H"; wait "$H" 2> /dev/null; same "case 1, a second guest"
 if [ -e wireless-tests ]; then
   chmod 755 wireless-tests; RVG_AWDL_SERVICES="/run/awdl/$N0 /run/awdl/$N1" nobody ./wireless-tests --ignored --exact awdl::tests::two_guests_meet_over_two_cards > tests.txt 2>&1
   grep -q '^test result: ok. 1 passed' tests.txt && ok "case 1: two devices of reims-wlan's meet" || { bad "case 1: two devices of reims-wlan's do not meet"; tail -20 tests.txt; }; same "case 1, the devices"
