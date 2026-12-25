@@ -269,6 +269,7 @@ Three tiers:
   from a build without kache misses kache's store in every workspace crate
   ([docs/lessons.md](docs/lessons.md)); kache seeds incremental state only
   between targets inside their worktrees.
+- **At most 15 agents live at once**, each stopped when its work is done.
 - **Set work aside with a WIP commit or a patch**, never `git stash`, whose
   list every worktree shares.
 - **Never initialise `vendor/qemu` inside a worktree** that shares the main

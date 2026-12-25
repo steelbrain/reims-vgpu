@@ -7,8 +7,8 @@ the Windows host's exception for merges among them, are
 
 ## Agents and lanes
 
-- **Keep agents few**: as many as the critical path needs, each stopped when
-  its work is done.
+- **Keep agents few**: as many as the critical path needs and at most 15 live
+  at once, each stopped when its work is done.
 - Lanes split by feature, never by vendor, and a check fans out one leg per
   GPU kind at once.
 
