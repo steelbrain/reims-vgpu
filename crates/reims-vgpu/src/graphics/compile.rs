@@ -162,7 +162,9 @@
 //! "Submission"). The create does compile, behind such a buffer's answer:
 //! - for the first equal state made after an extended-range texture came alive where none lived as
 //!   the living ones were made: the table keeps a content with the map of such a texture's codes
-//!   beside the one without. A draw of a living state would make the same one as unheld;
+//!   beside the one without. A draw of a living state would make the same one as unheld. It costs
+//!   one hand-over of a surface ahead of a compile, once for each content: the state made then
+//!   holds the content with the map, and its equals after it take that;
 //! - where the table, of 2,048 contents, has let go of the content since, or the last equal goes
 //!   between the create's begin and its make: from what the runtime's and the driver's caches
 //!   keep of it, with no function lowered again.
