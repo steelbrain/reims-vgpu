@@ -5138,6 +5138,10 @@ pub(crate) mod tests {
     #[test]
     fn the_first_start_with_wireless_on_adds_the_wifi_cards_driver() {
         let env = crate::testenv::Env::new("wifi-driver-start");
+        // The host's Bluetooth is not for this VM, whose image has no room for its names: a QEMU
+        // without the adapter's device.
+        let qemu = crate::testenv::program(&env.root.join("qemu"), "#!/bin/sh\n");
+        env.set("REIMS_CTL_QEMU", &qemu);
         let dir = env.root.join("vm");
         std::fs::create_dir_all(&dir).unwrap();
         let own = image_with_set(carried_a(), &[("EFI/OC/Drivers/Own.efi", b"own")]);
