@@ -127,7 +127,7 @@ joins() {
   joined() {
     local what=$1 t u a b g k s; shift; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; is "$what: the computer joins its network" on "$W0"; u=$(ms); sleep 0.5
     a=$(first 'new station|: auth|: assoc' "$t") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, a search after $(( $(first 'scan started' "$t" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
-    is "$what: the link left for the join" [ -n "$g" ]; is "$what: once" [ "$s" = 1 ]
+    is "$what: the link left for the join" [ -n "$g" ]; is "$what: $s time(s)" [ "$s" -ge 1 -a "$s" -le "${TIMES:-1}" ]
     if [ -n "$(first 'scan started' "$t")" ]; then is "$what: before the join's first step" [ "${g:-9999999999999}" -le "${a:-0}" ]; else k=$((${g:-9999999999999} - ${a:-0})); is "$what: no search tells of it, so the link was beside the join for $k ms" [ "$k" -le 250 ]; fi
     for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -n 's/^TRY on \([0-9]*\) .*/\1/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
     n=$(offs); sleep 4; is "$what: and both stay" eval 'has && on "$W0" && [ "$(offs)" = "$n" ]'
@@ -149,7 +149,7 @@ joins() {
   ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"; back 300 "case 19: after the lost connection came back"; is "case 19: the connection stays" on "$W0"
   is "case 19: the loss is held against nobody" eval '! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'; sleep 6; is "case 19: nor is it later" eval 'has && ! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'
   nmcli connection modify --temporary id mine connection.autoconnect yes; sleepy() { busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Sleep b "$1" > /dev/null; }
-  wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 40); do nmcli --wait 20 connection up id theirs > /dev/null 2>&1 && break; sleep 0.5; done; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; joined "case 19, NetworkManager's sleep and wake" wakes
+  wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 40); do nmcli --wait 20 connection up id theirs > /dev/null 2>&1 && break; sleep 0.5; done; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; TIMES=2 joined "case 19, NetworkManager's sleep and wake" wakes # it tries the network once before that is back
   nmcli connection modify --temporary id mine connection.autoconnect no
   rh "case 20: searches by name that no join follows"; n=$(offs); for k in 1 2 3 4 5; do iw dev "$W0" scan trigger ssid rvg-made-up ssid "" > /dev/null; sleep 3; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
   leaves; back 300 "case 20, on no network again"; n=$(offs); for k in 1 2 3 4 5 6; do iw dev "$W0" scan trigger ssid rvg-not-there ssid "" > /dev/null; sleep 12; done
