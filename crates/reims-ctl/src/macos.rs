@@ -100,6 +100,14 @@ pub fn on_disk(path: &Path, format: crate::vm::ImageFormat) -> Result<Vec<Macos>
     Ok(found)
 }
 
+/// Whether the disk image at `path` has an APFS partition, as one made for a macOS installer has
+/// ([`crate::new_disk`]) and one Disk Utility erased. Not where it can't be read.
+pub fn is_formatted(path: &Path, format: crate::vm::ImageFormat) -> bool {
+    Disk::open(path, format)
+        .and_then(|disk| crate::opencore::apfs_partitions(&disk))
+        .is_ok_and(|found| !found.is_empty())
+}
+
 /// The APFS containers of the disk image at `path`, in its GPT's order: none where it has no GPT
 /// or no APFS partition.
 fn containers(path: &Path, format: crate::vm::ImageFormat) -> Result<Vec<Container>> {

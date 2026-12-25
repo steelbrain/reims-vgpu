@@ -21,10 +21,10 @@ reims-ctl create mac --macos 26.6.2 --offline --network false --start
 ```
 
 The VM boots into macOS Recovery, which first asks which language to use, as a Mac does
-(`--prev-lang en-US:0` at create picks one for it). Open Disk Utility, erase the VM's disk
-(the QEMU NVMe Ctrl Media, about 137 GB on a new VM; the others are the installer and
-OpenCore's) as APFS, and pick Reinstall macOS; with the offline installer, run
-`sh /Volumes/Installer/install-macos.sh` in Terminal instead. Once macOS is installed,
+(`--prev-lang en-US:0` at create picks one for it). Pick Reinstall macOS, and Macintosh HD as the
+disk; with the offline installer, run `sh /Volumes/Installer/install-macos.sh` in Terminal
+instead. A new VM's disk comes formatted for macOS, so there is no need to erase it in Disk Utility.
+Once macOS is installed,
 `reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
 the VM first, and `reims-ctl set mac --network` turns the network of one made without it on
 again. Downloads are kept for your next VM, in `~/.local/share/reims-ctl/installers`

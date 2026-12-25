@@ -1,4 +1,5 @@
-//! The disk's file system, FAT32: written empty for macOS to fill, then read back.
+//! The disk's file system, FAT32: written empty for macOS to fill, then read back. A new x86-64
+//! VM's EFI system partition is written empty here too ([`EFI`]).
 //!
 //! What a guest wrote is read as a stranger's. The disk's geometry is ours alone and a constant: a
 //! boot sector that says another is refused, so no number of the guest's says where to read, or how
@@ -39,27 +40,98 @@ const LINK: (u32, &[u8]) = (1067, b"XSym\n");
 
 const BROKEN: &str = "the disk's folders are damaged";
 
-/// The first sector of a disk named `name`, whose number is `id`.
-fn boot_sector(name: &str, id: u32) -> [u8; SECTOR] {
-    let mut b = [0; SECTOR];
-    let mut put = |at: usize, what: &[u8]| b[at..at + what.len()].copy_from_slice(what);
-    put(0, b"\xeb\x58\x90REIMSCTL");
-    put(11, &(SECTOR as u16).to_le_bytes());
-    put(13, &[(CLUSTER / SECTOR) as u8]);
-    put(14, &(RESERVED as u16).to_le_bytes());
-    // Two tables, on a disk of no floppy's kind, with the tracks and heads a BIOS would name.
-    put(16, &[2, 0, 0, 0, 0, 0xf8, 0, 0, 63, 0, 255, 0]);
-    put(32, &((LONG / SECTOR as u64) as u32).to_le_bytes());
-    put(36, &(TABLE as u32).to_le_bytes());
-    put(44, &ROOT.to_le_bytes());
-    // Where the free clusters' count is, and this sector's copy.
-    put(48, &[1, 0, 6, 0]);
-    put(64, &[0x80, 0, 0x29]);
-    put(67, &id.to_le_bytes());
-    put(71, format!("{name:11}").as_bytes());
-    put(82, b"FAT32   ");
-    put(510, &[0x55, 0xaa]);
-    b
+/// How a file system lies on its disk, in sectors.
+pub struct Shape {
+    /// Those before it, on a disk with partitions.
+    hidden: u32,
+    sectors: u32,
+    /// Those of a cluster.
+    cluster: u8,
+    /// Those before the first of the two tables, and those of a table.
+    reserved: u16,
+    table: u32,
+}
+
+const OUTBOX: Shape = Shape {
+    hidden: 0,
+    sectors: (LONG / SECTOR as u64) as u32,
+    cluster: (CLUSTER / SECTOR) as u8,
+    reserved: RESERVED as u16,
+    table: TABLE as u32,
+};
+
+/// An EFI system partition as macOS makes one on a disk it erases: 200 MiB from sector 40.
+pub const EFI: Shape = Shape {
+    hidden: 40,
+    sectors: reims_restore::gpt::EFI_SECTORS as u32,
+    cluster: 1,
+    reserved: 32,
+    table: 3151,
+};
+
+impl Shape {
+    /// The sector its clusters start at.
+    fn data(&self) -> u32 {
+        u32::from(self.reserved) + 2 * self.table
+    }
+
+    /// Its clusters, the root folder's among them.
+    fn clusters(&self) -> u32 {
+        (self.sectors - self.data()) / u32::from(self.cluster)
+    }
+
+    /// The first sector of a disk named `name`, whose number is `id`.
+    fn boot_sector(&self, name: &str, id: u32) -> [u8; SECTOR] {
+        let mut b = [0; SECTOR];
+        let mut put = |at: usize, what: &[u8]| b[at..at + what.len()].copy_from_slice(what);
+        put(0, b"\xeb\x58\x90REIMSCTL");
+        put(11, &(SECTOR as u16).to_le_bytes());
+        put(13, &[self.cluster]);
+        put(14, &self.reserved.to_le_bytes());
+        // Two tables, on a disk of no floppy's kind, with the tracks and heads a BIOS would name.
+        put(16, &[2, 0, 0, 0, 0, 0xf8, 0, 0, 63, 0, 255, 0]);
+        put(28, &self.hidden.to_le_bytes());
+        put(32, &self.sectors.to_le_bytes());
+        put(36, &self.table.to_le_bytes());
+        put(44, &ROOT.to_le_bytes());
+        // Where the free clusters' count is, and this sector's copy.
+        put(48, &[1, 0, 6, 0]);
+        put(64, &[0x80, 0, 0x29]);
+        put(67, &id.to_le_bytes());
+        put(71, format!("{name:11}").as_bytes());
+        put(82, b"FAT32   ");
+        put(510, &[0x55, 0xaa]);
+        b
+    }
+
+    /// What an empty disk named `name` holds: a sector, and the bytes from there. The rest is
+    /// zeros.
+    pub fn empty(&self, name: &str, id: u32) -> Vec<(u32, Vec<u8>)> {
+        let mut count = [0; SECTOR];
+        count[..4].copy_from_slice(b"RRaA");
+        count[484..488].copy_from_slice(b"rrAa");
+        // All but the root folder's, and the next one.
+        count[488..492].copy_from_slice(&(self.clusters() - 1).to_le_bytes());
+        count[492..496].copy_from_slice(&3u32.to_le_bytes());
+        count[508..].copy_from_slice(&[0, 0, 0x55, 0xaa]);
+        let table: Vec<u8> = [LAST_FROM, LAST, LAST]
+            .iter()
+            .flat_map(|n| n.to_le_bytes())
+            .collect();
+        let mut named = [0; 32];
+        named[..11].copy_from_slice(format!("{name:11}").as_bytes());
+        named[11] = NAME;
+        let mut all = Vec::new();
+        for at in [0, 6] {
+            all.push((at, self.boot_sector(name, id).to_vec()));
+            all.push((at + 1, count.to_vec()));
+        }
+        let first = u32::from(self.reserved);
+        all.push((first, table.clone()));
+        all.push((first + self.table, table));
+        all.push((self.data(), named.to_vec()));
+        all
+    }
 }
 
 /// Writes an empty disk named `name` to the new file `to`.
@@ -67,31 +139,10 @@ pub fn format(to: &mut File, name: &str, id: u32) -> std::io::Result<()> {
     // One that keeps no holes has to have the space, or says so next.
     let _ = reims_restore::sys::set_sparse(to);
     to.set_len(LONG)?;
-    let mut count = [0; SECTOR];
-    count[..4].copy_from_slice(b"RRaA");
-    count[484..488].copy_from_slice(b"rrAa");
-    // All but the root folder's, and the next one.
-    count[488..492].copy_from_slice(&(END - 3).to_le_bytes());
-    count[492..496].copy_from_slice(&3u32.to_le_bytes());
-    count[508..].copy_from_slice(&[0, 0, 0x55, 0xaa]);
-    let mut put = |sector: u64, what: &[u8]| {
-        to.seek(SeekFrom::Start(sector * SECTOR as u64))?;
-        to.write_all(what)
-    };
-    for at in [0, 6] {
-        put(at, &boot_sector(name, id))?;
-        put(at + 1, &count)?;
+    for (sector, what) in OUTBOX.empty(name, id) {
+        to.seek(SeekFrom::Start(u64::from(sector) * SECTOR as u64))?;
+        to.write_all(&what)?;
     }
-    let table: Vec<u8> = [LAST_FROM, LAST, LAST]
-        .iter()
-        .flat_map(|n| n.to_le_bytes())
-        .collect();
-    put(RESERVED, &table)?;
-    put(RESERVED + TABLE, &table)?;
-    let mut named = [0; 32];
-    named[..11].copy_from_slice(format!("{name:11}").as_bytes());
-    named[11] = NAME;
-    put(DATA, &named)?;
     to.sync_all()
 }
 
@@ -227,7 +278,7 @@ impl<R: Read + Seek> Disk<R> {
     pub fn open(mut image: R) -> Result<Option<Self>> {
         let mut boot = [0; SECTOR];
         image.read_exact(&mut boot)?;
-        let ours = boot_sector("", 0);
+        let ours = OUTBOX.boot_sector("", 0);
         // Its name, further on, can be changed in Finder.
         if (&boot[11..52], &boot[510..]) != (&ours[11..52], &ours[510..]) {
             bail!("the disk was erased or partitioned in macOS");

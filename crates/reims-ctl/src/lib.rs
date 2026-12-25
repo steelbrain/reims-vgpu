@@ -41,6 +41,7 @@ mod logs;
 mod macos;
 mod mcp;
 mod migrate;
+mod new_disk;
 mod opencore;
 mod os;
 mod outbox;

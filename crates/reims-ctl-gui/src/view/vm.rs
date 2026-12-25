@@ -290,39 +290,44 @@ fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
         ]
         .into()
     } else {
-        body("Choose Reinstall macOS and follow it. The VM restarts a few times by itself.").into()
+        let disk = match g.erase {
+            Some(_) => "the disk you erased",
+            None => "Macintosh HD",
+        };
+        body(format!(
+            "Choose Reinstall macOS and follow it. Pick {disk} when it asks for one. The VM \
+             restarts a few times by itself.",
+        ))
+        .into()
     };
-    let steps: Vec<(E, bool)> = vec![
-        (
-            body("Start the VM, and pick a language in its window.").into(),
-            card.running,
-        ),
-        (
-            body(format!(
-                "Open Disk Utility and select {}. Click Erase, and choose the format APFS. Then \
-                 quit Disk Utility.",
-                // A name as Disk Utility shows it, or a sentence that says which.
-                match g.media.ends_with("Media") {
-                    true => format!("\"{}\"", g.media),
-                    false => g.media.clone(),
-                }
-            ))
-            .into(),
-            false,
-        ),
-        (last, false),
-        (
-            column![
-                body("When you see the macOS desktop, take the installer out."),
-                button(Button::Plain, Some(icon::CHECK), "macOS is installed").on_maybe(
-                    (card.look != Look::Busy).then(|| Message::Ask(Ask::Eject(card.name.clone())))
-                ),
-            ]
-            .spacing(10)
-            .into(),
-            false,
-        ),
-    ];
+    let mut steps: Vec<(E, bool)> = vec![(
+        body("Start the VM, and pick a language in its window.").into(),
+        card.running,
+    )];
+    steps.extend(g.erase.as_ref().map(|media| {
+        let what = body(format!(
+            "Open Disk Utility and select {}. Click Erase, and choose the format APFS. Then quit \
+             Disk Utility.",
+            // A name as Disk Utility shows it, or a sentence that says which.
+            match media.ends_with("Media") {
+                true => format!("\"{media}\""),
+                false => media.clone(),
+            }
+        ));
+        (what.into(), false)
+    }));
+    steps.push((last, false));
+    steps.push((
+        column![
+            body("When you see the macOS desktop, take the installer out."),
+            button(Button::Plain, Some(icon::CHECK), "macOS is installed").on_maybe(
+                (card.look != Look::Busy).then(|| Message::Ask(Ask::Eject(card.name.clone())))
+            ),
+        ]
+        .spacing(10)
+        .into(),
+        false,
+    ));
     let rows = steps.into_iter().enumerate().map(|(i, (what, done))| {
         let n: E = if done {
             icon::small(icon::CHECK, 18.0, |t| t.good)

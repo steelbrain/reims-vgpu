@@ -54,9 +54,15 @@ pub(super) fn desk() -> Desk {
     Desk::new(app, tx)
 }
 
-/// The VM, with nothing open.
+/// The VM, with nothing open: its disk, which does not exist, as a create makes one.
 pub fn vm() -> Board {
-    desk().board()
+    let mut board = desk().board();
+    for more in board.vms.iter_mut().filter_map(|c| c.more.as_mut()) {
+        if let Some(guide) = &mut more.guide {
+            guide.erase = None;
+        }
+    }
+    board
 }
 
 /// The form of a new VM of the [`Kind`] of the id `kind`.

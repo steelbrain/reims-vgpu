@@ -1698,7 +1698,7 @@ const CONFIG_PLIST: &str = "EFI/OC/config.plist";
 
 /// The file at `path` (as [`Fat32::read_file`] takes it) on the EFI system partition of the
 /// image at `image`; None where there is none.
-fn read_file(image: &Path, format: ImageFormat, path: &str) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_file(image: &Path, format: ImageFormat, path: &str) -> Result<Option<Vec<u8>>> {
     let disk = Disk::open(image, format)?;
     Fat32::open(&disk, esp(&disk)?)?.read_file(path)
 }

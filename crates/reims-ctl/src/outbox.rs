@@ -19,7 +19,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-mod fat;
+pub(crate) mod fat;
 
 /// The disk's name, and its folder in macOS's `/Volumes`.
 const NAME: &str = "OUTBOX";

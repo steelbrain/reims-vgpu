@@ -1262,16 +1262,18 @@ pub struct InstallGuide {
     /// The installer is an offline one, whose script installs its release, where any other boots
     /// Recovery, whose Reinstall macOS does.
     pub offline: bool,
-    /// The disk to erase, as Disk Utility names it.
-    pub media: String,
+    /// The disk to erase first, as Disk Utility names it: none where it is formatted already, as
+    /// reims-ctl makes a new VM's.
+    pub erase: Option<String>,
     /// The VM's network is on.
     pub network: bool,
 }
 
 /// What installing macOS takes in an x86-64 VM that has an installer; None for other VMs. An
-/// offline installer is one reims-util names `…-offline-installer.img`. The disk to erase is named
-/// as Disk Utility names it on the disk's controller ([`DiskController`]), and on SATA, where
-/// OpenCore's image and the installer have the same name, by its size too ([`sata_disk`]).
+/// offline installer is one reims-util names `…-offline-installer.img`. A disk with no APFS
+/// partition yet, such as an empty image of the user's, is erased first. It is named as Disk
+/// Utility names it on the disk's controller ([`DiskController`]), and on SATA, where OpenCore's
+/// image and the installer have the same name, by its size too ([`sata_disk`]).
 pub fn install_guide(vm: &Vm) -> Option<InstallGuide> {
     let q = vm.config.q35.as_ref()?;
     let installer = q.installer.as_ref()?;
@@ -1283,11 +1285,13 @@ pub fn install_guide(vm: &Vm) -> Option<InstallGuide> {
         // QEMU's NVMe controller's QEMU NVMe Ctrl, and on virtio-blk, which has no model, macOS's
         // AppleVirtIO names the disk Apple Inc. VirtIO Block. Only the system disk is on NVMe or
         // virtio.
-        media: match q.controller() {
-            DiskController::Ahci => sata_disk(vm, q, installer),
-            DiskController::Nvme => "QEMU NVMe Ctrl Media".to_string(),
-            DiskController::Virtio => "Apple Inc. VirtIO Block Media".to_string(),
-        },
+        erase: (!crate::macos::is_formatted(&vm.disk(), vm.config.disk_format)).then(|| {
+            match q.controller() {
+                DiskController::Ahci => sata_disk(vm, q, installer),
+                DiskController::Nvme => "QEMU NVMe Ctrl Media".to_string(),
+                DiskController::Virtio => "Apple Inc. VirtIO Block Media".to_string(),
+            }
+        }),
         network: vm.config.network.enabled,
     })
 }
@@ -1299,13 +1303,16 @@ pub fn install_guide(vm: &Vm) -> Option<InstallGuide> {
 pub fn install_steps(vm: &Vm) -> Option<String> {
     let InstallGuide {
         offline,
-        media,
+        erase,
         network,
     } = install_guide(vm)?;
+    let erase = erase.map_or(String::new(), |media| {
+        format!("Open Disk Utility, erase the VM's disk ({media}) as APFS and quit Disk Utility. ")
+    });
     let last = if offline {
-        "open Utilities > Terminal and run: sh /Volumes/Installer/install-macos.sh"
+        "Open Utilities > Terminal and run: sh /Volumes/Installer/install-macos.sh"
     } else {
-        "pick Reinstall macOS"
+        "Pick Reinstall macOS"
     };
     let name = vm.name();
     let network_off = if offline && network {
@@ -1333,8 +1340,7 @@ pub fn install_steps(vm: &Vm) -> Option<String> {
     };
     Some(format!(
         "{network_off}To install macOS, start {name}: OpenCore boots its installer into macOS \
-         Recovery. If the VM's disk is new, open Disk Utility, erase it ({media}) as APFS and \
-         quit Disk Utility. Then {last}. Once macOS is installed, {eject}."
+         Recovery. {erase}{last}. Once macOS is installed, {eject}."
     ))
 }
 
@@ -9154,7 +9160,7 @@ mod tests {
         assert!(steps.starts_with("To install macOS, start t:"), "{steps}");
         assert!(
             steps.contains(
-                "erase it (one of the QEMU HARDDISK Media; the others are the installer and \
+                "erase the VM's disk (one of the QEMU HARDDISK Media; the others are the installer and \
                  OpenCore's) as APFS"
             ),
             "{steps}"
@@ -9164,18 +9170,51 @@ mod tests {
         let steps = install_steps(&vm).unwrap();
         assert!(steps.starts_with("To install macOS, start t:"), "{steps}");
         assert!(
-            steps.contains("erase it (QEMU NVMe Ctrl Media) as APFS"),
+            steps.contains("erase the VM's disk (QEMU NVMe Ctrl Media) as APFS"),
             "{steps}"
         );
         assert!(!steps.contains("--disk-controller"), "{steps}");
         vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Virtio);
         let steps = install_steps(&vm).unwrap();
         assert!(
-            steps.contains("erase it (Apple Inc. VirtIO Block Media) as APFS"),
+            steps.contains("erase the VM's disk (Apple Inc. VirtIO Block Media) as APFS"),
             "{steps}"
         );
         vm.config.q35.as_mut().unwrap().installer = None;
         assert_eq!(install_steps(&vm), None);
+    }
+
+    /// A disk with an APFS volume on it, as a create makes a new one, is installed onto as it is.
+    #[test]
+    fn install_steps_erase_no_disk_that_is_formatted() {
+        let env = crate::testenv::Env::new("install-steps-formatted");
+        let config = r#"
+            name = "t"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.qcow2"
+            [q35]
+            opencore = "opencore.qcow2"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            installer = "installer.img"
+        "#;
+        let vm = Vm {
+            dir: env.root.clone(),
+            config: toml::from_str(config).unwrap(),
+        };
+        // Too small for a partition, then one a create makes.
+        crate::new_disk::make(&vm.disk(), 64 << 20).unwrap();
+        assert!(install_guide(&vm).unwrap().erase.is_some());
+        std::fs::remove_file(vm.disk()).unwrap();
+        crate::new_disk::make(&vm.disk(), 64 << 30).unwrap();
+        assert_eq!(install_guide(&vm).unwrap().erase, None);
+        let steps = install_steps(&vm).unwrap();
+        assert!(
+            steps.contains("into macOS Recovery. Pick Reinstall macOS. Once macOS is installed"),
+            "{steps}"
+        );
     }
 
     /// On SATA, where Disk Utility names OpenCore's image, the installer and the host's disks
@@ -9219,7 +9258,7 @@ mod tests {
         let steps = install_steps(&vm).unwrap();
         assert!(
             steps.contains(
-                "open Disk Utility, erase it (the largest QEMU HARDDISK Media, about 137 GB; the \
+                "Open Disk Utility, erase the VM's disk (the largest QEMU HARDDISK Media, about 137 GB; the \
                  others are the installer and OpenCore's) as APFS and quit Disk Utility."
             ),
             "{steps}"
@@ -9230,7 +9269,7 @@ mod tests {
         let steps = install_steps(&vm).unwrap();
         assert!(
             steps.contains(
-                "erase it (the QEMU HARDDISK Media of about 1 GB; the others are the installer \
+                "erase the VM's disk (the QEMU HARDDISK Media of about 1 GB; the others are the installer \
                  and OpenCore's) as APFS"
             ),
             "{steps}"
@@ -9245,7 +9284,7 @@ mod tests {
         let steps = install_steps(&vm).unwrap();
         assert!(
             steps.contains(
-                "erase it (the QEMU HARDDISK Media of about 275 GB; the others are the \
+                "erase the VM's disk (the QEMU HARDDISK Media of about 275 GB; the others are the \
                  installer, OpenCore's and the host's disks the VM is given) as APFS"
             ),
             "{steps}"
@@ -9254,13 +9293,13 @@ mod tests {
         vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Nvme);
         let steps = install_steps(&vm).unwrap();
         assert!(
-            steps.contains("erase it (QEMU NVMe Ctrl Media) as APFS"),
+            steps.contains("erase the VM's disk (QEMU NVMe Ctrl Media) as APFS"),
             "{steps}"
         );
         vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Virtio);
         let steps = install_steps(&vm).unwrap();
         assert!(
-            steps.contains("erase it (Apple Inc. VirtIO Block Media) as APFS"),
+            steps.contains("erase the VM's disk (Apple Inc. VirtIO Block Media) as APFS"),
             "{steps}"
         );
     }

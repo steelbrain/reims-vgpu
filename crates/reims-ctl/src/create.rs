@@ -1673,21 +1673,6 @@ fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageF
     }
 }
 
-fn qemu_img(profile: Profile, args: &[&std::ffi::OsStr]) -> Result<()> {
-    let img = install::qemu_img(profile)?;
-    let out = Command::new(&img)
-        .args(args)
-        .output()
-        .with_context(|| format!("run {}", img.display()))?;
-    if !out.status.success() {
-        bail!(
-            "qemu-img failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(())
-}
-
 /// What a create that gives macOS on an existing disk a new OpenCore image presenting a Mac of
 /// its own says, where it keeps no Mac of the disk's ([`disks_mac`]): the image presents a new
 /// serial number, MLB and UUID, so the disk's macOS boots on a Mac it has not run on, and runs
@@ -1906,18 +1891,9 @@ fn make_q35(
     let (disk, disk_format) = match spec.disk.clone() {
         Some(DiskSource::New { size_mib }) => {
             progress("creating the disk");
-            let d = dir.join("disk.qcow2");
-            qemu_img(
-                Profile::Q35X86_64,
-                &[
-                    "create".as_ref(),
-                    "-q".as_ref(),
-                    "-f".as_ref(),
-                    "qcow2".as_ref(),
-                    d.as_os_str(),
-                    format!("{size_mib}M").as_ref(),
-                ],
-            )?;
+            // With no QEMU here the VM would not start.
+            install::qemu_img(Profile::Q35X86_64)?;
+            crate::new_disk::make(&dir.join("disk.qcow2"), size_mib << 20)?;
             (PathBuf::from("disk.qcow2"), ImageFormat::Qcow2)
         }
         Some(DiskSource::Existing { path, mode }) => match made.foreign {

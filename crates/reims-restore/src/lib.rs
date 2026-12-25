@@ -13,6 +13,7 @@ pub mod aux;
 pub mod catalog;
 pub mod containers;
 pub mod download;
+pub mod erased;
 pub mod gpt;
 pub mod http;
 pub mod image;
