@@ -3,7 +3,8 @@
 #
 # {n} is a number, {hex} a hexadecimal one, {bus} a D-Bus error's name, and a section's name a line
 # of that section. {error} and {hidden} are the rest of the line, of which only an error's number is
-# copied. {asks} is a list of {asked} with how often each came, and {lefts} one of {left}.
+# copied. {asks} is a list of {asked} with how often each came, {lefts} one of {left}, and {rates}
+# one of {rate}.
 #
 # The tests hold this file against the log calls of the crates that write the lines.
 
@@ -224,8 +225,10 @@ left out: frames longer than the link has
 left out: {n} refused, {n} past the share, {n} longer than the kernel takes, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
 left out: {n} refused, {n} past the share, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
 sent: {n} frames for one node, {n} acknowledged, {n} sent again, {n} Mbit/s and {n} us each
-data heard for the VM: {n} frames, {n} sent again, {n} by {rate}
+data heard for the VM: {n} frames, {n} sent again, {rates}
 data heard for the VM: {n} frames, {n} sent again
+what nodes near said of themselves: {n} frames, {n} sent again, {rates}
+what nodes near said of themselves: {n} frames, {n} sent again
 a node asks for block acknowledgement, which the direct link has none of
 block acknowledgement was asked for {n} times, {n} of them by another network's address, {n} declined
 the host's Wi-Fi is not watched: {error}
@@ -250,6 +253,7 @@ a VM's process doesn't read what its link hears
 a VM's packets longer than {n} bytes stay off its direct link: the kernel leaves its interface at 1500: {error}
 the Wi-Fi card doesn't take the direct link: {error}
 the Wi-Fi card doesn't take the direct link to channel {n}: {error}
+the Wi-Fi card may send at rates that not every card hears: {error}
 the Wi-Fi card waits for its turn before each frame of the link's: {error}
 the direct link goes to channel {n}, where its node is in {n} of 16 slots, from channel {n}, where it is in {n}
 the direct link goes to channel {n}
