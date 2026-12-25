@@ -420,6 +420,29 @@ fn a_device_that_is_gone_is_not_given_nor_its_neighbour() {
     assert!(matches!(desk.board().dialog, Some(Dialog::Given { .. })));
 }
 
+/// What comes of a shortcut is said, with where it is.
+#[test]
+fn a_shortcut_is_said_to_be_there() {
+    let env = Env::new("desktop-shortcut");
+    env.set("XDG_DESKTOP_DIR", env.root.join("desk"));
+    let (mut desk, rx) = session(linux());
+    told(&mut desk, Event::Ask(Ask::Shortcut("../up".into())));
+    let done = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(matches!(&done, Event::Shortcut(_, Err(_))), "no VM has it");
+    told(&mut desk, done);
+    assert_eq!(desk.board().status.unwrap().1, Tone::Error);
+    assert!(!env.root.join("desk").exists());
+
+    let at = env.root.join("desk").join("tahoe.desktop");
+    told(
+        &mut desk,
+        Event::Shortcut("tahoe".into(), Ok(paths::tilde(&at))),
+    );
+    let (said, tone) = desk.board().status.unwrap();
+    assert!(said.contains("tahoe.desktop"), "{said}");
+    assert_eq!(tone, Tone::Ok);
+}
+
 /// Where the Windows Hypervisor Platform is off, a button turns it on, once; what comes of it is
 /// said, and it is not offered again before the restart that it needs.
 #[test]
@@ -611,6 +634,7 @@ fn a_start_says_that_the_vm_runs() {
         heed: vec!["this computer has no sound output device".into()],
         cut: Some("tahoe's QEMU runs in the cgroup of the process that started it".into()),
         done: vec!["its OpenCore image now names the processor".into()],
+        shown: true,
     };
     let said = Said {
         began: Some(began),
@@ -624,8 +648,10 @@ fn a_start_says_that_the_vm_runs() {
     let problems: Vec<&str> = more.problems.iter().map(|p| p.said.as_str()).collect();
     assert_eq!(problems, ["this computer has no sound output device", CUT]);
     assert_eq!(more.started.len(), 2);
+    assert!(board.vms[0].shown);
     desk.app.rows[0].pid = Some(8);
     let board = desk.board();
+    assert!(!board.vms[0].shown);
     let more = board.vms[0].more.as_ref().unwrap();
     assert!(more.problems.is_empty() && more.started.is_empty());
     desk.app.say("tahoe: stopped", Level::Info);

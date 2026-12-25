@@ -5,6 +5,7 @@ use crate::app::{App, Filling, Message, Page, Picture, Step};
 use iced::Size;
 use iced::theme::Mode;
 use iced::widget::image;
+use iced_test::simulator::Simulator;
 use reims_ctl::desktop::{
     Answer, Board, Check, Device, Dialog, Download, Look, Mend, Problem, Services, Shot, TextOf,
     Tone, samples,
@@ -396,10 +397,23 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     pages
 }
 
+/// Opens the menu of what shows `label`, by the mouse's right button at the start of it.
+pub fn right_click(w: &mut Simulator<'_, Message>, label: &str) {
+    use iced::mouse::{Button, Event};
+    let at = match w.find(label) {
+        Ok(found) => found.visible_bounds().unwrap_or(found.bounds()),
+        Err(e) => panic!("{label}: {e}"),
+    };
+    w.point_at(iced::Point::new(at.x + 24.0, at.center_y()));
+    w.simulate([
+        iced::Event::Mouse(Event::ButtonPressed(Button::Right)),
+        iced::Event::Mouse(Event::ButtonReleased(Button::Right)),
+    ]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced_test::simulator::Simulator;
     use reims_ctl::desktop::{Ask, VmCommand};
 
     fn window(app: &App) -> Simulator<'_, Message> {
@@ -465,6 +479,42 @@ mod tests {
         assert!(!network(&app));
         let _ = app.update(Message::Choose("installer_kind", "online".into()));
         assert!(network(&app));
+    }
+
+    /// The right button on a VM in the list opens its menu, whose one entry makes a shortcut to it,
+    /// and closes the menu; a click elsewhere and Escape close it too, and do nothing else.
+    #[test]
+    fn a_vms_menu_makes_a_shortcut() {
+        const LABEL: &str = "Create shortcut";
+        let app = app(installed(false), Mode::Dark);
+        let mut w = window(&app);
+        assert!(w.find(LABEL).is_err());
+        right_click(&mut w, "tahoe");
+        assert!(w.find(LABEL).is_ok());
+        w.tap_key(iced::keyboard::key::Named::Escape);
+        assert!(w.find(LABEL).is_err());
+        right_click(&mut w, "tahoe");
+        w.click("Start").unwrap();
+        assert!(w.find(LABEL).is_err());
+        right_click(&mut w, "tahoe");
+        w.click(LABEL).unwrap();
+        assert!(w.find(LABEL).is_err());
+        let said: Vec<Message> = w.into_messages().collect();
+        assert!(
+            matches!(&said[..], [Message::Ask(Ask::Shortcut(vm))] if vm == "tahoe"),
+            "{said:?}"
+        );
+    }
+
+    /// A VM that is not made yet, or whose folder is gone, has no menu.
+    #[test]
+    fn a_vm_that_can_not_start_has_no_shortcut() {
+        let mut board = installed(false);
+        board.vms[0].look = Look::Broken;
+        let app = app(board, Mode::Dark);
+        let mut w = window(&app);
+        right_click(&mut w, "tahoe");
+        assert!(w.find("Create shortcut").is_err());
     }
 
     /// What is filled in stays as the board comes again, and another form replaces it.

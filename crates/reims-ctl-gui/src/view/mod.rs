@@ -11,7 +11,7 @@ pub mod vm;
 use crate::app::{App, Message, Page};
 use crate::icon::{self, Icon};
 use crate::theme::{self, MONO, STRONG, Tones, tones};
-use crate::widget::{Look as Button, inert, press};
+use crate::widget::{Look as Button, inert, press, with_menu};
 use iced::widget::{column, container, row, scrollable, space, stack, text};
 use iced::{Center, Color, Element, Fill, Length, Shrink, Theme, border};
 use reims_ctl::desktop::{Answer, Ask, Board, Card, Dialog, Look, Purpose, TextOf, Tone, sentence};
@@ -143,11 +143,14 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
         ]
         .spacing(11)
         .align_y(Center);
-        press(side_look(on), line)
+        let line = press(side_look(on), line)
             .on(Message::Select(v.name.clone()))
             .padding([8, 12])
-            .width(Fill)
-            .into()
+            .width(Fill);
+        match shortcut(v) {
+            Some(make) => with_menu(line, menu(make)).into(),
+            None => line.into(),
+        }
     });
     let mut list = column![].spacing(2);
     list = list.extend(vms);
@@ -181,6 +184,21 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
         .height(Fill)
         .style(theme::side)
         .into()
+}
+
+/// The menu of a VM in the sidebar.
+fn menu<'a>(make: Message) -> E<'a> {
+    let item = press(Button::Quiet, text(SHORTCUT).size(14)).on(make);
+    container(item).padding(5).style(theme::popup).into()
+}
+
+/// What makes a shortcut to a VM, by the VM's menu and among what can be done with it.
+const SHORTCUT: &str = "Create shortcut";
+
+/// What that asks for; None for a VM that can't be started, or is not made yet.
+fn shortcut(card: &Card) -> Option<Message> {
+    let there = !card.making && card.look != Look::Broken;
+    there.then(|| Message::Ask(Ask::Shortcut(card.name.clone())))
 }
 
 /// How a row of the sidebar looks: the one shown stands out.

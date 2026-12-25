@@ -187,6 +187,42 @@ pub fn downloads_dir() -> PathBuf {
     if d.is_dir() { d } else { home() }
 }
 
+/// The person's desktop, where a VM's shortcut goes (app_entry.rs): `$XDG_DESKTOP_DIR`, else the
+/// folder that Windows has for it, which OneDrive can move, or a Linux desktop's own settings name,
+/// in the person's language, else `~/Desktop`.
+pub fn desktop_dir() -> PathBuf {
+    if let Some(v) = std::env::var_os("XDG_DESKTOP_DIR").filter(|v| Path::new(v).is_absolute()) {
+        return native(PathBuf::from(v));
+    }
+    #[cfg(windows)]
+    let named = crate::os::desktop_dir();
+    #[cfg(target_os = "linux")]
+    let named = {
+        let dirs = xdg("XDG_CONFIG_HOME", &[".config"]).join("user-dirs.dirs");
+        named_desktop(&std::fs::read_to_string(dirs).unwrap_or_default(), &home())
+    };
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(dir) = named {
+        return dir;
+    }
+    home().join("Desktop")
+}
+
+/// The desktop that `dirs` names, the settings xdg-user-dirs keeps for the home `home`: a line
+/// `XDG_DESKTOP_DIR="$HOME/Bureau"`, or with an absolute path. None where it names none, or the
+/// home itself, by which it says that there is none.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn named_desktop(dirs: &str, home: &Path) -> Option<PathBuf> {
+    let set = |l: &str| Some(l.trim().strip_prefix("XDG_DESKTOP_DIR=")?.to_string());
+    let value = dirs.lines().rev().find_map(set)?;
+    let value = value.trim().trim_matches('"').replace('\\', "");
+    let dir = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_matches('/')),
+        None => PathBuf::from(value),
+    };
+    (dir.is_absolute() && dir.components().ne(home.components())).then_some(dir)
+}
+
 /// `~` and `~/...` expanded (on Windows `~\...` too), the rest as given, in the host's own form
 /// ([`native`]).
 pub fn expand(p: &str) -> PathBuf {
@@ -267,6 +303,22 @@ mod tests {
     }
 
     use std::path::MAIN_SEPARATOR_STR as SEP;
+
+    /// The desktop is the one the person's settings name, in their language.
+    #[cfg(unix)]
+    #[test]
+    fn the_desktop_is_the_one_the_settings_name() {
+        let of = |dirs: &str| named_desktop(dirs, Path::new("/home/me"));
+        let at = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(
+            of("# a comment\nXDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\nXDG_MUSIC_DIR=\"$HOME/M\"\n"),
+            at("/home/me/Schreibtisch")
+        );
+        assert_eq!(of("XDG_DESKTOP_DIR=\"/data/a \\$b\"\n"), at("/data/a $b"));
+        for none in ["", "XDG_DESKTOP_DIR=\"$HOME/\"\n", "XDG_DESKTOP_DIR=x\n"] {
+            assert_eq!(of(none), None, "{none}");
+        }
+    }
 
     /// On Windows, the paths reims-ctl makes and prints have `\` alone between their parts:
     /// those of its own directories, a path with `/` a user or a variable gives, and one the home

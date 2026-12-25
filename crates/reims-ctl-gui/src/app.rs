@@ -3,15 +3,18 @@
 //! fill it in, the page they are on, and what they opened to see more of.
 
 use crate::{theme, view};
-use iced::futures::{SinkExt, StreamExt, channel::mpsc};
+use iced::futures::channel::{mpsc, oneshot};
+use iced::futures::{SinkExt, StreamExt};
 use iced::theme::Mode;
 use iced::widget::{image, operation, text_editor};
 use iced::{Element, Event, Size, Subscription, Task, Theme, event, keyboard, window};
 use reims_ctl::desktop::{
-    self, Ask, Board, Dialog, Field, Form, Look, Purpose, Session, Sight, TextOf, Value,
+    self, Ask, Board, Dialog, Field, Form, Look, Purpose, Session, Sight, TextOf, Tone, Value,
+    VmCommand,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// What the main part shows, where nothing is open over it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,6 +102,8 @@ pub enum Message {
     Minimized(Option<bool>),
     /// The mouse came to the window.
     Entered,
+    /// The start by a shortcut takes a while.
+    TakesLong,
     CloseAsked,
 }
 
@@ -125,6 +130,29 @@ pub enum Key {
     New,
 }
 
+/// The start of a VM by its shortcut, which opens no window where the VM comes up in its own. It
+/// does where there is something to see to: the VM is not there or runs already, the start fails or
+/// asks something, or it takes a while.
+#[derive(Clone, Debug)]
+pub struct Launch {
+    vm: String,
+    step: LaunchStep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchStep {
+    /// The session has not told of the VMs yet.
+    Waits,
+    Asked,
+    /// The session starts it.
+    Began,
+    /// The VM is up, and the session was asked to end.
+    Up,
+}
+
+/// How long a VM's start by its shortcut has no window to say how far it is.
+const LAUNCH_ALONE: Duration = Duration::from_secs(12);
+
 #[derive(Default)]
 pub struct App {
     session: Option<Session>,
@@ -143,6 +171,8 @@ pub struct App {
     pub leaving: Option<Box<Message>>,
     pub size: Size,
     window: Option<window::Id>,
+    /// The start by a shortcut that this program is for, until its window stays.
+    pub launch: Option<Launch>,
     scale: f32,
     focused: bool,
     minimized: bool,
@@ -153,15 +183,31 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> (App, Task<Message>) {
+    /// With its window open, or, with `vm`, for the start of that VM by its shortcut.
+    pub fn new(vm: Option<String>) -> (App, Task<Message>) {
         let app = App {
             every: desktop::every_option(),
             size: WINDOW,
             scale: 1.0,
             focused: true,
+            launch: vm.map(|vm| Launch {
+                vm,
+                step: LaunchStep::Waits,
+            }),
             ..App::default()
         };
-        (app, iced::system::theme().map(Message::Mode))
+        let task = match app.launch {
+            None => open(),
+            Some(_) => {
+                let (tx, rx) = oneshot::channel();
+                std::thread::spawn(move || {
+                    std::thread::sleep(LAUNCH_ALONE);
+                    let _ = tx.send(());
+                });
+                Task::perform(rx, |_| Message::TakesLong)
+            }
+        };
+        (app, task)
     }
 
     pub fn theme(&self) -> Theme {
@@ -203,6 +249,9 @@ impl App {
     /// The VM's screen that the window shows, and the pixels it has for it.
     fn in_sight(&self) -> Option<Sight> {
         let b = self.board.as_ref()?;
+        if self.launch.is_some() {
+            return None;
+        }
         if self.minimized || self.page != Page::Vm || b.dialog.is_some() {
             return None;
         }
@@ -232,7 +281,10 @@ impl App {
         }
         match message {
             Message::Started(s) => self.session = Some(s),
-            Message::Told(desktop::Update::Board(b)) => self.told(*b),
+            Message::Told(desktop::Update::Board(b)) => {
+                self.told(*b);
+                return self.launched();
+            }
             Message::Told(desktop::Update::Picture(p)) => {
                 self.picture = Some(Picture {
                     vm: p.vm,
@@ -253,6 +305,12 @@ impl App {
                     let _ = std::process::Command::new(exe).spawn();
                 }
                 return iced::exit();
+            }
+            Message::TakesLong => {
+                let begins = |l: &Launch| l.step != LaunchStep::Up;
+                if self.window.is_none() && self.launch.as_ref().is_some_and(begins) {
+                    return self.open();
+                }
             }
             Message::Mode(m) => self.mode = m,
             Message::Ask(a) => self.ask(a),
@@ -358,6 +416,56 @@ impl App {
             },
         }
         Task::none()
+    }
+
+    /// Goes on with the start by a shortcut, as the board now says it goes.
+    fn launched(&mut self) -> Task<Message> {
+        let (Some(launch), Some(board)) = (&mut self.launch, &self.board) else {
+            return Task::none();
+        };
+        let card = board.vms.iter().find(|v| v.name == launch.vm);
+        let look = card.map(|c| c.look);
+        let shown = card.is_some_and(|c| c.shown);
+        let asks = board.dialog.is_some();
+        let failed = matches!(board.status, Some((_, Tone::Error | Tone::Warn)));
+        let (vm, was) = (launch.vm.clone(), launch.step);
+        match was {
+            _ if asks => {}
+            LaunchStep::Waits if matches!(look, Some(Look::Stopped | Look::Suspended)) => {
+                launch.step = LaunchStep::Asked;
+                self.ask(Ask::Vm(vm, VmCommand::Start));
+                return Task::none();
+            }
+            LaunchStep::Asked if look == Some(Look::Busy) => {
+                launch.step = LaunchStep::Began;
+                return Task::none();
+            }
+            LaunchStep::Asked if !failed && look != Some(Look::Running) => return Task::none(),
+            LaunchStep::Began if look == Some(Look::Busy) => return Task::none(),
+            LaunchStep::Asked | LaunchStep::Began if shown => {
+                launch.step = LaunchStep::Up;
+                // A window that opened meanwhile, as the start took a while, closes with it.
+                self.ask(Ask::Quit);
+                return Task::none();
+            }
+            LaunchStep::Up => return Task::none(),
+            _ => {}
+        }
+        // It stays with the person.
+        self.launch = None;
+        if was == LaunchStep::Waits {
+            // Of one that is not there, the session says so.
+            self.ask(Ask::Select(vm));
+        }
+        self.open()
+    }
+
+    /// Opens the window, where it is not open.
+    fn open(&self) -> Task<Message> {
+        match self.window {
+            Some(_) => Task::none(),
+            None => open(),
+        }
     }
 
     /// Whether the open form of a VM holds what the person changed; one whose work runs is kept.
@@ -527,6 +635,12 @@ pub fn nudged(text: &str, by: i64) -> String {
     }
 }
 
+/// Opens the window, and asks for the system's theme then.
+fn open() -> Task<Message> {
+    let (_, opened) = window::open(crate::window());
+    opened.then(|_| iced::system::theme().map(Message::Mode))
+}
+
 /// The window's size as it opens.
 pub const WINDOW: Size = Size::new(1120.0, 740.0);
 
@@ -614,5 +728,77 @@ pub fn shown_value(v: &Value) -> String {
             options.get(*index).map(|o| o.1.clone()).unwrap_or_default()
         }
         Value::Toggle(on) => if *on { "On" } else { "Off" }.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reims_ctl::desktop::samples;
+
+    /// The board of the sample VM, `look`, up in its own window or not, with `said` last said.
+    fn board(look: Look, shown: bool, said: Option<Tone>) -> Board {
+        let mut board = samples::vm();
+        let card = &mut board.vms[0];
+        (card.look, card.shown) = (look, shown);
+        card.running = look == Look::Running;
+        board.status = said.map(|t| ("tahoe: said".into(), t));
+        board
+    }
+
+    /// What the window did as the start of `vm` by its shortcut met `boards`: whether it opened at
+    /// each, and whether the App still waits for the VM after the last.
+    fn launch(vm: &str, boards: &[Board]) -> (Vec<bool>, bool) {
+        let (mut app, _) = App::new(Some(vm.into()));
+        let opened = (boards.iter())
+            .map(|b| {
+                let told = desktop::Update::Board(Box::new(b.clone()));
+                app.update(Message::Told(told)).units() > 0
+            })
+            .collect();
+        (opened, app.launch.is_some())
+    }
+
+    /// A VM that comes up in its own window is started by its shortcut with no window of
+    /// reims-ctl's.
+    #[test]
+    fn a_shortcut_starts_its_vm_with_no_window_here() {
+        for first in [Look::Stopped, Look::Suspended] {
+            let boards = [
+                board(first, false, None),
+                board(Look::Busy, false, None),
+                board(Look::Busy, false, Some(Tone::Info)),
+                board(Look::Running, true, Some(Tone::Ok)),
+            ];
+            assert_eq!(launch("tahoe", &boards), (vec![false; 4], true));
+        }
+    }
+
+    /// The window opens where the VM is not there, runs already, does not start, or comes up with
+    /// no window, and where the start takes a while; then it stays.
+    #[test]
+    fn a_shortcut_that_starts_nothing_opens_the_window() {
+        let off = board(Look::Stopped, false, None);
+        let busy = board(Look::Busy, false, None);
+        assert_eq!(
+            launch("gone", std::slice::from_ref(&off)),
+            (vec![true], false)
+        );
+        let running = board(Look::Running, false, None);
+        assert_eq!(
+            launch("tahoe", std::slice::from_ref(&running)),
+            (vec![true], false)
+        );
+        for end in [board(Look::Stopped, false, Some(Tone::Error)), running] {
+            let boards = [off.clone(), busy.clone(), end];
+            assert_eq!(launch("tahoe", &boards), (vec![false, false, true], false));
+        }
+        let refused = board(Look::Stopped, false, Some(Tone::Error));
+        assert_eq!(launch("tahoe", &[off, refused]), (vec![false, true], false));
+
+        let (mut app, _) = App::new(Some("tahoe".into()));
+        assert!(app.update(Message::TakesLong).units() > 0);
+        let (mut app, _) = App::new(None);
+        assert_eq!(app.update(Message::TakesLong).units(), 0);
     }
 }

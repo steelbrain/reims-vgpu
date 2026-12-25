@@ -400,7 +400,11 @@ fn rest<'a>(app: &'a App, card: &'a Card, more: &'a More) -> E<'a> {
             let grave = matches!(c, VmCommand::Delete | VmCommand::PowerOff);
             let look = if grave { Button::Grave } else { Button::Plain };
             button(look, None, label).on(told(card, *c)).into()
-        });
+        })
+        .chain(super::shortcut(card).map(|make| {
+            let label = super::SHORTCUT;
+            button(Button::Plain, None, label).on(make).into()
+        }));
     let facts = std::iter::once(("state", more.state.as_str()))
         .chain(more.facts.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .map(|(k, v)| fact(named(k), v));

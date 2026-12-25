@@ -5,16 +5,27 @@ use iced_test::simulator::Simulator;
 use reims_ctl_gui::{pages, theme};
 use std::path::Path;
 
+const MENU: &str = "34-vm-menu";
+
 fn main() {
     let dir = std::env::args().nth(1).expect("usage: shots DIR");
     for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
-        for (page, app) in pages::all(mode, desktop()) {
+        let pages = pages::all(mode, desktop()).into_iter();
+        // One of them again, with the menu of its VM open.
+        let menu = pages::all(mode, desktop()).into_iter();
+        let menu = menu
+            .filter(|p| p.0 == "22-vm-off")
+            .map(|(_, app)| (MENU, app));
+        for (page, app) in pages.chain(menu) {
             let settings = iced::Settings {
                 default_font: theme::SANS,
                 fonts: theme::FONTS.map(Into::into).to_vec(),
                 ..iced::Settings::default()
             };
             let mut window: Simulator<'_, _> = Simulator::with_size(settings, app.size, app.view());
+            if page == MENU {
+                pages::right_click(&mut window, "tahoe");
+            }
             let shot = window.snapshot(&app.theme()).expect("draw the page");
             let file = Path::new(&dir).join(format!("{page}-{name}.png"));
             shot.matches_image(&file).expect("write the picture");

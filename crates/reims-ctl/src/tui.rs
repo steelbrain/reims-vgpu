@@ -255,6 +255,8 @@ struct Began {
     cut: Option<String>,
     /// What the start did to the VM's settings first, and why.
     done: Vec<String>,
+    /// The VM is up in its own window, with nothing left for reims-ctl to do.
+    shown: bool,
 }
 
 impl Said {
@@ -1953,6 +1955,7 @@ impl App {
             }
             let mut heed = warned;
             heed.extend(started.notes);
+            let shown = matches!(started.window, StartWindow::Open);
             let line = match started.window {
                 StartWindow::Open => format!("{} is running", vm.name()),
                 StartWindow::NotShown => {
@@ -1972,6 +1975,7 @@ impl App {
                 heed,
                 cut: started.launch_note,
                 done: said,
+                shown: shown && !started.first_boot,
             };
             Ok(Said {
                 began: Some(began),

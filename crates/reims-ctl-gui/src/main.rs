@@ -1,4 +1,5 @@
-//! `reims-ctl-gui`: opens the window ([`reims_ctl_gui::run`]).
+//! `reims-ctl-gui`: opens the window ([`reims_ctl_gui::run`]). `reims-ctl-gui --start VM`, which a
+//! VM's shortcut runs, starts that VM.
 
 // A program of its own on Windows, with no console window.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -16,13 +17,24 @@ fn main() {
         println!("reims-ctl-gui {}", reims_ctl::desktop::VERSION);
         return;
     }
+    let mut args = std::env::args_os().skip(1);
+    let vm = match args.next() {
+        Some(a) if a == "--start" => match args.next().and_then(|n| n.into_string().ok()) {
+            Some(name) => Some(name),
+            None => {
+                eprintln!("usage: reims-ctl-gui [--start VM]");
+                std::process::exit(2);
+            }
+        },
+        _ => None,
+    };
     reims_ctl::desktop::hide_consoles();
     #[cfg(target_os = "linux")]
     if let Some(note) = reims_ctl::desktop::window_note() {
         eprintln!("reims-ctl-gui: {note}");
         std::process::exit(1);
     }
-    let ran = reims_ctl_gui::run();
+    let ran = reims_ctl_gui::run(vm);
     // The window may be gone with work under way, as where the desktop ended.
     reims_ctl::desktop::finish();
     if let Err(e) = ran {

@@ -15,8 +15,13 @@
 //! so a desktop shows it no longer once that file is deleted, as with an archive's folder.
 //!
 //! An entry's first line marks one reims-ctl wrote; one without it is the user's, and stays.
+//!
+//! [`shortcut`] puts one on the person's desktop that starts a VM: the same kind of file on each
+//! system, which runs `reims-ctl-gui --start NAME`.
 
 use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
 
 /// The first line's start, by which reims-ctl knows an entry it wrote, one of the installs before
 /// 2026-12-24 among them.
@@ -170,6 +175,16 @@ fn put(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::record::replace(file, bytes)
 }
 
+/// Writes the project's icon to `file`, and names it for an entry: an icon every desktop has, where
+/// the project's can't be named.
+#[cfg(target_os = "linux")]
+fn icon_at(file: &Path) -> &str {
+    match put(file, ICON).ok().and(file.to_str()) {
+        Some(i) if !i.contains(['\n', '\r']) => i,
+        _ => "computer",
+    }
+}
+
 /// Writes the entries of `programs` into `dir`, and the icon they name to `icon`, and gives each
 /// entry's file with what became of it ([`write()`]).
 #[cfg(target_os = "linux")]
@@ -179,11 +194,7 @@ fn write_all(
     programs: &Programs,
     take: bool,
 ) -> Vec<(PathBuf, std::io::Result<bool>)> {
-    // An icon every desktop has, where the project's can't be named.
-    let icon = match put(icon, ICON).ok().and(icon.to_str()) {
-        Some(i) if !i.contains(['\n', '\r']) => i,
-        _ => "computer",
-    };
+    let icon = icon_at(icon);
     let hidden = programs.gui.is_some();
     let mut entries = vec![(
         "reims-vgpu.desktop",
@@ -201,9 +212,9 @@ fn write_all(
     entries.into_iter().map(written).collect()
 }
 
-/// `reims-ctl.app`'s Info.plist.
+/// The Info.plist of an app named `name`, of the identifier `id`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn plist() -> String {
+fn plist(name: &str, id: &str) -> String {
     let version = crate::release::VERSION;
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -215,9 +226,9 @@ fn plist() -> String {
 	<key>CFBundleIconFile</key>
 	<string>reims-ctl</string>
 	<key>CFBundleIdentifier</key>
-	<string>{APP_ID}</string>
+	<string>{id}</string>
 	<key>CFBundleName</key>
-	<string>reims-ctl</string>
+	<string>{name}</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -240,7 +251,8 @@ fn plist() -> String {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const USAGE: &str = include_str!("app_entry/usage.xml");
 
-/// The app's identifier, by which [`write_app`] knows one that reims-ctl wrote.
+/// The app's identifier, by which [`write_app`] knows one that reims-ctl wrote; a VM's shortcut has
+/// one that starts with it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const APP_ID: &str = "com.reims-vgpu.reims-ctl";
 
@@ -257,14 +269,14 @@ fn icns(png: &[u8]) -> Vec<u8> {
     [head.concat().as_slice(), png].concat()
 }
 
-/// Writes `app`, the bundle that runs the desktop interface at `gui`, and says whether it is
-/// there now. One that isn't reims-ctl's stays, and so does another install's whose program is
-/// still there, unless `take`.
+/// Writes `app`, the bundle that runs the desktop interface at `gui`, or that has it start the VM
+/// `vm`, and says whether it is there now. One that isn't reims-ctl's stays, and so does another
+/// install's whose program is still there, unless `take`.
 ///
 /// Its program is a script that becomes the one at `gui`, so an update that replaces that file
 /// updates the app too.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn write_app(app: &Path, gui: &Path, take: bool) -> std::io::Result<bool> {
+fn write_app(app: &Path, gui: &Path, vm: Option<&str>, take: bool) -> std::io::Result<bool> {
     let Some(path) = gui.to_str() else {
         return Ok(false);
     };
@@ -285,9 +297,11 @@ fn write_app(app: &Path, gui: &Path, take: bool) -> std::io::Result<bool> {
         }
     }
     let quoted = path.replace('\'', r"'\''");
+    // A VM's name has no character of the shell's.
+    let start = vm.map_or(String::new(), |vm| format!(" --start {vm}"));
     put(
         &program,
-        format!("#!/bin/sh\nexec '{quoted}' \"$@\"\n").as_bytes(),
+        format!("#!/bin/sh\nexec '{quoted}'{start} \"$@\"\n").as_bytes(),
     )?;
     #[cfg(unix)]
     {
@@ -296,7 +310,12 @@ fn write_app(app: &Path, gui: &Path, take: bool) -> std::io::Result<bool> {
     }
     let icon = include_bytes!("../../reims-vgpu-window/icon/reims-vgpu-macos-512.png");
     put(&contents.join("Resources/reims-ctl.icns"), &icns(icon))?;
-    put(&info, plist().as_bytes())?;
+    let plist = match vm {
+        // An identifier has no underscore.
+        Some(vm) => plist(vm, &format!("{APP_ID}.vm.{}", vm.replace('_', "-"))),
+        None => plist("reims-ctl", APP_ID),
+    };
+    put(&info, plist.as_bytes())?;
     Ok(true)
 }
 
@@ -309,6 +328,17 @@ fn write_shortcut(link: &Path, gui: &Path, made: &Path) -> std::io::Result<bool>
     if link.is_file() && std::fs::read(made).is_ok_and(|m| m == target.as_bytes()) {
         return Ok(true);
     }
+    let done = save_shortcut(link, gui, "", "Create and start macOS VMs")?;
+    if done {
+        put(made, target.as_bytes())?;
+    }
+    Ok(done)
+}
+
+/// Has Windows make `link`, a shortcut that runs the program at `gui` with `args`, and says whether
+/// it is there now. One with `args` leaves a shortcut to any other program as it is.
+#[cfg(windows)]
+fn save_shortcut(link: &Path, gui: &Path, args: &str, about: &str) -> std::io::Result<bool> {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let shell = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     // The paths by the environment, where no character of theirs is PowerShell's to read.
@@ -317,18 +347,115 @@ fn write_shortcut(link: &Path, gui: &Path, made: &Path) -> std::io::Result<bool>
         .arg(
             "$ErrorActionPreference = 'Stop'; \
              $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:REIMS_CTL_LINK); \
+             if ($env:REIMS_CTL_LINK_ARGS) { \
+             if ($s.TargetPath -and (Split-Path -Leaf $s.TargetPath) -ne 'reims-ctl-gui.exe') \
+             { exit 3 }; \
+             $s.Arguments = $env:REIMS_CTL_LINK_ARGS }; \
              $s.TargetPath = $env:REIMS_CTL_LINK_TO; \
-             $s.Description = 'Create and start macOS VMs'; $s.Save()",
+             $s.Description = $env:REIMS_CTL_LINK_ABOUT; $s.Save()",
         )
         .env("REIMS_CTL_LINK", link)
         .env("REIMS_CTL_LINK_TO", gui)
+        .env("REIMS_CTL_LINK_ARGS", args)
+        .env("REIMS_CTL_LINK_ABOUT", about)
         .stdin(std::process::Stdio::null())
         .output()?;
-    let done = run.status.success() && link.is_file();
-    if done {
-        put(made, target.as_bytes())?;
+    Ok(run.status.success() && link.is_file())
+}
+
+/// Puts a shortcut on the person's desktop that starts the VM `name`, and gives its file. One that
+/// reims-ctl made is written again.
+pub fn shortcut(name: &str) -> anyhow::Result<PathBuf> {
+    let gui = Programs::here().and_then(|p| p.gui).context(
+        "reims-ctl-gui, the program a shortcut opens, is not in the folder that reims-ctl is in",
+    )?;
+    let file = write_vm(&crate::paths::desktop_dir(), name, &gui)?;
+    #[cfg(target_os = "linux")]
+    trust(&file);
+    Ok(file)
+}
+
+/// Writes the shortcut to the VM `name` into `dir`, which runs the desktop interface at `gui`.
+fn write_vm(dir: &Path, name: &str, gui: &Path) -> anyhow::Result<PathBuf> {
+    crate::vm::check_name(name)?;
+    let kind = match std::env::consts::OS {
+        "macos" => "app",
+        "windows" => "lnk",
+        _ => "desktop",
+    };
+    let file = dir.join(format!("{name}.{kind}"));
+    let shown = crate::paths::tilde(&file);
+    std::fs::create_dir_all(dir)
+        .and_then(|()| write_vm_file(&file, name, gui))
+        .with_context(|| format!("could not write {shown}"))?
+        .then_some(file)
+        .with_context(|| {
+            format!("{shown} is there already, and reims-ctl did not make it: move or rename it")
+        })
+}
+
+/// Writes that file, and says whether it is there now.
+fn write_vm_file(file: &Path, name: &str, gui: &Path) -> std::io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        write_app(file, gui, Some(name), true)
     }
-    Ok(done)
+    #[cfg(windows)]
+    {
+        let args = format!("--start {name}");
+        save_shortcut(file, gui, &args, &format!("Start the macOS VM {name}"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let icon = crate::paths::data_dir().join("icon.png");
+        let made = write(file, gui, vm_text(name, gui, icon_at(&icon)), true)?;
+        if made {
+            // Desktops ask, or refuse, before they open one that is no program.
+            crate::os::set_mode(file, 0o755)?;
+        }
+        Ok(made)
+    }
+}
+
+/// The entry that starts the VM `name` by the program at `gui`; None as [`text`] gives none.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn vm_text(name: &str, gui: &Path, icon: &str) -> Option<String> {
+    let gui = gui.to_str().filter(|g| !g.contains(['\n', '\r']))?;
+    Some(format!(
+        "{OURS}: a shortcut that starts a VM.\n\
+         [Desktop Entry]\n\
+         Type=Application\n\
+         Name={name}\n\
+         Comment=Start the macOS VM {name}\n\
+         Exec={} --start {name}\n\
+         Icon={}\n\
+         Terminal=false\n",
+        exec(gui),
+        icon.replace('\\', r"\\"),
+    ))
+}
+
+/// Tells GNOME's desktop icons and Xfce's that the person made `file`, so that opening it asks
+/// nothing: GNOME by a mark, Xfce by the file's SHA-256. Best effort: without, they ask once.
+#[cfg(target_os = "linux")]
+fn trust(file: &Path) {
+    use sha2::Digest as _;
+    let sum: String = std::fs::read(file)
+        .map(sha2::Sha256::digest)
+        .unwrap_or_default()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    for (key, value) in [
+        ("metadata::trusted", "true"),
+        ("metadata::xfce-exe-checksum", &sum),
+    ] {
+        let _ = std::process::Command::new("gio")
+            .args(["set".as_ref(), file.as_os_str()])
+            .args([key, value])
+            .stdin(std::process::Stdio::null())
+            .output();
+    }
 }
 
 /// Puts the reims-ctl an install put here among the system's apps, over another install's too,
@@ -411,7 +538,7 @@ fn write_one(file: &Path, gui: &Path, take: bool) -> std::io::Result<bool> {
         write_shortcut(file, gui, &crate::paths::data_dir().join("shortcut.txt"))
     }
     #[cfg(not(windows))]
-    write_app(file, gui, take)
+    write_app(file, gui, None, take)
 }
 
 /// Puts this reims-ctl among the system's apps where it was unpacked from a release archive and
@@ -493,30 +620,105 @@ mod tests {
         let env = crate::testenv::Env::new("app-bundle");
         let (gui, other) = (env.root.join("it's a gui"), env.root.join("other"));
         for (p, said) in [(&gui, "gui"), (&other, "other")] {
-            crate::testenv::program(p, &format!("#!/bin/sh\necho {said} $1\n"));
+            crate::testenv::program(p, &format!("#!/bin/sh\necho {said} $*\n"));
         }
         let app = env.root.join("Applications/reims-ctl.app");
-        let runs = || {
+        // By sh, which reads it: Linux runs no file that a program another test starts meanwhile
+        // still holds open for writing.
+        let runs_app = |app: &Path| {
             let program = app.join("Contents/MacOS/reims-ctl");
-            let out = std::process::Command::new(program).arg("x").output();
+            let out = std::process::Command::new("/bin/sh")
+                .arg(program)
+                .arg("x")
+                .output();
             String::from_utf8(out.unwrap().stdout).unwrap()
         };
-        assert!(write_app(&app, &gui, false).unwrap());
+        let runs = || runs_app(&app);
+        assert!(write_app(&app, &gui, None, false).unwrap());
         assert_eq!(runs(), "gui x\n");
         let icon = std::fs::read(app.join("Contents/Resources/reims-ctl.icns")).unwrap();
         assert_eq!(icon[4..8], (icon.len() as u32).to_be_bytes());
         assert_eq!(&icon[16..20], b"\x89PNG");
 
-        assert!(!write_app(&app, &other, false).unwrap());
+        assert!(!write_app(&app, &other, None, false).unwrap());
         assert_eq!(runs(), "gui x\n");
-        assert!(write_app(&app, &other, true).unwrap());
+        assert!(write_app(&app, &other, None, true).unwrap());
         assert_eq!(runs(), "other x\n");
         std::fs::remove_file(&other).unwrap();
-        assert!(write_app(&app, &gui, false).unwrap());
+        assert!(write_app(&app, &gui, None, false).unwrap());
         assert_eq!(runs(), "gui x\n");
 
         std::fs::write(app.join("Contents/Info.plist"), "the user's own").unwrap();
-        assert!(!write_app(&app, &gui, true).unwrap());
+        assert!(!write_app(&app, &gui, None, true).unwrap());
+
+        // A VM's shortcut has it start that VM, and is an app of its own to macOS.
+        let vm = env.root.join("Desktop/my_mac.app");
+        assert!(write_app(&vm, &gui, Some("my_mac"), true).unwrap());
+        assert_eq!(runs_app(&vm), "gui --start my_mac x\n");
+        let info = std::fs::read_to_string(vm.join("Contents/Info.plist")).unwrap();
+        for said in [
+            "<string>com.reims-vgpu.reims-ctl.vm.my-mac</string>",
+            "<string>my_mac</string>",
+        ] {
+            assert!(info.contains(said), "{info}");
+        }
+    }
+
+    /// A VM's entry on the desktop starts it with no terminal.
+    #[test]
+    fn a_vms_entry_starts_it() {
+        let text = vm_text("my.mac", Path::new("/a b/reims-ctl-gui"), "/i.png").unwrap();
+        let (first, entry) = text.split_once('\n').unwrap();
+        assert!(first.starts_with(OURS), "{first}");
+        assert_eq!(
+            entry,
+            "[Desktop Entry]\nType=Application\nName=my.mac\n\
+             Comment=Start the macOS VM my.mac\n\
+             Exec=\"/a b/reims-ctl-gui\" --start my.mac\nIcon=/i.png\nTerminal=false\n"
+        );
+    }
+
+    /// This system's shortcut is made in a desktop that is not there yet, is made again, and
+    /// leaves a file that reims-ctl did not make as it is; a name that no VM has makes none.
+    #[test]
+    fn a_shortcut_is_made_again_but_over_no_file_of_the_persons() {
+        let env = crate::testenv::Env::new("vm-shortcut");
+        let dir = env.root.join("My Desktop");
+        let gui = env
+            .root
+            .join(format!("reims-ctl-gui{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&gui, "").unwrap();
+        let file = write_vm(&dir, "tahoe", &gui).unwrap();
+        assert!(file.exists() && file.starts_with(&dir));
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+        assert_eq!(write_vm(&dir, "tahoe", &gui).unwrap(), file);
+        assert!(write_vm(&dir, "../tahoe", &gui).is_err());
+
+        #[cfg(not(windows))]
+        {
+            let theirs = match file.is_dir() {
+                true => file.join("Contents/Info.plist"),
+                false => file.clone(),
+            };
+            std::fs::write(&theirs, "theirs").unwrap();
+            let refused = write_vm(&dir, "tahoe", &gui).unwrap_err().to_string();
+            assert!(refused.contains("reims-ctl did not make it"), "{refused}");
+            assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "theirs");
+        }
+        #[cfg(windows)]
+        {
+            let link = dir.join("other.lnk");
+            assert!(save_shortcut(&link, &env.root.join("theirs.exe"), "", "").unwrap());
+            let before = std::fs::read(&link).unwrap();
+            let refused = write_vm(&dir, "other", &gui).unwrap_err().to_string();
+            assert!(refused.contains("reims-ctl did not make it"), "{refused}");
+            assert_eq!(std::fs::read(&link).unwrap(), before);
+        }
     }
 
     /// A path with characters the specification reserves is quoted in `Exec`, and only escaped in

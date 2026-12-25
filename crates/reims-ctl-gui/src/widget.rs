@@ -1,14 +1,14 @@
-//! The widgets iced has not: a button the keyboard reaches ([`Press`]), and a page that takes
-//! nothing while a question lies over it ([`Inert`]).
+//! The widgets iced has not: a button the keyboard reaches ([`Press`]), a menu at the pointer
+//! ([`Menu`]), and a page that takes nothing while a question lies over it ([`Inert`]).
 
 use crate::theme::{Tones, tones};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Operation, Tree, Widget, operation::Focusable, tree};
-use iced::advanced::{Clipboard, Renderer as _, Shell, renderer};
+use iced::advanced::{Clipboard, Renderer as _, Shell, overlay, renderer};
 use iced::keyboard::{self, key};
 use iced::{
-    Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Shadow, Size, Theme,
-    Vector, border, mouse, touch, window,
+    Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Shadow, Size,
+    Theme, Vector, border, mouse, touch, window,
 };
 
 /// How a button looks.
@@ -340,6 +340,258 @@ impl<'a, Message: Clone + 'a> From<Press<'a, Message>> for Element<'a, Message> 
     }
 }
 
+/// `content` with a menu, which the mouse's right button opens at the pointer. It closes as one of
+/// its buttons is pressed, at a click elsewhere, at Escape, and as the page or the window moves on.
+pub struct Menu<'a, Message> {
+    content: Element<'a, Message>,
+    menu: Element<'a, Message>,
+}
+
+/// [`Menu`] of `content`, whose menu is `menu`.
+pub fn with_menu<'a, Message>(
+    content: impl Into<Element<'a, Message>>,
+    menu: impl Into<Element<'a, Message>>,
+) -> Menu<'a, Message> {
+    Menu {
+        content: content.into(),
+        menu: menu.into(),
+    }
+}
+
+/// Where a menu is open, as its content is laid out.
+#[derive(Debug, Default)]
+struct Opened(Option<Point>);
+
+impl<Message> Widget<Message, Theme, Renderer> for Menu<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Opened>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Opened::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content), Tree::new(&self.menu)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&[self.content.as_widget(), self.menu.as_widget()]);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let content = self.content.as_widget_mut();
+        content.layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let content = self.content.as_widget_mut();
+        content.operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let shown = layout.bounds().intersection(viewport);
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
+            && !shell.is_event_captured()
+            && let Some(at) = shown.and_then(|b| cursor.position_over(b))
+        {
+            // Its buttons as they are before any press.
+            tree.children[1] = Tree::new(&self.menu);
+            tree.state.downcast_mut::<Opened>().0 = Some(at);
+            shell.capture_event();
+            shell.invalidate_layout();
+            shell.request_redraw();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let (content, tree) = (self.content.as_widget(), &tree.children[0]);
+        content.draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let (content, tree) = (self.content.as_widget(), &tree.children[0]);
+        content.mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        _layout: Layout<'b>,
+        _renderer: &Renderer,
+        _viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let opened = tree.state.downcast_mut::<Opened>();
+        let at = opened.0? + translation;
+        Some(overlay::Element::new(Box::new(Over {
+            menu: &mut self.menu,
+            tree: &mut tree.children[1],
+            opened,
+            at,
+        })))
+    }
+}
+
+impl<'a, Message: 'a> From<Menu<'a, Message>> for Element<'a, Message> {
+    fn from(m: Menu<'a, Message>) -> Self {
+        Element::new(m)
+    }
+}
+
+/// An open [`Menu`]'s menu.
+struct Over<'a, 'b, Message> {
+    menu: &'b mut Element<'a, Message>,
+    tree: &'b mut Tree,
+    opened: &'b mut Opened,
+    at: Point,
+}
+
+impl<Message> overlay::Overlay<Message, Theme, Renderer> for Over<'_, '_, Message> {
+    /// Below and right of the pointer, and as far inside the window as it has to be.
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        let limits = layout::Limits::new(Size::ZERO, bounds);
+        let menu = self.menu.as_widget_mut();
+        let node = menu.layout(self.tree, renderer, &limits);
+        let size = node.size();
+        let within = |at: f32, long: f32, most: f32| at.min(most - long).max(0.0);
+        node.move_to(Point::new(
+            within(self.at.x, size.width, bounds.width),
+            within(self.at.y, size.height, bounds.height),
+        ))
+    }
+
+    /// Tab goes on to its buttons too.
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        let menu = self.menu.as_widget_mut();
+        menu.operate(self.tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let bounds = layout.bounds();
+        let mut said = Vec::new();
+        let mut inner = Shell::new(&mut said);
+        self.menu.as_widget_mut().update(
+            self.tree, event, layout, cursor, renderer, clipboard, &mut inner, &bounds,
+        );
+        let picked = !inner.is_empty();
+        shell.merge(inner, |m| m);
+        let elsewhere = !cursor.is_over(bounds);
+        // Whether the page under it still hears of it: a press of the right button elsewhere opens
+        // the menu of what is there, and any other just closes this one.
+        let (closes, passes) = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                (elsewhere, elsewhere)
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => (elsewhere, false),
+            Event::Mouse(mouse::Event::WheelScrolled { .. }) => (elsewhere, true),
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(key::Named::Escape),
+                ..
+            }) => (true, false),
+            Event::Window(window::Event::Unfocused | window::Event::Resized(_)) => (true, true),
+            _ => (false, true),
+        };
+        if closes || picked {
+            self.opened.0 = None;
+            shell.invalidate_layout();
+            shell.request_redraw();
+        }
+        if !passes {
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        if !cursor.is_over(bounds) {
+            return mouse::Interaction::None;
+        }
+        let menu = self.menu.as_widget();
+        // Never none, by which the page under it would have the pointer.
+        menu.mouse_interaction(self.tree, layout, cursor, &bounds, renderer)
+            .max(mouse::Interaction::Idle)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        let menu = self.menu.as_widget();
+        let bounds = layout.bounds();
+        menu.draw(self.tree, renderer, theme, style, layout, cursor, &bounds);
+    }
+}
+
 /// `content`, drawn and laid out as it is, which takes neither the pointer nor the keyboard.
 pub struct Inert<'a, Message>(Element<'a, Message>);
 
@@ -399,7 +651,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Inert<'_, Message> {
         _renderer: &Renderer,
         _viewport: &Rectangle,
         _translation: Vector,
-    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
         None
     }
 }

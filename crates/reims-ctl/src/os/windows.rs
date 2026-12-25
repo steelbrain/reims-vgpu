@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 
@@ -17,6 +17,29 @@ pub const CLOSED_PIPE: i32 = 232;
 /// Nothing: Windows keeps no Unix permissions, and runs a program by its name.
 pub fn set_mode(_p: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
+}
+
+/// The person's desktop, as the shell names it: a person, or OneDrive, can have moved it.
+pub fn desktop_dir() -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::S_OK;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath};
+    let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: the folder of the process's own user (no token, no flags), into a live out-parameter
+    // the call sets to a string it allocates, freed below whatever the call returned.
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, 0, std::ptr::null_mut(), &mut path) };
+    let folder = (result == S_OK && !path.is_null()).then(|| {
+        // SAFETY: a NUL-terminated wide string the call allocated.
+        let len = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();
+        // SAFETY: `len` wide characters before the NUL.
+        let wide = unsafe { std::slice::from_raw_parts(path, len) };
+        PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(wide))
+    });
+    // SAFETY: the string the call allocated with the COM allocator, or null, which the free
+    // ignores; freed once.
+    unsafe { CoTaskMemFree(path.cast()) };
+    folder
 }
 
 /// Lets the user write `p`: clears its read-only attribute.

@@ -214,6 +214,16 @@ pub fn menu(theme: &Theme) -> iced::overlay::menu::Style {
     }
 }
 
+/// A menu at the pointer: the look of an open list of choices ([`menu`]).
+pub fn popup(theme: &Theme) -> container::Style {
+    let list = menu(theme);
+    container::Style {
+        background: Some(list.background),
+        border: list.border,
+        ..container::Style::default()
+    }
+}
+
 pub fn scroll(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let t = tones(theme);
     let held = matches!(

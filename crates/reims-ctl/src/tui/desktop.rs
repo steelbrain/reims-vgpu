@@ -39,6 +39,8 @@ pub enum Ask {
     Select(String),
     /// Does a command to the VM of that name.
     Vm(String, VmCommand),
+    /// Puts a shortcut that starts the VM of that name on the person's desktop.
+    Shortcut(String),
     /// Takes the installer out of the VM's settings, and turns its network on again where its
     /// offline installer was used without one.
     Eject(String),
@@ -237,6 +239,8 @@ pub struct Card {
     pub running: bool,
     /// Its start gives back its disk's space first, and [`Ask::StartNow`] ends that.
     pub start_now: bool,
+    /// It was started here, and is up in its own window.
+    pub shown: bool,
     pub cpus: u32,
     pub memory: String,
     /// What can be done with it now, each with its label.
@@ -473,6 +477,8 @@ enum Event {
     Services(Option<Services>),
     /// They are installed again, or why not; None where the desktop can't ask for the password.
     Renewed(Result<String, Option<String>>),
+    /// The shortcut to the VM of that name is there, in the file of the second, or why not.
+    Shortcut(String, Result<String, String>),
 }
 
 type Sink = Box<dyn FnMut(Update) + Send>;
@@ -709,6 +715,13 @@ impl Desk {
                     ),
                 }
             }
+            Event::Shortcut(vm, r) => match r {
+                Ok(file) => self.app.say(
+                    &format!("a shortcut that starts {vm} is on your desktop: {file}"),
+                    Level::Ok,
+                ),
+                Err(e) => (self.app).say(&format!("{vm}: no shortcut: {e}"), Level::Error),
+            },
             Event::Services(services) => {
                 if !self.renewing() {
                     self.services = services;
@@ -847,6 +860,8 @@ impl Desk {
                 if let Some(i) = app.rows.iter().position(|r| r.name == name) {
                     app.table.select(Some(i));
                     app.read_problems();
+                } else {
+                    app.say(&format!("there is no VM named {name}"), Level::Error);
                 }
             }
             Ask::Vm(name, VmCommand::View) => self.in_terminal(&["view", &name]),
@@ -861,6 +876,7 @@ impl Desk {
                     self.stopping.insert(name, (Instant::now(), asked_for));
                 }
             }
+            Ask::Shortcut(name) => self.shortcut(name),
             Ask::Eject(name) => self.eject(&name),
             Ask::Watch(sight) => {
                 let vm = |s: &Option<Sight>| s.as_ref().map(|s| s.vm.clone());
@@ -1209,6 +1225,18 @@ impl Desk {
         });
     }
 
+    /// Has a thread make a shortcut to the VM `name`: macOS may ask the person first whether
+    /// reims-ctl may use the desktop.
+    fn shortcut(&self, name: String) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let r = crate::app_entry::shortcut(&name)
+                .map(|file| paths::tilde(&file))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Event::Shortcut(name, r));
+        });
+    }
+
     /// The QEMUs of the VMs that run.
     fn running(&self) -> Vec<i32> {
         self.app.rows.iter().filter_map(|r| r.pid).collect()
@@ -1382,6 +1410,7 @@ impl Desk {
             save_within: self.save_within(&r.name),
             running: r.pid.is_some(),
             start_now: step.is_some_and(|s| s.contains(crate::compact::NOW)),
+            shown: self.began(r).is_some_and(|b| b.shown),
             cpus: config.map_or(0, |c| c.cpus),
             memory: config.map_or(String::new(), |c| format_mib(c.memory_mib)),
             menu: (vm_menu(r, false, app.host).into_iter())
@@ -1389,6 +1418,11 @@ impl Desk {
                 .collect(),
             more: selected.then(|| self.more(r)),
         }
+    }
+
+    /// What the start of the QEMU that `r` runs in said, where it was started here.
+    fn began(&self, r: &VmRow) -> Option<&Began> {
+        (self.app.began.get(&r.name)).filter(|b| r.pid == Some(b.pid))
     }
 
     fn more(&self, r: &VmRow) -> More {
@@ -1407,7 +1441,7 @@ impl Desk {
         let state = facts.remove(0).1;
         let of_audio = vm.config.incompatibilities();
         let mut problems: Vec<Problem> = Vec::new();
-        let began = (self.app.began.get(&r.name)).filter(|b| r.pid == Some(b.pid));
+        let began = self.began(r);
         for p in (r.reset.iter())
             .chain(r.problems.iter().flatten())
             .chain(began.iter().flat_map(|b| &b.heed))
