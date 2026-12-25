@@ -153,13 +153,13 @@ inline uint32_t rgfxSurfaceWord(uint32_t format, const RgfxSurfaceFacts &facts)
 {
 	uint32_t fullRange = 0; // the OSType of the format's full range
 	switch (format) {
-	case 500: case 540: // YCBCR8_420_2P, RGB8_420_2P
+	case 500: case 520: case 540: // YCBCR8_420_2P, its _sRGB twin, RGB8_420_2P
 		fullRange = '420f';
 		break;
-	case 503: case 542: // YCBCR8_444_2P, RGB8_444_2P
+	case 503: case 523: case 542: // YCBCR8_444_2P, its _sRGB twin, RGB8_444_2P
 		fullRange = '444f';
 		break;
-	case 505: case 543: // YCBCR10_420_2P, RGB10_420_2P
+	case 505: case 525: case 543: // YCBCR10_420_2P, its _sRGB twin, RGB10_420_2P
 		fullRange = 'xf20';
 		break;
 	default:

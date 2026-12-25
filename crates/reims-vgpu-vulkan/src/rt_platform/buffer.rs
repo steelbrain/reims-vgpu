@@ -3772,6 +3772,10 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// Cr, green Y and blue Cb "whatever the range and matrix"): over a surface of any OSType it takes
 /// the surface's range and matrix where they have rt's values, else video range and BT.601, which
 /// nothing reads.
+///
+/// The guest's bundle writes the same range and matrix into the word a shader reads the texture by
+/// (`rgfxSurfaceWord`, `guest/bundle/src/RgfxTextureWord.hpp`): a format taken here is one there,
+/// which `gpu::tests::the_guest_s_texture_words_are_the_runtime_s` holds.
 pub(crate) fn ycbcr_conversion(
     pf: metal2vulkan::metal::PixelFormat,
     facts: &SurfaceFacts,
