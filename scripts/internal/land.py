@@ -39,13 +39,16 @@ Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 not
 4 landed, and the Windows host's tests are red.
 
 Machines: git's configuration names those that a leg of each kind (mac, linux, amd, nvidia, intel, and
-conformance, a VA-API card in a machine with the encoders of hevc-check.sh, kvazaar among them) may take, one value each, in the order to try them, and a landing takes the first with room, leaving one that
-a queued job wants to itself where there is another:
+conformance, a VA-API card for h264-check.sh and hevc-check.sh) may take, one value each, in the order to
+try them, and a landing takes the first with room, leaving one that a queued job wants to itself where there
+is another:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
 Without any, a leg on the Mac or without a GPU goes to any such machine, and the Linux GPUs' tests
 leave that kind out and say so. land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with
-KosmicKrisp in it (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed.
+KosmicKrisp in it (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a
+directory every Linux machine has, where the conformance suite keeps its streams between runs
+(scripts/internal/conformance.sh).
 """
 
 import argparse
@@ -123,10 +126,7 @@ LEGS = {
     "tests-gpus": Archive(("amd", "nvidia", "intel")),
     "video-amd": Archive(("amd",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^vaapi::/)"),
     "video-nvidia": Archive(("nvidia",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^nvidia::/)"),
-    "conformance": Leg("conformance", [Step(
-        'node=$(readlink -f "/dev/dri/by-path/pci-${POTLUCK_GPUS#*@}-render")\n'
-        "crates/reims-vgpu-video/tools/h264-check.sh \"$node\"\n"
-        "crates/reims-vgpu-video/tools/hevc-check.sh \"$node\"", 60, 7, gpu=True)]),
+    "conformance": Leg("conformance", [Step("scripts/internal/conformance.sh", 60, 7, gpu=True)]),
     "videotoolbox": Leg("mac", [Step("crates/reims-vgpu-video/tools/vt-check.sh", 40, 12, gpu=True)]),
 }
 DEVICE_LEGS = ("tests-mac", "tests-gpus")
@@ -398,6 +398,9 @@ class Landing:
         (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
         carry = (driver(self.repo) if "mac-tests.sh build" in text else []) + [
             x for named in self.runtime for x in ("--carry", named)]
+        streams = git("config", "--get", "land.streams", cwd=self.repo, check=False).stdout.strip()
+        if streams and "conformance.sh" in text:
+            carry += ["--env", f"STREAMS={streams}"]
         line = dispatch_line(leg, step, words) + [*extra, *carry] + ["--key", key, "--label", f"land={name}",
                                                                 "--", "bash", "-lc", text]
         answer = log.with_suffix(".dispatch")
