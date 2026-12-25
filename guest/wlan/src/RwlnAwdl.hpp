@@ -355,8 +355,41 @@ struct RwlnAwdlClock {
 		return start + static_cast<uint64_t>(since(time) * static_cast<int64_t>(kWindow));
 	}
 	const RwlAwdlChannel &channel(uint32_t of) const { return windows[of % RWL_AWDL_WINDOWS]; }
+	// What macOS is told of a window: its start on the channel the plan has there, where the host is on
+	// that one. A radio that stays on one channel is on it in windows too that the plan leaves empty or
+	// has on another. Told of one of those, macOS takes the plan for lost and sets its idle one.
+	//
+	// Some of its regular checks run only as the first, fifth, ninth or thirteenth window of a round
+	// starts. Where the host serves the plan in none of the four, those that the plan leaves empty are
+	// told of with no channel.
+	//
+	// That is macOS 26's. Before it, macOS is told of each window the host is somewhere in: it sets its
+	// plan again there too, and the other way has not run on it.
+	enum Told { kNothing, kServed, kEmpty };
+	Told told(uint32_t of, const RwlAwdlSequence &plan) const
+	{
+		if constexpr (RWLN_MACOS < 26)
+			return channel(of).channel != 0 ? kServed : kNothing;
+		if (serves(of, plan))
+			return kServed;
+		if (of % kChecks != 0 || plan.windows[of % RWL_AWDL_WINDOWS].channel != 0)
+			return kNothing;
+		bool planned = false;
+		for (uint32_t i = 0; i < RWL_AWDL_WINDOWS; i++) {
+			if (i % kChecks == 0 && serves(i, plan))
+				return kNothing;
+			planned = planned || plan.windows[i].channel != 0;
+		}
+		return planned ? kEmpty : kNothing;
+	}
 
 private:
+	static constexpr uint32_t kChecks = 4;
+	bool serves(uint32_t of, const RwlAwdlSequence &plan) const
+	{
+		const RwlAwdlChannel &at = channel(of), &planned = plan.windows[of % RWL_AWDL_WINDOWS];
+		return at.channel != 0 && at.channel == planned.channel && at.band == planned.band;
+	}
 	int64_t since(uint64_t time) const
 	{
 		const auto away = static_cast<int64_t>(time - start);

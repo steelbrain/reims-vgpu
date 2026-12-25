@@ -251,6 +251,72 @@ void clocks()
 	check(std::memcmp(kNone, said.master, 6) == 0, "no master named");
 }
 
+#if RWLN_MACOS >= 26
+// macOS 26 counts a window told of at another channel than its plan has there, and sets its idle plan
+// for each second with one.
+void windowsOfThePlan()
+{
+	const RwlAwdlChannel k149 = {149, RWL_BAND_5, 20}, k6 = {6, RWL_BAND_2, 20};
+	RwlAwdlClock said = {};
+	RwlnAwdlClock clock;
+	RwlAwdlSequence plan = {};
+	auto on = [&](const RwlAwdlChannel &at) { // a radio that stays on one channel
+		for (auto &window : said.windows)
+			window = at;
+		clock.take(said, 1000);
+	};
+	auto told = [&](RwlnAwdlClock::Told what) {
+		uint32_t windows = 0;
+		for (uint32_t i = 0; i < RWL_AWDL_WINDOWS; i++)
+			windows |= static_cast<uint32_t>(clock.told(i + 32, plan) == what) << i;
+		return windows;
+	};
+	on(k149);
+	check(told(RwlnAwdlClock::kNothing) == 0xffff, "nothing before macOS has a plan");
+
+	// macOS's idle plan, then the one it saves power with.
+	plan.windows[0] = plan.windows[1] = plan.windows[2] = plan.windows[9] = plan.windows[10] = k149;
+	plan.windows[8] = k6;
+	check(told(RwlnAwdlClock::kServed) == 0x0607 && told(RwlnAwdlClock::kEmpty) == 0,
+	      "the windows in which the radio is as planned");
+	plan = {};
+	plan.windows[0] = plan.windows[8] = k6;
+	plan.windows[2] = plan.windows[10] = k149;
+	check(told(RwlnAwdlClock::kServed) == 0x0404 && told(RwlnAwdlClock::kEmpty) == 0x1010,
+	      "none of these is one that macOS checks at: empty ones that are");
+	on(k6);
+	check(told(RwlnAwdlClock::kServed) == 0x0101 && told(RwlnAwdlClock::kEmpty) == 0,
+	      "both are, on the other channel");
+	on({44, RWL_BAND_5, 20});
+	check(told(RwlnAwdlClock::kServed) == 0 && told(RwlnAwdlClock::kEmpty) == 0x1010,
+	      "a radio on no channel of the plan");
+
+	for (auto &window : plan.windows)
+		window = k149;
+	on(k149);
+	check(told(RwlnAwdlClock::kServed) == 0xffff, "a plan of its channel alone: each window");
+	said.windows[3] = {};
+	clock.take(said, 1000);
+	check(told(RwlnAwdlClock::kServed) == 0xfff7, "but not one in which the host is nowhere");
+	on({149, RWL_BAND_6, 20});
+	check(told(RwlnAwdlClock::kNothing) == 0xffff, "nor of another band's channel of that number");
+}
+#else
+// An earlier macOS is told of each window the host is somewhere in, whatever its plan has there.
+void windowsOfThePlan()
+{
+	RwlAwdlClock said = {};
+	RwlnAwdlClock clock;
+	for (auto &window : said.windows)
+		window = {149, RWL_BAND_5, 20};
+	said.windows[3] = {};
+	clock.take(said, 1000);
+	for (uint32_t i = 0; i < RWL_AWDL_WINDOWS; i++)
+		check(clock.told(i + 32, {}) == (i == 3 ? RwlnAwdlClock::kNothing : RwlnAwdlClock::kServed),
+		      "the windows the host is somewhere in");
+}
+#endif
+
 #if !RWLN_SKYWALK
 // Whether awdl0's link may come up is looked for closely at first, and then so seldom that an
 // interface left enabled and down does not keep a guest awake.
@@ -297,6 +363,7 @@ int main()
 	linkWaits();
 #endif
 	clocks();
+	windowsOfThePlan();
 	refusals();
 	std::printf("awdl_test: OK (%d checks)\n", checks);
 	return 0;
