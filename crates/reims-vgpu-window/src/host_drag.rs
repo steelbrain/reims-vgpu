@@ -16,8 +16,71 @@ use std::time::Duration;
 use reims_vgpu_vulkan::core::work::spawn_named;
 use reims_vgpu_vulkan::os::OsThreads;
 
-use crate::env::HostDropToken;
-use crate::host_drop::{HostDropUrl, json_number, json_string};
+use crate::env::HostDragToken;
+
+/// The live host-drag endpoint: a loopback port and the path posted to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HostDragUrl {
+    /// The loopback port.
+    pub(crate) port: u16,
+    /// The path posted to, from its `/`.
+    pub(crate) path: String,
+}
+
+/// The endpoint `value` names: `http://127.0.0.1:<port>/<path>` and nothing else - the literal
+/// loopback address (no `localhost`, no other host), plain http, a port in 1..=65535 and a path
+/// from `/`, with no query, fragment or space in it. `None` for any other value.
+pub(crate) fn parse_host_drag_url(value: &str) -> Option<HostDragUrl> {
+    let rest = value.trim().strip_prefix("http://127.0.0.1:")?;
+    let (port, path) = rest.split_once('/')?;
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let path = format!("/{path}");
+    if path
+        .chars()
+        .any(|c| c.is_control() || c == ' ' || c == '?' || c == '#')
+    {
+        return None;
+    }
+    Some(HostDragUrl { port, path })
+}
+
+/// `text` as a JSON string: `"` and `\` escaped, newline, carriage return and tab as `\n`,
+/// `\r` and `\t`, other controls below 0x20 as `\u00XX`, and everything else (non-ASCII
+/// included) as it is.
+pub(crate) fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A finite `value` as JSON writes it, else 0 (a payload's fractions are held at 0..1 already).
+pub(crate) fn json_number(value: f64) -> String {
+    if value.is_finite() {
+        value.to_string()
+    } else {
+        "0".to_owned()
+    }
+}
 
 /// The most a response body may be read as a drop answer.
 const ANSWER_MAX: usize = 256;
@@ -78,6 +141,62 @@ impl DragPhase {
     }
 }
 
+/// The drop target's drag sessions: which host drag is over the window, and
+/// the session numbers handed out. Pure so the enter/over/leave/drop rules are
+/// tested on every host; Windows' OLE target only maps its callbacks to these
+/// calls and to [`offer_effect`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DropSessions {
+    /// The session currently over the window, if any.
+    active: Option<u64>,
+    /// The last session number handed out.
+    next: u64,
+}
+
+impl DropSessions {
+    /// A fresh target with no drag over it.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// A new drag enters: numbers it as `self` returns `(new, replaced)`,
+    /// where `replaced` is the session still over the window that must leave
+    /// first (an enter arriving before the previous drag's leave).
+    pub(crate) fn enter(&mut self) -> (u64, Option<u64>) {
+        self.next = self.next.wrapping_add(1);
+        if self.next == 0 {
+            self.next = 1;
+        }
+        let session = self.next;
+        (session, self.active.replace(session))
+    }
+
+    /// The drag currently over the window, if any.
+    pub(crate) fn current(&self) -> Option<u64> {
+        self.active
+    }
+
+    /// The drag leaves the window: its session, if one was over it.
+    pub(crate) fn leave(&mut self) -> Option<u64> {
+        self.active.take()
+    }
+
+    /// The drag drops: its session, if one was over it.
+    pub(crate) fn drop_active(&mut self) -> Option<u64> {
+        self.active.take()
+    }
+}
+
+/// The effect a host drag over the image is offered: copy only while the
+/// pointer is over the guest image, none outside it.
+pub(crate) fn offer_effect(in_image: bool) -> DropEffect {
+    if in_image {
+        DropEffect::Copy
+    } else {
+        DropEffect::None
+    }
+}
+
 /// One event the window reports to the host, with the host files it carries on
 /// [`DragPhase::Enter`] and the guest display it is over.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,8 +243,8 @@ impl HostDragEvent {
 /// One request for the worker: where it goes, the token it carries, the event and, on a drop, the
 /// channel the answer comes back through.
 struct Post {
-    url: HostDropUrl,
-    token: Option<HostDropToken>,
+    url: HostDragUrl,
+    token: Option<HostDragToken>,
     event: HostDragEvent,
     reply: Option<SyncSender<Result<String, String>>>,
 }
@@ -133,8 +252,8 @@ struct Post {
 /// Posts `event` to `url` with `token`; a drop waits for the host's answer and names its effect, any
 /// other phase posts without waiting and returns [`DropEffect::None`].
 pub(crate) fn post(
-    url: HostDropUrl,
-    token: Option<HostDropToken>,
+    url: HostDragUrl,
+    token: Option<HostDragToken>,
     event: HostDragEvent,
 ) -> DropEffect {
     static WORKER: OnceLock<SyncSender<Post>> = OnceLock::new();
@@ -196,8 +315,8 @@ pub(crate) fn post(
 /// Posts `event` to `url`, with `token`: sends the JSON body and reads the answer. For a drop the
 /// answer carries its effect; other answers are only read to keep the connection drained.
 fn send(
-    url: &HostDropUrl,
-    token: Option<&HostDropToken>,
+    url: &HostDragUrl,
+    token: Option<&HostDragToken>,
     event: &HostDragEvent,
 ) -> Result<String, String> {
     let body = event.json();
@@ -326,5 +445,107 @@ mod tests {
             DropEffect::None
         );
         assert_eq!(DropEffect::from_answer(""), DropEffect::None);
+    }
+
+    /// The endpoint is the literal loopback `http://127.0.0.1:<port>/<path>`, and nothing else
+    #[test]
+    fn only_a_literal_loopback_http_url_is_an_endpoint() {
+        let url = |value: &str| parse_host_drag_url(value);
+        assert_eq!(
+            url("http://127.0.0.1:8080/host-drag"),
+            Some(HostDragUrl {
+                port: 8080,
+                path: "/host-drag".to_owned(),
+            })
+        );
+        assert_eq!(
+            url(" http://127.0.0.1:1/a/b-c_d.txt "),
+            Some(HostDragUrl {
+                port: 1,
+                path: "/a/b-c_d.txt".to_owned(),
+            })
+        );
+        assert_eq!(
+            url("http://127.0.0.1:65535/"),
+            Some(HostDragUrl {
+                port: 65535,
+                path: "/".to_owned(),
+            })
+        );
+        for bad in [
+            "https://127.0.0.1:8080/host-drag",
+            "http://0.0.0.0:8080/host-drag",
+            "http://localhost:8080/host-drag",
+            "http://127.0.0.1/host-drag",
+            "http://127.0.0.1:0/host-drag",
+            "http://127.0.0.1:65536/host-drag",
+            "http://127.0.0.1:99999/host-drag",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080drop",
+            "http://user@127.0.0.1:8080/host-drag",
+            "http://127.0.0.1:8080/host drag",
+            "http://127.0.0.1:8080/host-drag?x=1",
+            "http://127.0.0.1:8080/host-drag#frag",
+            "",
+            "host-drag",
+        ] {
+            assert_eq!(url(bad), None, "{bad:?}");
+        }
+    }
+
+    /// JSON strings: the escapes, the `\u00XX` controls, and non-ASCII as it is
+    #[test]
+    fn json_strings_escape_what_json_escapes() {
+        assert_eq!(json_string(""), "\"\"");
+        assert_eq!(json_string("plain"), "\"plain\"");
+        assert_eq!(json_string("a\"b"), "\"a\\\"b\"");
+        assert_eq!(json_string("a\\b"), "\"a\\\\b\"");
+        assert_eq!(json_string("a\nb\rc\td"), "\"a\\nb\\rc\\td\"");
+        assert_eq!(json_string("\u{1}\u{b}\u{1f}"), "\"\\u0001\\u000b\\u001f\"");
+        assert_eq!(json_string("café ☃"), "\"café ☃\"");
+    }
+
+    /// A fraction that is not a finite number is written as 0; one that is, as itself
+    #[test]
+    fn a_non_finite_fraction_is_written_as_zero() {
+        assert_eq!(json_number(f64::NAN), "0");
+        assert_eq!(json_number(f64::INFINITY), "0");
+        assert_eq!(json_number(0.25), "0.25");
+    }
+
+    /// A drop target's session bookkeeping: enters replace an active drag
+    /// first, and over/drop/leave only answer while a drag is active.
+    #[test]
+    fn drop_sessions_replace_leave_and_drop_the_active_drag() {
+        let mut sessions = DropSessions::new();
+        assert_eq!(sessions.current(), None);
+        assert_eq!(sessions.leave(), None);
+        assert_eq!(sessions.drop_active(), None);
+
+        let (first, replaced) = sessions.enter();
+        assert_eq!((first, replaced), (1, None));
+        assert_eq!(sessions.current(), Some(1));
+
+        let (second, replaced) = sessions.enter();
+        assert_eq!((second, replaced), (2, Some(1)));
+        assert_eq!(sessions.current(), Some(2));
+
+        assert_eq!(sessions.leave(), Some(2));
+        assert_eq!(sessions.current(), None);
+        assert_eq!(sessions.leave(), None);
+
+        let (third, replaced) = sessions.enter();
+        assert_eq!((third, replaced), (3, None));
+        assert_eq!(sessions.drop_active(), Some(3));
+        assert_eq!(sessions.current(), None);
+        assert_eq!(sessions.drop_active(), None);
+    }
+
+    /// The effect offered while a host drag is over the window is copy over the
+    /// image and none outside it.
+    #[test]
+    fn offer_effect_is_copy_only_over_the_image() {
+        assert_eq!(offer_effect(true), DropEffect::Copy);
+        assert_eq!(offer_effect(false), DropEffect::None);
     }
 }

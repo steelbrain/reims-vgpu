@@ -61,12 +61,8 @@ pub mod game;
 pub mod geometry;
 pub mod grab;
 pub mod handle;
-// Its post is made by the SDL shell alone: on macOS, whose window is AppKit's, only the endpoint
-// parsing stays reachable, through `env`, and the rest is dead by design rather than by mistake.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) mod host_drop;
 // Live host-drag events: a Windows window's own OLE drop target reports enter/over/leave/drop
-// through this client; other platforms keep the drop report above until their target exists.
+// through this client; other platforms have no live target yet.
 #[cfg_attr(
     not(target_os = "windows"),
     allow(

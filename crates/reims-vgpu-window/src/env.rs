@@ -10,12 +10,12 @@
 //!   as `60` or `59.94`: each window's display offers every size at that one rate alone, at most
 //!   its screen's (reims-vgpu-graphics' `Screen::fixed_rate`), titled or borderless. Default: the
 //!   screen's rates.
-//! - `REIMS_VGPU_WINDOW_HOST_DROP_URL`: `http://127.0.0.1:<port>/<path>` and nothing else (the
-//!   literal loopback address, a port in 1..=65535): files dropped on a guest window are posted
-//!   there (`crate::host_drop`). Any other value leaves host-drop off, logged once without the
-//!   value. Default: off.
-//! - `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN`: the bearer token such a post carries; empty is none.
-//!   Default: none.
+//! - `REIMS_VGPU_WINDOW_HOST_DRAG_URL`: `http://127.0.0.1:<port>/<path>` and nothing else (the
+//!   literal loopback address, a port in 1..=65535): a window with a real OS drop target reports
+//!   live drag enter/over/leave/drop events there (`crate::host_drag`). Any other value leaves
+//!   host drag-in off, logged once without the value. Default: off.
+//! - `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN`: the bearer token such drag events carry; empty is
+//!   none. Default: none.
 //! - `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the full path of a directory: on a Windows host, files a
 //!   launcher stages there for a drag that leaves the guest go out as the host's own drag
 //!   (`crate::drag_out`). A path that is not absolute leaves it off, and so does a host other
@@ -32,13 +32,9 @@ pub const SCREENS_VAR: &str = "REIMS_VGPU_WINDOW_SCREENS";
 pub const REFRESH_RATE_VAR: &str = "REIMS_VGPU_WINDOW_REFRESH_RATE";
 /// The highest refresh rate the variable takes, in hertz.
 pub const REFRESH_RATE_MAX_HZ: f64 = 1000.0;
-/// The host-drop endpoint's variable.
-pub const HOST_DROP_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_URL";
-/// The host-drop post's bearer token's variable.
-pub const HOST_DROP_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN";
-/// The live host-drag endpoint, for a window that offers a real drop target: `POST` enter/over/leave/drop events and reads the drop's effect.
+/// The live host-drag endpoint's variable.
 pub const HOST_DRAG_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DRAG_URL";
-/// The live host-drag post's bearer token.
+/// The live host-drag post's bearer token's variable.
 pub const HOST_DRAG_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN";
 /// The drag-out exchange's variable.
 pub const DRAG_OUT_DIR_VAR: &str = "REIMS_VGPU_WINDOW_DRAG_OUT_DIR";
@@ -52,36 +48,29 @@ pub struct Settings {
     pub screens: Vec<usize>,
     /// The one refresh rate each display offers, in thousandths of a hertz; `None` when unset.
     pub refresh_mhz: Option<u32>,
-    /// Where files dropped on a guest window are posted, the loopback URL of
-    /// `REIMS_VGPU_WINDOW_HOST_DROP_URL`; `None` (host-drop off) when unset, empty, or not that
-    /// URL.
-    pub host_drop_url: Option<String>,
-    /// The bearer token such a post carries (`REIMS_VGPU_WINDOW_HOST_DROP_TOKEN`); `None` when
-    /// unset or empty. Its `Debug` writes nothing ([`HostDropToken`]).
-    pub host_drop_token: Option<HostDropToken>,
     /// Where live host-drag events go (`REIMS_VGPU_WINDOW_HOST_DRAG_URL`); `None` when unset or
     /// not a loopback URL.
     pub host_drag_url: Option<String>,
     /// The bearer token live host-drag events carry (`REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN`).
-    pub host_drag_token: Option<HostDropToken>,
+    pub host_drag_token: Option<HostDragToken>,
     /// Where a launcher stages files dragged out of the guest, `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`;
     /// `None` when unset, empty or not absolute, and on a host other than Windows.
     pub drag_out_dir: Option<PathBuf>,
 }
 
-/// A host-drop post's bearer token ([`HOST_DROP_TOKEN_VAR`]). Its `Debug` writes nothing, so no
-/// `{:?}` of the settings ever shows the token.
+/// A live host-drag post's bearer token ([`HOST_DRAG_TOKEN_VAR`]). Its `Debug` writes nothing, so
+/// no `{:?}` of the settings ever shows the token.
 #[derive(Clone, PartialEq, Eq)]
-pub struct HostDropToken(String);
+pub struct HostDragToken(String);
 
-impl HostDropToken {
+impl HostDragToken {
     /// The token, as the post's `Authorization` header carries it.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl std::fmt::Debug for HostDropToken {
+impl std::fmt::Debug for HostDragToken {
     /// Nothing: the token is never written by a `{:?}`.
     fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Ok(())
@@ -112,25 +101,25 @@ pub fn parse_refresh_rate(value: Option<&str>) -> Option<u32> {
     (mhz > 0).then_some(mhz)
 }
 
-/// The host-drop endpoint a value names, spaces aside: the value itself where it is the
-/// loopback URL of [`HOST_DROP_URL_VAR`] ([`crate::host_drop::parse_host_drop_url`]), else
-/// `None` — unset, empty, or any other value, which [`settings`] logs once without it.
-fn host_drop_url(value: Option<&str>) -> Option<String> {
+/// The live host-drag endpoint a value names, spaces aside: the value itself where it is the
+/// loopback URL of [`HOST_DRAG_URL_VAR`] ([`crate::host_drag::parse_host_drag_url`]), else
+/// `None` - unset, empty, or any other value, which [`settings`] logs once without it.
+fn host_drag_url(value: Option<&str>) -> Option<String> {
     let value = value?.trim();
     if value.is_empty() {
         return None;
     }
-    crate::host_drop::parse_host_drop_url(value).map(|_| value.to_owned())
+    crate::host_drag::parse_host_drag_url(value).map(|_| value.to_owned())
 }
 
 /// The bearer token a value gives, spaces aside: `None` where unset or empty, and where it
 /// holds whitespace or a control (no such token can ride in a header).
-fn host_drop_token(value: Option<&str>) -> Option<HostDropToken> {
+fn host_drag_token(value: Option<&str>) -> Option<HostDragToken> {
     let token = value?.trim();
     if token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
         None
     } else {
-        Some(HostDropToken(token.to_owned()))
+        Some(HostDragToken(token.to_owned()))
     }
 }
 
@@ -164,19 +153,14 @@ pub fn settings() -> &'static Settings {
     SETTINGS.get_or_init(|| {
         let var = |name: &str| std::env::var(name).ok();
         let (borderless, screens) = (var(BORDERLESS_VAR), var(SCREENS_VAR));
-        let (drop_url, drop_token) = (var(HOST_DROP_URL_VAR), var(HOST_DROP_TOKEN_VAR));
         let (drag_url, drag_token) = (var(HOST_DRAG_URL_VAR), var(HOST_DRAG_TOKEN_VAR));
-        let host_drop_endpoint = host_drop_url(drop_url.as_deref());
-        let host_drag_endpoint = host_drop_url(drag_url.as_deref());
+        let host_drag_endpoint = host_drag_url(drag_url.as_deref());
         // Read once, here: an unusable endpoint is logged once, and neither value is logged.
-        if drop_url.as_deref().is_some_and(|v| !v.trim().is_empty()) && host_drop_endpoint.is_none() {
+        if drag_url.as_deref().is_some_and(|v| !v.trim().is_empty())
+            && host_drag_endpoint.is_none()
+        {
             log::warn!(
-                "{HOST_DROP_URL_VAR} is not http://127.0.0.1:<port>/<path>: host-drop stays off"
-            );
-        }
-        if drag_url.as_deref().is_some_and(|v| !v.trim().is_empty()) && host_drag_endpoint.is_none() {
-            log::warn!(
-                "{HOST_DRAG_URL_VAR} is not http://127.0.0.1:<port>/<path>: host-drag stays off"
+                "{HOST_DRAG_URL_VAR} is not http://127.0.0.1:<port>/<path>: host drag-in stays off"
             );
         }
         let drag_out = var(DRAG_OUT_DIR_VAR).filter(|value| !value.is_empty());
@@ -189,9 +173,7 @@ pub fn settings() -> &'static Settings {
         Settings {
             drag_out_dir,
             refresh_mhz: parse_refresh_rate(var(REFRESH_RATE_VAR).as_deref()),
-            host_drop_token: host_drop_token(drop_token.as_deref()),
-            host_drop_url: host_drop_endpoint,
-            host_drag_token: host_drop_token(drag_token.as_deref()),
+            host_drag_token: host_drag_token(drag_token.as_deref()),
             host_drag_url: host_drag_endpoint,
             ..parse(borderless.as_deref(), screens.as_deref())
         }
@@ -252,35 +234,35 @@ mod tests {
         }
     }
 
-    /// The host-drop endpoint is the literal loopback URL, spaces aside; unset or empty is off
+    /// The live drag endpoint is the literal loopback URL, spaces aside; unset or empty is off
     #[test]
-    fn the_host_drop_url_is_the_loopback_url_or_off() {
-        assert_eq!(host_drop_url(None), None);
-        assert_eq!(host_drop_url(Some("")), None);
-        assert_eq!(host_drop_url(Some("  ")), None);
+    fn the_host_drag_url_is_the_loopback_url_or_off() {
+        assert_eq!(host_drag_url(None), None);
+        assert_eq!(host_drag_url(Some("")), None);
+        assert_eq!(host_drag_url(Some("  ")), None);
         assert_eq!(
-            host_drop_url(Some(" http://127.0.0.1:7311/host-drop ")),
-            Some("http://127.0.0.1:7311/host-drop".to_owned())
+            host_drag_url(Some(" http://127.0.0.1:7311/host-drag ")),
+            Some("http://127.0.0.1:7311/host-drag".to_owned())
         );
         assert_eq!(
-            host_drop_url(Some("https://127.0.0.1:7311/host-drop")),
+            host_drag_url(Some("https://127.0.0.1:7311/host-drag")),
             None
         );
-        assert_eq!(host_drop_url(Some("http://localhost:7311/host-drop")), None);
+        assert_eq!(host_drag_url(Some("http://localhost:7311/host-drag")), None);
     }
 
     /// The bearer token is the trimmed value; unset, empty, or holding whitespace is none
     #[test]
-    fn the_host_drop_token_is_the_trimmed_value_or_none() {
-        assert_eq!(host_drop_token(None), None);
-        assert_eq!(host_drop_token(Some("")), None);
-        assert_eq!(host_drop_token(Some("  ")), None);
+    fn the_host_drag_token_is_the_trimmed_value_or_none() {
+        assert_eq!(host_drag_token(None), None);
+        assert_eq!(host_drag_token(Some("")), None);
+        assert_eq!(host_drag_token(Some("  ")), None);
         assert_eq!(
-            host_drop_token(Some(" sekrit ")),
-            Some(HostDropToken("sekrit".to_owned()))
+            host_drag_token(Some(" sekrit ")),
+            Some(HostDragToken("sekrit".to_owned()))
         );
-        assert_eq!(host_drop_token(Some("sek rit")), None);
-        assert_eq!(host_drop_token(Some("sek\trit")), None);
+        assert_eq!(host_drag_token(Some("sek rit")), None);
+        assert_eq!(host_drag_token(Some("sek\trit")), None);
     }
 
     /// The drag-out exchange is an absolute path, and off where the host has no drag for it
@@ -302,16 +284,12 @@ mod tests {
             BORDERLESS_VAR,
             SCREENS_VAR,
             REFRESH_RATE_VAR,
-            HOST_DROP_URL_VAR,
-            HOST_DROP_TOKEN_VAR,
             HOST_DRAG_URL_VAR,
             HOST_DRAG_TOKEN_VAR,
             DRAG_OUT_DIR_VAR,
         ] {
             assert!(name.starts_with("REIMS_VGPU_WINDOW_"), "{name}");
         }
-        assert_eq!(HOST_DROP_URL_VAR, "REIMS_VGPU_WINDOW_HOST_DROP_URL");
-        assert_eq!(HOST_DROP_TOKEN_VAR, "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN");
         assert_eq!(HOST_DRAG_URL_VAR, "REIMS_VGPU_WINDOW_HOST_DRAG_URL");
         assert_eq!(HOST_DRAG_TOKEN_VAR, "REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN");
     }
@@ -320,27 +298,16 @@ mod tests {
     #[test]
     fn the_token_never_shows_in_debug() {
         let settings = Settings {
-            host_drop_url: Some("http://127.0.0.1:7311/host-drop".to_owned()),
-            host_drop_token: host_drop_token(Some("sekrit")),
             host_drag_url: Some("http://127.0.0.1:7311/host-drag".to_owned()),
-            host_drag_token: host_drop_token(Some("drag-sekrit")),
+            host_drag_token: host_drag_token(Some("drag-sekrit")),
             ..Settings::default()
         };
         assert_eq!(
-            settings.host_drop_token.as_ref().map(HostDropToken::as_str),
-            Some("sekrit")
-        );
-        assert_eq!(
-            settings.host_drag_token.as_ref().map(HostDropToken::as_str),
+            settings.host_drag_token.as_ref().map(HostDragToken::as_str),
             Some("drag-sekrit")
         );
-        let printed = format!(
-            "{settings:?} {:?} {:?}",
-            settings.host_drop_token, settings.host_drag_token
-        );
-        assert!(!printed.contains("sekrit"), "{printed}");
+        let printed = format!("{settings:?} {:?}", settings.host_drag_token);
         assert!(!printed.contains("drag-sekrit"), "{printed}");
-        assert!(printed.contains("host_drop_token"), "{printed}");
         assert!(printed.contains("host_drag_token"), "{printed}");
     }
 

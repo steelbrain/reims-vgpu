@@ -7,9 +7,8 @@
 //! while the host drag is still held.
 
 use std::mem::ManuallyDrop;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use reims_vgpu_vulkan::core::sync::Mutex;
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
@@ -22,11 +21,13 @@ use windows::Win32::System::Ole::{
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Ref, Result, implement};
 
-use crate::env::{HostDropToken, settings};
-use crate::host_drag::{DragPhase, DropEffect, HostDragEvent, post};
-use crate::host_drop::{HostDropUrl, parse_host_drop_url};
+use crate::env::{HostDragToken, settings};
+use crate::host_drag::{
+    DragPhase, DropEffect, DropSessions, HostDragEvent, HostDragUrl, offer_effect,
+    parse_host_drag_url, post,
+};
 
-/// The most files one drag may carry (the same cap as the host-drop report).
+/// The most files one drag may carry (the same cap as the live drag protocol).
 const PATHS_MAX: usize = 64;
 
 /// One registered target: the window it belongs to, the endpoint its events go to and the active
@@ -38,13 +39,11 @@ struct WindowDropTarget {
     /// The window handle, for client coordinates.
     hwnd: usize,
     /// The live host-drag endpoint.
-    url: HostDropUrl,
+    url: HostDragUrl,
     /// The bearer token each event carries.
-    token: Option<HostDropToken>,
-    /// The session numbers handed out so far.
-    sessions: AtomicU64,
-    /// The current drag's session number, while one is over the window.
-    active: Mutex<Option<u64>>,
+    token: Option<HostDragToken>,
+    /// The drag sessions over this window: their numbering and active one.
+    sessions: Mutex<DropSessions>,
 }
 
 impl WindowDropTarget {
@@ -134,29 +133,20 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
     ) -> Result<()> {
         let data = pdataobj.ok()?;
         // SAFETY: OLE supplies a live data object for this call.
-        let Some(paths) = (unsafe { WindowDropTarget::paths_of(&data) }) else {
+        let Some(paths) = (unsafe { WindowDropTarget::paths_of(data) }) else {
             // SAFETY: OLE passes a valid out pointer.
             unsafe { *pdweffect = DROPEFFECT_NONE };
             return Ok(());
         };
-        let session = self.sessions.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Some(old) = self
-            .active
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .replace(session)
-            && old != session
-        {
+        let (session, replaced) = self.sessions.lock().enter();
+        if let Some(old) = replaced {
             self.report(old, DragPhase::Leave, (0, 0.0, 0.0, false), Vec::new());
         }
         let place = self.point(pt);
+        let effect = offer_effect(place.3);
         // SAFETY: OLE passes a valid out pointer.
         unsafe {
-            *pdweffect = if place.3 {
-                DROPEFFECT_COPY
-            } else {
-                DROPEFFECT_NONE
-            };
+            *pdweffect = effect_flag(effect);
         }
         self.report(session, DragPhase::Enter, place, paths);
         Ok(())
@@ -168,26 +158,23 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let Some(session) = *self.active.lock().unwrap_or_else(|p| p.into_inner()) else {
+        let Some(session) = self.sessions.lock().current() else {
             // SAFETY: OLE passes a valid out pointer.
             unsafe { *pdweffect = DROPEFFECT_NONE };
             return Ok(());
         };
         let place = self.point(pt);
+        let effect = offer_effect(place.3);
         // SAFETY: OLE passes a valid out pointer.
         unsafe {
-            *pdweffect = if place.3 {
-                DROPEFFECT_COPY
-            } else {
-                DROPEFFECT_NONE
-            };
+            *pdweffect = effect_flag(effect);
         }
         self.report(session, DragPhase::Over, place, Vec::new());
         Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
-        if let Some(session) = self.active.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(session) = self.sessions.lock().leave() {
             self.report(session, DragPhase::Leave, (0, 0.0, 0.0, false), Vec::new());
         }
         Ok(())
@@ -200,22 +187,26 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let Some(session) = self.active.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+        let Some(session) = self.sessions.lock().drop_active() else {
             // SAFETY: OLE passes a valid out pointer.
             unsafe { *pdweffect = DROPEFFECT_NONE };
             return Ok(());
         };
         let place = self.point(pt);
         let effect = self.report(session, DragPhase::Drop, place, Vec::new());
-        let effect = match effect {
-            DropEffect::Copy => DROPEFFECT_COPY,
-            DropEffect::Move => DROPEFFECT_MOVE,
-            DropEffect::Link => DROPEFFECT_LINK,
-            DropEffect::None => DROPEFFECT_NONE,
-        };
         // SAFETY: OLE passes a valid out pointer.
-        unsafe { *pdweffect = effect };
+        unsafe { *pdweffect = effect_flag(effect) };
         Ok(())
+    }
+}
+
+/// OLE's flag for the pure [`DropEffect`] an event answers.
+fn effect_flag(effect: DropEffect) -> DROPEFFECT {
+    match effect {
+        DropEffect::Copy => DROPEFFECT_COPY,
+        DropEffect::Move => DROPEFFECT_MOVE,
+        DropEffect::Link => DROPEFFECT_LINK,
+        DropEffect::None => DROPEFFECT_NONE,
     }
 }
 
@@ -228,7 +219,7 @@ pub(super) unsafe fn install(sdl: *mut sdl3_sys::everything::SDL_Window, window_
     let Some(url) = settings()
         .host_drag_url
         .as_deref()
-        .and_then(parse_host_drop_url)
+        .and_then(parse_host_drag_url)
     else {
         return;
     };
@@ -242,8 +233,7 @@ pub(super) unsafe fn install(sdl: *mut sdl3_sys::everything::SDL_Window, window_
         hwnd: hwnd as usize,
         url,
         token: settings().host_drag_token.clone(),
-        sessions: AtomicU64::new(0),
-        active: Mutex::new(None),
+        sessions: Mutex::new(DropSessions::new()),
     }
     .into();
     // SAFETY: the window's handle on its thread, and the target is live through the call.

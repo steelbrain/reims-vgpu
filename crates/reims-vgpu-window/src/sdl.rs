@@ -35,28 +35,27 @@ pub(crate) fn sdl_error() -> String {
         .into_owned()
 }
 
-/// SDL's file-drop events as host-drop asks them ([`crate::host_drop::file_drop_events`]):
-/// turned on where it has an endpoint (`crate::env`). With none, SDL's drop events are left as
-/// SDL has them, and the shell ignores every drop, as it did before host drops. Called on the
-/// thread SDL's video runs on, once it has started.
+/// Turns SDL's own file-drop events off: a window that accepts host files reports
+/// live drags through its own target (`crate::host_drag`), and no window takes
+/// SDL's gathered drops. Called on the thread SDL's video runs on, once it has
+/// started.
 pub(crate) fn gate_drop_events() {
-    use sdl3_sys::everything::{SDL_EVENT_DROP_FILE, SDL_SetEventEnabled};
+    use sdl3_sys::everything::{
+        SDL_EVENT_DROP_BEGIN, SDL_EVENT_DROP_COMPLETE, SDL_EVENT_DROP_FILE,
+        SDL_EVENT_DROP_POSITION, SDL_EVENT_DROP_TEXT, SDL_SetEventEnabled,
+    };
 
-    // A Windows window with a live host-drag endpoint owns its OLE drop target: SDL's own
-    // drop target must not register there, or its target would replace ours.
-    #[cfg(target_os = "windows")]
-    if crate::env::settings().host_drag_url.is_some() {
-        // SAFETY: SDL's video runs and its event types are its own constants.
-        unsafe {
-            SDL_SetEventEnabled(SDL_EVENT_DROP_FILE.0, false);
-            SDL_SetEventEnabled(sdl3_sys::everything::SDL_EVENT_DROP_TEXT.0, false);
+    // SAFETY: SDL's video runs and its event types are its own constants.
+    unsafe {
+        for kind in [
+            SDL_EVENT_DROP_BEGIN,
+            SDL_EVENT_DROP_COMPLETE,
+            SDL_EVENT_DROP_FILE,
+            SDL_EVENT_DROP_POSITION,
+            SDL_EVENT_DROP_TEXT,
+        ] {
+            SDL_SetEventEnabled(kind.0, false);
         }
-        return;
-    }
-    let endpoint = crate::env::settings().host_drop_url.is_some();
-    if let Some(enabled) = crate::host_drop::file_drop_events(endpoint) {
-        // SAFETY: SDL's video runs and its event type is its own constant.
-        unsafe { SDL_SetEventEnabled(SDL_EVENT_DROP_FILE.0, enabled) };
     }
 }
 
