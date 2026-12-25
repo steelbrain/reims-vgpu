@@ -162,9 +162,10 @@ beside the link with a real card.
 
 **With a MediaTek card AirDrop is off for now, whether your computer uses the card or not.** That's
 any card whose driver's name begins with `mt76` or `mt79`, such as `mt7921e` or `mt7925e`, USB
-adapters included. In our test, an MT7922 with the driver `mt7921e` stopped after AirDrop's link had
-been on it, didn't come back by itself, and held up the computer's network with it. We don't know
-yet what stopped it. This doesn't affect Wi-Fi and Bluetooth in the VM.
+adapters included. In our test, an MT7922 with the driver `mt7921e` stopped as the computer joined a
+network while AirDrop's link was on the card. It didn't come back by itself, and held up the
+computer's network with it. We don't know yet why. This doesn't affect Wi-Fi and Bluetooth in the
+VM.
 
 With any other card, do this to use AirDrop:
 

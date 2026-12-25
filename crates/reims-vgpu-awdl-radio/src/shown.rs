@@ -31,14 +31,18 @@
 //!
 //! # The drivers that get no link
 //!
-//! A MediaTek MT7922 (`mt7921e`, Linux 7.3.1) stopped answering its driver after a run in which the
-//! link had been on it 28 times beside a connection, with nothing lost (measured). The driver's reset
-//! of it failed again and again, each time holding what the kernel needs for every network interface,
-//! so the computer's other network programs stood still too. What the card was doing as it stopped
-//! isn't known: the link had just left it, and a new one with no connection beside it was due. So it
-//! may not take a connection. The drivers of these cards share their queues, resets and orders to the
-//! firmware (drivers/net/wireless/mediatek/mt76), and none of them gets the link or is tried
-//! ([`stops`]), until that is explained.
+//! A MediaTek MT7922 (`mt7921e`, Linux 7.3.1) stopped answering its driver as the computer joined a
+//! network while the link was on the card (measured, once). The link had been up for some 3 s, on
+//! channel 6, and the network was on channel 149, 80 MHz wide. The first order that got no answer is,
+//! by the driver's source, one it sends as a station has just been associated. The driver's reset of
+//! the card failed again and again, each time holding what the kernel needs for every network
+//! interface, so the computer's other network programs stood still too. The card had joined four
+//! networks before with no link on it, and had the link 28 times beside those, with nothing lost.
+//!
+//! What in that stopped it isn't known. The test had its link change its channel every 5 s, and one
+//! such change was due within the join, so the two aren't told apart. The drivers of these cards share
+//! their queues, resets and orders to the firmware (drivers/net/wireless/mediatek/mt76), and none of
+//! them gets the link or is tried ([`stops`]), until that is explained.
 
 use std::fmt;
 

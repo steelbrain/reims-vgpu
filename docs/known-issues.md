@@ -587,13 +587,13 @@ VM](wireless.md)):
   was tried beside the computer's connection, and the computer was off its Wi-Fi for some seconds. To
   use AirDrop, connect your computer by cable, disconnect it from Wi-Fi, turn off its hotspot, and
   start the VM a minute later ([AirDrop](wireless.md#airdrop)). Wi-Fi in the VM isn't affected.
-- With a MediaTek Wi-Fi card, AirDrop and AirPlay in a VM are off for now, whether your computer uses
-  the card or not. That's any card whose driver's name begins with `mt76` or `mt79`, such as
-  `mt7921e`, USB adapters included. In our test such a card stopped after AirDrop's link had been on
-  it, didn't come back by itself, and held up the computer's network. We don't know yet why.
-  `reims-ctl show` says so for your card. If you installed AirDrop's service before, update
-  `reims-ctl`: VMs you start then no longer use the earlier service. A VM that runs meanwhile does,
-  so shut it down first.
+- With a MediaTek Wi-Fi card, AirDrop and AirPlay in a VM are off for now, whether your computer
+  uses the card or not. That's any card whose driver's name begins with `mt76` or `mt79`, such as
+  `mt7921e`, USB adapters included. In our test such a card stopped as the computer joined a network
+  while AirDrop's link was on the card. It didn't come back by itself, and held up the computer's
+  network. We don't know yet why. `reims-ctl show` says so for your card. If you installed AirDrop's
+  service before, update `reims-ctl`: VMs you start then no longer use the earlier service. A VM
+  that runs meanwhile does, so shut it down first.
 - A file that the VM sends or receives by AirDrop breaks off when your computer joins a Wi-Fi network,
   and AirDrop stays off in the VM while your computer is connected there. Within about three
   minutes after you disconnect, the VM has AirDrop again, and you can send the file once more.
