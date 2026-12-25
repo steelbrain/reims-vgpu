@@ -127,4 +127,5 @@ echo "RH QEMU ended with $r"; cat "$O/qemu.log"
 echo "RH_CONSOLE (its last lines)"; tr -d '\r' < "$O/console.log" | tail -60 | cut -c1-200
 L=$(tr -d '\r' < "$O/result.log" | grep '^RH_DONE' | tail -1)
 [ "$L" = RH_DONE_OK ] && { echo RH_OK; exit 0; }
+[[ $L != RH_DONE_BUSY* ]] || no "nothing is red, but ${L#* } of its checks had no verdict: node too busy"
 echo "RH_FAILED: ${L:-the guest did not finish}"; exit 1

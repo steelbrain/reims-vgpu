@@ -20,8 +20,9 @@
 //! and comes back. `beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS` has the host use its own
 //! connection, on which it has the first address, with a download, an upload and a call: with no
 //! guest on the card, with one that sends nothing, and with one that sends all it can to a second on
-//! the other card. Each line begins with `TRY`; one that begins with `TRY RED` says what is not as it
-//! should be, and the program fails.
+//! the other card. It ends with 75, and no verdict, where the connection isn't well with no guest:
+//! the machine is too busy then. Each line begins with `TRY`; one that begins with `TRY RED` says
+//! what is not as it should be, and the program fails.
 
 #![allow(
     clippy::unwrap_used,
@@ -460,11 +461,17 @@ mod beside {
     const LASTS: Duration = Duration::from_secs(5);
     /// A download's or an upload's bytes in a second: 50 Mbit/s, far less than the card could.
     const RATE: usize = 6_250_000;
+    /// The same in Mbit/s.
+    const NORMAL: f64 = 50.0;
     /// How often each side of a call sends, and how much.
     const CALL: Duration = Duration::from_millis(20);
     const VOICE: usize = 172;
     /// How long a download or an upload may stand still before the connection counts as gone.
     const STILL: Duration = Duration::from_secs(10);
+    /// How much longer than with no guest beside it nothing may come at most.
+    const STANDS: Duration = Duration::from_millis(100);
+    /// The program's end where it can't tell.
+    const NO_VERDICT: u32 = 75;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Load {
@@ -482,6 +489,8 @@ mod beside {
         lost: usize,
         /// How long 99 of 100 of them were under way at most.
         delay: Duration,
+        /// How long nothing came at most.
+        still: Duration,
     }
 
     /// Sends at the rate for as long as the load lasts.
@@ -490,30 +499,41 @@ mod beside {
         while start.elapsed() < LASTS {
             let millis = usize::try_from(start.elapsed().as_millis()).unwrap();
             while sent < millis * RATE / 1000 && start.elapsed() < LASTS {
-                stream.write_all(&bytes).unwrap();
+                // Where the connection stands still for too long, what comes on the other side says so.
+                if stream.write_all(&bytes).is_err() {
+                    return;
+                }
                 sent += bytes.len();
             }
             std::thread::sleep(Duration::from_millis(2));
         }
     }
 
-    /// The Mbit/s that come while the load lasts. The other side may have begun a little later, and
-    /// is let write to its end.
-    fn reads(mut stream: TcpStream) -> f64 {
+    /// What comes while the load lasts. The other side may have begun a little later, and is let
+    /// write to its end, but not to stand still for longer than a connection may.
+    fn reads(mut stream: TcpStream) -> Came {
         let (start, mut came, mut b) = (Instant::now(), 0, vec![0; 65536]);
+        let (mut last, mut still) = (start, Duration::ZERO);
         loop {
-            match stream.read(&mut b).unwrap() {
+            let n = stream.read(&mut b).unwrap_or(0);
+            still = still.max(last.elapsed());
+            last = Instant::now();
+            match n {
                 0 => break,
                 n if start.elapsed() < LASTS => came += u32::try_from(n).unwrap(),
                 _ => {}
             }
         }
-        f64::from(came) * 8.0 / 1e6 / LASTS.as_secs_f64()
+        Came {
+            mbits: f64::from(came) * 8.0 / 1e6 / LASTS.as_secs_f64(),
+            still,
+            ..Came::default()
+        }
     }
 
     /// One side's packets to the other, each with its number and when it went. How many didn't come,
-    /// and how long the others took.
-    fn one_way(from: &UdpSocket, to: &UdpSocket) -> (usize, Vec<Duration>) {
+    /// how long the others took, and how long none came at most.
+    fn one_way(from: &UdpSocket, to: &UdpSocket) -> (usize, Vec<Duration>, Duration) {
         let start = Instant::now();
         let all = u32::try_from(LASTS.as_millis() / CALL.as_millis()).unwrap();
         to.set_read_timeout(Some(Duration::from_millis(100)))
@@ -530,15 +550,18 @@ mod beside {
                 }
             });
             let (mut took, mut b) = (Vec::new(), [0; VOICE]);
+            let (mut last, mut still) = (start, Duration::ZERO);
             while start.elapsed() < LASTS + Duration::from_secs(1)
                 && took.len() < usize::try_from(all).unwrap()
             {
                 if to.recv(&mut b).is_ok() {
                     let at = u64::from_le_bytes(b[..8].try_into().unwrap());
                     took.push(start.elapsed().saturating_sub(Duration::from_micros(at)));
+                    still = still.max(last.elapsed());
+                    last = Instant::now();
                 }
             }
-            (usize::try_from(all).unwrap() - took.len(), took)
+            (usize::try_from(all).unwrap() - took.len(), took, still)
         })
     }
 
@@ -562,6 +585,7 @@ mod beside {
             return Came {
                 lost: there.0 + back.0,
                 delay: delay.unwrap_or(Duration::MAX),
+                still: there.2.max(back.2),
                 ..Came::default()
             };
         }
@@ -578,14 +602,10 @@ mod beside {
         } else {
             (its, far)
         };
-        let mbits = std::thread::scope(|s| {
+        std::thread::scope(|s| {
             s.spawn(|| writes(from));
             reads(to)
-        });
-        Came {
-            mbits,
-            ..Came::default()
-        }
+        })
     }
 
     /// Two guests, of which the first sends the second all it can while it `floods`.
@@ -808,15 +828,27 @@ mod beside {
     fn as_before(load: Load, plain: Came, came: Came, when: &str, said: &mut Said) {
         let good = came.mbits >= plain.mbits * 0.95
             && came.lost <= plain.lost
-            && came.delay <= plain.delay + Duration::from_millis(10);
+            && came.delay <= plain.delay + Duration::from_millis(10)
+            && came.still <= plain.still + STANDS;
         said.is(good, &format!("{load:?} {when}: {came:?}"));
     }
 
+    /// Whether the connection is well with no guest beside it. A machine that is too busy stops the
+    /// made-up air by itself, with none of the service's interfaces on the card, and then nothing
+    /// that comes beside a guest says anything of the service.
+    fn is_well(load: Load, own: IpAddr, peer: IpAddr) -> bool {
+        let came = uses(load, own, peer);
+        println!("TRY {load:?} with no guest: {came:?}");
+        came.still <= STANDS && (load == Load::Call || came.mbits >= NORMAL / 2.0)
+    }
+
+    /// What is red, or [`NO_VERDICT`] where the machine is too busy for one.
     pub fn run(sockets: [&str; 2], own: IpAddr, peer: IpAddr) -> u32 {
         let mut said = Said { red: 0 };
         let loads = [Load::Download, Load::Upload, Load::Call];
-        for load in loads {
-            println!("TRY {load:?} with no guest: {:?}", uses(load, own, peer));
+        if !loads.into_iter().all(|load| is_well(load, own, peer)) {
+            println!("TRY no verdict: this machine is too busy for the made-up air");
+            return NO_VERDICT;
         }
         let [mut one, mut two] = sockets.map(Guest::at);
         let joined = [one.join(ONE), two.join(TWO)];

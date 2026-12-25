@@ -3,10 +3,12 @@
 # it, by its socket and with its two rights alone. It is ended in every way there is, and what the machine's Wi-Fi was is compared each time.
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin LC_ALL=C
 cd /rvg || exit 1
-red=0
+red=0 none=0
 rh() { echo "RH $(cut -d' ' -f1 /proc/uptime) $*"; }
 ok() { rh "ok: $*"; }
 bad() { rh "RED: $*"; red=$((red + 1)); }
+well() { # well WHAT RESULT: of the program that uses the host's connection. 75 says that this machine is too busy for made-up air
+  if [ "$2" = 75 ]; then rh "NO VERDICT: $1: node too busy"; none=$((none + 1)); else is "$1" [ "$2" = 0 ]; fi; }
 is() { local w=$1; shift; if "$@"; then ok "$w"; else bad "$w"; fi; }
 cards() { # cards CHANNELS [CARDS]: made-up cards that can be on this many channels at once, two or more
   modprobe -r mac80211_hwsim 2> /dev/null; modprobe mac80211_hwsim radios="${2:-2}" channels="$1" || bad "no made-up cards"
@@ -197,11 +199,11 @@ network "$W1" theirs 6 bg; is "case 13: the card has a connection" join "$W0"
 sysctl -qw net.ipv4.conf.all.accept_local=1; ip rule add pref 100 lookup local; ip rule add pref 10 iif lo to 192.0.2.1 lookup 201; ip rule add pref 10 iif lo to 192.0.2.2 lookup 202; ip rule del pref 0
 ip route add 192.0.2.1 dev "$W0" src 192.0.2.2 table 201; ip route add 192.0.2.2 dev "$W1" src 192.0.2.1 table 202
 sent() { cat /sys/class/net/"$W0"/statistics/tx_packets; }; n=$(sent); ping -q -c 5 -i 0.2 -W 2 192.0.2.1 | sed -n 's/^/RH   /; 4,5p'; is "case 13: what goes there goes by the card" [ $(($(sent) - n)) -ge 5 ]
-look > before.txt; try beside "/run/awdl/$N0" "/run/awdl/$N2" 192.0.2.2 192.0.2.1 2>&1 | sed -u 's/^/RH   /'; r=${PIPESTATUS[0]}; is "case 13: the guest makes room, and the host's connection is as before" [ $r = 0 ]
+look > before.txt; try beside "/run/awdl/$N0" "/run/awdl/$N2" 192.0.2.2 192.0.2.1 2>&1 | sed -u 's/^/RH   /'; r=${PIPESTATUS[0]}; well "case 13: the guest makes room, and the host's connection is as before" $r
 is "case 13: and stays" on "$W0"; same "case 13"
 
 echo "RH_LOGS"; journalctl -u "awdl*" -o short-monotonic | sed 's/ rvg-guest / /; s/reims-vgpu-awdl-radio\[/r[/' | grep -v 'Start\|Stopp\|Deactivat\|Consumed\|Closed\|Listening' | cut -c1-170 | tail -80
 journalctl -u NetworkManager -o cat | grep 'rvg-awdl' | sed 's/^<[a-z]*>  *\[[0-9.]*\] //' | sort | uniq -c | sort -rn | head -20
 journalctl -k -o cat | grep -iE 'warn|bug|oops|call trace' | head
-rh "red: $red"; [ $red = 0 ] && echo RH_DONE_OK || echo "RH_DONE_RED $red"
+rh "red: $red, no verdict: $none"; if [ $red != 0 ]; then echo "RH_DONE_RED $red"; elif [ $none != 0 ]; then echo "RH_DONE_BUSY $none"; else echo RH_DONE_OK; fi
 sync; sleep 1; systemctl poweroff -ff
