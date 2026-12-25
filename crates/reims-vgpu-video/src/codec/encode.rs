@@ -7,7 +7,8 @@
 //!   and the `avcC` and `hvcC` configuration records built from them;
 //! - each picture's type, references and order counts ([`gop`]), and so
 //!   the decode order, decode time stamps and sync flags of its samples;
-//! - the level, from the size, rate and bitrate, where none is asked for.
+//! - the level, from the size, rate and bitrate, where none is asked for or
+//!   the one asked for does not hold the stream.
 //!
 //! The slice data is the hardware's: the VA-API backend's encoder hands
 //! the driver these headers packed ([`encoder`]), and turns its output
@@ -258,6 +259,47 @@ impl RateControl {
     }
 }
 
+/// Whether `level`, as the bitstream numbers it, holds a stream of `profile`
+/// at `size` in luma samples whose pictures predict from `references` others,
+/// for an encoder that writes its own parameter sets and is asked for no
+/// level where this one does not.
+pub fn level_holds(
+    level: u8,
+    profile: Profile,
+    size: [u32; 2],
+    frame_rate: FrameRate,
+    rate_control: RateControl,
+    references: u32,
+) -> bool {
+    let [width, height] = size;
+    let frames_per_second = frame_rate.as_f64();
+    let bits_per_second = rate_control.peak_bits_per_second();
+    match profile.codec() {
+        Codec::H264 => h264::level_fits(
+            level,
+            &h264::LevelNeeds {
+                profile,
+                width_in_mbs: width.div_ceil(16),
+                height_in_mbs: height.div_ceil(16),
+                frames_per_second,
+                bits_per_second,
+                dpb_frames: references,
+            },
+        ),
+        Codec::Hevc => hevc::level_fits(
+            level,
+            &hevc::LevelNeeds {
+                profile,
+                width,
+                height,
+                frames_per_second,
+                bits_per_second,
+                dpb_pictures: references.saturating_add(1),
+            },
+        ),
+    }
+}
+
 /// The colour code points of ITU-T H.273, as the VUI carries them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ColourDescription {
@@ -374,7 +416,8 @@ pub struct EncoderSettings {
     /// frame may come out of display order.
     pub coding_order: bool,
     /// The level as the bitstream numbers it (`level_idc`, or HEVC's
-    /// `general_level_idc`); none to choose the lowest that fits.
+    /// `general_level_idc`); none, or one that does not hold the stream, to
+    /// choose the lowest that does.
     pub level: Option<u8>,
     /// H.264's entropy coder; none for the profile's default.
     pub entropy: Option<Entropy>,

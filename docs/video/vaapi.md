@@ -1595,8 +1595,8 @@ picture: the first sample carries the record it belongs with, and
   place: without reordering DTS equals PTS, and with it `I0 P2 B1` gets
   DTSes 0, 1 and 2 frames, so a B picture's is after its PTS. The DTSes
   increase.
-- **Levels** are the lowest that fit the coded size, frame rate and peak
-  bitrate, or the one asked for.
+- **Levels** are the lowest that fit the coded size, frame rate, peak
+  bitrate and references, or the one asked for where it fits them.
 - **Rate control**: CQP, CBR, VBR (average and peak) and QVBR, with an HRD
   buffer of one second at the peak. The bitrate, the frame rate and the
   key-frame interval change mid-stream from the next picture; the mode

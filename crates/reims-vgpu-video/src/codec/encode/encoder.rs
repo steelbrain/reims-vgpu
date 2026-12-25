@@ -568,18 +568,9 @@ impl<A: Accelerator> Encoder<A> {
                     bits_per_second: peak,
                     dpb_frames: max_references,
                 };
-                let level_idc = match s.level {
-                    Some(level) => {
-                        check(h264::level_fits(level, &needs), || {
-                            format!("H.264 level_idc {level} does not fit {needs:?}")
-                        })?;
-                        level
-                    }
-                    None => h264::choose_level(&needs)?,
-                };
                 let sps = h264::Sps {
                     profile: s.profile,
-                    level_idc,
+                    level_idc: h264::choose_level(s.level, &needs),
                     max_num_ref_frames: u8::try_from(max_references).unwrap_or(1),
                     width_in_mbs: coded_width / 16,
                     height_in_mbs: coded_height / 16,
@@ -618,15 +609,6 @@ impl<A: Accelerator> Encoder<A> {
                     bits_per_second: peak,
                     dpb_pictures,
                 };
-                let level_idc = match s.level {
-                    Some(level) => {
-                        check(hevc::level_fits(level, &needs), || {
-                            format!("HEVC general_level_idc {level} does not fit {needs:?}")
-                        })?;
-                        level
-                    }
-                    None => hevc::choose_level(&needs)?,
-                };
                 let mut tools = tools;
                 // cu_qp_delta lets rate control change QP inside a
                 // picture; a constant QP has no use for it, nor our rate
@@ -636,7 +618,7 @@ impl<A: Accelerator> Encoder<A> {
                 }
                 let sps = hevc::Sps {
                     profile: s.profile,
-                    level_idc,
+                    level_idc: hevc::choose_level(s.level, &needs),
                     width: coded_width,
                     height: coded_height,
                     crop_right,
@@ -1978,6 +1960,31 @@ pub mod tests {
         coded.extend(encoder.flush());
         let Encoder { accelerator, .. } = encoder;
         Ok((samples(coded)?, accelerator))
+    }
+
+    /// A level asked for that does not hold the stream's size is raised in its SPS, and the
+    /// stream is coded: a macOS guest that mirrors its screen asks 2880x1620 at H.264's 4.1.
+    #[test]
+    fn a_stream_asked_at_a_level_too_low_is_coded_at_one_that_holds_it() -> Result<(), Unsupported>
+    {
+        let level = |profile, asked| -> Result<u8, Unsupported> {
+            let mut settings = EncoderSettings::new(profile, 2880, 1620);
+            settings.level = Some(asked);
+            let (samples, _) = in_coding_order(settings, &[0, 1], &[])?;
+            assert_eq!(samples.len(), 2);
+            let record = samples[0].configuration.clone().unwrap_or_default();
+            // AVCLevelIndication (ISO/IEC 14496-15, 5.3.3.1) and general_level_idc (8.3.3.1).
+            let at = match profile.codec() {
+                Codec::H264 => 3,
+                Codec::Hevc => 12,
+            };
+            (record.get(at).copied()).ok_or_else(|| Unsupported("the record's level".into()))
+        };
+        assert_eq!(level(Profile::H264High, 41)?, 50);
+        assert_eq!(level(Profile::H264High, 51)?, 51);
+        assert_eq!(level(Profile::HevcMain, 120)?, 150);
+        assert_eq!(level(Profile::HevcMain, 153)?, 153);
+        Ok(())
     }
 
     /// AppleGVA's frames with reordering allowed, as its encoders send them:

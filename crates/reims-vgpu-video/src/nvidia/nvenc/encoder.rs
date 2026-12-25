@@ -61,7 +61,7 @@ use std::sync::Arc;
 use super::ffi::{self, GUID, Zeroed};
 use super::{Buffer, PicturePlan, Session, Submission};
 use crate::codec::encode::gop::CodingOrder;
-use crate::codec::encode::{Codec, FrameRate, FrameType, Profile, RateControl};
+use crate::codec::encode::{Codec, FrameRate, FrameType, Profile, RateControl, level_holds};
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
 use crate::nvidia::external::ImportedBuffer;
@@ -135,7 +135,8 @@ pub struct EncodeParams {
     /// one is a B picture where the profile and NVENC have them, else a P
     /// picture nothing predicts from.
     pub coding_order: bool,
-    /// The level as the bitstream numbers it, or none for NVENC's choice.
+    /// The level as the bitstream numbers it; none, or one that does not hold
+    /// the stream, for NVENC's choice.
     pub level: Option<u32>,
     /// H.264's entropy coder: true for CABAC, false for CAVLC, none for the
     /// profile's default.
@@ -1077,7 +1078,21 @@ fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams, bidirection
             None => vui.colourDescriptionPresentFlag = 0,
         }
     };
-    let level = params.level.unwrap_or(ffi::NV_ENC_LEVEL_AUTOSELECT);
+    let holds = |&level: &u32| {
+        let size = [params.width, params.height];
+        let references = 1 + u32::from(bidirectional);
+        u8::try_from(level).is_ok_and(|level| {
+            level_holds(
+                level,
+                params.profile,
+                size,
+                params.frame_rate,
+                params.rate_control,
+                references,
+            )
+        })
+    };
+    let level = (params.level.filter(holds)).unwrap_or(ffi::NV_ENC_LEVEL_AUTOSELECT);
     let depth = if params.profile.bit_depth() > 8 {
         ffi::NV_ENC_BIT_DEPTH_10
     } else {
@@ -1200,6 +1215,47 @@ pub(crate) mod tests {
             configure(&mut config, &endless, bidirectional);
             assert_eq!((config.gopLength, config.frameIntervalP), (gop, interval));
             assert_eq!(config.rcParams.lookaheadDepth, 0);
+        }
+    }
+
+    /// A level that does not hold the stream is left to NVENC;
+    /// one that does is asked for.
+    #[test]
+    fn a_level_too_low_is_left_to_nvenc() {
+        let level_at = |profile, level, (width, height), fps, bits_per_second| {
+            let mut config = ffi::NV_ENC_CONFIG::zeroed();
+            let asked = EncodeParams {
+                level: Some(level),
+                width,
+                height,
+                frame_rate: FrameRate::new(fps, 1),
+                rate_control: RateControl::ConstantBitRate { bits_per_second },
+                ..params(profile)
+            };
+            configure(&mut config, &asked, false);
+            // SAFETY: a config of the profile's codec was made.
+            unsafe {
+                match profile.codec() {
+                    Codec::H264 => config.encodeCodecConfig.h264Config.level,
+                    Codec::Hevc => config.encodeCodecConfig.hevcConfig.level,
+                }
+            }
+        };
+        let auto = ffi::NV_ENC_LEVEL_AUTOSELECT;
+        for (profile, level, size, fps, rate, taken) in [
+            (Profile::H264High, 41, (1920, 1080), 30, 10_000_000, 41),
+            (Profile::H264High, 41, (2880, 1620), 30, 10_000_000, auto),
+            (Profile::H264High, 40, (1920, 1080), 60, 10_000_000, auto),
+            (Profile::H264High, 31, (1280, 720), 30, 60_000_000, auto),
+            (Profile::HevcMain, 123, (1920, 1080), 60, 10_000_000, 123),
+            (Profile::HevcMain, 120, (1920, 1080), 60, 10_000_000, auto),
+            (Profile::HevcMain, 120, (2880, 1620), 30, 10_000_000, auto),
+        ] {
+            let asked = level_at(profile, level, size, fps, rate);
+            assert_eq!(
+                asked, taken,
+                "{profile:?} at {level}, {size:?}, {fps}, {rate}"
+            );
         }
     }
 
@@ -1759,6 +1815,45 @@ pub(crate) mod tests {
             tries.push((packet.picture_type, reference));
         }
         assert_eq!(tries[0].0, PictureType::Idr);
+        Ok(())
+    }
+
+    /// NVENC makes a session asked at a level too low for its size, rate or bitrate, and its SPS
+    /// says one that holds it.
+    #[test]
+    #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+    fn a_session_asked_at_a_level_too_low_is_made_at_one_that_holds_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::nvidia::cuda::GpuSelector;
+
+        let gpu = Arc::new(Gpu::open(&GpuSelector::First)?);
+        for (profile, asked, (width, height), fps, bits_per_second, holds) in [
+            (Profile::H264High, 41, (2880, 1620), 30, 10_000_000, 50),
+            (Profile::H264High, 40, (1920, 1080), 60, 10_000_000, 42),
+            (Profile::H264High, 31, (1280, 720), 30, 60_000_000, 41),
+            (Profile::HevcMain, 120, (2880, 1620), 30, 10_000_000, 150),
+        ] {
+            let params = EncodeParams {
+                level: Some(asked),
+                width,
+                height,
+                frame_rate: FrameRate::new(fps, 1),
+                rate_control: RateControl::ConstantBitRate { bits_per_second },
+                ..params(profile)
+            };
+            let encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
+            let units = crate::codec::encode::nal::split_annex_b(encoder.sequence_parameters());
+            let level = match profile.codec() {
+                // level_idc after the header and two bytes; general_level_idc after the header,
+                // a byte and the eleven of the profile (7.3.3).
+                Codec::H264 => (units.iter().find(|unit| unit[0] & 0x1f == 7)).map(|sps| sps[3]),
+                Codec::Hevc => {
+                    (units.iter().find(|unit| (unit[0] >> 1) & 0x3f == 33)).map(|sps| sps[14])
+                }
+            };
+            eprintln!("{profile:?} asked at {asked}: {level:?}");
+            assert!(level.is_some_and(|level| level >= holds), "{level:?}");
+        }
         Ok(())
     }
 

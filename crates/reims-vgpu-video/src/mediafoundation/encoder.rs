@@ -9,7 +9,7 @@ use super::ffi::{
     next_event, set_codec, shut_down,
 };
 use crate::codec::encode::h264_written::{Picture, Stream};
-use crate::codec::encode::{EncoderSettings, Entropy, Plane, Profile};
+use crate::codec::encode::{EncoderSettings, Entropy, Plane, Profile, level_holds};
 use crate::com::{Com, Guid};
 use crate::core::device_wait::{deadline, poll_until};
 use crate::core::runtime::{Runtime, park_for_good};
@@ -314,8 +314,13 @@ impl Encoder {
             let output = self.output_type(settings, level)?;
             self.transform.set_output_type(output_stream, &output)
         };
-        // A level the encoder does not take is its own pick, which its SPS then says.
-        if settings.level.is_none() || set_output(settings.level).is_err() {
+        // A level that does not hold the stream, or that the encoder does not take, is its own
+        // pick, which its SPS then says.
+        let size = [settings.width, settings.height];
+        let (rate, control) = (settings.frame_rate, settings.rate_control);
+        let level = (settings.level)
+            .filter(|&level| level_holds(level, settings.profile, size, rate, control, 1));
+        if level.is_none() || set_output(level).is_err() {
             set_output(None)?;
         }
         let input = self.video_type(&ffi::NV12, settings)?;

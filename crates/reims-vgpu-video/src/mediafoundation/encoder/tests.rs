@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 
 use super::*;
-use crate::codec::encode::ColourDescription;
+use crate::codec::encode::{ColourDescription, FrameRate};
 use crate::codec::fuzz_support::Accounting;
 use crate::codec::h264::OutputOrder;
 use crate::codec::h264::sps::Sps;
@@ -212,6 +212,37 @@ fn what_it_codes_decodes_to_its_source() {
             check(decoder.flush().expect("the flush"));
             assert_eq!(decoded, 12, "{profile:?} {size:?}");
         }
+    }
+}
+
+/// A level too low for the stream's size or rate is the encoder's to pick: it codes, and its SPS
+/// says one that holds the stream. One that holds it is taken.
+#[test]
+#[ignore = "needs a GPU driver's H.264 encoder: run on the Windows host"]
+fn a_level_asked_too_low_is_one_that_holds_the_stream() {
+    for (size, fps, asked, least, most) in [
+        ([1920, 1080], 30, 41, 41, 41),
+        ([1920, 1080], 60, 40, 42, 62),
+        ([1920, 1080], 30, 31, 40, 62),
+        ([1280, 720], 30, 21, 31, 62),
+    ] {
+        let mut settings = settings(Profile::H264High, size);
+        settings.frame_rate = FrameRate::new(fps, 1);
+        settings.level = Some(asked);
+        let mut encoder = Encoder::new(
+            first_adapter(),
+            &settings,
+            Layers::One,
+            Speed::Fastest,
+            &runtime(),
+        )
+        .unwrap_or_else(|why| panic!("{size:?} at {asked}: {why}"));
+        let source = TrialPicture::new(size[0], size[1]);
+        (encoder.encode(source.planes(), 30, false, &mut Vec::new()))
+            .unwrap_or_else(|why| panic!("{size:?} at {asked}: {why}"));
+        let level = encoder.stream.sps().expect("an SPS").level_idc;
+        eprintln!("mediafoundation: {size:?} at {fps} frames a second, asked {asked}: {level}");
+        assert!((least..=most).contains(&level), "{size:?} {asked}: {level}");
     }
 }
 

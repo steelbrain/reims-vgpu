@@ -641,6 +641,15 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
   first access unit is a keyframe;
   a change of the bitrates, QPs or frame rate goes to the encoder from the next frame.
   `min_qp`, `max_qp` and a change of `quality` alone are not taken.
+- **A level that does not hold the stream** is not refused. Where the settings name one too low
+  for the size, the frame rate, the bitrate or the references (H.264's Table A-1, HEVC's Tables
+  A.8 and A.9), the stream says the lowest level that holds them, or the highest there is: on
+  VA-API in the parameter sets written here, on NVENC and Media Foundation by asking the driver
+  for no level (`codec::encode`'s `choose_level` and `level_holds`). A macOS 26.7.2 guest that
+  mirrors its screen to an AirPlay receiver asks for 2880x1620 at H.264's 4.1. Apple's own encoders
+  on an M3 Max take such a level and fail every frame, the software one with -10386 and the
+  hardware one with -12902 (**measured**, macOS 27.0.1, 2026-12-24); what an x86 Mac's does is not
+  measured. A Mac's own VideoToolbox, which a Mac host encodes on, is asked the level as it is.
 - **The frame is encoded** on the session's encode thread (`reims-vgpu.graphics-video-encode`),
   in the order the encodes were taken, once the command buffer's waits are done. The runtime
   device's GPU copies its two planes, where they lie, in the surface's pages or its device
