@@ -461,13 +461,15 @@ mod beside {
         }
     }
 
-    /// The Mbit/s that come while the load lasts.
+    /// The Mbit/s that come while the load lasts. The other side may have begun a little later, and
+    /// is let write to its end.
     fn reads(mut stream: TcpStream) -> f64 {
         let (start, mut came, mut b) = (Instant::now(), 0, vec![0; 65536]);
-        while start.elapsed() < LASTS {
+        loop {
             match stream.read(&mut b).unwrap() {
                 0 => break,
-                n => came += u32::try_from(n).unwrap(),
+                n if start.elapsed() < LASTS => came += u32::try_from(n).unwrap(),
+                _ => {}
             }
         }
         f64::from(came) * 8.0 / 1e6 / LASTS.as_secs_f64()
