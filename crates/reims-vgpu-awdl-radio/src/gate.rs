@@ -8,8 +8,16 @@ use crate::radiotap::GROUPS_RATE;
 
 /// An action frame's type, and a data frame's without a priority: the two kinds that ends send.
 const KINDS: [u8; 2] = [0xd0, 0x08];
-/// The most a guest's frames may be ahead of their share of the air, in microseconds.
-const AHEAD: u64 = 250_000;
+/// The air that a guest's data may take ahead of its share while the host uses its own connection,
+/// in microseconds, whatever the guest left unused before: a call of the host's would hear more.
+/// What is with the card counts in it as sent at [`RATE`], and keeps a card busy that sends faster.
+const AHEAD: u64 = 20_000;
+/// The same while the host doesn't: a node that is on the channel in seven slots of 16 in a row gets
+/// frames all that time, and the rest of the time pays for them.
+const AHEAD_ALONE: u64 = 50_000;
+/// The same for a frame that goes before others that wait, by which nodes find each other. Eight
+/// that a node which is gone did not hear cost some 90 ms once the card has said so.
+const AHEAD_OF_OTHERS: u64 = 100_000;
 
 /// Whether an address is one a guest can be on the air with: one node's, made by software, and
 /// none of those `taken` by the host itself or by an access point in reach, whose place it would
@@ -134,6 +142,11 @@ impl Share {
         self.alone = alone;
     }
 
+    /// The air that data may take ahead.
+    fn ahead(&self) -> u64 {
+        if self.alone { AHEAD_ALONE } else { AHEAD }
+    }
+
     /// What a frame that lasts `lasts` is paid for with.
     fn cost(&self, lasts: u64) -> u64 {
         let more = if self.alone { lasts / 9 } else { lasts };
@@ -142,17 +155,17 @@ impl Share {
 
     /// Whether a frame that lasts `lasts` may go at `now`, both in microseconds.
     pub fn take(&mut self, lasts: u64, now: u64) -> bool {
-        self.within(AHEAD, lasts, now)
+        self.within(self.ahead(), lasts, now)
     }
 
-    /// The same for one that goes before others that wait: it may be as far ahead again.
+    /// The same for one that goes before others that wait: it may be further ahead.
     pub fn take_ahead(&mut self, lasts: u64, now: u64) -> bool {
-        self.within(AHEAD.saturating_mul(2), lasts, now)
+        self.within(AHEAD_OF_OTHERS, lasts, now)
     }
 
     fn within(&mut self, ahead: u64, lasts: u64, now: u64) -> bool {
         let paid = self.after(lasts, now);
-        let fits = paid <= now.saturating_add(ahead);
+        let fits = paid <= now.saturating_add(self.cost(ahead));
         if fits {
             self.paid = paid;
         }
@@ -177,7 +190,7 @@ impl Share {
 
     /// How long from `now` until a frame that lasts `lasts` may go.
     pub fn wait(&self, lasts: u64, now: u64) -> u64 {
-        let until = now.saturating_add(AHEAD);
+        let until = now.saturating_add(self.cost(self.ahead()));
         self.after(lasts, now).saturating_sub(until)
     }
 }
@@ -297,10 +310,15 @@ mod tests {
                 sent += 1_000;
             }
         }
-        assert!((5_000_000..5_200_000).contains(&sent), "{sent}");
-        // It saves nothing up in a quiet time but one burst.
-        let burst = (0..1_000).filter(|_| share.take(1_000, 60_000_000)).count();
-        assert_eq!(burst, 125);
+        assert!((4_990_000..5_030_000).contains(&sent), "{sent}");
+        // It saves nothing up in a quiet time but what a call doesn't hear.
+        for (alone, at, most) in [(false, 60_000_000, 20), (true, 61_000_000, 50)] {
+            share.is_alone(alone);
+            assert_eq!((0..1_000).filter(|_| share.take(1_000, at)).count(), most);
+        }
+        // The host begins to use its connection: the guest waits until it is within its bound.
+        share.is_alone(false);
+        assert!(!share.take(1_000, 61_000_000) && share.wait(1_000, 61_000_000) < 20_000);
         let (mut share, mut sent) = (Share::default(), [0, 0]);
         for now in (0..20_000_000).step_by(100) {
             let host_sends = now >= 10_000_000;
@@ -309,9 +327,9 @@ mod tests {
                 sent[usize::from(host_sends)] += 1_000;
             }
         }
-        assert!((8_900_000..9_300_000).contains(&sent[0]), "{sent:?}");
+        assert!((8_990_000..9_060_000).contains(&sent[0]), "{sent:?}");
         // From the moment on that the host sends.
-        assert!((4_900_000..5_100_000).contains(&sent[1]), "{sent:?}");
+        assert!((4_990_000..5_030_000).contains(&sent[1]), "{sent:?}");
     }
 
     #[test]
@@ -327,6 +345,40 @@ mod tests {
     }
 
     #[test]
+    fn a_node_that_is_there_in_some_slots_gets_all_of_their_air_while_the_host_sends_nothing() {
+        // A slot is 64 TU. The card has one frame after the other.
+        let there = |slots: u64, now: u64| now / 65_536 % 16 < slots;
+        let sent = |alone: bool, slots: u64| {
+            let (mut share, mut free, mut sent) = (Share::default(), 0, 0);
+            share.is_alone(alone);
+            for now in (0..16 * 65_536 * 10).step_by(50) {
+                if there(slots, now) && now >= free && share.take(350, now) {
+                    (free, sent) = (now + 350, sent + 350);
+                }
+            }
+            sent * 100 / (slots * 65_536 * 10)
+        };
+        assert!(sent(true, 5) >= 99 && sent(true, 7) >= 99);
+        assert!((52..=62).contains(&sent(false, 5)));
+    }
+
+    #[test]
+    fn nodes_can_still_find_each_other_after_eight_frames_that_no_node_heard() {
+        for alone in [false, true] {
+            let mut share = Share::default();
+            share.is_alone(alone);
+            let (taken, kept) = (airtime(1428), kept(1428, None, None, false));
+            for _ in 0..8 {
+                assert!(share.take(taken, 0));
+            }
+            for _ in 0..8 {
+                share.settle(taken, kept, 0);
+            }
+            assert!(!share.take(taken, 0) && share.take_ahead(airtime(300), 0));
+        }
+    }
+
+    #[test]
     fn frames_that_no_node_hears_have_half_of_the_time_too() {
         // Each lasts ten times what it is taken for, and its outcome comes that much later.
         let (mut share, mut free, mut sent) = (Share::default(), 0, 0);
@@ -338,13 +390,13 @@ mod tests {
                 share.settle(taken, kept, now);
             }
         }
-        assert!((10_000_000..10_400_000).contains(&sent), "{sent}");
+        assert!((9_980_000..10_100_000).contains(&sent), "{sent}");
         // What cost less gives the rest back, and saves nothing up.
         let mut share = Share::default();
-        assert!(share.take(100_000, 0));
-        share.settle(100_000, 10_000, 0);
-        assert_eq!(share.after(0, 0), 20_000);
-        share.settle(100_000, 0, 1_000_000);
+        assert!(share.take(20_000, 0) && !share.take(1, 0));
+        share.settle(20_000, 2_000, 0);
+        assert_eq!(share.after(0, 0), 4_000);
+        share.settle(20_000, 0, 1_000_000);
         assert_eq!(share.after(0, 1_000_000), 1_000_000);
     }
 }

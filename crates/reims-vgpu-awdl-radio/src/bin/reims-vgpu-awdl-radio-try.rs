@@ -492,6 +492,10 @@ mod beside {
     /// Two guests, of which the first sends the second all it can while it `floods`.
     struct Guests {
         floods: AtomicBool,
+        /// Whether the second is there in five slots of 16 alone, in which the first sends, and since
+        /// when the slots are counted.
+        seldom: AtomicBool,
+        start: Instant,
         ends: AtomicBool,
         /// When the card said of each frame that it was heard.
         heard: Mutex<Vec<Instant>>,
@@ -499,12 +503,22 @@ mod beside {
         got: Mutex<(usize, usize)>,
     }
 
+    /// A slot, of which an AWDL node says for 16 in turn where it is.
+    const SLOT: Duration = Duration::from_micros(65_536);
+    const THERE: u32 = 5;
+
     impl Guests {
+        /// Whether the first sends now.
+        fn is_there(&self) -> bool {
+            let slot = self.start.elapsed().as_micros() / SLOT.as_micros() % 16;
+            !self.seldom.load(Ordering::Relaxed) || slot < u128::from(THERE)
+        }
+
         /// The first. It has as many frames with the service at once as a guest's end gives.
         fn sends(&self, mut one: Guest) {
             let (mut number, mut back) = (0, 0);
             while !self.ends.load(Ordering::Relaxed) {
-                while self.floods.load(Ordering::Relaxed) && number < back + 16 {
+                while self.floods.load(Ordering::Relaxed) && self.is_there() && number < back + 16 {
                     let count = u16::try_from(number % 0xffff).unwrap();
                     let bytes = write_data(TWO, ONE, count, &[0x60; 1400]);
                     one.say(&Order::Send {
@@ -592,10 +606,10 @@ mod beside {
             most < 0.68,
             &format!("{load:?}: and no more in any half second: {most:.2}"),
         );
-        let (still, again) = (of(ended, ms(1800)), of(ended + ms(3000), ms(1000)));
+        let (still, again) = (of(ended, ms(800)), of(ended + ms(2000), ms(2000)));
         said.is(
             still < 0.64 && again > 0.9,
-            &format!("{load:?}: for 2 s more, and then as before: {still:.2}, {again:.2}"),
+            &format!("{load:?}: for 1 s more, and then as before: {still:.2}, {again:.2}"),
         );
         as_before(
             load,
@@ -610,11 +624,48 @@ mod beside {
                 let host = s.spawn(|| uses(load, own, peer));
                 std::thread::sleep(ms(1500));
                 guests.floods.store(true, Ordering::Relaxed);
-                host.join().unwrap()
+                let began = Instant::now();
+                let came = host.join().unwrap();
+                (began, came)
             });
             guests.floods.store(false, Ordering::Relaxed);
-            as_before(load, plain, came, "as a guest begins to send", said);
+            as_before(load, plain, came.1, "as a guest begins to send", said);
+            // Its share, and 20 ms of air at once.
+            let first = of(came.0, ms(100));
+            said.is(
+                first < 0.9,
+                &format!(
+                    "a guest that begins to send in a call has {first:.2} in its first 100 ms"
+                ),
+            );
+            seldom(guests, alone, own, peer, said);
         }
+    }
+
+    /// The first's frames to a node that is there in five slots of 16, with the connection quiet and
+    /// with a call on it, as a part of what the air has room for in those. The first has `alone`
+    /// frames a second in nine tenths of the air.
+    fn seldom(guests: &Guests, alone: f64, own: IpAddr, peer: IpAddr, said: &mut Said) {
+        let turns = SLOT * 16 * 4;
+        let most = alone / 0.9 * f64::from(THERE) / 16.0;
+        guests.seldom.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_secs(2));
+        guests.floods.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_secs(1));
+        let quiet = Instant::now();
+        std::thread::sleep(turns);
+        let call = Instant::now() + Duration::from_millis(300);
+        let _ = uses(Load::Call, own, peer);
+        guests.floods.store(false, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(500));
+        guests.seldom.store(false, Ordering::Relaxed);
+        let [quiet, call] = [quiet, call].map(|from| guests.rate(from, turns));
+        let what = format!(
+            "a node there in {THERE} slots of 16 gets {quiet:.0} frames a second, {call:.0} beside a \
+             call, where the air has room for {most:.0}"
+        );
+        let good = quiet >= most * 0.97 && (0.45..0.65).contains(&(call / most));
+        said.is(good, &what);
     }
 
     fn as_before(load: Load, plain: Came, came: Came, when: &str, said: &mut Said) {
@@ -639,6 +690,8 @@ mod beside {
         }
         let guests = Guests {
             floods: AtomicBool::new(false),
+            start: Instant::now(),
+            seldom: AtomicBool::new(false),
             ends: AtomicBool::new(false),
             heard: Mutex::default(),
             got: Mutex::default(),

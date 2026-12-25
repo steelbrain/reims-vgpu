@@ -153,7 +153,7 @@ mod tests {
         }
         assert!(out.iter().copied().eq(0..2_000), "in order");
         let all = 2_000 * airtime(1428);
-        assert!((all * 2 - 300_000..=all * 2).contains(&now), "{now}");
+        assert!((all * 2 - 45_000..=all * 2).contains(&now), "{now}");
     }
 
     #[test]
