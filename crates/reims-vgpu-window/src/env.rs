@@ -36,6 +36,9 @@ pub const REFRESH_RATE_MAX_HZ: f64 = 1000.0;
 pub const HOST_DRAG_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DRAG_URL";
 /// The live host-drag post's bearer token's variable.
 pub const HOST_DRAG_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN";
+/// The variable of an endpoint that took dropped files, not read any more: one still set is logged,
+/// or its launcher would wait for files without a word.
+const OLD_HOST_DROP_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_URL";
 /// The drag-out exchange's variable.
 pub const DRAG_OUT_DIR_VAR: &str = "REIMS_VGPU_WINDOW_DRAG_OUT_DIR";
 
@@ -161,6 +164,13 @@ pub fn settings() -> &'static Settings {
         {
             log::warn!(
                 "{HOST_DRAG_URL_VAR} is not http://127.0.0.1:<port>/<path>: host drag-in stays off"
+            );
+        }
+        if var(OLD_HOST_DROP_URL_VAR).is_some_and(|value| !value.trim().is_empty()) {
+            log::warn!(
+                "{OLD_HOST_DROP_URL_VAR} is no longer read: files dropped on a window are not \
+                 posted there. {HOST_DRAG_URL_VAR} has taken its place on a Windows host \
+                 (docs/api.md)"
             );
         }
         let drag_out = var(DRAG_OUT_DIR_VAR).filter(|value| !value.is_empty());

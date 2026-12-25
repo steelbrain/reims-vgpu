@@ -1275,7 +1275,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: env::the_token_never_shows_in_debug`,
   `manual` (a drag from Explorer onto a VM window: enter/over/leave/drop
   over the image, a cancelled drag, a drop whose launcher answers late, and
-  a drag with no launcher at the endpoint)
+  a drag with no launcher at the endpoint; still to do: no drag from Explorer
+  has been made since the window stopped waiting for the drop's answer)
 - Files and folders dragged out of the guest, on a Windows host, for a
   launcher that names a directory in `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the
   window takes the guest's drag over as the host's own (OLE's, `CF_HDROP`, a
