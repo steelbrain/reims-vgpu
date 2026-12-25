@@ -29,18 +29,18 @@
 /// The class name of a device the renderer gives AMD's settings.
 constexpr const char *kRgfxGLClassName = "BronzeMtlDevice";
 
-/// The `maxBufferLength` the renderer reads, where every other caller reads `length`, on a device whose
-/// `recommendedMaxWorkingSetSize` is `workingSet`: three quarters of that, rounded down to 16 KiB, as
-/// the Macs measured answer it (the host's lane_max_buffer_length), but at most four times `length` and
-/// never less than it.
+/// The `maxBufferLength` the renderer reads, where every other caller reads `length`, on a device
+/// whose `recommendedMaxWorkingSetSize` is `workingSet`: three quarters of that, rounded down to
+/// 16 KiB, as the Macs measured answer it (the host's lane_max_buffer_length), but at most four
+/// times `length` and never less than it.
 ///
 /// An odd behaviour: the renderer carries the GPU's OpenCL too, and OpenCL answers a quarter of
 /// maxBufferLength as CL_DEVICE_MAX_MEM_ALLOC_SIZE (measured: 512 MiB of 2 GiB in a guest,
-/// 10436771840 bytes of 41747087360 on an M3 Max, macOS 27.0.1). `length` is at most the 2 GiB the host
-/// makes a buffer of, so OpenCL told an app 512 MiB on a card of 8 GiB, where the rule of a Mac with
-/// such a card gives 1.5 GiB. That is the renderer's one use of maxBufferLength, and OpenGL has none
-/// (read from macOS 27.0.1's x86-64 renderer). The quarter of this answer is at most `length`, so the host makes every
-/// allocation OpenCL allows.
+/// 10436771840 bytes of 41747087360 on an M3 Max, macOS 27.0.1). `length` is at most the 2 GiB
+/// the host makes a buffer of, so OpenCL told an app 512 MiB on a card of 8 GiB, where the rule
+/// of a Mac with such a card gives 1.5 GiB. That is the renderer's one use of maxBufferLength,
+/// and OpenGL has none (read from macOS 27.0.1's x86-64 renderer). The quarter of this answer is
+/// at most `length`, so the host makes every allocation OpenCL allows.
 constexpr uint64_t rgfxGLBufferLength(uint64_t length, uint64_t workingSet)
 {
 	const uint64_t mac = workingSet / 4 * 3 / 16384 * 16384;
