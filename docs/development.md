@@ -761,6 +761,18 @@ in the target directory, as without it. kache's gc removes a run no target direc
 for a week; removing the store leaves the links dangling, so remove the target directories built
 through it with it.
 
+With kache 2.6.0 a new worktree often builds SDL and jemalloc again all the same: it shares their
+runs only while each compile of them can show that no dependency runs a macro, and one that cannot
+leaves a marker, `out-dirs/writable-consumers/PACKAGE-HASH` in the store, which stops the sharing for
+every worktree on the host. It also stores no crate that has both a build script and a macro among
+its dependencies while the switch is on, most of this workspace among them, so a second workspace's
+build of one tip took 53 s where the first took 51 s (**measured** 2026-12-25, an i9-13900H). A
+wrapper that turned the switch off for those crates took 4.5 s on a store without the markers and
+57 s with them, and a build without it wrote one again within nine minutes, so there is none.
+
+A job on another machine builds through kache too: its body sources `scripts/internal/dev-env.sh`
+before cargo and never clears `RUSTC_WRAPPER`, since its workspace is one more worktree there.
+
 A second worktree's build of a tree the host has built, tests and all, took 1.5 s on a Ryzen 7
 7840HS and 9.5 s on an M3 Max beside other work (**measured** 2026-10-26).
 
