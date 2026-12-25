@@ -673,11 +673,13 @@ fn a_held_create_starts_the_fills_of_the_creates_guessed_to_follow() {
     world.stages().guess_next(&[8, 9]);
     send_the_create_refused_for_stage_7(&device, &platform, &mut guest);
     let guessed = [(7, Site::Make), (8, Site::Guess), (9, Site::Guess)];
-    assert!(
-        eventually(|| world.stages().started_at() == guessed),
-        "{:?}",
-        world.stages().started_at()
-    );
+    // Two threads of the pool start the guesses' fills, in either order.
+    let started = || {
+        let mut started = world.stages().started_at();
+        started.sort_unstable_by_key(|&(stage, _)| stage);
+        started
+    };
+    assert!(eventually(|| started() == guessed), "{:?}", started());
     assert_eq!(world.stages().asked(8), Some(Asked::Guessed));
     assert!(world.stages().end(7, FillEnd::Filled));
     expect_reflection(&mut guest, obj(CONTEXT, 11), RGFX_PIPELINE_OK);
@@ -692,7 +694,7 @@ fn a_held_create_starts_the_fills_of_the_creates_guessed_to_follow() {
     );
     assert!(world.stages().end(8, FillEnd::Filled));
     expect_reflection(&mut guest, obj(CONTEXT, 12), RGFX_PIPELINE_OK);
-    assert_eq!(world.stages().started_at(), guessed);
+    assert_eq!(started(), guessed);
     assert_eq!(world.stages().asked(9), Some(Asked::Guessed));
     // The store let go of what the last guess filled: the create it guessed at, made again after
     // that fill and refused again, waits for a fill of its own.
