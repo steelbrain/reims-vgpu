@@ -54,6 +54,8 @@ scripts/                    what a person installing reims-ctl runs
 scripts/internal/           what developing the project runs
   dev-env.sh                the environment a developer's builds run in,
                             through kache where it is installed (below)
+  test-archive.sh           the workspace's tests on several Linux GPUs from
+                            one build (below)
   new-worktree.sh           a new worktree on a new branch
   lane-gate/guest/webgl.html
                             a page that checks a guest's WebGL, which the
@@ -756,6 +758,29 @@ which a build through kache starts where none runs, as `kache stats` does, and w
 `daemon_idle_timeout_secs` with nothing to do (`kache daemon stop` ends it at once). The
 ceiling counts what the store alone holds: evicting a file still cloned into a target directory
 frees nothing, so kache keeps it until that target directory is gone.
+
+#### One build for several GPUs
+
+A tip's tests run on several Linux GPUs from one build of them:
+
+```sh
+scripts/internal/test-archive.sh --build-on NODE 1002:744c 8086:a7a0 10de:1e87
+```
+
+One potluck job builds the tests on NODE, through kache and holding no GPU, into an archive
+(`cargo nextest archive`). Then a job per card, all at once, copies the archive over the network
+storage the Linux nodes mount and runs it from its own checkout (`--workspace-remap`), compiling
+nothing. The script prints each card's result and fails where one failed; its header says how a run
+is held to the GPU its job holds, and what is left behind. A machine that does not mount the
+storage builds its own: a job with no GPU that ends in `--no-run`, then the tests in its workspace.
+A card's job took 26 s on an Iris Xe and 34 s on an RX 7900 XTX, where one that built the tests
+itself took 72 s and 111 s, 49 s and 82 s of them compiling with the GPU held (**measured**
+2026-12-25, each build after a change to the Vulkan crate, with the same 5,127 tests and results).
+
+What a test reads must therefore not name the machine that built it: its files by
+`std::env::var_os("CARGO_MANIFEST_DIR")`, as above, and its programs beside
+`std::env::current_exe()`. `env!("CARGO_MANIFEST_DIR")` passes where the build's workspace is still
+there and fails on every other machine.
 
 #### Dist
 

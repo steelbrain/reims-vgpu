@@ -37,6 +37,16 @@ the Windows host's exception for merges among them, are
   only when that machine has nothing running or queued; otherwise it holds
   the head of the queue while the machine drains. Submit short jobs before
   long ones.
+- Keep a branch's builds on one node, in one workspace. Dispatch its first
+  job with `--hold`; the next tip's goes there with `--workspace ID
+  --advance`, which checks the new commit out over the kept `target/`, so
+  cargo compiles only what changed, and a job at the same tip (the tests
+  after their build) with `--workspace ID` alone. `--advance` takes only a
+  commit that descends from the workspace's: after a rebase, start a new one,
+  which kache fills from the node's store. Release a workspace when its
+  branch lands. Tests that several GPUs run are built once for all of them,
+  with `scripts/internal/test-archive.sh` ([development.md](development.md),
+  "One build for several GPUs").
 - Shared test machines serve the merge pipeline first: queue measurements
   only while no pipeline job waits, since queue wait grows steeply as a
   machine nears full use. Run a harness on its shortest case before a long
