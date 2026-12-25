@@ -1619,11 +1619,15 @@ constexpr size_t kKeepWideViews = 40;
 constexpr uint64_t kKeepMaxBytes = 256ull << 20;
 constexpr uint64_t kKeepNs = 50ull * 1000 * 1000;
 constexpr uint64_t kKeepHeldNs = 1000ull * 1000 * 1000;
+// How long after a view's last texture another over its surface may be the compositor's next pass
+// over the same layers: down to four passes a second.
+constexpr uint64_t kKeepPassNs = 250ull * 1000 * 1000;
 
 struct Kept {
 	std::shared_ptr<RgfxSurfaceShadow> view;
 	uint64_t until = 0;     // nowNs() at which it goes where the view alone holds its surface
 	uint64_t heldUntil = 0; // nowNs() at which it goes all the same, unless heldElsewhere
+	uint64_t passUntil = 0; // nowNs() until which a texture over it may be the next pass's
 	uint64_t bytes = 0;     // its surface's
 };
 
@@ -1676,7 +1680,7 @@ bool keepDue(const Kept &kept, uint64_t now)
 struct Evictions {
 	struct Entry {
 		uint32_t id;
-		uint64_t bytes, madeNs, until;
+		uint64_t bytes, madeNs, passUntil;
 	};
 	Entry entries[kKeepWideViews - kKeepMaxViews] = {};
 	size_t next = 0;
@@ -1685,16 +1689,16 @@ struct Evictions {
 
 	void record(const Kept &e)
 	{
-		entries[next] = {e.view->surfaceId, e.bytes, e.view->madeNs, e.until};
+		entries[next] = {e.view->surfaceId, e.bytes, e.view->madeNs, e.passUntil};
 		next = (next + 1) % (kKeepWideViews - kKeepMaxViews);
 	}
 
 	bool returning(const RgfxSurfaceShadow &view, uint64_t bytes, uint64_t now)
 	{
 		for (auto &e : entries) {
-			if (e.id != view.surfaceId || now >= e.until)
+			if (e.id != view.surfaceId || now >= e.passUntil)
 				continue;
-			e.until = 0; // consume even a view that lived on through a texture
+			e.passUntil = 0; // consume even a view that lived on through a texture
 			if (e.bytes != bytes || e.madeNs == view.madeNs)
 				return false;
 			if (now < firstUntil && firstId != view.surfaceId)
@@ -1731,14 +1735,14 @@ uint64_t keepNow(const Keep &k)
 }
 
 /// Trim the oldest first. A byte eviction or a return to eight teaches us nothing about the
-/// count limit. Only record a view still within 50 ms of its last texture.
+/// count limit. Only record a view the next pass may still come back to.
 void trim(Keep &k, uint64_t now, bool learn, std::vector<std::shared_ptr<RgfxSurfaceShadow>> *gone)
 {
 	const size_t limit = k.wideUntil ? kKeepWideViews : kKeepMaxViews;
 	size_t n = 0;
 	while (k.views.size() - n > limit || k.bytes > kKeepMaxBytes) {
 		Kept &e = k.views[n++];
-		if (learn && !k.wideUntil && k.bytes <= kKeepMaxBytes && now < e.until)
+		if (learn && !k.wideUntil && k.bytes <= kKeepMaxBytes && now < e.passUntil)
 			k.evictions.record(e);
 		k.bytes -= e.bytes;
 		gone->push_back(std::move(e.view));
@@ -1825,7 +1829,7 @@ void keepView(const std::shared_ptr<RgfxSurfaceShadow> &view)
 	if (held != k.views.end()) {
 		// Once wide there need be no more misses. Renew only on a recent hit that eight
 		// would have missed, before moving it to the most recently textured end.
-		if (eligible && k.wideUntil && now < held->until &&
+		if (eligible && k.wideUntil && now < held->passUntil &&
 		    static_cast<size_t>(k.views.end() - held) > kKeepMaxViews)
 			k.wideUntil = now + kKeepHeldNs;
 		k.bytes -= held->bytes;
@@ -1837,7 +1841,7 @@ void keepView(const std::shared_ptr<RgfxSurfaceShadow> &view)
 		k.evictions = {};
 	}
 	if (eligible) {
-		k.views.push_back({view, now + kKeepNs, now + kKeepHeldNs, bytes});
+		k.views.push_back({view, now + kKeepNs, now + kKeepHeldNs, now + kKeepPassNs, bytes});
 		k.bytes += bytes;
 	}
 	trim(k, now, windowServer, &gone);

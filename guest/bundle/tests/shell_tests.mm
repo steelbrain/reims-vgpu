@@ -26218,11 +26218,27 @@ void test_iosurface_keep_adaptive()
 	CHECK(src.live() == 8);
 	flush();
 
-	// Even two new views are no signal after the old textures' 50 ms.
+	// Even two new views are no signal 250 ms after the old textures: no pass comes that late.
 	pass(0, 10);
-	rgfxIOSurfaceKeepTimeForTests(start + 50 * ms);
+	rgfxIOSurfaceKeepTimeForTests(start + 250 * ms);
 	pass(0, 2);
 	CHECK(src.live() == 8);
+	flush();
+
+	// A slow compositor, 200 ms a pass: the second pass widens the keep, and those after it find
+	// every view, for longer than the second one widening lasts.
+	rgfxIOSurfaceKeepTimeForTests(start + 300 * ms);
+	pass(0, 33);
+	CHECK(src.live() == 8);
+	rgfxIOSurfaceKeepTimeForTests(start + 500 * ms);
+	pass(0, 33);
+	CHECK(src.live() == 33);
+	const int slow = src.asked;
+	for (int at = 700; at <= 1900; at += 200) {
+		rgfxIOSurfaceKeepTimeForTests(start + at * ms);
+		pass(0, 33);
+	}
+	CHECK(src.asked == slow && src.live() == 33);
 	flush();
 	auto widen = [&] {
 		pass(0, 33);
@@ -26234,29 +26250,29 @@ void test_iosurface_keep_adaptive()
 		pass(2, 33);
 		CHECK(src.live() == 33);
 	};
-	rgfxIOSurfaceKeepTimeForTests(start + 100 * ms);
+	rgfxIOSurfaceKeepTimeForTests(start + 2000 * ms);
 	widen();
 	const int warm = src.asked;
 	pass(0, 33);
 	CHECK(src.asked == warm);
 
-	// A deep hit at +40 ms renews for a second. Refresh all the holds later than 50 ms
-	// apart from their last textures, so their own expiry cannot explain the shrink.
-	rgfxIOSurfaceKeepTimeForTests(start + 140 * ms);
+	// A deep hit 200 ms on renews for a second. Refresh all the holds later than 250 ms from
+	// their last textures, which renews nothing, so their own expiry cannot explain the shrink.
+	rgfxIOSurfaceKeepTimeForTests(start + 2200 * ms);
 	pass(0, 1);
-	rgfxIOSurfaceKeepTimeForTests(start + 220 * ms);
+	rgfxIOSurfaceKeepTimeForTests(start + 2460 * ms);
 	pass(0, 33);
-	rgfxIOSurfaceKeepTimeForTests(start + 230 * ms);
+	rgfxIOSurfaceKeepTimeForTests(start + 2470 * ms);
 	pass(32, 33); // shallow
-	rgfxIOSurfaceKeepSweepAt(start + 1139 * ms);
+	rgfxIOSurfaceKeepSweepAt(start + 3199 * ms);
 	drainRing(fx.ring);
 	CHECK(src.live() == 33);
-	rgfxIOSurfaceKeepSweepAt(start + 1140 * ms);
+	rgfxIOSurfaceKeepSweepAt(start + 3200 * ms);
 	drainRing(fx.ring);
 	CHECK(src.live() == 8);
 	flush();
 
-	rgfxIOSurfaceKeepTimeForTests(start + 1200 * ms);
+	rgfxIOSurfaceKeepTimeForTests(start + 3300 * ms);
 	widen();
 	pass(33, 64);
 	CHECK(src.live() == 40);
