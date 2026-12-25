@@ -5120,7 +5120,10 @@ mod tests {
         let mut said = None;
         let mut line = |q: &str, why: &str| cant_start(Path::new(q), why.into(), &mut said);
         let lacks = "QEMU needs a library: sudo apt install libfdt1";
-        assert_eq!(line("/q/x86", lacks), format!("/q/x86 can't start: {lacks}"));
+        assert_eq!(
+            line("/q/x86", lacks),
+            format!("/q/x86 can't start: {lacks}")
+        );
         assert_eq!(
             line("/q/arm", lacks),
             "/q/arm can't start either, for the same reason"
