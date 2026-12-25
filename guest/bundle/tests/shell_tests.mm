@@ -745,6 +745,15 @@ struct TestPoolKext {
 	uint64_t gpuBase = 0;
 	std::map<uint64_t, std::vector<uint8_t>> blocks; // by offset in the pool
 	uint64_t next = RgfxPoolSlabSource::kUnit;
+	std::set<uint64_t> combined; // the offsets of the blocks mapped write-combined
+	static int takeWriteCombined(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
+	                             uint64_t *gpu_address)
+	{
+		const int kr = take(context, size, bytes, offset, gpu_address);
+		if (kr == KERN_SUCCESS)
+			static_cast<TestPoolKext *>(context)->combined.insert(*offset);
+		return kr;
+	}
 	static int take(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
 	                uint64_t *gpu_address)
 	{
@@ -767,10 +776,66 @@ struct TestPoolKext {
 		RgfxPoolMemory memory;
 		memory.context = this;
 		memory.take = &TestPoolKext::take;
+		memory.takeWriteCombined = &TestPoolKext::takeWriteCombined;
 		memory.give = &TestPoolKext::give;
 		return memory;
 	}
 };
+
+// A buffer its maker only writes (the OpenGL renderer's stream buffers) lies in a pool block of its
+// own, mapped write-combined; the host's heap and buffer and the buffer's own options are those
+// asked. No other buffer of its options lies there, and an app's of the WriteCombined mode lies in a
+// block mapped write-back. Where the kext maps no block write-combined, it lies in one as any.
+void test_write_only_buffers_lie_in_write_combined_blocks()
+{
+	Fixture fx;
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x80000, 0xee);
+	RgfxRegion region(mem.data(), mem.size());
+	for (const bool combines : {true, false}) {
+		TestPoolKext kext;
+		RgfxPoolMemory calls = kext.calls();
+		if (!combines)
+			calls.takeWriteCombined = nullptr;
+		RgfxPoolSlabSource pool(region, fx.ser, calls, 1ull << 30);
+		RgfxSlabs slabs(pool);
+		auto make = [&](MTLResourceOptions options, BOOL writeOnly) {
+			return [RgfxBuffer bufferForDeviceWithLength:0x1000000
+			                                     options:options
+			                                       bytes:nullptr
+			                                   maxLength:0
+			                                   writeOnly:writeOnly
+			                                       slabs:&slabs
+			                                      device:nil
+			                                  serializer:&fx.ser];
+		};
+		auto combined = [&](RgfxBuffer *buffer) {
+			for (const auto &block : kext.blocks)
+				if (block.second.data() == buffer.contents)
+					return kext.combined.count(block.first) != 0;
+			CHECK(false);
+			return false;
+		};
+		@autoreleasepool {
+			const MTLResourceOptions untracked = MTLResourceHazardTrackingModeUntracked;
+			RgfxBuffer *stream = make(0, YES);
+			auto heap = expectMessage<RgfxHeapOverHostMemory>(fx.ring, RGFX_CMD_HEAP_OVER_POOL);
+			auto placed = expectMessage<RgfxBufferAtOffset>(fx.ring, RGFX_CMD_BUFFER_AT_OFFSET);
+			CHECK((heap.options & RgfxSlabSource::kWriteOnly) == 0 && placed.options == 0);
+			CHECK(stream != nil && combined(stream) == combines);
+			CHECK(stream.resourceOptions == make(0, NO).resourceOptions);
+			stream = nil;
+			// Its slab is kept for the next of its kind alone.
+			CHECK(!combined(make(0, NO)));
+			CHECK(!combined(make(MTLResourceCPUCacheModeWriteCombined, NO)));
+			CHECK(combined(make(0, YES)) == combines);
+			CHECK(combined(make(untracked, YES)) == combines);
+		}
+		std::vector<uint8_t> drain;
+		RgfxMsgHeader h;
+		while (fx.ring.next(&h, &drain)) {
+		}
+	}
+}
 
 // Where the slabs are the Shared pool's alone (RgfxSlabs.hpp, THE SOURCES), a queue's upload chunk
 // is a buffer of a pool block's heap, or none: where the kext has no block for it, the region,
@@ -27198,6 +27263,7 @@ int main(int argc, char **argv)
 		test_buffer_routing();
 		test_private_buffer_has_no_contents();
 		test_device_buffers_answer_as_metal();
+		test_write_only_buffers_lie_in_write_combined_blocks();
 		test_upload_chunks_of_the_pool_alone();
 		test_upload_chunks_give_their_blocks_back();
 		test_upload_chunks_are_reused_last_first();

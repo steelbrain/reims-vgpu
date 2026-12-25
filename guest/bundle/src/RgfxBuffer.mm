@@ -458,17 +458,16 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 		return nil;
 	// Buffers share a slab where the host's would share a heap: of one storage, CPU cache and
 	// hazard tracking mode, a Default one resolved as Metal resolves a buffer's.
-	const MTLResourceOptions placed =
-	    writeOnly ? options | MTLResourceCPUCacheModeWriteCombined : options;
 	const uint32_t resolved = static_cast<uint32_t>(
-	    RgfxResolveHazardTracking(placed, MTLResourceHazardTrackingModeTracked));
+	    RgfxResolveHazardTracking(options, MTLResourceHazardTrackingModeTracked));
 	RgfxSlabs::Range range;
-	if (!slabs->take(length, resolved, bytes != nullptr ? length : 0, &range))
+	if (!slabs->take(length, writeOnly ? resolved | RgfxSlabSource::kWriteOnly : resolved,
+	                 bytes != nullptr ? length : 0, &range))
 		return nil;
 	if (bytes != nullptr)
 		std::memcpy(range.contents, bytes, length);
 	RgfxSlabSource::Made made;
-	if (!slabs->makeBuffer(range, length, static_cast<uint32_t>(placed), &made)) {
+	if (!slabs->makeBuffer(range, length, static_cast<uint32_t>(options), &made)) {
 		slabs->give(range); // no buffer lies over the range, but a copy made for it goes first
 		return nil;
 	}

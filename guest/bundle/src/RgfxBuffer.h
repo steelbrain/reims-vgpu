@@ -129,8 +129,8 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
                                             device:(nullable id<MTLDevice>)device
                                         serializer:(nullable RgfxSerializer *)serializer;
 
-/// The same, and with `writeOnly` a Shared buffer the caller only writes: it lies where a
-/// WriteCombined one does, and answers the options it was asked with.
+/// The same, and with `writeOnly` a Shared buffer the caller only writes, which lies in
+/// write-combined memory where the kext maps it (RgfxSlabSource::kWriteOnly).
 + (nullable instancetype)bufferForDeviceWithLength:(NSUInteger)length
                                            options:(MTLResourceOptions)options
                                              bytes:(nullable const void *)bytes

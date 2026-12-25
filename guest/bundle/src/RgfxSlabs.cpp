@@ -38,9 +38,6 @@ constexpr uint32_t kStorageShift = 4;
 constexpr uint32_t kStorageMask = 0xf0;
 constexpr uint32_t kStorageShared = 0;
 constexpr uint32_t kStorageManaged = 1;
-// MTLResourceOptions' CPU cache mode, and its WriteCombined value.
-constexpr uint32_t kCpuCacheMask = 0xf;
-constexpr uint32_t kCpuCacheWriteCombined = 1;
 // MTLHeapTypePlacement: the guest places every buffer in a slab's heap itself.
 constexpr int32_t kHeapTypePlacement = 1;
 } // namespace
@@ -184,8 +181,7 @@ bool RgfxPoolSlabSource::takeFor(uint32_t options, uint64_t size, Memory *out)
 	uint64_t offset = 0;
 	uint64_t gpuAddress = 0;
 	const auto from = std::chrono::steady_clock::now();
-	const bool combined = (options & kCpuCacheMask) == kCpuCacheWriteCombined &&
-	                      m_memory.takeWriteCombined != nullptr;
+	const bool combined = (options & kWriteOnly) != 0 && m_memory.takeWriteCombined != nullptr;
 	const int kr = (combined ? m_memory.takeWriteCombined
 	                         : m_memory.take)(m_memory.context, size, &bytes, &offset, &gpuAddress);
 	const uint64_t us = static_cast<uint64_t>(
@@ -397,7 +393,8 @@ RgfxSlabs::Slab *RgfxSlabs::makeSlab(uint64_t size, uint32_t options, bool dedic
 	if (!m_source.takeFor(options, size, &memory))
 		return nullptr;
 	RgfxSlabSource::Heap heap;
-	if (m_source.heaped(options) && !m_source.makeHeap(memory, options, &heap)) {
+	if (m_source.heaped(options) &&
+	    !m_source.makeHeap(memory, options & ~RgfxSlabSource::kWriteOnly, &heap)) {
 		m_source.give(memory);
 		*refused = true; // the device never got the heap: no smaller slab gets one either
 		return nullptr;

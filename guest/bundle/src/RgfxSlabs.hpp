@@ -176,8 +176,12 @@ public:
 	/// The memory of a slab of `size` bytes (a multiple of unit()), or false where it has none.
 	virtual bool take(uint64_t size, Memory *out) = 0;
 
-	/// The memory of a slab for buffers of `options`: take's, or memory this source maps as the
-	/// class's CPU cache mode asks (the pool's, write-combined).
+	/// A bit of a class's options beside MTLResourceOptions': its buffers are ones their maker only
+	/// writes, so their slabs hold no other buffer. Neither the host nor a buffer's options have it.
+	static constexpr uint32_t kWriteOnly = 1u << 31;
+
+	/// The memory of a slab for buffers of `options`: take's, or, of a kWriteOnly class, memory
+	/// this source maps write-combined where it can (the pool's).
 	virtual bool takeFor(uint32_t options, uint64_t size, Memory *out) { return take(size, out); }
 
 	/// Gives a slab's memory back, once no buffer lies in it and its heap is dropped.
@@ -292,9 +296,9 @@ struct RgfxPoolMemory {
 /// boot to its desktop, a window dragged 31 s, and a GPU benchmark's run) the kept slabs were taken
 /// from again 5 times before the desktop and never in the drag or the benchmark.
 ///
-/// A slab of a class whose CPU cache mode is WriteCombined is mapped so, where the kext maps it so
-/// (takeWriteCombined): its bytes go to memory past the CPU's caches, and a read of them is slow, as
-/// Metal says of the mode.
+/// A slab of a kWriteOnly class is mapped write-combined, where the kext maps it so
+/// (takeWriteCombined): its bytes go to memory past the CPU's caches, and a read of them is slow.
+/// An app's own buffer of the WriteCombined mode lies in write-back memory as any other.
 ///
 /// The take waits for the host on the thread whose buffer found no room, as Metal's newBuffer
 /// waits for the kernel's pages: takes() counts them and the time they took.
