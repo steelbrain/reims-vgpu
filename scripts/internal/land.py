@@ -14,7 +14,7 @@ and moves origin's development and master to it.
    What GitHub's CI covers gets no leg: docs/development.md, "CI".
 3. The cheap legs run first, together. One red stops the landing there.
 4. The other legs run together. The first red cancels the rest. A GPU leg whose few failing tests
-   pass when run once more, alone on their machine, is green.
+   pass when run once more, by themselves on the card, is green.
 5. Origin is read again. Where it moved, the tip is rebased, and a leg runs again only where what
    came in asks for it too. A leg both do not ask for keeps its result.
 6. With --push, development and master move to the tip in one push, without force, and are read
@@ -459,14 +459,15 @@ class Landing:
         return f"job {job} is queued" in self.why(job)
 
     def alone(self, name, leg, words, workspace, log, body):
-        """Whether the tests that failed in LOG pass run once more, by BODY, alone on their machine."""
+        """Whether the tests that failed in LOG pass run once more, by BODY, by themselves on the card. The rest of
+        the machine is not held: on one that builds share, that waited over an hour."""
         failed = sorted(set(FAILED.findall(log.read_text(errors="replace"))))
         if not (0 < len(failed) <= 10):
             return False
         say(f"{name}: {len(failed)} failed, run once more alone: {', '.join(t for _, t in failed)}")
         tests = " | ".join(f"(binary_id(={binary}) & test(={test}))" for binary, test in failed)
-        code, _, _ = self.job(name, f"alone-{workspace}", leg, Step("", 15, 12, gpu=True), words,
-                              ("--workspace", workspace, "--exclusive"), body(tests))
+        code, _, _ = self.job(name, f"alone-{workspace}", leg, Step("", 15, 8, gpu=True), words,
+                              ("--workspace", workspace), body(tests))
         return code == 0
 
     def archive(self, name, leg):
