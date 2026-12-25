@@ -310,6 +310,13 @@ int runSandboxed(const std::string &dir, const char *name)
 bool exitedZero(int status) { return WIFEXITED(status) && WEXITSTATUS(status) == 0; }
 bool killed(int status) { return WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL; }
 
+std::string keyOf(uint8_t n)
+{
+	const uint8_t ir[4] = {1, 2, 3, n};
+	const uint8_t plugin[3] = {9, 8, n};
+	return RgfxGLVariantKey("files 1\n", ir, sizeof ir, plugin, sizeof plugin, 2, 1);
+}
+
 // Each function, and the GL store over them, makes only calls every WebContent list read takes:
 // under a sandbox that kills at the calls some list leaves out (all but the 30 the kernel lets
 // through, above), they run to their end. The controls are killed.
@@ -324,6 +331,11 @@ void test_calls_every_webcontent_list_takes()
 	CHECK(RgfxMakeDirectories(s.path + "/gl") == 0);
 	CHECK(RgfxWriteFileWhole(s.path + "/gl/.rgfx-0000000000000000.tmp", "x", 1) == 0);
 	setOld(s.path + "/gl/.rgfx-0000000000000000.tmp", 7200);
+	{
+		RgfxGLStore kept(s.path + "/kept", 1 << 20);
+		CHECK(kept.put(keyOf(7), bytesOf(1000, 7)));
+		setOld(kept.pathOf(keyOf(7)), 7200);
+	}
 	const int store = runSandboxed(s.path, "store");
 	if (!exitedZero(store))
 		std::fprintf(stderr, "--files-sandboxed store ended with status %d\n", store);
@@ -342,13 +354,6 @@ std::string sandboxProfile()
 	for (int n : kLeftOut)
 		p += " " + std::to_string(n);
 	return p + "))";
-}
-
-std::string keyOf(uint8_t n)
-{
-	const uint8_t ir[4] = {1, 2, 3, n};
-	const uint8_t plugin[3] = {9, 8, n};
-	return RgfxGLVariantKey("files 1\n", ir, sizeof ir, plugin, sizeof plugin, 2, 1);
 }
 
 void sandboxedFiles(const std::string &dir)
@@ -387,14 +392,21 @@ void sandboxedStore(const std::string &dir)
 	CHECK(RgfxListFiles(gl, files) == 0 && files.size() == 1);
 	CHECK(store.put(keyOf(2), value));
 	CHECK(store.put(keyOf(3), value));
-	CHECK(store.get(keyOf(1), got) && got == value); // the newest now
-	// Past the cap: 2 and 3 go, as three quarters of the cap hold two.
+	CHECK(store.get(keyOf(1), got) && got == value);
+	// Past the cap: 1 and 2 go, as three quarters of the cap hold two.
 	CHECK(store.put(keyOf(4), value));
-	CHECK(!store.get(keyOf(2), got) && !store.get(keyOf(3), got));
-	CHECK(store.get(keyOf(1), got) && store.get(keyOf(4), got));
+	CHECK(!store.get(keyOf(1), got) && !store.get(keyOf(2), got));
+	CHECK(store.get(keyOf(3), got) && store.get(keyOf(4), got));
+	// An entry last used hours ago (test_calls_every_webcontent_list_takes') is marked used.
+	RgfxGLStore kept(dir + "/kept", 1 << 20);
+	CHECK(RgfxFileClockNow() - mtimeOf(kept.pathOf(keyOf(7))) > 7000);
+	CHECK(kept.get(keyOf(7), got));
+	kept.drain();
+	CHECK(RgfxFileClockNow() - mtimeOf(kept.pathOf(keyOf(7))) < 60);
 	// A bad entry is removed.
 	CHECK(RgfxWriteFileWhole(store.pathOf(keyOf(5)), "not an entry", 12) == 0);
 	CHECK(!store.get(keyOf(5), got));
+	store.drain();
 	std::string why;
 	CHECK(store.takeFirstFailure(why) && why.find("removed") != std::string::npos);
 	CHECK(RgfxReadFile(store.pathOf(keyOf(5)), got) == ENOENT);
