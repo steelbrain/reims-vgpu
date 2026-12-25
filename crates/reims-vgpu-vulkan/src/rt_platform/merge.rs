@@ -318,6 +318,17 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
         (on.count(), state.merged.len())
     }
 
+    /// Every live block has lived [`SETTLED`]: the next merge takes all of them that fit, where one
+    /// made as some had and some had not leaves up to [`FEW`] less one apart.
+    #[cfg(test)]
+    pub(super) fn all_settled(&self) {
+        let mut state = self.state.lock();
+        for member in state.members.values_mut() {
+            member.made = 0;
+        }
+        self.due.fetch_min(0, Ordering::Relaxed);
+    }
+
     /// Whether anything is to be done, now or later: a command buffer committed while nothing is
     /// need not ask as it completes.
     pub(super) fn idle(&self) -> bool {

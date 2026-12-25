@@ -6158,6 +6158,8 @@ mod tests {
             assert_eq!(read, vec![byte; page.to_usize()], "buffer {i}");
         };
 
+        // However long making them took: nothing looked for any to merge yet.
+        device.known_blocks().merges().all_settled();
         read_all(&buffers);
         (0..BUFFERS).for_each(|i| shows(i, byte(i)));
         // Each command buffer completes with nothing else in flight.
@@ -6165,7 +6167,11 @@ mod tests {
             read_all(&buffers);
             device.known_blocks().merges().on_merged() == (BUFFERS.to_usize(), 1)
         });
-        assert!(merged, "every import merged");
+        let on = device.known_blocks().merges().on_merged();
+        assert!(
+            merged,
+            "every import merged: (blocks, merged imports) are {on:?}"
+        );
         eprintln!("{BUFFERS} imports merged into one");
         read_all(&buffers);
         (0..BUFFERS).for_each(|i| shows(i, byte(i)));
@@ -6330,13 +6336,19 @@ mod tests {
         let before = over_copies();
 
         let older = texture();
+        // As in the test before.
+        device.known_blocks().merges().all_settled();
         reads(1);
         // Each command buffer completes with nothing else in flight.
         let merged = waits_for(|| {
             copies(true);
             device.known_blocks().merges().on_merged() == (every.len(), 1)
         });
-        assert!(merged, "every import merged");
+        let on = device.known_blocks().merges().on_merged();
+        assert!(
+            merged,
+            "every import merged: (blocks, merged imports) are {on:?}"
+        );
         assert_eq!(addresses(), made_at);
         reads(1);
         // The CPU writes and the GPU reads, then the GPU writes and the CPU reads.
