@@ -1579,6 +1579,11 @@ pub fn closed() -> bool {
     false
 }
 
+/// False: see [`at_close_while`].
+pub fn says_closed(_: &io::Error) -> bool {
+    false
+}
+
 /// What [`at_close_while`] gives.
 pub struct AtClose(());
 

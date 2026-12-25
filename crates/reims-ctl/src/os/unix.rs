@@ -1102,6 +1102,12 @@ pub fn closed() -> bool {
     CLOSED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Whether `e`, of a read or write of the terminal, says that it closed: EIO, which can come before
+/// the signal that sets [`closed`].
+pub fn says_closed(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(libc::EIO)
+}
+
 /// What [`at_close_while`] gives, which ends it as it drops.
 pub struct AtClose(());
 

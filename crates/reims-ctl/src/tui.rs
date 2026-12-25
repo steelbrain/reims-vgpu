@@ -102,7 +102,7 @@ pub fn run() -> Result<()> {
     stop_restores();
     stop_snapshots();
     stop_compactions();
-    if crate::os::closed() {
+    if terminal_closed(crate::os::closed(), &result) {
         // What the closed terminal failed is no error, and nothing starts again without it.
         return Ok(());
     }
@@ -115,6 +115,16 @@ pub fn run() -> Result<()> {
         return restart(exe);
     }
     Ok(())
+}
+
+/// Whether the terminal closed under the interface, which ended with `result`: the signal of it came
+/// (`closed`), or a draw failed as a closed terminal's does, which can be before the signal is
+/// there. Each error the interface ends with is of its terminal: what its work fails, it shows.
+fn terminal_closed(closed: bool, result: &Result<()>) -> bool {
+    let of_terminal = |e: &(dyn std::error::Error + 'static)| {
+        (e.downcast_ref::<std::io::Error>()).is_some_and(crate::os::says_closed)
+    };
+    closed || result.as_ref().is_err_and(|e| e.chain().any(of_terminal))
 }
 
 /// Stops the restores of arm64 VMs, and the copies and conversions of x86-64 VMs' disks and
@@ -5216,6 +5226,23 @@ mod tests {
             });
         }
         (child.spawn().unwrap(), std::fs::File::from(ours))
+    }
+
+    /// A terminal that closed is known by the signal, and by a draw's EIO where the signal is not
+    /// there yet; another error is one.
+    #[cfg(unix)]
+    #[test]
+    fn a_draw_can_tell_of_the_closed_terminal_before_the_signal() {
+        let failed = |code| Err(std::io::Error::from_raw_os_error(code).into());
+        assert!(terminal_closed(false, &failed(libc::EIO)));
+        assert!(terminal_closed(
+            false,
+            &failed(libc::EIO).context("draw the interface")
+        ));
+        assert!(terminal_closed(true, &Ok(())));
+        assert!(terminal_closed(true, &failed(libc::ENOSPC)));
+        assert!(!terminal_closed(false, &Ok(())));
+        assert!(!terminal_closed(false, &failed(libc::ENOSPC)));
     }
 
     /// The interface whose terminal closes ends as at a quit, its work undone first, and neither
