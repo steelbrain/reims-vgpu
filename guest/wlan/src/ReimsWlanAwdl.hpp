@@ -163,7 +163,6 @@ private:
 	void onClock(const RwlAwdlClock &said);
 	void onSent(uint32_t id, uint32_t result);
 	void onWindow();
-	void endWindow(uint64_t at);
 	void tell(uint32_t code, void *data, size_t length);
 
 	void counted(uint32_t request);

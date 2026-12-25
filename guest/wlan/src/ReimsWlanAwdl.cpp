@@ -651,37 +651,34 @@ void ReimsWlanAwdl::onWindow()
 	const uint32_t which = clock.windowAt(now);
 	const uint64_t start = clock.startAt(now);
 	const auto into = static_cast<uint32_t>(now - start);
+	const auto end = [&](uint64_t at) {
+		uint8_t message[kRwlnAwdlWindowEndSize];
+		rwlnPutAwdlWindowEnd(message, static_cast<uint32_t>(at));
+		tell(kRwlnAwdlWindowEnd, message, sizeof(message));
+		counters.ends++;
+		windowOpen = false;
+	};
 	if (which != lastWindow) {
 		lastWindow = which;
-		endWindow(start);
+		if (windowOpen)
+			end(start);
 		const RwlnAwdlClock::Told told = clock.told(which, sequence);
 		if (into > kLate) {
 			counters.late++;
 		} else if (told != RwlnAwdlClock::kNothing) {
 			const RwlAwdlChannel none = {};
+			const RwlAwdlChannel &at = told == RwlnAwdlClock::kServed ? clock.channel(which) : none;
 			uint8_t message[kRwlnAwdlWindowStartSize];
-			rwlnPutAwdlWindowStart(message, which, static_cast<uint32_t>(start), role,
-			                       told == RwlnAwdlClock::kServed ? clock.channel(which) : none);
+			rwlnPutAwdlWindowStart(message, which, static_cast<uint32_t>(start), role, at);
 			tell(kRwlnAwdlWindowStart, message, sizeof(message));
 			counters.starts++;
 			windowOpen = true;
 			// macOS may send in an open window, and the host is not where a peer would hear it.
 			if (told == RwlnAwdlClock::kEmpty)
-				endWindow(now);
+				end(now);
 		}
 	}
 	windowTimer->setTimeoutUS(RwlnAwdlClock::kWindow - into + 100);
-}
-
-void ReimsWlanAwdl::endWindow(uint64_t at)
-{
-	if (!windowOpen)
-		return;
-	uint8_t message[kRwlnAwdlWindowEndSize];
-	rwlnPutAwdlWindowEnd(message, static_cast<uint32_t>(at));
-	tell(kRwlnAwdlWindowEnd, message, sizeof(message));
-	counters.ends++;
-	windowOpen = false;
 }
 
 void ReimsWlanAwdl::onSent(uint32_t id, uint32_t result)
