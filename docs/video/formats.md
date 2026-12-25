@@ -117,6 +117,16 @@ export of it on the Iris Xe, 10 frames at 640x360 from a VideoToolbox session th
 hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 dB chroma
 (potluck job 79800, 2026-12-02).
 
+HEVC with alpha plays on both guests. macOS's VideoToolbox decodes such a video as two plain HEVC
+streams of one size, its colour and its alpha, and puts the two together itself, so the device
+decodes both and lists no format of its own for them. On a Mac host the arm says each stream's VPS
+is of one layer (`of_the_layers_there`, in `videotoolbox/decoder.rs`), as the host's VideoToolbox
+makes no session of one layer's sets behind a VPS of two. A 1280x720 clip read back with its colour
+within 1 of 255 and its alpha exact, and AVPlayer and Safari drew it over a coloured ground within
+1 of a still of the same picture: macOS 26.7.2 on a Radeon 780M (potluck job 121607) and macOS 27.3
+(arm64) on the M3 Max (121925, both 2026-12-24). No run has shown one to an arm64 guest on a Linux
+or Windows host.
+
 ## Findings
 
 - **F2. HEVC's range extensions on x86-64 guests.** AppleGVA calls our driver for every range
