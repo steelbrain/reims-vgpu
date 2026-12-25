@@ -214,8 +214,17 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	if (lib == nil && error) {
 		if (status == kRgfxNoAnswer)
 			*error = RgfxMakeError(RgfxMetalErrorRingFull, @"library: the device ring stayed full");
-		else
+		else if (status == RGFX_STATUS_REFUSED)
+			// The host read the bytes and they are no library: its make parses them and asks the GPU
+			// nothing, so neither a lost device nor the GPU's memory answers so.
 			*error = RgfxInvalidLibraryError(length);
+		else
+			// The create was not carried out (a message or a chunk the host does not take), which
+			// says nothing of the bytes.
+			*error = RgfxMakeError(RgfxMetalErrorRefused,
+			                       [NSString stringWithFormat:@"library: the device did not make the "
+			                                                  @"library (status %u)",
+			                                                  status]);
 	}
 	if (lib == nil && status != kRgfxNoAnswer) {
 		static const int refusedSite = 0;

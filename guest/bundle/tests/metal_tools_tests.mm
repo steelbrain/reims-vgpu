@@ -175,11 +175,11 @@ void runHost()
 	}
 }
 
-// Whether the host refuses each library, as it does bytes that are none.
-std::atomic<bool> g_refuseLibraries{false};
+// What the host answers a library's create.
+std::atomic<uint32_t> g_libraryStatus{RGFX_STATUS_OK};
 
 // The control ring's messages: a queue's rings are kept, a pipeline's create answered, and every
-// other create taken, but a library's while g_refuseLibraries is set.
+// other create taken, a library's answered g_libraryStatus.
 bool takeControl(void *, const void *message, uint32_t, uint64_t *seqno, uint32_t *status)
 {
 	static std::atomic<uint64_t> last{0};
@@ -188,8 +188,8 @@ bool takeControl(void *, const void *message, uint32_t, uint64_t *seqno, uint32_
 		*status = RGFX_STATUS_OK;
 	RgfxMsgHeader header;
 	std::memcpy(&header, message, sizeof(header));
-	if (header.type == RGFX_CMD_LIBRARY_CREATE && g_refuseLibraries && status != nullptr)
-		*status = RGFX_STATUS_REFUSED;
+	if (header.type == RGFX_CMD_LIBRARY_CREATE && status != nullptr)
+		*status = g_libraryStatus;
 	const bool compute = header.type == RGFX_CMD_COMPUTE_PIPELINE_CREATE;
 	if (header.type == RGFX_CMD_QUEUE_CREATE) {
 		RgfxQueueCreate create;
@@ -570,7 +570,6 @@ void checkDocument(NSURL *url)
 	}
 }
 
-// One case, in its own process: main's `--case NAME DRIVER CLASS BUNDLE SHADERS`.
 // The errors of a library that cannot be made are Metal's own, by domain, code and words, as an app
 // may tell a library that is not there from one that does not read by them. Each step's answer was
 // measured on macOS 27.0.1, the M3 Max (tools/oracle/oracle_errors.m, libraries).
@@ -597,7 +596,7 @@ void runLibraryErrors(id<MTLDevice> device)
 	is("a bundle that holds none", made, error, MTLLibraryErrorFileNotFound, @"no default library was found");
 	CHECK([device newDefaultLibraryWithBundle:bare error:nil] == nil && [device newDefaultLibrary] == nil);
 
-	g_refuseLibraries = true;
+	g_libraryStatus = RGFX_STATUS_REFUSED;
 	const uint8_t zeros[64] = {};
 	const struct {
 		const char *what;
@@ -620,9 +619,18 @@ void runLibraryErrors(id<MTLDevice> device)
 	made = [device newLibraryWithURL:file error:&error];
 	is("a file of 64 zeros", made, error, MTLLibraryErrorUnsupported, @"Invalid library file");
 	[NSFileManager.defaultManager removeItemAtURL:file error:nil];
-	g_refuseLibraries = false;
+
+	// A create the host did not carry out says nothing of the bytes: not Metal's error of a bad file,
+	// by which an app may delete its cache.
+	g_libraryStatus = RGFX_STATUS_INVALID_ARGUMENT;
+	error = nil;
+	made = [device newLibraryWithData:dispatch_data_create(zeros, sizeof zeros, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT)
+	                            error:&error];
+	CHECK(made == nil && [error.domain isEqualToString:@"RgfxMetalErrorDomain"]);
+	g_libraryStatus = RGFX_STATUS_OK;
 }
 
+// One case, in its own process: main's `--case NAME DRIVER CLASS BUNDLE SHADERS`.
 int runCase(const std::string &name, const char *driver, const char *driverClass, const char *bundle,
             NSString *shaders)
 {
