@@ -69,7 +69,8 @@ CTL = ("crates/reims-ctl", "crates/reims-ctl-gui", "crates/reims-restore")
 
 
 class Step:
-    """One potluck job of a leg: its shell lines, and what it reserves."""
+    """One potluck job of a leg: its shell lines, and what it reserves: about twice the RAM it was seen to
+    take out of kache's store, as what a machine has free decides when it starts."""
 
     def __init__(self, body, minutes, ram, cpu=16, gpu=False):
         self.body, self.minutes, self.ram, self.cpu, self.gpu = body, minutes, ram, cpu, gpu
@@ -99,20 +100,20 @@ LEGS = {
     "lints": Leg("mac", [Step(
         "cargo xtask check --lints\ncargo nextest run -p xtask\n"
         "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --document-private-items",
-        25, 20)], cheap=True),
+        25, 8)], cheap=True),
     "rustdoc": Leg("linux", [Step(
         "export RUSTDOCFLAGS='-D warnings'\n"
         f"rustup target add {WINDOWS}\n"
         f"{RUSTDOC} --features {DOC_FEATURES}\n"
         f"{RUSTDOC} --features {DOC_FEATURES} --target {WINDOWS}",
-        20, 12)], cheap=True),
-    "ctl-lints": Leg("mac", [Step("make check-ctl-lints", 25, 12)], cheap=True),
+        20, 8)], cheap=True),
+    "ctl-lints": Leg("mac", [Step("make check-ctl-lints", 25, 6)], cheap=True),
     "ctl-tests": Leg("linux", [Step("\n".join(
         f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL),
-        30, 16)]),
+        30, 12)]),
     "tests-mac": Leg("mac", [
-        Step("scripts/internal/mac-tests.sh build", 40, 20),
-        Step("scripts/internal/mac-tests.sh device", 20, 20, gpu=True),
+        Step("scripts/internal/mac-tests.sh build", 40, 12),
+        Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
     ]),
     "tests-gpus": Archive(("amd", "nvidia", "intel")),
     "video-amd": Archive(("amd",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^vaapi::/)"),
@@ -389,6 +390,7 @@ class Landing:
         with self.lock:
             self.live.add(job)
         say(f"{name}: job {job} ({' '.join(words)}{', step ' + str(number) if len(leg.steps) > 1 else ''})")
+        asked = told = time.time()
         while True:
             code = subprocess.run(["potluck", "wait", "-q", "--max-wait", "30s", job], capture_output=True,
                                   stdin=subprocess.DEVNULL).returncode
@@ -405,6 +407,10 @@ class Landing:
                     say(f"{name}: job {job} still waits, and {other[0]} has room")
                     subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
                     return self.job(name, number, leg, step, other, extra, body, retry)
+            if time.time() - told > 900 and self.waits(job):
+                told = time.time()
+                why = re.findall(r"^(waits.*|first in line.*)$", self.why(job), re.M)
+                say(f"{name}: job {job} has waited {(told - asked) / 60:.0f} min: {'; '.join(why) or 'in the queue'}")
         with self.lock:
             self.live.discard(job)
         with open(log, "w") as f:
@@ -419,9 +425,11 @@ class Landing:
         found = re.search(r"^land: workspace (\S+)$", log.read_text(errors="replace"), re.M)
         return code, log, found.group(1) if found else None
 
+    def why(self, job):
+        return subprocess.run(["potluck", "why", job], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+
     def waits(self, job):
-        why = subprocess.run(["potluck", "why", job], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
-        return f"job {job} is queued" in why
+        return f"job {job} is queued" in self.why(job)
 
     def alone(self, name, leg, words, workspace, log, body):
         """Whether the tests that failed in LOG pass run once more, by BODY, alone on their machine."""
@@ -734,9 +742,13 @@ def main():
     if o.push:
         published(tree, plan)
     only = None
-    # A stop of the script ends its jobs too.
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
-    signal.signal(signal.SIGINT, signal.default_int_handler)
+    # A stop of the script ends its jobs too, and first, as the legs' threads wait for them.
+    def end(number, frame):
+        landing.stopping.set()
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
     try:
         while True:
             if not landing.run(plan, only):
