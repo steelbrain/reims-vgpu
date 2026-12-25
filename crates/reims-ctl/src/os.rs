@@ -23,6 +23,17 @@ pub fn connect_within(
     UnixStream::connect(path)
 }
 
+/// What setting a socket's timeout answered, `set`, but where the other end has closed already: macOS
+/// then sets none, and says EINVAL. That is no error of the socket's, whose reads give what is left
+/// and then the end, and whose writes fail at once: none of them waits for a timeout.
+pub fn unless_closed(set: std::io::Result<()>) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if set.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::EINVAL)) {
+        return Ok(());
+    }
+    set
+}
+
 /// Writes `line` to stdout, where that still goes somewhere: a line for a terminal that closed is
 /// lost, where `println!` would end the process.
 pub fn say(line: &str) {
