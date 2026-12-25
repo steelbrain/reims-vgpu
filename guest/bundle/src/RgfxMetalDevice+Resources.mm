@@ -25,6 +25,7 @@
 #include "RgfxSerializer.hpp"
 
 #import <objc/message.h>
+#include "RgfxGLCaller.hpp"
 
 #include <cstdio>
 #include <mutex>
@@ -139,10 +140,15 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 	// A Shared buffer in a slab of the device region, which the host sees in place, a Managed
 	// one with its CPU copy there, a Private one the GPU's alone; none where Metal makes none, nor
 	// where the region has no room (RgfxBuffer.h).
+	// The OpenGL renderer's stream buffers lie in write-combined memory: a frame's data written
+	// there takes no room in the CPU's caches from the app's own.
+	const BOOL streamed = rgfxGLStreamBuffer(length, options) &&
+	                      rgfxCalledByGLRenderer(__builtin_return_address(0));
 	id<MTLBuffer> buffer = [RgfxBuffer bufferForDeviceWithLength:length
 	                                                     options:options
 	                                                       bytes:nullptr
 	                                                   maxLength:[self maxBufferLength]
+	                                                   writeOnly:streamed
 	                                                       slabs:[self slabs]
 	                                                      device:self
 	                                                  serializer:[self serializer]];

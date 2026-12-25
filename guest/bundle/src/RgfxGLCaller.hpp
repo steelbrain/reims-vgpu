@@ -53,6 +53,17 @@ constexpr uint64_t rgfxGLBufferLength(uint64_t length, uint64_t workingSet)
 /// system's extensions. A copy of it anywhere else is not.
 bool rgfxIsGLRendererImage(const char *path);
 
+/// Whether a buffer the renderer asks for with `length` and `options` is one of its stream buffers:
+/// Shared, of the default CPU cache mode and 16 MiB or a power of two more (GLRDataBufferManager's
+/// first length, doubled where a command buffer's data does not fit). It copies a command buffer's
+/// vertices, indices and uniforms into one, uses as many in turn as it has command buffers in flight,
+/// and reads none of them: 3,358 sampled accesses of a game's were all stores (measured: macOS 26.7.2
+/// on a Radeon 780M host).
+constexpr bool rgfxGLStreamBuffer(uint64_t length, uint64_t options)
+{
+	return options == 0 && length >= 16ull << 20 && (length & (length - 1)) == 0;
+}
+
 /// Whether the image that holds `returnAddress` is the system's OpenGL renderer.
 bool rgfxCalledByGLRenderer(const void *returnAddress);
 

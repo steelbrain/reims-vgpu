@@ -90,7 +90,7 @@ enum {
 // deferred and shared flags and TakeAnswers, OpenContext's span, Alloc's write-combined part, where
 // the region's write-combined mappings are ordinary memory (RgfxRegionMapping.hpp), SurfaceSeeds,
 // SubmitBatch's publish of a queue's ring, OpenContext's doorbell page, ZeroedBlocks
-// (RgfxBlockZero.hpp), Pool and PoolAddresses, which Features leaves out where the device has no
+// (RgfxBlockZero.hpp), Pool, PoolAddresses and PoolTake's write-combined blocks, which Features leaves out where the device has no
 // pool (poolMemory), PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime,
 // QueueCount and SharedEventTokens. Each bit is set by the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
@@ -106,6 +106,7 @@ constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeatureZeroedBlocks |
                                           kRgfxKextFeaturePool |
                                           kRgfxKextFeaturePoolAddresses |
+                                          kRgfxKextFeaturePoolBlockWriteCombined |
                                           kRgfxKextFeaturePrivateBlocks |
                                           kRgfxKextFeatureImportAddresses |
                                           kRgfxKextFeatureUnchangingPages |
@@ -405,15 +406,18 @@ public:
 	// and the device reads a range of it, and kept for the kernel's life (not retained for the
 	// caller); null where there is none. takePoolBlock posts context `context`'s POOL_TAKE of
 	// `length` bytes, waits for the host's answer however long it takes, and maps the block into
-	// `task`, read and write and write-back, as a range of its own: the block in *block, its
+	// `task`, read and write and write-back, or write-combined where `writeCombined` and the kext
+	// has the pool's second descriptor (a mapping's cache mode is its descriptor's:
+	// copyWriteCombinedRegion), as a range of its own: the block in *block, its
 	// mapping (an IOMemoryMap) the caller's, which holds it until the caller gives it back.
 	// kIOReturnUnsupported where there is no pool; kIOReturnBadArgument for 0 bytes or past
 	// RGFX_POOL_TAKE_MAX; kIOReturnNoMemory where the host had no room, or the task got no
 	// mapping, the block then given back. givePoolBlock posts the block's POOL_GIVE and returns,
 	// once no process maps it.
 	IODeviceMemory *poolMemory();
-	IOReturn takePoolBlock(UInt32 context, task_t task, UInt64 length, RgfxHeldPoolBlock *block,
-	                       UInt64 *gpuAddress);
+	IODeviceMemory *writeCombinedPoolMemory();
+	IOReturn takePoolBlock(UInt32 context, task_t task, UInt64 length, bool writeCombined,
+	                       RgfxHeldPoolBlock *block, UInt64 *gpuAddress);
 	IOReturn givePoolBlock(UInt32 context, UInt64 offset, UInt64 length);
 	// Context `context`'s Private blocks (kRgfxAccelMethodPrivateTake, design.md, "Private
 	// blocks"), where the kext took RGFX_FEATURE_PRIVATE_BLOCKS: takePrivateBlock posts its

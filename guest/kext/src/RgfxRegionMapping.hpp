@@ -37,6 +37,9 @@ constexpr bool kRgfxRegionWriteCombines = true;
 // memory: a bundle that does not find it in the kext's feature word maps every block write-back.
 constexpr uint64_t kRgfxKextFeatureRegionWriteCombined =
     kRgfxRegionWriteCombines ? kRgfxKextFeatureWriteCombined : 0;
+// The same of a Shared pool block's mapping, which is no more the guest's RAM than the region's.
+constexpr uint64_t kRgfxKextFeaturePoolBlockWriteCombined =
+    kRgfxRegionWriteCombines ? kRgfxKextFeaturePoolWriteCombined : 0;
 
 // Before a store to the device's registers (a doorbell, a status): orders every store before it,
 // the region's among them, before the register's store for the device. On arm64 the region's

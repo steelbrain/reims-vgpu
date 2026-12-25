@@ -160,7 +160,8 @@ enum {
 	// feature word lacks RGFX_FEATURE_POOL_ADDRESSES. The kext posts the context's POOL_TAKE and
 	// waits for its answer however long the host takes, then maps the block into the process,
 	// read and write and write-back, as its own range: every byte of it reads zero, the host's
-	// zeroing at the take. The process names the block by its pool offset (HEAP_OVER_POOL) and
+	// zeroing at the take. A second input, where the kext's word holds
+	// kRgfxKextFeaturePoolWriteCombined, is the take's flags (kRgfxPoolTakeWriteCombined). The process names the block by its pool offset (HEAP_OVER_POOL) and
 	// gives it back through PoolGive; the context's close gives back every block it still holds.
 	// kIOReturnUnsupported where the device has no pool; kIOReturnBadArgument for 0 bytes or
 	// past RGFX_POOL_TAKE_MAX, or where the context is not open; kIOReturnNoMemory where the
@@ -570,6 +571,16 @@ enum {
 	// pipeline; set only where the device offers RGFX_FEATURE_EXT_PIPELINE_AWAIT in FEATURES_EXT
 	// (rgfxAwaitKextWord, RgfxSubmitGate.hpp); the x86-64 and arm64e kexts.
 	kRgfxKextFeaturePipelineAwait = 1 << 29,
+	// PoolTake's (16) second input, kRgfxPoolTakeWriteCombined: the block mapped write-combined;
+	// the x86-64 kext (RgfxRegionMapping.hpp).
+	kRgfxKextFeaturePoolWriteCombined = 1 << 30,
+};
+
+// PoolTake's flags.
+enum {
+	// The process's mapping of the block is write-combined (kIOMapWriteCombineCache), for bytes
+	// the process only writes; write-back without it.
+	kRgfxPoolTakeWriteCombined = 1 << 0,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext
@@ -632,7 +643,7 @@ static inline int rgfxAccelCallTakes(unsigned selector, unsigned ins, unsigned o
 	case kRgfxAccelMethodPrivateTake:
 		return ins == 1 && outs == 2;
 	case kRgfxAccelMethodPoolTake:
-		return ins == 1 && (outs == 3 || outs == 4);
+		return (ins == 1 || ins == 2) && (outs == 3 || outs == 4);
 	case kRgfxAccelMethodSharedTextureExport:
 		return ins == 3 && outs == 1;
 	case kRgfxAccelMethodSharedTextureImport:

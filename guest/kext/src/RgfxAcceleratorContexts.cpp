@@ -199,6 +199,9 @@ struct ContextState {
 	// into its process from, and its length: set once, at the first call that finds the pool,
 	// and kept for the kernel's life; null and 0 until then, or where there is none.
 	IODeviceMemory *pool;
+	// The pool's range again, for the blocks mapped write-combined (writeCombinedPoolMemory):
+	// null until the first of them.
+	IODeviceMemory *combinedPool;
 	// BAR 5, the scanouts of displays 1 and up (RgfxDisplayTable.hpp, rgfxDisplayRoom), where the
 	// framebuffer took DISPLAY_CONNECT: the BAR's descriptor, set at the first call that finds
 	// the take (copyScanouts) and kept for the kernel's life; null until then.
@@ -1235,8 +1238,28 @@ IODeviceMemory *RgfxAccelerator::poolMemory()
 	return made;
 }
 
+IODeviceMemory *RgfxAccelerator::writeCombinedPoolMemory()
+{
+	IODeviceMemory *combined = __atomic_load_n(&state.combinedPool, __ATOMIC_ACQUIRE);
+	IODeviceMemory *pool = combined || !kRgfxRegionWriteCombines ? nullptr : poolMemory();
+	if (!pool)
+		return combined;
+	IODeviceMemory *made =
+	    IODeviceMemory::withRange(pool->getPhysicalAddress(), pool->getLength());
+	if (!made)
+		return nullptr;
+	IODeviceMemory *expected = nullptr;
+	if (!__atomic_compare_exchange_n(&state.combinedPool, &expected, made, false, __ATOMIC_ACQ_REL,
+	                                 __ATOMIC_ACQUIRE)) {
+		made->release();
+		return expected;
+	}
+	return made;
+}
+
 IOReturn RgfxAccelerator::takePoolBlock(UInt32 context, task_t task, UInt64 length,
-                                        RgfxHeldPoolBlock *block, UInt64 *gpuAddress)
+                                        bool writeCombined, RgfxHeldPoolBlock *block,
+                                        UInt64 *gpuAddress)
 {
 	*block = {};
 	*gpuAddress = 0;
@@ -1281,9 +1304,13 @@ IOReturn RgfxAccelerator::takePoolBlock(UInt32 context, task_t task, UInt64 leng
 		      context, length, answer.length, answer.pool_offset, poolLength);
 		return kIOReturnInternalError;
 	}
-	// The block's own range in the process, write-back as the device reads the pool. The kernel
-	// maps no byte of it: the host zeroed it at the take.
-	IOMemoryMap *map = pool->createMappingInTask(task, 0, kIOMapAnywhere | kIOMapCopybackCache,
+	// The block's own range in the process, write-back, or write-combined where the process only
+	// writes it: the device reads either alike. The kernel maps no byte of it: the host zeroed it
+	// at the take.
+	IODeviceMemory *combined = writeCombined ? writeCombinedPoolMemory() : nullptr;
+	const IOOptionBits cache = combined ? kIOMapWriteCombineCache : kIOMapCopybackCache;
+	IOMemoryMap *map = (combined ? combined : pool)
+	                       ->createMappingInTask(task, 0, kIOMapAnywhere | cache,
 	                                             answer.pool_offset, answer.length);
 	if (!map) {
 		IOLog("RgfxAccelerator: context %u's pool block of 0x%llx bytes at 0x%llx: the process "

@@ -443,7 +443,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		uint64_t kext = kRgfxKextFeatureWord;
 		if (!owner->poolMemory())
 			kext &= ~static_cast<uint64_t>(kRgfxKextFeaturePool |
-			                               kRgfxKextFeaturePoolAddresses);
+			                               kRgfxKextFeaturePoolAddresses |
+			                               kRgfxKextFeaturePoolWriteCombined);
 		kext = rgfxAwaitKextWord(kext, owner->featureExt());
 		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
 		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
@@ -1292,7 +1293,11 @@ IOReturn RgfxAcceleratorUserClient::poolTakeMethod(IOExternalMethodArguments *a)
 		return kIOReturnBadArgument;
 	RgfxHeldPoolBlock block = {};
 	UInt64 gpuAddress = 0;
-	IOReturn r = owner->takePoolBlock(ctx, task, a->scalarInput[0], &block, &gpuAddress);
+	// A bundle that names no flags passes the length alone.
+	const UInt64 flags = a->scalarInputCount == 2 ? a->scalarInput[1] : 0;
+	IOReturn r = owner->takePoolBlock(ctx, task, a->scalarInput[0],
+	                                  (flags & kRgfxPoolTakeWriteCombined) != 0, &block,
+	                                  &gpuAddress);
 	if (r != kIOReturnSuccess)
 		return r;
 	IOMemoryMap *map = static_cast<IOMemoryMap *>(block.map);

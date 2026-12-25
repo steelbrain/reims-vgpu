@@ -730,14 +730,15 @@ bool rgfxKextPagesChunked(void *context, uint64_t length, uint8_t **bytes, uint6
 // process once the host answers its take, and its give; `context` is the kext link
 // (rgfxKextConn, whose held destroys, a slab's heap's among them, go before the give). The take
 // answers the block's address here, its pool offset, its length and its GPU address.
-int rgfxKextPoolTake(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
-                     uint64_t *gpu_address)
+int kextPoolTake(void *context, uint64_t size, uint64_t flags, uint8_t **bytes, uint64_t *offset,
+                 uint64_t *gpu_address)
 {
 	io_connect_t conn = rgfxKextConn(context);
 	uint64_t out[4] = {};
 	uint32_t outCount = 4;
-	const kern_return_t kr =
-	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodPoolTake, &size, 1, out, &outCount);
+	const uint64_t in[2] = {size, flags};
+	const kern_return_t kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodPoolTake, in,
+	                                                   flags != 0 ? 2 : 1, out, &outCount);
 	if (kr != KERN_SUCCESS)
 		return kr;
 	if (outCount != 4 || out[0] == 0)
@@ -751,6 +752,18 @@ int rgfxKextPoolTake(void *context, uint64_t size, uint8_t **bytes, uint64_t *of
 	*offset = out[1];
 	*gpu_address = out[3]; // 0 where the device gave none
 	return KERN_SUCCESS;
+}
+
+int rgfxKextPoolTake(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
+                     uint64_t *gpu_address)
+{
+	return kextPoolTake(context, size, 0, bytes, offset, gpu_address);
+}
+
+int rgfxKextPoolTakeWriteCombined(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
+                                  uint64_t *gpu_address)
+{
+	return kextPoolTake(context, size, kRgfxPoolTakeWriteCombined, bytes, offset, gpu_address);
 }
 
 void rgfxKextPoolGive(void *context, uint64_t offset)
@@ -1402,6 +1415,8 @@ RGFX_LOG_UNRECOGNIZED
 		memory.context = connContext;
 		memory.take = &rgfxKextPoolTake;
 		memory.give = &rgfxKextPoolGive;
+		if ((_caps.kextFeatures() & kRgfxKextFeaturePoolWriteCombined) != 0)
+			memory.takeWriteCombined = &rgfxKextPoolTakeWriteCombined;
 		// Its cache of slabs is sized by the guest's RAM.
 		_poolSource = std::make_unique<RgfxPoolSlabSource>(
 		    *_region, *_serializer, memory, [NSProcessInfo processInfo].physicalMemory);

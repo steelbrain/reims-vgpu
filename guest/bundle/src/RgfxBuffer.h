@@ -129,6 +129,17 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
                                             device:(nullable id<MTLDevice>)device
                                         serializer:(nullable RgfxSerializer *)serializer;
 
+/// The same, and with `writeOnly` a Shared buffer the caller only writes: it lies where a
+/// WriteCombined one does, and answers the options it was asked with.
++ (nullable instancetype)bufferForDeviceWithLength:(NSUInteger)length
+                                           options:(MTLResourceOptions)options
+                                             bytes:(nullable const void *)bytes
+                                         maxLength:(NSUInteger)maxLength
+                                         writeOnly:(BOOL)writeOnly
+                                             slabs:(nullable RgfxSlabs *)slabs
+                                            device:(nullable id<MTLDevice>)device
+                                        serializer:(nullable RgfxSerializer *)serializer;
+
 /// The buffer `newBufferWithBytesNoCopy:length:options:deallocator:` makes over the caller's
 /// `length` bytes at `pointer`, whose `contents` is `pointer`, with `deallocator` (may be nil)
 /// called with them once the buffer is gone from the host. Bytes in `region` (a block of the

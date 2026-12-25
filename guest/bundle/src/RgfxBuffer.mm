@@ -423,6 +423,25 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
                                    device:(id<MTLDevice>)device
                                serializer:(RgfxSerializer *)serializer
 {
+	return [self bufferForDeviceWithLength:length
+	                               options:options
+	                                 bytes:bytes
+	                             maxLength:maxLength
+	                             writeOnly:NO
+	                                 slabs:slabs
+	                                device:device
+	                            serializer:serializer];
+}
+
++ (instancetype)bufferForDeviceWithLength:(NSUInteger)length
+                                  options:(MTLResourceOptions)options
+                                    bytes:(const void *)bytes
+                                maxLength:(NSUInteger)maxLength
+                                writeOnly:(BOOL)writeOnly
+                                    slabs:(RgfxSlabs *)slabs
+                                   device:(id<MTLDevice>)device
+                               serializer:(RgfxSerializer *)serializer
+{
 	if (length == 0 || (maxLength != 0 && length > maxLength) || RgfxMakesNoResourceOf(options))
 		return nil;
 	if (!rgfxCpuStorage(options)) {
@@ -439,15 +458,17 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 		return nil;
 	// Buffers share a slab where the host's would share a heap: of one storage, CPU cache and
 	// hazard tracking mode, a Default one resolved as Metal resolves a buffer's.
+	const MTLResourceOptions placed =
+	    writeOnly ? options | MTLResourceCPUCacheModeWriteCombined : options;
 	const uint32_t resolved = static_cast<uint32_t>(
-	    RgfxResolveHazardTracking(options, MTLResourceHazardTrackingModeTracked));
+	    RgfxResolveHazardTracking(placed, MTLResourceHazardTrackingModeTracked));
 	RgfxSlabs::Range range;
 	if (!slabs->take(length, resolved, bytes != nullptr ? length : 0, &range))
 		return nil;
 	if (bytes != nullptr)
 		std::memcpy(range.contents, bytes, length);
 	RgfxSlabSource::Made made;
-	if (!slabs->makeBuffer(range, length, static_cast<uint32_t>(options), &made)) {
+	if (!slabs->makeBuffer(range, length, static_cast<uint32_t>(placed), &made)) {
 		slabs->give(range); // no buffer lies over the range, but a copy made for it goes first
 		return nil;
 	}
