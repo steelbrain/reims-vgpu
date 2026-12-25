@@ -264,6 +264,15 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     });
     add("29-vm-updating-services", old, &pictured);
 
+    add("34-vm-menu", installed(false), &|a| {
+        right_click(a, "tahoe");
+    });
+    let running = installed(true);
+    add("35-vm-menu-running", running, &|a| {
+        pictured(a);
+        right_click(a, "tahoe");
+    });
+
     add("30-settings", samples::settings(), &same);
     add("31-settings-all", samples::settings(), &every);
     // Audio on, with a microphone and a speaker pinned to host devices: the Microphone and Speaker
@@ -397,9 +406,12 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     pages
 }
 
-/// Opens the menu of what shows `label`, by the mouse's right button at the start of it.
-pub fn right_click(w: &mut Simulator<'_, Message>, label: &str) {
+/// Clicks what shows `label` with the mouse's right button, at the start of it, and has the App
+/// take what that says; what it said.
+pub fn right_click(app: &mut App, label: &str) -> Vec<Message> {
     use iced::mouse::{Button, Event};
+    let mut w: Simulator<'_, _> =
+        Simulator::with_size(iced::Settings::default(), app.size, app.view());
     let at = match w.find(label) {
         Ok(found) => found.visible_bounds().unwrap_or(found.bounds()),
         Err(e) => panic!("{label}: {e}"),
@@ -409,11 +421,18 @@ pub fn right_click(w: &mut Simulator<'_, Message>, label: &str) {
         iced::Event::Mouse(Event::ButtonPressed(Button::Right)),
         iced::Event::Mouse(Event::ButtonReleased(Button::Right)),
     ]);
+    let said: Vec<Message> = w.into_messages().collect();
+    for m in said.clone() {
+        let _ = app.update(m);
+    }
+    said
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::popup::Did;
+    use crate::view;
     use reims_ctl::desktop::{Ask, VmCommand};
 
     fn window(app: &App) -> Simulator<'_, Message> {
@@ -481,40 +500,248 @@ mod tests {
         assert!(network(&app));
     }
 
-    /// The right button on a VM in the list opens its menu, whose one entry makes a shortcut to it,
-    /// and closes the menu; a click elsewhere and Escape close it too, and do nothing else.
-    #[test]
-    fn a_vms_menu_makes_a_shortcut() {
-        const LABEL: &str = "Create shortcut";
-        let app = app(installed(false), Mode::Dark);
-        let mut w = window(&app);
-        assert!(w.find(LABEL).is_err());
-        right_click(&mut w, "tahoe");
-        assert!(w.find(LABEL).is_ok());
-        w.tap_key(iced::keyboard::key::Named::Escape);
-        assert!(w.find(LABEL).is_err());
-        right_click(&mut w, "tahoe");
-        w.click("Start").unwrap();
-        assert!(w.find(LABEL).is_err());
-        right_click(&mut w, "tahoe");
-        w.click(LABEL).unwrap();
-        assert!(w.find(LABEL).is_err());
-        let said: Vec<Message> = w.into_messages().collect();
-        assert!(
-            matches!(&said[..], [Message::Ask(Ask::Shortcut(vm))] if vm == "tahoe"),
-            "{said:?}"
-        );
+    /// The board of the sample VM in the state `look`, as the list has it.
+    fn state(look: Look) -> Board {
+        use VmCommand as C;
+        let up = matches!(look, Look::Running | Look::Paused);
+        let mut board = installed(up);
+        let card = &mut board.vms[0];
+        card.look = look;
+        match look {
+            Look::Paused => card.menu.insert(1, (C::Resume, "Resume".into())),
+            Look::Broken => card.menu = vec![(C::Delete, "Take off the list…".into())],
+            _ => {}
+        }
+        board
     }
 
-    /// A VM that is not made yet, or whose folder is gone, has no menu.
+    /// What a menu's entries read, a grey one in brackets.
+    fn read(app: &App) -> Vec<String> {
+        let menu = app.menu.as_ref().expect("no menu is open");
+        let read = |e: &Option<crate::app::Entry>| match e {
+            Some(e) if e.does.is_some() => e.label.clone(),
+            Some(e) => format!("({})", e.label),
+            None => "-".into(),
+        };
+        menu.entries.iter().map(read).collect()
+    }
+
+    /// The menu of the sample VM on `board`, as [`read`].
+    fn menu_of(board: Board) -> Vec<String> {
+        let mut app = app(board, Mode::Dark);
+        right_click(&mut app, "tahoe");
+        read(&app)
+    }
+
+    /// The first entry starts a VM that is off or suspended and stops one that runs; what can't be
+    /// done now is grey, so no entry fails.
     #[test]
-    fn a_vm_that_can_not_start_has_no_shortcut() {
-        let mut board = installed(false);
-        board.vms[0].look = Look::Broken;
-        let app = app(board, Mode::Dark);
+    fn a_vms_menu_has_what_can_be_done_with_it() {
+        let off = ["Start VM", "Create shortcut", "-", "Settings", "Delete…"];
+        assert_eq!(menu_of(state(Look::Stopped)), off);
+        assert_eq!(menu_of(state(Look::Suspended)), off);
+        let runs = ["Stop VM", "Create shortcut", "-", "Settings", "(Delete…)"];
+        assert_eq!(menu_of(state(Look::Running)), runs);
+        assert_eq!(menu_of(state(Look::Paused))[0], "Resume");
+        // One that can't go on is stopped.
+        let mut failed = state(Look::Paused);
+        failed.vms[0].menu.retain(|(c, _)| *c != VmCommand::Resume);
+        assert_eq!(menu_of(failed)[0], "Stop VM");
+        let gone = [
+            "(Start VM)",
+            "(Create shortcut)",
+            "-",
+            "(Settings)",
+            "Take off the list…",
+        ];
+        assert_eq!(menu_of(state(Look::Broken)), gone);
+
+        let mut busy = state(Look::Busy);
+        assert_eq!(menu_of(busy.clone())[0], "(Start VM)");
+        assert_eq!(menu_of(busy.clone())[4], "(Delete…)");
+        busy.vms[0].starting = true;
+        assert_eq!(menu_of(busy.clone())[0], "(Stop VM)");
+        (busy.vms[0].starting, busy.vms[0].running) = (false, true);
+        assert_eq!(menu_of(busy)[0], "(Stop VM)");
+    }
+
+    #[test]
+    fn a_vm_that_is_not_made_yet_has_no_menu() {
+        let mut board = state(Look::Busy);
+        board.vms[0].making = true;
+        let mut app = app(board, Mode::Dark);
+        right_click(&mut app, "tahoe");
+        assert!(app.menu.is_none());
+    }
+
+    /// The right button selects the VM it opens the menu of, and opens it at the pointer.
+    #[test]
+    fn a_right_click_selects_the_vm() {
+        let mut board = state(Look::Stopped);
+        let mut other = board.vms[0].clone();
+        other.name = "ventura".into();
+        board.vms.push(other);
+        let mut app = app(board, Mode::Dark);
+        app.page = Page::Host;
+        right_click(&mut app, "ventura");
+        assert_eq!(app.page, Page::Vm);
+        let menu = app.menu.clone().unwrap();
+        assert_eq!(menu.vm, "ventura");
+        // And on another one it goes there.
+        let said = right_click(&mut app, "tahoe");
+        assert!(
+            matches!(
+                &said[..],
+                [
+                    Message::Popup(Did::Pointed(_)),
+                    Message::Popup(Did::Closed),
+                    Message::Menu(vm)
+                ] if vm == "tahoe"
+            ),
+            "{said:?}"
+        );
+        let moved = app.menu.unwrap();
+        assert_eq!(moved.vm, "tahoe");
+        assert!(moved.at.y < menu.at.y && moved.id != menu.id);
+    }
+
+    /// The menu of a VM that is off, open; what `events` of the person say then, from the pointer
+    /// at the first entry.
+    fn at_the_menu(events: impl IntoIterator<Item = iced::Event>) -> (App, Vec<Message>) {
+        let mut app = app(state(Look::Stopped), Mode::Dark);
+        right_click(&mut app, "tahoe");
         let mut w = window(&app);
-        right_click(&mut w, "tahoe");
-        assert!(w.find("Create shortcut").is_err());
+        let first = w.find("Start VM").unwrap().bounds();
+        w.point_at(first.center());
+        w.simulate(events);
+        let said: Vec<Message> = w.into_messages().collect();
+        for m in said.clone() {
+            let _ = app.update(m);
+        }
+        (app, said)
+    }
+
+    fn picks(said: &[Message], i: usize) -> bool {
+        matches!(said, [Message::Popup(Did::Picked(n))] if *n == i)
+    }
+
+    /// A pick does its thing once, however often the person clicks or presses Enter.
+    #[test]
+    fn a_menus_entry_is_picked_once() {
+        use iced::keyboard::key::Named;
+        use iced_test::simulator::{click, tap_key};
+        let twice = click().chain(click()).chain(tap_key(Named::Enter, None));
+        let (app, said) = at_the_menu(twice);
+        assert!(picks(&said, 0), "{said:?}");
+        assert!(app.menu.is_none());
+        let does = view::entries(&app.board.as_ref().unwrap().vms[0]);
+        let ask = |i: usize| does[i].clone().unwrap().does.unwrap().ask("tahoe".into());
+        assert!(matches!(ask(0), Ask::Vm(vm, VmCommand::Start) if vm == "tahoe"));
+        assert!(matches!(ask(1), Ask::Shortcut(vm) if vm == "tahoe"));
+        assert!(matches!(ask(3), Ask::Vm(_, VmCommand::Edit)));
+        assert!(matches!(ask(4), Ask::Vm(_, VmCommand::Delete)));
+    }
+
+    #[test]
+    fn a_menu_takes_the_keyboard() {
+        use iced::keyboard::key::Named;
+        use iced_test::simulator::press_key;
+        let keys = |k: &[Named]| at_the_menu(k.iter().map(|k| press_key(*k, None))).1;
+        assert!(picks(&keys(&[Named::ArrowDown, Named::Enter]), 0));
+        assert!(picks(
+            &keys(&[Named::ArrowDown, Named::ArrowDown, Named::Enter]),
+            1
+        ));
+        // Over the line between.
+        assert!(picks(&keys(&[Named::End, Named::ArrowUp, Named::Enter]), 3));
+        assert!(picks(&keys(&[Named::ArrowUp, Named::Enter]), 4));
+        assert!(keys(&[Named::Enter]).is_empty());
+        let said = keys(&[Named::ArrowDown, Named::Escape, Named::Enter]);
+        assert!(
+            matches!(said[..], [Message::Popup(Did::Closed)]),
+            "{said:?}"
+        );
+        // Tab does not go on in the page under it.
+        let (mut app, _) = at_the_menu([]);
+        assert_eq!(app.update(Message::Key(crate::app::Key::Next)).units(), 0);
+        assert!(app.menu.is_some());
+    }
+
+    /// It closes at a click elsewhere, which does nothing else, as the page scrolls, and as the
+    /// window loses the focus or changes its size.
+    #[test]
+    fn a_menu_closes() {
+        use iced::mouse;
+        use iced_test::simulator::click;
+        let closes = |said: &[Message]| matches!(said, [Message::Popup(Did::Closed)]);
+        let wheel = iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        });
+        for event in [
+            wheel,
+            iced::Event::Window(iced::window::Event::Unfocused),
+            iced::Event::Window(iced::window::Event::Resized(Size::new(900.0, 600.0))),
+        ] {
+            let (app, said) = at_the_menu([event]);
+            assert!(closes(&said) && app.menu.is_none(), "{said:?}");
+        }
+        let (app, _) = at_the_menu([]);
+        let mut w = window(&app);
+        // The page's own button.
+        let start = w.find("Start").unwrap().bounds();
+        w.point_at(start.center());
+        w.simulate(click());
+        let said: Vec<Message> = w.into_messages().collect();
+        assert!(closes(&said), "{said:?}");
+        // A press on it that is let go elsewhere, and one on a grey entry, pick nothing.
+        let mut running = opened(state(Look::Running));
+        let mut w = window(&running);
+        w.click("Delete…").unwrap();
+        assert_eq!(w.into_messages().count(), 0);
+        // Where the VM ended meanwhile, the entry is another one: no click meant it.
+        running.told(state(Look::Running));
+        assert!(running.menu.is_some());
+        running.told(state(Look::Stopped));
+        assert!(running.menu.is_none());
+        let mut asked = opened(state(Look::Stopped));
+        asked.told(with(
+            state(Look::Stopped),
+            Dialog::Question {
+                title: "Close?".into(),
+                body: String::new(),
+                answers: Vec::new(),
+            },
+        ));
+        assert!(asked.menu.is_none());
+    }
+
+    fn opened(board: Board) -> App {
+        let mut app = app(board, Mode::Dark);
+        right_click(&mut app, "tahoe");
+        app
+    }
+
+    /// The right button held from the row to an entry picks that as it is let go; let go where it
+    /// went down, it leaves the menu open.
+    #[test]
+    fn a_menu_can_be_dragged_through() {
+        use iced::mouse::{Button, Event};
+        let press = iced::Event::Mouse(Event::ButtonPressed(Button::Right));
+        let lift = iced::Event::Mouse(Event::ButtonReleased(Button::Right));
+        let (app, said) = at_the_menu([lift.clone()]);
+        assert!(said.is_empty() && app.menu.is_some(), "{said:?}");
+        let (_, said) = at_the_menu([press, lift]);
+        assert!(picks(&said, 0), "{said:?}");
+    }
+
+    /// What was filled in is asked for before a menu of another VM takes its page away.
+    #[test]
+    fn a_menu_loses_no_changes() {
+        let mut app = app(samples::settings(), Mode::Dark);
+        let _ = app.update(Message::Text("cpus", "3".into()));
+        right_click(&mut app, "tahoe");
+        assert!(app.menu.is_none() && app.leaving.is_some());
+        assert_eq!(app.filling.as_ref().unwrap().form.text("cpus"), "3");
     }
 
     /// What is filled in stays as the board comes again, and another form replaces it.

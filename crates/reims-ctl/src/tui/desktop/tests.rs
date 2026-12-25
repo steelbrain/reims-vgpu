@@ -378,6 +378,35 @@ fn a_vm_shutting_down_says_how_long_there_is_to_save() {
     assert!(desk.stopping.is_empty());
 }
 
+/// A VM's start under way is told from other work of it, until it ends.
+#[test]
+fn a_vm_that_starts_says_so() {
+    let env = Env::new("desktop-starting");
+    let dir = env.root.join("vms/tahoe");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut vm = super::super::tests::vm_row("tahoe").vm.unwrap();
+    vm.dir = dir.clone();
+    vm.save().unwrap();
+    let mut reg = Registry::default();
+    reg.add("tahoe", &dir).unwrap();
+    reg.save().unwrap();
+    let (mut desk, _rx) = session(linux());
+    let start = || Event::Ask(Ask::Vm("tahoe".into(), VmCommand::Start));
+    let card = |desk: &Desk| {
+        let card = &desk.board().vms[0];
+        (card.look, card.starting)
+    };
+    (desk.app.activity).insert("tahoe".into(), "taking a snapshot".into());
+    told(&mut desk, start());
+    assert_eq!(card(&desk), (Look::Busy, false), "it has other work");
+    desk.app.activity.clear();
+    told(&mut desk, start());
+    assert_eq!(card(&desk), (Look::Busy, true));
+    let ended = Msg::Done("tahoe".into(), 1, Err("no disk".into()));
+    told(&mut desk, Event::Msg(ended));
+    assert_eq!(card(&desk), (Look::Stopped, false));
+}
+
 /// A device goes by what it is, not by its place in a list that is read again meanwhile.
 #[cfg(not(windows))]
 #[test]

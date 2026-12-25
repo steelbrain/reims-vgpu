@@ -185,7 +185,7 @@ fn gigabytes(s: &str) -> String {
     }
 }
 
-fn has(card: &Card, c: VmCommand) -> bool {
+pub fn has(card: &Card, c: VmCommand) -> bool {
     card.menu.iter().any(|(m, _)| *m == c)
 }
 

@@ -531,6 +531,8 @@ struct App {
     /// What the last start of each VM said.
     began: BTreeMap<String, Began>,
     activity: BTreeMap<String, String>,
+    /// The VMs whose work under way is their start.
+    starting: BTreeSet<String>,
     /// The VMs whose QMP socket a thread is asking whether QEMU paused them (probe_paused).
     probing: BTreeSet<String>,
     tx: Sender<Msg>,
@@ -607,6 +609,7 @@ impl App {
             brief: None,
             began: BTreeMap::new(),
             activity: BTreeMap::new(),
+            starting: BTreeSet::new(),
             probing: BTreeSet::new(),
             tx,
             rx,
@@ -1323,6 +1326,7 @@ impl App {
             }
             Msg::Done(vm, id, r) => {
                 self.activity.remove(&vm);
+                self.starting.remove(&vm);
                 // The form that started the work: open, or closed while it ran.
                 let form = match self.overlay.take() {
                     Some(Overlay::Form(kind, f)) if matches!(f.busy, Some((w, _)) if w == id) => {
@@ -1897,6 +1901,7 @@ impl App {
                     return;
                 };
                 self.activity.remove(&name);
+                self.starting.remove(&name);
                 self.spawn(&name, "powering off", move |p| {
                     runtime::stop(&vm, true, None, |s| p(s))?;
                     let s = format!("{}: powered off", vm.name());
@@ -1927,7 +1932,8 @@ impl App {
         // What runtime::warnings finds shows in the VM's details, not here.
         let host = self.host;
         let tx = self.tx.clone();
-        self.spawn(&vm.config.name.clone(), "starting", move |p| {
+        let name = vm.config.name.clone();
+        let work = self.spawn(&name, "starting", move |p| {
             // What the start did to its settings first, and why, follows the start's line.
             let mut said = Vec::new();
             let held = runtime::hold_to_start(&vm, p)?;
@@ -1982,6 +1988,9 @@ impl App {
                 ..Said::stating(s, vm.name(), Some(started.pid))
             })
         });
+        if work.is_some() {
+            self.starting.insert(name);
+        }
     }
 
     /// Says that the VM named `name` is not running.

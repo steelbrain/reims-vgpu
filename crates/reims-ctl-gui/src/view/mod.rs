@@ -8,13 +8,16 @@ mod lists;
 mod settings;
 pub mod vm;
 
-use crate::app::{App, Message, Page};
+use crate::app::{App, Does, Entry, Message, Page};
 use crate::icon::{self, Icon};
+use crate::popup;
 use crate::theme::{self, MONO, STRONG, Tones, tones};
-use crate::widget::{Look as Button, inert, press, with_menu};
+use crate::widget::{Look as Button, inert, press};
 use iced::widget::{column, container, row, scrollable, space, stack, text};
 use iced::{Center, Color, Element, Fill, Length, Shrink, Theme, border};
-use reims_ctl::desktop::{Answer, Ask, Board, Card, Dialog, Look, Purpose, TextOf, Tone, sentence};
+use reims_ctl::desktop::{
+    Answer, Ask, Board, Card, Dialog, Look, Purpose, TextOf, Tone, VmCommand, sentence,
+};
 
 type E<'a> = Element<'a, Message>;
 
@@ -52,7 +55,7 @@ pub fn window(app: &App) -> E<'_> {
             container(over).center(Fill).padding(24).style(theme::veil)
         ]
         .into(),
-        None => stack![page, space()].into(),
+        None => stack![page, context_menu(app)].into(),
     }
 }
 
@@ -147,9 +150,10 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
             .on(Message::Select(v.name.clone()))
             .padding([8, 12])
             .width(Fill);
-        match shortcut(v) {
-            Some(make) => with_menu(line, menu(make)).into(),
-            None => line.into(),
+        match v.making {
+            // It is no VM yet: there is nothing to do with it but look at its work.
+            true => line.into(),
+            false => line.on_right(Message::Menu(v.name.clone())).into(),
         }
     });
     let mut list = column![].spacing(2);
@@ -186,10 +190,57 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
         .into()
 }
 
-/// The menu of a VM in the sidebar.
-fn menu<'a>(make: Message) -> E<'a> {
-    let item = press(Button::Quiet, text(SHORTCUT).size(14)).on(make);
-    container(item).padding(5).style(theme::popup).into()
+/// The menu of a VM in the sidebar, as it is open or not.
+fn context_menu(app: &App) -> E<'_> {
+    let Some(menu) = &app.menu else {
+        return popup::closed(Message::Popup).into();
+    };
+    // What goes with the VM itself is apart from what is done with it as it is.
+    let rows = menu.entries.iter().map(|e| match e {
+        Some(e) => popup::Row::Entry {
+            label: &e.label,
+            on: e.does.is_some(),
+        },
+        None => popup::Row::Line,
+    });
+    popup::open(menu.id, menu.at, rows, Message::Popup).into()
+}
+
+/// What the menu of the VM `card` has, None for a line between: always the same rows, the grey ones
+/// of which can't be done now.
+pub fn entries(card: &Card) -> Vec<Option<Entry>> {
+    let idle = card.look != Look::Busy;
+    let entry = |label: &str, does: Option<Does>| {
+        let label = label.to_string();
+        Some(Entry { label, does })
+    };
+    // reims-ctl does one thing with a VM at a time.
+    let now = |c| {
+        vm::has(card, c)
+            .then_some(Does::Command(c))
+            .filter(|_| idle)
+    };
+    let first = if now(VmCommand::Resume).is_some() {
+        entry("Resume", now(VmCommand::Resume))
+    } else if card.running || card.starting {
+        entry("Stop VM", now(VmCommand::Stop))
+    } else {
+        entry("Start VM", now(VmCommand::Start))
+    };
+    let delete = card.menu.iter().find(|(c, _)| *c == VmCommand::Delete);
+    vec![
+        first,
+        entry(SHORTCUT, shortcut(card).map(|_| Does::Shortcut)),
+        None,
+        entry(
+            "Settings",
+            vm::has(card, VmCommand::Edit).then_some(Does::Command(VmCommand::Edit)),
+        ),
+        entry(
+            delete.map_or("Delete…", |(_, label)| label),
+            now(VmCommand::Delete),
+        ),
+    ]
 }
 
 /// What makes a shortcut to a VM, by the VM's menu and among what can be done with it.

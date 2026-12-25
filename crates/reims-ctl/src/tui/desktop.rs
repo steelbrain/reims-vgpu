@@ -237,6 +237,8 @@ pub struct Card {
     /// unsaved: how many seconds from the start of that it is shut down without asking.
     pub save_within: Option<u64>,
     pub running: bool,
+    /// The work under way is its start.
+    pub starting: bool,
     /// Its start gives back its disk's space first, and [`Ask::StartNow`] ends that.
     pub start_now: bool,
     /// It was started here, and is up in its own window.
@@ -1409,6 +1411,7 @@ impl Desk {
             making: false,
             save_within: self.save_within(&r.name),
             running: r.pid.is_some(),
+            starting: step.is_some() && app.starting.contains(&r.name),
             start_now: step.is_some_and(|s| s.contains(crate::compact::NOW)),
             shown: self.began(r).is_some_and(|b| b.shown),
             cpus: config.map_or(0, |c| c.cpus),

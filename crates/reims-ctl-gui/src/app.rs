@@ -2,12 +2,12 @@
 //! desktop session as a [`Board`]; the window keeps what is the person's alone: the form as they
 //! fill it in, the page they are on, and what they opened to see more of.
 
-use crate::{theme, view};
+use crate::{popup, theme, view};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::futures::{SinkExt, StreamExt};
 use iced::theme::Mode;
 use iced::widget::{image, operation, text_editor};
-use iced::{Element, Event, Size, Subscription, Task, Theme, event, keyboard, window};
+use iced::{Element, Event, Point, Size, Subscription, Task, Theme, event, keyboard, window};
 use reims_ctl::desktop::{
     self, Ask, Board, Dialog, Field, Form, Look, Purpose, Session, Sight, TextOf, Tone, Value,
     VmCommand,
@@ -56,6 +56,32 @@ pub struct Filling {
     pub step: Step,
 }
 
+/// The open menu of a VM in the list.
+#[derive(Clone, Debug)]
+pub struct Menu {
+    /// Another at each opening.
+    pub id: u64,
+    pub vm: String,
+    /// The pointer in the window as it opened.
+    pub at: Point,
+    /// None is a line between two groups.
+    pub entries: Vec<Option<Entry>>,
+}
+
+/// An entry of a [`Menu`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub label: String,
+    /// What picking it does; one that does nothing now is grey.
+    pub does: Option<Does>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    Command(VmCommand),
+    Shortcut,
+}
+
 /// The VM's screen as last taken.
 #[derive(Clone, Debug)]
 pub struct Picture {
@@ -72,6 +98,9 @@ pub enum Message {
     Ask(Ask),
     Page(Page),
     Select(String),
+    /// Selects the VM of that name, and opens its menu at the pointer.
+    Menu(String),
+    Popup(popup::Did),
     /// The text of the form's field.
     Text(&'static str, String),
     Choose(&'static str, String),
@@ -113,6 +142,7 @@ impl Message {
         matches!(
             self,
             Message::Select(_)
+                | Message::Menu(_)
                 | Message::Page(_)
                 | Message::CloseAsked
                 | Message::Key(Key::Escape)
@@ -169,6 +199,11 @@ pub struct App {
     pub advanced: bool,
     /// What the person did that would lose what they filled in, while they are asked whether to.
     pub leaving: Option<Box<Message>>,
+    pub menu: Option<Menu>,
+    /// How many menus were opened.
+    menus: u64,
+    /// Where the right button was last pressed.
+    pointed: Point,
     pub size: Size,
     window: Option<window::Id>,
     /// The start by a shortcut that this program is for, until its window stays.
@@ -276,7 +311,12 @@ impl App {
             return shown;
         }
         if self.leaving.is_none() && self.unsaved() && message.leaves() {
-            self.leaving = Some(Box::new(message));
+            self.menu = None;
+            self.leaving = Some(Box::new(match message {
+                // Its menu would open long after the pointer was there.
+                Message::Menu(vm) => Message::Select(vm),
+                other => other,
+            }));
             return shown;
         }
         match message {
@@ -320,12 +360,28 @@ impl App {
                     self.ask(Ask::Close);
                 }
             }
-            Message::Select(name) => {
-                self.page = Page::Vm;
-                if self.board.as_ref().is_some_and(|b| b.dialog.is_some()) {
-                    self.ask(Ask::Close);
+            Message::Select(name) => self.select(name),
+            Message::Menu(vm) => {
+                self.menu = self.entries(&vm).map(|entries| Menu {
+                    id: self.menus,
+                    vm: vm.clone(),
+                    at: self.pointed,
+                    entries,
+                });
+                self.menus += 1;
+                self.select(vm);
+            }
+            Message::Popup(popup::Did::Pointed(at)) => self.pointed = at,
+            Message::Popup(popup::Did::Closed) => self.menu = None,
+            Message::Popup(popup::Did::Picked(i)) => {
+                // Once: the menu is gone then.
+                if let Some(menu) = self.menu.take()
+                    && let Some(Some(Entry {
+                        does: Some(does), ..
+                    })) = menu.entries.get(i)
+                {
+                    self.ask(does.ask(menu.vm));
                 }
-                self.ask(Ask::Select(name));
             }
             Message::Text(key, text) => {
                 if let Some(f) = &mut self.filling {
@@ -418,6 +474,22 @@ impl App {
         Task::none()
     }
 
+    /// Shows the page of the VM of that name.
+    fn select(&mut self, name: String) {
+        self.page = Page::Vm;
+        if self.board.as_ref().is_some_and(|b| b.dialog.is_some()) {
+            self.ask(Ask::Close);
+        }
+        self.ask(Ask::Select(name));
+    }
+
+    /// What the menu of the VM of that name has now.
+    fn entries(&self, vm: &str) -> Option<Vec<Option<Entry>>> {
+        let mut vms = self.board.iter().flat_map(|b| &b.vms);
+        let card = vms.find(|v| v.name == vm && !v.making)?;
+        Some(view::entries(card))
+    }
+
     /// Goes on with the start by a shortcut, as the board now says it goes.
     fn launched(&mut self) -> Task<Message> {
         let (Some(launch), Some(board)) = (&mut self.launch, &self.board) else {
@@ -488,6 +560,10 @@ impl App {
                 Key::Previous => return operation::focus_previous(),
                 Key::New => {}
             }
+            return Task::none();
+        }
+        if self.menu.is_some() {
+            // It has the keyboard.
             return Task::none();
         }
         match k {
@@ -593,7 +669,34 @@ impl App {
         {
             self.picture = None;
         }
+        let asks = matches!(
+            board.dialog,
+            Some(
+                Dialog::Question { .. }
+                    | Dialog::Text {
+                        kind: TextOf::Note,
+                        ..
+                    }
+            )
+        );
         self.board = Some(board);
+        // A menu goes where another entry would come under the pointer, as "Start VM" where the VM
+        // just stopped, and where a question opens.
+        if let Some(menu) = &self.menu
+            && (asks || self.entries(&menu.vm).as_ref() != Some(&menu.entries))
+        {
+            self.menu = None;
+        }
+    }
+}
+
+impl Does {
+    /// What it asks the session for, of the VM of that name.
+    pub fn ask(self, vm: String) -> Ask {
+        match self {
+            Does::Command(c) => Ask::Vm(vm, c),
+            Does::Shortcut => Ask::Shortcut(vm),
+        }
     }
 }
 

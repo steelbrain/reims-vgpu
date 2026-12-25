@@ -81,10 +81,11 @@ borderless windows, GPU, audio and logs, change its installer, print the exact Q
 and zip its logs with the host's details into Downloads for a bug report. A VM asking for more vCPUs
 than the host has threads gets one for each thread.
 
-To start a VM without opening reims-ctl first, right-click it in the window's list and choose
-**Create shortcut**: a shortcut with the VM's name appears on your desktop, and opening it starts
-the VM. reims-ctl's window opens then only if the VM can't start, already runs, or takes a while. On
-a desktop that shows no icons, as GNOME's own, it is in your Desktop folder.
+Right-click a VM in the window's list to start or stop it, open its settings or delete it. **Create
+shortcut** there puts a shortcut with the VM's name on your desktop, which starts the VM without
+opening reims-ctl first. reims-ctl's window opens then only if the VM can't start, already runs, or
+takes a while. On a desktop that shows no icons, as GNOME's own, the shortcut is in your Desktop
+folder.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run

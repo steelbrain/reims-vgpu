@@ -32,6 +32,8 @@ pub struct Tones {
     pub raised: Color,
     /// Under the pointer.
     pub hover: Color,
+    /// Under the pointer on what is [`Tones::raised`].
+    pub lit: Color,
     pub line: Color,
     pub text: Color,
     pub quiet: Color,
@@ -43,6 +45,8 @@ pub struct Tones {
     pub good: Color,
     pub warn: Color,
     pub bad: Color,
+    /// How dark the shadow under a menu is, of 1.
+    pub shadow: f32,
 }
 
 static DARK: Tones = Tones {
@@ -50,6 +54,7 @@ static DARK: Tones = Tones {
     side: color!(0x0f1122),
     raised: color!(0x1d213c),
     hover: color!(0x282d4e),
+    lit: color!(0x343b63),
     line: color!(0x30365a),
     text: color!(0xeceaf6),
     quiet: color!(0xa5a8c6),
@@ -60,6 +65,7 @@ static DARK: Tones = Tones {
     good: color!(0x5fd39a),
     warn: color!(0xf2c14e),
     bad: color!(0xff8088),
+    shadow: 0.5,
 };
 
 static LIGHT: Tones = Tones {
@@ -67,6 +73,7 @@ static LIGHT: Tones = Tones {
     side: color!(0xefedf6),
     raised: color!(0xffffff),
     hover: color!(0xe5e2f0),
+    lit: color!(0xe5e2f0),
     line: color!(0xd5d2e3),
     text: color!(0x12152b),
     quiet: color!(0x5a5d7a),
@@ -77,6 +84,7 @@ static LIGHT: Tones = Tones {
     good: color!(0x137a4b),
     warn: color!(0x8a5a00),
     bad: color!(0xb3261e),
+    shadow: 0.2,
 };
 
 /// The icon's navy, on which a VM's screen lies in both themes.
@@ -211,16 +219,6 @@ pub fn menu(theme: &Theme) -> iced::overlay::menu::Style {
         selected_text_color: t.text,
         selected_background: t.hover.into(),
         shadow: Shadow::default(),
-    }
-}
-
-/// A menu at the pointer: the look of an open list of choices ([`menu`]).
-pub fn popup(theme: &Theme) -> container::Style {
-    let list = menu(theme);
-    container::Style {
-        background: Some(list.background),
-        border: list.border,
-        ..container::Style::default()
     }
 }
 
