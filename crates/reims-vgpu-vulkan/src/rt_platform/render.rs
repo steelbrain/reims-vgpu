@@ -130,7 +130,9 @@
 //!   its last vertex. `setTriangleFillMode:` 2: a triangle is drawn as its vertices' points, of one
 //!   pixel. `setPrimitiveRestartEnabled:index:`: the encoder's indexed line and triangle strips
 //!   restart at that index alone, at none, or at the all-ones index as Metal's do
-//!   ([`primitive_restart`]); lists don't, and an indirect command buffer's strips restart at the
+//!   ([`primitive_restart`]). Lists do where the command says so, as a pass in OpenGL's mode has it,
+//!   on a device whose lists can (`Device::supports_primitive_restart_in_lists`); on another the
+//!   strips alone restart, and the index is a vertex in a list. An indirect command buffer's strips restart at the
 //!   all-ones index under each. The guest's renderer is given those settings only where rt draws all
 //!   three on the host's device (`Flags`' `supports_gl_raster_modes`), once a process. So a process
 //!   goes on sending them on a device that lacks one only where its VM was resumed there: rt then
@@ -668,9 +670,17 @@ impl RtRenderEncoder {
             RenderCmd::SetTessellationFactorScale { scale } => {
                 e.set_tessellation_factor_scale(scale);
             }
-            RenderCmd::SetPrimitiveRestartEnabled { enabled, index } => {
-                e.set_primitive_restart(primitive_restart(enabled, index))?;
-            }
+            RenderCmd::SetPrimitiveRestartEnabled {
+                enabled,
+                index,
+                lists,
+            } => match e.set_primitive_restart(primitive_restart(enabled, index, lists)) {
+                // A device whose lists can't restart: its strips do.
+                Err(rt::Error::Unsupported(rt::Gap::Draw {
+                    kind: rt::DrawKind::PrimitiveRestartInLists,
+                })) => e.set_primitive_restart(primitive_restart(enabled, index, false))?,
+                set => set?,
+            },
             RenderCmd::SetVertexAmplificationCount { view_mappings } => {
                 unbuilt_unless(view_mappings.len() <= 1)?;
             }
@@ -969,12 +979,15 @@ fn set(pipeline: &Option<RtObj<RtRenderPipeline>>) -> Result<(), Stop> {
     }
 }
 
-/// rt's restart of indexed strips for the device's op of `setPrimitiveRestartEnabled:index:`
+/// rt's restart of indexed draws for the device's op of `setPrimitiveRestartEnabled:index:`
 /// ([`RenderCmd::SetPrimitiveRestartEnabled`]).
-fn primitive_restart(enabled: bool, index: u64) -> rt::PrimitiveRestart {
+fn primitive_restart(enabled: bool, index: u64, lists: bool) -> rt::PrimitiveRestart {
+    // rt takes the index type's all-ones index where it is less, as an index past 32 bits is.
+    let at = u32::try_from(index).unwrap_or(u32::MAX);
     match (enabled, index) {
-        // rt takes the index type's all-ones index where it is less, as an index past 32 bits is.
-        (true, _) => rt::PrimitiveRestart::Index(u32::try_from(index).unwrap_or(u32::MAX)),
+        (true, _) if lists && at == u32::MAX => rt::PrimitiveRestart::AllOnesInLists,
+        (true, _) if lists => rt::PrimitiveRestart::IndexInLists(at),
+        (true, _) => rt::PrimitiveRestart::Index(at),
         (false, 0) => rt::PrimitiveRestart::Never,
         (false, _) => rt::PrimitiveRestart::AllOnes,
     }
@@ -3715,10 +3728,12 @@ mod tests {
             RenderCmd::SetPrimitiveRestartEnabled {
                 enabled: false,
                 index: 0,
+                lists: false,
             },
             RenderCmd::SetPrimitiveRestartEnabled {
                 enabled: true,
                 index: 0xffff_ffff,
+                lists: false,
             },
             // Two views amplified: not built.
             RenderCmd::SetVertexAmplificationCount {
@@ -3772,16 +3787,21 @@ mod tests {
     }
 
     /// The restart op as rt takes it: an index alone where it is enabled, one past 32 bits as the
-    /// all-ones index; not enabled, none for index 0 and the all-ones index, Metal's, for the index
+    /// all-ones index, and of lists too where the command says so; not enabled, none for index 0 and the all-ones index, Metal's, for the index
     /// every guest set sends.
     #[test]
     fn a_restart_op_is_an_index_none_or_metal_s() {
-        use rt::PrimitiveRestart::{AllOnes, Index, Never};
-        assert!(matches!(primitive_restart(true, 0), Index(0)));
-        assert!(matches!(primitive_restart(true, 3), Index(3)));
-        assert!(matches!(primitive_restart(true, u64::MAX), Index(u32::MAX)));
-        assert!(matches!(primitive_restart(false, 0), Never));
-        assert!(matches!(primitive_restart(false, 0xffff_ffff), AllOnes));
+        use rt::PrimitiveRestart::{AllOnes, AllOnesInLists, Index, IndexInLists, Never};
+        assert!(matches!(primitive_restart(true, 0, false), Index(0)));
+        assert!(matches!(primitive_restart(true, 3, false), Index(3)));
+        let past = primitive_restart(true, u64::MAX, false);
+        assert!(matches!(past, Index(u32::MAX)));
+        assert!(matches!(primitive_restart(true, 3, true), IndexInLists(3)));
+        let past = primitive_restart(true, u64::from(u32::MAX), true);
+        assert!(matches!(past, AllOnesInLists));
+        assert!(matches!(primitive_restart(false, 0, false), Never));
+        let all_ones = primitive_restart(false, 0xffff_ffff, false);
+        assert!(matches!(all_ones, AllOnes));
     }
 
     /// What an encoder takes none of is refused, each by its own rule: a value no Metal
@@ -3830,8 +3850,11 @@ mod tests {
             texture: None,
             index,
         };
-        let restart =
-            |enabled, index| RenderCmd::<RtPlatform>::SetPrimitiveRestartEnabled { enabled, index };
+        let restart = |enabled, index| RenderCmd::<RtPlatform>::SetPrimitiveRestartEnabled {
+            enabled,
+            index,
+            lists: false,
+        };
         let refused = [
             (
                 RenderCmd::SetFrontFacingWinding {
@@ -3898,6 +3921,12 @@ mod tests {
             restart(true, 0xffff_ffff),
             restart(false, 0),
             restart(false, 0xffff_ffff),
+            // Of lists too, as a pass in OpenGL's mode starts, on a device whose lists can't as well.
+            RenderCmd::SetPrimitiveRestartEnabled {
+                enabled: true,
+                index: 0xffff_ffff,
+                lists: true,
+            },
             RenderCmd::SetProvokingVertexMode { mode: 0 },
             RenderCmd::SetTriangleFillMode { fill_mode: 2 },
         ];

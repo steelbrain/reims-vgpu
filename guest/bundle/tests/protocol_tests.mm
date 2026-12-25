@@ -3026,17 +3026,6 @@ void test_framework_members()
 }
 @end
 
-// A device whose host draws OpenGL's modes (kRgfxFlagSupportsGLRasterModes).
-@interface RgfxGLModesDevice : NSObject
-- (BOOL)rgfxDrawsGLRasterModes;
-@end
-@implementation RgfxGLModesDevice
-- (BOOL)rgfxDrawsGLRasterModes
-{
-	return YES;
-}
-@end
-
 // A device that answers an Apple family (Apple7, as every Apple-silicon Mac's GPU), so the
 // objects made of it take an Apple GPU's rules (rgfxAppleGPU).
 @interface RgfxAppleRulesTestDevice : NSObject
@@ -3077,13 +3066,12 @@ bool positionIs(const RgfxRenderPassSamplePositions &p, uint32_t i, float x, flo
 	return gx == x && gy == y;
 }
 
-// On a device whose host draws OpenGL's modes a restart that is not enabled stays Metal's for a
-// caller that is not the system's OpenGL renderer, this program: the all-ones index, posted once
-// where an enabled one came before it, as on any other device (checkGLRestart of inherited_tests.mm
-// asks for the renderer).
-void test_restart_beside_gl()
+// A pass in OpenGL's mode, as the system's OpenGL renderer makes them, says so in its flags, and a
+// restart that is not enabled is off there: index 0, whatever index it has, posted once while it
+// stays. A pass that is not says nothing (what a restart is there, the encoder's test above has).
+void test_restart_in_opengl_pass()
 {
-	QueueFixture fx((id<MTLDevice>)[RgfxGLModesDevice new]);
+	QueueFixture fx;
 	// Drained while fx lives: what the test lets go (a command buffer, the queue it holds)
 	// posts its destroy through fx.
 	@autoreleasepool {
@@ -3093,28 +3081,35 @@ void test_restart_beside_gl()
 	                                                      height:64
 	                                                   mipmapped:NO],
 	    0x42);
-	id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
-	id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:onePass(target)];
-	const struct {
-		BOOL enabled;
-		NSUInteger index;
-	} calls[] = {{NO, 0}, {NO, 5}, {YES, 0}, {YES, 0}, {YES, 0xffff}, {NO, 0xffff}};
-	for (const auto &call : calls)
-		((void (*)(id, SEL, BOOL, NSUInteger))objc_msgSend)(
-		    renc, @selector(setPrimitiveRestartEnabled:index:), call.enabled, call.index);
-	[renc endEncoding];
-	[cb commit];
-	uint64_t seqno = 0;
-	const std::vector<Op> ops = fx.nextOps(&seqno);
-	fx.complete(cb, seqno);
-	const uint64_t restarts[][2] = {{0, 1}, {0xffff, 1}, {0xffffffffu, 0}};
-	for (size_t n = 0; n < 3; n++) {
-		const Op *r = findOp(ops, RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED, n);
-		CHECK(r != nullptr);
-		const RgfxOpSetPrimitiveRestartEnabled b = r->as<RgfxOpSetPrimitiveRestartEnabled>();
-		CHECK(b.index == restarts[n][0] && b.enabled == restarts[n][1]);
+	for (const BOOL openGL : {NO, YES}) {
+		MTLRenderPassDescriptor *pass = onePass(target);
+		((void (*)(id, SEL, BOOL))objc_msgSend)(pass, NSSelectorFromString(@"setOpenGLModeEnabled:"), openGL);
+		id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
+		id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:pass];
+		const struct {
+			BOOL enabled;
+			NSUInteger index;
+		} calls[] = {{NO, 5}, {NO, 0}, {YES, 3}, {YES, 3}, {NO, 0xffff}};
+		for (const auto &call : calls)
+			((void (*)(id, SEL, BOOL, NSUInteger))objc_msgSend)(
+			    renc, @selector(setPrimitiveRestartEnabled:index:), call.enabled, call.index);
+		[renc endEncoding];
+		[cb commit];
+		uint64_t seqno = 0;
+		const std::vector<Op> ops = fx.nextOps(&seqno);
+		fx.complete(cb, seqno);
+		const Op *begin = findOp(ops, RGFX_OP_ENCODER_BEGIN_RENDER);
+		CHECK(begin != nullptr);
+		CHECK(((begin->as<RgfxRenderPassDesc>().flags & RGFX_PASS_FLAG_OPENGL_MODE) != 0) == openGL);
+		using Restarts = std::vector<std::pair<uint64_t, uint32_t>>;
+		const Restarts want = openGL ? Restarts{{0, 0}, {3, 1}, {0, 0}} : Restarts{{3, 1}, {0xffffffffu, 0}};
+		Restarts got;
+		while (const Op *r = findOp(ops, RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED, got.size())) {
+			const RgfxOpSetPrimitiveRestartEnabled b = r->as<RgfxOpSetPrimitiveRestartEnabled>();
+			got.push_back({b.index, b.enabled});
+		}
+		CHECK(got == want);
 	}
-	CHECK(findOp(ops, RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED, 3) == nullptr);
 	} // @autoreleasepool
 }
 
@@ -5287,7 +5282,7 @@ void rgfxProtocolTests(const char *self)
 	test_shared_superclasses_show_one_kind();
 	test_unrecognized_selectors_logged();
 	test_framework_members();
-	test_restart_beside_gl();
+	test_restart_in_opengl_pass();
 	test_sample_positions();
 	test_visibility_result_buffer();
 	test_rasterization_rate_map_pass();

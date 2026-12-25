@@ -259,11 +259,10 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             RenderCmd::SetLineWidth { line_width } => {
         self.render_act(sel, vec![Arg::F32(line_width)])
     }
-            RenderCmd::SetPrimitiveRestartEnabled { enabled, index } => {
-        self.render_act(
-            sel,
-            vec![Arg::Bool(enabled), Arg::U64(index)],
-        )
+            RenderCmd::SetPrimitiveRestartEnabled { enabled, index, lists } => {
+        let mut args = vec![Arg::Bool(enabled), Arg::U64(index)];
+        args.extend(lists.then_some(Arg::Bool(true)));
+        self.render_act(sel, args)
     }
             RenderCmd::SetProvokingVertexMode { mode } => {
         self.render_act(sel, vec![Arg::U64(mode)])

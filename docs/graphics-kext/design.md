@@ -7365,11 +7365,16 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   the Apple and AMD settings, from its own indices, and GL's restart state and
   index are then the encoder's (`setPrimitiveRestartEnabled:index:`, sent for
   each encoder under every settings; read from the renderer of macOS 26.7.2).
-  Metal's own calls restart strips alone, and GL's lists restart all the same:
-  the M3 Max passes gl_cases' restart-list (measured, macOS 27.0.1), and there
-  as in a guest the renderer sends the index and draws the list as it is
-  (traced, macOS 27.0.1 and 11.7.11 to 14.8.9). The Vulkan platform restarts
-  strips alone, so the case fails in a guest whose renderer has AMD's settings.
+  It draws a list with a restart index in it as it is too (traced, macOS 27.0.1
+  and 11.7.11 to 14.8.9). Metal restarts strips alone, but in a pass whose
+  descriptor has the private `openGLModeEnabled`, which the renderer sets on each
+  of its passes, a restart is OpenGL's. Measured on the M3 Max (macOS 27.0.1),
+  for lists of points, lines and triangles and for strips alike: enabled, they
+  restart at the index; not enabled, at none; with no call, at the all-ones
+  index. The bundle tells the host of such a pass (`RGFX_PASS_FLAG_OPENGL_MODE`),
+  and the Vulkan platform restarts its lists on a device that can
+  (`VK_EXT_primitive_topology_list_restart`); on another the index is a vertex
+  in a list.
 - Whether GL's `GL_POINT` polygon mode goes to the encoder as
   `setTriangleFillMode:` 2, which no public `MTLTriangleFillMode` names. The
   Apple, AMD and Intel settings send it. Measured with a triangle at mode 2: the

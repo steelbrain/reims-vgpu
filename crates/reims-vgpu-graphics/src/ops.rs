@@ -362,6 +362,13 @@ pub const RGFX_PASS_FLAG_VISIBILITY_RESULT: u32 = 1 << 4;
 /// [`RgfxRenderPassRateMap`], where the guest took
 /// [`RGFX_FEATURE_RATE_MAPS`](crate::wire::RGFX_FEATURE_RATE_MAPS).
 pub const RGFX_PASS_FLAG_RATE_MAP: u32 = 1 << 5;
+/// A pass in OpenGL's mode (`openGLModeEnabled`, SPI), which the system's OpenGL renderer sets on
+/// each of its passes. Its indexed draws restart as OpenGL's: from its start at the index type's
+/// all-ones index and under an enabled `setPrimitiveRestartEnabled:index:` at that index, lists of
+/// points, lines and triangles as well as strips, and under one that is not enabled at no index
+/// (measured on the M3 Max, macOS 27.0.1; in any other pass Metal restarts strips alone). A host
+/// that does not know the flag restarts strips alone.
+pub const RGFX_PASS_FLAG_OPENGL_MODE: u32 = 1 << 6;
 
 /// One colour attachment of a render pass (`colorAttachments[i]`). Absent (sets
 /// nothing) when `texture_obj_id` is 0.

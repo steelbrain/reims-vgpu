@@ -2034,7 +2034,6 @@ RGFX_ANSWERS(BOOL, supportsCMPIndirectCommandBuffers, YES)
 // Whether the host makes mesh render pipelines and draws them (RgfxMeshPipelineDevice): its
 // MESH_PIPELINES feature taken.
 RGFX_ANSWERS(BOOL, rgfxMakesMeshPipelines, (_caps.features() & RGFX_FEATURE_MESH_PIPELINES) != 0)
-RGFX_ANSWERS(BOOL, rgfxDrawsGLRasterModes, _caps.flag(kRgfxFlagSupportsGLRasterModes))
 RGFX_ANSWERS(BOOL, rgfxMakesOpenCLModePipelines, (_caps.features() & RGFX_FEATURE_OPENCL_MODE) != 0)
 
 // Mesh shaders where the host makes mesh pipelines, as the M3 Max, the AMD 5300M and the Intel 630

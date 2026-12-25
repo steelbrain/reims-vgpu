@@ -12,7 +12,8 @@
 //! - **A restart of strips at their all-ones index**, which the device's op writes as a
 //!   `setPrimitiveRestartEnabled:index:` that is not enabled of an index other than 0
 //!   ([`RenderCmd::SetPrimitiveRestartEnabled`]), is a `setPrimitiveRestartEnabled:`: a player plays
-//!   the other that is not enabled as no restart, which Metal has no call for.
+//!   the other that is not enabled as no restart, which Metal has no call for. One whose lists
+//!   restart too has a third argument, YES.
 //! - **Objects** are their stream ids where the stream made them, else nil, counted as the text's
 //!   `Unrecorded(..)` and `ObjId(..)` of an unknown pointer are.
 
@@ -160,6 +161,7 @@ impl<P: Platform> Command for RenderCmd<'_, P> {
             Self::SetPrimitiveRestartEnabled {
                 enabled: false,
                 index: 1..,
+                ..
             } => "setPrimitiveRestartEnabled:",
             _ => self.selector(),
         }
@@ -250,10 +252,18 @@ impl<P: Platform> Command for RenderCmd<'_, P> {
             C::SetPrimitiveRestartEnabled {
                 enabled: false,
                 index: 1..,
+                ..
             } => vec![Value::Bool(false)],
-            C::SetPrimitiveRestartEnabled { enabled, index } => {
-                vec![Value::Bool(*enabled), uint(*index)]
-            }
+            C::SetPrimitiveRestartEnabled {
+                enabled,
+                index,
+                lists: false,
+            } => vec![Value::Bool(*enabled), uint(*index)],
+            C::SetPrimitiveRestartEnabled {
+                enabled,
+                index,
+                lists: true,
+            } => vec![Value::Bool(*enabled), uint(*index), Value::Bool(true)],
             C::SetFrontFacingWinding {
                 front_facing_winding,
             } => vec![uint(*front_facing_winding)],

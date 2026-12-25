@@ -697,12 +697,6 @@ where your GPU's driver can do it. An app that draws shapes as points with `glPo
 `GL_POINT` then gets one pixel for each corner, and `glPointSize` doesn't change that. Points an app
 draws as points keep their size.
 
-An app can turn on primitive restart, which ends a strip of triangles at a chosen index and starts
-the next. Strips and fans do that right. A plain list of triangles, lines or points with that index
-inside it doesn't: the index is drawn as a corner, so shapes after it come out wrong. We don't know
-of an app that does this, and we're working on it. If something looks wrong in an OpenGL app that
-older builds drew right, please tell us which app it is.
-
 With an AMD GPU on Linux, a shader that asks which side of a shape it draws (`gl_FrontFacing`) is
 told "the front" for both sides of shapes drawn as points or lines, because of a fault in the GPU's
 driver, Mesa.

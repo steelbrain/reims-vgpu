@@ -838,10 +838,11 @@ pub struct RgfxOpSetDepthBias {
 }
 
 /// `setPrimitiveRestartEnabled:index:` (SPI): where the encoder's indexed line and triangle strips
-/// restart from here on. `enabled` 1: at `index` alone, or at the index type's all-ones index where
-/// that is less. `enabled` 0 and `index` 0: at no index, which a guest sends only where
-/// [`RgfxDeviceInfo::flags`](crate::wire::RgfxDeviceInfo::flags) says its host draws it. `enabled` 0
-/// and any other `index`: at the index type's all-ones index, as with no op.
+/// restart from here on, and its lists too in a pass in OpenGL's mode
+/// ([`RGFX_PASS_FLAG_OPENGL_MODE`](crate::ops::RGFX_PASS_FLAG_OPENGL_MODE)). `enabled` 1: at `index`
+/// alone, or at the index type's all-ones index where that is less. `enabled` 0 and `index` 0: at no
+/// index, which a guest sends only in such a pass. `enabled` 0 and any other `index`: at the index
+/// type's all-ones index, as with no op.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,

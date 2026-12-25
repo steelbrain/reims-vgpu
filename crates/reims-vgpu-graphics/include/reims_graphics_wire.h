@@ -302,6 +302,14 @@
 // [`RGFX_FEATURE_RATE_MAPS`](crate::wire::RGFX_FEATURE_RATE_MAPS).
 #define RGFX_PASS_FLAG_RATE_MAP (1 << 5)
 
+// A pass in OpenGL's mode (`openGLModeEnabled`, SPI), which the system's OpenGL renderer sets on
+// each of its passes. Its indexed draws restart as OpenGL's: from its start at the index type's
+// all-ones index and under an enabled `setPrimitiveRestartEnabled:index:` at that index, lists of
+// points, lines and triangles as well as strips, and under one that is not enabled at no index
+// (measured on the M3 Max, macOS 27.0.1; in any other pass Metal restarts strips alone). A host
+// that does not know the flag restarts strips alone.
+#define RGFX_PASS_FLAG_OPENGL_MODE (1 << 6)
+
 // Where the colour attachment array starts in an `ENCODER_BEGIN_RENDER` op's
 // body: right after the fixed [`RgfxRenderPassDesc`].
 #define RGFX_RENDER_PASS_COLOR_OFFSET 152
@@ -6515,10 +6523,11 @@ typedef struct {
 } RgfxOpSetLineWidth;
 
 // `setPrimitiveRestartEnabled:index:` (SPI): where the encoder's indexed line and triangle strips
-// restart from here on. `enabled` 1: at `index` alone, or at the index type's all-ones index where
-// that is less. `enabled` 0 and `index` 0: at no index, which a guest sends only where
-// [`RgfxDeviceInfo::flags`](crate::wire::RgfxDeviceInfo::flags) says its host draws it. `enabled` 0
-// and any other `index`: at the index type's all-ones index, as with no op.
+// restart from here on, and its lists too in a pass in OpenGL's mode
+// ([`RGFX_PASS_FLAG_OPENGL_MODE`](crate::ops::RGFX_PASS_FLAG_OPENGL_MODE)). `enabled` 1: at `index`
+// alone, or at the index type's all-ones index where that is less. `enabled` 0 and `index` 0: at no
+// index, which a guest sends only in such a pass. `enabled` 0 and any other `index`: at the index
+// type's all-ones index, as with no op.
 typedef struct {
   // The restart index, or with `enabled` 0 which of the two it asks for.
   uint64_t index;

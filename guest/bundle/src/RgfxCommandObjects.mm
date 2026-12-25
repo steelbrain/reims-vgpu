@@ -71,7 +71,6 @@ std::atomic<uint64_t> gRgfxGpuNsPending{0};
 #include "RgfxCommitOrder.hpp"
 #include "RgfxCompletionThread.hpp"
 #include "RgfxEncoder.hpp"
-#include "RgfxGLCaller.hpp"
 #include "RgfxMemoryShadow.hpp"
 #include "RgfxObjectModel.hpp"
 #include "RgfxRegion.hpp"
@@ -723,6 +722,14 @@ RgfxRenderTargetSize rgfxTargetSize(MTLRenderPassDescriptor *d)
 	return size;
 }
 
+/// Whether pass `d` is in OpenGL's mode, a private property of Metal's (`openGLModeEnabled`) that
+/// the system's OpenGL renderer sets on each of its passes; false where the descriptor lacks it.
+bool openGLPass(MTLRenderPassDescriptor *d)
+{
+	const id<RgfxOpenGLPassDescriptor> spi = (id)d;
+	return [spi respondsToSelector:@selector(openGLModeEnabled)] && [spi openGLModeEnabled];
+}
+
 /// Translates pass `d` into the wire's pass descriptor `desc` (its size, depth and stencil) and its
 /// colour attachments, `colors`, and answers how many those are: the highest set attachment's index
 /// + 1, so a gap stays as an absent attachment. `textures` takes every texture the pass holds. Its
@@ -766,6 +773,8 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 		flags |= RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT;
 		desc->default_raster_sample_count = static_cast<uint32_t>(samples);
 	}
+	if (openGLPass(d))
+		flags |= RGFX_PASS_FLAG_OPENGL_MODE;
 	desc->flags = flags;
 
 	MTLRenderPassDepthAttachmentDescriptor *dep = d.depthAttachment;
@@ -1876,6 +1885,8 @@ RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
 // The tile size its pass descriptor asked for (0: the device's choice).
 - (void)rgfxSetTileWidth:(NSUInteger)width height:(NSUInteger)height;
+// Whether its pass is in OpenGL's mode (openGLPass).
+- (void)rgfxSetOpenGLPass:(BOOL)openGL;
 // A parallel pass's sub-encoder: `segment` is the stream it writes, its own (SegmentOf), which
 // the pass joins at its end (rgfxSegment).
 - (void)rgfxAdoptSegment:(std::unique_ptr<RgfxEncoder>)segment;
@@ -2289,6 +2300,7 @@ enum RgfxStage : unsigned {
 	[enc rgfxSetCommandBuffer:self];
 	[enc rgfxSetUploads:_uploads];
 	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
+	[enc rgfxSetOpenGLPass:openGLPass(renderPassDescriptor)];
 	return enc;
 }
 
@@ -4557,9 +4569,9 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 	RgfxStageArguments _air;
 	// Whether the host makes mesh pipelines, so the object and mesh stages' commands are sent.
 	BOOL _meshes;
-	// Whether the host draws OpenGL's modes, so that the GL renderer's restart may be off.
-	BOOL _glRasterModes;
-	// The restart the encoder's indexed strips have: the op last sent, or a new encoder's.
+	// Whether its pass is in OpenGL's mode, where a restart that is not enabled is off.
+	BOOL _openGLPass;
+	// The restart the encoder's indexed draws have: the op last sent, or a new encoder's.
 	BOOL _restartEnabled;
 	NSUInteger _restartIndex;
 }
@@ -4591,6 +4603,11 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 	_tileHeight = height;
 }
 
+- (void)rgfxSetOpenGLPass:(BOOL)openGL
+{
+	_openGLPass = openGL;
+}
+
 - (instancetype)initWithEncoder:(RgfxEncoder *)enc
                         emitEnd:(BOOL)emitEnd
                          device:(id<MTLDevice>)device
@@ -4600,8 +4617,6 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 		_emitEnd = emitEnd;
 		_meshes = [(id)device respondsToSelector:@selector(rgfxMakesMeshPipelines)] &&
 		          [(id<RgfxMeshPipelineDevice>)device rgfxMakesMeshPipelines];
-		_glRasterModes = [(id)device respondsToSelector:@selector(rgfxDrawsGLRasterModes)] &&
-		                 [(id<RgfxGLRasterModeDevice>)device rgfxDrawsGLRasterModes];
 		_restartIndex = kRgfxRestartAtAllOnes;
 	}
 	return self;
@@ -5739,18 +5754,18 @@ RGFX_ANSWERS(BOOL, isMemorylessRender, NO)
 // the renderer restarts GL's strips itself; where an encoder answers neither, it writes
 // "setPrimitiveRestartEnabled:index: unsupported!" to stderr once a process.
 //
-// An odd behaviour: with the settings it is given where the host draws OpenGL's modes
-// (RgfxGLCaller.hpp), the renderer draws GL's 16- and 32-bit strips as they are and sends GL's
-// restart state and index, so a restart that is not enabled is OpenGL's, off, for a call of the
-// renderer's: the all-ones index is a vertex, where the 630's encoder restarts at it. Any other
-// caller's keeps the 630's answer (rgfxRestartOffIndexFor). Held by checkGLRestart
-// (tests/inherited_tests.mm) and by gl_cases' restart-off.
+// An odd behaviour: in a pass in OpenGL's mode (openGLPass, above), which the GL renderer sets on
+// each of its passes, a restart is OpenGL's, as the M3 Max's encoder has it (measured, macOS
+// 27.0.1): an enabled one is of lists too, which the host draws (RGFX_PASS_FLAG_OPENGL_MODE), and
+// one that is not enabled is off, so the all-ones index is a vertex. Held by
+// test_restart_in_opengl_pass (tests/protocol_tests.mm) and by gl_cases' restart-list and
+// restart-off.
 //
 // A call that leaves the encoder's restart as it is posts nothing.
 - (void)setPrimitiveRestartEnabled:(BOOL)enabled index:(NSUInteger)index
 {
 	if (!enabled)
-		index = rgfxRestartOffIndexFor(_glRasterModes, __builtin_return_address(0));
+		index = _openGLPass ? kRgfxRestartNever : kRgfxRestartAtAllOnes;
 	if (_restartEnabled == !!enabled && _restartIndex == index)
 		return;
 	_enc->renderSetPrimitiveRestartEnabled(index, enabled);
@@ -6719,6 +6734,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	[sub rgfxSetCommandBuffer:_commandBuffer];
 	[sub rgfxSetUploads:_uploads];
 	[sub rgfxSetTileWidth:_tileWidth height:_tileHeight];
+	[sub rgfxSetOpenGLPass:openGLPass(_pass)];
 	os_unfair_lock_lock(&_subsLock);
 	[_subs addObject:sub];
 	os_unfair_lock_unlock(&_subsLock);

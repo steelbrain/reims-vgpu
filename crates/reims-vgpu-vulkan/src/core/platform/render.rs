@@ -263,8 +263,14 @@ pub enum RenderCmd<'a, P: Platform> {
     SetObjectThreadgroupMemoryLength { length: u64, index: u64 },
     /// `setPrimitiveRestartEnabled:index:` (SPI), as the device's op carries it: enabled, indexed
     /// strips restart at `index` alone, or at their index type's all-ones index where that is less;
-    /// not enabled, at no index where `index` is 0, and at the all-ones index otherwise.
-    SetPrimitiveRestartEnabled { enabled: bool, index: u64 },
+    /// not enabled, at no index where `index` is 0, and at the all-ones index otherwise. `lists`,
+    /// which an enabled one of a pass in OpenGL's mode has: lists of points, lines and triangles
+    /// restart too.
+    SetPrimitiveRestartEnabled {
+        enabled: bool,
+        index: u64,
+        lists: bool,
+    },
     /// `setProvokingVertexMode:` (SPI)
     SetProvokingVertexMode { mode: u64 },
     /// `setRenderPipelineState:`

@@ -588,6 +588,22 @@ static int drawRestartOff(GLuint p, const char **skip) {
 	return 1;
 }
 
+// The list of drawRestartList restarted at the 16-bit all-ones index, and with restart off, where
+// that index is a vertex: triangle (3, 4, 5) covers pixel (60, 32).
+static int drawRestartListAllOnes(GLuint p, const char **skip) {
+	restartVertices(p, 0x10000, 0xffff);
+	glEnable(GL_PRIMITIVE_RESTART);
+	glPrimitiveRestartIndex(0xffff);
+	restartDrawAs(GL_TRIANGLES, GL_UNSIGNED_SHORT, 0xffff);
+	return 1;
+}
+static int drawRestartListOff(GLuint p, const char **skip) {
+	restartVertices(p, 0x10000, 0xffff);
+	glDisable(GL_PRIMITIVE_RESTART);
+	restartDrawAs(GL_TRIANGLES, GL_UNSIGNED_SHORT, 0xffff);
+	return 1;
+}
+
 // The strip drawn with restart on at 3, then again with restart off: the second draws vertex 3, so
 // the centre is covered.
 static int drawRestartOnThenOff(GLuint p, const char **skip) {
@@ -778,6 +794,8 @@ static const Case kCases[] = {
     {"restart-index8", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartIndex8, 0, 0, RESTART_MORE},
     {"restart-fan", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartFan, 0, 0, RESTART_MORE},
     {"restart-list", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartList, 60, 32, RESTART_MORE},
+    {"restart-list-allones", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartListAllOnes, 60, 32, RESTART_MORE},
+    {"restart-list-off", VS41, FSWHITE, NULL, 0, WHITE, 0, drawRestartListOff, 60, 32, RESTART_MORE},
     {"restart-flat-last", VSFLAT, FSFLAT, NULL, 0, CLEARED, 0, drawRestartFlat, 0, 0, {{4, 4, BLUE}, {60, 60, BLUE}}, 2},
     {"restart-flat-first", VSFLAT, FSFLAT, setupFirstVertex, 0, CLEARED, 0, drawRestartFlat, 0, 0, {{4, 4, RED}, {60, 60, RED}}, 2},
     {"restart-line", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartLines, 0, 0, {{8, 32, WHITE}, {56, 32, WHITE}}, 2},

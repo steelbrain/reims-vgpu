@@ -509,6 +509,35 @@ pub(crate) struct PassFacts {
     pub(crate) result_offset: Cell<Option<u64>>,
     /// The encoder's slots that hold an object whose create the host refused ([`refused`]).
     pub(crate) refused: Marks,
+    /// Whether the pass is in OpenGL's mode
+    /// ([`RGFX_PASS_FLAG_OPENGL_MODE`](reims_vgpu_graphics::ops::RGFX_PASS_FLAG_OPENGL_MODE)), where
+    /// a restart is OpenGL's ([`restart`]).
+    pub(crate) open_gl: bool,
+}
+
+/// The restart op of `enabled` and `index` in the pass `pass` describes: as it came, but in
+/// OpenGL's mode, where an index restarts lists too, and so does the all-ones index that one not
+/// enabled of an index other than 0 asks for.
+fn restart<P: Platform>(pass: &PassFacts, enabled: bool, index: u64) -> RenderCmd<'static, P> {
+    let lists = pass.open_gl && (enabled || index != 0);
+    RenderCmd::SetPrimitiveRestartEnabled {
+        enabled: enabled || lists,
+        index: if lists && !enabled {
+            u32::MAX.into()
+        } else {
+            index
+        },
+        lists,
+    }
+}
+
+/// What a new encoder `enc` of the pass `pass` describes starts with beside Metal's defaults: in
+/// OpenGL's mode, lists that restart at their index type's all-ones index as strips do.
+pub(crate) fn begun<P: Platform>(enc: &P::RenderEncoder, pass: &PassFacts) -> RaiseResult<()> {
+    if pass.open_gl {
+        enc.encode(restart(pass, true, u32::MAX.into())).go_on()?;
+    }
+    Ok(())
 }
 
 /// The bytes of one visibility result.
@@ -946,10 +975,7 @@ pub(crate) fn decode_op<P: Platform>(
         // ---- The primitive restart ----
         RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED => {
             let m: RgfxOpSetPrimitiveRestartEnabled = body(tag, payload)?;
-            send!(RenderCmd::SetPrimitiveRestartEnabled {
-                enabled: m.enabled != 0,
-                index: m.index,
-            });
+            send!(restart(pass, m.enabled != 0, m.index));
         }
 
         // ---- The stencil reference ----

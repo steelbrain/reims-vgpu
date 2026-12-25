@@ -285,12 +285,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)rgfxMakesMeshPipelines;
 @end
 
-/// A device that says whether its host draws OpenGL's modes (kRgfxFlagSupportsGLRasterModes), a
-/// strip that never restarts among them.
-@protocol RgfxGLRasterModeDevice
-- (BOOL)rgfxDrawsGLRasterModes;
-@end
-
 /// What the four command encoders share: the stream they write, the command buffer that made them,
 /// and the members every encoder of Metal's has (MTLCommandEncoder and its SPI).
 @interface RgfxCommandEncoder : NSObject {

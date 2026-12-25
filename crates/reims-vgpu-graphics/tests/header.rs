@@ -251,6 +251,7 @@ CHECK(offsetof(RgfxRateMapQuery, query) == 40);
 CHECK(offsetof(RgfxRateMapQuery, x_bits) == 44);
 CHECK(offsetof(RgfxRateMapAnswer, values) == 24);
 CHECK(RGFX_PASS_FLAG_RATE_MAP == 32);
+CHECK(RGFX_PASS_FLAG_OPENGL_MODE == 64);
 CHECK(RGFX_FEATURE_FUNCTION_POINTERS == 0x8000000000ULL);
 CHECK(offsetof(RgfxFunctionHandleCreate, obj_id) == 16);
 CHECK(offsetof(RgfxFunctionHandleCreate, pipeline_obj_id) == 24);

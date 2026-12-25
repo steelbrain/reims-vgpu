@@ -1,7 +1,6 @@
 /*
  * RgfxGLCaller: whether the system's OpenGL renderer calls the device, by the image of the
- * caller's return address. The device's `className` asks it (RgfxMetalDevice.mm), and a render
- * encoder's restart of strips where it is not enabled (RgfxCommandObjects.mm).
+ * caller's return address. The device's `className` asks it (RgfxMetalDevice.mm).
  *
  * Why it asks: the renderer keeps settings per GPU vendor, and gives a device whose `vendorName`
  * holds "AMD" AMD's settings only where the device's `className` is the one name it compares with,
@@ -24,8 +23,6 @@
 #ifndef RGFX_GL_CALLER_HPP_
 #define RGFX_GL_CALLER_HPP_
 
-#include <cstdint>
-
 /// The class name of a device the renderer gives AMD's settings.
 constexpr const char *kRgfxGLClassName = "BronzeMtlDevice";
 
@@ -35,11 +32,5 @@ bool rgfxIsGLRendererImage(const char *path);
 
 /// Whether the image that holds `returnAddress` is the system's OpenGL renderer.
 bool rgfxCalledByGLRenderer(const void *returnAddress);
-
-/// The index of the restart op of a setPrimitiveRestartEnabled:index: that is not enabled, from the
-/// code at `caller`, its return address, on a device whose host draws OpenGL's modes or not
-/// (`drawsGLModes`): kRgfxRestartNever for the renderer there, whose restart is OpenGL's, off, and
-/// kRgfxRestartAtAllOnes for any other caller, Metal's strips, and on any other host.
-uint64_t rgfxRestartOffIndexFor(bool drawsGLModes, const void *caller);
 
 #endif // RGFX_GL_CALLER_HPP_

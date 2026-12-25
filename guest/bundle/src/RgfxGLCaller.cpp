@@ -6,7 +6,6 @@
 #include <cstring>
 
 #include "RgfxCallerImage.hpp"
-#include "RgfxEncoder.hpp"
 
 bool rgfxIsGLRendererImage(const char *path)
 {
@@ -17,9 +16,4 @@ bool rgfxIsGLRendererImage(const char *path)
 bool rgfxCalledByGLRenderer(const void *returnAddress)
 {
 	return rgfxCalledByImage<rgfxIsGLRendererImage>(returnAddress);
-}
-
-uint64_t rgfxRestartOffIndexFor(bool drawsGLModes, const void *caller)
-{
-	return drawsGLModes && rgfxCalledByGLRenderer(caller) ? kRgfxRestartNever : kRgfxRestartAtAllOnes;
 }

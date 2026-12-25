@@ -173,8 +173,8 @@ use reims_vgpu_graphics::ops::{
     RGFX_OP_GROUP_VIDEO, RGFX_OP_GUEST_TIMES, RGFX_OP_QUEUE_BARRIER, RGFX_OP_SCHEDULED_WANTED,
     RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE,
     RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
-    RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE,
-    RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
+    RGFX_PASS_FLAG_OPENGL_MODE, RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH,
+    RGFX_PASS_FLAG_RT_SIZE, RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
     RGFX_PASS_MAX_SAMPLE_POSITIONS, RGFX_RENDER_PASS_COLOR_OFFSET, RgfxCommandBuffer,
     RgfxComputePassDesc, RgfxOpEvent, RgfxOpHeader, RgfxOpQueueBarrier, RgfxOpSurfaceUse,
     RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassRateMap,
@@ -4716,6 +4716,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 *encoder = Some(match cb.render_encoder(&pass) {
                     Some(enc) => {
                         super::work::render_encoder(self.context);
+                        render::begun(&enc, &facts)?;
                         OpenEncoder::Render(enc, facts)
                     }
                     None => unmade(RGFX_OP_GROUP_RENDER),
@@ -4972,7 +4973,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             off += size_of::<RgfxRenderPassSamplePositions>();
         }
-        let mut facts = render::PassFacts::default();
+        let mut facts = render::PassFacts {
+            open_gl: desc.flags & RGFX_PASS_FLAG_OPENGL_MODE != 0,
+            ..render::PassFacts::default()
+        };
         if desc.flags & RGFX_PASS_FLAG_VISIBILITY_RESULT != 0 {
             let v = body
                 .get(off..off + size_of::<RgfxRenderPassVisibility>())
@@ -5608,9 +5612,11 @@ mod tests {
     use reims_vgpu_graphics::ops::render::{
         RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
         RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES, RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE,
-        RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES, RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
-        RgfxOpDrawIndexedPrimitivesBase, RgfxOpDrawIndexedPrimitivesInstances,
-        RgfxOpDrawPrimitivesBase, RgfxOpDrawPrimitivesInstances, RgfxOpSetVisibilityResultMode,
+        RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES, RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED,
+        RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE, RgfxOpDrawIndexedPrimitivesBase,
+        RgfxOpDrawIndexedPrimitivesInstances, RgfxOpDrawPrimitivesBase,
+        RgfxOpDrawPrimitivesInstances, RgfxOpSetPrimitiveRestartEnabled,
+        RgfxOpSetVisibilityResultMode,
     };
     use reims_vgpu_graphics::ops::video::{
         RGFX_OP_VIDEO_DECODE_H264, RGFX_OP_VIDEO_DECODE_H265, RgfxVideoOpDecode,
@@ -13304,6 +13310,58 @@ mod tests {
             RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
             RgfxOpSetVisibilityResultMode { mode, offset }.as_bytes(),
         )
+    }
+
+    /// A pass in OpenGL's mode starts with lists that restart at the all-ones index as strips do;
+    /// an enabled restart there is of lists too, one not enabled of index 0 is off, and one of
+    /// another index the start again. In any other pass an op is sent as it came, for strips
+    /// alone, and none before it.
+    #[test]
+    fn a_pass_in_opengl_s_mode_restarts_its_lists() {
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let restarts = [(1, 3), (0, 0xffff_ffff), (0, 0)];
+        let pass = |flags| {
+            let body = begin_render_body();
+            let (mut head, rest) = RgfxRenderPassDesc::read_from_prefix(&body).unwrap();
+            head.flags |= flags;
+            let begin = [head.as_bytes(), rest].concat();
+            let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin);
+            for (enabled, index) in restarts {
+                let body = RgfxOpSetPrimitiveRestartEnabled {
+                    index,
+                    enabled,
+                    reserved_0c: 0,
+                };
+                let tag = RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED;
+                ops.extend(op(tag, body.as_bytes()));
+            }
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+            ops
+        };
+        let strips = |on, at| vec![Arg::Bool(on), Arg::U64(at)];
+        let lists = |at| vec![Arg::Bool(true), Arg::U64(at), Arg::Bool(true)];
+        let plain = vec![
+            strips(true, 3),
+            strips(false, 0xffff_ffff),
+            strips(false, 0),
+        ];
+        let gl = vec![
+            lists(0xffff_ffff),
+            lists(3),
+            lists(0xffff_ffff),
+            strips(false, 0),
+        ];
+        for (n, flags, want) in [(0, 0, plain), (1, RGFX_PASS_FLAG_OPENGL_MODE, gl)] {
+            let mark = p.call_log().mark();
+            let message = command_buffer_message(110 + n, 1, &pass(flags));
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            let sent: Vec<Vec<Arg>> = (p.call_log().since(mark).into_iter())
+                .filter(|c| c.sel == "setPrimitiveRestartEnabled:index:")
+                .map(|c| c.args)
+                .collect();
+            assert_eq!(sent, want, "flags {flags:#x}");
+        }
     }
 
     /// A pass over a visibility result buffer sends each mode and offset the guest sets, in both

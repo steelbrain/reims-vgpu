@@ -3714,21 +3714,29 @@ mod tests {
 
     /// The three restarts of strips as a player reads them: at an index of its own and at none as
     /// `setPrimitiveRestartEnabled:index:`, enabled and not, and at the all-ones index as
-    /// `setPrimitiveRestartEnabled:`.
+    /// `setPrimitiveRestartEnabled:`. One of lists too has a third argument.
     #[test]
     fn each_restart_of_strips_is_the_call_a_player_reads_it_from() {
         use super::typed::Command;
         use crate::core::platform::render::RenderCmd;
         use crate::core::testkit::FakePlatform;
-        let of = |enabled, index| {
-            let cmd = RenderCmd::<FakePlatform>::SetPrimitiveRestartEnabled { enabled, index };
+        let call = |enabled, index, lists| {
+            let cmd = RenderCmd::<FakePlatform>::SetPrimitiveRestartEnabled {
+                enabled,
+                index,
+                lists,
+            };
             (cmd.sel(), cmd_call(&cmd).0)
         };
+        let of = |enabled, index| call(enabled, index, false);
         let both = "setPrimitiveRestartEnabled:index:";
         let args = |enabled, index| vec![Value::Bool(enabled), Value::Uint(index)];
         assert_eq!(of(true, 3), (both, args(true, 3)));
         assert_eq!(of(true, 0), (both, args(true, 0)));
         assert_eq!(of(false, 0), (both, args(false, 0)));
+        let mut lists = args(true, 3);
+        lists.push(Value::Bool(true));
+        assert_eq!(call(true, 3, true), (both, lists));
         let all_ones = ("setPrimitiveRestartEnabled:", vec![Value::Bool(false)]);
         assert_eq!(of(false, 0xffff_ffff), all_ones);
     }

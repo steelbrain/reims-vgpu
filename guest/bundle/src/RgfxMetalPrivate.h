@@ -272,6 +272,12 @@ NS_ASSUME_NONNULL_END
 - (nullable dispatch_queue_t)completionQueue;
 @end
 
+// macOS 27.0.1 Metal.framework — whether a render pass is in OpenGL's mode, which the system's
+// OpenGL renderer sets on the pass descriptors it makes (RgfxCommandObjects.mm's openGLPass).
+@protocol RgfxOpenGLPassDescriptor <NSObject>
+- (BOOL)openGLModeEnabled;
+@end
+
 // measured: macOS 27 Metal.framework — the initialisers of Metal's own IO command queue
 // (`_MTLIOCommandQueue`, `initWithDevice:descriptor:`, `@32@0:8@16@24`) and of its raw and
 // compressed file handles (`_MTLIOHandleRaw`, `initWithDevice:path:error:uncached:`,
