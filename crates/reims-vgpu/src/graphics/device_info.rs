@@ -1521,8 +1521,8 @@ mod tests {
 
     /// No guest's OpenGL renderer is given AMD's settings, whatever the platform draws (the fake
     /// says yes): under them it leaves OpenGL's clip space, z from -w to w, to the driver, and what
-    /// lay nearer than z = 0 was clipped, VLC's film among it. The guest's half of this test is gl_cases' ortho-* cases
-    /// (`guest/bundle/tools/gl_cases.m`)
+    /// lay nearer than z = 0 was clipped, VLC's film among it. The guest's half of this test is
+    /// gl_cases' ortho-* cases (`guest/bundle/tools/gl_cases.m`)
     #[test]
     fn no_guest_s_opengl_leaves_its_clip_space_to_the_host() {
         // supports_gl_raster_modes, the eighth of the flags.
