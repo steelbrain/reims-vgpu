@@ -1035,7 +1035,9 @@ fn a_driver_that_fails_in_a_join() {
     played.later(4);
     assert_eq!(played.reports(), NOTHING);
     played.later(1);
-    assert_eq!(played.reports(), ["join failed: timeout"], "after 8 s");
+    assert_eq!(played.reports(), NOTHING, "Windows may say why, for 1.2 s");
+    played.later(2);
+    assert_eq!(played.reports(), ["join failed: timeout"]);
 
     // macOS looks and asks once more: each has its answer, and nothing waits for Windows.
     named(&mut played);
@@ -1049,7 +1051,7 @@ fn a_driver_that_fails_in_a_join() {
     assert_eq!(played.asked(), NOTHING);
 
     // 33 s after its start the first is over: of all that was asked meanwhile the end alone is left.
-    played.later(13);
+    played.later(11);
     played.failed("Loft", "Loft", Mode::Given, CANCELLED);
     played.is_free();
     assert_eq!(played.asked(), ["disconnect"]);
@@ -1129,19 +1131,60 @@ fn what_windows_says_of_a_join_that_is_over() {
         ["connect new", "disconnect", "connect Loft"]
     );
 
-    // It comes about after all: the host does not stay there.
+    // It comes about after all, while its end is on the way or later: the host does not stay there.
+    for more in [0, 2] {
+        let mut played = Played::on(false);
+        played.join("Shed", Security::Open, Key::None);
+        played.started("Shed", "Shed", Mode::Given);
+        played.later(8);
+        played.later(more);
+        played.connected("Shed", "Shed", Mode::Given);
+        played.ended("Shed", 0);
+        assert_eq!(played.reports(), ["join failed: timeout"]);
+        assert_eq!(played.asked(), ["connect new", "disconnect", "disconnect"]);
+        // One the host's user makes later is theirs.
+        played.started("Shed", "Shed", Mode::Saved);
+        played.connected("Shed", "Shed", Mode::Saved);
+        assert_eq!(played.reports(), ["up Shed"]);
+    }
+}
+
+/// A real Windows and its driver were still at a join with a wrong password after 8 s, and named
+/// the reason 0.6 s after the try was ended
+#[test]
+fn a_key_that_is_refused_as_the_time_is_over() {
+    const CANCELLED: u32 = 0x3_8001;
+    let refused = |played: &mut Played, mode| {
+        played.started("Loft", "Loft", mode);
+        played.later(8);
+        assert_eq!(played.reports(), NOTHING);
+        let tried = attempt("Loft", "Loft", mode, KEY_REFUSED);
+        played.notice(Notice::TryFailed(tried));
+        played.failed("Loft", "Loft", mode, CANCELLED);
+    };
+    let mut with = world(false);
+    with.profiles.clear();
+    let mut played = Played::with(with);
+    for _ in 0..2 {
+        played.join_with_key("Loft");
+        refused(&mut played, Mode::Given);
+        assert_eq!(played.reports(), ["join failed: key"]);
+        assert_eq!(played.asked(), ["connect new", "disconnect"]);
+        assert!(played.follower.next().is_none(), "nothing is waited for");
+    }
+
+    // The key was that of the user's profile: the guest is not told that its own is wrong, and has
+    // it tried when it asks again, as macOS does by itself.
     let mut played = Played::on(false);
-    played.join("Shed", Security::Open, Key::None);
-    played.started("Shed", "Shed", Mode::Given);
-    played.later(8);
-    played.connected("Shed", "Shed", Mode::Given);
-    played.ended("Shed", 0);
+    played.join_with_key("Loft");
+    refused(&mut played, Mode::Saved);
     assert_eq!(played.reports(), ["join failed: timeout"]);
-    assert_eq!(played.asked(), ["connect new", "disconnect", "disconnect"]);
-    // One the host's user makes later is theirs.
-    played.started("Shed", "Shed", Mode::Saved);
-    played.connected("Shed", "Shed", Mode::Saved);
-    assert_eq!(played.reports(), ["up Shed"]);
+    assert_eq!(played.asked(), ["connect Loft", "disconnect"]);
+    played.join_with_key("Loft");
+    played.started("Loft", "Loft", Mode::Given);
+    played.connected("Loft", "Loft", Mode::Given);
+    assert_eq!(played.asked()[0], "connect new");
+    assert_eq!(played.reports(), ["up Loft"]);
 }
 
 #[test]
@@ -1152,10 +1195,11 @@ fn a_join_that_fails_has_the_earlier_connection_made_again() {
     assert_eq!(played.reports(), ["down"], "the guest's own doing");
     played.started("Loft", "Loft", Mode::Saved);
     played.later(8);
-    assert_eq!(played.reports(), ["join failed: timeout"]);
+    assert_eq!(played.reports(), NOTHING);
     assert_eq!(played.asked(), ["connect Loft", "connect Attic"]);
     // The join's own end, then the way back.
     played.failed("Loft", "Loft", Mode::Saved, 0x3_8001);
+    assert_eq!(played.reports(), ["join failed: timeout"]);
     played.started("Attic", "Attic", Mode::Saved);
     played.connected("Attic", "Attic", Mode::Saved);
     assert_eq!(played.reports(), ["up Attic"]);

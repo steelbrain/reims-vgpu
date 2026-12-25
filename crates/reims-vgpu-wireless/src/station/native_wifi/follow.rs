@@ -23,6 +23,10 @@ const SCAN_WITHIN: Duration = Duration::from_secs(10);
 /// 26.7.2 alone), and the guest is to be told before. Windows' own second try of a network came 3.3 s
 /// after the first (**measured**).
 const JOIN_WITHIN: Duration = Duration::from_secs(8);
+/// Then its try is ended, and Windows says why it had not come about within 0.6 s (**measured**, of a
+/// key the network refused, which it says no earlier). The guest's answer waits for that, and is
+/// still in time.
+const REASON_WITHIN: Duration = Duration::from_millis(1200);
 /// A join that is over is no more Windows' business after this long: a driver that had failed ended
 /// one 33 s after its start (**measured**).
 const ENDS_WITHIN: Duration = Duration::from_secs(40);
@@ -80,6 +84,8 @@ struct Joining {
     over: bool,
     /// Windows has started on it: what it told before was of another.
     started: bool,
+    /// Its time is over and its try is being ended: Windows is about to say why it failed.
+    ending: bool,
     /// Why a try of it failed.
     reason: u32,
 }
@@ -90,6 +96,11 @@ impl Joining {
             Way::Saved(profile) => attempt.mode != Mode::Given && attempt.profile == *profile,
             Way::New(_) => attempt.mode == Mode::Given && attempt.name == self.join.name.bytes(),
         }
+    }
+
+    /// Whether it is tried with the key of the user's profile, and the guest has one of its own.
+    fn by_another_key(&self) -> bool {
+        matches!(self.way, Way::Saved(_)) && !matches!(self.join.key, Key::None)
     }
 }
 
@@ -140,6 +151,9 @@ pub(super) struct Follower {
     heard: Vec<(Network, Instant)>,
     /// Scans may miss a network until then, as a join has failed.
     misses: Option<Instant>,
+    /// Profiles whose key a network refused so late that the guest's own could not be tried in the
+    /// same join: the next is by the guest's.
+    stale: Vec<String>,
     /// The network the last scan for the guest broke the link to, until the host is on one again.
     broken: Option<Name>,
     join: Option<Joining>,
@@ -182,6 +196,7 @@ impl Follower {
             kept: Kept::default(),
             heard: Vec::new(),
             misses: None,
+            stale: Vec::new(),
             broken: None,
             join: None,
             ended: None,
@@ -629,6 +644,16 @@ impl Follower {
         if !joining.is(attempt) {
             return;
         }
+        if up && joining.ending {
+            // It came about after all, as its end was on the way.
+            self.fail(JoinFailure::Timeout, now);
+            self.ended = None;
+            if self.back.is_none() {
+                self.leaving = true;
+                let _ = self.act(Act::End, Doing::End);
+            }
+            return;
+        }
         if up {
             joining.started = true;
             self.look(now);
@@ -641,8 +666,17 @@ impl Follower {
             JoinFailure::Other => failure(joining.reason),
             failure => failure,
         };
+        if joining.ending {
+            let failure = match failure {
+                JoinFailure::Other => JoinFailure::Timeout,
+                failure => failure,
+            };
+            self.fail(failure, now);
+            self.ended = None;
+            return;
+        }
         // The user's profile may hold a key that is not the network's any more.
-        let other = matches!(joining.way, Way::Saved(_)) && !matches!(joining.join.key, Key::None);
+        let other = joining.by_another_key();
         let joining = self.join.take_if(|_| other && failure == JoinFailure::Key);
         let made = match joining {
             Some(Joining { join, due, .. }) => self.make(join, due, false, now),
@@ -809,12 +843,15 @@ impl Follower {
         }
         let due = now + JOIN_WITHIN;
         let mut saved = self.saved(&join.name, now).into_iter();
+        let keyed = !matches!(join.key, Key::None);
+        let stale = std::mem::take(&mut self.stale);
         let fits = |saved: &(String, Option<Security>)| {
-            saved
-                .1
-                .is_some_and(|security| admits(security, join.security))
+            let admits = |security| admits(security, join.security);
+            saved.1.is_some_and(admits) && !(keyed && stale.contains(&saved.0))
         };
-        let Some((profile, _)) = saved.find(fits) else {
+        let found = saved.find(fits);
+        self.stale = stale;
+        let Some((profile, _)) = found else {
             return self.make(join, due, running, now);
         };
         self.act(Act::By(profile.clone()), Doing::Join)?;
@@ -824,6 +861,7 @@ impl Follower {
             way: Way::Saved(profile),
             over: running,
             started: false,
+            ending: false,
             reason: SUCCESS,
         });
         Ok(())
@@ -904,24 +942,52 @@ impl Follower {
             way: Way::New(name),
             over,
             started: false,
+            ending: false,
             reason: SUCCESS,
         });
         Ok(())
     }
 
+    /// The join that runs is over its time: ends its try, upon which Windows says why it failed.
+    fn ask_why(&mut self, now: Instant) {
+        if let Some(joining) = &mut self.join {
+            joining.ending = true;
+            joining.due = now + REASON_WITHIN;
+        }
+        self.end(now);
+    }
+
     /// The join that runs has failed, and Windows still tries it.
     fn fail(&mut self, failure: JoinFailure, now: Instant) {
         if let Some(joining) = self.join.take() {
+            let failure = self.for_the_guest(&joining, failure);
             self.report(Report::JoinFailed(failure));
             self.drop(joining, now);
         }
     }
 
+    /// `failure` as the guest is to hear it. A key that was the user's profile's, and refused as the
+    /// join's time was over, says nothing of the guest's own.
+    fn for_the_guest(&mut self, joining: &Joining, failure: JoinFailure) -> JoinFailure {
+        match &joining.way {
+            Way::Saved(profile) if failure == JoinFailure::Key && joining.by_another_key() => {
+                if !self.stale.contains(profile) {
+                    self.stale.push(profile.clone());
+                }
+                JoinFailure::Timeout
+            }
+            _ => failure,
+        }
+    }
+
     /// Windows is to make nothing of `joining`, which it may be at.
     fn drop(&mut self, joining: Joining, now: Instant) {
+        let ending = joining.ending;
         self.ended = Some((joining, now + ENDS_WITHIN));
         self.misses = Some(now + HEARD_FOR);
-        self.end(now);
+        if !ending {
+            self.end(now);
+        }
     }
 
     /// A join that Windows was not asked for, or refused. Where it was to take the place of another
@@ -994,11 +1060,11 @@ impl Follower {
         }
         if let Some(joining) = self.join.as_ref().filter(|joining| joining.due <= now) {
             // Windows may have told of a try that failed, and still make more.
-            let failure = match failure(joining.reason) {
-                JoinFailure::Other => JoinFailure::Timeout,
-                failure => failure,
-            };
-            self.fail(failure, now);
+            match failure(joining.reason) {
+                JoinFailure::Other if joining.started && !joining.ending => self.ask_why(now),
+                JoinFailure::Other => self.fail(JoinFailure::Timeout, now),
+                failure => self.fail(failure, now),
+            }
         }
         if self.back.take_if(|due| *due <= now).is_some() {
             self.earlier = None;

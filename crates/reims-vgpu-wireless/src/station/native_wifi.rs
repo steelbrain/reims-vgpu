@@ -8,12 +8,13 @@
 //! notices of Windows' media specific module (`WLAN_NOTIFICATION_SOURCE_MSM`), which would say how far
 //! a join is, are refused then, and the others with them (**measured**, on Windows 11).
 //!
-//! Most of what is said here of Windows was read in its documentation, and two things of it are **not
-//! measured**:
-//! - *the reason Windows gives where a network refuses a key.* The documented ones that may say so
-//!   are all taken for that (`follow`'s `failure`);
-//! - *whether a network that is left stays left.* `WlanDisconnect` is what "Disconnect" is on the
-//!   host, after which Windows is to join no network by itself until somebody has joined one.
+//! Most of what is said here of Windows was read in its documentation. Two things it leaves open were
+//! seen on one Windows 11 PC, with one driver (**measured**):
+//! - *the reason Windows gives where a network refuses a key* is `0x48014`, with the notice of the try
+//!   that failed; the last notice's is that the join was cancelled. The other documented ones that may
+//!   say so are taken for that too (`follow`'s `failure`);
+//! - *a network that is left stays left*: `WlanDisconnect` is what "Disconnect" is on the host, and
+//!   for 6 s after it Windows joined none by itself.
 //!
 //! The radio's thread makes the calls, which may wait for Windows' service, and hears Windows'
 //! notices, so a connection the host's user makes or ends reaches the guest as one the guest
@@ -47,6 +48,11 @@
 //! one of a network the radio does not hear is refused before it costs any.
 //!
 //! **A join that fails** is over after 8 s, before macOS gives it up, and Windows is told to end it.
+//! Its reason may come upon that alone: with a wrong password a driver of 2022 was at its one try
+//! after 8 s, and 0.6 s after the end Windows named the key (**measured**, twice, on Windows 11). So
+//! the guest's answer waits 1.2 s for it. Where the key was that of the user's saved profile, the
+//! guest's own is tried by its next join.
+//!
 //! What Windows does with the network may take longer. Of a new profile for WPA2 it makes WPA3 where
 //! the network has both, and tries WPA2 after that (**measured**, on Windows 11). There a driver of
 //! 2022 failed in the second try. Windows ended that try 33 s after its start, had no answer for a
