@@ -5,6 +5,7 @@
 #   QEMU=qemu-system-x86_64 BIN=target/debug tools/hwsim.sh
 # BIN has reims-vgpu-awdl-radio and reims-vgpu-awdl-radio-try (cargo build -p reims-vgpu-awdl-radio --features testkit). TESTS, where given,
 # is reims-vgpu-wireless's test program (cargo test -p reims-vgpu-wireless --lib --no-run), whose two guests then meet over the cards too.
+# JUST=guard runs the cases of which cards are tried and which never again (15 to 17) and no others, which a run without it leaves out.
 # Last line: RH_OK, RH_NOT_RUN: why, RH_FAILED: why.
 set -uo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin LC_ALL=C
@@ -20,6 +21,7 @@ mkdir -p "$O/share"
 cp "$HERE/hwsim-guest.sh" "$BIN/reims-vgpu-awdl-radio" "$BIN/reims-vgpu-awdl-radio-try" "$O/share/" || no "the programs"
 [ -z "${TESTS:-}" ] || cp "$TESTS" "$O/share/wireless-tests" || no "the wireless tests"
 strip "$O"/share/reims-vgpu-awdl-radio* "$O/share/wireless-tests" 2> /dev/null
+[ -z "${JUST:-}" ] || : > "$O/share/just-$JUST"
 cat > "$O/init" <<'I'
 #!/bin/bash
 export PATH=/bin
