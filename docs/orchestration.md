@@ -31,6 +31,13 @@ starts none.
   rejoins once fixed.
 - Where origin moves meanwhile, the script rebases the tip and runs again
   only the checks that both sides' changes ask for.
+- **After the push, GitHub's CI** runs what the landing left to it
+  ([development.md](development.md), "CI"). Read its run when it ends. A red one
+  is mended forward at once, before the next landing: `--push` refuses while
+  master's newest ended run is red, but with `--fixes-ci`, for the mend.
+- **Push in batches.** On master a run ends before the next starts, and one that
+  still waits is dropped for a newer. So what finishes while a landing runs
+  goes out together in the next, not in a push for each lane.
 - Log each lane's finish and landing times in the checklist file. If a
   finished lane waits more than one landing for its own to start, fix the
   pipeline before starting more lanes.

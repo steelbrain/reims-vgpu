@@ -222,16 +222,15 @@ light and dark, with no window. The window has no names for a screen reader, as 
 
 ## Testing
 
-- **`cargo xtask check`** runs the lints, rustfmt, clippy and every unit test. Run it once before a
-  branch that changes code merges.
+- **`cargo xtask check`** runs the lints, rustfmt, clippy and every unit test. `--lints` and
+  `--tests` run one half.
 - **`make check-ctl`** runs reims-ctl's checks, which `cargo xtask check` does not reach:
   rustfmt, clippy and rustdoc, both for x86-64 Windows (`x86_64-pc-windows-gnullvm`) too, and the
   tests under nextest, in each of reims-ctl's three workspaces, `crates/reims-ctl`, `crates/reims-ctl-gui` and
   `crates/reims-restore` (with reims-apfs), each by its own manifest, never through the library's
   workspace. The two for Windows
   need MinGW's `x86_64-w64-mingw32-gcc` and `-ar` on the PATH (on a Mac, Homebrew's `mingw-w64`), for
-  the C ring's build script compiles; where they are missing, the target says so and fails. Run it
-  once before a branch that changes one of them merges. `make check-ctl-lints` runs its lints alone,
+  the C ring's build script compiles; where they are missing, the target says so and fails. `make check-ctl-lints` runs its lints alone,
   every one of them whatever failed before, and names those that failed.
 - **Unit tests** sit beside the code. A test of the Vulkan platform runs on an rt device of the
   host's GPU ([testing.md](testing.md)).
@@ -265,7 +264,8 @@ diff shows exactly what changed for the guest and the host.
 GitHub runs `.github/workflows/ci.yml` on each push to `master`, on pull requests, and by hand. A
 push to `development` alone runs nothing: each push there moves `master` to the same commit, whose
 run is the answer for both. Its runners have no GPU, so it runs the checks that need neither a GPU nor a
-guest. It is a check beside the lab's, not the gate for a merge (AGENTS.md, "Checking a change").
+guest, and a landing leaves those to it, but for the quick lints (below). A red run on `master` is
+mended forward at once, before the next landing ([orchestration.md](orchestration.md)).
 GitHub runs nothing for a push whose last commit's message holds `[ci skip]`, as docs-only commits'
 do. A new run of a pull request, or one started by hand on another branch, cancels that ref's run
 in progress; on `master` a new run waits for the one in progress to end.
@@ -288,6 +288,18 @@ The tests run under nextest's `ci` profile (`.config/nextest.toml`), which the w
 `NEXTEST_PROFILE=ci`: every test but those that make an rt device. The lavapipe job runs those with
 the profile's filter turned over (`--profile ci --ignore-default-filter -E 'not default()'`). The
 tests `#[ignore]` keeps for a hardware host stay ignored everywhere.
+
+What a landing runs in the lab beside it (`scripts/internal/land.py`, AGENTS.md, "Checking a
+change"): the lints and rustdoc, which take a few minutes and would make this red; the library's
+tests on real GPUs; and reims-ctl's tests on one Linux host. The rest is this workflow's alone. Of
+the 52 runs that ended on `master` between 2026-12-24 12:37 and 2026-12-25 07:19 UTC, 15 were red:
+- 6 by reims-ctl's tests on every system at once, each time a test that holds its code to a file
+  elsewhere in the tree: one host finds those before the push;
+- 4 by reims-ctl's tests on Windows alone, which no Linux host finds;
+- 2 by rustdoc;
+- 2 by the guest's tests, and 1 by QEMU's.
+
+None was red by the library's tests.
 
 What stays in the lab: the tests ignored for a hardware host (VA-API, NVDEC and NVENC,
 VideoToolbox, Direct3D 11, and their streams); the device tests on real GPUs, the Windows host's

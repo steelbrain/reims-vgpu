@@ -40,8 +40,8 @@ device and its protocol, and [docs/conventions.md](docs/conventions.md) the
 conventions the code follows.
 
 **The codebase is its own reference.** Its unit tests record what it does.
-Every merge ends green: the merged tree passes what the tree before it
-passed, but for the Windows host's checks ("Landing work").
+Every landing passes the checks a landing runs ("Checking a change"), and
+what GitHub's CI or the Windows host finds after it is mended at once.
 
 ## Start here
 
@@ -125,25 +125,33 @@ header --check` keeps the committed header equal to cbindgen's output.
 
 ## Checking a change
 
-Run the checks a change can reach, and no others. Measured on the M3 Max on
-2026-11-20, the workspace's tests take 13 s of GPU time after their build
-(`cargo nextest run --workspace`, 2260 tests).
+Run the checks a change can reach, and no others. The table has those a
+landing runs here (`scripts/internal/land.py` works them out from the changed
+paths): the lints, which cost little and would turn GitHub's CI red, and what
+its runners cannot do. **GitHub's CI runs the rest after the push**: the
+library's tests that need no GPU on Linux, macOS and Windows, its device tests
+on lavapipe, reims-ctl's tests on macOS and Windows, the guest's tests, and
+QEMU's build and tests ([docs/development.md](docs/development.md), "CI"). A
+red run there is mended forward at once, before the next landing. Measured on
+the M3 Max on 2026-11-20, the workspace's tests take 13 s of GPU time after
+their build (`cargo nextest run --workspace`, 2260 tests).
 
 | the change touches | check it with |
 |---|---|
-| the library (`crates/`), the C API or its header | `cargo xtask check` |
-| what the Vulkan platform ends the process on, or what device info, GPU families or feature queries answer | the library's checks; before it merges, a cold boot of each guest the change can reach (1) |
+| the library (`crates/reims-vgpu*`), the C API or its header | `cargo xtask check --lints` on the Mac, and rustdoc; where a crate whose tests make a GPU device changes (`reims-vgpu`, `-vulkan`, `-c`, `-graphics`, `-video`), the workspace's tests on a GPU of each kind, AMD, NVIDIA, Intel and the Mac's, there but for those that open a window (`scripts/internal/test-archive.sh`, `mac-tests.sh`) |
+| what the Vulkan platform ends the process on, or what device info, GPU families or feature queries answer | the library's checks; before it lands, a cold boot of each guest the change can reach (1) |
 | a `.metal` source of the Vulkan crate, `shaders.metal` among them | `cargo xtask metallibs` on a Mac, committing the metallibs it writes with the change; then the library's checks |
-| the video crate (`crates/reims-vgpu-video`), or its arms in `reims-vgpu` | `cargo xtask check` on a Mac; the Linux tests on a VA-API host and on an NVIDIA host (2); where the `vaapi` module's decoders change, the conformance suite, `crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`, on a VA-API host (2); where the `videotoolbox` module or its arm changes, `crates/reims-vgpu-video/tools/vt-check.sh` on a Mac (3) |
-| Windows-only code (`cfg(windows)` files) | `cargo xtask check` on the Mac or Linux; `scripts/internal/windows-tests.sh -p <crate>` for the crate's tests on homelab-mac-mini-2018 (4) |
-| `xtask/` | `cargo test -p xtask`; `cargo fmt -p xtask --check`; `cargo clippy -p xtask --all-targets -- -D warnings` |
-| `crates/reims-ctl`, `crates/reims-ctl-gui` or `crates/reims-restore` | `make check-ctl` on the Mac (5); where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches (6) |
-| `guest/` (kext, bundle, rgfxgate, loader) | `make -C guest test` on a Mac (7); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
+| the video crate (`crates/reims-vgpu-video`), or its arms in `reims-vgpu` | the library's checks; the ignored tests on a VA-API host and on an NVIDIA host (2); where the `vaapi` module's decoders change, the conformance suite, `crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`, on a VA-API host (2); where the `videotoolbox` module or its arm changes, `crates/reims-vgpu-video/tools/vt-check.sh` on a Mac (3) |
+| Windows-only code (`cfg(windows)` files) | the library's lints; after the landing, `scripts/internal/windows-tests.sh -p <crate>` for the crate's tests on homelab-mac-mini-2018 (4) |
+| `xtask/` | the library's lints; `cargo nextest run -p xtask` |
+| `crates/reims-ctl`, `crates/reims-ctl-gui` or `crates/reims-restore` | `make check-ctl-lints` on the Mac, and the three workspaces' tests on one Linux host (5); where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches (6) |
+| what reims-ctl's build or tests read elsewhere (the guest sets, `firmware/`, the wireless crates, `scripts/`, some docs) | reims-ctl's tests on one Linux host |
+| `guest/` (kext, bundle, rgfxgate, loader) | GitHub's CI, `make -C guest test` (7); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
 | `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (8) |
 | `firmware/ambrosia` | `make -C firmware/ambrosia bundle`; where what it does with the device changes, an arm64 guest's boot on Ambrosia with the device and the module ([docs/qemu.md](docs/qemu.md), "arm64 guests") |
-| `vendor/qemu` | `make qemu`, then the device realized paused (`-S`); where `hw/display/reims-graphics-pci.c` or what QEMU calls changes, a VM boot ([docs/lessons.md](docs/lessons.md), [docs/qemu.md](docs/qemu.md)) |
-| `README.md` | `cargo test -p xtask readme` (its length, and its links) |
-| other docs and comments | nothing |
+| `vendor/qemu` | GitHub's CI, which builds it and starts every command of reims-ctl's on it with the guest standing still; where `hw/display/reims-graphics-pci.c` or what QEMU calls changes, a VM boot ([docs/lessons.md](docs/lessons.md), [docs/qemu.md](docs/qemu.md)) |
+| `README.md` | the library's lints (its length, and its links) |
+| other docs | nothing |
 
 The table's notes:
 1. "A boot is the only check", below, says why and how.
@@ -168,9 +176,9 @@ The table's notes:
    `AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar`; where
    `x86_64-w64-mingw32-gcc` is not on the PATH, a Linux host's among them,
    the target says so and fails.
-6. The install and boot run before the merge on each Linux and Mac host the
+6. The install and boot run before the landing on each Linux and Mac host the
    change touches. On Windows they run after it ("Landing work"), and the
-   lane's request to merge says "not run: Windows".
+   lane's request to land says "not run: Windows".
 7. On Apple silicon it also runs the bundle's checks a second time for
    arm64, natively, in `guest/bundle/build/arm64` (its x86_64 checks run
    under Rosetta there, and natively on an x86-64 Mac). `make -C guest
@@ -196,7 +204,7 @@ The video crates' checks:
   cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^vaapi::/)'   # the VA-API host
   cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^nvidia::/)'  # the NVIDIA host
   ```
-  The first is `cargo xtask check`'s own run. The ignored tests check
+  A landing runs the first in the library's checks. The ignored tests check
   the bindings against libva's and NVIDIA's headers, and the hardware's own
   answers on the GPU. The NVIDIA host's `nvidia` profile runs at most three
   tests that make a Vulkan device at a time (`.config/nextest.toml`): each
@@ -229,11 +237,11 @@ Three tiers:
    review or confirming run.
 
 - **Wall-clock first, nothing skipped.** Checks run in the background,
-  cheapest to fail first (the affected tests, then `cargo xtask check`), and
+  cheapest to fail first (the affected tests, then the lints), and
   stop at the first failure. While a slow run or a boot is in flight, work
   the runs have already shown goes on. Work may be reordered freely; a check
-  the change reaches is never skipped, a result never faked and a comparison
-  never loosened.
+  the change reaches is never skipped, here or on GitHub's CI, a result never
+  faked and a comparison never loosened.
 - **A boot is the only check of what guests choose.** The unit tests run
   the library's own shaders, and guest shaders are never committed, so they
   do not see which code a guest's frameworks pick from the device's answers,
@@ -276,8 +284,8 @@ Three tiers:
   checkout's module repository: it rewrites the module's `core.worktree`
   ([docs/lessons.md](docs/lessons.md)). A worktree that builds QEMU clones
   the submodule for itself.
-- **Whoever lands resolves the conflicts.** Uncommitted work is never called merged, or clean to merge, before a
-  hunk-level comparison shows it.
+- **Whoever lands resolves the conflicts.** Uncommitted work is never called
+  merged, or clean to merge, before a hunk-level comparison shows it.
 - **Clean up after merged work**: remove its worktree (saving any dirty
   diff first) and its target directory. When a VM round ends, remove its
   disk clones and keep its logs. Never remove a worktree or cache someone
@@ -308,14 +316,13 @@ agents' and queues' included.
   one push, never forced. Nobody is asked, and nothing green waits for a
   bigger batch, a time of day or a nightly. A push whose last commit says
   `[ci skip]` over code is refused, since GitHub's CI would not run.
-- **The Windows host's checks never hold a merge.** homelab-mac-mini-2018's
-  UHD 630 is the one Windows GPU, so a batch whose other checks pass merges
-  without waiting for its checks there: the Windows tests, and a reims-ctl
-  change's install and VM boot on Windows. They run after the merge, and
-  what they find is fixed forward on the integration branch. No lane holds
-  other work for a slot on the mini. One exception: a metal2vulkan pin whose
-  range changes what a device without the attachment feedback loop does
-  runs the Windows tests on the UHD 630 before it merges, as every other
+- **The Windows host's checks never hold a landing.** homelab-mac-mini-2018's
+  UHD 630 is the one Windows GPU, so a landing does not wait for its checks
+  there: the Windows tests, and a reims-ctl change's install and VM boot on
+  Windows. They run after the push, and what they find is mended forward. No
+  lane holds other work for a slot on the mini. One exception: a metal2vulkan
+  pin whose range changes what a device without the attachment feedback loop
+  does runs the Windows tests on the UHD 630 before it lands, as every other
   test device takes the loop and none reaches that path
   ([docs/lessons.md](docs/lessons.md)).
 
@@ -437,15 +444,15 @@ concurrent work.
   host**, a check's own included: one that failed under load runs once more
   alone before it counts, and passing alone, it is not a failure.
 - **potluck is the only scheduler.** Every build, test, boot and copy on a
-  machine shared with other projects is a potluck job, and what it asks for
-  is the only lock and the only order: no permit, token, booking or fence
-  beside it, and no waiting for another session's word. Two full checks at
-  once can exceed a machine's RAM, so each job reserves what it takes.
-  `--gpu` holds a GPU for the job, `--exclusive`
-  gives a timing run the whole machine (`--hold-line` keeps later jobs from
-  starting beside it), and `--ram` reserves and caps its memory. A build
-  holds no GPU: it runs in a job without `--gpu`, and the tests then run in
-  the same workspace (`--workspace`) holding one.
+  machine shared with other projects is a potluck job, and what it asks for is
+  the only lock and the only order: no permit, token, booking or fence beside
+  it, and no waiting for another session's word. Two full checks at once can
+  exceed a machine's RAM, so each job reserves what it takes. `--gpu` holds a
+  GPU for the job, `--exclusive` gives a timing run the whole machine
+  (`--hold-line` keeps later jobs from starting beside it), and `--ram`
+  reserves and caps its memory. A build holds no GPU: it runs in a job without
+  `--gpu`, and the tests then run in the same workspace (`--workspace`)
+  holding one.
 - **Stop only the processes you started**, by their pids.
 
 ## Conventions
