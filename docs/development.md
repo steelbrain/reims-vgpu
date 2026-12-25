@@ -759,7 +759,7 @@ frees nothing, so kache keeps it until that target directory is gone.
 
 ```sh
 cargo xtask dist                   # release, into target/dist-vulkan
-cargo xtask dist --profile dev --out /tmp/reims-vgpu
+cargo xtask dist --profile dev --out build/dist
 ```
 
 `cargo xtask dist` builds `reims-vgpu-c` and writes the library for a host that links it the way it

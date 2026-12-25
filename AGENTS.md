@@ -253,8 +253,9 @@ Three tiers:
   the owner's branch is fast-forwarded to it once the merge's checks pass.
   - Make it with `scripts/internal/new-worktree.sh PATH BRANCH [START]`, not
     `git worktree add`: it adds the worktree from the main checkout, whose
-    sparse-checkout settings a new worktree takes. PATH is under `/tmp`; the
-    script refuses one under `~/.cache` ("Conventions").
+    sparse-checkout settings a new worktree takes. PATH is on
+    the lab's network storage; the script refuses one under `~/.cache` or
+    `/tmp` ("Conventions").
 - **Each worktree builds in its own `target/`**, cargo's default, with no
   `CARGO_TARGET_DIR`, started empty, in the environment of
   `scripts/internal/dev-env.sh`, sourced from the worktree's root before
@@ -450,15 +451,16 @@ concurrent work.
 - Merged commits are not rewritten: a fix to merged work, a review's
   included, is a new commit on top. Amend only a commit the owner names; a
   flaw only in a merged commit's message stays.
-- **Nothing of ours goes under `~/.cache`, or in another directory made for
-  it in the home**, on any machine: no worktree, target directory, build,
-  carry, log, note or backup. Builds, tests and the targets they reuse live
-  in potluck workspaces. Scratch goes under `/tmp`, a worktree to edit in
-  among it, and is removed when the work is done: a reboot empties `/tmp`,
-  so work is committed on its branch, which the main repository keeps. What
-  must be kept beside the repository goes on the lab's network storage.
-  (The product's own caches, `~/.cache/reims-ctl` and the compiled shaders'
-  among them, are a user's, and stay where docs/uninstall.md lists them.)
+- **Nothing of ours goes under `~/.cache` or `/tmp`**, or in another
+  directory made for it in the home, on any machine: no worktree, target
+  directory, build, carry, log, note or temporary file. `/tmp` is memory on
+  the lab's hosts. A job works in its potluck workspace, its temporary files
+  (`TMPDIR`) among them. On the owner's Mac, scratch, a worktree to edit in
+  among it, goes on the lab's network storage, and so does what must be kept
+  beside the repository. Scratch is removed when its work is done, and work
+  is committed on its branch. (The product's own caches, `~/.cache/reims-ctl`
+  and the compiled shaders' among them, are a user's: docs/uninstall.md
+  lists them.)
 - Instruments' recordings are scratch. `xctrace record` writes its raw trace
   to `$TMPDIR/instruments*.ktrace`, gigabytes a run, and can leave it behind:
   189 left there by two days of profiling held 254 GiB. A profiling run

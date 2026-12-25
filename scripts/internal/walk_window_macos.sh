@@ -39,21 +39,21 @@
 #   QEMU    qemu-system-aarch64 with reims-graphics-pci on this checkout's
 #           library (default build/qemu-aarch64's, configured as
 #           docs/qemu.md's "arm64 guests: the device on Ambrosia" says)
-#   OUT     the clones, logs and results (default /tmp/rvg-walk-<time>);
-#           on the same APFS volume as VM_DIR, for cp -c
+#   OUT     the clones, logs and results (default rvg-walk-<time> beside
+#           VM_DIR); on the same APFS volume as it, for cp -c
 #   KEEP=1  keep OUT (the clones are deleted either way)
-#   RESULTS the results file (default /tmp/walk-window-macos-<time>.txt)
+#   RESULTS the results file (default build/walk-window-macos-<time>.txt)
 #
 # Nothing else may use the GPU meanwhile: the rates are measured.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VM_DIR="${1:-}"
-OUT="${OUT:-/tmp/rvg-walk-$(date +%Y%m%d-%H%M%S)}"
+OUT="${OUT:-$(dirname "$VM_DIR")/rvg-walk-$(date +%Y%m%d-%H%M%S)}"
 QEMU="${QEMU:-$ROOT/build/qemu-aarch64/qemu-system-aarch64}"
 AMBROSIA="${AMBROSIA:-}"
 BUNDLE="${BUNDLE:-$ROOT/firmware/ambrosia/build/Config.cpio}"
-RESULTS="${RESULTS:-/tmp/walk-window-macos-$(date +%Y%m%d-%H%M%S).txt}"
+RESULTS="${RESULTS:-$ROOT/build/walk-window-macos-$(date +%Y%m%d-%H%M%S).txt}"
 
 die() { echo "error: $*" >&2; exit 1; }
 [[ -n "$VM_DIR" ]] || die "usage: scripts/internal/walk_window_macos.sh VM_DIR"

@@ -5,17 +5,19 @@
 #
 #   scripts/internal/new-worktree.sh PATH BRANCH [START]
 #
-# PATH is under /tmp, never under ~/.cache (AGENTS.md, "Conventions"), and the script refuses one there.
+# PATH is on the lab's network storage, never under ~/.cache or /tmp (AGENTS.md, "Conventions"): the
+# script refuses one there, but takes a link in ~/.cache that leads to that storage. The directory
+# PATH goes in must be there.
 # BRANCH is a new branch at START (default: the main checkout's HEAD). The worktree is added from
 # the main checkout: a new worktree takes the sparse-checkout settings of the one it is added from.
 set -euo pipefail
 [[ $# -ge 2 ]] || { echo "usage: scripts/internal/new-worktree.sh PATH BRANCH [START]" >&2; exit 2; }
 path=$1 branch=$2
-# The directory it goes in, with links followed, or as given where it is not there yet.
-in=$(cd "$(dirname "$path")" 2>/dev/null && pwd -P || dirname "$path")
+# The directory it goes in, with links followed.
+in=$(cd "$(dirname "$path")" && pwd -P) || exit 1
 case "$in/" in
-  "$HOME"/.cache/* | "$(cd "$HOME" && pwd -P)"/.cache/*)
-    echo "new-worktree: $path is under ~/.cache, where nothing of ours goes (AGENTS.md, \"Conventions\"): use /tmp" >&2
+  "$(cd "$HOME" && pwd -P)"/.cache/* | /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/*)
+    echo "new-worktree: $path is under ~/.cache or a temporary directory, where nothing of ours goes (AGENTS.md, \"Conventions\")" >&2
     exit 1
     ;;
 esac
