@@ -25,6 +25,9 @@ and moves origin's development and master to it.
   --boot CMD    a guest boot as a leg: CMD runs here with the shell, in the frozen tree, with
                 LAND_TIP set, dispatches its own potluck job and passes with exit 0
   --no-boot WHY the plan asks for a boot and the change cannot alter what a guest sees: say why
+  --skip LEG=WHY
+                the plan asks for LEG (or "windows", the Windows host's tests) and the change cannot
+                affect it: say why, as AGENTS.md's "Checking a change" asks
   --fixes-ci    this landing mends the red run on master, which otherwise stops a push
   --card KIND=ID/NODE
                 the tests on the GPUs of KIND run on that card alone, for a change that is about it
@@ -786,13 +789,23 @@ def windows(main, out, url):
     return run.returncode
 
 
+def leave_out(plan, skips):
+    """PLAN without the legs that --skip names, each said with its reason."""
+    for leg, _, why in (x.partition("=") for x in skips):
+        if leg in plan.legs or (leg == "windows" and plan.windows):
+            say(f"{leg}: skipped: {why}")
+        plan.legs = [name for name in plan.legs if name != leg]
+        plan.windows = plan.windows and leg != "windows"
+    return plan
+
+
 def main():
     p = argparse.ArgumentParser(usage="land.py [--push] [--boot CMD]... BRANCH...", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("branches", nargs="*")
     for flag in ("--push", "--fixes-ci", "--dry-run"):
         p.add_argument(flag, action="store_true")
-    for flag in ("--boot", "--again", "--card"):
+    for flag in ("--boot", "--again", "--card", "--skip"):
         p.add_argument(flag, action="append", default=[])
     p.add_argument("--no-boot")
     p.add_argument("--after")
@@ -801,6 +814,8 @@ def main():
     repo = git("rev-parse", "--show-toplevel")
     if bool(o.range) == bool(o.branches) or (o.range and not o.dry_run):
         p.error("branches to land, or --dry-run --range BASE..TIP")
+    if any(leg not in (*LEGS, "windows") or not why.strip() for leg, _, why in (x.partition("=") for x in o.skip)):
+        p.error("--skip LEG=WHY, LEG one of " + ", ".join((*LEGS, "windows")))
 
     if o.dry_run:
         if o.range:
@@ -830,6 +845,7 @@ def main():
         stop(f"the change asks for a guest's boot ({'; '.join(plan.boots)}): --boot CMD, or --no-boot WHY")
     if o.no_boot:
         say(f"no boot: {o.no_boot}")
+    leave_out(plan, o.skip)
     if plan.pin or o.after:  # the landing before may hold a pin
         landing.runtime = runtime(main_checkout, landing.head())
     elif o.push:
@@ -863,7 +879,7 @@ def main():
             rebase(tree, now, before, "the landing", after)
             after = None
             came = Plan(tree, before, landing.head())
-            base, plan = now, Plan(tree, now, landing.head())
+            base, plan = now, leave_out(Plan(tree, now, landing.head()), o.skip)
             landing.base = base
             refuse_skip(tree, plan)
             only = [name for name in plan.legs if name in came.legs] + (["boot"] if plan.boots and came.boots else [])
