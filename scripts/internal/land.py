@@ -552,9 +552,9 @@ class Landing:
 
 def reds(log):
     """The lines of LOG that say what failed, or its last."""
-    lines = log.read_text(errors="replace").splitlines()
+    lines = [x for x in log.read_text(errors="replace").splitlines() if not x.startswith("potluck: ")]
     told = [x for x in lines if re.search(r"^\s+(FAIL|SIG[A-Z]+|TIMEOUT) \[|^\s+Summary \[", x)]
-    told = told or [x for x in lines if re.search(r"^error|: stale|^Diff in|^check-ctl: failed", x)]
+    told = told or [x for x in lines if re.search(r"^error|: stale|differs from|^Diff in|^check-ctl: failed", x)]
     return [x[:200] for x in (told[:15] or lines[-8:])]
 
 
