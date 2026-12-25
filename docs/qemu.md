@@ -3154,7 +3154,7 @@ exits, and launchd starts it again every 10 s, while the apps wait on it.
 Nothing of ours takes part: the same disk does this with no kexts of ours
 loaded.
 
-The flag comes from the disk's install: an offline install of macOS 13 leaves
+The flag comes from the disk's install: an offline install of macOS 13 left
 it on the Data volume and on /Users, and what is made in there takes it
 ([known-issues.md](known-issues.md), "macOS 13 installed with the offline
 installer doesn't reach the desktop", which has the repair from Recovery).
