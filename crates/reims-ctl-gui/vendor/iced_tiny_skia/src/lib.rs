@@ -78,7 +78,9 @@ impl Renderer {
         self.layers.flush();
 
         for &damage_bounds in damage {
-            let damage_bounds = damage_bounds * scale_factor;
+            // reims-vgpu: Out to whole pixels. What only touches the last ones is
+            // drawn there too, as they are cleared.
+            let damage_bounds = pixels::outside(damage_bounds * scale_factor);
 
             // reims-vgpu: In place of a path filled through no mask.
             pixels::clear(

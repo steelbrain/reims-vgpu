@@ -45,10 +45,12 @@ fn changes_are_joined_where_that_costs_less() {
         assert!(drawn.iter().any(|r| point.is_within(r)), "{point:?}");
     }
 
-    // What is out of the window, or no whole pixel large, is not drawn.
+    // What is out of the window is not drawn, and a part of a pixel is.
     let out = at(1900.0, 0.0, 200.0, 40.0);
     assert_eq!(regions(vec![out], HD), [at(1900.0, 0.0, 20.0, 40.0)]);
-    assert!(regions(vec![at(0.0, 2000.0, 9.0, 9.0), at(5.0, 5.0, 0.5, 9.0)], HD).is_empty());
+    assert!(regions(vec![at(0.0, 2000.0, 9.0, 9.0)], HD).is_empty());
+    let line = at(5.0, 5.0, 0.5, 9.0);
+    assert_eq!(regions(vec![line], HD), [line]);
 }
 
 /// The regions the window draws as the wheel turns one step over the page of `app`, and how many
@@ -118,6 +120,49 @@ impl Pixels {
     fn at(&self, x: u32, y: u32) -> [u8; 3] {
         let at = (y * self.view.physical_width() + x) as usize * 4;
         [self.of[at + 2], self.of[at + 1], self.of[at]]
+    }
+}
+
+/// Each of a page's pictures, as it scrolls by whole and by broken steps, is the one a window that
+/// draws only what changed has: no line of what was there stays.
+#[test]
+fn a_page_drawn_in_parts_is_the_page_drawn_whole() {
+    let picture = vec![90; 64 * 40 * 4];
+    let pages = pages::all(Mode::Light, Some((64, 40, picture)));
+    for name in ["23-vm-running", "30-settings", "34-vm-menu"] {
+        let (_, app) = pages.iter().find(|(n, _)| *n == name).unwrap();
+        let whole = Rectangle::with_size(app.size);
+        let theme = app.theme();
+        let style = renderer::Style {
+            text_color: theme::tones(&theme).text,
+        };
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut r = Renderer::new(theme::SANS, 16.0.into());
+            let mut ui: UserInterface<'_, Message, iced::Theme, Renderer> =
+                UserInterface::build(app.view(), app.size, Cache::default(), &mut r);
+            let mut parts = Pixels::new(app.size, scale);
+            let mut last: Option<Vec<Layer>> = None;
+            for (x, y) in [(0.6, 0.0), (0.6, -37.3), (0.05, -60.0), (0.6, 13.4)] {
+                let at = Point::new(app.size.width * x, app.size.height * 0.5);
+                let cursor = mouse::Cursor::Available(at);
+                let delta = ScrollDelta::Pixels { x: 0.0, y };
+                let step = Event::Mouse(mouse::Event::WheelScrolled { delta });
+                let mut said = Vec::new();
+                ui.update(&[step], cursor, &mut r, &mut clipboard::Null, &mut said);
+                ui.draw(&mut r, &theme, &style, cursor);
+
+                let changes = last.map_or_else(
+                    || vec![whole],
+                    |last| damage::diff(&last, r.layers(), |l| vec![l.bounds], Layer::damage),
+                );
+                last = Some(r.layers().to_vec());
+                parts.draw(&mut r, &regions(changes, whole));
+                let mut at_once = Pixels::new(app.size, scale);
+                at_once.draw(&mut r, &[whole]);
+                let wrong = parts.of.iter().zip(&at_once.of).filter(|(a, b)| a != b);
+                assert_eq!(wrong.count(), 0, "{name} at {scale} after {y}");
+            }
+        }
     }
 }
 

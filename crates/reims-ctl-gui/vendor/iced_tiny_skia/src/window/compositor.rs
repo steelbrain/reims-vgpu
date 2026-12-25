@@ -221,21 +221,17 @@ pub fn present(
 /// reims-vgpu: The regions of `window` to draw for `damage`, joined wherever
 /// one box about some of them costs less than each of them alone.
 ///
-/// Every region goes through all of the layers, and what is only partly inside
-/// of it is drawn by a mask of the window's size. So a region costs its area and
-/// about an eighth of the window on top, whatever its size: 1.4 to 2.7 ms where
-/// the whole window took 16 to 21 ms, at 3840x2160. A scrolled page is some 50
-/// changes, one for each line of text and each field: here they are one box, and
-/// its scrollbar another. Two small changes far apart stay two.
+/// A region costs its area, and a path that its edge cuts is drawn through a mask
+/// of the window's size, which takes as long as about an eighth of the window. A
+/// scrolled page is some 50 changes, one for each line of text and each field:
+/// here they are one box, and its scrollbar another. Two small changes far apart
+/// stay two.
 pub fn regions(damage: Vec<Rectangle>, window: Rectangle) -> Vec<Rectangle> {
     let each = window.area() / 8.0;
     let mut regions: Vec<Rectangle> = Vec::new();
 
     for region in damage {
-        let Some(mut region) = region
-            .intersection(&window)
-            .filter(|region| region.width >= 1.0 && region.height >= 1.0)
-        else {
+        let Some(mut region) = region.intersection(&window) else {
             continue;
         };
 

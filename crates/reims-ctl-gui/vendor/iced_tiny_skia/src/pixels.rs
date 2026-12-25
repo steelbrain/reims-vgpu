@@ -47,6 +47,18 @@ impl Area {
     }
 }
 
+/// `bounds` out to whole pixels.
+pub fn outside(bounds: Rectangle) -> Rectangle {
+    let (x, y) = (bounds.x.floor(), bounds.y.floor());
+
+    Rectangle {
+        x,
+        y,
+        width: (bounds.x + bounds.width).ceil() - x,
+        height: (bounds.y + bounds.height).ceil() - y,
+    }
+}
+
 /// `pixel` over `under`, divided by 255 as tiny-skia does for a path of one
 /// color, so that a translucent box looks the same whichever way it is drawn.
 #[inline]
