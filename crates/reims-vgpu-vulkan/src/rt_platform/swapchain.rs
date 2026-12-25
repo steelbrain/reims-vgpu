@@ -2659,7 +2659,7 @@ mod tests {
                     work.rt().wait_until_scheduled().expect("scheduled");
                     work
                 } else {
-                    made.clone()
+                    made.clone_ref()
                 });
                 frames.push((made, read, length));
                 if !cfg!(windows) && n <= RETIRED && behind < n {
