@@ -270,7 +270,6 @@ counts! {
     "rt-early-passes-vertex-write" early_passes_vertex_write;
     "rt-early-passes-vertex-address" early_passes_vertex_address;
     "rt-early-passes-execution" early_passes_execution;
-    "rt-early-passes-visibility" early_passes_visibility;
     "rt-early-passes-remembered" early_passes_remembered;
     "rt-unread-texture-declarations" unread_texture_declarations, degrades;
     "rt-sparse-binds" sparse_binds;
