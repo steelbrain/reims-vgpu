@@ -512,32 +512,39 @@ impl Mover for RtMover<'_> {
     }
 
     fn move_blocks(&self, onto: &rt::Block, blocks: &[(rt::BlockId, u64)]) -> Moved<rt::BlockId> {
-        use rt::{BlockMoveRefused as Refused, Error, Refusal};
-        let error = match self.device.move_blocks(onto, blocks) {
-            Ok(()) => return Moved::All,
-            Err(error) => error,
-        };
-        match error {
-            Error::Refused(Refusal::BlockMove { block, cause }) => match cause {
-                Refused::InFlight => return Moved::InFlight,
-                Refused::Gone => return Moved::Fixed(block),
-                Refused::Onto => {}
-                Refused::NotSparse
-                | Refused::Repeated
-                | Refused::Offset { .. }
-                | Refused::Range { .. }
-                | Refused::MemoryType => {
-                    log::debug!(target: super::TARGET, "an import stays by itself: {error}");
-                    return Moved::Fixed(block);
-                }
-            },
-            // The device is going.
-            Error::Quiesced => return Moved::Never,
-            _ => {}
-        }
-        log::warn!(target: super::TARGET, "no more imports are merged into one: {error}");
-        Moved::Never
+        moved(self.device.move_blocks(onto, blocks))
     }
+}
+
+/// What rt's `answer` to a move says. After a bind the driver failed, each of the blocks lies on
+/// the import it had or on the one it was to move to, over the same pages, and rt holds both for
+/// it: no byte is lost, and none is moved on the device again.
+fn moved(answer: Result<(), rt::Error>) -> Moved<rt::BlockId> {
+    use rt::{BlockMoveRefused as Refused, Error, Refusal};
+    let error = match answer {
+        Ok(()) => return Moved::All,
+        Err(error) => error,
+    };
+    match error {
+        Error::Refused(Refusal::BlockMove { block, cause }) => match cause {
+            Refused::InFlight => return Moved::InFlight,
+            Refused::Gone => return Moved::Fixed(block),
+            Refused::Onto => {}
+            Refused::NotSparse
+            | Refused::Repeated
+            | Refused::Offset { .. }
+            | Refused::Range { .. }
+            | Refused::MemoryType => {
+                log::debug!(target: super::TARGET, "an import stays by itself: {error}");
+                return Moved::Fixed(block);
+            }
+        },
+        // The device is going.
+        Error::Quiesced => return Moved::Never,
+        _ => {}
+    }
+    log::warn!(target: super::TARGET, "no more imports are merged into one: {error}");
+    Moved::Never
 }
 
 /// A command buffer of `device`'s completed: the merges do what is due ([`Merges::due`]).
@@ -746,6 +753,38 @@ mod tests {
         settle(&merges, &fake, 3 * SETTLED);
         assert_eq!(held(&merges, &fake), [22]);
         assert_eq!(merges.state.lock().merged.len(), 1);
+    }
+
+    /// A bind the driver fails ends the merges of the device, in the middle of one too: the blocks
+    /// moved before stay where they are, the others are asked for no more, and each goes as it did
+    #[test]
+    fn a_bind_that_fails_ends_the_merges_for_good() {
+        let failed = rt::Error::Vulkan {
+            call: "vkQueueBindSparse",
+            result: ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+        };
+        assert_eq!(moved(Err(failed)), Moved::Never);
+
+        let (merges, fake) = (Merges::default(), Fake::default());
+        made(&merges, 0..10, 0);
+        assert_eq!(merges.due(&fake, SETTLED), Due::Prepare);
+        merges.prepare(&fake, SETTLED);
+        assert_eq!(merges.due(&fake, SETTLED), Due::Nothing);
+        assert_eq!(fake.lies.borrow().len(), AT_ONCE);
+        *fake.answers.borrow_mut() = vec![Moved::Never];
+        assert_eq!(merges.due(&fake, SETTLED), Due::Nothing);
+        assert!(merges.idle());
+        assert!(
+            merges.state.lock().moving.is_none(),
+            "its import is let go of"
+        );
+        for block in 0..10 {
+            merges.gone(block);
+        }
+        made(&merges, 10..30, 2 * SETTLED);
+        assert_eq!(settle(&merges, &fake, 10 * SETTLED), 0);
+        assert_eq!(fake.lies.borrow().len(), AT_ONCE);
+        assert_eq!(fake.made.borrow().len(), 1);
     }
 
     /// While the pages of some blocks are read for a dma-buf, others are made and go without a wait;
