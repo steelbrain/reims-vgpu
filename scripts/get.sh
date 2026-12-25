@@ -134,7 +134,14 @@ get() {
       *"  - window: "*) say "Its window needs the package named above. Once that is installed, this opens it: $dir/bin/reims-ctl-gui" ;;
       *)
         say "Opening it. It's among your apps from now on"
-        "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
+        # On a Mac the app that doctor's run put there, whose name and icon the Dock then has: the
+        # program alone gets the Dock's picture of a command. Another install's app stays closed.
+        app=$HOME/Applications/reims-ctl.app
+        if [ "$platform" != macos-arm64 ] ||
+          ! grep -qsF "'$dir/bin/reims-ctl-gui'" "$app/Contents/MacOS/reims-ctl" ||
+          ! open "$app"; then
+          "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
+        fi
         ;;
     esac
   fi
