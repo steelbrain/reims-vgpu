@@ -137,7 +137,7 @@ pub fn before_update_opencore(stale: Option<&str>) -> String {
     stale.map(|n| format!("{n}; then ")).unwrap_or_default()
 }
 
-/// `reims-util --version`: "reims-util 2026-12-24.03cc8f5", the version of the commit it was built
+/// `reims-util --version`: "reims-util 2026-12-25.03cc8f5", the version of the commit it was built
 /// from.
 pub fn version(bin: &Path) -> Option<String> {
     let o = ask(Command::new(bin).arg("--version")).ok()?;
