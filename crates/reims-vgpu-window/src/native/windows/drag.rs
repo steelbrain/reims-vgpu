@@ -46,7 +46,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, 
 use windows::core::{BOOL, HRESULT, Result, implement};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
-use crate::drag_out::{Continue, Exchange, LOOK_MS, Pass, Watch, continue_drag};
+use crate::drag_out::{Continue, Exchange, LOOK_MS, Pass, Step, Taken, Watch, continue_drag};
 use crate::handle::Window;
 use crate::sdl::shell::{each_open, with_shell};
 
@@ -59,6 +59,8 @@ thread_local! {
     static LIFT: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// When the UI thread looks at the exchange.
     static WATCH: RefCell<Watch> = RefCell::new(Watch::default());
+    /// The request taken and not answered yet, on the UI thread.
+    static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) };
     /// Whether OLE's drag of files out of a window runs ([`running`]).
     static RUNNING: Cell<bool> = const { Cell::new(false) };
 }
@@ -95,7 +97,9 @@ pub(in super::super) fn wait() -> Option<i32> {
 
 /// One pass of the UI thread, between its events, over the drag-out's exchange
 /// (`crate::drag_out`): it takes a request whose files are ready while the guest's drag is at an
-/// edge of its desktop, and runs the host's drag of them. Nothing with no exchange named.
+/// edge of its desktop, has a thread look them through and mark them, and once that thread is done
+/// and the button still down, with the drag at the edge, runs the host's drag of them. Nothing with
+/// no exchange named.
 pub(in super::super) fn pass() {
     let Some(dir) = crate::env::settings().drag_out_dir.as_deref() else {
         return;
@@ -115,48 +119,48 @@ pub(in super::super) fn pass() {
     let exchange = Exchange::new(dir);
     let drag = dragging();
     let (held, leaving) = (drag.is_some(), drag.is_some_and(|(_, leaving)| leaving));
-    match WATCH.with_borrow_mut(|watch| watch.pass(held, leaving, now)) {
-        Pass::Nothing => {}
-        Pass::Cancel => exchange.cancel(),
-        Pass::Look => {
-            if let Some((id, _)) = drag
-                && button_down()
-                && let Some((generation, files)) = exchange.take()
-            {
-                let marked = files.iter().try_for_each(|file| mark_tree(file));
-                if let Err(error) = &marked {
-                    log::warn!(
-                        kind:% = error.kind();
-                        "a drag-out request is refused: a file is not marked as from the internet: {error}"
-                    );
-                }
-                exchange.answer(generation, marked.is_ok() && drag_out(id, &files));
+    let look = match WATCH.with_borrow_mut(|watch| watch.pass(held, leaving, now)) {
+        Pass::Nothing => false,
+        Pass::Cancel => {
+            TAKEN.with_borrow(|taken| taken.iter().for_each(Taken::abandon));
+            exchange.cancel();
+            false
+        }
+        Pass::Look => true,
+    };
+    // One request at a time: the next waits until the one taken is answered.
+    let step = TAKEN.with_borrow(|taken| {
+        let taken = taken.as_ref()?;
+        Some((taken.generation, taken.step(leaving && button_down())))
+    });
+    match step {
+        Some((_, Step::Wait)) => {}
+        Some((generation, step)) => {
+            TAKEN.set(None);
+            let dropped = match (step, drag) {
+                (Step::Drag(files), Some((id, _))) => drag_out(id, &files),
+                _ => false,
+            };
+            exchange.answer(generation, dropped);
+        }
+        None if look && button_down() => {
+            if let Some((generation, paths)) = exchange.take() {
+                let done = super::super::sdl_thread::make_a_pass;
+                let taken = Taken::start(generation, dir.to_path_buf(), paths, mark, done);
+                TAKEN.set(Some(taken));
             }
         }
+        None => {}
     }
 }
 
 /// Marks `file` as from the internet, as a browser does a download (the Mark of the Web, its
 /// stream `Zone.Identifier`), which a copy on NTFS keeps: Windows then asks before it runs a
-/// program the guest gave. A folder carries the mark on every regular file inside it. A file
-/// system with no streams, FAT's among them, refuses it.
+/// program the guest gave. A file system with no streams, FAT's among them, refuses it.
 fn mark(file: &Path) -> std::io::Result<()> {
     let mut stream = file.as_os_str().to_owned();
     stream.push(":Zone.Identifier");
     std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
-}
-
-/// Marks `path`, recursing into a folder: every regular file inside gets the Mark of the Web.
-fn mark_tree(path: &Path) -> std::io::Result<()> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(path)? {
-            mark_tree(&entry?.path())?;
-        }
-        Ok(())
-    } else {
-        mark(path)
-    }
 }
 
 /// Has the host drag `files` out of window `id` in the place of the guest's drag, which it ends,
@@ -481,26 +485,6 @@ pub(super) mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(marked, "[ZoneTransfer]\r\nZoneId=3\r\n");
         assert_eq!(text, "text");
-    }
-
-    /// A folder's files are all marked as from the internet
-    #[test]
-    fn a_folder_is_marked_through_its_tree() {
-        let dir = std::env::temp_dir().join(format!("rvg-mark-tree-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("nested")).unwrap();
-        let one = dir.join("one.txt");
-        let two = dir.join("nested/two.txt");
-        std::fs::write(&one, "one").unwrap();
-        std::fs::write(&two, "two").unwrap();
-        mark_tree(&dir).unwrap();
-        for file in [one, two] {
-            let mut stream = file.clone().into_os_string();
-            stream.push(":Zone.Identifier");
-            let marked = std::fs::read_to_string(stream).unwrap();
-            assert_eq!(marked, "[ZoneTransfer]\r\nZoneId=3\r\n");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The files go out as `DROPFILES`: its header, each path in UTF-16 with its NUL, and one more

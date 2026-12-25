@@ -25,10 +25,17 @@
 //! request whole where it names anything but regular files and folders that lie in the directory,
 //! through no link, or more than [`FILES_MAX`] top-level items, [`ENTRIES_MAX`] entries or
 //! [`BYTES_MAX`] bytes together, and marks each regular file as from the internet before a target
-//! gets it. A folder goes out whole with its tree.
+//! gets it. A folder goes out whole with its tree. Thousands of files on a slow disk take seconds to
+//! look through and mark, so a thread of the request's own does it ([`Taken`]), while the drag stays
+//! the guest's and the window goes on; where the person lets go meanwhile, nothing goes out.
 
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use reims_vgpu_vulkan::core::work::spawn_named;
+use reims_vgpu_vulkan::os::OsThreads;
 
 /// The most top-level items one drag carries.
 pub(crate) const FILES_MAX: usize = 64;
@@ -42,6 +49,9 @@ const BYTES_MAX: u64 = 16 << 30;
 /// The most of a file of the exchange read, in bytes: 64 of Windows' longest paths take less in
 /// any name people use, and a longer one is no request.
 const TEXT_MAX: u64 = 1 << 20;
+
+/// The stack of the thread that looks a request's files through.
+const STACK: usize = 1024 * 1024;
 
 /// How often the window looks for a request while a drag is at the edge, in ms.
 pub(crate) const LOOK_MS: u64 = 50;
@@ -119,9 +129,9 @@ impl<'a> Exchange<'a> {
         Exchange { dir }
     }
 
-    /// Takes the request that waits, once its files are ready: its generation and files. `None`
-    /// where none waits or its files are not ready, and where it is refused, which is answered
-    /// `cancelled` and logged, with no path.
+    /// Takes the request that waits, once its files are ready: its generation and the files it
+    /// names, as it names them, for [`prepared`] to look through. `None` where none waits or its
+    /// files are not ready, and where another took its place, which is answered `cancelled`.
     pub(crate) fn take(&self) -> Option<(u64, Vec<PathBuf>)> {
         let text = self.read("request")?;
         if let Some(generation) = generation_of(&text)
@@ -132,19 +142,12 @@ impl<'a> Exchange<'a> {
         let claimed = self.claim()?;
         let generation = generation_of(&claimed).unwrap_or(0);
         self.write("taken", &format!("gen={generation}\n"));
-        let files = if claimed == text {
-            checked(self.dir, paths_of(&claimed), BYTES_MAX)
-        } else {
-            Err("another took its place as it was taken")
-        };
-        match files {
-            Ok(files) => Some((generation, files)),
-            Err(why) => {
-                log::warn!(kind:% = why; "a drag-out request is refused: {why}");
-                self.answer(generation, false);
-                None
-            }
+        if claimed != text {
+            refuse("another took its place as it was taken");
+            self.answer(generation, false);
+            return None;
         }
+        Some((generation, paths_of(&claimed)))
     }
 
     /// Answers the request that waits, if one does, `cancelled`.
@@ -209,11 +212,118 @@ fn paths_of(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `paths` where one drag may carry them, else what is wrong: some, at most [`FILES_MAX`] top-level
-/// items, each a regular file or folder in `dir`, the folders holding regular files and folders
-/// only, at most [`ENTRIES_MAX`] entries and `most` bytes together. Each is read as a name first,
-/// so none leads the window to another place, a network's among them, to be looked at there.
-fn checked(dir: &Path, paths: Vec<PathBuf>, most: u64) -> Result<Vec<PathBuf>, &'static str> {
+/// Logs `why` a request is refused, which names no path.
+fn refuse(why: &str) {
+    log::warn!(kind:% = why; "a drag-out request is refused: {why}");
+}
+
+/// A request the window took, while a thread of its own looks its files through and marks them, and
+/// until the drag of its press goes out or ends.
+#[derive(Debug)]
+pub(crate) struct Taken {
+    /// The request's generation.
+    pub(crate) generation: u64,
+    /// Whether the press of the button it was taken in is over: its files go nowhere.
+    over: Arc<AtomicBool>,
+    /// Once they are looked through, the files, or `None` where they are refused.
+    files: Arc<OnceLock<Option<Vec<PathBuf>>>>,
+}
+
+/// What the window does with the request it took.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Nothing yet: its files are not looked through, or the drag is not at the edge now.
+    Wait,
+    /// Answers it `cancelled`: no thread uses its files any more.
+    Cancel,
+    /// Has the host drag its files.
+    Drag(Vec<PathBuf>),
+}
+
+impl Taken {
+    /// The request `generation` of `paths` in `dir`, whose files a thread starts to look through,
+    /// marking each with `mark`; it calls `done` as it ends.
+    pub(crate) fn start(
+        generation: u64,
+        dir: PathBuf,
+        paths: Vec<PathBuf>,
+        mark: impl Fn(&Path) -> std::io::Result<()> + Send + 'static,
+        done: impl FnOnce() + Send + 'static,
+    ) -> Taken {
+        let taken = Taken {
+            generation,
+            over: Arc::default(),
+            files: Arc::default(),
+        };
+        let (over, files) = (Arc::clone(&taken.over), Arc::clone(&taken.files));
+        spawn_named(&OsThreads::new(), "reims-vgpu.drag-out", STACK, move || {
+            let _ = files.set(prepared(&dir, paths, &over, mark));
+            done();
+        });
+        taken
+    }
+
+    /// The press of the button it was taken in is over.
+    pub(crate) fn abandon(&self) {
+        self.over.store(true, Ordering::Relaxed);
+    }
+
+    /// What to do with it now, the drag being at the edge with the button down (`leaving`) or not.
+    pub(crate) fn step(&self, leaving: bool) -> Step {
+        match self.files.get() {
+            None => Step::Wait,
+            Some(Some(files)) if !self.over.load(Ordering::Relaxed) => {
+                if leaving {
+                    Step::Drag(files.clone())
+                } else {
+                    Step::Wait
+                }
+            }
+            Some(_) => Step::Cancel,
+        }
+    }
+}
+
+/// `paths` once each regular file of them and of their folders is marked with `mark`, `None` where
+/// one drag may not carry them ([`checked`]) or a mark fails, which is logged with no path, and
+/// where the drag is `over` meanwhile.
+fn prepared(
+    dir: &Path,
+    paths: Vec<PathBuf>,
+    over: &AtomicBool,
+    mark: impl Fn(&Path) -> std::io::Result<()>,
+) -> Option<Vec<PathBuf>> {
+    let files = checked(dir, &paths, BYTES_MAX, over);
+    if over.load(Ordering::Relaxed) {
+        return None;
+    }
+    let files = files.map_err(refuse).ok()?;
+    for file in files {
+        if over.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Err(error) = mark(&file) {
+            log::warn!(
+                kind:% = error.kind();
+                "a drag-out request is refused: a file is not marked as from the internet: {error}"
+            );
+            return None;
+        }
+    }
+    Some(paths)
+}
+
+/// The regular files `paths` and their folders hold, where one drag may carry `paths`, else what is
+/// wrong: some, at most [`FILES_MAX`] top-level items, each a regular file or folder in `dir`, the
+/// folders holding regular files and folders only, at most [`ENTRIES_MAX`] entries and `most` bytes
+/// together. Each is read as a name first, so none leads the window to another place, a network's
+/// among them, to be looked at there. It ends early where the drag is `over`.
+fn checked(
+    dir: &Path,
+    paths: &[PathBuf],
+    most: u64,
+    over: &AtomicBool,
+) -> Result<Vec<PathBuf>, &'static str> {
     if paths.is_empty() {
         return Err("it names no file");
     }
@@ -223,37 +333,50 @@ fn checked(dir: &Path, paths: Vec<PathBuf>, most: u64) -> Result<Vec<PathBuf>, &
     let real_dir = dir
         .canonicalize()
         .map_err(|_| "its directory cannot be read")?;
-    let mut bytes = 0u64;
-    let mut entries = 0usize;
-    for path in &paths {
+    for path in paths {
         check_plain_path(dir, path)?;
         let linked = |at: &Path| at.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
         if path.ancestors().take_while(|&at| at != dir).any(linked) {
             return Err("a file is reached through a link");
         }
-        let Some(entry) = path.symlink_metadata().ok() else {
+    }
+    let (mut files, mut bytes, mut entries) = (Vec::new(), 0u64, paths.len());
+    let mut left = paths.to_vec();
+    while let Some(path) = left.pop() {
+        if over.load(Ordering::Relaxed) {
+            return Err("its drag is over");
+        }
+        // Nothing of a link or, on Windows, of a junction is followed.
+        let entry = path.symlink_metadata();
+        let Some(entry) = entry.ok().filter(|e| e.is_file() || e.is_dir()) else {
             return Err("a file is not there, or no regular file");
         };
-        if entry.file_type().is_symlink() || !(entry.is_file() || entry.is_dir()) {
-            return Err("a file is not there, or no regular file");
-        }
         if !path
             .canonicalize()
             .is_ok_and(|real| real.starts_with(&real_dir))
         {
             return Err("a file is not in the directory");
         }
-        count_entry(&mut entries)?;
         if entry.is_file() {
             bytes = bytes.saturating_add(entry.len());
             if bytes > most {
                 return Err("its files are too large");
             }
-        } else {
-            check_folder(dir, &real_dir, path, &mut bytes, &mut entries, most)?;
+            files.push(path);
+            continue;
+        }
+        let unreadable = |_| "a folder cannot be read";
+        for entry in path.read_dir().map_err(unreadable)? {
+            entries += 1;
+            if entries > ENTRIES_MAX {
+                return Err("it names too many entries");
+            }
+            let path = entry.map_err(unreadable)?.path();
+            check_plain_path(dir, &path)?;
+            left.push(path);
         }
     }
-    Ok(paths)
+    Ok(files)
 }
 
 /// `path` is inside `dir` as a plain relative path (no root, no `..`, no colon).
@@ -268,61 +391,6 @@ fn check_plain_path(dir: &Path, path: &Path) -> Result<(), &'static str> {
     let plain = |part: Component<'_>| matches!(part, Component::Normal(name) if !name.to_string_lossy().contains(':'));
     if !inside.components().all(plain) {
         return Err("a file's path is not a plain one");
-    }
-    Ok(())
-}
-
-/// Counts one entry of a drag against [`ENTRIES_MAX`].
-fn count_entry(entries: &mut usize) -> Result<(), &'static str> {
-    *entries = entries.saturating_add(1);
-    if *entries > ENTRIES_MAX {
-        return Err("it names too many entries");
-    }
-    Ok(())
-}
-
-/// Checks a folder tree under `root`: only regular files and folders, no links, plain names,
-/// all inside the exchange directory, counting entries and file bytes.
-fn check_folder(
-    dir: &Path,
-    real_dir: &Path,
-    root: &Path,
-    bytes: &mut u64,
-    entries: &mut usize,
-    most: u64,
-) -> Result<(), &'static str> {
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(current) = pending.pop() {
-        let read = std::fs::read_dir(&current).map_err(|_| "a folder cannot be read")?;
-        for entry in read {
-            let entry = entry.map_err(|_| "a folder cannot be read")?;
-            let path = entry.path();
-            check_plain_path(dir, &path)?;
-            let meta = path
-                .symlink_metadata()
-                .map_err(|_| "a file is not there, or no regular file")?;
-            if meta.file_type().is_symlink() {
-                return Err("a file is reached through a link");
-            }
-            if !meta.is_file() && !meta.is_dir() {
-                return Err("a file is not there, or no regular file");
-            }
-            if !path
-                .canonicalize()
-                .is_ok_and(|real| real.starts_with(real_dir))
-            {
-                return Err("a file is not in the directory");
-            }
-            count_entry(entries)?;
-            if meta.is_dir() {
-                pending.push(path);
-            } else {
-                *bytes = bytes.saturating_add(meta.len());
-                if *bytes > most {
-                    return Err("its files are too large");
-                }
-            }
-        }
     }
     Ok(())
 }
@@ -366,6 +434,11 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// [`super::checked`] of a drag that goes on.
+    fn checked(dir: &Path, paths: Vec<PathBuf>, most: u64) -> Result<Vec<PathBuf>, &'static str> {
+        super::checked(dir, &paths, most, &AtomicBool::new(false))
     }
 
     /// Escape and the window's end cancel the host's drag, the button up drops, else it goes on
@@ -439,12 +512,15 @@ mod tests {
         let file = dir.put("one", "12345");
         let sub = dir.0.join("sub");
         std::fs::create_dir(&sub).unwrap();
-        dir.put("sub/two", "12345");
+        let two = dir.put("sub/two", "12345");
         let secret = other.put("secret", "1");
         let good = vec![file.clone(), sub.clone()];
-        assert_eq!(checked(&dir.0, good.clone(), 10), Ok(good));
+        assert_eq!(
+            checked(&dir.0, good, 10),
+            Ok(vec![two.clone(), file.clone()])
+        );
         assert!(checked(&dir.0, vec![file.clone(), sub.clone()], 9).is_err());
-        assert_eq!(checked(&dir.0, vec![sub.clone()], 5), Ok(vec![sub.clone()]));
+        assert_eq!(checked(&dir.0, vec![sub.clone()], 5), Ok(vec![two]));
         assert!(checked(&dir.0, vec![sub.clone()], 4).is_err());
         let name = other.0.file_name().unwrap();
         for bad in [
@@ -470,7 +546,10 @@ mod tests {
         let file = dir.put("top/nested/note.txt", "hello");
         let outside = other.put("outside", "secret");
         let top = dir.0.join("top");
-        assert_eq!(checked(&dir.0, vec![top.clone()], 5), Ok(vec![top.clone()]));
+        assert_eq!(
+            checked(&dir.0, vec![top.clone()], 5),
+            Ok(vec![file.clone()])
+        );
         assert!(checked(&dir.0, vec![top.clone()], 4).is_err());
         std::os::unix::fs::symlink(&file, nested.join("link")).unwrap();
         assert!(checked(&dir.0, vec![top.clone()], 100).is_err());
@@ -498,10 +577,10 @@ mod tests {
         assert!(checked(&dir.0, vec![nested], 100).is_err());
     }
 
-    /// A request that names no generation, no file, a file that is not there or too many is
-    /// answered `cancelled`
+    /// A request that names no generation, no file, a file that is not there or too many goes
+    /// nowhere, and none of its files is marked
     #[test]
-    fn a_refused_request_is_answered() {
+    fn a_refused_request_goes_nowhere() {
         let dir = Dir::new("refused");
         let exchange = Exchange::new(&dir.0);
         let file = dir.put("one", "1");
@@ -509,6 +588,7 @@ mod tests {
         let named = file.display();
         let many = format!("gen=4\n{}", format!("{named}\n").repeat(FILES_MAX + 1));
         let gone = format!("gen=4\n{named}\n{named}.gone\n");
+        let unmarked = |_: &Path| -> std::io::Result<()> { panic!("a file is marked") };
         for (request, generation) in [
             ("", 0),
             ("gen=x\n/a\n", 0),
@@ -518,11 +598,107 @@ mod tests {
             (gone.as_str(), 4),
         ] {
             dir.put("request", request);
-            assert_eq!(exchange.take(), None, "{request:?}");
-            let answer = format!("gen={generation}\ncancelled\n");
-            assert_eq!(dir.result(), Some(answer), "{request:?}");
+            let (taken, paths) = exchange.take().unwrap();
+            assert_eq!(taken, generation, "{request:?}");
+            let files = prepared(&dir.0, paths, &AtomicBool::new(false), unmarked);
+            assert_eq!(files, None, "{request:?}");
         }
         dir.ask(4, &[file.as_path(); FILES_MAX]);
-        assert!(exchange.take().is_some());
+        let (_, paths) = exchange.take().unwrap();
+        let go_on = AtomicBool::new(false);
+        let files = prepared(&dir.0, paths.clone(), &go_on, |_| Ok(()));
+        assert_eq!(files.as_ref(), Some(&paths));
+        let refused = |_: &Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert_eq!(prepared(&dir.0, paths, &go_on, refused), None);
+    }
+
+    /// A folder's files are marked however deep they lie, and the most entries go out, not one more
+    #[test]
+    fn a_folder_goes_out_with_every_file_marked() {
+        let dir = Dir::new("deep");
+        let top = dir.0.join("top");
+        // As deep as a path may go on every host.
+        let folders = 100;
+        let nested = top.join(["d"; 99].join("/"));
+        std::fs::create_dir_all(&nested).unwrap();
+        let mut want: Vec<_> = (0..ENTRIES_MAX - folders)
+            .map(|n| dir.put(&format!("top/{n}"), ""))
+            .collect();
+        std::fs::rename(want.pop().unwrap(), nested.join("deepest")).unwrap();
+        want.push(nested.join("deepest"));
+        let marked = std::cell::RefCell::new(Vec::new());
+        let mark = |file: &Path| {
+            marked.borrow_mut().push(file.to_path_buf());
+            Ok(())
+        };
+        let go_on = AtomicBool::new(false);
+        let files = prepared(&dir.0, vec![top.clone()], &go_on, mark);
+        assert_eq!(files, Some(vec![top.clone()]));
+        let mut marked = marked.take();
+        marked.sort();
+        want.sort();
+        assert_eq!(marked, want);
+        dir.put("top/more", "");
+        assert_eq!(prepared(&dir.0, vec![top], &go_on, |_| Ok(())), None);
+    }
+
+    /// The window waits for a taken request's files with no thread held, drags them only at the
+    /// edge, and answers a refused one
+    #[test]
+    fn a_taken_request_goes_out_once_marked_at_the_edge() {
+        let dir = Dir::new("taken");
+        let file = dir.put("one", "1");
+        let start = |path: &Path| {
+            let (go, gate) = std::sync::mpsc::channel::<()>();
+            let (done, ended) = std::sync::mpsc::channel();
+            let mark = move |_: &Path| {
+                let _ = gate.recv();
+                Ok(())
+            };
+            let taken = Taken::start(5, dir.0.clone(), vec![path.into()], mark, move || {
+                done.send(()).unwrap();
+            });
+            (taken, go, ended)
+        };
+        let (taken, go, ended) = start(&file);
+        assert_eq!(taken.step(true), Step::Wait);
+        go.send(()).unwrap();
+        ended.recv().unwrap();
+        assert_eq!(taken.step(false), Step::Wait);
+        assert_eq!(taken.step(true), Step::Drag(vec![file.clone()]));
+
+        let (taken, _go, ended) = start(&dir.0.join("gone"));
+        ended.recv().unwrap();
+        assert_eq!(taken.step(false), Step::Cancel);
+    }
+
+    /// Where the person lets go before a request's files are marked, nothing goes out, and the
+    /// request is answered once no thread uses them
+    #[test]
+    fn a_request_whose_press_ends_goes_nowhere() {
+        let dir = Dir::new("over");
+        let files = vec![dir.put("one", "1"), dir.put("two", "2")];
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let (done, ended) = std::sync::mpsc::channel();
+        let marked = Arc::new(AtomicBool::new(false));
+        let mark = {
+            let marked = Arc::clone(&marked);
+            move |_: &Path| {
+                assert!(!marked.swap(true, Ordering::Relaxed), "one more is marked");
+                let _ = gate.recv();
+                Ok(())
+            }
+        };
+        let taken = Taken::start(6, dir.0.clone(), files, mark, move || {
+            done.send(()).unwrap();
+        });
+        while !marked.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        taken.abandon();
+        assert_eq!(taken.step(true), Step::Wait);
+        go.send(()).unwrap();
+        ended.recv().unwrap();
+        assert_eq!(taken.step(true), Step::Cancel);
     }
 }

@@ -1292,8 +1292,12 @@ runtime's own device. The switches above apply, and `resolution=` too.
   a drag toward another display of the guest's, or in one, stays the
   guest's. It looks at each press and release of the button, and every
   50 ms while the drag is at the edge, and never waits for the files: until
-  `ready` the drag stays the guest's. A request that waits as the button
-  goes down or up is answered `cancelled`. A request goes out whole or not at
+  `ready`, and until a thread of the request's own has looked them through
+  and marked them, the drag stays the guest's and the window goes on. They
+  go out once the drag is at the edge then, with the button still down.
+  A request that waits as the button goes down or up is answered
+  `cancelled`, and so is a taken one whose button went up before its files
+  went out, once that thread is done with them. A request goes out whole or not at
   all: at most 64 top-level files or folders, 4096 entries and 16 GiB
   together, that lie in the directory and are reached through no link, each
   regular file marked as from the internet (the Mark of the Web) before the
@@ -1308,12 +1312,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   drag, a drag ends in the guest as ever.
   `test: drag_out::a_request_is_taken_once_its_files_are_ready`,
   `test: drag_out::a_request_left_behind_is_cancelled`,
-  `test: drag_out::a_refused_request_is_answered`,
+  `test: drag_out::a_refused_request_goes_nowhere`,
+  `test: drag_out::a_taken_request_goes_out_once_marked_at_the_edge`,
+  `test: drag_out::a_request_whose_press_ends_goes_nowhere`,
   `test: drag_out::only_regular_files_and_folders_in_the_directory_go_out`,
   `test: drag_out::a_folder_tree_carries_its_files_and_no_link`,
   `test: drag_out::no_link_goes_out`,
   `test: native::windows::drag::a_file_is_marked_as_from_the_internet`,
-  `test: native::windows::drag::a_folder_is_marked_through_its_tree`,
+  `test: drag_out::a_folder_goes_out_with_every_file_marked`,
   `test: drag_out::the_exchange_is_looked_at_only_in_a_drag_at_the_edge`,
   `test: drag_out::a_query_cancels_on_escape_or_the_end_drops_on_button_up_and_drags_while_held`,
   `test: input::a_drag_may_leave_the_guest_at_an_edge_with_the_left_button_alone`,
@@ -1322,8 +1328,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::windows::drop::a_window_takes_no_drag_out_of_the_vm`,
   `test: native::windows::drag::the_hdrop_payload_is_the_header_then_wide_paths_and_a_last_nul`,
   `manual` (on a Windows host: files staged by hand, dragged from the guest
-  to an Explorer window and to the desktop, cancelled with Escape, and the
-  VM turned off in a drag)
+  to an Explorer window and to the desktop, a folder of thousands of files,
+  one let go before they are marked, cancelled with Escape, and the VM
+  turned off in a drag)
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the

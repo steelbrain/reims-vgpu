@@ -63,6 +63,13 @@ pub(crate) fn follow_video() {
     ui::post(shell::follow_video);
 }
 
+/// Has the UI thread make a pass, in which it looks at what a thread of a drag's has done
+/// (`super::windows::drag::pass`).
+#[cfg(target_os = "windows")]
+pub(super) fn make_a_pass() {
+    ui::post(|| {});
+}
+
 /// Posts to the UI thread that window `id` puts the host's pointer over the guest's pixel `at` of
 /// `mode`, where a drag gone past another window's image's edge ended
 /// ([`crate::Window::pointer_dropped_from_beyond`]).
