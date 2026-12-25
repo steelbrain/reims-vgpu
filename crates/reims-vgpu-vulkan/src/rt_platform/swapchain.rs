@@ -2544,8 +2544,8 @@ mod tests {
     /// A driver that renders on the CPU (lavapipe) ends the frame inside `vkQueuePresentKHR`
     /// (Mesa's `wsi_common_queue_present` waits for it where the device is a software one), so no
     /// presented frame runs at a resize there. The work in front of the resize is then a command
-    /// buffer of the same fills, submitted once the frame was presented: a resize that waits for
-    /// the queue is late behind it.
+    /// buffer of the same fills, passed to `vkQueueSubmit2` once the frame was presented: a resize
+    /// that waits for the queue is late behind it.
     ///
     /// The resizes past [`RETIRED`], each of which may wait for the oldest frame, or for the queue
     /// to idle, are made and their frames looked at, and not counted. On macOS a new size waits for
@@ -2585,6 +2585,9 @@ mod tests {
         timed.wait_until_completed();
         let per_fill = t0.elapsed().as_secs_f64() / 16.0;
         let first = (0.05 / per_fill.max(1e-6)).clamp(2.0, 4096.0) as u64;
+        // rt counts a submission as it passes it to `vkQueueSubmit2`, which can be after the
+        // command buffer is scheduled.
+        let submissions = || device.rt().counters().metrics().submissions;
         let on_the_cpu = {
             let raw = device.rt().raw();
             // SAFETY: the instance listed the physical device and is alive.
@@ -2655,8 +2658,13 @@ mod tests {
                 running = Some(if on_the_cpu {
                     let work = queue.command_buffer().expect("a command buffer");
                     fills(&work, count);
+                    let before = submissions();
                     assert_eq!(work.commit(), Ok(()));
-                    work.rt().wait_until_scheduled().expect("scheduled");
+                    let t0 = std::time::Instant::now();
+                    while submissions() == before {
+                        assert!(t0.elapsed().as_secs() < 30, "frame {n}: never submitted");
+                        std::thread::yield_now();
+                    }
                     work
                 } else {
                     made.clone_ref()
