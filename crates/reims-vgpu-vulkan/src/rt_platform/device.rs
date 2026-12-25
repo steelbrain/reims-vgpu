@@ -1683,6 +1683,7 @@ fn facts(
             device.supports_provoking_vertex_mode(),
             device.supports_triangle_fill_mode(rt::TriangleFillMode::Points),
             device.supports_primitive_restart_index(),
+            device.supports_open_gl_depth_mode(),
         ),
         raster_order_groups: floor.features.interlock.fragment_shader_pixel_interlock == vk::TRUE,
         mesh_shaders: render_pipeline::makes_mesh_states(device),

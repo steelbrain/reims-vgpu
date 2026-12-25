@@ -133,12 +133,15 @@
 //!   ([`primitive_restart`]). Lists do where the command says so, as a pass in OpenGL's mode has
 //!   it, on a device whose lists can (`Device::supports_primitive_restart_in_lists`); on another
 //!   the strips alone restart, and the index is a vertex in a list. An indirect command buffer's
-//!   strips restart at the all-ones index under each. The guest's renderer is given those settings
-//!   only where rt draws all three on the host's device (`Flags`' `supports_gl_raster_modes`),
-//!   once a process. So a process goes on sending them on a device that lacks one only where its
-//!   VM was resumed there: rt then refuses the last vertex, or an index that is not the all-ones
-//!   one, counted, the first with its line on stderr, and draws as before the call, and it fills
-//!   the triangles of points.
+//!   strips restart at the all-ones index under each. The descriptor's `openGLModeEnabled` is the
+//!   pass's: its draws keep z from -w to w, at the depths the viewport gives them, where the device
+//!   can (`Device::supports_open_gl_depth_mode`), but for a viewport whose depth at -w would lie
+//!   outside 0 to 1, where rt clips a draw whose depth shows at 0 as any other: such a one is
+//!   a renderer's that maps z itself. The guest's renderer is given those settings only where rt draws all four on the
+//!   host's device (`Flags`' `supports_gl_raster_modes`), once a process. So a process goes on
+//!   sending them on a device that lacks one only where its VM was resumed there: rt then refuses
+//!   the last vertex, or an index that is not the all-ones one, counted, the first with its line on
+//!   stderr, and draws as before the call, it fills the triangles of points, and it clips at 0.
 //! - **Metal's refusals**, each encoding nothing, counted (`rt-refused-metal`): a draw with no
 //!   pipeline state set, or with nil set since; a value no Metal enumeration has (a primitive,
 //!   index or fill type, a cull mode, a winding, a depth clip mode, a store action, a visibility
@@ -1701,6 +1704,10 @@ mod tests {
     /// A vertex function fed through a vertex descriptor: attribute 0 a `float2` position, 1 a
     /// normalized `uchar4` colour.
     const VDESC: &[u8] = include_bytes!("../../../../tests/shaders/render_vdesc.metallib");
+
+    /// A vertex function whose positions, whole ones, come from buffer 0 and whose colour from
+    /// buffer 1.
+    const VBUF: &[u8] = include_bytes!("../../../../tests/shaders/render_vbuf.metallib");
 
     /// A fragment function that returns the interpolated colour.
     const COLOR: &[u8] = include_bytes!("../../../../tests/shaders/render_color.metallib");
@@ -3504,6 +3511,92 @@ mod tests {
         assert_eq!(drawn(&dynamic, vec![plain()]), every(red));
         // The fixed state fetches at its own stride whatever the bind's.
         assert_eq!(drawn(&fixed, vec![strided(&[24])]), every(green));
+    }
+
+    /// A draw in a pass in OpenGL's mode keeps z from -w to w, clipped before and after, and in any
+    /// other pass z from 0 to w, whatever the pipeline's own property of the name says; on a device
+    /// without the mode's depths every pass is the other kind. The viewport is the one macOS's
+    /// OpenGL renderer sets under the settings that leave the mapping to the driver.
+    #[test]
+    fn a_pass_in_opengl_s_mode_keeps_opengl_s_depths_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
+        let floats = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|f| f.to_le_bytes()).collect() };
+        let green = shared(&device, &floats(&[0.0, 1.0, 0.0, 1.0]));
+        let drawn = |state: &RtObj<RtRenderPipeline>, open_gl_mode_enabled: bool, z: f32| {
+            let corners = [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]];
+            let corners: Vec<f32> = (corners.iter())
+                .flat_map(|&[x, y]| [x, y, z, 1.0])
+                .collect();
+            let corners = shared(&device, &floats(&corners));
+            let buffer = |buffer, index| RenderCmd::SetVertexBuffer {
+                buffer: Some(buffer),
+                offset: 0,
+                index,
+            };
+            let made = queue.command_buffer().expect("a command buffer");
+            let pass = RenderPassDesc {
+                open_gl_mode_enabled,
+                ..pass(&target, 2)
+            };
+            let draw = vec![
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(state),
+                },
+                RenderCmd::SetViewport {
+                    viewport: MtlViewport {
+                        origin_x: 0.0,
+                        origin_y: 0.0,
+                        width: 4.0,
+                        height: 4.0,
+                        znear: 0.5,
+                        zfar: 1.0,
+                    },
+                },
+                buffer(&corners, 0),
+                buffer(&green, 1),
+                RenderCmd::primitives(TRIANGLE, 0, 3),
+            ];
+            assert_eq!(run(&made, &pass, draw), CommandBufferStatus::COMPLETED);
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            assert!(texels.chunks(4).all(|t| *t == texels[..4]), "z {z}");
+            texels[1] == 255
+        };
+        let has = device.rt().supports_open_gl_depth_mode();
+        for own in [false, true] {
+            let vertex = function(&device, VBUF, "render_vbuf");
+            let fragment = function(&device, COLOR, "render_color");
+            let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
+            desc.fields.private.open_gl_mode_enabled = own;
+            let color = ColorAttachmentDesc {
+                pixel_format: 70,
+                ..ColorAttachmentDesc::default()
+            };
+            desc.fields.colors = vec![(0, color)];
+            let state = device.new_render_pipeline_state_full(&desc);
+            let state = state.expect("a render state").expect("a render state");
+            for (z, in_gl, in_metal) in [
+                (-1.5, false, false),
+                (-1.0, true, false),
+                (-0.5, true, false),
+                (0.0, true, true),
+                (1.0, true, true),
+                (1.5, false, false),
+            ] {
+                let want = if has { in_gl } else { in_metal };
+                assert_eq!(drawn(&state, true, z), want, "OpenGL's pass, z {z}");
+                assert_eq!(drawn(&state, false, z), in_metal, "Metal's pass, z {z}");
+            }
+        }
     }
 
     /// Render encoders clear, load and store their pass's attachment, draw through a pipeline

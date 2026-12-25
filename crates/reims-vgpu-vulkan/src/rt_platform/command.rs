@@ -1837,6 +1837,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     Ok(rt_pass) => rt_pass,
                     Err(why) => return refused_metal(sel, &why),
                 };
+                // rt refuses a pass in OpenGL's mode on a device that has none of its depths.
+                rt_pass.open_gl_mode_enabled =
+                    pass.open_gl_mode_enabled && self.queue.device().supports_open_gl_depth_mode();
                 let mut encoder = self.rt.render_command_encoder(&rt_pass);
                 if let Err(error) = &encoder
                     && super::descriptor::refuses_sample_positions(error)

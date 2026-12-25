@@ -50,9 +50,10 @@
 //!   and no elsewhere, where rt refuses a pass's positions other than the defaults, as Metal
 //!   refuses them on a device that does not support them;
 //! - whether the guest's OpenGL renderer is given the settings that leave its provoking vertex, its
-//!   polygons drawn as points and its strips' restart index to the encoder (`Flags`'
-//!   `supports_gl_raster_modes`) is rt's: yes where it draws all three ([`gl_raster_modes`]), and no
-//!   elsewhere, where the renderer keeps the settings under which it rewrites the indices itself;
+//!   polygons drawn as points, its strips' restart index and its clip space's z to the driver
+//!   (`Flags`' `supports_gl_raster_modes`) is rt's: yes where it draws all four
+//!   ([`gl_raster_modes`]), and no elsewhere, where the renderer keeps the settings under which it
+//!   rewrites the indices, and maps z, itself;
 //! - no sparse tile answers: rt has no sparse textures;
 //! - no rasterization rate map layer count (the identity's
 //!   `largest_rasterization_rate_map_layer_count` 0): rt makes no rate map (its
@@ -267,14 +268,20 @@ fn bgra8_refused() -> Raise {
     Raise::platform(LINEAR_ALIGNMENT).with_detail("metal2vulkan-runtime refused BGRA8Unorm")
 }
 
-/// Whether rt draws what macOS's OpenGL renderer leaves to the encoder of a device it gives AMD's
+/// Whether rt draws what macOS's OpenGL renderer leaves to the driver of a device it gives AMD's
 /// settings, once a process: a primitive's flat inputs from its last vertex (`provoking_vertex`, its
 /// `Device::supports_provoking_vertex_mode`), triangles filled with points (`points`, its
-/// `Device::supports_triangle_fill_mode`), and strips that restart at any index
-/// (`restart_index`, its `Device::supports_primitive_restart_index`). All three, as the renderer
-/// has one setting for the first two and leaves the third to the encoder with them.
-pub(super) fn gl_raster_modes(provoking_vertex: bool, points: bool, restart_index: bool) -> bool {
-    provoking_vertex && points && restart_index
+/// `Device::supports_triangle_fill_mode`), strips that restart at any index (`restart_index`, its
+/// `Device::supports_primitive_restart_index`), and z from -w to w in a pass in OpenGL's mode
+/// (`depths`, its `Device::supports_open_gl_depth_mode`). All four, as the renderer has one set of
+/// settings for them.
+pub(super) fn gl_raster_modes(
+    provoking_vertex: bool,
+    points: bool,
+    restart_index: bool,
+    depths: bool,
+) -> bool {
+    provoking_vertex && points && restart_index && depths
 }
 
 /// The device's capabilities: Metal's answers ([`metal`]), held to `facts`' Vulkan limits where
@@ -749,12 +756,12 @@ pub(crate) mod tests {
     }
 
     /// The guest's OpenGL renderer is given the settings that leave its modes to the encoder where
-    /// rt draws all three, and on a device that lacks any one it keeps the settings it has.
+    /// rt draws all four, and on a device that lacks any one it keeps the settings it has.
     #[test]
-    fn gl_raster_modes_take_all_three_of_rt_s_answers() {
-        for lacking in 0..8_u8 {
+    fn gl_raster_modes_take_all_four_of_rt_s_answers() {
+        for lacking in 0..16_u8 {
             let has = |bit: u8| lacking >> bit & 1 == 0;
-            let answer = gl_raster_modes(has(0), has(1), has(2));
+            let answer = gl_raster_modes(has(0), has(1), has(2), has(3));
             assert_eq!(answer, lacking == 0, "lacking {lacking:#b}");
         }
     }
