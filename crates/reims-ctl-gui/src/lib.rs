@@ -9,6 +9,8 @@
 //! (reims_ctl::desktop).
 
 pub mod app;
+#[cfg(test)]
+mod drawing;
 pub mod icon;
 #[cfg(any(test, feature = "shots"))]
 pub mod pages;

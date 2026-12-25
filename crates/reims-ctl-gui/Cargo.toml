@@ -51,6 +51,8 @@ objc2 = "0.6.5"
 
 [dev-dependencies]
 iced_test = "0.14.0"
+# src/drawing.rs tests our changes in it.
+iced_tiny_skia = "0.14.1"
 reims-ctl = { path = "../reims-ctl", features = ["samples"] }
 
 [[bin]]

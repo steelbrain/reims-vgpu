@@ -194,7 +194,8 @@ pub fn present(
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
 
-        let damage = damage::group(
+        // reims-vgpu: `regions` in place of iced's `damage::group`.
+        let damage = regions(
             damage,
             Rectangle::with_size(viewport.logical_size()),
         );
@@ -217,6 +218,40 @@ pub fn present(
 
     on_pre_present();
     buffer.present().map_err(|_| compositor::SurfaceError::Lost)
+}
+
+/// reims-vgpu: The regions of `window` to draw for `damage`, joined wherever
+/// one box about some of them costs less than each of them alone.
+///
+/// Every region goes through all of the layers, and what is only partly inside
+/// of it is drawn by a mask of the window's size. So a region costs its area and
+/// about an eighth of the window on top, whatever its size: 1.4 to 2.7 ms where
+/// the whole window took 16 to 21 ms, at 3840x2160. A scrolled page is some 50
+/// changes, one for each line of text and each field: here they are one box, and
+/// its scrollbar another. Two small changes far apart stay two.
+pub fn regions(damage: Vec<Rectangle>, window: Rectangle) -> Vec<Rectangle> {
+    let each = window.area() / 8.0;
+    let mut regions: Vec<Rectangle> = Vec::new();
+
+    for region in damage {
+        let Some(mut region) = region
+            .intersection(&window)
+            .filter(|region| region.width >= 1.0 && region.height >= 1.0)
+        else {
+            continue;
+        };
+
+        // A box that took one in may now be worth joining with another.
+        while let Some(near) = regions.iter().position(|other| {
+            region.union(other).area() <= region.area() + other.area() + each
+        }) {
+            region = region.union(&regions.swap_remove(near));
+        }
+
+        regions.push(region);
+    }
+
+    regions
 }
 
 pub fn screenshot(
