@@ -153,13 +153,14 @@ private:
 		    },
 		    this, &work, nullptr, nullptr, nullptr);
 	}
-	// gated(), for what needs the interface published. macOS's family has the interface before it is
-	// published and until it is freed, and nothing says that it asks for nothing meanwhile: what it
-	// asks then is refused, with nothing touched.
+	// gated(), for what needs the timers. macOS's family has the interface before they are made and
+	// until it is freed, and nothing says that it asks for nothing meanwhile: what it asks then is
+	// refused, with nothing touched. From the timers on it is taken, as macOS may ask as soon as the
+	// interface is registered.
 	template <typename Work> IOReturn asked(Work work)
 	{
 		return gated([this, &work]() -> IOReturn {
-			return published ? static_cast<IOReturn>(work()) : kIOReturnNotReady;
+			return takes ? static_cast<IOReturn>(work()) : kIOReturnNotReady;
 		});
 	}
 
@@ -248,6 +249,7 @@ private:
 	bool stalled; // the submission queues wait for room
 
 	bool published; // registered, and the device started
+	bool takes;     // the timers are there, and the interface has not ended
 	bool ended;     // unpublished
 	bool enabled;   // the data path is up
 	bool powered;   // as macOS last asked

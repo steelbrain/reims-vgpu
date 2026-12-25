@@ -288,6 +288,7 @@ bool ReimsWlanInterface::makeSources()
 	for (IOEventSource *source : all)
 		if (!source || queue->addEventSource(source) != kIOReturnSuccess)
 			return false;
+	takes = true;
 	return true;
 }
 
@@ -390,7 +391,7 @@ void ReimsWlanInterface::unpublish()
 		if (ended)
 			return kIOReturnNotOpen;
 		ended = true;
-		published = enabled = false;
+		published = enabled = takes = false;
 		device->stop();
 #if RWLN_SKYWALK
 		while (sentCount && sentQueue && sentQueue->enqueuePackets(&sent[sentCount - 1], 1, 0) ==
@@ -1383,7 +1384,8 @@ void ReimsWlanInterface::followAddress(__ifnet *netif)
 // Outside the gate, as what reads for macOS's family does not wait for it.
 void ReimsWlanInterface::reportSoon()
 {
-	if (published && !__atomic_exchange_n(&reporting, true, __ATOMIC_RELAXED))
+	if (__atomic_load_n(&published, __ATOMIC_ACQUIRE) &&
+	    !__atomic_exchange_n(&reporting, true, __ATOMIC_RELAXED))
 		reportTimer->setTimeoutMS(1000);
 }
 
