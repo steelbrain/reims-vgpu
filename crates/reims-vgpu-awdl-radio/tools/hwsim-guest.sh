@@ -19,7 +19,7 @@ cards() { # cards CHANNELS [CARDS]: made-up cards that can be on this many chann
 SHUTS='sch_ingress|cls_matchall|act_gact' # what the kernel loads to shut the group owner, and keeps: the one thing that stays
 look() { # what an administrator, and NetworkManager, has of the machine's network. Which card wpa_supplicant puts its own P2P device on as Wi-Fi is switched on again is chance.
   iw dev | grep -vE 'txpower|multicast|qsz|ifindex|wdev|^[[:space:]]+[0-9]' | awk '/^phy/{p = $0; next} /nterface/{if (l) print l; l = p} {l = l $0} END{print l}' | sed '/P2P-device/s/^phy#[0-9]*//; /P2P-device/s/addr [0-9a-f:]*//' | sort; ip -o link | sed 's/ qlen [0-9]*//'; ip address | grep inet; ip route show table all; ip rule
-  nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device; nmcli -t -f NAME,UUID,ACTIVE connection; nmcli radio
+  nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device | sort; nmcli -t -f NAME,UUID,ACTIVE connection | sort; nmcli radio # which it lists by the time they were last used
   find /run/NetworkManager /var/lib/NetworkManager /etc/NetworkManager -type f ! -name timestamps ! -name seen-bssids ! -path '*/proc/*' -exec sha256sum {} + 2> /dev/null | sort -k2
   ls /proc/sys/net/ipv6/conf; lsmod | awk 'NR > 1{print $1}' | grep -vxE "$SHUTS" | sort; systemctl list-units --failed --plain --no-legend
 }
