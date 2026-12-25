@@ -1216,67 +1216,85 @@ mod tests {
         );
     }
 
-    /// A step of a schedule: buffer `i` answered on a doorbell's thread, begun, or walked and
-    /// committed.
+    /// A step of a schedule: buffer `i` answered on a doorbell's thread, with those ahead of it
+    /// that ask for no answer, given its place as its queue's thread takes it, begun, or walked
+    /// and committed.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum At {
         Answer(usize),
+        Take(usize),
         Begin(usize),
         Finish(usize),
     }
 
     /// Every order the host's threads can carry out buffers in that lie on `queues`' rings in the
-    /// order posted, each naming those before it: their places in the order posted, taken at an
-    /// answer or a begin, a queue's begins in its ring's order, and their commits in the order
-    /// posted. Walks run at their commits: what a walk names is fixed at its begin.
-    fn schedules(queues: &[usize]) -> Vec<Vec<At>> {
-        fn go(queues: &[usize], done: &mut Vec<At>, out: &mut Vec<Vec<At>>) {
+    /// order posted, each naming those before it, those of `asks` asking for their `CB_SUBMITTED`:
+    /// their places in the order posted, taken at an answer, a take or a begin, a queue's begins in
+    /// its ring's order, and their commits in the order posted. An answer comes where no buffer of
+    /// its queue is placed and not begun, or the one before it is, and is taken. Walks run at their
+    /// commits: what a walk names is fixed at its begin.
+    fn schedules(queues: &[usize], asks: &[bool]) -> Vec<Vec<At>> {
+        fn go(queues: &[usize], asks: &[bool], done: &mut Vec<At>, out: &mut Vec<Vec<At>>) {
             let n = queues.len();
+            let is = |at: At| done.contains(&at);
             let placed = (0..n)
-                .take_while(|&i| done.contains(&At::Answer(i)) || done.contains(&At::Begin(i)))
-                .count();
-            let finished = (0..n).filter(|&i| done.contains(&At::Finish(i))).count();
+                .rfind(|&i| is(At::Answer(i)) || is(At::Take(i)) || is(At::Begin(i)))
+                .map_or(0, |i| i + 1);
+            let finished = (0..n).take_while(|&i| is(At::Finish(i))).count();
             if finished == n {
                 out.push(done.clone());
                 return;
             }
+            let ahead =
+                |i: usize| (0..i).filter(move |&j| queues[j] == queues[i] && !is(At::Begin(j)));
             let mut steps = Vec::new();
-            let begun = |done: &[At], i: usize| done.contains(&At::Begin(i));
-            let behind =
-                |done: &[At], i: usize| (0..i).all(|j| queues[j] != queues[i] || begun(done, j));
-            if placed < n && behind(done, placed) {
-                steps.extend([At::Answer(placed), At::Begin(placed)]);
+            if let Some(last) = (placed..n).find(|&i| asks[i] || i + 1 == n)
+                && asks[last]
+                && (placed..last).all(|i| queues[i] == queues[last])
+                && ahead(placed).count() < 2
+                && ahead(placed).all(|j| is(At::Take(j)))
+            {
+                steps.push(At::Answer(last));
             }
-            steps.extend(
-                (0..placed)
-                    .filter(|&i| !begun(done, i) && behind(done, i))
-                    .map(At::Begin),
-            );
-            if begun(done, finished) {
+            for i in 0..n.min(placed + 1) {
+                if is(At::Begin(i)) || ahead(i).next().is_some() {
+                    continue;
+                }
+                steps.push(At::Begin(i));
+                // Only an answer behind it tells a take from its begin.
+                if !is(At::Take(i)) && (placed.max(i + 1)..n).any(|j| queues[j] == queues[i]) {
+                    steps.push(At::Take(i));
+                }
+            }
+            if is(At::Begin(finished)) {
                 steps.push(At::Finish(finished));
             }
             for step in steps {
                 done.push(step);
-                go(queues, done, out);
+                go(queues, asks, done, out);
                 done.pop();
             }
         }
         let mut out = Vec::new();
-        go(queues, &mut Vec::new(), &mut out);
+        go(queues, asks, &mut Vec::new(), &mut out);
         out
     }
 
     /// In every order the host can carry out four buffers of two queues in, each draws into a
     /// texture that holds what those posted before it drew, and nothing else, whichever of them
-    /// changed the target and however many were begun or answered before it did. The target is
+    /// changed the target and however many were begun or answered before it did, where each asks
+    /// for its `CB_SUBMITTED` and where only those another queue's names do. The target is
     /// changed in most orders, and in none twice.
     #[test]
     fn each_buffer_finds_what_those_before_it_drew_in_every_order() {
         let (mut ran, mut changed) = (0, 0);
         // The first on the first queue: the other's orders are the same.
-        for picks in 0..8usize {
+        for (picks, all) in (0..8usize).flat_map(|picks| [(picks, true), (picks, false)]) {
             let queues: Vec<usize> = (0..4).map(|i| picks << 1 >> i & 1).collect();
-            for schedule in schedules(&queues) {
+            let asks: Vec<bool> = (0..4)
+                .map(|i| all || i < 3 && queues[i + 1] != queues[i])
+                .collect();
+            for schedule in schedules(&queues, &asks) {
                 let mut r = rig();
                 let in_place = r.id();
                 let messages: Vec<Vec<u8>> = (0..4)
@@ -1293,26 +1311,35 @@ mod tests {
                             1 => copy(OTHER, TARGET),
                             _ => pass(TARGET, None),
                         };
-                        let ops = [order.unwrap_or_default(), work, op(RGFX_OP_SUBMITTED, &[])];
+                        let ask = asks[i].then(|| op(RGFX_OP_SUBMITTED, &[]));
+                        let ops = [order.unwrap_or_default(), work, ask.unwrap_or_default()];
                         r.next(queues[i], &ops.concat())
                     })
                     .collect();
                 let mut open: HashMap<usize, _> = HashMap::new();
+                let mut placed = 0;
                 for step in &schedule {
                     match *step {
                         At::Answer(i) => {
-                            let answered = (r.dec.decoders()).answer_at_doorbell_unwanted(
-                                1,
-                                &messages[i],
-                                |_| true,
-                            );
-                            assert!(answered, "{schedule:?}: {i} not answered");
+                            let group: Vec<&[u8]> =
+                                messages[placed..=i].iter().map(Vec::as_slice).collect();
+                            let decoders = r.dec.decoders();
+                            let answered = decoders.answer_at_doorbell(1, &group, |_| true, |_| {});
+                            assert_eq!(answered.ok(), Some(group.len()), "{i} in {schedule:?}");
+                            placed = i + 1;
+                        }
+                        At::Take(i) => {
+                            let decoders = r.dec.decoders();
+                            let taken = decoders.place_at_take(1, &messages[i], |_| true, |_| {});
+                            assert!(taken, "{i} in {schedule:?}");
+                            placed = placed.max(i + 1);
                         }
                         At::Begin(i) => {
                             let mut dec = r.sender();
                             let queue = Some(QUEUES[queues[i]]);
                             let begun = dec.begin_taken(&r.device, &messages[i], queue, false);
                             open.insert(i, (dec, begun.unwrap().unwrap()));
+                            placed = placed.max(i + 1);
                         }
                         At::Finish(i) => {
                             let (dec, begun) = open.remove(&i).unwrap();
