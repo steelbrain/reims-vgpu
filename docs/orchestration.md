@@ -36,14 +36,14 @@ starts none.
 
 ## Queues and polls
 
+- potluck alone decides what runs when. A job says what it needs (a GPU, its
+  RAM, the whole machine) and how urgent it is (`--priority`: a landing's
+  legs 5, a lane's jobs 3), and nobody writes permits, tokens or bookings for
+  it. Where two jobs must not meet, the dispatch says so.
 - Never let an agent block on a command that returns only when a queued job
   starts: submit and poll, or time out near the expected wait. Every 15
   minutes, check each agent and remote job, and act on any with no new
   output.
-- On a first-in-first-out queue without backfill, submit a whole-machine job
-  only when that machine has nothing running or queued; otherwise it holds
-  the head of the queue while the machine drains. Submit short jobs before
-  long ones.
 - Keep a branch's builds on one node, in one workspace. Dispatch its first
   job with `--hold`; the next tip's goes there with `--workspace ID
   --advance`, which checks the new commit out over the kept `target/`, so
@@ -54,7 +54,7 @@ starts none.
   branch lands. Tests that several GPUs run are built once for all of them,
   with `scripts/internal/test-archive.sh` ([development.md](development.md),
   "One build for several GPUs").
-- Shared test machines serve the merge pipeline first: queue measurements
-  only while no pipeline job waits, since queue wait grows steeply as a
-  machine nears full use. Run a harness on its shortest case before a long
-  run, and stop a series at a harness fault until it is fixed.
+- A job that takes a whole machine (`--exclusive --hold-line`) holds back
+  every job behind it there: 15 minutes at most.
+- Run a harness on its shortest case before a long run, and stop a series at
+  a harness fault until it is fixed.

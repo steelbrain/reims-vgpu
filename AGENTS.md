@@ -269,8 +269,6 @@ Three tiers:
   from a build without kache misses kache's store in every workspace crate
   ([docs/lessons.md](docs/lessons.md)); kache seeds incremental state only
   between targets inside their worktrees.
-- **Two full checks at once can exceed RAM**, and their GPU tests compete
-  for the GPU: run one at a time on the host.
 - **Set work aside with a WIP commit or a patch**, never `git stash`, whose
   list every worktree shares.
 - **Never initialise `vendor/qemu` inside a worktree** that shares the main
@@ -434,9 +432,12 @@ concurrent work.
 - **A GPU test can fail beside GPU work or heavy load elsewhere on the
   host**, a check's own included: one that failed under load runs once more
   alone before it counts, and passing alone, it is not a failure.
-- **Shared machines run potluck jobs alone.** Every build, test, boot and
-  copy on a machine shared with other projects is a potluck job, and its
-  lease is the only lock: `--gpu` holds a GPU for the job, `--exclusive`
+- **potluck is the only scheduler.** Every build, test, boot and copy on a
+  machine shared with other projects is a potluck job, and what it asks for
+  is the only lock and the only order: no permit, token, booking or fence
+  beside it, and no waiting for another session's word. Two full checks at
+  once can exceed a machine's RAM, so each job reserves what it takes.
+  `--gpu` holds a GPU for the job, `--exclusive`
   gives a timing run the whole machine (`--hold-line` keeps later jobs from
   starting beside it), and `--ram` reserves and caps its memory. A build
   holds no GPU: it runs in a job without `--gpu`, and the tests then run in
