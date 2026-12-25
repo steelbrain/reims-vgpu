@@ -1693,6 +1693,14 @@ impl RtObj<RtCommandBuffer> {
     }
 }
 
+/// Whether rt is told that a pass is in OpenGL's mode, where the guest says so: on a device that
+/// has the mode's depths (`takes`, its `Device::supports_open_gl_depth_mode`). rt refuses such a
+/// pass on any other, where it is drawn as Metal's others are instead: a VM resumed there still has
+/// programs that ask for it, and macOS's OpenGL renderer asks for it under every settings.
+fn keeps_opengl_s_depths(says: bool, takes: bool) -> bool {
+    says && takes
+}
+
 impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// Held until the commit, behind the completion-seen handlers (the module's docs).
     fn add_completed_handler(&self, block: CompletedHandler) {
@@ -1837,9 +1845,10 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     Ok(rt_pass) => rt_pass,
                     Err(why) => return refused_metal(sel, &why),
                 };
-                // rt refuses a pass in OpenGL's mode on a device that has none of its depths.
-                rt_pass.open_gl_mode_enabled =
-                    pass.open_gl_mode_enabled && self.queue.device().supports_open_gl_depth_mode();
+                rt_pass.open_gl_mode_enabled = keeps_opengl_s_depths(
+                    pass.open_gl_mode_enabled,
+                    self.queue.device().supports_open_gl_depth_mode(),
+                );
                 let mut encoder = self.rt.render_command_encoder(&rt_pass);
                 if let Err(error) = &encoder
                     && super::descriptor::refuses_sample_positions(error)
@@ -3456,5 +3465,15 @@ mod tests {
         assert_eq!(bytes(&read), filled, "the fills ran");
         let unfilled = vec![0x11; READ.to_usize()];
         assert_eq!(bytes(&out), unfilled, "the copy read before the fills");
+    }
+
+    /// A pass in OpenGL's mode is one to rt only on a device that takes it, as rt refuses it on any
+    /// other: there the guest's OpenGL draws would all be lost.
+    #[test]
+    fn a_device_without_opengl_s_depths_gets_no_pass_in_its_mode() {
+        assert!(keeps_opengl_s_depths(true, true));
+        assert!(!keeps_opengl_s_depths(true, false));
+        assert!(!keeps_opengl_s_depths(false, true));
+        assert!(!keeps_opengl_s_depths(false, false));
     }
 }
