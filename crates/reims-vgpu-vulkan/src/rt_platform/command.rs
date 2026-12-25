@@ -1630,10 +1630,12 @@ impl RtObj<RtCommandBuffer> {
                     settles,
                     Arc::clone(self.device.owed_merges()),
                 ))?;
-                super::copied::declare(&self.rt, &escaped, writes_unbound)?;
+                // Beside the guest's last signals, in one submission, before what may begin a new
+                // one (`super::owed_merges`).
                 if let Some(end) = &end {
                     end.signal(&self.rt)?;
                 }
+                super::copied::declare(&self.rt, &escaped, writes_unbound)?;
                 super::copied::copy_in(&copies);
                 if let Err(error) = self.kept.takes().take(&self.device) {
                     self.kept.refused(&error);

@@ -14,6 +14,13 @@
 //! (`super::command`'s docs, "Handed on"), whoever's handler came first. One the GPU has not
 //! reached is no matter of a command buffer that completed: none waits for another queue's work.
 //!
+//! The event is signalled beside the signals the guest encoded behind its last encoder. rt keeps a
+//! command buffer's signals with the commands before them, in one part of a submission, and begins
+//! a new part only at a command or a wait behind a signal: so what waited for such a signal of the
+//! guest's completes with this event reached too. A signal in the middle, with an encoder or a wait
+//! behind it, is another matter: what waited for it may complete while the command buffer still
+//! runs, and its completion says nothing of the copies, which are merged once at its end.
+//!
 //! A merge runs once, on whichever handler comes to it first, and one that comes to it as it runs
 //! waits for it. It leaves the list with its own command buffer's handlers, or as rt refuses that
 //! one's commit, unrun.
@@ -99,7 +106,7 @@ impl OwedMerges {
 }
 
 impl OwedMerge {
-    /// Encodes its end's signal, `commands`' last command.
+    /// Encodes its end's signal, behind `commands`' last encoder (the module's docs).
     pub(super) fn signal(&self, commands: &rt::CommandBuffer) -> Result<(), rt::Error> {
         match &self.end {
             Some((event, value)) => commands.encode_signal_event(event, *value),

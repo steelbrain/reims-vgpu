@@ -8917,6 +8917,65 @@ mod tests {
         }
     }
 
+    /// On the GPU the test holds: a command buffer that waited for a signal in the middle of one of
+    /// another queue, whose copy is written before it, completes while that one still waits behind
+    /// it, and does not wait for its merge (`super::super::owed_merges`), which comes with its end.
+    #[test]
+    fn a_command_buffer_does_not_wait_for_the_merge_of_one_still_running_on_vulkan() {
+        use crate::core::platform::Encoded;
+        use crate::core::platform::event::{EventRef, SharedEvent as _};
+        use crate::core::platform::types::{CommandBufferStatus, NsRange};
+        use crate::rt_platform::RtCommandBuffer;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = || device.new_command_queue().expect("a command queue");
+        let (queue, other) = (queue(), queue());
+        let of = || device.new_buffer_of_length(64, 0).expect("a buffer");
+        let (source, filled) = (of(), of());
+        // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
+        unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
+        let c = over_a_copy(&device, false);
+        let event = device.new_event().expect("an event");
+        let host = device.new_shared_event().expect("a shared event");
+        let blit = |commands: &RtObj<RtCommandBuffer>, cmd| {
+            let encoder = commands.blit_encoder().expect("a blit encoder");
+            for cmd in [cmd, BlitCmd::EndEncoding] {
+                assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
+            }
+        };
+        let fill = || BlitCmd::FillBuffer {
+            buffer: &filled,
+            range: NsRange::new(0, 64),
+            value: 0x55,
+        };
+        let first = queue.command_buffer().expect("a command buffer");
+        let into = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&source),
+            source_offset: 0,
+            destination_buffer: Some(&c.buffer),
+            destination_offset: 128,
+            size: 64,
+        };
+        blit(&first, into);
+        first.encode_signal(Some(EventRef::Event(&event)), 1);
+        assert_eq!(first.encode_wait(Some(EventRef::Shared(&host)), 1), Ok(()));
+        blit(&first, fill());
+        assert_eq!(first.commit(), Ok(()));
+        let second = other.command_buffer().expect("a command buffer");
+        assert_eq!(second.encode_wait(Some(EventRef::Event(&event)), 1), Ok(()));
+        blit(&second, fill());
+        assert_eq!(second.commit(), Ok(()));
+        second.wait_until_completed();
+        assert_eq!(second.status(), CommandBufferStatus::COMPLETED);
+        assert_ne!(first.status(), CommandBufferStatus::COMPLETED);
+        let pages = c.pages.wrapping_add(128);
+        assert_eq!(read(pages, 64), [0x11; 64], "merged at its end alone");
+        host.set_signaled_value(1);
+        first.wait_until_completed();
+        assert_eq!(read(pages, 64), [0x77; 64]);
+    }
+
     /// On the GPU the test holds: the completed handlers of a command buffer whose use of a copy
     /// can write it, handed on off rt's completion thread (`super::super::command`'s docs,
     /// "Handed on"), post the guest's completions and raise its interrupt, so they run with the
