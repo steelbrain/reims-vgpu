@@ -89,11 +89,11 @@ guard() {
   hold "$N0"; nmcli --wait 10 connection down id mine > /dev/null; told "case 16, the user leaves the network"; is "case 16: the log says so" logged "direct link: ended, reason 3 from this computer"; is "case 16: the card can still" asks
   again; join "$W0"; asks > no.txt & A=$!; sleep 2; nmcli --wait 10 connection down id mine > /dev/null; is "case 16: a try during which the user leaves the network is no yes" eval '! wait $A'; sed 's/^/RH   /' no.txt; is "case 16: and counts for nothing" grep -q "${T}untried${T}0$T" "$KEPT"; again; is "case 16: the card can" asks
   join "$W0"; hold "$N0"; nmcli --wait 10 connection down id theirs > /dev/null; told "case 16, the network is switched off"; is "case 16: the log says so" logged "direct link: ended, .*from the network"; is "case 16: the card can still" asks
-  nmcli --wait 20 connection up id theirs > /dev/null; join "$W0"; n=$(tries); hold "$N0"; iw dev "$W1" station del "$(cat /sys/class/net/"$W0"/address)"; told "case 16, the connection is lost"; is "case 16: the log says so" logged "direct link: lost, reason [0-9]* from the network"
+  nmcli --wait 20 connection up id theirs > /dev/null; join "$W0"; n=$(tries); hold "$N0"; ip link set "$W1" down; told "case 16, the network is heard no more"; is "case 16: the log says so" logged "direct link: lost, reason 4 from this computer"
   is "case 16: the card is off after one" eval '! asks > no.txt'; sed 's/^/RH   /' no.txt; is "case 16: its user is told that it isn't tried again" grep -q "stopped when it carried .* It isn't tried again" no.txt; is "case 16: which is kept" grep -q "${T}lost${T}1$T" "$KEPT"
   is "case 16: a guest is refused" grep -q 'Some(Refused)' <(try ask "/run/awdl/$N0"); is "case 16: nothing is tried" [ "$(tries)" = "$n" ]
   systemctl stop "awdl$N0.service"; sed -i "s/${T}lost${T}1$T.*/${T}lost${T}1$T-${T}6.1.0-older${T}another start/" "$KEPT"; is "case 16: nor on another kernel, or by a file of an earlier version" eval '! asks > /dev/null'; is "case 16: which tries nothing" [ "$(tries)" = "$n" ]
-  again; on "$W0" || join "$W0"
+  again; ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"
 
   rh "case 17: the card's driver stops it"; D=$(readlink -f /sys/class/ieee80211/"$P0"/device); is "case 17: the card can" asks; hold "$N0"
   if [ -d /sys/class/devcoredump ]; then # what a driver leaves of a crash it mended, which the kernel has no made-up one of
