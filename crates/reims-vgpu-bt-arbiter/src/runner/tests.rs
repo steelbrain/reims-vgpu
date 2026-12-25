@@ -60,9 +60,8 @@ impl Side {
     fn new(stream: UnixStream) -> Side {
         let set = stream.set_read_timeout(Some(Duration::from_millis(20)));
         // macOS refuses it, EINVAL, on a stream whose other end is closed: no read waits there.
-        let closed = |e: &std::io::Error| {
-            cfg!(target_os = "macos") && e.kind() == ErrorKind::InvalidInput
-        };
+        let closed =
+            |e: &std::io::Error| cfg!(target_os = "macos") && e.kind() == ErrorKind::InvalidInput;
         assert!(set.as_ref().err().is_none_or(closed), "{set:?}");
         Side {
             stream,
