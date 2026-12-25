@@ -73,6 +73,10 @@ fn fill(shape: &str, line: &str) -> Option<String> {
     match name {
         "n" => run(|c| c.is_ascii_digit(), 20),
         "hex" => run(|c| c.is_ascii_digit() || matches!(c, 'a'..='f'), 8),
+        "driver" => run(
+            |c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_',
+            40,
+        ),
         "bus" => [
             "org.freedesktop.DBus.Error.",
             "org.freedesktop.NetworkManager.",
@@ -207,6 +211,9 @@ mod tests {
             "left out: 0 refused, 1 past the share, 2 longer than the kernel takes, 3 not sent, 4 \
              to nodes the card won't know, 5 to nodes that aren't there, 6 too long to hear",
             "no radio for a VM's direct link: the Wi-Fi card is being tried",
+            "no radio for a VM's direct link: the host uses the Wi-Fi card itself, and its driver \
+             mt7921e wasn't shown to stand both",
+            "the host's own connection, beside a VM's direct link: lost, reason 4 from this computer",
             "the direct link goes to channel 157, where its node is in 15 of 16 slots, from channel \
              6, where it is in 1",
             "data heard for the VM: 900 frames, 12 sent again, 880 by older rate 54",
@@ -221,6 +228,9 @@ mod tests {
         let again = "the host's Wi-Fi card is Anna's again";
         says("airdrop", again, None);
         says("airdrop", "the Wi-Fi card was tried: Anna", None);
+        let named =
+            "the host's own connection, beside a VM's direct link: lost, reason 4 from Anna";
+        says("airdrop", named, None);
         says(
             "airdrop",
             "the Wi-Fi card doesn't take the direct link: Anna's phone",

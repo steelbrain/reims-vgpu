@@ -443,6 +443,104 @@ fn an_update_of_either_program_is_told_of_as_that_service() {
     }
 }
 
+/// The AirDrop service as the nightlies before [`KEEPS_OFF`] installed it tries a card beside the
+/// computer's own connection as soon as anything asks it. After an update of reims-ctl nothing does:
+/// its program goes by the card's driver, `show` and `bluetooth-sharing` say what is to be done, and a
+/// VM's start names no socket of it. A VM that ran through the update still has it, and the update
+/// says so. Once the service is renewed it is asked and given again.
+#[test]
+fn an_airdrop_service_from_before_is_asked_nothing_and_given_to_no_vm() {
+    use crate::wireless::{Halves, Uses};
+    let env = crate::testenv::Env::new("bluetooth-airdrop-older");
+    let files = files(&env.root);
+    let bin = env.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let qemu = bin.join("qemu-system-x86_64");
+    crate::testenv::program(&qemu, "#!/bin/sh\necho '  awdl=<str>'\n");
+    // What it is asked with. Without a socket named to it, it asks the installed service.
+    let asked = env.root.join("asked");
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\necho \"This computer's card says so.\"\n",
+        asked.display()
+    );
+    let airdrops = crate::testenv::program(&bin.join(airdrop::NAME), &script);
+    let carried = bin.join(NAME);
+    fs::write(&carried, "b1").unwrap();
+    let asks = || fs::read_to_string(&asked).unwrap_or_default();
+
+    // The nightly's: its unit has no word of what its program keeps off.
+    let user = crate::os::uid();
+    let install = |unit: &dyn Fn(String) -> String, airdrop: &[u8]| {
+        let both = env.root.join("both");
+        fs::write(&both, [b"b1", airdrop].concat()).unwrap();
+        let mut parts = [
+            files.bluetooth_part(user, 2),
+            files.airdrop_part(user, airdrop.len() as u64),
+        ];
+        let text = std::mem::take(&mut parts[1].service_text);
+        parts[1].service_text = unit(text);
+        let input = Stdio::from(fs::File::open(&both).unwrap());
+        assert!(run(&env.root, &install_script(&parts), input).0);
+    };
+    install(&|text| text.replace(&format!("{KEEPS_OFF}\n"), ""), b"a0");
+    let mut list = String::new();
+    for service in [&files.bluetooth, &files.airdrop] {
+        fs::write(&service.socket, "").unwrap();
+        let path = service.socket.display();
+        list += &format!("0: 00000002 00000000 00010000 0001 01 1234 {path}\n");
+    }
+    fs::write(&files.listeners, list).unwrap();
+    assert_eq!(files.airdrop_state(), State::Ready);
+
+    let linux = Host {
+        os: Os::Linux,
+        arch: crate::host::Arch::X86_64,
+    };
+    let both = Halves {
+        wifi: Ok(()),
+        bluetooth: Ok(()),
+    };
+    let vm = || airdrop::with_files(&files, Profile::Q35X86_64, linux, &qemu, both).unwrap();
+    let start = vm();
+    assert_eq!(start.given, Err(airdrop::No::Older));
+    let says = start.says();
+    assert!(
+        says.contains("can cut this computer off its Wi-Fi") && says.contains(INSTALL),
+        "{says}"
+    );
+    assert_eq!(asks(), "--check --guests /dev/null\n");
+    let card = airdrop::Card {
+        says: "It can.".into(),
+        can: true,
+        airplay: None,
+    };
+    assert!(airdrop::service_says(&card, &files, true).contains(INSTALL));
+    // It is offered to be renewed, and why, and what of a VM that runs.
+    assert_eq!(files.old(&carried, user), Some(Old::AirDrop));
+    let runs = [(
+        "Tahoe".to_string(),
+        Uses {
+            bluetooth: true,
+            airdrop: true,
+        },
+    )];
+    let touched = Old::AirDrop.touches(&runs).unwrap();
+    assert!(touched.contains("in Tahoe"), "{touched}");
+    let why = why_now("\n", &files);
+    assert!(
+        why.contains("one that runs already does until it is updated"),
+        "{why}"
+    );
+
+    let new = fs::read(&airdrops).unwrap();
+    install(&|text| text, &new);
+    assert_eq!(files.old(&carried, user), None);
+    fs::remove_file(&asked).unwrap();
+    assert_eq!(vm().given, Ok(()));
+    assert_eq!(asks(), "--check\n");
+    assert_eq!(why_now("\n", &files), "");
+}
+
 /// A renewal puts the new program of each older service there and no other's: with AirDrop's alone
 /// older, the one that serves Bluetooth goes on.
 #[test]
@@ -701,6 +799,8 @@ fn what_is_installed_is_what_was_said() {
     ];
     assert_eq!(files.airdrop_kept, places.map(PathBuf::from));
     assert!(airdrop.contains("DynamicUser=yes\n"));
+    // By this line a reims-ctl knows that it may ask the program beside it.
+    assert!(airdrop.lines().any(|line| line == KEEPS_OFF));
     assert!(airdrop.contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n"));
 }
 

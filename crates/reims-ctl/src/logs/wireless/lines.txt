@@ -1,8 +1,8 @@
 # The log lines a report copies into wireless.txt, a shape a line, by who writes them. Any other line
 # is counted there and not copied, as it could name a network, a device or a person.
 #
-# {n} is a number, {hex} a hexadecimal one, {bus} a D-Bus error's name, and a section's name a line
-# of that section. {error} and {hidden} are the rest of the line, of which only an error's number is
+# {n} is a number, {hex} a hexadecimal one, {bus} a D-Bus error's name, {driver} a kernel module's,
+# and a section's name a line of that section. {error} and {hidden} are the rest of the line, of which only an error's number is
 # copied. {asks} is a list of {asked} with how often each came, {lefts} one of {left}, and {rates}
 # one of {rate}.
 #
@@ -241,9 +241,12 @@ a VM's process sent what is no message
 the Wi-Fi card is tried once
 the Wi-Fi card was tried: {found}
 the Wi-Fi card is left alone until the computer starts again: it didn't say what became of its frames, or ended the direct link by itself
-the Wi-Fi card stopped working with a VM's direct link: it gets none until the computer starts again
-the Wi-Fi card stopped with a VM's direct link, and works again
-the Wi-Fi card's own connection doesn't stand a VM's direct link
+the Wi-Fi card is left alone from now on: it stopped, or the connection was lost
+the Wi-Fi card stopped working with a VM's direct link, and gets none any more
+the Wi-Fi card stopped with a VM's direct link, and works again: it gets none any more
+the Wi-Fi card crashed with a VM's direct link: it gets none any more
+the host's own connection, beside a VM's direct link: {over}
+the host's own connection was lost as the Wi-Fi card took a VM's direct link: the card gets none any more
 what was found out about the Wi-Fi card is not kept: {error}
 the Wi-Fi card is shared with a VM's direct link, on channel {n}
 no radio for a VM's direct link: {why}
@@ -273,9 +276,11 @@ systemd was not told the service is ready: {error}
 thread '{hidden}
 
 [why]
-the Wi-Fi card stopped working with it since the computer started
+the Wi-Fi card stopped working with it
 the Wi-Fi card doesn't say what becomes of its frames, or ends it by itself
-the host's own connection doesn't stand it
+the Wi-Fi card stopped with it once, or the host's own connection was lost
+the host uses the Wi-Fi card itself, and its driver {driver} wasn't shown to stand both
+the computer used it a moment ago. Wait a minute, and start the VM again
 the Wi-Fi card's driver refuses it
 the Wi-Fi card is being tried
 the Wi-Fi card has one channel, and the computer's connection needs it
@@ -294,7 +299,15 @@ the kernel doesn't say how its Wi-Fi is
 the card stopped it
 the host's own connection needs its channel
 the host's own connection is gone
+the host uses the card itself
 its frames don't go out there
+
+[over]
+ended, with no reason given
+ended, reason {n} from the network
+ended, reason {n} from this computer
+lost, reason {n} from the network
+lost, reason {n} from this computer
 
 [rate]
 older rate {n}
@@ -307,6 +320,7 @@ It stays off channel {n} until the computer's connection changes: the card gave 
 
 [found]
 Can
+Alone
 Cannot
 Lost
 Silent
@@ -317,6 +331,10 @@ This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.
 This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel.
 This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection. {off}
 This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel. {off}
+This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer doesn't use that card itself, for a connection or a hotspot.
+This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer doesn't use that card itself, for a connection or a hotspot. {off}
+AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't shown yet that the card's driver, {driver}, keeps a connection beside AirDrop's link. To use AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its hotspot, and start the VM a minute later.
+AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, and we haven't shown yet that its driver, {driver}, keeps a connection beside AirDrop's link.
 This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no link of its own on channel 6, 44 or 149.
 This computer has no Wi-Fi card.
 This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no second link beside a connection.

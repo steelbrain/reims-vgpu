@@ -791,8 +791,10 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
             let given = || given().filter(|_| !vm.config.usb.is_empty());
             said.extend(two_adapters(vm.config.profile, host.os, vm.name(), given));
             // The one install that renews the service puts AirDrop's there too.
-            let airdrop = || airdrop_lacks(vm, halves, host).map(|no| format!("No AirDrop: {no}"));
-            said.extend(renewal.flatten().or_else(airdrop));
+            let airdrop = airdrop_lacks(vm, halves, host);
+            let older = airdrop == Some(airdrop::No::Older);
+            let airdrop = airdrop.map(|no| format!("No AirDrop: {no}"));
+            said.extend(renewal.flatten().filter(|_| !older).or(airdrop));
             if halves.wifi.is_ok() && host.os == Os::Windows {
                 said.extend(no_networks_of(vm, crate::os::wifi_location()));
             }

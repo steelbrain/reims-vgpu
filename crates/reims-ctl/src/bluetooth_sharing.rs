@@ -44,8 +44,8 @@ pub const AIRDROP_SOCKET: &str = "/run/reims-vgpu-awdl-radio/guests";
 /// reads, and which adapter it took first ([`ADAPTER`]).
 const STATE: &str = "/var/lib/reims-vgpu-bt-arbiter";
 /// What AirDrop's service wrote down of each Wi-Fi card, root's alone to read, and the link to it,
-/// as systemd places them for a service of a made-up user. A renewal keeps it, so a card that hung
-/// stays off until the service is removed.
+/// as systemd places them for a service of a made-up user. A renewal keeps it, so a card that
+/// cost the computer its connection, or stopped, stays off until the service is removed.
 const AIRDROP_KEPT: [&str; 2] = [
     "/var/lib/private/reims-vgpu-awdl-radio",
     "/var/lib/reims-vgpu-awdl-radio",
@@ -59,6 +59,13 @@ const LISTENERS: &str = "/proc/net/unix";
 const CONTROLLERS: &str = "/sys/class/bluetooth";
 /// There where systemd runs the host (sd_booted(3)).
 const SYSTEMD: &str = "/run/systemd/system";
+
+/// A line of AirDrop's service unit, which says that the program beside it tries no card that this
+/// computer uses, but where the card's driver was shown to stand that. A service without it did, and
+/// on some cards that ended the computer's connection: reims-ctl never starts one
+/// ([`Files::airdrop_is_older`]).
+const KEEPS_OFF: &str =
+    "# Keeps off a Wi-Fi card that this computer uses, unless its driver was shown to stand both.";
 
 /// The command that installs the service, or renews it.
 pub const INSTALL: &str = "reims-ctl bluetooth-sharing install";
@@ -77,8 +84,8 @@ reims-ctl installs two system services, once, with sudo:
 They run only while they are needed. Only programs you run can reach them.
 Bluetooth's runs as root and may control network and Bluetooth adapters.
 AirDrop's may change this host's network settings, which it needs to share the Wi-Fi card. It
-touches your Wi-Fi card only, and can read AirDrop's own radio frames and no other traffic. It tries
-the card once, for some seconds, right after the install.
+touches your Wi-Fi card only, and can read AirDrop's own radio frames and no other traffic. For now
+it leaves the card alone while this host uses it for a Wi-Fi connection or a hotspot.
 This host goes on using its Bluetooth and Wi-Fi. Its Bluetooth devices drop for a few seconds when a
 VM starts to share them, and again when the service ends, 5 minutes after the last VM stopped.
 A VM with wireless on can connect to Bluetooth devices you paired with this host, such as headphones
@@ -371,6 +378,12 @@ impl Files {
         self.state_of(&self.airdrop)
     }
 
+    /// Whether AirDrop's service is installed and is one from before [`KEEPS_OFF`].
+    pub fn airdrop_is_older(&self) -> bool {
+        let unit = std::fs::read_to_string(&self.airdrop.service_unit).unwrap_or_default();
+        self.airdrop.is_there() && !unit.lines().any(|line| line == KEEPS_OFF)
+    }
+
     fn state_of(&self, service: &Service) -> State {
         if !service.socket_unit.exists() {
             State::NotInstalled
@@ -513,7 +526,8 @@ impl Files {
     /// kernel's settings stay open to it, as it turns IPv6 off on the interfaces it makes.
     fn airdrop_part(&self, user: u32, size: u64) -> Part<'_> {
         let own = format!(
-            "DynamicUser=yes\n\
+            "{KEEPS_OFF}\n\
+             DynamicUser=yes\n\
              StateDirectory={}\n\
              AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW\n\
              CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n\
@@ -912,13 +926,27 @@ pub fn renewal_touches() -> Option<String> {
 /// What an update says before it has [`renew`] ask for the password at the terminal; None where
 /// [`renewal`] tells of nothing.
 pub fn renewal_begins() -> Option<String> {
-    Some(Old::here()?.begins(&that_run()))
+    let begins = Old::here()?.begins(&that_run());
+    Some(format!("{begins}{}", why_now("\n", &Files::host())))
 }
 
 /// What the terminal interface says as it asks whether to renew them; None where [`renewal`] tells of
 /// nothing.
 pub fn renewal_asked() -> Option<String> {
-    Some(Old::here()?.asked(&that_run()))
+    let asked = Old::here()?.asked(&that_run());
+    Some(format!("{asked}{}", why_now("\n\n", &Files::host())))
+}
+
+/// Why a renewal is not to wait, after `apart`, where the AirDrop service in `files` is one that no
+/// VM is given ([`Files::airdrop_is_older`]); else nothing.
+fn why_now(apart: &str, files: &Files) -> String {
+    if !files.airdrop_is_older() {
+        return String::new();
+    }
+    format!(
+        "{apart}The earlier AirDrop service can cut this computer off its Wi-Fi for some seconds. VMs \
+         you start from now on don't use it, and one that runs already does until it is updated."
+    )
 }
 
 /// The user's VMs, each with what it uses of the services now.
@@ -1008,7 +1036,7 @@ pub fn status(host: Host) -> String {
     let airdrop = match airdrop_here(host) {
         Some((_, card)) => {
             let old = matches!(old, Some(Old::AirDrop | Old::Both));
-            let says = airdrop::service_says(&card, files.airdrop_state(), old);
+            let says = airdrop::service_says(&card, &files, old);
             format!(" {says}")
         }
         None => String::new(),
@@ -1101,7 +1129,9 @@ pub fn install(host: Host, confirm: &dyn Fn(&str) -> bool) -> Result<String> {
     }
     match files.airdrop_state() {
         State::Ready => {
-            println!("Trying this host's Wi-Fi card for AirDrop, which takes some seconds");
+            println!(
+                "Asking about this host's Wi-Fi card for AirDrop, which can take some seconds"
+            );
             // The first question to the service, while the user is there.
             let says = airdrop_here(host).map(|(_, card)| format!(". {}", card.says));
             let says = says.unwrap_or_default();

@@ -18,7 +18,9 @@ fn card(can: bool) -> Card {
 /// can't be mended is told before what one command mends.
 #[test]
 fn each_thing_in_the_way_is_told_as_itself() {
-    let of = |profile, halves, can, sharing| AirDrop::with(profile, halves, card(can), &|| sharing);
+    let of = |profile, halves, can, sharing| {
+        AirDrop::with(profile, halves, card(can), &|| served(sharing, false))
+    };
     let x86 = Profile::Q35X86_64;
     let given = of(x86, BOTH, true, State::Ready);
     assert_eq!(given.given, Ok(()));
@@ -98,7 +100,7 @@ fn an_arm64_vm_has_the_link_by_the_same_rule_and_is_told_of_no_airdrop() {
         (BOTH, false, State::Ready),
         (BOTH, true, State::NotInstalled),
     ] {
-        let of = |profile| AirDrop::with(profile, halves, card(can), &|| sharing);
+        let of = |profile| AirDrop::with(profile, halves, card(can), &|| served(sharing, false));
         let arm64 = of(Profile::VmappleArm64);
         assert_eq!(arm64.given, of(Profile::Q35X86_64).given);
         assert_eq!(
@@ -114,19 +116,63 @@ fn an_arm64_vm_has_the_link_by_the_same_rule_and_is_told_of_no_airdrop() {
 #[test]
 fn the_services_state_is_told_where_the_card_can() {
     let says = "AirDrop: This computer's card says so.";
-    assert_eq!(service_says(&card(true), State::Ready, false), says);
-    assert_eq!(service_says(&card(false), State::NotInstalled, false), says);
+    let of = |can, sharing, old| says_of(&card(can), served(sharing, false), old);
+    assert_eq!(of(true, State::Ready, false), says);
+    assert_eq!(of(false, State::NotInstalled, false), says);
     assert_eq!(
-        service_says(&card(true), State::NotInstalled, false),
+        of(true, State::NotInstalled, false),
         format!("AirDrop: {}.", No::NotInstalled)
     );
     assert_eq!(
-        service_says(&card(true), State::Ready, true),
+        of(true, State::Ready, true),
         format!(
             "{says} Its service is from an earlier version: reims-ctl bluetooth-sharing install \
              renews it."
         )
     );
+}
+
+/// A service that would try a card this computer uses is told of before anything else, with what
+/// the card can where that isn't all there is.
+#[test]
+fn a_service_that_is_not_to_be_used_is_told_first() {
+    let older = "this host's AirDrop service is from an earlier version of reims-vgpu, which can cut \
+                 this computer off its Wi-Fi for some seconds, so no VM uses it any more: reims-ctl \
+                 bluetooth-sharing install renews it";
+    let no_bluetooth = Halves {
+        bluetooth: Err(NoBluetooth::NotInstalled),
+        ..BOTH
+    };
+    for sharing in [State::Ready, State::NotListening] {
+        let of = |halves, can| {
+            let served = || served(sharing, true);
+            AirDrop::with(Profile::Q35X86_64, halves, card(can), &served)
+        };
+        for (halves, can, says) in [
+            (BOTH, true, older.to_string()),
+            (no_bluetooth, true, older.to_string()),
+            (
+                BOTH,
+                false,
+                format!("This computer's card says so. And {older}"),
+            ),
+        ] {
+            let airdrop = of(halves, can);
+            assert_eq!(airdrop.given, Err(No::Older));
+            assert_eq!(airdrop.says(), says);
+            assert_eq!(airdrop.airplay_says(), None);
+        }
+        let said = |can| says_of(&card(can), served(sharing, true), true);
+        assert_eq!(said(true), format!("AirDrop: {older}."));
+        assert_eq!(
+            said(false),
+            format!("AirDrop: This computer's card says so. And {older}.")
+        );
+    }
+    assert!(No::Older.is_the_services());
+    // One that is another user's or not there is told of as that.
+    assert_eq!(served(State::NotInstalled, true), Err(No::NotInstalled));
+    assert_eq!(served(State::AnotherUsers, true), Err(No::AnotherUsers));
 }
 
 /// Of AirPlay a VM is told where it has AirDrop, and with what the service's program says of it.
@@ -138,7 +184,7 @@ fn airplay_is_spoken_of_where_the_vm_has_airdrop() {
             airplay,
             ..card(can)
         };
-        AirDrop::with(profile, BOTH, card, &|| sharing).airplay_says()
+        AirDrop::with(profile, BOTH, card, &|| served(sharing, false)).airplay_says()
     };
     let (x86, says) = (Profile::Q35X86_64, Some("It can't: a reason."));
     assert_eq!(

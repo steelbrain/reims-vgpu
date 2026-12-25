@@ -1,6 +1,7 @@
 //! AirDrop in a VM with wireless on ([`crate::wireless`]), which comes with it where this computer
 //! can do it and has no switch of its own. It goes over AWDL, Apple's direct Wi-Fi link between two
-//! computers, on this computer's own Wi-Fi card, beside its connection.
+//! computers, on this computer's own Wi-Fi card, beside its connection where the card's driver was
+//! shown to stand that.
 //!
 //! Three parts make it, and reims-ctl speaks of AirDrop only where its install has all of them
 //! ([`card`]): the guest's drivers, [`AWDL_KEXTS`](crate::prebuilt::AWDL_KEXTS); QEMU's Wi-Fi card,
@@ -9,7 +10,8 @@
 //! question ([`crate::bluetooth_sharing`]). Its program says whether this computer's card can do
 //! it, in the sentence reims-ctl shows ([`card`]): by what the card's driver offers, and once the
 //! service is installed by what it found as it tried the card, or as a VM used it. No card is told
-//! by its name.
+//! by its name. A service from before it kept off a card that this computer uses is asked nothing and
+//! given to no VM: on some cards its try ended the computer's connection ([`No::Older`]).
 //!
 //! macOS calls AirDrop ready only with Wi-Fi and Bluetooth both on, so a VM that gets one of the
 //! two has none. What is missing is looked for anew at each start ([`here`]).
@@ -18,7 +20,7 @@
 //! ([`crate::prebuilt::ambrosia_bundle`]), and is told what [`ARM64`] says: no file has been sent
 //! to one or from one yet.
 
-use crate::bluetooth_sharing::{self, State};
+use crate::bluetooth_sharing::{self, Files, State};
 use crate::host::{Host, Os, Profile};
 use crate::wireless::{Halves, WIFI_DEVICE};
 use std::cell::Cell;
@@ -72,12 +74,14 @@ pub enum No {
     AnotherUsers,
     /// It is installed, and nothing listens for a VM.
     NotListening,
+    /// It is one that tries a card this computer uses ([`bluetooth_sharing::Files::airdrop_is_older`]).
+    Older,
 }
 
 impl No {
     /// Whether the user can still have it, by the services' one installation.
     pub fn is_the_services(self) -> bool {
-        matches!(self, No::NotInstalled | No::AnotherUsers | No::NotListening)
+        !matches!(self, No::Card | No::NeedsBoth)
     }
 }
 
@@ -103,6 +107,12 @@ impl std::fmt::Display for No {
                 "this host's AirDrop service is stopped (systemctl status {NAME} says why): \
                  {install} starts it again"
             ),
+            No::Older => write!(
+                f,
+                "this host's AirDrop service is from an earlier version of reims-vgpu, which can cut \
+                 this computer off its Wi-Fi for some seconds, so no VM uses it any more: {install} \
+                 renews it"
+            ),
         }
     }
 }
@@ -119,14 +129,23 @@ pub struct AirDrop {
 
 impl AirDrop {
     /// How it stands for a VM of `profile` that gets `halves` of a host with `card`, on which its
-    /// service stands as `sharing` says. What can't be mended comes first.
-    fn with(profile: Profile, halves: Halves, card: Card, sharing: &dyn Fn() -> State) -> AirDrop {
-        let given = if !card.can {
+    /// service is `served`. What can't be mended comes first, but for a service that is not to be
+    /// used: that is told whatever the card can.
+    fn with(
+        profile: Profile,
+        halves: Halves,
+        card: Card,
+        served: &dyn Fn() -> Result<(), No>,
+    ) -> AirDrop {
+        let served = served();
+        let given = if served == Err(No::Older) {
+            served
+        } else if !card.can {
             Err(No::Card)
         } else if halves.wifi.is_err() || halves.bluetooth.is_err() {
             Err(No::NeedsBoth)
         } else {
-            served(sharing())
+            served
         };
         AirDrop {
             card,
@@ -143,6 +162,7 @@ impl AirDrop {
         match self.given {
             Ok(()) => format!("{} {WORKS_IN}", self.card.says),
             Err(No::Card) => self.card.says.clone(),
+            Err(No::Older) if !self.card.can => format!("{} And {}", self.card.says, No::Older),
             Err(no) => no.to_string(),
         }
     }
@@ -158,9 +178,16 @@ impl AirDrop {
     }
 }
 
-/// Whether a service that stands as `sharing` says gives it to a VM.
-fn served(sharing: State) -> Result<(), No> {
+/// Whether the service in `files` gives it to a VM.
+fn service(files: &Files) -> Result<(), No> {
+    served(files.airdrop_state(), files.airdrop_is_older())
+}
+
+/// Whether one that stands as `sharing` says does, and is `older` than what no longer tries a card
+/// that this computer uses.
+fn served(sharing: State, older: bool) -> Result<(), No> {
     match sharing {
+        State::Ready | State::NotListening if older => Err(No::Older),
         State::Ready => Ok(()),
         State::NotInstalled => Err(No::NotInstalled),
         State::AnotherUsers => Err(No::AnotherUsers),
@@ -168,11 +195,16 @@ fn served(sharing: State) -> Result<(), No> {
     }
 }
 
-/// What `reims-ctl bluetooth-sharing` says of AirDrop on a host with `card`, whose service stands
-/// as `sharing` says, and is an older install's where `old`.
-pub fn service_says(card: &Card, sharing: State, old: bool) -> String {
-    match served(sharing) {
+/// What `reims-ctl bluetooth-sharing` says of AirDrop on a host with `card` and the services in
+/// `files`, of which AirDrop's is an older install's where `old`.
+pub fn service_says(card: &Card, files: &Files, old: bool) -> String {
+    says_of(card, service(files), old)
+}
+
+fn says_of(card: &Card, served: Result<(), No>, old: bool) -> String {
+    match served {
         Err(no) if card.can => format!("AirDrop: {no}."),
+        Err(No::Older) => format!("AirDrop: {} And {}.", card.says, No::Older),
         _ if old => format!(
             "AirDrop: {} Its service is from an earlier version: {} renews it.",
             card.says,
@@ -185,9 +217,19 @@ pub fn service_says(card: &Card, sharing: State, old: bool) -> String {
 /// How AirDrop stands on `host` for a VM of `profile` on `qemu` that gets `halves` of the host's;
 /// None where this install has none.
 pub fn here(profile: Profile, host: Host, qemu: &Path, halves: Halves) -> Option<AirDrop> {
-    let card = card(host, qemu)?;
-    let sharing = || bluetooth_sharing::Files::host().airdrop_state();
-    Some(AirDrop::with(profile, halves, card, &sharing))
+    with_files(&Files::host(), profile, host, qemu, halves)
+}
+
+/// [`here`], with the services in `files`.
+pub(crate) fn with_files(
+    files: &Files,
+    profile: Profile,
+    host: Host,
+    qemu: &Path,
+    halves: Halves,
+) -> Option<AirDrop> {
+    let card = card_by(files, host, qemu)?;
+    Some(AirDrop::with(profile, halves, card, &|| service(files)))
 }
 
 /// What keeps AirDrop from a VM as [`here`] says, where that is its service, which the user can
@@ -198,7 +240,7 @@ pub fn lacks_the_service(profile: Profile, host: Host, qemu: &Path, halves: Halv
         return None;
     }
     program(host, qemu)?;
-    if bluetooth_sharing::Files::host().airdrop_state() == State::Ready {
+    if service(&Files::host()).is_ok() {
         return None;
     }
     let no = here(profile, host, qemu, halves)?.given.err()?;
@@ -217,13 +259,18 @@ pub fn program(host: Host, qemu: &Path) -> Option<PathBuf> {
 }
 
 /// What this computer's Wi-Fi card can, where this install has AirDrop. An installed service is
-/// started by it, and tries the card at the first such question, for some seconds: so it is asked
-/// for a start, or where the user asks, and never again and again ([`lacks_the_service`]), nor for
-/// a report ([`by_the_driver`]).
+/// started by it, and may try the card at such a question, for some seconds: so it is asked for a
+/// start, or where the user asks, and never again and again ([`lacks_the_service`]), nor for a
+/// report ([`by_the_driver`]), nor where it is one that would try a card this computer uses.
 pub fn card(host: Host, qemu: &Path) -> Option<Card> {
+    card_by(&Files::host(), host, qemu)
+}
+
+/// [`card`], with the services in `files`.
+fn card_by(files: &Files, host: Host, qemu: &Path) -> Option<Card> {
     let mut check = Command::new(program(host, qemu)?);
     check.arg("--check");
-    if BY_THE_DRIVER.get() {
+    if BY_THE_DRIVER.get() || files.airdrop_is_older() {
         // No service listens at a file, and without one the program asks the driver, which changes
         // nothing.
         check.args(["--guests", "/dev/null"]);
