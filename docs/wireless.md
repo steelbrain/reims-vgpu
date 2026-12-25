@@ -161,9 +161,16 @@ So far that is Intel's `iwlmvm`, while your computer is connected on 2.4 or 5 GH
 We've shown it on one card, an Intel AX200 with firmware 77 on Linux 7.3.8: the connection held for
 the 4 minutes that AirDrop's link was on the card beside it, on a network 80 MHz wide on channel 149
 and on ones of 20 MHz on channels 1, 6 and 153. No other device was there, so we haven't tried a
-file beside a connection. Nor have we tried another card with this driver, a wide network on 2.4 GHz
-or on channels 36 to 48, or a computer that connects while AirDrop's link is on. On another card,
-the first try may interrupt your Wi-Fi for some seconds. AirDrop then stays off for that card.
+file beside a connection. Nor have we tried another card with this driver, or a wide network on
+2.4 GHz or on channels 36 to 48. On another card, the first try may interrupt your Wi-Fi for some
+seconds. AirDrop then stays off for that card.
+
+With such a driver, AirDrop leaves the card while your computer joins a network, wakes up, or has
+lost its connection. The VM has it again by itself, some seconds after your connection stands. A
+file that was under way breaks off, and you send it again. At times nothing tells of a join before
+it begins, as when you pick a network from a list that was just made, or when your computer goes to
+another access point of its network. AirDrop's link is then on the card for the join's first
+moments: 33 ms with a simulated card. We haven't tried that with a real one.
 
 With any other card, or on 6 GHz, or with a hotspot, do this to use AirDrop:
 
@@ -173,7 +180,8 @@ With any other card, or on 6 GHz, or with a hotspot, do this to use AirDrop:
 
 The VM is then online over your computer's cable. Don't join a Wi-Fi network in the VM, as your
 computer's card would connect to it. When your computer connects to Wi-Fi while the VM runs, AirDrop
-in the VM stops and your connection goes on, unless your card's driver is one that keeps both.
+in the VM stops and your connection goes on. With a driver that keeps both, AirDrop is back some
+seconds later.
 
 In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder choose AirDrop, and Everyone under
 "Allow me to be discovered by". Contacts Only needs an Apple Account in the guest.
@@ -218,8 +226,8 @@ longer use it until you've renewed it.
   spends most of its time, channel 44 or 149. A third device that is only on channel 6 finds the VM
   again a few seconds after the transfer.
 - While a file goes over the link, your computer looks for Wi-Fi networks only about every two
-  minutes, as each search interrupts the transfer. Joining a network works as always. It ends
-  AirDrop in the VM, unless your card's driver keeps both. Nothing in your network settings changes.
+  minutes, as each search interrupts the transfer. Joining a network works as always, and breaks
+  the transfer off. Nothing in your network settings changes.
 - A device that looks for others to send to announces itself over Bluetooth LE. A VM that hears this
   shows itself over the second link, so it can receive. An Intel Mac VM announces itself in macOS
   15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins

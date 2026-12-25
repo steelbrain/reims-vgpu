@@ -594,6 +594,9 @@ VM](wireless.md)):
   leaves the card alone for good, also after a restart or an update: your Wi-Fi goes on, and AirDrop
   in the VM is off, for which `reims-ctl show` gives the reason. To rule even the first time out,
   connect your computer by cable and disconnect it from Wi-Fi before you start the VM.
+- A file that the VM sends or receives by AirDrop breaks off when your computer joins or leaves a
+  Wi-Fi network, or loses its connection. Send it again: with a driver that keeps both, the VM has
+  AirDrop again some seconds later.
 - If AirDrop's service is from a nightly before 26 December 2026, your computer could lose its Wi-Fi
   for some seconds as the service was installed and as a VM started. Update `reims-ctl`: VMs you
   start then no longer use that service. A VM that runs meanwhile does, so shut it down, or renew

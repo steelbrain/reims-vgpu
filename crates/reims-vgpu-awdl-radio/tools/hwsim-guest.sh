@@ -123,12 +123,12 @@ joins() {
   back() { local k; for k in $(seq 1 "$1"); do has && break; sleep 0.1; done; is "$2: the VM has the link, after about $((k * 100 - 100)) ms" has; } # back TENTHS WHAT
   first() { awk -v t="$2" -v w="$W0 " -v what="$1" 'index($0, w) && $0 ~ what && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; } # first WHAT SINCE: when the kernel told of it, in ms since 1970
   left() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '/alone again: the host joins/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }'; }
-  # joined WHAT before|any COMMAND...: the computer joins with the link on the card. It has to be off before the connection stands, or before the join's first step, and the VM has it again within seconds.
+  # joined WHAT COMMAND...: the computer joins with the link on the card. That has to be off before the join's first step where a search or an end came before it, and else soon after, and back within seconds.
   joined() {
-    local what=$1 when=$2 t u a b g k; shift 2; t=$(ms); "$@" > join.txt 2>&1; is "$what: the computer joins its network" on "$W0"; u=$(ms); sleep 0.5
-    a=$(first 'new station|: auth|: assoc' "$t") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, a search after $(( $(first 'scan started' "$t" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"
-    is "$what: the link left for the join" [ -n "$g" ]; is "$what: before the connection stood" [ "${g:-9999999999999}" -lt "${b:-0}" ]; [ "$when" = any ] || is "$what: before the join's first step" [ "${g:-9999999999999}" -le "${a:-0}" ]
-    [ "$when" = before ] || rh "$what: the link was beside the join for $((${g:-0} > ${a:-0} ? g - a : 0)) ms"
+    local what=$1 t u a b g k s; shift; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; is "$what: the computer joins its network" on "$W0"; u=$(ms); sleep 0.5
+    a=$(first 'new station|: auth|: assoc' "$t") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, a search after $(( $(first 'scan started' "$t" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
+    is "$what: the link left for the join" [ -n "$g" ]; is "$what: once" [ "$s" = 1 ]
+    if [ -n "$(first 'scan started' "$t")" ]; then is "$what: before the join's first step" [ "${g:-9999999999999}" -le "${a:-0}" ]; else k=$((${g:-9999999999999} - ${a:-0})); is "$what: no search tells of it, so the link was beside the join for $k ms" [ "$k" -le 250 ]; fi
     for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -n 's/^TRY on \([0-9]*\) .*/\1/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
     n=$(offs); sleep 4; is "$what: and both stay" eval 'has && on "$W0" && [ "$(offs)" = "$n" ]'
   }
@@ -137,19 +137,19 @@ joins() {
   fresh() { iw dev "$W0" scan > /dev/null 2>&1; up; } # the user picks it from a list that was just made
   for b in "36 a" "6 bg"; do
     was="case 18, a network on channel ${b% *}"; network "$W1" theirs $b; stays "$was, a computer on no network"
-    joined "$was, joined after a long time" any up
+    joined "$was, joined after a long time" up
     n=$(offs); leaves; is "$was: the link is off as the computer leaves" eval '[ "$(offs)" -gt "$n" ] && ! has'; back 300 "$was, a while after that"
-    joined "$was, joined from a fresh list" any fresh; joined "$was, left and joined at once" before eval 'leaves; up'
+    joined "$was, joined from a fresh list" fresh; joined "$was, left and joined at once" eval 'leaves; up'
     parts; leaves; nmcli --wait 10 connection delete id theirs > /dev/null
   done
   rh "case 19: a join that fails, a connection that is lost, and a wake"; network "$W1" theirs 36 a; stays "case 19"; nmcli connection modify --temporary id mine wifi-sec.psk another-word
   t=$(ms); up > join.txt 2>&1; is "case 19: with a wrong password it doesn't join" eval '! on "$W0"'; is "case 19: the link left for that" [ -n "$(left "$t")" ]; back 400 "case 19: after the join that failed"; sleep 5; is "case 19: and keeps it" has
-  nmcli connection modify --temporary id mine wifi-sec.psk "${KEY[3]}"; joined "case 19, with the right one" any up; sleep 21 # a loss right after the link came would be the link's doing
+  nmcli connection modify --temporary id mine wifi-sec.psk "${KEY[3]}"; joined "case 19, with the right one" up; sleep 21 # a loss right after the link came would be the link's doing
   n=$(offs); ip link set "$W1" down; for k in $(seq 1 200); do [ "$(offs)" -gt "$n" ] && break; sleep 0.1; done; is "case 19: the link is off as the connection is lost" [ "$(offs)" -gt "$n" ]; sleep 3
   ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"; back 300 "case 19: after the lost connection came back"; is "case 19: the connection stays" on "$W0"
   is "case 19: the loss is held against nobody" eval '! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'; sleep 6; is "case 19: nor is it later" eval 'has && ! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'
   nmcli connection modify --temporary id mine connection.autoconnect yes; sleepy() { busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Sleep b "$1" > /dev/null; }
-  wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; joined "case 19, NetworkManager's sleep and wake" before wakes
+  wakes() { sleepy true; sleep 2; sleepy false; nmcli --wait 20 connection up id theirs > /dev/null; local k; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; joined "case 19, NetworkManager's sleep and wake" wakes
   nmcli connection modify --temporary id mine connection.autoconnect no
   rh "case 20: searches by name that no join follows"; n=$(offs); for k in 1 2 3 4 5; do iw dev "$W0" scan trigger ssid rvg-made-up ssid "" > /dev/null; sleep 3; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
   leaves; back 300 "case 20, on no network again"; n=$(offs); for k in 1 2 3 4 5 6; do iw dev "$W0" scan trigger ssid rvg-not-there ssid "" > /dev/null; sleep 12; done

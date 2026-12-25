@@ -26,10 +26,10 @@ const INTERFACE: u16 = 3;
 const NAMES: u16 = 45;
 
 /// How long a sign holds, in microseconds, where nothing follows it: a connection's end, a step, a
-/// search under way, and one that is over.
+/// search under way, which has its own end however long that takes, and one that is over.
 const ENDED: u64 = 15_000_000;
 const STEP: u64 = 8_000_000;
-const SEARCH: u64 = 10_000_000;
+const SEARCH: u64 = 30_000_000;
 const SEARCHED: u64 = 2_000_000;
 /// How long after a sign a connection is not yet taken for one that came of it, in microseconds.
 const SETTLES: u64 = 300_000;
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn a_join_goes_on_from_its_first_sign_until_the_connection_stands() {
-        for (sign, lasts) in [(Sign::Ended, 15), (Sign::Steps, 8), (Sign::Searches, 10)] {
+        for (sign, lasts) in [(Sign::Ended, 15), (Sign::Steps, 8), (Sign::Searches, 30)] {
             let mut joins = Joins::default();
             assert!(!joins.go_on(false, 0));
             joins.heard(sign, false, S);
@@ -171,8 +171,8 @@ mod tests {
             );
             assert!(!joins.go_on(true, 12 * S) && !joins.go_on(false, 12 * S));
             // Or nothing comes of it.
-            joins.heard(sign, false, 20 * S);
-            assert!(!joins.go_on(false, (20 + lasts) * S), "{sign:?}");
+            joins.heard(sign, false, 50 * S);
+            assert!(!joins.go_on(false, (50 + lasts) * S), "{sign:?}");
         }
     }
 

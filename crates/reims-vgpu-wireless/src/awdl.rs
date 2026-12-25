@@ -66,8 +66,10 @@ pub struct Link {
 }
 
 /// How long the service may take to answer a guest that turned AWDL on, from the start of its stream
-/// on. The guest is told that there is no radio then, and asks again by itself.
-const JOINS: Duration = Duration::from_secs(5);
+/// on: it keeps one waiting while the host joins a network (`WAITS` in crates/reims-vgpu-awdl-radio/
+/// src/serve.rs). The guest is told that there is no radio then, and asks again by itself. The tests
+/// wait for a shorter while.
+const JOINS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
 /// The longest a write to the service waits: the service reads all the time, and the guest's
 /// frames are worth nothing later.

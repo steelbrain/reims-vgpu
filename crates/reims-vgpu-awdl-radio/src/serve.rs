@@ -77,7 +77,7 @@ const JOINS_AT_ONCE: u64 = 6;
 /// How long a guest that asks for the radio while the host joins a network is kept waiting for its
 /// answer, in microseconds: less than its process waits (`JOINS` in crates/reims-vgpu-wireless/src/
 /// awdl.rs), and a guest told "busy" is back only after five seconds or more.
-const WAITS: u64 = 4_000_000;
+const WAITS: u64 = 12_000_000;
 /// How long after a card gave the link up for a join it is asked whether it crashed, in microseconds:
 /// a driver may take a moment to leave what tells of that.
 const DOUBTS: u64 = 5_000_000;
