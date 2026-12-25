@@ -470,11 +470,17 @@ void link()
 	      "WPA3's protected management frames and its password, on macOS 26");
 	// The block is shorter on macOS 13, 12 and 11, and ends before that bit.
 	check((kIs.capabilities > 4 + 94 / 8 && does(94)) == kIs.sixGhz, "the 6 GHz band, on macOS 26");
-	check(!does(32) && !does(29), "AWDL only where the host has it");
+	check(!does(32) && !does(29) && !does(51), "AWDL only where the host has it");
 	rwlnPutCapabilities(can.data(), true);
-	check(does(32) && !does(29) && can[end] == 0xee, "where the host has it");
+	check(does(32) && !does(29) && !does(51) && can[end] == 0xee, "where the host has it");
 	rwlnPutCapabilities(can.data(), true, RWL_AWDL_CHANNEL_149);
-	check(does(29), "and on two bands where the host may use the second");
+	check(does(29) && !does(51), "and on two bands where the host may use the second");
+	rwlnPutCapabilities(can.data(), true, RWL_AWDL_SOLO);
+	check(!does(29) && does(51) == (RWLN_MACOS >= 26) &&
+	          (RWLN_MACOS < 26 || does(89)) && can[end] == 0xee,
+	      "on one channel alone, and AirPlay's receiver, where the radio has the time, on macOS 26");
+	rwlnPutCapabilities(can.data(), false, RWL_AWDL_SOLO);
+	check(!does(32) && !does(51), "and never without AWDL");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");
 }

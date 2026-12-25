@@ -478,6 +478,11 @@ pub fn others(
 /// What a guest that starts now is to plan for on `card`: the connection's channel, where the link
 /// would share it, and else every meeting channel it may be on in turn ([`others`]). On any other
 /// the guest goes by what it is told then, which its macOS takes as well.
+///
+/// It is told [`Channels::SOLO`] where the card can stay on channel 149, which macOS takes for a
+/// session on one channel, whatever network it is on itself: where the link may be there, and no
+/// other interface of the card's is on another channel, as the host's connection or its hotspot
+/// there takes part of the card's time.
 pub fn plan(card: &Card, interfaces: &[Interface]) -> Plan {
     let all = match place(card, interfaces, Channels::ALL) {
         Ok((channel, mhz)) if connected(card, interfaces, mhz) => vec![channel],
@@ -490,6 +495,10 @@ pub fn plan(card: &Card, interfaces: &[Interface]) -> Plan {
     let channels = (all.iter()).fold(Channels::default(), |c, n| {
         Channels(c.0 | Channels::of(*n).0)
     });
+    let mut there = interfaces
+        .iter()
+        .filter(|i| i.card == card.number && i.kind != LISTENER);
+    let solo = all.contains(&149) && there.all(|i| i.on.iter().all(|mhz| *mhz == 5745));
     let [slow, fast] = card.hears;
     let hears = match (all.contains(&6), channels == Channels::default()) {
         (_, true) => slow,
@@ -497,7 +506,11 @@ pub fn plan(card: &Card, interfaces: &[Interface]) -> Plan {
         (false, false) => fast,
     };
     Plan {
-        channels,
+        channels: if solo {
+            Channels(channels.0 | Channels::SOLO.0)
+        } else {
+            channels
+        },
         ht: hears.ht,
         vht: hears.vht,
     }
@@ -638,6 +651,32 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_is_told_of_a_session_on_one_channel_where_the_card_can_stay_on_149() {
+        let kinds = [STATION, GROUP_OWNER];
+        let both = [limit(2, &kinds)];
+        let with = |flags: &[u16]| {
+            let all = MEETING.map(|(c, mhz)| frequency(mhz, if c == 149 { flags } else { &[] }));
+            card(&kinds, &[combination(&both, 2, 2)], &all)
+        };
+        let solo = |card: &Card, on: &[u32]| plan(card, &[interface(STATION, on)]).channels.solo();
+        let free = with(&[]);
+        assert!(plan(&free, &[]).channels.solo() && solo(&free, &[]) && solo(&free, &[5745]));
+        // The host's connection takes the card away from there.
+        assert!([2437, 5180, 5785].iter().all(|mhz| !solo(&free, &[*mhz])));
+        // And so does its hotspot, but not another card's.
+        let mut hotspot = interface(3, &[2437]);
+        assert!(
+            !plan(&free, &[interface(STATION, &[]), hotspot.clone()])
+                .channels
+                .solo()
+        );
+        hotspot.card = 4;
+        assert!(plan(&free, &[hotspot]).channels.solo());
+        // The card may only listen on 149.
+        assert!(!solo(&with(&[3]), &[]));
+    }
+
+    #[test]
     fn the_link_goes_only_where_the_card_may_begin_to_send() {
         let on = |mhz| [interface(STATION, &[mhz])];
         let kinds = [STATION, GROUP_OWNER];
@@ -712,7 +751,8 @@ mod tests {
                 assert_eq!(place(&card, &there, Channels::ALL), Ok((channel, mhz)));
                 assert!(others(&card, &there, Channels::ALL, mhz).is_empty());
                 // So its guest is told of no other either.
-                assert_eq!(plan(&card, &there).channels, Channels::of(channel));
+                let Channels(told) = plan(&card, &there).channels;
+                assert_eq!(told & !Channels::SOLO.0, Channels::of(channel).0);
             }
         }
     }

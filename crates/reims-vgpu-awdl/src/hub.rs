@@ -174,7 +174,8 @@ impl Hub {
     pub fn moves(&self) {
         let mut state = self.0.lock();
         state.moves = true;
-        state.plan.channels = Channels::ALL;
+        // No radio here has anything else to do.
+        state.plan.channels = Channels(Channels::ALL.0 | Channels::SOLO.0);
     }
 
     /// The same, where the radios' own connection and the Mac's are on one channel, as those of two

@@ -749,12 +749,18 @@ inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
 // 26, which stay as the caller has them. `awdl` says that the host's radio can do AWDL, which macOS
 // asks for an interface of its own only then. With a channel of 5 GHz in `channels`, it says that
 // AWDL may use both bands, and macOS asks for the channels (rwlnPutChannelsInfo); without, macOS
-// keeps AWDL to channel 6.
+// keeps AWDL to channel 6. With RWL_AWDL_SOLO there, macOS 26 is told that AWDL may have the radio
+// on one channel alone, and that it can receive AirPlay there.
 static constexpr uint32_t kRwlnProtectedFrames = 52; // protected management frames
 static constexpr uint32_t kRwlnPasswordKey = 75;     // WPA3's way to prove a password
 static constexpr uint32_t kRwlnSixGhzBand = 94;      // the 6 GHz band
 static constexpr uint32_t kRwlnAwdl = 32;
 static constexpr uint32_t kRwlnAwdlTwoBands = 29;
+// One channel for as long as two devices need it, which macOS 26 wants for AirPlay over AWDL.
+static constexpr uint32_t kRwlnAwdlSolo = 51;
+// AirPlay's receiver over AWDL: with it, macOS 26 marks its own AWDL frames as a receiver's while its
+// AirPlay Receiver is on, and another Mac sends its screen over AWDL to no peer without that mark.
+static constexpr uint32_t kRwlnAwdlSink = 89;
 static constexpr size_t kRwlnCapabilitiesTold = 4 + (RWLN_MACOS >= 15 ? 0x14 : RWLN_MACOS >= 14 ? 0x10 : 0x0a);
 inline void rwlnPutCapabilities(void *data, bool awdl = false, uint32_t channels = 0)
 {
@@ -770,6 +776,10 @@ inline void rwlnPutCapabilities(void *data, bool awdl = false, uint32_t channels
 	}
 	if (awdl)
 		bits[kRwlnAwdl / 8] |= 1u << kRwlnAwdl % 8;
+	if (awdl && RWLN_MACOS >= 26 && (channels & RWL_AWDL_SOLO)) {
+		bits[kRwlnAwdlSolo / 8] |= 1u << kRwlnAwdlSolo % 8;
+		bits[kRwlnAwdlSink / 8] |= 1u << kRwlnAwdlSink % 8;
+	}
 	if (awdl && rwlnAwdlTwoBands(channels))
 		bits[kRwlnAwdlTwoBands / 8] |= 1u << kRwlnAwdlTwoBands % 8;
 }

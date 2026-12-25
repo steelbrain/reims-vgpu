@@ -101,7 +101,8 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 // (`RWL_AWDL_CHANNEL_*`), the same for as long as the machine is on. The host picks the channel,
 // one for all the windows of a [`RwlAwdlClock`] where its radio can do no more, so with a bit set
 // the guest takes windows that are all on that channel, as it takes windows all on channel 6. At 0
-// the host uses channel 6 alone.
+// the host uses channel 6 alone. [`RWL_AWDL_SOLO`] is among the bits, and none that is not named
+// here means anything.
 #define RWL_REG_AWDL_CHANNELS 84
 
 // The first of seven registers that read the body of an HT Capabilities element: 26 bytes as 802.11
@@ -129,6 +130,11 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 
 // A bit of [`RWL_REG_AWDL_CHANNELS`]: channel 149.
 #define RWL_AWDL_CHANNEL_149 2
+
+// A bit of [`RWL_REG_AWDL_CHANNELS`] that is no channel: the host's radio can stay on channel 149
+// for as long as the guest and its peer are there, as nothing of the host's own takes part of its
+// time. It holds for when the machine started.
+#define RWL_AWDL_SOLO 64
 
 // The driver knows this macOS's build and has started.
 #define RWL_DRIVER_STARTS 1

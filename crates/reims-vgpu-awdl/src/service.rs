@@ -32,6 +32,11 @@ impl Channels {
     /// No channel, but the word in [`Order::Join`] that the end takes [`Report::Moved`]. An end of
     /// before that word was there says nothing of it, and its radio stays on one channel.
     pub const MOVES: Channels = Channels(0x80);
+    /// No channel, but the word in [`Report::May`] that the radio can stay on channel 149 for a whole
+    /// session, which macOS wants for AirPlay: nothing else of the host's takes the card's time. It
+    /// holds for when it is said: a host that joins a network on another channel later divides the
+    /// card's time.
+    pub const SOLO: Channels = Channels(0x40);
 
     /// The one for a radio on `channel`: none for channel 6, which every guest plans for.
     #[must_use]
@@ -52,6 +57,11 @@ impl Channels {
     /// Whether that word is there.
     pub fn moves(self) -> bool {
         self.0 & Channels::MOVES.0 != 0
+    }
+
+    /// Whether the radio can stay on channel 149 for a session ([`Channels::SOLO`]).
+    pub fn solo(self) -> bool {
+        self.0 & Channels::SOLO.0 != 0
     }
 
     /// Whether a guest that was told these plans for `channel` too. Every one does for channel 6.
@@ -357,7 +367,11 @@ mod tests {
         assert_eq!([6, 44, 149].map(|c| Channels::of(c).0), [0, 1, 2]);
         assert_eq!(has(Channels::C44), [true, true, false, false, false]);
         assert_eq!(has(Channels(0xff)), [true, true, true, false, false]);
-        assert_eq!(has(Channels::MOVES), has(Channels::default()));
+        for word in [Channels::MOVES, Channels::SOLO] {
+            assert_eq!(has(word), has(Channels::default()));
+        }
+        assert!(Channels::SOLO.solo() && !Channels::ALL.and_moves().solo());
+        assert!(!Channels::SOLO.moves());
         assert!(Channels::C44.and_moves().moves() && !Channels::ALL.moves());
     }
 
