@@ -39,6 +39,11 @@
 # MINIBASE (KEY names another, for a run again of jobs that ended), and the tests' key adds the
 # build's job.
 #
+# Without NEXTEST-ARGS the tests' job then runs the tests named for Vulkan once more. GPU drivers
+# keep the shaders they compiled on the disk and take another path where they find one there: Intel's
+# driver died in a pipeline's create that way, and the run that had compiled the same shaders passed.
+# The second run finds what the first compiled.
+#
 # TEST_RAM's default is 1.25 times the largest commit charge the tests' job was measured at: runs
 # peaked at 14.7 to 18.1 GiB, then one at 20.7 GiB (potluck job 56017), and a job that
 # reserved 20 was ended over memory at 20.1 GiB (job 61085).
@@ -97,6 +102,13 @@ if [ -n "$job" ]; then
       [ "$(cat "$built" 2>/dev/null)" = "$(git rev-parse HEAD)" ] ||
         { echo "windows-tests: no build of this commit passed in this workspace" >&2; exit 1; }
       cargo nextest run --target "$target" "${args[@]}" --no-fail-fast "$@"
+      rc=$?
+      if [ $# = 0 ]; then
+        echo "== windows-tests: the Vulkan tests again, on the shaders the driver kept"
+        cargo nextest run --target "$target" "${args[@]}" --no-fail-fast --no-tests=pass \
+          -E 'test(/vulkan/)' || rc=$?
+      fi
+      (exit "$rc")
       ;;
     *) echo "windows-tests: --job build|test" >&2; exit 2 ;;
   esac
