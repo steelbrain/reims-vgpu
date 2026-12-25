@@ -1162,9 +1162,9 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
     let mic_absent = !stream_present(&audio.input, &ctx.pinnable.inputs, missing, can_pin);
     let spk_absent = !stream_present(&audio.output, &ctx.pinnable.outputs, missing, can_pin);
     // On PipeWire, QEMU holds a pinned microphone to its source itself: with the device absent it
-    // keeps the pin and records silence until the device appears (never another microphone), so the
-    // pin is passed as given rather than dropped. Only PipeWire does this; PulseAudio and ALSA have
-    // no such hold, so there an absent pin records silence here (`input_none`).
+    // keeps the pin and records silence, never another microphone, so the pin is passed as given
+    // rather than dropped. Only PipeWire does this; PulseAudio and ALSA have no such hold, so there
+    // an absent pin records silence here (`input_none`).
     let mic_held = backend == "pipewire" && audio.input.pinned().is_some();
     // The input records silence where the microphone is off, where it is pinned to a device this
     // backend can't pin or the host no longer has and QEMU does not hold it (so the guest never
@@ -1280,9 +1280,10 @@ pub fn absent_pin_note(
     }
     let effect = if which == "microphone" {
         if backend == "pipewire" {
-            // QEMU holds the pin on PipeWire: the guest records silence until the device is back,
-            // and then records it, never another ([`virtio_sound`], the device's pwaudio).
-            "so the guest records silence until that device is connected again, never another"
+            // QEMU holds the pin on PipeWire, and its stream may not find the device again once
+            // it is back ([`virtio_sound`], QEMU's pwaudio).
+            "so the guest records silence rather than another device; connect it, then start the \
+             VM again"
         } else {
             "so the microphone is off and the guest records silence rather than another device"
         }
@@ -3848,12 +3849,12 @@ pub(crate) mod tests {
     }
 
     /// A pinned microphone or speaker whose host device is gone when the VM starts: reims-ctl sees
-    /// it before QEMU does. On PipeWire QEMU holds the microphone pin itself (it records silence
-    /// until the device appears, then records it, never another), so the pin is kept as given; on
-    /// other backends (ALSA here) there is no such hold, so the microphone records silence on its
-    /// own `none` audiodev. The speaker drops its name to the system default on every backend (an
-    /// output may be moved). A present device is pinned as given; where the host can't list its
-    /// devices (no pactl), the pin is trusted and left to the session manager.
+    /// it before QEMU does. On PipeWire QEMU holds the microphone pin itself (it records silence,
+    /// never another microphone), so the pin is kept as given; on other backends (ALSA here) there
+    /// is no such hold, so the microphone records silence on its own `none` audiodev. The speaker
+    /// drops its name to the system default on every backend (an output may be moved). A present
+    /// device is pinned as given; where the host can't list its devices (no pactl), the pin is
+    /// trusted and left to the session manager.
     #[test]
     fn the_microphone_and_speaker_fall_back_when_the_pin_is_gone() {
         use crate::vm::AudioStream::Device;

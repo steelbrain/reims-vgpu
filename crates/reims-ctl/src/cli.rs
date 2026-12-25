@@ -1665,10 +1665,9 @@ pub struct SetArgs {
     /// The VM's microphone: off (it records silence), default (the host's default recording
     /// device), or the name of a host device to pin it to (reims-ctl audio-devices lists them).
     /// Pinning a device needs a Linux host (PipeWire, PulseAudio or ALSA); macOS and Windows
-    /// always use the system default. A device named off or default can't be pinned. On PipeWire
-    /// a pinned microphone unplugged while the VM runs records silence until it is back, never
-    /// another device; on PulseAudio or ALSA a microphone absent at the start stays silent until
-    /// the VM's next start
+    /// always use the system default. A device named off or default can't be pinned. A
+    /// pinned microphone whose device is away records silence, never another device, and can stay
+    /// silent until the VM's next start
     #[arg(long, value_name = "off|default|DEVICE")]
     pub audio_input: Option<String>,
     /// The VM's speaker: off (it plays silence), default (the host's default output device), or

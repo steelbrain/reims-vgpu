@@ -2202,32 +2202,34 @@ stays the master switch that gives the VM no sound devices at all.
 A microphone must never record a device the person did not choose. So a VM that
 was given a pinned microphone whose host device is absent when the VM starts
 behaves by backend. On **PipeWire** QEMU holds the pin itself: it keeps the
-device's name, records silence until that device appears, and then records it —
-never another microphone (`mic_held` in `crates/reims-ctl/src/qemu.rs`). On
-**PulseAudio** and **ALSA**, and on a backend that can't pin at all
-(`coreaudio`, `dsound`), reims-ctl starts that microphone **off** (the guest
-records silence), not moved to the system default. The speaker, on every
-backend, falls back to the host's default when its device is away, as a desktop
-does. Each is said in one line (`stream_fallback`, and `absent_pin_note` for the
-device that is gone, in `qemu.rs`).
+device's name and records silence, never another microphone (`mic_held` in
+`crates/reims-ctl/src/qemu.rs`). On **PulseAudio** and **ALSA**, and on a
+backend that can't pin at all (`coreaudio`, `dsound`), reims-ctl starts that
+microphone **off** (the guest records silence), not moved to the system default.
+The speaker, on every backend, falls back to the host's default when its device
+is away, as a desktop does. Each is said in one line (`stream_fallback`, and
+`absent_pin_note` for the device that is gone, in `qemu.rs`).
 
 When a pinned device is unplugged while the VM runs, the backend decides whether
 the stream moves. **Read from the backends' code** (vendor/qemu's `audio/*.c`;
-the pinned-microphone rig drives these flags but no host device has been
-physically unplugged in a test): PulseAudio pins with `PA_STREAM_DONT_MOVE`, so
-its stream never moves to another device; ALSA opens a fixed PCM and does not
-reroute; both are safe. PipeWire connects with `PW_STREAM_FLAG_AUTOCONNECT` and a
-`PW_KEY_TARGET_OBJECT`, which WirePlumber would otherwise move to the default
-source when the target is gone; QEMU's PipeWire backend now also sets
-`PW_KEY_NODE_DONT_RECONNECT` and declines to fall back when the target is absent
-(`vendor/qemu/audio/pwaudio.c`), so a pinned microphone records silence while its
-device is away and the pinned one again when it returns, never another — the one
-case that could record an unchosen microphone, now closed. The speaker keeps the
-host-default fall-back by design. This hold lives in QEMU, so `mic_held` trusts
-that the QEMU reims-ctl runs has it: a new reims-ctl paired with an older QEMU
-(through `REIMS_CTL_QEMU`, or an install whose QEMU build failed and left the old
-binary current) would pass `in.name` for an absent microphone and WirePlumber
-could then link the default one. Release archives pair the two builds.
+no host device has been physically unplugged in a test): PulseAudio pins with
+`PA_STREAM_DONT_MOVE`, so its stream never moves to another device; ALSA opens a
+fixed PCM and does not reroute; both are safe. PipeWire connects with
+`PW_STREAM_FLAG_AUTOCONNECT` and a `PW_KEY_TARGET_OBJECT`, which WirePlumber
+would otherwise move to the default source when the target is gone; QEMU's
+PipeWire backend now also sets `PW_KEY_NODE_DONT_RECONNECT` and declines to fall
+back when the target is absent (`vendor/qemu/audio/pwaudio.c`), so a pinned
+microphone records silence while its device is away, never another one.
+**Measured** with QEMU's streams and made-up devices (no guest; PipeWire with
+WirePlumber 0.5, 2026-12-24): with its device gone, the QEMU before the change
+recorded the default microphone and this one recorded none. Its stream did not
+find the device again once that was back, so the microphone can stay silent
+until the VM's next start. The speaker keeps the host-default fall-back by
+design. This hold lives in QEMU, so `mic_held` trusts that the QEMU reims-ctl
+runs has it: a new reims-ctl paired with an older QEMU (through
+`REIMS_CTL_QEMU`, or an install whose QEMU build failed and left the old binary
+current) would pass `in.name` for an absent microphone and WirePlumber could
+then link the default one. Release archives pair the two builds.
 
 **Why two devices.** macOS's plug-in makes one Core Audio device of each
 virtio-snd device, with all of its streams, and starts them together. On one

@@ -2862,9 +2862,9 @@ impl App {
             };
             let mic_help = if can_pin {
                 "Off (the microphone records silence), System default (the host's default recording \
-                 device), or a specific host device to pin it to. On PipeWire a pinned microphone \
-                 that is unplugged while the VM runs records silence until it is plugged back in, \
-                 never another device."
+                 device), or a specific host device to pin it to. A pinned microphone whose \
+                 device is away records silence, never another device, and can stay silent \
+                 until the VM's next start."
             } else {
                 "Off (the microphone records silence) or System default (the host's default \
                  recording device). Pinning a specific device needs a Linux host (PipeWire, \
