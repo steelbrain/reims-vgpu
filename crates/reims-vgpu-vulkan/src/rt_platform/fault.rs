@@ -152,8 +152,8 @@
 //! **The guest's pipeline states** ([`FaultWatch::pipelines`]): lines after those, of what each
 //! decoder kept of the last creates and ends of its pipeline states ([`LiveObjects::pipelines`],
 //! `reims_vgpu`'s `graphics::makes`): the creates of the states that rt's record says a command
-//! buffer that had not retired set, by which their ids there are read, and what was created or
-//! ended from 3 s before the last completion rt saw to 1 s after it.
+//! buffer not complete set, one the loss ended among them, by which their ids there are read, and
+//! what was created or ended from 3 s before the last completion rt saw to 1 s after it.
 //!
 //! **What is kept before the loss.** The tables are walked at the loss, with no record of them
 //! kept before it beside the history of their objects' releases and the decoders' record of
@@ -810,11 +810,14 @@ impl Recent {
 }
 
 /// The guest's ids of the pipeline states that rt's record of the last command buffers, `recent`,
-/// names of those that had not retired: each once, in the record's order.
+/// names of those not complete: not retired, or retired with the loss, as rt ends them before the
+/// lines are written where the driver gave no report. Each once, in the record's order.
 fn set_and_open(recent: &[Recent]) -> Vec<u64> {
+    let open = |r: &&Recent| {
+        !r.retired || matches!(r.error, Some(rt::CommandBufferError::DeviceLost { .. }))
+    };
     let mut ids = Vec::new();
-    for state in (recent.iter().filter(|r| !r.retired)).flat_map(|r| r.first.iter().chain(&r.last))
-    {
+    for state in (recent.iter().filter(open)).flat_map(|r| r.first.iter().chain(&r.last)) {
         let (rt::BoundState::Compute(id) | rt::BoundState::Render(id)) = *state;
         if id != 0 && !ids.contains(&id) {
             ids.push(id);
@@ -2169,15 +2172,15 @@ impl FaultWatch {
     }
 
     /// The lines of what the decoders kept of the guest's pipeline states ([`LiveObjects::pipelines`])
-    /// for the device on `gpu`, lost at `loss` on the wall clock, each with its own `\n`: of those
+    /// for the device on `gpu`, written at `at` on the wall clock, each with its own `\n`: of those
     /// rt's record of the last command buffers, as `fault` holds it or the watch reads it, says a
-    /// command buffer that had not retired set, and of what came near the last completion rt saw,
-    /// `idle` nanoseconds before the loss, the loss itself where it saw none.
+    /// command buffer not complete set, and of what came near the last completion rt saw, `idle`
+    /// nanoseconds before `at`, `at` itself where it saw none.
     pub fn pipelines(
         &self,
         gpu: &str,
         fault: Option<&rt::DeviceFault>,
-        (loss, idle): (u64, u64),
+        (at, idle): (u64, u64),
     ) -> Vec<String> {
         let recent: Vec<Recent> = match (fault, &self.recent) {
             (Some(fault), _) => fault.recent.iter().map(Recent::from).collect(),
@@ -2190,7 +2193,7 @@ impl FaultWatch {
             .cloned()
             .collect::<Vec<_>>();
         (tables.iter())
-            .flat_map(|table| table.pipelines(&used, loss.saturating_sub(idle)))
+            .flat_map(|table| table.pipelines(&used, at.saturating_sub(idle)))
             .map(|line| {
                 format!("reims-vgpu: the rt platform's device on {gpu}, at its loss: {line}\n")
             })
@@ -3762,8 +3765,9 @@ mod tests {
     }
 
     /// A decoder still there is asked for its record of the guest's pipeline states, by those a
-    /// command buffer that had not retired set, each once, and by when the last completion came,
-    /// the loss itself where rt saw none; one that went, and a state no guest id tags, are not
+    /// command buffer that had not retired set, or one the loss ended, each once, and by when the
+    /// last completion came, the time of the lines where rt saw none; one that went, and a state no
+    /// guest id tags, are not
     #[test]
     fn a_loss_asks_the_decoders_of_the_pipeline_states_set_and_not_complete() {
         let recent = |retired, first: &[u64], last: &[u64]| Recent {
@@ -3781,6 +3785,10 @@ mod tests {
             recent(true, &[0x41], &[]),
             recent(false, &[0x42, 0, 0x43], &[0x44]),
             recent(false, &[0x43], &[0x45]),
+            Recent {
+                error: Some(rt::CommandBufferError::DeviceLost { in_flight: true }),
+                ..recent(true, &[0x46], &[])
+            },
         ];
         let watch = FaultWatch::new(move || record.clone(), Allocations::default());
         for live in [true, false] {
@@ -3795,7 +3803,7 @@ mod tests {
             watch.pipelines("GPU (1002:744c)", None, (LOSS, 10 * MS)),
             [format!(
                 "reims-vgpu: the rt platform's device on GPU (1002:744c), at its loss: used \
-                 [42, 43, 44, 45], stopped at {}\n",
+                 [42, 43, 44, 45, 46], stopped at {}\n",
                 LOSS - 10 * MS
             )]
         );
