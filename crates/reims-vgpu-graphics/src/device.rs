@@ -911,9 +911,10 @@ pub trait Host: Send + Sync + 'static {
     /// the host may give it its place among the queue's buffers here, ahead of the rest of its
     /// begin, and post its `CB_SUBMITTED` where it asks for it, under
     /// [`Host::answer_command_buffer`]'s conditions. True where the buffer has its place, given
-    /// here or as a lane offered it at the gate: the queue's claim is then let go before the
-    /// hand-over ([`QueueClaim::let_go`]), so the queue's next buffer may be answered while this
-    /// one is begun. False, with nothing done, otherwise. The default gives none.
+    /// here or as a lane offered it at the gate, and owes no `CB_SUBMITTED`: the queue's claim is
+    /// then let go before the hand-over ([`QueueClaim::let_go`]), so the queue's next buffer may
+    /// be answered while this one is begun. False otherwise, with the claim held through its
+    /// begin. The default gives none.
     fn place_command_buffer(&self, completion: &CompletionPoster, message: &[u8]) -> bool {
         let _ = (completion, message);
         false

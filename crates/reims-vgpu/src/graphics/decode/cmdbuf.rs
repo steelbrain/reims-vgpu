@@ -1585,7 +1585,8 @@ impl<P: Platform> Decoders<P> {
     /// ask, and that one that names a compute state that never ran is left to its begin whatever
     /// it uses, as a buffer answered behind it reads nothing of it. The buffers behind it may then
     /// be answered while it is begun. Whether it has its place, given here or before, by an answer
-    /// it had as it waited for ring 0.
+    /// it had as it waited for ring 0, and owes no `CB_SUBMITTED`: one whose record the queue's
+    /// ring had no room for has it posted by its begin, ahead of that of the buffer behind it.
     ///
     /// The rest of its begin may still fail once it is answered, its command buffer refused by a
     /// lost device: the guest then gets its `CB_SUBMITTED` and its failure after it, as it does
@@ -1597,12 +1598,15 @@ impl<P: Platform> Decoders<P> {
         post: impl FnMut(&[u8]) -> bool,
         want: impl FnMut(u64),
     ) -> bool {
+        if !self.taken_answered(context, message) {
+            let _ = self.answer(context, &[message], true, post, want);
+        }
         self.taken_answered(context, message)
-            || self.answer(context, &[message], true, post, want) == Ok(1)
     }
 
     /// Whether the `COMMAND_BUFFER` `message`, of `context`'s, which its queue's service thread
-    /// takes, has its place already ([`Answered`]): the first the queue keeps, begun next.
+    /// takes, has its place already ([`Answered`]): the first the queue keeps, begun next; and its
+    /// `CB_SUBMITTED` where it asks for one.
     fn taken_answered(&self, context: u32, message: &[u8]) -> bool {
         let (Some(m), Some(contexts)) = (
             read::<RgfxCommandBuffer>(message),
@@ -1614,7 +1618,9 @@ impl<P: Platform> Decoders<P> {
         let taken = state.and_then(|state| {
             state.try_with_live(m.queue_obj_id, |entry| {
                 let mut kept = entry.queue.as_ref()?.answered.try_lock()?;
-                let first = (kept.front_mut()).filter(|kept| kept.seqno == m.header.seqno)?;
+                let first = (kept.front_mut())
+                    .filter(|kept| kept.seqno == m.header.seqno)
+                    .filter(|kept| kept.posted || kept.ticket.is_none())?;
                 first.taken = true;
                 Some(())
             })
@@ -11451,6 +11457,181 @@ mod tests {
         assert!(!place(&dec, &plain(110)), "behind a held buffer");
         held.fetch_sub(1, Ordering::AcqRel);
         assert!(!let_go_of_answer(&dec), "nothing taken");
+    }
+
+    /// Every order of a queue's takes, places, begins and answers on a doorbell's thread keeps the
+    /// queue's records right, for three buffers that each ask for their `CB_SUBMITTED` or do not:
+    /// one that asks gets one `CB_SUBMITTED` and one that does not gets none, each gets its
+    /// `CB_SCHEDULED` after that and then its `CB_COMPLETE`, each once, each kind's records come in
+    /// the buffers' order, and nothing taken for one is left. Each doorbell comes, or finds the
+    /// queue's completion ring full, or does not come (or finds a lock held, which is the same):
+    /// before a take, as the claim is let go, while the begin stands in the platform's
+    /// `commandBuffer`, once it is begun, and once it is committed. The claim is let go as the
+    /// device lets it go (`reims_vgpu_graphics::QueueClaim`).
+    #[test]
+    fn every_order_of_places_begins_and_answers_keeps_a_queues_records() {
+        const BUFFERS: usize = 3;
+        /// The choices of one run, and how many each step had: the next run is the next of them.
+        #[derive(Default)]
+        struct Choices(Vec<(usize, usize)>, usize);
+        impl Choices {
+            fn of(&mut self, n: usize) -> usize {
+                if self.1 == self.0.len() {
+                    self.0.push((0, n));
+                }
+                self.1 += 1;
+                self.0[self.1 - 1].0
+            }
+            fn next(&mut self) -> bool {
+                self.1 = 0;
+                while let Some((at, n)) = self.0.pop() {
+                    if at + 1 < n {
+                        self.0.push((at + 1, n));
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+        /// The queue's ring as the device keeps it: how many of its buffers were taken, and how
+        /// many have a place given at a doorbell.
+        struct Ring {
+            buffers: [(Vec<u8>, bool); BUFFERS],
+            taken: usize,
+            placed: usize,
+        }
+        /// A doorbell's thread with the claim free, or this thread as it lets it go.
+        fn doorbell(
+            c: &mut Choices,
+            ring: &mut Ring,
+            dec: &GraphicsDecoder<FakePlatform>,
+            posted: &Posted,
+        ) {
+            let i = ring.taken;
+            if ring.placed > i {
+                return;
+            }
+            // The device offers the next one that asks, with those ahead of it.
+            let ahead = ring.buffers[i..].iter().position(|b| b.1);
+            let Some(ahead) = ahead.filter(|&n| n < DOORBELL_BUFFERS) else {
+                return;
+            };
+            let room = match c.of(3) {
+                0 => return,
+                way => way == 1,
+            };
+            let offered: Vec<&[u8]> = (ring.buffers[i..=i + ahead].iter())
+                .map(|b| b.0.as_slice())
+                .collect();
+            let post = push(posted, room);
+            let yes = (dec.decoders()).answer_at_doorbell(0, &offered, post, |_| {});
+            ring.placed = i + yes.unwrap_or(0);
+        }
+        fn push(posted: &Posted, room: bool) -> impl FnMut(&[u8]) -> bool {
+            let posted = Arc::clone(posted);
+            move |bytes| {
+                if room {
+                    posted.lock().push(record_of(bytes));
+                }
+                room
+            }
+        }
+
+        let (p, dec, posted) = posting(true);
+        let (mut runs, mut answered, mut seqno) = (0, 0, 1000);
+        for kinds in 0..1 << BUFFERS {
+            let mut choices = Choices::default();
+            loop {
+                let c = &mut choices;
+                let first = seqno;
+                seqno += BUFFERS as u64;
+                let mut ring = Ring {
+                    buffers: std::array::from_fn(|i| {
+                        let (at, asks) = (first + i as u64, kinds >> i & 1 == 1);
+                        let message = match asks {
+                            true => asking(at, at),
+                            false => command_buffer_message(at, at, &render_ops()),
+                        };
+                        (message, asks)
+                    }),
+                    taken: 0,
+                    placed: 0,
+                };
+                for i in 0..BUFFERS {
+                    doorbell(c, &mut ring, &dec, &posted);
+                    let (message, asks) = ring.buffers[i].clone();
+                    ring.taken = i + 1;
+                    let room = ring.placed > i || !asks || c.of(2) == 0;
+                    let post = push(&posted, room);
+                    let free = (dec.decoders()).place_at_take(0, &message, post, |_| {});
+                    if free {
+                        doorbell(c, &mut ring, &dec, &posted);
+                    }
+                    let mut service = dec.decoders().sender(Some(0), dec.sinks.clone());
+                    let begin = |service: &mut GraphicsDecoder<FakePlatform>| {
+                        let begun = service.begin_taken(&p.device(), &message, Some(1), false);
+                        begun.unwrap().unwrap()
+                    };
+                    let begun = if free && ring.placed <= i + 1 && c.of(2) == 1 {
+                        let held = HeldCall::new();
+                        p.script().push("commandBuffer", Step::Hold(held.clone()));
+                        std::thread::scope(|s| {
+                            let begins = s.spawn(|| begin(&mut service));
+                            assert!(held.reached(std::time::Duration::from_secs(60)));
+                            doorbell(c, &mut ring, &dec, &posted);
+                            held.open();
+                            begins.join().unwrap()
+                        })
+                    } else {
+                        begin(&mut service)
+                    };
+                    doorbell(c, &mut ring, &dec, &posted);
+                    let done = service.finish_command_buffer(&p.device(), &message, begun);
+                    assert_eq!(done.unwrap(), Ok(()));
+                    service.end_message();
+                    doorbell(c, &mut ring, &dec, &posted);
+                }
+                p.world().complete_all(CompleteOn::Caller);
+
+                let records = std::mem::take(&mut *posted.lock());
+                let of = |kind: u32| -> Vec<u64> {
+                    let all = records.iter().filter(|r| r.0 == kind);
+                    all.map(|r| r.1 - first).collect()
+                };
+                let all: Vec<u64> = (0..BUFFERS as u64).collect();
+                let ask: Vec<u64> = all
+                    .iter()
+                    .copied()
+                    .filter(|i| kinds >> i & 1 == 1)
+                    .collect();
+                let why = || format!("kinds {kinds:03b}, choices {:?}: {records:?}", choices.0);
+                assert_eq!(of(RGFX_EVT_CB_SUBMITTED), ask, "{}", why());
+                assert_eq!(of(RGFX_EVT_CB_SCHEDULED), all, "{}", why());
+                assert_eq!(of(RGFX_EVT_CB_COMPLETE), all, "{}", why());
+                for i in all {
+                    let mine = records.iter().filter(|r| r.1 == first + i);
+                    let mine: Vec<u32> = mine.map(|r| r.0).collect();
+                    let order = [
+                        RGFX_EVT_CB_SUBMITTED,
+                        RGFX_EVT_CB_SCHEDULED,
+                        RGFX_EVT_CB_COMPLETE,
+                    ];
+                    let skip = usize::from(kinds >> i & 1 == 0);
+                    assert_eq!(mine, order[skip..], "{}", why());
+                }
+                assert!(!let_go_of_answer(&dec), "left on the queue: {}", why());
+                assert_eq!(dec.shared.sequencer.out(), 0, "a ticket left: {}", why());
+                runs += 1;
+                answered += usize::from(ring.placed > 0);
+                if !choices.next() {
+                    break;
+                }
+            }
+        }
+        assert!(
+            runs > 1000 && answered > runs / 4,
+            "{runs} runs, {answered} answered"
+        );
     }
 
     /// A buffer whose begin fails gets no answer ahead of that failure: one that names no queue of
