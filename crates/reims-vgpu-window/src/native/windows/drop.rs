@@ -1,10 +1,13 @@
 //! The host's drop target of a window: a live OLE drag of files into the guest.
 //!
 //! Explorer and other hosts drag files with an `IDataObject` carrying `CF_HDROP`. The window's
-//! `IDropTarget` reads the files as the drag enters, reports the pointer's place at every move and
-//! the drop, and answers with the effect the guest accepted. The events go to the host endpoint as
-//! they happen ([`crate::host_drag`]), so the guest can run its own drag session under the pointer
-//! while the host drag is still held.
+//! `IDropTarget` reads the files as the drag enters and reports the pointer's place at every move and
+//! the drop. The events go to the host endpoint as they happen ([`crate::host_drag`]), so the guest
+//! can run its own drag session under the pointer while the host drag is still held.
+//!
+//! OLE calls the target on the window's thread, and the drag's source waits for each answer, so none
+//! waits for the launcher: a drop is answered as the copy that was offered. The answer is never a
+//! move, whatever the launcher makes of the files: a source told of one may delete them.
 
 use std::mem::ManuallyDrop;
 
@@ -15,16 +18,15 @@ use windows::Win32::System::Com::{
     DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL,
 };
 use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
-    IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
+    RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Ref, Result, implement};
 
 use crate::env::{HostDragToken, settings};
 use crate::host_drag::{
-    DragPhase, DropEffect, DropSessions, HostDragEvent, HostDragUrl, offer_effect,
-    parse_host_drag_url, post,
+    DragPhase, DropSessions, HostDragEvent, HostDragUrl, offered, parse_host_drag_url, post,
 };
 
 /// The most files one drag may carry (the same cap as the live drag protocol).
@@ -99,14 +101,14 @@ impl WindowDropTarget {
         crate::sdl::shell::drag_point(self.window_id, client).unwrap_or((0, 0.0, 0.0, false))
     }
 
-    /// Sends one event of the active drag; a drop waits for the guest's effect.
+    /// Has one event of the active drag sent, without waiting.
     fn report(
         &self,
         session: u64,
         phase: DragPhase,
         (display_index, norm_x, norm_y, in_image): (u32, f64, f64, bool),
         paths: Vec<String>,
-    ) -> DropEffect {
+    ) {
         post(
             self.url.clone(),
             self.token.clone(),
@@ -119,7 +121,7 @@ impl WindowDropTarget {
                 in_image,
                 paths,
             },
-        )
+        );
     }
 }
 
@@ -143,11 +145,8 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             self.report(old, DragPhase::Leave, (0, 0.0, 0.0, false), Vec::new());
         }
         let place = self.point(pt);
-        let effect = offer_effect(place.3);
-        // SAFETY: OLE passes a valid out pointer.
-        unsafe {
-            *pdweffect = effect_flag(effect);
-        }
+        // SAFETY: OLE passes a valid pointer to the effects the source allows.
+        unsafe { answer(pdweffect, offered(session, place.3)) };
         self.report(session, DragPhase::Enter, place, paths);
         Ok(())
     }
@@ -164,11 +163,8 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             return Ok(());
         };
         let place = self.point(pt);
-        let effect = offer_effect(place.3);
-        // SAFETY: OLE passes a valid out pointer.
-        unsafe {
-            *pdweffect = effect_flag(effect);
-        }
+        // SAFETY: OLE passes a valid pointer to the effects the source allows.
+        unsafe { answer(pdweffect, offered(session, place.3)) };
         self.report(session, DragPhase::Over, place, Vec::new());
         Ok(())
     }
@@ -193,21 +189,38 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             return Ok(());
         };
         let place = self.point(pt);
-        let effect = self.report(session, DragPhase::Drop, place, Vec::new());
-        // SAFETY: OLE passes a valid out pointer.
-        unsafe { *pdweffect = effect_flag(effect) };
+        // SAFETY: OLE passes a valid pointer to the effects the source allows.
+        let taken = unsafe { answer(pdweffect, offered(session, place.3)) };
+        // Files the source is told were not taken do not reach the guest.
+        let phase = if taken {
+            DragPhase::Drop
+        } else {
+            DragPhase::Leave
+        };
+        self.report(session, phase, place, Vec::new());
         Ok(())
     }
 }
 
-/// OLE's flag for the pure [`DropEffect`] an event answers.
-fn effect_flag(effect: DropEffect) -> DROPEFFECT {
-    match effect {
-        DropEffect::Copy => DROPEFFECT_COPY,
-        DropEffect::Move => DROPEFFECT_MOVE,
-        DropEffect::Link => DROPEFFECT_LINK,
-        DropEffect::None => DROPEFFECT_NONE,
+/// Answers OLE at `effect`, which holds the effects the drag's source allows: a copy where the drag
+/// is `offered` one and its source allows it, else none. Whether it is a copy.
+///
+/// # Safety
+///
+/// `effect` is valid to read and write for the call.
+unsafe fn answer(effect: *mut DROPEFFECT, offered: bool) -> bool {
+    // SAFETY: the caller's promise.
+    let allowed = unsafe { *effect } & DROPEFFECT_COPY != DROPEFFECT_NONE;
+    let copy = offered && allowed;
+    // SAFETY: as above.
+    unsafe {
+        *effect = if copy {
+            DROPEFFECT_COPY
+        } else {
+            DROPEFFECT_NONE
+        };
     }
+    copy
 }
 
 /// Registers the window's own drop target when a live host-drag endpoint is configured.

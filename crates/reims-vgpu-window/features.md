@@ -1234,31 +1234,44 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `manual` (X11 with no compositing manager: cover part of the window with
   another during a boot's still screen and uncover it)
 - Files dragged from the host's file manager onto a Windows window are a
-  live OLE drop target of the window's own: `IDropTarget` reads `CF_HDROP`
-  on enter and reports enter (with the paths), over, leave and drop to the
+  live OLE drop target of the window's own, for a launcher that names an
+  endpoint: `IDropTarget` reads `CF_HDROP` on enter (at most 64 files) and
+  reports enter (with the paths), over, leave and drop as JSON to the
   loopback endpoint `REIMS_VGPU_WINDOW_HOST_DRAG_URL`
   (`http://127.0.0.1:<port>/<path>`), with
-  `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN` as the bearer token. A drop blocks
-  for the answer's effect (`copy`, `move`, `link` or `none`, within 10 s).
-  Reports go through one worker thread in order, so the window's OLE
-  callbacks do no I/O; the pointer's place is the pointer's normalized
-  position over the window's image. Only the URL is logged on failure, never
-  the token or a path. SDL's own drop events stay off so SDL's drop target
-  does not replace the window's. A host drag on any other platform is not
-  taken.
+  `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN` as the bearer token. The pointer's
+  place is its normalized position over the window's image. One worker
+  thread sends the reports in order, each within 2 s and a drop within 10 s,
+  and the window's thread waits for none. The host shows a copy while the
+  pointer is over the image, and is told of a copy as the files drop, before
+  the launcher has the drop; never of a move, after which a file manager may
+  delete the files. Where the launcher refuses the enter, or none is there,
+  the host shows from then on that the files cannot drop there. A drop's
+  answer names the effect (`copy`, `move`, `link` or `none`), for the log
+  alone: where a drop fails or its answer names none, the person saw the
+  files taken and they do not arrive, and the log says so. Telling them is
+  the launcher's part. The log never has the token or a path. SDL's own drop
+  events stay off, so SDL's drop target does not replace the window's; with
+  no endpoint, and on any other host, a window takes no files.
+  Whatever listens on that port of the host gets the files' full paths and
+  the token: a loopback address does not prove who is listening, and any
+  program that takes the port before the launcher, another user's among
+  them, gets the same reports.
   `test: host_drag::an_event_is_json_with_escaped_paths_and_no_token`,
   `test: host_drag::an_answer_names_the_effect_or_none`,
   `test: host_drag::only_a_literal_loopback_http_url_is_an_endpoint`,
   `test: host_drag::json_strings_escape_what_json_escapes`,
   `test: host_drag::drop_sessions_replace_leave_and_drop_the_active_drag`,
-  `test: host_drag::offer_effect_is_copy_only_over_the_image`,
+  `test: host_drag::a_drag_the_launcher_refuses_is_offered_nothing`,
+  `test: host_drag::a_drop_is_posted_without_waiting_for_its_answer`,
+  `test: host_drag::a_drops_answer_ends_at_its_effect_or_the_deadline`,
   `test: host_drag::a_non_finite_fraction_is_written_as_zero`,
   `test: env::the_host_drag_url_is_the_loopback_url_or_off`,
   `test: env::the_host_drag_token_is_the_trimmed_value_or_none`,
   `test: env::the_token_never_shows_in_debug`,
   `manual` (a drag from Explorer onto a VM window: enter/over/leave/drop
-  over the image, a cancelled drag, and a drop answered with the guest's
-  effect)
+  over the image, a cancelled drag, a drop whose launcher answers late, and
+  a drag with no launcher at the endpoint)
 - Files and folders dragged out of the guest, on a Windows host, for a
   launcher that names a directory in `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the
   window takes the guest's drag over as the host's own (OLE's, `CF_HDROP`, a

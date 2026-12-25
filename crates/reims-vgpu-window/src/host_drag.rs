@@ -2,19 +2,25 @@
 //!
 //! A host drag over a guest window is a conversation, not one event at its end: the window tells the
 //! host when files enter it, where each move is, when they leave and where they drop. The events go
-//! over the loopback endpoint `REIMS_VGPU_WINDOW_HOST_DRAG_URL`, each a tiny JSON object, and the
-//! drop's answer names the effect a target accepts ([`DropEffect`]). One worker thread sends them in
-//! order, so the window's OLE callbacks never do I/O of their own; a drop waits for its answer here
-//! while the target's guest finishes dropping at the pointer.
+//! over the loopback endpoint `REIMS_VGPU_WINDOW_HOST_DRAG_URL`, each a tiny JSON object. One worker
+//! thread sends them in order, and the window's thread waits for none of them: a host drag's source
+//! is told of a copy as the files drop ([`offered`]), before the launcher has the drop. What the
+//! launcher answers decides two things alone. An enter it refuses, or that reaches no launcher, ends
+//! its part in that drag: the window offers the drag nothing from then on, so that the person sees
+//! the files refused. A drop's answer names the effect, `copy`, `move`, `link` or `none`: where it
+//! names none or fails, the log says so. The person saw the files taken and they do not arrive: the
+//! launcher, which alone knows, tells them.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
+use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::work::spawn_named;
-use reims_vgpu_vulkan::os::OsThreads;
+use reims_vgpu_vulkan::os::{OsClock, OsThreads};
 
 use crate::env::HostDragToken;
 
@@ -82,35 +88,42 @@ pub(crate) fn json_number(value: f64) -> String {
     }
 }
 
-/// The most a response body may be read as a drop answer.
-const ANSWER_MAX: usize = 256;
+/// The most of an answer read, in bytes.
+const ANSWER_MAX: usize = 4096;
+
+/// How long an event may take in all, from its connect to its answer.
+const DEADLINE: Duration = Duration::from_secs(2);
+
+/// How long a drop may take, whose answer may wait for the guest's side of it.
+const DROP_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The session whose enter was refused last, 0 for none ([`refused`]).
+static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// The worker's stack.
 const STACK: usize = 1024 * 1024;
 
-/// What the host tells the window a drop means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DropEffect {
-    None,
-    Copy,
-    Move,
-    Link,
+/// Whether a drop's answer names an effect other than `none`, which says that the launcher took the
+/// files; `None` where it names none of the four.
+fn taken(body: &str) -> Option<bool> {
+    let names = |effect: &str| body.contains(&format!("\"{effect}\""));
+    if ["copy", "move", "link"].into_iter().any(names) {
+        Some(true)
+    } else {
+        names("none").then_some(false)
+    }
 }
 
-impl DropEffect {
-    /// The effect a JSON answer names, where it names one.
-    fn from_answer(answer: &str) -> DropEffect {
-        let named = |name: &str| answer.contains(name);
-        if named("\"move\"") {
-            DropEffect::Move
-        } else if named("\"link\"") {
-            DropEffect::Link
-        } else if named("\"copy\"") {
-            DropEffect::Copy
-        } else {
-            DropEffect::None
-        }
-    }
+/// Whether the launcher refused session `session`'s enter, or none was there to take it: it has no
+/// part in that drag.
+fn refused(session: u64) -> bool {
+    session == REFUSED.load(Ordering::Acquire)
+}
+
+/// Whether the drag `session` is offered a copy: while the pointer is over the guest image, and
+/// the launcher has not refused the drag.
+pub(crate) fn offered(session: u64, in_image: bool) -> bool {
+    in_image && !refused(session)
 }
 
 /// One moment of a host drag over a guest window.
@@ -122,7 +135,7 @@ pub(crate) enum DragPhase {
     Over,
     /// The drag left the window without dropping.
     Leave,
-    /// The drag dropped at the pointer; the answer names the supported effect.
+    /// The drag dropped at the pointer; the answer names the effect.
     Drop,
 }
 
@@ -135,22 +148,15 @@ impl DragPhase {
             DragPhase::Drop => "drop",
         }
     }
-
-    fn waits_for_answer(self) -> bool {
-        matches!(self, DragPhase::Drop)
-    }
 }
 
-/// The drop target's drag sessions: which host drag is over the window, and
-/// the session numbers handed out. Pure so the enter/over/leave/drop rules are
-/// tested on every host; Windows' OLE target only maps its callbacks to these
-/// calls and to [`offer_effect`].
+/// The drop target's drag sessions: which host drag is over the window. Pure so
+/// the enter/over/leave/drop rules are tested on every host; Windows' OLE target
+/// only maps its callbacks to these calls and to [`offered`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DropSessions {
     /// The session currently over the window, if any.
     active: Option<u64>,
-    /// The last session number handed out.
-    next: u64,
 }
 
 impl DropSessions {
@@ -159,15 +165,14 @@ impl DropSessions {
         Self::default()
     }
 
-    /// A new drag enters: numbers it as `self` returns `(new, replaced)`,
-    /// where `replaced` is the session still over the window that must leave
-    /// first (an enter arriving before the previous drag's leave).
+    /// A new drag enters, with a number no other drag over any of the VM's
+    /// windows has: `(new, replaced)`, where `replaced` is the session still
+    /// over the window that must leave first (an enter arriving before the
+    /// previous drag's leave).
     pub(crate) fn enter(&mut self) -> (u64, Option<u64>) {
-        self.next = self.next.wrapping_add(1);
-        if self.next == 0 {
-            self.next = 1;
-        }
-        let session = self.next;
+        /// The next session's number.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let session = NEXT.fetch_add(1, Ordering::Relaxed);
         (session, self.active.replace(session))
     }
 
@@ -184,16 +189,6 @@ impl DropSessions {
     /// The drag drops: its session, if one was over it.
     pub(crate) fn drop_active(&mut self) -> Option<u64> {
         self.active.take()
-    }
-}
-
-/// The effect a host drag over the image is offered: copy only while the
-/// pointer is over the guest image, none outside it.
-pub(crate) fn offer_effect(in_image: bool) -> DropEffect {
-    if in_image {
-        DropEffect::Copy
-    } else {
-        DropEffect::None
     }
 }
 
@@ -240,22 +235,16 @@ impl HostDragEvent {
     }
 }
 
-/// One request for the worker: where it goes, the token it carries, the event and, on a drop, the
-/// channel the answer comes back through.
+/// One request for the worker: where it goes, the token it carries and the event.
 struct Post {
     url: HostDragUrl,
     token: Option<HostDragToken>,
     event: HostDragEvent,
-    reply: Option<SyncSender<Result<String, String>>>,
 }
 
-/// Posts `event` to `url` with `token`; a drop waits for the host's answer and names its effect, any
-/// other phase posts without waiting and returns [`DropEffect::None`].
-pub(crate) fn post(
-    url: HostDragUrl,
-    token: Option<HostDragToken>,
-    event: HostDragEvent,
-) -> DropEffect {
+/// Has the worker post `event` to `url` with `token`, after those posted before it, without waiting:
+/// the window's thread, which OLE calls, neither connects nor writes.
+pub(crate) fn post(url: HostDragUrl, token: Option<HostDragToken>, event: HostDragEvent) {
     static WORKER: OnceLock<SyncSender<Post>> = OnceLock::new();
     let sender = WORKER.get_or_init(|| {
         let (sender, posts) = sync_channel::<Post>(128);
@@ -263,62 +252,100 @@ pub(crate) fn post(
             &OsThreads::new(),
             "reims-vgpu.host-drag",
             STACK,
-            move || {
-                while let Ok(post) = posts.recv() {
-                    let answer = send(&post.url, post.token.as_ref(), &post.event);
-                    if let Some(reply) = post.reply {
-                        let _ = reply.send(answer);
-                    } else if let Err(error) = answer {
-                        log::warn!(
-                            kind:% = "host-drag";
-                            "host-drag to 127.0.0.1:{} failed: {error}",
-                            post.url.port
-                        );
-                    }
-                }
-            },
+            move || posts.iter().for_each(|post| hand_over(&post)),
         );
         sender
     });
-    // Over events are positions, not outcomes: a full queue keeps the newest pointer place by
-    // dropping an old one rather than stalling the drag's UI thread.
-    let (reply, reply_rx) = if event.phase.waits_for_answer() {
-        let (reply, reply_rx) = sync_channel::<Result<String, String>>(1);
-        (Some(reply), Some(reply_rx))
-    } else {
-        (None, None)
-    };
-    let queued = sender
-        .try_send(Post {
-            url,
-            token,
-            event,
-            reply,
-        })
-        .is_ok();
-    if !queued {
-        return DropEffect::None;
+    let _ = sender.try_send(Post { url, token, event });
+}
+
+/// Sends `post`, unless the launcher refused its drag's enter, and logs what went wrong, with no
+/// path and no token.
+fn hand_over(post: &Post) {
+    let (session, phase) = (post.event.session, post.event.phase);
+    if refused(session) {
+        return;
     }
-    let Some(reply_rx) = reply_rx else {
-        return DropEffect::None;
+    let within = match phase {
+        DragPhase::Drop => DROP_DEADLINE,
+        _ => DEADLINE,
     };
-    match reply_rx.recv_timeout(Duration::from_secs(12)) {
-        Ok(Ok(answer)) => DropEffect::from_answer(&answer),
-        Ok(Err(error)) => {
-            log::warn!(kind:% = "host-drag"; "host-drag failed: {error}");
-            DropEffect::None
+    match send(&post.url, post.token.as_ref(), &post.event, within) {
+        Ok(answer) if phase == DragPhase::Drop && taken(&answer) != Some(true) => log::warn!(
+            kind:% = "host-drag";
+            "host-drag: the launcher took none of the files dropped"
+        ),
+        Ok(_) => {}
+        Err(fault) => {
+            if fault.refused && phase == DragPhase::Enter {
+                REFUSED.store(session, Ordering::Release);
+            }
+            log::warn!(
+                kind:% = "host-drag";
+                "host-drag's {} to 127.0.0.1:{} failed: {}",
+                phase.name(),
+                post.url.port,
+                fault.why
+            );
         }
-        Err(_) => DropEffect::None,
     }
 }
 
-/// Posts `event` to `url`, with `token`: sends the JSON body and reads the answer. For a drop the
-/// answer carries its effect; other answers are only read to keep the connection drained.
+/// Why an event was not answered as taken.
+#[derive(Debug)]
+struct Fault {
+    /// Whether no launcher was there or it answered that it does not take the event; not where its
+    /// answer did not come in time, as it may have the event then.
+    refused: bool,
+    /// The status or the I/O fault, with no path and no token.
+    why: String,
+}
+
+impl Fault {
+    /// A fault after which the launcher may have the event.
+    fn unsure(why: impl Into<String>) -> Fault {
+        Fault {
+            refused: false,
+            why: why.into(),
+        }
+    }
+}
+
+/// Now, on the monotonic clock the library's platform reads (`OsClock`).
+fn now() -> MonoTime {
+    OsClock::new().now_mono()
+}
+
+/// The time left before `deadline`, or why there is none.
+fn left(deadline: MonoTime) -> Result<Duration, Fault> {
+    Some(deadline.saturating_duration_since(now()))
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| Fault::unsure("it ran out of time"))
+}
+
+/// The status of an HTTP answer whose first line is whole.
+fn status_of(answer: &[u8]) -> Option<u16> {
+    let end = answer.iter().position(|&byte| byte == b'\n')?;
+    let line = String::from_utf8_lossy(&answer[..end]);
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The body of an HTTP answer, so far as it came.
+fn body_of(answer: &[u8]) -> String {
+    let head = answer.windows(4).position(|end| end == b"\r\n\r\n");
+    let body = head.map_or(&[][..], |at| &answer[at + 4..]);
+    String::from_utf8_lossy(body).into_owned()
+}
+
+/// Posts `event` to `url`, with `token`, and reads the answer, all `within` its start: of a drop up
+/// to the effect its body names, and of any other event no more than the status.
 fn send(
     url: &HostDragUrl,
     token: Option<&HostDragToken>,
     event: &HostDragEvent,
-) -> Result<String, String> {
+    within: Duration,
+) -> Result<String, Fault> {
+    let deadline = now().saturating_add(within);
     let body = event.json();
     let mut request = format!(
         "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n",
@@ -332,74 +359,79 @@ fn send(
         body.len()
     ));
     request.push_str(&body);
-    let bytes = request.into_bytes();
+    let request = request.into_bytes();
     let at = SocketAddr::from(([127, 0, 0, 1], url.port));
-    let wait = if event.phase.waits_for_answer() {
-        Duration::from_secs(10)
-    } else {
-        Duration::from_secs(2)
-    };
-    let mut stream = TcpStream::connect_timeout(&at, wait)
-        .map_err(|error| format!("connecting to 127.0.0.1:{}: {error}", url.port))?;
-    stream
-        .set_write_timeout(Some(wait))
-        .map_err(|error| format!("timing the host-drag write: {error}"))?;
-    stream
-        .set_read_timeout(Some(wait))
-        .map_err(|error| format!("timing the host-drag read: {error}"))?;
+    let mut stream = TcpStream::connect_timeout(&at, within).map_err(|error| Fault {
+        refused: true,
+        why: format!("connecting: {error}"),
+    })?;
     let mut sent = 0;
-    while sent < bytes.len() {
-        match stream.write(&bytes[sent..]) {
+    while sent < request.len() {
+        stream
+            .set_write_timeout(Some(left(deadline)?))
+            .map_err(|error| Fault::unsure(format!("timing the write: {error}")))?;
+        match stream.write(&request[sent..]) {
             Ok(0) => {
-                return Err(String::from(
-                    "the host-drag endpoint closed before its post",
+                return Err(Fault::unsure(
+                    "the endpoint closed before the post was sent",
                 ));
             }
             Ok(n) => sent += n,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(format!("writing the host-drag post: {error}")),
+            Err(error) => return Err(Fault::unsure(format!("writing the post: {error}"))),
         }
     }
     let mut answer = Vec::new();
-    let mut chunk = [0u8; 128];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                answer.extend_from_slice(&chunk[..n]);
-                if answer.len() > 64 * 1024 {
-                    break;
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(format!("reading the host-drag answer: {error}")),
+    let read = loop {
+        let whole = status_of(&answer).is_some()
+            && (event.phase != DragPhase::Drop || taken(&body_of(&answer)).is_some());
+        if whole || answer.len() >= ANSWER_MAX {
+            break Ok(());
         }
-    }
-    let status = {
-        let line = answer
-            .split(|&byte| byte == b'\n')
-            .next()
-            .map(|line| String::from_utf8_lossy(line).into_owned());
-        line.and_then(|line| {
-            line.split_whitespace()
-                .nth(1)
-                .and_then(|code| code.parse::<u16>().ok())
-        })
-        .ok_or_else(|| String::from("the host-drag endpoint gave no status"))?
+        match read_some(&mut stream, deadline, &mut answer) {
+            Ok(true) => {}
+            Ok(false) => break Ok(()),
+            Err(fault) => break Err(fault),
+        }
+    };
+    let Some(status) = status_of(&answer) else {
+        return Err(read
+            .err()
+            .unwrap_or_else(|| Fault::unsure("the endpoint gave no status")));
     };
     if !(200..300).contains(&status) {
-        return Err(format!("the host-drag endpoint answered {status}"));
+        return Err(Fault {
+            refused: true,
+            why: format!("the endpoint answered {status}"),
+        });
     }
-    let body = answer
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map_or(&[][..], |at| &answer[at + 4..]);
-    let end = body.len().min(ANSWER_MAX);
-    Ok(String::from_utf8_lossy(&body[..end]).into_owned())
+    Ok(body_of(&answer))
+}
+
+/// Reads what comes next of `stream` into `answer` by `deadline`: whether there may be more.
+fn read_some(
+    stream: &mut TcpStream,
+    deadline: MonoTime,
+    answer: &mut Vec<u8>,
+) -> Result<bool, Fault> {
+    let mut chunk = [0u8; 256];
+    stream
+        .set_read_timeout(Some(left(deadline)?))
+        .map_err(|error| Fault::unsure(format!("timing the answer's read: {error}")))?;
+    match stream.read(&mut chunk) {
+        Ok(n) => {
+            answer.extend_from_slice(&chunk[..n]);
+            Ok(n > 0)
+        }
+        Err(error) if error.kind() == ErrorKind::Interrupted => Ok(true),
+        Err(error) => Err(Fault::unsure(format!("reading the answer: {error}"))),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+
     use super::*;
 
     fn event() -> HostDragEvent {
@@ -426,25 +458,16 @@ mod tests {
         assert!(json.contains("C:\\\\d.mp4"), "{json}");
     }
 
+    /// A drop's answer names an effect, `none` or that the files were taken, or says nothing
     #[test]
     fn an_answer_names_the_effect_or_none() {
-        assert_eq!(
-            DropEffect::from_answer("{\"effect\":\"copy\"}"),
-            DropEffect::Copy
-        );
-        assert_eq!(
-            DropEffect::from_answer("{\"effect\":\"move\"}"),
-            DropEffect::Move
-        );
-        assert_eq!(
-            DropEffect::from_answer("{\"effect\":\"link\"}"),
-            DropEffect::Link
-        );
-        assert_eq!(
-            DropEffect::from_answer("{\"effect\":\"none\"}"),
-            DropEffect::None
-        );
-        assert_eq!(DropEffect::from_answer(""), DropEffect::None);
+        for effect in ["copy", "move", "link"] {
+            let body = format!("{{\"effect\":\"{effect}\"}}");
+            assert_eq!(taken(&body), Some(true), "{effect}");
+        }
+        assert_eq!(taken("{\"effect\":\"none\"}"), Some(false));
+        assert_eq!(taken("{\"effect\":\"co"), None);
+        assert_eq!(taken(""), None);
     }
 
     /// The endpoint is the literal loopback `http://127.0.0.1:<port>/<path>`, and nothing else
@@ -523,29 +546,142 @@ mod tests {
         assert_eq!(sessions.drop_active(), None);
 
         let (first, replaced) = sessions.enter();
-        assert_eq!((first, replaced), (1, None));
-        assert_eq!(sessions.current(), Some(1));
+        assert_eq!(replaced, None);
+        assert_eq!(sessions.current(), Some(first));
 
         let (second, replaced) = sessions.enter();
-        assert_eq!((second, replaced), (2, Some(1)));
-        assert_eq!(sessions.current(), Some(2));
+        assert_eq!(replaced, Some(first));
+        assert_eq!(sessions.current(), Some(second));
 
-        assert_eq!(sessions.leave(), Some(2));
+        assert_eq!(sessions.leave(), Some(second));
         assert_eq!(sessions.current(), None);
         assert_eq!(sessions.leave(), None);
 
         let (third, replaced) = sessions.enter();
-        assert_eq!((third, replaced), (3, None));
-        assert_eq!(sessions.drop_active(), Some(3));
+        assert_eq!(replaced, None);
+        assert_eq!(sessions.drop_active(), Some(third));
         assert_eq!(sessions.current(), None);
         assert_eq!(sessions.drop_active(), None);
+
+        // Another window's drag has a number of its own.
+        let (fourth, _) = DropSessions::new().enter();
+        let mut all = vec![first, second, third, fourth];
+        all.dedup();
+        assert_eq!(all.len(), 4);
+        assert!(all.is_sorted() && !all.contains(&0));
     }
 
-    /// The effect offered while a host drag is over the window is copy over the
-    /// image and none outside it.
+    /// An endpoint of this process, and where it listens
+    fn endpoint() -> (TcpListener, HostDragUrl) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let path = String::from("/host-drag");
+        (listener, HostDragUrl { port, path })
+    }
+
+    /// Takes one post at `listener` and answers it `answer`: what was posted.
+    fn answer(listener: &TcpListener, answer: &str) -> String {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut posted = Vec::new();
+        while !posted.ends_with(b"]}") {
+            let mut chunk = [0u8; 256];
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0, "the post ends early");
+            posted.extend_from_slice(&chunk[..n]);
+        }
+        stream.write_all(answer.as_bytes()).unwrap();
+        String::from_utf8(posted).unwrap()
+    }
+
+    /// A moment `phase` of drag `session`.
+    fn moment(session: u64, phase: DragPhase) -> HostDragEvent {
+        HostDragEvent {
+            session,
+            phase,
+            ..event()
+        }
+    }
+
+    /// The window's thread has a drop off its hands before the launcher takes it: here the
+    /// launcher is that thread, and it takes each event after the last was posted
     #[test]
-    fn offer_effect_is_copy_only_over_the_image() {
-        assert_eq!(offer_effect(true), DropEffect::Copy);
-        assert_eq!(offer_effect(false), DropEffect::None);
+    fn a_drop_is_posted_without_waiting_for_its_answer() {
+        let (listener, url) = endpoint();
+        let started = now();
+        for phase in [DragPhase::Enter, DragPhase::Drop] {
+            post(url.clone(), None, moment(1001, phase));
+        }
+        assert!(now().saturating_duration_since(started) < DEADLINE);
+        let enter = answer(&listener, "HTTP/1.1 204 No Content\r\n\r\n");
+        assert!(enter.contains("\"phase\":\"enter\""), "{enter}");
+        let drop = answer(&listener, "HTTP/1.1 200 OK\r\n\r\n{\"effect\":\"copy\"}");
+        assert!(drop.contains("\"phase\":\"drop\""), "{drop}");
+        assert!(offered(1001, true));
+    }
+
+    /// A drag is offered a copy over the image alone, and nothing once the launcher refused its
+    /// enter or none was there; one whose answer does not come in time may have it
+    #[test]
+    fn a_drag_the_launcher_refuses_is_offered_nothing() {
+        assert!(offered(2001, true));
+        assert!(!offered(2001, false));
+        let send = |listener: &TcpListener, url: &HostDragUrl, said: &str| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| answer(listener, said));
+                send(url, None, &moment(2001, DragPhase::Enter), DEADLINE)
+            })
+        };
+        let (listener, url) = endpoint();
+        assert!(send(&listener, &url, "HTTP/1.1 200 OK\r\n\r\n").is_ok());
+        assert!(send(&listener, &url, "HTTP/1.1 503 No\r\n\r\n").is_err_and(|f| f.refused));
+        let late = super::send(
+            &url,
+            None,
+            &moment(2001, DragPhase::Enter),
+            Duration::from_millis(50),
+        );
+        assert!(late.is_err_and(|fault| !fault.refused));
+
+        drop(listener);
+        let gone = |phase| Post {
+            url: url.clone(),
+            token: None,
+            event: moment(2001, phase),
+        };
+        hand_over(&gone(DragPhase::Over));
+        assert!(offered(2001, true));
+        hand_over(&gone(DragPhase::Enter));
+        assert!(!offered(2001, true));
+        assert!(offered(2002, true));
+    }
+
+    /// A drop's answer is read up to its effect, though the other end keeps the connection, and one
+    /// that trickles in with none ends at the deadline
+    #[test]
+    fn a_drops_answer_ends_at_its_effect_or_the_deadline() {
+        let send = |start: &str, within: Duration| {
+            let (listener, url) = endpoint();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut open = stream.write_all(start.as_bytes()).is_ok();
+                    // Until this end lets go.
+                    while open {
+                        std::thread::sleep(Duration::from_millis(5));
+                        open = stream.write_all(b" ").is_ok();
+                    }
+                });
+                send(&url, None, &moment(3001, DragPhase::Drop), within).unwrap()
+            })
+        };
+        let started = now();
+        let named = send(
+            "HTTP/1.1 200 OK\r\n\r\n{\"effect\":\"copy\"}",
+            DROP_DEADLINE,
+        );
+        assert_eq!(taken(&named), Some(true), "{named}");
+        assert!(now().saturating_duration_since(started) < DROP_DEADLINE);
+        let bare = send("HTTP/1.1 200 OK\r\n\r\n", Duration::from_millis(200));
+        assert_eq!(taken(&bare), None, "{bare}");
     }
 }
