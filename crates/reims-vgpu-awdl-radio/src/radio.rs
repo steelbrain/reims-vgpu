@@ -568,11 +568,15 @@ impl Radio {
         now.saturating_sub(self.since) < EARLY
     }
 
-    /// Deletes both interfaces, the listener first. The kernel does so too as `wifi` goes. The card
-    /// is to forget the nodes before that: with a node goes what still waits for it, which a card
-    /// else goes on sending for seconds.
+    /// Takes the link off the card. The group owner stops first: its channel is the host's again with
+    /// that, which may be joining a network, and the kernel has the card forget all of its nodes at
+    /// once. With a node goes what still waits for it, which a card else goes on sending for seconds,
+    /// so they go one by one where the kernel doesn't stop it. Then both interfaces are deleted, the
+    /// listener first. The kernel does so too as `wifi` goes.
     pub fn end(mut self) {
-        while let Ok(true) = self.forget_one() {}
+        if self.wifi.stop(self.owner).is_err() {
+            while let Ok(true) = self.forget_one() {}
+        }
         for index in [self.listener, self.owner] {
             if let Err(e) = self.wifi.delete(index)
                 && e.raw_os_error() != Some(libc::ENODEV)
