@@ -580,6 +580,8 @@ VM](wireless.md)):
   at a time. In macOS 12.7.6, 13.7.8, 14.8.9 and 14.8.10, a VM received files from a macOS 26 VM,
   but couldn't send it any ([AirDrop](wireless.md#airdrop)). `reims-ctl show` says whether a VM has
   it. The guest has to be discoverable by Everyone, unless it has an Apple Account.
+- While the VM sends or receives a file by AirDrop on a 5 GHz channel, a device that uses only
+  2.4 GHz for AirDrop can't find the VM. It can again a few seconds after the transfer.
 - In macOS 14, another device can appear in the VM's AirDrop right after it sent the VM a file. If
   you send a file to it then, macOS shows no error, but nothing arrives. To get a file out of such a
   VM, run `reims-ctl receive mac ~/from-mac`: macOS gets an empty disk named OUTBOX. Copy the file to
