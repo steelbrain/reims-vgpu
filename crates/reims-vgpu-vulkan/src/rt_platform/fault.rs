@@ -151,8 +151,10 @@
 //!
 //! **The guest's pipeline states** ([`FaultWatch::pipelines`]): lines after those, of what each
 //! decoder kept of the last creates and ends of its pipeline states ([`LiveObjects::pipelines`],
-//! `reims_vgpu`'s `graphics::makes`): the creates of the states that rt's record says a command
-//! buffer not complete set, one the loss ended among them, by which their ids there are read, and
+//! `reims_vgpu`'s `graphics::makes`): the creates of the states that the command buffers in
+//! flight at the loss held, by rt's timing of it (`LossTiming::unfinished`), whatever they set and
+//! however many of their queue came after them, and of those that rt's record says a command
+//! buffer not complete set, one the loss ended among them, by which their ids there are read; and
 //! what was created or ended from 3 s before the last completion rt saw to 1 s after it.
 //!
 //! **What is kept before the loss.** The tables are walked at the loss, with no record of them
@@ -811,13 +813,15 @@ impl Recent {
 
 /// The guest's ids of the pipeline states that rt's record of the last command buffers, `recent`,
 /// names of those not complete: not retired, or retired with the loss, as rt ends them before the
-/// lines are written where the driver gave no report. Each once, in the record's order.
-fn set_and_open(recent: &[Recent]) -> Vec<u64> {
+/// lines are written where the driver gave no report. Before them `held`, the states that rt says
+/// the command buffers in flight at the loss held. Each once, in the order given.
+fn set_and_open(recent: &[Recent], held: &[rt::BoundState]) -> Vec<u64> {
     let open = |r: &&Recent| {
         !r.retired || matches!(r.error, Some(rt::CommandBufferError::DeviceLost { .. }))
     };
     let mut ids = Vec::new();
-    for state in (recent.iter().filter(open)).flat_map(|r| r.first.iter().chain(&r.last)) {
+    let set = (recent.iter().filter(open)).flat_map(|r| r.first.iter().chain(&r.last));
+    for state in held.iter().chain(set) {
         let (rt::BoundState::Compute(id) | rt::BoundState::Render(id)) = *state;
         if id != 0 && !ids.contains(&id) {
             ids.push(id);
@@ -2172,14 +2176,16 @@ impl FaultWatch {
     }
 
     /// The lines of what the decoders kept of the guest's pipeline states ([`LiveObjects::pipelines`])
-    /// for the device on `gpu`, written at `at` on the wall clock, each with its own `\n`: of those
-    /// rt's record of the last command buffers, as `fault` holds it or the watch reads it, says a
-    /// command buffer not complete set, and of what came near the last completion rt saw, `idle`
-    /// nanoseconds before `at`, `at` itself where it saw none.
+    /// for the device on `gpu`, written at `at` on the wall clock, each with its own `\n`: of
+    /// `held`, which the command buffers in flight held, of those rt's record of the last command
+    /// buffers, as `fault` holds it or the watch reads it, says a command buffer not complete set,
+    /// and of what came near the last completion rt saw, `idle` nanoseconds before `at`, `at`
+    /// itself where it saw none.
     pub fn pipelines(
         &self,
         gpu: &str,
         fault: Option<&rt::DeviceFault>,
+        held: &[rt::BoundState],
         (at, idle): (u64, u64),
     ) -> Vec<String> {
         let recent: Vec<Recent> = match (fault, &self.recent) {
@@ -2187,7 +2193,7 @@ impl FaultWatch {
             (None, Some(recent)) => recent(),
             (None, None) => Vec::new(),
         };
-        let used = set_and_open(&recent);
+        let used = set_and_open(&recent, held);
         let tables = (self.tables.lock().iter())
             .filter(|t| t.live())
             .cloned()
@@ -3764,10 +3770,10 @@ mod tests {
         assert_eq!(empty.lines("GPU (1002:744c)", None, LOSS), lines[..1]);
     }
 
-    /// A decoder still there is asked for its record of the guest's pipeline states, by those a
-    /// command buffer that had not retired set, or one the loss ended, each once, and by when the
-    /// last completion came, the time of the lines where rt saw none; one that went, and a state no
-    /// guest id tags, are not
+    /// A decoder still there is asked for its record of the guest's pipeline states, by those the
+    /// command buffers in flight held and those one that had not retired set, or one the loss
+    /// ended, each once, and by when the last completion came, the time of the lines where rt saw
+    /// none; one that went, and a state no guest id tags, are not
     #[test]
     fn a_loss_asks_the_decoders_of_the_pipeline_states_set_and_not_complete() {
         let recent = |retired, first: &[u64], last: &[u64]| Recent {
@@ -3799,16 +3805,17 @@ mod tests {
                 live,
             }));
         }
+        let held = [0x47, 0, 0x44].map(rt::BoundState::Render);
         assert_eq!(
-            watch.pipelines("GPU (1002:744c)", None, (LOSS, 10 * MS)),
+            watch.pipelines("GPU (1002:744c)", None, &held, (LOSS, 10 * MS)),
             [format!(
                 "reims-vgpu: the rt platform's device on GPU (1002:744c), at its loss: used \
-                 [42, 43, 44, 45, 46], stopped at {}\n",
+                 [47, 44, 42, 43, 45, 46], stopped at {}\n",
                 LOSS - 10 * MS
             )]
         );
         assert_eq!(
-            FaultWatch::default().pipelines("GPU (1002:744c)", None, (LOSS, 0)),
+            FaultWatch::default().pipelines("GPU (1002:744c)", None, &[], (LOSS, 0)),
             Vec::<String>::new()
         );
     }

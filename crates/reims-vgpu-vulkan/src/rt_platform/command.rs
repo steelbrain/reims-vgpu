@@ -894,6 +894,10 @@ impl DeviceLoss {
         let idle = (timing.as_ref()).map_or(0, |timing| {
             (timing.last_completion).map_or(0, |last| now.saturating_sub(last))
         });
+        let held: Vec<rt::BoundState> = (timing.iter())
+            .flat_map(|timing| timing.unfinished.iter().flat_map(|cb| &cb.pipelines))
+            .filter_map(|held| held.state)
+            .collect();
         let timing = match timing {
             Some(timing) => timing.to_string(),
             None => "rt gave no time of the loss".to_owned(),
@@ -912,9 +916,10 @@ impl DeviceLoss {
         for line in self.flights.lines(&self.gpu, when) {
             say_lost(&line);
         }
-        // What the decoders kept of the guest's pipeline states (`super::fault`).
+        // What the decoders kept of the guest's pipeline states, those the command buffers in
+        // flight held among them (`super::fault`).
         let fault = loss.as_ref().and_then(|loss| loss.fault.as_deref());
-        for line in self.watch.pipelines(&self.gpu, fault, (when, idle)) {
+        for line in self.watch.pipelines(&self.gpu, fault, &held, (when, idle)) {
             say_lost(&line);
         }
         // What the GPU's other users answer, read here alone (`at_loss`).
