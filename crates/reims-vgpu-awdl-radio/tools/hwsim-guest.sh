@@ -166,6 +166,17 @@ is "case 11: the card is tried on channel 6 before any verdict" wait $A; sed 's/
 hold "$N0"; is "case 11: the link is on channel 6 then" grep -q 'channel: 6,' hold.txt; kill -9 $H; wait $H 2> /dev/null; is "case 11: and the connection stays" on "$W0"
 nmcli --wait 10 connection delete id wide > /dev/null
 
+# Both ends of the connection are this machine's: what it sends itself goes by the air all the same, and not by its own table. Made-up
+# cards share no air, so this shows when the guest's share changes and what is lost on the way to a card, not what a real card's air costs.
+rh "case 13: the host uses its connection beside a guest that sends all it can"; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/*; cards 2 3; service "$N0"; service "$N2"
+for n in "$N0" "$N2"; do is "case 13: card $n can" nobody /rvg/reims-vgpu-awdl-radio --check --guests "/run/awdl/$n"; done
+network "$W1" theirs 6 bg; is "case 13: the card has a connection" join "$W0"
+sysctl -qw net.ipv4.conf.all.accept_local=1; ip rule add pref 100 lookup local; ip rule add pref 10 iif lo to 192.0.2.1 lookup 201; ip rule add pref 10 iif lo to 192.0.2.2 lookup 202; ip rule del pref 0
+ip route add 192.0.2.1 dev "$W0" src 192.0.2.2 table 201; ip route add 192.0.2.2 dev "$W1" src 192.0.2.1 table 202
+sent() { cat /sys/class/net/"$W0"/statistics/tx_packets; }; n=$(sent); ping -q -c 5 -i 0.2 -W 2 192.0.2.1 | sed -n 's/^/RH   /; 4,5p'; is "case 13: what goes there goes by the card" [ $(($(sent) - n)) -ge 5 ]
+look > before.txt; try beside "/run/awdl/$N0" "/run/awdl/$N2" 192.0.2.2 192.0.2.1 > beside.txt 2>&1; r=$?; sed 's/^/RH   /' beside.txt; is "case 13: the guest makes room, and the host's connection is as before" [ $r = 0 ]
+is "case 13: and stays" on "$W0"; same "case 13"
+
 echo "RH_LOGS"; journalctl -u "awdl*" -o short-monotonic | sed 's/ rvg-guest / /; s/reims-vgpu-awdl-radio\[/r[/' | grep -v 'Start\|Stopp\|Deactivat\|Consumed\|Closed\|Listening' | cut -c1-170 | tail -80
 journalctl -u NetworkManager -o cat | grep 'rvg-awdl' | sed 's/^<[a-z]*>  *\[[0-9.]*\] //' | sort | uniq -c | sort -rn | head -20
 journalctl -k -o cat | grep -iE 'warn|bug|oops|call trace' | head

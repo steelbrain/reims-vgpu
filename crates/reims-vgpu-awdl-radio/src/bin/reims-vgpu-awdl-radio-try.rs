@@ -17,13 +17,18 @@
 //! CARD OTHER-CARD [CHANNEL]`, as root, has a guest on the first card and on the second a node that
 //! says it is on channel 149 in more slots than on 6, as a Mac may be, or on CHANNEL, that of the
 //! host's connection, in all but one: the guest's radio goes there while data flows between the two,
-//! and comes back. Each line begins with `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
+//! and comes back. `beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS` has the host use its own
+//! connection, on which it has the first address, with a download, an upload and a call: with no
+//! guest on the card, with one that sends nothing, and with one that sends all it can to a second on
+//! the other card. Each line begins with `TRY`; one that begins with `TRY RED` says what is not as it
+//! should be, and the program fails.
 
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "a test program: what fails ends it"
 )]
 
@@ -346,6 +351,324 @@ mod moves {
     }
 }
 
+/// The host's own connection, in use beside a guest that sends all it can.
+#[cfg(target_os = "linux")]
+mod beside {
+    use std::io::{Read, Write};
+    use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use reims_vgpu_awdl::frame::write_data;
+    use reims_vgpu_awdl::service::{Order, Report};
+
+    use crate::unix::{Guest, ONE, Said, TWO};
+
+    /// How long the host uses its connection each time.
+    const LASTS: Duration = Duration::from_secs(5);
+    /// A download's or an upload's bytes in a second: 50 Mbit/s, far less than the card could.
+    const RATE: usize = 6_250_000;
+    /// How often each side of a call sends, and how much.
+    const CALL: Duration = Duration::from_millis(20);
+    const VOICE: usize = 172;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Load {
+        Download,
+        Upload,
+        Call,
+    }
+
+    /// What came of one use of the connection.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Came {
+        /// The Mbit/s that came of a download or an upload.
+        mbits: f64,
+        /// A call's packets that did not come.
+        lost: usize,
+        /// How long 99 of 100 of them were under way at most.
+        delay: Duration,
+    }
+
+    /// Sends at the rate for as long as the load lasts.
+    fn writes(mut stream: TcpStream) {
+        let (start, mut sent, bytes) = (Instant::now(), 0, [0x60; 1400]);
+        while start.elapsed() < LASTS {
+            let millis = usize::try_from(start.elapsed().as_millis()).unwrap();
+            while sent < millis * RATE / 1000 && start.elapsed() < LASTS {
+                stream.write_all(&bytes).unwrap();
+                sent += bytes.len();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The Mbit/s that come while the load lasts.
+    fn reads(mut stream: TcpStream) -> f64 {
+        let (start, mut came, mut b) = (Instant::now(), 0, vec![0; 65536]);
+        while start.elapsed() < LASTS {
+            match stream.read(&mut b).unwrap() {
+                0 => break,
+                n => came += u32::try_from(n).unwrap(),
+            }
+        }
+        f64::from(came) * 8.0 / 1e6 / LASTS.as_secs_f64()
+    }
+
+    /// One side's packets to the other, each with its number and when it went. How many didn't come,
+    /// and how long the others took.
+    fn one_way(from: &UdpSocket, to: &UdpSocket) -> (usize, Vec<Duration>) {
+        let start = Instant::now();
+        let all = u32::try_from(LASTS.as_millis() / CALL.as_millis()).unwrap();
+        to.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for n in 0..all {
+                    std::thread::sleep((CALL * n).saturating_sub(start.elapsed()));
+                    let mut packet = [0; VOICE];
+                    let at = u64::try_from(start.elapsed().as_micros()).unwrap();
+                    packet[..8].copy_from_slice(&at.to_le_bytes());
+                    // One that the kernel has no room for is lost, as on the way.
+                    let _ = from.send(&packet);
+                }
+            });
+            let (mut took, mut b) = (Vec::new(), [0; VOICE]);
+            while start.elapsed() < LASTS + Duration::from_secs(1)
+                && took.len() < usize::try_from(all).unwrap()
+            {
+                if to.recv(&mut b).is_ok() {
+                    let at = u64::from_le_bytes(b[..8].try_into().unwrap());
+                    took.push(start.elapsed().saturating_sub(Duration::from_micros(at)));
+                }
+            }
+            (usize::try_from(all).unwrap() - took.len(), took)
+        })
+    }
+
+    /// The host at `own` uses its connection with `peer`.
+    fn uses(load: Load, own: IpAddr, peer: IpAddr) -> Came {
+        let at = |address| SocketAddr::new(address, 0);
+        if load == Load::Call {
+            let (a, b) = (
+                UdpSocket::bind(at(own)).unwrap(),
+                UdpSocket::bind(at(peer)).unwrap(),
+            );
+            a.connect(b.local_addr().unwrap()).unwrap();
+            b.connect(a.local_addr().unwrap()).unwrap();
+            let [there, back] = std::thread::scope(|s| {
+                [s.spawn(|| one_way(&a, &b)), s.spawn(|| one_way(&b, &a))]
+                    .map(|t| t.join().unwrap())
+            });
+            let mut took = [there.1, back.1].concat();
+            took.sort_unstable();
+            let delay = took.get(took.len() * 99 / 100).copied();
+            return Came {
+                lost: there.0 + back.0,
+                delay: delay.unwrap_or(Duration::MAX),
+                ..Came::default()
+            };
+        }
+        let listener = TcpListener::bind(at(peer)).unwrap();
+        let its = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert_eq!(its.local_addr().unwrap().ip(), own, "the way it goes");
+        let (far, _) = listener.accept().unwrap();
+        let (from, to) = if load == Load::Download {
+            (far, its)
+        } else {
+            (its, far)
+        };
+        let mbits = std::thread::scope(|s| {
+            s.spawn(|| writes(from));
+            reads(to)
+        });
+        Came {
+            mbits,
+            ..Came::default()
+        }
+    }
+
+    /// Two guests, of which the first sends the second all it can while it `floods`.
+    struct Guests {
+        floods: AtomicBool,
+        ends: AtomicBool,
+        /// When the card said of each frame that it was heard.
+        heard: Mutex<Vec<Instant>>,
+        /// How many of them the second got, and how many no node heard.
+        got: Mutex<(usize, usize)>,
+    }
+
+    impl Guests {
+        /// The first. It has as many frames with the service at once as a guest's end gives.
+        fn sends(&self, mut one: Guest) {
+            let (mut number, mut back) = (0, 0);
+            while !self.ends.load(Ordering::Relaxed) {
+                while self.floods.load(Ordering::Relaxed) && number < back + 16 {
+                    let count = u16::try_from(number % 0xffff).unwrap();
+                    let bytes = write_data(TWO, ONE, count, &[0x60; 1400]);
+                    one.say(&Order::Send {
+                        number,
+                        one: true,
+                        bytes,
+                    });
+                    number += 1;
+                }
+                match one.hear(Duration::from_millis(1)) {
+                    Ok(Some(Report::Sent { heard, .. })) => {
+                        back += 1;
+                        if heard {
+                            self.heard.lock().unwrap().push(Instant::now());
+                        } else {
+                            self.got.lock().unwrap().1 += 1;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(()) => panic!("the first guest lost its radio"),
+                }
+            }
+        }
+
+        fn gets(&self, mut two: Guest) {
+            while !self.ends.load(Ordering::Relaxed) {
+                match two.hear(Duration::from_millis(50)) {
+                    Ok(Some(Report::Heard { bytes, .. })) if bytes[4..10] == TWO.0 => {
+                        self.got.lock().unwrap().0 += 1;
+                    }
+                    Ok(_) => {}
+                    Err(()) => panic!("the second guest lost its radio"),
+                }
+            }
+        }
+
+        /// The first's frames in a second that were heard, from `from` for `lasts`.
+        fn rate(&self, from: Instant, lasts: Duration) -> f64 {
+            let heard = self.heard.lock().unwrap();
+            let there = heard
+                .iter()
+                .filter(|at| **at >= from && **at < from + lasts);
+            f64::from(u32::try_from(there.count()).unwrap()) / lasts.as_secs_f64()
+        }
+    }
+
+    /// The use of the connection beside a guest that sends all it can: from before, or, for a call,
+    /// from in the middle of it.
+    fn beside(
+        guests: &Guests,
+        load: Load,
+        plain: Came,
+        own: IpAddr,
+        peer: IpAddr,
+        said: &mut Said,
+    ) {
+        let ms = Duration::from_millis;
+        guests.floods.store(true, Ordering::Relaxed);
+        std::thread::sleep(ms(5000));
+        let began = Instant::now();
+        let came = uses(load, own, peer);
+        let ended = Instant::now();
+        std::thread::sleep(ms(4500));
+        guests.floods.store(false, Ordering::Relaxed);
+        // The card has time to say of the last.
+        std::thread::sleep(ms(1500));
+        let alone = guests.rate(began.checked_sub(ms(2000)).unwrap(), ms(2000));
+        let of = |from: Instant, lasts| guests.rate(from, lasts) / alone;
+        let steps = (0..10).map(|n| (of(began + ms(100) * n, ms(100)) * 100.0).round());
+        println!(
+            "TRY {load:?}: {alone:.0} frames a second alone, then in each 100 ms, in % of it: {:?}",
+            steps.collect::<Vec<_>>()
+        );
+        let after = (0..45).map(|n| (of(ended + ms(100) * n, ms(100)) * 100.0).round());
+        println!("TRY after its end: {:?}", after.collect::<Vec<_>>());
+        // Half of the air is five ninths of nine tenths of it.
+        let during = of(began + ms(300), ended.duration_since(began) - ms(300));
+        said.is(
+            (0.48..0.62).contains(&during),
+            &format!("{load:?}: the guest has five ninths of before from 300 ms on: {during:.2}"),
+        );
+        let most = (3..48).map(|n| of(began + ms(100) * n, ms(500)));
+        let most = most.fold(0.0, f64::max);
+        said.is(
+            most < 0.68,
+            &format!("{load:?}: and no more in any half second: {most:.2}"),
+        );
+        let (still, again) = (of(ended, ms(1800)), of(ended + ms(3000), ms(1000)));
+        said.is(
+            still < 0.64 && again > 0.9,
+            &format!("{load:?}: for 2 s more, and then as before: {still:.2}, {again:.2}"),
+        );
+        as_before(
+            load,
+            plain,
+            came,
+            "beside a guest that sends all it can",
+            said,
+        );
+        // The same again, with the guest's start in the middle.
+        if load == Load::Call {
+            let came = std::thread::scope(|s| {
+                let host = s.spawn(|| uses(load, own, peer));
+                std::thread::sleep(ms(1500));
+                guests.floods.store(true, Ordering::Relaxed);
+                host.join().unwrap()
+            });
+            guests.floods.store(false, Ordering::Relaxed);
+            as_before(load, plain, came, "as a guest begins to send", said);
+        }
+    }
+
+    fn as_before(load: Load, plain: Came, came: Came, when: &str, said: &mut Said) {
+        let good = came.mbits >= plain.mbits * 0.95
+            && came.lost <= plain.lost
+            && came.delay <= plain.delay + Duration::from_millis(10);
+        said.is(good, &format!("{load:?} {when}: {came:?}"));
+    }
+
+    pub fn run(sockets: [&str; 2], own: IpAddr, peer: IpAddr) -> u32 {
+        let mut said = Said { red: 0 };
+        let loads = [Load::Download, Load::Upload, Load::Call];
+        for load in loads {
+            println!("TRY {load:?} with no guest: {:?}", uses(load, own, peer));
+        }
+        let [mut one, mut two] = sockets.map(Guest::at);
+        let joined = [one.join(ONE), two.join(TWO)];
+        let both = joined.iter().all(|j| matches!(j, Some(Report::Joined(_))));
+        said.is(both, &format!("both have a radio: {joined:?}"));
+        if !both {
+            return said.red;
+        }
+        let guests = Guests {
+            floods: AtomicBool::new(false),
+            ends: AtomicBool::new(false),
+            heard: Mutex::default(),
+            got: Mutex::default(),
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| guests.sends(one));
+            s.spawn(|| guests.gets(two));
+            let plain = loads.map(|load| uses(load, own, peer));
+            for (load, came) in loads.into_iter().zip(plain) {
+                println!("TRY {load:?} beside a guest that sends nothing: {came:?}");
+            }
+            said.is(
+                plain[..2].iter().all(|p| p.mbits > 45.0) && plain[2].lost == 0,
+                "the connection carries each",
+            );
+            for (load, plain) in loads.into_iter().zip(plain) {
+                beside(&guests, load, plain, own, peer, &mut said);
+            }
+            guests.ends.store(true, Ordering::Relaxed);
+        });
+        let heard = guests.heard.lock().unwrap().len();
+        let (got, lost) = *guests.got.lock().unwrap();
+        said.is(
+            got * 100 >= heard * 99 && lost * 100 <= heard,
+            &format!("the guest's frames: {heard} heard, {lost} not, and the other got {got}"),
+        );
+        said.red
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use std::collections::{BTreeMap, BTreeSet};
@@ -383,7 +706,7 @@ mod unix {
         }
 
         /// The next report within `wait`, None where none comes, and `Err` once the service is gone.
-        fn hear(&mut self, wait: Duration) -> Result<Option<Report>, ()> {
+        pub fn hear(&mut self, wait: Duration) -> Result<Option<Report>, ()> {
             let end = Instant::now() + wait;
             loop {
                 if let Some(m) = self.inbox.message().expect("a message") {
@@ -1126,6 +1449,12 @@ mod unix {
                 args[3].parse().expect("a card"),
                 args.get(4).map(|c| c.parse().expect("a channel")),
             ),
+            #[cfg(target_os = "linux")]
+            Some("beside") if args.len() == 5 => crate::beside::run(
+                [&args[1], &args[2]],
+                args[3].parse().expect("an address"),
+                args[4].parse().expect("an address"),
+            ),
             Some("hold") => {
                 let mut guest = Guest::at(&args[1]);
                 let mut ask = || match args.get(2).map(String::as_str) {
@@ -1172,7 +1501,8 @@ mod unix {
                      ask SOCKET | node SOCKET one|two SECONDS | \
                      flood SOCKET SOCKET | as SOCKET ADDRESS | \
                      reach SOCKET CARD OTHER-CARD HOST-ADDRESS | \
-                     moves SOCKET CARD OTHER-CARD [CHANNEL]"
+                     moves SOCKET CARD OTHER-CARD [CHANNEL] | \
+                     beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS"
                 );
                 2
             }
