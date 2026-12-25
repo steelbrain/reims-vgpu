@@ -85,10 +85,12 @@ fn packets_reach_the_node_they_are_for_in_order_and_a_group_s_reach_all() {
     };
     let now = room.now;
     for n in 0..100 {
-        room.stations[0].end.packet(node(3), &packet(n), now);
+        let took = room.stations[0].end.packet(node(3), &packet(n), now);
+        assert_eq!(took, Ok(()));
     }
     let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
-    room.stations[0].end.packet(group, &packet(200), now);
+    let took = room.stations[0].end.packet(group, &packet(200), now);
+    assert_eq!(took, Ok(()));
     room.run(2 * ROUND);
     let sent: Vec<_> = (0..100).map(|n| (node(1), packet(n))).collect();
     assert_eq!(room.got[2][..100], sent);

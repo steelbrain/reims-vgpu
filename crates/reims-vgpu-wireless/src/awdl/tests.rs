@@ -106,6 +106,44 @@ impl Guest {
         }
         panic!("no Ethernet frame came");
     }
+
+    /// Sends `frame` as the device does, which keeps one that finds no room until the next wake.
+    /// Whether it had to.
+    fn sends(&self, frame: &[u8]) -> bool {
+        let end = now() + PATIENCE;
+        let mut kept = false;
+        loop {
+            let before = self.woken.load(Ordering::Relaxed);
+            if self.awdl.send(frame) {
+                return kept;
+            }
+            kept = true;
+            while self.woken.load(Ordering::Relaxed) == before {
+                assert!(now() < end, "no wake came");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// Sends packets to a node that isn't there until there is no more room, and says how many.
+    fn fill(&self) -> usize {
+        let taken = (0..2 * MOST_WAITING).take_while(|n| self.awdl.send(&packet(TWO, *n)));
+        taken.count()
+    }
+
+    fn count(&self, what: &str) -> u64 {
+        let all = self.awdl.shared.state.lock().left_out();
+        all.iter().find(|(name, _)| *name == what).unwrap().1
+    }
+}
+
+/// The Ethernet frame of [`ONE`]'s IPv6 packet numbered `n`.
+fn packet(to: [u8; 6], n: usize) -> Vec<u8> {
+    let mut f = [to, ONE].concat();
+    f.extend(IPV6.to_be_bytes());
+    f.extend([0x60; 60]);
+    f[20..24].copy_from_slice(&(n as u32).to_be_bytes());
+    f
 }
 
 fn word(record: &[u8], at: usize) -> u32 {
@@ -249,8 +287,8 @@ fn meet(mut one: Guest, mut two: Guest) {
         f.extend([first; 60]);
         f
     };
-    one.awdl.send(&ethernet(0x0800, 0x45));
-    one.awdl.send(&ethernet(IPV6, 0x60));
+    assert!(one.awdl.send(&ethernet(0x0800, 0x45)));
+    assert!(one.awdl.send(&ethernet(IPV6, 0x60)));
     assert_eq!(two.frame(), ethernet(IPV6, 0x60));
     assert!(two.woken.load(Ordering::Relaxed) > 0);
 
@@ -424,6 +462,72 @@ fn the_host_is_woken_for_events_while_frames_wait_and_for_what_the_link_held_bac
     woken(&guest, before);
 }
 
+/// macOS's TCP sends a file in runs far longer than the queue: each packet past it is held back, as
+/// a loss would slow the file down.
+#[test]
+fn a_file_longer_than_the_queue_loses_no_packet() {
+    let hub = Hub::new(6, 0);
+    let (mut one, mut two) = (Guest::on(&hub, 1), Guest::on(&hub, 2));
+    one.turn_on(ONE);
+    two.turn_on(TWO);
+    two.awdl.request(&template(1, &elements(b"\x03\x03two")));
+    let of_two = |e: &[u8]| six(e, offset_of!(RwlAwdlFrame, from)) == TWO;
+    one.event(RWL_AWDL_EVENT_FRAME, of_two);
+    one.awdl.request(&template(1, &elements(b"\x03\x03one")));
+    let of_one = |e: &[u8]| six(e, offset_of!(RwlAwdlFrame, from)) == ONE;
+    two.event(RWL_AWDL_EVENT_FRAME, of_one);
+
+    let (mut kept, mut got) = (0, Vec::new());
+    let all: Vec<_> = (0..4 * MOST_WAITING).map(|n| packet(TWO, n)).collect();
+    for frame in &all {
+        kept += usize::from(one.sends(frame));
+        got.extend(std::iter::from_fn(|| two.awdl.receive(FRAME_MAX)));
+    }
+    while got.len() < all.len() {
+        got.push(two.frame());
+    }
+    assert!(got == all, "each packet, in order");
+    assert!(kept > 0, "the queue was never full");
+}
+
+#[test]
+fn packets_for_a_node_that_left_hold_up_the_others_for_a_while_alone() {
+    let hub = Hub::new(6, 0);
+    let mut guest = Guest::on(&hub, 1);
+    guest.turn_on(ONE);
+    assert_eq!(guest.fill(), MOST_WAITING);
+    let all = [0x33, 0x33, 0, 0, 0, 0xfb];
+    assert!(guest.sends(&packet(all, 0)));
+    let late = guest.count("the guest's packets whose node didn't come");
+    assert_eq!(late, MOST_WAITING as u64);
+}
+
+#[test]
+fn a_service_that_ends_takes_the_packets_that_had_no_room() {
+    let hub = Hub::new(6, 0);
+    let mut guest = Guest::on(&hub, 1);
+    guest.turn_on(ONE);
+    guest.fill();
+    let state = guest.awdl.shared.state.lock();
+    (state.write.as_ref().unwrap().close)();
+    drop(state);
+    assert!(guest.sends(&packet(TWO, 0)));
+    assert_eq!(guest.count("the guest's frames while AWDL was off"), 1);
+    assert_eq!(guest.state(), (RWL_AWDL_BUSY, [0; 6]));
+}
+
+#[test]
+fn a_reset_forgets_that_a_packet_had_no_room() {
+    let hub = Hub::new(6, 0);
+    let mut guest = Guest::on(&hub, 1);
+    guest.turn_on(ONE);
+    guest.fill();
+    assert!(guest.awdl.shared.state.lock().turned_back);
+    guest.awdl.reset();
+    assert!(!guest.awdl.shared.state.lock().turned_back);
+    assert!(guest.awdl.send(&packet(TWO, 0)));
+}
+
 #[test]
 fn a_guest_that_asks_and_never_listens_fills_no_memory() {
     let guest = Guest::new(|| Err(io::ErrorKind::NotFound.into()));
@@ -491,12 +595,12 @@ fn a_frame_left_out_is_counted_until_the_device_is_reset() {
     let hub = Hub::new(6, 0);
     let mut guest = Guest::on(&hub, 1);
     let arp = [&TWO[..], &ONE[..], &[8, 6], &[0; 28]].concat();
-    guest.awdl.send(&arp);
+    assert!(guest.awdl.send(&arp));
     let off = "the guest's frames while AWDL was off";
     assert_eq!(counted(&guest), [(off, 1, 0)]);
     guest.turn_on(ONE);
-    guest.awdl.send(&arp);
-    guest.awdl.send(&arp);
+    assert!(guest.awdl.send(&arp));
+    assert!(guest.awdl.send(&arp));
     let other = "the guest's frames that aren't plain IPv6";
     assert_eq!(counted(&guest), [(off, 0, 1), (other, 2, 0)]);
     guest.turn_on(TWO);

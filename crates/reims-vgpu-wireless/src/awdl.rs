@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use reims_vgpu_awdl::Address;
-use reims_vgpu_awdl::end::{Counts, End, Event};
+use reims_vgpu_awdl::end::{Counts, End, Event, MOST_WAITING};
 use reims_vgpu_awdl::frame::{IPV6, LONGEST_PACKET, Refused};
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
 
@@ -49,7 +49,7 @@ const IDLE: Duration = Duration::from_secs(1);
 /// An Ethernet frame's bytes before its packet.
 const ETHERNET: usize = 14;
 /// How many kinds of things [`State::left_out`] counts.
-const LEFT_OUT: usize = 14;
+const LEFT_OUT: usize = 13;
 /// The longest Ethernet frame [`Awdl::receive`] gives.
 pub const FRAME_MAX: usize = ETHERNET + LONGEST_PACKET;
 
@@ -216,6 +216,8 @@ struct State {
     frames: VecDeque<Vec<u8>>,
     /// The end may hold more than found room in these two.
     held: bool,
+    /// The host has a frame of the guest's that found no room.
+    turned_back: bool,
     /// The guest's frames that came while AWDL was off.
     early: u64,
     /// What was left out since AWDL came on, as the log last looked, in [`State::left_out`]'s order.
@@ -268,7 +270,8 @@ impl Awdl {
     /// AWDL the guest has not turned on yet, which is told of `plan` for good, the one
     /// [`plan_at`] gives. `connect` makes a stream to the service with the
     /// radio each time the guest turns it on, on a thread of its own. `wake` is called, on any thread and under no lock of
-    /// this device's, as an event comes where none waits to be taken, or a frame where none does.
+    /// this device's, as an event comes where none waits to be taken, or a frame where none does,
+    /// and as there is room again after [`Self::send`] had none.
     ///
     /// # Errors
     /// The host's, where it starts no thread.
@@ -287,6 +290,7 @@ impl Awdl {
                 events: VecDeque::new(),
                 frames: VecDeque::new(),
                 held: false,
+                turned_back: false,
                 early: 0,
                 said: [0; LEFT_OUT],
                 before: [0; LEFT_OUT],
@@ -322,9 +326,14 @@ impl Awdl {
     }
 
     /// Sends one of the guest's Ethernet frames. The link carries IPv6 from the guest's own
-    /// address, and nothing else: any other frame is dropped and counted, by its cause.
-    pub fn send(&self, frame: &[u8]) {
-        self.shared.with(|state, _| state.send(frame));
+    /// address, and nothing else: any other frame is dropped and counted, by its cause. False where
+    /// there is no room for this one, which stays the caller's: `wake` is called once there is, or
+    /// once AWDL is off.
+    #[must_use]
+    pub fn send(&self, frame: &[u8]) -> bool {
+        let mut taken = true;
+        self.shared.with(|state, _| taken = state.send(frame));
+        taken
     }
 
     /// The next event for the guest, a record of the wire, where one waits that is no longer than
@@ -345,6 +354,7 @@ impl Awdl {
             state.log_all();
             state.events.clear();
             state.frames.clear();
+            state.turned_back = false; // the guest's rings are gone, and what waited there
         });
     }
 }
@@ -362,8 +372,8 @@ impl Drop for Awdl {
 }
 
 impl Shared {
-    /// Runs `body` on the state, sends what is due, and wakes the host where it left the first
-    /// event or the first frame that waits.
+    /// Runs `body` on the state, sends what is due, and wakes the host where that left the first
+    /// event or the first frame that waits, or room for a frame that had none.
     fn with(self: &Arc<Self>, body: impl FnOnce(&mut State, &Arc<Shared>)) {
         let wake = {
             let mut state = self.state.lock();
@@ -481,10 +491,22 @@ impl State {
         [self.events.is_empty(), self.frames.is_empty()]
     }
 
-    /// Whether events or frames wait of a kind that `none` did of. The host takes one kind after
-    /// the other, so each is told of by itself.
-    fn came(&self, none: [bool; 2]) -> bool {
-        self.none().iter().zip(none).any(|(now, was)| was && !now)
+    /// Whether the host is to be woken: events or frames wait of a kind that `none` did of, or
+    /// there is room for the frame it has. The host takes one kind after the other, so each is told
+    /// of by itself.
+    fn came(&mut self, none: [bool; 2]) -> bool {
+        let room = self.turned_back && self.has_room();
+        self.turned_back &= !room;
+        room || self.none().iter().zip(none).any(|(now, was)| was && !now)
+    }
+
+    /// Whether it is worth the host's while to go on with the guest's frames: half the queue is
+    /// free, so that it isn't woken for each one, or AWDL is off and takes them all.
+    fn has_room(&self) -> bool {
+        match &self.power {
+            Power::On { end, .. } => end.held() <= MOST_WAITING / 2,
+            Power::Off | Power::Asked { .. } => true,
+        }
     }
 
     /// One of the device's own answers.
@@ -682,12 +704,14 @@ impl State {
         }
     }
 
-    fn send(&mut self, frame: &[u8]) {
+    /// Whether the frame was taken.
+    fn send(&mut self, frame: &[u8]) -> bool {
         if let Power::On { end, start } = &mut self.power {
-            end.ethernet(frame, micros(*start, now()));
-        } else {
-            self.early = self.early.saturating_add(1);
+            self.turned_back = end.ethernet(frame, micros(*start, now())).is_err();
+            return !self.turned_back;
         }
+        self.early = self.early.saturating_add(1);
+        true
     }
 
     /// Sends what is due, takes what is ready for the guest, and says when to do so again.
@@ -797,7 +821,6 @@ impl State {
             ),
             ("the guest's frames from another address", c.guest_source),
             ("the guest's packets of a wrong length", c.guest_length),
-            ("the guest's packets past the queue", c.full),
             ("the guest's packets whose node didn't come", c.late),
             ("frames the radio lost", c.lost),
             ("times that jumped", c.time),

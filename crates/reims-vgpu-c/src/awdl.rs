@@ -16,8 +16,9 @@ use crate::{ffi, handle, null_handle, sized};
 /// on. Hosts with Unix sockets that this library uses, Linux and macOS, alone have it.
 pub const RVG_AWDL_RADIO_SERVICE: u32 = 1;
 
-/// `wake(ctx)`: events for the guest wait where none did, or frames where none did; the host
-/// calls rvg_awdl_next_event and rvg_awdl_receive until each gives none, once the VM runs. On any
+/// `wake(ctx)`: events for the guest wait where none did, or frames where none did, or there is room
+/// again for the frame rvg_awdl_send last had none for; the host calls rvg_awdl_next_event and
+/// rvg_awdl_receive until each gives none, and rvg_awdl_send again, once the VM runs. On any
 /// thread, one call at a time: a thread of the library's, or the host's own inside
 /// rvg_awdl_request or rvg_awdl_send. It calls no rvg_awdl_* function, and waits for no lock the
 /// host holds while it calls one: rvg_awdl_release waits for a call under way. QEMU's schedules a
@@ -33,7 +34,8 @@ pub struct RvgAwdlCallbacks {
     /// The host's own pointer, which wake gets as its `ctx`: no call of it comes once AWDL's
     /// release has returned.
     pub ctx: *mut c_void,
-    /// Tells the host that events or frames wait (RvgAwdlWakeFn); required.
+    /// Tells the host that events or frames wait, or that there is room again (RvgAwdlWakeFn);
+    /// required.
     pub wake: RvgAwdlWakeFn,
 }
 
@@ -273,17 +275,22 @@ pub unsafe extern "C" fn rvg_awdl_next_event(
 
 /// Sends one Ethernet frame of the guest's, `len` bytes at `frame` with no check sequence, under
 /// rvg_awdl_request's rules for the bytes. The link carries IPv6 from the guest's own address: any
-/// other frame is dropped, as is every one while AWDL is off. On any thread. Calls back: wake.
+/// other frame is dropped, as is every one while AWDL is off. False where the library has no room
+/// for this one: the host keeps it and those behind it, in the guest's own ring, and sends it again
+/// after the next wake, which comes once there is room, or once AWDL is off. That holds back what
+/// the guest sends, where a loss would slow its TCP down. On any thread. Calls back: wake.
 ///
 /// # Safety
 /// `awdl` is a live AWDL handle; `frame` has `len` readable bytes, or `len` is 0.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvg_awdl_send(awdl: *mut RvgAwdl, frame: *const u8, len: usize) {
+pub unsafe extern "C" fn rvg_awdl_send(awdl: *mut RvgAwdl, frame: *const u8, len: usize) -> bool {
     ffi::export(|| {
         // SAFETY: the caller's contract.
         let a = unsafe { live(awdl, "rvg_awdl_send") };
+        let mut taken = true;
         // SAFETY: the caller's contract.
-        unsafe { give(frame, len, |frame| a.send(frame)) };
+        unsafe { give(frame, len, |frame| taken = a.send(frame)) };
+        taken
     })
 }
 
@@ -372,7 +379,7 @@ mod tests {
             assert_eq!(rvg_awdl_next_event(a, buf.as_mut_ptr(), 27), 0);
             assert_eq!(rvg_awdl_next_event(a, buf.as_mut_ptr(), buf.len()), 28);
             assert_eq!(buf[..4], RWL_AWDL_EVENT_STATE.to_le_bytes());
-            rvg_awdl_send(a, buf.as_ptr(), 60);
+            assert!(rvg_awdl_send(a, buf.as_ptr(), 60), "AWDL is off");
             assert_eq!(rvg_awdl_receive(a, buf.as_mut_ptr(), buf.len()), 0);
             rvg_awdl_reset(a);
             rvg_awdl_release(a);

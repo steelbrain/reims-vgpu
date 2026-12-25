@@ -435,7 +435,6 @@ the guest's frames too short for a header
 the guest's frames that aren't plain IPv6
 the guest's frames from another address
 the guest's packets of a wrong length
-the guest's packets past the queue
 the guest's packets whose node didn't come
 frames the radio lost
 times that jumped

@@ -221,8 +221,9 @@ typedef struct RvgStation RvgStation;
 // A function's result: RVG_OK or one of RVG_ERR_*.
 typedef uint32_t RvgStatus;
 
-// `wake(ctx)`: events for the guest wait where none did, or frames where none did; the host
-// calls rvg_awdl_next_event and rvg_awdl_receive until each gives none, once the VM runs. On any
+// `wake(ctx)`: events for the guest wait where none did, or frames where none did, or there is room
+// again for the frame rvg_awdl_send last had none for; the host calls rvg_awdl_next_event and
+// rvg_awdl_receive until each gives none, and rvg_awdl_send again, once the VM runs. On any
 // thread, one call at a time: a thread of the library's, or the host's own inside
 // rvg_awdl_request or rvg_awdl_send. It calls no rvg_awdl_* function, and waits for no lock the
 // host holds while it calls one: rvg_awdl_release waits for a call under way. QEMU's schedules a
@@ -236,7 +237,8 @@ typedef struct {
   // The host's own pointer, which wake gets as its `ctx`: no call of it comes once AWDL's
   // release has returned.
   void *ctx;
-  // Tells the host that events or frames wait (RvgAwdlWakeFn); required.
+  // Tells the host that events or frames wait, or that there is room again (RvgAwdlWakeFn);
+  // required.
   RvgAwdlWakeFn wake;
 } RvgAwdlCallbacks;
 
@@ -984,11 +986,14 @@ size_t rvg_awdl_next_event(RvgAwdl *awdl, uint8_t *buf, size_t cap);
 
 // Sends one Ethernet frame of the guest's, `len` bytes at `frame` with no check sequence, under
 // rvg_awdl_request's rules for the bytes. The link carries IPv6 from the guest's own address: any
-// other frame is dropped, as is every one while AWDL is off. On any thread. Calls back: wake.
+// other frame is dropped, as is every one while AWDL is off. False where the library has no room
+// for this one: the host keeps it and those behind it, in the guest's own ring, and sends it again
+// after the next wake, which comes once there is room, or once AWDL is off. That holds back what
+// the guest sends, where a loss would slow its TCP down. On any thread. Calls back: wake.
 //
 // # Safety
 // `awdl` is a live AWDL handle; `frame` has `len` readable bytes, or `len` is 0.
-void rvg_awdl_send(RvgAwdl *awdl, const uint8_t *frame, size_t len);
+bool rvg_awdl_send(RvgAwdl *awdl, const uint8_t *frame, size_t len);
 
 // Moves the next Ethernet frame for the guest into `buf` and answers its length, with no check
 // sequence; 0 where none waits, or where the next is longer than `cap`, which then stays. A `cap`

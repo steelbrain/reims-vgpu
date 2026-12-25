@@ -1278,8 +1278,10 @@ mod unix {
                 next = now() + 10_000;
                 given += 1;
                 let at = now();
-                both[0].1.end.packet(TWO, &[0x60; LONGEST_PACKET], at);
-                both[1].1.end.packet(ONE, &[0x60; LONGEST_PACKET], at);
+                for (of, to) in [(0, TWO), (1, ONE)] {
+                    let took = both[of].1.end.packet(to, &[0x60; LONGEST_PACKET], at);
+                    assert!(took.is_ok(), "the queue has room for them all");
+                }
             }
             // Reads until something comes, as a guest's process does.
             let wait = Duration::from_micros(500);
@@ -1442,18 +1444,20 @@ mod unix {
             let waiting = u64::from(given) - handed.min(given.into());
             let waiting = waiting.saturating_sub(node.end.counts().late);
             if began.is_some() && given < BULK && waiting < 64 {
-                node.end
+                let took = node
+                    .end
                     .packet(other, &numbered(TO_ONE, given, LONG), now());
-                given += 1;
+                given += u32::from(took.is_ok());
             }
             if given == BULK && waiting == 0 && way.is_empty() {
                 done.get_or_insert(now());
             }
             if now() >= next {
                 next = now() + 500_000;
-                node.end
+                let took = node
+                    .end
                     .packet(group, &numbered(TO_ALL, to_group, 300), now());
-                to_group += 1;
+                to_group += u32::from(took.is_ok());
             }
         }
         #[allow(clippy::cast_precision_loss, reason = "for a line of text")]

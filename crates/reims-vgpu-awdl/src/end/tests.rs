@@ -56,7 +56,7 @@ fn a_packet_waits_until_its_node_is_here() {
         None,
     );
     let mut now = 30_000;
-    end.packet(PEER, &[0x60; 1400], now);
+    end.packet(PEER, &[0x60; 1400], now).unwrap();
     let sent = sends(&mut end, &mut now, ROUND);
     assert_eq!(sent.len(), 1);
     let start = 20_000 + 8 * SLOT;
@@ -73,7 +73,7 @@ fn a_burst_stops_before_the_node_leaves_and_goes_on_a_round_later() {
     let mut end = End::new(ME, ALL, 0);
     end.heard(&peer_says(Slots(1 << 8), 0, 0), 0, true, None);
     for _ in 0..80 {
-        end.packet(PEER, &[0x60; 1400], 0);
+        end.packet(PEER, &[0x60; 1400], 0).unwrap();
     }
     // A radio that takes as long as a frame lasts.
     let mut busy = 0;
@@ -106,7 +106,7 @@ fn slots_in_a_row_are_one_stay() {
             end.heard(&peer_says(slots, 0, now), now, true, None);
         }
         if end.waiting.len() < 4 {
-            end.packet(PEER, &[0x60; 1400], now);
+            end.packet(PEER, &[0x60; 1400], now).unwrap();
         }
         if now >= busy
             && let Some(s) = end.next_frame(now)
@@ -129,7 +129,7 @@ fn the_radio_is_given_no_more_than_it_may_hold() {
     let mut end = End::new(ME, ALL, 0);
     end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
     for _ in 0..2 * MOST_WITH_RADIO {
-        end.packet(PEER, &[0x60; 100], 0);
+        end.packet(PEER, &[0x60; 100], 0).unwrap();
     }
     let now = GUARD;
     let given: Vec<_> = std::iter::from_fn(|| end.next_frame(now)).collect();
@@ -145,22 +145,37 @@ fn the_radio_is_given_no_more_than_it_may_hold() {
 #[test]
 fn a_packet_for_a_node_that_does_not_come_is_let_go_of() {
     let mut end = End::new(ME, ALL, 0);
-    end.packet(PEER, &[0x60; 100], 0);
+    end.packet(PEER, &[0x60; 100], 0).unwrap();
     let mut now = 0;
     assert_eq!(sends(&mut end, &mut now, DATA_WAITS + 200), []);
     assert_eq!(end.counts().late, 1);
     assert!(end.waiting.is_empty());
 }
 
+/// What finds no room stays the caller's, the guest's own frames still find some, and a node that
+/// left holds the queue for [`DATA_WAITS`] alone.
 #[test]
-fn a_full_queue_takes_no_more() {
+fn a_full_queue_takes_no_packet_until_there_is_room() {
     let mut end = End::new(ME, ALL, 0);
-    for _ in 0..MOST_WAITING + 5 {
-        end.packet(PEER, &[0x60; 100], 0);
+    for _ in 0..MOST_WAITING {
+        end.packet(PEER, &[0x60; 100], 0).unwrap();
     }
-    assert_eq!((end.waiting.len(), end.counts().full), (MOST_WAITING, 5));
-    let when = When::Now;
-    assert_eq!(end.action(1, PEER, FULL, &[], when, 0, 0), Ok(Err(Full)));
+    assert_eq!(end.packet(PEER, &[0x60; 100], 0), Err(Full));
+    let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
+    assert_eq!(end.packet(group, &[0x60; 100], 0), Err(Full));
+    // One that would not go out anyway needs no room.
+    assert_eq!(end.packet(PEER, &[], 0), Ok(()));
+    let mut ask = |id| end.action(id, PEER, FULL, &[], When::WithPeer, 0, 0);
+    for id in 0..FOR_ACTIONS {
+        assert_eq!(ask(id as u32), Ok(Ok(())));
+    }
+    assert_eq!(ask(0), Ok(Err(Full)));
+    assert_eq!(end.held(), MOST_WAITING + FOR_ACTIONS);
+
+    assert_eq!(end.next_frame(DATA_WAITS), None);
+    assert_eq!(end.counts().late, MOST_WAITING as u64);
+    assert_eq!(events(&mut end, DATA_WAITS).len(), FOR_ACTIONS);
+    assert_eq!(end.packet(group, &[0x60; 100], DATA_WAITS), Ok(()));
 }
 
 #[test]
@@ -336,7 +351,7 @@ fn a_caller_that_sleeps_until_told_sends_as_much_as_one_that_asks_all_the_time()
         let (mut now, mut turns, mut said) = (0, 0, 0);
         let mut sent = Vec::new();
         for _ in 0..30 {
-            end.packet(PEER, &[0x60; 1400], 0);
+            end.packet(PEER, &[0x60; 1400], 0).unwrap();
         }
         while now < 2 * ROUND {
             if now >= said {
@@ -440,7 +455,7 @@ fn a_guest_s_frame_that_can_t_go_is_counted_by_its_cause() {
         frame(ME, frame::IPV6, &[]),
         frame(ME, frame::IPV6, &[0x60; frame::LONGEST_PACKET + 1]),
     ] {
-        end.ethernet(&bad, 0);
+        end.ethernet(&bad, 0).unwrap();
     }
     let counts = Counts {
         guest_short: 1,
@@ -452,7 +467,8 @@ fn a_guest_s_frame_that_can_t_go_is_counted_by_its_cause() {
     assert_eq!(end.counts(), counts);
     assert!(sends(&mut end, &mut 0, ROUND).is_empty());
 
-    end.ethernet(&frame(ME, frame::IPV6, &packet), ROUND);
+    end.ethernet(&frame(ME, frame::IPV6, &packet), ROUND)
+        .unwrap();
     assert_eq!(sends(&mut end, &mut { ROUND }, 2 * ROUND).len(), 1);
     assert_eq!(end.counts(), counts, "one that goes counts for nothing");
 }
@@ -488,7 +504,7 @@ fn a_radio_that_moves_sends_where_its_node_is_and_says_so() {
         slots: Slots::ALL,
     };
     end.serve(there);
-    end.packet(PEER, &[0x60; 1400], now);
+    end.packet(PEER, &[0x60; 1400], now).unwrap();
     let sent = sends(&mut end, &mut now, SLOT);
     let data = sent.iter().find(|(_, s)| s.one.is_some());
     assert!(data.unwrap().0 < 2 * GUARD, "it goes in slot 0, not in 8");

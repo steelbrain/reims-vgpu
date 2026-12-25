@@ -18,9 +18,12 @@ use crate::template::{Served, Template};
 /// How long a frame keeps clear of the start and end of a node's stay, slots in a row on one
 /// channel, as nodes are still changing channel then (owly's specification, AWDL-16).
 pub const GUARD: u64 = 3 * TU;
-/// The most frames that wait for their time: a busy TCP connection's window of some 256 KiB, in
-/// frames of 1,428 bytes, with room for the guest's own frames.
+/// The most frames that wait for their time, past which no packet is taken ([`End::packet`]): what
+/// a radio sends in some four slots, so that it has the next ones while the guest hears of the room.
 pub const MOST_WAITING: usize = 256;
+/// The action frames that find room past [`MOST_WAITING`], as a guest that sends a file keeps the
+/// queue full of packets.
+pub const FOR_ACTIONS: usize = 64;
 /// The most frames with the radio at once. A radio may take milliseconds to say how one went, so it
 /// has the next ones by then. What it holds can't be called back: at 12 Mbit/s they are out within a
 /// third of a slot, and near a slot's end it gets no more than still fit.
@@ -137,8 +140,6 @@ pub struct Counts {
     pub strangers: u64,
     /// Events the guest didn't take in time.
     pub events: u64,
-    /// The guest's data that found the queue full.
-    pub full: u64,
     /// The guest's data whose node didn't come in its time.
     pub late: u64,
     /// The guest's frames too short for Ethernet's header.
@@ -352,10 +353,11 @@ impl End {
         Ok(())
     }
 
-    /// Whether another frame of the guest's can wait.
-    fn room(&self) -> bool {
+    /// How many frames of the guest's wait, are with the radio, or have an outcome to be told.
+    #[must_use]
+    pub fn held(&self) -> usize {
         let held = self.waiting.len().saturating_add(self.outcomes.len());
-        held.saturating_add(self.with_radio.len()) < MOST_WAITING
+        held.saturating_add(self.with_radio.len())
     }
 
     /// Sends one action frame of `kind` with `elements` to `to`, within `within` microseconds, or
@@ -375,7 +377,7 @@ impl End {
         now: u64,
     ) -> Result<Result<(), Full>, Refused> {
         let template = Template::new(kind, elements, self.served)?;
-        if !self.room() {
+        if self.held() >= MOST_WAITING + FOR_ACTIONS {
             return Ok(Err(Full));
         }
         let within = match u64::from(within) {
@@ -412,10 +414,13 @@ impl End {
 
     /// Sends the packet of one of the guest's Ethernet frames, as [`Self::packet`] does. The link
     /// carries IPv6 from the guest's own address: any other frame is counted, by its cause, and gone.
-    pub fn ethernet(&mut self, frame: &[u8], now: u64) {
+    ///
+    /// # Errors
+    /// [`Self::packet`]'s.
+    pub fn ethernet(&mut self, frame: &[u8], now: u64) -> Result<(), Full> {
         let Some((head, packet)) = frame.split_first_chunk::<14>() else {
             self.counts.guest_short = self.counts.guest_short.saturating_add(1);
-            return;
+            return Ok(());
         };
         let [t0, t1, t2, t3, t4, t5, f0, f1, f2, f3, f4, f5, p0, p1] = *head;
         if u16::from_be_bytes([p0, p1]) != frame::IPV6 {
@@ -423,17 +428,24 @@ impl End {
         } else if Address([f0, f1, f2, f3, f4, f5]) != self.address {
             self.counts.guest_source = self.counts.guest_source.saturating_add(1);
         } else {
-            self.packet(Address([t0, t1, t2, t3, t4, t5]), packet, now);
+            return self.packet(Address([t0, t1, t2, t3, t4, t5]), packet, now);
         }
+        Ok(())
     }
 
-    /// Sends an IPv6 packet to `to`, once that node is here. One that finds the queue full, or
-    /// whose node doesn't come in [`DATA_WAITS`], is counted and gone, as on any network.
-    pub fn packet(&mut self, to: Address, packet: &[u8], now: u64) {
+    /// Sends an IPv6 packet to `to`, once that node is here. One whose node doesn't come in
+    /// [`DATA_WAITS`] is counted and gone, as on any network, so a node that left holds up the
+    /// others for no longer than that.
+    ///
+    /// # Errors
+    /// [`Full`] where [`MOST_WAITING`] frames are held: the packet is still the caller's, to be
+    /// sent once fewer are. One let go of here would be a loss to the guest's TCP, which would slow
+    /// down for it as it does for a crowded network.
+    pub fn packet(&mut self, to: Address, packet: &[u8], now: u64) -> Result<(), Full> {
         if packet.len() > frame::LONGEST_PACKET || packet.is_empty() {
             self.counts.guest_length = self.counts.guest_length.saturating_add(1);
-        } else if !self.room() {
-            self.counts.full = self.counts.full.saturating_add(1);
+        } else if self.held() >= MOST_WAITING {
+            return Err(Full);
         } else {
             self.waiting.push_back(Waiting {
                 to,
@@ -442,6 +454,7 @@ impl End {
                 until: now.saturating_add(DATA_WAITS),
             });
         }
+        Ok(())
     }
 
     /// Takes a frame the radio heard at `at`, on the caller's clock, which is the radio's own time

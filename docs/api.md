@@ -21,7 +21,8 @@ Its objects are three devices:
   `crates/reims-vgpu-awdl`) on a radio that a service on the host has: a Linux host's own Wi-Fi card
   (`crates/reims-vgpu-awdl-radio`), or for tests a made-up air, which guests share over its socket.
   QEMU's `reims-wlan` is its host too, and passes the guest's frames to it rather than to a network
-  backend;
+  backend. A frame it has no room for stays in the guest's ring until its next `wake`, so a full
+  link holds the guest's TCP back and loses nothing;
 - the Bluetooth controller model (`rvg_bluetooth_device_*`), the controller of a USB Bluetooth
   adapter that the guest's own Bluetooth stack drives, with the controller's answers given by the
   library (`crates/reims-vgpu-wireless`'s `bluetooth` module). Where the host gives
