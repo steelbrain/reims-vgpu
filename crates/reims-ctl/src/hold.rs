@@ -240,6 +240,15 @@ pub fn to_save(name: &str, dir: &Path) -> Result<Hold> {
 
 /// The hold of the VM in `dir`, or who has it.
 fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
+    take_locked(dir, doing, reims_restore::download::try_lock_let_go)
+}
+
+/// [`take`], whose lock's file `lock` locks, as [`reims_restore::download::try_lock_let_go`] does.
+fn take_locked(
+    dir: &Path,
+    doing: &str,
+    mut lock: impl FnMut(&File) -> std::io::Result<bool>,
+) -> std::result::Result<Hold, Refused> {
     let dir = crate::paths::real(dir);
     let thread = std::thread::current().id();
     {
@@ -283,7 +292,7 @@ fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
             .open(&path);
         let Ok(file) = file else { return Ok(hold) };
         // Err where the file system takes no lock.
-        match reims_restore::download::try_lock_let_go(&file) {
+        match lock(&file) {
             Ok(true) => {}
             // `hold` goes, holding nothing.
             Ok(false) => return Err(Refused::Held(holder(&hold.dir.join(BY)))),
@@ -518,22 +527,21 @@ pub(crate) mod tests {
         drop(held);
     }
 
-    /// A command that waits for the lock of a VM as it is deleted is refused, and makes nothing in
-    /// its place: its lock is of a file that is gone.
+    /// A command that has the file of a VM's lock open as the VM is deleted is refused, and makes
+    /// nothing in its place: its lock is of a file that is gone.
     #[cfg(unix)]
     #[test]
     fn a_vm_deleted_while_a_command_waits_for_it_is_gone() {
         let env = Env::new("hold-deleted");
         let vm = vm(&env);
-        let other = by_another(&vm, "deleting it");
-        let e = std::thread::scope(|s| {
-            let waits = s.spawn(|| of(&vm, "saving its settings").map(drop));
-            // Within the second a lock is waited for, once the other thread has the file open.
-            std::thread::sleep(Duration::from_millis(300));
+        let mut other = Some(by_another(&vm, "deleting it"));
+        // The delete ends once the command has the lock's file open, before it looks at the lock.
+        let refused = take_locked(&vm.dir, "saving its settings", |file| {
             std::fs::remove_dir_all(&vm.dir).unwrap();
-            drop(other);
-            waits.join().unwrap().unwrap_err()
+            drop(other.take());
+            reims_restore::download::try_lock_let_go(file)
         });
+        let e = refused.unwrap_err().error("t");
         assert_eq!(e.to_string(), "t was deleted meanwhile, with its files");
         assert!(!vm.dir.exists());
     }
