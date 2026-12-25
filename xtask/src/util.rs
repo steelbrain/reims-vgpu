@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 /// Every fallible step reports a message; `main` prints it and fails.
 pub type Res<T> = Result<T, String>;
 
-/// The repository root, which is also the workspace root: the parent of `xtask/`.
+/// The repository root, which is also the workspace root: the parent of `xtask/`. The command
+/// takes the tree it was built in, whoever runs it. A test takes the tree it runs on, which is
+/// another where the tests came in an archive (`cargo nextest archive`).
 pub fn repo_root() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let run = std::env::var_os("CARGO_MANIFEST_DIR").filter(|_| cfg!(test));
+    let manifest = run.map_or_else(|| env!("CARGO_MANIFEST_DIR").into(), PathBuf::from);
     manifest.parent().map(Path::to_path_buf).unwrap_or(manifest)
 }
 

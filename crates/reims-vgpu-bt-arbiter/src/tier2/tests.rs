@@ -10,7 +10,7 @@ use crate::virt::Virt;
 /// so the arbiter as shipped and the C library are built without it.
 #[test]
 fn testkit_stays_out_of_the_product() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
     let own = read(&dir.join("Cargo.toml"));
     let shipped = read(&dir.join("src/bin/reims-vgpu-bt-arbiter.rs"));
