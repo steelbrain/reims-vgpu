@@ -103,10 +103,10 @@ impl Socket {
         .map(drop)
     }
 
-    /// Takes the events that wait, and says whether there were any. Some may have been lost, which
-    /// the kernel tells as an error: that is one too.
-    pub fn events(&self) -> bool {
-        let mut buffer = [0_u8; 4096];
+    /// Gives each event that waits to `each`, by its body, and says whether there were any. Some may
+    /// have been lost, which the kernel tells as an error: that is one too.
+    pub fn take(&self, mut each: impl FnMut(&[u8])) -> bool {
+        let mut buffer = vec![0_u8; DATAGRAM];
         let mut any = false;
         loop {
             // SAFETY: the buffer is live and of the length given.
@@ -118,34 +118,15 @@ impl Socket {
                     libc::MSG_DONTWAIT,
                 )
             };
-            let lost = || io::Error::last_os_error().raw_os_error() == Some(libc::ENOBUFS);
-            if got <= 0 && !lost() {
+            // More may wait after an error.
+            if got <= 0 {
+                if io::Error::last_os_error().raw_os_error() == Some(libc::ENOBUFS) {
+                    any = true;
+                    continue;
+                }
                 return any;
             }
             any = true;
-        }
-    }
-
-    /// Gives each event that waits to `each`, by its body.
-    pub fn take(&self, mut each: impl FnMut(&[u8])) {
-        let mut buffer = vec![0_u8; DATAGRAM];
-        loop {
-            // SAFETY: the buffer is live and of the length given.
-            let got = unsafe {
-                libc::recv(
-                    self.fd(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                    libc::MSG_DONTWAIT,
-                )
-            };
-            // Some may have been lost, which is told as an error, and more may wait after it.
-            if got <= 0 {
-                if io::Error::last_os_error().raw_os_error() == Some(libc::ENOBUFS) {
-                    continue;
-                }
-                return;
-            }
             let bytes = buffer.get(..usize::try_from(got).unwrap_or(0));
             messages(bytes.unwrap_or_default()).for_each(|(_, _, body)| each(body));
         }

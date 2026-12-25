@@ -343,6 +343,12 @@ fn connected(card: &Card, interfaces: &[Interface], mhz: u32) -> bool {
         .any(|i| i.on.contains(&mhz))
 }
 
+/// Whether the computer uses `card` itself, by its other `interfaces`: it has a connection or a
+/// hotspot there, or is about to.
+pub fn used(card: &Card, interfaces: &[Interface]) -> bool {
+    (interfaces.iter()).any(|i| i.card == card.number && i.kind != LISTENER && !i.on.is_empty())
+}
+
 /// Whether `card` sends what a program gives the listener, beside the card's other `interfaces`, on
 /// the channel at `mhz`. The kernel drops each such frame without a word where the card may not
 /// begin to send (net/mac80211/tx.c, `ieee80211_monitor_start_xmit`). It asks that of every part of

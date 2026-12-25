@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Report};
 
-use crate::card::{Card, Interface, LeftOut, No, NoSessions, place, sessions, too_wide};
+use crate::card::{Card, Interface, LeftOut, No, NoSessions, place, sessions, too_wide, used};
+use crate::host::Seat;
 use crate::kernel::Wifi;
+use crate::shown;
 
 /// The longest the service is waited for: longer than its try of a card that hangs.
 const ANSWERS: Duration = Duration::from_secs(20);
@@ -72,52 +74,107 @@ impl Says {
 }
 
 /// What the drivers say of this computer's Wi-Fi cards, or of the one numbered `only`, each without
-/// the channels that `leave_out` takes from it.
+/// the channels that `about` takes from it. That says too whether the link may be on the card beside
+/// a connection of the computer's, and what the card's driver is called.
 ///
 /// # Errors
 /// The kernel's.
 pub fn driver_s(
     only: Option<u32>,
-    mut leave_out: impl FnMut(&mut Card, &mut Vec<Interface>),
+    mut about: impl FnMut(&mut Card, &mut Vec<Interface>) -> (bool, String),
 ) -> io::Result<Says> {
     let mut wifi = Wifi::new()?;
     let (mut cards, mut there) = (wifi.cards()?, wifi.interfaces()?);
-    for card in &mut cards {
-        leave_out(card, &mut there);
-    }
-    let of = |card: &Card| place(card, &there, Channels::ALL);
-    let cards = || (cards.iter()).filter(|c| only.is_none_or(|n| n == c.number));
-    let said: Vec<_> = cards().map(|c| (c.channels, of(c))).collect();
+    cards.retain(|c| only.is_none_or(|n| n == c.number));
+    let about: Vec<_> = cards.iter_mut().map(|c| about(c, &mut there)).collect();
+    let said: Vec<_> = (cards.iter().zip(about))
+        .map(|(card, (keeps, driver))| Said {
+            channels: card.channels,
+            place: place(card, &there, Channels::ALL),
+            keeps,
+            used: used(card, &there),
+            driver,
+        })
+        .collect();
     let (says, can) = told(&said);
-    let wide = cards().find_map(|c| too_wide(c, &there)).filter(|_| can);
+    let wide = cards
+        .iter()
+        .find_map(|c| too_wide(c, &there))
+        .filter(|_| can);
     let says = match wide {
         Some(channel) => format!("{says} {}", LeftOut::Wide.says(channel)),
         None => says,
     };
     // As the service gives a guest the first card with a place.
-    let its = cards().find(|c| of(c).is_ok());
-    let airplay = its.map(|card| sessions(card, &there));
+    let its = cards.iter().zip(&said).find(|(_, s)| s.has_a_place());
+    let airplay = its.map(|(card, _)| sessions(card, &there));
     Ok(Says { says, can, airplay })
 }
 
-/// How many channels a card has, and its place for the link or why it has none.
-type Said = (u32, Result<(u8, u32), No>);
+/// [`driver_s`]'s `about` where nothing is known of the cards but their drivers.
+pub fn by_its_driver(card: &mut Card, _: &mut Vec<Interface>) -> (bool, String) {
+    let driver = Seat::of(card.number).map_or_else(String::new, |seat| seat.driver);
+    (shown::keeps_a_connection(&driver), driver)
+}
+
+/// What there is to say of a card.
+struct Said {
+    /// How many channels it has.
+    channels: u32,
+    /// Its place for the link, or why it has none.
+    place: Result<(u8, u32), No>,
+    /// Whether the link may be there beside a connection, and whether the computer uses the card.
+    keeps: bool,
+    used: bool,
+    driver: String,
+}
+
+impl Said {
+    /// Whether the link has a place there now.
+    fn has_a_place(&self) -> bool {
+        self.place.is_ok() && (self.keeps || !self.used)
+    }
+}
 
 /// The line for these cards, and whether one of them can.
 fn told(said: &[Said]) -> (String, bool) {
-    if said.iter().any(|(channels, p)| p.is_ok() && *channels > 1) {
+    let one = |of: &dyn Fn(&Said) -> bool| said.iter().find(|s| of(s));
+    let kept = |of: &dyn Fn(&Said) -> bool| one(&|s| s.keeps && of(s)).is_some();
+    let no = |no: No| one(&|s| s.place == Err(no)).is_some();
+    if kept(&|s| s.place.is_ok() && s.channels > 1) {
         let says =
             "This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.";
         (says.into(), true)
-    } else if said.iter().any(|(_, p)| matches!(p, Ok(_) | Err(No::Now))) {
+    } else if kept(&|s| matches!(s.place, Ok(_) | Err(No::Now))) {
         let says = "This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is \
                     connected on channel 6, 44 or 149, as the card has one channel.";
         (says.into(), true)
-    } else if said.iter().any(|(_, p)| *p == Err(No::Channels)) {
+    } else if one(&Said::has_a_place).is_some() {
+        let says = "This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer \
+                    doesn't use that card itself, for a connection or a hotspot.";
+        (says.into(), true)
+    } else if let Some(card) = one(&|s| s.place.is_ok()) {
+        let says = format!(
+            "AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't \
+             shown yet that the card's driver, {}, keeps a connection beside AirDrop's link. To use \
+             AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its \
+             hotspot, and start the VM a minute later.",
+            card.driver
+        );
+        (says, false)
+    } else if let Some(card) = one(&|s| s.place == Err(No::Now)) {
+        let says = format!(
+            "AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, \
+             and we haven't shown yet that its driver, {}, keeps a connection beside AirDrop's \
+             link.",
+            card.driver
+        );
+        (says, false)
+    } else if no(No::Channels) {
         let says = "This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no \
                     link of its own on channel 6, 44 or 149.";
         (says.into(), false)
-    } else if said.iter().any(|(_, p)| *p == Err(No::Listener)) {
+    } else if no(No::Listener) {
         let says = "This computer's Wi-Fi card can't carry AirDrop for a VM: its driver doesn't let \
                     programs listen to other devices, which AirDrop needs.";
         (says.into(), false)
@@ -136,11 +193,46 @@ mod tests {
 
     #[test]
     fn a_driver_that_keeps_the_listener_out_is_named_as_the_reason() {
-        let (says, can) = told(&[(2, Err(No::Listener))]);
+        let (says, can) = told(&[card(2, Err(No::Listener), false, true)]);
         assert!(!can && says.contains("listen to other devices"), "{says}");
         // Another card's reason, and one that can.
-        assert!(told(&[(1, Err(No::Card))]).0.contains("second link"));
-        assert!(told(&[(2, Err(No::Listener)), (2, Ok((6, 2437)))]).1);
+        let (says, _) = told(&[card(1, Err(No::Card), false, true)]);
+        assert!(says.contains("second link"), "{says}");
+        let two = [
+            card(2, Err(No::Listener), false, true),
+            card(2, PLACE, true, true),
+        ];
+        assert!(told(&two).1);
+    }
+
+    const PLACE: Result<(u8, u32), No> = Ok((6, 2437));
+
+    fn card(channels: u32, place: Result<(u8, u32), No>, keeps: bool, used: bool) -> Said {
+        Said {
+            channels,
+            place,
+            keeps,
+            used,
+            driver: "iwlmld".into(),
+        }
+    }
+
+    #[test]
+    fn a_card_whose_driver_was_not_shown_can_only_while_the_computer_does_not_use_it() {
+        for (channels, place, keeps, used, can, part) in [
+            (2, PLACE, true, true, true, "beside its own connection"),
+            (2, PLACE, false, false, true, "doesn't use that card itself"),
+            (2, PLACE, false, true, false, "off for now while"),
+            (1, Err(No::Now), true, true, true, "one channel"),
+            (1, Err(No::Now), false, false, false, "off for now on"),
+            (1, PLACE, false, true, false, "off for now while"),
+        ] {
+            let said = card(channels, place, keeps, used);
+            let has = said.has_a_place();
+            let (says, did) = told(&[said]);
+            assert_eq!((did, says.contains(part)), (can, true), "{says}");
+            assert!(can || !has, "{says}");
+        }
     }
 
     #[test]

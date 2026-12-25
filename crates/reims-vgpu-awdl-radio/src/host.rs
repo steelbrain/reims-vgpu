@@ -1,8 +1,12 @@
 //! What the host's files say of a card: which it is, whether it is still plugged in, and whether
 //! Wi-Fi is switched off.
 
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use crate::shown;
 
 /// How many packets the interface called `name` has sent.
 pub fn sent(name: &str) -> Option<u64> {
@@ -15,6 +19,8 @@ pub fn sent(name: &str) -> Option<u64> {
 pub struct Seat {
     /// The card's place, driver and maker's numbers, with none of its own address.
     pub name: String,
+    /// Its driver's name ([`shown::named`]).
+    pub driver: String,
     /// The kernel's folder of the card's Wi-Fi.
     wifi: PathBuf,
     /// And of the device it is.
@@ -39,7 +45,31 @@ fn end(link: &Path) -> Option<String> {
 impl Seat {
     /// That of the card numbered `card`.
     pub fn of(card: u32) -> Option<Seat> {
-        Seat::within(Path::new("/sys/class/ieee80211"), card)
+        let mut seat = Seat::within(Path::new("/sys/class/ieee80211"), card)?;
+        let loaded = |module: &str| Path::new("/sys/module").join(module).exists();
+        seat.driver = shown::named(&seat.driver, loaded);
+        // The tests', whose cards all have one driver.
+        #[cfg(feature = "testkit")]
+        if let Ok(driver) = std::env::var("RVG_TEST_DRIVER") {
+            seat.driver = driver;
+        }
+        Some(seat)
+    }
+
+    /// What drivers have left of this card's crashes, by the kernel's names for it, each for some
+    /// minutes (drivers/base/devcoredump.c). One more than before is a crash since, which the driver
+    /// may have mended by itself.
+    pub fn dumps(&self) -> BTreeSet<OsString> {
+        self.dumps_in(Path::new("/sys/class/devcoredump"))
+    }
+
+    fn dumps_in(&self, all: &Path) -> BTreeSet<OsString> {
+        let its = |dump: &fs::DirEntry| {
+            let of = fs::canonicalize(dump.path().join("failing_device"));
+            of.is_ok_and(|of| of == self.device)
+        };
+        let all = fs::read_dir(all).into_iter().flatten().flatten();
+        all.filter(its).map(|dump| dump.file_name()).collect()
     }
 
     fn within(cards: &Path, card: u32) -> Option<Seat> {
@@ -58,6 +88,7 @@ impl Seat {
         let driver = end(&device.join("driver")).unwrap_or_default();
         Some(Seat {
             name: format!("{place} {numbers} {driver}"),
+            driver,
             wifi,
             device,
         })
@@ -147,7 +178,16 @@ mod tests {
         let (pci, usb) = (of(0).unwrap(), of(7).unwrap());
         assert_eq!(pci.name, "0000:02:00.0 0x1:0x2 one");
         assert_eq!(usb.name, "1-4:1.0 0a:0b ");
+        assert_eq!((&*pci.driver, &*usb.driver), ("one", ""));
         assert!(of(1).is_none());
+        // A crash of its own, and one of another device's.
+        let dumps = root.join("dumps");
+        assert!(pci.dumps_in(&dumps).is_empty());
+        for (name, of) in [("devcd1", "pci/0000:02:00.0"), ("devcd2", "usb/1-4")] {
+            write(&format!("dumps/{name}/data"), "");
+            symlink(root.join(of), dumps.join(name).join("failing_device")).unwrap();
+        }
+        assert_eq!(pci.dumps_in(&dumps), BTreeSet::from(["devcd1".into()]));
         assert_eq!(pci.number(), None);
         write("pci/0000:02:00.0/ieee80211/phy4/index", "4\n");
         assert_eq!(pci.number(), Some(4));

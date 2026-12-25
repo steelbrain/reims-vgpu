@@ -6,8 +6,11 @@
 //! A try shows that the driver takes the link and that the host's connection stands it. Whether
 //! other nodes hear the frames it can't show, with none there: a card may drop frames for all and
 //! call them sent, and the time a driver says it has spent sending tells nothing either (one card's
-//! stood still over 40 such frames that were all heard). So a card is refused for good for what its
-//! driver refuses, and for the connection it costs, and for nothing else.
+//! stood still over 40 such frames that were all heard). So a card is refused for what its driver
+//! refuses, and for good for the connection it costs, for its stops, and for nothing else.
+//!
+//! A card whose driver was not shown to keep a connection beside the link ([`crate::shown`]) is tried
+//! only while the computer uses it for nothing.
 
 use std::io;
 use std::thread::sleep;
@@ -17,8 +20,9 @@ use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::frame::{begin_body, write_action, write_data};
 
 use crate::card::{Card, Interface, STATION};
+use crate::ends::end;
 use crate::host::{self, Seat};
-use crate::kernel::Wifi;
+use crate::kernel::{self, Wifi};
 use crate::memory::Found;
 use crate::packet::{LONGEST, Packets};
 use crate::radio::{Fell, Place, Radio, connected, random};
@@ -27,7 +31,8 @@ use crate::serve::{self, now};
 
 /// How long the frames may take to come back with their outcomes.
 const FRAMES: Duration = Duration::from_secs(3);
-/// How long the interfaces stay beside a connection, which takes a while to be found lost.
+/// How long the interfaces stay after that: a connection takes a while to be found lost, and a card
+/// may stop only then.
 const STANDS: Duration = Duration::from_secs(3);
 /// How long a card that doesn't answer may take to come back to itself: a driver starts one that
 /// stopped again.
@@ -130,7 +135,6 @@ impl From<io::Error> for Failed {
 /// outcome of one for the node, as not every driver tells that of a group's.
 fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
     let (own, nobody) = (random()?, random()?);
-    let beside = connected(&place.card, &place.there);
     let (antennas, mhz) = (place.card.antennas, place.mhz);
     let mut radio = Radio::make(place, own, packets, 0)?;
     radio.know(nobody, 0)?;
@@ -158,7 +162,7 @@ fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
         }
     }
     let stood = serve::after(STANDS);
-    if came && beside {
+    if came {
         sleep(stood.saturating_duration_since(now()));
     }
     let stands = radio.stands(0);
@@ -199,22 +203,62 @@ fn passes(e: &io::Error) -> bool {
     }
 }
 
+/// What a try came to, as it is seen from outside it.
+struct Saw {
+    /// How the card is.
+    after: After,
+    /// Whether its driver left what a crash leaves.
+    crashed: bool,
+    /// Whether the host's connection is gone, or was for some seconds, and whether one side chose
+    /// that.
+    lost: bool,
+    chosen: bool,
+}
+
+/// What `saw` says against the card, or why it says nothing. None where the frames have the word.
+fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
+    let left = || Err("the computer's connection ended meanwhile".into());
+    Some(match saw.after {
+        After::Off => Err("Wi-Fi was switched off".into()),
+        After::Gone => Err("the card was taken out".into()),
+        After::Again => Ok(Found::Lost),
+        _ if saw.crashed => Ok(Found::Lost),
+        After::Hung => Ok(Found::Hung),
+        After::Down | After::Works if saw.chosen && (saw.lost || saw.after == After::Down) => {
+            left()
+        }
+        After::Down => Ok(Found::Lost),
+        After::Unknown => Err("the card couldn't be asked whether it still works".into()),
+        After::Works if saw.lost => Ok(Found::Lost),
+        After::Works => return None,
+    })
+}
+
 /// Tries the card at `seat` in the place given. The error is why it couldn't be tried now, in words.
 pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String> {
     let (card, there, mhz) = (place.card.clone(), place.there.clone(), place.mhz);
     let own = station(&card, &there);
+    let (dumps, events) = (seat.dumps(), kernel::events().ok());
     let sent = frames(place, packets);
-    match after(seat, &card, own.as_ref(), mhz) {
-        After::Off => return Err("Wi-Fi was switched off".into()),
-        After::Gone => return Err("the card was taken out".into()),
-        After::Unknown => return Err("the card couldn't be asked whether it still works".into()),
-        After::Hung => return Ok(Found::Hung),
-        After::Down | After::Again => return Ok(Found::Lost),
-        After::Works => {}
-    }
+    let after = after(seat, &card, own.as_ref(), mhz);
     let there_now = Wifi::new().and_then(|mut wifi| wifi.interfaces());
-    if connected(&card, &there) && there_now.is_ok_and(|now| !connected(&card, &now)) {
-        return Ok(Found::Lost);
+    let gone = connected(&card, &there) && there_now.is_ok_and(|now| !connected(&card, &now));
+    let mut chosen = false;
+    if let Some(events) = events {
+        events.take(|event| {
+            chosen = end(event)
+                .filter(|e| e.card == card.number)
+                .map_or(chosen, |e| e.chosen);
+        });
+    }
+    let saw = Saw {
+        after,
+        crashed: !seat.dumps().is_subset(&dumps),
+        lost: gone || matches!(sent, Ok(Found::Lost)),
+        chosen,
+    };
+    if let Some(verdict) = verdict(&saw) {
+        return verdict;
     }
     match sent {
         Ok(found) => Ok(found),
@@ -229,6 +273,43 @@ pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_that_stops_or_costs_the_connection_is_told_from_a_user_who_leaves() {
+        let of = |after, crashed, lost, chosen| {
+            let saw = Saw {
+                after,
+                crashed,
+                lost,
+                chosen,
+            };
+            verdict(&saw).map(Result::ok)
+        };
+        // The driver starts the card again, which ends the connection as a user who leaves does.
+        for (crashed, lost, chosen) in [(false, true, true), (true, true, true)] {
+            let again = of(After::Again, crashed, lost, chosen);
+            assert_eq!(again, Some(Some(Found::Lost)));
+        }
+        // Its crash was mended within the connection.
+        for after in [After::Works, After::Hung, After::Unknown] {
+            assert_eq!(of(after, true, false, false), Some(Some(Found::Lost)));
+        }
+        assert_eq!(of(After::Hung, false, true, true), Some(Some(Found::Hung)));
+        // Nobody chose the end.
+        assert_eq!(
+            of(After::Works, false, true, false),
+            Some(Some(Found::Lost))
+        );
+        assert_eq!(of(After::Down, false, true, false), Some(Some(Found::Lost)));
+        // Somebody did, or switched Wi-Fi off, or took the card out.
+        assert_eq!(of(After::Works, false, true, true), Some(None));
+        assert_eq!(of(After::Down, false, true, true), Some(None));
+        assert_eq!(of(After::Off, false, true, false), Some(None));
+        assert_eq!(of(After::Gone, true, true, false), Some(None));
+        // Another access point's, by the computer's choice.
+        assert_eq!(of(After::Works, false, false, true), None);
+        assert_eq!(of(After::Works, false, false, false), None);
+    }
 
     #[test]
     fn an_error_that_passes_is_not_the_card_s() {

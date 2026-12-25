@@ -54,8 +54,8 @@ const SLOW: u32 = 5_000;
 /// it still works. One that moves to another access point is back before.
 const AWAY: u64 = 5_000_000;
 
-/// How soon after the interfaces were made, in microseconds, a connection that goes away went
-/// because of them.
+/// How soon after the interfaces were made, or went to another channel, in microseconds, a
+/// connection that nobody ended went because of them.
 const EARLY: u64 = 20_000_000;
 
 /// A node the card knows for the guest.
@@ -562,13 +562,10 @@ impl Radio {
         self.wifi.stop_search(search.device)
     }
 
-    /// Whether the host's connection went away because of the interfaces, None where none went and
-    /// it is too soon to say.
-    pub fn cost_the_connection(&self, now: u64) -> Option<bool> {
-        match self.away {
-            Some(away) => Some(away.saturating_sub(self.since) < EARLY),
-            None => (now.saturating_sub(self.since) >= EARLY).then_some(false),
-        }
+    /// Whether it began on its channel so lately that a connection of the host's which is lost now
+    /// went because of it.
+    pub fn is_new(&self, now: u64) -> bool {
+        now.saturating_sub(self.since) < EARLY
     }
 
     /// Deletes both interfaces, the listener first. The kernel does so too as `wifi` goes. The card

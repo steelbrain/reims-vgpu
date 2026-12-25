@@ -112,7 +112,7 @@ mod linux {
         let (says, can) = if let Some(asked) = asked {
             asked
         } else {
-            let said = check::driver_s(args.card, |_, _| {})?;
+            let said = check::driver_s(args.card, check::by_its_driver)?;
             (said.lines(), said.can)
         };
         println!("{says}");

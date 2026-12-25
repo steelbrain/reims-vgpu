@@ -57,6 +57,7 @@ pub mod busy;
 pub mod card;
 #[cfg(target_os = "linux")]
 pub mod check;
+pub mod ends;
 pub mod flights;
 pub mod gate;
 #[cfg(target_os = "linux")]
@@ -77,6 +78,7 @@ pub mod searches;
 #[cfg(target_os = "linux")]
 pub mod serve;
 pub mod session;
+pub mod shown;
 pub mod stamp;
 #[cfg(target_os = "linux")]
 pub mod trial;
