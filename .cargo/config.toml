@@ -20,6 +20,17 @@ enable_zone_allocator = "no"
 # and after a one-line edit of reims-vgpu-vulkan 7.1 and 8.0 s, 7.3 and 8.0 s, and 7.2 and 8.0 s.
 [unstable]
 profile-rustflags = true
+feature-unification = true
+
+# Every build resolves its dependencies' features over the whole workspace, whichever packages it
+# names, so the loop's `cargo nextest run -p reims-vgpu-vulkan` takes the crates the check's
+# `--workspace` build made, and the check the loop's. Cargo's own default takes the features of the
+# packages named alone, as parking_lot without the `arc_lock` that reims-vgpu asks for, and builds
+# each crate above such a difference, metal2vulkan's among them, a second time. The crates a
+# package does not depend on stay unbuilt, and a build of no tests takes no dev-dependency's
+# features: the library's release build is the same with this and without.
+[resolver]
+feature-unification = "workspace"
 
 [profile.dev]
 rustflags = ["-Zthreads=0"]

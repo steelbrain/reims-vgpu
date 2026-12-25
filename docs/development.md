@@ -105,7 +105,8 @@ LICENSE                     the license, and LICENSES/ its texts ("License", bel
   under WHPX and arm64 VMs under TCG, with the library and QEMU built in MSYS2's CLANG64 shell
   (`scripts/install.ps1`).
 - The toolchain `rust-toolchain.toml` pins: nightly-2026-11-03 with rustfmt and clippy, for rustc's
-  parallel front end (`-Zthreads`, in `.cargo/config.toml`). rustup installs it on first use.
+  parallel front end (`-Zthreads`, in `.cargo/config.toml`) and for builds of one crate that share
+  the workspace's (`feature-unification`, there too). rustup installs it on first use.
 - `cargo-nextest`, which runs the tests in `cargo xtask check`
   (`cargo install --locked cargo-nextest`).
 - cbindgen 0.29.4, for `cargo xtask header` (`cargo install --locked cbindgen --version 0.29.4`).
