@@ -45,6 +45,7 @@ enum RwlnMessage : uint32_t {
 	kRwlnDriverAvailable = 0x37,  // kRwlnAvailableSize
 	kRwlnLinkQuality = 0x27,      // kRwlnLinkQualitySize
 	kRwlnAssociated = 0x4e,       // u32 status, u32 0
+	kRwlnChannelMoved = 0x52,     // kRwlnChannelSize
 	kRwlnBeacons = 0xaf,          // kRwlnBeaconsSize
 	kRwlnScanResult = 0xc9,       // a beacon message
 #if RWLN_MACOS < 26
@@ -125,6 +126,16 @@ inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, 
 	else
 		flags |= 0x2;
 	return flags;
+}
+
+// A network's channel as macOS has one: a version, the number and those flags.
+static constexpr size_t kRwlnChannelSize = 0x0c;
+inline void rwlnPutChannel(void *data, const RwlNetwork &network)
+{
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, network.channel);
+	rwlnPut<uint32_t>(data, 8,
+	                  rwlnChannelFlags(network.band, network.channel, network.center, network.width));
 }
 
 // The channels the adapter offers, 20 MHz each, to `put(band, channel)`, and how many: the host's

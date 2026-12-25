@@ -61,6 +61,15 @@ void channels()
 	          rwlnChannelFlags(RWL_BAND_6, 101, 103, 80) == 0x2400 &&
 	          rwlnChannelFlags(RWL_BAND_6, 5, 15, 160) == 0x2800,
 	      "6 GHz, its widths, and no radar there");
+	RwlNetwork at = {};
+	at.band = RWL_BAND_5;
+	at.channel = 100;
+	at.center = 106;
+	at.width = 80;
+	uint32_t moved[kRwlnChannelSize / 4 + 1] = {0, 0, 0, 7};
+	rwlnPutChannel(moved, at);
+	check(moved[0] == 1 && moved[1] == 100 && moved[2] == (0x10 | 0x100 | 0x400) && moved[3] == 7,
+	      "a network's channel, in 12 bytes");
 	std::vector<uint8_t> list(8 + 12 * kRwlnChannelsMax);
 	const uint32_t n = rwlnPutChannels(list.data());
 	check(n == (kIs.sixGhz ? 97 : 38) && n <= kRwlnChannelsMax &&

@@ -175,10 +175,7 @@ IOReturn ReimsWlanInterface::getCHANNEL(apple80211_channel_data *data)
 		return kNoChannel;
 	IOLockLock(linkLock);
 	rwlnPut<uint32_t>(data, 0, 1);
-	rwlnPut<uint32_t>(data, 4, 1);
-	rwlnPut<uint32_t>(data, 8, network.channel);
-	rwlnPut<uint32_t>(data, 12,
-	                  rwlnChannelFlags(network.band, network.channel, network.center, network.width));
+	rwlnPutChannel(reinterpret_cast<uint8_t *>(data) + 4, network);
 	IOLockUnlock(linkLock);
 	return kIOReturnSuccess;
 }
