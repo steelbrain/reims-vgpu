@@ -122,15 +122,19 @@ impl Guest {
         }
     }
 
-    /// Sends packets to a node that isn't heard yet until one finds no room, and says how often the
-    /// host was woken before that one.
-    fn fill(&self) -> usize {
-        for n in 0..MOST_WAITING {
-            assert!(self.awdl.send(&packet(TWO, n)), "{n}");
+    /// Sends packets to a node that isn't heard yet until one finds no room, and says which that
+    /// was, and how often the host was woken before it. A frame the guest's template sends has a
+    /// place too while the radio has it, so there can be room for fewer than [`MOST_WAITING`].
+    fn fill(&self) -> (usize, usize) {
+        let mut n = 0;
+        loop {
+            let before = self.woken.load(Ordering::Relaxed);
+            if !self.awdl.send(&packet(TWO, n)) {
+                assert!((MOST_WAITING / 2..=MOST_WAITING).contains(&n), "{n}");
+                return (n, before);
+            }
+            n += 1;
         }
-        let before = self.woken.load(Ordering::Relaxed);
-        assert!(!self.awdl.send(&packet(TWO, MOST_WAITING)));
-        before
     }
 
     fn count(&self, what: &str) -> u64 {
@@ -478,10 +482,10 @@ fn a_file_longer_than_the_queue_loses_no_packet() {
 
     // The other guest is heard of once the queue is full, as this air takes a frame at once.
     let all: Vec<_> = (0..4 * MOST_WAITING).map(|n| packet(TWO, n)).collect();
-    one.fill();
+    let (first, _) = one.fill();
     two.awdl.request(&template(1, &elements(b"\x03\x03two")));
     let mut got = Vec::new();
-    for frame in &all[MOST_WAITING..] {
+    for frame in &all[first..] {
         one.sends(frame);
         got.extend(std::iter::from_fn(|| two.awdl.receive(FRAME_MAX)));
     }
@@ -507,7 +511,7 @@ fn a_service_that_ends_takes_the_packets_that_had_no_room() {
     let hub = Hub::new(6, 0);
     let mut guest = Guest::on(&hub, 1);
     guest.turn_on(ONE);
-    let before = guest.fill();
+    let (_, before) = guest.fill();
     let state = guest.awdl.shared.state.lock();
     (state.write.as_ref().unwrap().close)();
     drop(state);
