@@ -65,6 +65,7 @@ pub(crate) mod library;
 #[cfg(target_os = "linux")]
 mod merge;
 pub mod overlap;
+mod owed_merges;
 pub(crate) mod pipeline;
 pub(crate) mod precision;
 pub(crate) mod queue;

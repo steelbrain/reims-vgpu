@@ -83,6 +83,7 @@ use super::buffer::{self, KnownBlocks};
 use super::command::DeviceLoss;
 use super::heap;
 use super::library::{self, RtLibrary};
+use super::owed_merges::OwedMerges;
 use super::pipeline::{self, Numbering};
 use super::queue::RtQueue;
 use super::render_pipeline;
@@ -872,6 +873,8 @@ pub struct RtDevice {
     stage_fills: Arc<StageFills<StageKey>>,
     /// rt's `DeviceOptions::host_memory_limit` it was opened with.
     memory_limit: Option<u64>,
+    /// The merges its command buffers owe the guest's pages (`super::owed_merges`).
+    owed_merges: Arc<OwedMerges>,
 }
 
 /// Where a device's GPU lies on the host, as Vulkan answers it, which the host's video opens its
@@ -891,6 +894,11 @@ pub struct HostGpu {
 }
 
 impl RtDevice {
+    /// The merges its command buffers owe the guest's pages (`super::owed_merges`).
+    pub(super) fn owed_merges(&self) -> &Arc<OwedMerges> {
+        &self.owed_merges
+    }
+
     /// rt's device.
     pub fn rt(&self) -> &rt::Device {
         &self.rt
@@ -1363,6 +1371,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         loss,
         stage_fills,
         memory_limit,
+        owed_merges: Arc::default(),
     }))
 }
 

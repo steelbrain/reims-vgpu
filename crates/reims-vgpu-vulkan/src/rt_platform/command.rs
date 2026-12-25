@@ -126,7 +126,9 @@
 //!   (`reims-vgpu.rt-handed-on`), one at a time, in the order rt's thread handed them on; and so
 //!   do those of every command buffer rt completes while handlers handed on have not yet run, so
 //!   each queue's completed handlers run in the order rt completes its command buffers, as
-//!   before. `waitUntilCompleted` returns once they ran, as rt's does for those it runs; on that
+//!   before. So do those of a command buffer that completes while a merge is due that an earlier
+//!   one owes, of whichever queue, and the merge runs first (`super::owed_merges`): rt may begin
+//!   its handlers before it has begun the other's. `waitUntilCompleted` returns once they ran, as rt's does for those it runs; on that
 //!   queue, as on rt's thread, it answers at once for a command buffer completed and is rt's
 //!   refusal for one not yet completed (`WaitOnOwnThread`), which would wait for itself.
 //! - **What it keeps**: the pipeline states its encoders set ([`Kept`]), from their set until it
@@ -211,6 +213,7 @@ use super::blit::{RtBlitEncoder, Stop};
 use super::compute::RtComputeEncoder;
 use super::device::RtDevice;
 use super::diag::{Use, Uses};
+use super::owed_merges::OwedMerges;
 use super::render::RtRenderEncoder;
 use super::texture::{RtTexture, refused_metal};
 use super::tiled::Takes;
@@ -525,9 +528,9 @@ impl SettleMark {
 }
 
 /// rt's completed handler that runs `handlers`, a command buffer's (the module's docs, "Handed
-/// on"): on rt's completion thread, unless `merges` (the first of them merges a copy back) or
-/// handlers handed on are yet to run, when it hands them on to [`HANDED_ON`], `handed` holding
-/// them yet to run until they ran. Once they ran, wherever they ran, the command buffer settles
+/// on"): on rt's completion thread, unless `merges` (the first of them merges a copy back),
+/// handlers handed on are yet to run or a merge `owed` is due, when it hands them on to
+/// [`HANDED_ON`], behind the merges due, `handed` holding them yet to run until they ran. Once they ran, wherever they ran, the command buffer settles
 /// (`settle`). Each run there is a step of the exit gate
 /// (`crate::exit_gate`), and parks for good once the process's exit closed it. A run on rt's
 /// thread is timed (`super::handler_times`). Its `card`'s record is made as it enters
@@ -538,6 +541,7 @@ fn hand_on(
     handed: Arc<Handed>,
     card: Option<Arc<crate::core::trip::Card>>,
     settle: Arc<SettleMark>,
+    owed: Arc<OwedMerges>,
 ) -> impl FnOnce(&rt::CommandBuffer) + Send + 'static {
     move |made: &rt::CommandBuffer| {
         // rt's completion thread posts the guest's completions and raises its interrupt from the
@@ -563,7 +567,12 @@ fn hand_on(
                 made.gpu_end_time(),
             )
         });
-        if !merges && HANDED.load(Ordering::SeqCst) == 0 {
+        #[cfg(test)]
+        if let Some(stop) = merges.then(|| owed.stop.lock().take()).flatten() {
+            stop();
+        }
+        let due = owed.due();
+        if !merges && due.is_empty() && HANDED.load(Ordering::SeqCst) == 0 {
             crate::core::trip::set_handler(entered, false, gpu, end);
             super::handler_times::time(|| handlers(made));
             crate::core::trip::set_handler(0, false, None, 0);
@@ -584,6 +593,7 @@ fn hand_on(
                 crate::exit_gate::stay()
             };
             let was = RUNS_HANDED.replace(true);
+            due.iter().for_each(|merge| merge.run());
             crate::core::trip::set_handler(entered, true, gpu, end);
             handlers(&made);
             crate::core::trip::set_handler(0, false, None, 0);
@@ -1558,8 +1568,23 @@ impl RtObj<RtCommandBuffer> {
             super::copied::refine_writes(&mut copies, &self.rt, writes_unbound);
             let merges = super::copied::writes(&copies);
             let flights = Arc::clone(&self.failure.loss.flights);
+            // Listed as owed from here where it writes the pages, so what completes behind it on the
+            // GPU finds it whichever of their handlers rt begins first (`super::owed_merges`).
+            let mut end = None;
             if let Some(merge) = super::copied::merging(&copies, flights, self.resets) {
-                seen.insert(0, Box::new(merge));
+                if merges {
+                    let owing = self
+                        .device
+                        .owed_merges()
+                        .owe(self.device.rt(), Box::new(merge));
+                    end = Some(Arc::clone(owing.merge()));
+                    seen.insert(
+                        0,
+                        Box::new(move |_made: &rt::CommandBuffer| owing.merge().run()),
+                    );
+                } else {
+                    seen.insert(0, Box::new(move |_made: &rt::CommandBuffer| merge()));
+                }
             }
             if ends {
                 // Core's handlers, after the platform's own.
@@ -1603,8 +1628,12 @@ impl RtObj<RtCommandBuffer> {
                     handed,
                     card.clone(),
                     settles,
+                    Arc::clone(self.device.owed_merges()),
                 ))?;
                 super::copied::declare(&self.rt, &escaped, writes_unbound)?;
+                if let Some(end) = &end {
+                    end.signal(&self.rt)?;
+                }
                 super::copied::copy_in(&copies);
                 if let Err(error) = self.kept.takes().take(&self.device) {
                     self.kept.refused(&error);
@@ -1696,7 +1725,8 @@ impl RtObj<RtCommandBuffer> {
                 left.handlers.into_iter().for_each(|handler| handler(made));
             };
             let settle = SettleMark::new(&self.failure.loss.flights);
-            hand_on(run, merges, Arc::default(), None, settle)
+            let owed = Arc::clone(self.device.owed_merges());
+            hand_on(run, merges, Arc::default(), None, settle, owed)
         };
         let stood_in = || -> Result<(), rt::Error> {
             let cb = self.queue.command_buffer()?;

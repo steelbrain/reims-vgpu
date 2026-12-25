@@ -1440,7 +1440,7 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
     Taken(taken)
 }
 
-/// The completed handler, to run first of a command buffer's, that writes back into the pages
+/// The merge, to run first of a command buffer's completed handlers, that writes back into the pages
 /// of each of `copies`, those it uses, that a use of it can write the bytes the GPU changed in
 /// the copy, or writes the whole of one of unchanging pages again from them (the module's docs),
 /// and that holds every one of `copies` until it ran ("Released"); `None` where it uses none.
@@ -1450,13 +1450,13 @@ pub(super) fn merging(
     copies: &[CopyUse],
     flights: Arc<super::fault::Flights>,
     resets: u64,
-) -> Option<impl FnOnce(&rt::CommandBuffer) + Send + 'static> {
+) -> Option<impl FnOnce() + Send + 'static> {
     if copies.is_empty() {
         return None;
     }
     let tracked = InFlightDrops::new(copies);
     let copies = copies.to_vec();
-    Some(move |_: &rt::CommandBuffer| {
+    Some(move || {
         merge_back(&copies, flights.resets() != resets);
         drop(tracked);
     })
