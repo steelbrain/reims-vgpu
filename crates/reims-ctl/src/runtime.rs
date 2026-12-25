@@ -8359,8 +8359,9 @@ mod tests {
         let qemu = f.qemu.clone();
         let (asked, at_asked) = std::sync::mpsc::channel();
         let guest = std::thread::spawn(move || {
-            // Past twice the timeout, QEMU takes connections again.
-            std::thread::sleep(timeout * 2);
+            // QEMU takes connections again past the timeout, and well before twice that, where the
+            // stop asks no more.
+            std::thread::sleep(timeout * 3 / 2);
             std::fs::rename(&away, &sock).unwrap();
             // The guest shuts down well within the timeout of being asked.
             at_asked.recv().unwrap();
@@ -8378,8 +8379,10 @@ mod tests {
             steps.push(s.to_string());
         })
         .unwrap();
+        // The guest of a stop that never asked waits for no word of it.
+        drop(asked);
+        assert_eq!(off, Off::Shut, "{steps:?}");
         guest.join().unwrap();
-        assert_eq!(off, Off::Shut);
         assert_eq!(steps.last().unwrap(), "shut down", "{steps:?}");
         assert_eq!(steps.iter().filter(|s| *s == KEYS_SENT).count(), 1);
         // Said once, however often it asked.
