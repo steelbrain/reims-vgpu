@@ -92,7 +92,8 @@ const ADAPTERS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
 const COUNTS_WAIT: Duration = Duration::from_secs(3);
 
 /// The property of reims-graphics-pci whose set to true has the library write its degradation
-/// counts into QEMU's log before QMP answers (vendor/qemu hw/display/reims-graphics-pci.c).
+/// counts into QEMU's log (vendor/qemu hw/display/reims-graphics-pci.c): the log's writer in the
+/// library has the lines when QMP answers, and writes them then ([`log_with`]).
 const COUNTS_PROPERTY: &str = "x-write-counts";
 
 /// How far apart the report's two asks for the counts are: the span the library's pacing line
@@ -310,9 +311,10 @@ fn ask(socket: &Path, wait: Duration) -> Result<()> {
 
 /// How the lines start that an ask has the library write, each of which proves its lines reached
 /// the log: its build line, which every ask writes after the counts, and the counts line, which
-/// it writes where they changed (docs/conventions.md, "The pacing line"). The library writes them
-/// to its QEMU's stderr before QMP answers, so they are in the log at the answer where that is
-/// QEMU's stderr, and never where it is not, as for a QEMU reims-ctl start did not start.
+/// it writes where they changed (docs/conventions.md, "The pacing line"). The library's writer
+/// puts them on its QEMU's stderr as QMP answers, so they are in the log then or a moment later
+/// where that is QEMU's stderr, and never where it is not, as for a QEMU reims-ctl start did not
+/// start.
 const ASK_LINES: [&str; 2] = ["reims-vgpu: build ", COUNTS_LINE];
 
 /// How the library's pacing line starts, which an ask 2 to 60 s after another writes.
@@ -338,6 +340,23 @@ fn log_since(log: &Path, at: u64) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
+/// How long an answered ask's lines may take to reach the log: a write to a busy disk can stand
+/// for hundreds of milliseconds.
+const LOG_WAIT: Duration = Duration::from_secs(1);
+
+/// [`log_since`] `at`, once it holds a line of `lines`, or after [`LOG_WAIT`] without one.
+fn log_with(log: &Path, at: u64, lines: &[&str]) -> String {
+    let began = Instant::now();
+    loop {
+        let since = log_since(log, at);
+        let there = lines.iter().any(|l| since.contains(l));
+        if there || began.elapsed() >= LOG_WAIT {
+            return since;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// state.txt's line that says whether an ask's lines reached the log, which holds `since` after
 /// the ask began ([`ASK_LINES`]).
 fn counts_said(since: &str) -> String {
@@ -357,7 +376,7 @@ fn counts_said(since: &str) -> String {
 /// log ended before the first of the report's asks.
 fn ask_counts(socket: &Path, log: &Path, at: u64, wait: Duration) -> String {
     match ask(socket, wait) {
-        Ok(()) => counts_said(&log_since(log, at)),
+        Ok(()) => counts_said(&log_with(log, at, &ASK_LINES[..1])),
         Err(e) => format!("degradation counts: not written for this report: {e:#}"),
     }
 }
@@ -376,7 +395,7 @@ fn ask_pacing(socket: &Path, log: &Path, apart: Duration, wait: Duration) -> Str
     let counts = ask_counts(socket, log, at, wait);
     let pacing = if counts.contains("not written") {
         "pacing: not written for this report".to_string()
-    } else if log_since(log, second).contains(PACING_LINE) {
+    } else if log_with(log, second, &[PACING_LINE]).contains(PACING_LINE) {
         format!(
             "pacing: the library wrote its line over the {} s between two asks into \
              logs/qemu.log",
