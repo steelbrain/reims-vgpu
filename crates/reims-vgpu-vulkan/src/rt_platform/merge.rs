@@ -31,11 +31,11 @@
 //!   came with lives until the texture goes. Where no dma-buf is made, rt takes none, or it moves
 //!   none on the device, nothing changed, and the next try is [`AGAIN`] later, or none.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::core::sync::Mutex;
+use crate::core::sync::{Condvar, Mutex, MutexGuard};
 use {
     super::{RtDevice, RtObj},
     crate::core::platform::Handle as _,
@@ -137,6 +137,8 @@ struct State<B, O> {
     last: u64,
     /// The one blocks are being moved onto.
     moving: Option<Moving<B, O>>,
+    /// Those whose pages are being read, which stay mapped until they were ([`Merges::reads`]).
+    reading: BTreeSet<B>,
 }
 
 /// A merged import and the blocks still to be moved onto it, each with its offset there.
@@ -149,6 +151,8 @@ struct Moving<B, O> {
 /// The merges of a device ([the module's docs](self)). Its clones are the same.
 pub(super) struct Merges<B, O> {
     state: Arc<Mutex<State<B, O>>>,
+    /// The pages of [`State::reading`] were read.
+    read: Arc<Condvar>,
     /// When there is something to do next, on the device's clock: 0 for now, `u64::MAX` for never.
     due: Arc<AtomicU64>,
     /// A thread is doing it.
@@ -161,6 +165,7 @@ impl<B, O> Clone for Merges<B, O> {
     fn clone(&self) -> Self {
         Merges {
             state: Arc::clone(&self.state),
+            read: Arc::clone(&self.read),
             due: Arc::clone(&self.due),
             busy: Arc::clone(&self.busy),
             never: Arc::clone(&self.never),
@@ -175,9 +180,11 @@ impl<B: Ord, O> Default for Merges<B, O> {
             merged: BTreeMap::new(),
             last: 0,
             moving: None,
+            reading: BTreeSet::new(),
         };
         Merges {
             state: Arc::new(Mutex::new(state)),
+            read: Arc::default(),
             due: Arc::new(AtomicU64::new(u64::MAX)),
             busy: Arc::default(),
             never: Arc::default(),
@@ -282,9 +289,12 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
     }
 
     /// The block `block` is gone, its pages mapped until this returns: no dma-buf is made of them
-    /// from here on.
+    /// from here on. One that is being made of them is waited for.
     pub(super) fn gone(&self, block: B) {
         let mut state = self.state.lock();
+        while state.reading.contains(&block) {
+            self.read.wait(&mut state);
+        }
         let on = state.members.remove(&block).and_then(|member| member.on);
         if let Some(number) = on
             && !state.members.values().any(|member| member.on == on)
@@ -381,9 +391,15 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
         M: Mover<Block = B, Onto = O>,
     {
         let mut state = self.state.lock();
-        for member in state.members.values_mut() {
-            if member.shape.is_none() && now.saturating_sub(member.made) >= SETTLED {
-                let shape = mover.shape(member.pages);
+        let fresh: BTreeMap<B, (u64, u64)> = (state.members.iter())
+            .filter(|(_, m)| m.shape.is_none() && now.saturating_sub(m.made) >= SETTLED)
+            .map(|(&block, member)| (block, member.pages))
+            .collect();
+        let shapes: Vec<_> = self.reads(&mut state, fresh.keys().copied().collect(), || {
+            fresh.values().map(|&pages| mover.shape(pages)).collect()
+        });
+        for (block, shape) in fresh.keys().zip(shapes) {
+            if let Some(member) = state.members.get_mut(block) {
                 member.fixed |= shape.is_none();
                 member.shape = shape;
             }
@@ -408,8 +424,8 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
             pages.push(member.pages);
             shape += member.shape.unwrap_or_default();
         }
-        // With the lock held, so none of them goes, and is unmapped, meanwhile ([`Self::gone`]).
-        let dma_buf = mover.dma_buf(&pages);
+        let chosen = chosen.into_iter().collect();
+        let dma_buf = self.reads(&mut state, chosen, || mover.dma_buf(&pages));
         drop(state);
         let Some(onto) = dma_buf.and_then(|dma_buf| mover.import(dma_buf)) else {
             self.leave(now.saturating_add(AGAIN));
@@ -422,6 +438,23 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
         state.moving = Some(Moving { onto, number, left });
         drop(state);
         self.leave(0);
+    }
+
+    /// What `read` answers, which reads the pages of `blocks`, with the state let go of for it: they
+    /// stay mapped, as [`Self::gone`] waits for one of them, and no other block does. The kernel
+    /// takes up to 9 ms to make a dma-buf of 64 MiB (`crate::os::linux::dma_buf`), more than a
+    /// frame of the guest's, in which it makes buffers and lets go of them.
+    fn reads<T>(
+        &self,
+        state: &mut MutexGuard<'_, State<B, O>>,
+        blocks: BTreeSet<B>,
+        read: impl FnOnce() -> T,
+    ) -> T {
+        state.reading = blocks;
+        let answer = MutexGuard::unlocked(state, read);
+        state.reading.clear();
+        self.read.notify_all();
+        answer
     }
 
     /// The work of [`Self::due`] is done, the next to be at `next`, or before for a block made
@@ -713,6 +746,75 @@ mod tests {
         settle(&merges, &fake, 3 * SETTLED);
         assert_eq!(held(&merges, &fake), [22]);
         assert_eq!(merges.state.lock().merged.len(), 1);
+    }
+
+    /// While the pages of some blocks are read for a dma-buf, others are made and go without a wait;
+    /// one of them goes once they were read, as they are unmapped then
+    #[test]
+    fn a_block_waits_to_go_only_while_its_own_pages_are_read() {
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::time::Duration;
+
+        /// A device that says it reads the pages of a dma-buf and does so until it is told.
+        struct Slow {
+            reads: Sender<()>,
+            told: Mutex<Receiver<()>>,
+        }
+        impl Mover for Slow {
+            type Block = u32;
+            type Onto = u32;
+            type DmaBuf = ();
+
+            fn shape(&self, _: (u64, u64)) -> Option<Shape> {
+                let padded = GRANULE;
+                Some(Shape { padded, runs: 1 })
+            }
+
+            fn dma_buf(&self, _: &[(u64, u64)]) -> Option<()> {
+                let _ = self.reads.send(());
+                self.told.lock().recv().ok()
+            }
+
+            fn import(&self, (): ()) -> Option<u32> {
+                Some(1)
+            }
+
+            fn move_blocks(&self, _: &u32, _: &[(u32, u64)]) -> Moved<u32> {
+                Moved::All
+            }
+        }
+
+        let merges = Merges::default();
+        made(&merges, 0..8, 0);
+        made(&merges, 8..9, SETTLED);
+        let ((reads, reading), (tell, told)) = (channel(), channel());
+        let told = Mutex::new(told);
+        let slow = Slow { reads, told };
+        let (ended, ends) = channel();
+        let long = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            scope.spawn(|| merges.prepare(&slow, SETTLED));
+            reading.recv_timeout(long).expect("the pages are read");
+            let others = ended.clone();
+            scope.spawn(|| {
+                let others = others;
+                made(&merges, 9..10, SETTLED);
+                merges.gone(8);
+                let _ = others.send("others");
+            });
+            let first = ends.recv_timeout(long);
+            scope.spawn(|| {
+                merges.gone(3);
+                let _ = ended.send("one of them");
+            });
+            let early = ends.recv_timeout(Duration::from_millis(100));
+            // Told before anything is asserted, so a failure ends the threads too.
+            tell.send(()).expect("it reads");
+            assert_eq!(first, Ok("others"));
+            assert!(early.is_err(), "{early:?} before its pages were read");
+            assert_eq!(ends.recv_timeout(long), Ok("one of them"));
+        });
+        assert!(!merges.state.lock().members.contains_key(&3));
     }
 
     /// Where no dma-buf is made the next try comes later, and where the device moves nothing none
