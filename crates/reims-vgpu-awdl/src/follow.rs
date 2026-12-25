@@ -16,7 +16,10 @@
 //! A Mac follows in part: with 6 as the channel both are on, 4 of its slots are there that go to
 //! 149 or its access point's channel once this radio says that one (by all four plans that one said
 //! in 1,574 frames, and by its code). So each move shows how many slots of a node come along, and
-//! the next channel is worth those too.
+//! the host's own channel is worth those too. No other is: a radio leaves a channel only for one that
+//! a node is on more by what it says itself. A Mac that said for a moment that it is on 149 in 2
+//! slots and on 6 in 1 did come along to 6, but to 5 slots, and was on 149 in 7 to 11 before and
+//! after (measured).
 
 use std::collections::BTreeMap;
 
@@ -159,13 +162,13 @@ impl Follow {
         busy.map(|n| n.sequence.on(channel).count()).min()
     }
 
-    /// The same once the radio is on `channel`, with the slots that come along from its channel now.
-    /// A node takes none to a channel that it isn't on by itself.
+    /// The same once the radio is on `channel`. To the host's own come the slots along that came at
+    /// the last move, but where the node isn't there by itself.
     fn slots_then(&self, channel: u8, now: u64) -> Option<u32> {
         let busy = self.nodes.values().filter(|n| n.busy > now);
         let then = |n: &Node| {
             let there = n.sequence.on(channel).count();
-            if channel == self.channel || there == 0 {
+            if channel == self.channel || Some(channel) != self.own || there == 0 {
                 return there;
             }
             there.saturating_add(n.along.min(n.sequence.on(self.channel).count()))
@@ -369,6 +372,23 @@ mod tests {
         // One that doesn't: it is on 149 more, and stays in 4 on the other.
         let stays = |_| sequence(&[(6, 1), (149, 11), (157, 4)]);
         assert_eq!(run(Some(157), stays), [149, 157, 149], "it tries once");
+    }
+
+    #[test]
+    fn it_stays_where_a_mac_has_more_of_its_few_slots() {
+        // Slots came along to 149. Then the Mac is hardly there for a while, and less so on 6.
+        let (mut f, mut now) = (Follow::new(6), 0);
+        let first = sequence(&[(6, 2), (149, 4)]);
+        let moves = goes(&mut f, 1, first, true, &mut now, 1_000_000);
+        assert!(matches!(moves[..], [(_, 149)]), "{moves:?}");
+        assert!(goes(&mut f, 1, follows(149), true, &mut now, 20_000_000).is_empty());
+        assert_eq!(f.nodes[&node(1)].along, ALONG);
+        let few = sequence(&[(6, 1), (149, 2)]);
+        assert!(goes(&mut f, 1, few, true, &mut now, 60_000_000).is_empty());
+        // Where it says itself that it is on another more, the radio goes there.
+        let other = sequence(&[(6, 5), (149, 2)]);
+        let moves = goes(&mut f, 1, other, true, &mut now, 5_000_000);
+        assert!(matches!(moves[..], [(_, 6)]), "{moves:?}");
     }
 
     #[test]
