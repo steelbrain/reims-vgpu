@@ -248,6 +248,7 @@ a VM's process doesn't read what its link hears
 a VM's packets longer than {n} bytes stay off its direct link: the kernel leaves its interface at 1500: {error}
 the Wi-Fi card doesn't take the direct link: {error}
 the Wi-Fi card doesn't take the direct link to channel {n}: {error}
+the Wi-Fi card waits for its turn before each frame of the link's: {error}
 the direct link goes to channel {n}, where its node is in {n} of 16 slots, from channel {n}, where it is in {n}
 the direct link goes to channel {n}
 the direct link leaves channel {n}: {off}

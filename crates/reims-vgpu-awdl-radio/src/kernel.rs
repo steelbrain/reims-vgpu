@@ -15,6 +15,7 @@ use crate::netlink::{LIST, Socket};
 /// The commands sent (NL80211_CMD_*).
 mod command {
     pub const GET_WIPHY: u8 = 1;
+    pub const SET_WIPHY: u8 = 2;
     pub const GET_INTERFACE: u8 = 5;
     pub const NEW_INTERFACE: u8 = 7;
     pub const DEL_INTERFACE: u8 = 8;
@@ -37,6 +38,7 @@ mod given {
     pub const STA_AID: u16 = 16;
     pub const STA_LISTEN_INTERVAL: u16 = 18;
     pub const STA_SUPPORTED_RATES: u16 = 19;
+    pub const QUEUES: u16 = 37;
     pub const SCAN_FREQUENCIES: u16 = 44;
     pub const BSS: u16 = 47;
     pub const SSID: u16 = 52;
@@ -313,7 +315,21 @@ impl Wifi {
             .number(attribute::WIPHY_FREQ, mhz)
             .number(attribute::CHANNEL_WIDTH, 0);
         self.ask(command::START_AP, 0, &a)?;
-        self.isolate(owner, true)
+        self.isolate(owner, true)?;
+        if let Err(e) = self.send_several(owner) {
+            log::warn!("the Wi-Fi card waits for its turn before each frame of the link's: {e}");
+        }
+        Ok(())
+    }
+
+    /// Has the group owner numbered `owner` send several frames of data in a row once it is its
+    /// turn, for 3 ms at most, as an access point does for video. It waits for its turn as long as
+    /// any other device does for data.
+    fn send_several(&mut self, owner: u32) -> io::Result<()> {
+        let queue = queue();
+        let a = Attributes::default().number(attribute::IFINDEX, owner);
+        let a = a.nest(given::QUEUES, &Attributes::default().nest(1, &queue));
+        self.ask(command::SET_WIPHY, 0, &a).map(drop)
     }
 
     /// Has the group owner numbered `owner` stop, so that it can begin on another channel. The
@@ -454,6 +470,19 @@ fn access_point(answer: &[u8]) -> Option<Address> {
         return None;
     }
     of(BSSID)?.1.try_into().ok().map(Address)
+}
+
+/// How the queue for data without a priority goes (NL80211_TXQ_ATTR_*): how long it may send in a
+/// row, in 32 us, the bounds of what it waits by chance, and the wait before that, in slots.
+fn queue() -> Attributes {
+    const DATA: u8 = 2;
+    let two = |n: u16| n.to_ne_bytes();
+    Attributes::default()
+        .with(1, &[DATA])
+        .with(2, &two(94))
+        .with(3, &two(15))
+        .with(4, &two(63))
+        .with(5, &[3])
 }
 
 /// The beacon's elements, up to the channel's number: no name, and the rates.
