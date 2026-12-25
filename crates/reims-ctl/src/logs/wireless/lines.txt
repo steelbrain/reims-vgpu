@@ -327,6 +327,11 @@ Lost
 Silent
 Hung
 
+[bands]
+2.4 or 5
+2.4
+5
+
 [card]
 This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.
 This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel.
@@ -334,6 +339,9 @@ This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.
 This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel. {off}
 This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer doesn't use that card itself, for a connection or a hotspot.
 This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer doesn't use that card itself, for a connection or a hotspot. {off}
+This computer's Wi-Fi card can carry AirDrop for a VM, also while the computer is connected on {bands} GHz.
+This computer's Wi-Fi card can carry AirDrop for a VM, also while the computer is connected on {bands} GHz. {off}
+AirDrop for VMs is off for now while this computer uses its Wi-Fi card this way: we have shown that the card's driver {driver} keeps a connection beside AirDrop's link on {bands} GHz, and not on another band or with a hotspot. To use AirDrop, connect the computer there or by cable, turn off its hotspot, and start the VM a minute later.
 AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't shown yet that the card's driver {driver} keeps a connection beside AirDrop's link. To use AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its hotspot, and start the VM a minute later.
 AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't shown yet that the card's driver keeps a connection beside AirDrop's link. To use AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its hotspot, and start the VM a minute later.
 AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, and we haven't shown yet that its driver {driver} keeps a connection beside AirDrop's link.

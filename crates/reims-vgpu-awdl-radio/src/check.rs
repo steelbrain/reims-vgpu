@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Report};
 
-use crate::card::{Card, Interface, LeftOut, No, NoSessions, place, sessions, too_wide, used};
+use crate::card::{Card, Interface, LeftOut, No, NoSessions, place, sessions, too_wide, uses};
 use crate::host::Seat;
 use crate::kernel::Wifi;
-use crate::shown;
+use crate::shown::{self, Band, Use};
 
 /// The longest the service is waited for: longer than its try of a card that hangs.
 const ANSWERS: Duration = Duration::from_secs(20);
@@ -74,26 +74,25 @@ impl Says {
 }
 
 /// What the drivers say of this computer's Wi-Fi cards, or of the one numbered `only`, each without
-/// the channels that `about` takes from it. That says too whether the link may be on the card beside
-/// a connection of the computer's, and what the card's driver is called.
+/// the channels that `about` takes from it. That says too what is known of the card beside a
+/// connection of the computer's.
 ///
 /// # Errors
 /// The kernel's.
 pub fn driver_s(
     only: Option<u32>,
-    mut about: impl FnMut(&mut Card, &mut Vec<Interface>) -> (bool, String),
+    mut about: impl FnMut(&mut Card, &mut Vec<Interface>) -> Stands,
 ) -> io::Result<Says> {
     let mut wifi = Wifi::new()?;
     let (mut cards, mut there) = (wifi.cards()?, wifi.interfaces()?);
     cards.retain(|c| only.is_none_or(|n| n == c.number));
     let about: Vec<_> = cards.iter_mut().map(|c| about(c, &mut there)).collect();
     let said: Vec<_> = (cards.iter().zip(about))
-        .map(|(card, (keeps, driver))| Said {
+        .map(|(card, stands)| Said {
             channels: card.channels,
             place: place(card, &there, Channels::ALL),
-            keeps,
-            used: used(card, &there),
-            driver,
+            uses: uses(card, &there),
+            stands,
         })
         .collect();
     let (says, can) = told(&said);
@@ -112,9 +111,31 @@ pub fn driver_s(
 }
 
 /// [`driver_s`]'s `about` where nothing is known of the cards but their drivers.
-pub fn by_its_driver(card: &mut Card, _: &mut Vec<Interface>) -> (bool, String) {
+pub fn by_its_driver(card: &mut Card, _: &mut Vec<Interface>) -> Stands {
     let driver = Seat::of(card.number).map_or_else(String::new, |seat| seat.driver);
-    (shown::keeps_a_connection(&driver), driver)
+    Stands { driver, can: false }
+}
+
+/// What is known of a card beside a connection of the computer's.
+#[derive(Default)]
+pub struct Stands {
+    /// Its driver's name, by which a run may have shown it ([`shown`]). Empty where the kernel doesn't
+    /// tell it.
+    pub driver: String,
+    /// Whether this very card was found to stand it by an earlier version.
+    pub can: bool,
+}
+
+impl Stands {
+    /// Whether it stands all these.
+    fn all(&self, uses: &[Use]) -> bool {
+        self.can || shown::keeps(&self.driver, uses)
+    }
+
+    /// Whether it stands a connection on any band.
+    fn every(&self) -> bool {
+        self.can || shown::on_every_band(&self.driver)
+    }
 }
 
 /// A driver's name, to be put behind "its driver"; nothing where the kernel doesn't tell it.
@@ -132,50 +153,80 @@ struct Said {
     channels: u32,
     /// Its place for the link, or why it has none.
     place: Result<(u8, u32), No>,
-    /// Whether the link may be there beside a connection, and whether the computer uses the card.
-    keeps: bool,
-    used: bool,
-    driver: String,
+    /// How the computer uses the card itself, and what is known of it beside that.
+    uses: Vec<Use>,
+    stands: Stands,
 }
 
 impl Said {
     /// Whether the link has a place there now.
     fn has_a_place(&self) -> bool {
-        self.place.is_ok() && (self.keeps || !self.used)
+        self.place.is_ok() && self.stands.all(&self.uses)
     }
+
+    /// Whether it carries the link beside a connection on every band.
+    fn keeps(&self) -> bool {
+        self.stands.every() && self.stands.all(&self.uses)
+    }
+}
+
+/// The names of `bands`, for a sentence.
+fn names(bands: &[Band]) -> String {
+    let names: Vec<_> = bands.iter().map(Band::to_string).collect();
+    names.join(" or ")
 }
 
 /// The line for these cards, and whether one of them can.
 fn told(said: &[Said]) -> (String, bool) {
     let one = |of: &dyn Fn(&Said) -> bool| said.iter().find(|s| of(s));
-    let kept = |of: &dyn Fn(&Said) -> bool| one(&|s| s.keeps && of(s)).is_some();
+    let kept = |of: &dyn Fn(&Said) -> bool| one(&|s| s.keeps() && of(s)).is_some();
+    let shown = |s: &Said| shown::bands(&s.stands.driver);
     let no = |no: No| one(&|s| s.place == Err(no)).is_some();
     if kept(&|s| s.place.is_ok() && s.channels > 1) {
         let says =
             "This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.";
         (says.into(), true)
-    } else if kept(&|s| matches!(s.place, Ok(_) | Err(No::Now))) {
+    } else if kept(&|s| matches!(s.place, Ok(_) | Err(No::Now)))
+        || one(&|s| s.channels == 1 && !shown(s).is_empty() && s.has_a_place()).is_some()
+    {
         let says = "This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is \
                     connected on channel 6, 44 or 149, as the card has one channel.";
         (says.into(), true)
+    } else if let Some(card) = one(&|s| s.has_a_place() && s.channels > 1 && !shown(s).is_empty()) {
+        let says = format!(
+            "This computer's Wi-Fi card can carry AirDrop for a VM, also while the computer is \
+             connected on {} GHz.",
+            names(shown(card))
+        );
+        (says, true)
     } else if one(&Said::has_a_place).is_some() {
         let says = "This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer \
                     doesn't use that card itself, for a connection or a hotspot.";
         (says.into(), true)
+    } else if let Some(card) = one(&|s| s.place.is_ok() && !shown(s).is_empty()) {
+        let says = format!(
+            "AirDrop for VMs is off for now while this computer uses its Wi-Fi card this way: we have \
+             shown that the card's driver{} keeps a connection beside AirDrop's link on {} GHz, and \
+             not on another band or with a hotspot. To use AirDrop, connect the computer there or by \
+             cable, turn off its hotspot, and start the VM a minute later.",
+            named(&card.stands.driver),
+            names(shown(card))
+        );
+        (says, false)
     } else if let Some(card) = one(&|s| s.place.is_ok()) {
         let says = format!(
             "AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't \
              shown yet that the card's driver{} keeps a connection beside AirDrop's link. To use \
              AirDrop, connect the computer by cable, disconnect it from Wi-Fi, turn off its \
              hotspot, and start the VM a minute later.",
-            named(&card.driver)
+            named(&card.stands.driver)
         );
         (says, false)
     } else if let Some(card) = one(&|s| s.place == Err(No::Now)) {
         let says = format!(
             "AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, \
              and we haven't shown yet that its driver{} keeps a connection beside AirDrop's link.",
-            named(&card.driver)
+            named(&card.stands.driver)
         );
         (says, false)
     } else if no(No::Channels) {
@@ -215,19 +266,25 @@ mod tests {
 
     const PLACE: Result<(u8, u32), No> = Ok((6, 2437));
 
-    fn card(channels: u32, place: Result<(u8, u32), No>, keeps: bool, used: bool) -> Said {
+    fn card(channels: u32, place: Result<(u8, u32), No>, can: bool, used: bool) -> Said {
+        let six = Use {
+            connection: true,
+            mhz: 6295,
+        };
         Said {
             channels,
             place,
-            keeps,
-            used,
-            driver: "iwlmld".into(),
+            uses: if used { vec![six] } else { Vec::new() },
+            stands: Stands {
+                driver: "iwlmld".into(),
+                can,
+            },
         }
     }
 
     #[test]
     fn a_card_whose_driver_was_not_shown_can_only_while_the_computer_does_not_use_it() {
-        for (channels, place, keeps, used, can, part) in [
+        for (channels, place, found, used, can, part) in [
             (2, PLACE, true, true, true, "beside its own connection"),
             (2, PLACE, false, false, true, "doesn't use that card itself"),
             (2, PLACE, false, true, false, "off for now while"),
@@ -235,7 +292,7 @@ mod tests {
             (1, Err(No::Now), false, false, false, "off for now on"),
             (1, PLACE, false, true, false, "off for now while"),
         ] {
-            let said = card(channels, place, keeps, used);
+            let said = card(channels, place, found, used);
             let has = said.has_a_place();
             let (says, did) = told(&[said]);
             assert_eq!((did, says.contains(part)), (can, true), "{says}");
@@ -243,7 +300,7 @@ mod tests {
         }
         // One whose driver the kernel doesn't tell.
         let nameless = Said {
-            driver: String::new(),
+            stands: Stands::default(),
             ..card(2, PLACE, false, true)
         };
         let (says, can) = told(&[nameless]);
@@ -251,6 +308,24 @@ mod tests {
             !can && says.contains("the card's driver keeps a connection"),
             "{says}"
         );
+        // One that was shown, beside a connection and beside a hotspot.
+        for (connection, can, part) in [
+            (true, true, "beside its own connection"),
+            (
+                false,
+                false,
+                "on 2.4 or 5 or 6 GHz, and not on another band",
+            ),
+        ] {
+            let mut shown = card(2, PLACE, false, false);
+            shown.stands.driver = "mac80211_hwsim".into();
+            shown.uses = vec![Use {
+                connection,
+                mhz: 2437,
+            }];
+            let (says, did) = told(&[shown]);
+            assert_eq!((did, says.contains(part)), (can, true), "{says}");
+        }
     }
 
     #[test]

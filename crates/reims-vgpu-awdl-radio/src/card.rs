@@ -4,6 +4,7 @@
 use reims_vgpu_awdl::service::{Channels, Plan};
 
 use crate::attributes::{number, read};
+use crate::shown::Use;
 
 /// Attributes of a card's description and of an interface's.
 pub mod attribute {
@@ -343,10 +344,16 @@ fn connected(card: &Card, interfaces: &[Interface], mhz: u32) -> bool {
         .any(|i| i.on.contains(&mhz))
 }
 
-/// Whether the computer uses `card` itself, by its other `interfaces`: it has a connection or a
-/// hotspot there, or is about to.
-pub fn used(card: &Card, interfaces: &[Interface]) -> bool {
-    (interfaces.iter()).any(|i| i.card == card.number && i.kind != LISTENER && !i.on.is_empty())
+/// How the computer uses `card` itself, by its other `interfaces`: it has a connection or a hotspot
+/// there, or is about to. Nothing for one it doesn't use.
+pub fn uses(card: &Card, interfaces: &[Interface]) -> Vec<Use> {
+    let its = (interfaces.iter()).filter(|i| i.card == card.number && i.kind != LISTENER);
+    let of = |i: &Interface| {
+        let connection = i.kind == STATION;
+        let on = i.on.iter().map(move |&mhz| Use { connection, mhz });
+        on.collect::<Vec<_>>()
+    };
+    its.flat_map(of).collect()
 }
 
 /// Whether `card` sends what a program gives the listener, beside the card's other `interfaces`, on
@@ -666,13 +673,23 @@ mod tests {
         };
         let own = card.number;
         for on in [&[2437][..], &[5220], &[6295], &[5180, 6295]] {
-            assert!(used(&card, &[of(own, STATION, on)]), "{on:?}");
+            let uses = uses(&card, &[of(own, STATION, on)]);
+            assert!(uses.iter().all(|u| u.connection), "{on:?}");
+            assert!(uses.iter().map(|u| u.mhz).eq(on.iter().copied()), "{on:?}");
         }
-        assert!(used(&card, &[of(own, STATION, &[]), of(own, 3, &[2412])]));
+        let hotspot = uses(&card, &[of(own, STATION, &[]), of(own, 3, &[2412])]);
+        let connection = false;
+        let mhz = 2412;
+        assert_eq!(hotspot, [Use { connection, mhz }]);
         // No connection, another card's, and a program that listens.
-        assert!(!used(&card, &[]) && !used(&card, &[of(own, STATION, &[])]));
-        assert!(!used(&card, &[of(own + 1, STATION, &[6295])]));
-        assert!(!used(&card, &[of(own, LISTENER, &[6295])]));
+        for none in [
+            &[][..],
+            &[of(own, STATION, &[])],
+            &[of(own + 1, STATION, &[6295])],
+            &[of(own, LISTENER, &[6295])],
+        ] {
+            assert_eq!(uses(&card, none), [], "{none:?}");
+        }
     }
 
     fn two_channels() -> Card {

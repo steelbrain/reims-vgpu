@@ -41,7 +41,7 @@ use crate::radio::{Place, Radio};
 use crate::radiotap::{self, How};
 use crate::searches::Searches;
 use crate::session::{self, Asked};
-use crate::shown;
+use crate::shown::{self, Use};
 use crate::trial::{self, After};
 
 /// The most guests' processes at once. One has the radio, and the others are told so.
@@ -145,8 +145,8 @@ struct InUse {
     seat: Option<Seat>,
     station: Option<Interface>,
     mhz: u32,
-    /// Whether it may stay beside a connection of the host's, by the card's driver ([`shown`]).
-    keeps: bool,
+    /// What was known of the card as the link came to it.
+    known: Option<Found>,
     /// What the card's crashes had left before ([`Seat::dumps`]).
     dumps: BTreeSet<OsString>,
     /// What the guest was told of as it started.
@@ -174,22 +174,24 @@ struct InUse {
     presence: Came,
 }
 
-/// Whether the link may stay on a card with this `driver` beside a connection of the host's: its driver was
-/// shown to stand that, or an earlier version tried this very card, on this kernel, and it `Can`.
-fn keeps(driver: &str, known: Option<Found>) -> bool {
-    shown::keeps_a_connection(driver) || known == Some(Found::Can)
+/// Whether the link may be on a card with this `driver` beside these `uses` of the host's: its driver
+/// was shown to stand them, or an earlier version tried this very card, on this kernel, and it `Can`.
+fn keeps(driver: &str, known: Option<Found>, uses: &[Use]) -> bool {
+    shown::keeps(driver, uses) || known == Some(Found::Can)
 }
 
 /// Why a card gets no link because of what the computer does with it, by its `driver`, None where the
-/// kernel doesn't tell it, and what is `known` of it: `used` says that the computer uses it now, and
-/// `lately` that it did a moment ago. A verdict that is against the card is another reason.
-fn kept_off(driver: Option<&str>, known: Option<Found>, used: bool, lately: bool) -> Option<Why> {
+/// kernel doesn't tell it, and what is `known` of it: `uses` are the computer's now, and `lately` says
+/// that it had one a moment ago that the driver was not shown to stand. A verdict that is against the
+/// card is another reason.
+fn kept_off(driver: Option<&str>, known: Option<Found>, uses: &[Use], lately: bool) -> Option<Why> {
     let bad = known.is_some_and(|found| !matches!(found, Found::Can | Found::Alone));
-    if bad || driver.is_some_and(|driver| keeps(driver, known)) {
+    let driver = driver.unwrap_or_default();
+    if bad {
         None
-    } else if used {
-        Some(Why::InUse(driver.unwrap_or_default().into()))
-    } else if lately {
+    } else if !uses.is_empty() {
+        (!keeps(driver, known, uses)).then(|| Why::InUse(driver.into()))
+    } else if lately && known != Some(Found::Can) && !shown::on_every_band(driver) {
         let says = "the computer used it a moment ago. Wait a minute, and start the VM again";
         Some(Why::Now(says.into()))
     } else {
@@ -198,6 +200,12 @@ fn kept_off(driver: Option<&str>, known: Option<Found>, used: bool, lately: bool
 }
 
 impl InUse {
+    /// Whether the link may stay on the card beside these uses of the host's.
+    fn stays(&self, uses: &[Use]) -> bool {
+        let driver = self.seat.as_ref().map(|seat| &*seat.driver);
+        uses.is_empty() || keeps(driver.unwrap_or_default(), self.known, uses)
+    }
+
     /// Whether the card crashed since it has the link.
     fn crashed(&self) -> bool {
         let dumps = self.seat.as_ref().map(Seat::dumps);
@@ -752,10 +760,10 @@ impl Service {
             let known = seat.as_ref().and_then(|seat| self.known(seat));
             let driver = seat.as_ref().map(|seat| &*seat.driver);
             let now = self.now();
-            let used = card::used(&here.card, &here.there);
+            let uses = card::uses(&here.card, &here.there);
             let lately = self.seen.is_some_and(|at| now.saturating_sub(at) < QUIET);
-            if let Some(off) = kept_off(driver, known, used, lately) {
-                if used {
+            if let Some(off) = kept_off(driver, known, &uses, lately) {
+                if !uses.is_empty() {
                     self.seen = Some(now);
                 }
                 why = off;
@@ -845,7 +853,7 @@ impl Service {
             }
             (Ok(Done::Tried(Ok(found))), _) => {
                 let found = match found {
-                    Found::Can if !shown::keeps_a_connection(&seat.driver) => Found::Alone,
+                    Found::Can if !shown::on_every_band(&seat.driver) => Found::Alone,
                     found => found,
                 };
                 log::info!("the Wi-Fi card was tried: {found:?}");
@@ -976,8 +984,9 @@ impl Service {
                     used.radio.leave_its_own_out(there);
                 }
                 service.leave_out(card, there);
-                Seat::of(card.number).map_or_else(Default::default, |seat| {
-                    (keeps(&seat.driver, service.known(&seat)), seat.driver)
+                Seat::of(card.number).map_or_else(Default::default, |seat| check::Stands {
+                    can: service.known(&seat) == Some(Found::Can),
+                    driver: seat.driver,
                 })
             });
             said.map_err(passing("the kernel"))
@@ -1048,7 +1057,7 @@ impl Service {
             };
             let seat = Seat::of(card.number);
             let dumps = seat.as_ref().map(Seat::dumps).unwrap_or_default();
-            let keeps = (seat.as_ref()).is_some_and(|seat| keeps(&seat.driver, self.known(seat)));
+            let known = seat.as_ref().and_then(|seat| self.known(seat));
             let now = self.now();
             if !self.joins.may(now) {
                 return Err(Why::Now("it is asked for too often".into()));
@@ -1066,7 +1075,7 @@ impl Service {
                 seat,
                 station,
                 mhz,
-                keeps,
+                known,
                 dumps,
                 channels,
                 around: now,
@@ -1645,7 +1654,7 @@ impl Service {
         }
         let Err(why) = stands else {
             let there = used.radio.there().unwrap_or_default();
-            if !used.keeps && card::used(&used.card, &there) {
+            if !used.stays(&card::uses(&used.card, &there)) {
                 self.seen = Some(now);
                 self.let_go("the host uses the card itself");
                 return;
@@ -1751,7 +1760,13 @@ mod tests {
 
     #[test]
     fn a_card_that_the_computer_uses_is_kept_off_unless_its_driver_was_shown() {
-        let of = |driver, known, used, lately| kept_off(driver, known, used, lately);
+        let five = [Use {
+            connection: true,
+            mhz: 5220,
+        }];
+        let of = |driver, known, used: bool, lately| {
+            kept_off(driver, known, if used { &five } else { &[] }, lately)
+        };
         let shown = Some("mac80211_hwsim");
         for (driver, name) in [(Some("iwlmld"), "iwlmld"), (None, "")] {
             // One the kernel tells nothing of is none that was shown.
