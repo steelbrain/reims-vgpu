@@ -258,6 +258,22 @@ pub const TAKE_WAIT_CODES: [(&str, &str); 5] = [
 /// one of 256 MiB for 51 ms, **measured**). So a piece is one unit, and a take longer than a piece
 /// has a piece of its own length, rounded up to 64 KiB, its allocation made in its growth.
 ///
+/// Where the host's free memory is in pieces, Linux compacts it for the driver's allocations of
+/// 2 MiB and longer, and a submit waits meanwhile. On a Radeon 780M beside an idle
+/// guest, with 14 to 17 GiB free but 23 to 583 free blocks of 2 MiB, 16 MiB of Shared memory, taken
+/// 16 times in each of three runs (**measured**, 12-25, kernel 7.3.8):
+///
+/// | in allocations of | direct compactions a run | longest take, ms | longest submit, ms |
+/// |---|---|---|---|
+/// | 16 MiB | 24 to 108 | 10.1 to 29.5 | 9.7 to 29.2 |
+/// | 4 MiB | 35 to 115 | 12.0 to 65.5 | 6.8 to 27.5 |
+/// | 2 MiB | 57 to 118 | 43.5 to 54.5 | 12.9 to 26.7 |
+/// | 1 MiB | none | 1.5 to 3.0 | 0.2 to 1.0 |
+/// | 512 KiB | none | 1.9 to 2.5 | 0.5 to 1.1 |
+///
+/// With 1,488 or more free blocks of 2 MiB no length made it compact, on a 780M or
+/// an RX 550.
+///
 /// On a Radeon 780M a growth of 256 MiB (rt's take, the host's add and its populate) took at
 /// most 10.5, 2.3 and 76.0 ms, and a boot with a desktop, a browser, video and two 3D benchmarks
 /// took nothing longer than 16 MiB and carved at most 73 MiB at once outside the benchmarks
