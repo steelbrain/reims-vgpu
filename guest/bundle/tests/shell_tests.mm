@@ -18351,6 +18351,7 @@ void test_managed_target_answers_the_id_of_a_view()
 				RgfxTexture *tex = make();
 				CHECK(tex != nil);
 				tex.label = @"target";
+				const MTLTextureUsage usage = tex.usage;
 				texture = tex.rgfxObjId;
 				expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
 				auto create = expectMessage<RgfxManagedTextureCreate>(
@@ -18382,7 +18383,7 @@ void test_managed_target_answers_the_id_of_a_view()
 				RgfxMsgHeader extra = {};
 				std::vector<uint8_t> extraBytes;
 				CHECK(!fx.ring.next(&extra, &extraBytes));
-				CHECK([tex.label isEqualToString:@"target"] && tex.usage == c.usage);
+				CHECK([tex.label isEqualToString:@"target"] && tex.usage == usage);
 				CHECK(tex.parentTexture == nil);
 				RgfxTexture *next = make();
 				CHECK([(id<RgfxMetalTextureInternals>)next uniqueIdentifier] ==
