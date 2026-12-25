@@ -216,13 +216,8 @@ bool ReimsWlan::start(IOService *provider)
 		device.close();
 		return false;
 	}
-	providerLoop = provider->getWorkLoop();
-	if (!providerLoop)
-		providerLoop = IOWorkLoop::workLoop();
-	else
-		providerLoop->retain();
 	// Without a log and a fault reporter the kernel panics as the adapter starts.
-	if (!providerLoop || !createWorkQueue() || !makeLogger() || !makeFaultReporter()) {
+	if (!createWorkQueue() || !makeLogger() || !makeFaultReporter()) {
 		IOLog("ReimsWlan: not started: no work queue, log or fault reporter\n");
 		device.close();
 		return false;
@@ -232,7 +227,6 @@ bool ReimsWlan::start(IOService *provider)
 		device.close();
 		return false;
 	}
-	baseStarted = true;
 
 	// One medium, Wi-Fi's automatic one: the network stack fails its media requests without any.
 	OSDictionary *media = OSDictionary::withCapacity(1);
@@ -501,7 +495,6 @@ void ReimsWlan::free()
 	drop(logStream);
 	drop(logPipe);
 	OSSafeReleaseNULL(workQueue);
-	OSSafeReleaseNULL(providerLoop);
 	device.close();
 	super::free();
 }
@@ -515,10 +508,12 @@ bool ReimsWlan::createWorkQueue()
 
 IO80211WorkQueue *ReimsWlan::getWorkQueue() const { return workQueue; }
 
-IOWorkLoop *ReimsWlan::getWorkLoop() const
-{
-	return baseStarted ? workQueue : providerLoop;
-}
+// From the start on. The network controller makes its command gate on what this answers as it starts,
+// and macOS's Wi-Fi family goes through that gate with the queue's gate held, and waits there with
+// the queue's let go. On a loop of its own the command gate stayed closed meanwhile: a request that
+// then took the queue waited for the command gate, what the first one waited for needed the queue,
+// and Wi-Fi hung until the next boot.
+IOWorkLoop *ReimsWlan::getWorkLoop() const { return workQueue; }
 
 CCLogStream *ReimsWlan::getLogger() const { return reinterpret_cast<CCLogStream *>(logStream); }
 #if RWLN_MACOS >= 15

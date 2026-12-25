@@ -3,9 +3,9 @@
  * (tests/scan_test.cpp).
  *
  * macOS stops a scan from the thread its Wi-Fi core works on, as Wi-Fi is turned off or a join
- * begins. As it hears of a scan's end it asks that same core for the networks heard, and waits. So
- * an end told from inside the request would wait for itself, and Wi-Fi with it, until the next
- * boot. The driver's next pass tells it, as a card's own answer comes later too.
+ * begins. What it does with a scan's end asks that same core, and has a way to wait for it (read,
+ * macOS 26.7.2), so an end told from inside the request could wait for itself. None was seen to:
+ * five in a row came back. The driver's next pass tells it, as a card's own answer comes later too.
  */
 
 #pragma once
