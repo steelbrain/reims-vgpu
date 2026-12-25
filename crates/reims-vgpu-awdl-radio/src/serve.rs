@@ -146,6 +146,8 @@ struct InUse {
     follow: Follow,
     sent: Sent,
     came: Came,
+    /// The frames by which the nodes near find each other.
+    presence: Came,
 }
 
 /// What became of the frames for one node, for the log: how fast the link was, and why.
@@ -189,13 +191,36 @@ impl std::fmt::Display for Sent {
     }
 }
 
-/// How the nodes' data for the guest came, for the log, with the rate that most of it had.
+/// How many frames came or went at each rate.
+#[derive(Clone, Debug, Default)]
+struct Rates(BTreeMap<How, u64>);
+
+impl Rates {
+    fn add(&mut self, how: Option<How>) {
+        if let Some(how) = how {
+            let of = self.0.entry(how).or_default();
+            *of = of.saturating_add(1);
+        }
+    }
+}
+
+impl std::fmt::Display for Rates {
+    /// The four that most had, the first of them the one with the most.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut all: Vec<_> = self.0.iter().collect();
+        all.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+        let mut all = all.into_iter().take(4);
+        all.try_for_each(|(how, count)| write!(f, ", {count} by {how}"))
+    }
+}
+
+/// How frames of the nodes' came, for the log.
 #[derive(Clone, Debug, Default)]
 struct Came {
     frames: u64,
     /// Those marked as sent before.
     again: u64,
-    how: BTreeMap<How, u64>,
+    rates: Rates,
 }
 
 impl Came {
@@ -204,18 +229,18 @@ impl Came {
         self.frames = self.frames.saturating_add(1);
         let again = got.frame.get(1).is_some_and(|flags| flags & AGAIN != 0);
         self.again = self.again.saturating_add(u64::from(again));
-        if let Some(how) = got.how {
-            let of = self.how.entry(how).or_default();
-            *of = of.saturating_add(1);
-        }
+        self.rates.add(got.how);
     }
 }
 
 impl std::fmt::Display for Came {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} frames, {} sent again", self.frames, self.again)?;
-        let most = self.how.iter().max_by_key(|(_, count)| **count);
-        most.map_or(Ok(()), |(how, count)| write!(f, ", {count} by {how}"))
+        let Came {
+            frames,
+            again,
+            rates,
+        } = self;
+        write!(f, "{frames} frames, {again} sent again{rates}")
     }
 }
 
@@ -930,6 +955,7 @@ impl Service {
                 follow,
                 sent: Sent::default(),
                 came: Came::default(),
+                presence: Came::default(),
             };
             Ok((used, channel, wide))
         });
@@ -1279,6 +1305,7 @@ impl Service {
                 follow,
                 sent,
                 came,
+                presence,
                 ..
             } = used;
             let from = got.frame.get(10..16);
@@ -1311,6 +1338,7 @@ impl Service {
                         Ok(Is::Action(a)) => {
                             radio.near.heard(from, got.signal, now);
                             radio.heard(from);
+                            presence.add(&got);
                             let said = element::first(&a.elements, element::SEQUENCE);
                             if let Some(said) = said.and_then(|e| Sequence::read(e.value)) {
                                 follow.heard(from, said, now);
@@ -1443,6 +1471,9 @@ impl Service {
         }
         if used.came.frames > 0 {
             log::info!("data heard for the VM: {}", used.came);
+        }
+        if used.presence.frames > 0 {
+            log::info!("what nodes near said of themselves: {}", used.presence);
         }
         if sessions != session::Counts::default() {
             log::info!("block acknowledgement was asked for {sessions}");
