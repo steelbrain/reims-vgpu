@@ -1105,10 +1105,10 @@ impl Service {
     /// Leaves out the channels on which `card` was silent, for as long as the host's connections on
     /// it are what they were then.
     fn leave_out(&mut self, card: &mut Card, there: &[Interface]) {
-        let now = connections(card, there);
+        let (now, number) = (connections(card, there), card.number);
         self.silent
-            .retain(|s| s.card != card.number || s.connections == now);
-        for spot in self.silent.iter().filter(|s| s.card == card.number) {
+            .retain(|s| s.card != number || s.connections == now);
+        for spot in self.silent.iter().filter(|s| s.card == number) {
             card.leave_out(spot.mhz);
         }
     }
