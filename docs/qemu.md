@@ -1011,6 +1011,13 @@ option too. **Measured** on one NVMe SSD under btrfs (2026-12-23), 8 GiB of
 every 20 ms beside them, four runs of each QEMU in turn: the longest read of a
 run was 0.39 to 1.45 s before and 0.01 to 0.08 s now.
 
+A guest's flush waits for the host's disk. **Measured** on an NVMe SSD under
+btrfs with `compress=zstd:1` (2026-12-25), 200 s of a guest's recorded disk
+commands carried out again through the page cache with nothing else using the
+disk, one run, into a fresh file: 973 flushes took 2.7 ms at the median, 34 ms
+at the 99th percentile and 450 ms at most, and a read beside a flush 0.2, 14
+and 25 ms.
+
 With it QEMU writes how often each cluster is used as it closes the image. An
 image whose QEMU was killed is marked, and the next QEMU counts its clusters
 again before the VM starts: a 100 GiB image with a snapshot answered its first
