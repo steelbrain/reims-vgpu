@@ -108,16 +108,13 @@ impl Guest {
     }
 
     /// Sends `frame` as the device does, which keeps one that finds no room until the next wake.
-    /// Whether it had to.
-    fn sends(&self, frame: &[u8]) -> bool {
+    fn sends(&self, frame: &[u8]) {
         let end = now() + PATIENCE;
-        let mut kept = false;
         loop {
             let before = self.woken.load(Ordering::Relaxed);
             if self.awdl.send(frame) {
-                return kept;
+                return;
             }
-            kept = true;
             while self.woken.load(Ordering::Relaxed) == before {
                 assert!(now() < end, "no wake came");
                 std::thread::sleep(Duration::from_millis(1));
@@ -125,11 +122,15 @@ impl Guest {
         }
     }
 
-    /// Sends packets to a node that isn't heard yet until there is no more room, and says how many.
+    /// Sends packets to a node that isn't heard yet until one finds no room, and says how often the
+    /// host was woken before that one.
     fn fill(&self) -> usize {
-        let packets = 0..2 * MOST_WAITING;
-        let taken = packets.take_while(|n| self.awdl.send(&packet(TWO, *n)));
-        taken.count()
+        for n in 0..MOST_WAITING {
+            assert!(self.awdl.send(&packet(TWO, n)), "{n}");
+        }
+        let before = self.woken.load(Ordering::Relaxed);
+        assert!(!self.awdl.send(&packet(TWO, MOST_WAITING)));
+        before
     }
 
     fn count(&self, what: &str) -> u64 {
@@ -477,11 +478,10 @@ fn a_file_longer_than_the_queue_loses_no_packet() {
 
     // The other guest is heard of once the queue is full, as this air takes a frame at once.
     let all: Vec<_> = (0..4 * MOST_WAITING).map(|n| packet(TWO, n)).collect();
-    assert_eq!(one.fill(), MOST_WAITING);
+    one.fill();
     two.awdl.request(&template(1, &elements(b"\x03\x03two")));
-    assert!(one.sends(&all[MOST_WAITING]), "there was room at once");
     let mut got = Vec::new();
-    for frame in &all[MOST_WAITING + 1..] {
+    for frame in &all[MOST_WAITING..] {
         one.sends(frame);
         got.extend(std::iter::from_fn(|| two.awdl.receive(FRAME_MAX)));
     }
@@ -496,9 +496,8 @@ fn packets_for_a_node_that_left_hold_up_the_others_for_a_while_alone() {
     let hub = Hub::new(6, 0);
     let mut guest = Guest::on(&hub, 1);
     guest.turn_on(ONE);
-    assert_eq!(guest.fill(), MOST_WAITING);
-    let all = [0x33, 0x33, 0, 0, 0, 0xfb];
-    assert!(guest.sends(&packet(all, 0)));
+    guest.fill();
+    guest.sends(&packet([0x33, 0x33, 0, 0, 0, 0xfb], 0));
     let late = guest.count("the guest's packets whose node didn't come");
     assert!(late >= MOST_WAITING as u64 / 2, "{late}");
 }
@@ -508,11 +507,18 @@ fn a_service_that_ends_takes_the_packets_that_had_no_room() {
     let hub = Hub::new(6, 0);
     let mut guest = Guest::on(&hub, 1);
     guest.turn_on(ONE);
-    guest.fill();
+    let before = guest.fill();
     let state = guest.awdl.shared.state.lock();
     (state.write.as_ref().unwrap().close)();
     drop(state);
-    assert!(guest.sends(&packet(TWO, 0)));
+    let end = now() + PATIENCE;
+    while guest.awdl.shared.state.lock().turned_back
+        || guest.woken.load(Ordering::Relaxed) == before
+    {
+        assert!(now() < end, "no wake came");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(guest.awdl.send(&packet(TWO, 0)));
     assert_eq!(guest.count("the guest's frames while AWDL was off"), 1);
     assert_eq!(guest.state(), (RWL_AWDL_BUSY, [0; 6]));
 }
