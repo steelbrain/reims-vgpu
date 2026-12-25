@@ -4312,6 +4312,7 @@ mod tests {
             render_target_height: 1080,
             render_target_array_length: 2,
             default_raster_sample_count: 4,
+            open_gl_mode_enabled: true,
             ..RenderPassDesc::default()
         };
         let want = pairs(&[
@@ -4321,6 +4322,7 @@ mod tests {
             ("renderTargetWidth", n(1920)),
             ("renderTargetHeight", n(1080)),
             ("defaultRasterSampleCount", n(4)),
+            ("openGlModeEnabled", Value::Bool(true)),
         ]);
         assert_eq!(given(&|cx| typed::pass_set(&pass, cx)), (want, 0));
 

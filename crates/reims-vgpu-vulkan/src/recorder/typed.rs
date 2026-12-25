@@ -456,7 +456,8 @@ pub fn icb_command<C: Command>(cmd: &C, cx: &mut Cx<'_>) -> Value {
     Value::Map(vec![(cmd.sel().to_owned(), Value::List(args))])
 }
 
-/// `m2v.setPass`'s set: the objects, then the values.
+/// `m2v.setPass`'s set: the objects, then the values. `openGlModeEnabled` is there only for a pass
+/// in OpenGL's mode, so a stream with none plays in a player that does not know the key.
 pub fn pass_set<P: Platform>(s: &RenderPassDesc<'_, P>, cx: &mut Cx<'_>) -> Value {
     let given = |v: u32| {
         if v == 0 {
@@ -465,7 +466,7 @@ pub fn pass_set<P: Platform>(s: &RenderPassDesc<'_, P>, cx: &mut Cx<'_>) -> Valu
             uint(u64::from(v))
         }
     };
-    map([
+    let mut set = map([
         ("visibilityResultBuffer", cx.opt(s.visibility_result_buffer)),
         ("rasterizationRateMap", cx.opt(s.rasterization_rate_map)),
         ("visibilityResultType", given(s.visibility_result_type)),
@@ -484,7 +485,11 @@ pub fn pass_set<P: Platform>(s: &RenderPassDesc<'_, P>, cx: &mut Cx<'_>) -> Valu
         ("threadgroupMemoryLength", Value::Nil),
         ("tileWidth", Value::Nil),
         ("tileHeight", Value::Nil),
-    ])
+    ]);
+    if let (true, Value::Map(pairs)) = (s.open_gl_mode_enabled, &mut set) {
+        pairs.push(("openGlModeEnabled".to_owned(), Value::Bool(true)));
+    }
+    set
 }
 
 /// An attachment's set: the two textures, the values every attachment has, then its own.
