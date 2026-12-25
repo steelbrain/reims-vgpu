@@ -2958,7 +2958,7 @@ fn known_import_over<P: Platform>(
     // import, after the buffer; the buffer is the whole view.
     let bytes = unsafe { HostRange::new(first, length) };
     let kind = super::unkept::Kind::PagesView;
-    let made = kind.making(|| known_import(imports, device, bytes, access, then));
+    let made = kind.making(|| known_import::<P>(imports, device, bytes, access, then));
     if made.is_some() {
         trail::record(trail::Kind::ImportMade, held);
     }

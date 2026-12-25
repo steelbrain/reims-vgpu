@@ -114,8 +114,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     HostRange::new(HostPtr::from_ptr(at), length)
                 };
                 let (then, access) = (Box::new(move || drop(keep)), PagesAccess::Writable);
-                let made =
-                    Kind::Region.making(|| known_import(&imports, device, bytes, access, then));
+                let made = Kind::Region
+                    .making(|| known_import::<P>(&imports, device, bytes, access, then));
                 let Some((buffer, _)) = made else {
                     return match again {
                         Some(_) => Err(NilCause::Memory),
