@@ -609,6 +609,34 @@ fn a_scan_that_fails_stops_or_never_ends() {
     assert_eq!(played.reports(), ["scan failed"], "never answered");
 }
 
+/// A scan takes the radio off the direct link's channel too.
+#[test]
+fn no_scan_for_the_guest_starts_while_a_file_goes_over_its_direct_link() {
+    let mut played = Played::on(false);
+    // A time of this test's own, as one process has the other tests too.
+    played.now += Duration::from_secs(100 * 3600);
+    let asks = |played: &mut Played| {
+        played.follower.scan(None, played.now);
+        let (names, calls) = played.named();
+        let asked = names.iter().any(|name| name == "RequestScan");
+        if asked {
+            played.answer(&calls, "RequestScan", &[]);
+            played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+        }
+        assert_eq!(
+            played.reports(),
+            ["heard Attic Loft"],
+            "each has its answer"
+        );
+        asked
+    };
+    assert!(asks(&mut played));
+    crate::awdl::went(played.now);
+    assert!(!asks(&mut played));
+    played.now += Duration::from_secs(2);
+    assert!(asks(&mut played), "once the file is there");
+}
+
 /// A scan takes the radio off its channel, and some lose the link by it.
 #[test]
 fn a_host_on_a_network_scans_for_the_guest_once_a_minute_at_most() {

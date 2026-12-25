@@ -275,7 +275,14 @@ static WENT: Mutex<Option<Instant>> = Mutex::new(None);
 /// Whether a file goes over the guest's direct link at `now`.
 pub(crate) fn carries(now: Instant) -> bool {
     let went = *WENT.lock();
-    went.is_some_and(|went| now.saturating_duration_since(went) < IDLE)
+    let since = went.and_then(|went| now.checked_duration_since(went));
+    since.is_some_and(|since| since < IDLE)
+}
+
+/// One went at `at`, for the station's tests.
+#[cfg(test)]
+pub(crate) fn went(at: Instant) {
+    *WENT.lock() = Some(at);
 }
 
 /// The microseconds from `start` until `at`.
