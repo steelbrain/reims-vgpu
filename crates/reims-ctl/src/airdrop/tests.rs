@@ -23,8 +23,8 @@ fn each_thing_in_the_way_is_told_as_itself() {
     assert_eq!(given.given, Ok(()));
     assert_eq!(
         given.says(),
-        "This computer's card says so. With AirDrop set to Everyone, macOS 26.7.2, 15.8.5, \
-         15.8.2 and 11.7.11 send and receive files, 26.6.2 sends them, and 14.8.10, 14.8.9, \
+        "This computer's card says so. With AirDrop set to Everyone, macOS 26.7.2, 26.6.2, \
+         15.8.5, 15.8.2 and 11.7.11 send and receive files, and 14.8.10, 14.8.9, \
          13.7.8 and 12.7.6 receive them."
     );
     let no_wifi = Halves {
