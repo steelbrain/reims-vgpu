@@ -62,6 +62,8 @@ pub(crate) mod handler_times;
 pub(crate) mod heap;
 pub(crate) mod icb;
 pub(crate) mod library;
+#[cfg(target_os = "linux")]
+mod merge;
 pub mod overlap;
 pub(crate) mod pipeline;
 pub(crate) mod precision;

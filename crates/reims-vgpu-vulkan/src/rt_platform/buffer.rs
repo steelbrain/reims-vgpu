@@ -947,7 +947,13 @@ pub struct KnownBlocks {
 /// other's. An import's entry goes as rt frees it, from its release, which holds this map alone: no
 /// handle of rt's.
 #[derive(Default, Clone)]
-struct HostMappings(Arc<Mutex<BTreeMap<rt::BlockId, Mapped>>>);
+struct HostMappings {
+    /// What the device keeps of each, by its block.
+    live: Arc<Mutex<BTreeMap<rt::BlockId, Mapped>>>,
+    /// The merges of those bound so that rt moves them onto another import (`super::merge`).
+    #[cfg(target_os = "linux")]
+    merges: super::merge::Merges<rt::BlockId, rt::Block>,
+}
 
 /// What the device keeps of an import by its block ([`HostMappings`]).
 #[derive(Clone, Copy)]
@@ -965,17 +971,25 @@ struct Mapped {
 impl HostMappings {
     /// The host address of the first byte of the dma-buf import `id`, where it is one.
     fn of(&self, id: rt::BlockId) -> Option<u64> {
-        self.0.lock().get(&id).map(|mapped| mapped.first)
+        self.live.lock().get(&id).map(|mapped| mapped.first)
+    }
+
+    /// The import `id` is about to be freed, its pages mapped until this returns: it is merged no
+    /// more, and the host's mapping of it forgotten.
+    fn forget(&self, id: rt::BlockId) {
+        #[cfg(target_os = "linux")]
+        self.merges.gone(id);
+        self.live.lock().remove(&id);
     }
 
     /// The host addresses the pages of `id` are mapped at, the first and how many, where it is one.
     fn bytes(&self, id: rt::BlockId) -> Option<(u64, u64)> {
-        (self.0.lock().get(&id)).map(|mapped| (mapped.first, mapped.len))
+        (self.live.lock().get(&id)).map(|mapped| (mapped.first, mapped.len))
     }
 
     /// What takes the dma-buf import `id` at its GPU address again, where it was made for that.
     fn again(&self, id: rt::BlockId) -> Option<ImportCapture> {
-        self.0.lock().get(&id)?.again
+        self.live.lock().get(&id)?.again
     }
 }
 
@@ -1095,6 +1109,12 @@ impl KnownBlocks {
     /// where it is one (the module's docs, "A copy at the refusal point").
     fn home_of(&self, id: rt::BlockId) -> Option<u64> {
         super::copied::any().then(|| self.homes.of(id)).flatten()
+    }
+
+    /// The merges of the device's dma-buf imports (`super::merge`).
+    #[cfg(target_os = "linux")]
+    pub(super) fn merges(&self) -> &super::merge::Merges<rt::BlockId, rt::Block> {
+        &self.mapped.merges
     }
 
     /// Whether `id` is a live dma-buf import of the device's ([`HostMappings`]).
@@ -2195,9 +2215,9 @@ fn released(
         LIVE_IMPORTS.fetch_sub(1, Ordering::Relaxed);
         crate::answer::count_gone(codes);
         if let Some((mapped, id)) = forget
-            && let Some(id) = id.get()
+            && let Some(&id) = id.get()
         {
-            mapped.0.lock().remove(id);
+            mapped.forget(id);
         }
         let then = then.lock().take();
         if let Some(then) = then {
@@ -2423,7 +2443,7 @@ fn dma_buf(
             let again = None;
             let len = block.len;
             mapped
-                .0
+                .live
                 .lock()
                 .insert(block.id, Mapped { first, len, again });
             Ok((block, skip))
@@ -2447,8 +2467,8 @@ pub fn import_host_block(
     let at = NonNull::new(memory.base()).ok_or("the memory has no address")?;
     let release: Released = Box::new(move |mapped, id| {
         Box::new(move || {
-            if let Some(id) = id.get() {
-                mapped.0.lock().remove(id);
+            if let Some(&id) = id.get() {
+                mapped.forget(id);
             }
             drop(memory);
         })
@@ -2515,7 +2535,7 @@ fn dma_bufs(
             let first = at.as_ptr().addr().to_u64();
             let again = None;
             mapped
-                .0
+                .live
                 .lock()
                 .insert(block.id, Mapped { first, len, again });
             crate::answer::count_measure(IMPORTS_DMA_BUFS);
@@ -2578,9 +2598,13 @@ fn dma_bufs_bound(
     let first = at.as_ptr().addr().to_u64();
     let again = super::again::capture_of(&block);
     mapped
-        .0
+        .live
         .lock()
         .insert(block.id, Mapped { first, len, again });
+    if !several && super::merge::MOVES {
+        let now = crate::os::OsClock::new().now_mono().as_nanos();
+        mapped.merges.made(block.id, (first, len), now);
+    }
     if several {
         crate::answer::count_measure(IMPORTS_DMA_BUFS);
         log::debug!(target: TARGET, "{sel}: {len} bytes imported as several dma-bufs");
@@ -2730,7 +2754,7 @@ fn copied(
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64();
             let again = None;
-            (homes.0.lock()).insert(block.id, Mapped { first, len, again });
+            (homes.live.lock()).insert(block.id, Mapped { first, len, again });
             super::diag::copy_made(block.id);
             counted!(
                 info, IMPORTS_COPIED, target: TARGET,

@@ -25,7 +25,9 @@ pub use device_lend::{
     LendRefusal, LentDmaBuf, MappingsHeld, dma_buf_of_host, hold_mappings, map_for_pointer,
     mappings_held,
 };
-pub(crate) use device_lend::{dma_bufs_of_host, through_dma_bufs};
+pub(crate) use device_lend::{
+    dma_buf_of_members, dma_bufs_of_host, runs_behind, through_dma_bufs,
+};
 pub use heap_trim::make_ended;
 #[cfg(test)]
 pub(crate) use hints::own_slice;

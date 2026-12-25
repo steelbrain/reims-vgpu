@@ -128,9 +128,10 @@ pub(crate) use host_os::{PAGE, mapped, writable};
 /// Whether some of a range's pages lie in a view mapped through a dma-buf, which no kernel pin
 /// takes, as the rt platform asks before it hands rt their pointer, and dma-bufs of a range's
 /// pages cut for rt to bind behind one buffer where one dma-buf does not hold them, on Linux
-/// (`os/linux/device_lend.rs`).
+/// (`os/linux/device_lend.rs`). And one dma-buf of several imports' pages, and how many runs of
+/// file pages a range is.
 #[cfg(target_os = "linux")]
-pub(crate) use host_os::{dma_bufs_of_host, through_dma_bufs};
+pub(crate) use host_os::{dma_buf_of_members, dma_bufs_of_host, runs_behind, through_dma_bufs};
 /// The settings, from the rt platform's device as it is made and at rt's first refusal of a
 /// view's one dma-buf, of views mapped from their files for the imports of their pages, on Linux
 /// (`os/linux/import.rs`).

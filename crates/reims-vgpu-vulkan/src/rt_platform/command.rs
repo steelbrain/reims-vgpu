@@ -1517,6 +1517,15 @@ impl RtObj<RtCommandBuffer> {
                     }
                 }),
             );
+            // First of all, as the GPU may have nothing in flight then alone (`super::merge`).
+            #[cfg(target_os = "linux")]
+            if !self.device.known_blocks().merges().idle() {
+                let device = self.device.clone_ref();
+                seen.insert(
+                    0,
+                    Box::new(move |_made: &rt::CommandBuffer| super::merge::completed(&device)),
+                );
+            }
             let (reads_unbound, writes_unbound) =
                 (self.rt.reads_unbound(), self.rt.writes_unbound());
             let escaped = match self.escapes.get() {

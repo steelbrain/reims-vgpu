@@ -446,6 +446,56 @@ pub(crate) fn of_ranges(ranges: &[(u64, u64)]) -> Result<OwnedFd, Refusal> {
     })
 }
 
+/// One dma-buf of `members`, each the whole pages of a first byte and a length, in their order,
+/// each padded with zeroed pages to a multiple of `granule`, so that each starts at one: with its
+/// length. The pad is one granule of memory of the dma-buf's own, which every member's pad is, so a
+/// GPU write past one's end reaches no guest page. Refused where a byte of them has no file behind
+/// it, or they are more than one dma-buf takes.
+pub(crate) fn of_members(members: &[(u64, u64)], granule: u64) -> Result<(OwnedFd, u64), Refusal> {
+    let mut runs: Vec<Run<Arc<OwnedFd>>> = Vec::new();
+    let mut spare: Option<Arc<OwnedFd>> = None;
+    let mut bytes = 0;
+    for &(first, length) in members {
+        add_runs(&mut runs, first, length)?;
+        let pad = length.next_multiple_of(granule) - length;
+        bytes += length + pad;
+        if pad == 0 {
+            continue;
+        }
+        let file = match &spare {
+            Some(file) => Arc::clone(file),
+            None => Arc::clone(spare.insert(vm::memfd(granule).map_err(Refusal::NoFile)?)),
+        };
+        runs.push(Run {
+            file,
+            offset: 0,
+            length: pad,
+        });
+    }
+    let device = device()?;
+    let pieces = runs.len().to_u64();
+    within_limits(
+        |limits| match pieces <= limits.pieces && bytes <= limits.bytes {
+            true => create(device, &runs),
+            false => Err(Refusal::Limit {
+                pieces,
+                bytes,
+                granule: bytes,
+                limits,
+            }),
+        },
+    )
+    .map(|fd| (fd, bytes))
+}
+
+/// The runs of file pages behind the `length` bytes from `first`, whole pages; `None` where a byte
+/// has no file behind it.
+pub(crate) fn runs_behind(first: u64, length: u64) -> Option<u64> {
+    let mut runs = Vec::new();
+    add_runs(&mut runs, first, length).ok()?;
+    Some(runs.len().to_u64())
+}
+
 /// Whether one dma-buf takes the pages `pieces` show, in order, a view's: refused, with their runs
 /// of file pages, where they are more runs, or more bytes, than one takes. A run of file pages
 /// that goes on from one piece into the next counts once, as [`add_runs`] makes it one. Asked as
@@ -736,6 +786,45 @@ mod tests {
             offset,
             length,
         }
+    }
+
+    /// One dma-buf of several ranges' pages shows each at its granule, a write through it reaches
+    /// that range's page alone, and one past a range's end none
+    #[test]
+    fn a_dma_buf_of_members_shows_each_at_its_granule() {
+        const GRANULE: u64 = 0x1_0000;
+        if !udmabuf() {
+            return;
+        }
+        let page = vm::page_size();
+        let ranges = [3 * page, GRANULE, page].map(|length| {
+            let made = super::super::vm::RegionMemory::new(length).unwrap();
+            (made, length)
+        });
+        let at = |n: usize| ranges[n].0.base().addr().to_u64();
+        let members: Vec<_> = (0..3).map(|n| (at(n), ranges[n].1)).collect();
+        for (n, (memory, length)) in ranges.iter().enumerate() {
+            // SAFETY: the memory's own bytes, which nothing else reaches.
+            unsafe { memory.base().write_bytes(n as u8 + 1, length.to_usize()) };
+        }
+        let (fd, length) = of_members(&members, GRANULE).unwrap();
+        assert_eq!(length, 3 * GRANULE);
+        let made = DmaBufChunk {
+            file: Arc::new(fd),
+            length,
+        };
+        for (n, (_, length)) in (0..).zip(&ranges) {
+            for at in [0, length - 1] {
+                assert_eq!(u64::from(read_through(&made, n * GRANULE + at)), n + 1);
+            }
+        }
+        write_through(&made, 3 * page, 0x55);
+        write_through(&made, 2 * GRANULE + 7, 0x66);
+        // SAFETY: as above.
+        let byte =
+            |n: usize, at: u64| unsafe { ranges[n].0.base().add(at.to_usize()).read_volatile() };
+        assert_eq!([byte(0, 3 * page - 1), byte(1, 0), byte(2, 0)], [1, 2, 3]);
+        assert_eq!(byte(2, 7), 0x66);
     }
 
     /// Runs within the limits make one chunk; past them, chunks as full as the limits let, cut

@@ -105,6 +105,22 @@ pub(crate) fn dma_bufs_of_host(
     fds.collect()
 }
 
+/// One dma-buf of `members`, each the whole pages of a first byte and a length, memory the library
+/// mapped from files or the host registered, in their order, each at a multiple of `granule`, with
+/// its length ([`super::dma_buf::of_members`]). The caller keeps the members mapped for the call.
+pub(crate) fn dma_buf_of_members(
+    members: &[(u64, u64)],
+    granule: u64,
+) -> Result<(OwnedFd, u64), LendRefusal> {
+    dma_buf::of_members(members, granule).map_err(lend_refusal)
+}
+
+/// The runs of file pages behind the `length` bytes from `first`, whole pages
+/// ([`super::dma_buf::runs_behind`]).
+pub(crate) fn runs_behind(first: u64, length: u64) -> Option<u64> {
+    dma_buf::runs_behind(first, length)
+}
+
 /// udmabuf's `refusal` of a dma-buf of host memory, as a device outside the runtime is given it:
 /// too large where its limits refused it, with them named.
 fn lend_refusal(refusal: Refusal) -> LendRefusal {
