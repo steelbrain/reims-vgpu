@@ -139,10 +139,12 @@ private:
 	void heard(const RwlAwdlFrame &frame, const uint8_t *body, uint32_t length);
 	bool deliver(const uint8_t *frame, uint32_t length);
 	void followLink();
-	void tellPeers();
 	mbuf_t packetOf(const uint8_t *bytes, uint32_t length);
 	bool sendTaken(); // false: the device has no room for all of them
 	void giveBackTaken();
+#endif
+#if RWLN_AWDL_TELLS_PEERS
+	void tellPeers();
 #endif
 	void completeSent();
 	void restartTransmit();
@@ -197,6 +199,8 @@ private:
 	uint32_t called, asked, nothing;
 	uint32_t plain; // frames without AWDL's own header
 	static constexpr size_t kAddresses = 12; // the two in front of a frame
+#elif RWLN_AWDL_TELLS_PEERS
+	RwlnAwdlPeers peers;
 #endif
 	bool stalled; // the submission queue waits for room
 

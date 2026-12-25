@@ -26,6 +26,11 @@
 #else
 #define RWLN_AWDL_CONFIG(X)
 #endif
+#if RWLN_AWDL_TELLS_PEERS
+#define RWLN_AWDL_PEERS(X) X(ANSWER, setPEER_CACHE_CONTROL, apple80211_peer_cache_control *)
+#else
+#define RWLN_AWDL_PEERS(X) X(ACCEPT, setPEER_CACHE_CONTROL, apple80211_peer_cache_control *)
+#endif
 #define RWLN_AWDL_REQUESTS(X) \
 	X(REFUSE, getSSID, apple80211_ssid_data *) /* 507 */ \
 	X(REFUSE, getCHANNEL, apple80211_channel_data *) /* 508 */ \
@@ -67,7 +72,7 @@
 	X(ANSWER, setAWDL_SYNC_STATE, apple80211_awdl_sync_state *) /* 544 */ \
 	X(ACCEPT, setAWDL_ELECTION_RSSI_THRESHOLDS, apple80211_awdl_election_rssi_thresholds *) /* 545 */ \
 	X(ACCEPT, setAWDL_PRESENCE_MODE, apple80211_awdl_presence_mode *) /* 546 */ \
-	X(ACCEPT, setPEER_CACHE_CONTROL, apple80211_peer_cache_control *) /* 547 */ \
+	RWLN_AWDL_PEERS(X) /* 547 */ \
 	X(ANSWER, setAWDL_OOB_REQUEST, apple80211_awdl_oob_request *) /* 548 */ \
 	X(ANSWER, setAWDL_SYNC_FRAME_TEMPLATE, apple80211_awdl_sync_frame_template *) /* 549 */ \
 	X(ANSWER, setAWDL_ELECTION_PARAMS, apple80211_awdl_election_params *) /* 550 */ \

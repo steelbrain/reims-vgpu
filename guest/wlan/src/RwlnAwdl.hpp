@@ -190,10 +190,11 @@ inline void rwlnPutAwdlSent(void *data, const uint8_t peer[6], bool heard)
 	rwlnPut<uint8_t>(data, 6, !heard);
 }
 
-#if !RWLN_SKYWALK
-// A peer that macOS 13, 12 and 11 want in the adapter's list of them, or out of it: a request names
-// one. macOS sends the peer nothing until a message says that it is there, and does not ask for it
-// again until one says that it is gone.
+#if RWLN_AWDL_TELLS_PEERS
+// A peer that macOS wants in the adapter's list of them, or out of it: a request names one. macOS 13,
+// 12 and 11 send the peer nothing until a message says that it is there, and do not ask for it again
+// until one says that it is gone. macOS 26 waits for the message only where it is to send its screen
+// to the peer: for 3 seconds, and without it asks nothing of the peer and gives up.
 struct RwlnAwdlPeer {
 	uint32_t done; // what the message says: added or removed, 0 for neither
 	uint8_t address[6];
@@ -201,7 +202,7 @@ struct RwlnAwdlPeer {
 static constexpr uint32_t kRwlnAwdlPeerDone = 0x33;
 static constexpr size_t kRwlnAwdlPeerDoneSize = 0x1d0;
 // As the request has them. macOS 13 asks with the first number until one was taken, and with the
-// second from then on; macOS 12 and 11 with the second alone.
+// second from then on; the others with the second alone.
 static constexpr uint32_t kRwlnAwdlPeerFirst = 0, kRwlnAwdlPeerAdd = 6, kRwlnAwdlPeerRemove = 2;
 static constexpr uint32_t kRwlnAwdlPeerAdded = 1, kRwlnAwdlPeerRemoved = 3;
 inline RwlnAwdlPeer rwlnReadAwdlPeer(const void *data)
@@ -248,7 +249,9 @@ struct RwlnAwdlPeers {
 private:
 	RwlnAwdlPeer waits[kMost];
 };
+#endif
 
+#if !RWLN_SKYWALK
 // A frame that macOS 13, 12 and 11 give the adapter has AWDL's own header already: a length in the
 // type's place, a SNAP header of Apple's, six bytes, and only then the type. The device takes a
 // frame of Ethernet's, as later releases give it, and the host puts AWDL's header on. So this much

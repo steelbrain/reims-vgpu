@@ -45,6 +45,9 @@
 #define RWLN_SAYS_CHANNEL 0
 #endif
 
+// Whether macOS waits for an answer of the driver's to a request about a peer (../RwlnAwdl.hpp).
+#define RWLN_AWDL_TELLS_PEERS (!RWLN_SKYWALK || RWLN_MACOS >= 26)
+
 #if RWLN_AWDL
 #define ReimsWlan ReimsWlanDirect
 #define ReimsWlanInterface ReimsWlanDirectInterface

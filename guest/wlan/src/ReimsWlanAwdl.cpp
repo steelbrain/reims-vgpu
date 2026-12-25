@@ -390,8 +390,8 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 	}
 	if (ring.publish())
 		side->ring(1u << RWL_RING_TRANSMIT);
-	if (IO80211PeerManager *const peers = one ? getPeerManager() : nullptr)
-		peers->setLastUnicastTxLinkActivity(uptime());
+	if (IO80211PeerManager *const manager = one ? getPeerManager() : nullptr)
+		manager->setLastUnicastTxLinkActivity(uptime());
 	bool again = sentCount != 0;
 	if (n < count) {
 		stalled = true;
@@ -456,8 +456,8 @@ bool ReimsWlanAwdl::takeFrames()
 	if (ring.giveBack())
 		side->ring(1u << RWL_RING_RECEIVE);
 #if RWLN_SKYWALK // macOS 13's family sees it itself
-	if (IO80211PeerManager *const peers = one ? getPeerManager() : nullptr)
-		peers->setLastUnicastRxLinkActivity(uptime());
+	if (IO80211PeerManager *const manager = one ? getPeerManager() : nullptr)
+		manager->setLastUnicastRxLinkActivity(uptime());
 #else
 	(void)one;
 #endif
@@ -478,6 +478,8 @@ void ReimsWlanAwdl::service()
 		return;
 #if !RWLN_SKYWALK
 	followLink();
+#endif
+#if RWLN_AWDL_TELLS_PEERS
 	tellPeers();
 #endif
 	// First, as macOS may wait to send until these are back.
@@ -999,6 +1001,33 @@ IOReturn ReimsWlanAwdl::setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *data)
 		return kIOReturnSuccess;
 	});
 }
+
+#if RWLN_SKYWALK && RWLN_AWDL_TELLS_PEERS
+// The driver needs no list of its own: a frame says whom it is for. macOS hears so once this has
+// returned (ReimsWlanAwdlEthernet.cpp has macOS 13's, 12's and 11's).
+IOReturn ReimsWlanAwdl::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *data)
+{
+	RWLN_TAKE(setPEER_CACHE_CONTROL);
+	return gated([this, data]() -> IOReturn {
+		const RwlnAwdlPeer peer = rwlnReadAwdlPeer(data);
+		if (peer.done && !peers.ask(peer))
+			return kIOReturnNoResources;
+		serviceSoon();
+		return kIOReturnSuccess;
+	});
+}
+
+void ReimsWlanAwdl::tellPeers()
+{
+	// One that macOS asks for as it hears of another waits for the next pass.
+	RwlnAwdlPeer peer;
+	for (uint32_t left = peers.waiting(); left && peers.next(peer); left--) {
+		uint8_t message[kRwlnAwdlPeerDoneSize];
+		rwlnPutAwdlPeerDone(message, peer);
+		tell(kRwlnAwdlPeerDone, message, sizeof(message));
+	}
+}
+#endif
 
 // --- The registry -------------------------------------------------------------------------------
 
