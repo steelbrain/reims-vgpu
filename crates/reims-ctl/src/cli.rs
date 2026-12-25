@@ -591,7 +591,8 @@ pub enum Cmd {
     #[command(name = "__shutdown-lock", hide = true)]
     ShutdownLock { name: String, pid: i32 },
     /// What an update of a prebuilt release runs of the new reims-ctl: downloads the Ambrosia it
-    /// boots arm64 VMs on, where there is such a VM
+    /// boots arm64 VMs on, where there is such a VM, and names a Bluetooth sharing service that is
+    /// older than it
     #[command(name = "__fetch-ambrosia", hide = true)]
     FetchAmbrosia,
     #[command(name = "__record-install", hide = true)]
@@ -2104,7 +2105,8 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::Tui => unreachable!(),
         Cmd::VulkanProbe => return Ok(gpu::probe_main()),
         Cmd::FetchAmbrosia => {
-            if let Some(note) = fetch_ambrosia(&registered_vms()) {
+            let service = bluetooth_sharing::renewal;
+            for note in after_an_update(&registered_vms(), service) {
                 println!("{note}");
             }
         }
@@ -2155,6 +2157,9 @@ pub fn main(cli: Cli) -> Result<i32> {
                 Ok(())
             })?;
             crate::app_entry::install();
+            if let Some(older) = update::older_service(bluetooth_sharing::renewal) {
+                println!("{older}");
+            }
         }
     }
     Ok(0)
@@ -4414,6 +4419,14 @@ fn fetch_ambrosia(vms: &[Vm]) -> Option<String> {
     ))
 }
 
+/// What the new reims-ctl does and tells as an update of a prebuilt release ends, on a host with
+/// `vms`: [`fetch_ambrosia`], then that the sharing service is an older install's, where `service`
+/// says so ([`update::older_service`]).
+fn after_an_update(vms: &[Vm], service: impl FnOnce() -> Option<String>) -> Vec<String> {
+    let older = || update::older_service(service);
+    fetch_ambrosia(vms).into_iter().chain(older()).collect()
+}
+
 /// Whether the VM's start opens the library's window: on reims-vgpu's own device, unless its
 /// variables give `REIMS_VGPU_WINDOW=0`, which keeps QEMU's device headless.
 fn opens_window(vm: &Vm) -> bool {
@@ -6304,6 +6317,28 @@ mod tests {
         let line = ["reims-ctl", "__fetch-ambrosia"];
         let command = Cli::try_parse_from(line).unwrap().command.unwrap();
         assert!(own(&command));
+    }
+
+    /// The new reims-ctl names a sharing service of an older install as an update ends, with the
+    /// one command that renews it, whatever VMs there are, and after what it says of the arm64
+    /// VMs' firmware; it says nothing of one that is its own or not there.
+    #[test]
+    fn an_update_names_an_older_bluetooth_sharing_service() {
+        let _env = Env::new("update-old-service");
+        let told = "this host's Bluetooth sharing service is from an earlier version of \
+                    reims-vgpu: reims-ctl bluetooth-sharing install renews it";
+        let older = || Some(told.to_string());
+        let named = format!("warning: {told}");
+        assert_eq!(after_an_update(&[], older), [named.as_str()]);
+        assert!(after_an_update(&[], || None).is_empty());
+        let mut vm = Vm {
+            dir: "/nonexistent/reims-ctl/t".into(),
+            config: toml::from_str(&config("")).unwrap(),
+        };
+        vm.config.profile = Profile::VmappleArm64;
+        let notes = after_an_update(&[vm], older);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes[1], named);
     }
 
     /// doctor fails on /dev/kvm only where a VM this host runs needs KVM: on x86-64 Linux an

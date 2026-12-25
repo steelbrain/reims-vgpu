@@ -217,9 +217,16 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
         println!("{slower}");
     }
     if done == Outcome::Updated && prebuilt {
-        // The new reims-ctl's, whose Ambrosia this one does not know; it says itself what failed.
+        // The new reims-ctl's, whose Ambrosia and Bluetooth sharing service this one does not know;
+        // it says itself what failed, and that the service installed is older. A checkout's says
+        // that as it records its install.
         let new = restart_path(std::env::current_exe()?);
         let _ = run_on_console(Command::new(new).arg("__fetch-ambrosia"));
+    }
+    if done == Outcome::Current
+        && let Some(older) = older_service(crate::bluetooth_sharing::renewal)
+    {
+        println!("{older}");
     }
     if done == Outcome::Updated {
         let vms = crate::vm::Registry::load().unwrap_or_default().vms;
@@ -229,6 +236,14 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
         }
     }
     Ok(done)
+}
+
+/// What an update says at its end of a Bluetooth sharing or AirDrop service that is older than the
+/// reims-ctl there is then, with the command that renews it: the update leaves the services as they
+/// are, as an install of them takes sudo. `service` says it ([`crate::bluetooth_sharing::renewal`]),
+/// in the reims-ctl the update installed, which knows its own service's units.
+pub fn older_service(service: impl FnOnce() -> Option<String>) -> Option<String> {
+    service().map(|older| format!("warning: {older}"))
 }
 
 /// What the user of `host` is told of the VMs' next starts after an update. On a Mac a new build's
