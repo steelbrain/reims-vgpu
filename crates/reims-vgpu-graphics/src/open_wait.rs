@@ -448,6 +448,9 @@ mod tests {
     /// A wait held back is due as its site's next line may go, and that line counts the others.
     #[test]
     fn a_wait_held_back_is_said_later() {
+        // The clock starts at the host's boot, and the site's last line went 59 s ago.
+        let up = Duration::from_secs(60);
+        std::thread::sleep(up.saturating_sub(Duration::from_nanos(now_ns())));
         let ago = |s| now_ns().saturating_sub(ns(Duration::from_secs(s)));
         SAID.lock().insert("later", (ago(59), 0));
         let mut waits = [OpenWait::new("later"), OpenWait::new("later")];
