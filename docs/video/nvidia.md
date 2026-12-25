@@ -179,7 +179,16 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   thread that takes or commits a guest's command buffers waits, and no lock is
   held meanwhile ("While the hardware opens",
   `crates/reims-vgpu/src/graphics/video_host.rs`), so what waits in the guest is
-  what waits for that picture. Letting it go drops the kept
+  what waits for that picture. **What a start costs**, on an RTX 2080 beside
+  nothing else, two boots each way (**measured**, job 130560): the first picture
+  of a session made more than ten seconds after the last one was decoded 0.12 to
+  0.16 s after the app began to make the session, and 7 to 10 ms after it with
+  the context kept open. A player's first decode came 0.13 to 0.14 s after its
+  session's make, against 6 to 7 ms, so it played 0.13 s later; in one of the
+  two boots 0.26 s, nearly half of it before the session was made. No picture
+  was dropped after that, and a session made within the ten seconds started as
+  before. A game's full load ran at 7,000 MHz in place of 6,800, 1.2 % less time
+  a command buffer. Letting it go drops the kept
   decoders, the registrations of guest memory and the imported caches, which a
   later session makes again. A session that an app keeps open but idle, as a
   paused video's in a browser, keeps the context open.
