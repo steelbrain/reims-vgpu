@@ -644,6 +644,17 @@ void test_caps_features()
 	const uint64_t ours[3] = {word, 1ull << 4, kRgfxSelectorMap};
 	CHECK(caps.takeFeatures(KERN_SUCCESS, 3, ours));
 	CHECK(caps.features() == word && caps.kextFeatures() == 1ull << 4);
+	// The kext's word is taken whole, a bit past its low half and one no bundle knows with it: a
+	// bundle asks for the bits it knows, so one without the write-combined blocks sees none of
+	// them, and a kext without them offers none.
+	const uint64_t both = kRgfxKextFeaturePool | kRgfxKextFeaturePoolWriteCombined | 1ull << 63;
+	const uint64_t wide[3] = {word, both, kRgfxSelectorMap};
+	CHECK(caps.takeFeatures(KERN_SUCCESS, 3, wide) && caps.kextFeatures() == both);
+	CHECK((caps.kextFeatures() & kRgfxKextFeaturePoolWriteCombined) != 0);
+	CHECK(static_cast<uint32_t>(both) == kRgfxKextFeaturePool);
+	const uint64_t without[3] = {word, kRgfxKextFeaturePool, kRgfxSelectorMap};
+	CHECK(caps.takeFeatures(KERN_SUCCESS, 3, without));
+	CHECK((caps.kextFeatures() & kRgfxKextFeaturePoolWriteCombined) == 0);
 
 	CHECK(!caps.takeFeatures(kIOReturnUnsupported, 3, ours));
 	CHECK(caps.features() == 0 && caps.kextFeatures() == 0);

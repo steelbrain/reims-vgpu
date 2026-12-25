@@ -90,9 +90,10 @@ enum {
 // deferred and shared flags and TakeAnswers, OpenContext's span, Alloc's write-combined part, where
 // the region's write-combined mappings are ordinary memory (RgfxRegionMapping.hpp), SurfaceSeeds,
 // SubmitBatch's publish of a queue's ring, OpenContext's doorbell page, ZeroedBlocks
-// (RgfxBlockZero.hpp), Pool, PoolAddresses and PoolTake's write-combined blocks, which Features leaves out where the device has no
-// pool (poolMemory), PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime,
-// QueueCount and SharedEventTokens. Each bit is set by the change that lands its call.
+// (RgfxBlockZero.hpp), Pool, PoolAddresses and PoolTake's write-combined blocks, which Features
+// leaves out where the device has no pool (poolMemory), PrivateBlocks, ImportAddresses,
+// UnchangingPages, SoleHolderPages, GpuTime, QueueCount and SharedEventTokens. Each bit is set by
+// the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |
                                           kRgfxKextFeatureSubmitBatch |

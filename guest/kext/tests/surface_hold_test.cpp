@@ -131,6 +131,13 @@ int main()
 	check(rgfxManagedPlaceKextWord(kRgfxKextFeaturePagesBlock | kRgfxKextFeatureManagedPlace,
 	                               RGFX_FEATURE_EXT_TEXTURE_CREATOR) == kRgfxKextFeaturePagesBlock,
 	      "not taken: none");
+	// Each of them, taken and not, keeps the bits past the word's low half.
+	const uint64_t high = kRgfxKextFeaturePoolWriteCombined | 1ull << 63;
+	for (const uint32_t taken : {0u, ~0u})
+		check((rgfxManagedPlaceKextWord(
+		           rgfxCreatorKextWord(rgfxHoldKextWord(~0ull, taken), taken), taken) &
+		       high) == high,
+		      "the high bits kept");
 
 	// The flag: a texture over a buffer, where the kext took the hold.
 	check(rgfxSubmitAnsweredAdmitted(RGFX_CMD_TEXTURE_FROM_BUFFER, true), "a texture over a buffer");
