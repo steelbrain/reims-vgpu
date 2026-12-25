@@ -7564,6 +7564,30 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   alone.
 - Whether it keeps `supportsForceSeamsOnCubemaps`' answer: the Apple settings
   alone; every other vendor's drop it.
+- Who maps GL's clip space, z from -w to w, to the viewport's depths. Under
+  NVIDIA's settings the renderer's vertex functions write z = (z + w) / 2, and
+  the viewport has glDepthRange's depths. Under AMD's they write GL's own z,
+  and the viewport's near depth is the middle of glDepthRange's: the driver's
+  usual mapping then lands right, and the driver has to keep the z under 0,
+  which Metal clips. It does so in a pass whose descriptor has
+  `openGLModeEnabled`, under every settings. Measured with plain Metal calls on
+  the M3 Max (macOS 27.0.1), for triangles, lines and points alike, with near
+  and far the viewport's depths:
+  - `MTLDepthClipModeClip` keeps z from -w to w, and `MTLDepthClipModeClamp`
+    all, its stored depth held between 2 near - far and far, and 0 and 1;
+  - the depth is near + (far - near) z / w, as in any pass;
+  - the pipeline's property of the same name changes neither. Each pipeline the
+    renderer sets in such a pass has it, and two of gl_cases' are set in a pass
+    without it, whose draws Metal clips at 0 (counted in macOS 26.7.2).
+
+  The bundle tells the host of the pass (`RGFX_PASS_FLAG_OPENGL_MODE`), and the
+  Vulkan platform draws it so where the device has `VK_EXT_depth_clip_control`,
+  with a viewport from 2 near - far to far. Where that begins outside 0 to 1,
+  as under NVIDIA's settings, it clips at 0: Metal draws what the renderer has
+  mapped to a z under 0 at the depth 0, and GL clips it. On a host that clipped
+  every draw at 0 a guest under AMD's settings lost all that lay nearer than
+  the middle of its depth range, and VLC's film, drawn at z = -1, was black.
+  gl_cases' ortho-* cases check this.
 - The largest point the renderer draws (`updateRenderPointSettings` clamps
   GL's point size to it): 16 pixels under Apple5's settings, 64 under every
   other set.
@@ -7586,37 +7610,24 @@ alone is answered a `name` of no vendor on either guest, from macOS 15 on,
 GPU's vendor, and "AMD" for any other (`rgfxVendorNameOf`). It answers no
 Apple family short of Apple7 (`crates/reims-vgpu/src/graphics/device_info.rs`).
 
-Its x86-64 guests get NVIDIA's settings, as the 5300M does, on every host for
-now: AMD's leave OpenGL's clip space to Metal too. Under NVIDIA's settings the
-renderer's vertex functions map GL's z, from -w to w, to Metal's, from 0 to w.
-Under AMD's they write GL's own z, the viewport's near depth is the middle of
-glDepthRange's, and Metal is to clip z at -w, as the M3 Max does for a renderer
-given them (macOS 27.0.1). The Vulkan platform clips every draw at 0, so an
-x86-64 guest under AMD's settings lost all it drew nearer than the middle of
-the depth range: VLC's film, which it draws at z = -1, was black (measured:
-macOS 26.7.2 on a Radeon 780M and an RTX 2080 host). gl_cases' ortho-* cases
-check this. The device info therefore answers no to `supports_gl_raster_modes`
-for every guest (`lane_flags` in
-`crates/reims-vgpu/src/graphics/device_info.rs`), at the cost of the renderer's
-compute dispatch before each draw of triangles, until the host clips such draws
-as Metal does.
-
-With that answer yes, an x86-64 guest would get AMD's settings where the host
-draws all that they leave to the encoder. The renderer picks AMD's by the
-device's `className` alone, the name of AMD's older driver's class, so the
-device answers that name to the renderer's own code and its own class name to
-every other caller (`guest/bundle/src/RgfxGLCaller.hpp`): Metal, Core Image,
-WindowServer, Metal Performance Shaders and apps see no change. It answers it
-where the device info's `flags` say the host draws under a last provoking
-vertex, points for polygons and a restart at any index or none (the Vulkan
-platform's `answers::gl_raster_modes`: `VK_EXT_provoking_vertex`,
-`fillModeNonSolid` and `VK_EXT_primitive_restart_index`). A host that lacks
-one, or an older one, says no, and its guests keep NVIDIA's settings. The
-renderer asks once a process, so an app that was running when its VM was saved
-keeps the settings it had, on whatever host the VM resumes: with AMD's on a
-device that draws no last vertex, its flat inputs come from the first, counted,
-with one line in the log. What a program loses by AMD's settings is glPointSize
-under `glPolygonMode(GL_POINT)` alone; points drawn as points keep their size.
+So its x86-64 guests get AMD's settings where the host draws all that they
+leave to the driver, and NVIDIA's elsewhere, as the 5300M does. The renderer
+picks AMD's by the device's `className` alone, the name of AMD's older driver's
+class, so the device answers that name to the renderer's own code and its own
+class name to every other caller (`guest/bundle/src/RgfxGLCaller.hpp`): Metal,
+Core Image, WindowServer, Metal Performance Shaders and apps see no change. It
+answers it where the device info's `flags` say the host draws under a last
+provoking vertex, points for polygons, a restart at any index or none, and
+OpenGL's clip space (the Vulkan platform's `answers::gl_raster_modes`:
+`VK_EXT_provoking_vertex`, `fillModeNonSolid`, `VK_EXT_primitive_restart_index`
+and `VK_EXT_depth_clip_control`). A host that lacks one, or an older one, says
+no, and its guests keep NVIDIA's settings. The renderer asks once a process, so
+an app that was running when its VM was saved keeps the settings it had, on
+whatever host the VM resumes: with AMD's on a device that draws no last vertex,
+its flat inputs come from the first, counted, with one line in the log, and on
+one without OpenGL's clip space it loses the nearer half of its depths. What a
+program loses by AMD's settings is glPointSize under `glPolygonMode(GL_POINT)`
+alone; points drawn as points keep their size.
 
 Its arm64 guests get NVIDIA's settings, or Intel's on an
 Intel host. An arm64 guest on the M3 Max gets NVIDIA's
