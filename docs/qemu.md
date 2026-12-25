@@ -1064,13 +1064,14 @@ wait. No guest panicked or restarted:
 
 | the load | longest flush | longest write | longest read |
 |---|---|---|---|
-| writes for 80 s, on a drive that drops from its full speed to 30 MB/s | 7.58 s | 8.78 s | 1.25 s |
+| writes for 80 s, on a drive that drops from its full speed to 30 MB/s | 5.30 s | 1.54 s | 1.33 s |
 | 4,000 files of 8 KiB, a `sync` after each 40, on a drive of 150 writes a second | 1.39 s | 0.07 s | 0.09 s |
 
 The longest waits are of what a fast drive had let wait as it slowed down: up to
-256 MiB, which take 9 s at 30 MB/s. As the code reads, a round beside a flush of
-the guest's can also find its work done, take that for a fast drive and let 256
-MiB wait again.
+256 MiB, which take 9 s at 30 MB/s. In an earlier run of the first load a flush
+waited 7.58 s and a write 8.78 s, and 128 MiB were behind again 43 s after the
+drop: a round beside a flush of the guest's found its work done and passed for a
+fast drive's. Such a round now raises no limit.
 
 Without the rounds, 6 GB written on a drive of 60 MB/s, where 3.2 GB could wait,
 had a flush wait 26.2 s, and reads and writes 24.9 s.
