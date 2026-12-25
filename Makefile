@@ -21,9 +21,11 @@
 #               of its three workspaces, crates/reims-ctl, crates/reims-ctl-gui
 #               and crates/reims-restore
 #               (with reims-apfs), which cargo xtask check reaches neither of:
-#               rustfmt, clippy and rustdoc, both for x86-64 Windows too, and
-#               the tests; it stops where x86_64-w64-mingw32-gcc is not on the
-#               PATH
+#               rustfmt, clippy and rustdoc, both for x86-64 Windows too, then
+#               the tests, under cargo-nextest; it stops where
+#               x86_64-w64-mingw32-gcc is not on the PATH
+#   make check-ctl-lints
+#               the lints of check-ctl alone, each run whatever failed before
 #   make clean  remove build/, QEMU's build included
 #
 # QEMU_CONFIGURE adds options to QEMU's configure and runs it again.
@@ -51,7 +53,7 @@ HELPER := reims-vgpu-compile$(if $(filter Windows_NT,$(OS)),.exe)
 # tree has them.
 SERVICES := $(if $(filter Linux,$(shell uname -s)),reims-vgpu-bt-arbiter reims-vgpu-awdl-radio)
 
-.PHONY: all qemu vulkan-links check-ctl clean
+.PHONY: all qemu vulkan-links check-ctl check-ctl-lints clean
 
 all:
 	CARGO_TARGET_DIR="$(RUST_TARGET)" cargo xtask dist
@@ -151,46 +153,49 @@ vulkan-links:
 CTL_WORKSPACES := crates/reims-ctl crates/reims-ctl-gui crates/reims-restore
 CTL_WINDOWS := x86_64-pc-windows-gnullvm
 CTL_MINGW := x86_64-w64-mingw32
+# What the lints build for, and with which C compiler: on Windows its own host is that target.
+ifeq ($(OS),Windows_NT)
+CTL_TARGETS := host
+CTL_ENV := env
+else
+CTL_TARGETS := host $(CTL_WINDOWS)
+CTL_ENV := env CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar
+endif
 CTL_DOC := --workspace --no-deps --document-private-items --all-features
 
-check-ctl:
+# Its lints, all of them, whatever one before found: the last line names each that failed.
+check-ctl-lints:
 ifneq ($(OS),Windows_NT)
 	@for t in gcc ar; do command -v $(CTL_MINGW)-$$t >/dev/null || { \
 		echo "check-ctl: $(CTL_MINGW)-$$t is not on the PATH, and clippy for $(CTL_WINDOWS) needs it for the C its dependencies build (on a Mac: brew install mingw-w64)" >&2; \
 		exit 1; }; done
-endif
-	@for w in $(CTL_WORKSPACES); do \
-		echo "check-ctl: rustfmt in $$w"; \
-		cargo fmt --manifest-path $$w/Cargo.toml --all --check || exit 1; \
-	done
-	@for w in $(CTL_WORKSPACES); do \
-		echo "check-ctl: clippy in $$w"; \
-		cargo clippy --manifest-path $$w/Cargo.toml --workspace --all-targets -- -D warnings || exit 1; \
-	done
-ifeq ($(OS),Windows_NT)
-	@echo "check-ctl: clippy for $(CTL_WINDOWS): the clippy above, this host's"
-	@for w in $(CTL_WORKSPACES); do \
-		echo "check-ctl: rustdoc in $$w"; \
-		RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path $$w/Cargo.toml $(CTL_DOC) || exit 1; \
-	done
-else
 	rustup target add $(CTL_WINDOWS)
-	@for w in $(CTL_WORKSPACES); do \
-		echo "check-ctl: clippy for $(CTL_WINDOWS) in $$w"; \
-		CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar \
-			cargo clippy --manifest-path $$w/Cargo.toml --workspace --all-targets --target $(CTL_WINDOWS) -- -D warnings || exit 1; \
-	done
-	@for w in $(CTL_WORKSPACES); do \
-		echo "check-ctl: rustdoc in $$w"; \
-		RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path $$w/Cargo.toml $(CTL_DOC) || exit 1; \
-		echo "check-ctl: rustdoc for $(CTL_WINDOWS) in $$w"; \
-		CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar RUSTDOCFLAGS="-D warnings" \
-			cargo doc --manifest-path $$w/Cargo.toml $(CTL_DOC) --target $(CTL_WINDOWS) || exit 1; \
-	done
 endif
+	@bad=; lint() { \
+		echo "check-ctl: $$1"; what=$$1; shift; "$$@" || bad="$$bad; $$what"; }; \
+	for w in $(CTL_WORKSPACES); do \
+		lint "rustfmt in $$w" cargo fmt --manifest-path $$w/Cargo.toml --all --check; \
+	done; \
+	for t in $(CTL_TARGETS); do \
+		on=; set --; \
+		if [ $$t != host ]; then on=" for $$t"; set -- --target $$t; fi; \
+		for w in $(CTL_WORKSPACES); do \
+			lint "clippy$$on in $$w" $(CTL_ENV) \
+				cargo clippy --manifest-path $$w/Cargo.toml --workspace --all-targets --keep-going "$$@" -- -D warnings; \
+			lint "rustdoc$$on in $$w" $(CTL_ENV) RUSTDOCFLAGS="-D warnings" \
+				cargo doc --manifest-path $$w/Cargo.toml $(CTL_DOC) --keep-going "$$@"; \
+		done; \
+	done; \
+	[ -z "$$bad" ] || { echo "check-ctl: failed: $${bad#; }" >&2; exit 1; }
+
+# nextest runs each test in a process of its own: the tests that set the environment hold a lock of
+# their process (testenv.rs), and wait for each other where they share one. These workspaces name no
+# nextest profile, so the default one is given over CI's NEXTEST_PROFILE.
+check-ctl: check-ctl-lints
 	@for w in $(CTL_WORKSPACES); do \
 		echo "check-ctl: tests in $$w"; \
-		cargo test --manifest-path $$w/Cargo.toml --workspace || exit 1; \
+		cargo nextest run --profile default --no-fail-fast --manifest-path $$w/Cargo.toml --workspace || exit 1; \
+		cargo test --doc --manifest-path $$w/Cargo.toml --workspace || exit 1; \
 	done
 	@echo "check-ctl: ok"
 

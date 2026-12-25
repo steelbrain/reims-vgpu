@@ -135,6 +135,7 @@ jobs:
           . .github/retry.sh
           retry apt_install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 clang qemu-utils
       - *install-rust
+      - *nextest
       - &rust-cache-ctl
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -515,6 +516,7 @@ jobs:
           . .github/retry.sh
           retry brew install mingw-w64 qemu
       - *install-rust
+      - *nextest
       - *rust-cache-ctl
       - *fetch-ctl-crates
       - name: make check-ctl
@@ -614,6 +616,7 @@ jobs:
           install: >-
             make diffutils mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld
       - *install-rust-windows
+      - *nextest
       - *rust-cache-ctl
       - *fetch-ctl-crates
       # The tests' qemu-img, as in linux-ctl: a release's, which is what reims-ctl runs on Windows.
