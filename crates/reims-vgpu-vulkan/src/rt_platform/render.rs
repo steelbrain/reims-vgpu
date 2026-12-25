@@ -6165,11 +6165,10 @@ mod tests {
     /// what a kernel encoded of the rest. A command's `reset` and the buffer's `resetWithRange:`
     /// leave the commands they name drawing nothing, their buffers unbound, and no other; a
     /// command reset draws again once it is encoded again. A draw draws the primitive type its
-    /// call names: a triangle strip, plain and indexed. Refused, each counted: an indexed strip
-    /// where the device runs the commands as indirect draws over their records (rt's gap); a draw
-    /// of a primitive type Metal has none of, one of no index buffer, of indices at an
-    /// odd byte or of a value past 32 bits, after which the command draws nothing; a pipeline
-    /// state and a buffer past the descriptor's bind count, after which it draws as before; a
+    /// call names: a triangle strip, plain and indexed. Refused, each counted: a draw of a
+    /// primitive type Metal has none of, one of no index buffer, of indices at an odd byte or of a
+    /// value past 32 bits, after which the command draws nothing; a pipeline state and a buffer
+    /// past the descriptor's bind count, after which it draws as before; a
     /// command or a range past the buffer's; an attribute stride other than the static one, of a
     /// buffer made without `supportDynamicAttributeStride`, the slot as it was. A command's barrier
     /// begins an execution of its own on the device, and a cleared one none. Where rt makes no
@@ -6347,9 +6346,8 @@ mod tests {
         assert_eq!(each(), [blue, red, blue, red]);
         assert_eq!(since(), [0, 0, 0], "nothing refused");
 
-        // A strip of four corners covers the target, which a triangle of the first three does not;
-        // an indexed one does where the device generates the commands, and is rt's gap, the
-        // command then drawing nothing, where they run as indirect draws over their records.
+        // A strip of four corners covers the target, which a triangle of the first three does not,
+        // and so does an indexed one.
         let quad = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
         let quad = quad.map(|[x, y]| [x, y, 0.0, 1.0]);
         let quad = &shared(&device, &floats(quad.as_flattened()));
@@ -6380,14 +6378,9 @@ mod tests {
             base_vertex: 0,
             base_instance: 0,
         };
-        let (strips, gaps) = if over_records(&device) {
-            (red, 1)
-        } else {
-            (blue, 0)
-        };
         encoded_by_cpu(icb, 0, [corners(), colour(16), strip]);
-        assert_eq!(drawn(0, 1), strips);
-        assert_eq!(since(), [0, gaps, 0]);
+        assert_eq!(drawn(0, 1), blue);
+        assert_eq!(since(), [0, 0, 0], "nothing refused");
         // Metal's refusals, each over a draw of the command's that drew: the command then draws
         // nothing.
         let refused = [
@@ -6403,7 +6396,7 @@ mod tests {
             encoded_by_cpu(icb, 0, [draw]);
             assert_eq!(drawn(0, 1), red, "{what}");
         }
-        assert_eq!(since(), [metal, gaps, 0]);
+        assert_eq!(since(), [metal, 0, 0]);
         // A pipeline state, and buffers past the one vertex and the one fragment slot: Metal's,
         // and the command draws as before.
         encode_all();
@@ -6425,7 +6418,7 @@ mod tests {
         metal += refused.len().to_u64();
         encoded_by_cpu(icb, 0, refused);
         assert_eq!(drawn(0, 1), green);
-        assert_eq!(since(), [metal, gaps, 0]);
+        assert_eq!(since(), [metal, 0, 0]);
         // Commands and a range past the buffer's four, whose commands stay as they were; and a
         // compute command, which no buffer of draws has.
         for index in [4, 1 << 32, u64::MAX] {
@@ -6437,7 +6430,7 @@ mod tests {
         assert!(icb.compute_command(0).is_none());
         metal += 6;
         assert_eq!(each(), [green, blue, green, blue]);
-        assert_eq!(since(), [metal, gaps, 0]);
+        assert_eq!(since(), [metal, 0, 0]);
 
         // The static attribute stride binds as no stride does. Another stride is Metal's refusal,
         // the buffer made to take none.
@@ -6449,10 +6442,10 @@ mod tests {
         };
         encoded_by_cpu(icb, 1, [strided(u64::MAX)]);
         assert_eq!(drawn(1, 1), blue);
-        assert_eq!(since(), [metal, gaps, 0]);
+        assert_eq!(since(), [metal, 0, 0]);
         encoded_by_cpu(icb, 2, [strided(16)]);
         assert_eq!(drawn(2, 1), green);
-        assert_eq!(since(), [metal + 1, gaps, 0]);
+        assert_eq!(since(), [metal + 1, 0, 0]);
 
         // The four commands are one execution on the device, and two with a barrier on command 1.
         let runs = |what: &str| {
@@ -6467,7 +6460,7 @@ mod tests {
         encoded_by_cpu(icb, 1, [IcbRenderCmd::ClearBarrier]);
         assert_eq!(runs("the barrier cleared"), 0);
         assert_eq!(each(), [green, blue, green, blue]);
-        assert_eq!(since(), [metal + 1, gaps, 0]);
+        assert_eq!(since(), [metal + 1, 0, 0]);
     }
 
     /// A command of a buffer made with `supportDynamicAttributeStride` draws a state whose vertex

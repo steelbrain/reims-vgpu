@@ -42,10 +42,8 @@
 //!   leaves unset stays as the other set it. The CPU's encodes (`indirectRenderCommandAtIndex:`,
 //!   its commands' setters, draws and `reset`) and its reset of a range (`resetWithRange:`) are
 //!   rt's, which the next commit writes into the records ahead of every command buffer committed
-//!   after the call. A draw draws the primitive type its call names, but for an indexed strip on a
-//!   device that runs the commands as indirect draws over their records, which is rt's gap
-//!   (`IndirectCommandBuffers-Primitives`). A function encodes triangles alone, so one that may
-//!   write a buffer holding a command of another type is rt's gap too
+//!   after the call. A draw draws the primitive type its call names. A function encodes triangles
+//!   alone, so one that may write a buffer holding a command of another type is rt's gap
 //!   (`IndirectCommandBuffers-WrittenByFunction`). A draw that is refused leaves its command
 //!   drawing nothing, not what it drew before. The rest of what is refused leaves the command as it
 //!   was: a buffer index past the descriptor's bind count, a value past 32 bits, a nil pipeline
