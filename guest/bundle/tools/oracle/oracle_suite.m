@@ -255,7 +255,6 @@ static void runSurfaces(const Step *steps, NSUInteger count, MTLStorageMode stor
   IOSurfaceRef surfaces[2] = {newSurface(), newSurface()};
   __strong id<MTLTexture> textures[2] = {nil, nil};
   __strong id<MTLBuffer> results[kMostSteps] = {nil};
-  NSMutableArray<NSString *> *reads = [NSMutableArray array];
   NSMutableArray<id<MTLCommandBuffer>> *committed = [NSMutableArray array];
 
   MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
