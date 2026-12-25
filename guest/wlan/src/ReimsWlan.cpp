@@ -5,6 +5,7 @@
 #include "ReimsWlanAwdl.hpp"
 #include "ReimsWlanInterface.hpp"
 #include "RwlnBuild.hpp"
+#include "RwlnCapture.hpp"
 #include "RwlnGate.hpp"
 #include "RwlnPayloads.hpp"
 #include "RwlnTypes.hpp"
@@ -346,9 +347,16 @@ bool ReimsWlan::makeInterface()
 	// The capture pipes start once the interface is registered: one that never starts panics at
 	// the first fault macOS reports, and one started earlier holds the interface's start up.
 	IOService *owner = getProvider();
-	if (!startCapture(logPipe, owner) || !startCapture(faultPipe, owner) ||
-	    !startCapture(faultStream, owner))
-		IOLog("ReimsWlan: macOS's capture of Wi-Fi faults did not start\n");
+	const uint32_t captures = rwlnStartCaptures([this, owner](RwlnCapture which) {
+		return startCapture(which == kRwlnLogPipe     ? static_cast<void *>(logPipe)
+		                    : which == kRwlnFaultPipe ? static_cast<void *>(faultPipe)
+		                                              : static_cast<void *>(faultStream),
+		                    owner);
+	});
+	setProperty("Captures", captures, 32);
+	if (captures != kRwlnCaptures)
+		IOLog("ReimsWlan: macOS's capture of the Wi-Fi log (1) and faults (6) started only in part: %u\n",
+		      captures);
 	// The network stack now attaches the interface and names it.
 	made->deferBSDAttach(false);
 	return true;
