@@ -858,7 +858,10 @@ impl DeviceLoss {
         if self.said.swap(true, Ordering::SeqCst) {
             return;
         }
-        // The loss's time, as the host has it (`super::fault`'s docs).
+        // The time of these lines, as the host has it (`super::fault`'s docs) and on rt's clock.
+        // They may be written about a second after rt met the loss, 1.08 s in a stand-in loss: a
+        // completion is counted back from here. rt's own time of the loss already holds how long
+        // the driver took to tell of it, 5 and 11 s after the GPU stopped.
         let (when, now) = (super::fault::wall_now(), rt::host_time());
         let open = self.open.load(Ordering::SeqCst).max(0);
         let LossCause { loss, timing } = cause();
@@ -872,8 +875,7 @@ impl DeviceLoss {
              makes the device again ({DEVICE_LOST})\n",
             self.gpu
         ));
-        // How long ago the last completion rt saw came: these lines may be written well after rt
-        // met the loss, whose time against that completion is rt's to tell.
+        // How long ago the last completion rt saw came.
         let idle = (timing.as_ref()).map_or(0, |timing| {
             (timing.last_completion).map_or(0, |last| now.saturating_sub(last))
         });
