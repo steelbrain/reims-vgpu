@@ -3192,6 +3192,75 @@ void test_pieces_and_the_times_and_a_long_op()
 	CHECK(rest.size() == kPieceTestOp + sizeof(RgfxOpHeader));
 }
 
+// The id written over an op's at the commit (renameAt) lands in that op, counted from the stream's
+// first, however many pieces went since its place was noted, the op's own room having sent one
+// among them, and wherever the rest lies by then. An op a piece took keeps the id it went with, and
+// no other op changes. Counted from the rest's start, the ids went over other ops.
+void test_an_id_written_over_an_op_s_past_pieces()
+{
+	constexpr RgfxObjId kOver = 1000000;
+	const auto idsOf = [](const std::vector<uint8_t> &ops, uint16_t of) {
+		std::vector<uint64_t> ids;
+		OpWalk walk(ops.data(), ops.size());
+		uint16_t tag = 0, flags = 0;
+		uint32_t len = 0;
+		const uint8_t *body = nullptr;
+		size_t bodyLen = 0;
+		while (walk.next(&tag, &flags, &len, &body, &bodyLen)) {
+			if (tag != of)
+				continue;
+			// A bind and a fill both start with the buffer's id.
+			ids.push_back(0);
+			std::memcpy(&ids.back(), body, sizeof(ids.back()));
+		}
+		CHECK(walk.done());
+		return ids;
+	};
+	// The rest in the builder's buffer, and, behind the fills of a blit pass, in a block.
+	for (const size_t fills : {size_t{0}, size_t{30000}}) {
+		constexpr size_t kBinds = 5000;
+		PieceRig rig;
+		RgfxEncoder enc(rig.writer, 1, 2, 0x1000);
+		enc.setMessageBlocks(rig.blocks, 0x1000);
+		enc.setPieces(&rig.pieces);
+		beginTestPass(enc);
+		std::vector<uint64_t> at;
+		for (size_t i = 0; i < kBinds; i++) {
+			at.push_back(enc.streamBytes() + RGFX_OP_BODY_OFFSET +
+			             offsetof(RgfxOpSetBuffer, buffer_obj_id));
+			enc.put(RGFX_OP_RENDER_SET_VERTEX_BUFFER,
+			        RgfxOpSetBuffer{.buffer_obj_id = i, .offset = 0, .index = 0});
+		}
+		enc.endEncoder();
+		if (fills != 0) {
+			enc.beginBlitPass();
+			for (size_t i = 0; i < fills; i++)
+				putFill(enc, i, 0, 4, 1);
+			enc.endEncoder();
+		}
+		CHECK(enc.inBlock() == (fills != 0));
+		for (size_t i = 0; i < kBinds; i++)
+			enc.renameAt(at[i], kOver + i);
+		std::vector<RgfxMessageBlock> blocks;
+		enc.takePieceBlocks(blocks);
+		RgfxMessageBlock held = {};
+		CHECK(enc.finish(nullptr, {}, {}, &held));
+		rig.take();
+		CHECK(rig.lengths.size() > 1);
+		std::vector<uint8_t> rest = rig.rest();
+		takePiecesBefore(rest, rig.sent.size());
+		const std::vector<uint64_t> sent = idsOf(rig.sent, RGFX_OP_RENDER_SET_VERTEX_BUFFER);
+		const std::vector<uint64_t> kept = idsOf(rest, RGFX_OP_RENDER_SET_VERTEX_BUFFER);
+		CHECK(!sent.empty() && !kept.empty() && sent.size() + kept.size() == kBinds);
+		for (size_t i = 0; i < kBinds; i++)
+			CHECK(i < sent.size() ? sent[i] == i : kept[i - sent.size()] == kOver + i);
+		const std::vector<uint64_t> filled = idsOf(rest, RGFX_OP_BLIT_FILL_BUFFER);
+		CHECK(filled.size() == fills);
+		for (size_t i = 0; i < fills; i++)
+			CHECK(filled[i] == i);
+	}
+}
+
 // A buffer let go of with pieces sent is told abandoned, its blocks kept for the queue's next
 // buffer posted, which gives them back as it completes; where the ring is full, the host is told
 // before the queue sends pieces again.
@@ -7364,6 +7433,7 @@ int main(int argc, char **argv)
 	test_pieces_join_to_the_whole();
 	test_a_pass_ends_at_a_piece_s_end();
 	test_pieces_and_the_times_and_a_long_op();
+	test_an_id_written_over_an_op_s_past_pieces();
 	test_abandoned_pieces();
 	test_queue_waits();
 	test_pieces_end_where_they_must();

@@ -555,10 +555,11 @@ public:
 		uint64_t at;
 	};
 	static constexpr uint64_t kNoNaming = UINT64_MAX;
-	/// The bytes of ops so far, from the first op an encoder made: where the next op goes.
+	/// The bytes of ops so far, from the first op an encoder made, those sent in pieces among them:
+	/// where the next op goes, even one whose room sends a piece first.
 	uint64_t streamBytes() const
 	{
-		return (m_inBlock ? m_sent : 0) + static_cast<uint64_t>(m_cur - m_ops);
+		return m_pieced + (m_inBlock ? m_sent : 0) + static_cast<uint64_t>(m_cur - m_ops);
 	}
 	/// Records a Drawn. Nothing in a segment, whose ops move as it is joined, nor where nothing is
 	/// kept (no keeper): every naming stays the buffer's own.
@@ -570,9 +571,13 @@ public:
 	/// The namings recorded so far, which the caller now holds.
 	std::vector<Drawn> takeDrawn() { return std::move(m_drawn); }
 	/// Writes `id` over the id at `at` in the stream (streamBytes as its op was put, plus its place
-	/// in the op), in the block where the message went to one a piece at a time.
+	/// in the op), in the block where the message went to one a piece at a time. Nothing where a
+	/// COMMAND_BUFFER_PIECE took the op (setPieces): the host has it as it was put.
 	void renameAt(uint64_t at, RgfxObjId id)
 	{
+		if (at < m_pieced)
+			return;
+		at -= m_pieced;
 		uint8_t *to = m_ops + at;
 		if (m_inBlock)
 			to = at < m_sent ? const_cast<uint8_t *>(m_block.ptr) + m_blockOps + at
