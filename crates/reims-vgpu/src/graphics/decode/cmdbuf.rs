@@ -68,9 +68,8 @@
 //! ([`super::prepass`], "Before the buffer is answered"), which a Mac makes at the state's create
 //! too, waits so as well, and so does one behind such a buffer on its queue, as an app's that
 //! computes an image in one buffer and draws it into its drawable in the next. Its process waits
-//! for nothing of
-//! its own by it: both waits end by the host's compile alone, which needs no later message of the
-//! guest's, and a buffer that waits for an event the process has yet to signal got its records at
+//! for nothing of its own by it: both waits end by the host's compile alone, which needs no later
+//! message of the guest's, and a buffer that waits for an event the process has yet to signal got its records at
 //! its scheduling already. A buffer that follows an upload of its process's holds a `SURFACE_ORDER`
 //! too, with no IOSurface used, and waits so as well: the op does not tell the two apart. The
 //! process that draws the display is left out: its own frame waits either way, and its thread goes

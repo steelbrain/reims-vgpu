@@ -150,9 +150,22 @@
 //! lives, made whole ([`MadeKeys`]), the platform compiles nothing for the create. A command
 //! buffer that names its pipeline still waits on its lane for the store, but counts as one that
 //! waits for no compile ([`Pending::compiles`], [`Pending::no_compile_named_by`]): it is answered
-//! as it is taken, an IOSurface it uses or not (`decode::cmdbuf`, "Submission"). Should the last
-//! equal go between the create's begin and its make, the make compiles the content again behind
-//! that answer, the driver's pipeline cache holding it.
+//! as it is taken, whether or not it uses an IOSurface (`decode::cmdbuf`, "Submission").
+//!
+//! It rests on metal2vulkan-runtime's one table of a device's compiled contents (its
+//! `kernel_map`, "The device's compiled pipelines by their content"): a render state takes the
+//! content the table holds under its descriptor's key (`render::render_pipeline_state`), with its
+//! translation, its shader modules and its `VkPipeline`s, the main ones the equal's finish made
+//! among them, so its own make and finish find everything made. A pipeline a draw alone needs
+//! (another primitive class, a pass or a texture binding the content was not made for) is made at
+//! that draw for a first state too, and no buffer was ever held for one (`decode::cmdbuf`,
+//! "Submission"). The create does compile, behind such a buffer's answer:
+//! - for the first equal state made after an extended-range texture came alive where none lived as
+//!   the living ones were made: the table keeps a content with the map of such a texture's codes
+//!   beside the one without. A draw of a living state would make the same one as unheld;
+//! - where the table, of 2,048 contents, has let go of the content since, or the last equal goes
+//!   between the create's begin and its make: from what the runtime's and the driver's caches
+//!   keep of it, with no function lowered again.
 //!
 //! **An await.** Metal calls an asynchronous create's handler once the driver has compiled the
 //! pipeline, and the create's reply comes before that. So the guest's bundle asks, once it has the

@@ -5954,7 +5954,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// where it gets that at its take and nothing need be waited for or allocated (`decode`'s
     /// [`Decoders::answer_at_doorbell`]): it runs on that queue, no
     /// reset is under way, every lock it takes is free, each tried, no pipeline it names is still
-    /// compiling but one whose equal lives ([`Pending::no_compile_named_by`]), and no no-copy buffer of its context is being made on the surface worker
+    /// compiling but one whose equal lives ([`Pending::no_compile_named_by`]), and no no-copy
+    /// buffer of its context is being made on the surface worker
     /// ([`Self::start_over_pages`]), which its begin waits for. Its `CB_SUBMITTED` is
     /// posted through `poster` waiting for nothing, and its `CB_SCHEDULED` after it where no buffer
     /// before it on its queue owes its own, once
