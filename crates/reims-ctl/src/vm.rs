@@ -3659,12 +3659,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// Two saves of the registry at once, as two reims-ctl open make them, here from two threads,
-    /// each saving a list of its own over and over: every read of the file meanwhile is one list
-    /// whole, never a mix of the two or a cut, and every save succeeds; the last rename wins.
-    #[test]
-    fn two_saves_of_the_registry_at_once_leave_one_list_whole() {
-        let _env = crate::testenv::Env::new("registry-two-saves");
+    /// Saves two lists of VMs over each other from two threads, each its own 100 times through
+    /// `save`, and gives each save's refusal, once it checked that every read of the registry
+    /// meanwhile was one list whole, never a mix of the two or a cut, and that no save left its
+    /// file behind.
+    fn two_savers_of_the_registry(save: fn(&Registry) -> Result<()>) -> Vec<String> {
         let list = |name: &str| {
             let mut reg = Registry::default();
             // Many VMs, so that a write takes a while.
@@ -3677,11 +3676,11 @@ pub(crate) mod tests {
         let lists = [list("a"), list("b")];
         lists[0].save().unwrap();
         let done = std::sync::atomic::AtomicBool::new(false);
-        let (failed, torn) = std::thread::scope(|s| {
+        let (refused, torn) = std::thread::scope(|s| {
             let savers = lists.each_ref().map(|reg| {
                 s.spawn(move || {
                     (0..100)
-                        .filter_map(|_| reg.save().err().map(|e| format!("{e:#}")))
+                        .filter_map(|_| save(reg).err().map(|e| format!("{e:#}")))
                         .collect::<Vec<String>>()
                 })
             });
@@ -3701,22 +3700,44 @@ pub(crate) mod tests {
                 }
                 torn
             });
-            let failed: Vec<String> = savers.into_iter().flat_map(|t| t.join().unwrap()).collect();
+            let refused: Vec<String> = savers.into_iter().flat_map(|t| t.join().unwrap()).collect();
             done.store(true, std::sync::atomic::Ordering::Relaxed);
-            (failed, reader.join().unwrap())
+            (refused, reader.join().unwrap())
         });
-        assert!(
-            torn.0 == 0 && failed.is_empty(),
-            "{} reads not one list whole, as {:?}; {} saves failed, as {:?}",
-            torn.0,
-            torn.1,
-            failed.len(),
-            failed.first()
-        );
+        assert_eq!(torn.0, 0, "reads not one list whole, as {:?}", torn.1);
         assert_eq!(
             crate::record::left_beside(&paths::registry_file()),
             Vec::<PathBuf>::new()
         );
+        refused
+    }
+
+    /// Two saves of the registry at once, as two reims-ctl open make them ([`Registry::change`],
+    /// which takes the registry's lock), leave one list whole, and each succeeds.
+    #[test]
+    fn two_saves_of_the_registry_at_once_both_succeed() {
+        let _env = crate::testenv::Env::new("registry-two-saves");
+        let refused = two_savers_of_the_registry(|list| {
+            Registry::change(&mut |_| (), |now| {
+                now.clone_from(list);
+                Ok(())
+            })
+        });
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
+    /// Two saves that take no lock, as where the file system has none, leave one list whole too.
+    /// That each succeeds is no promise of reims-ctl's, whose changes of the registry take the
+    /// lock: Windows refuses a rename onto a file that another save is replacing, and a save it
+    /// refuses for [`crate::os::HELD_FILE`] fails, as one did in CI. It names the file then.
+    #[test]
+    fn two_saves_of_the_registry_without_its_lock_leave_one_list_whole() {
+        let _env = crate::testenv::Env::new("registry-two-saves-unlocked");
+        let refused = two_savers_of_the_registry(Registry::save);
+        let file = paths::registry_file().display().to_string();
+        assert!(refused.iter().all(|e| e.contains(&file)), "{refused:?}");
+        assert!(refused.len() < 200, "no save succeeded: {:?}", refused[0]);
+        assert!(cfg!(windows) || refused.is_empty(), "{refused:?}");
     }
 
     /// Two reims-ctl that change the registry at once, here two threads, one putting VMs on it and
