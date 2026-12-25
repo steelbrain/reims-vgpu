@@ -29,8 +29,8 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `resolution=16:9` | the shape the window keeps ("A shape kept" below; reims-ctl's `--resolution 16:9`, the C API's `ratio_width` and `ratio_height`); with several displays one for each, sizes and shapes mixed (`resolution=16:9,,2560x1440` keeps display 0's window at 16:9 and leaves display 1's free) |
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
 | `connected=1` | the displays plugged in, display i at bit i, on a device whose displays have a connected state (x86-64 guests; QEMU's reims-graphics-pci property, also set while the VM runs; 0, no connected state, by default): a window each only while plugged in ("Opening") |
-| `REIMS_VGPU_WINDOW_HOST_DROP_URL=http://127.0.0.1:7311/host-drop` | files dropped on a window are posted there, the launcher's bridge ("On Linux" below); the literal loopback URL and nothing else, off when unset |
-| `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN=…` | the bearer token such a post carries; none when unset or empty |
+| `REIMS_VGPU_WINDOW_HOST_DRAG_URL=http://127.0.0.1:7311/host-drag` | a Windows window with its own OLE drop target reports live drag enter/over/leave/drop events there; the literal loopback URL and nothing else, off when unset |
+| `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN=…` | the bearer token such drag events carry; none when unset or empty |
 | `REIMS_VGPU_WINDOW_DRAG_OUT_DIR=C:\Users\me\staged` | on a Windows host, a hook for launchers: files a launcher stages there for a drag that leaves the guest go out as the host's own drag ("Files dragged out of the guest" below); a full path, off when unset. Nothing in this repository stages files or writes requests there |
 
 Unset or unparsable values give the defaults below.
@@ -1233,39 +1233,32 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: surface::an_expose_of_a_shown_window_asks_a_draw`,
   `manual` (X11 with no compositing manager: cover part of the window with
   another during a boot's still screen and uncover it)
-- Files dragged from the host's file manager onto a window are posted, as
-  JSON, to the launcher bridge the environment names: the loopback endpoint
-  `REIMS_VGPU_WINDOW_HOST_DROP_URL` (`http://127.0.0.1:<port>/<path>`), with
-  `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN` as the post's bearer token. Each post
-  carries the display dropped on, the drop's place over that window's image
-  as fractions (clamped to it, with whether it fell on the image at all) and
-  the dropped paths. The place is the pointer's: where the host tells whole
-  pixels (Windows, X11), the centre of the pixel the files fell on. A failed
-  post is logged with the endpoint's status or
-  the I/O fault alone: never the token, never a path, and no debug print of
-  the window's settings shows the token. One worker thread
-  posts the drops in turn, each within 5 s, reading no more of an answer
-  than its first 256 bytes for the status line; where 8 drops already wait,
-  a new drop is not posted, and the count of drops not posted is logged,
-  with no path. With no endpoint set,
-  SDL's drop events are left as SDL has them and the window ignores every
-  drop, as it did before host drops. Whatever listens on that port on the
-  host receives each post: the dropped files' full paths, the display
-  dropped on, the drop's place and the token. A loopback address cannot
-  prove who is listening: any program on the host, another user's among
-  them, that takes the port before the intended one gets the same posts.
-  `test: host_drop::with_no_endpoint_sdls_drop_events_are_left_alone`,
-  `test: host_drop::a_completed_drop_carries_its_files_at_the_complete_point`,
-  `test: native::sdl_thread::sdl::dropped_files_land_on_the_guest_pixel_under_the_pointer`,
-  `test: host_drop::only_a_literal_loopback_http_url_is_an_endpoint`,
-  `test: host_drop::a_request_is_the_post_byte_for_byte`,
-  `test: host_drop::a_post_is_sent_and_only_its_status_answered`,
-  `test: host_drop::a_full_queue_drops_the_newest_and_counts_it`,
-  `test: host_drop::an_answer_with_no_line_end_is_refused`,
-  `test: host_drop::a_trickled_answer_ends_at_the_deadline`,
-  `test: env::the_host_drop_url_is_the_loopback_url_or_off`,
-  `test: env::the_host_drop_token_is_the_trimmed_value_or_none`,
-  `test: env::the_token_never_shows_in_debug`
+- Files dragged from the host's file manager onto a Windows window are a
+  live OLE drop target of the window's own: `IDropTarget` reads `CF_HDROP`
+  on enter and reports enter (with the paths), over, leave and drop to the
+  loopback endpoint `REIMS_VGPU_WINDOW_HOST_DRAG_URL`
+  (`http://127.0.0.1:<port>/<path>`), with
+  `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN` as the bearer token. A drop blocks
+  for the answer's effect (`copy`, `move`, `link` or `none`, within 10 s).
+  Reports go through one worker thread in order, so the window's OLE
+  callbacks do no I/O; the pointer's place is the pointer's normalized
+  position over the window's image. Only the URL is logged on failure, never
+  the token or a path. SDL's own drop events stay off so SDL's drop target
+  does not replace the window's. A host drag on any other platform is not
+  taken.
+  `test: host_drag::an_event_is_json_with_escaped_paths_and_no_token`,
+  `test: host_drag::an_answer_names_the_effect_or_none`,
+  `test: host_drag::only_a_literal_loopback_http_url_is_an_endpoint`,
+  `test: host_drag::json_strings_escape_what_json_escapes`,
+  `test: host_drag::drop_sessions_replace_leave_and_drop_the_active_drag`,
+  `test: host_drag::offer_effect_is_copy_only_over_the_image`,
+  `test: host_drag::a_non_finite_fraction_is_written_as_zero`,
+  `test: env::the_host_drag_url_is_the_loopback_url_or_off`,
+  `test: env::the_host_drag_token_is_the_trimmed_value_or_none`,
+  `test: env::the_token_never_shows_in_debug`,
+  `manual` (a drag from Explorer onto a VM window: enter/over/leave/drop
+  over the image, a cancelled drag, and a drop answered with the guest's
+  effect)
 - Files dragged out of the guest, on a Windows host, for a launcher that
   names a directory in `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the window takes the
   guest's drag over as the host's own (OLE's, `CF_HDROP`, a copy) of files

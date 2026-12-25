@@ -376,7 +376,7 @@ fn start_video_through(choice: Choice) -> bool {
         told::none(&format!("{NO_VIDEO}{error}"));
         return false;
     }
-    // Where host-drop has an endpoint, files dropped on a window are reported.
+    // SDL's own file drops stay off; live host drags use the window's own target.
     crate::sdl::gate_drop_events();
     // A modal loop of Windows' over a window lifts what its input holds as it starts.
     #[cfg(target_os = "windows")]

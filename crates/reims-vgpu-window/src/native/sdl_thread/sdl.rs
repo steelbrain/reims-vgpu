@@ -87,7 +87,6 @@ use crate::close::{self, Answer};
 use crate::geometry::{Lead, Rect, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
-use crate::host_drop::{CompletedDrop, DropPayload};
 use crate::screens;
 use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
 use crate::sdl::units::{self, Units};
@@ -758,20 +757,41 @@ fn pointer_point(point: (f32, f32), pixels: Pixels, image: Rect) -> (f64, f64) {
     )
 }
 
-/// A drop of files onto `shell`'s window at its place over the image, SDL's point of it read as
-/// the pointer's is ([`pointer_point`]).
-pub(crate) fn drop_at(shell: &Shell, drop: CompletedDrop) -> DropPayload {
-    placed_drop(drop, shell.os.pixels, shell.layout.image)
+/// The pointer `client` (a window client pixel) over `shell`'s image, normalized as a drop's
+/// point is: `(norm_x, norm_y, in_image)`.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "only Windows' own OLE drop target reports live drag points so far"
+    )
+)]
+pub(crate) fn drag_point(shell: &Shell, client: (f64, f64)) -> (f64, f64, bool) {
+    let point = pointer_point(
+        (client.0 as f32, client.1 as f32),
+        shell.os.pixels,
+        shell.layout.image,
+    );
+    crate::geometry::normalized(point, &shell.layout.image)
 }
 
-/// [`drop_at`]'s place, over `image`, with SDL's driver reporting points as `pixels` has it. The
-/// top-left corner of the pixel would name the guest pixel's own edge, from which the fraction's
-/// rounding can give the guest pixel before it.
-fn placed_drop(drop: CompletedDrop, pixels: Pixels, image: Rect) -> DropPayload {
-    // SDL's own point, an f32, which the batch keeps as an f64.
-    let point = (drop.points.0 as f32, drop.points.1 as f32);
-    let points = pointer_point(point, pixels, image);
-    DropPayload::at(CompletedDrop { points, ..drop }, &image)
+/// Registers the window's own live host-drag target where the OS has one (Windows), after its
+/// SDL window is open and laid out.
+pub(crate) fn drag_in_install(shell: &Shell) {
+    #[cfg(target_os = "windows")]
+    // SAFETY: the window is SDL's, on this thread.
+    super::super::windows::drop_target_install(shell.sdl, shell.window.id());
+    #[cfg(not(target_os = "windows"))]
+    let _ = shell;
+}
+
+/// Revokes the window's own live host-drag target before the window goes.
+pub(crate) fn drag_in_remove(shell: &Shell) {
+    #[cfg(target_os = "windows")]
+    // SAFETY: the window is SDL's, still alive, on this thread.
+    super::super::windows::drop_target_remove(shell.sdl);
+    #[cfg(not(target_os = "windows"))]
+    let _ = shell;
 }
 
 /// How far inside the image's far edge the point of its last row or column is: less than a
@@ -1506,6 +1526,7 @@ fn answer_of(shown: bool, chosen: c_int) -> Answer {
 /// the shell's full-screen mark goes first. SDL's window goes once the render thread has let go
 /// (`crate::sdl::shell::released`), never before.
 pub(crate) fn close(shell: &mut Shell) -> bool {
+    drag_in_remove(shell);
     #[cfg(target_os = "linux")]
     if let Some(question) = shell.os.question.take() {
         shell.window.surface().set_overlay(None);
@@ -1522,6 +1543,7 @@ pub(crate) fn close(shell: &mut Shell) -> bool {
 /// The window goes: nothing of this side's stays. On Windows the window's shape is forgotten
 /// (`super::super::windows::forget_shape`).
 pub(crate) fn destroy(shell: Shell) {
+    drag_in_remove(&shell);
     #[cfg(target_os = "windows")]
     // SAFETY: the window is SDL's, open still, on this thread.
     super::super::windows::forget_shape(unsafe { super::super::windows::handle_of(shell.sdl) });
@@ -1655,45 +1677,6 @@ mod tests {
         assert!(!on((128.0, 35.0)));
         assert!(!on((1408.0, 755.0)));
         assert!(!on((1407.0, 756.0)));
-    }
-
-    /// Files dropped on a window are over the guest pixel the pointer that dropped them is over:
-    /// at each pixel of the image, a pixel a guest pixel, 2x up, and 1.6x, 2x, 2.13x and 3.2x
-    /// down, as Windows and an X server report the point, and at the point itself on Wayland
-    #[test]
-    fn dropped_files_land_on_the_guest_pixel_under_the_pointer() {
-        let drop = |x: u16, y: u16| CompletedDrop {
-            display_index: 0,
-            points: (f64::from(x), f64::from(y)),
-            paths: vec!["/x".to_owned()],
-        };
-        let on = |norm: f64, size: u16| (norm * f64::from(size)).floor() as u16;
-        for (size, mode) in WARP_CASES {
-            let image = Rect {
-                x: 0.0,
-                y: 0.0,
-                width: f64::from(size.0),
-                height: f64::from(size.1),
-            };
-            for pixels in [Pixels::Whole, Pixels::WholeOrExact] {
-                for x in 0..size.0 {
-                    let y = x.min(size.1 - 1);
-                    let payload = placed_drop(drop(x, y), pixels, image);
-                    let point = pointer_point((f32::from(x), f32::from(y)), pixels, image);
-                    assert_eq!(
-                        (on(payload.norm_x, mode.0), on(payload.norm_y, mode.1)),
-                        crate::geometry::pointer_to_guest(point, image, mode),
-                        "{size:?} showing {mode:?}, {pixels:?}, at ({x}, {y})"
-                    );
-                    assert!(payload.in_image);
-                    if size == mode {
-                        assert_eq!(on(payload.norm_x, mode.0), x);
-                    }
-                }
-            }
-            let exact = placed_drop(drop(0, 0), Pixels::Exact, image);
-            assert_eq!((exact.norm_x, exact.norm_y), (0.0, 0.0));
-        }
     }
 
     /// The images and modes the warp tests take, each image's size and its guest's mode: an

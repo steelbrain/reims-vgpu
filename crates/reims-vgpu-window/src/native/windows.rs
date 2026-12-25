@@ -108,6 +108,19 @@
 //!   procedure is ours in front of SDL's.
 
 pub(super) mod drag;
+pub(crate) mod drop;
+
+/// Registers the window's own OLE drop target for live host drag-in, where the host-drag URL is configured.
+pub(crate) fn drop_target_install(sdl: *mut SDL_Window, window_id: u64) {
+    // SAFETY: SDL's window, on its UI thread.
+    unsafe { drop::install(sdl, window_id) };
+}
+
+/// Revokes the window's own OLE drop target before SDL destroys the window.
+pub(crate) fn drop_target_remove(sdl: *mut SDL_Window) {
+    // SAFETY: SDL's window, on its UI thread, still alive.
+    unsafe { drop::remove(sdl) };
+}
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;

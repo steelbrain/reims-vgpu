@@ -620,7 +620,7 @@ pub fn contains(image: Rect, point: (f64, f64)) -> bool {
 /// `point` (in points) as a fraction of `image`: on each side `(point − origin) / extent`,
 /// held at 0..1 (an empty or non-finite extent, or point, gives 0 on that side), and whether
 /// the point is on the image at all ([`contains`]: left and top in, right and bottom out). For
-/// a host-drop over a window: where over the guest's image the files fell.
+/// a host drag over a window: where over the guest's image the files fell.
 pub fn normalized(point: (f64, f64), image: &Rect) -> (f64, f64, bool) {
     let axis = |at: f64, origin: f64, extent: f64| -> f64 {
         if at.is_finite() && origin.is_finite() && extent.is_finite() && extent > 0.0 {

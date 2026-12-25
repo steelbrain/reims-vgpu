@@ -56,7 +56,6 @@
 //! swapchain and Vulkan surface go too ([`released`]), whichever of the two comes last.
 
 use std::cell::RefCell;
-use std::ffi::CStr;
 use std::sync::Arc;
 
 use sdl3_sys::everything::*;
@@ -68,7 +67,6 @@ use crate::close::{self, Answer, Step};
 use crate::geometry::{self, Insets, Layout, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
-use crate::host_drop::DropBatch;
 use crate::input::ToHost;
 use crate::keys::CAPS_LOCK;
 
@@ -110,8 +108,6 @@ pub(crate) struct Shell {
     shown: Option<bool>,
     /// Its render thread has let its surface go.
     released: bool,
-    /// Files dropped on this window, being gathered to post (`crate::host_drop`).
-    batch: DropBatch,
 }
 
 /// What an OS made of a window that opened.
@@ -136,6 +132,43 @@ pub(crate) fn with_shell<R>(id: u64, f: impl FnOnce(&mut Shell) -> R) -> Option<
     OPEN.with(|open| {
         let mut open = open.borrow_mut();
         open.iter_mut().find(|s| s.window.id() == id).map(f)
+    })
+}
+
+/// Runs `f` on window `id`'s shell when it is not borrowed (an OS drop-target callback can
+/// arrive while SDL's message pump is inside another shell call); `None` when it is or is gone.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "only Windows' own OLE drop target reports live drag points so far"
+    )
+)]
+pub(crate) fn try_with_shell<R>(id: u64, f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
+    OPEN.with(|open| {
+        let mut open = open.try_borrow_mut().ok()?;
+        open.iter_mut().find(|s| s.window.id() == id).map(f)
+    })
+}
+
+/// The pointer `client` (in the window's client pixels) over window `id`'s guest image, as the
+/// shell maps a client point: `(display_index, norm_x, norm_y, in_image)`.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "only Windows' own OLE drop target reports live drag points so far"
+    )
+)]
+pub(crate) fn drag_point(id: u64, client: (f64, f64)) -> Option<(u32, f64, f64, bool)> {
+    try_with_shell(id, |shell| {
+        let (norm_x, norm_y, in_image) = os::drag_point(shell, client);
+        (
+            u32::try_from(shell.window.port()).unwrap_or(u32::MAX),
+            norm_x,
+            norm_y,
+            in_image,
+        )
     })
 }
 
@@ -217,7 +250,6 @@ pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
             closed: false,
             shown: None,
             released: false,
-            batch: DropBatch::new(u32::try_from(window.port()).unwrap_or(u32::MAX)),
         });
     });
     with_shell(window.id(), |shell| {
@@ -233,6 +265,7 @@ pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
         }
         shell.relayout();
         shell.stood();
+        os::drag_in_install(shell);
     });
     log::info!(
         "window {:?} open: {}, {}x{} points",
@@ -380,11 +413,6 @@ pub(crate) fn event(event: &SDL_Event) {
             event.button.windowID.0
         },
         k if k == SDL_EVENT_MOUSE_WHEEL.0 => unsafe { event.wheel.windowID.0 },
-        k if (k == SDL_EVENT_DROP_BEGIN.0
-            || k == SDL_EVENT_DROP_FILE.0
-            || k == SDL_EVENT_DROP_COMPLETE.0)
-            && crate::env::settings().host_drop_url.is_some() =>
-        unsafe { event.drop.windowID.0 },
         _ => return,
     };
     let Some(id) = window_of(sdl_id) else {
@@ -467,18 +495,6 @@ impl Shell {
                 self.refresh_cursor();
                 false
             }
-            k if k == SDL_EVENT_DROP_BEGIN.0 => {
-                self.batch.begin();
-                false
-            }
-            k if k == SDL_EVENT_DROP_FILE.0 => {
-                self.drop_file(event);
-                false
-            }
-            k if k == SDL_EVENT_DROP_COMPLETE.0 => {
-                self.drop_complete(event);
-                false
-            }
             _ => os::input_event(self, kind, event),
         };
         self.flush();
@@ -503,48 +519,6 @@ impl Shell {
             "{}",
             grab::keyboard_line(id, title, crate::native::now(), change)
         );
-    }
-
-    /// A file fell on this window at the event's point: its path joins the batch. SDL owns the
-    /// event's string only until the next event (`event.drop.data`), so it is copied here, at
-    /// once; a path that is not UTF-8 is taken lossily.
-    fn drop_file(&mut self, event: &SDL_Event) {
-        // SAFETY: a DROP_FILE event; its point and its path are SDL's, valid for this call.
-        let (x, y, data) = unsafe {
-            (
-                f64::from(event.drop.x),
-                f64::from(event.drop.y),
-                event.drop.data,
-            )
-        };
-        if data.is_null() {
-            return;
-        }
-        // SAFETY: `data` is SDL's NUL-terminated path for this event, copied out at once.
-        let path = unsafe { CStr::from_ptr(data) }
-            .to_string_lossy()
-            .into_owned();
-        self.batch.file(x, y, path);
-    }
-
-    /// A drop of files onto this window completed at the event's point: where the batch holds files
-    /// and host-drop's endpoint can be read, they are queued for host-drop's one worker to post
-    /// (`crate::host_drop::post`, which neither connects nor writes here), at their place over this
-    /// window's image now. A failed post is logged with the endpoint's status or I/O fault alone:
-    /// no token, no path.
-    fn drop_complete(&mut self, event: &SDL_Event) {
-        // SAFETY: a DROP_COMPLETE event; its point is SDL's, valid for this call.
-        let (x, y) = unsafe { (f64::from(event.drop.x), f64::from(event.drop.y)) };
-        let Some(completed) = self.batch.complete(x, y) else {
-            return;
-        };
-        let settings = crate::env::settings();
-        let url = settings.host_drop_url.as_deref();
-        let Some(url) = url.and_then(crate::host_drop::parse_host_drop_url) else {
-            return;
-        };
-        let payload = os::drop_at(self, completed);
-        crate::host_drop::post(url, settings.host_drop_token.clone(), payload);
     }
 
     /// The person closed the window: the input lets go ([`Input::closing`]), and the person is
