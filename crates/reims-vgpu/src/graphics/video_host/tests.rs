@@ -768,6 +768,32 @@ fn an_end_while_the_hardware_opens_lands_the_decodes_taken() {
     }
 }
 
+/// A session is not savable while parameter sets wait to be handed on, though no decode of its waits
+/// and every value it spent is signalled: what a save would write lacks them. It is again once its
+/// decoder has them, and what it saves then holds them.
+#[test]
+fn a_session_whose_parameter_sets_still_wait_is_not_savable() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let (s, hardware) = session_opening(&p, vec![], &log);
+    s.keep_for_save();
+    let handed_on = || s.taking.state.lock().waiting.is_none();
+    let savable = || (s.is_savable(), s.saved().is_some());
+    assert_eq!(savable(), (true, true), "nothing handed over yet");
+    let sets = [0, 0, 0, 1, 0x67, 0x42];
+    s.parameter_sets(&sets).unwrap();
+    assert_eq!(event_of(&s).signaled_value(), 0, "no decode waits");
+    assert_eq!(savable(), (false, false));
+    hardware.open();
+    while !handed_on() {
+        std::thread::yield_now();
+    }
+    assert_eq!(log.lock().as_slice(), [Seen::Sets(sets.to_vec())]);
+    assert_eq!(savable(), (true, true));
+    let saved = s.saved().unwrap();
+    assert!(saved.windows(sets.len()).any(|at| at == sets));
+}
+
 /// A session made again from what another saved hands its decoder the pictures that one kept,
 /// landing nowhere, at its next decode and before it, holding no more of them than the decoder
 /// spares; at a picture that starts afresh it hands it none. Each saves again as the first would.

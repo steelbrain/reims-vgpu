@@ -2054,11 +2054,19 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
         }
     }
 
+    /// False too while [`hand_on`]'s thread runs: what is still to be handed on, parameter sets with
+    /// no decode after them among it, is in no part of the stream kept.
     fn is_savable(&self) -> bool {
-        (self.taking.decoding.lock().kept.as_ref()).is_some_and(KeptStream::is_whole)
+        let state = self.taking.state.lock();
+        let kept = &self.taking.decoding.lock().kept;
+        state.waiting.is_none() && kept.as_ref().is_some_and(KeptStream::is_whole)
     }
 
     fn saved(&self) -> Option<Vec<u8>> {
+        let state = self.taking.state.lock();
+        if state.waiting.is_some() {
+            return None;
+        }
         self.taking.decoding.lock().kept.as_ref()?.write()
     }
 
