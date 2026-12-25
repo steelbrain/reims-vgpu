@@ -1992,6 +1992,18 @@ nothing of a real one's:
   Whether a real stick has its medium again then is its own firmware's matter,
   and not measured.
 
+**Measured** the same way with macOS 13.7.8 and 14.8.9 guests, one boot each,
+the same three devices and eight chosen ones that were not plugged in, so that
+each guest had three controllers:
+- macOS lists 7 USB 3 and 7 USB 2 ports on each controller, as 11.7.11 and
+  26.7.2 do.
+- The USB 2 stick came to port 13 of the first controller, the USB 3 stick to
+  port 6 of the second and the SSD to port 1 of the third; taken back and given
+  again while macOS ran, to 14, the last one, to 7, the last USB 3 one, and to 2.
+  macOS drove each at 480 Mb/s and 5 Gb/s as above.
+- macOS made a volume on each and found no fault in it at both places. With the
+  devices taken back, the host found the volumes.
+
 **A USB audio device.** macOS sets an audio interface's alternate setting as a
 stream starts and stops, a call of 0.2 to 7.9 ms on the host's usbfs, which
 holds the device's lock. So `usb-host` makes the call on a worker, not under
@@ -2094,9 +2106,9 @@ another Apple device still takes them. `crates/reims-ctl/src/usb.rs`
 (`UDEV_HOLD_RULE`, `hold_ios`) says how. None of this has run on a device,
 and no x86-64 guest has been given one.
 **Unknown**: a real USB 3 device in a guest (above: emulated ones); whether
-macOS 12 to 15 guests drive a controller with 14 ports as 11.7.11 and 26.7.2
-do (above); a guest's boot with more than two controllers, of which the
-paused realize above checks QEMU's side alone.
+macOS 12 and 15 guests drive a controller with 14 ports as the others do
+(above); a guest's boot with more than three controllers, of which the paused
+realize above checks QEMU's side alone.
 
 ### x86-64 macOS guests: USB passthrough on Windows hosts
 
