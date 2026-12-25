@@ -477,9 +477,12 @@ on by itself.
 With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth ([Wi-Fi and Bluetooth in a
 VM](wireless.md)):
 
-- It works on Linux hosts. On Windows hosts, Intel Mac guests can have Wi-Fi but no Bluetooth. We've
-  seen one find real networks there, but so far we've joined only simulated ones: our one try on a
-  real network [failed](wireless.md#on-a-windows-host). On a Mac, a VM has no Wi-Fi card.
+- It works on Linux hosts. On Windows hosts, Intel Mac guests can have Wi-Fi but no Bluetooth, and
+  we've tried it on [one real network with one card](wireless.md#on-a-windows-host). On a Mac, a VM
+  has no Wi-Fi card.
+- On a Windows host, a failed Wi-Fi join from macOS once left the PC's own Wi-Fi unable to find
+  networks, on a Broadcom card with a driver from 2022. Turning Wi-Fi off and on in Settings didn't
+  help; disabling the Wi-Fi adapter in Device Manager and enabling it again did.
 - On a Windows host whose location setting is off, the guest finds no Wi-Fi networks and can't join
   one ([what to turn on](wireless.md#on-a-windows-host)).
 - Wi-Fi works in [certain macOS releases](wireless.md#which-macos-has-wi-fi) only. In any other,
