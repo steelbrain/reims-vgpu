@@ -334,7 +334,7 @@ fn guards(text: &dyn Fn(&str) -> Option<String>) -> BTreeSet<String> {
 }
 
 /// The tests that find `path` by walking the tree, so that no text of theirs names it
-/// ([`ROOT_READERS`]): each one's crate and its nextest filter.
+/// (`ROOT_READERS`): each one's crate and its nextest filter.
 fn walkers(
     path: &str,
     guards: &BTreeSet<String>,
