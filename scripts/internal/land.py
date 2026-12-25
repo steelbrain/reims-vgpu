@@ -114,7 +114,7 @@ LEGS = {
     "ctl-lints": Leg("mac", [Step("make check-ctl-lints", 25, 6)], cheap=True),
     "ctl-tests": Leg("linux", [Step("\n".join(
         f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL),
-        30, 10)]),
+        30, 8)]),
     "tests-mac": Leg("mac", [
         Step("scripts/internal/mac-tests.sh build", 40, 12),
         Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
@@ -300,7 +300,7 @@ def free(words, ram, nodes):
 def place(kind, ram, repo, workspace=None):
     """(the words of a machine of KIND, whether it has RAM GiB and its GPU free now): the one WORKSPACE is
     on, where a step before made one; else of those git's configuration names the first with room, else the
-    first that no job has to itself; else any."""
+    first that no job has to itself or waits for so; else any."""
     choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
     if workspace:  # NODE-wNUMBER
         choices = [c for c in choices if f"node={workspace.rpartition('-w')[0]}" in c]
@@ -308,7 +308,12 @@ def place(kind, ram, repo, workspace=None):
         return (choices[0] if choices else KINDS.get(kind, "").split()), False
     status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True).stdout
     try:
-        nodes = {n["facts"]["node"]: n for n in json.loads(status)["nodes"] if n["alive"]}
+        status = json.loads(status)
+        # A machine whose queue a job of a landing's priority holds the line of starts nothing behind it.
+        held = {j["spec"]["on"].get("node") for j in status["queued"]
+                if j["spec"].get("hold_line") and j["spec"]["priority"] >= 5}
+        nodes = {n["facts"]["node"]: {**n, "exclusive_job": n["exclusive_job"] or n["facts"]["node"] in held}
+                 for n in status["nodes"] if n["alive"]}
     except (ValueError, KeyError):
         return choices[0], False
     for words in choices:
