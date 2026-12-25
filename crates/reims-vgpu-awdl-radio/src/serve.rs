@@ -192,13 +192,12 @@ fn keeps(driver: &str, known: Option<Found>, uses: &[Use]) -> bool {
     shown::keeps(driver, uses) || known == Some(Found::Can)
 }
 
-/// Why a card gets no link because of what the computer does with it, by its `driver`, None where the
-/// kernel doesn't tell it, and what is `known` of it: `uses` are the computer's now, and `lately` says
+/// Why a card gets no link because of what the computer does with it, by its `driver` and what is `known`
+/// of it: `uses` are the computer's now, and `lately` says
 /// that it had one a moment ago that the driver was not shown to stand. A verdict that is against the
 /// card is another reason.
-fn kept_off(driver: Option<&str>, known: Option<Found>, uses: &[Use], lately: bool) -> Option<Why> {
+fn kept_off(driver: &str, known: Option<Found>, uses: &[Use], lately: bool) -> Option<Why> {
     let bad = known.is_some_and(|found| !matches!(found, Found::Can | Found::Alone));
-    let driver = driver.unwrap_or_default();
     if bad {
         None
     } else if !uses.is_empty() {
@@ -355,6 +354,28 @@ enum Why {
     Joins,
     /// Something that may pass.
     Now(String),
+}
+
+impl Why {
+    /// Whether it may pass, so that a guest does well to ask again.
+    fn may_pass(&self) -> bool {
+        match self {
+            Why::No(no) => *no == No::Now,
+            Why::Now(_) | Why::Trying | Why::Joins | Why::InUse(_) => true,
+            Why::Tried(_) | Why::Stops(_) => false,
+        }
+    }
+
+    /// The reason to give where the cards before gave this one and another gives `next`: one that may
+    /// pass before one that doesn't, whichever card comes first.
+    fn or(self, next: Why) -> Why {
+        let says_more = !matches!(next, Why::No(_)) || self == Why::No(No::Card);
+        if next.may_pass() || !self.may_pass() && says_more {
+            next
+        } else {
+            self
+        }
+    }
 }
 
 impl std::fmt::Display for Why {
@@ -816,9 +837,15 @@ impl Service {
         cards.retain(|c| self.given.card.is_none_or(|n| n == c.number));
         let mut why = Why::No(No::Card);
         for mut card in cards {
-            let seat = Seat::of(card.number);
-            if let Some(seat) = seat.as_ref().filter(|seat| shown::stops(&seat.driver)) {
-                why = Why::Stops(seat.driver.clone());
+            // The kernel names every real card's driver while the card has one, so there is no name as
+            // the card comes or goes. Without it nothing says whether the link may be on the card.
+            let Some(seat) = Seat::of(card.number).filter(|seat| !seat.driver.is_empty()) else {
+                let says = "the kernel doesn't name the Wi-Fi card's driver";
+                why = why.or(Why::Now(says.into()));
+                continue;
+            };
+            if shown::stops(&seat.driver) {
+                why = why.or(Why::Stops(seat.driver));
                 continue;
             }
             let mut there = wifi.interfaces().map_err(passing(asks))?;
@@ -831,9 +858,7 @@ impl Service {
             let (channel, mhz) = match place(&card, &there, channels) {
                 Ok(at) => at,
                 Err(no) => {
-                    if no == No::Now || why == Why::No(No::Card) {
-                        why = Why::No(no);
-                    }
+                    why = why.or(Why::No(no));
                     continue;
                 }
             };
@@ -844,35 +869,31 @@ impl Service {
                 channel,
                 mhz,
             };
-            let known = seat.as_ref().and_then(|seat| self.known(seat));
-            let driver = seat.as_ref().map(|seat| &*seat.driver);
+            let known = self.known(&seat);
             let seat_card = here.card.number;
             let now = self.now();
             let uses = card::uses(&here.card, &here.there);
             let lately = self.seen.is_some_and(|at| now.saturating_sub(at) < QUIET);
-            if let Some(off) = kept_off(driver, known, &uses, lately) {
+            if let Some(off) = kept_off(&seat.driver, known, &uses, lately) {
                 if !uses.is_empty() {
                     self.seen = Some(now);
                 }
-                why = off;
+                why = why.or(off);
                 continue;
             }
-            // One the kernel has no folder of can't be known again.
-            let Some(seat) = seat else {
-                return Ok(here);
-            };
             match known {
                 Some(Found::Can | Found::Alone) => return Ok(here),
                 None if !tries => return Ok(here),
                 None if self.now() < self.tries => {
-                    why = Why::Now("it was tried a moment ago, and that came to nothing".into());
+                    let says = "it was tried a moment ago, and that came to nothing";
+                    why = why.or(Why::Now(says.into()));
                 }
-                None if self.joins_on(seat_card) => why = Why::Joins,
+                None if self.joins_on(seat_card) => why = why.or(Why::Joins),
                 None => {
                     self.try_card(seat, here)?;
                     return Err(Why::Trying);
                 }
-                Some(found) => why = Why::Tried(found),
+                Some(found) => why = why.or(Why::Tried(found)),
             }
         }
         Err(why)
@@ -1349,11 +1370,10 @@ impl Service {
                 if why != Why::Trying {
                     self.say_no(&why.to_string());
                 }
-                Some(match why {
-                    Why::No(No::Now) | Why::Now(_) | Why::Trying | Why::Joins | Why::InUse(_) => {
-                        Report::Busy
-                    }
-                    _ => Report::Refused,
+                Some(if why.may_pass() {
+                    Report::Busy
+                } else {
+                    Report::Refused
                 })
             }
         }
@@ -2037,12 +2057,11 @@ mod tests {
         let of = |driver, known, used: bool, lately| {
             kept_off(driver, known, if used { &five } else { &[] }, lately)
         };
-        let shown = Some("mac80211_hwsim");
-        for (driver, name) in [(Some("iwlmld"), "iwlmld"), (None, "")] {
-            // One the kernel tells nothing of is none that was shown.
+        let shown = "mac80211_hwsim";
+        for driver in ["iwlmld", ""] {
             for known in [None, Some(Found::Alone)] {
                 let off = of(driver, known, true, false);
-                assert!(off == Some(Why::InUse(name.into())), "{driver:?}");
+                assert!(off == Some(Why::InUse(driver.into())), "{driver:?}");
                 let off = of(driver, known, false, true);
                 assert!(matches!(off, Some(Why::Now(_))), "{driver:?}");
                 assert!(of(driver, known, false, false).is_none(), "{driver:?}");
@@ -2051,10 +2070,10 @@ mod tests {
         for used in [true, false] {
             assert!(of(shown, None, used, true).is_none());
             // An earlier version tried it beside the connection.
-            assert!(of(Some("iwlmld"), Some(Found::Can), used, true).is_none());
+            assert!(of("iwlmld", Some(Found::Can), used, true).is_none());
             // Its verdict is the reason to tell.
             for bad in [Found::Lost, Found::Hung, Found::Silent, Found::Cannot] {
-                assert!(of(Some("iwlmld"), Some(bad), used, true).is_none());
+                assert!(of("iwlmld", Some(bad), used, true).is_none());
             }
         }
         let says = |driver: &str| Why::InUse(driver.into()).to_string();
@@ -2081,5 +2100,42 @@ mod tests {
         // Another card's is none of its own, and there may be none.
         assert_eq!(second().with("b", first(true)), second());
         assert_eq!(second().with("a", None), second());
+    }
+
+    #[test]
+    fn of_two_cards_the_one_that_may_pass_gives_the_reason_in_either_order() {
+        let none = || Why::No(No::Card);
+        let said = |cards: [&Why; 2]| {
+            cards
+                .into_iter()
+                .fold(none(), |why, next| why.or(next.clone()))
+        };
+        let passing = [
+            Why::InUse("iwlmld".into()),
+            Why::Now("made up".into()),
+            Why::Joins,
+            Why::No(No::Now),
+        ];
+        let lasting = [
+            Why::Stops("mt7921e".into()),
+            Why::Tried(Found::Lost),
+            Why::No(No::Listener),
+        ];
+        for one in &passing {
+            for other in &lasting {
+                for cards in [[one, other], [other, one]] {
+                    assert!(said(cards) == *one, "{cards:?}");
+                    assert!(said(cards).may_pass());
+                }
+            }
+        }
+        let [stops, tried, no] = &lasting;
+        for one in [stops, tried] {
+            assert!(
+                said([one, no]) == *one && said([no, one]) == *one,
+                "{one:?}"
+            );
+        }
+        assert!(none().or(stops.clone()) == *stops && !stops.may_pass());
     }
 }
