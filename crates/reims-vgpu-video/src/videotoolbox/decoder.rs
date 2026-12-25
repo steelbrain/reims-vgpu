@@ -1,11 +1,13 @@
 //! A VideoToolbox decompression session of one stream ([`Decoder`]), and the pictures it lands
 //! ([`PixelBuffer`]) in IOSurfaces of its pool ([`Surface`]).
 
+use std::borrow::Cow;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
 use crate::codec::av1::{obu, sequence::SequenceHeader};
 use crate::codec::encode::nal::push_length_prefixed;
+use crate::codec::hevc::nal::{NalUnit, nal_type};
 use crate::codec::vp9;
 use crate::core::backend::PixelFormat;
 use crate::core::fourcc::FourCc;
@@ -166,11 +168,15 @@ fn format_description(
     parameter_sets: &[&[u8]],
     destination: &Destination,
 ) -> Result<Cf, VtError> {
-    let pointers: Vec<*const u8> = parameter_sets.iter().map(|set| set.as_ptr()).collect();
-    let sizes: Vec<usize> = parameter_sets.iter().map(|set| set.len()).collect();
+    let sets: Vec<Cow<'_, [u8]>> = match codec {
+        Codec::Hevc => of_the_layers_there(parameter_sets),
+        _ => parameter_sets.iter().map(|&set| set.into()).collect(),
+    };
+    let pointers: Vec<*const u8> = sets.iter().map(|set| set.as_ptr()).collect();
+    let sizes: Vec<usize> = sets.iter().map(|set| set.len()).collect();
     let mut format: ffi::CMFormatDescriptionRef = ptr::null();
     let (call, status) = match codec {
-        // SAFETY: `pointers` and `sizes` describe `parameter_sets`, which the call copies;
+        // SAFETY: `pointers` and `sizes` describe `sets`, which the call copies;
         // `format` takes the created description's retain.
         Codec::H264 => (
             "CMVideoFormatDescriptionCreateFromH264ParameterSets",
@@ -214,6 +220,42 @@ fn format_description(
     };
     checked(call, status)?;
     Cf::created(format).ok_or(VtError::new(call, -1))
+}
+
+/// An HEVC stream's `parameter_sets`, its VPS said to be of one layer where no SPS or PPS of a layer
+/// above the base is among them. An arm64 guest's VideoToolbox decodes a video with transparency as
+/// two streams, its colour and its alpha, each of a base layer alone behind the whole video's VPS,
+/// which says two layers. Of such sets the host's VideoToolbox makes a description that says the
+/// stream holds alpha, and refuses a session of it (-12713, measured on an M3 Max, macOS 27); with
+/// the VPS of one layer it makes one, on the hardware decoder, and decodes each of the two. Only the
+/// count of layers changes: the VPS's extension, which says what the second layer is, stays with
+/// its flag, and VideoToolbox passes over it (measured, the same). A stream with both layers'
+/// sets, which it decodes, goes as it is.
+fn of_the_layers_there<'a>(parameter_sets: &[&'a [u8]]) -> Vec<Cow<'a, [u8]>> {
+    let is = |set: &[u8], what: fn(&NalUnit<'_>) -> bool| {
+        NalUnit::new(set).is_ok_and(|unit| what(&unit))
+    };
+    let above_the_base = |unit: &NalUnit<'_>| {
+        matches!(unit.unit_type(), nal_type::SPS | nal_type::PPS) && unit.layer_id() != 0
+    };
+    let more_layers = (parameter_sets.iter()).any(|set| is(set, above_the_base));
+    (parameter_sets.iter())
+        .map(|&set| {
+            let mut set = Cow::Borrowed(set);
+            // vps_max_layers_minus1: the six bits after the header's two bytes and the VPS's first
+            // six, whose last two are ones (7.3.2.1), so that no start code is made of them.
+            let vps = is(&set, |unit| unit.unit_type() == nal_type::VPS);
+            if let (true, false, Some(&[high, low])) = (vps, more_layers, set.get(2..4)) {
+                let one = [high & !0x03, low & !0xf0];
+                if one != [high, low]
+                    && let Some(bytes) = set.to_mut().get_mut(2..4)
+                {
+                    bytes.copy_from_slice(&one);
+                }
+            }
+            set
+        })
+        .collect()
 }
 
 /// The format description of the `codec` stream whose pictures land in `destination`: its size,
@@ -530,7 +572,8 @@ mod tests {
     use reims_vgpu_video_conformance::md5::Md5;
 
     use super::*;
-    use crate::codec::encode::nal::split_annex_b;
+    use crate::codec::encode::bits::BitWriter;
+    use crate::codec::encode::nal::{escape, split_annex_b};
     use crate::codec::vp9::config::VpCodecConfiguration;
     use crate::codec::vp9::tests::{
         LAYERS_IVF, LAYERS_MD5, PROFILE_0_IVF, PROFILE_0_MD5, PROFILE_2_IVF, PROFILE_2_MD5,
@@ -829,6 +872,122 @@ mod tests {
         let session = Decoder::new(Codec::Hevc, &units, &destination, false).map(|_| ());
         eprintln!("a session of them: {session:?}");
         assert_eq!(session, Ok(()), "VideoToolbox made no session of them");
+    }
+
+    /// The VPS of a 64x64 Main stream of two layers, the second its alpha (AuxId 1): F.7.3.2.1's,
+    /// of the values `h265::alphaVps` writes in the guest's bundle.
+    fn alpha_vps() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(4, 0); // vps_video_parameter_set_id
+        w.u(2, 0b11); // vps_base_layer_internal_flag, vps_base_layer_available_flag
+        w.u(6, 1); // vps_max_layers_minus1
+        w.u(3, 0); // vps_max_sub_layers_minus1
+        w.flag(true); // vps_temporal_id_nesting_flag
+        w.u(16, 0xffff); // vps_reserved_0xffff_16bits
+        w.u(8, 1); // general_profile_space, general_tier_flag, general_profile_idc: Main
+        w.u(32, 0x6000_0000); // general_profile_compatibility_flag: Main and Main 10
+        w.u(16, 0x9000); // progressive, frame-only
+        w.u(32, 0);
+        w.u(8, 90); // general_level_idc
+        w.flag(true); // vps_sub_layer_ordering_info_present_flag
+        w.ue(1); // vps_max_dec_pic_buffering_minus1
+        w.ue(0); // vps_max_num_reorder_pics
+        w.ue(0); // vps_max_latency_increase_plus1
+        w.u(6, 1); // vps_max_layer_id
+        w.ue(0); // vps_num_layer_sets_minus1
+        w.flag(false); // vps_timing_info_present_flag
+        w.flag(true); // vps_extension_flag
+        while !w.byte_aligned() {
+            w.flag(true); // vps_extension_alignment_bit_equal_to_one
+        }
+        w.u(8, 90); // profile_tier_level(0, 0): layer 0's level
+        w.flag(false); // splitting_flag
+        w.u(16, 1 << 12); // scalability_mask_flag: AuxId alone
+        w.u(3, 0); // dimension_id_len_minus1
+        w.flag(true); // vps_nuh_layer_id_present_flag
+        w.u(6, 1); // layer_id_in_nuh[1]
+        w.u(1, 1); // dimension_id[1][0]: AUX_ALPHA
+        w.u(4, 0); // view_id_len
+        w.flag(false); // direct_dependency_flag
+        w.ue(1); // num_add_layer_sets
+        w.u(1, 1); // highest_layer_idx_plus1
+        w.flag(false); // vps_sub_layers_max_minus1_present_flag
+        w.flag(false); // max_tid_ref_present_flag
+        w.flag(false); // default_ref_layers_active_flag
+        w.ue(1); // vps_num_profile_tier_level_minus1
+        w.ue(0); // num_add_olss
+        w.u(2, 0); // default_output_layer_idc
+        w.flag(true); // output_layer_flag
+        w.u(1, 1); // profile_tier_level_idx
+        w.ue(0); // vps_num_rep_formats_minus1
+        w.u(16, 64); // pic_width_vps_in_luma_samples
+        w.u(16, 64); // pic_height_vps_in_luma_samples
+        w.flag(true); // chroma_and_bit_depth_vps_present_flag
+        w.u(2, 1); // chroma_format_vps_idc
+        w.u(8, 0); // bit_depth_vps_luma_minus8, bit_depth_vps_chroma_minus8
+        w.flag(false); // conformance_window_vps_flag
+        w.flag(true); // max_one_active_ref_layer_flag
+        w.flag(true); // vps_poc_lsb_aligned_flag
+        w.flag(true); // poc_lsb_not_present_flag
+        w.flag(false); // sub_layer_flag_info_present_flag
+        w.ue(1); // max_vps_dec_pic_buffering_minus1
+        w.ue(0); // max_vps_num_reorder_pics
+        w.ue(0); // max_vps_latency_increase_plus1
+        w.ue(0); // direct_dep_type_len_minus2
+        w.flag(false); // direct_dependency_all_layers_flag
+        w.ue(0); // vps_non_vui_extension_length
+        w.flag(false); // vps_vui_present_flag
+        w.flag(false); // vps_extension2_flag
+        w.trailing_bits();
+        escape(&[0x40, 0x01], &w.into_bytes())
+    }
+
+    /// The probe's sets of a 64x64 Main stream behind [`alpha_vps`]: either stream of a video with
+    /// transparency as an arm64 guest's VideoToolbox splits it.
+    fn one_of_two_layers() -> Vec<Vec<u8>> {
+        let main = super::super::Offer {
+            codec: Codec::Hevc,
+            profile_idc: 1,
+            chroma_format_idc: 1,
+            bit_depth: 8,
+        };
+        let sets = super::super::probe::parameter_sets(&main, (64, 64)).expect("the probe's sets");
+        let [_, sps, pps] = <[Vec<u8>; 3]>::try_from(sets).expect("a VPS, an SPS and a PPS");
+        vec![alpha_vps(), sps, pps]
+    }
+
+    /// VideoToolbox makes a session of one layer's stream whose VPS says two, a video's colour or
+    /// its alpha on an arm64 guest: with the VPS as it came it refuses one (-12713), and no
+    /// picture of a video with transparency showed.
+    #[test]
+    fn one_layer_of_a_video_with_alpha_makes_a_session() {
+        let sets = one_of_two_layers();
+        let units: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
+        let session = Decoder::new(Codec::Hevc, &units, &landing(*b"420v", (64, 64)), false);
+        assert_eq!(session.map(|_| ()), Ok(()));
+    }
+
+    /// Only a VPS of more layers than the sets have is written again, in its count of layers
+    /// alone, its extension and the extension's flag left: with an SPS or a PPS of the second layer
+    /// beside it, or of one layer, each set goes as it came.
+    #[test]
+    fn a_vps_says_the_layers_whose_sets_are_there() {
+        let sets = one_of_two_layers();
+        let mut units: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
+        let written = of_the_layers_there(&units);
+        let mut want = sets.clone();
+        assert_eq!(want[0][2..4], [0x0c, 0x11], "two layers");
+        want[0][3] = 0x01;
+        assert_eq!(written, want);
+        let plain: Vec<&[u8]> = want.iter().map(Vec::as_slice).collect();
+        assert_eq!(of_the_layers_there(&plain), plain, "one layer's");
+        for second in [&[0x42, 0x09, 0x01][..], &[0x44, 0x09, 0x48]] {
+            units.push(second);
+            assert_eq!(of_the_layers_there(&units), units, "both layers'");
+            units.pop();
+        }
+        let cut = [&[0x40, 0x01, 0x0c][..]];
+        assert_eq!(of_the_layers_there(&cut), cut, "a VPS cut short");
     }
 
     /// The picture size an IVF file's header names.
