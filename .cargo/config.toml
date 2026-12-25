@@ -13,6 +13,11 @@ enable_zone_allocator = "no"
 # (`-Zthreads=0`), through Cargo's profile rustflags, which add to `RUSTFLAGS` rather than give way
 # to it. `test` and `debugging` inherit it from `dev`. The toolchain is nightly for this
 # (rust-toolchain.toml).
+#
+# Fewer threads build no faster. Measured on two 16-thread Ryzen 7 7840HS (2026-12-24, without
+# kache, each value's order turned round on the second): `cargo nextest run --workspace --no-run`
+# into an empty target took 63.0 and 77.0 s at 0, 65.3 and 74.6 s at 4, and 65.2 and 75.4 s at 8,
+# and after a one-line edit of reims-vgpu-vulkan 7.1 and 8.0 s, 7.3 and 8.0 s, and 7.2 and 8.0 s.
 [unstable]
 profile-rustflags = true
 
