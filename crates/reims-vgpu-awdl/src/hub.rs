@@ -229,7 +229,8 @@ impl Hub {
         Ok(())
     }
 
-    /// Serves one stream until it ends.
+    /// Serves one stream until it ends. No other has its `number`, one that is still ending among
+    /// them: whatever has that leaves the air with it.
     pub fn serve(&self, number: u32, mut stream: UnixStream) {
         // Its end, whatever the cause, takes the radio off the air.
         let _ = self.talk(number, &mut stream);

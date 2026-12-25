@@ -1,6 +1,6 @@
 use std::mem::{offset_of, size_of};
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use reims_vgpu_awdl::hub::Hub;
 use reims_vgpu_awdl::{element, frame};
@@ -42,12 +42,15 @@ impl Guest {
         }
     }
 
-    /// One on the made-up air, as its stream `number`.
+    /// One on the made-up air, as its stream `number`, under 16, and as one 16 further on each time
+    /// it turns AWDL on again: the stream before may still be ending then, and takes what has its
+    /// number off the air.
     fn on(hub: &Hub, number: u32) -> Guest {
-        let hub = hub.clone();
+        let (hub, next) = (hub.clone(), AtomicU32::new(number));
         Guest::new(move || {
             let (ours, its) = UnixStream::pair()?;
             let hub = hub.clone();
+            let number = next.fetch_add(16, Ordering::Relaxed);
             thread("test-air", move || hub.serve(number, its))?;
             let close = ours.try_clone()?;
             Ok(Link {
