@@ -189,12 +189,13 @@ endif
 	[ -z "$$bad" ] || { echo "check-ctl: failed: $${bad#; }" >&2; exit 1; }
 
 # nextest runs each test in a process of its own: the tests that set the environment hold a lock of
-# their process (testenv.rs), and wait for each other where they share one. These workspaces name no
-# nextest profile, so the default one is given over CI's NEXTEST_PROFILE.
+# their process (testenv.rs), and wait for each other where they share one. These workspaces have one
+# nextest profile, the default, which is given over CI's NEXTEST_PROFILE.
 check-ctl: check-ctl-lints
 	@for w in $(CTL_WORKSPACES); do \
 		echo "check-ctl: tests in $$w"; \
-		cargo nextest run --profile default --no-fail-fast --manifest-path $$w/Cargo.toml --workspace || exit 1; \
+		cargo nextest run --config-file .config/nextest-ctl.toml --profile default --no-fail-fast \
+			--manifest-path $$w/Cargo.toml --workspace || exit 1; \
 		cargo test --doc --manifest-path $$w/Cargo.toml --workspace || exit 1; \
 	done
 	@echo "check-ctl: ok"

@@ -104,7 +104,11 @@ test-group = "nvenc-sessions"
 # 3,439 tests that are not ignored failed, each of them one of these. CI runs these with the
 # profile's filter turned over (`--profile ci --ignore-default-filter -E 'not default()'`) on
 # Mesa's lavapipe, in a job of its own.
+#
+# A test that runs past five minutes is ended and fails by its name, as on the NVIDIA legs, where it
+# would hold the job to its limit of two hours and the next commits' runs behind it.
 [profile.ci]
+slow-timeout = { period = "60s", terminate-after = 5 }
 default-filter = '''
     not (
         (package(reims-vgpu-vulkan) & !(binary_id(reims-vgpu-vulkan)
