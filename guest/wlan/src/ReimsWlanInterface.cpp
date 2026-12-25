@@ -1071,6 +1071,13 @@ void ReimsWlanInterface::announce()
 	taking = false;
 	counters.linkUps++;
 	qualityAt = uptimeMs();
+#if RWLN_TELLS_ACCESS_POINT
+	// AWDL looks for the network's channel as the link comes up, and asks for it (getCHANNEL) only
+	// where the interface has an access point.
+	uint8_t accessPoint[6];
+	memcpy(accessPoint, network.bssid, sizeof(accessPoint));
+	setCurrentApAddress(reinterpret_cast<ether_addr *>(accessPoint));
+#endif
 	controller->setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
 	                          controller->getSelectedMedium(), quality.transmit_kbps * 1000ull);
 	setState(true);
@@ -1093,6 +1100,9 @@ void ReimsWlanInterface::withdraw()
 	hostLink.ended();
 	device->link(false);
 	counters.linkDowns++;
+#if RWLN_TELLS_ACCESS_POINT
+	setCurrentApAddress(nullptr); // an address of zeros would count as one
+#endif
 	controller->setLinkStatus(kIONetworkLinkValid, nullptr, 0);
 	setState(false);
 #if RWLN_MACOS >= 15
