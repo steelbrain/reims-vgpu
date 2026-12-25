@@ -1326,9 +1326,9 @@ enum RgfxManagedReads : uint8_t {
 	// A shared texture's (sharedTextureWithDescriptor:, textureFromSharedHandle:): the kext's
 	// calls, borrowed from the device as the serializer is; its token, made at its first handle,
 	// or the handle's for one opened, kept while the texture lives; and whether the kext named the
-	// texture by it, under _shareLock once made (a lock of the texture's own, which the first
-	// read of a Managed texture's ID takes too: an app may hold the
-	// texture's runtime lock, tests/bundle_sync_check.sh). Null and NO for any other texture.
+	// texture by it, under _shareLock once made (a lock of the texture's own, which the first read
+	// of a Managed texture's ID takes too: an app may hold the texture's runtime lock,
+	// tests/bundle_sync_check.sh). Null and NO for any other texture.
 	const RgfxTextureShareLink *_share;
 	IOSurfaceRef _shareToken;
 	BOOL _shareNamed;
@@ -1935,8 +1935,9 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 	return index;
 }
 
-// The index the host knows the texture by (rgfxShaderIndex), and above it what a shader that reads the texture through
-// an argument buffer takes of its format and swizzle, 0 where it needs none (RgfxTextureWord.hpp).
+// The index the host knows the texture by (rgfxShaderIndex), and above it what a shader that reads
+// the texture through an argument buffer takes of its format and swizzle, 0 where it needs none
+// (RgfxTextureWord.hpp).
 - (MTLResourceID)gpuResourceID
 {
 	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_RESOURCE_ID);
