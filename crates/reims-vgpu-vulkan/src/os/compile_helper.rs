@@ -55,7 +55,8 @@
 //! **No caller's thread waits.** [`Helper::start`] returns at once. The helper's own thread,
 //! `reims-vgpu.compile-helper`, waits for its seat, starts the process and watches it. Once the
 //! process has ended and the seat is free, it calls the caller's `on_end` with how the process
-//! ended ([`HelperEnd`]). Dropping a [`Helper`] cancels it, and waits for nothing.
+//! ended ([`HelperEnd`]). Dropping a [`Helper`] leaves it to end by itself, its seat held and its
+//! caps kept until it has.
 //!
 //! **The talk.** rt owns what the two processes say: in the VM's process `Device::fill_stage`
 //! writes the request to the helper's stdin and reads the compile's cache from its stdout, and the
@@ -605,7 +606,8 @@ pub(crate) struct Helper {
 impl Helper {
     /// Starts the helper `run` names on a thread of its own, which takes a seat of the host's
     /// in this process's order of starts, starts and watches the process, and runs `talk` with
-    /// the process's stdin and stdout on another thread. Once the process has ended, the talk
+    /// the process's stdin and stdout on another thread, which hands its result to `answered` as it
+    /// has it, the process running still or not. Once the process has ended, the talk
     /// has returned and the seat is free, it calls `on_end` with how the process ended, what its
     /// footprint's reads saw (none where it never started) and the talk's result: `None` where no
     /// talk ran, or where it panicked. Returns at once; fails only where the helper's thread
@@ -613,6 +615,7 @@ impl Helper {
     pub(crate) fn start<T: Send + 'static>(
         run: HelperRun,
         talk: impl FnOnce(ChildStdin, ChildStdout) -> T + Send + 'static,
+        answered: impl FnOnce(&T) + Send + 'static,
         on_end: impl FnOnce(&HelperEnd, Footprints, Option<T>) + Send + 'static,
     ) -> io::Result<Helper> {
         let shared = Arc::new(Shared::default());
@@ -621,7 +624,7 @@ impl Helper {
         // were started, whatever order their threads run in.
         let place = Place::join(&run.seats.guard);
         crate::core::work::spawn_driver("reims-vgpu.compile-helper", move || {
-            let (end, footprints, said) = watch(run, talk, place, &theirs);
+            let (end, footprints, said) = watch(run, (talk, answered), place, &theirs);
             theirs.state.lock().end = Some(end.clone());
             theirs.changed.notify_all();
             on_end(&end, footprints, said);
@@ -656,18 +659,14 @@ impl Helper {
     }
 }
 
-impl Drop for Helper {
-    /// Cancels the helper, and waits for nothing: its thread kills the process and frees its seat.
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
-
 /// The helper's thread: takes a seat, runs the process and its talk until both have ended, then
 /// frees the seat and leaves its line.
 fn watch<T: Send + 'static>(
     run: HelperRun,
-    talk: impl FnOnce(ChildStdin, ChildStdout) -> T + Send + 'static,
+    talk: (
+        impl FnOnce(ChildStdin, ChildStdout) -> T + Send + 'static,
+        impl FnOnce(&T) + Send + 'static,
+    ),
     place: Place,
     shared: &Shared,
 ) -> (HelperEnd, Footprints, Option<T>) {
@@ -936,7 +935,10 @@ fn unlock(files: &[File], taken: &[usize]) {
 fn run_watched<T: Send + 'static>(
     run: HelperRun,
     cap: u64,
-    talk: impl FnOnce(ChildStdin, ChildStdout) -> T + Send + 'static,
+    talk: (
+        impl FnOnce(ChildStdin, ChildStdout) -> T + Send + 'static,
+        impl FnOnce(&T) + Send + 'static,
+    ),
     place: &Place,
     shared: &Shared,
     clock: &OsClock,
@@ -987,19 +989,26 @@ fn run_watched<T: Send + 'static>(
     (end, footprints, said)
 }
 
-/// Runs `talk` with the process's pipes on a thread of its own: `None` where it panicked. A panic
-/// there is refused and does not end this process, since the compile the helper was started for
-/// is then made without it.
+/// Runs `talk` with the process's pipes on a thread of its own, and hands its result to `answered`
+/// there: `None` where the talk panicked. A panic of the talk is refused and does not end this
+/// process, since the compile the helper was started for is then made without it.
 fn start_talk<T: Send + 'static>(
     child: &mut Child,
-    talk: impl FnOnce(ChildStdin, ChildStdout) -> T + Send + 'static,
+    (talk, answered): (
+        impl FnOnce(ChildStdin, ChildStdout) -> T + Send + 'static,
+        impl FnOnce(&T) + Send + 'static,
+    ),
 ) -> io::Result<JoinHandle<Option<T>>> {
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::Error::other("the process has no pipes"));
     };
     crate::core::work::spawn_driver("reims-vgpu.compile-helper-talk", move || {
         host::mask_broken_pipes();
-        refusing(|| talk(stdin, stdout)).ok()
+        let said = refusing(|| talk(stdin, stdout)).ok();
+        if let Some(said) = &said {
+            answered(said);
+        }
+        said
     })
 }
 

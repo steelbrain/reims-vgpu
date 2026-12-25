@@ -9,9 +9,14 @@
 //!   compile's cache data in the cache directory for the pipeline's later makes, and answers the
 //!   helper's own times (`StageSpans`): its device's creation and its compile, logged with the
 //!   talk's wall time and the module's weight (`StageRequest::weight`).
-//! - **The fill's end** ([`fill_end`]) is the talk's answer first: data kept fills the stage, and a
-//!   compile the driver failed is a breach rt kept, but for one that ended out of memory or with
-//!   its device lost ([`of_the_host`]): that says nothing of the stage, rt keeps nothing of it, and
+//! - **The kept answer fills the stage** as the talk returns it ([`filled`]), with the helper still
+//!   running: what waited for the fill, a held create among it, goes on then. The helper's end can
+//!   come seconds later, as its driver closes and its process exits (**measured**, 6.0 to 6.6 s on
+//!   a busy host). The helper ends by itself, and holds its seat, and with it its part of the
+//!   host's room, and its caps until it has (`os::compile_helper`).
+//! - **Any other fill's end** ([`fill_end`]) is the talk's answer first: a compile the driver
+//!   failed is a breach rt kept, but for one that ended out of memory or with its device lost
+//!   ([`of_the_host`]): that says nothing of the stage, rt keeps nothing of it, and
 //!   the fill failed. Otherwise it is how the helper ended. Killed at its memory cap at the ceiling
 //!   (`Limits::memory`) or at its time cap, or dead before its whole reply (`HelperEnd::died`: a
 //!   fault's signal, an exception's status or a panic, as a driver that faults in its compile ends
@@ -86,6 +91,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::os::Clock;
 use crate::core::platform::stage::{Cancel, FillDone, FillEnd, Site, StageFills, Start};
+use crate::core::sync::Mutex;
 use crate::os::OsClock;
 use crate::os::compile_helper::{
     Footprints, Helper, HelperEnd, HelperRun, Limits, SERVED_NONE, Seats,
@@ -342,7 +348,7 @@ where
     K: Clone + fmt::Debug + Send + 'static,
     S: Send + 'static,
 {
-    helper_start(run, talk, move |key: &K, end, said| {
+    helper_start(run, talk, filled, move |key: &K, end, said| {
         let (fill, breach) = fill_end(end, said.as_ref());
         if let Some(breach) = breach {
             record(key, breach);
@@ -372,6 +378,12 @@ fn driver_updated<S>(said: Option<&Result<S, rt::StageFill>>) -> Option<&'static
         "the graphics driver on this computer seems to have been updated while the VM ran, so \
          heavy GPU work in it fails: shut the VM down and start it again",
     )
+}
+
+/// The end that the talk's answer `said` gives the fill as it comes, with the helper still running:
+/// filled, where rt kept the compile (the module's docs).
+fn filled<S>(said: &Result<S, rt::StageFill>) -> Option<FillEnd> {
+    said.is_ok().then_some(FillEnd::Filled)
 }
 
 /// The end of a stage's fill whose helper ended as `end`, and whose talk answered `said` (none
@@ -419,11 +431,13 @@ fn of_the_host(result: ash::vk::Result) -> bool {
 }
 
 /// A start of fills ([`Start`]) that runs each in a helper process: what `run` names, or no fill
-/// where it fails, as it says. The helper's talk is `talk`, and the fill's end is what `on_end`
-/// makes of the helper's end and the talk's result.
+/// where it fails, as it says. The helper's talk is `talk`. The fill ends as the talk returns where
+/// `answered` makes an end of its result, and otherwise with what `on_end` makes of the helper's
+/// end and that result, which runs at each helper's end.
 fn helper_start<K, T>(
     run: impl Fn() -> Result<HelperRun, String> + Send + Sync + 'static,
     talk: impl Fn(&K, ChildStdin, ChildStdout) -> T + Send + Sync + 'static,
+    answered: impl Fn(&T) -> Option<FillEnd> + Send + Sync + 'static,
     on_end: impl Fn(&K, &HelperEnd, Option<T>) -> FillEnd + Send + Sync + 'static,
 ) -> Start<K>
 where
@@ -431,6 +445,7 @@ where
     T: Send + 'static,
 {
     let talk = Arc::new(talk);
+    let answered = Arc::new(answered);
     let on_end = Arc::new(on_end);
     Box::new(move |key: &K, site: Site, done: FillDone| -> Cancel {
         let mut run = match run() {
@@ -449,20 +464,34 @@ where
             "stage {key:?}: its helper's fill starts for {site}"
         );
         run.label = format!("stage {key:?}");
-        let (talk, on_end) = (Arc::clone(&talk), Arc::clone(&on_end));
+        let (talk, answered) = (Arc::clone(&talk), Arc::clone(&answered));
+        let on_end = Arc::clone(&on_end);
         let (talks, ends) = (key.clone(), key.clone());
+        // The fill's end, which the talk's thread takes at the answer, or the helper's at its end.
+        let done = Arc::new(Mutex::new(Some(done)));
+        let at_answer = Arc::clone(&done);
         let started = Helper::start(
             run,
             move |to_helper, from_helper| talk(&talks, to_helper, from_helper),
+            move |said| {
+                if let Some(end) = answered(said)
+                    && let Some(done) = { at_answer.lock().take() }
+                {
+                    done.end(end);
+                }
+            },
             move |end, seen, said| {
                 if seen.reads > 0 {
                     footprints_line(&ends, end, seen);
                 }
-                done.end(on_end(&ends, end, said));
+                let end = on_end(&ends, end, said);
+                if let Some(done) = { done.lock().take() } {
+                    done.end(end);
+                }
             },
         );
         match started {
-            // Dropped at the fill's end, which comes after the helper's: a cancel then is nothing.
+            // Dropped at the fill's end, which leaves a helper that has answered to end by itself.
             Ok(helper) => Box::new(move || helper.cancel()),
             // `done` went with the thread's closure, and ended the fill failed.
             Err(error) => {
@@ -497,7 +526,7 @@ fn footprints_line<K: fmt::Debug>(key: &K, end: &HelperEnd, seen: Footprints) {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::io::{self, Read, Write};
+    use std::io::{self, BufRead, Read, Write};
     use std::path::PathBuf;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -545,6 +574,8 @@ mod tests {
     ///   driver that faults in its compile ends the helper.
     /// - `unserved`: exits with the code of a helper that served no reply (`SERVED_NONE`), as the
     ///   helper's main does where it finds no device of the request's.
+    /// - `linger:PATH`: writes back what its stdin carries and a line's end, then exits with 0 once
+    ///   there is a file at PATH, or after a minute.
     /// - `sleep`: sleeps for a minute, past every test's wait.
     fn stand_in() {
         let Some(mode) = std::env::var_os(STAND_IN) else {
@@ -557,6 +588,19 @@ mod tests {
             let mut stdout = io::stdout();
             stdout.write_all(&request).unwrap();
             stdout.flush().unwrap();
+        } else if let Some(path) = mode.to_str().and_then(|mode| mode.strip_prefix("linger:")) {
+            let mut request = Vec::new();
+            io::stdin().read_to_end(&mut request).unwrap();
+            request.push(b'\n');
+            let mut stdout = io::stdout();
+            stdout.write_all(&request).unwrap();
+            stdout.flush().unwrap();
+            for _ in 0..6000 {
+                if std::path::Path::new(path).exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         } else if mode == "abort" {
             let _ = no_core_files();
             #[allow(clippy::disallowed_methods)] // the stand-in's own death
@@ -675,6 +719,7 @@ mod tests {
         let fills = timed_fills(helper_start(
             || Err("no helper here".to_owned()),
             |_: &u32, _, _| panic!("a talk with no helper"),
+            |_| None,
             move |_, end: &HelperEnd, _: Option<()>| {
                 ends.send(end.clone()).unwrap();
                 FillEnd::Breached
@@ -698,6 +743,7 @@ mod tests {
                 Ok(run)
             },
             |_: &u32, _, _| panic!("a talk with no process"),
+            |_| None,
             move |key, end, said: Option<()>| {
                 ends.send((*key, end.clone(), said)).unwrap();
                 FillEnd::Failed
@@ -722,6 +768,7 @@ mod tests {
         let fills = timed_fills(helper_start(
             move || Ok(run_of(test, "echo")),
             echo,
+            |_| None,
             move |key, end, said| {
                 ends.send((*key, end.clone(), said)).unwrap();
                 FillEnd::Filled
@@ -1039,6 +1086,7 @@ mod tests {
                 drop(stdin);
                 io::copy(&mut stdout, &mut io::sink()).unwrap_or(0)
             },
+            |_| None,
             move |_, end, _| {
                 ends.send(end.clone()).unwrap();
                 FillEnd::Breached
@@ -1050,6 +1098,60 @@ mod tests {
         assert_eq!(fill.end(), Some(FillEnd::Cancelled));
         assert_eq!(ended.recv_timeout(WAIT).unwrap(), HelperEnd::Cancelled);
         assert_eq!(fill.end(), Some(FillEnd::Cancelled));
+        seats_of(test).remove_files();
+    }
+
+    /// A fill whose answer rt kept ends as the answer comes, while its helper still runs, as one
+    /// whose driver takes seconds to close does. That helper is left to end by itself and keeps its
+    /// seat until it has, so the next helper, on a host with room for one, starts after its end.
+    #[test]
+    fn a_kept_answer_fills_the_stage_while_its_helper_still_ends() {
+        let test = "a_kept_answer_fills_the_stage_while_its_helper_still_ends";
+        stand_in();
+        let go_on = seats_of(test).guard.with_extension("go-on");
+        let mode = format!("linger:{}", go_on.display());
+        let (ends, ended) = mpsc::channel();
+        // The answer is the line of the stage's key, after the harness's own lines.
+        let answer = |key: &u32, mut stdin: ChildStdin, stdout: ChildStdout| {
+            let request = format!("stage {key}");
+            stdin.write_all(request.as_bytes()).unwrap();
+            drop(stdin);
+            (io::BufReader::new(stdout).lines())
+                .find(|line| line.as_ref().is_ok_and(|line| line.ends_with(&request)))
+                .map(|_| ())
+                .ok_or(rt::StageFill::Ended)
+        };
+        let fills = timed_fills(helper_start(
+            move || Ok(run_of(test, &mode)),
+            answer,
+            filled,
+            move |key, end, said| {
+                ends.send((*key, end.clone(), said.unwrap())).unwrap();
+                FillEnd::Failed
+            },
+        ));
+        let (first, second) = (fills.fill(1, Site::Make), fills.fill(2, Site::Make));
+        assert_eq!(first.wait(), FillEnd::Filled);
+        // The fill's cancel went with its end, and the helper runs on in its seat.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(ended.try_recv().is_err(), "the first helper has ended");
+        assert_eq!(
+            second.end(),
+            None,
+            "the second helper took the first's seat"
+        );
+        let seat = std::fs::File::open(seats_of(test).guard.with_extension("0.lock")).unwrap();
+        assert!(seat.try_lock().is_err(), "the first helper's seat is free");
+        std::fs::write(&go_on, b"").unwrap();
+        for key in [1, 2] {
+            let (ended, end, said) = ended.recv_timeout(WAIT).unwrap();
+            assert_eq!((ended, said), (key, Ok(())));
+            assert!(matches!(&end, HelperEnd::Ended(status) if status.success()));
+        }
+        assert_eq!(second.wait(), FillEnd::Filled);
+        assert_eq!(first.end(), Some(FillEnd::Filled));
+        assert_eq!(fills.fill(1, Site::Make).end(), Some(FillEnd::Filled));
+        std::fs::remove_file(&go_on).unwrap();
         seats_of(test).remove_files();
     }
 }

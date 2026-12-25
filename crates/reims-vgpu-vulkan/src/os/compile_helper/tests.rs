@@ -77,8 +77,13 @@ fn stand_in(test: &str) {
         "sleep" => std::thread::sleep(STAND_IN_SLEEP),
         "parent" => {
             let seats = one_seat("parent");
-            let helper =
-                Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+            let helper = Helper::start(
+                run_of(test, "sleep", ROOMY, &seats),
+                drain,
+                |_| {},
+                |_, _, _| {},
+            )
+            .unwrap();
             let pid = pid_of(&helper);
             let mut stdout = io::stdout();
             writeln!(stdout, "helper-pid {pid}").unwrap();
@@ -210,6 +215,7 @@ fn a_helper_talks_over_its_pipes_and_ends_with_its_code() {
             stdout.read_to_end(&mut back).unwrap();
             back
         },
+        |_| {},
         move |end, _, said| ends.send((end.clone(), said)).unwrap(),
     )
     .unwrap();
@@ -236,7 +242,8 @@ fn a_helper_past_its_memory_cap_is_killed_over_memory() {
     };
     let (ends, ended) = mpsc::channel();
     let on_end = move |_: &HelperEnd, seen, _| ends.send(seen).unwrap();
-    let helper = Helper::start(run_of(test, "grow", limits, &seats), drain, on_end).unwrap();
+    let helper =
+        Helper::start(run_of(test, "grow", limits, &seats), drain, |_| {}, on_end).unwrap();
     let pid = pid_of(&helper);
     let seen: Footprints = ended.recv_timeout(Duration::from_secs(30)).unwrap();
     match helper.wait() {
@@ -274,7 +281,8 @@ fn a_helper_alone_is_capped_by_the_room_at_its_seat() {
     let seats = seats_of("roomcap", 1, move || Some(room));
     let (ends, ended) = mpsc::channel();
     let on_end = move |_: &HelperEnd, seen, _| ends.send(seen).unwrap();
-    let helper = Helper::start(run_of(test, "grow", limits, &seats), drain, on_end).unwrap();
+    let helper =
+        Helper::start(run_of(test, "grow", limits, &seats), drain, |_| {}, on_end).unwrap();
     let pid = pid_of(&helper);
     let seen: Footprints = ended.recv_timeout(Duration::from_secs(30)).unwrap();
     match helper.wait() {
@@ -292,7 +300,13 @@ fn a_helper_alone_is_capped_by_the_room_at_its_seat() {
         time: Duration::from_secs(60),
     };
     let roomy = seats_of("roomcap-ceiling", 2, || Some(1 << 40));
-    let helper = Helper::start(run_of(test, "grow", small, &roomy), drain, |_, _, _| {}).unwrap();
+    let helper = Helper::start(
+        run_of(test, "grow", small, &roomy),
+        drain,
+        |_| {},
+        |_, _, _| {},
+    )
+    .unwrap();
     let end = helper.wait();
     assert!(
         matches!(end, HelperEnd::OverMemory { bytes } if bytes > small.memory),
@@ -310,7 +324,13 @@ fn a_helper_alone_with_no_room_is_killed_over_the_room_at_once() {
     let seats = seats_of("noroom", 1, || Some(0));
     let clock = OsClock::new();
     let start = clock.now_mono();
-    let helper = Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+    let helper = Helper::start(
+        run_of(test, "sleep", ROOMY, &seats),
+        drain,
+        |_| {},
+        |_, _, _| {},
+    )
+    .unwrap();
     let end = helper.wait();
     assert!(
         matches!(end, HelperEnd::OverRoom { bytes, cap: 0 } if bytes > 0),
@@ -333,7 +353,13 @@ fn a_helper_past_its_time_cap_is_killed_over_time() {
     };
     let clock = OsClock::new();
     let start = clock.now_mono();
-    let helper = Helper::start(run_of(test, "sleep", limits, &seats), drain, |_, _, _| {}).unwrap();
+    let helper = Helper::start(
+        run_of(test, "sleep", limits, &seats),
+        drain,
+        |_| {},
+        |_, _, _| {},
+    )
+    .unwrap();
     let pid = pid_of(&helper);
     assert_eq!(helper.wait(), HelperEnd::OverTime);
     let took = clock.now_mono().saturating_duration_since(start);
@@ -368,7 +394,13 @@ fn a_cancelled_helper_is_killed_at_once() {
     let test = "a_cancelled_helper_is_killed_at_once";
     stand_in(test);
     let seats = one_seat("cancel");
-    let helper = Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+    let helper = Helper::start(
+        run_of(test, "sleep", ROOMY, &seats),
+        drain,
+        |_| {},
+        |_, _, _| {},
+    )
+    .unwrap();
     let pid = pid_of(&helper);
     assert!(host::alive(pid));
     let clock = OsClock::new();
@@ -388,9 +420,21 @@ fn with_no_room_said_helpers_run_one_at_a_time() {
     let test = "with_no_room_said_helpers_run_one_at_a_time";
     stand_in(test);
     let seats = seats_of("turns", 3, || None);
-    let first = Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+    let first = Helper::start(
+        run_of(test, "sleep", ROOMY, &seats),
+        drain,
+        |_| {},
+        |_, _, _| {},
+    )
+    .unwrap();
     pid_of(&first);
-    let second = Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+    let second = Helper::start(
+        run_of(test, "sleep", ROOMY, &seats),
+        drain,
+        |_| {},
+        |_, _, _| {},
+    )
+    .unwrap();
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(second.pid(), None, "the second started beside the first");
     first.cancel();
@@ -407,12 +451,19 @@ fn a_helper_cancelled_while_it_waits_for_a_seat_never_starts() {
     let test = "a_helper_cancelled_while_it_waits_for_a_seat_never_starts";
     stand_in(test);
     let seats = one_seat("waiting");
-    let first = Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+    let first = Helper::start(
+        run_of(test, "sleep", ROOMY, &seats),
+        drain,
+        |_| {},
+        |_, _, _| {},
+    )
+    .unwrap();
     pid_of(&first);
     let (ends, ended) = mpsc::channel();
     let second = Helper::start(
         run_of(test, "sleep", ROOMY, &seats),
         drain,
+        |_| {},
         move |end, seen, said| ends.send((end.clone(), seen, said)).unwrap(),
     )
     .unwrap();
@@ -434,8 +485,15 @@ fn with_room_for_their_caps_helpers_run_side_by_side_on_every_seat() {
     let test = "with_room_for_their_caps_helpers_run_side_by_side_on_every_seat";
     stand_in(test);
     let seats = seats_of("side", 3, || Some(1 << 40));
-    let start =
-        || Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+    let start = || {
+        Helper::start(
+            run_of(test, "sleep", ROOMY, &seats),
+            drain,
+            |_| {},
+            |_, _, _| {},
+        )
+        .unwrap()
+    };
     let first = start();
     let others = [start(), start()];
     pid_of(&first);
@@ -461,8 +519,15 @@ fn helpers_run_side_by_side_only_as_their_caps_fit_the_room() {
     stand_in(test);
     // The stand-ins hold a few MiB each, far from half a cap.
     let seats = seats_of("room", 3, || Some(ROOMY.memory * 5 / 2));
-    let start =
-        || Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+    let start = || {
+        Helper::start(
+            run_of(test, "sleep", ROOMY, &seats),
+            drain,
+            |_| {},
+            |_, _, _| {},
+        )
+        .unwrap()
+    };
     let first = start();
     let second = start();
     pid_of(&first);
@@ -487,8 +552,15 @@ fn helpers_take_seats_in_the_order_they_were_started() {
     let test = "helpers_take_seats_in_the_order_they_were_started";
     stand_in(test);
     let seats = one_seat("order");
-    let start =
-        || Helper::start(run_of(test, "sleep", ROOMY, &seats), drain, |_, _, _| {}).unwrap();
+    let start = || {
+        Helper::start(
+            run_of(test, "sleep", ROOMY, &seats),
+            drain,
+            |_| {},
+            |_, _, _| {},
+        )
+        .unwrap()
+    };
     let first = start();
     pid_of(&first);
     let second = start();
@@ -892,7 +964,7 @@ fn a_helper_whose_program_is_missing_never_starts() {
         seats: seats.clone(),
         label: "test missing".to_owned(),
     };
-    let helper = Helper::start(run, drain, |_, _, _| {}).unwrap();
+    let helper = Helper::start(run, drain, |_| {}, |_, _, _| {}).unwrap();
     let end = helper.wait();
     assert!(matches!(end, HelperEnd::NotStarted(_)), "{end:?}");
     assert_eq!(helper.pid(), None);

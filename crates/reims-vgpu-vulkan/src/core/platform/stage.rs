@@ -305,7 +305,7 @@ impl<K: Eq + Hash> Shared<K> {
                 state.ended.insert(key, kept);
             }
         }
-        // Its cancel is dropped: what ran the fill has ended.
+        // Its cancel is dropped: what ran the fill has ended, or has nothing more to give it.
         let _ = fill.finish(end);
     }
 }
