@@ -35,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::core::long_waits;
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
 use {
     super::{RtDevice, RtObj},
@@ -283,7 +284,11 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
             on: None,
             fixed: false,
         };
-        self.state.lock().members.insert(block, member);
+        let waited = long_waits::begin();
+        let mut state = self.state.lock();
+        waited.end("import-made");
+        state.members.insert(block, member);
+        drop(state);
         self.due
             .fetch_min(now.saturating_add(SETTLED), Ordering::Relaxed);
     }
@@ -291,10 +296,12 @@ impl<B: Copy + Ord + std::fmt::Debug, O: Send> Merges<B, O> {
     /// The block `block` is gone, its pages mapped until this returns: no dma-buf is made of them
     /// from here on. One that is being made of them is waited for.
     pub(super) fn gone(&self, block: B) {
+        let waited = long_waits::begin();
         let mut state = self.state.lock();
         while state.reading.contains(&block) {
             self.read.wait(&mut state);
         }
+        waited.end("import-gone");
         let on = state.members.remove(&block).and_then(|member| member.on);
         if let Some(number) = on
             && !state.members.values().any(|member| member.on == on)
