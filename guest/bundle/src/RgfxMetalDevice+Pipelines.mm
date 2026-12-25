@@ -844,7 +844,7 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 {
 	id<MTLRenderPipelineState> state = [self rgfxRenderPipelineForDescriptor:descriptor options:options error:error];
 	if (reflection)
-		*reflection = state != nil ? RgfxRenderPipelineReflectionOf(descriptor.vertexFunction, descriptor.vertexDescriptor,
+		*reflection = state != nil ? RgfxRenderPipelineReflectionOf(descriptor.vertexFunction, RgfxVertexInputOf(descriptor),
 		                                                            descriptor.fragmentFunction, options)
 		                           : nil;
 	return state;

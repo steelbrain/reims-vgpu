@@ -20,6 +20,7 @@
  * as Metal does for it. A variant the process asks for again is answered from its memory
  * (RgfxGLMemo), with or without a store.
  */
+#import "RgfxDescriptorRead.h"
 #import "RgfxGLFunction.h"
 #import "RgfxInterop.h"
 #import "RgfxMetalError.h"
@@ -259,7 +260,7 @@ MTLRenderPipelineDescriptor *RgfxGLLinkedDescriptor(MTLRenderPipelineDescriptor 
 		return nil;
 	RgfxGLVariant *f = fragment != nil ? objc_getAssociatedObject(fragment, &kVariantKey) : nil;
 	uint32_t formats[31] = {};
-	MTLVertexDescriptor *input = [descriptor.vertexDescriptor copy];
+	MTLVertexDescriptor *input = [RgfxVertexInputOf(descriptor) copy];
 	for (NSUInteger i = 0; input != nil && i < 31; i++)
 		formats[i] = static_cast<uint32_t>(input.attributes[i].format);
 	RgfxGLLink vertexLink, fragmentLink;

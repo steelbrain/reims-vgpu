@@ -15,6 +15,7 @@
 #import "RgfxBinaryArchive.h"
 #import "RgfxCommandObjects.h"
 #import "RgfxComputePipelineState.h"
+#import "RgfxDescriptorRead.h"
 #import "RgfxFunction.h"
 #import "RgfxPipelineReflection.h"
 #import "RgfxRenderPipelineState.h"
@@ -147,8 +148,18 @@ void test_descriptors_are_left_as_they_were()
 		CHECK([RgfxRenderPipelineState renderPipelineStateWithDescriptor:d device:nil serializer:ser
 		                                                          error:&err] != nil);
 	}, renderArrays);
+	leaves("a render pipeline without a vertex descriptor", ^id {
+		MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+		d.vertexFunction = vertex;
+		return d;
+	}, ^(id d) {
+		NSError *err = nil;
+		CHECK([RgfxRenderPipelineState renderPipelineStateWithDescriptor:d device:nil serializer:ser
+		                                                          error:&err] != nil);
+		CHECK([archive addRenderPipelineFunctionsWithDescriptor:d error:&err]);
+	}, renderArrays);
 	leaves("a render pipeline's reflection", render, ^(MTLRenderPipelineDescriptor *d) {
-		(void)RgfxRenderPipelineReflectionOf(d.vertexFunction, d.vertexDescriptor, d.fragmentFunction,
+		(void)RgfxRenderPipelineReflectionOf(d.vertexFunction, RgfxVertexInputOf(d), d.fragmentFunction,
 		                                     MTLPipelineOptionArgumentInfo);
 	}, renderArrays);
 	leaves("a binary archive's render pipeline", render, ^(id d) {

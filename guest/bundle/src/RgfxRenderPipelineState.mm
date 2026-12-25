@@ -446,7 +446,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	// Vertex descriptor (optional): scan for the in-use layouts and attributes.
 	std::vector<RgfxVertexBufferLayout> layouts;
 	std::vector<RgfxVertexAttribute> attributes;
-	MTLVertexDescriptor *vd = descriptor.vertexDescriptor;
+	MTLVertexDescriptor *vd = RgfxVertexInputOf(descriptor);
 	if (vd != nil) {
 		for (NSUInteger i = 0; i < kMaxVertexBuffers; i++) {
 			MTLVertexBufferLayoutDescriptor *l = vd.layouts[i];

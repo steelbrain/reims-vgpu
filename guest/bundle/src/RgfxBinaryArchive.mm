@@ -187,7 +187,7 @@ RgfxArchiveEntry fragmentKey(MTLRenderPipelineDescriptor *d)
 	k.u32(d.isAlphaToCoverageEnabled);
 	k.u32(d.isAlphaToOneEnabled);
 	k.u32(d.supportIndirectCommandBuffers);
-	MTLVertexDescriptor *vd = d.vertexDescriptor;
+	MTLVertexDescriptor *vd = RgfxVertexInputOf(d);
 	for (NSUInteger i = 0; vd != nil && i < kVertexIndices; i++) {
 		MTLVertexBufferLayoutDescriptor *l = vd.layouts[i];
 		if (l.stride == 0)

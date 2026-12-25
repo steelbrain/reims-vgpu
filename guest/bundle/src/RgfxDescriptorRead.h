@@ -6,8 +6,9 @@
  * stageInputDescriptor its descriptor. A pipeline descriptor so read equals no fresh one any more
  * (-isEqual:), and a compute pipeline's or a pass's has another -hash, where Metal's own creates and
  * encoders make no entry, and its creates leave a pipeline's descriptor equal (measured: M3 Max,
- * macOS 27.0.1). A vertex or stage input descriptor stays equal however its layouts and attributes
- * are read.
+ * macOS 27.0.1). On macOS 11 a render pipeline descriptor's vertexDescriptor makes its descriptor
+ * too (measured: 11.7.11; not on 26.7.2). A vertex or stage input descriptor stays equal however its
+ * layouts and attributes are read.
  *
  * Programs key caches by their descriptors. Apple's OpenGL renderer looks its blit's pipeline up by
  * the descriptor, asks the device for one where it finds none, and keeps the answer under the same
@@ -56,6 +57,18 @@ private:
 template <typename Array> RgfxEntries<Array> RgfxEntriesOf(Array *array)
 {
 	return RgfxEntries<Array>(array);
+}
+
+/// The vertex descriptor of `descriptor`, nil or an empty one where the app set none, as the getter
+/// answers it: read of a copy on a release whose getter makes the empty one, which is asked once.
+inline MTLVertexDescriptor *RgfxVertexInputOf(MTLRenderPipelineDescriptor *descriptor)
+{
+	static const bool makes = [] {
+		MTLRenderPipelineDescriptor *read = [[MTLRenderPipelineDescriptor alloc] init];
+		(void)read.vertexDescriptor;
+		return ![read isEqual:[[MTLRenderPipelineDescriptor alloc] init]];
+	}();
+	return (makes ? (MTLRenderPipelineDescriptor *)[descriptor copy] : descriptor).vertexDescriptor;
 }
 
 /// The stage input descriptor of `descriptor`, an empty one where the app set none, as the getter
