@@ -398,6 +398,8 @@ impl Session {
     /// Starts the session, which tells `sink` what to show, from its own thread, until
     /// [`Update::Ended`].
     pub fn start(sink: impl FnMut(Update) + Send + 'static) -> Session {
+        #[cfg(target_os = "macos")]
+        crate::os::note_given();
         update::note_binary();
         let (tx, rx) = channel();
         let session = Session(tx.clone());

@@ -80,6 +80,8 @@ pub use tui::desktop;
 
 /// The program `reims-ctl`: runs the command its arguments name, and exits with its status.
 pub fn main() {
+    #[cfg(target_os = "macos")]
+    os::note_given();
     quiet_on_closed_stdout();
     update::note_binary();
     let cli = cli::parse();
