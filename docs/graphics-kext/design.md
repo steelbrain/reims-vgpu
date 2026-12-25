@@ -877,7 +877,12 @@ It was built in stages, which the sections are named after:
         zeros (5 to 7 ms of the guest's each). Where the kext took
         `RGFX_FEATURE_SURFACE_DEFERRED_CARRY`, the bundle's cacheable ask lists
         after the layout the surface's resident pages it finds in its mapping
-        (`mach_vm_page_range_query`), 16 at most, and the kext defers a surface
+        (`mach_vm_page_range_query`), 16 at most, until the kext has given the
+        process a block for an ask that looked for them: the look takes about
+        0.2 ms for each 4 MiB of the surface, and the kext uses it only to make
+        a block, so the process's later asks go without it (a mark on its
+        object of the surface, `guest/bundle/src/RgfxIOSurface.mm`). The kext
+        defers a surface
         fresh but for them: under the same read, the fresh test's own verdict on
         its counts with as many pages resident as listed and none compressed or
         paged out (so where nothing is counted nothing is carried), the listed

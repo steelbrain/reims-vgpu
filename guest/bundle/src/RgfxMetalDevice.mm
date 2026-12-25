@@ -574,10 +574,12 @@ bool rgfxKextSurfaceBlock(void *context, const void *plane, uint64_t length, uin
 
 // The resident pages of the surface the process maps at `base`, `length` bytes, in the task's
 // pages, which are the kernel's: true where 1 to kRgfxCarryPagesMost are, listed in `resident`
-// (RgfxDeferCarry.hpp); false where none or more are, or the query fails. It stops at the first
-// page past those.
-bool rgfxResidentPagesAt(const void *base, uint64_t length, RgfxSurfaceResident *resident)
+// (RgfxDeferCarry.hpp); false where none or more are, or the query fails, which leaves `*looked`
+// false. It stops at the first page past those.
+bool rgfxResidentPagesAt(const void *base, uint64_t length, RgfxSurfaceResident *resident,
+                         bool *looked)
 {
+	*looked = false;
 	const uint64_t page = vm_page_size;
 	const uint64_t pages = (length + page - 1) / page;
 	constexpr uint64_t kBatch = 1024;
@@ -592,9 +594,12 @@ bool rgfxResidentPagesAt(const void *base, uint64_t length, RgfxSurfaceResident 
 			return false;
 		for (uint64_t i = 0; i < count; i++)
 			if ((dispositions[i] & VM_PAGE_QUERY_PAGE_PRESENT) != 0 &&
-			    !rgfxResidentAdd(*resident, (at + i) * page, page))
+			    !rgfxResidentAdd(*resident, (at + i) * page, page)) {
+				*looked = true;
 				return false;
+			}
 	}
+	*looked = true;
 	return resident->count != 0;
 }
 
@@ -665,17 +670,19 @@ RgfxRegion::PagesAnswer rgfxKextSurfacePages(void *context, const void *base, ui
 // (RGFX_FEATURE_SURFACE_DEFERRED_CARRY): a cacheable ask with its layout lists them, where 1 to
 // kRgfxCarryPagesMost are, and the kext defers the surface fresh but for them where it proves
 // them (RgfxDeferCarry.hpp). Measured, VTDecoderXPCService writes page 0 of each new decoder
-// output before its first decode, the rest not resident.
+// output before its first decode, the rest not resident. `*looked`: the pages were looked at, to
+// the last or to the first past those a deferral carries.
 RgfxRegion::PagesAnswer rgfxKextSurfacePagesCarrying(void *context, const void *base,
                                                      uint64_t length, uint64_t size,
                                                      uint32_t surfaceId, bool cacheable,
                                                      const RgfxSurfacePagesLayout *layout,
                                                      uint64_t *offset, uint64_t *serial,
-                                                     bool *fresh, bool *cached)
+                                                     bool *fresh, bool *cached, bool *looked)
 {
 	RgfxSurfaceResident resident = {};
-	const bool listed =
-	    cacheable && layout != nullptr && rgfxResidentPagesAt(base, length, &resident);
+	*looked = false;
+	const bool listed = cacheable && layout != nullptr &&
+	                    rgfxResidentPagesAt(base, length, &resident, looked);
 	return rgfxKextSurfacePagesListing(context, base, length, size, surfaceId, cacheable, layout,
 	                                   listed ? &resident : nullptr, offset, serial, fresh,
 	                                   cached);
@@ -1342,11 +1349,12 @@ RGFX_LOG_UNRECOGNIZED
 	if ((_caps.kextFeatures() & kRgfxKextFeatureWriteCombined) != 0)
 		_region->setWriteCombinedSource(&rgfxKextAllocWriteCombined);
 	_region->setSurfaceSource(&rgfxKextSurfaceBlock, &rgfxKextSurfaceRelease, connContext);
-	// Its asks list their surfaces' few resident pages where a deferral may carry them.
-	_region->setSurfacePagesSource((_caps.features() & RGFX_FEATURE_SURFACE_DEFERRED_CARRY) != 0
-	                                   ? &rgfxKextSurfacePagesCarrying
-	                                   : &rgfxKextSurfacePages,
-	                               _caps.linearTextureAlignment(), connContext);
+	_region->setSurfacePagesSource(&rgfxKextSurfacePages, _caps.linearTextureAlignment(),
+	                               connContext);
+	// Its first ask for a surface lists the surface's few resident pages where a deferral may
+	// carry them.
+	if ((_caps.features() & RGFX_FEATURE_SURFACE_DEFERRED_CARRY) != 0)
+		_region->setSurfacePagesLookSource(&rgfxKextSurfacePagesCarrying);
 	_region->setSurfaceWriteSource(&rgfxKextSurfaceWrites, &rgfxKextSurfaceRetire, connContext);
 	// A copy synced while a CPU held its surface locked for writing syncs again at the unlock,
 	// where the kext reads IOSurface's unlock seed (RgfxIOSurface.h).

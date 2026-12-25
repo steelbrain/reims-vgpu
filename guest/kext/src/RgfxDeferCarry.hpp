@@ -4,17 +4,17 @@
 // A surface no CPU lock has touched (its seed 0) may still have a few resident pages, written by a
 // process without a lock: measured, VTDecoderXPCService writes page 0 of each new decoder output
 // before its first decode, the output's other pages never resident before it. Deferred as a fresh
-// surface is, its cache of zeros would lose those bytes. So the bundle lists, at its ask, the
-// surface's resident pages it finds in its own mapping (mach_vm_page_range_query), at most
-// kRgfxCarryPagesMost of them, and the kext proves the list under its read of the surface
-// (rgfxSurfaceLocksDefer): the surface's memory holds exactly as many resident pages as listed and
-// none compressed or paged out (rgfxSurfaceHoldsOnlyResident, the fresh test's own verdict, over
-// the kernel's counts: where they cannot be taken, nothing is deferred), the
-// listed runs wire with no fault, and its counts are the same after the wire. The deferral then
-// names those pages, every other run of the surface's bytes RGFX_PAGE_RUN_ZEROS, and the host
-// fills its cache from them as a new cache's first fill. The kext holds them wired until the
-// block's pages are named, or its release is answered. Anything else, a list that is not proven
-// among it, is not deferred: its pages are named at once, as a stale surface's are.
+// surface is, its cache of zeros would lose those bytes. So the bundle lists, at a process's first
+// ask for the surface, the surface's resident pages it finds in its own mapping
+// (mach_vm_page_range_query), at most kRgfxCarryPagesMost of them, and the kext proves the list
+// under its read of the surface (rgfxSurfaceLocksDefer): the surface's memory holds exactly as
+// many resident pages as listed and none compressed or paged out (rgfxSurfaceHoldsOnlyResident,
+// the fresh test's own verdict, over the kernel's counts: where they cannot be taken, nothing is
+// deferred), the listed runs wire with no fault, and its counts are the same after the wire. The
+// deferral then names those pages, every other run of the surface's bytes RGFX_PAGE_RUN_ZEROS, and
+// the host fills its cache from them as a new cache's first fill. The kext holds them wired until
+// the block's pages are named, or its release is answered. Anything else, a list that is not
+// proven among it, is not deferred: its pages are named at once, as a stale surface's are.
 //
 // Header-only and free of the kernel's headers, so its native test (tests/defer_carry_test.cpp)
 // builds it as the kext and the bundle do.

@@ -17,6 +17,7 @@
 #include <dispatch/dispatch.h>
 #include <map>
 #include <mutex>
+#import <objc/runtime.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1280,6 +1281,26 @@ bool misfits(const RgfxSurfaceShadow &view, size_t plane, uint64_t texel)
 	return view.inPlace && (p.offset % texel != 0 || p.pitch % texel != 0);
 }
 
+// The mark of a surface the kext gave a block for an ask that looked at its resident pages
+// (RgfxRegion::SurfacePagesLookFn). The look goes through the surface's pages, about 0.2 ms for
+// each 4 MiB, and the kext uses it only where it makes the block, so a later ask, which finds the
+// block as a rule, goes without it. Where a later ask makes a block all the same, a surface with a
+// few resident pages has them named at once, not deferred: the same pixels, later. The mark
+// lies on the process's object of the surface and goes with it, so a surface that takes an ended
+// one's ID or address is looked at.
+char kPagesLookedAtKey;
+
+bool pagesLookedAt(IOSurfaceRef surface)
+{
+	return objc_getAssociatedObject((__bridge id)surface, &kPagesLookedAtKey) != nil;
+}
+
+void notePagesLookedAt(IOSurfaceRef surface)
+{
+	objc_setAssociatedObject((__bridge id)surface, &kPagesLookedAtKey, @YES,
+	                         OBJC_ASSOCIATION_RETAIN);
+}
+
 /// The process's GPU view of every plane of `surface`, made (and, a copy, synced) on first use,
 /// for a texture over plane `viewed` of `texel` bytes a texel (viewTexel). `beside`: the copy in a
 /// block of the process's own that such a texture takes where the view in place does not fit it
@@ -1390,9 +1411,12 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, size_t viewed
 		RgfxSurfacePagesLayout layout = {};
 		const bool laidOut = pagesLayout(surface, own, &layout);
 		RgfxRegion::PagesAnswer answer = RgfxRegion::kPagesRefused;
+		bool look = !pagesLookedAt(surface);
 		sharedBlock = region->acquireSurfacePages(IOSurfaceGetBaseAddress(surface), ownLength,
 		                                          ownSize, surfaceId, cacheable,
-		                                          laidOut ? &layout : nullptr, &answer);
+		                                          laidOut ? &layout : nullptr, &answer, &look);
+		if (look)
+			notePagesLookedAt(surface);
 		if (sharedBlock.block.ok) {
 			shadow->inPlace = true;
 			// Whoever made the block decided: a block another holder made cached is cached

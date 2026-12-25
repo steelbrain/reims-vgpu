@@ -26308,6 +26308,117 @@ void test_iosurface_keep_adaptive()
 		CFRelease(s);
 }
 
+// A process looks at a surface's resident pages at its first ask for the surface's block alone, the
+// first the kext gave a block for and whose look was whole: not again while its object of the
+// surface lives, and again for a new surface, one of an ended surface's ID among them.
+void test_iosurface_pages_looked_at_once()
+{
+	Fixture fx;
+	int calls = 0;
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	struct Source {
+		int plain = 0, looks = 0, released = 0;
+		RgfxRegion::PagesAnswer answer = RgfxRegion::kPagesGiven;
+		bool whole = true;
+		RgfxRegion::PagesAnswer give(uint64_t *offset, uint64_t *serial, bool *fresh, bool *cached)
+		{
+			*serial = static_cast<uint64_t>(plain + looks);
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+			*fresh = true;
+			*cached = false;
+			return answer;
+		}
+		static RgfxRegion::PagesAnswer pages(void *c, const void *, uint64_t, uint64_t, uint32_t,
+		                                     bool, const RgfxSurfacePagesLayout *,
+		                                     uint64_t *offset, uint64_t *serial, bool *fresh,
+		                                     bool *cached)
+		{
+			Source *src = static_cast<Source *>(c);
+			src->plain++;
+			return src->give(offset, serial, fresh, cached);
+		}
+		static RgfxRegion::PagesAnswer look(void *c, const void *, uint64_t, uint64_t, uint32_t,
+		                                    bool, const RgfxSurfacePagesLayout *,
+		                                    uint64_t *offset, uint64_t *serial, bool *fresh,
+		                                    bool *cached, bool *looked)
+		{
+			Source *src = static_cast<Source *>(c);
+			src->looks++;
+			*looked = src->whole;
+			return src->give(offset, serial, fresh, cached);
+		}
+		static void release(void *c, uint64_t) { static_cast<Source *>(c)->released++; }
+	} src;
+	region.setSurfaceSource(nullptr, &Source::release, &src);
+	region.setSurfacePagesSource(&Source::pages, 16, &src);
+	region.setSurfacePagesLookSource(&Source::look);
+	NSDictionary *props = @{
+		(id)kIOSurfaceWidth : @16,
+		(id)kIOSurfaceHeight : @16,
+		(id)kIOSurfaceBytesPerElement : @4,
+		(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('BGRA')),
+	};
+	MTLTextureDescriptor *td =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                      width:16 height:16 mipmapped:NO];
+	// A texture over `s`, made and let go, its view with it: whether it was made.
+	auto use = [&](IOSurfaceRef s) {
+		bool made = false;
+		@autoreleasepool {
+			made = [RgfxIOSurfaceTexture textureWithDescriptor:td
+			                                         iosurface:s
+			                                             plane:0
+			                                            region:&region
+			                                            device:nil
+			                                        serializer:&fx.ser] != nil;
+		}
+		rgfxIOSurfaceKeepFlush();
+		drainRing(fx.ring);
+		return made;
+	};
+	rgfxIOSurfaceKeepFlush();
+	IOSurfaceRef a = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	CHECK(use(a) && src.looks == 1 && src.plain == 0 && src.released == 1);
+	CHECK(use(a) && src.looks == 1 && src.plain == 1 && src.released == 2);
+	CHECK(use(a) && src.looks == 1 && src.plain == 2 && src.released == 3);
+	CFRelease(a);
+
+	// Not marked by an ask the kext refused, nor by one whose look was cut short.
+	IOSurfaceRef b = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	src.answer = RgfxRegion::kPagesRefused;
+	use(b);
+	CHECK(src.looks == 2 && src.plain == 2);
+	src.answer = RgfxRegion::kPagesGiven;
+	src.whole = false;
+	CHECK(use(b) && src.looks == 3 && src.plain == 2);
+	src.whole = true;
+	CHECK(use(b) && src.looks == 4 && src.plain == 2);
+	CHECK(use(b) && src.looks == 4 && src.plain == 3);
+	CFRelease(b);
+
+	// Each new surface is looked at, whichever ended surface's ID or object's address it takes.
+	std::set<uint32_t> ids;
+	std::set<const void *> addresses;
+	bool sameId = false, sameAddress = false;
+	const int looks = src.looks, plain = src.plain;
+	constexpr int kSurfaces = 256;
+	for (int i = 0; i < kSurfaces; i++) {
+		@autoreleasepool {
+			IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+			sameId |= !ids.insert(IOSurfaceGetID(s)).second;
+			sameAddress |= !addresses.insert(s).second;
+			CHECK(use(s) && src.looks == looks + i + 1 && src.plain == plain + i);
+			CHECK(use(s) && src.looks == looks + i + 1 && src.plain == plain + i + 1);
+			CFRelease(s);
+		}
+	}
+	CHECK(sameId && sameAddress);
+}
+
 // A surface whose ask in place the device or the kext refuses gets a copy in its shared block,
 // counted by why, each reason by its name; where the device caches every surface in place
 // (SURFACE_CACHE_EVERY) the copy is the fallback, still made and counted.
@@ -28301,6 +28412,7 @@ int main(int argc, char **argv)
 		test_iosurface_in_place();
 		test_iosurface_keep();
 		test_iosurface_keep_adaptive();
+		test_iosurface_pages_looked_at_once();
 		test_iosurface_in_place_fallback();
 		test_iosurface_cache_every_alignment();
 		test_iosurface_unpadded_rows_in_place();

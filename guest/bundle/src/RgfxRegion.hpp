@@ -211,6 +211,18 @@ public:
 	                                      uint64_t *serial, bool *fresh, bool *cached);
 	void setSurfacePagesSource(SurfacePagesFn acquire, uint64_t alignment, void *context);
 
+	/// Where a process's first asks for a surface go instead, where set: as SurfacePagesFn, called
+	/// with its context, but it first looks for the surface's resident pages and hands the kext
+	/// the few it may defer the surface with (RgfxDeferCarry.hpp). The look takes about 0.2 ms
+	/// for each 4 MiB of the surface it goes through, and only the making of a block uses it.
+	/// `*looked` says whether it was made, whole, for the ask the kext answered.
+	typedef PagesAnswer (*SurfacePagesLookFn)(void *context, const void *base, uint64_t length,
+	                                          uint64_t size, uint32_t surfaceId, bool cacheable,
+	                                          const RgfxSurfacePagesLayout *layout,
+	                                          uint64_t *offset, uint64_t *serial, bool *fresh,
+	                                          bool *cached, bool *looked);
+	void setSurfacePagesLookSource(SurfacePagesLookFn look);
+
 	/// Where the kext learns of command buffers' writes of surfaces' shared blocks, so a CPU lock
 	/// of a surface waits for them as Metal's does (the kext's RgfxSurfaceLocks.hpp): `note` names
 	/// queue `queue`'s buffer at `seqno` and the `count` blocks it writes, two words each at
@@ -252,10 +264,13 @@ public:
 	/// The shared block in place of `size` bytes for the surface `surfaceId` of `length` bytes
 	/// at `base`, laid out as `layout` says, the one every process that holds the surface gets,
 	/// asked cached where `cacheable` (SurfacePagesFn); `*answer` says how the ask ended, and
-	/// `block.ok` is true only where it is kPagesGiven.
+	/// `block.ok` is true only where it is kPagesGiven. Asked with a look at the surface's
+	/// resident pages where `*look` (SurfacePagesLookFn), which then says whether the kext gave
+	/// the block for an ask that had one, whole.
 	SurfaceBlock acquireSurfacePages(const void *base, uint64_t length, uint64_t size,
 	                                 uint32_t surfaceId, bool cacheable,
-	                                 const RgfxSurfacePagesLayout *layout, PagesAnswer *answer);
+	                                 const RgfxSurfacePagesLayout *layout, PagesAnswer *answer,
+	                                 bool *look);
 
 	/// How a pages block's memory is (PagesBlockFn's `how`, the kext's kRgfxPagesWritable,
 	/// kRgfxPagesUnchanging, kRgfxPagesCopyOnWrite, kRgfxPagesSoleHolder and kRgfxPagesWhyShift):
@@ -416,6 +431,7 @@ private:
 	ReleaseFn m_surfaceRelease = nullptr;
 	void *m_surfaceContext = nullptr;
 	SurfacePagesFn m_pagesAcquire = nullptr; // the surface pages source, where set (the kext)
+	SurfacePagesLookFn m_pagesLook = nullptr; // the one that looks at the pages, where set
 	uint64_t m_pagesAlignment = 0;
 	void *m_pagesContext = nullptr;
 	PagesBlockFn m_pagesBlock = nullptr; // the pages block source, where set (the kext)
