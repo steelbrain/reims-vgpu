@@ -3,9 +3,15 @@
 //! to the serial port, both of them, and the first without its groups' leading zeros:
 //! `InfraPeers: Updated addresses for infra peer: 52:55:a:0:2:2 (10.0.2.2)` (**measured** in VMs of
 //! macOS 26.6.2 and 26.7.2).
+//!
+//! A version can have the form of an IPv4 address. What has it is taken for an address, whatever words
+//! its line holds, but where its place shows a version: a field of [`FIELDS`], a kernel's release
+//! ([`kernels`]) or a package's ([`packages`]). A version that a report hides by mistake costs a
+//! question, and an address it shows stays public.
 
 use std::cell::RefCell;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::ops::Range;
 
 /// The addresses a report has replaced so far, each by its place: the same one has the same number
 /// in each file.
@@ -32,20 +38,23 @@ impl Seen {
         let mut kept = 0;
         let mut at = 0;
         while at < input.len() {
-            let starts = input[at].is_ascii_hexdigit() || input[at] == b':';
-            if !starts || (at > 0 && input[at - 1].is_ascii_alphanumeric()) {
-                at += 1;
-                continue;
-            }
+            let whole = at == 0 || !input[at - 1].is_ascii_alphanumeric();
+            let hex = input[at].is_ascii_hexdigit() || input[at] == b':';
             let rest = &input[at..];
-            let found = hardware(rest)
-                .map(|(len, address)| (len, self.hardware(address)))
-                .or_else(|| ip(input, at).map(|(len, ip)| (len, self.ip(ip))));
+            let found = (whole && hex)
+                .then(|| {
+                    hardware(rest)
+                        .map(|(len, address)| (len, self.hardware(address)))
+                        .or_else(|| ipv6(rest).map(|(len, ip)| (len, self.ip(ip))))
+                })
+                .flatten()
+                .map(|(len, stand_in)| (at..at + len, stand_in))
+                .or_else(|| ipv4(input, at).map(|(place, ip)| (place, self.ip(ip))));
             match found {
-                Some((len, stand_in)) => {
-                    out.extend_from_slice(&input[kept..at]);
+                Some((place, stand_in)) => {
+                    out.extend_from_slice(&input[kept..place.start]);
                     out.extend_from_slice(stand_in.as_bytes());
-                    at += len;
+                    at = place.end;
                     kept = at;
                 }
                 None => at += 1,
@@ -67,16 +76,13 @@ impl Seen {
     }
 }
 
-/// The line of `input` that `at` is in, before `at` and from it.
-fn line(input: &[u8], at: usize) -> (&[u8], &[u8]) {
-    /// The most of it looked at on either side.
-    const NEAR: usize = 200;
-    let from = at.saturating_sub(NEAR);
-    let to = input.len().min(at + NEAR);
-    let before = input[from..at].iter().rposition(|&b| b == b'\n');
-    let after = input[at..to].iter().position(|&b| b == b'\n');
-    let before = &input[before.map_or(from, |n| from + n + 1)..at];
-    (before, &input[at..after.map_or(to, |n| at + n)])
+/// What stands before `at` in its line in `input`, in small letters.
+fn before(input: &[u8], at: usize) -> Vec<u8> {
+    /// The most of it looked at.
+    const NEAR: usize = 40;
+    let near = &input[at.saturating_sub(NEAR)..at];
+    let line = near.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1);
+    near[line..].to_ascii_lowercase()
 }
 
 /// The hardware address `text` starts with, its length there and its bytes: six groups or more, as
@@ -120,70 +126,129 @@ fn hardware(text: &[u8]) -> Option<(usize, Vec<u8>)> {
     (bytes.len() >= 6 && !short && !nobodys).then_some((at, bytes))
 }
 
-/// Whether the four numbers between `before` and `after` in a line are a Linux kernel's release, as
-/// WSL's, `6.18.58.1-microsoft-standard-WSL2`: a suffix follows them, and it is Microsoft's or the
-/// word `Linux` stands right before them, as in what `uname` says.
-fn kernels(before: &[u8], after: &[u8]) -> bool {
-    let word = before.len().checked_sub(b"linux ".len());
-    let linux = word.is_some_and(|at| {
-        let whole = at == 0 || before[at - 1].is_ascii_whitespace();
-        whole && before[at..].eq_ignore_ascii_case(b"linux ")
-    });
-    let microsofts = after.to_ascii_lowercase().starts_with(b"-microsoft");
-    after.starts_with(b"-") && (linux || microsofts)
+/// The names of the fields that hold a version of four numbers, as a report has them, in small
+/// letters: vulkaninfo's and [`crate::gpu`]'s, that of a Wi-Fi card's driver
+/// ([`super::super::wireless`]), and that of Windows' display adapters, whose line reims-ctl writes
+/// (`NAME  [DEVICE]  driver VERSION`). The number is its whole value, or begins it.
+const FIELDS: [&[u8]; 6] = [
+    b"driverversion",
+    b"driverinfo",
+    b"conformanceversion",
+    b"apiversion",
+    b"driver version",
+    b"]  driver",
+];
+
+/// Whether what stands in a line `before` four numbers is one of [`FIELDS`], a sign and quotes
+/// aside: `driverVersion = `, `DriverVersion : `, `driverInfo "`.
+fn field(before: &[u8]) -> bool {
+    let sign = |b: &u8| b" \t=:\"".contains(b);
+    let name = before.iter().rposition(|b| !sign(b)).map_or(0, |n| n + 1);
+    name < before.len() && FIELDS.iter().any(|field| before[..name].ends_with(field))
 }
 
-/// The IP address that starts at `at` in `input`: its length there and its text. None for one that
-/// tells nothing: this computer's own (127.0.0.1), none (0.0.0.0) and those of QEMU's own network,
-/// 10.0.2.0/24 and fec0::/64. A public one of four numbers in a line that names a version or a
-/// driver is a version, and so is a kernel's release ([`kernels`]); no driver is named where QEMU is
-/// given one, `driver=nbd,server.host=ADDRESS` or as JSON, whose quotes a VM's settings escape.
-fn ip(input: &[u8], at: usize) -> Option<(usize, String)> {
-    let text = &input[at..];
-    let run = |is: fn(&u8) -> bool| {
-        let len = text.iter().take_while(|b| is(b)).count();
-        let ends = |b: &u8| !b.is_ascii_alphanumeric();
-        text.get(len).is_none_or(ends).then_some(len)
-    };
-    let four = run(|b| b.is_ascii_digit() || *b == b'.').and_then(|len| {
-        let said = std::str::from_utf8(&text[..len]).ok()?;
-        let said = said.trim_end_matches('.');
+/// Whether the numbers between `before` and `after` in a line are a Linux kernel's release: WSL's,
+/// `6.18.58.1-microsoft-standard-WSL2`, or one where `uname -srvm` says it, `Linux RELEASE #1 SMP`.
+fn kernels(before: &[u8], after: &[u8]) -> bool {
+    const LINUX: &[u8] = b"linux ";
+    const WSL: &[u8] = b"-microsoft-standard";
+    let wsl = after.len() >= WSL.len() && after[..WSL.len()].eq_ignore_ascii_case(WSL);
+    let start = before.strip_suffix(LINUX);
+    let said = start.is_some_and(|start| start.last().is_none_or(u8::is_ascii_whitespace));
+    let end = after.iter().position(u8::is_ascii_whitespace);
+    wsl || (said && end.is_some_and(|end| after[end..].starts_with(b" #")))
+}
+
+/// Whether the numbers after `before` are a package's version by what they are written onto: a `v`
+/// that is a word's start, or `ubuntu`, as in `26.3.1-1ubuntu1.26.4.1`.
+fn packages(before: &[u8]) -> bool {
+    let v = before.strip_suffix(b"v");
+    v.is_some_and(|start| !start.last().is_some_and(u8::is_ascii_alphanumeric))
+        || before.ends_with(b"ubuntu")
+}
+
+/// Whether an address tells nothing: this computer's own (127.0.0.0/8), one of QEMU's own network,
+/// 10.0.2.0/24, and one that is no computer's: 0.0.0.0/8, a group's, a network's mask.
+fn nobodys(ip: Ipv4Addr) -> bool {
+    let [first, ..] = ip.octets();
+    ip.is_loopback() || first == 0 || first >= 224 || ip.octets()[..3] == [10, 0, 2]
+}
+
+/// The IPv4 address in the row of numbers that starts at `at` in `input`, its place there and its
+/// text, whatever is written onto it: a number at one end, as the port tcpdump and macOS's netstat
+/// write, `203.0.113.9.443`, a port or a network's length, the rest of a name or a word. None for one
+/// that is [`nobodys`], for a version, and in a longer row.
+fn ipv4(input: &[u8], at: usize) -> Option<(Range<usize>, String)> {
+    let digit = |at: usize| input.get(at).is_some_and(u8::is_ascii_digit);
+    let within = at > 0 && (digit(at - 1) || (input[at - 1] == b'.' && at > 1 && digit(at - 2)));
+    if !digit(at) || within {
+        return None;
+    }
+    let mut end = at;
+    while digit(end) || (input.get(end) == Some(&b'.') && digit(end + 1)) {
+        end += 1;
+    }
+    let row = std::str::from_utf8(&input[at..end]).ok()?;
+    let before = before(input, at);
+    if field(&before) || packages(&before) {
+        return None;
+    }
+    let one = |start: usize, said: &str| {
         let ip: Ipv4Addr = said.parse().ok()?;
-        let nobodys = ip.is_loopback()
-            || ip.is_unspecified()
-            || ip.is_broadcast()
-            || ip.octets()[..3] == [10, 0, 2];
-        let near = ip.is_private() || ip.is_link_local();
-        let (before, from) = line(input, at);
-        let whole = [before, from].concat().to_ascii_lowercase();
-        let names = |word: &[u8]| {
-            let mut ends = (word.len()..=whole.len()).filter(|&end| whole[..end].ends_with(word));
-            ends.any(|end| {
-                word != b"driver" || !matches!(whole.get(end), Some(b'=' | b'"' | b'\\'))
-            })
-        };
-        let kernel = kernels(before, &from[said.len()..]);
-        let version = kernel || names(b"version") || names(b"driver") || names(b"vulkan");
-        (!nobodys && (near || !version)).then(|| (said.len(), ip.to_string()))
-    });
-    let six = || {
-        let len = run(|b| b.is_ascii_hexdigit() || *b == b':')?;
-        let said = std::str::from_utf8(&text[..len]).ok()?;
+        let release = !ip.is_private() && kernels(&before, &input[end..]);
+        (!nobodys(ip) && !release).then(|| (start..start + said.len(), ip.to_string()))
+    };
+    match row.split('.').count() {
+        4 => one(at, row),
+        5 => {
+            let (first, _) = row.rsplit_once('.')?;
+            let (_, last) = row.split_once('.')?;
+            one(at, first).or_else(|| one(end - last.len(), last))
+        }
+        _ => None,
+    }
+}
+
+/// The IPv6 address `text` starts with, its length there and its text, one that ends in an IPv4
+/// address too, `::ffff:203.0.113.9`. None for one that tells nothing: this computer's own, none (::),
+/// those of QEMU's own network, fec0::/64, and an IPv4 address's that is [`nobodys`].
+fn ipv6(text: &[u8]) -> Option<(usize, String)> {
+    let run = |more: &dyn Fn(u8) -> bool| {
+        let is = |b: &&u8| b.is_ascii_hexdigit() || **b == b':' || more(**b);
+        std::str::from_utf8(&text[..text.iter().take_while(is).count()]).ok()
+    };
+    let parse = |said: &str| said.parse::<Ipv6Addr>().ok().map(|ip| (said.len(), ip));
+    // With an IPv4 address at its end, and maybe a port or a full stop after that.
+    let mut mixed = run(&|b| b == b'.')?;
+    let mut found = None;
+    while let (None, Some((start, _))) = (found, mixed.rsplit_once('.')) {
+        found = parse(mixed);
+        mixed = start;
+    }
+    let (len, ip) = found.or_else(|| {
+        let said = run(&|_| false)?;
+        // One from a network of the internet's, or of a home, is one with a word written onto it too.
+        let of_a_network = said.as_bytes().get(4) == Some(&b':')
+            && ["2", "3", "fe8", "fc", "fd"]
+                .iter()
+                .any(|start| said.to_ascii_lowercase().starts_with(start));
+        let ends = !text.get(said.len()).is_some_and(u8::is_ascii_alphanumeric);
+        (ends || of_a_network).then_some(())?;
         // What ends in one colon is a label, `fe80::1:`.
         let said = match said.strip_suffix(':') {
             Some(rest) if !rest.ends_with(':') => rest,
             _ => said,
         };
-        let ip: Ipv6Addr = said.parse().ok()?;
         // A name in C++ can have the form too, `add::dead`: two parts at most, and no digit.
         let parts = said.split(':').filter(|part| !part.is_empty()).count();
         let name = parts <= 2 && !said.bytes().any(|b| b.is_ascii_digit());
-        (!name).then_some(())?;
-        let nobodys =
-            ip.is_loopback() || ip.is_unspecified() || ip.segments()[..4] == [0xfec0, 0, 0, 0];
-        (!nobodys).then(|| (said.len(), ip.to_string()))
-    };
-    four.or_else(six)
+        (!name).then(|| parse(said)).flatten()
+    })?;
+    let nothing = ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.segments()[..4] == [0xfec0, 0, 0, 0]
+        || ip.to_ipv4_mapped().is_some_and(nobodys);
+    (!nothing).then(|| (len, ip.to_string()))
 }
 
 #[cfg(test)]
@@ -221,25 +286,6 @@ mod tests {
                 "linux: 203.0.113.9 and 192.168.7.1-lan",
                 "linux: <IP 4> and <IP 1>-lan",
             ),
-            // Of a line about Linux, with a suffix as a release has.
-            (
-                "Linux guest at 203.0.113.9-lan, archlinux 203.0.113.9-1",
-                "Linux guest at <IP 4>-lan, archlinux <IP 4>-1",
-            ),
-            ("ssh linux:203.0.113.9-22", "ssh linux:<IP 4>-22"),
-            // Of a user's own QEMU arguments.
-            (
-                "-blockdev driver=nbd,server.host=203.0.113.9",
-                "-blockdev driver=nbd,server.host=<IP 4>",
-            ),
-            (
-                r#"{"driver":"nbd","server":{"host":"203.0.113.9"}}"#,
-                r#"{"driver":"nbd","server":{"host":"<IP 4>"}}"#,
-            ),
-            (
-                r#"\"driver\":\"nbd\",\"host\":\"203.0.113.9\""#,
-                r#"\"driver\":\"nbd\",\"host\":\"<IP 4>\""#,
-            ),
             // No digit, as a C++ name, but more parts.
             (
                 "from fdab:cdef::feed:beef, dead::beef:cafe",
@@ -251,11 +297,6 @@ mod tests {
         for stays in [
             "at 12:34:56.789, 2026-12-24T10:11:12Z, 0000:02:00.0, 10de:2204",
             "127.0.0.1:5900 0.0.0.0 10.0.2.15 fec0::2 ::1 00:00:00:00:00:00 ff:ff:ff:ff:ff:ff",
-            "driverVersion = 31.0.15.4, DriverVersion : 31.0.15.4, driver 31.0.15.4",
-            "driver version 31.0.15.4 macOS 26.7.2 vulkan 1.4.32.0",
-            "Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC x86_64",
-            "uname: Linux 6.18.58.1-custom+ x86_64",
-            "kernel 5.15.90.1-Microsoft-standard-WSL2",
             "std::add::dead IONScanManager::startScan() cafe::Beef",
             "4a2b8c1d-0e3f-4a5b-8c6d-7e8f9a0b1c2d 1-2-3-4-5-6",
             "x02:00:0a:00:0b:0c",
@@ -265,5 +306,98 @@ mod tests {
         assert_eq!(seen.hide(b"no address"), None);
         let raw = seen.hide(b"\xff\xfe 02:00:0a:00:0b:0c \x80").unwrap();
         assert_eq!(raw, b"\xff\xfe <address 1> \x80");
+    }
+
+    /// A public address goes from each kind of line a report has, whatever words stand beside it and
+    /// whatever is written onto it
+    #[test]
+    fn a_public_address_goes_from_every_line() {
+        for line in [
+            // QEMU's log, and the commands and settings a user gives it.
+            "qemu-system-x86_64: -vnc @:0: Failed to bind socket: driver version 1",
+            "-blockdev driver=nbd,server.host=@,server.port=10809",
+            r#"extra_args = ["-blockdev", "{\"driver\":\"nbd\",\"host\":\"@\"}"]"#,
+            "-netdev user,id=n,hostfwd=tcp:@:2222-:22 -device vulkan-version",
+            "-drive file=nbd://@:10809/disk,format=raw",
+            "qemu: Failed to connect to '@:4444': driver version mismatch",
+            "WARN reims_vgpu: Vulkan driver version of the VM at @ is not known",
+            // The guest's serial port.
+            "en0: driver version 3 link up, router @",
+            "InfraPeers: Updated addresses for infra peer: (@)FSM",
+            "IP @.443 > @.51820: driver",
+            "utun3: @ --> @/32, Darwin Kernel Version 26.5.0",
+            "kernel: addr@ version",
+            // Beside Linux's name, or a kernel's, but no release.
+            "Linux version at @, linux @-lan, archlinux @-1 #1",
+            "Linux guest @-microsoft-pc",
+            "linux: @ and Linux @ is up",
+            // No field's own value.
+            "[nbd] driver @, version @, version=@, vulkan @",
+            "driverVersion of @, srv@, the version is v1.2 at @.",
+            "from @..@, then @...",
+            "eth0.@, 2026-12-300.@ up",
+            "host.@.static.example and ptr @.in-addr.arpa",
+            "a_@_b, <@>, [@], '@', \"@\", @,@;@",
+        ] {
+            let seen = Seen::default();
+            let hidden = seen.hide(line.replace('@', "203.0.113.9").as_bytes());
+            let want = line.replace('@', "<IP 1>");
+            assert_eq!(String::from_utf8(hidden.unwrap()).unwrap(), want);
+        }
+        for line in [
+            "driver version 1: nbd://[@]:10809",
+            "vulkan: @, @%en0, @/64, (@)FSM, @.",
+            "inet6 @ prefixlen 64 autoconf driver",
+            "host=@,driver=nbd",
+        ] {
+            for address in ["2001:db8::7", "2001:db8:1:2:3:4:5:6", "::ffff:203.0.113.9"] {
+                let seen = Seen::default();
+                let hidden = seen.hide(line.replace('@', address).as_bytes());
+                let want = line.replace('@', "<IP 1>");
+                assert_eq!(String::from_utf8(hidden.unwrap()).unwrap(), want);
+            }
+        }
+        let seen = Seen::default();
+        let ported = seen.hide(b"IP6 ::ffff:203.0.113.9.443 > 2001:db8::7.443: tcp");
+        assert_eq!(ported.unwrap(), b"IP6 <IP 1>.443 > <IP 2>.443: tcp");
+    }
+
+    /// The versions a report has stay, also of four numbers that an address could have
+    #[test]
+    fn a_version_stays() {
+        for line in [
+            // vulkaninfo's.
+            "    driverVersion      = 610.47.5.0 (2559705088)",
+            "\tdriverVersion      = 31.0.15.4",
+            "\tconformanceVersion = 1.4.1.3",
+            "\tapiVersion         = 1.4.329 (4211017)",
+            "\tdriverInfo         = Mesa 26.3.1-arch1.1",
+            "Vulkan Instance Version: 1.4.329",
+            // Of system.txt.
+            "    driverVersion 0x986bc140, driverName \"NVIDIA\", driverInfo \"610.47.05\"",
+            "    driverVersion 0x1, driverName \"Intel\", driverInfo \"9.17.10.4\"",
+            "NVIDIA GeForce RTX 2080, 610.47.05, 8192 MiB",
+            "Mesa 26.3.1-1ubuntu1.26.4.1, 26.3.1-0ubuntu0.26.10.1, 26.4.0-devel (git-3f2.1a)",
+            "DriverVersion : 32.0.15.6094",
+            "DriverVersion : 9.17.10.4\r\nDriverVersion        : 32.0.101.8132",
+            "Contoso GPU  [PCI\\VEN_1002&DEV_744C&SUBSYS_00000000]  driver 31.0.15.4",
+            "Contoso GPU  [PCI\\VEN_10DE&DEV_2204&SUBSYS_00000000]  driver 32.0.15.6094",
+            "Microsoft Windows 11 Pro  10.0.26300",
+            "Wi-Fi card 1: PCI 17cb:1103, driver qcwlan64.sys, driver version 3.0.0.123",
+            "ProductVersion:\t\t26.7.2\nBuildVersion:\t\t25H123",
+            "macOS 26.7.2 (25H123), Darwin Kernel Version 26.5.0: root:xnu-12377.61.12~1",
+            "Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC x86_64",
+            "uname: Linux 6.18.58.1-custom+ #1 SMP x86_64",
+            "Linux 7.3.8-1-cachyos #1 SMP PREEMPT_DYNAMIC x86_64",
+            "kernel 5.15.90.1-Microsoft-standard-WSL2",
+            "QEMU emulator version 11.0.50 (v11.0.0-1234-g0123456789), firmware v1.2.3.4",
+            // No version and no address.
+            "255.255.255.0 224.0.0.251 0.0.0.0 usb 3-2.1.1.1.1.1.1.1 OID 1.3.6.1.4.1",
+            "core::f32::max, a2::b3x, 0000:02:00.0, 12:34:56.789, ::ffff:127.0.0.1",
+        ] {
+            let hidden = Seen::default().hide(line.as_bytes());
+            let hidden = hidden.map(|hidden| String::from_utf8(hidden).unwrap());
+            assert_eq!(hidden, None, "{line}");
+        }
     }
 }
