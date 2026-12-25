@@ -367,7 +367,7 @@ for path in sys.argv[4:]:
         seen.add(i)
         todo += [e["pkg"] for e in node[i]["deps"] if any(k["kind"] != "dev" for k in e["dep_kinds"])]
         # One in a workspace's vendor directory is another project's, with changes of ours.
-        vendored = "/vendor/" in package[i]["manifest_path"].replace(os.sep, "/")
+        vendored = "/vendor/" in package[i]["manifest_path"].replace("\\", "/")
         if package[i]["source"] or vendored:
             source = package[i]["source"] or "changed in this repository"
             crates[package[i]["name"], package[i]["version"], source] = package[i]
