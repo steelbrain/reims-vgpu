@@ -5,7 +5,9 @@
 //!
 //! One is let through where the last that ended by itself is two minutes ago, so the host knows the
 //! networks near from no longer ago than that. Nor is one stopped that looks for a network by its
-//! name, as each join does first, or while the host joins a network or has lost its own.
+//! name, as most programs that join do first, or while the host joins a network or has lost its own.
+//! A host whose program joins from a search for any network still gets one every two minutes, and is
+//! left alone from its first step of the join on.
 
 use crate::attributes::{number, read};
 
