@@ -241,6 +241,7 @@ mod managed;
 mod names;
 pub(crate) mod object_blocks;
 mod op_body;
+pub(crate) mod output_uses;
 mod own_copy;
 mod pipeline_key;
 pub(crate) mod prepass;
@@ -1859,7 +1860,7 @@ pub struct GraphicsDecoder<P: Platform> {
     /// ([`Self::command_buffer_drain`]).
     drain: RefCell<Option<Arc<Drain>>>,
     /// The waits its command buffer makes for buffers of other queues, taken at its begin, for
-    /// the work the host starts off it ([`Self::wait_for_order_on_cpu`]).
+    /// the work the host starts off it ([`Self::wait_for_order_on_cpu`], [`Self::output_uses`]).
     order_waits: RefCell<Vec<surface_order::OrderWait<P>>>,
     /// The queues of its process its command buffer is committed after, each with the seqno its
     /// `COMMIT_ORDER` named, taken at its begin ([`commit_order`]).

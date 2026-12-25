@@ -523,6 +523,7 @@ mod tests {
         write_buffer,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, rig};
+    use super::super::video::VideoAccess;
     use super::*;
     use crate::platform::ApiPlatform as _;
     use crate::platform::InPlaceRefused;
@@ -4574,7 +4575,7 @@ mod tests {
     fn encode_images(r: &Rig) -> (Option<[u64; 2]>, Option<[u64; 2]>) {
         use reims_vgpu_vulkan::core::platform::Handle as _;
         let asked = (r.dec.surface_caches.encode_planes(BLOCK)).map(|i| i.map(|t| t.id().0));
-        let (luma, chroma) = r.dec.video_planes(0, 31, 32, false).unwrap();
+        let (luma, chroma) = r.dec.video_planes(0, 31, 32, VideoAccess::Encode).unwrap();
         let op = match (luma.image, chroma.image) {
             (Some(luma), Some(chroma)) => Some([luma.id().0, chroma.id().0]),
             (None, None) => None,
@@ -5087,7 +5088,10 @@ mod tests {
             r.p.world().set_auto_complete(Some(CompleteOn::Thread));
             let mark = r.p.call_log().mark();
             let before = in_buffers();
-            let (luma, chroma) = r.dec.video_planes(0, 21, 22, true).unwrap();
+            let (luma, chroma) = r
+                .dec
+                .video_planes(0, 21, 22, VideoAccess::Decode { after_uses: false })
+                .unwrap();
             let apart = whole && surfaces;
             assert_eq!(in_buffers() - before, u64::from(!apart), "{case}: counted");
             assert_eq!(

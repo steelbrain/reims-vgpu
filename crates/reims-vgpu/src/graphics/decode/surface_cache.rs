@@ -12890,6 +12890,27 @@ impl<P: Platform> Caches<P> {
         done
     }
 
+    /// What [`Self::wait_users_ended`] would wait for of a decode, all of it: each queue's end
+    /// event and the value it reaches as the last of the queue's command buffers, of those whose
+    /// use of the block at `block`'s cache was counted before `below`, ends. Waits for nothing.
+    pub(crate) fn uses_unended(&self, block: u64, below: u64) -> Vec<(P::SharedEvent, u64)> {
+        let mut state = self.lock();
+        // Its marks reached go.
+        if state.unended(block, false, 0, below).is_none() {
+            return Vec::new();
+        }
+        let Some(cache) = state.by_block.get(&block) else {
+            return Vec::new();
+        };
+        (cache.ended.iter())
+            .filter_map(|(queue, marks)| {
+                let value = marks.of(false, below);
+                let (event, _) = state.ends.get(queue)?;
+                (value != 0).then(|| (event.clone_ref(), value))
+            })
+            .collect()
+    }
+
     /// Waits, on the calling thread, for a copy of the block at `block`'s cache into its pages
     /// still in flight to land, until `over` answers true ([`Over`]), with no lock held, woken as
     /// it lands: for work the host starts outside a command buffer that writes the cache, which a

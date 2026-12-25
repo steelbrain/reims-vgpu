@@ -6837,6 +6837,10 @@ pub(super) mod tests {
         /// Each decode tells of itself done before it answers, as a session whose decode ended
         /// before its command buffer's commit does.
         decoded_at_once: std::sync::atomic::AtomicBool,
+        /// The sessions have a decode's landing wait for its output's uses
+        /// ([`GraphicsVideoSession::lands_after_uses`]), and what each decode was handed of them.
+        after_uses: std::sync::atomic::AtomicBool,
+        uses: Mutex<Vec<Option<Arc<super::super::output_uses::OutputUses<FakePlatform>>>>>,
         /// Each session's event, in the order the sessions were made: a test sets it to a
         /// decode's value as the host's landing does once the picture's planes are said written
         /// (`super::super::super::video_host`).
@@ -6916,6 +6920,10 @@ pub(super) mod tests {
             Ok(())
         }
 
+        fn lands_after_uses(&self) -> bool {
+            self.seen.after_uses.load(Ordering::Relaxed)
+        }
+
         fn decode(&self, d: &VideoDecode<'_, FakePlatform>) -> RaiseResult<Decoded> {
             let plane =
                 |p: &VideoPlane<'_, FakePlatform>| [p.offset, p.bytes_per_row, p.width, p.height];
@@ -6945,6 +6953,7 @@ pub(super) mod tests {
                 .lock()
                 .push([pages(&d.luma), pages(&d.chroma)]);
             self.seen.output_rows.lock().push(d.output_rows);
+            self.seen.uses.lock().push(d.uses.clone());
             let landed = Arc::new(Landed::default());
             if self.seen.unlanded.load(Ordering::Relaxed) {
                 landed.fail();
@@ -8988,6 +8997,58 @@ pub(super) mod tests {
         let counts = r.dec.caches().counts();
         assert_eq!(counts.user_waits, 1);
         assert_eq!(counts.user_waits_other_queues, 1);
+    }
+
+    /// A session that has the landing wait is handed a decode at once while two queues still read
+    /// its output, with what they do left to it: over once both reads ended, whatever else runs,
+    /// and nothing where the output is free. A reset of the device ends the wait for them.
+    #[test]
+    fn a_session_whose_landing_waits_is_handed_a_decode_with_its_output_s_uses() {
+        let (mut r, seen, _, _) = video_posting();
+        seen.after_uses.store(true, Ordering::Relaxed);
+        let first = writes_cached_video(100, 1, true);
+        assert_eq!(r.dec.decode(&r.device, &first).unwrap(), Ok(()));
+        assert!(seen.uses.lock()[0].is_none(), "nothing uses it yet");
+        seen.events.lock()[0].set_signaled_value(1);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let read = |r: &mut super::super::surface_pages::tests::Rig, message: Vec<u8>| {
+            let before = r.p.world().committed();
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+            let made: Vec<ObjId> = (r.p.world().committed().into_iter())
+                .filter(|id| !before.contains(id))
+                .collect();
+            assert_eq!(made.len(), 1, "the read's command buffer alone");
+            made[0]
+        };
+        let own = read(&mut r, reads_cached_video_by_blit(200, 2));
+        let other = read(&mut r, on_queue(reads_cached_video_by_blit(201, 1), 9));
+        let next = writes_cached_video(101, 3, true);
+        assert_eq!(r.dec.decode(&r.device, &next).unwrap(), Ok(()));
+        assert_eq!(seen.decodes.lock().len(), 2, "handed over at once");
+        assert_eq!(r.dec.caches().counts().user_waits, 0, "no wait on the CPU");
+        let uses = seen.uses.lock()[1].clone().expect("two reads of it");
+        // A read asked after the decode is no use the decode comes after. It begins once the
+        // picture is said landed, so it is here, before the uses this test holds the wait for.
+        seen.events.lock()[0].set_signaled_value(2);
+        let _later = read(&mut r, on_queue(reads_cached_video_by_blit(202, 2), 9));
+        for done in [own, other] {
+            assert!(!uses.ended());
+            assert!(r.p.world().complete(
+                done,
+                CommandBufferStatus::COMPLETED,
+                None,
+                CompleteOn::Caller
+            ));
+        }
+        assert!(uses.ended() && uses.wait());
+
+        let held = writes_cached_video(102, 4, true);
+        assert_eq!(r.dec.decode(&r.device, &held).unwrap(), Ok(()));
+        let uses = seen.uses.lock()[2].clone().expect("the later read");
+        assert!(!uses.ended());
+        r.dec.shared.commit_cancel.begin();
+        assert!(!uses.wait(), "a reset ends the wait");
+        r.dec.shared.commit_cancel.end();
     }
 
     /// The `COMMAND_BUFFER` `cb_obj_id` at `seqno` on queue 1 of [`cached_video_whole`]'s rig

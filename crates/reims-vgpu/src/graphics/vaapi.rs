@@ -1125,6 +1125,11 @@ impl<P: Platform> CacheTargets<P> {
         })
     }
 
+    /// Whether the driver's check of decodes into targets passed a format of `codec`.
+    fn decodes(&self, codec: TargetCodec) -> bool {
+        self.checks.passed_any(codec)
+    }
+
     /// What gives a decode of `codec` into `output` its picture's target: `None` where the
     /// driver's check passed none of the codec's formats, and where the output's planes do not both
     /// lie in one device cache made for the host's video ([`OutputPlane::cache`]). Each reason a
@@ -1136,7 +1141,7 @@ impl<P: Platform> CacheTargets<P> {
         output: &DecodeOutput<P>,
         roles: &Arc<RoleCounts>,
     ) -> Option<TargetFor> {
-        if !self.checks.passed_any(codec) {
+        if !self.decodes(codec) {
             return None;
         }
         let (luma, chroma) = (&output.luma, &output.chroma);
@@ -1387,6 +1392,10 @@ impl<P: Platform> CacheTargets<P> {
         None
     }
 
+    fn decodes(&self, _codec: TargetCodec) -> bool {
+        match self.never {}
+    }
+
     fn target_for(
         self: &Arc<Self>,
         _codec: TargetCodec,
@@ -1593,6 +1602,13 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
         let frames = (self.stream.frames(au, None)).map_err(session_error)?;
         let frame = frames.into_iter().next();
         Ok(frame.map(|frame| Box::new(VaPassed(frame)) as Box<dyn PassedPicture>))
+    }
+
+    /// Where the driver's check of decodes into targets passed a format of its codec.
+    fn decodes_into_outputs(&self) -> bool {
+        (self.targets.as_ref())
+            .zip(self.stream.target_codec())
+            .is_some_and(|(targets, codec)| targets.decodes(codec))
     }
 
     /// A picture holds its decode surface until it lands, and the decoder's pool makes one more
@@ -1967,6 +1983,11 @@ impl PassedPicture for VaPassed {
 }
 
 impl<P: Platform> HostPicture<P> for VaPicture<P> {
+    fn is_decoded(&mut self) -> bool {
+        self.frame.landing_begins();
+        self.frame.sync().is_ok()
+    }
+
     fn land(mut self: Box<Self>, to: &mut Landing<'_, P>) -> Result<(), BackendError> {
         // The time it waited for its landing, behind the pictures before it, is none of its work's.
         self.frame.landing_begins();

@@ -495,9 +495,15 @@ pub(crate) struct OrderWait<P: Platform> {
 }
 
 impl<P: Platform> OrderWait<P> {
+    /// Whether the buffer waited for finished. Waits for nothing.
+    pub(super) fn done(&self) -> bool {
+        self.marks.done.load(Ordering::Acquire) >= self.value
+            || self.event.signaled_value() >= self.value
+    }
+
     /// Waits on the CPU, at most `milliseconds`, for the buffer waited for to finish; whether it
     /// did.
-    fn wait(&self, milliseconds: u64) -> bool {
+    pub(super) fn wait(&self, milliseconds: u64) -> bool {
         if self.marks.done.load(Ordering::Acquire) >= self.value {
             return true;
         }

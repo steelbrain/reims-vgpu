@@ -196,6 +196,10 @@ impl Unfinished for Unlent {
 }
 
 impl HostPicture<P> for Picture {
+    fn is_decoded(&mut self) -> bool {
+        !matches!(self, Picture::Fail)
+    }
+
     fn land(self: Box<Self>, to: &mut Landing<'_, P>) -> Result<(), BackendError> {
         let fill = |to: &mut Landing<'_, P>, fill: u8, log: &Log| {
             let planes = to.host()?;
@@ -342,6 +346,7 @@ struct Decoder {
     answers: VecDeque<Result<Option<Picture>, BackendError>>,
     decoded: u8,
     most_unlanded: usize,
+    into_outputs: bool,
 }
 
 /// A picture that lands nowhere, which logs its wait.
@@ -384,6 +389,10 @@ impl HostDecoder<P> for Decoder {
         Ok(picture.map(|p| Box::new(p) as Box<dyn HostPicture<P>>))
     }
 
+    fn decodes_into_outputs(&self) -> bool {
+        self.into_outputs
+    }
+
     fn most_unlanded(&self) -> usize {
         self.most_unlanded
     }
@@ -410,7 +419,13 @@ fn session_sparing(
         answers: answers.into(),
         decoded: 0,
         most_unlanded,
+        into_outputs: false,
     };
+    session_on(p, decoder)
+}
+
+/// A session over `decoder`.
+fn session_on(p: &FakePlatform, decoder: Decoder) -> HostVideoSession<P> {
     HostVideoSession::new(
         &p.device(),
         StdRuntime::shared(),
@@ -458,6 +473,7 @@ fn decode<'a>(
         luma,
         chroma,
         output_rows: 0,
+        uses: None,
     }
 }
 
@@ -507,7 +523,14 @@ fn land_in(
 ) -> Result<Way, BackendError> {
     let clock = StdRuntime::shared();
     let landed = Arc::new(Landed::default());
-    let (way, _, _) = land(Box::new(picture), output, stage, &*clock, (&landed, &|| {}))?;
+    let (way, _, _) = land(
+        Box::new(picture),
+        output,
+        None,
+        stage,
+        &*clock,
+        (&landed, &|| {}),
+    )?;
     Ok(way)
 }
 
@@ -1699,9 +1722,22 @@ fn decode_into(
     cache: &FakeBuffer,
     life: &MemoryLife,
 ) -> Arc<Landed> {
+    decode_after(s, bitstream, cache, life, None)
+}
+
+/// [`decode_into`], of an output the guest's GPU work `uses` still.
+fn decode_after(
+    s: &HostVideoSession<P>,
+    bitstream: &FakeBuffer,
+    cache: &FakeBuffer,
+    life: &MemoryLife,
+    uses: Option<OutputUses<P>>,
+) -> Arc<Landed> {
     let (mut luma, chroma) = planes(cache, cache, 128);
     luma.cache = Some(life.identity());
-    let landed = (s.decode(&decode(bitstream, (luma, chroma))).unwrap()).landed;
+    let mut decode = decode(bitstream, (luma, chroma));
+    decode.uses = uses.map(Arc::new);
+    let landed = (s.decode(&decode).unwrap()).landed;
     let landed = landed.unwrap();
     landed.arm_answering();
     landed
@@ -1778,6 +1814,114 @@ fn a_picture_into_an_output_still_written_waits_for_the_one_before_it_there() {
     assert!(event_of(&s).signaled_value() >= 1, "after the first landed");
     go[1].send(()).unwrap();
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
+}
+
+/// A picture into an output the guest's GPU work still uses holds no decode: it is told of as its
+/// decode is done, and so are the pictures after it, each in its turn, while nothing is written
+/// over what the work reads. Once the work ends it lands, before the next picture into the same
+/// output, and all are signalled in decode order.
+#[test]
+fn a_picture_into_an_output_in_use_is_told_at_its_decode_and_lands_after_the_use() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    assert!(s.lands_after_uses(), "its decodes are handed their uses");
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let [busy, free] = [0; 2].map(|_| (buffer(&p, 16384, PRIVATE), MemoryLife::new()));
+    let read = p.device().new_shared_event().unwrap();
+    let (uses, _) = OutputUses::of_ends(vec![(read.clone_ref(), 3)]);
+    let landings = || {
+        let log = log.lock();
+        log.iter()
+            .filter(|s| matches!(s, Seen::Landed { .. }))
+            .count()
+    };
+
+    let first = decode_after(&s, &bitstream, &busy.0, &busy.1, Some(uses));
+    assert!(posted_soon(&first), "told of at its decode");
+    let second = decode_into(&s, &bitstream, &free.0, &free.1);
+    let again = decode_into(&s, &bitstream, &busy.0, &busy.1);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!again.posted(), "its landing began over the first's");
+    assert_eq!(event_of(&s).signaled_value(), 0, "none is signalled yet");
+    read.set_signaled_value(2);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(event_of(&s).signaled_value(), 0, "the use goes on");
+
+    read.set_signaled_value(3);
+    assert!(event_of(&s).wait_until_signaled_value(3, 10_000));
+    assert_eq!(landings(), 3);
+    assert!([first, second, again].iter().all(|landed| !landed.failed()));
+    assert_eq!(s.counts.lock().after_uses, 1);
+}
+
+/// A session whose decoder writes its pictures straight into their outputs is handed a decode once
+/// its output's uses ended: a copy in the picture's place would wait for its turn on the busy GPU,
+/// and so would those of the pictures after it (the module docs).
+#[test]
+fn a_session_that_decodes_into_outputs_has_the_decode_wait_for_the_uses() {
+    let p = FakePlatform::new();
+    let decoder = Decoder {
+        log: Log::default(),
+        answers: VecDeque::new(),
+        decoded: 0,
+        most_unlanded: 8,
+        into_outputs: true,
+    };
+    assert!(!session_on(&p, decoder).lands_after_uses());
+}
+
+/// The pictures that wait for their outputs' uses are no more than the decoder spares: the decode
+/// past them waits for the first to land.
+#[test]
+fn a_session_holds_no_more_pictures_behind_uses_than_the_decoder_spares() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let s = session_sparing(&p, vec![], &Log::default(), 3);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let outputs = [0; 4].map(|_| (buffer(&p, 16384, PRIVATE), MemoryLife::new()));
+    let read = p.device().new_shared_event().unwrap();
+    let uses = || Some(OutputUses::of_ends(vec![(read.clone_ref(), 1)]).0);
+    for (cache, life) in &outputs[..3] {
+        decode_after(&s, &bitstream, cache, life, uses());
+    }
+    let taken = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            decode_after(&s, &bitstream, &outputs[3].0, &outputs[3].1, uses());
+            taken.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let held = !taken.load(Ordering::SeqCst);
+        read.set_signaled_value(1);
+        assert!(held, "a fourth picture held");
+    });
+    assert!(event_of(&s).wait_until_signaled_value(4, 10_000));
+}
+
+/// A reset of the device ends a landing's wait for its output's uses: the picture fails to land,
+/// and the session goes on.
+#[test]
+fn a_reset_ends_a_landing_s_wait_for_its_output() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let s = session(&p, vec![], &Log::default());
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let (cache, life) = (buffer(&p, 16384, PRIVATE), MemoryLife::new());
+    let read = p.device().new_shared_event().unwrap();
+    let (uses, reset) = OutputUses::of_ends(vec![(read, 1)]);
+    let first = decode_after(&s, &bitstream, &cache, &life, Some(uses));
+    assert!(posted_soon(&first));
+    reset();
+    let ended = (0..10_000).any(|_| {
+        // The slice of the wait it is in goes by.
+        p.world().clock.advance(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(1));
+        event_of(&s).signaled_value() == 1
+    });
+    assert!(ended && first.failed());
+    assert_eq!(s.counts.lock().failed, 1);
 }
 
 /// A picture whose copy fails after the next picture's command buffer completed at its decode too

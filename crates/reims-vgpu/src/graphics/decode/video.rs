@@ -91,6 +91,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::FromBytes;
 
 use super::super::video_host::ENCODE_FILLS_FROM_PAGES_CODE;
+use super::output_uses::OutputUses;
 use super::surface_order::{DecodeLanding, Landing};
 use super::worker::Worker;
 use super::{Entry, GraphicsDecoder, ObjHandle, bad_reference, op_fault};
@@ -499,6 +500,13 @@ pub trait GraphicsVideoSession<P: Platform>: Send + Sync {
     /// command buffer, and starts nothing.
     fn decode(&self, decode: &VideoDecode<'_, P>) -> RaiseResult<Decoded>;
 
+    /// Whether it decodes while the guest's GPU work still uses the output, and has only the
+    /// picture's landing wait ([`VideoDecode::uses`]): false, the default, where the decode's op
+    /// waits for that work before the session is handed it.
+    fn lands_after_uses(&self) -> bool {
+        false
+    }
+
     /// Takes the settings an encode op carries, for that op's frame and every later one: called
     /// before anything of the op that can be refused for a passing reason is looked at, as the
     /// guest sends its settings when they change and never again, whatever becomes of the frame
@@ -687,6 +695,16 @@ pub(crate) struct PlanePlace {
     pub(crate) whole: Option<u32>,
 }
 
+/// What a video op does with the planes it names ([`GraphicsDecoder::video_planes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VideoAccess {
+    /// An encode reads them.
+    Encode,
+    /// A decode's picture lands in them: once the guest's GPU work on them ended, which the op
+    /// waits for, or, where `after_uses`, the landing ([`GraphicsDecoder::output_uses`]).
+    Decode { after_uses: bool },
+}
+
 /// Whether `luma` and `chroma` show the two planes of one buffer's surface whole.
 fn both_planes(luma: &PlanePlace, chroma: &PlanePlace) -> bool {
     luma.whole == Some(0) && chroma.whole == Some(1) && luma.buffer_obj_id == chroma.buffer_obj_id
@@ -854,6 +872,10 @@ pub struct VideoDecode<'a, P: Platform> {
     /// apart, and half as many chroma rows from the chroma plane's (the op's `output_rows`): 0
     /// where the planes are the picture's crop alone.
     pub output_rows: u32,
+    /// The guest's GPU work that still uses the output, which the picture may not come over before
+    /// it ends; `None` where there is none, or the op waited for it
+    /// ([`GraphicsVideoSession::lands_after_uses`]).
+    pub(crate) uses: Option<Arc<OutputUses<P>>>,
 }
 
 /// One frame to encode, of the session's codec: H.264's ([`RGFX_OP_VIDEO_ENCODE_H264`]) or
@@ -1147,13 +1169,23 @@ fn decode_picture<P: Platform>(
             m.bitstream_size, m.bitstream_offset
         )));
     }
-    let (luma, chroma) =
-        objs.video_planes(tag, m.luma_texture_obj_id, m.chroma_texture_obj_id, true)?;
+    let ids = (m.luma_texture_obj_id, m.chroma_texture_obj_id);
+    let after_uses = session.lands_after_uses();
+    let access = VideoAccess::Decode { after_uses };
+    let (luma, chroma) = objs.video_planes(tag, ids.0, ids.1, access)?;
     let planes = [
         (m.luma_texture_obj_id, &luma),
         (m.chroma_texture_obj_id, &chroma),
     ];
     objs.coded_rows(planes, m.output_rows);
+    // After the buffers of other queues its command buffer runs after: the reads of the
+    // output it would land over among them.
+    let uses = if after_uses {
+        objs.output_uses(ids.0, ids.1)
+    } else {
+        objs.wait_for_order_on_cpu();
+        None
+    };
     let decode = VideoDecode {
         bitstream,
         offset: m.bitstream_offset,
@@ -1161,10 +1193,8 @@ fn decode_picture<P: Platform>(
         luma,
         chroma,
         output_rows: m.output_rows,
+        uses,
     };
-    // After the buffers of other queues its command buffer runs after: the reads of the
-    // output it would land over among them.
-    objs.wait_for_order_on_cpu();
     let decoded = session.decode(&decode)?;
     // The guest plays a video: the window keeps the host's screen on while it shows it.
     reims_vgpu_window::awake::decoded();
@@ -1241,7 +1271,7 @@ fn encode_op<P: Platform>(
         tag,
         m.source_luma_texture_obj_id,
         m.source_chroma_texture_obj_id,
-        false,
+        VideoAccess::Encode,
     )?;
     // After the buffers of other queues its command buffer runs after: the writes of the
     // source among them.
@@ -1411,8 +1441,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         tag: u16,
         luma_id: u64,
         chroma_id: u64,
-        decode: bool,
+        access: VideoAccess,
     ) -> RaiseResult<(VideoPlane<'_, P>, VideoPlane<'_, P>)> {
+        let decode = matches!(access, VideoAccess::Decode { .. });
         // Each plane's buffer is noted, and its memory made where the picture lands there, in
         // the order a lookup of each plane that made it would take: luma's, then chroma's. A
         // cache's memory made so is zeroed for the host's video, which writes it itself, before
@@ -1466,7 +1497,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             made(chroma_plane)?;
         }
         for block in luma_cache.into_iter().chain(chroma_cache) {
-            self.wait_for_cache(tag, block, decode)?;
+            self.wait_for_cache(tag, block, access)?;
         }
         let [luma_surface, chroma_surface] = match luma_cache.filter(|_| whole) {
             Some(block) => (self.surface_caches.surface_targets(block))
@@ -1496,7 +1527,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             made(luma_plane)?;
             made(chroma_plane)?;
             for block in luma_cache.into_iter().chain(chroma_cache) {
-                self.wait_for_cache(tag, block, decode)?;
+                self.wait_for_cache(tag, block, access)?;
             }
         }
         if decode
@@ -1543,23 +1574,25 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// the block at `block`, for the host's own work on it: the cache's last fill asked before the
     /// begin of the command buffer walked ended (a fill asked since follows the buffer, made at its
     /// finish, after this wait: [`super::surface_cache::Caches::wait_filled`]), then a copy of its
-    /// last picture into its pages still in flight, where `decode` a lock's or a release's among
+    /// last picture into its pages still in flight, for a decode, a lock's or a release's among
     /// them ([`super::surface_cache::Caches::wait_copied_out`]); and then for the command buffers
     /// committed before it that used the cache with no video op, of every queue, its own buffer's
-    /// queue among them ([`super::surface_cache::Caches::wait_users_ended`]): where `decode`, a
-    /// decode that writes the cache, every such buffer, its readers among them; else an encode that
-    /// reads it, the writers alone. The session's work runs off the queues, so neither the queue's
-    /// order of its buffers' GPU work nor the command buffer's GPU waits hold it, as they would on
-    /// a Mac's GPU. It waits as long as that takes, as a Mac's video work waits for the GPU's
-    /// earlier work on its surface, however slow: each ends
+    /// queue among them ([`super::surface_cache::Caches::wait_users_ended`]): for a decode, which
+    /// writes the cache, every such buffer, its readers among them, unless its landing waits for
+    /// them (`after_uses`); for an encode, which reads it, the writers alone. The session's work
+    /// runs off the queues, so neither the queue's order of its buffers' GPU work nor the command
+    /// buffer's GPU waits hold it, as they would on a Mac's GPU. It waits as long as that takes, as
+    /// a Mac's video work waits for the GPU's earlier work on its surface, however slow: each ends
     /// as the platform sees its command buffer complete, which it does on every path, failed
     /// where the GPU faulted or its device was lost. A reset of the device ends the wait, as it
     /// ends every wait of the decoder's ([`super::commit_order::Cancel`]), and the op faults. One
     /// that stands is said in the log ([`OpenWait`]), with what it waits on
     /// ([`super::surface_cache::Caches::waits_named`]).
-    fn wait_for_cache(&self, tag: u16, block: u64, decode: bool) -> RaiseResult<()> {
+    fn wait_for_cache(&self, tag: u16, block: u64, access: VideoAccess) -> RaiseResult<()> {
         use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
 
+        let decode = matches!(access, VideoAccess::Decode { .. });
+        let waits_for_users = access != VideoAccess::Decode { after_uses: true };
         let cancel = &self.shared.commit_cancel;
         let begun = cancel.now();
         let clock = self.platform.clock();
@@ -1586,7 +1619,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             .surface_caches
             .wait_filled(block, below, &mut over, &now)
             && (!decode || self.surface_caches.wait_copied_out(block, &mut over))
-            && (self.surface_caches).wait_users_ended(block, !decode, own, below, &mut over, &now);
+            && (!waits_for_users
+                || (self.surface_caches)
+                    .wait_users_ended(block, !decode, own, below, &mut over, &now));
         if done {
             Ok(())
         } else {
@@ -1595,6 +1630,22 @@ impl<P: Platform> GraphicsDecoder<P> {
                  device cache"
             )))
         }
+    }
+
+    /// The guest's GPU work that still uses the output of the decode being walked, whose textures
+    /// are `luma_id` and `chroma_id`, for a session whose landing waits for it: the command
+    /// buffers committed before the decode's that use the output's device caches, readers among
+    /// them ([`super::surface_cache::Caches::uses_unended`]), and the buffers of other queues its
+    /// own runs after, which it takes ([`Self::wait_for_order_on_cpu`]); `None` where all ended.
+    /// Waits for nothing.
+    fn output_uses(&self, luma_id: u64, chroma_id: u64) -> Option<Arc<OutputUses<P>>> {
+        let below = self.walk_counted.get();
+        let ends = (self.decode_blocks(luma_id, chroma_id).into_iter())
+            .flat_map(|block| self.surface_caches.uses_unended(block, below))
+            .collect();
+        let order = std::mem::take(&mut *self.order_waits.borrow_mut());
+        let uses = OutputUses::new(ends, order, &self.shared.commit_cancel);
+        (!uses.ended()).then(|| Arc::new(uses))
     }
 
     /// The memory the buffer `obj_id`, `buffer`, lies in, as the host's video devices take it

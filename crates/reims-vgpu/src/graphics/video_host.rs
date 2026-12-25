@@ -81,6 +81,20 @@
 //!   picture's own copy is waited for once those before it have landed, and its deadline counts
 //!   from then: many copies behind a busy GPU are no stall of the last one's.
 //!
+//!   **An output the guest's GPU work still uses holds no decode whose picture lands by a copy.**
+//!   The guest's app gives an output it was handed back to its decoder while the GPU still reads
+//!   the picture in it, and the next picture there may not come over that one
+//!   ([`super::decode::output_uses`]). The decode goes on: its picture, in a surface of the
+//!   decoder's own, is told of as the hardware finishes it, in decode order as every other, and
+//!   its landing waits for the uses to end before it writes anything of the output. A session
+//!   whose decoder writes its pictures straight into their outputs
+//!   ([`HostDecoder::decodes_into_outputs`]) waits for the uses before the decode instead: a copy
+//!   in the picture's place waits for its own turn on the busy GPU, and so do those of the
+//!   pictures after it. On an RX 550 beside pieces of 100 ms of another program's work, 39 of a
+//!   stream's first 62 pictures were copied so and took 0.32 s each to land, and its player gave
+//!   up, where the waits before the decodes were 2, of 0.12 s at most, in 1260 pictures
+//!   (**measured**, Mesa 26.2.6, 2026-12-25, jobs 126965 and 126173).
+//!
 //!   A picture holds the hardware's surface until it has landed, so the session holds no more
 //!   pictures unlanded than the decoder spares ([`HostDecoder::most_unlanded`]), nor than
 //!   [`UNLANDED_BYTES`] of them past two: a decode past them waits, once its picture is decoded,
@@ -169,6 +183,7 @@ use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 
 use super::decode::SurfaceTarget;
+use super::decode::output_uses::OutputUses;
 use super::decode::{
     Decoded, GraphicsVideoSession, Landed, PlanePages, VideoDecode, VideoPlane, op_fault,
 };
@@ -336,6 +351,13 @@ pub(crate) trait HostDecoder<P: Platform>: Send + 'static {
         Err("the decoder lands every picture".into())
     }
 
+    /// Whether its hardware writes its pictures straight into their outputs, so that a decode into
+    /// an output the guest's GPU work still uses waits for that work (the module docs): false, the
+    /// default, where each lands by a copy, which waits alone.
+    fn decodes_into_outputs(&self) -> bool {
+        false
+    }
+
     /// The most pictures it lets its session hold unlanded, queued for the landing thread or
     /// landing, beside its references and the picture being decoded: a picture holds the
     /// hardware's surface until it has landed, and the decoder has this many to spare. A decode
@@ -359,6 +381,14 @@ pub(crate) trait PassedPicture: Send {
 
 /// A decoded picture, which the session's landing thread lands in its decode's output.
 pub(crate) trait HostPicture<P: Platform>: Send {
+    /// Waits until its decode is done, whatever is still to land of it, ahead of a landing that
+    /// waits for its output's other uses: whether it is, and the guest may be told of it
+    /// ([`Landing::decode_done`]). False, the default, where the backend cannot say, or where the
+    /// decode failed, which its landing then answers.
+    fn is_decoded(&mut self) -> bool {
+        false
+    }
+
     /// Writes the picture into `to`'s planes, cropped to them (each plane's `width` by `height`
     /// from its first byte), once its decode is done, and returns once it is there: the session
     /// signals its value right after (or copies its staged planes first). It writes each plane
@@ -1543,6 +1573,8 @@ struct Job<P: Platform> {
     value: u64,
     picture: Option<Box<dyn HostPicture<P>>>,
     output: DecodeOutput<P>,
+    /// The guest's GPU work the picture lands after ([`VideoDecode::uses`]).
+    uses: Option<Arc<OutputUses<P>>>,
     _bitstream: P::Buffer,
     /// Whether its picture landed, for the command buffer that waits for `value` ([`Landed`]).
     landed: Arc<Landed>,
@@ -1629,6 +1661,10 @@ struct Counts {
     unmade: u64,
     /// Pictures the hardware answered failed that landed as it left them.
     landed_failed: u64,
+    /// Pictures that waited for the guest's GPU work on their output before they landed
+    /// ([`VideoDecode::uses`]), and the longest such wait.
+    after_uses: u64,
+    after_uses_most: Duration,
     /// Pictures the CPU copied ([`Landing::copy_rows`], [`Landing::host_for_cpu`]) that landed.
     cpu_copies: u64,
     /// The time their copies took, all told.
@@ -1687,6 +1723,9 @@ pub(crate) struct HostVideoSession<P: Platform> {
     /// The backend's name, which the log lines say.
     name: &'static str,
     state: Mutex<State<P>>,
+    /// Whether its pictures land by copies, which wait for their outputs' uses alone (the module
+    /// docs).
+    lands_after_uses: bool,
     event: P::SharedEvent,
     counts: Arc<Mutex<Counts>>,
     lander: Arc<Lander<P>>,
@@ -1821,6 +1860,7 @@ impl<P: Platform> HostVideoSession<P> {
         Some(Self {
             codec,
             name,
+            lands_after_uses: !decoder.decodes_into_outputs(),
             state: Mutex::new(State {
                 decoder,
                 jobs: Some(jobs),
@@ -1861,6 +1901,10 @@ impl<P: Platform> HostVideoSession<P> {
 }
 
 impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
+    fn lands_after_uses(&self) -> bool {
+        self.lands_after_uses
+    }
+
     fn event(&self) -> EventRef<'_, P> {
         EventRef::Shared(&self.event)
     }
@@ -1984,6 +2028,7 @@ impl<P: Platform> HostVideoSession<P> {
             value,
             picture,
             output,
+            uses: decode.uses.clone(),
             _bitstream: decode.bitstream.clone_ref(),
             landed: Arc::clone(&landed),
             taken: self.clock.now(),
@@ -2043,6 +2088,15 @@ impl<P: Platform> Drop for HostVideoSession<P> {
         } else {
             String::new()
         };
+        let after_uses_said = if counts.after_uses > 0 {
+            format!(
+                "; {} waited to land for GPU work on their output, {:.3} ms at most",
+                counts.after_uses,
+                counts.after_uses_most.as_secs_f64() * 1e3
+            )
+        } else {
+            String::new()
+        };
         let cpu_said = if counts.cpu_copies > 0 {
             let ms = |d: Duration| d.as_secs_f64() * 1e3;
             let mean = counts.cpu_total / u32::try_from(counts.cpu_copies).unwrap_or(u32::MAX);
@@ -2059,7 +2113,7 @@ impl<P: Platform> Drop for HostVideoSession<P> {
             "hardware video: {name}: a session ended after {last} decodes: landed {}; {} skipped \
              ({} of them pictures of the stream that do not decode), {} failed ({} of them a copy \
              into the caches not made), {} refused at their take, {} landed as the hardware \
-             failed them{outputs_said}{cpu_said}{to_land_said}",
+             failed them{outputs_said}{cpu_said}{to_land_said}{after_uses_said}",
             if landed.is_empty() {
                 "none".to_owned()
             } else {
@@ -2263,6 +2317,7 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             value,
             picture,
             output,
+            uses,
             _bitstream,
             landed,
             taken,
@@ -2284,8 +2339,16 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
         };
         // What the landing keeps of the hardware's work that ran past its deadline, from here.
         let since = KeptMark::here();
-        let answer =
-            picture.map(|picture| land(picture, &output, &mut stage, clock, (&landed, &next)));
+        let mut waited = None;
+        let answer = picture.map(|picture| {
+            let uses = uses.as_deref().map(|uses| (uses, &mut waited));
+            land(picture, &output, uses, &mut stage, clock, (&landed, &next))
+        });
+        if let Some(waited) = waited {
+            let mut counts = lander.counts.lock();
+            counts.after_uses += 1;
+            counts.after_uses_most = counts.after_uses_most.max(waited);
+        }
         // The pictures before it have landed: a failure of theirs after this one began, which
         // their command buffers did not tell, is this one's to tell where its own has not
         // completed at its decode, and the next one's otherwise.
@@ -2400,11 +2463,14 @@ fn clear_unlanded<P: Platform>(output: &DecodeOutput<P>, stage: &mut Stage<P>, n
 /// how, what the hardware answered where it failed the decode and the picture landed all the
 /// same ([`Landing::hardware_failed`]), and how long the CPU's copy took where the CPU copied it
 /// (from its start to the end of [`Landing::copy_rows`], or to the picture's landing's return).
+/// Where the guest's GPU work still `uses` the output, the decode is told done first, and the
+/// landing begins once those uses ended, how long that took said.
 /// `landed` is told where the decode is done before the landing ends ([`Landing::decode_done`]),
 /// and then `next` called.
 fn land<P: Platform>(
-    picture: Box<dyn HostPicture<P>>,
+    mut picture: Box<dyn HostPicture<P>>,
     output: &DecodeOutput<P>,
+    uses: Option<(&OutputUses<P>, &mut Option<Duration>)>,
     stage: &mut Stage<P>,
     clock: &dyn Runtime,
     (landed, next): (&Arc<Landed>, &dyn Fn()),
@@ -2425,6 +2491,17 @@ fn land<P: Platform>(
         cpu_took: None,
         landed,
     };
+    if let Some((uses, waited)) = uses {
+        if picture.is_decoded() {
+            landing.decode_done();
+        }
+        let from = clock.now();
+        let ended = uses.wait();
+        *waited = Some(clock.elapsed_since(from));
+        if !ended {
+            return Err("a reset of the device ended its wait for its output".into());
+        }
+    }
     picture.land(&mut landing)?;
     let cpu = match (landing.cpu_took, landing.cpu_from) {
         (Some(took), _) => Some(took),

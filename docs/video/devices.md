@@ -443,24 +443,31 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   unit past its buffer, and where it names no texture over a plane.
 - **The work starts at once**, after the session's earlier work, on the host's thread that
   takes the command buffer. It does not wait for the buffer's earlier encoders, since the
-  guest's video driver encodes none before it. It does wait, on the CPU, for the buffers of
-  other queues the command buffer runs after (its `SURFACE_ORDER`), so a decode whose output
-  another process still reads lands once that read is done. And it waits, on the CPU, for the
-  host's own work on an output's device cache, its last fill and a copy of its last picture into
-  the pages still in flight, and then for the command buffers committed before it that used the
-  cache with no video op, of every queue, its own buffer's queue among them: the session's work
-  runs off the queues, so the queue's order of its buffers' GPU work does not hold it, as it
-  would on a Mac's GPU. Each queue's latest such buffer is the cache's mark for that queue, the
-  value of the queue's end event at its end; a decode waits for every mark, an encode, which
-  only reads its source, for the writers' alone. An output that lies in the pages and no device
-  cache keeps no marks, and its decode waits for none ([known-issues.md](../known-issues.md), "A
-  decoded video picture can mix with the next one in a rare case"). The caches' summary
-  line counts these waits, the longest, and the other queues' uses they found in flight. Each
-  wait lasts as long as that takes, as a Mac's video work waits for the GPU's
-  earlier work on its surface: a GPU slowed by other work slows the picture and fails nothing.
-  Each ends as the platform sees its command buffer complete, failed where the device was lost;
-  only a reset of the device ends the wait sooner, faulting the op. A wait past 2 s is named in
-  the log.
+  guest's video driver encodes none before it. It does wait, on the CPU, for the host's own
+  work on an output's device cache, its last fill and a copy of its last picture into the pages
+  still in flight.
+- **The picture lands after the guest's GPU work on its output** (`decode/output_uses.rs`): the
+  buffers of other queues the command buffer runs after (its `SURFACE_ORDER`), another
+  process's read among them, and the command buffers committed before it that used the output's
+  device cache with no video op, of every queue, its own buffer's queue among them: the
+  session's work runs off the queues, so the queue's order of its buffers' GPU work does not
+  hold it, as it would on a Mac's GPU. Where the hardware decodes into surfaces of its own (iHD,
+  NVDEC, and a codec or format radeonsi's check of decodes into targets refused), the decode
+  does not wait for them: on VA-API the guest is told of the picture as the hardware finishes it,
+  and its copy into the output waits. Where it decodes straight into the output, the decode waits
+  on the CPU before it starts, as a copy in its place would wait for its own turn on the busy GPU.
+  An encode waits so too. Each queue's latest such buffer is the cache's mark for that queue, the
+  value of the queue's end event at its end; a decode's picture waits for every mark, an encode,
+  which only reads its source, for the writers' alone. An output that lies in the pages and no
+  device cache keeps no marks, and its picture waits for none
+  ([known-issues.md](../known-issues.md), "A decoded video picture can mix with the next one in a
+  rare case"). A session's end line counts the pictures whose landings waited, with the longest
+  wait, and the caches' summary line the waits on the CPU, the longest, and the other queues'
+  uses they found in flight. Each wait lasts as long as that takes, as a Mac's video work waits
+  for the GPU's earlier work on its surface: a GPU slowed by other work slows the picture and
+  fails nothing. Each ends as the platform sees its command buffer complete, failed where the
+  device was lost; only a reset of the device ends the wait sooner, failing the picture's landing
+  or faulting the op. A wait past 2 s is named in the log.
 - **The access unit is read in place**, in the guest's buffer, where it starts and ends at the
   entry's `bitstream_alignment`; elsewhere the arm copies it. The parameter sets the op carries
   are handed to the decoder before its planes are looked at: the guest's driver sends each set

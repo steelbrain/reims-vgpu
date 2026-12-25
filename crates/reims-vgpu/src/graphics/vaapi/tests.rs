@@ -884,6 +884,7 @@ fn every_picture_is_decoded_into_its_cache_and_outlives_what_the_guest_writes_th
         let codec = RGFX_VIDEO_CODEC_H264;
         let session = HostVideoSession::new(&device, runtime, codec, NAME, Box::new(decoder));
         let session = session.expect("a session");
+        assert!(!session.lands_after_uses(), "a decode waits for its cache");
         let queue = device.new_command_queue().expect("a queue");
         let blit_and_wait = |cmd: BlitCmd<'_, RtPlatform>, what: &str| {
             let cb = queue.command_buffer().expect("a command buffer");
@@ -944,6 +945,7 @@ fn every_picture_is_decoded_into_its_cache_and_outlives_what_the_guest_writes_th
                 luma: plane(0, 640, 360),
                 chroma: plane(CHROMA, 320, 180),
                 output_rows: ROWS as u32,
+                uses: None,
             });
             let done = done.expect("a decode");
             let EventRef::Shared(event) = session.event() else {
@@ -1070,6 +1072,7 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
                 luma: plane(0, 640, 360),
                 chroma: plane(CHROMA, 320, 180),
                 output_rows: 0,
+                uses: None,
             });
             let done = done.expect("a decode");
             let EventRef::Shared(event) = session.event() else {
