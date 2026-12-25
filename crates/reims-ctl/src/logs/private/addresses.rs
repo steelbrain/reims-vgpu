@@ -40,7 +40,7 @@ impl Seen {
             let rest = &input[at..];
             let found = hardware(rest)
                 .map(|(len, address)| (len, self.hardware(address)))
-                .or_else(|| ip(rest, line(input, at)).map(|(len, ip)| (len, self.ip(ip))));
+                .or_else(|| ip(input, at).map(|(len, ip)| (len, self.ip(ip))));
             match found {
                 Some((len, stand_in)) => {
                     out.extend_from_slice(&input[kept..at]);
@@ -67,15 +67,16 @@ impl Seen {
     }
 }
 
-/// The line of `input` that `at` is in.
-fn line(input: &[u8], at: usize) -> &[u8] {
+/// The line of `input` that `at` is in, before `at` and from it.
+fn line(input: &[u8], at: usize) -> (&[u8], &[u8]) {
     /// The most of it looked at on either side.
     const NEAR: usize = 200;
     let from = at.saturating_sub(NEAR);
     let to = input.len().min(at + NEAR);
     let before = input[from..at].iter().rposition(|&b| b == b'\n');
     let after = input[at..to].iter().position(|&b| b == b'\n');
-    &input[before.map_or(from, |n| from + n + 1)..after.map_or(to, |n| at + n)]
+    let before = &input[before.map_or(from, |n| from + n + 1)..at];
+    (before, &input[at..after.map_or(to, |n| at + n)])
 }
 
 /// The hardware address `text` starts with, its length there and its bytes: six groups or more, as
@@ -119,12 +120,25 @@ fn hardware(text: &[u8]) -> Option<(usize, Vec<u8>)> {
     (bytes.len() >= 6 && !short && !nobodys).then_some((at, bytes))
 }
 
-/// The IP address `text` starts with, in `line`: its length there and its text. None for one that
+/// Whether the four numbers between `before` and `after` in a line are a Linux kernel's release, as
+/// WSL's, `6.18.58.1-microsoft-standard-WSL2`: a suffix follows them, and it is Microsoft's or the
+/// word `Linux` stands right before them, as in what `uname` says.
+fn kernels(before: &[u8], after: &[u8]) -> bool {
+    let word = before.len().checked_sub(b"linux ".len());
+    let linux = word.is_some_and(|at| {
+        let whole = at == 0 || before[at - 1].is_ascii_whitespace();
+        whole && before[at..].eq_ignore_ascii_case(b"linux ")
+    });
+    let microsofts = after.to_ascii_lowercase().starts_with(b"-microsoft");
+    after.starts_with(b"-") && (linux || microsofts)
+}
+
+/// The IP address that starts at `at` in `input`: its length there and its text. None for one that
 /// tells nothing: this computer's own (127.0.0.1), none (0.0.0.0) and those of QEMU's own network,
 /// 10.0.2.0/24 and fec0::/64. A public one of four numbers in a line that names a version or a
-/// driver is a version, and so is one with a `-` after it in a line that names Linux: a kernel's
-/// release, as WSL's `6.18.58.1-microsoft-standard-WSL2`.
-fn ip(text: &[u8], line: &[u8]) -> Option<(usize, String)> {
+/// driver is a version, and so is a kernel's release ([`kernels`]).
+fn ip(input: &[u8], at: usize) -> Option<(usize, String)> {
+    let text = &input[at..];
     let run = |is: fn(&u8) -> bool| {
         let len = text.iter().take_while(|b| is(b)).count();
         let ends = |b: &u8| !b.is_ascii_alphanumeric();
@@ -139,9 +153,10 @@ fn ip(text: &[u8], line: &[u8]) -> Option<(usize, String)> {
             || ip.is_broadcast()
             || ip.octets()[..3] == [10, 0, 2];
         let near = ip.is_private() || ip.is_link_local();
-        let line = line.to_ascii_lowercase();
-        let names = |word: &[u8]| line.windows(word.len()).any(|w| w == word);
-        let kernel = text.get(said.len()) == Some(&b'-') && names(b"linux");
+        let (before, from) = line(input, at);
+        let whole = [before, from].concat().to_ascii_lowercase();
+        let names = |word: &[u8]| whole.windows(word.len()).any(|w| w == word);
+        let kernel = kernels(before, &from[said.len()..]);
         let version = kernel || names(b"version") || names(b"driver") || names(b"vulkan");
         (!nobodys && (near || !version)).then(|| (said.len(), ip.to_string()))
     });
@@ -200,6 +215,12 @@ mod tests {
                 "linux: 203.0.113.9 and 192.168.7.1-lan",
                 "linux: <IP 4> and <IP 1>-lan",
             ),
+            // Of a line about Linux, with a suffix as a release has.
+            (
+                "Linux guest at 203.0.113.9-lan, archlinux 203.0.113.9-1",
+                "Linux guest at <IP 4>-lan, archlinux <IP 4>-1",
+            ),
+            ("ssh linux:203.0.113.9-22", "ssh linux:<IP 4>-22"),
             // No digit, as a C++ name, but more parts.
             (
                 "from fdab:cdef::feed:beef, dead::beef:cafe",
@@ -213,6 +234,8 @@ mod tests {
             "127.0.0.1:5900 0.0.0.0 10.0.2.15 fec0::2 ::1 00:00:00:00:00:00 ff:ff:ff:ff:ff:ff",
             "driver version 31.0.15.4 macOS 26.7.2 vulkan 1.4.32.0",
             "Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC x86_64",
+            "uname: Linux 6.18.58.1-custom+ x86_64",
+            "kernel 5.15.90.1-Microsoft-standard-WSL2",
             "std::add::dead IONScanManager::startScan() cafe::Beef",
             "4a2b8c1d-0e3f-4a5b-8c6d-7e8f9a0b1c2d 1-2-3-4-5-6",
             "x02:00:0a:00:0b:0c",
