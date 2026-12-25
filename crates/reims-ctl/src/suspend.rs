@@ -852,7 +852,7 @@ fn refuse_command(name: &str, args: &[String]) -> Result<()> {
         ),
         Some(Keeps::Radio) => bail!(
             "{name} runs with this host's Wi-Fi or Bluetooth, whose connections can't be saved, so \
-             it can't be suspended: shut it down instead (reims-ctl stop {name}), or turn wireless \
+             it can't be suspended: stop it instead (reims-ctl stop {name}), or turn wireless \
              off (reims-ctl set {name} --wireless false), start it again and suspend it then"
         ),
     }

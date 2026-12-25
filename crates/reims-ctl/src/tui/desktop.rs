@@ -1813,7 +1813,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "run reims-ctl stop {}, then start it again",
-        "shut it down, then start it again",
+        "stop it, then start it again",
     ),
     (
         "press U in reims-ctl or run reims-ctl update-opencore {}.",

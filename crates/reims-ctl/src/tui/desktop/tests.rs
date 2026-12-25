@@ -9,8 +9,8 @@ use crate::testenv::Env;
 fn a_window_names_no_key_of_the_terminal() {
     for (keyed, said) in [
         (
-            "Stop (x) asks the guest to shut down first.",
-            "Stop asks the guest to shut down first.",
+            "Stop VM (x) asks the guest to shut down first.",
+            "Stop VM asks the guest to shut down first.",
         ),
         (
             "take a snapshot first (t). The",
@@ -18,7 +18,7 @@ fn a_window_names_no_key_of_the_terminal() {
         ),
         ("an IPSW (Tab completes), such as", "an IPSW, such as"),
         ("tahoe is not running: s starts it", "tahoe is not running"),
-        ("only power off (K) pulls", "only power off pulls"),
+        ("only Power off (K) pulls", "only Power off pulls"),
         (
             "Online (about 1 GB) or (a) one",
             "Online (about 1 GB) or one",
@@ -38,7 +38,7 @@ fn a_window_names_no_key_of_the_terminal() {
         ),
         (
             "To get the picture back, run reims-ctl stop mac, then start it again.",
-            "To get the picture back, shut it down, then start it again.",
+            "To get the picture back, stop it, then start it again.",
         ),
         (
             "which can show the window: `reims-ctl set mac --gpu 2` gives the VM that GPU",

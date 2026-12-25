@@ -76,7 +76,7 @@ fn installing(running: bool) -> Board {
         use reims_ctl::desktop::VmCommand as C;
         vm.menu
             .retain(|(c, _)| !matches!(c, C::Start | C::Delete | C::UpdateOpencore));
-        vm.menu.insert(0, (C::Stop, "Stop".into()));
+        vm.menu.insert(0, (C::Stop, "Stop VM".into()));
         vm.menu.insert(1, (C::Suspend, "Suspend to disk".into()));
         vm.menu.push((C::PowerOff, "Power off…".into()));
     }
@@ -372,7 +372,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         )
     };
     add("41-snapshots", snapshots(false, None), &same);
-    let runs = "tahoe is running. Shut it down to take a snapshot, go back to one or delete one.";
+    let runs = "tahoe is running. Stop it to take a snapshot, go back to one or delete one.";
     add("45-snapshots-running", snapshots(true, Some(runs)), &same);
     let device = |name: &str, what: &str, note: &str, given, why: Option<&str>| Device {
         key: what.into(),
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(menu_of(busy.clone())[4], "(Delete…)");
         // One that starts can be stopped, and says why it can't once it was.
         busy.vms[0].starting = true;
-        busy.vms[0].menu[0] = (VmCommand::Stop, "Stop".into());
+        busy.vms[0].menu[0] = (VmCommand::Stop, "Stop VM".into());
         assert_eq!(menu_of(busy.clone())[0], "Stop VM");
         let mut stops = busy.clone();
         stops.vms[0].blocked = vec![(VmCommand::Stop, "tahoe is busy: stopping".into())];
@@ -767,14 +767,18 @@ mod tests {
         assert!(moved.at.y < menu.at.y && moved.id != menu.id);
     }
 
+    /// Where the first entry of the open menu is: one "Start VM" of two on the page.
+    fn first_entry(app: &App) -> iced::Point {
+        app.menu.as_ref().unwrap().at + iced::Vector::new(30.0, 20.0)
+    }
+
     /// The menu of a VM that is off, open; what `events` of the person say then, from the pointer
     /// at the first entry.
     fn at_the_menu(events: impl IntoIterator<Item = iced::Event>) -> (App, Vec<Message>) {
         let mut app = app(state(Look::Stopped), Mode::Dark);
         right_click(&mut app, "tahoe");
         let mut w = window(&app);
-        let first = w.find("Start VM").unwrap().bounds();
-        w.point_at(first.center());
+        w.point_at(first_entry(&app));
         w.simulate(events);
         let said: Vec<Message> = w.into_messages().collect();
         for m in said.clone() {
@@ -848,9 +852,10 @@ mod tests {
             assert!(closes(&said) && app.menu.is_none(), "{said:?}");
         }
         let (app, _) = at_the_menu([]);
+        // The page's own button, where a page without the menu has it.
+        let page = crate::pages::app(state(Look::Stopped), Mode::Dark);
+        let start = window(&page).find("Start VM").unwrap().bounds();
         let mut w = window(&app);
-        // The page's own button.
-        let start = w.find("Start").unwrap().bounds();
         w.point_at(start.center());
         w.simulate(click());
         let said: Vec<Message> = w.into_messages().collect();

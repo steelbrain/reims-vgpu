@@ -10,7 +10,7 @@ Apple and sets the VM up for you, or uses a disk that already has macOS on it.
 
 Open `reims-ctl` from your apps, or run `reims-ctl-gui`: press **New VM**, pick a macOS, go through
 the steps and press **Create**. It downloads the installer from Apple and makes the VM's OpenCore
-image and disk; then press **Start**. In a terminal, `reims-ctl` does the same: press `n`, pick a
+image and disk; then press **Start VM**. In a terminal, `reims-ctl` does the same: press `n`, pick a
 macOS version and press Ctrl-S, then `s` to start it. Or from a shell:
 
 ```sh

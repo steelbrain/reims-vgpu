@@ -1918,20 +1918,20 @@ impl App {
         }
         if row.pid.is_some() {
             return Some(format!(
-                "{vm} is running. Shut it down to take a snapshot, go back to one or delete one."
+                "{vm} is running. Stop it to take a snapshot, go back to one or delete one."
             ));
         }
         let of = row.vm.as_ref().ok()?;
         if crate::suspend::saved(of) {
             return Some(format!(
-                "{vm} is suspended. Start it, and shut it down, to take a snapshot, go back to one \
+                "{vm} is suspended. Start it, then stop it, to take a snapshot, go back to one \
                  or delete one."
             ));
         }
         crate::first_boot::left(of).then(|| {
             format!(
                 "{vm} has not finished its first start, and could not go back to before it. Start \
-                 it once, and shut it down when macOS is up."
+                 it once, and stop it when macOS is up."
             )
         })
     }
@@ -2233,7 +2233,7 @@ impl App {
              up: what is unsaved in its open apps is lost."
         } else {
             "Powering off is pulling the plug: whatever the guest has not written to its disk is lost. \
-             Stop (x) asks the guest to shut down first."
+             Stop VM (x) asks the guest to shut down first."
         };
         self.ask_power_off(&name, body);
     }
@@ -3192,8 +3192,8 @@ impl App {
                 "stop_timeout",
                 "Shutdown timeout",
                 &c.stop_timeout_secs.to_string(),
-                "Seconds stop (x) waits for the guest to shut down before it powers the VM off; \
-                 0 for no limit: stop waits until the guest shuts down, and only power off \
+                "Seconds Stop VM (x) waits for the guest to shut down before it powers the VM \
+                 off; 0 for no limit: it waits until the guest shuts down, and only Power off \
                  (K) pulls the plug.",
             ),
         ]);
@@ -4088,8 +4088,8 @@ fn release_offer(
 const MISSING: &str =
     "Attach the drive it is on, or put the folder back. Or take the VM off the list.";
 
-/// The label of [`VmCommand::Stop`].
-const STOP: &str = "Stop";
+/// The label of [`VmCommand::Stop`], beside [`VmCommand::Start`]'s "Start VM".
+const STOP: &str = "Stop VM";
 
 /// What the question whether to power off a VM says where its macOS is not up yet.
 const NOT_UP: &str = "macOS isn't up yet, so nothing in the VM can shut it down. Powering off is \
@@ -4113,7 +4113,7 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
         .into_iter()
         .filter_map(|(c, _)| {
             let (label, now) = match c {
-                VmCommand::Start => ("Start", !running),
+                VmCommand::Start => ("Start VM", !running),
                 VmCommand::View => ("View screen in terminal", running),
                 VmCommand::Stop => (STOP, running),
                 VmCommand::Suspend => {
@@ -5335,7 +5335,7 @@ fn draw_snapshots(
     let inner_w = width.saturating_sub(2) as usize;
     let intro = format!(
         "A snapshot keeps {vm}'s disks, firmware variables and settings as they are, to go back \
-         to later. Take and restore them with the VM shut down."
+         to later. Take and restore them with the VM stopped."
     );
     let mut lines: Vec<Line> = vec![Line::from(intro).dim(), Line::from("")];
     if let Some(wait) = wait {
@@ -8207,7 +8207,7 @@ mod tests {
     #[test]
     fn a_menu_near_the_screens_edges_stays_on_the_screen() {
         let items = [
-            (VmCommand::Start, "Start"),
+            (VmCommand::Start, "Start VM"),
             (VmCommand::Edit, "Edit settings…"),
             (VmCommand::Delete, "Delete…"),
         ];

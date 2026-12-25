@@ -227,12 +227,10 @@ fn main_button(card: &Card) -> E<'_> {
     }
     let (look, i, label, c) = if has(card, VmCommand::Resume) {
         (Button::Main, icon::PLAY, "Resume", VmCommand::Resume)
-    } else if card.look == Look::Suspended {
-        (Button::Main, icon::PLAY, "Continue", VmCommand::Start)
     } else if has(card, VmCommand::Start) {
-        (Button::Main, icon::PLAY, "Start", VmCommand::Start)
+        (Button::Main, icon::PLAY, "Start VM", VmCommand::Start)
     } else if has(card, VmCommand::Stop) {
-        (Button::Plain, icon::POWER, "Shut down", VmCommand::Stop)
+        (Button::Plain, icon::POWER, "Stop VM", VmCommand::Stop)
     } else if let Some((c, label)) = (card.menu.first()).filter(|_| card.look == Look::Broken) {
         // All that can be done with one that doesn't read, or whose folder is not there.
         return button(Button::Plain, None, label)
