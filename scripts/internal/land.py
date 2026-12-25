@@ -105,20 +105,20 @@ LEGS = {
     "lints": Leg("mac", [Step(
         "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask\n"
         "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --document-private-items",
-        25, 8)], cheap=True),
+        25, 5)], cheap=True),
     "rustdoc": Leg("linux", [Step(
         "export RUSTDOCFLAGS='-D warnings'\n"
         f"rustup target add {WINDOWS}\n"
         f"{RUSTDOC} --features {DOC_FEATURES}\n"
         f"{RUSTDOC} --features {DOC_FEATURES} --target {WINDOWS}",
-        20, 8)], cheap=True),
+        20, 5)], cheap=True),
     "ctl-lints": Leg("mac", [Step("make check-ctl-lints", 25, 6)], cheap=True),
     "ctl-tests": Leg("linux", [Step("\n".join(
         f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL),
         30, 8)]),
     "tests-mac": Leg("mac", [
-        Step("scripts/internal/mac-tests.sh build", 40, 12),
-        Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
+        Step("scripts/internal/mac-tests.sh build", 40, 7),
+        Step("scripts/internal/mac-tests.sh device", 20, 5, gpu=True),
     ]),
     "tests-gpus": Archive(("amd", "nvidia", "intel")),
     "video-amd": Archive(("amd",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^vaapi::/)"),
@@ -126,7 +126,7 @@ LEGS = {
     "conformance": Leg("conformance", [Step(
         'node=$(readlink -f "/dev/dri/by-path/pci-${POTLUCK_GPUS#*@}-render")\n'
         "crates/reims-vgpu-video/tools/h264-check.sh \"$node\"\n"
-        "crates/reims-vgpu-video/tools/hevc-check.sh \"$node\"", 60, 16, gpu=True)]),
+        "crates/reims-vgpu-video/tools/hevc-check.sh \"$node\"", 60, 7, gpu=True)]),
     "videotoolbox": Leg("mac", [Step("crates/reims-vgpu-video/tools/vt-check.sh", 40, 12, gpu=True)]),
 }
 DEVICE_LEGS = ("tests-mac", "tests-gpus")
