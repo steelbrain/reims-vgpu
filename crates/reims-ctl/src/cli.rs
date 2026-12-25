@@ -3295,6 +3295,7 @@ pub fn set_installer(
     let said = match (&path, running) {
         (Some(p), false) => format!("{name}: {} attached for the next start", paths::tilde(p)),
         (Some(_), true) => format!("{name}: the installer changes at the next start"),
+        (None, _) if old.is_none() => format!("{name} has no installer set"),
         (None, false) => format!("{name}: installer removed"),
         (None, true) => format!("{name}: the installer goes at the next start"),
     };
@@ -6936,9 +6937,13 @@ mod tests {
         assert_eq!(installer(&vm), Some(user.clone()));
         assert!(!copy.exists());
         // An installer used in place is never deleted.
-        set_installer(&mut vm, None, &mut quiet).unwrap();
+        let said = set_installer(&mut vm, None, &mut quiet).unwrap();
+        assert_eq!(said, "t: installer removed");
         assert_eq!(installer(&vm), None);
         assert!(user.is_file());
+        // With none in it, nothing is said to be removed.
+        let said = set_installer(&mut vm, None, &mut quiet).unwrap();
+        assert_eq!(said, "t has no installer set");
 
         // What was saved while it ran stays: here, while a DMG would convert.
         let mut stale = vm.clone();
