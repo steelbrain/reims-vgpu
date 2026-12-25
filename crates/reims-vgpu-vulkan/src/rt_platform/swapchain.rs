@@ -2656,7 +2656,7 @@ mod tests {
                     let work = queue.command_buffer().expect("a command buffer");
                     fills(&work, count);
                     assert_eq!(work.commit(), Ok(()));
-                    work.wait_until_scheduled();
+                    work.rt().wait_until_scheduled().expect("scheduled");
                     work
                 } else {
                     made.clone()
