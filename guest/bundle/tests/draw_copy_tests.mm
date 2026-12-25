@@ -75,6 +75,7 @@ struct Route {
 	DrawCopyTexture *target = nil;
 	std::vector<RgfxManagedBufferCreate> copies; // the copies made, in order
 	std::vector<uint64_t> destroyed;
+	uint64_t mostBytes = UINT64_MAX; // what the process's copies may take
 
 	Route()
 	{
@@ -116,7 +117,7 @@ struct Route {
 		                                                  serializer:&ser];
 		CHECK(b != nil);
 		if (angles)
-			[b rgfxLetDrawCopy];
+			[b rgfxLetDrawCopy:mostBytes];
 		return b;
 	}
 
@@ -509,6 +510,43 @@ void test_a_parallel_pass_draws_from_no_copy()
 	CHECK(r.drawn(b) == std::vector<uint64_t>{copy});
 }
 
+// The process's copies take no more than they may together: a buffer past it stays in place, for
+// good, and one drawn after a copy went takes its room.
+void test_copies_take_a_bounded_part_of_the_memory()
+{
+	static Route &r = *new Route();
+	uint64_t first = 0, last = 0;
+	RgfxBuffer *kept = nil, *late = nil;
+	@autoreleasepool {
+		// What is left of earlier tests' copies counts too: the bound is two copies past it.
+		uint64_t held = 0;
+		for (r.mostBytes = 0x1000;; r.mostBytes += 0x1000) {
+			RgfxBuffer *b = r.buffer();
+			const size_t before = r.copies.size();
+			CHECK(r.inPlace(b, kRgfxDrawsBeforeCopy));
+			(void)r.drawn(b);
+			if (r.copies.size() != before)
+				break;
+			held += 0x1000;
+			CHECK(held < 0x1000 * 4096);
+		}
+		r.mostBytes += 0x1000;
+	}
+	@autoreleasepool {
+		kept = r.copied(&first);
+		RgfxBuffer *going = r.copied(&last);
+		late = r.buffer();
+		const size_t before = r.copies.size();
+		CHECK(r.inPlace(late, 3 * kRgfxDrawsBeforeCopy) && r.copies.size() == before);
+		(void)[going contents]; // its copy goes, and its room with it
+	}
+	CHECK(r.drawn(kept) == std::vector<uint64_t>{first});
+	CHECK(r.inPlace(late, 2)); // the choice stands
+	uint64_t next = 0;
+	RgfxBuffer *b = r.copied(&next);
+	CHECK(b != nil && next != 0);
+}
+
 // Questions on one thread while another commits: each command buffer committed after a question
 // that ended the copy draws the buffer itself, and each names one of the two throughout.
 void test_a_write_on_one_thread_while_another_commits()
@@ -561,6 +599,7 @@ void rgfxDrawCopyTests()
 	test_a_buffer_the_gpu_may_write_has_no_copy();
 	test_reads_keep_the_copy();
 	test_a_parallel_pass_draws_from_no_copy();
+	test_copies_take_a_bounded_part_of_the_memory();
 	test_a_write_on_one_thread_while_another_commits();
 	test_angles_images();
 }

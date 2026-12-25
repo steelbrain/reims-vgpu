@@ -105,13 +105,16 @@ const char *bufferCause(NSUInteger length, MTLResourceOptions options, NSUIntege
 }
 
 // Lets `buffer` be drawn from a copy in the GPU's memory (RgfxChooseDrawCopies) where the code at
-// `caller` is ANGLE's, the buffer is Shared, and the GPU has memory of its own.
+// `caller` is ANGLE's, the buffer is Shared, and the GPU has memory of its own. The process's copies
+// take a quarter of what the GPU recommends at most: a driver may take memory past a full card's by
+// moving what lies there out over the bus, the frame's own targets among it, where a mesh left in
+// place costs its own reads alone.
 void letDrawCopy(RgfxMetalDevice *device, id<MTLBuffer> buffer, MTLResourceOptions options,
                  const void *caller)
 {
 	if (buffer != nil && (options & MTLResourceStorageModeMask) == MTLResourceStorageModeShared &&
 	    ![device hasUnifiedMemory] && rgfxCalledByAngle(caller))
-		[(RgfxBuffer *)buffer rgfxLetDrawCopy];
+		[(RgfxBuffer *)buffer rgfxLetDrawCopy:[device recommendedMaxWorkingSetSize] / 4];
 }
 
 // Why the device's no-copy buffer factory answered nil for `length` (RgfxBuffer's

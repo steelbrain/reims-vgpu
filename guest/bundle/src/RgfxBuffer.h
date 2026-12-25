@@ -104,8 +104,9 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
                                                 serializer:(nullable RgfxSerializer *)serializer;
 
 /// Lets command buffers draw the buffer, a Shared one ANGLE made (RgfxAngleCaller.hpp) on a GPU
-/// with memory of its own, from a copy of it there (RgfxChooseDrawCopies).
-- (void)rgfxLetDrawCopy;
+/// with memory of its own, from a copy of it there (RgfxChooseDrawCopies), while the process's
+/// copies take at most `mostBytes` together.
+- (void)rgfxLetDrawCopy:(uint64_t)mostBytes;
 
 #ifdef __cplusplus
 /// The buffer `newBufferWithLength:options:` (`bytes` null) and
@@ -256,7 +257,8 @@ void RgfxNoteDrawn(RgfxEncoder &enc, __unsafe_unretained RgfxBuffer *_Nonnull bu
 /// after there is ends the copies for good (RgfxEndDrawCopies), so a buffer written now and then is
 /// copied once in its life. One lock of the buffer's orders a question against a commit: a commit
 /// that takes it after the question draws the buffer in place, and one that took it before draws
-/// what the bytes held at the commit, as the write came after it.
+/// what the bytes held at the commit, as the write came after it. A buffer whose copy would take the
+/// process's copies past their bound (rgfxLetDrawCopy:) stays in place for good.
 void RgfxChooseDrawCopies(RgfxEncoder &enc);
 #endif
 

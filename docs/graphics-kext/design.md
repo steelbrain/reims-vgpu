@@ -5893,6 +5893,9 @@ a texture's a Shared buffer of the slabs where the device takes
   - The draws are encoded with the buffer's own id, and the commit writes the
     copy's over it (`RgfxChooseDrawCopies`), so a write between the two is drawn,
     as Metal draws it. The buffer's lock orders a question against a commit.
+  - A process's copies take a quarter of the GPU's recommended working set at
+    most; a buffer past it stays in place. A driver may make room on a full card
+    by moving other memory out over the bus, so its refusal is no bound.
   - What the GPU may write, or reach by an address, has no copy again, a draw
     encoded before that in the same command buffer included: a buffer bound to
     any stage but the vertex one or at an index the vertex function may write, a

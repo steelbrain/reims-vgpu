@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 
 #include "RgfxLog.hpp"
 #include "RgfxEncoder.hpp"
@@ -225,6 +226,10 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 
 std::atomic<bool> gRgfxAnyDrawCopies{false};
 
+// The bytes of the process's draw copies, and the most they may take (rgfxLetDrawCopy:).
+static std::atomic<uint64_t> gDrawCopyBytes{0};
+static std::atomic<uint64_t> gDrawCopyMost{0};
+
 // The slow path of RgfxAskedOf.
 static void rgfxDrawCopyAsked(RgfxBuffer *buffer);
 
@@ -286,14 +291,14 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	// The buffer's copy to draw from, where it may have one (`_rgfxDrawCopies`,
 	// RgfxChooseDrawCopies): under the lock, but for the count's load and the noted stamp, relaxed.
 	// The command buffers that drew the buffer since a question was last asked of it, the copy
-	// once there is one, the stamp (RgfxEncoder::keepStamp) of the last command buffer that noted
-	// a draw of it, and that of the last to choose, with what it chose: 0 for the buffer itself.
+	// once there is one, and the stamp (RgfxEncoder::keepStamp) of the last command buffer that
+	// noted a draw of it.
 	os_unfair_lock _drawLock;
 	uint32_t _draws;
 	RgfxBuffer *_drawCopy;
 	uint64_t _drawNoted;
-	uint64_t _drawChosen;
-	uint64_t _drawChosenId;
+	// A copy: its bytes in gDrawCopyBytes, given back as it goes; 0 for any other buffer.
+	uint64_t _drawCopyBytes;
 	// Held while the buffer's escape note is posted (rgfxNoteEscape:), so a thread whose act
 	// comes while another's posts it returns only once it has gone. No post path takes it.
 	os_unfair_lock _escapeLock;
@@ -743,8 +748,9 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 
 RGFX_ANSWERS(std::shared_ptr<RgfxMemoryShadow>, rgfxShadow, _shadow)
 
-- (void)rgfxLetDrawCopy
+- (void)rgfxLetDrawCopy:(uint64_t)mostBytes
 {
+	gDrawCopyMost.store(mostBytes, std::memory_order_relaxed);
 	gRgfxAnyDrawCopies.store(true, std::memory_order_relaxed);
 	__atomic_store_n(&_rgfxDrawCopies, 1, __ATOMIC_RELAXED);
 }
@@ -803,6 +809,8 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMemoryShadow>, rgfxShadow, _shadow)
 {
 	// The copy goes before what it lies over.
 	_drawCopy = nil;
+	if (_drawCopyBytes != 0)
+		gDrawCopyBytes.fetch_sub(_drawCopyBytes, std::memory_order_relaxed);
 	// The device buffer's own pages are the guest's alone. The host drops the buffer as the app
 	// lets it go, after any command buffer that names it (each keeps it while it runs), and only
 	// then is the memory under a region-backed one given back (its block, or the no-copy
@@ -1461,20 +1469,28 @@ void RgfxNoteDrawn(RgfxEncoder &enc, __unsafe_unretained RgfxBuffer *buffer, uin
 	enc.noteDrawn((__bridge const void *)buffer, at);
 }
 
-// A Managed buffer over the bytes of `buffer`, whose lock is held: nil where the route or the GPU's
-// memory has none.
+// A Managed buffer over the bytes of `buffer`: nil where the process's copies would take more than
+// they may, or the route takes no create.
 static RgfxBuffer *rgfxMakeDrawCopy(__unsafe_unretained RgfxBuffer *buffer)
 {
 	RgfxSerializer *serializer = buffer->_serializer;
 	if (serializer == nullptr)
 		return nil;
+	const uint64_t bytes = buffer->_length;
+	if (gDrawCopyBytes.fetch_add(bytes, std::memory_order_relaxed) + bytes >
+	    gDrawCopyMost.load(std::memory_order_relaxed)) {
+		gDrawCopyBytes.fetch_sub(bytes, std::memory_order_relaxed);
+		return nil;
+	}
 	const MTLResourceOptions options =
 	    (buffer->_options & ~MTLResourceStorageModeMask) | MTLResourceStorageModeManaged;
 	const RgfxCreated made = serializer->createManagedBuffer(
 	    buffer->_objId, buffer->_length, static_cast<uint32_t>(options), buffer->_length,
 	    RgfxSerializer::kDefaultAddressAlign, 0, buffer->_gpuAddress);
-	if (made.obj_id == 0 || serializer->refused(made))
+	if (made.obj_id == 0 || serializer->refused(made)) {
+		gDrawCopyBytes.fetch_sub(bytes, std::memory_order_relaxed);
 		return nil;
+	}
 	RgfxBuffer *copy = [[RgfxBuffer alloc] initWithObjId:made.obj_id
 	                                          gpuAddress:made.gpu_address
 	                                              length:buffer->_length
@@ -1483,47 +1499,54 @@ static RgfxBuffer *rgfxMakeDrawCopy(__unsafe_unretained RgfxBuffer *buffer)
 	                                         deallocator:nil
 	                                              device:buffer.device
 	                                          serializer:serializer];
-	if (copy != nil)
+	if (copy != nil) {
 		copy->_ownsAddress = !made.sharesAddress;
+		copy->_drawCopyBytes = bytes;
+	}
 	return copy;
 }
 
-// The id the command buffer of `enc` draws `buffer` by, 0 for its own: the choice its first naming
-// made (`_drawChosen`), so all of its namings have one.
-static uint64_t rgfxDrawCopyId(RgfxEncoder &enc, __unsafe_unretained RgfxBuffer *buffer)
+// The copy a command buffer about to be committed draws `buffer` from, nil for the buffer itself,
+// asked once for each command buffer that draws from it, which this counts. The copy is made with
+// the lock let go, as the create's post may wait for the host to take what the control ring holds:
+// a question asked meanwhile then waits for no post, and is seen as the lock is taken again.
+static RgfxBuffer *rgfxDrawCopyOf(__unsafe_unretained RgfxBuffer *buffer)
 {
-	os_unfair_lock_lock(&buffer->_drawLock);
-	if (buffer->_drawChosen != enc.keepStamp()) {
-		buffer->_drawChosen = enc.keepStamp();
-		buffer->_drawChosenId = 0;
-		if (buffer->_rgfxDrawCopies != 0) {
-			if (buffer->_draws < kRgfxDrawsBeforeCopy) {
-				__atomic_store_n(&buffer->_draws, buffer->_draws + 1, __ATOMIC_RELAXED);
-			} else {
-				if (buffer->_drawCopy == nil)
-					buffer->_drawCopy = rgfxMakeDrawCopy(buffer);
-				if (buffer->_drawCopy != nil) {
-					buffer->_drawChosenId = buffer->_drawCopy->_objId;
-					enc.keep((__bridge const void *)buffer->_drawCopy, true);
-				} else {
-					// None to be had: it stays in place.
-					__atomic_store_n(&buffer->_rgfxDrawCopies, 0, __ATOMIC_RELAXED);
-				}
-			}
+	bool tried = false;
+	for (RgfxBuffer *made = nil;; made = rgfxMakeDrawCopy(buffer), tried = true) {
+		RgfxBuffer *copy = nil;
+		bool make = false;
+		os_unfair_lock_lock(&buffer->_drawLock);
+		if (buffer->_rgfxDrawCopies != 0 && buffer->_draws < kRgfxDrawsBeforeCopy) {
+			__atomic_store_n(&buffer->_draws, buffer->_draws + 1, __ATOMIC_RELAXED);
+		} else if (buffer->_rgfxDrawCopies != 0) {
+			if (buffer->_drawCopy == nil)
+				buffer->_drawCopy = made;
+			copy = buffer->_drawCopy;
+			make = copy == nil && !tried;
+			if (copy == nil && tried) // none to be had: it stays in place
+				__atomic_store_n(&buffer->_rgfxDrawCopies, 0, __ATOMIC_RELAXED);
 		}
+		os_unfair_lock_unlock(&buffer->_drawLock);
+		if (!make)
+			return copy; // one made and not taken goes here, past the lock
 	}
-	const uint64_t id = buffer->_drawChosenId;
-	os_unfair_lock_unlock(&buffer->_drawLock);
-	return id;
 }
 
 void RgfxChooseDrawCopies(RgfxEncoder &enc)
 {
+	// One choice for each buffer, so a command buffer names it by one id throughout.
+	std::unordered_map<const void *, uint64_t> chosen;
 	for (const RgfxEncoder::Drawn &d : enc.takeDrawn()) {
-		__unsafe_unretained RgfxBuffer *buffer = (__bridge RgfxBuffer *)d.buffer;
-		const uint64_t id = rgfxDrawCopyId(enc, buffer);
-		if (id != 0 && d.at != RgfxEncoder::kNoNaming)
-			enc.renameAt(d.at, id);
+		const auto [at, first] = chosen.emplace(d.buffer, 0);
+		if (first) {
+			if (RgfxBuffer *copy = rgfxDrawCopyOf((__bridge RgfxBuffer *)d.buffer)) {
+				at->second = copy->_objId;
+				enc.keep((__bridge const void *)copy, true);
+			}
+		}
+		if (at->second != 0 && d.at != RgfxEncoder::kNoNaming)
+			enc.renameAt(d.at, at->second);
 	}
 }
 
