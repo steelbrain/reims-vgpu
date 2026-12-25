@@ -291,15 +291,10 @@ tests `#[ignore]` keeps for a hardware host stay ignored everywhere.
 
 What a landing runs in the lab beside it (`scripts/internal/land.py`, AGENTS.md, "Checking a
 change"): the lints and rustdoc, which take a few minutes and would make this red; the library's
-tests on real GPUs; and reims-ctl's tests on one Linux host. The rest is this workflow's alone. Of
-the 52 runs that ended on `master` between 2026-12-24 12:37 and 2026-12-25 07:19 UTC, 15 were red:
-- 6 by reims-ctl's tests on every system at once, each time a test that holds its code to a file
-  elsewhere in the tree: one host finds those before the push;
-- 4 by reims-ctl's tests on Windows alone, which no Linux host finds;
-- 2 by rustdoc;
-- 2 by the guest's tests, and 1 by QEMU's.
-
-None was red by the library's tests.
+tests on real GPUs; and reims-ctl's tests on one Linux host. The rest is this workflow's alone.
+reims-ctl's tests stay on one host because most of this workflow's red runs came from them, on every
+system at once: tests that hold its code to a file elsewhere in the tree, which one host finds
+before the push.
 
 What stays in the lab: the tests ignored for a hardware host (VA-API, NVDEC and NVENC,
 VideoToolbox, Direct3D 11, and their streams); the device tests on real GPUs, the Windows host's
