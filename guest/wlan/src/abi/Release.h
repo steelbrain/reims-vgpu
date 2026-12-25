@@ -38,9 +38,9 @@
 #endif
 
 // Whether the kext with AWDL tells the family the channel of each link and each move
-// (../RwlnLink.hpp, saysChannel), which AWDL has from there on macOS 13 and 11. macOS 14's family
+// (../RwlnLink.hpp, saysChannel), which AWDL has from there on macOS 13 to 11. macOS 14's family
 // takes the call too, but its AWDL does not hear of it.
-#if (RWLN_MACOS == 13 || RWLN_MACOS == 11) && RWLN_AWDL
+#if RWLN_MACOS < 14 && RWLN_AWDL
 #define RWLN_SAYS_CHANNEL 1
 #else
 #define RWLN_SAYS_CHANNEL 0
