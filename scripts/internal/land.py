@@ -822,7 +822,7 @@ def main():
         stop(f"the change asks for a guest's boot ({'; '.join(plan.boots)}): --boot CMD, or --no-boot WHY")
     if o.no_boot:
         say(f"no boot: {o.no_boot}")
-    if plan.pin:
+    if plan.pin or o.after:  # the landing before may hold a pin
         landing.runtime = runtime(main_checkout, landing.head())
     elif o.push:
         published(tree, plan)
