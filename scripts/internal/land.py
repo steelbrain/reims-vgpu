@@ -352,10 +352,10 @@ def archive_line(leg, repo, cards=()):
         named = [dict(w.split("=", 1) for w in c if "=" in w) for c in sorted(choices, key=lambda c: c != first)]
         return ",".join(form.format(**c) for c in named if "node" in c and ("gpu" in c or "gpu" not in form))
 
-    line, missing = ["scripts/internal/test-archive.sh", "--build-on", machines("linux", 12, "{node}") or "NODE"], []
+    line, missing = ["scripts/internal/test-archive.sh", "--build-on", machines("linux", 9, "{node}") or "NODE"], []
     named = dict(c.split("=", 1) for c in cards)
     for kind in leg.kinds:
-        card = named.get(kind) or machines(kind, 8, "{gpu}/{node}")
+        card = named.get(kind) or machines(kind, 6, "{gpu}/{node}")
         if card:
             line.append(card)
         else:

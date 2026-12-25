@@ -27,7 +27,7 @@
 # crash on purpose.
 #
 # Environment: PRIORITY (the jobs' potluck priority, default 3), LANE (their `lane` label, default
-# test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 12 and 8), OUT (where the
+# test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 9 and 6), OUT (where the
 # jobs' logs go, default target/test-archive), CARRY (CHECKOUT@COMMIT, a metal2vulkan not public yet,
 # which the build takes: dev-env.sh). A card's workspace stays held for an hour, with the
 # archive in it, for a run again of what failed; the script prints the command.
@@ -216,7 +216,7 @@ job() {
 }
 
 start=$(date +%s)
-job build "$build_on" --timeout 30m --ram "${BUILD_RAM:-12}" --cpu 16 ${CARRY:+--carry "$CARRY"} -- \
+job build "$build_on" --timeout 30m --ram "${BUILD_RAM:-9}" --cpu 16 ${CARRY:+--carry "$CARRY"} -- \
   bash -lc "exec $script --job build '$dir'"
 rc=$?
 grep '^test-archive: ' "$out/build.log"
@@ -229,7 +229,7 @@ for card in "${cards[@]}"; do
   number=$((number + 1))
   name=$number-${card//[^A-Za-z0-9]/-}
   (
-    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-8}" --cpu 16 --hold 1h -- \
+    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-6}" --cpu 16 --hold 1h -- \
       bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$args"
     echo $? > "$out/$name.rc"
   ) &
@@ -250,7 +250,7 @@ for card in "${cards[@]}"; do
     failed=1
     [ -n "$summary" ] || summary="no tests ran: $(grep -a '^test-archive: ' "$out/$name.log" 2> /dev/null | tail -1)"
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
-    [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-8} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
+    [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-6} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"
 done
