@@ -5,6 +5,7 @@
 #include "ReimsWlanAwdl.hpp"
 #include "ReimsWlanInterface.hpp"
 #include "RwlnBuild.hpp"
+#include "RwlnGate.hpp"
 #include "RwlnPayloads.hpp"
 #include "RwlnTypes.hpp"
 
@@ -501,6 +502,9 @@ void ReimsWlan::free()
 	drop(faultPipe);
 	drop(logStream);
 	drop(logPipe);
+	// The network controller takes its gate off the loop it started with.
+	if (gateShared)
+		rwlnMoveGate(getCommandGate(), startLoop);
 	OSSafeReleaseNULL(workQueue);
 	OSSafeReleaseNULL(startLoop);
 	device.close();
@@ -529,14 +533,7 @@ IOWorkLoop *ReimsWlan::getWorkLoop() const { return gateShared ? workQueue : sta
 void ReimsWlan::shareGate()
 {
 	gateShared = true;
-	IOCommandGate *gate = getCommandGate();
-	IOWorkLoop *loop = gate ? gate->getWorkLoop() : nullptr;
-	if (loop && loop != workQueue) {
-		loop->removeEventSource(gate);
-		if (workQueue->addEventSource(gate) != kIOReturnSuccess)
-			loop->addEventSource(gate);
-	}
-	const bool one = gate && gate->getWorkLoop() == workQueue;
+	const bool one = rwlnMoveGate(getCommandGate(), static_cast<IOWorkLoop *>(workQueue));
 	setProperty("Gates", one ? 1 : 2, 32);
 	if (!one)
 		IOLog("ReimsWlan: the network controller's gate is not on the Wi-Fi queue\n");

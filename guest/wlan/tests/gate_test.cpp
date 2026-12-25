@@ -1,0 +1,87 @@
+// The network controller's gate goes to the Wi-Fi queue and back (RwlnGate.hpp).
+#include "RwlnGate.hpp"
+#include "check.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Loop;
+
+struct Gate {
+	Loop *loop = nullptr;
+	Loop *getWorkLoop() const { return loop; }
+};
+
+// As IOWorkLoop has it: it takes a gate that has no loop alone, and gives up its own alone.
+struct Loop {
+	std::vector<Gate *> gates;
+	bool refuses = false;
+
+	int addEventSource(Gate *gate)
+	{
+		if (refuses || gate->loop)
+			return -1;
+		gates.push_back(gate);
+		gate->loop = this;
+		return 0;
+	}
+	int removeEventSource(Gate *gate)
+	{
+		const auto at = std::find(gates.begin(), gates.end(), gate);
+		if (at == gates.end())
+			return -1;
+		gates.erase(at);
+		gate->loop = nullptr;
+		return 0;
+	}
+};
+
+// The adapter is freed as the network controller, which takes the gate off the loop it started with,
+// still has it: the gate has to be back there before the queue goes.
+void freedInOrder(const char *path)
+{
+	std::ifstream file(path);
+	check(file.good(), "ReimsWlan.cpp is there to be read");
+	const std::string text{std::istreambuf_iterator<char>(file), {}};
+	const size_t from = text.find("void ReimsWlan::free()");
+	const size_t back = text.find("rwlnMoveGate(getCommandGate(), startLoop)", from);
+	const size_t queue = text.find("OSSafeReleaseNULL(workQueue)", from);
+	const size_t loop = text.find("OSSafeReleaseNULL(startLoop)", from);
+	check(from != std::string::npos && back < queue && queue < loop && loop != std::string::npos,
+	      "the adapter gives the gate back before it lets go of either loop");
+}
+
+} // namespace
+
+int main()
+{
+	Loop start, queue;
+	Gate gate;
+	start.addEventSource(&gate);
+
+	check(rwlnMoveGate(&gate, &queue), "the gate is on the queue");
+	check(start.gates.empty() && queue.gates.size() == 1, "and on no other loop");
+	check(rwlnMoveGate(&gate, &queue) && queue.gates.size() == 1, "once, asked twice");
+
+	check(rwlnMoveGate(&gate, &start), "the gate is back on the loop it was made on");
+	check(queue.gates.empty() && start.gates.size() == 1, "and off the queue");
+	check(start.removeEventSource(&gate) == 0, "where the network controller takes it off");
+
+	start.addEventSource(&gate);
+	queue.refuses = true;
+	check(!rwlnMoveGate(&gate, &queue), "a queue that refuses the gate does not have it");
+	check(gate.loop == &start && start.gates.size() == 1, "and the gate still works where it was");
+
+	Gate none;
+	check(!rwlnMoveGate(&none, &start), "a gate on no loop is not put on one");
+	check(!rwlnMoveGate(static_cast<Gate *>(nullptr), &start), "nor is one that is not there");
+
+	freedInOrder(RWLN_SRC "/ReimsWlan.cpp");
+	std::printf("gate_test: OK (%d checks)\n", checks);
+	return 0;
+}
