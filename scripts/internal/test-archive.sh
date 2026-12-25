@@ -29,7 +29,8 @@
 # Environment: PRIORITY (the jobs' potluck priority, default 3), LANE (their `lane` label, default
 # test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 9 and 6), OUT (where the
 # jobs' logs go, default target/test-archive), CARRY (CHECKOUT@COMMIT, a metal2vulkan not public yet,
-# which the build takes: dev-env.sh). A card's workspace stays held for an hour, with the
+# which the build takes: dev-env.sh), HOLD_LINE (1: while a card's job waits for the one machine named for
+# it, no job behind it in the queue starts there). A card's workspace stays held for an hour, with the
 # archive in it, for a run again of what failed; the script prints the command.
 #
 # In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARD/CARDS [NEXTEST-ARGS...]`,
@@ -228,8 +229,11 @@ number=0
 for card in "${cards[@]}"; do
   number=$((number + 1))
   name=$number-${card//[^A-Za-z0-9]/-}
+  # Of several machines the first with room takes the job, and none is held up for it.
+  line=()
+  case ${HOLD_LINE:-}$card in 1*,*) ;; 1*) line=(--hold-line) ;; esac
   (
-    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-6}" --cpu 16 --hold 1h -- \
+    job "$name" "$card" ${line[@]+"${line[@]}"} --timeout 30m --ram "${TEST_RAM:-6}" --cpu 16 --hold 1h -- \
       bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$args"
     echo $? > "$out/$name.rc"
   ) &
