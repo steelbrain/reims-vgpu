@@ -6,10 +6,14 @@
 //!   6,800 MHz while the context was retained, 3.2 % longer than in P0 at 7,000 MHz, where it ran
 //!   before the retain and at once after the release. `cuInit` alone changed nothing, so libcuda
 //!   stays loaded and initialised. An RTX 3090 did the same, 9,501 of 9,751 MHz and up to 2.7 %
-//!   longer. On an RTX 5080 a retained context changed no such load's clocks.
+//!   longer. On an RTX 5080 a retained context changed no such load's clocks. A load that leaves the
+//!   GPU idle most of the time is the other way round, as the context holds the clocks up: 0.166 ms
+//!   a command buffer beside it and 0.42 to 0.67 ms without it on the RTX 3090, 0.348 and 0.512 ms
+//!   on the RTX 2080. Without it such a load has the clocks a native host gives it.
 //! - **Opened** as the first lease is taken, on a thread of its own: the retain took 0.09 to
 //!   0.3 s on those GPUs, and up to 0.7 s on a busy host. What needs the GPU waits for it
-//!   ([`Lease::gpu`]): a session's first decode, or an encoder's make. An open that failed fails
+//!   ([`Lease::gpu`]): a session's first decode, or an encoder's make. A thread that others wait
+//!   for asks first whether it would wait ([`GpuSource::opening`]). An open that failed fails
 //!   the one call that waited for it, and the next tries again.
 //! - **Let go** once no lease has been held for the time it lingers, on a thread of its own, so
 //!   that a player that makes one session after another opens it once. First what else holds the
@@ -327,30 +331,47 @@ impl<T: Send + Sync + 'static> Lease<T> {
     /// The open GPU, waited for while it is being opened. `Err` says why it did not open; the next
     /// call has it opened again.
     pub fn gpu(&self) -> Result<Arc<T>, Error> {
+        loop {
+            self.wait_until_open();
+            let mut state = self.shared.state.lock();
+            match &state.gpu {
+                Held::Open(gpu) => return Ok(Arc::clone(gpu)),
+                Held::Failed(error) => {
+                    let error = error.clone();
+                    state.gpu = Held::Closed;
+                    return Err(error);
+                }
+                // Another caller took the failure: this one tries for itself.
+                Held::Opening | Held::LettingGo | Held::Closed => {}
+            }
+        }
+    }
+
+    /// Whether [`Self::gpu`] would wait: the GPU is neither open nor failed to open.
+    pub fn is_opening(&self) -> bool {
+        !matches!(
+            self.shared.state.lock().gpu,
+            Held::Open(_) | Held::Failed(_)
+        )
+    }
+
+    /// Returns once the GPU is open, or failed to open, which the next [`Self::gpu`] says: opens it
+    /// on this thread where no other opens it.
+    pub fn wait_until_open(&self) {
         let shared = &self.shared;
         loop {
-            let opens = {
+            {
                 let mut state = shared.state.lock();
                 match &state.gpu {
-                    Held::Open(gpu) => return Ok(Arc::clone(gpu)),
-                    Held::Opening | Held::LettingGo => false,
+                    Held::Open(_) | Held::Failed(_) => return,
+                    Held::Opening | Held::LettingGo => {}
                     Held::Closed => {
                         state.gpu = Held::Opening;
-                        true
-                    }
-                    Held::Failed(error) => {
-                        let error = error.clone();
-                        state.gpu = Held::Closed;
-                        return Err(error);
+                        drop(state);
+                        shared.opened(shared.open_now().map_or_else(Held::Failed, Held::Open));
+                        return;
                     }
                 }
-            };
-            if opens {
-                let opened = shared.open_now();
-                // The failure is this caller's, and anyone else who waits tries for itself.
-                shared
-                    .opened((opened.as_ref()).map_or(Held::Closed, |gpu| Held::Open(gpu.clone())));
-                return opened;
             }
             shared.bell.wait(&*shared.runtime, || {
                 let changing = matches!(shared.state.lock().gpu, Held::Opening | Held::LettingGo);
@@ -403,6 +424,18 @@ impl GpuSource {
         match self {
             Self::Held(gpu) => Ok(Arc::clone(gpu)),
             Self::Leased(lease) => lease.gpu(),
+        }
+    }
+
+    /// What waits until the GPU is open or failed to open ([`Lease::wait_until_open`]), where
+    /// [`Self::gpu`] would wait; `None` where it would not.
+    pub fn opening(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        match self {
+            Self::Leased(lease) if lease.is_opening() => {
+                let lease = Arc::clone(lease);
+                Some(Box::new(move || lease.wait_until_open()))
+            }
+            Self::Held(_) | Self::Leased(_) => None,
         }
     }
 }

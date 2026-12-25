@@ -94,15 +94,29 @@ fn a_context_is_open_while_leased_and_goes_after_the_last_lease() {
 }
 
 /// A lease alone has the context opened, before anything asks for the GPU: the wait for the open
-/// falls into the time a session takes to its first picture.
+/// falls into the time a session takes to its first picture. The lease says that it is opening,
+/// and what it gives to wait by returns as it is open; one whose open failed says no more that it
+/// is opening, and one that nothing opens has it opened by that wait.
 #[test]
-fn a_lease_starts_the_open() {
+fn a_lease_starts_the_open_and_says_until_when() {
     let host = Arc::new(Host::default());
     let gpu = on_demand(&host, SHORT, |_| {});
     assert!(eventually(|| !gpu.is_open()));
     let lease = gpu.lease();
     assert!(eventually(|| host.open.load(Ordering::SeqCst) == 1));
+    lease.wait_until_open();
+    assert!(!lease.is_opening());
     drop(lease);
+    assert!(eventually(|| !gpu.is_open()));
+    host.refuse.store(true, Ordering::SeqCst);
+    let lease = gpu.lease();
+    lease.wait_until_open();
+    assert!(!lease.is_opening(), "it failed");
+    assert!(lease.gpu().is_err());
+    assert!(lease.is_opening(), "the next use opens it");
+    host.refuse.store(false, Ordering::SeqCst);
+    lease.wait_until_open();
+    assert!(!lease.is_opening() && lease.gpu().is_ok());
 }
 
 /// An open that fails fails the call that waited for it, with its reason, and the next call has it
@@ -161,7 +175,8 @@ fn a_lease_taken_as_the_context_goes_has_it_opened_after() {
 
 /// Sessions that start and end while the wait for an idle context runs out: each has an open GPU
 /// for as long as it holds its lease, no context is opened before the last one is gone, and the
-/// last one goes.
+/// last one goes. Every fiftieth round the sessions let it go together, so it is opened again at
+/// least that often however busy the host is.
 #[test]
 fn sessions_that_start_as_the_wait_runs_out_have_an_open_gpu() {
     let host = Arc::new(Host::default());
@@ -169,12 +184,19 @@ fn sessions_that_start_as_the_wait_runs_out_have_an_open_gpu() {
     let gpu = Arc::new(on_demand(&host, linger, |gpu| {
         assert_eq!(Arc::strong_count(gpu), 1, "let go while a session holds it");
     }));
+    let meet = Arc::new(std::sync::Barrier::new(4));
     let sessions: Vec<_> = (0..4_u64)
         .map(|n| {
             let gpu = Arc::clone(&gpu);
             let host = Arc::clone(&host);
+            let meet = Arc::clone(&meet);
             StdRuntime::thread("sessions", move || {
                 for round in 0..500_u64 {
+                    if round % 50 == 0 {
+                        meet.wait();
+                        assert!(eventually(|| !gpu.is_open()), "none holds it");
+                        meet.wait();
+                    }
                     let lease = gpu.lease();
                     if round % 3 != 0 {
                         let open = lease.gpu().expect("an open GPU");
@@ -196,7 +218,7 @@ fn sessions_that_start_as_the_wait_runs_out_have_an_open_gpu() {
     assert!(eventually(|| !gpu.is_open()), "the last one goes");
     assert_eq!(host.open.load(Ordering::SeqCst), 0);
     let opened = host.opened.load(Ordering::SeqCst);
-    assert!(opened > 10, "the wait ran out between sessions: {opened}");
+    assert!(opened >= 10, "the wait ran out between sessions: {opened}");
 }
 
 /// The owner's drop lets an idle context go at once, and one a session holds as its lease drops.

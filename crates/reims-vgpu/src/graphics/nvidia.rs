@@ -11,11 +11,14 @@
 //! - **The GPU's CUDA context is open only while a session uses it**
 //!   (`reims_vgpu_video::nvidia::OnDemand`), as an idle one holds some GPUs' memory below its full
 //!   clock: an RTX 2080's at 6,800 of 7,000 MHz, by which a load that fills the GPU took 3.2 %
-//!   longer. The video opens it for the caps and the trial import below, and lets it go ten
+//!   longer. A light load has the clocks a native host gives it without the context, and its
+//!   command buffers take longer than beside it (docs/video/nvidia.md has both figures). The video
+//!   opens it for the caps and the trial import below, and lets it go ten
 //!   seconds after its last session, an encoder's or a decoder's, or after the open where none
-//!   came. A session's start has it opened on a thread, and its first picture waits for that. An
-//!   open that fails fails the picture, or the encoder's make, that waited, as a decoder NVDEC
-//!   does not make does, and the next one tries again. A session a guest's app keeps open but
+//!   came. A session's start has it opened on a thread, and its first picture waits for that on a
+//!   thread of the session's, never on one that takes the guest's command buffers
+//!   (`super::video_host`, "While the hardware opens"). An open that fails fails the picture, or
+//!   the encoder's make, that waited, and the next one tries again. A session a guest's app keeps open but
 //!   idle, as a paused video's in a browser, keeps the context open, and the clock down.
 //! - **The decode caps** are NVDEC's own answers (`cuvidGetDecoderCaps`): H.264's Baseline, Main and
 //!   High where NVDEC decodes H.264 at 8 bits, and HEVC's Main where it decodes HEVC at 8 bits
@@ -890,6 +893,11 @@ impl<P: Platform> HostDecoder<P> for NvdecDecoder<P> {
                 declined: Arc::clone(&self.declined),
             }) as Box<dyn HostPicture<P>>
         }))
+    }
+
+    /// The GPU's context, opened on a thread as the session was made (module doc).
+    fn opening(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.gpu.opening()
     }
 
     fn most_unlanded(&self) -> usize {

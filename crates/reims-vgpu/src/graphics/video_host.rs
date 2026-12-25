@@ -13,6 +13,18 @@
 //!   that buffer, and the output's, until its value is signalled, and the guest writes neither
 //!   again before the command buffer that waits for the value completes. So a decoder may hand
 //!   the hardware the access unit's bytes in place, to be read after the call returns.
+//! - **While the hardware opens** ([`HostDecoder::opening`]: NVIDIA's context, 0.1 to 0.5 s), a
+//!   session's decodes are not handed over on the thread that takes the command buffer: each
+//!   spends its value, and its command buffer is committed as one whose picture lands. A thread of
+//!   the session's (`reims-vgpu.graphics-video-open`, [`hand_on`]) waits for the hardware with no
+//!   lock held, then hands the decoder each decode and its parameter sets in order, until none
+//!   waits. The guest names the latest command buffer of each other queue of its process with each
+//!   commit, and the host commits it after those (`super::decode`'s `commit_order`), so a wait on
+//!   the thread that takes a decode would hold up every frame its process draws meanwhile, where
+//!   the app decodes in its own process, as WebKit's GPU process does a page's H.264 video
+//!   (docs/graphics-kext/design.md, item 16). A decode refused then fails its picture's landing, so
+//!   its command buffer completes failed as one the session refused at once does; one that answers
+//!   no picture completes as any, a new output's planes cleared.
 //! - **Landing.** The picture the decoder answers goes to the session's landing thread
 //!   (`reims-vgpu.graphics-video-land`). It lands the pictures in decode order, each in its own
 //!   decode's output, and signals each decode's value once its picture is there. A decode that
@@ -364,6 +376,13 @@ pub(crate) trait HostDecoder<P: Platform>: Send + 'static {
     /// that would hold one more waits, once its picture is decoded, for the oldest to land. One
     /// at the least.
     fn most_unlanded(&self) -> usize;
+
+    /// What waits until the decoder's hardware is open, where a decode handed over now would wait
+    /// for that; `None`, the default, where none would. The session then hands its decodes on from
+    /// a thread of their own (the module docs, "While the hardware opens").
+    fn opening(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
 
     /// The picture the access unit last handed to [`Self::decode`] started, whether it decoded
     /// or not, which the session logs of its first decode; `None` where it started none (no
@@ -1535,20 +1554,21 @@ fn output_plane_of<P: Platform>(
     })
 }
 
-/// The bytes of `decode`'s access unit, in place in its bitstream buffer.
-fn access_unit<'a, P: Platform>(decode: &VideoDecode<'a, P>) -> RaiseResult<&'a [u8]> {
-    let contents = decode.bitstream.contents();
-    let (Ok(start), Ok(len)) = (usize::try_from(decode.offset), usize::try_from(decode.size))
-    else {
-        return Err(decode_fault("an access unit past the host's address space"));
+/// The access unit of `size` bytes at `offset` of `bitstream`, a decode's, in place.
+fn access_unit<P: Platform>(
+    bitstream: &P::Buffer,
+    offset: u64,
+    size: u64,
+) -> Result<&[u8], &'static str> {
+    let contents = bitstream.contents();
+    let (Ok(start), Ok(len)) = (usize::try_from(offset), usize::try_from(size)) else {
+        return Err("an access unit past the host's address space");
     };
     if contents.is_null() {
-        return Err(decode_fault(
-            "an access unit in a buffer with no host bytes",
-        ));
+        return Err("an access unit in a buffer with no host bytes");
     }
     // SAFETY: the buffer's `length` bytes from `contents` hold `offset..offset + size` (the op's
-    // check), and stay mapped while the buffer lives, which `decode` holds for `'a`.
+    // check), and stay mapped while the buffer lives, which the caller borrows.
     Ok(unsafe { std::slice::from_raw_parts(contents.as_ptr::<u8>().add(start), len) })
 }
 
@@ -1560,7 +1580,7 @@ fn decode_fault(what: impl std::fmt::Display) -> Raise {
 /// A backend's answer to a decode whose access unit is a picture of the stream that does not
 /// decode, `error` (the module docs, "A picture of the stream that does not decode"): the error
 /// [`NotDecoded`], which the session answers as no picture, faulting nothing, and logs and counts
-/// ([`HostVideoSession::not_decoded`]).
+/// ([`Lander::not_decoded`]).
 pub(crate) fn picture_error(error: impl std::fmt::Display) -> BackendError {
     Box::new(NotDecoded(error.to_string()))
 }
@@ -1581,11 +1601,16 @@ impl std::error::Error for NotDecoded {}
 /// held until its value is signalled.
 struct Job<P: Platform> {
     value: u64,
-    picture: Option<Box<dyn HostPicture<P>>>,
+    /// The picture the decoder answered; `Err` where it refused the decode after its command buffer
+    /// was committed ([`hand_on`]), which fails its landing.
+    picture: Result<Option<Box<dyn HostPicture<P>>>, BackendError>,
+    /// Its decoder answered after its command buffer was committed ([`hand_on`]), which took the
+    /// output as one a picture lands in.
+    late: bool,
     output: DecodeOutput<P>,
     /// The guest's GPU work the picture lands after ([`VideoDecode::uses`]).
     uses: Option<Arc<OutputUses<P>>>,
-    _bitstream: P::Buffer,
+    bitstream: P::Buffer,
     /// Whether its picture landed, for the command buffer that waits for `value` ([`Landed`]).
     landed: Arc<Landed>,
     /// When the session took the decode, on the session's clock: its picture's time to land is
@@ -1732,7 +1757,7 @@ pub(crate) struct HostVideoSession<P: Platform> {
     codec: u32,
     /// The backend's name, which the log lines say.
     name: &'static str,
-    state: Mutex<State<P>>,
+    taking: Arc<Taking<P>>,
     /// Whether its pictures land by copies, which wait for their outputs' uses alone (the module
     /// docs).
     lands_after_uses: bool,
@@ -1743,13 +1768,39 @@ pub(crate) struct HostVideoSession<P: Platform> {
     clock: Arc<dyn Runtime>,
 }
 
-/// A session's decoder, the landing threads' queue, and the last value a decode answered.
+/// What takes a session's decodes: the thread that takes their command buffers, and the one that
+/// hands them on while the hardware opens ([`hand_on`]). `state` is locked before `decoding`, and
+/// neither while a thread waits for the hardware to open.
+struct Taking<P: Platform> {
+    state: Mutex<State<P>>,
+    decoding: Mutex<Decoding<P>>,
+}
+
+/// The landing threads' queue, and the last value a decode answered.
 struct State<P: Platform> {
-    decoder: Box<dyn HostDecoder<P>>,
     jobs: Option<mpsc::Sender<Job<P>>>,
     value: u64,
     /// The outputs its decodes landed in, logged at its end.
     outputs: Outputs,
+    /// What the decoder is still to be handed, in order, while [`hand_on`]'s thread runs; `None`
+    /// where none does, and a decode is handed over on the thread that takes it.
+    waiting: Option<VecDeque<Waiting<P>>>,
+    /// [`hand_on`]'s last thread.
+    hands_on: Option<std::thread::JoinHandle<()>>,
+}
+
+/// What a session's decoder is to be handed once its hardware is open ([`hand_on`]).
+enum Waiting<P: Platform> {
+    /// An op's parameter sets.
+    Sets(Vec<u8>),
+    /// A decode, its picture still to come, and where its access unit lies in its bitstream's
+    /// buffer.
+    Decode { job: Job<P>, offset: u64, size: u64 },
+}
+
+/// A session's decoder, and what it was handed.
+struct Decoding<P: Platform> {
+    decoder: Box<dyn HostDecoder<P>>,
     /// Whether its first decode was logged.
     first_said: bool,
     /// The part of its stream that a save writes, where one can (the module docs, "A session
@@ -1759,7 +1810,67 @@ struct State<P: Platform> {
     behind: bool,
 }
 
-impl<P: Platform> State<P> {
+impl<P: Platform> Decoding<P> {
+    /// Hands the decoder an op's parameter sets, or, where it was handed nothing yet of what a save
+    /// kept ([`Self::behind`]), keeps them for the next decode's [`Self::catch_up`].
+    fn parameter_sets(&mut self, sets: &[u8]) -> Result<(), BackendError> {
+        if !self.behind {
+            self.decoder.parameter_sets(sets)?;
+        }
+        if let Some(kept) = &mut self.kept {
+            kept.took_sets(sets);
+        }
+        Ok(())
+    }
+
+    /// Hands the decoder the access unit `au`, after what it missed of a session saved, and answers
+    /// its picture for `output`; `None` too for a picture of the stream that does not decode, which
+    /// `lander`'s counts take ([`Lander::not_decoded`]). `lander` names the session in the logs.
+    fn decode(
+        &mut self,
+        au: &[u8],
+        output: &DecodeOutput<P>,
+        lander: &Lander<P>,
+    ) -> Result<Option<Box<dyn HostPicture<P>>>, BackendError> {
+        if std::mem::take(&mut self.behind) {
+            self.catch_up(au, lander.name, &*lander.clock);
+        }
+        let answer = self.decoder.decode(au, output);
+        if let Some(kept) = &mut self.kept {
+            kept.took(au);
+        }
+        if !self.first_said {
+            self.first_said = true;
+            let decoded = match &answer {
+                Ok(Some(_)) => "decoded",
+                Ok(None) => "no picture to land",
+                Err(error) if error.is::<NotDecoded>() => {
+                    "a picture of the stream that does not decode"
+                }
+                Err(_) => "an error, which fails its command buffer",
+            };
+            let picture = (self.decoder.last_picture())
+                .map_or_else(|| "no picture started".to_owned(), |p| p.to_string());
+            log::info!(
+                "hardware video: {}: a session's first decode, into a {}x{} output: {picture}; \
+                 {decoded}",
+                lander.name,
+                output.luma.width,
+                output.luma.height
+            );
+        }
+        match answer {
+            Ok(picture) => Ok(picture),
+            Err(error) => match error.downcast::<NotDecoded>() {
+                Ok(not) => {
+                    lander.not_decoded(&not);
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            },
+        }
+    }
+
     /// Hands the decoder, which was handed nothing yet, what `kept` holds, before the access unit
     /// `au`: the parameter sets alone where `au` needs nothing else, and else every unit, each
     /// picture landing nowhere. What does not decode did not in the session that kept it either,
@@ -1871,42 +1982,26 @@ impl<P: Platform> HostVideoSession<P> {
             codec,
             name,
             lands_after_uses: !decoder.decodes_into_outputs(),
-            state: Mutex::new(State {
-                decoder,
-                jobs: Some(jobs),
-                value: 0,
-                outputs: Outputs::default(),
-                first_said: false,
-                kept: None,
-                behind: false,
+            taking: Arc::new(Taking {
+                state: Mutex::new(State {
+                    jobs: Some(jobs),
+                    value: 0,
+                    outputs: Outputs::default(),
+                    waiting: None,
+                    hands_on: None,
+                }),
+                decoding: Mutex::new(Decoding {
+                    decoder,
+                    first_said: false,
+                    kept: None,
+                    behind: false,
+                }),
             }),
             event,
             counts,
             lander,
             clock,
         })
-    }
-
-    /// Counts `not`, a decode's picture of the stream that does not decode, which lands nothing,
-    /// its output keeping its bytes; the session's first is logged at `warn` (the module docs, "A
-    /// picture of the stream that does not decode"), the rest counted at its end. Answers whether
-    /// it was the first, said.
-    fn not_decoded(&self, not: &NotDecoded) -> bool {
-        let first = {
-            let mut counts = self.counts.lock();
-            counts.not_decoded += 1;
-            counts.not_decoded == 1
-        };
-        if first {
-            let name = self.name;
-            log::warn!(
-                kind:% = not;
-                "hardware video: {name}: a picture of the stream that does not decode lands \
-                 nothing, its output keeping its bytes (a new output's zeros): {not}; the \
-                 session's others are counted at its end"
-            );
-        }
-        first
     }
 }
 
@@ -1923,21 +2018,22 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
         self.codec
     }
 
-    /// The op's parameter sets, handed the decoder at once, or, where it was handed nothing yet of
-    /// what a save kept ([`State::behind`]), after it, at the session's next decode
-    /// ([`State::catch_up`]). Sets the decoder refuses are its picture's refusal, counted as one.
+    /// The op's parameter sets, handed the decoder at once, or after the decodes still to be handed
+    /// it ([`hand_on`]). Sets the decoder refuses are their picture's refusal, counted as one, or
+    /// fail its landing where they were handed on.
     fn parameter_sets(&self, sets: &[u8]) -> RaiseResult<()> {
-        let mut state = self.state.lock();
-        if !state.behind
-            && let Err(error) = state.decoder.parameter_sets(sets)
+        let mut state = self.taking.state.lock();
+        if self.hands_on(&mut state)
+            && let Some(waiting) = &mut state.waiting
         {
+            waiting.push_back(Waiting::Sets(sets.to_vec()));
+            return Ok(());
+        }
+        let handed = self.taking.decoding.lock().parameter_sets(sets);
+        handed.map_err(|error| {
             self.refused();
-            return Err(decode_fault(format_args!("its parameter sets: {error}")));
-        }
-        if let Some(kept) = &mut state.kept {
-            kept.took_sets(sets);
-        }
-        Ok(())
+            decode_fault(format_args!("its parameter sets: {error}"))
+        })
     }
 
     /// The decode (the module docs, "A decode"); one refused at its take, faulting its command
@@ -1952,29 +2048,29 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
     }
 
     fn keep_for_save(&self) {
-        let mut state = self.state.lock();
-        if state.decoder.passes() && state.kept.is_none() {
-            state.kept = kept_codec(self.codec).map(|codec| KeptStream::new(codec, KEPT_MOST));
+        let mut decoding = self.taking.decoding.lock();
+        if decoding.decoder.passes() && decoding.kept.is_none() {
+            decoding.kept = kept_codec(self.codec).map(|codec| KeptStream::new(codec, KEPT_MOST));
         }
     }
 
     fn is_savable(&self) -> bool {
-        (self.state.lock().kept.as_ref()).is_some_and(KeptStream::is_whole)
+        (self.taking.decoding.lock().kept.as_ref()).is_some_and(KeptStream::is_whole)
     }
 
     fn saved(&self) -> Option<Vec<u8>> {
-        self.state.lock().kept.as_ref()?.write()
+        self.taking.decoding.lock().kept.as_ref()?.write()
     }
 
     fn restore(&self, saved: &[u8]) -> bool {
         let read =
             kept_codec(self.codec).and_then(|codec| KeptStream::read(codec, KEPT_MOST, saved));
-        let mut state = self.state.lock();
-        if !state.decoder.passes() || read.is_none() {
+        let mut decoding = self.taking.decoding.lock();
+        if !decoding.decoder.passes() || read.is_none() {
             return false;
         }
-        state.kept = read;
-        state.behind = true;
+        decoding.kept = read;
+        decoding.behind = true;
         true
     }
 }
@@ -1986,67 +2082,82 @@ impl<P: Platform> HostVideoSession<P> {
         reims_vgpu_vulkan::answer::count_kind(HANDED_FAILED_CODE);
     }
 
+    /// Whether a decode, or an op's parameter sets, is to be handed on by [`hand_on`]'s thread:
+    /// where it runs already, or where the decoder's hardware is still opening, for which it is
+    /// started, `state.waiting` empty. Where no thread starts, the decode waits for the hardware on
+    /// this one.
+    fn hands_on(&self, state: &mut State<P>) -> bool {
+        if state.waiting.is_some() {
+            return true;
+        }
+        let Some(opening) = self.taking.decoding.lock().decoder.opening() else {
+            return false;
+        };
+        let Some(jobs) = state.jobs.clone() else {
+            return false;
+        };
+        let (taking, lander) = (Arc::clone(&self.taking), Arc::clone(&self.lander));
+        let started =
+            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-open", move || {
+                hand_on(&taking, &lander, &jobs, opening);
+            });
+        match started {
+            Ok(thread) => {
+                state.hands_on = Some(thread);
+                state.waiting = Some(VecDeque::new());
+                true
+            }
+            Err(error) => {
+                log::warn!(
+                    "hardware video: {}: no thread to wait for the hardware's opening ({error}): \
+                     a command buffer's does",
+                    self.name
+                );
+                false
+            }
+        }
+    }
+
     /// A decode's take: its picture decoded and sent to the landing thread, or none, as
-    /// [`GraphicsVideoSession::decode`] answers it.
+    /// [`GraphicsVideoSession::decode`] answers it; or, while the hardware opens, handed on by a
+    /// thread that waits for it, its command buffer told that its picture lands ([`hand_on`]).
     fn take(&self, decode: &VideoDecode<'_, P>) -> RaiseResult<Decoded> {
         let output = DecodeOutput::of(decode)?;
-        let au = access_unit(decode)?;
-        let mut state = self.state.lock();
-        if std::mem::take(&mut state.behind) {
-            state.catch_up(au, self.name, &*self.clock);
-        }
-        let answer = state.decoder.decode(au, &output);
-        if let Some(kept) = &mut state.kept {
-            kept.took(au);
-        }
-        if !state.first_said {
-            state.first_said = true;
-            let decoded = match &answer {
-                Ok(Some(_)) => "decoded",
-                Ok(None) => "no picture to land",
-                Err(error) if error.is::<NotDecoded>() => {
-                    "a picture of the stream that does not decode"
-                }
-                Err(_) => "an error, which faults its command buffer",
-            };
-            let picture = (state.decoder.last_picture())
-                .map_or_else(|| "no picture started".to_owned(), |p| p.to_string());
-            log::info!(
-                "hardware video: {}: a session's first decode, into a {}x{} output: {picture}; \
-                 {decoded}",
-                self.name,
-                output.luma.width,
-                output.luma.height
-            );
-        }
-        let picture = match answer {
-            Ok(picture) => picture,
-            Err(error) => match error.downcast::<NotDecoded>() {
-                Ok(not) => {
-                    self.not_decoded(&not);
-                    None
-                }
-                Err(error) => return Err(decode_fault(error)),
-            },
+        let (offset, size) = (decode.offset, decode.size);
+        let au = access_unit::<P>(decode.bitstream, offset, size).map_err(decode_fault)?;
+        let mut state = self.taking.state.lock();
+        let late = self.hands_on(&mut state);
+        let (picture, most) = if late {
+            (Ok(None), 0)
+        } else {
+            let mut decoding = self.taking.decoding.lock();
+            let picture = decoding.decode(au, &output, &self.lander);
+            let picture = picture.map_err(decode_fault)?;
+            let spared = decoding.decoder.most_unlanded();
+            (Ok(picture), most_unlanded(spared, &output))
         };
         state.outputs.saw(&output);
-        let most = most_unlanded(state.decoder.most_unlanded(), &output);
-        let skipped = picture.is_none();
+        let skipped = !late && matches!(picture, Ok(None));
         let value = state.value + 1;
         let landed = Arc::new(Landed::default());
         let job = Job {
             value,
             picture,
+            late,
             output,
             uses: decode.uses.clone(),
-            _bitstream: decode.bitstream.clone_ref(),
+            bitstream: decode.bitstream.clone_ref(),
             landed: Arc::clone(&landed),
             taken: self.clock.now(),
         };
-        self.lander.wait_for_room(value, most);
-        let sent = (state.jobs.as_ref()).is_some_and(|jobs| jobs.send(job).is_ok());
-        if !sent {
-            return Err(decode_fault("the session's landing threads are gone"));
+        if let Some(waiting) = &mut state.waiting {
+            waiting.push_back(Waiting::Decode { job, offset, size });
+        } else {
+            self.lander.wait_for_room(value, most);
+            let sent = (state.jobs.as_ref()).is_some_and(|jobs| jobs.send(job).is_ok());
+            if !sent {
+                return Err(decode_fault("the session's landing threads are gone"));
+            }
         }
         state.value = value;
         Ok(Decoded {
@@ -2057,17 +2168,80 @@ impl<P: Platform> HostVideoSession<P> {
     }
 }
 
+/// The thread of a session whose decodes came while its hardware was still opening (the module
+/// docs, "While the hardware opens"): waits for it by `opening`, then hands the decoder what waits,
+/// in order, and each decode's picture to the landing threads by `jobs`, until nothing waits.
+fn hand_on<P: Platform>(
+    taking: &Taking<P>,
+    lander: &Lander<P>,
+    jobs: &mpsc::Sender<Job<P>>,
+    opening: Box<dyn FnOnce() + Send>,
+) {
+    // Steps of the exit gate's, as a landing's.
+    let step = || {
+        let step = reims_vgpu_vulkan::exit_gate::step();
+        step.unwrap_or_else(|| reims_vgpu_vulkan::exit_gate::stay())
+    };
+    let opens = step();
+    opening();
+    drop(opens);
+    // Why the decoder refused the parameter sets of the decode after them.
+    let mut refused = None;
+    loop {
+        let _step = step();
+        let next = {
+            let mut state = taking.state.lock();
+            let next = state.waiting.as_mut().and_then(VecDeque::pop_front);
+            if next.is_none() {
+                state.waiting = None;
+            }
+            next
+        };
+        let (mut job, offset, size) = match next {
+            None => return,
+            Some(Waiting::Sets(sets)) => {
+                let handed = taking.decoding.lock().parameter_sets(&sets);
+                refused = handed.err().or(refused);
+                continue;
+            }
+            Some(Waiting::Decode { job, offset, size }) => (job, offset, size),
+        };
+        let most = {
+            let mut decoding = taking.decoding.lock();
+            job.picture = match (
+                refused.take(),
+                access_unit::<P>(&job.bitstream, offset, size),
+            ) {
+                (Some(error), _) => Err(format!("its parameter sets: {error}").into()),
+                (None, Err(why)) => Err(why.into()),
+                (None, Ok(au)) => decoding.decode(au, &job.output, lander),
+            };
+            most_unlanded(decoding.decoder.most_unlanded(), &job.output)
+        };
+        lander.wait_for_room(job.value, most);
+        // The landing threads take jobs until every sender is gone, this one's among them.
+        if jobs.send(job).is_err() {
+            return;
+        }
+    }
+}
+
 impl<P: Platform> Drop for HostVideoSession<P> {
     fn drop(&mut self) {
-        let (last, outputs) = {
-            let mut state = self.state.lock();
+        let (last, outputs, hands_on) = {
+            let mut state = self.taking.state.lock();
             drop(state.jobs.take());
-            (state.value, std::mem::take(&mut state.outputs))
+            let hands_on = state.hands_on.take();
+            (state.value, std::mem::take(&mut state.outputs), hands_on)
         };
         let millis = u64::try_from(TEARDOWN_WAIT.as_millis()).unwrap_or(u64::MAX);
         let landed = last == 0 || self.event.wait_until_signaled_value(last, millis);
         let name = self.name;
         if landed {
+            // Its sender goes with it, and its hold of the decoder.
+            if hands_on.is_some_and(|thread| thread.join().is_err()) {
+                log::error!("hardware video: {name}: a session's opening thread panicked");
+            }
             self.lander.end();
         } else {
             log::error!(
@@ -2202,6 +2376,28 @@ fn output_key<P: Platform>(output: &DecodeOutput<P>) -> Option<u64> {
 }
 
 impl<P: Platform> Lander<P> {
+    /// Counts `not`, a decode's picture of the stream that does not decode, which lands nothing,
+    /// its output keeping its bytes; the session's first is logged at `warn` (the module docs, "A
+    /// picture of the stream that does not decode"), the rest counted at its end. Answers whether
+    /// it was the first, said.
+    fn not_decoded(&self, not: &NotDecoded) -> bool {
+        let first = {
+            let mut counts = self.counts.lock();
+            counts.not_decoded += 1;
+            counts.not_decoded == 1
+        };
+        if first {
+            let name = self.name;
+            log::warn!(
+                kind:% = not;
+                "hardware video: {name}: a picture of the stream that does not decode lands \
+                 nothing, its output keeping its bytes (a new output's zeros): {not}; the \
+                 session's others are counted at its end"
+            );
+        }
+        first
+    }
+
     /// Adds a landing thread, idle.
     fn add_thread(self: &Arc<Self>) -> std::io::Result<()> {
         let mut order = self.order.lock();
@@ -2326,9 +2522,10 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
         let Job {
             value,
             picture,
+            late,
             output,
             uses,
-            _bitstream,
+            bitstream,
             landed,
             taken,
         } = job;
@@ -2350,17 +2547,20 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
         // What the landing keeps of the hardware's work that ran past its deadline, from here.
         let since = KeptMark::here();
         let mut waited = None;
-        let answer = picture.map(|picture| {
-            let uses = uses.as_deref().map(|uses| (uses, &mut waited));
-            land(
-                picture,
-                &output,
-                uses,
-                &mut stage,
-                clock,
-                (&landed, &next, &before),
-            )
-        });
+        let answer = match picture {
+            Ok(Some(picture)) => {
+                let uses = uses.as_deref().map(|uses| (uses, &mut waited));
+                let landing = (&landed, &next as &dyn Fn(), &before as &dyn Fn());
+                Some(land(picture, &output, uses, &mut stage, clock, landing))
+            }
+            refused_or_none => {
+                // A new output's planes are cleared below, over nothing that still reads them.
+                if let Some(uses) = uses.as_deref().filter(|_| late) {
+                    uses.wait();
+                }
+                refused_or_none.err().map(Err)
+            }
+        };
         if let Some(waited) = waited {
             let mut counts = lander.counts.lock();
             counts.after_uses += 1;
@@ -2378,6 +2578,9 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
         }
         match answer {
             None => {
+                if late {
+                    clear_unlanded(&output, &mut stage, name);
+                }
                 lander.counts.lock().skipped += 1;
                 reims_vgpu_vulkan::answer::count_kind(HANDED_UNDECODED_CODE);
             }
@@ -2443,7 +2646,7 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             }
         }
         // The output's holds go, and its bracket ends, before the guest may read it.
-        drop((output, _bitstream));
+        drop((output, bitstream));
         lander.signal(value, carried);
         let took = clock.now().saturating_duration_since(taken);
         {

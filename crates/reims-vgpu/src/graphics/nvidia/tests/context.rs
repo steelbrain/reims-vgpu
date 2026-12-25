@@ -203,7 +203,7 @@ fn the_guest_is_told_of_a_stream_as_nvdec_answers_it_with_the_context_gone() {
         // The kinds the codec modules decode first, which open nothing.
         let decoded = |stream: &Stream| match stream.codec {
             Codec::H264 => stream.luma_bits == 8,
-            Codec::Hevc if !stream.range_extensions => stream.luma_bits <= 10,
+            // Main 10's 9 bits, which no known encoder makes, are asked as such a stream comes.
             _ => matches!(stream.luma_bits, 8 | 10 | 12),
         };
         for known in [true, false] {
@@ -211,10 +211,9 @@ fn the_guest_is_told_of_a_stream_as_nvdec_answers_it_with_the_context_gone() {
                 if decoded(stream) == known {
                     let answer = shared.guest_declines(number(stream), stream);
                     assert_eq!(&answer, expected, "{stream:?}");
+                    let opened = known && video.gpu.is_open();
+                    assert!(!opened, "it opened the context: {stream:?}");
                 }
-            }
-            if known {
-                assert!(!video.gpu.is_open(), "no answer opened the context");
             }
         }
         let taken = expected.iter().filter(|answer| answer.is_none()).count();

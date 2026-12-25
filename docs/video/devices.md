@@ -442,7 +442,10 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   of another codec than its session's, where its parameter sets run past its end or its access
   unit past its buffer, and where it names no texture over a plane.
 - **The work starts at once**, after the session's earlier work, on the host's thread that
-  takes the command buffer. It does not wait for the buffer's earlier encoders, since the
+  takes the command buffer, or, while the host's video hardware is still opening for the session
+  (an NVIDIA GPU's context, [nvidia.md](nvidia.md)), on a thread that waits for that, the command
+  buffer committed meanwhile; a decode refused then fails its command buffer as a picture that
+  does not land does. It does not wait for the buffer's earlier encoders, since the
   guest's video driver encodes none before it. It does wait, on the CPU, for the host's own
   work on an output's device cache, its last fill and a copy of its last picture into the pages
   still in flight.
