@@ -43,6 +43,7 @@ static constexpr const char *kRwlnKernels[] = {
     "xnu-12377.161.15.702.20~3", // macOS 26.7.5 (25G450); 26.7.4 (25G429) too
 #elif RWLN_MACOS >= 15
     "xnu-11417.140.69.711.44~1", // macOS 15.7.9 (24G830)
+    "xnu-11417.140.69.712.69~1", // macOS 15.8 (24H23), 15.8.1 (24H32), compared alone
     "xnu-11417.140.69.713.47~2", // macOS 15.8.2 (24H232); 15.8.3 (24H241) too
     "xnu-11417.140.69.714.21~3", // macOS 15.8.5 (24H350); 15.8.4 (24H326) too
 #elif RWLN_MACOS >= 14 // this and the older ones with AWDL too

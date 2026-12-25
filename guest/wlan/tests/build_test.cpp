@@ -62,7 +62,8 @@ int main()
 	check(rwlnKernelKnown("root:xnu-12377.161.13~4/RELEASE_X86_64") == (RWLN_MACOS == 26 && !RWLN_AWDL),
 	      "macOS 26.6.1");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15~1/RELEASE_X86_64"), "another 26");
-	check(!rwlnKernelKnown("root:xnu-11417.140.69.712.69~1/RELEASE_X86_64"), "macOS 15.8.1");
+	check(rwlnKernelKnown("root:xnu-11417.140.69.712.69~1/RELEASE_X86_64") == (RWLN_MACOS == 15 && !RWLN_AWDL),
+	      "macOS 15.8 and 15.8.1, which have one kernel");
 	check(!rwlnKernelKnown("root:xnu-11417.140.69.713.47~21/RELEASE_X86_64"),
 	      "a longer build number of 15's");
 	check(rwlnKernelKnown("root:xnu-7195.141.49.702.12~1/RELEASE_X86_64") == (RWLN_MACOS == 11),
