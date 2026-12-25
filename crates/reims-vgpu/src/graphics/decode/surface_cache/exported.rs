@@ -1462,6 +1462,7 @@ mod drawn_tests {
     #[test]
     #[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
     fn a_decode_drawn_into_a_caches_surface_makes_no_memory_of_its_buffer() {
+        use super::super::super::video::VideoAccess;
         use super::super::tests::{surface_texture_as, with_facts};
         use reims_vgpu_graphics::wire::RgfxTextureFromIOSurface;
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -1513,7 +1514,10 @@ mod drawn_tests {
                 m.deferred = Some(false);
             }
             let mark = r.p.call_log().mark();
-            let (luma, chroma) = r.dec.video_planes(0, 21, 22, true).unwrap();
+            let (luma, chroma) = r
+                .dec
+                .video_planes(0, 21, 22, VideoAccess::Decode { after_uses: false })
+                .unwrap();
             assert_eq!(
                 (luma.drawn.is_some(), chroma.drawn.is_some()),
                 (whole, whole),

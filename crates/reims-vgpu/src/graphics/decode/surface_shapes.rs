@@ -523,6 +523,7 @@ mod tests {
         write_buffer,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, rig};
+    #[cfg(unix)]
     use super::super::video::VideoAccess;
     use super::*;
     use crate::platform::ApiPlatform as _;
