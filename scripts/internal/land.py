@@ -367,8 +367,10 @@ FAILED = re.compile(r"^\s+(?:TRY \d+ )?(?:FAIL|SIG[A-Z]+|ABORT|TIMEOUT) \[[^\]]*
 
 
 # kache refusing to compile a unit at all, which the job sent again does not meet: 2 of 9 builds of the docs in
-# a new workspace did, on two machines (kache 2.6.0, 2026-12-25).
-KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed build-script run", re.M)
+# a new workspace did, on two machines, and its daemon gave up a C file on the Mac with nine jobs there
+# (kache 2.6.0, 2026-12-25).
+KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed build-script run"
+                   r"|^\s*error: daemon compilation did not complete; the compiler will not be run again locally", re.M)
 
 
 class Landing:
