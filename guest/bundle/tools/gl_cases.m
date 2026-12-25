@@ -7,7 +7,8 @@
 // where the program does not link), and the last line counts them. The cases run in a 4.1 core
 // context, except those named legacy-*, which run in a legacy one. Those named msaa-* draw into a
 // framebuffer of 4 samples, resolved into the one read, and those named point-* draw points. Those
-// named ortho-* draw at a depth of GL's whole clip space, -w to w, under a depth test. A
+// named ortho-* draw at a depth of GL's whole clip space, -w to w, under a depth test, and what
+// they leave in the depth buffer is checked too. A
 // case with a draw of its own (the provoking-vertex, primitive-restart, polygon-mode,
 // transform-feedback, multi-draw and validated-class cases) draws with it in place of the quad, and
 // may check more pixels than the centre; one whose GL lacks what it draws prints "NAME: skip (why)"
@@ -1094,6 +1095,16 @@ static int runCase(const Case *c) {
 	if (!pass)
 		snprintf(detail, sizeof detail, " (%d,%d) got %u,%u,%u,%u, want %u,%u,%u,%u, glGetError 0x%x;", x, y, got[0], got[1],
 		         got[2], got[3], c->want[0], c->want[1], c->want[2], c->want[3], e);
+	// An ortho-* case that draws leaves in the depth buffer the depth it wrote as its red.
+	if (strncmp(c->name, "ortho-", 6) == 0 && c->want[1] == 255) {
+		float depth = -1;
+		glReadPixels(x, y, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
+		if (fabsf(depth * 255 - (float)c->want[0]) > (float)c->tolerance) {
+			const size_t used = strlen(detail);
+			snprintf(detail + used, sizeof detail - used, " depth %g, want %g;", (double)depth, c->want[0] / 255.0);
+			pass = NO;
+		}
+	}
 	for (int m = 0; m < c->moreCount; m++) {
 		uint8_t more[4] = {0};
 		glReadPixels(c->more[m].x, c->more[m].y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, more);
