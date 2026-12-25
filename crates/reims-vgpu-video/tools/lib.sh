@@ -4,12 +4,16 @@
 #   source "$(dirname "$0")/lib.sh"
 #
 # It sets `root` (the checkout), `CARGO_TARGET_DIR` (the checkout's target
-# unless set) and cargo's PATH, and gives the checks their verdicts:
+# unless set), cargo's PATH and the environment developers' builds run in
+# (scripts/internal/dev-env.sh), and gives the checks their verdicts:
 # `check` and `run` count a failure in `failed`, which the script exits with.
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
 export PATH=$HOME/.cargo/bin:$PATH
+cd "$root" # which dev-env.sh is sourced from
+source scripts/internal/dev-env.sh
+cd "$OLDPWD"
 failed=0
 
 # build PACKAGE EXAMPLE...: builds the package's examples, release.
