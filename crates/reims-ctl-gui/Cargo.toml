@@ -12,6 +12,12 @@ description = "Create, run and manage macOS VMs in a window, with reims-ctl"
 default-run = "reims-ctl-gui"
 
 [workspace]
+# Another project's code, which our lints leave alone.
+exclude = ["vendor"]
+
+# iced's renderer with changes of ours (vendor/iced_tiny_skia.toml).
+[patch.crates-io]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 
 [features]
 # The program `shots`, which draws each page into a PNG with no window (src/bin/shots.rs).

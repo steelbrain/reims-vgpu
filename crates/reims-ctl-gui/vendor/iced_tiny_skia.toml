@@ -1,0 +1,15 @@
+# vendor/iced_tiny_skia: iced's renderer that draws on the CPU, which Cargo.toml's [patch.crates-io]
+# puts in the published one's place. The first commit of the directory is the published crate, file
+# for file, and iced's LICENSE, which it ships without. Each change of ours is a commit on top.
+#
+# It is here because the published one is too slow to scroll with: it draws a change that falls into
+# many small regions once for each of them. It goes once iced releases the renderer that has taken
+# its place in iced's repository.
+name = "iced_tiny_skia"
+version = "0.14.1"
+# Of the published archive, as Cargo.lock had it.
+sha256 = "c267596d742714b1853cc10c3983a367762816fc4836bd3b79f76ce76787d6f8"
+license = "MIT"
+repository = "https://github.com/iced-rs/iced"
+# LICENSE is the file of this tag.
+license_from = "0.14.0"

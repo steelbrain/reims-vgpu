@@ -295,13 +295,13 @@ EOF
 }
 
 # rust_licences PLATFORM ROOT UTIL: writes into ROOT/third-party/rust the notices of the Rust code
-# in ROOT's programs: crates.txt, each crate of a registry or a git repository that this checkout's
-# workspaces, and reims-util's in UTIL where that is given, are built with on PLATFORM, by the
-# versions their Cargo.lock name, with the texts it ships, SDL3's and other C code's inside it among
-# them; and the standard library's own, as Rust's toolchain has them. A crate that ships no text gets
-# the toolchain's of a licence it can be had under, with the authors it names, and one under none
-# that the toolchain has a text of stops the packing. A crate a build alone runs, a build script's or a
-# macro's, is listed too: a build script's can hold C that is linked.
+# in ROOT's programs: crates.txt, each crate of a registry, a git repository or a vendor directory
+# that this checkout's workspaces, and reims-util's in UTIL where that is given, are built with on
+# PLATFORM, by the versions their Cargo.lock name, with the texts it ships, SDL3's and other C code's
+# inside it among them; and the standard library's own, as Rust's toolchain has them. A crate that
+# ships no text gets the toolchain's of a licence it can be had under, with the authors it names, and
+# one under none that the toolchain has a text of stops the packing. A crate a build alone runs, a
+# build script's or a macro's, is listed too: a build script's can hold C that is linked.
 rust_licences() {
   local platform=$1 dir=$2/third-party/rust util=$3 target dirs m notices files=()
   case $platform in
@@ -366,8 +366,11 @@ for path in sys.argv[4:]:
             continue
         seen.add(i)
         todo += [e["pkg"] for e in node[i]["deps"] if any(k["kind"] != "dev" for k in e["dep_kinds"])]
-        if package[i]["source"]:
-            crates[package[i]["name"], package[i]["version"], package[i]["source"]] = package[i]
+        # One in a workspace's vendor directory is another project's, with changes of ours.
+        vendored = "/vendor/" in package[i]["manifest_path"].replace(os.sep, "/")
+        if package[i]["source"] or vendored:
+            source = package[i]["source"] or "changed in this repository"
+            crates[package[i]["name"], package[i]["version"], source] = package[i]
 lines = []
 for (name, version, source), p in sorted(crates.items()):
     base, found = os.path.dirname(p["manifest_path"]), []
