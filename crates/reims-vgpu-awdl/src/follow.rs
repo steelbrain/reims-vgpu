@@ -300,6 +300,8 @@ mod tests {
         f.own(Some(36));
         f.moved(36, 0);
         let mut now = RESTS;
+        f.heard(node(1), mac(), now);
+        (0..MANY).for_each(|_| f.data(node(1), now));
         let moves = goes(&mut f, 1, mac(), true, &mut now, 10_000_000);
         assert!(matches!(moves[..], [(_, 149)]), "{moves:?}");
     }
