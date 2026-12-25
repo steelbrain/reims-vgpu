@@ -1073,6 +1073,22 @@ void test_mps_names()
 	CHECK(!rgfxCalledByGLRenderer(reinterpret_cast<const void *>(&test_metal_names)));
 }
 
+// The maxBufferLength of the system's OpenGL renderer, whose quarter OpenCL answers as its largest
+// allocation: three quarters of the working set, as Macs answer it, but a quarter of it never past
+// the longest buffer the host makes, and never less than every other caller reads.
+void test_gl_buffer_length()
+{
+	const uint64_t gib = 1ull << 30;
+	CHECK(rgfxGLBufferLength(2 * gib, 4278190080) == 3208642560); // an AMD 5300M's own two answers
+	CHECK(rgfxGLBufferLength(2 * gib, 6 * gib) == 4608ull << 20); // a guest of 8 GiB beside an integrated GPU
+	CHECK(rgfxGLBufferLength(2 * gib, 8 * gib) == 6 * gib);
+	CHECK(rgfxGLBufferLength(2 * gib, 24 * gib) == 8 * gib);
+	CHECK(rgfxGLBufferLength(2 * gib, 1610612736) == 2 * gib); // an Intel 630's own two answers
+	CHECK(rgfxGLBufferLength(3 * gib / 2, 2 * gib) == 3 * gib / 2);
+	CHECK(rgfxGLBufferLength(0, 8 * gib) == 0); // no device info
+	CHECK(rgfxGLBufferLength(2 * gib, 0) == 2 * gib);
+}
+
 // No answer of an x86-64 guest's device, its name or its vendor, holds "intel" or "nvidia" in any
 // case, for any host name of the name and vendor tables: WindowServer's compositor sends a
 // full-screen video to Intel's video pixel processor on a name holding "Intel", which asserts
@@ -6705,6 +6721,7 @@ int main(int argc, char **argv)
 	test_family_names();
 	test_vendor_names();
 	test_metal_names();
+	test_gl_buffer_length();
 	test_mps_names();
 	test_metal_answers_hold_no_vendor_word();
 	test_concurrent_compilation_task_count();

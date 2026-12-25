@@ -450,7 +450,8 @@ void checkMpsName(const char *bundle)
 // another): for an address in the renderer the class it takes AMD's settings by, where the device
 // info says the host draws under GL's modes, and the device's own where it says no, as an older
 // host's does; for the code of OpenGL's framework, Metal, MPS, Core Image, SkyLight and this program
-// the device's own on either host.
+// the device's own on either host. And the device's maxBufferLength for the same code: the renderer's
+// the length OpenCL's largest allocation follows, the others' the host's.
 void checkGLClassName(const char *bundle)
 {
 	using Load = bool (*)(void *caps, const RgfxDeviceInfo &info);
@@ -460,8 +461,11 @@ void checkGLClassName(const char *bundle)
 	const auto classNameFor =
 	    image ? reinterpret_cast<ClassNameFor>(dlsym(image, "_Z22rgfxDeviceClassNameForRK8RgfxCapsPKvP8NSString"))
 	          : nullptr;
-	if (load == nullptr || classNameFor == nullptr) {
-		fail(@"the bundle exports no RgfxCaps::load or no rgfxDeviceClassNameFor");
+	using LengthFor = uint64_t (*)(const void *caps, const void *caller);
+	const auto lengthFor =
+	    image ? reinterpret_cast<LengthFor>(dlsym(image, "_Z22rgfxMaxBufferLengthForRK8RgfxCapsPKv")) : nullptr;
+	if (load == nullptr || classNameFor == nullptr || lengthFor == nullptr) {
+		fail(@"the bundle exports no RgfxCaps::load, rgfxDeviceClassNameFor or rgfxMaxBufferLengthFor");
 		return;
 	}
 	const struct {
@@ -483,6 +487,8 @@ void checkGLClassName(const char *bundle)
 		memset(&info, 0, sizeof(info));
 		info.version = RGFX_DEVICE_INFO_VERSION;
 		info.flags[kRgfxFlagSupportsGLRasterModes] = draws;
+		info.sizes[kRgfxSizeMaxBufferLength] = 2ull << 30;
+		info.sizes[kRgfxSizeRecommendedMaxWorkingSetSize] = 8ull << 30;
 		if (!load(caps, info)) {
 			fail(@"RgfxCaps::load refused a device info");
 			continue;
@@ -502,6 +508,10 @@ void checkGLClassName(const char *bundle)
 				fail([NSString stringWithFormat:@"the class name for %s's code, where the host draws GL's modes: %d, "
 				                                @"answers %@ (want %@)",
 				                                c.image != nullptr ? c.image : "this program", draws, got, want]);
+			const uint64_t length = lengthFor(caps, code), wanted = (c.renderer ? 6ull : 2ull) << 30;
+			if (length != wanted)
+				fail([NSString stringWithFormat:@"maxBufferLength for %s's code answers %llu (want %llu)",
+				                                c.image != nullptr ? c.image : "this program", length, wanted]);
 		}
 	}
 }

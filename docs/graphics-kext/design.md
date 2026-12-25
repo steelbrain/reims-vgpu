@@ -7358,7 +7358,13 @@ lowering draws what Metal's own does (`guest/bundle/tools/gl_probe.m`,
 `gl_inject.mm`). An on-screen context's drawable is the IOGPU base's, over the
 kext's GL drawable and window surface ("A GL window", below). OpenCL lists a
 GPU for every accelerator that names an `IOGLBundleName`, and runs its kernels
-through the same renderer.
+through the same renderer. It answers a quarter of the device's
+`maxBufferLength` as its largest allocation (`CL_DEVICE_MAX_MEM_ALLOC_SIZE`),
+the one use the renderer makes of that length (macOS 27.0.1's x86-64 slice;
+OpenGL reads it nowhere), so the renderer reads a longer one than the 2 GiB
+every other caller does: what a Mac with the host GPU's memory answers, but at
+most four times the longest buffer the host makes, so the host makes every
+allocation OpenCL allows (`rgfxGLBufferLength`, `RgfxGLCaller.hpp`).
 
 **The renderer's settings.** The renderer picks a set of per-vendor settings
 for a device when it makes its first context (macOS

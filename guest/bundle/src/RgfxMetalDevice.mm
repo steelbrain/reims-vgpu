@@ -1731,7 +1731,20 @@ RGFX_ANSWERS(BOOL, shouldMaximizeConcurrentCompilation,
 
 // --- limits (RgfxCaps) -------------------------------------------------------
 
-RGFX_ANSWERS(NSUInteger, maxBufferLength, _caps.size(kRgfxSizeMaxBufferLength))
+// The longest buffer the host makes, for every caller but the system's OpenGL renderer, which gets the
+// length OpenCL's largest allocation follows (rgfxGLBufferLength, RgfxGLCaller.hpp): every create past
+// the host's still answers nil, by the bundle's own calls here. Held by checkGLBufferLength
+// (tests/inherited_tests.mm).
+uint64_t rgfxMaxBufferLengthFor(const RgfxCaps &caps, const void *caller)
+{
+	const uint64_t length = caps.size(kRgfxSizeMaxBufferLength);
+	if (!rgfxCalledByGLRenderer(caller))
+		return length;
+	return rgfxGLBufferLength(length, caps.size(kRgfxSizeRecommendedMaxWorkingSetSize));
+}
+
+RGFX_ANSWERS(NSUInteger, maxBufferLength,
+             static_cast<NSUInteger>(rgfxMaxBufferLengthFor(_caps, __builtin_return_address(0))))
 RGFX_ANSWERS(NSUInteger, maxThreadgroupMemoryLength,
              _caps.valid() ? _caps.limit(kRgfxLimitMaxThreadgroupMemoryLength) : 32768)
 
