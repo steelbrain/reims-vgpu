@@ -3604,6 +3604,99 @@ mod tests {
         }
     }
 
+    /// A pass in OpenGL's mode with a depth attachment draws at OpenGL's depths to its end where a
+    /// walk would cut it, its viewport set once at its start, as macOS's OpenGL renderer sets it.
+    /// Lost at the cut, every later draw in the nearer half of the depths was clipped away: a
+    /// game's 2D layer from some draw on, in about one frame of fifty.
+    #[test]
+    fn a_pass_in_opengl_s_mode_keeps_its_depths_over_a_cut_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        if !device.rt().supports_open_gl_depth_mode() {
+            eprintln!("skipped: the device lacks VK_EXT_depth_clip_control: no OpenGL's depths");
+            return;
+        }
+        let queue = device.new_command_queue().expect("a command queue");
+        let texture = |pixel_format, resource_options| {
+            let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                pixel_format,
+                width: 4,
+                height: 4,
+                usage: 5,
+                resource_options,
+                ..TextureDesc::default()
+            }));
+            made.expect("a target")
+        };
+        let (target, depth) = (texture(70, None), texture(252, Some(2 << 4)));
+        let floats = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|f| f.to_le_bytes()).collect() };
+        // The left half of the target, then the right one, both at z = -0.5.
+        let half = |x: f32| {
+            let corners = [[x, -1.0], [x + 1.0, -1.0], [x, 1.0]];
+            let others = [[x + 1.0, -1.0], [x + 1.0, 1.0], [x, 1.0]];
+            (corners.into_iter().chain(others)).flat_map(|[x, y]| [x, y, -0.5, 1.0])
+        };
+        let halves: Vec<f32> = half(-1.0).chain(half(0.0)).collect();
+        let corners = shared(&device, &floats(&halves));
+        let green = shared(&device, &floats(&[0.0, 1.0, 0.0, 1.0]));
+        let vertex = function(&device, VBUF, "render_vbuf");
+        let fragment = function(&device, COLOR, "render_color");
+        let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
+        let color = ColorAttachmentDesc {
+            pixel_format: 70,
+            ..ColorAttachmentDesc::default()
+        };
+        desc.fields.colors = vec![(0, color)];
+        desc.fields.depth_pixel_format = 252;
+        let state = device.new_render_pipeline_state_full(&desc);
+        let state = state.expect("a render state").expect("a render state");
+
+        let pass = RenderPassDesc {
+            open_gl_mode_enabled: true,
+            depth: Some(AttachmentDesc {
+                load_action: 2,
+                store_action: 1,
+                ..AttachmentDesc::depth(&depth)
+            }),
+            ..pass(&target, 2)
+        };
+        let mut cb = queue.command_buffer().expect("a command buffer");
+        let encoder = cb.render_encoder(&pass).expect("an encoder");
+        let encode = |cmd| assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
+        encode(RenderCmd::SetRenderPipelineState {
+            pipeline_state: Some(&state),
+        });
+        encode(RenderCmd::SetViewport {
+            viewport: MtlViewport {
+                origin_x: 0.0,
+                origin_y: 0.0,
+                width: 4.0,
+                height: 4.0,
+                znear: 0.5,
+                zfar: 1.0,
+            },
+        });
+        for (index, buffer) in (0..).zip([&corners, &green]) {
+            encode(RenderCmd::SetVertexBuffer {
+                buffer: Some(buffer),
+                offset: 0,
+                index,
+            });
+        }
+        encode(RenderCmd::primitives(TRIANGLE, 0, 6));
+        cb = cb.split_pass(&encoder).unwrap().expect("a cut");
+        encode(RenderCmd::primitives(TRIANGLE, 6, 6));
+        encode(RenderCmd::EndEncoding);
+        assert_eq!(cb.commit(), Ok(()));
+        cb.wait_until_completed();
+        assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+        let mut texels = [0u8; 64];
+        target.read_pixels(&mut texels, 16);
+        for (at, texel) in texels.chunks(4).enumerate() {
+            assert_eq!(texel[1], 255, "column {}, row {}", at % 4, at / 4);
+        }
+    }
+
     /// Render encoders clear, load and store their pass's attachment, draw through a pipeline
     /// state and a vertex buffer bound to them, and write their draws' visibility results; what
     /// rt has no form of is counted as its piece, what Metal's validation stops as Metal's
