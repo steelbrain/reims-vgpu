@@ -1318,6 +1318,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: drag_out::only_regular_files_and_folders_in_the_directory_go_out`,
   `test: drag_out::a_folder_tree_carries_its_files_and_no_link`,
   `test: drag_out::no_link_goes_out`,
+  `test: drag_out::no_junction_goes_out`,
   `test: native::windows::drag::a_file_is_marked_as_from_the_internet`,
   `test: drag_out::a_folder_goes_out_with_every_file_marked`,
   `test: drag_out::the_exchange_is_looked_at_only_in_a_drag_at_the_edge`,

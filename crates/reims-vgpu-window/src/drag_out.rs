@@ -577,6 +577,48 @@ mod tests {
         assert!(checked(&dir.0, vec![nested], 100).is_err());
     }
 
+    /// No Windows junction goes out, named itself, passed on the way or inside a folder, though a
+    /// program makes one with no right a link needs: it leads anywhere on the host
+    #[cfg(windows)]
+    #[test]
+    fn no_junction_goes_out() {
+        use std::os::windows::process::CommandExt as _;
+        let (dir, other) = (Dir::new("junctions"), Dir::new("joined"));
+        other.put("secret", "1");
+        let nested = dir.0.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let (joined, inside) = (dir.0.join("to-other"), nested.join("to-other"));
+        for junction in [&joined, &inside] {
+            // `cmd` reads its command line by rules of its own, not as `arg` quotes it.
+            let made = std::process::Command::new("cmd")
+                .raw_arg(format!(
+                    "/d /c mklink /J \"{}\" \"{}\"",
+                    junction.display(),
+                    other.0.display()
+                ))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            // It is one, and leads there.
+            assert_eq!(
+                std::fs::read_to_string(junction.join("secret")).unwrap(),
+                "1"
+            );
+        }
+        let refused = |path: PathBuf| checked(&dir.0, vec![path], 100).unwrap_err();
+        assert_eq!(refused(joined.clone()), "a file is reached through a link");
+        assert_eq!(
+            refused(joined.join("secret")),
+            "a file is reached through a link"
+        );
+        assert_eq!(refused(nested), "a file is not there, or no regular file");
+        // The test's directories go without what a junction leads to.
+        for junction in [&joined, &inside] {
+            std::fs::remove_dir(junction).unwrap();
+        }
+        assert!(other.0.join("secret").exists());
+    }
+
     /// A request that names no generation, no file, a file that is not there or too many goes
     /// nowhere, and none of its files is marked
     #[test]
