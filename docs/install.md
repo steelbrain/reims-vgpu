@@ -67,8 +67,7 @@ else. What your computer still lacks for a VM, it lists, and `reims-ctl doctor` 
 - **Linux:** three libraries from your distribution, with the commands below, and what "Before your
   first VM" above says. A release runs on Arch, and on Ubuntu 24.04, Debian 13, Fedora 44, openSUSE
   Leap 16.0 and newer.
-- **A Mac:** macOS 26 or later, and six packages from [Homebrew](https://brew.sh):
-  `brew install glib gnutls libslirp pixman mesa vulkan-loader`.
+- **A Mac:** macOS 26 or later. The download carries the libraries and the GPU driver it needs.
 - **Windows:** the Windows Hypervisor Platform. Press **Turn it on** in the window, which asks for an
   administrator, then restart.
 
@@ -96,7 +95,8 @@ another folder: `... | sh -s -- --channel nightly --dir ~/apps/reims-ctl`.
 You can also download the archive for your computer from the
 [releases page](https://github.com/steelbrain/reims-vgpu/releases), unpack it into a folder of
 yours, and open `bin/reims-ctl-gui` in it. Keep that folder whole. Its `THIRD-PARTY.txt` lists
-every library it takes from your system. A browser marks what it downloads, which the commands above don't:
+every library it takes from your system. A browser marks what it downloads, which the commands
+above don't:
 
 - **Windows** says "Windows protected your PC" when you open the program. Choose **More info**, then
   **Run anyway**.
