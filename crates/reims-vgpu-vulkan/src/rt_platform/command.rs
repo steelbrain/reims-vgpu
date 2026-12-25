@@ -2453,19 +2453,36 @@ mod tests {
         let asked = Arc::new(Asked(Mutex::new(Vec::new())));
         device.watch_faults(asked.clone());
         let queue = device.new_command_queue().expect("a command queue");
+        let filled = device.new_buffer_of_length(64, 0).expect("a buffer");
+        // With work on the GPU: rt counts the end of a command buffer without any as no completion.
         let ran = || {
             let made = queue.command_buffer().expect("a command buffer");
+            let blit = made.blit_encoder().expect("a blit encoder");
+            let fill = BlitCmd::FillBuffer {
+                buffer: &filled,
+                range: NsRange::new(0, 64),
+                value: 0x5a,
+            };
+            for command in [fill, BlitCmd::EndEncoding] {
+                assert_eq!(
+                    blit.encode(command),
+                    crate::core::platform::Encoded::RECORDED
+                );
+            }
             assert_eq!(made.commit(), Ok(()));
             made.wait_until_completed();
         };
         let before = super::super::fault::wall_now();
         ran();
         let after = super::super::fault::wall_now();
+        assert_eq!(device.rt().loss_timing(), None, "no loss before the report");
         device.rt().report_loss(rt::DeviceLoss {
             call: "vkQueuePresentKHR",
             result: ash::vk::Result::ERROR_DEVICE_LOST,
             fault: None,
         });
+        let timing = device.rt().loss_timing().expect("rt's timing of the loss");
+        assert!(timing.last_completion.is_some(), "{timing}");
         std::thread::sleep(std::time::Duration::from_millis(300));
         ran();
         let asked = asked.0.lock().clone();
