@@ -1233,12 +1233,11 @@ pub(crate) mod tests {
                 ..params(profile)
             };
             configure(&mut config, &asked, false);
-            // SAFETY: a config of the profile's codec was made.
-            unsafe {
-                match profile.codec() {
-                    Codec::H264 => config.encodeCodecConfig.h264Config.level,
-                    Codec::Hevc => config.encodeCodecConfig.hevcConfig.level,
-                }
+            match profile.codec() {
+                // SAFETY: an H.264 config was made.
+                Codec::H264 => unsafe { config.encodeCodecConfig.h264Config.level },
+                // SAFETY: an HEVC config was made.
+                Codec::Hevc => unsafe { config.encodeCodecConfig.hevcConfig.level },
             }
         };
         let auto = ffi::NV_ENC_LEVEL_AUTOSELECT;

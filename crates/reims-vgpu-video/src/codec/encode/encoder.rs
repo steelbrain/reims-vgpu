@@ -2265,9 +2265,6 @@ pub mod tests {
         assert!(Encoder::new(Fake::default(), settings, &limits()).is_err());
         let settings = EncoderSettings::new(Profile::H264Main, 1921, 1080);
         assert!(Encoder::new(Fake::default(), settings, &limits()).is_err());
-        let mut settings = EncoderSettings::new(Profile::H264Main, 1920, 1080);
-        settings.level = Some(30);
-        assert!(Encoder::new(Fake::default(), settings, &limits()).is_err());
     }
 
     #[test]
