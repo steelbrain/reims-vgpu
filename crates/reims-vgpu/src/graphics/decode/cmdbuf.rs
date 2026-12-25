@@ -11436,6 +11436,8 @@ mod tests {
                     .unwrap();
                 let done = sender.finish_command_buffer(&device, &message, begun);
                 assert_eq!(done.unwrap(), Ok(()));
+                // Its turn passes, which the buffer behind it waits for.
+                sender.end_message();
             });
             assert!(held.reached(std::time::Duration::from_secs(60)));
             // The call is let go before anything fails, as the scope waits for its thread.
