@@ -37,7 +37,7 @@ fn sends(end: &mut End, now: &mut u64, until: u64) -> Vec<(u64, Send)> {
     let mut all = Vec::new();
     while *now < until {
         while let Some(s) = end.next_frame(*now) {
-            end.sent(s.number, true);
+            end.sent(s.number, true, *now);
             all.push((*now, s));
         }
         *now += 100;
@@ -85,7 +85,7 @@ fn a_burst_stops_before_the_node_leaves_and_goes_on_a_round_later() {
         {
             busy = now + airtime(s.bytes.len());
             out.push(busy);
-            end.sent(s.number, true);
+            end.sent(s.number, true, now);
         }
     }
     let (first, second): (Vec<u64>, Vec<u64>) = out.iter().partition(|t| **t < 9 * SLOT);
@@ -113,7 +113,7 @@ fn slots_in_a_row_are_one_stay() {
         {
             out.push(now);
             busy = now + airtime(s.bytes.len());
-            end.sent(s.number, true);
+            end.sent(s.number, true, now);
         }
     }
     let frame = airtime(1500);
@@ -134,12 +134,101 @@ fn the_radio_is_given_no_more_than_it_may_hold() {
     let now = GUARD;
     let given: Vec<_> = std::iter::from_fn(|| end.next_frame(now)).collect();
     assert_eq!(given.len(), MOST_WITH_RADIO);
-    end.sent(given[0].number, false);
+    end.sent(given[0].number, false, now);
     assert!(end.next_frame(now).is_some());
     assert!(end.next_frame(now).is_none());
     // A radio that never answers holds the link up for a round alone.
     assert!(end.next_frame(now + ROUND).is_some());
     assert_eq!(end.counts().lost, MOST_WITH_RADIO as u64);
+}
+
+/// The number of the packet in one of the guest's frames, by its last byte.
+fn which(s: &Send) -> u8 {
+    *s.bytes.last().unwrap()
+}
+
+#[test]
+fn a_packet_its_node_did_not_acknowledge_goes_again_before_those_behind_it() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+    for n in 0..20 {
+        end.packet(PEER, &[n; 100], 0).unwrap();
+    }
+    let now = GUARD;
+    let given: Vec<_> = std::iter::from_fn(|| end.next_frame(now)).collect();
+    // Three are lost, and their outcomes come in no order.
+    for (s, heard) in given.iter().map(|s| (s, !matches!(which(s), 2 | 3 | 5))) {
+        if heard {
+            end.sent(s.number, true, now + 900);
+        }
+    }
+    for n in [5, 2, 3] {
+        end.sent(given[n].number, false, now + 1_100);
+    }
+    let again: Vec<_> = std::iter::from_fn(|| end.next_frame(now + 1_100)).collect();
+    let order: Vec<_> = again.iter().map(which).collect();
+    assert_eq!(order, [2, 3, 5, 16, 17, 18, 19]);
+    again
+        .iter()
+        .for_each(|s| end.sent(s.number, true, now + 2_000));
+    assert_eq!((end.held(), end.counts().unheard), (0, 0));
+    let first = end.tried()[0];
+    assert_eq!((first.frames, first.unheard), (23, 3));
+    assert_eq!(first.took, 13 * 900 + 3 * 1_100 + 7 * 900);
+}
+
+#[test]
+fn a_packet_is_not_tried_without_end() {
+    let mut end = End::new(ME, ALL, 0);
+    end.packet(PEER, &[1; 100], 0).unwrap();
+    let (mut out, mut said) = (Vec::new(), 0);
+    for now in (0..8 * SLOT).step_by(100) {
+        if now >= said {
+            end.heard(&peer_says(Slots::ALL, 0, now), now, true, None);
+            said = now + 100_000;
+        }
+        // A radio that refuses each at once.
+        while let Some(s) = end.next_frame(now) {
+            out.push(now / SLOT);
+            end.sent(s.number, false, now);
+        }
+    }
+    assert_eq!(out, [0, 0, 1, 2]);
+    assert_eq!((end.held(), end.counts().unheard), (0, 1));
+}
+
+/// The node says that it is there in two slots, and leaves 15 ms before their end.
+#[test]
+fn what_a_node_that_leaves_early_missed_has_its_next_stay() {
+    let mut end = End::new(ME, ALL, 0);
+    let slots = Slots(0b11 << 8);
+    let (mut waits, mut came) = (0..120, Vec::new());
+    let (mut busy, mut said) = (0, 0);
+    for now in (0..4 * ROUND).step_by(100) {
+        if now >= said {
+            end.heard(&peer_says(slots, 0, now), now, true, None);
+            said = now + 100_000;
+        }
+        if end.held() < 30
+            && let Some(n) = waits.next()
+        {
+            end.packet(PEER, &[n; 1400], now).unwrap();
+        }
+        if now >= busy
+            && let Some(s) = end.next_frame(now)
+        {
+            busy = now + airtime(s.bytes.len());
+            let there = now % ROUND < 10 * SLOT - 15_000;
+            end.sent(s.number, there, busy);
+            if there {
+                came.push(which(&s));
+            }
+        }
+    }
+    assert_eq!(came, (0..120).collect::<Vec<_>>(), "each once, in order");
+    let (eighth, ninth) = (end.tried()[8], end.tried()[9]);
+    assert_eq!((eighth.unheard, end.counts().unheard), (0, 0));
+    assert!(ninth.unheard > 5, "{ninth:?}");
 }
 
 #[test]
@@ -193,9 +282,9 @@ fn each_single_frame_has_one_outcome() {
     ask(4, When::Slot(16383, 0), 0); // the slot before this one
     let a = end.next_frame(now).unwrap();
     let b = end.next_frame(now).unwrap();
-    end.sent(a.number, true);
-    end.sent(b.number, false);
-    end.sent(b.number, true); // twice, as no radio should
+    end.sent(a.number, true, now);
+    end.sent(b.number, false, now);
+    end.sent(b.number, true, now); // twice, as no radio should
     let later = now + 5_000;
     assert_eq!(end.next_frame(later), None);
     let mut got = events(&mut end, later);
@@ -333,7 +422,7 @@ fn events_the_guest_leaves_are_bounded_and_outcomes_are_kept() {
         .unwrap()
         .unwrap();
     let s = end.next_frame(5).unwrap();
-    end.sent(s.number, true);
+    end.sent(s.number, true, 5);
     assert_eq!(end.next_event(5), Some(Event::Sent(5, Outcome::Heard)));
     assert_eq!(events(&mut end, 5).len(), MOST_EVENTS);
     assert_eq!(end.counts().events, MOST_EVENTS as u64);
@@ -360,7 +449,7 @@ fn a_caller_that_sleeps_until_told_sends_as_much_as_one_that_asks_all_the_time()
             }
             while end.next_event(now).is_some() {}
             while let Some(s) = end.next_frame(now) {
-                end.sent(s.number, true);
+                end.sent(s.number, true, now);
                 sent.push(s.bytes.len());
             }
             turns += 1;

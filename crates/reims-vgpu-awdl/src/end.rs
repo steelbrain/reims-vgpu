@@ -13,6 +13,7 @@ use crate::election::Standing;
 use crate::element;
 use crate::frame::{self, Is, Refused};
 use crate::peers::{Part, Peers};
+use crate::sequence::SLOTS;
 use crate::template::{Served, Template};
 
 /// How long a frame keeps clear of the start and end of a node's stay, slots in a row on one
@@ -31,6 +32,12 @@ pub const MOST_WITH_RADIO: usize = 16;
 /// How long a data frame waits for its node: two rounds, so a node that visits this channel once a
 /// round gets two chances.
 pub const DATA_WAITS: u64 = 2 * ROUND;
+/// How often a packet goes to the radio, which itself sends a frame several times before it says that
+/// no node acknowledged it: twice at once, and then once in each later slot its node is here in. A
+/// node that left its channel early has the packet at its next stay so, and a radio that refuses each
+/// frame at once is not asked without end.
+const TRIES: u8 = 4;
+const AT_ONCE: u8 = 2;
 /// The longest an action frame waits, whatever the guest asks.
 pub const ACTION_WAITS: u64 = 2_000_000;
 /// The most events that wait for the guest: what 16 nodes send in a second, and as many data
@@ -151,10 +158,32 @@ pub struct Counts {
     pub guest_source: u64,
     /// The guest's packets that are empty, or longer than the link carries.
     pub guest_length: u64,
+    /// The guest's packets that no node acknowledged, however often they went out.
+    pub unheard: u64,
     /// Frames the radio gave no outcome of.
     pub lost: u64,
     /// Times that the followed node's frames couldn't be right, or jumped.
     pub time: u64,
+}
+
+/// What became of the guest's data that the radio got in one of a round's slots, for one node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tried {
+    /// How many frames the radio said the outcome of.
+    pub frames: u64,
+    /// Those of them that no node acknowledged.
+    pub unheard: u64,
+    /// The sum of the times until the outcomes, in microseconds.
+    pub took: u64,
+}
+
+impl Tried {
+    /// Counts what `other` did too.
+    pub fn add(&mut self, other: Tried) {
+        self.frames = self.frames.saturating_add(other.frames);
+        self.unheard = self.unheard.saturating_add(other.unheard);
+        self.took = self.took.saturating_add(other.took);
+    }
 }
 
 /// How the other nodes' data came.
@@ -222,14 +251,22 @@ struct Waiting {
     due: Due,
     /// When it is worth nothing any more.
     until: u64,
+    /// Its place among those that wait: one that comes back goes before those that came after it.
+    order: u64,
+    /// How often the radio had it, and when last.
+    tries: u8,
+    tried: u64,
 }
 
 /// A frame the radio has.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct WithRadio {
     number: u64,
     /// The guest's number for it, where it waits for the outcome.
     id: Option<u32>,
+    /// The packet in it that goes out again where its node doesn't acknowledge it, and the slot of
+    /// the round in which the radio got it.
+    packet: Option<(Waiting, usize)>,
     /// How long it keeps the air, about.
     lasts: u64,
     since: u64,
@@ -274,8 +311,11 @@ pub struct End {
     told: Option<u64>,
     next_number: u64,
     data_sent: u16,
+    /// How many frames ever waited.
+    waited: u64,
     counts: Counts,
     came: Came,
+    tried: [Tried; SLOTS],
 }
 
 impl End {
@@ -297,6 +337,8 @@ impl End {
             told: None,
             next_number: 0,
             data_sent: 0,
+            waited: 0,
+            tried: [Tried::default(); SLOTS],
             counts: Counts::default(),
             came: Came::default(),
         }
@@ -337,6 +379,11 @@ impl End {
     /// How the other nodes' data came so far.
     pub fn came(&self) -> Came {
         self.came
+    }
+
+    /// What became of the guest's data so far, by the slot of the round in which the radio got it.
+    pub fn tried(&self) -> [Tried; SLOTS] {
+        self.tried
     }
 
     /// Follows its `standing`'s master's time from now on, and says the rest of it in its frames.
@@ -445,12 +492,7 @@ impl End {
                 )
             }
         };
-        self.waiting.push_back(Waiting {
-            to,
-            what: What::Action(id, template),
-            due,
-            until,
-        });
+        self.wait(to, What::Action(id, template), due, until);
         Ok(Ok(()))
     }
 
@@ -489,12 +531,8 @@ impl End {
         } else if self.held() >= MOST_WAITING {
             return Err(Full);
         } else {
-            self.waiting.push_back(Waiting {
-                to,
-                what: What::Data(packet.to_vec()),
-                due: Due::WithPeer,
-                until: now.saturating_add(DATA_WAITS),
-            });
+            let until = now.saturating_add(DATA_WAITS);
+            self.wait(to, What::Data(packet.to_vec()), Due::WithPeer, until);
         }
         Ok(())
     }
@@ -579,20 +617,55 @@ impl End {
         }
     }
 
-    /// The radio's word on the frame [`Send::number`] names: whether the node it was for
-    /// acknowledged it, or, for a group's, whether it went out.
-    pub fn sent(&mut self, number: u64, heard: bool) {
-        if let Some(at) = self.with_radio.iter().position(|w| w.number == number) {
-            let w = self.with_radio.swap_remove(at);
-            self.outcome(
-                w.id,
-                if heard {
-                    Outcome::Heard
-                } else {
-                    Outcome::Unheard
-                },
-            );
+    /// Has a frame of the guest's wait for its time, behind the others.
+    fn wait(&mut self, to: Address, what: What, due: Due, until: u64) {
+        let order = self.waited;
+        self.waited = order.wrapping_add(1);
+        self.waiting.push_back(Waiting {
+            to,
+            what,
+            due,
+            until,
+            order,
+            tries: 0,
+            tried: 0,
+        });
+    }
+
+    /// The radio's word at `now` on the frame [`Send::number`] names: whether the node it was for
+    /// acknowledged it, or, for a group's, whether it went out. A packet that its node didn't
+    /// acknowledge waits in its old place for one more try.
+    pub fn sent(&mut self, number: u64, heard: bool, now: u64) {
+        let Some(at) = self.with_radio.iter().position(|w| w.number == number) else {
+            return;
+        };
+        let w = self.with_radio.swap_remove(at);
+        let outcome = if heard {
+            Outcome::Heard
+        } else {
+            Outcome::Unheard
+        };
+        self.outcome(w.id, outcome);
+        let Some((packet, slot)) = w.packet else {
+            return;
+        };
+        if let Some(tried) = self.tried.get_mut(slot) {
+            tried.add(Tried {
+                frames: 1,
+                unheard: u64::from(!heard),
+                took: now.saturating_sub(w.since),
+            });
         }
+        if heard {
+            return;
+        }
+        if packet.tries >= TRIES {
+            self.counts.unheard = self.counts.unheard.saturating_add(1);
+            return;
+        }
+        let behind = self.waiting.iter().position(|w| w.order > packet.order);
+        let behind = behind.unwrap_or(self.waiting.len());
+        self.waiting.insert(behind, packet);
     }
 
     fn outcome(&mut self, id: Option<u32>, outcome: Outcome) {
@@ -666,7 +739,11 @@ impl End {
             }
         }
         // In the order they came: the first that can go now, so each node's stay in order.
+        let slot_since = now.saturating_sub(m.into_slot());
         let at = self.waiting.iter().position(|w| {
+            if w.tries >= AT_ONCE && w.tried >= slot_since {
+                return false;
+            }
             let lasts = airtime(match &w.what {
                 What::Data(packet) => packet.len(),
                 What::Action(..) => frame::LONGEST_BODY,
@@ -685,18 +762,24 @@ impl End {
                 }
             }
         })?;
-        let w = self.waiting.remove(at)?;
-        Some(match w.what {
+        let mut w = self.waiting.remove(at)?;
+        Some(match &w.what {
             What::Data(packet) => {
                 let count = self.data_sent;
                 self.data_sent = count.wrapping_add(1);
-                self.give(w.to, None, now, |from| {
-                    frame::write_data(w.to, from, count, &packet)
-                })
+                let bytes = frame::write_data(w.to, self.address, count, packet);
+                let send = self.give(w.to, None, now, |_| bytes);
+                if send.one.is_some()
+                    && let Some(given) = self.with_radio.last_mut()
+                {
+                    (w.tries, w.tried) = (w.tries.saturating_add(1), now);
+                    given.packet = Some((w, m.slot()));
+                }
+                send
             }
             What::Action(id, template) => {
                 let body = template.at(now, &self.clock, &self.standing);
-                self.give(w.to, Some(id), now, |from| {
+                self.give(w.to, Some(*id), now, |from| {
                     frame::write_action(w.to, from, &body)
                 })
             }
@@ -717,6 +800,7 @@ impl End {
         self.with_radio.push(WithRadio {
             number,
             id,
+            packet: None,
             lasts: airtime(bytes.len()),
             since: now,
         });

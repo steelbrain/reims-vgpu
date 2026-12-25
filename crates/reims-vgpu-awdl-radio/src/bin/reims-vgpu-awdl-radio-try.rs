@@ -1331,7 +1331,7 @@ mod unix {
                         }
                         Report::Sent { number, heard } => {
                             unheard += u32::from(!heard);
-                            node.end.sent(number, heard);
+                            node.end.sent(number, heard, now());
                         }
                         other => said.is(false, &format!("a node was told {other:?}")),
                     }
@@ -1367,7 +1367,7 @@ mod unix {
                         let at = now().saturating_sub(ago.into());
                         both[0].1.end.heard(&bytes, at, exact, signal);
                     }
-                    Report::Sent { number, heard } => both[0].1.end.sent(number, heard),
+                    Report::Sent { number, heard } => both[0].1.end.sent(number, heard, now()),
                     _ => {}
                 }
             }
@@ -1475,7 +1475,7 @@ mod unix {
                         waits.push(now() - at);
                         unheard += u32::from(!heard);
                     }
-                    node.end.sent(number, heard);
+                    node.end.sent(number, heard, now());
                 }
                 Ok(None) => {}
                 ended => {

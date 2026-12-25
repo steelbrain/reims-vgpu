@@ -49,7 +49,7 @@ const IDLE: Duration = Duration::from_secs(1);
 /// An Ethernet frame's bytes before its packet.
 const ETHERNET: usize = 14;
 /// How many kinds of things [`State::left_out`] counts.
-const LEFT_OUT: usize = 13;
+const LEFT_OUT: usize = 14;
 /// The longest Ethernet frame [`Awdl::receive`] gives.
 pub const FRAME_MAX: usize = ETHERNET + LONGEST_PACKET;
 
@@ -665,7 +665,9 @@ impl State {
                 let heard = micros(*start, at).saturating_sub(ago.into());
                 end.heard(&bytes, heard, exact, signal);
             }
-            (Report::Sent { number, heard }, Power::On { end, .. }) => end.sent(number, heard),
+            (Report::Sent { number, heard }, Power::On { end, start }) => {
+                end.sent(number, heard, micros(*start, at));
+            }
             // A word that fits no question.
             _ => {}
         }
@@ -828,6 +830,7 @@ impl State {
             ("the guest's frames from another address", c.guest_source),
             ("the guest's packets of a wrong length", c.guest_length),
             ("the guest's packets whose node didn't come", c.late),
+            ("the guest's packets no node acknowledged", c.unheard),
             ("frames the radio lost", c.lost),
             ("times that jumped", c.time),
         ]

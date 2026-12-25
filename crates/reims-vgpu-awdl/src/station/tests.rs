@@ -51,7 +51,7 @@ impl Room {
                 self.got[n as usize - 1].extend(s.turn(self.now));
                 while let Some(frame) = s.end.next_frame(self.now) {
                     let heard = self.air.send(n, &frame, self.now);
-                    s.end.sent(frame.number, heard);
+                    s.end.sent(frame.number, heard, self.now);
                 }
             }
         }
