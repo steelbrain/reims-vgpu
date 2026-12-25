@@ -183,7 +183,10 @@ again: with an older AirDrop service, large files may not arrive.
 - One VM can use AirDrop at a time, so two VMs on one computer can't send to each other.
 - While a file goes to or from the VM, the link moves from channel 6 to where the other device spends
   most of its time: channel 44 or 149, or the channel your computer is connected on. A third device
-  that is only on channel 6 may then not find the VM for up to a minute.
+  that is only on channel 6 finds the VM again a few seconds after the transfer.
+- While a file goes over the link, your computer looks for Wi-Fi networks only about every two
+  minutes, as each search interrupts the transfer. Joining a network works as always, and nothing in
+  your network settings changes.
 - The link can't use every channel your computer may be connected on. It uses none that is shared
   with radars, as 52 to 144 are, and none of the 6 GHz band. A connection of 80 or 160 MHz also takes
   neighbouring channels in, and the rules of some countries let the card only listen on one of them.
