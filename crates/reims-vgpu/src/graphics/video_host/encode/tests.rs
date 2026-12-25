@@ -847,8 +847,7 @@ fn what_starts_a_new_sequence() {
 }
 
 /// References the guest chooses are taken of a codec whose entry lists them, in display order
-/// alone; a picture that is no reference, in such a stream alone; and where the entry takes such
-/// streams alone, no other.
+/// alone; and a picture that is no reference, in such a stream alone.
 #[test]
 fn references_the_guest_chooses_are_the_entry_s_to_take() {
     let entry = RgfxVideoCodecCaps {
@@ -856,14 +855,9 @@ fn references_the_guest_chooses_are_the_entry_s_to_take() {
         max_size: [4096; 2],
         ..RgfxVideoCodecCaps::default()
     };
-    let alone = RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE;
     let taken = |listed, flags| {
         let encode = RgfxVideoEncodeCaps {
-            rate_controls: if listed & alone == 0 {
-                1 << RGFX_VIDEO_RATE_CQP
-            } else {
-                0
-            },
+            rate_controls: 1 << RGFX_VIDEO_RATE_CQP,
             flags: listed,
             ..RgfxVideoEncodeCaps::default()
         };
@@ -885,9 +879,6 @@ fn references_the_guest_chooses_are_the_entry_s_to_take() {
     assert!(!taken(listed, dropped) && !taken(0, dropped));
     assert!(!taken(listed, chosen | RGFX_VIDEO_ENCODE_REORDERED));
     assert!(taken(listed, 0) && taken(0, RGFX_VIDEO_ENCODE_REORDERED));
-    let only = listed | alone;
-    assert!(taken(only, chosen) && taken(only, chosen | dropped));
-    assert!(!taken(only, 0) && !taken(only, dropped));
 }
 
 /// The settings every backend takes: each H.264 and HEVC profile with its format, and H.264's

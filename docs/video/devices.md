@@ -394,9 +394,7 @@ below):
   frames in the order a guest's encoder codes them ("An encode", below);
   `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE` on the H.264 entry of both, VA-API's where its driver
   lists a constant QP for H.264, whose sessions take frames in display order with the guest
-  choosing which P pictures are references ("An encode", below);
-  `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE` beside it, with no rate control listed, where the
-  entry takes no other session, which no arm's does; and
+  choosing which P pictures are references ("An encode", below); and
   `RGFX_VIDEO_ENCODE_CAP_IN_PLACE` where the arm codes a frame in
   place of the last one: always on VA-API; on NVENC where NVENC says it
   codes a frame without advancing its state (`NV_ENC_CAPS_DISABLE_ENC_STATE_ADVANCE`) for every
@@ -581,19 +579,8 @@ access unit AppleGVA reads as the final pass's schedule returns, with no status 
 (**cited**: pull request 285, measured there on an x86-64 macOS 26.7.3 guest, 25G342). The
 guest's video driver lists the pair on an x86-64
 guest of Darwin 21 or later (`kern.osrelease`; macOS 12 to 26), where the host's H.264
-entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`, or has that flag and
-`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`. On a host whose entry does neither, such a session fails
-([bugs.md](bugs.md), B106).
-
-Of a host with `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`, whose encoder is offered for these
-sessions and no other, as no arm's is now, the driver lists the pair and not the ordinary H.264
-encode. macOS then
-codes low-latency sessions on the driver and the rest in its own software: 60 of 60 frames of each
-low-latency session came from the driver, with one temporal layer and with two, an ordinary
-session and a 720p export were coded in software, and an ordinary session that required hardware
-was refused at its create, −12903, as where the host encodes no H.264 (**measured**, macOS 26.7.2
-guest, Iris Xe on Linux, 2026-12-24, potluck job 120057). Such an entry's `rate_controls` is 0, so a
-guest driver older than the flag lists neither.
+entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. On a host whose entry does
+not, such a session fails ([bugs.md](bugs.md), B106).
 
 Beside the pair it lists a process function (function 2, sub-ID 0x800), without which a session
 with low-latency rate control fails at its create (−12903), though AppleGVA schedules none for one.

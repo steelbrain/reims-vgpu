@@ -125,15 +125,13 @@ constexpr uint32_t kRgfxH264EncodeRating = 350;
 constexpr uint32_t kRgfxH264EncodeQualityRating = 50;
 
 // Whether `caps` lists an H.264 encoder, for its accelerator to publish its ratings: an encode
-// entry with a profile and a rate control (RgfxVideoEncodeCaps, whose rate controls 0 say none),
-// or one for low-latency sessions alone (RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE). False for an older host's caps, for a host with no video arm or no encoder, and on an arm64
+// entry with a profile and a rate control (RgfxVideoEncodeCaps, whose rate controls 0 say none).
+// False for an older host's caps, for a host with no video arm or no encoder, and on an arm64
 // guest.
 static inline bool rgfxH264Encode(const RgfxVideoCaps &caps)
 {
 	const int32_t i = rgfxCodecAt(caps, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE);
-	return i >= 0 && caps.codecs[i].profiles != 0 &&
-	       (caps.encode[i].rate_controls != 0 ||
-	        (caps.encode[i].flags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE) != 0);
+	return i >= 0 && caps.codecs[i].profiles != 0 && caps.encode[i].rate_controls != 0;
 }
 
 // Whether the accelerator hides AppleGVA's H.264 encoder (IOGVAEncoderRestricted): where it names

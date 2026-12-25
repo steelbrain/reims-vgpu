@@ -41,10 +41,9 @@ use reims_vgpu_graphics::ops::video::{
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE,
-    RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE,
-    RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
-    RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
-    RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
+    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
+    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{FrameRate, Profile, RateControl};
 use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
@@ -558,33 +557,23 @@ pub(crate) struct Limits {
     /// Whether the entry lets the guest choose which pictures are references
     /// (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`).
     interactive: bool,
-    /// Whether it takes such sessions alone (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`).
-    alone: bool,
 }
 
 impl Limits {
     /// The limits of a codec's `entry` and its `encode`.
     pub(crate) fn of(entry: &RgfxVideoCodecCaps, encode: &RgfxVideoEncodeCaps) -> Limits {
-        let alone = encode.flags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE != 0;
         Limits {
             min_size: entry.min_size,
             max_size: entry.max_size,
-            // Such an entry lists none, so that older guests read no encoder.
-            rate_controls: if alone {
-                1 << RGFX_VIDEO_RATE_CQP
-            } else {
-                encode.rate_controls
-            },
+            rate_controls: encode.rate_controls,
             interactive: encode.flags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE != 0,
-            alone,
         }
     }
 
     /// Whether `settings`, of `profile`, lie in them: their size, no B-frame, a rate control
     /// `lister`, the encoder's API as the refusal names it, lists, and pictures the guest chooses
     /// as references ([`RGFX_VIDEO_ENCODE_INTERACTIVE`]) where the entry takes them, in display
-    /// order, and nothing else where it takes them alone; [`RGFX_VIDEO_ENCODE_NON_REFERENCE`] is
-    /// such a stream's alone.
+    /// order; [`RGFX_VIDEO_ENCODE_NON_REFERENCE`] is such a stream's alone.
     pub(crate) fn take(
         &self,
         settings: &RgfxVideoEncodeSettings,
@@ -616,12 +605,6 @@ impl Limits {
         if interactive && !self.interactive {
             return Err(format!(
                 "references the guest chooses, of {profile:?}, which {lister} does not list"
-            )
-            .into());
-        }
-        if self.alone && !interactive {
-            return Err(format!(
-                "a session that is not low-latency, of {profile:?}, which is offered none"
             )
             .into());
         }

@@ -3738,11 +3738,6 @@
 // ([`RGFX_VIDEO_ENCODE_INTERACTIVE`](crate::ops::video::RGFX_VIDEO_ENCODE_INTERACTIVE)).
 #define RGFX_VIDEO_ENCODE_CAP_INTERACTIVE (1 << 2)
 
-// Beside [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`]: such sessions are the only ones the entry takes,
-// at a constant QP. The guest's own software encodes any other better than the host does. The
-// entry's `rate_controls` is 0, which a guest that does not know this flag reads as no encoder.
-#define RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE (1 << 3)
-
 // A pipeline reflection reply's status: the pipeline was created.
 #define RGFX_PIPELINE_OK 0
 
@@ -8294,15 +8289,14 @@ typedef struct {
 typedef struct {
   // The rate controls taken, a bit `1 << RGFX_VIDEO_RATE_*` each
   // ([`RGFX_VIDEO_RATE_CQP`](crate::ops::video::RGFX_VIDEO_RATE_CQP)), as the host's API lists
-  // them for the codec's profiles. 0 where the entry takes interactive sessions alone
-  // ([`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`]).
+  // them for the codec's profiles.
   uint32_t rate_controls;
   // The most consecutive B pictures an encode takes
   // ([`RgfxVideoEncodeSettings::b_frames`](crate::ops::video::RgfxVideoEncodeSettings)).
   uint32_t max_b_frames;
   // `RGFX_VIDEO_ENCODE_CAP_*`: [`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`],
-  // [`RGFX_VIDEO_ENCODE_CAP_REORDERED`], [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`],
-  // [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`].
+  // [`RGFX_VIDEO_ENCODE_CAP_REORDERED`], [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`].
+  // Bit 3 stays 0: some guest drivers read it as an entry of interactive sessions alone.
   // Zero from a host older than these.
   uint32_t flags;
   // Zero.

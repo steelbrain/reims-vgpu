@@ -16847,8 +16847,8 @@ fn a_video_s_outputs_are_cached_with_no_layout() {
     assert_eq!(caps.layouts[0], RgfxVideoOutputLayout::default());
 }
 
-/// A host encodes ordinary H.264 where an H.264 encode entry lists a rate control: not one of
-/// low-latency sessions alone, a decoder's or another codec's.
+/// A host encodes ordinary H.264 where an H.264 encode entry lists a rate control: not a
+/// decoder's or another codec's.
 #[test]
 fn an_encoder_of_ordinary_h264_lists_a_rate_control() {
     let of = |codec, direction, rate_controls| {
