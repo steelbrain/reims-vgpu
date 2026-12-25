@@ -11,8 +11,12 @@
 //! report in the Application log, `LiveKernelEvent` 141, is there for every user (**measured** on
 //! Windows 11 with a UHD Graphics 630: ten dumps in a day, no event 4101).
 //!
-//! All are read over a window around the VM's last run ([`window`]), from what the report holds
-//! already: the start the head of its QEMU log names, the last time on a line of the run (QEMU's
+//! A lost device can also be followed by a stop of Windows itself, its blue screen, which ends the
+//! VM and leaves nothing in the log. Windows records it at its next start, in the System log: the
+//! file has the first ones recorded since the run's start, however late the computer came back.
+//!
+//! The others are read over a window around the VM's last run ([`window`]), from what the report
+//! holds already: the start the head of its QEMU log names, the last time on a line of the run (QEMU's
 //! own lines, which `-msg timestamp=on` stamps, and the library's, which it stamps itself) and
 //! the log's last write.
 //!
@@ -99,6 +103,25 @@ const DUMPS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
     $_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ', $c), \
     $_.Properties[5].Value, $d }";
 
+/// How many records of Windows' stops the file holds at most: the first ones since the run's start.
+const STOPS_KEPT: usize = 6;
+
+/// What it runs for the System log's records of Windows' own stops since the window opened, with
+/// the same words where there is none or no answer: each on a line, the time of its record, which
+/// is Windows' next start, in UTC, its id and what it names: the stop's code with its parameters
+/// (1001, or 1000 where Windows saved no dump), or a driver that may have caused it (1019).
+const STOPS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
+    $q = '*[System[Provider[@Name=''Microsoft-Windows-WER-SystemErrorReporting''] and \
+    (EventID=1000 or EventID=1001 or EventID=1019) and \
+    TimeCreated[@SystemTime>=''@FROM@'']]]'; \
+    try { $e = @(Get-WinEvent -LogName System -FilterXPath $q -Oldest -MaxEvents @STOPS@ \
+    -ErrorAction Stop) } catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') \
+    { 'none' } else { 'not read: ' + $_.Exception.Message }; exit 0 }; \
+    $c = [Globalization.CultureInfo]::InvariantCulture; \
+    $e | ForEach-Object { '{0} event {1}: {2}' -f \
+    $_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ', $c), \
+    $_.Id, $_.Properties[0].Value }";
+
 /// The span a report reads Windows' record over ([`window`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Window {
@@ -128,8 +151,8 @@ pub fn report(vm: &Vm, running: bool) -> String {
         &w,
         &answer(&root, &bounded(EVENTS_QUERY, &w)),
         &answer(&root, &bounded(DUMPS_QUERY, &w)),
-        &dumps,
-        &watchdog(&dumps, &w),
+        (&dumps, &watchdog(&dumps, &w)),
+        &answer(&root, &bounded(STOPS_QUERY, &w)),
     )
 }
 
@@ -290,12 +313,13 @@ fn query_time(t: i64, up: bool) -> String {
     format!("{}Z", &whole[..whole.len() - 4])
 }
 
-/// `query`, [`EVENTS_QUERY`] or [`DUMPS_QUERY`], over `w`.
+/// `query`, [`EVENTS_QUERY`], [`DUMPS_QUERY`] or [`STOPS_QUERY`], over `w`.
 fn bounded(query: &str, w: &Window) -> String {
     query
         .replace("@FROM@", &query_time(w.from, false))
         .replace("@TO@", &query_time(w.to, true))
         .replace("@KEPT@", &EVENTS_KEPT.to_string())
+        .replace("@STOPS@", &STOPS_KEPT.to_string())
 }
 
 /// What Windows PowerShell under `root`, the Windows folder, which every Windows has, answers to
@@ -360,9 +384,15 @@ fn unlisted(e: &std::io::Error) -> String {
 }
 
 /// `display-resets.txt`: its head, the window `w`, then `events`, the System log's resets,
-/// `reports`, the Application log's of live kernel dumps, and `dumps`, the listing of the folder
-/// `dir`.
-fn text(w: &Window, events: &str, reports: &str, dir: &Path, dumps: &str) -> String {
+/// `reports`, the Application log's of live kernel dumps, `dumps`, the listing of the folder
+/// `dir`, and `stops`, the System log's stops of Windows.
+fn text(
+    w: &Window,
+    events: &str,
+    reports: &str,
+    (dir, dumps): (&Path, &str),
+    stops: &str,
+) -> String {
     format!(
         "Windows' record of display driver resets around the VM's last run, to compare with the \
          times of logs/qemu.log's lines (UTC).\n\
@@ -370,7 +400,10 @@ fn text(w: &Window, events: &str, reports: &str, dir: &Path, dumps: &str) -> Str
          == the System log's display driver resets (Display, event 4101)\n{events}\n\n\
          == the Application log's live kernel dumps (LiveKernelEvent; 141: an engine of the GPU \
          stopped responding and was reset, 117: the display driver was)\n{reports}\n\n\
-         == live kernel dumps in {}, written in the window\n{dumps}\n",
+         == live kernel dumps in {}, written in the window\n{dumps}\n\n\
+         == the System log's first {STOPS_KEPT} records of a stop of Windows itself (a blue \
+         screen) since the window opened, written at its next start (1000 and 1001: the stop code, 1019: a \
+         driver that may have caused it)\n{stops}\n",
         utc(w.from),
         utc(w.to),
         w.rule,
@@ -541,6 +574,33 @@ mod tests {
         assert!(!q.contains("MachineName") && !q.contains("UserId"), "{q}");
     }
 
+    /// The query for a stop of Windows reads the first records of one since the window opened, with
+    /// no end, as Windows writes them at its next start, and prints a record's time,
+    /// id and first value alone;
+    /// it holds no double quote either
+    #[test]
+    fn the_stops_query_reads_blue_screens_since_the_run() {
+        let w = Window {
+            from: AT,
+            to: AT + 1,
+            rule: String::new(),
+        };
+        let q = bounded(STOPS_QUERY, &w);
+        assert!(
+            q.contains(
+                "$q = '*[System[Provider[@Name=''Microsoft-Windows-WER-SystemErrorReporting''] \
+                 and (EventID=1000 or EventID=1001 or EventID=1019) and \
+                 TimeCreated[@SystemTime>=''2026-12-12T07:31:34.026Z'']]]';"
+            ) && q.contains("-Oldest -MaxEvents 6 "),
+            "{q}"
+        );
+        assert!(
+            !q.contains('"') && !q.contains("@FROM@") && !q.contains("@STOPS@"),
+            "{q}"
+        );
+        assert!(!q.contains("MachineName") && !q.contains("UserId"), "{q}");
+    }
+
     /// The listing of the dumps' folder names each file last written in the window, with its
     /// time and size, oldest first, and counts the files of other times; it lists no folder, and
     /// says where there is none or it is refused
@@ -596,8 +656,8 @@ mod tests {
                 &w,
                 "none",
                 "2026-12-12T07:33:00.000000Z LiveKernelEvent 141: WATCHDOG-20261212-1533.dmp",
-                dir,
-                "not listed: why"
+                (dir, "not listed: why"),
+                "2026-12-12T07:40:12.000000Z event 1001: 0x0000007e (0x0, 0x0, 0x0, 0x0)"
             ),
             "Windows' record of display driver resets around the VM's last run, to compare with \
              the times of logs/qemu.log's lines (UTC).\n\
@@ -612,7 +672,12 @@ mod tests {
              \n\
              == live kernel dumps in C:\\Windows\\LiveKernelReports\\WATCHDOG, written in the \
              window\n\
-             not listed: why\n"
+             not listed: why\n\
+             \n\
+             == the System log's first 6 records of a stop of Windows itself (a blue screen) \
+             since the window opened, written at its next start (1000 and 1001: the stop code, \
+             1019: a driver that may have caused it)\n\
+             2026-12-12T07:40:12.000000Z event 1001: 0x0000007e (0x0, 0x0, 0x0, 0x0)\n"
         );
     }
 }

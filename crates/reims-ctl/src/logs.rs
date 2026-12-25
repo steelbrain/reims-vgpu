@@ -16,8 +16,9 @@
 //! ([`guest_macos`]). On a Linux host, system.txt sets a running VM's QEMU command line against
 //! what reims-ctl start would run now, flag by flag ([`command_section`]). On a Windows host,
 //! display-resets.txt holds Windows' own record of display driver resets and GPU engine hangs
-//! around the VM's last run ([`resets`]). wireless.txt says how the VM's Wi-Fi, Bluetooth and AirDrop
-//! stand, and holds no name or address ([`mod@wireless`]). Every file written into the zip
+//! around the VM's last run, and of its own stops since ([`resets`]). wireless.txt says how the
+//! VM's Wi-Fi, Bluetooth and AirDrop stand, and holds no name or address ([`mod@wireless`]). Every
+//! file written into the zip
 //! goes through [`private`] so known host and VM values (home directory, user name in paths, MAC,
 //! OpenCore identity, USB and disk serials, and secret environment values) are replaced with
 //! stand-ins, and system.txt leaves out the host name, user id and display serial numbers.
