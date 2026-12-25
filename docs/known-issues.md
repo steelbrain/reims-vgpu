@@ -452,10 +452,11 @@ scp -P 2222 you@127.0.0.1:notes.txt .      # out of it
 A VM is behind your host, the way your computers are behind your router. It reaches the internet
 and the machines on your network, but they can't reach it, except at a port you forward to it. It
 also can't find them by itself, so printers and file servers don't show up in its lists, and names
-that end in `.local` don't work. Use their IP addresses instead. AirPlay, Handoff, Sidecar and
-Continuity Camera don't work either, because they find your other devices the same way. An iPhone's
-Screen Mirroring to the VM is AirPlay too, so it doesn't work. AirDrop works only in some VMs with
-wireless on ([AirDrop](wireless.md#airdrop)).
+that end in `.local` don't work. Use their IP addresses instead. AirPlay over your
+network, Handoff, Sidecar and Continuity Camera don't work either, because they find your other
+devices the same way. [AirDrop](wireless.md#airdrop), and in macOS 26
+[AirPlay to the VM](wireless.md#airplay-to-the-vm), go straight from one device to the other and work
+only in some VMs with wireless on.
 
 ## Apple's iPhone Mirroring doesn't work in a VM
 

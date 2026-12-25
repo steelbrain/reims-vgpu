@@ -206,6 +206,34 @@ again: with an older AirDrop service, large files may not arrive.
 If your computer has only one of Wi-Fi and Bluetooth, the VM gets that one, and `reims-ctl show mac`
 says why it has no other. `reims-ctl set mac --wireless false` turns it off.
 
+## AirPlay to the VM
+
+Where a VM has AirDrop, another Mac can show its screen in it by AirPlay, if the VM is an Intel Mac VM
+with macOS 26. It goes straight from one device to the other over AirDrop's second link, so the two
+need no network in common. There's nothing to turn on in `reims-ctl`.
+
+**We've tried this between two macOS 26.7.2 VMs over simulated Wi-Fi only.** Picture and sound came
+through, for ten minutes at the longest, and the sound had short drop-outs. Ending it and connecting
+again worked. We haven't tried it with a real iPhone, iPad or Mac, nor over a real Wi-Fi card.
+
+If the VM's GPU is very busy, the picture can stand still. End the mirroring and connect again.
+
+At first macOS lets only devices with your own Apple Account show their screen in the VM. To let
+others:
+
+1. In the guest, open System Settings > General > AirDrop & Handoff.
+2. Under "Allow AirPlay for", choose Everyone. macOS asks for the guest's password, and whether you
+   mean to allow everyone: choose Allow Everyone.
+3. On the other device, choose the VM under Screen Mirroring. The VM asks whether to accept it.
+4. The first time, the VM shows a code of four digits. Type it on the other device.
+
+Your computer's Wi-Fi card has to stay on channel 149 for this. It can only while your computer isn't
+connected to Wi-Fi, or is connected on that channel, and has no hotspot on another one. The VM looks
+once, as it starts. If the card can't stay there, the VM doesn't appear in the other device's Screen
+Mirroring list, and nothing in the VM says why; AirDrop still works. If your computer or the VM joins
+a network on another channel later, AirPlay to the VM breaks until you shut the VM down and start it
+again.
+
 ## Send us a report
 
 When something here doesn't work, a report made while the VM runs tells us the most:

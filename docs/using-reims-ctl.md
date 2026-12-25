@@ -101,8 +101,8 @@ reims-ctl update                # see install.md, "Update"
 `reims-ctl help` lists every command; every option takes `--name value` or `--name=value`.
 
 On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluetooth, and AirDrop
-where the Wi-Fi card can do it. On a Windows host, an x86-64 VM can use your PC's Wi-Fi. See
-[wireless.md](wireless.md).
+and AirPlay to the VM where the Wi-Fi card can do them. On a Windows host, an x86-64 VM can use your
+PC's Wi-Fi. See [wireless.md](wireless.md).
 
 A VM can use a USB webcam of a Linux host's, a laptop's built-in one too where it is a USB device.
 It is off by default. `reims-ctl webcams` lists the webcams, and `reims-ctl set mac --webcam default`
