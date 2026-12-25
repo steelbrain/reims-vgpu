@@ -160,8 +160,9 @@ pub struct Counts {
 /// How the other nodes' data came.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Came {
-    /// Frames that held several packets, and how many those were in all.
+    /// Frames that held several packets.
     pub joined: u64,
+    /// Those packets, in all.
     pub parts: u64,
     /// Packets of a frame that was sent again although it had come.
     pub copies: u64,

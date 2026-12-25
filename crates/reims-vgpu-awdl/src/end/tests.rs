@@ -466,17 +466,18 @@ fn a_joined_frame_s_packets_come_once_each_whether_or_not_it_was_sent_again() {
         parts: 3 * frames,
         copies,
     };
-    let twice = [packets, packets].concat();
+    let all = packets.map(<[u8]>::to_vec).to_vec();
+    let twice = [all.clone(), all.clone()].concat();
     for marked in [false, true] {
         let has = |heard: &[_]| has(marked, heard);
-        assert_eq!(has(&sent(16, false)), (packets.to_vec(), came(1, 0)), "new");
+        assert_eq!(has(&sent(16, false)), (all.clone(), came(1, 0)), "new");
         let next = [sent(16, false), sent(32, true)].concat();
         assert_eq!(has(&next), (twice.clone(), came(2, 0)), "after a loss");
         let copied = [sent(16, false), sent(16, true)].concat();
-        assert_eq!(has(&copied), (packets.to_vec(), came(1, 3)), "a copy");
+        assert_eq!(has(&copied), (all.clone(), came(1, 3)), "a copy");
         // The card missed the last of them the first time.
         let part = [&sent(16, false)[..2], &sent(16, true)].concat();
-        assert_eq!(has(&part), (packets.to_vec(), came(1, 2)), "in part");
+        assert_eq!(has(&part), (all.clone(), came(1, 2)), "in part");
         let plain = [(16, false, packets[0]), (16, true, packets[0])];
         assert_eq!(has(&plain), (vec![packets[0].to_vec()], came(0, 1)));
     }

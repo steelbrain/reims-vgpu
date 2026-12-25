@@ -64,8 +64,9 @@ pub fn asked(frame: &[u8], own: Address) -> Option<Asked> {
 /// How often it was asked for, and declined.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// By frames with the link's network as their third address, and by others.
+    /// By frames with the link's network as their third address.
     pub network: u64,
+    /// By others.
     pub others: u64,
     /// Those the service declined: not one that the kernel answers, or past the most in a while.
     pub declined: u64,

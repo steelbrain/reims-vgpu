@@ -173,8 +173,9 @@ pub struct Radio {
     pub address: Address,
     known: Vec<Known>,
     new: Often,
-    /// Its answers to nodes that ask for block acknowledgement, and how often they did.
+    /// Its answers to nodes that ask for block acknowledgement.
     pub declines: Often,
+    /// How often they did.
     pub sessions: session::Counts,
     /// The addresses that are no node's of the link's: the host's own, and those of the access
     /// points in reach, the one it is connected to among them.
