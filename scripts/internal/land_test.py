@@ -150,10 +150,11 @@ class Here(unittest.TestCase):
     def landing(self):
         return land.Landing(self.root, self.root, types.SimpleNamespace(again=[]), "base")
 
-    def begin(self, landing, script):
+    def begin(self, landing, script, *mended):
         """LANDING's run of SCRIPT on a thread, and the list its exit code goes to."""
         codes = []
-        thread = threading.Thread(target=lambda: codes.append(landing.here("cards", ["bash", "-c", script])[0]))
+        run = ["bash", "-c", script]
+        thread = threading.Thread(target=lambda: codes.append(landing.here("cards", run, *mended)[0]))
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(landing.stopping.set)
@@ -197,6 +198,15 @@ class Here(unittest.TestCase):
         self.assertEqual(second_codes, [])
         (self.root / "go").touch()
         first.join(30)
+        second.join(30)
+        self.assertEqual((first_codes, second_codes), ([0], [0]))
+        self.assertEqual((self.root / "runs").read_text(), "ran\n")
+
+    def test_a_red_that_passed_alone_is_green_for_a_second_call_too(self):
+        script = f"echo ran >> '{self.root}/runs'; exit 1"
+        first, first_codes = self.begin(self.landing(), script, lambda log: True)
+        first.join(30)
+        second, second_codes = self.begin(self.landing(), script)
         second.join(30)
         self.assertEqual((first_codes, second_codes), ([0], [0]))
         self.assertEqual((self.root / "runs").read_text(), "ran\n")

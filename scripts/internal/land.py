@@ -518,13 +518,16 @@ class Landing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
         code, log = self.here(name, ["env", "PRIORITY=5", f"OUT={logs}", f"LANE=land-{name}",
-                                     *(f"CARRY={named}" for named in self.runtime), *line])
+                                     *(f"CARRY={named}" for named in self.runtime), *line],
+                              lambda log: self.cards_alone(name, leg, log))
         if code == 0:  # each card's is held for a run again of what failed
             for workspace in re.findall(r"^     done with it: potluck release (\S+)$", log.read_text(errors="replace"), re.M):
                 subprocess.run(["potluck", "release", workspace], capture_output=True, stdin=subprocess.DEVNULL)
-        if code == 0 or self.stopping.is_set():
-            return code, log
-        # A card's few failures run once more alone, in the workspace that has the archive.
+        return code, log
+
+    def cards_alone(self, name, leg, log):
+        """Whether every card that LOG says is red had a few failures alone, and those pass when run once more by
+        themselves, in the workspace that has the archive."""
         ignored = " --run-ignored all" if "--run-ignored" in leg.arguments else ""
         cards = re.findall(r"^FAIL (\S+?)/(\S+) \(exit \d+\).*, log (\S+)$", log.read_text(errors="replace"), re.M)
         passed = []
@@ -533,11 +536,12 @@ class Landing:
             passed.append(bool(workspace) and self.alone(
                 name, Leg("linux", []), [f"node={node}", f"gpu={gpu}"], workspace.group(1), Path(at),
                 lambda tests: f"scripts/internal/test-archive.sh --job run - 1/1{ignored} -E {shlex.quote(tests)}"))
-        return (0 if passed and all(passed) else code), log
+        return bool(passed) and all(passed)
 
-    def here(self, name, command):
-        """(exit code, log) of COMMAND run here, in the frozen tree. What it passed at this tip it need not again,
-        and where another call runs it, this one waits for that and then takes its answer or runs it itself."""
+    def here(self, name, command, mended=lambda log: False):
+        """(exit code, log) of COMMAND run here, in the frozen tree, whose red MENDED may turn green. What it passed
+        at this tip it need not again, and where another call runs it, this one waits for that and then takes its
+        answer or runs it itself."""
         log = self.out / f"{self.head()[:12]}-{name}.log"
         green = log.with_suffix(".green")
         with open(log.with_suffix(".lock"), "w") as lock:
@@ -563,9 +567,12 @@ class Landing:
                         for job in jobs_of(log):
                             subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
                     time.sleep(1)
-            if run.returncode == 0:
+            code = run.returncode
+            if code and not self.stopping.is_set() and mended(log):
+                code = 0
+            if code == 0:
                 green.touch()
-        return run.returncode, log
+        return code, log
 
     def run_leg(self, name):
         """(NAME, whether it is green)."""
