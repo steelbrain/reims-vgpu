@@ -14,8 +14,8 @@
 //! - **Which.** Those bound behind a sparse buffer, of one dma-buf, that lived [`SETTLED`]: most of
 //!   an app's short-lived ones never move. Once [`FEW`] of them have an import apart they are
 //!   merged ([`choose`]), and with them the blocks of each merged import that holds no more than
-//!   the new one would by then, so that the merged ones stay few, as each holds more than twice
-//!   what the next smaller does or is full. One dma-buf takes [`MOST_BYTES`] and as many runs of
+//!   the new one would by then, so that the merged ones stay few, as each that is not full holds
+//!   more blocks than were merged after it. One dma-buf takes [`MOST_BYTES`] and as many runs of
 //!   file pages as udmabuf's limit says.
 //! - **When.** Vulkan orders a sparse bind against no submission in flight, and the driver changes
 //!   the page tables at the call, so rt moves blocks only while nothing it was given to run is
