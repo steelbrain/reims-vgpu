@@ -2276,12 +2276,17 @@ fixed PCM and does not reroute; both are safe. PipeWire connects with
 would otherwise move to the default source when the target is gone; QEMU's
 PipeWire backend now also sets `PW_KEY_NODE_DONT_RECONNECT` and declines to fall
 back when the target is absent (`vendor/qemu/audio/pwaudio.c`), so a pinned
-microphone records silence while its device is away, never another one.
+microphone records silence while its device is away, never another one, and
+records it again once the device is back. A main-loop timer re-syncs the pinned
+capture when the source comes or goes (`qpw_pin_timer` in
+`vendor/qemu/audio/pwaudio.c`), so the reconnect does not wait on the guest
+reading.
 **Measured** with QEMU's streams and made-up devices (no guest; PipeWire with
 WirePlumber 0.5, 2026-12-24): with its device gone, the QEMU before the change
-recorded the default microphone and this one recorded none. Its stream did not
-find the device again once that was back, so the microphone can stay silent
-until the VM's next start. The speaker keeps the host-default fall-back by
+recorded the default microphone and this one recorded none; once the device was
+back, this one recorded it again within about a second, while the before build
+stayed silent. A recording stopped and started again on the same open voice
+reused its stream, with no remake. The speaker keeps the host-default fall-back by
 design. This hold lives in QEMU, so `mic_held` trusts that the QEMU reims-ctl
 runs has it: a new reims-ctl paired with an older QEMU (through
 `REIMS_CTL_QEMU`, or an install whose QEMU build failed and left the old binary

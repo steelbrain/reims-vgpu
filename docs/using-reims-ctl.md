@@ -102,8 +102,9 @@ A VM's microphone and speaker each follow your computer's default sound device, 
 one off (it stays silent) or pin it to a named device. `reims-ctl audio-devices` lists the host's
 microphones and speakers, and `reims-ctl set mac --audio-input NAME` or `--audio-output NAME` pins
 one (`off` and `default` are the other two choices); pinning a named device needs a Linux host. A
-pinned microphone records that one device, never another. While its device is unplugged it records
-silence, and after you plug it back in it can stay silent until the VM's next start. A pinned
+pinned microphone records that one device, never another. On PipeWire, while its device is unplugged
+it records silence and records that device again once you plug it back in; on PulseAudio or ALSA, a
+device absent when the VM starts stays silent until the VM's next start. A pinned
 speaker whose device is away uses your computer's default instead, as your desktop does. One caveat,
 as with webcams: where you have two microphones of the same model, the host can swap their names
 when you unplug and replug one or restart the computer, so a pinned name may come to mean the other;

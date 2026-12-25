@@ -1280,10 +1280,11 @@ pub fn absent_pin_note(
     }
     let effect = if which == "microphone" {
         if backend == "pipewire" {
-            // QEMU holds the pin on PipeWire, and its stream may not find the device again once
-            // it is back ([`virtio_sound`], QEMU's pwaudio).
-            "so the guest records silence rather than another device; connect it, then start the \
-             VM again"
+            // QEMU holds the pin on PipeWire and takes the device up when it appears: a timer
+            // re-syncs the pinned capture, so no VM restart is needed ([`virtio_sound`], QEMU's
+            // pwaudio).
+            "so the guest records silence rather than another device until you connect it, which \
+             it then records"
         } else {
             "so the microphone is off and the guest records silence rather than another device"
         }
