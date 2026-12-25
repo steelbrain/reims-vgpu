@@ -4,6 +4,7 @@
 //! during which no guest gets the radio: a guest's process waits for no answer longer than some
 //! seconds, and is told at once that the radio is busy.
 
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -33,7 +34,7 @@ use crate::netlink::Socket;
 use crate::pace::{Frame, Turn};
 use crate::packet::{self, Packets};
 use crate::radio::{Place, Radio};
-use crate::radiotap;
+use crate::radiotap::{self, How};
 use crate::trial::{self, After};
 
 /// The most guests' processes at once. One has the radio, and the others are told so.
@@ -143,6 +144,7 @@ struct InUse {
     first: u32,
     follow: Follow,
     sent: Sent,
+    came: Came,
 }
 
 /// What became of the frames for one node, for the log: how fast the link was, and why.
@@ -183,6 +185,39 @@ impl std::fmt::Display for Sent {
             mean(self.rates, self.rated) / 2,
             mean(self.took, self.frames)
         )
+    }
+}
+
+/// How the nodes' data for the guest came, for the log.
+#[derive(Clone, Debug, Default)]
+struct Came {
+    frames: u64,
+    /// Those marked as sent before.
+    again: u64,
+    how: BTreeMap<How, u64>,
+}
+
+impl Came {
+    fn add(&mut self, got: &radiotap::Got<'_>) {
+        const AGAIN: u8 = 0x08;
+        self.frames = self.frames.saturating_add(1);
+        let again = got.frame.get(1).is_some_and(|flags| flags & AGAIN != 0);
+        self.again = self.again.saturating_add(u64::from(again));
+        if let Some(how) = got.how {
+            let of = self.how.entry(how).or_default();
+            *of = of.saturating_add(1);
+        }
+    }
+}
+
+impl std::fmt::Display for Came {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} frames, {} sent again", self.frames, self.again)?;
+        let mut all: Vec<_> = self.how.iter().collect();
+        all.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+        all.iter()
+            .take(4)
+            .try_for_each(|(how, count)| write!(f, ", {count} at {how}"))
     }
 }
 
@@ -896,6 +931,7 @@ impl Service {
                 first: mhz,
                 follow,
                 sent: Sent::default(),
+                came: Came::default(),
             };
             Ok((used, channel, wide))
         });
@@ -1242,6 +1278,7 @@ impl Service {
                 radio,
                 follow,
                 sent,
+                came,
                 ..
             } = used;
             let from = got.frame.get(10..16);
@@ -1275,6 +1312,7 @@ impl Service {
                         }
                         Ok(Is::Data(_)) if got.frame.get(4..10) == Some(&radio.address.0) => {
                             follow.data(from, now);
+                            came.add(&got);
                         }
                         _ => {}
                     }
@@ -1357,6 +1395,9 @@ impl Service {
         log::info!("left out: {}", std::mem::take(&mut self.counts));
         if used.sent.frames > 0 {
             log::info!("sent: {}", used.sent);
+        }
+        if used.came.frames > 0 {
+            log::info!("data heard for the VM: {}", used.came);
         }
         Some((used.seat?, used.card, used.station, used.mhz))
     }

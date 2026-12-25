@@ -5,7 +5,7 @@
 const FIRST: usize = 8;
 /// Each field's alignment and size, by its bit, up to the last whose place this reads. A field not
 /// known ends the reading, as nothing after it can be placed.
-const FIELDS: [(usize, usize); 18] = [
+const FIELDS: [(usize, usize); 22] = [
     (8, 8), // the radio's time
     (1, 1), // flags
     (1, 1), // rate
@@ -24,6 +24,10 @@ const FIELDS: [(usize, usize); 18] = [
     (2, 2), // transmit flags
     (1, 1),
     (1, 1), // retries
+    (4, 8),
+    (1, 3),  // 802.11n's rate
+    (4, 8),  // which aggregate it came in
+    (2, 12), // 802.11ac's rate
 ];
 /// The bits of the fields that are read.
 const TIME: usize = 0;
@@ -33,6 +37,8 @@ const SIGNAL: usize = 5;
 const ANTENNA: usize = 11;
 const SENT: usize = 15;
 const RETRIES: usize = 17;
+const HT: usize = 19;
+const VHT: usize = 21;
 /// The word of what is there goes on in the next word.
 const MORE: u32 = 1 << 31;
 /// And there the fields' numbers start again.
@@ -44,6 +50,27 @@ const BAD: u8 = 0x40;
 const FAILED: u16 = 1;
 /// The rate of a frame for a group, 6 Mbit/s in halves of one: any node of either band can hear it.
 pub const GROUPS_RATE: u8 = 12;
+/// How a frame came, or was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum How {
+    /// At one of the older rates, in halves of a Mbit/s.
+    Older(u8),
+    /// By 802.11n, with its MCS, which has the number of streams in it.
+    Ht(u8),
+    /// By 802.11ac, with its MCS and how many streams.
+    Vht(u8, u8),
+}
+
+impl std::fmt::Display for How {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            How::Older(halves) => write!(f, "{} Mbit/s", halves / 2),
+            How::Ht(mcs) => write!(f, "802.11n MCS {mcs}"),
+            How::Vht(mcs, streams) => write!(f, "802.11ac MCS {mcs} x{streams}"),
+        }
+    }
+}
+
 /// A frame from the listener.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Got<'a> {
@@ -56,6 +83,8 @@ pub struct Got<'a> {
     pub sent: Option<bool>,
     /// Of a frame at one of the older rates, that rate in halves of a Mbit/s.
     pub rate: Option<u8>,
+    /// How it came or was sent, where the header says.
+    pub how: Option<How>,
     /// Of a frame that was sent here, how many more times it was.
     pub retries: Option<u8>,
     /// The frame, without its check sequence.
@@ -108,12 +137,20 @@ pub fn read(bytes: &[u8]) -> Option<Got<'_>> {
         frame
     };
     let whole = |bit: usize| fields.get(bit).copied().flatten();
+    // The first byte of each says what of the rest is known, and the second of 802.11n's is flags.
+    let how = match (whole(HT), whole(VHT), first(RATE)) {
+        (Some([known, _, mcs]), ..) if known & 2 != 0 => Some(How::Ht(*mcs)),
+        (_, Some([_, _, _, _, user, ..]), _) => Some(How::Vht(user >> 4, user & 15)),
+        (.., Some(rate)) => Some(How::Older(rate)),
+        _ => None,
+    };
     Some(Got {
         time: (whole(TIME).and_then(<[u8]>::first_chunk).copied()).map(u64::from_le_bytes),
         signal: first(SIGNAL).map(u8::cast_signed),
         sent: (whole(SENT).and_then(<[u8]>::first_chunk).copied())
             .map(|flags| u16::from_le_bytes(flags) & FAILED == 0),
         rate: first(RATE),
+        how,
         retries: first(RETRIES),
         frame,
     })
@@ -186,6 +223,25 @@ mod tests {
         assert_eq!(got.frame, [0xd0, 0, 1, 2], "its check sequence is cut off");
         b[16] |= BAD;
         assert_eq!(read(&b), None);
+    }
+
+    #[test]
+    fn a_frame_says_how_it_came() {
+        // The receive flags, and 802.11n's three bytes behind them.
+        let mut b = header(&[1 << 14 | 1 << 19], &[0, 0, 7, 0, 15]);
+        b.extend([8, 0]);
+        let got = read(&b).unwrap();
+        assert_eq!((got.how, got.frame), (Some(How::Ht(15)), &[8, 0][..]));
+        // An aggregate's eight bytes from the next multiple of four, and 802.11ac's twelve.
+        let fields = [&[0; 8][..], &[0x44, 0, 4, 4, 0x92, 0, 0, 0, 0, 0, 0, 0]].concat();
+        let mut b = header(&[1 << 20 | 1 << 21], &fields);
+        b.extend([8, 0]);
+        let got = read(&b).unwrap();
+        assert_eq!((got.how, got.frame), (Some(How::Vht(9, 2)), &[8, 0][..]));
+        let b = header(&[1 << 2], &[108]);
+        let got = read(&b).unwrap();
+        assert_eq!((got.how, got.rate), (Some(How::Older(108)), Some(108)));
+        assert_eq!(How::Older(108).to_string(), "54 Mbit/s");
     }
 
     #[test]
