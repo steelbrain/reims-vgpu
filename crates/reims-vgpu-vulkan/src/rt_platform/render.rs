@@ -1693,8 +1693,8 @@ mod tests {
     use crate::core::platform::values::{
         AttachmentDesc, AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
         FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, MeshFields, OptionSet,
-        RenderFields, RenderPassDesc, ResolveDesc, SamplerDesc, TessellationDesc, TextureDesc,
-        VertexDesc,
+        PrivateRenderDesc, RenderFields, RenderPassDesc, ResolveDesc, SamplerDesc,
+        TessellationDesc, TextureDesc, VertexDesc,
     };
     use crate::rt_platform::blit::REPORTED;
     use crate::rt_platform::unbuilt::RtRefusal;
@@ -3577,7 +3577,10 @@ mod tests {
             let vertex = function(&device, VBUF, "render_vbuf");
             let fragment = function(&device, COLOR, "render_color");
             let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
-            desc.fields.private.open_gl_mode_enabled = own;
+            desc.fields.private_state = Some(PrivateRenderDesc {
+                open_gl_mode_enabled: own,
+                ..PrivateRenderDesc::default()
+            });
             let color = ColorAttachmentDesc {
                 pixel_format: 70,
                 ..ColorAttachmentDesc::default()
