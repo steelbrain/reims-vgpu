@@ -182,7 +182,10 @@ impl Hub {
     /// computers at one access point.
     pub fn moves_home(&self) {
         self.moves();
-        self.0.lock().home = true;
+        let mut state = self.0.lock();
+        state.home = true;
+        // That connection keeps a radio from staying on 149.
+        state.plan.channels = Channels::ALL;
     }
 
     /// Serves one stream in the Mac's place until it ends.
@@ -587,6 +590,7 @@ mod tests {
     fn a_radio_goes_where_the_mac_is_most_and_its_guest_is_told() {
         let hub = Hub::new(6, 0);
         hub.moves();
+        assert!(hub.0.lock().plan.channels.solo());
         meets(&hub, 149, Sequence::over(MAC).on(149));
     }
 
@@ -594,6 +598,7 @@ mod tests {
     fn a_radio_goes_to_the_channel_of_the_access_point_both_use() {
         let hub = Hub::new(6, 0);
         hub.moves_home();
+        assert_eq!(hub.0.lock().plan.channels, Channels::ALL);
         meets(&hub, HOME, Slots(!(1 << 8)));
     }
 
