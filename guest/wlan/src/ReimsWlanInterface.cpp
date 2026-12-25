@@ -650,6 +650,10 @@ void ReimsWlanInterface::service()
 		joinAborted = false;
 		tell(kRwlnJoinAborted, nullptr, 0);
 	}
+#if RWLN_MACOS >= 15
+	if (scanEnd.tells())
+		onScanDone(RWL_SCAN_OK);
+#endif
 	// Before the device's events: one may be a link that comes up.
 	if (hostLink.ends())
 		withdraw();

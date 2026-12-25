@@ -40,6 +40,9 @@
 #include "RwlnHeard.hpp"
 #endif
 #include "RwlnLink.hpp"
+#if RWLN_MACOS >= 15
+#include "RwlnScan.hpp"
+#endif
 #include "RwlnPayloads.hpp"
 #if RWLN_SKYWALK
 #include "abi/IO80211InfraProtocol.h"
@@ -239,6 +242,9 @@ private:
 	uint32_t lastId, scanId, joinId; // 0: none runs
 	uint8_t joinAt[6];               // the access point the join asked for
 	bool joinAborted;                // the family is owed the end of a join it gave up
+#if RWLN_MACOS >= 15
+	RwlnScanEnd scanEnd;
+#endif
 	uint32_t secretSlot; // the slot index of a join the device has not taken yet
 	bool secretKept;
 

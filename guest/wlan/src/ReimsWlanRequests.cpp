@@ -512,6 +512,8 @@ IOReturn ReimsWlanInterface::setSCAN_REQ(apple80211_scan_data *data)
 #if RWLN_MACOS < 15
 		partDue = false;
 		heardNetworks->begins(scan);
+#else
+		scanEnd.begins();
 #endif
 		scanTimer->setTimeoutMS(kScanMs);
 		counters.scans++;
@@ -532,8 +534,12 @@ IOReturn ReimsWlanInterface::setABORT_SCAN(apple80211_abort_scan *)
 		if (scanId != 0) {
 			scanId = 0;
 			postBare(RWL_REQUEST_SCAN_STOP);
+#if RWLN_MACOS >= 15
+			scanTimer->cancelTimeout();
+			scanEnd.stops();
+			serviceSoon();
+#else
 			onScanDone(RWL_SCAN_OK);
-#if RWLN_MACOS < 15
 			heardNetworks->cut();
 #endif
 		}
