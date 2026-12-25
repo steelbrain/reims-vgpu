@@ -554,9 +554,6 @@ fn create_until(
     if let Some(dir) = &spec.dir {
         check_dir(dir)?;
     }
-    if let Some(m) = &spec.mac {
-        check_mac(m)?;
-    }
     let graphics = spec.graphics.unwrap_or_default();
     spec.display.check_on(graphics)?;
     Registry::load()?.check_free(&spec.name)?;
@@ -569,6 +566,9 @@ fn create_until(
     if !Profile::supported_on(host).contains(&profile) {
         bail!("{}", crate::host::UNSUPPORTED);
     }
+    // Before the download, the restore and the disk's copy: the VM's save, which refuses them too,
+    // is after all three.
+    base_config(&spec, profile, PathBuf::new(), ImageFormat::Raw).check_settings()?;
     if spec.wireless {
         crate::wireless::check(profile, graphics, spec.network, host)?;
     }
@@ -5059,6 +5059,49 @@ esac
                 disk: Some(DiskSource::New { size_mib }),
                 ..arm64_spec(&env)
             };
+            let mut steps = Vec::new();
+            let e = create_with(
+                spec,
+                arm64(),
+                &mut |p| steps.push(p.to_string()),
+                &Fake::Large,
+                &cancel,
+            )
+            .unwrap_err();
+            assert!(format!("{e:#}").contains(refused), "{e:#}");
+            assert_eq!(steps, Vec::<String>::new());
+            assert!(!env.root.join("vms/t").exists());
+        }
+    }
+
+    /// Settings no VM can be saved with are refused before the IPSW's download and its restore,
+    /// after which the save would refuse them.
+    #[test]
+    fn a_create_refuses_wrong_settings_before_its_download() {
+        let env = crate::testenv::Env::new("create-settings");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        type Wrong<'a> = (&'a dyn Fn(&mut Spec), &'a str);
+        let wrong: [Wrong; 4] = [
+            (&|s| s.cpus = Some(0), "cpus must be 1 to 256, not 0"),
+            (&|s| s.cpus = Some(300), "cpus must be 1 to 256, not 300"),
+            (
+                &|s| s.memory_mib = Some(1024),
+                "memory must be at least 2 GB, not 1024 MB",
+            ),
+            (
+                &|s| {
+                    s.ssh_port = Some(2222);
+                    s.forwards = vec![crate::vm::Forward::parse("tcp:127.0.0.1:2222-:22").unwrap()];
+                },
+                "host port tcp:2222 is forwarded twice, as the SSH port and as a forward",
+            ),
+        ];
+        for (set, refused) in wrong {
+            let mut spec = Spec {
+                ipsw: Some("latest".into()),
+                ..arm64_spec(&env)
+            };
+            set(&mut spec);
             let mut steps = Vec::new();
             let e = create_with(
                 spec,
