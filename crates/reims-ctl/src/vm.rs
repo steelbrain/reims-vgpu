@@ -3616,7 +3616,9 @@ pub(crate) mod tests {
     }
 
     /// Changes of a VM's settings made at once, as by two `reims-ctl set`, here from two threads,
-    /// each of another setting over and over, all stay; one that fails saves nothing.
+    /// each of another setting over and over, all stay; one that fails saves nothing. The two start
+    /// each change together, so that one waits for one change of the other's, however long a busy
+    /// disk makes a save, and not for all of them.
     #[test]
     fn two_changes_of_a_vms_settings_at_once_are_both_kept() {
         let env = crate::testenv::Env::new("vm-two-changes");
@@ -3627,26 +3629,24 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&vm.dir).unwrap();
         vm.save().unwrap();
         let (timeout, memory) = (vm.config.stop_timeout_secs, vm.config.memory_mib);
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                for _ in 0..50 {
-                    Vm::change(&vm.dir, |vm| {
-                        vm.config.stop_timeout_secs += 1;
-                        Ok(())
-                    })
-                    .unwrap();
-                }
-            });
-            s.spawn(|| {
-                for _ in 0..50 {
-                    Vm::change(&vm.dir, |vm| {
-                        vm.config.memory_mib += 1;
-                        Ok(())
-                    })
-                    .unwrap();
-                }
-            });
+        let together = std::sync::Barrier::new(2);
+        // Each one's refusals: a panic would leave the other at the barrier.
+        let changes = |change: fn(&mut VmConfig)| -> Vec<String> {
+            let each = |_| {
+                together.wait();
+                let done = Vm::change(&vm.dir, |vm| {
+                    change(&mut vm.config);
+                    Ok(())
+                });
+                done.err().map(|e| format!("{e:#}"))
+            };
+            (0..50).filter_map(each).collect()
+        };
+        let refused = std::thread::scope(|s| {
+            let other = s.spawn(|| changes(|c| c.stop_timeout_secs += 1));
+            [changes(|c| c.memory_mib += 1), other.join().unwrap()].concat()
         });
+        assert!(refused.is_empty(), "{refused:?}");
         let failed = Vm::change(&vm.dir, |vm| -> Result<()> {
             vm.config.memory_mib = 1;
             bail!("no")
@@ -3662,7 +3662,8 @@ pub(crate) mod tests {
     /// Saves two lists of VMs over each other from two threads, each its own 100 times through
     /// `save`, and gives each save's refusal, once it checked that every read of the registry
     /// meanwhile was one list whole, never a mix of the two or a cut, and that no save left its
-    /// file behind.
+    /// file behind. The two start each save together, so that one waits for one save of the other's,
+    /// however long a busy disk makes it, and not for all of them.
     fn two_savers_of_the_registry(save: fn(&Registry) -> Result<()>) -> Vec<String> {
         let list = |name: &str| {
             let mut reg = Registry::default();
@@ -3676,12 +3677,15 @@ pub(crate) mod tests {
         let lists = [list("a"), list("b")];
         lists[0].save().unwrap();
         let done = std::sync::atomic::AtomicBool::new(false);
+        let together = &std::sync::Barrier::new(2);
         let (refused, torn) = std::thread::scope(|s| {
             let savers = lists.each_ref().map(|reg| {
                 s.spawn(move || {
-                    (0..100)
-                        .filter_map(|_| save(reg).err().map(|e| format!("{e:#}")))
-                        .collect::<Vec<String>>()
+                    let each = |_| {
+                        together.wait();
+                        save(reg).err().map(|e| format!("{e:#}"))
+                    };
+                    (0..100).filter_map(each).collect::<Vec<String>>()
                 })
             });
             // How many reads were not one list whole, and the first few.
