@@ -99,10 +99,10 @@ class Archive:
 
 # In the order they are printed.
 LEGS = {
-    # Every lint of the library, for the Mac, Linux and Windows, and xtask's tests, which hold the
-    # docs and the records to the code; then rustdoc for the Mac.
+    # The lints of the crates the change reaches (xtask/src/since.rs), for the Mac, Linux and Windows, and
+    # xtask's tests, which hold the docs and the records to the code; then rustdoc for the Mac.
     "lints": Leg("mac", [Step(
-        "cargo xtask header --check\ncargo xtask check --lints\ncargo nextest run -p xtask\n"
+        "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask\n"
         "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --document-private-items",
         25, 8)], cheap=True),
     "rustdoc": Leg("linux", [Step(
@@ -364,8 +364,8 @@ KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed buil
 class Landing:
     """The legs of one frozen tip."""
 
-    def __init__(self, repo, out, options):
-        self.repo, self.out, self.options = repo, out, options
+    def __init__(self, repo, out, options, base):
+        self.repo, self.out, self.options, self.base = repo, out, options, base
         self.tree = out / "tree"
         self.stopping = threading.Event()
         self.lock = threading.Lock()
@@ -377,7 +377,7 @@ class Landing:
     def job(self, name, number, leg, step, words, extra=(), body=None, retry=""):
         """(exit code, its log's path, its workspace) of one job."""
         tip = self.head()
-        text = shell(body or step.body)
+        text = shell((body or step.body).replace("$LAND_BASE", self.base))
         log = self.out / f"{tip[:12]}-{name}-{number}.log"
         again = f"-{int(time.time())}" if name in self.options.again else retry
         key = (f"land-{tip[:12]}-{name}-{number}-{hashlib.sha256(' '.join([*words, text]).encode()).hexdigest()[:8]}"
@@ -541,7 +541,10 @@ class Landing:
             self.boots = {f"boot-{n}": command for n, command in enumerate(self.options.boot, 1)}
         legs += self.boots
         cheap = [name for name in legs if name in LEGS and LEGS[name].cheap]
-        for stage, names in (("cheap legs", cheap), ("legs", [name for name in legs if name not in cheap])):
+        rest = [name for name in legs if name not in cheap]
+        for stage, names in (("cheap legs", cheap), ("legs", rest)):
+            if names is rest and "lints" in cheap and "ctl-tests" not in rest and self.reaches_ctl():
+                rest.append("ctl-tests")
             if not names:
                 continue
             say(f"{stage}: {', '.join(names)}")
@@ -552,6 +555,14 @@ class Landing:
             if not green:
                 return False
         return True
+
+    def reaches_ctl(self):
+        """Whether the lints said that the change reaches reims-ctl, by a path RULES does not have."""
+        said = re.search(r"^check: this change reaches `make check-ctl`.*: (.*)$",
+                         (self.out / f"{self.head()[:12]}-lints-1.log").read_text(errors="replace"), re.M)
+        if said:
+            say(f"ctl-tests too: {said.group(1)}")
+        return bool(said)
 
     def finish(self, name, stops):
         _, green = self.run_leg(name)
@@ -763,7 +774,7 @@ def main():
             stop(f"GitHub's CI is red at {red['headSha'][:12]} ({red['url']}): mend it first (--fixes-ci for that landing)")
     after = git("rev-parse", "--verify", f"{o.after}^{{commit}}", cwd=main_checkout) if o.after else None
     out, base = freeze(repo, main_checkout, url, o.branches, after)
-    landing = Landing(repo, out, o)
+    landing = Landing(repo, out, o, base)
     tree = landing.tree
     say(f"frozen: {landing.head()} on {base[:12]}, {out}")
     plan = Plan(tree, base, landing.head())
@@ -802,6 +813,7 @@ def main():
             after = None
             came = Plan(tree, before, landing.head())
             base, plan = now, Plan(tree, now, landing.head())
+            landing.base = base
             refuse_skip(tree, plan)
             only = [name for name in plan.legs if name in came.legs] + (["boot"] if plan.boots and came.boots else [])
             say(f"origin moved to {now[:12]}: the tip is {landing.head()}; to run again: {', '.join(only) or 'nothing'}")
