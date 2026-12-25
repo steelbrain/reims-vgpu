@@ -29,7 +29,7 @@ pub const IPV6: u16 = 0x86dd;
 pub const LONGEST_PACKET: usize = 1500;
 /// The most frames taken out of one aggregate. An 802.11n receiver takes aggregates of 7,935 bytes
 /// at most, which hold no more of the smallest IPv6 packet's subframes.
-const MOST_AGGREGATED: usize = 128;
+pub(crate) const MOST_JOINED: usize = 128;
 
 /// The kind of the periodic action frame, which carries the timers.
 pub const PERIODIC: u8 = 0;
@@ -212,7 +212,7 @@ fn packet(body: &[u8]) -> Result<Vec<u8>, Refused> {
 fn aggregated(mut r: Reader<'_>) -> Result<Vec<(Address, Vec<u8>)>, Refused> {
     let mut packets = Vec::new();
     while !r.is_empty() {
-        if packets.len() >= MOST_AGGREGATED {
+        if packets.len() >= MOST_JOINED {
             return Err(Refused::Long);
         }
         let to = r.address().ok_or(Refused::Short)?;

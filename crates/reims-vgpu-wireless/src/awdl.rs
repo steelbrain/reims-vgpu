@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use reims_vgpu_awdl::Address;
-use reims_vgpu_awdl::end::{Counts, End, Event, MOST_WAITING};
+use reims_vgpu_awdl::end::{Came, Counts, End, Event, MOST_WAITING};
 use reims_vgpu_awdl::frame::{IPV6, LONGEST_PACKET, Refused};
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
 
@@ -224,6 +224,8 @@ struct State {
     said: [u64; LEFT_OUT],
     /// The same of every time before, since the device's last reset.
     before: [u64; LEFT_OUT],
+    /// How the other nodes' data came before AWDL was off last, since the device's last reset.
+    came: Came,
     /// What the log has said once each, as why the guest had no radio: it asks again and again.
     warned: Vec<&'static str>,
     /// The device is gone, and the thread is to end.
@@ -294,6 +296,7 @@ impl Awdl {
                 early: 0,
                 said: [0; LEFT_OUT],
                 before: [0; LEFT_OUT],
+                came: Came::default(),
                 warned: Vec::new(),
                 over: false,
             }),
@@ -534,6 +537,9 @@ impl State {
         }
         self.said = [0; LEFT_OUT];
         self.early = 0;
+        if let Power::On { end, .. } = &self.power {
+            self.came.add(end.came());
+        }
         self.power = Power::Off;
         if let Some(link) = self.write.take() {
             (link.close)();
@@ -850,6 +856,17 @@ impl State {
             .collect();
         if !all.is_empty() {
             log::info!(target: "reims_vgpu::awdl", "awdl: left out in all: {}", all.join(", "));
+        }
+        let Came {
+            joined,
+            parts,
+            copies,
+        } = std::mem::take(&mut self.came);
+        if joined > 0 || copies > 0 {
+            log::info!(
+                target: "reims_vgpu::awdl",
+                "awdl: data heard: {joined} joined frames of {parts} packets, {copies} copies"
+            );
         }
     }
 }

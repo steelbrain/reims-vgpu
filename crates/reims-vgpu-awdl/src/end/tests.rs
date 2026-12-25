@@ -428,6 +428,60 @@ fn an_aggregate_gives_the_guest_its_own_packets_alone() {
     assert_eq!(events(&mut end, 1), [packet]);
 }
 
+/// What the guest has of the frames that a card hands on as `heard`, each a packet of a frame with
+/// that number, and whether that says it was sent again; and how the end counted them. A card that
+/// takes a joined frame apart leaves the bit of such a frame there where `marked`.
+fn has(marked: bool, heard: &[(u16, bool, &[u8])]) -> (Vec<Vec<u8>>, Came) {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+    events(&mut end, 0);
+    for (number, again, packet) in heard {
+        let whole = frame::write_data(ME, PEER, 0, packet);
+        let (head, body) = whole.split_at(24);
+        let mut f = head.to_vec();
+        (f[0], f[1]) = (0x88, u8::from(*again) << 3);
+        f[22..24].copy_from_slice(&number.to_le_bytes());
+        f.extend([u8::from(marked) << 7, 0]);
+        if marked {
+            f.extend(ME.0);
+            f.extend(PEER.0);
+            f.extend((body.len() as u16).to_be_bytes());
+        }
+        f.extend(body);
+        end.heard(&f, 1, true, None);
+    }
+    let packets = events(&mut end, 1).into_iter().map(|e| match e {
+        Event::Packet { packet, .. } => packet,
+        e => panic!("{e:?}"),
+    });
+    (packets.collect(), end.came())
+}
+
+#[test]
+fn a_joined_frame_s_packets_come_once_each_whether_or_not_it_was_sent_again() {
+    let packets: [&[u8]; 3] = [&[0x60; 40], &[0x61; 40], &[0x62; 1500]];
+    let sent = |number, again| packets.map(|p| (number, again, p));
+    let came = |frames: u64, copies| Came {
+        joined: frames,
+        parts: 3 * frames,
+        copies,
+    };
+    let twice = [packets, packets].concat();
+    for marked in [false, true] {
+        let has = |heard: &[_]| has(marked, heard);
+        assert_eq!(has(&sent(16, false)), (packets.to_vec(), came(1, 0)), "new");
+        let next = [sent(16, false), sent(32, true)].concat();
+        assert_eq!(has(&next), (twice.clone(), came(2, 0)), "after a loss");
+        let copied = [sent(16, false), sent(16, true)].concat();
+        assert_eq!(has(&copied), (packets.to_vec(), came(1, 3)), "a copy");
+        // The card missed the last of them the first time.
+        let part = [&sent(16, false)[..2], &sent(16, true)].concat();
+        assert_eq!(has(&part), (packets.to_vec(), came(1, 2)), "in part");
+        let plain = [(16, false, packets[0]), (16, true, packets[0])];
+        assert_eq!(has(&plain), (vec![packets[0].to_vec()], came(0, 1)));
+    }
+}
+
 #[test]
 fn a_guest_s_frame_that_can_t_go_is_counted_by_its_cause() {
     let mut end = End::new(ME, ALL, 0);

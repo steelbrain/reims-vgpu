@@ -12,7 +12,7 @@ use crate::clock::{Clock, Followed, ROUND, SLOT, Stay, TU, Timers, WINDOWS};
 use crate::election::Standing;
 use crate::element;
 use crate::frame::{self, Is, Refused};
-use crate::peers::Peers;
+use crate::peers::{Part, Peers};
 use crate::template::{Served, Template};
 
 /// How long a frame keeps clear of the start and end of a node's stay, slots in a row on one
@@ -157,6 +157,40 @@ pub struct Counts {
     pub time: u64,
 }
 
+/// How the other nodes' data came.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Came {
+    /// Frames that held several packets, and how many those were in all.
+    pub joined: u64,
+    pub parts: u64,
+    /// Packets of a frame that was sent again although it had come.
+    pub copies: u64,
+}
+
+impl Came {
+    fn count(&mut self, part: Part) {
+        let more = match part {
+            Part::First => return,
+            Part::Copy => (0, 0, 1),
+            Part::Another(2) => (1, 2, 0),
+            Part::Another(_) => (0, 1, 0),
+        };
+        let (joined, parts, copies) = more;
+        self.add(Came {
+            joined,
+            parts,
+            copies,
+        });
+    }
+
+    /// Counts what `other` did too.
+    pub fn add(&mut self, other: Came) {
+        self.joined = self.joined.saturating_add(other.joined);
+        self.parts = self.parts.saturating_add(other.parts);
+        self.copies = self.copies.saturating_add(other.copies);
+    }
+}
+
 /// The queue holds the most it can.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
@@ -240,6 +274,7 @@ pub struct End {
     next_number: u64,
     data_sent: u16,
     counts: Counts,
+    came: Came,
 }
 
 impl End {
@@ -262,6 +297,7 @@ impl End {
             next_number: 0,
             data_sent: 0,
             counts: Counts::default(),
+            came: Came::default(),
         }
     }
 
@@ -295,6 +331,11 @@ impl End {
     /// What was left out so far.
     pub fn counts(&self) -> Counts {
         self.counts
+    }
+
+    /// How the other nodes' data came so far.
+    pub fn came(&self) -> Came {
+        self.came
     }
 
     /// Follows its `standing`'s master's time from now on, and says the rest of it in its frames.
@@ -479,7 +520,7 @@ impl End {
                     self.counts.crowded = self.counts.crowded.saturating_add(1);
                     return;
                 }
-                if self.peers.twice(a.from, frame.number, frame.again) {
+                if self.peers.twice(a.from, frame.number, frame.again, a.body) {
                     return;
                 }
                 if a.from == self.standing.master
@@ -511,12 +552,11 @@ impl End {
                     self.counts.strangers = self.counts.strangers.saturating_add(1);
                     return;
                 }
-                if self.peers.twice(d.from, frame.number, frame.again) {
-                    return;
-                }
                 for (to, packet) in d.packets {
-                    if self.is_ours(to) {
-                        let from = d.from;
+                    let from = d.from;
+                    let part = self.peers.part(from, frame.number, frame.again, &packet);
+                    self.came.count(part);
+                    if self.is_ours(to) && part != Part::Copy {
                         self.event(Event::Packet { to, from, packet });
                     }
                 }
