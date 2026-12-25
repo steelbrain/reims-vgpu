@@ -712,6 +712,13 @@ mod tests {
         }
         #[cfg(windows)]
         {
+            // A shortcut's file holds its arguments and what it says as UTF-16.
+            let made = std::fs::read(&file).unwrap();
+            for said in ["--start tahoe", "Start the macOS VM tahoe"] {
+                let said: Vec<u8> = said.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                assert!(made.windows(said.len()).any(|w| w == said));
+            }
+
             let link = dir.join("other.lnk");
             assert!(save_shortcut(&link, &env.root.join("theirs.exe"), "", "").unwrap());
             let before = std::fs::read(&link).unwrap();
