@@ -7583,11 +7583,14 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   The bundle tells the host of the pass (`RGFX_PASS_FLAG_OPENGL_MODE`), and the
   Vulkan platform draws it so where the device has `VK_EXT_depth_clip_control`,
   with a viewport from 2 near - far to far. Where that begins outside 0 to 1,
-  as under NVIDIA's settings, it clips at 0: Metal draws what the renderer has
-  mapped to a z under 0 at the depth 0, and GL clips it. On a host that clipped
-  every draw at 0 a guest under AMD's settings lost all that lay nearer than
-  the middle of its depth range, and VLC's film, drawn at z = -1, was black.
-  gl_cases' ortho-* cases check this.
+  as under NVIDIA's settings, it clips a draw whose depth shows (in a depth
+  buffer or to the fragment shader) at 0, where Metal draws what the renderer
+  has mapped to a z under 0 at the depth 0 and GL clips it. A draw whose depth
+  does not show keeps it, as Metal's: nearer than the near plane, it is drawn
+  (gl_cases' nodepth-too-near, forced to NVIDIA's settings). On a host that
+  clipped every draw at 0 a guest under AMD's settings lost all that lay nearer
+  than the middle of its depth range, and VLC's film, drawn at z = -1, was
+  black. gl_cases' ortho-* and nodepth-* cases check this.
 - The largest point the renderer draws (`updateRenderPointSettings` clamps
   GL's point size to it): 16 pixels under Apple5's settings, 64 under every
   other set.
