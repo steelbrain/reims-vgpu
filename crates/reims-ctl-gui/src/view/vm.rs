@@ -222,7 +222,7 @@ fn why_grey<'a>(card: &Card, of: impl Iterator<Item = (VmCommand, &'a str)>) -> 
 
 /// The one thing to do next.
 fn main_button(card: &Card) -> E<'_> {
-    if card.look == Look::Busy {
+    if card.look == Look::Busy && !card.starting {
         return space().into();
     }
     let (look, i, label, c) = if has(card, VmCommand::Resume) {

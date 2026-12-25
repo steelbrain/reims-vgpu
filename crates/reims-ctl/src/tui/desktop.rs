@@ -13,7 +13,6 @@
 
 use super::*;
 use crate::{bluetooth_sharing, screen};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Condvar, Mutex};
 
@@ -1431,7 +1430,7 @@ impl Desk {
             }
         };
         let config = r.vm.as_ref().ok().map(|vm| &vm.config);
-        let menu = vm_menu(r, false, app.host);
+        let menu = app.menu_of(r, false);
         // The menu of one in the list alone needs Delete's; the page of the selected one the rest.
         let blocked = (menu.iter())
             .filter(|(c, _)| selected || *c != VmCommand::Suspend)
@@ -1444,7 +1443,7 @@ impl Desk {
             making: false,
             save_within: self.save_within(&r.name),
             running: r.pid.is_some(),
-            starting: step.is_some() && app.starting.contains(&r.name),
+            starting: step.is_some() && app.starting.contains_key(&r.name),
             start_now: step.is_some_and(|s| s.contains(crate::compact::NOW)),
             shown: self.began(r).is_some_and(|b| b.shown),
             cpus: config.map_or(0, |c| c.cpus),

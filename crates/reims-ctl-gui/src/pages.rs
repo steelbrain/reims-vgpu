@@ -264,6 +264,32 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     });
     add("29-vm-updating-services", old, &pictured);
 
+    let mut starts = installed(false);
+    let card = &mut starts.vms[0];
+    (card.look, card.starting) = (Look::Busy, true);
+    card.word = "starting".into();
+    card.menu[0] = (reims_ctl::desktop::VmCommand::Stop, "Stop VM".into());
+    add("38-vm-starting", starts.clone(), &same);
+    let asks = Dialog::Question {
+        title: "Power off tahoe?".into(),
+        body: "macOS isn't up yet, so nothing in the VM can shut it down. Powering off is pulling \
+               the plug: whatever the guest has not written to its disk is lost."
+            .into(),
+        answers: vec![
+            Answer {
+                label: "Cancel".into(),
+                grave: false,
+                cancels: true,
+            },
+            Answer {
+                label: "Power off".into(),
+                grave: true,
+                cancels: false,
+            },
+        ],
+    };
+    add("39-vm-starting-question", with(starts, asks), &same);
+
     add("34-vm-menu", installed(false), &|a| {
         right_click(a, "tahoe");
     });
@@ -690,8 +716,13 @@ mod tests {
         let mut busy = state(Look::Busy);
         assert_eq!(menu_of(busy.clone())[0], "(Start VM)");
         assert_eq!(menu_of(busy.clone())[4], "(Delete…)");
+        // One that starts can be stopped, and says why it can't once it was.
         busy.vms[0].starting = true;
-        assert_eq!(menu_of(busy.clone())[0], "(Stop VM)");
+        busy.vms[0].menu[0] = (VmCommand::Stop, "Stop".into());
+        assert_eq!(menu_of(busy.clone())[0], "Stop VM");
+        let mut stops = busy.clone();
+        stops.vms[0].blocked = vec![(VmCommand::Stop, "tahoe is busy: stopping".into())];
+        assert_eq!(menu_of(stops)[0], "(Stop VM)");
         (busy.vms[0].starting, busy.vms[0].running) = (false, true);
         assert_eq!(menu_of(busy)[0], "(Stop VM)");
     }

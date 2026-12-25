@@ -1769,7 +1769,12 @@ impl Saved {
     /// ended. QEMU opens the VM's disks for writing only at its `cont` (a VM with an incoming
     /// state holds them inactive), so until then they stay byte for byte as they were. Setting
     /// `cancel` before it is loaded is such an error.
-    pub fn load(&self, vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<()> {
+    pub fn load(
+        &self,
+        vm: &Vm,
+        progress: &mut dyn FnMut(&str),
+        cancel: &[&AtomicBool],
+    ) -> Result<()> {
         let mut q = Qmp::connect(&vm.qmp_socket(), QMP_WAIT)?;
         progress("bringing it back where it was");
         self.load_on(&mut q, vm, cancel)?;
@@ -1780,24 +1785,23 @@ impl Saved {
     /// Finishes a [`Self::load`] into the VM's QEMU at `q` that was cut off, as its reims-ctl was
     /// killed: from its start where QEMU was not told of the state yet, else once QEMU has it all.
     pub fn finish_load(&self, vm: &Vm, q: &mut Qmp) -> Result<()> {
-        let none = AtomicBool::new(false);
         match q.execute("query-migrate", None)?["status"].as_str() {
-            None | Some("none") => self.load_on(q, vm, &none)?,
+            None | Some("none") => self.load_on(q, vm, &[])?,
             // It waits for a packed state on its socket, or that reims-ctl went as it connected.
             Some("setup") if self.record.version != RECORD_UNPACKED => {
                 match Unpacking::start(vm, &self.dir.join(STATE)) {
-                    Ok(unpacking) => self.run_loaded(q, vm, &none, Some(unpacking))?,
+                    Ok(unpacking) => self.run_loaded(q, vm, &[], Some(unpacking))?,
                     Err(nobody) => {
                         std::thread::sleep(CONNECTED_WAIT);
                         if q.execute("query-migrate", None)?["status"] == "setup" {
                             return Err(nobody);
                         }
-                        self.run_loaded(q, vm, &none, None)?;
+                        self.run_loaded(q, vm, &[], None)?;
                     }
                 }
             }
             // It has it all, or tells that its state broke off as that reims-ctl went.
-            Some(_) => self.run_loaded(q, vm, &none, None)?,
+            Some(_) => self.run_loaded(q, vm, &[], None)?,
         }
         self.back(vm, q);
         Ok(())
@@ -1810,7 +1814,7 @@ impl Saved {
         let _ = std::fs::remove_dir_all(vm.dir.join(USED));
     }
 
-    fn load_on(&self, q: &mut Qmp, vm: &Vm, cancel: &AtomicBool) -> Result<()> {
+    fn load_on(&self, q: &mut Qmp, vm: &Vm, cancel: &[&AtomicBool]) -> Result<()> {
         let state = self.dir.join(STATE);
         let packed = self.record.version != RECORD_UNPACKED;
         let uri = if packed {
@@ -1833,11 +1837,11 @@ impl Saved {
         &self,
         q: &mut Qmp,
         vm: &Vm,
-        cancel: &AtomicBool,
+        cancel: &[&AtomicBool],
         mut unpacking: Option<Unpacking>,
     ) -> Result<()> {
         loop {
-            if cancel.load(Ordering::SeqCst) {
+            if cancel.iter().any(|c| c.load(Ordering::SeqCst)) {
                 bail!("it was interrupted");
             }
             let s = q.execute("query-migrate", None)?;

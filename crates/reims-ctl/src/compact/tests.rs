@@ -97,11 +97,12 @@ fn vm_with_freed_clusters(env: &Env, img: &Path, compat: &str, keep: bool) -> Vm
 
 /// What ends a test's own compaction, given up from the start on where `not_now`, and stopped
 /// where `stop`.
-pub(super) fn until(not_now: bool, stop: bool) -> Until {
+pub(super) fn until(not_now: bool, stop: bool) -> Until<'static> {
     let flag = |set| &*Box::leak(Box::new(AtomicBool::new(set)));
     Until {
         not_now: flag(not_now),
         stop: flag(stop),
+        called_off: flag(false),
     }
 }
 
@@ -512,6 +513,24 @@ fn a_stopped_compaction_leaves_the_disk_byte_identical_and_no_copy() {
         assert!(now == file, "{said:?}: the disk changed");
         assert!(left_copies(&disk).is_empty(), "{said:?}: a copy is left");
     }
+}
+
+/// A start called off ends before it looks at the disk, one that waits for another's look
+/// included.
+#[test]
+fn a_start_called_off_leaves_the_disk() {
+    let env = Env::new("compact-called-off");
+    let Some(img) = qemu_img_for(&env, "a_start_called_off") else {
+        return;
+    };
+    let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+    let file = std::fs::read(vm.disk()).unwrap();
+    let e = at_start(&vm, &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+    assert!(e.is::<Stopped>(), "{e:#}");
+    assert!(
+        std::fs::read(vm.disk()).unwrap() == file,
+        "the disk changed"
+    );
 }
 
 /// Two starts that compact one disk at once, as two can where the VM's file system takes no lock

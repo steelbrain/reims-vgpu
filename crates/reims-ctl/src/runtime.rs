@@ -44,6 +44,7 @@ use serde_json::json;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// QEMU's pid, while it runs.
@@ -3033,9 +3034,33 @@ pub struct StartExtras {
     /// KEY=VALUE sets one for the run; KEY= drops the VM's own KEY for the run and unsets
     /// nothing: QEMU still gets a KEY reims-ctl sets or inherits
     env: Vec<(String, Option<String>)>,
+    /// Set by a stop of the VM while it starts: the start ends before the guest runs, or as soon
+    /// as its QEMU is up, with [`CalledOff`]. A suspended VM's guest that runs on by then does.
+    pub called_off: Arc<AtomicBool>,
 }
 
+/// The error of a start that ended because the VM was stopped meanwhile
+/// ([`StartExtras::called_off`]).
+#[derive(Debug)]
+pub struct CalledOff;
+
+impl std::fmt::Display for CalledOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("it was stopped while it started")
+    }
+}
+
+impl std::error::Error for CalledOff {}
+
 impl StartExtras {
+    /// Ends the start here where it is called off.
+    fn go(&self) -> Result<()> {
+        match self.called_off.load(Ordering::SeqCst) {
+            true => Err(CalledOff.into()),
+            false => Ok(()),
+        }
+    }
+
     /// Reads `--extra-args` (one shell-quoted string) and `--env` before `prepare` runs, so a
     /// typo is refused before the start's side effects.
     pub fn parse(extra_args: Option<&str>, env: &[String]) -> Result<Self> {
@@ -3049,7 +3074,11 @@ impl StartExtras {
             crate::vm::check_env_name(k)?;
             entries.push((k.to_string(), (!v.is_empty()).then(|| v.to_string())));
         }
-        Ok(Self { args, env: entries })
+        Ok(Self {
+            args,
+            env: entries,
+            ..Self::default()
+        })
     }
 
     /// Whether there is nothing to add.
@@ -3115,6 +3144,7 @@ pub fn start_after(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
     let held = hold_to_start(vm, progress)?;
+    extras.go()?;
     let _starting = crate::webcam::Starting(vm.dir.clone());
     let asked = AskedDriver::new(vm, host, extras);
     if crate::suspend::saved(vm) {
@@ -3133,13 +3163,19 @@ pub fn start_after(
         progress(&format!("the VM {note}"));
     }
     let inv = qemu::invocation(vm, &ctx)?;
-    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, left_copy, progress)?;
+    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, left_copy, extras, progress)?;
     drop(held);
+    let window = start_window(vm, &ctx, progress);
+    // Powered off meanwhile, or stopped as its QEMU was coming up.
+    if let Err(e) = extras.go() {
+        let _ = power_off(vm, pid, &mut |_: &str| {});
+        return Err(e);
+    }
     Ok(Started {
         pid,
         launch_note,
         notes,
-        window: start_window(vm, &ctx, progress),
+        window,
         first_boot,
     })
 }
@@ -3186,10 +3222,15 @@ fn bring_back(
         ..qemu::invocation(vm, &ctx)?
     };
     let loading = crate::suspend::LOADING.one();
-    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, false, progress)
-        .map_err(|e| anyhow!("{}", crate::suspend::kept(vm, &e)))?;
-    if let Err(e) = saved.load(vm, progress, crate::suspend::cancel_flag()) {
+    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, false, extras, progress)
+        .map_err(|e| match e.is::<CalledOff>() {
+            true => e,
+            false => anyhow!("{}", crate::suspend::kept(vm, &e)),
+        })?;
+    let cancel = [crate::suspend::cancel_flag(), &*extras.called_off];
+    if let Err(e) = saved.load(vm, progress, &cancel) {
         let _ = power_off(vm, pid, &mut |_: &str| {});
+        extras.go()?;
         bail!("{}", crate::suspend::kept(vm, &e));
     }
     drop(loading);
@@ -3211,13 +3252,15 @@ fn bring_back(
 /// `left_copy` is [`Ready::left_copy`]. Where another QEMU runs the VM first
 /// ([`CameUp::Another`]), as one a script of `reims-ctl command` runs, which holds the VM from no
 /// start ([`crate::hold`]), the start is refused and names it: the pid returned is one this start
-/// launched, which its caller may end.
+/// launched, which its caller may end. Of `extras` it takes only whether the start was called off,
+/// which it looks at before each try, and once QEMU is up or has ended.
 fn run_qemu(
     vm: &Vm,
     host: Host,
     ctx: &Ctx,
     inv: &Invocation,
     left_copy: bool,
+    extras: &StartExtras,
     progress: &mut dyn FnMut(&str),
 ) -> Result<(i32, Option<String>, Vec<String>)> {
     let manager = UserManager::current();
@@ -3245,6 +3288,7 @@ fn run_qemu(
     let mut inv = inv.clone();
     let mut tries = 0;
     'start: loop {
+        extras.go()?;
         let mut log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -3283,6 +3327,11 @@ fn run_qemu(
         match came_up(&|| pid(vm), &answers, &detached, PID_FILE_WAIT) {
             CameUp::Another(p) => bail!("{} already runs (pid {p})", vm.name()),
             CameUp::Running(p) => {
+                if let Err(e) = extras.go() {
+                    let _ = power_off(vm, p, &mut |_: &str| {});
+                    crate::usb::let_go(&vm.config.usb);
+                    return Err(e);
+                }
                 #[cfg(target_os = "linux")]
                 if matches!(launch, Launch::Scope(_)) {
                     let cgroup = std::fs::read_to_string(format!("/proc/{p}/cgroup")).ok();
@@ -3308,6 +3357,10 @@ fn run_qemu(
                 said_last(&vm.qemu_log(), 15)
             ),
             CameUp::Exited => {
+                if let Err(e) = extras.go() {
+                    crate::usb::let_go(&vm.config.usb);
+                    return Err(e);
+                }
                 let log = said_last(&vm.qemu_log(), 15);
                 if let Some(every) = every_driver_after(&log, ctx.gpu_driver.as_deref(), &inv) {
                     let line = format!(
@@ -3382,7 +3435,8 @@ fn ready_to_run(
     crate::firmware_vars::put_right(vm, progress)?;
     // Before QEMU opens the disk: give back the space its image holds that the guest no longer
     // uses, where that frees at least what the copy writes.
-    let left_copy = crate::compact::at_start(vm, progress)?;
+    let left_copy = crate::compact::at_start(vm, &extras.called_off, progress)
+        .map_err(|e| extras.go().err().unwrap_or(e))?;
     // Its GPU's driver where the host has it now, saved where it moved.
     let mut found = vm.clone();
     let kept = found.config.gpu.driver_file.clone();
@@ -4013,8 +4067,7 @@ pub fn end_with_session(vm: &Vm, within: Duration, progress: impl FnMut(&str)) -
 
 /// Whether the running `vm` has no macOS up that could shut down: its graphics driver has not
 /// started ([`driver_started`]).
-#[cfg(any(target_os = "linux", all(unix, test)))]
-fn no_macos_yet(vm: &Vm) -> bool {
+pub fn no_macos_yet(vm: &Vm) -> bool {
     driver_started(vm) == Some(false)
 }
 
@@ -6943,6 +6996,62 @@ mod tests {
         let _ = qemu.wait();
         let e = format!("{:#}", r.unwrap_err());
         assert!(e.starts_with("a is running on b's disk"), "{e}");
+    }
+
+    /// A start whose VM is stopped before its QEMU runs ends there, whatever else it would have
+    /// said of the VM, and leaves the VM free.
+    #[test]
+    fn a_start_called_off_runs_no_qemu() {
+        let env = crate::testenv::Env::new("called-off");
+        let vm = two_on_one_disk(&env).remove(0);
+        let extras = StartExtras::default();
+        extras.called_off.store(true, Ordering::SeqCst);
+        let e = start(&vm, Host::current(), false, &extras, &mut |_| {}).unwrap_err();
+        assert!(e.is::<CalledOff>(), "{e:#}");
+        assert!(!vm.qemu_log().exists());
+        drop(hold_to_start(&vm, &mut |_| {}).unwrap());
+    }
+
+    /// A start whose VM is stopped as its QEMU comes up powers that QEMU off. On macOS alone, as a
+    /// start on Linux can run QEMU in a scope of the user's own systemd.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_start_called_off_as_qemu_comes_up_powers_it_off() {
+        let env = crate::testenv::Env::new("called-off-late");
+        let vm = two_on_one_disk(&env).remove(0);
+        let host = Host::current();
+        let inv = Invocation {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo $$ > \"$0\"; sleep 30; :".into(),
+                vm.pidfile().to_string_lossy().into_owned(),
+            ],
+            env: vec![],
+            unset: vec![],
+            dirs: vec![],
+        };
+        let extras = StartExtras::default();
+        let (off, of) = (extras.called_off.clone(), vm.clone());
+        let stops = std::thread::spawn(move || {
+            assert!(until(Duration::from_secs(20), || pid(&of).is_some()));
+            off.store(true, Ordering::SeqCst);
+            // It answers QMP from here on.
+            let p = pid(&of).unwrap();
+            crate::testenv::fake_qmp(&of.qmp_socket(), move |asked| {
+                if asked["execute"] == "quit" {
+                    // SAFETY: the process this test started.
+                    unsafe { libc::kill(p, libc::SIGKILL) };
+                }
+                json!({ "return": {} })
+            })
+        });
+        let ctx = crate::qemu::tests::ctx(host);
+        let e = run_qemu(&vm, host, &ctx, &inv, false, &extras, &mut |_| {}).unwrap_err();
+        let asked = stops.join().unwrap();
+        assert!(e.is::<CalledOff>(), "{e:#}");
+        assert_eq!(pid(&vm), None);
+        assert!(asked.lock().unwrap().contains(&"quit".to_string()));
     }
 
     /// VMs a and b in the list of VMs, both on one disk and one OpenCore image, each used in

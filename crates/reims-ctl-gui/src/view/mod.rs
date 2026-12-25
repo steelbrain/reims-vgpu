@@ -218,9 +218,10 @@ pub fn entries(card: &Card) -> Vec<Option<Entry>> {
             first: None,
         })
     };
-    // reims-ctl does one thing with a VM at a time.
+    // reims-ctl does one thing with a VM at a time, but stops one that starts.
     let now = |c| {
-        let can = vm::has(card, c) && idle && card.why_not(c).is_none();
+        let in_time = idle || (c == VmCommand::Stop && card.starting);
+        let can = vm::has(card, c) && in_time && card.why_not(c).is_none();
         can.then_some(Does::Command(c))
     };
     let before = |e: Option<Entry>, first, wait: bool| {
@@ -473,7 +474,10 @@ fn why_not<'a>(why: &str) -> iced::widget::Text<'a> {
     let color = |theme: &Theme| text::Style {
         color: Some(tones(theme).warn),
     };
-    text(why.to_string()).size(13).line_height(1.45).style(color)
+    text(why.to_string())
+        .size(13)
+        .line_height(1.45)
+        .style(color)
 }
 
 fn quiet_style(theme: &Theme) -> text::Style {

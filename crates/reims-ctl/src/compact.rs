@@ -80,18 +80,26 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 pub const NOW: &str = "Ctrl-C starts the VM now";
 
 /// What ends the giving back of a disk's space before it is done.
-struct Until {
+struct Until<'a> {
     /// Set by the first Ctrl-C ([`crate::os::first_interrupt_while`]): what is left stays, and the
     /// start goes on, on the disk as it is.
     not_now: &'static AtomicBool,
     /// Set by the next one, by SIGTERM and as the interface quits: the start ends ([`Stopped`]).
     stop: &'static AtomicBool,
+    /// Set by a stop of the VM that starts: the start ends as well
+    /// ([`crate::runtime::StartExtras::called_off`]).
+    called_off: &'a AtomicBool,
 }
 
-impl Until {
-    /// Whether neither is set.
+impl Until<'_> {
+    /// Whether none is set.
     fn go(&self) -> bool {
-        !self.not_now.load(Ordering::SeqCst) && !self.stop.load(Ordering::SeqCst)
+        !self.not_now.load(Ordering::SeqCst) && !self.ends()
+    }
+
+    /// Whether the start ends.
+    fn ends(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || self.called_off.load(Ordering::SeqCst)
     }
 }
 
@@ -165,14 +173,25 @@ fn left_copies(disk: &Path) -> Vec<PathBuf> {
 /// the copy it writes, and the start goes on; a second one, or SIGTERM, or a Ctrl-C while it only
 /// looks, stops the start ([`Stopped`]), the only way it fails: a compaction that fails says why,
 /// its disk left as it was, and the start goes on. One start of
-/// this process does this at a time, so that each puts back the signals' handling it found.
+/// this process does this at a time, so that each puts back the signals' handling it found. Once
+/// `called_off` is set, it ends the start too, one that waits for another's included.
 /// Whether it found a copy an earlier start left: the qemu-img of a compaction that reims-ctl
 /// did not end, killed where the host has no parent-death signal, may still be writing it, holding
 /// the disk's lock, which the start then names where QEMU can't take the lock
 /// (`crate::runtime`).
-pub fn at_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<bool> {
+pub fn at_start(vm: &Vm, called_off: &AtomicBool, progress: &mut dyn FnMut(&str)) -> Result<bool> {
+    use std::sync::TryLockError;
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = loop {
+        match ONE.try_lock() {
+            Ok(one) => break one,
+            Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(TryLockError::WouldBlock) if called_off.load(Ordering::SeqCst) => {
+                return Err(Stopped { compacted: false }.into());
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
     let _busy = RUNNING.one();
     // Cleared before QUITTING is read, which stop_all sets before CANCEL.
     CANCEL.store(false, Ordering::SeqCst);
@@ -185,9 +204,10 @@ pub fn at_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<bool> {
     let until = Until {
         not_now: &NOT_NOW,
         stop: &CANCEL,
+        called_off,
     };
     let compacted = compact(vm, progress, &until)?;
-    if CANCEL.load(Ordering::SeqCst) {
+    if until.ends() {
         return Err(Stopped { compacted }.into());
     }
     Ok(left)
@@ -254,7 +274,7 @@ fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), until: &Until) -> Result<boo
                 size(sizes.held.saturating_sub(now))
             ));
         }
-        Err(_) if until.stop.load(Ordering::SeqCst) => {
+        Err(_) if until.ends() => {
             return Err(Stopped { compacted: false }.into());
         }
         Err(_) if until.not_now.load(Ordering::SeqCst) => {

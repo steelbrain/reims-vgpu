@@ -42,6 +42,8 @@ use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wr
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -240,6 +242,8 @@ struct Said {
     line: String,
     stated: Option<Stated>,
     began: Option<Began>,
+    /// The work was to shut the VM down, whose macOS is not up yet: it asks whether to power it off.
+    not_up: bool,
 }
 
 /// What a start says, apart, for the window (desktop.rs): the terminal interface has it in the
@@ -271,6 +275,7 @@ impl Said {
             line,
             stated,
             began: None,
+            not_up: false,
         }
     }
 }
@@ -281,6 +286,7 @@ impl From<String> for Said {
             line,
             stated: None,
             began: None,
+            not_up: false,
         }
     }
 }
@@ -532,7 +538,10 @@ struct App {
     began: BTreeMap<String, Began>,
     activity: BTreeMap<String, String>,
     /// The VMs whose work under way is their start.
-    starting: BTreeSet<String>,
+    starting: BTreeMap<String, Arc<AtomicBool>>,
+    /// The last work `spawn` began of each VM: one before it, which a power-off took the VM from,
+    /// says nothing more of it.
+    last_work: BTreeMap<String, u64>,
     /// The VMs whose QMP socket a thread is asking whether QEMU paused them (probe_paused).
     probing: BTreeSet<String>,
     tx: Sender<Msg>,
@@ -609,7 +618,8 @@ impl App {
             brief: None,
             began: BTreeMap::new(),
             activity: BTreeMap::new(),
-            starting: BTreeSet::new(),
+            starting: BTreeMap::new(),
+            last_work: BTreeMap::new(),
             probing: BTreeSet::new(),
             tx,
             rx,
@@ -703,6 +713,9 @@ impl App {
     fn done(&mut self, vm: &str, said: Said) {
         self.say(&said.line, Level::Ok);
         self.stated = said.stated;
+        if said.not_up && self.overlay.is_none() {
+            self.ask_power_off(vm, NOT_UP);
+        }
         if let Some(b) = said.began {
             self.brief = Some(b.line.clone());
             self.began.insert(vm.to_string(), b);
@@ -1139,6 +1152,7 @@ impl App {
         self.activity.insert(vm.to_string(), first.to_string());
         self.spawned += 1;
         let id = self.spawned;
+        self.last_work.insert(vm.to_string(), id);
         let tx = self.tx.clone();
         let name = vm.to_string();
         std::thread::spawn(move || {
@@ -1153,6 +1167,16 @@ impl App {
             let _ = tx.send(Msg::Done(name, id, r));
         });
         Some(id)
+    }
+
+    /// Whether the VM named `vm` starts, and was stopped meanwhile.
+    fn called_off(&self, vm: &str) -> bool {
+        (self.starting.get(vm)).is_some_and(|off| off.load(Ordering::SeqCst))
+    }
+
+    /// Whether other work of `vm`'s began after the one of `id`.
+    fn taken_over(&self, vm: &str, id: u64) -> bool {
+        self.last_work.get(vm).is_some_and(|last| *last > id)
     }
 
     /// `spawn`, for a form's submit: the form shows the work's steps until it ends.
@@ -1324,6 +1348,7 @@ impl App {
                 // Its QEMU ended, or runs again.
                 let _ = self.reload();
             }
+            Msg::Progress(vm, id, _) if self.taken_over(&vm, id) || self.called_off(&vm) => {}
             Msg::Progress(vm, id, s) => {
                 self.say(&format!("{vm}: {s}"), Level::Info);
                 if let Some(Overlay::Form(_, f)) = &mut self.overlay
@@ -1335,8 +1360,11 @@ impl App {
                 self.activity.insert(vm, s);
             }
             Msg::Done(vm, id, r) => {
-                self.activity.remove(&vm);
-                self.starting.remove(&vm);
+                let over = self.taken_over(&vm, id);
+                if !over {
+                    self.activity.remove(&vm);
+                    self.starting.remove(&vm);
+                }
                 // The form that started the work: open, or closed while it ran.
                 let form = match self.overlay.take() {
                     Some(Overlay::Form(kind, f)) if matches!(f.busy, Some((w, _)) if w == id) => {
@@ -1348,6 +1376,7 @@ impl App {
                     }
                 };
                 match r {
+                    _ if over && form.is_none() => {}
                     Ok(said) => {
                         self.done(&vm, said);
                         if let Some((FormKind::Create(_), f)) = &form
@@ -1645,11 +1674,21 @@ impl App {
             .iter()
             .find(|r| r.name == name)
             .map(|r| {
-                let mut items = vm_menu(r, all, self.host);
+                let mut items = self.menu_of(r, all);
                 items.retain(|(c, _)| all || self.blocked(r, *c).is_none());
                 items
             })
             .unwrap_or_default()
+    }
+
+    /// [`vm_menu`], where a VM that starts can be stopped, and not started once more.
+    fn menu_of(&self, r: &VmRow, all: bool) -> Vec<(VmCommand, &'static str)> {
+        let mut items = vm_menu(r, all, self.host);
+        if self.starting.contains_key(&r.name) && !all && r.pid.is_none() {
+            items.retain(|(c, _)| *c != VmCommand::Start);
+            items.insert(0, (VmCommand::Stop, STOP));
+        }
+        items
     }
 
     /// Does `c` to the VM named `vm`, the one a menu was opened on, which another VM may have
@@ -1839,7 +1878,10 @@ impl App {
         use VmCommand as C;
         let vm = row.vm.as_ref().ok()?;
         let name = &row.name;
-        // reims-ctl does one thing with a VM at a time.
+        // reims-ctl does one thing with a VM at a time. A start can be stopped, once.
+        if c == C::Stop && self.starting.contains_key(name) && !self.called_off(name) {
+            return None;
+        }
         let alone = matches!(
             c,
             C::Start | C::Stop | C::Suspend | C::Resume | C::Report | C::UpdateOpencore | C::Delete
@@ -1999,7 +2041,9 @@ impl App {
                     return;
                 };
                 self.activity.remove(&name);
-                self.starting.remove(&name);
+                if let Some(called_off) = self.starting.remove(&name) {
+                    called_off.store(true, Ordering::SeqCst);
+                }
                 self.spawn(&name, "powering off", move |p| {
                     runtime::stop(&vm, true, None, |s| p(s))?;
                     let s = format!("{}: powered off", vm.name());
@@ -2031,6 +2075,8 @@ impl App {
         let host = self.host;
         let tx = self.tx.clone();
         let name = vm.config.name.clone();
+        let extras = runtime::StartExtras::default();
+        let called_off = extras.called_off.clone();
         let work = self.spawn(&name, "starting", move |p| {
             // What the start did to its settings first, and why, follows the start's line.
             let mut said = Vec::new();
@@ -2042,12 +2088,23 @@ impl App {
             drop(held);
             // A start that fails still tells what was done to the VM first, as the move of its
             // disk to NVMe, which stays.
-            let started =
-                match runtime::start(&vm, host, false, &runtime::StartExtras::default(), p) {
-                    Ok(started) => started,
-                    Err(e) if said.is_empty() => return Err(e),
-                    Err(e) => bail!("{e:#}; before that, {}", said.join("; ")),
-                };
+            let started = match runtime::start(&vm, host, false, &extras, p) {
+                Ok(started) => started,
+                Err(e) if e.is::<runtime::CalledOff>() => {
+                    let how = match crate::suspend::saved(&vm) {
+                        true => "still suspended, as you stopped it while it started",
+                        false => "stopped before macOS was up",
+                    };
+                    let mut s = format!("{}: {how}", vm.name());
+                    for n in &said {
+                        s.push_str("; ");
+                        s.push_str(n);
+                    }
+                    return Ok(Said::stating(s, vm.name(), None));
+                }
+                Err(e) if said.is_empty() => return Err(e),
+                Err(e) => bail!("{e:#}; before that, {}", said.join("; ")),
+            };
             if started.first_boot {
                 watch_first_boot(vm.clone(), host, tx);
             }
@@ -2087,7 +2144,7 @@ impl App {
             })
         });
         if work.is_some() {
-            self.starting.insert(name);
+            self.starting.insert(name, called_off);
         }
     }
 
@@ -2096,13 +2153,41 @@ impl App {
         self.say_state(&format!("{name} is not running"), Level::Info, name, None);
     }
 
+    /// Stops the VM's start where the guest does not run yet, or can still be sent back to its
+    /// saved state: nothing is lost then, and nobody is asked. Whether that is so.
+    fn call_off(&mut self, vm: &Vm) -> bool {
+        let Some(called_off) = self.starting.get(vm.name()) else {
+            return false;
+        };
+        if runtime::pid(vm).is_some() && !crate::suspend::saved(vm) {
+            return false;
+        }
+        called_off.store(true, Ordering::SeqCst);
+        self.activity.insert(vm.name().into(), "stopping".into());
+        self.say(&format!("{}: stopping", vm.name()), Level::Info);
+        true
+    }
+
     fn stop(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
+        if self.call_off(&vm) {
+            return;
+        }
+        if self.starting.contains_key(vm.name()) {
+            return self.ask_power_off(vm.name(), NOT_UP);
+        }
         if !runtime::running(&vm) {
             return self.not_running(vm.name());
         }
         let timeout = vm.config.stop_timeout();
         self.spawn(&vm.config.name.clone(), "shutting down", move |p| {
+            if runtime::no_macos_yet(&vm) {
+                let s = format!("{}: macOS isn't up yet", vm.name());
+                return Ok(Said {
+                    not_up: true,
+                    ..Said::stating(s, vm.name(), runtime::pid(&vm))
+                });
+            }
             let how = match runtime::stop(&vm, false, timeout, |s| p(s))? {
                 runtime::Off::Shut => "stopped",
                 runtime::Off::Cut => "powered off: macOS did not shut down",
@@ -2150,12 +2235,16 @@ impl App {
             "Powering off is pulling the plug: whatever the guest has not written to its disk is lost. \
              Stop (x) asks the guest to shut down first."
         };
+        self.ask_power_off(&name, body);
+    }
+
+    fn ask_power_off(&mut self, name: &str, body: &str) {
         self.overlay = Some(Overlay::Confirm {
             title: format!("Power off {name}?"),
             body: body.into(),
             options: vec![
                 ("Cancel", Action::None),
-                ("Power off", Action::ForceStop(name)),
+                ("Power off", Action::ForceStop(name.into())),
             ],
             choice: 0,
         });
@@ -3999,6 +4088,13 @@ fn release_offer(
 const MISSING: &str =
     "Attach the drive it is on, or put the folder back. Or take the VM off the list.";
 
+/// The label of [`VmCommand::Stop`].
+const STOP: &str = "Stop";
+
+/// What the question whether to power off a VM says where its macOS is not up yet.
+const NOT_UP: &str = "macOS isn't up yet, so nothing in the VM can shut it down. Powering off is \
+                      pulling the plug: whatever the guest has not written to its disk is lost.";
+
 /// A VM's menu: what can be done with it as it is now, each with its label. A VM whose
 /// settings do not load can only be deleted. With `all`, every command, whatever the VM's
 /// state: one that cannot be done now says why on the status line.
@@ -4019,7 +4115,7 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
             let (label, now) = match c {
                 VmCommand::Start => ("Start", !running),
                 VmCommand::View => ("View screen in terminal", running),
-                VmCommand::Stop => ("Stop", running),
+                VmCommand::Stop => (STOP, running),
                 VmCommand::Suspend => {
                     ("Suspend to disk", running && x86_64 && host.os == Os::Linux)
                 }
@@ -4696,7 +4792,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               reims-ctl start NAME --headless starts it with no window, for a VM used
               through v alone (reims-ctl help start)
   x           stop it: the guest is asked to shut down, and powered off if it has not
-              when its shutdown timeout ends (edit e to change it)
+              when its shutdown timeout ends (edit e to change it). Before macOS is up there
+              is nothing to ask: a VM that has not begun to run stops at once, and one that
+              has is powered off once you say so
   z           suspend it (an x86-64 VM on a Linux host): save it to disk as it is, its open
               apps with it, and end it; s brings it back where it was. Start it again before
               you update this computer's graphics driver
@@ -7929,6 +8027,82 @@ mod tests {
         let said = app.status.clone().unwrap().0;
         assert_eq!(said, "alpha is busy: starting");
         assert_eq!(app.snapshots_wait("alpha"), Some(said));
+    }
+
+    /// A VM that starts can be stopped, once: at once and unasked while no guest runs, and by a
+    /// power-off, which is asked about first, once its QEMU runs. What the start says after that is
+    /// not told of the VM.
+    #[test]
+    fn a_vm_that_starts_can_be_stopped() {
+        use VmCommand as C;
+        let env = crate::testenv::Env::new("tui-stop-starting");
+        let mut row = vm_row("alpha");
+        row.dir = env.root.join("alpha");
+        if let Ok(vm) = &mut row.vm {
+            vm.dir.clone_from(&row.dir);
+        }
+        std::fs::create_dir_all(&row.dir).unwrap();
+        let vm = row.vm.clone().unwrap();
+        let mut app = test_app(vec![row]);
+        let starts = |app: &mut App| {
+            let off = Arc::new(AtomicBool::new(false));
+            app.activity.insert("alpha".into(), "starting".into());
+            app.starting.insert("alpha".into(), off.clone());
+            off
+        };
+        let off = starts(&mut app);
+        let first = |app: &App| app.menu_items("alpha", false)[0].0;
+        assert_eq!(first(&app), C::Stop);
+        app.command(C::Stop);
+        assert!(off.load(Ordering::SeqCst));
+        assert!(app.overlay.is_none());
+        assert_eq!(app.activity["alpha"], "stopping");
+        // The start says its steps until it ends.
+        app.message(Msg::Progress("alpha".into(), 0, "a step".into()));
+        assert_eq!(app.activity["alpha"], "stopping");
+        assert_ne!(first(&app), C::Stop);
+
+        let off = starts(&mut app);
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 30);
+        app.command(C::Stop);
+        assert!(!off.load(Ordering::SeqCst));
+        let Some(Overlay::Confirm { title, body, .. }) = &app.overlay else {
+            panic!("it did not ask");
+        };
+        assert_eq!(title, "Power off alpha?");
+        assert_eq!(body, NOT_UP);
+        app.spawned = 7;
+        app.act(Action::ForceStop("alpha".into()));
+        assert!(off.load(Ordering::SeqCst));
+        assert_eq!(app.activity["alpha"], "powering off");
+        app.status = None;
+        app.message(Msg::Done(
+            "alpha".into(),
+            7,
+            Ok("it started".to_string().into()),
+        ));
+        app.message(Msg::Progress("alpha".into(), 7, "a step".into()));
+        assert_eq!(app.activity["alpha"], "powering off");
+        assert!(app.status.is_none());
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+    }
+
+    /// A stop of a VM whose macOS is not up yet asks whether to power it off, as nothing in it could
+    /// shut it down.
+    #[test]
+    fn a_stop_before_macos_is_up_asks_to_power_off() {
+        let mut app = test_app(vec![vm_row("alpha")]);
+        let said = Said {
+            not_up: true,
+            ..Said::stating("alpha: macOS isn't up yet".into(), "alpha", Some(1))
+        };
+        app.done("alpha", said);
+        let Some(Overlay::Confirm { body, options, .. }) = &app.overlay else {
+            panic!("it did not ask");
+        };
+        assert_eq!(body, NOT_UP);
+        assert!(matches!(&options[1].1, Action::ForceStop(n) if n == "alpha"));
     }
 
     /// A VM whose folder holds another's files is offered no delete of them.
