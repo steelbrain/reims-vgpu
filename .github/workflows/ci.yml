@@ -52,11 +52,17 @@ env:
   # this saves cargo's home alone (the last step of each job).
   CACHE_TARGET_MAX_GIB: 4
 
+# A job's timeout-minutes is about three times what it usually takes, 15 at the least: a step that
+# stands holds master's next run back until then, and GitHub shows no log of a job that runs. Their
+# green runs of 2026-12-24 and 25, 116 to 129 of each job, took at most 4 minutes (rustdoc, and
+# clippy on macOS), 11 (cargo xtask check, and the tests on Windows), 14 (the guest's tests), 21
+# (make check-ctl) and 34 (QEMU), but for one that a slow package mirror held for 53, which the
+# step's own limit now ends at 20.
 jobs:
   linux-check:
     name: Linux, cargo xtask check
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - &install-packages
@@ -118,7 +124,7 @@ jobs:
   linux-ctl:
     name: Linux, make check-ctl
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    timeout-minutes: 45
     env:
       # reims-ctl's tests that a snapshot, a restore or a compaction loses no disk run a qemu-img,
       # and skip where there is none. This names one, so that they fail instead where it is missing.
@@ -169,7 +175,7 @@ jobs:
   linux-doc:
     name: Linux, rustdoc
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    timeout-minutes: 15
     env:
       RUSTDOCFLAGS: -D warnings
       # The testkits, which rustdoc turns on for no dev-dependency, and SDL's sources unbuilt.
@@ -193,7 +199,7 @@ jobs:
   linux-qemu:
     name: Linux, QEMU and its unit tests
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    timeout-minutes: 50
     env:
       # The fork's tests that build on Linux: unit tests under tests/unit, and qtests under
       # tests/qtest, which run against this build's qemu-system-x86_64. audio-pipewire-test starts
@@ -363,6 +369,8 @@ jobs:
   linux-lavapipe:
     name: Linux, device tests on lavapipe
     runs-on: ubuntu-26.04
+    # For the image's build, where its cache is gone: the steps that build and run the tests have
+    # limits of their own.
     timeout-minutes: 150
     env:
       # What the job adds to metal2vulkan's image (the step after its build).
@@ -441,8 +449,10 @@ jobs:
           path: ~/.cache/m2v-lavapipe-image
           key: ${{ steps.image.outputs.key }}
       - name: Build the tests
+        timeout-minutes: 15
         run: cargo nextest archive --workspace --archive-file "$RUNNER_TEMP/tests.tar.zst"
       - name: Run the device tests on lavapipe
+        timeout-minutes: 15
         env:
           IMAGE: ${{ steps.image.outputs.dir }}
         run: |
@@ -458,7 +468,7 @@ jobs:
   macos-check:
     name: macOS, clippy and rustdoc
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 15
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
@@ -477,7 +487,7 @@ jobs:
   macos-test:
     name: macOS, cargo xtask check --tests
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The image's Xcode carries its Metal toolchain, which compiles the Vulkan crate's metallibs
@@ -502,7 +512,7 @@ jobs:
   macos-ctl:
     name: macOS, make check-ctl
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       # The tests' qemu-img, as in linux-ctl.
       REIMS_CTL_TEST_QEMU_IMG: /opt/homebrew/bin/qemu-img
@@ -530,7 +540,7 @@ jobs:
   macos-guest:
     name: macOS, guest tests
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -545,7 +555,7 @@ jobs:
   windows:
     name: Windows, clippy and tests
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 30
     defaults: &clang64
       run:
         shell: msys2 {0}
@@ -594,7 +604,7 @@ jobs:
   windows-ctl:
     name: Windows, make check-ctl
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 60
     defaults: *clang64
     env:
       CC: clang
