@@ -381,9 +381,13 @@ mod tests {
         let long = owed("answer", what(5));
         drop(short);
         let from = now_ns();
-        assert!(sleep_owed(after(Duration::from_secs(30))));
+        // The table is looked at for `short` first, given though it is, which can be before `long`
+        // is due.
+        let until = after(Duration::from_secs(30));
+        while lines("answer").is_empty() && sleep_owed(until) {
+            say_owed();
+        }
         assert!(now_ns() - from < ns(Duration::from_secs(10)));
-        say_owed();
         let open = lines("answer");
         assert_eq!(open.len(), 1, "{open:?}");
         assert!(open[0].ends_with("context 5's release of a block"));
