@@ -74,9 +74,9 @@ unshown() {
   parts; kill "$E"; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
 }
 logged() { journalctl -u "awdl$N0" -o cat | grep -q "$1"; }
-finish() {
-  echo "RH_LOGS"; journalctl -u "awdl*" -o short-monotonic | sed 's/ rvg-guest / /; s/reims-vgpu-awdl-radio\[/r[/' | grep -v 'Start\|Stopp\|Deactivat\|Consumed\|Closed\|Listening' | cut -c1-170 | tail -80
-  journalctl -u NetworkManager -o cat | grep 'rvg-awdl' | sed 's/^<[a-z]*>  *\[[0-9.]*\] //' | sort | uniq -c | sort -rn | head -20
+finish() { # of this start alone: the machine's own logs are there too, and a search through all of them takes minutes
+  echo "RH_LOGS"; journalctl -b -t reims-vgpu-awdl-radio -o short-monotonic | sed 's/ rvg-guest / /; s/reims-vgpu-awdl-radio\[/r[/' | grep -v 'Start\|Stopp\|Deactivat\|Consumed\|Closed\|Listening' | cut -c1-170 | tail -80
+  journalctl -b -u NetworkManager -o cat | grep 'rvg-awdl' | sed 's/^<[a-z]*>  *\[[0-9.]*\] //' | sort | uniq -c | sort -rn | head -20
   journalctl -k -o cat | grep -iE 'warn|bug|oops|call trace' | head
   rh "red: $red, no verdict: $none"; if [ $red != 0 ]; then echo "RH_DONE_RED $red"; elif [ $none != 0 ]; then echo "RH_DONE_BUSY $none"; else echo RH_DONE_OK; fi
   sync; sleep 1; systemctl poweroff -ff
