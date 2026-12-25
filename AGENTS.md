@@ -138,13 +138,13 @@ their build (`cargo nextest run --workspace`, 2260 tests).
 
 | the change touches | check it with |
 |---|---|
-| the library (`crates/reims-vgpu*`), the C API or its header | while the change is being made, `cargo xtask check --since development`, which lints and tests only the crates it reaches; for its landing, `cargo xtask check --lints` on the Mac, and rustdoc; where a crate whose tests make a GPU device changes (`reims-vgpu`, `-vulkan`, `-c`, `-graphics`, `-video`), the workspace's tests on a GPU of each kind, AMD, NVIDIA, Intel and the Mac's, there but for those that open a window (`scripts/internal/test-archive.sh`, `mac-tests.sh`) |
+| the library (`crates/reims-vgpu*`), the C API or its header | while the change is being made, `cargo xtask check --since development`, which lints and tests only the crates it reaches; for its landing, `cargo xtask check --lints` and `scripts/internal/mac-lints.sh library` on Linux, and rustdoc; where a crate whose tests make a GPU device changes (`reims-vgpu`, `-vulkan`, `-c`, `-graphics`, `-video`), the workspace's tests on a GPU of each kind, AMD, NVIDIA, Intel and the Mac's, there but for those that open a window (`scripts/internal/test-archive.sh`, `mac-tests.sh`) |
 | what the Vulkan platform ends the process on, or what device info, GPU families or feature queries answer | the library's checks; before it lands, a cold boot of each guest the change can reach (1) |
 | a `.metal` source of the Vulkan crate, `shaders.metal` among them | `cargo xtask metallibs` on a Mac, committing the metallibs it writes with the change; then the library's checks |
 | the video crate (`crates/reims-vgpu-video`), or its arms in `reims-vgpu` | the library's checks; the ignored tests on a VA-API host and on an NVIDIA host (2); where the `vaapi` module's decoders change, the conformance suite, `crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`, on a VA-API host (2); where the `videotoolbox` module or its arm changes, `crates/reims-vgpu-video/tools/vt-check.sh` on a Mac (3) |
 | Windows-only code (`cfg(windows)` files) | the library's lints; after the landing, `scripts/internal/windows-tests.sh -p <crate>` for the crate's tests on homelab-mac-mini-2018 (4) |
 | `xtask/` | the library's lints; `cargo nextest run -p xtask` |
-| `crates/reims-ctl`, `crates/reims-ctl-gui` or `crates/reims-restore` | `make check-ctl-lints` on the Mac, and the three workspaces' tests on one Linux host (5); where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches (6) |
+| `crates/reims-ctl`, `crates/reims-ctl-gui` or `crates/reims-restore` | `scripts/internal/mac-lints.sh ctl` and the three workspaces' tests on one Linux host (5); where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches (6) |
 | what reims-ctl's build or tests read elsewhere, which `cargo xtask check --since` names (the guest sets, `firmware/`, the wireless crates, whose log lines reims-ctl lists, `scripts/`, some docs) | reims-ctl's tests on one Linux host |
 | `guest/` (kext, bundle, rgfxgate, loader) | GitHub's CI, `make -C guest test` (7); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
 | `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (8) |
@@ -175,7 +175,10 @@ The table's notes:
    `CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-gcc` and
    `AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar`; where
    `x86_64-w64-mingw32-gcc` is not on the PATH, a Linux host's among them,
-   the target says so and fails.
+   the target says so and fails. `scripts/internal/mac-lints.sh ctl` runs the
+   target on Linux for Linux, Windows and the Mac, with a compiler that makes
+   empty objects in MinGW's place and the Mac's, as clippy and rustdoc link
+   nothing.
 6. The install and boot run before the landing on each Linux and Mac host the
    change touches. On Windows they run after it ("Landing work"), and the
    lane's request to land says "not run: Windows".

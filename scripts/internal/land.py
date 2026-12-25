@@ -46,8 +46,8 @@ try them, and a landing takes the first with room, leaving one that a queued job
 is another:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
-The kinds are linux; amd, nvidia, intel; conformance, a VA-API card for
-h264-check.sh and hevc-check.sh; and mac. linux needs a machine named. Without one of the others, the
+The kinds are linux; lints (a Linux machine with cbindgen); amd, nvidia, intel; conformance, a VA-API card for
+h264-check.sh and hevc-check.sh; and mac. linux and lints need a machine named. Without one of the others, the
 Linux GPUs' tests leave that kind out and say so, and the Mac's legs go to any. Every job goes through
 dispatch.sh, which sends none to a machine of land.never: that names those that take no job of ours, or `none`.
 land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
@@ -70,7 +70,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-KINDS = {"mac": "macos gpu=apple", "linux": "linux", "amd": "linux gpu=amd", "conformance": "linux gpu=amd"}
+KINDS = {"mac": "macos gpu=apple", "linux": "linux", "lints": "linux", "amd": "linux gpu=amd", "conformance": "linux gpu=amd"}
 
 # --------------------------------------------------------------------------------------------
 # What a change asks for.
@@ -108,19 +108,21 @@ class Archive:
 
 # In the order they are printed.
 LEGS = {
-    # The lints of the crates the change reaches (xtask/src/since.rs), for the Mac, Linux and Windows, and
-    # xtask's tests, which hold the docs and the records to the code; then rustdoc for the Mac.
-    "lints": Leg("mac", [Step(
-        "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask\n"
-        "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --document-private-items",
+    # The lints of the crates the change reaches (xtask/src/since.rs), for Linux and Windows, and xtask's
+    # tests, which hold the docs and the records to the code.
+    "lints": Leg("lints", [Step(
+        "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask",
         25, 5)], cheap=True),
+    # Clippy and rustdoc for the Mac, whose files no other system reads. No lint runs on the Mac: it is a
+    # person's computer, and three landings' lints there at once brought it to a load of 240.
+    "lints-mac": Leg("linux", [Step("scripts/internal/mac-lints.sh library", 25, 6)], cheap=True),
     "rustdoc": Leg("linux", [Step(
         "export RUSTDOCFLAGS='-D warnings'\n"
         f"rustup target add {WINDOWS}\n"
         f"{RUSTDOC} --features {DOC_FEATURES}\n"
         f"{RUSTDOC} --features {DOC_FEATURES} --target {WINDOWS}",
         20, 5)], cheap=True),
-    "ctl-lints": Leg("mac", [Step("make check-ctl-lints", 25, 6)], cheap=True),
+    "ctl-lints": Leg("linux", [Step("scripts/internal/mac-lints.sh ctl", 25, 6)], cheap=True),
     "ctl-tests": Leg("linux", [Step("\n".join(
         f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL),
         30, 8)]),
@@ -141,7 +143,7 @@ LIBRARY = r"Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/|\.config/|clippy\.t
 RULES = [(re.compile(pattern), legs) for pattern, legs in (
     # The library's workspace. The crates with a test that makes a GPU device, and what they build
     # from, take the GPU legs. The tests of the others run on GitHub's three systems.
-    (rf"^({LIBRARY}|xtask/|tests/|crates/reims-vgpu[^/]*/)", ("lints", "rustdoc")),
+    (rf"^({LIBRARY}|xtask/|tests/|crates/reims-vgpu[^/]*/)", ("lints", "lints-mac", "rustdoc")),
     (rf"^({LIBRARY}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-amd",)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(nvidia|video)))", ("video-nvidia",)),
@@ -205,7 +207,7 @@ class Plan:
                 unknown.append(path)
             legs.update(leg for _, names in asked for leg in names)
         if unknown:
-            legs.update(("lints", "rustdoc", *DEVICE_LEGS))
+            legs.update(("lints", "lints-mac", "rustdoc", *DEVICE_LEGS))
         # A file the tests read by its path, wherever it is.
         ctl_dirs = [f"{w}/*.rs" for w in CTL]
         others = ["*.rs", *(f":!{w}" for w in CTL)]
@@ -285,12 +287,12 @@ def machines(repo):
     never = {n.lower() for n in git("config", "--get-all", "land.never", cwd=repo, check=False).stdout.split()}
     if not never:
         stop("git's configuration names no land.never, the machines that take no job of ours, or none (dispatch.sh)")
-    for kind in ("linux", "amd", "nvidia", "intel", "conformance"):
+    for kind in ("linux", "lints", "amd", "nvidia", "intel", "conformance"):
         for words in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines():
             node = dict(w.split("=", 1) for w in words.split() if "=" in w).get("node", "")
             if not node or node.lower() in never:
                 stop(f"land.{kind} {words!r}: {'a machine of land.never' if node else 'no node=NAME'}")
-        if kind == "linux" and git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).returncode:
+        if kind in ("linux", "lints") and git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).returncode:
             stop(f"git's configuration names no machine for land.{kind}, whose jobs potluck would place on any")
 
 
