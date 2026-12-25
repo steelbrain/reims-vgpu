@@ -19,7 +19,10 @@ says what it does and takes. `--dry-run` prints its checks and their jobs and
 starts none.
 
 - When no landing runs and any finished lane waits, start one with every
-  finished lane at once; lanes still running form the next.
+  finished lane at once; lanes still running form the next. That one need not
+  wait for the end of the first: `--after TIP` stacks it on the first's frozen
+  tip and starts its checks, and it pushes once the first has landed. Stop it
+  where the first ends red.
 - **One frozen tip.** The script rebases the lanes on origin's `development`
   and freezes that tip: no lane and no fix joins it afterwards.
 - **Cheap checks first.** The lints and rustdoc run before anything long
