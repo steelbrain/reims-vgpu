@@ -686,6 +686,23 @@ takes the whole workspace. The other lints read the whole tree every time. It ru
 check-ctl`, and says where a change reaches it. This check and the whole one take each other's
 builds.
 
+#### A local metal2vulkan
+
+To build on a metal2vulkan that isn't pushed or pinned yet, keep a file outside both repositories,
+say `m2v.toml`, that names a checkout of it:
+
+```toml
+[patch."https://github.com/steelbrain/metal2vulkan"]
+metal2vulkan.path = "/path/to/metal2vulkan/crates/metal2vulkan"
+metal2vulkan-runtime.path = "/path/to/metal2vulkan/crates/metal2vulkan-runtime"
+```
+
+and give it to each cargo command, after the subcommand: `cargo nextest run -p reims-vgpu-vulkan
+--config /path/to/m2v.toml`, and `build` and `clippy` alike. Cargo then builds the checkout as it is,
+uncommitted edits among them. `Cargo.lock` stays as committed, unless the checkout's own
+dependencies differ from the pin's. `cargo xtask` runs its cargo steps on the pin, so a change that
+needs the newer metal2vulkan is checked and lands after the pin has moved.
+
 #### Building through kache
 
 [kache](https://github.com/kunobi-ninja/kache) is a compiler cache: run in front of rustc, it stores
