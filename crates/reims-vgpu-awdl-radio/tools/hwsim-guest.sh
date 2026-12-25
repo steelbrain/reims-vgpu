@@ -185,6 +185,7 @@ joins() {
   nmcli connection modify --temporary id mine connection.autoconnect yes; sleepy() { busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Sleep b "$1" > /dev/null; }
   wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 40); do nmcli --wait 20 connection up id theirs > /dev/null 2>&1 && break; sleep 0.5; done; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; TIMES=2 joined "case 19, NetworkManager's sleep and wake" wakes # it tries the network once before that is back
   nmcli connection modify --temporary id mine connection.autoconnect no
+  [ ! -e just-joined ] || { parts; kill "$E"; return; }
   rh "case 20: searches by name that no join follows"
   n=$(offs); for k in 1 2 3; do named rvg-made-up; sleep 2; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
   leaves; back 400 "case 20, on no network again"; n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; back 400 "case 20: after those of a computer on no network"; is "case 20: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
@@ -206,7 +207,7 @@ iw reg set US; mkdir -p /run/awdl; chmod 755 /run/awdl /rvg; chmod 755 /rvg/reim
 nmcli --wait 5 connection add save no type wifi con-name mine autoconnect no ssid rvg-made-up wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word \
   ipv4.method manual ipv4.addresses 192.0.2.2/29 ipv4.never-default yes ipv6.method disabled > /dev/null
 if [ -e just-guard ]; then guard; finish; exit; fi
-if [ -e just-joins ]; then joins; finish; exit; fi
+if [ -e just-joins ] || [ -e just-joined ]; then joins; finish; exit; fi
 if [ -e just-unshown ]; then unshown; finish; exit; fi
 cards 2
 nobody /rvg/reims-vgpu-awdl-radio --check; is "a plain user is told that the card can" [ $? = 0 ]
