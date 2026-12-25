@@ -272,15 +272,17 @@ fn now() -> Instant {
 /// When a file last went over a direct link of this process's.
 static WENT: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Whether a file goes over the guest's direct link at `now`.
+/// Whether a file goes over the guest's direct link at `now`. The Wi-Fi of the hosts that have a
+/// station asks.
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn carries(now: Instant) -> bool {
     let went = *WENT.lock();
     let since = went.and_then(|went| now.checked_duration_since(went));
     since.is_some_and(|since| since < IDLE)
 }
 
-/// One went at `at`, for the station's tests.
-#[cfg(test)]
+/// One went at `at`, for the tests of a Linux host's station.
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn went(at: Instant) {
     *WENT.lock() = Some(at);
 }
