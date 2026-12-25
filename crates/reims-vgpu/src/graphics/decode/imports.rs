@@ -3,7 +3,8 @@
 //! The pages are the guest's own RAM or its device's region, which the VM's host moves; the guest
 //! keeps GPU addresses in them. The platform picks each: a pages block's view's import's
 //! (`super::surface_pages`, "Addresses the host gives"), and that of an object whose create imports
-//! pages of its own, one over the region or a heap over one run of RAM. So a save takes what gives
+//! pages: one over the region, whose stretch's import the first object in it makes
+//! (`super::region_stretch`), or a heap over one run of RAM. So a save takes what gives
 //! each such import back at its address ([`ImportCapture`]), and a load makes them all again before
 //! the device takes anything else of the GPU ([`GraphicsDecoder::pages_block_again`],
 //! `GraphicsControl::replay_imports`). An object that lies in none of them, nor in a block of the
@@ -103,8 +104,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                 if entry.managed.is_some() && !(own_make && self.unified()) {
                     return;
                 }
+                // A stretch of the region is one import, which the first create of a buffer in it
+                // makes again, and those after it find.
+                let import = self.region_stretch_capture(at).or(import);
                 if let (Some(import), Some(maker)) = (import, maker)
                     && !views.iter().any(|&view| holds(view, at, 1))
+                    && !own.values().any(|made: &ImportCapture| made.holds(at, 1))
                 {
                     own.entry(maker).or_insert(import);
                 }

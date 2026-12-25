@@ -99,11 +99,17 @@ pub fn take_unique_identifier() -> Option<u64> {
 
 /// Where the memory of the no-copy object being made on this thread is to lie, once.
 pub fn take_import() -> Option<ImportCapture> {
-    let Some(Number::Import(capture)) = NUMBER.get() else {
-        return None;
-    };
+    let capture = import_asked()?;
     NUMBER.set(None);
     Some(capture)
+}
+
+/// What the next [`take_import`] on this thread takes, left for it.
+pub fn import_asked() -> Option<ImportCapture> {
+    match NUMBER.get() {
+        Some(Number::Import(capture)) => Some(capture),
+        _ => None,
+    }
 }
 
 /// Whether the GPU may have written its copy of the `Managed` buffer being made again on this

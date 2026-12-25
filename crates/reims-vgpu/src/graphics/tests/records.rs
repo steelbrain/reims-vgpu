@@ -1432,7 +1432,8 @@ fn an_app_s_own_memory_comes_back_at_its_addresses() {
 
     let mut vm = vm.resumed().resumed();
     assert_eq!(address(&vm, held), address(&vm, live).map(|at| at + 0x1000));
-    assert_eq!(vm.imports.made.load(Ordering::SeqCst), 1);
+    // The view's, and that of the region's stretch the buffer over it lies in.
+    assert_eq!(vm.imports.made.load(Ordering::SeqCst), 2);
     // The guest goes on: another buffer over the block lies at its address, and one over the
     // region at no live object's.
     let [after, beside] = [20, 21].map(|n| obj(1, n));
@@ -1442,6 +1443,63 @@ fn an_app_s_own_memory_comes_back_at_its_addresses() {
     assert_eq!(address(&vm, after), Some(at + page));
     let taken = [buffer, placed, live, held].map(|id| address(&vm, id));
     assert!(!taken.contains(&address(&vm, beside)));
+}
+
+/// The buffers over the region that lie in one of its stretches, as the processes' copy reserves
+/// do, are ranges of one import, which lives while one of them does, and are again after a load; one
+/// that no stretch holds whole has an import of its own
+#[test]
+fn the_buffers_in_a_stretch_of_the_region_share_its_import_across_a_load() {
+    const STRETCH: u64 = 4 << 20;
+    const LENGTH: u64 = 0x1000;
+    let mut vm = Machine::booted();
+    let first = RGFX_CONTEXT_ALLOCATIONS_OFFSET.next_multiple_of(STRETCH) + STRETCH;
+    let spans = [0, 0x3_1000, 0x20_0000, STRETCH - LENGTH].map(|at| first + at);
+    let address = |vm: &Machine, id| vm.device.decoder_gpu_address(id);
+    let live = |vm: &Machine| vm.imports.live.lock().len();
+    let ids: Vec<u64> = (1..)
+        .zip(spans)
+        .map(|(context, _)| obj(context, 10))
+        .collect();
+    for (context, (&id, at)) in (1..).zip(ids.iter().zip(spans)) {
+        vm.send(block_grant(context, at, LENGTH));
+        vm.send(buffer_over_host_memory(id, at, LENGTH));
+        vm.settled(context);
+    }
+    let across = obj(1, 11);
+    vm.send(block_grant(1, first + STRETCH, 2 * STRETCH));
+    vm.send(buffer_over_host_memory(
+        across,
+        first + STRETCH,
+        STRETCH + LENGTH,
+    ));
+    vm.settled(1);
+    let import = address(&vm, ids[0]).unwrap();
+    let placed = spans.map(|at| Some(import + (at - first)));
+    let lie = |vm: &Machine| ids.iter().map(|&id| address(vm, id)).collect::<Vec<_>>();
+    assert_eq!(lie(&vm), placed);
+    let apart = address(&vm, across);
+    assert!(apart.is_some_and(|at| !(import..import + STRETCH).contains(&at)));
+    assert_eq!((vm.imports.made.load(Ordering::SeqCst), live(&vm)), (1, 1));
+
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert_eq!(lie(&vm), placed);
+        assert_eq!(address(&vm, across), apart);
+        assert_eq!((vm.imports.made.load(Ordering::SeqCst), live(&vm)), (1, 1));
+    }
+    // The one whose create made it goes first.
+    let (last, others) = ids.split_last().unwrap();
+    for (context, &id) in (1..).zip(others) {
+        vm.send(object_destroy(id));
+        vm.settled(context);
+    }
+    assert_eq!((address(&vm, *last), live(&vm)), (placed[3], 1));
+    vm = vm.resumed();
+    assert_eq!((address(&vm, *last), live(&vm)), (placed[3], 1));
+    vm.send(object_destroy(*last));
+    vm.settled(4);
+    assert_eq!(live(&vm), 0);
 }
 
 /// Pages blocks of two processes over the same pages share one view and its import, and share it
@@ -1719,7 +1777,8 @@ fn an_app_s_own_memory_nothing_holds_the_address_of_comes_back_elsewhere() {
         let now = address(&vm, first).unwrap();
         assert_ne!(now, at, "the view lies elsewhere");
         assert_eq!(address(&vm, second), Some(now + page), "and both over it");
-        assert_eq!(vm.imports.made.load(Ordering::SeqCst), 1);
+        // The view's, and that of the region's stretch the buffer over it lies in.
+        assert_eq!(vm.imports.made.load(Ordering::SeqCst), 2);
     }
     let now = address(&vm, second).unwrap();
     assert_eq!(vm.address_of(second), (RGFX_STATUS_OK, now));

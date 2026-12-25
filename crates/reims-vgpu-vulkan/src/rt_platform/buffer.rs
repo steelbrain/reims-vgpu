@@ -1729,8 +1729,10 @@ fn no_copy(
                 unpinned(sel, pin.at);
             }
             // A read-only buffer with no pin kept lies over a copy of its own, which drops the
-            // GPU's writes ("Read-only memory").
-            let mapping = (!o.read_only).then(|| device.known_blocks().mapping(first, length));
+            // GPU's writes ("Read-only memory"), and one whose import a load takes again at its
+            // own address lies in that.
+            let apart = o.read_only || made_again::import_asked().is_some();
+            let mapping = (!apart).then(|| device.known_blocks().mapping(first, length));
             match mapping.flatten() {
                 Some((block, offset)) => (block, offset, Some(Arc::clone(slot)), true),
                 None => {

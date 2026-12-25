@@ -723,6 +723,49 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     }
 }
 
+/// On the Vulkan platform, buffers over blocks of the region that lie side by side, as the guest's
+/// processes' copy reserves do, are ranges of one import: their addresses are as far apart as their
+/// blocks. What the GPU writes through each is in the guest's bytes of that one alone, and so in a
+/// later device, where they lie at their addresses again where the driver gives an import back.
+/// Nothing is checked on a device that gives no address again, where no VM is suspended.
+#[test]
+fn on_vulkan_the_buffers_in_a_stretch_of_the_region_share_its_import_across_a_resume() {
+    const AT: [u64; 3] = [0x1_0000, 0x2_3000, 0x5_0000];
+    let ram = unused_ram();
+    let Some((mut vm, _, takes_imports)) = Vm::begun(&ram) else {
+        return;
+    };
+    let ids = [20, 21, 22].map(|n| PRIVATE + n);
+    vm.send(block_grant(1, SURFACE_BLOCK, 0x10_0000));
+    for (id, at) in ids.into_iter().zip(AT) {
+        vm.send(buffer_over_host_memory(id, SURFACE_BLOCK + at, LENGTH));
+    }
+    vm.settled();
+    let addresses = |vm: &Vm| ids.map(|id| vm.device.decoder_gpu_address(id).unwrap());
+    let before = addresses(&vm);
+    for value in [0x11, 0x44, 0x77] {
+        let now = addresses(&vm);
+        assert_eq!(now.map(|at| at - now[0]), AT.map(|at| at - AT[0]));
+        if takes_imports {
+            assert_eq!(now, before);
+        }
+        for (n, id) in (0..).zip(ids) {
+            vm.fill(id, 0..LENGTH, value + n);
+        }
+        for (n, (id, at)) in (0..).zip(ids.into_iter().zip(AT)) {
+            // SAFETY: the bytes lie in the region, mapped while the device lives, and the fills
+            // that wrote them completed.
+            let bytes = unsafe {
+                vm.guest
+                    .read((SURFACE_BLOCK + at) as usize, LENGTH as usize)
+            };
+            assert_eq!(bytes, vec![value + n; LENGTH as usize]);
+            assert_eq!(vm.read(id, LENGTH), bytes);
+        }
+        vm = vm.resumed(&ram);
+    }
+}
+
 /// The body of a plain draw of `count` vertices as `MTLPrimitiveType` `primitive_type`.
 fn plain_draw(primitive_type: u32, count: u32) -> RgfxIcbDraw {
     RgfxIcbDraw {

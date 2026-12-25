@@ -13069,7 +13069,7 @@ mod tests {
         outside("the host's buffer", buffer.gpu_address(), buffer.length());
         // The region's first 64 KiB, Shared, no pin: no known block maps them, so rt imports
         // their pages.
-        let import = dec.buffer_over_block(&device, 0, 0x1_0000, 0, None);
+        let import = dec.buffer_over_block(&device, (0, 0x1_0000), 0, None, None);
         let import = import.expect("a no-copy buffer over the region's memory");
         outside("the host's import", import.gpu_address(), import.length());
         drop(import);

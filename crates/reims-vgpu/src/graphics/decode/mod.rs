@@ -245,6 +245,7 @@ pub(crate) mod prepass;
 mod rate_map;
 pub(crate) mod record;
 pub(crate) mod refused;
+mod region_stretch;
 mod render;
 mod sequencer;
 pub(crate) mod shared_textures;
@@ -1263,6 +1264,8 @@ pub(crate) struct Shared<P: Platform> {
     /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]),
     /// under their lock, whose long holds are logged ([`surface_pages::ViewsLock`]).
     surface_views: surface_pages::ViewsLock<P>,
+    /// The region's stretches imported whole ([`region_stretch`]).
+    region_stretches: Mutex<region_stretch::Stretches<P>>,
     /// The device's resets so far, the views' count ([`surface_pages::SurfaceViews::resets`]):
     /// raised under the views' lock at the reset, and read without it, Acquire, at a
     /// `SURFACE_PAGES`' begin on ring 0 ([`GraphicsDecoder::begin_surface_pages`]).
@@ -2118,6 +2121,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ),
                 Arc::clone(&views_now),
             ),
+            region_stretches: Mutex::default(),
             views_resets,
             guest_memory: OnceLock::new(),
             views_age: OnceLock::new(),
@@ -5377,9 +5381,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // At the guest's address, which its pointers to the buffer hold, as a
                 // BUFFER_CREATE's is.
                 let pin = (m.gpu_address != 0).then_some(m.gpu_address);
-                let made = unkept::Kind::Region.making(|| {
+                let span = (m.region_offset, m.length);
+                let made = self.region_stretch(device, span).and_then(|stretch| {
                     let options = m.options.into();
-                    self.buffer_over_block(device, m.region_offset, m.length, options, pin)
+                    unkept::Kind::Region
+                        .making(|| self.buffer_over_block(device, span, options, pin, stretch))
                 });
                 let buffer = match made {
                     Ok(buffer) => buffer,

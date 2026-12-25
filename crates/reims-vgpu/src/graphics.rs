@@ -1111,6 +1111,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // One that knows a pages block's view's import as a block answers the view's address
             // with the import's (`decode::surface_pages`, "Addresses the host gives").
             if let Some(imports) = view_imports {
+                // The guest writes a stretch of the region while it is imported
+                // (`decode::region_stretch`).
+                if !platform.imports_write_pages() {
+                    decoder.set_region_imports(Arc::clone(&imports));
+                }
                 decoder.set_view_imports(imports);
             }
             // Each texture over a device cache is a view of its shape's image, the platform's

@@ -68,8 +68,8 @@ pub(crate) struct LogRecord {
     /// (`decode::record::numbers`), which the object made again has to answer; 0 where there is
     /// none.
     pub(crate) numbers: [u64; 2],
-    /// The import of host pages the create makes for the object alone, which lies at its GPU
-    /// address again.
+    /// The import of host pages the create makes, for the object alone or of the stretch of the
+    /// region it lies in, which lies at its GPU address again.
     pub(crate) import: Option<ImportCapture>,
     /// The ids of the objects it names, which are made before it.
     pub(crate) names: Vec<u64>,

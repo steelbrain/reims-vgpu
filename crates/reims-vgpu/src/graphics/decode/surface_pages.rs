@@ -2950,42 +2950,56 @@ fn known_import_over<P: Platform>(
 ) -> Option<(P::Buffer, KnownSwitch)> {
     let (first, length) = (view.base(), view.length());
     let keep = Arc::clone(view);
-    let made = super::unkept::Kind::PagesView.making(|| {
-        let then = Box::new(move || {
-            trail::record(trail::Kind::ImportFreed, held);
-            drop(keep);
-        });
-        let (at, forget, switch) = imports(device, first, length, access, then)?;
-        let forget = Arc::new(Mutex::new(Some(forget)));
-        let on_free = Arc::clone(&forget);
-        // SAFETY: the import holds the view, so its pages stay mapped until the platform frees
-        // the import, after the buffer; the buffer is the whole view.
-        let bytes = unsafe { HostRange::new(first, length) };
-        let made = device.new_buffer(BufferDesc {
-            length,
-            options: vec![OptionSet::ResourceOptions(0)],
-            pinned_gpu_address: Some(at),
-            pin_block: None,
-            contents: Some(bytes),
-            no_copy: true,
-            deallocator: Some(Box::new(move |_, _| {
-                if let Some(forget) = on_free.lock().take() {
-                    forget();
-                }
-            })),
-            zero_from: None,
-        });
-        if made.is_none()
-            && let Some(forget) = forget.lock().take()
-        {
-            forget();
-        }
-        made.map(|buffer| (buffer, switch))
+    let then = Box::new(move || {
+        trail::record(trail::Kind::ImportFreed, held);
+        drop(keep);
     });
+    // SAFETY: the import holds the view, so its pages stay mapped until the platform frees the
+    // import, after the buffer; the buffer is the whole view.
+    let bytes = unsafe { HostRange::new(first, length) };
+    let kind = super::unkept::Kind::PagesView;
+    let made = kind.making(|| known_import(imports, device, bytes, access, then));
     if made.is_some() {
         trail::record(trail::Kind::ImportMade, held);
     }
     made
+}
+
+/// The platform's import of the pages `bytes` as a block it knows (`imports`, [`ViewImports`]), and
+/// the Shared buffer over the whole of it at the import's address, whose deallocator forgets the
+/// block; `then` runs once the platform freed the import. The block is forgotten at once where the
+/// buffer is not made.
+pub(super) fn known_import<P: Platform>(
+    imports: &ViewImports<P>,
+    device: &P::Device,
+    bytes: HostRange<'_>,
+    access: PagesAccess,
+    then: Box<dyn FnOnce() + Send>,
+) -> Option<(P::Buffer, KnownSwitch)> {
+    let length = bytes.len();
+    let (at, forget, switch) = imports(device, bytes.ptr(), length, access, then)?;
+    let forget = Arc::new(Mutex::new(Some(forget)));
+    let on_free = Arc::clone(&forget);
+    let made = device.new_buffer(BufferDesc {
+        length,
+        options: vec![OptionSet::ResourceOptions(0)],
+        pinned_gpu_address: Some(at),
+        pin_block: None,
+        contents: Some(bytes),
+        no_copy: true,
+        deallocator: Some(Box::new(move |_, _| {
+            if let Some(forget) = on_free.lock().take() {
+                forget();
+            }
+        })),
+        zero_from: None,
+    });
+    if made.is_none()
+        && let Some(forget) = forget.lock().take()
+    {
+        forget();
+    }
+    made.map(|buffer| (buffer, switch))
 }
 
 impl<P: Platform> super::GraphicsDecoder<P> {
