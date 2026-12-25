@@ -1,11 +1,16 @@
-//! Which meeting channel a radio that is on one at a time is best on: the one where the nodes its
-//! guest exchanges data with are most.
+//! Which channel a radio that is on one at a time is best on: the one where the nodes its guest
+//! exchanges data with are most.
 //!
 //! Every node visits channel 6, but one that has a second meeting channel, or an access point on
 //! another channel, may be there in few slots: a Mac in 5 of 16, and in 149 in 7, or in 1 and 2
 //! (measured on one). A radio that stays on 6 has as few for a file. So it starts where it meets
 //! everyone, moves while there is much to carry, and goes back. In a long transfer it comes by
 //! channel 6 now and then ([`AWAY`]): a node that is there alone finds it within that time.
+//!
+//! Best of all is the channel of the host's own connection ([`Follow::own`]), where a node names
+//! it, as it does where both use one access point: the card has no other channel to serve then, so
+//! a slot there is worth two elsewhere, and a phone that sends or takes a file goes to its access
+//! point's channel for 15 of 16 slots where the other one is there.
 
 use std::collections::BTreeMap;
 
@@ -23,18 +28,18 @@ const WHILE: u64 = 1_000_000;
 const BUSY: u64 = 5_000_000;
 /// The longest that the radio is away from its first channel in one go, and how long it is there
 /// then, in microseconds.
-pub const AWAY: u64 = 20_000_000;
+pub const AWAY: u64 = 60_000_000;
 const THERE: u64 = 3_000_000;
-/// How many more slots of a round another channel must have, as a move costs some of one.
+/// How much better another channel must be, as a move costs some of a round: a third at least, and
+/// this many halves of a slot.
 const MORE: u32 = 2;
 /// And for how long in a row, in microseconds: a node says its channels some nine times a second,
 /// and is in between two of its plans for a moment.
 const HOLDS: u64 = 500_000;
-/// The shortest time between two moves, in microseconds. Each move more doubles it, up to
-/// [`AWAY`], so that a node that changes all the time moves the radio seldom.
+/// The shortest time between two moves, in microseconds. Each move more doubles it, up to four
+/// times as long, so that a node that changes all the time moves the radio seldom.
 const RESTS: u64 = 5_000_000;
 const DOUBLES: u32 = 2;
-
 /// One node.
 #[derive(Clone, Debug)]
 struct Node {
@@ -50,6 +55,8 @@ struct Node {
 #[derive(Clone, Debug)]
 pub struct Follow {
     home: u8,
+    /// The host's connection's channel.
+    own: Option<u8>,
     channel: u8,
     nodes: BTreeMap<Address, Node>,
     /// The channel that is better, and since when.
@@ -66,6 +73,7 @@ impl Follow {
     pub fn new(home: u8) -> Follow {
         Follow {
             home,
+            own: None,
             channel: home,
             nodes: BTreeMap::new(),
             better: None,
@@ -75,9 +83,19 @@ impl Follow {
         }
     }
 
+    /// The channel it starts on, and goes back to.
+    pub fn home(&self) -> u8 {
+        self.home
+    }
+
     /// The channel it is on.
     pub fn channel(&self) -> u8 {
         self.channel
+    }
+
+    /// The host's own connection is on `channel`, or there is none.
+    pub fn own(&mut self, channel: Option<u8>) {
+        self.own = channel;
     }
 
     /// The node at `from` said at `now` that it is on the channels of `sequence`.
@@ -124,10 +142,18 @@ impl Follow {
         busy.map(|n| n.sequence.on(channel).count()).min()
     }
 
+    /// What `channel` is worth, in halves of a slot: a card whose connection is elsewhere has half
+    /// of its time for it.
+    fn worth(&self, channel: u8, now: u64) -> Option<u32> {
+        let whole = self.own.is_none_or(|own| own == channel);
+        let of = |slots: u32| slots.saturating_mul(if whole { 2 } else { 1 });
+        self.slots(channel, now).map(of)
+    }
+
     /// The channel to move to at `now`, of those in `may`, which are the ones the radio may send
     /// on. None where it stays.
     pub fn next(&mut self, may: &[u8], now: u64) -> Option<u8> {
-        let Some(here) = self.slots(self.channel, now) else {
+        let Some(here) = self.worth(self.channel, now) else {
             self.better = None;
             if self.channel == self.home {
                 self.moves = 0;
@@ -138,10 +164,13 @@ impl Follow {
         if self.stays_away(now) && may.contains(&self.home) {
             return Some(self.home);
         }
-        let slots = |channel: u8| self.slots(channel, now).unwrap_or(0);
+        let worth = |channel: u8| self.worth(channel, now).unwrap_or(0);
         // Of two that are as good, the first named.
-        let best = may.iter().copied().rev().max_by_key(|c| slots(*c));
-        let best = best.filter(|c| *c != self.channel && slots(*c) >= here.saturating_add(MORE));
+        let best = may.iter().copied().rev().max_by_key(|c| worth(*c));
+        let better = |worth: u32| {
+            worth >= here.saturating_add(MORE) && worth.saturating_mul(3) >= here.saturating_mul(4)
+        };
+        let best = best.filter(|c| *c != self.channel && better(worth(*c)));
         let Some(best) = best else {
             self.better = None;
             return None;
@@ -241,7 +270,42 @@ mod tests {
     }
 
     #[test]
-    fn in_a_long_transfer_it_is_on_channel_6_every_20_s() {
+    fn the_host_s_own_channel_is_worth_twice_as_much() {
+        // The access point both use: 4 slots with a card's whole time, against 7 with half of it.
+        let all = [157, 6, 44, 149];
+        let first = |own: Option<u8>, says: Sequence, may: &[u8]| {
+            let mut f = Follow::new(6);
+            f.own(own);
+            (0..500).find_map(|n| {
+                let now = n * 20_000;
+                f.heard(node(1), says, now);
+                f.data(node(1), now);
+                f.next(may, now)
+            })
+        };
+        assert_eq!(first(None, mac(), &all), Some(149));
+        assert_eq!(first(Some(157), mac(), &all), Some(157));
+        // Not where the card may not begin to send there.
+        assert_eq!(first(Some(157), mac(), &all[1..]), Some(149));
+        // Where the two use different access points, it goes where the node is most.
+        assert_eq!(first(Some(36), mac(), &[36, 6, 44, 149]), Some(149));
+        let phone = sequence(&[(36, 15), (6, 1)]);
+        assert_eq!(first(Some(36), phone, &[36, 6]), Some(36));
+        assert_eq!(first(Some(6), mac(), &all[1..]), None);
+    }
+
+    #[test]
+    fn it_leaves_the_host_s_own_channel_where_the_node_is_not_there() {
+        let mut f = Follow::new(6);
+        f.own(Some(36));
+        f.moved(36, 0);
+        let mut now = RESTS;
+        let moves = goes(&mut f, 1, mac(), true, &mut now, 10_000_000);
+        assert!(matches!(moves[..], [(_, 149)]), "{moves:?}");
+    }
+
+    #[test]
+    fn in_a_long_transfer_it_is_on_channel_6_every_minute() {
         let (mut f, mut now) = (Follow::new(6), 0);
         let moves = goes(&mut f, 1, mac(), true, &mut now, 300_000_000);
         let (mut left, mut away) = (None, 0);
@@ -256,7 +320,7 @@ mod tests {
             }
         }
         // Most of the time it is where the file goes fastest.
-        assert!(moves.len() > 20 && away > 240_000_000, "{away}, {moves:?}");
+        assert!(moves.len() > 7 && away > 230_000_000, "{away}, {moves:?}");
     }
 
     #[test]

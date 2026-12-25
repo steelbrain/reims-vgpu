@@ -123,6 +123,7 @@ systemctl stop "awdl$N0.service"; rm -f "$KEPT"; is "case 9: and the card can ag
 hold "$N0"; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'; sleep 5
 is "case 9: the connection stays" on "$W0"; grep -o 'channel: [0-9]*' hold.txt; kill -9 $H; wait $H 2> /dev/null; same "case 9"
 hold "$N0" 44; is "case 9: a guest that was told of 44 starts on 6 beside a connection elsewhere" grep -q 'channel: 6' hold.txt; is "case 9: and the connection stays" on "$W0"; kill -9 $H; wait $H 2> /dev/null; same "case 9, a guest told of 44"
+/rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N1" 36 > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 9: the radio goes to the connection's channel while data flows with a node that is there, and comes back" [ $r = 0 ]; is "case 9: and the connection stays" on "$W0"; same "case 9, the connection's channel"
 hold "$N0"; kill -9 "$(pid "$N0")"; told "case 9"; systemctl reset-failed; same "case 9, the service killed"; is "case 9: and the connection stays" on "$W0"
 nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 44 a; is "case 9: the network is on channel 44" join "$W0"
 hold "$N0"; is "case 9: the link shares its channel" grep -q 'channel: 44' hold.txt; is "case 9: the connection stays there" on "$W0"; kill -9 $H; wait $H 2> /dev/null

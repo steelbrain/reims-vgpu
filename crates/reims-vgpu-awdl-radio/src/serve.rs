@@ -21,7 +21,7 @@ use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
 use reims_vgpu_awdl::template::Served;
 
 use crate::card::{
-    Card, Interface, LeftOut, MEETING, No, connections, others, place, plan, too_wide,
+    Card, Interface, LeftOut, MEETING, No, connections, others, own, place, plan, too_wide,
 };
 use crate::check;
 use crate::gate::{self, Often};
@@ -136,8 +136,11 @@ struct InUse {
     channels: Channels,
     /// When the addresses in reach were looked up.
     around: u64,
-    /// The channels it may be on in turn, none where it stays, and which of them is best now.
-    may: Vec<u8>,
+    /// The channels it may be on in turn, by their numbers and frequencies, none where it stays, and
+    /// which of them is best now.
+    may: Vec<(u8, u32)>,
+    /// The frequency it started on.
+    first: u32,
     follow: Follow,
     sent: Sent,
 }
@@ -873,11 +876,14 @@ impl Service {
             if !self.joins.may(now) {
                 return Err(Why::Now("it is asked for too often".into()));
             }
+            let its = own(&card, &place.there).map(|(channel, _)| channel);
             let radio = Radio::make(place, address, &self.given.packets, now);
             let mut radio =
                 radio.map_err(passing("the Wi-Fi card doesn't take the direct link"))?;
             radio.look_around();
             let seat = Seat::of(card.number);
+            let mut follow = Follow::new(channel);
+            follow.own(its);
             let used = InUse {
                 radio,
                 card,
@@ -887,7 +893,8 @@ impl Service {
                 channels,
                 around: now,
                 may,
-                follow: Follow::new(channel),
+                first: mhz,
+                follow,
                 sent: Sent::default(),
             };
             Ok((used, channel, wide))
@@ -997,25 +1004,31 @@ impl Service {
     fn follow(&mut self) {
         let now = self.now();
         let Some(used) = &mut self.radio else { return };
-        let Some(channel) = used.follow.next(&used.may, now) else {
+        let numbers: Vec<_> = used.may.iter().map(|(channel, _)| *channel).collect();
+        let from = used.follow.channel();
+        let Some(channel) = used.follow.next(&numbers, now) else {
             return;
         };
-        let Some(to) = MEETING.iter().copied().find(|(c, _)| *c == channel) else {
+        let Some(to) = used.may.iter().copied().find(|(c, _)| *c == channel) else {
             return;
         };
-        let slots = used.follow.slots(channel, now).unwrap_or(0);
+        let slots = |channel| used.follow.slots(channel, now).unwrap_or(0);
+        let (there, here) = (slots(channel), slots(from));
         let went = self.go(to);
         let Some(used) = &mut self.radio else { return };
         match went {
             Some(true) => {
                 log::info!(
-                    "the direct link goes to channel {channel}, where its node is in {slots} of \
-                     16 slots"
+                    "the direct link goes to channel {channel}, where its node is in {there} of 16 \
+                     slots, from channel {from}, where it is in {here}"
                 );
                 used.follow.moved(channel, now);
             }
             // Not there again.
-            Some(false) => used.may.retain(|c| *c != channel),
+            Some(false) => {
+                used.may.retain(|(c, _)| *c != channel);
+                used.card.leave_out(to.1);
+            }
             None => self.look(true),
         }
     }
@@ -1086,8 +1099,11 @@ impl Service {
         {
             let (channel, mhz) = to;
             log::info!("the direct link goes to channel {channel}");
+            used.first = mhz;
             used.may = others(&used.card, &there, used.channels, mhz);
             used.follow = Follow::new(channel);
+            used.follow
+                .own(own(&used.card, &there).map(|(channel, _)| channel));
             return;
         }
         self.let_go("its frames don't go out there");
@@ -1298,6 +1314,7 @@ impl Service {
             _ => {}
         }
         let Err(why) = stands else {
+            self.look_beside();
             return;
         };
         let used = self.let_go(&why.to_string());
@@ -1309,6 +1326,25 @@ impl Service {
         let ask = move || Done::After(trial::after(&of, &card, station.as_ref(), mhz));
         if let Err(e) = self.start(seat, None, ask) {
             log::warn!("the Wi-Fi card isn't asked whether it still works: {e}");
+        }
+    }
+
+    /// Has the radio go by where the host's own connection is now.
+    fn look_beside(&mut self) {
+        let Some(used) = &mut self.radio else { return };
+        if !used.channels.moves() {
+            return;
+        }
+        let Ok(there) = used.radio.there() else {
+            return;
+        };
+        let its = own(&used.card, &there).map(|(channel, _)| channel);
+        used.follow.own(its);
+        let may = others(&used.card, &there, used.channels, used.first);
+        // A connection that came to the link's first channel leaves it none to choose from. A link
+        // that is on another then has its way back still.
+        if !may.is_empty() || used.follow.channel() == used.follow.home() {
+            used.may = may;
         }
     }
 

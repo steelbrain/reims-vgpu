@@ -14,10 +14,10 @@
 //! `reach SOCKET CARD OTHER-CARD
 //! HOST-ADDRESS`, as root, has a guest on the first card, and on the second a node that sends the
 //! host at that address, and another node, what a client of an access point's would. `moves SOCKET
-//! CARD OTHER-CARD`, as root, has a guest on the first card and on the second a node that says it is
-//! on channel 149 in more slots than on 6, as a Mac may be: the guest's radio goes there while data
-//! flows between the two, and comes back. Each line begins
-//! with `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
+//! CARD OTHER-CARD [CHANNEL]`, as root, has a guest on the first card and on the second a node that
+//! says it is on channel 149 in more slots than on 6, as a Mac may be, or on CHANNEL, that of the
+//! host's connection, in all but one: the guest's radio goes there while data flows between the two,
+//! and comes back. Each line begins with `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
 
 #![allow(
     clippy::unwrap_used,
@@ -199,10 +199,14 @@ mod moves {
 
     use crate::unix::{Guest, ONE, Said, TWO, all};
 
-    /// The presence frame of a node that is on 6 in 5 slots, on 149 in 7 and on 157 in 4.
-    fn presence() -> Vec<u8> {
+    /// The presence frame of a node that is on 6 in 5 slots, on 149 in 7 and on 157 in 4, or, on
+    /// its access point's channel `home`, there in all but one.
+    fn presence(home: Option<u8>) -> Vec<u8> {
         let mut value = Sequence::one(6, Slots::ALL).bytes();
-        let channels = [[149; 7].as_slice(), &[6; 5], &[157; 4]].concat();
+        let channels = match home {
+            None => [[149; 7].as_slice(), &[6; 5], &[157; 4]].concat(),
+            Some(home) => [[home; 8].as_slice(), &[6], &[home; 7]].concat(),
+        };
         for (slot, channel) in channels.into_iter().enumerate() {
             value[6 + 2 * slot] = channel;
         }
@@ -229,6 +233,7 @@ mod moves {
     fn go(
         guest: &mut Guest,
         packets: &Packets,
+        presence: &[u8],
         number: &mut u64,
         talk: bool,
         lasts: Duration,
@@ -240,7 +245,7 @@ mod moves {
                 break;
             }
             if turn % 10 == 0 {
-                let _ = packets.send(&radiotap::for_all(&presence(), 0));
+                let _ = packets.send(&radiotap::for_all(presence, 0));
             }
             if talk {
                 let count = u16::try_from(*number % 0xffff).unwrap();
@@ -269,7 +274,10 @@ mod moves {
         came
     }
 
-    pub fn run(socket: &str, card: u32, other: u32) -> u32 {
+    pub fn run(socket: &str, card: u32, other: u32, home: Option<u8>) -> u32 {
+        let presence = presence(home);
+        let to = home.unwrap_or(149);
+        let mhz = 5000 + 5 * u32::from(to);
         let mut said = Said { red: 0 };
         let mut guest = Guest::at(socket);
         let joined = guest.join_and_move(ONE);
@@ -285,7 +293,15 @@ mod moves {
         let mut number = 0;
         let mut lasts = |talk, seconds, until_moved| {
             let lasts = Duration::from_secs(seconds);
-            go(&mut guest, &packets, &mut number, talk, lasts, until_moved)
+            go(
+                &mut guest,
+                &packets,
+                &presence,
+                &mut number,
+                talk,
+                lasts,
+                until_moved,
+            )
         };
         let came = lasts(false, 3, false);
         said.is(
@@ -294,8 +310,8 @@ mod moves {
         );
         let came = lasts(true, 10, true);
         said.is(
-            came.moved == Some(149) && came.after < Duration::from_secs(3),
-            &format!("it goes to channel 149 with data: {came:?}"),
+            came.moved == Some(to) && came.after < Duration::from_secs(3),
+            &format!("it goes to channel {to} with data: {came:?}"),
         );
         let on = |wifi: &mut Wifi| {
             let there = wifi.interfaces().unwrap();
@@ -303,9 +319,9 @@ mod moves {
             there.into_iter().find(|i| i.name == name).unwrap().on
         };
         let is = on(&mut wifi);
-        said.is(is == [5745], &format!("the kernel has it there: {is:?}"));
+        said.is(is == [mhz], &format!("the kernel has it there: {is:?}"));
         wifi.stop(owner).unwrap();
-        wifi.begin(owner, TWO, 149, 5745).unwrap();
+        wifi.begin(owner, TWO, to, mhz).unwrap();
         let came = lasts(true, 5, false);
         said.is(
             came.heard * 10 >= came.sent * 9 && came.others * 10 >= came.sent * 9,
@@ -1104,10 +1120,11 @@ mod unix {
                 args[4].parse().expect("an address"),
             ),
             #[cfg(target_os = "linux")]
-            Some("moves") if args.len() == 4 => crate::moves::run(
+            Some("moves") if matches!(args.len(), 4 | 5) => crate::moves::run(
                 &args[1],
                 args[2].parse().expect("a card"),
                 args[3].parse().expect("a card"),
+                args.get(4).map(|c| c.parse().expect("a channel")),
             ),
             Some("hold") => {
                 let mut guest = Guest::at(&args[1]);
@@ -1155,7 +1172,7 @@ mod unix {
                      ask SOCKET | node SOCKET one|two SECONDS | \
                      flood SOCKET SOCKET | as SOCKET ADDRESS | \
                      reach SOCKET CARD OTHER-CARD HOST-ADDRESS | \
-                     moves SOCKET CARD OTHER-CARD"
+                     moves SOCKET CARD OTHER-CARD [CHANNEL]"
                 );
                 2
             }

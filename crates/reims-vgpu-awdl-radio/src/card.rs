@@ -425,25 +425,61 @@ pub fn place(card: &Card, interfaces: &[Interface], channels: Channels) -> Resul
     }
 }
 
-/// The channels the link may be on in turn where it starts on the one at `mhz`: every meeting
-/// channel the guest was told of on which the card may begin to send, by its driver's word. None
-/// that is off, for listening alone or shared with radars is among them. There is no other where
-/// the link shares the connection's channel, or the card has one.
-pub fn others(card: &Card, interfaces: &[Interface], channels: Channels, mhz: u32) -> Vec<u8> {
+/// The number of the channel at `mhz` where the link's sequences can name it: one of the 2.4 GHz
+/// band, or of the 5 GHz band where no radar is. The 6 GHz band has the same numbers over again.
+fn number_of(mhz: u32) -> Option<u8> {
+    let first = match mhz {
+        2412..=2472 => 2407,
+        5180..=5240 | 5745..=5805 => 5000,
+        _ => return None,
+    };
+    let above = mhz.saturating_sub(first);
+    (above % 5 == 0)
+        .then(|| u8::try_from(above / 5).ok())
+        .flatten()
+}
+
+/// The channel, by its number and frequency, of the host's own connection on `card`, where the
+/// link's frames go out on it ([`carries`]) and its nodes can name it.
+pub fn own(card: &Card, interfaces: &[Interface]) -> Option<(u8, u32)> {
+    let of = |i: &&Interface| i.card == card.number && i.kind == STATION;
+    let mut on = interfaces.iter().filter(of).flat_map(|i| &i.on);
+    on.find_map(|mhz| Some((number_of(*mhz)?, *mhz)).filter(|_| carries(card, interfaces, *mhz)))
+}
+
+/// The channels the link may be on in turn where it starts on the one at `mhz`, each by its number
+/// and frequency: the host's own connection's ([`own`]), and every meeting channel the guest was
+/// told of on which the card may begin to send, by its driver's word. None that is off, for
+/// listening alone or shared with radars is among them. There is no other where the link starts on
+/// the connection's channel, or the card has one.
+pub fn others(
+    card: &Card,
+    interfaces: &[Interface],
+    channels: Channels,
+    mhz: u32,
+) -> Vec<(u8, u32)> {
     if card.channels < 2 || connected(card, interfaces, mhz) {
         return Vec::new();
     }
-    free_of(card, interfaces, channels)
-        .map(|(channel, _)| channel)
-        .collect()
+    let mut all: Vec<_> = own(card, interfaces).into_iter().collect();
+    for place in free_of(card, interfaces, channels) {
+        if !all.contains(&place) {
+            all.push(place);
+        }
+    }
+    all
 }
 
 /// What a guest that starts now is to plan for on `card`: the connection's channel, where the link
-/// would share it, and else every one it may be on in turn ([`others`]).
+/// would share it, and else every meeting channel it may be on in turn ([`others`]). On any other
+/// the guest goes by what it is told then, which its macOS takes as well.
 pub fn plan(card: &Card, interfaces: &[Interface]) -> Plan {
     let all = match place(card, interfaces, Channels::ALL) {
         Ok((channel, mhz)) if connected(card, interfaces, mhz) => vec![channel],
-        Ok((_, mhz)) => others(card, interfaces, Channels::ALL, mhz),
+        Ok((_, mhz)) => {
+            let all = others(card, interfaces, Channels::ALL, mhz);
+            all.into_iter().map(|(channel, _)| channel).collect()
+        }
         Err(_) => Vec::new(),
     };
     let channels = (all.iter()).fold(Channels::default(), |c, n| {
@@ -606,15 +642,54 @@ mod tests {
             let all: Vec<_> = all.map(|((_, mhz), f)| frequency(*mhz, f)).collect();
             card(&kinds, &[combination(&both, 2, channels)], &all)
         };
-        let may = |card: &Card, mhz| others(card, &on(mhz), Channels::ALL, 2437);
+        let numbers = |all: Vec<(u8, u32)>| all.into_iter().map(|(c, _)| c).collect::<Vec<_>>();
+        let may = |card: &Card, mhz| numbers(others(card, &on(mhz), Channels::ALL, 2437));
         let free = of(2, [&[], &[], &[]]);
         assert_eq!(may(&free, 5180), [6, 44, 149]);
-        assert_eq!(others(&free, &on(5180), Channels::C149, 2437), [6, 149]);
+        let some = others(&free, &on(5180), Channels::C149, 2437);
+        assert_eq!(numbers(some), [6, 149]);
         // Off, for listening alone, and shared with radars.
         for flag in [2, 3, 5] {
             assert_eq!(may(&of(2, [&[], &[], &[flag]]), 5180), [6, 44]);
             assert_eq!(may(&of(2, [&[], &[flag], &[]]), 5180), [6, 149]);
         }
+    }
+
+    #[test]
+    fn the_host_s_own_channel_comes_first_where_the_card_may_begin_to_send_there() {
+        let kinds = [STATION, GROUP_OWNER];
+        let one = |mhz: u32, flags: &[u16]| {
+            let both = combination(&[limit(2, &kinds)], 2, 2);
+            card(
+                &kinds,
+                &[both],
+                &[frequency(2437, &[]), frequency(mhz, flags)],
+            )
+        };
+        let may = |card: &Card, mhz| {
+            let there = [interface(STATION, &[mhz])];
+            others(card, &there, Channels::ALL, 2437)
+        };
+        let six = (6, 2437);
+        for (channel, mhz) in [(1, 2412), (36, 5180), (48, 5240), (157, 5785), (161, 5805)] {
+            assert_eq!(may(&one(mhz, &[]), mhz), [(channel, mhz), six]);
+            for flag in [2, 3, 5] {
+                assert_eq!(may(&one(mhz, &[flag]), mhz), [six], "{mhz} {flag}");
+            }
+        }
+        // What is among radars, and what the 6 GHz band calls 1.
+        for mhz in [2484, 5260, 5500, 5825, 5955] {
+            assert_eq!(may(&one(mhz, &[]), mhz), [six], "{mhz}");
+        }
+        // Another card's connection, or none, names no channel.
+        let mut there = interface(STATION, &[5180]);
+        there.card = 4;
+        assert_eq!(own(&one(5180, &[]), &[there]), None);
+        assert_eq!(own(&one(5180, &[]), &[interface(STATION, &[])]), None);
+        assert_eq!(
+            own(&one(5180, &[]), &[interface(GROUP_OWNER, &[5180])]),
+            None
+        );
     }
 
     #[test]
