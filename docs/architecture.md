@@ -582,7 +582,9 @@ messages an adapter's firmware causes.
   (`ReimsWlanAwdl.cpp`), over the device's second side, which has registers and rings of its own.
   macOS 13 and older hand its frames over as buffers and not through rings of their own
   (`ReimsWlanAwdlEthernet.cpp`). There the driver itself brings the link up, and macOS sends nothing
-  to anyone near until the driver has said that it is on its list. The device says whether the host
+  to anyone near until the driver has said that it is on its list. macOS 14 and later plan the link's
+  windows for data only while the driver tells of frames sent to one peer (`countSent`), and leave
+  most of them empty else. The device says whether the host
   has AWDL and on which channels; where it has none, macOS is told of none. Graft binds a kext as a
   whole, so what only AWDL takes from macOS is in these: where Graft refuses one, the plain kext of
   that macOS, which comes after it with a lower score, takes the device. reims-ctl

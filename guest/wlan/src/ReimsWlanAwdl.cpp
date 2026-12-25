@@ -380,6 +380,9 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 			if (!(side->transmitBuffer(ring.slot())[0] & 1)) {
 				one = true;
 				counters.sentToOne++;
+#if RWLN_AWDL_COUNTS_SENT
+				countSent(packet, side->transmitBuffer(ring.slot()));
+#endif
 			}
 			ring.filled(length);
 			counters.sent++;
@@ -402,6 +405,21 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 		serviceSoon();
 	return n;
 }
+
+#if RWLN_AWDL_COUNTS_SENT
+// macOS counts a frame to one peer only where its driver says that it goes. While that count grows it
+// plans the link's windows for data, and else as for a link with nothing to send, which leaves most of
+// them empty.
+void ReimsWlanAwdl::countSent(IOSkywalkPacket *packet, const uint8_t *frame)
+{
+	uint8_t to[6]; // the frame's first bytes
+	memcpy(to, frame, sizeof(to));
+	uint64_t scratch[16] = {}; // macOS writes there what a driver may read back
+	constexpr auto kBestEffort = static_cast<apple80211_wme_ac>(0);
+	logSkywalkTxReqPacket(reinterpret_cast<IO80211NetworkPacket *>(packet),
+	                      reinterpret_cast<PacketSkywalkScratch *>(scratch), to, kBestEffort, true);
+}
+#endif
 
 void ReimsWlanAwdl::completeSent()
 {

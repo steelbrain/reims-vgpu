@@ -49,6 +49,7 @@ EXPECTED = {
         "IO80211AWDLProtocol": (0x130, 568, {
             206: VIRTUAL + "6attachEP9IOService",
             353: VIRTUAL + "17createPeerManagerEv",
+            364: VIRTUAL + "21logSkywalkTxReqPacketEP20IO80211NetworkPacketP20PacketSkywalkScratchPh17apple80211_wme_acb",
             390: SKYWALK + "19setRxDataStallStatsEP22apple80211_stat_reportP31apple80211_rx_data_stall_report",
             408: VIRTUAL + "20getP2PSkywalkPeerMgrEv",
             460: SKYWALK + "12syncDPSStatsEP26apple82011_postMessage_dps",
@@ -84,6 +85,7 @@ EXPECTED = {
         "IO80211AWDLProtocol": (0x120, 563, {
             206: VIRTUAL + "6attachEP9IOService",
             352: VIRTUAL + "17createPeerManagerEv",
+            363: VIRTUAL + "21logSkywalkTxReqPacketEP20IO80211NetworkPacketP20PacketSkywalkScratchPh17apple80211_wme_acb",
             390: VIRTUAL + "16getWmeTxCountersEPy",
             407: VIRTUAL + "20getP2PSkywalkPeerMgrEv",
             415: PURE,
@@ -143,6 +145,7 @@ EXPECTED = {
             334: VIRTUAL + "18setHardwareAddressEP10ether_addr",
             353: VIRTUAL + "17createPeerManagerEv",
             354: VIRTUAL + "11postMessageEjPvmb",
+            363: VIRTUAL + "21logSkywalkTxReqPacketEP20IO80211NetworkPacketP20PacketSkywalkScratchPh17apple80211_wme_acb",
             368: SKYWALK + "12setLinkStateE16IO80211LinkStatejbj",
             389: VIRTUAL + "16getWmeTxCountersEPy",
             391: VIRTUAL + "15enabledBySystemEv",

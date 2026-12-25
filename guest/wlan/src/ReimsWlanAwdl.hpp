@@ -135,6 +135,9 @@ private:
 	bool takeFrames();
 #if RWLN_SKYWALK
 	uint32_t submit(IOSkywalkPacket *const *packets, uint32_t count);
+#if RWLN_AWDL_COUNTS_SENT
+	void countSent(IOSkywalkPacket *packet, const uint8_t *frame);
+#endif
 #else
 	void heard(const RwlAwdlFrame &frame, const uint8_t *body, uint32_t length);
 	bool deliver(const uint8_t *frame, uint32_t length);

@@ -64,6 +64,15 @@
 #define RWLN_AWDL_KEEPS_PLAN 0
 #endif
 
+// Whether macOS is told of each frame that goes to one peer (../ReimsWlanAwdl.cpp, countSent). What
+// the method for it does was read in macOS 26, 15 and 14 on x86-64, and not on arm64. The family of
+// macOS 13 and older counts the frames itself, as the driver takes them from its queues.
+#if RWLN_AWDL && RWLN_SKYWALK && !defined(__arm64e__) && !defined(RWLN_TEST_ARM64E)
+#define RWLN_AWDL_COUNTS_SENT 1
+#else
+#define RWLN_AWDL_COUNTS_SENT 0
+#endif
+
 #if RWLN_AWDL
 #define ReimsWlan ReimsWlanDirect
 #define ReimsWlanInterface ReimsWlanDirectInterface
