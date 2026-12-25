@@ -256,6 +256,9 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
 
     add("30-settings", samples::settings(), &same);
     add("31-settings-all", samples::settings(), &every);
+    // Audio on, with a microphone and a speaker pinned to host devices: the Microphone and Speaker
+    // rows show the chosen devices.
+    add("33-settings-audio", samples::settings_audio(), &every);
     add("32-settings-leaving", samples::settings(), &|a| {
         let _ = a.update(Message::Text("cpus", "3".into()));
         let _ = a.update(Message::Page(Page::Host));

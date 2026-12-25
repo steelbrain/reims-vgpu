@@ -77,3 +77,15 @@ pub fn settings() -> Board {
     desk.app.open_edit();
     desk.board()
 }
+
+/// The VM's settings with audio on and a microphone and a speaker pinned to host devices, for the
+/// picture of the Microphone and Speaker rows (the window and the terminal share this form).
+pub fn settings_audio() -> Board {
+    let mut desk = desk();
+    if let Ok(vm) = &mut desk.app.rows[0].vm {
+        vm.config.audio.input = crate::vm::AudioStream::Device("Yeti Stereo Microphone".into());
+        vm.config.audio.output = crate::vm::AudioStream::Device("Studio Display Speakers".into());
+    }
+    desk.app.open_edit();
+    desk.board()
+}
