@@ -24,6 +24,9 @@ starts none.
   and freezes that tip: no lane and no fix joins it afterwards.
 - **Cheap checks first.** The lints and rustdoc run before anything long
   starts. One red there, or the first red after them, ends the landing.
+- **Green lands by itself.** With `--push` the script moves origin's
+  `development` and `master` to the tip as the last check passes, and the main
+  checkout's `development` after them. No person's word stands between.
 - When a landing fails, take the failing lane out and land the rest; the lane
   rejoins once fixed.
 - Where origin moves meanwhile, the script rebases the tip and runs again

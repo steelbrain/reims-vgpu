@@ -275,9 +275,7 @@ Three tiers:
   checkout's module repository: it rewrites the module's `core.worktree`
   ([docs/lessons.md](docs/lessons.md)). A worktree that builds QEMU clones
   the submodule for itself.
-- **Whoever merges resolves the merge.** Merging finished work and
-  fast-forwarding the owner's branch are not questions for the owner.
-  Uncommitted work is never called merged, or clean to merge, before a
+- **Whoever lands resolves the conflicts.** Uncommitted work is never called merged, or clean to merge, before a
   hunk-level comparison shows it.
 - **Clean up after merged work**: remove its worktree (saving any dirty
   diff first) and its target directory. When a VM round ends, remove its
@@ -304,6 +302,11 @@ Finished lanes land in batches through the merge pipeline:
 [docs/orchestration.md](docs/orchestration.md) is its procedure, the
 agents' and queues' included.
 
+- **Green lands by itself.** The moment a landing's last check passes,
+  `land.py --push` moves origin's `development` and `master` to its tip in
+  one push, never forced. Nobody is asked, and nothing green waits for a
+  bigger batch, a time of day or a nightly. A push whose last commit says
+  `[ci skip]` over code is refused, since GitHub's CI would not run.
 - **The Windows host's checks never hold a merge.** homelab-mac-mini-2018's
   UHD 630 is the one Windows GPU, so a batch whose other checks pass merges
   without waiting for its checks there: the Windows tests, and a reims-ctl
@@ -450,8 +453,10 @@ concurrent work.
 - Commit messages use an emoji prefix (`:new:`, `:bug:`, `:art:`,
   `:racehorse:`, `:fire:`, `:memo:`, `:white_check_mark:`), imperative mood,
   a subject of at most 72 characters, and a body wrapped at 80 that explains
-  why. Docs-only commits carry `[ci skip]`.
-- Never `git push` unless asked.
+  why. Docs-only commits carry `[ci skip]`, but not as a branch's last commit
+  over code.
+- Never `git push` unless asked, but for a landing's own push ("Landing
+  work").
 - Merged commits are not rewritten: a fix to merged work, a review's
   included, is a new commit on top. Amend only a commit the owner names; a
   flaw only in a merged commit's message stays.
