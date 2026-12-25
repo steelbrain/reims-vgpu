@@ -6,7 +6,8 @@
 // Each case prints "NAME: pass" or "NAME: FAIL (got r,g,b,a, want r,g,b,a)" (with the link log
 // where the program does not link), and the last line counts them. The cases run in a 4.1 core
 // context, except those named legacy-*, which run in a legacy one. Those named msaa-* draw into a
-// framebuffer of 4 samples, resolved into the one read, and those named point-* draw points. A
+// framebuffer of 4 samples, resolved into the one read, and those named point-* draw points. Those
+// named ortho-* draw at a depth of GL's whole clip space, -w to w, under a depth test. A
 // case with a draw of its own (the provoking-vertex, primitive-restart, polygon-mode,
 // transform-feedback and multi-draw cases) draws with it in place of the quad, and may check more
 // pixels than the centre; one whose GL lacks what it draws prints "NAME: skip (why)" and is not
@@ -96,6 +97,25 @@ static void setupTexture(GLuint p) {
 	glActiveTexture(GL_TEXTURE0);
 	texture2D(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 2, 2, px, GL_NEAREST);
 	glUniform1i(glGetUniformLocation(p, "t"), 0);
+}
+
+// The projection of the ortho-* cases, and a depth test against a buffer cleared to `cleared`.
+static void orthoDepth(GLuint p, GLclampd cleared, GLenum test) {
+	const float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -0.2f, 0, 0, 0, -1, 1};
+	glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, GL_FALSE, m);
+	glClearDepth(cleared);
+	glClear(GL_DEPTH_BUFFER_BIT);
+	glDepthFunc(test);
+	glEnable(GL_DEPTH_TEST);
+}
+static void setupOrtho(GLuint p) { orthoDepth(p, 1, GL_LESS); }
+static void setupOrthoReversed(GLuint p) { orthoDepth(p, 0, GL_GEQUAL); }
+static void setupOrthoCleared03(GLuint p) { orthoDepth(p, 0.3, GL_LESS); }
+static void setupOrthoCleared02(GLuint p) { orthoDepth(p, 0.2, GL_LESS); }
+// Window depths from 0.4 to 0.6: the quad's 0.25 is at 0.45.
+static void setupOrthoRange(GLuint p) {
+	orthoDepth(p, 1, GL_LESS);
+	glDepthRange(0.4, 0.6);
 }
 
 // Linear filtering of a 2x1 texture, black then white, sampled at its middle: grey.
@@ -690,7 +710,26 @@ static int drawLegacyPolygonModes(GLuint p, const char **skip) {
 #define WHITE {255, 255, 255, 255}
 #define RESTART_MORE {{4, 4, {255, 255, 255, 255}}, {60, 60, {255, 255, 255, 255}}}, 2
 
+// The quad seen orthographically, `eye` units before the eye, whose near plane is at 0 and far plane
+// at 10: GL's clip space holds z from -1 (eye 0) to 1 (eye 10), and the window depth, which the
+// fragment shader writes as its red, is (z + 1) / 2.
+#define VSORTHO(eye) "#version 410\nin vec2 p; uniform mat4 m; void main() { gl_Position = m * vec4(p, -(" eye "), 1.0); }\n"
+#define FSDEPTH "#version 410\nout vec4 o; void main() { o = vec4(gl_FragCoord.z, 1.0, 0.0, 1.0); }\n"
+
 static const Case kCases[] = {
+    {"ortho-near-plane", VSORTHO("0.0"), FSDEPTH, setupOrtho, 0, {0, 255, 0, 255}, 1},
+    {"ortho-near-half", VSORTHO("2.5"), FSDEPTH, setupOrtho, 0, {64, 255, 0, 255}, 1},
+    {"ortho-middle", VSORTHO("5.0"), FSDEPTH, setupOrtho, 0, {128, 255, 0, 255}, 1},
+    {"ortho-far-half", VSORTHO("7.5"), FSDEPTH, setupOrtho, 0, {191, 255, 0, 255}, 1},
+    {"ortho-too-near", VSORTHO("-1.0"), FSDEPTH, setupOrtho, 0, CLEARED, 1},
+    {"ortho-too-far", VSORTHO("11.0"), FSDEPTH, setupOrtho, 0, CLEARED, 1},
+    {"ortho-reversed-near-plane", VSORTHO("0.0"), FSDEPTH, setupOrthoReversed, 0, {0, 255, 0, 255}, 1},
+    {"ortho-reversed-near-half", VSORTHO("2.5"), FSDEPTH, setupOrthoReversed, 0, {64, 255, 0, 255}, 1},
+    {"ortho-reversed-middle", VSORTHO("5.0"), FSDEPTH, setupOrthoReversed, 0, {128, 255, 0, 255}, 1},
+    {"ortho-reversed-far-half", VSORTHO("7.5"), FSDEPTH, setupOrthoReversed, 0, {191, 255, 0, 255}, 1},
+    {"ortho-nearer-than-cleared", VSORTHO("2.5"), FSDEPTH, setupOrthoCleared03, 0, {64, 255, 0, 255}, 1},
+    {"ortho-farther-than-cleared", VSORTHO("2.5"), FSDEPTH, setupOrthoCleared02, 0, CLEARED, 1},
+    {"ortho-depth-range", VSORTHO("2.5"), FSDEPTH, setupOrthoRange, 0, {115, 255, 0, 255}, 1},
     {"constant", VS41, FS41("void main() { o = vec4(0.25, 0.5, 0.75, 1.0); }"), NULL, 0, {64, 128, 191, 255}, 1},
     {"varying", VS41, FS41("void main() { o = vec4(uv, 0.0, 1.0); }"), NULL, 0, {128, 128, 0, 255}, 2},
     {"fragcoord", VS41, FS41("void main() { o = vec4(gl_FragCoord.xy / 64.0, 0.0, 1.0); }"), NULL, 0, {129, 129, 0, 255}, 2},

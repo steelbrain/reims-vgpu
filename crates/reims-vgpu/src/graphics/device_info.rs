@@ -567,17 +567,21 @@ fn lane_limits(mut limits: Limits, guest: GuestArch, line: u64) -> Limits {
 ///   and `RGB9E5Float` on NVIDIA) is a gap its creator answers nil for
 ///   (`reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused_error`);
 /// - `supports_gl_raster_modes`, by which the guest's OpenGL renderer is given AMD's settings
-///   (`guest/bundle/src/RgfxGLCaller.hpp`), for an x86-64 guest the platform's, and for an arm64
-///   guest no, which keeps the settings it has: no arm64 guest has run under the others;
+///   (`guest/bundle/src/RgfxGLCaller.hpp`), no on every host, so that a guest's renderer keeps
+///   NVIDIA's settings. Under AMD's it leaves OpenGL's clip space, whose z runs from -w to w, to
+///   the driver, and the platform clips every draw at Metal's 0: all of a picture nearer than the
+///   middle of the depth range was lost, VLC's film, drawn at z = -1, among it
+///   (`guest/bundle/tools/gl_cases.m`, the ortho-* cases). Under NVIDIA's settings the renderer's
+///   vertex functions map z themselves;
 /// - `supportsTileShaders`, `supportsNonSquareTileShaders` and `supportsImageBlocks` no, as the
 ///   5300M and the UHD 630 answer: the lane carries neither tile pipelines, nor their non-square
 ///   dispatch, nor imageblocks ([`Piece::TilePipelines`], [`Piece::NonsquareTileDispatch`],
 ///   [`Piece::Imageblocks`]).
 fn lane_flags(mut flags: Flags, guest: GuestArch) -> Flags {
-    match guest {
-        GuestArch::X86_64 => flags.is_framebuffer_read_supported = false,
-        GuestArch::Arm64 => flags.supports_gl_raster_modes = false,
+    if guest == GuestArch::X86_64 {
+        flags.is_framebuffer_read_supported = false;
     }
+    flags.supports_gl_raster_modes = false;
     flags.supports_tile_shaders = false;
     flags.supports_non_square_tile_shaders = false;
     flags.supports_image_blocks = false;
@@ -1316,12 +1320,12 @@ mod tests {
         // fake's 16, as an M3 Max answers.
         assert_eq!(info.limits[0], 16);
         assert_eq!(info.limits[3], 16);
-        // is_framebuffer_read_supported (2), supports_image_blocks (14),
-        // supports_non_square_tile_shaders (17) and supports_tile_shaders (24) no; the others
-        // the platform's, all yes on the fake but is_depth24_stencil8_pixel_format_supported (1),
-        // where a guest reads them, supports_gl_raster_modes (7) among them.
+        // is_framebuffer_read_supported (2), supports_gl_raster_modes (7), supports_image_blocks
+        // (14), supports_non_square_tile_shaders (17) and supports_tile_shaders (24) no; the
+        // others the platform's, all yes on the fake but
+        // is_depth24_stencil8_pixel_format_supported (1), where a guest reads them.
         for (k, &flag) in info.flags.iter().enumerate() {
-            let want = matches!(k, 0 | 7 | 10 | 18 | 21 | 23);
+            let want = matches!(k, 0 | 10 | 18 | 21 | 23);
             assert_eq!(flag, u8::from(want), "flag {k}");
         }
         // NVIDIA's driver's 128 stays 128, not the 5300M's 256; a platform that needs more than
@@ -1474,17 +1478,14 @@ mod tests {
     }
 
     /// `isFramebufferReadSupported` follows the guest: an x86-64 guest's device answers no, an
-    /// arm64 guest's the platform's (the fake's yes, a platform's no as no), and so do OpenGL's
-    /// raster modes, the platform's for an x86-64 guest and no for an arm64 one. The arm64 guest's
-    /// blob differs from the x86-64 guest's in those two answers' bytes, in the answer of
+    /// arm64 guest's the platform's (the fake's yes, a platform's no as no). The arm64 guest's
+    /// blob differs from the x86-64 guest's in that answer's byte, in the answer of
     /// `macOS_ReadWriteTextureTier2` (10002, [`lane_feature_sets`]) and in where the device is
     /// ([`lane_location`]) alone; a config that names none serves an x86-64 guest
     #[test]
     fn framebuffer_read_follows_the_guest() {
         // is_framebuffer_read_supported, third of the flags.
         const FRAMEBUFFER_READ: usize = 2;
-        // supports_gl_raster_modes, the eighth.
-        const GL_RASTER_MODES: usize = 7;
         let p = Arc::new(FakePlatform::new());
         let mut caps = (*p.device().caps()).clone();
         let identity = p.device().identity_caps();
@@ -1493,8 +1494,6 @@ mod tests {
         let arm64 = device_info(&caps, identity.clone(), GuestArch::Arm64, None);
         assert_eq!(x86.flags[FRAMEBUFFER_READ], 0);
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 1);
-        assert_eq!(x86.flags[GL_RASTER_MODES], 1);
-        assert_eq!(arm64.flags[GL_RASTER_MODES], 0);
         let flags = std::mem::offset_of!(RgfxDeviceInfo, flags);
         let tier2 = FEATURE_SETS.iter().position(|&s| s == 10002).unwrap();
         let tier2 = std::mem::offset_of!(RgfxDeviceInfo, feature_set_answers) + tier2;
@@ -1505,7 +1504,7 @@ mod tests {
             .filter(|(_, (a, b))| a != b)
             .map(|(k, _)| k)
             .collect();
-        let mut expected = [flags + FRAMEBUFFER_READ, flags + GL_RASTER_MODES, tier2];
+        let mut expected = [flags + FRAMEBUFFER_READ, tier2];
         expected.sort_unstable();
         assert_eq!(differ, expected);
         // The tile and imageblock answers stay no for both.
@@ -1518,6 +1517,23 @@ mod tests {
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 0);
 
         assert_eq!(GuestArch::default(), GuestArch::X86_64);
+    }
+
+    /// No guest's OpenGL renderer is given AMD's settings, whatever the platform draws (the fake
+    /// says yes): under them it leaves OpenGL's clip space, z from -w to w, to the driver, and what
+    /// lay nearer than z = 0 was clipped, VLC's film among it. The guest's half of this test is gl_cases' ortho-* cases
+    /// (`guest/bundle/tools/gl_cases.m`)
+    #[test]
+    fn no_guest_s_opengl_leaves_its_clip_space_to_the_host() {
+        // supports_gl_raster_modes, the eighth of the flags.
+        const GL_RASTER_MODES: usize = 7;
+        let p = Arc::new(FakePlatform::new());
+        let caps = p.device().caps();
+        assert!(caps.flags.supports_gl_raster_modes);
+        for guest in [GuestArch::X86_64, GuestArch::Arm64] {
+            let info = device_info(&caps, p.device().identity_caps(), guest, None);
+            assert_eq!(info.flags[GL_RASTER_MODES], 0, "{guest:?}");
+        }
     }
 
     /// `supportsTextureWriteRoundingMode:` answers no for modes 1 and 2 whatever the platform
