@@ -608,8 +608,8 @@ VM](wireless.md)):
   as the service was installed and as a VM started. Update `reims-ctl`: VMs you start then no longer
   use that service. A VM that runs meanwhile does, so shut it down, or renew the service with
   `reims-ctl bluetooth-sharing install`. If your card stopped or lost the connection once, AirDrop
-  stays off for that card. `reims-ctl bluetooth-sharing remove` takes the
-  service out, and the one that shares your Bluetooth with it.
+  stays off for that card. `reims-ctl bluetooth-sharing remove` takes the service out, and the one
+  that shares your Bluetooth with it.
 - While the VM sends or receives a file by AirDrop on a 5 GHz channel, a device that uses only
   2.4 GHz for AirDrop can't find the VM. It can again a few seconds after the transfer.
 - In macOS 14, another device can appear in the VM's AirDrop right after it sent the VM a file. If

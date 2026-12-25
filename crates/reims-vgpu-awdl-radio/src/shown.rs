@@ -31,7 +31,6 @@
 //! the access point's entry (net/mac80211/mlme.c, `ieee80211_prep_connection`, which gives the
 //! interface its channel), and it holds its lock until the first authentication is on its way: the
 //! link leaves only after that, and is beside the beginning of the connection for a moment.
-
 //!
 //! # The drivers that get no link
 //!
