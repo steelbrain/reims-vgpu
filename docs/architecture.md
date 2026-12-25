@@ -659,6 +659,8 @@ messages an adapter's firmware causes.
 - **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
   rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
   panics on a change of the link.
+  The network controller's command gate is on the same queue (`getWorkLoop`): on another loop the
+  two gates wait for each other as Wi-Fi is turned off with AWDL on.
 - **The link is the host's** (`src/RwlnLink.hpp`). Joined from the guest, macOS is told of it as the
   join's answer. One the host has by itself is told only once macOS has asked to join it, which the
   kext has it do through the family (`takeLink`), with no password asked and none saved. Where the
