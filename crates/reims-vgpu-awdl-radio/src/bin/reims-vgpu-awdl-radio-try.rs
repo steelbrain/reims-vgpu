@@ -54,7 +54,7 @@ mod reach {
     use std::time::{Duration, Instant};
 
     use reims_vgpu_awdl::Address;
-    use reims_vgpu_awdl::frame::{NETWORK, write_data};
+    use reims_vgpu_awdl::frame::{NETWORK, PERIODIC, begin_body, write_action, write_data};
     use reims_vgpu_awdl::service::{Order, Report};
     use reims_vgpu_awdl_radio::kernel::{Wifi, names};
     use reims_vgpu_awdl_radio::packet::{LONGEST, Packets};
@@ -110,6 +110,24 @@ mod reach {
         None
     }
 
+    /// The rate, in halves of a Mbit/s, at which the kernel sends a frame for all that names none.
+    fn unnamed(packets: &Packets) -> Option<u8> {
+        let frame = write_action(Address::ALL, TWO, &begin_body(PERIODIC));
+        packets.send(&radiotap::for_one(&frame)).unwrap();
+        let start = Instant::now();
+        let mut buffer = [0; LONGEST];
+        while start.elapsed() < Duration::from_secs(1) {
+            while let Some(got) = packets.next(&mut buffer) {
+                let got = radiotap::read(got).unwrap();
+                if got.sent.is_some() && got.frame[4..16] == [Address::ALL.0, TWO.0].concat() {
+                    return got.rate;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
+    }
+
     pub fn run(socket: &str, card: u32, other: u32, address: Ipv4Addr) -> u32 {
         let mut said = Said { red: 0 };
         let mut guest = Guest::at(socket);
@@ -138,6 +156,11 @@ mod reach {
         let listener = wifi.listener(other, TWO).unwrap();
         let packets = Packets::new().unwrap();
         packets.bind(listener).unwrap();
+        let rate = unnamed(&packets);
+        said.is(
+            rate == Some(radiotap::GROUPS_RATE),
+            &format!("the kernel knows the group's basic rates, and sends by the lowest: {rate:?}"),
+        );
         for network in [NETWORK, TWO] {
             let declined = asks(&packets, network);
             said.is(

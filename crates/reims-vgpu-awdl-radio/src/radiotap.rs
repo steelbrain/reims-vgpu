@@ -54,10 +54,9 @@ pub const GROUPS_RATE: u8 = 12;
 /// gives the driver a named rate as its place in the band's list, which starts with 6 there. Intel's
 /// drivers look that place up in their list of all rates, where the four that only the 2.4 GHz band
 /// has come first (`iwl_mvm_get_inject_tx_rate` and `iwl_mld_get_inject_tx_rate`, read in Linux 6.6
-/// to 7.3): 6 Mbit/s becomes 1, which the 5 GHz band doesn't have, and 24 becomes 6. With 6 named,
-/// another card heard no frame for all of an Intel card's in this band, in six tries of six. That the
-/// wrong rate is the reason is inferred. A driver that looks it up right sends 24, which every card
-/// of the band takes.
+/// to 7.3): 6 Mbit/s becomes 1, which the 5 GHz band doesn't have, and 24 becomes 6. Of 264 frames
+/// for all from an Intel card on channel 44 another card heard none with 6 named and each with 24,
+/// at 6 (measured). A driver that looks it up right sends 24, which every card of the band takes.
 const NAMED_ON_5_GHZ: u8 = 48;
 /// A frequency between the 2.4 GHz band's channels and the 5 GHz band's, in MHz.
 const BETWEEN: u32 = 3000;

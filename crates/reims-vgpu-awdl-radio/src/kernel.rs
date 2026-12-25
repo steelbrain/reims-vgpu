@@ -38,6 +38,7 @@ mod given {
     pub const STA_AID: u16 = 16;
     pub const STA_LISTEN_INTERVAL: u16 = 18;
     pub const STA_SUPPORTED_RATES: u16 = 19;
+    pub const BASIC_RATES: u16 = 36;
     pub const QUEUES: u16 = 37;
     pub const SCAN_FREQUENCIES: u16 = 44;
     pub const BSS: u16 = 47;
@@ -316,6 +317,9 @@ impl Wifi {
             .number(attribute::CHANNEL_WIDTH, 0);
         self.ask(command::START_AP, 0, &a)?;
         self.isolate(owner, true)?;
+        if let Err(e) = self.ask(command::SET_BSS, 0, &basic(owner)) {
+            log::warn!("the Wi-Fi card may send at rates that not every card hears: {e}");
+        }
         if let Err(e) = self.send_several(owner) {
             log::warn!("the Wi-Fi card waits for its turn before each frame of the link's: {e}");
         }
@@ -457,6 +461,21 @@ impl Wifi {
     }
 }
 
+/// Tells the kernel which of the rates every node has are the basic ones, for the group owner
+/// numbered `owner`: 6, 12 and 24 Mbit/s, as its beacon says. A frame for a group goes out at one of
+/// them. Some drivers send such a frame at the lowest whatever rate is named for it, and at 1 Mbit/s
+/// on 2.4 GHz where the group has none, as it does by itself (`mt76_connac2_mac_tx_rate_val`, read in
+/// Linux 7.2). Between two cards on channel 6 frames at 1 Mbit/s were heard not at all in half of the
+/// tries, and in the others only after a second (measured).
+fn basic(owner: u32) -> Attributes {
+    const BASIC: u8 = 0x80;
+    let rates = RATES.iter().filter(|r| **r & BASIC != 0);
+    let rates: Vec<_> = rates.map(|r| r & !BASIC).collect();
+    Attributes::default()
+        .number(attribute::IFINDEX, owner)
+        .with(given::BASIC_RATES, &rates)
+}
+
 /// The access point's address in one of a scan's answers. None for one that is only what this
 /// service makes, on another card or computer: a guest is there, which is a node of the link's.
 fn access_point(answer: &[u8]) -> Option<Address> {
@@ -557,6 +576,14 @@ mod tests {
         assert_eq!(at(BEACON, &heard), None, "another guest's");
         let short = a.nest(given::BSS, &Attributes::default().with(1, &[2, 0]));
         assert_eq!(access_point(short.bytes()), None);
+    }
+
+    #[test]
+    fn a_group_s_basic_rates_are_ones_that_both_bands_have() {
+        // NL80211_ATTR_IFINDEX, and NL80211_ATTR_BSS_BASIC_RATES in halves of a Mbit/s.
+        let index = [8, 0, 3, 0, 7, 0, 0, 0];
+        let rates = [7, 0, 36, 0, 12, 24, 48, 0];
+        assert_eq!(basic(7).bytes(), [index, rates].concat());
     }
 
     #[test]
