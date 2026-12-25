@@ -707,21 +707,16 @@ With an AMD GPU on Linux, a shader that asks which side of a shape it draws (`gl
 told "the front" for both sides of shapes drawn as points or lines, because of a fault in the GPU's
 driver, Mesa.
 
-## LuxMark's heaviest scenes can stop with an error
+## A LuxMark scene can stop with an error
 
 LuxMark renders 3D scenes with very large OpenCL programs. Builds from December 25 on run the
-programs of most of its scenes, which older builds refused. We tried the scenes in macOS 26.7.2, on
-a Radeon 780M and an RTX 2080:
+scenes that older builds refused. We tried them in macOS 26.7.2:
 
-- **LuxMark 3.1:** LuxBall HDR and Neumann TLM-102 SE run on both, and pass LuxMark's own check of
-  the picture. Hotel lobby runs on the 780M. On the RTX 2080 it stopped: NVIDIA's driver needed
-  more memory to compile one of its programs than the 3 GB we let a compile take.
-- **LuxMark 4.0 alpha 0:** Wallpaper runs on both, and passes the same check. Hall Bench and Food
-  stopped on both: translating or compiling one of their programs for the GPU took more memory
-  than we allow for one program.
-
-Programs that large now come out smaller. We haven't tried Hotel lobby on the RTX 2080, Hall Bench
-or Food again since that change, so we can't say yet whether they run.
+- **LuxMark 3.1:** all three scenes run on a Radeon 780M and on an RTX 2080, and pass LuxMark's own
+  check of the picture.
+- **LuxMark 4.0 alpha 0:** Wallpaper and Food run on both, and pass the same check. Hall Bench runs
+  and passes it on the 780M. We haven't tried it on the RTX 2080 since the change that lets it run,
+  so we can't say yet whether NVIDIA's driver can compile it in the 3 GB we let a compile take.
 
 Where a scene can't run, LuxMark says `OpenCL ERROR: clCreateKernel(-48)`. The VM and your other
 apps keep running.
