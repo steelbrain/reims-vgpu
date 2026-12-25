@@ -5675,8 +5675,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let compiles = self.pending.compiles(&awaited);
             (decoder.hold_for_makes).set(holds && !compiles);
             // From before its begin, which reads it, until that wait ends.
-            let compiling = (queue.filter(|_| holds && compiles))
-                .and_then(|queue| decoder.compiling(queue));
+            let compiling =
+                (queue.filter(|_| holds && compiles)).and_then(|queue| decoder.compiling(queue));
             let mut begun =
                 refusing(|| decoder.begin_taken(&self.device, &message, queue, to_lane));
             let read = match &mut begun {
