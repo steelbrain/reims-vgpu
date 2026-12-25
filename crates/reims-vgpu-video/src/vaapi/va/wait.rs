@@ -7,7 +7,7 @@
 //! | wait | asked with | in place of |
 //! |---|---|---|
 //! | a decode | `vaSyncSurface2` of its surface, with a timeout of 0, until it answers other than `VA_STATUS_ERROR_TIMEDOUT` (`super::surface`) | `vaSyncSurface` |
-//! | a video-processing run: the staged copy back's, zero copy's, the trial runs at start | for the copy back and zero copy, into host memory, a `poll` of the dma-bufs it writes until the deadline (`super::fence`); then `vaSyncSurface2` of its target, as a decode's | the poll for 1 s, then `vaSyncSurface` |
+//! | a video-processing run: the staged copy back's, zero copy's, the trial runs at start | for the copy back and zero copy, into host memory, a `poll` of the dma-bufs it writes until the deadline (`super::fence`); then `vaSyncSurface2` of its target, as a decode's; zero copy on i915 with that of the surface the run reads alone (`super::Display::done_once_read`) | the poll for 1 s, then `vaSyncSurface` |
 //! | an encode | `vaSyncBuffer` of its coded buffer, with a timeout of 0 (`super::encoder`) | `vaSyncBuffer` with `VA_TIMEOUT_INFINITE` |
 //! | a driver call that may wait for the GPU itself: `vaGetImage`, `vaMapBuffer` of a derived image, `vaSyncSurface` where the driver has no `vaSyncSurface2`, a decoder's first `vaEndPicture` (`super::buffer`) | its answer, the call made on the display's call thread (`super::calls`) | the call on the caller's thread |
 //! | every other driver call, while one of those is in the driver | the display's gate, held exclusively by the call thread meanwhile (`super::calls`) | the driver's own lock, which a call that waits holds while it does |

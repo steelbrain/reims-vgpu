@@ -376,6 +376,15 @@ from its take to its signal, over issuing the runs with no wait on the
 decode: 5.70 and 5.06 ms against 4.99 and 4.85 ms in two 1080p60 plays
 each, the guest's frame counts and presents equal (**measured**
 2026-12-02, iHD 26.3.5, potluck job 78524).
+Into a device cache, the reims-graphics device's arm waits for the decode
+and tells the guest of it before it issues the run. On i915 the sync of a
+decode's surface ends only once the runs that read it have, and a run waits
+there for all the GPU work that names its target's memory. anv names all the
+memory a Vulkan device holds in each submission, used or not, so that is all
+of the guest's work queued before it ([bugs.md](bugs.md), B107). For the
+same reason a run's end is asked there of the surface it read
+(`Display::done_once_read`): its target counts as busy for the work queued
+since.
 
 **What radeonsi takes**, measured with a probe on libva (not in this
 repository) on both AMD GPUs (Mesa 26.2.4, 2026-10-24), each import

@@ -103,6 +103,8 @@ enum Picture {
     /// As `Fill`, once `go` is sent, after its decode was said done and `told` sent: the rest of
     /// a landing behind its decode, as the VA-API arm's video processing and its draw on Windows.
     DoneGated(u8, Log, mpsc::Sender<()>, mpsc::Receiver<()>),
+    /// As `DoneGated`, `told` sent as its copy is issued, its decode told done before.
+    ToldGated(u8, Log, mpsc::Sender<()>, mpsc::Receiver<()>),
     /// As `Fill`, of a decode the hardware answered failed.
     FailedFill(u8, Log),
     /// `fill` by `Landing::copy_rows` from sources of what `only` covers of each plane.
@@ -259,6 +261,13 @@ impl HostPicture<P> for Picture {
             Picture::DoneGated(n, log, told, go) => {
                 to.decode_done();
                 let _ = told.send(());
+                // Let go of too, where its test failed.
+                let _ = go.recv();
+                fill(to, n, &log)
+            }
+            Picture::ToldGated(n, log, issued, go) => {
+                to.told_decoded();
+                let _ = issued.send(());
                 // Let go of too, where its test failed.
                 let _ = go.recv();
                 fill(to, n, &log)
@@ -529,7 +538,7 @@ fn land_in(
         None,
         stage,
         &*clock,
-        (&landed, &|| {}),
+        (&landed, &|| {}, &|| {}),
     )?;
     Ok(way)
 }
@@ -1788,6 +1797,46 @@ fn decodes_go_on_while_the_copies_of_the_pictures_before_them_wait() {
     assert_eq!(event_of(&s).signaled_value(), 0, "no copy ended");
     go[0].send(()).unwrap();
     assert!(event_of(&s).wait_until_signaled_value(6, 10_000));
+    assert!(landed.iter().all(|landed| !landed.failed()));
+}
+
+/// A backend that tells of a decode before it issues the copy, as one whose decode's surface is
+/// done only once the copy that reads it is (VA-API on i915), waits for no earlier copy to issue
+/// it: each copy may wait on the GPU for work of others queued before it, and copies issued one
+/// after another would each wait for more of it than the last. The pictures are signalled in
+/// decode order all the same.
+#[test]
+fn a_copy_issued_after_its_decode_is_told_waits_for_no_earlier_copy() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let (mut pictures, mut issued, mut go) = (Vec::new(), Vec::new(), Vec::new());
+    for fill in 1..=4 {
+        let (tells, told) = mpsc::channel();
+        let (lets, gate) = mpsc::channel();
+        let picture = Picture::ToldGated(fill, Arc::clone(&log), tells, gate);
+        pictures.push(Ok(Some(picture)));
+        issued.push(told);
+        go.push(lets);
+    }
+    let s = session(&p, pictures, &log);
+    // Dropped before the session, whose end waits for its pictures, where the test fails.
+    let go = go;
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let outputs = [0; 4].map(|_| (buffer(&p, 16384, PRIVATE), MemoryLife::new()));
+    let landed = (outputs.each_ref()).map(|(cache, life)| decode_into(&s, &bitstream, cache, life));
+    for (n, issued) in issued.iter().enumerate() {
+        let issued = issued.recv_timeout(Duration::from_secs(10));
+        assert!(issued.is_ok(), "copy {n} waited for an earlier one");
+    }
+    assert!(landed.iter().all(|landed| posted_soon(landed)));
+    for go in go[1..].iter().rev() {
+        go.send(()).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(event_of(&s).signaled_value(), 0, "none before the first");
+    go[0].send(()).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(4, 10_000));
     assert!(landed.iter().all(|landed| !landed.failed()));
 }
 

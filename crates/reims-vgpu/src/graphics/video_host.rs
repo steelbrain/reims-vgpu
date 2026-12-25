@@ -67,8 +67,8 @@
 //!   fill would have left ([`land_pictures`]).
 //!
 //!   **No picture's landing waits for the copy of the one before it.** A picture whose landing
-//!   tells of its decode done ([`Landing::decode_done`]) has the GPU's work into its output's
-//!   caches issued by then, and nothing left but that work. The landing thread that lands it
+//!   tells of its decode done ([`Landing::told_decoded`]) has nothing left but the GPU's work into
+//!   its output's caches, issued by then or right after. The landing thread that lands it
 //!   then gives the session's turn to land ([`Turn`]) to another, which takes the next picture:
 //!   its copy goes to the GPU behind the last one's, and its decode is told done as the hardware
 //!   finishes it, whatever else the GPU is at. On a Mac the video hardware writes a decode's
@@ -580,6 +580,8 @@ impl Extent {
 pub(crate) struct Landing<'a, P: Platform> {
     /// Gives the session's turn to land to the next picture ([`Lander::give_turn`]), once.
     next: &'a dyn Fn(),
+    /// Waits until the session's pictures before this one have landed.
+    before: &'a dyn Fn(),
     /// The output's luma plane.
     pub(crate) luma: &'a OutputPlane<P>,
     /// The output's chroma plane.
@@ -624,20 +626,28 @@ struct Staged {
 }
 
 impl<P: Platform> Landing<'_, P> {
-    /// Says that the picture's decode is done, and what is left of its landing is GPU work into
-    /// the output's device caches, issued already or by this thread next, which every reader of
-    /// the output waits for: where both planes lie in caches, the command buffer that waits for
-    /// the picture may post its completion now ([`Landed::decoded`]; `super::decode`'s video
-    /// module docs, "Completed at the decode"), and the session's next picture lands beside the
-    /// rest of this one's landing (the module docs, "Landing"). Returns once the pictures before
-    /// this one have landed, whose GPU work comes first, so that a deadline from here is of this
-    /// one's work alone. Said by the VA-API arm's video
-    /// processing into the caches and its decode there, and on Windows by its draw into a cache's
-    /// surface over Direct3D 11 textures (`super::vaapi`, `super::drawn`).
-    pub(crate) fn decode_done(&self) {
+    /// Says that the picture's decode is done, and what is left of its landing is work into the
+    /// output's device caches, issued already or by this thread next, which every reader of the
+    /// output waits for: where both planes lie in caches, the command buffer that waits for the
+    /// picture may post its completion now ([`Landed::decoded`]; `super::decode`'s video module
+    /// docs, "Completed at the decode"), and the session's next picture lands beside the rest of
+    /// this one's landing (the module docs, "Landing").
+    pub(crate) fn told_decoded(&self) {
         if self.luma.cached && self.chroma.cached {
             self.landed.decoded();
             (self.next)();
+        }
+    }
+
+    /// [`Self::told_decoded`], and returns once the pictures before this one have landed, whose
+    /// GPU work comes first, so that a deadline from here is of this one's work alone. Said by the
+    /// VA-API arm's video processing into the caches, its work issued, and its decode there, and on
+    /// Windows by its draw into a cache's surface over Direct3D 11 textures (`super::vaapi`,
+    /// `super::drawn`).
+    pub(crate) fn decode_done(&self) {
+        if self.luma.cached && self.chroma.cached {
+            self.told_decoded();
+            (self.before)();
         }
     }
 
@@ -2333,16 +2343,23 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             if let Some(turn) = turn.take() {
                 lander.give_turn(turn);
             }
-            // The GPU makes the copies one after another, and the backend gives this one's its
-            // time from here (`Frame::leave_out`): not while those before it are still to come.
-            lander.wait_for_those_before(value);
         };
+        // The GPU makes the copies one after another, and the backend gives this one's its time
+        // from here (`Frame::leave_out`): not while those before it are still to come.
+        let before = || lander.wait_for_those_before(value);
         // What the landing keeps of the hardware's work that ran past its deadline, from here.
         let since = KeptMark::here();
         let mut waited = None;
         let answer = picture.map(|picture| {
             let uses = uses.as_deref().map(|uses| (uses, &mut waited));
-            land(picture, &output, uses, &mut stage, clock, (&landed, &next))
+            land(
+                picture,
+                &output,
+                uses,
+                &mut stage,
+                clock,
+                (&landed, &next, &before),
+            )
         });
         if let Some(waited) = waited {
             let mut counts = lander.counts.lock();
@@ -2465,18 +2482,19 @@ fn clear_unlanded<P: Platform>(output: &DecodeOutput<P>, stage: &mut Stage<P>, n
 /// (from its start to the end of [`Landing::copy_rows`], or to the picture's landing's return).
 /// Where the guest's GPU work still `uses` the output, the decode is told done first, and the
 /// landing begins once those uses ended, how long that took said.
-/// `landed` is told where the decode is done before the landing ends ([`Landing::decode_done`]),
-/// and then `next` called.
+/// `landed` is told where the decode is done before the landing ends ([`Landing::told_decoded`]),
+/// and then `next` called, and `before` where what is left waits for the pictures before.
 fn land<P: Platform>(
     mut picture: Box<dyn HostPicture<P>>,
     output: &DecodeOutput<P>,
     uses: Option<(&OutputUses<P>, &mut Option<Duration>)>,
     stage: &mut Stage<P>,
     clock: &dyn Runtime,
-    (landed, next): (&Arc<Landed>, &dyn Fn()),
+    (landed, next, before): (&Arc<Landed>, &dyn Fn(), &dyn Fn()),
 ) -> Result<(Way, Option<String>, Option<Duration>), BackendError> {
     let mut landing = Landing {
         next,
+        before,
         luma: &output.luma,
         chroma: &output.chroma,
         stage,
@@ -2493,7 +2511,7 @@ fn land<P: Platform>(
     };
     if let Some((uses, waited)) = uses {
         if picture.is_decoded() {
-            landing.decode_done();
+            landing.told_decoded();
         }
         let from = clock.now();
         let ended = uses.wait();

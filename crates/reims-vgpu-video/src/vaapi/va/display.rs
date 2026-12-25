@@ -187,6 +187,8 @@ struct DisplayInner {
     /// The render node, open for as long as the display lives: until its
     /// `vaTerminate`.
     node: Option<File>,
+    /// [`Display::done_once_read`].
+    done_once_read: bool,
     /// The host's threads and clock, which what is made on the display
     /// starts its threads on and times by.
     runtime: Arc<dyn Runtime>,
@@ -206,6 +208,28 @@ struct DisplayInner {
     /// [`Display::context_let_go`]).
     #[cfg(windows)]
     teardowns: Lifetimes<HeldRelease, KeptContext>,
+}
+
+/// Whether the render node `node` is the kernel driver i915's, as sysfs names it.
+#[cfg(target_os = "linux")]
+fn is_i915(node: &File) -> bool {
+    use std::os::linux::fs::MetadataExt as _;
+
+    let Ok(meta) = node.metadata() else {
+        return false;
+    };
+    let rdev = meta.st_rdev();
+    // glibc's gnu_dev_major and gnu_dev_minor.
+    let major = ((rdev >> 8) & 0xfff) | ((rdev >> 32) & !0xfff);
+    let minor = (rdev & 0xff) | ((rdev >> 12) & !0xff);
+    std::fs::read_link(format!("/sys/dev/char/{major}:{minor}/device/driver"))
+        .is_ok_and(|driver| driver.file_name().is_some_and(|name| name == "i915"))
+}
+
+/// As above: no other system has the driver.
+#[cfg(not(target_os = "linux"))]
+fn is_i915(_node: &File) -> bool {
+    false
 }
 
 /// A teardown held on Windows ([`Display::release_teardown`]).
@@ -383,6 +407,7 @@ impl Display {
                 vendor,
                 path,
                 answers: Mutex::new(Answers::default()),
+                done_once_read: node.as_ref().is_some_and(is_i915),
                 node,
                 runtime,
                 import_writes: OnceLock::new(),
@@ -449,6 +474,14 @@ impl Display {
     /// The VA-API version libva reports, major and minor.
     pub fn api_version(&self) -> (i32, i32) {
         self.inner.version
+    }
+
+    /// Whether a surface's sync ends only once the runs that read the surface ended too, as on
+    /// i915, whose drivers ask the kernel whether the surface's memory is idle (**read** in
+    /// intel-media-driver 26.3.5, `DdiMedia_SyncSurface2`, and in Linux 7.2's
+    /// `i915_gem_wait_ioctl`, which waits for the readers too, `I915_WAIT_ALL`).
+    pub(crate) fn done_once_read(&self) -> bool {
+        self.inner.done_once_read
     }
 
     /// The render node the display is on.

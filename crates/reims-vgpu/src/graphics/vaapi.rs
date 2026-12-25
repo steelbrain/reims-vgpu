@@ -2038,6 +2038,12 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
             // left is the runs' GPU work into the caches, which the output's readers wait for.
             #[cfg(unix)]
             Some(targets) if to.luma.cached || to.chroma.cached => {
+                // Told of before the run is issued: on i915 the decode's surface is done only
+                // once the run that reads it is, and the run waits there for all the GPU work of
+                // the process issued before it (`docs/video/bugs.md`, B107).
+                if self.frame.sync().is_ok() {
+                    to.told_decoded();
+                }
                 match targets.in_cache(to.luma, to.chroma, bit_depth, coded) {
                     Ok((layout, bytes)) => {
                         to.writes_only(processed(&self.frame, &layout, bit_depth))?;

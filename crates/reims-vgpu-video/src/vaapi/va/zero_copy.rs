@@ -791,7 +791,8 @@ impl GuestImport {
 
     /// One run from `source`'s region of `width` columns and the frame's
     /// rows at (`x`, `y`) into each strip, `between` once they are all
-    /// issued, then a wait for their dma-bufs' fences and their syncs, until
+    /// issued, then a wait for their dma-bufs' fences and their syncs, or for
+    /// `source`'s where that ends once it was read ([`Display::done_once_read`]), until
     /// `due`'s deadline, asked for after `between`, the runs done no earlier than `delay` (a
     /// test's, [`Point::WriteWait`]): then
     /// the frame is in the guest's pages. Where a run's issue
@@ -837,6 +838,22 @@ impl GuestImport {
             between();
         }
         let deadline = due();
+        // On i915 the runs are done as the surface they read is, and that is what they are waited
+        // for by: the import's own memory may be a Vulkan device's too, whose every submission
+        // names all the memory it holds, used or not, so that it counts as busy while any of the
+        // process's GPU work is queued (`docs/video/bugs.md`, B107).
+        if self.display.done_once_read() && !issued.is_empty() {
+            let what = "a write into a guest buffer in time";
+            let read = Work::Surface(source);
+            let ran = wait::wait_for_delayed(&self.display, read, deadline, what, delay);
+            #[cfg(test)]
+            (issued.iter()).for_each(|_| tests::note("waited"));
+            return match (ran, failed) {
+                (Err(Error::Stalled(what)), _) => Err(Error::Stalled(what)),
+                (_, Some(failed)) => Err(failed),
+                (ran, None) => ran,
+            };
+        }
         // The runs' fences, waited for with no lock of the driver's held,
         // so that the display's other calls go on meanwhile (`fence.rs`).
         #[cfg(unix)]
