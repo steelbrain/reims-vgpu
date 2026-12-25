@@ -835,6 +835,46 @@ mod tests {
         assert_eq!(r.state(A2), (3, 0));
     }
 
+    /// Two queues' buffers keep the order of their places, whichever is begun first: one that
+    /// names a buffer of the other queue is answered only once that buffer has its place, given as
+    /// its queue's thread took it, and is committed after it, though the named one's begin and walk
+    /// come later. A buffer given its place that asks for nothing holds up no buffer of another
+    /// queue that does not name it.
+    #[test]
+    fn places_given_at_the_take_keep_two_queues_order() {
+        let r = rig();
+        let place = |queue, seqno| {
+            let message = message(queue, seqno, &ops(&[], false));
+            (r.dec.decoders()).place_at_take(1, &message, |_| panic!("it asks for nothing"), |_| {})
+        };
+        let answer = |seqno, names: &[(u64, u64)]| {
+            let asking = message(A2, seqno, &ops(names, true));
+            (r.dec.decoders()).answer_at_doorbell_unwanted(1, &asking, |_| true)
+        };
+        assert!(!answer(3, &[(A, 5)]), "before the one it names has a place");
+        assert!(place(A, 5));
+        assert_eq!(r.state(A), (5, 0));
+        assert_eq!(r.dec.shared.sequencer.out(), 0, "no ticket for no ask");
+        assert!(answer(3, &[(A, 5)]));
+        let namer = r.carry_out("namer", A2, 3, &ops(&[(A, 5)], true));
+        until("its wait for the commit of the one it names", || {
+            r.waited_on(A)
+        });
+        assert!(r.commits().is_empty(), "committed before it");
+        let named = r.carry_out("named", A, 5, &ops(&[], false));
+        assert_eq!(joined(named, "the buffer named"), Ok(()));
+        assert_eq!(joined(namer, "the buffer that names it"), Ok(()));
+        assert_eq!(r.commits(), ["named", "namer"]);
+
+        assert!(place(A, 6));
+        assert!(answer(4, &[]));
+        let free = r.carry_out("free", A2, 4, &ops(&[], true));
+        assert_eq!(joined(free, "one that names none"), Ok(()));
+        let last = r.carry_out("last", A, 6, &ops(&[], false));
+        assert_eq!(joined(last, "the one placed before it"), Ok(()));
+        assert_eq!(r.commits(), ["named", "namer", "free", "last"]);
+    }
+
     /// Two resets under way at once, the control thread's and the host's settle
     /// (`GraphicsControl::settle_for_reset`), in either order: a wait begun before either ends at
     /// the first's begin, one begun while either is under way ends at once, the second's begin

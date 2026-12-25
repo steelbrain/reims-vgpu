@@ -1538,8 +1538,9 @@ pub(crate) struct Answered {
     /// Its context's range messages that came before the answer, where any was still to be
     /// carried out ([`super::sequencer::Sequencer::ranges_asked`]).
     ranges: Option<u64>,
-    /// Its ticket in the commit order, issued before its `CB_SUBMITTED` was posted.
-    ticket: Ticket,
+    /// Its ticket in the commit order, issued before its `CB_SUBMITTED` was posted; none where it
+    /// asks for none, as no buffer of another queue is committed after it then.
+    ticket: Option<Ticket>,
     /// Its turn in its queue's lane.
     turn: Turn,
     /// Its `CB_SUBMITTED` was posted; else it asks for none, or the queue's ring was busy or full,
@@ -1752,11 +1753,15 @@ impl<P: Platform> Decoders<P> {
                 return 0;
             }
             for (i, (m, glance)) in read().enumerate() {
-                let issue = || shared.sequencer.issue_marked(context);
+                let issue = || match glance.asks {
+                    true => (shared.sequencer.issue_marked(context))
+                        .map(|(mark, ticket)| (mark, Some(ticket))),
+                    false => Some((shared.sequencer.mark(), None)),
+                };
                 let Some((turn, (mark, ticket))) = counts.lane.try_turn_with(issue) else {
                     return i;
                 };
-                // Its place among the tickets is taken: a buffer that names it may take its own
+                // Its place in the commit order is taken: a buffer that names it may take its own
                 // ([`super::commit_order`]).
                 counts.order.commit.begin(m.header.seqno);
                 if glance.wanted {
@@ -2014,7 +2019,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Some(answered) => {
                     self.mark.set(Some(answered.mark));
                     self.ranges.set(Some(answered.ranges));
-                    *self.ticket.borrow_mut() = Some(answered.ticket);
+                    *self.ticket.borrow_mut() = answered.ticket;
                     *self.turn.borrow_mut() = Some(answered.turn);
                     self.posted_at_doorbell.set(answered.posted);
                     self.scheduled_at_doorbell.set(answered.scheduled);
@@ -11404,6 +11409,50 @@ mod tests {
         assert!(!place(&dec, &plain(107)), "behind a held buffer");
         held.fetch_sub(1, Ordering::AcqRel);
         assert!(!let_go_of_answer(&dec), "nothing taken");
+    }
+
+    /// A buffer whose begin fails gets no answer ahead of that failure: one that names no queue of
+    /// its context's, or an object that is none, one whose stream is cut short, and one of a
+    /// context closed have no place at their take, with nothing posted, and the begin then fails as
+    /// it does with no place asked for.
+    #[test]
+    fn a_buffer_whose_begin_fails_is_not_answered_before_it() {
+        let (p, mut dec, posted) = posting(true);
+        let device = p.device();
+        create_events(&p, &mut dec, 0);
+        let on = |queue: u64| {
+            let mut message = asking(120, 120);
+            let (mut m, _) = RgfxCommandBuffer::read_from_prefix(&message).unwrap();
+            m.queue_obj_id = queue;
+            message[..size_of::<RgfxCommandBuffer>()].copy_from_slice(m.as_bytes());
+            message
+        };
+        // Its op bytes say more than came.
+        let mut cut = asking(120, 120);
+        let (mut m, _) = RgfxCommandBuffer::read_from_prefix(&cut).unwrap();
+        m.op_bytes += 64;
+        cut[..size_of::<RgfxCommandBuffer>()].copy_from_slice(m.as_bytes());
+        for (message, fails) in [
+            (on(0x77), DecodeError::BadReference),
+            (on(7), DecodeError::BadReference),
+            (cut, DecodeError::Malformed),
+        ] {
+            let sink = Arc::clone(&posted);
+            let post = move |bytes: &[u8]| {
+                sink.lock().push(record_of(bytes));
+                true
+            };
+            let placed = (dec.decoders()).place_at_take(0, &message, post, |_| {});
+            assert!(!placed, "{fails:?}");
+            assert!(posted.lock().is_empty() && !let_go_of_answer(&dec));
+            let queue = read::<RgfxCommandBuffer>(&message).map(|m| m.queue_obj_id);
+            let begun = dec.begin_taken(&device, &message, queue, false).unwrap();
+            assert_eq!(begun.err(), Some(fails));
+            dec.end_message();
+            assert!(posted.lock().is_empty(), "no answer with the failure");
+        }
+        let closed = (dec.decoders()).place_at_take(9, &asking(121, 121), |_| true, |_| {});
+        assert!(!closed, "a context the host holds nothing of");
     }
 
     /// A buffer that asks for its `CB_SUBMITTED` and waits for nothing gets its `CB_SCHEDULED`
