@@ -14,17 +14,24 @@ the Windows host's exception for merges among them, are
 
 ## The merge pipeline
 
-- When the merge pipeline is idle and any finished lane waits, start a run
-  with every finished lane at once; lanes still running form the next batch.
-  Add no lane once a batch's checks start. The moment its last check passes,
-  merge it into its target, or report it ready where the owner holds that
-  branch's merges.
-- When a batch fails, take the failing lane out and run the rest as the next
-  batch; the lane rejoins once fixed.
-- Log each lane's finish and merge times in the checklist file. If a finished
-  lane waits more than one pipeline run for its own run to start, fix the
+A landing is one run of `scripts/internal/land.py BRANCH...`, whose header
+says what it does and takes. `--dry-run` prints its checks and their jobs and
+starts none.
+
+- When no landing runs and any finished lane waits, start one with every
+  finished lane at once; lanes still running form the next.
+- **One frozen tip.** The script rebases the lanes on origin's `development`
+  and freezes that tip: no lane and no fix joins it afterwards.
+- **Cheap checks first.** The lints and rustdoc run before anything long
+  starts. One red there, or the first red after them, ends the landing.
+- When a landing fails, take the failing lane out and land the rest; the lane
+  rejoins once fixed.
+- Where origin moves meanwhile, the script rebases the tip and runs again
+  only the checks that both sides' changes ask for.
+- Log each lane's finish and landing times in the checklist file. If a
+  finished lane waits more than one landing for its own to start, fix the
   pipeline before starting more lanes.
-- Report progress as merged commit hashes and each finished lane's wait. A
+- Report progress as landed commit hashes and each finished lane's wait. A
   plan is not progress.
 
 ## Queues and polls

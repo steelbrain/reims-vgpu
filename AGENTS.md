@@ -218,12 +218,15 @@ Three tiers:
 2. **The task**, once: one commit per task, staging only the task's own
    paths (`git add <new files>`, then `git commit -m ... -- <paths>`), never
    `git add -A` or `git commit -a`. A commit runs no full check.
-3. **The merge**, once per branch, by whoever merges it: the checks the
-   branch's changes reach (the table), once, on its tree before it merges
-   into the integration branch. A failure gets a fix commit on the branch
-   before it merges; a GPU test's failure under load is one only as "GPU
-   and VM discipline" says. Nothing runs beyond that for its own sake: no
-   sweep, review or confirming run.
+3. **The landing**, once per batch of finished branches, by whoever lands
+   them: `scripts/internal/land.py` freezes one tip, the branches rebased on
+   origin's `development`, and runs the checks their changes reach (the
+   table) on it. The cheap ones run first (the lints, rustdoc), and the first
+   red stops the rest. A failure gets a fix commit on its branch; a later
+   fix, or a branch that finishes meanwhile, goes into the next landing, never
+   into a frozen tip. A GPU test's failure under load is one only as "GPU and
+   VM discipline" says. Nothing runs beyond that for its own sake: no sweep,
+   review or confirming run.
 
 - **Wall-clock first, nothing skipped.** Checks run in the background,
   cheapest to fail first (the affected tests, then `cargo xtask check`), and
@@ -250,8 +253,7 @@ Three tiers:
 
 - **Each agent works in a worktree of its own**, from its first edit, docs
   included, on a branch of its own. The main checkout is the owner's: agents
-  do not edit it. Finished work is merged on an integration worktree, and
-  the owner's branch is fast-forwarded to it once the merge's checks pass.
+  do not edit it, and its `development` follows each landing.
   - Make it with `scripts/internal/new-worktree.sh PATH BRANCH [START]`, not
     `git worktree add`: it adds the worktree from the main checkout, whose
     sparse-checkout settings a new worktree takes. PATH is on
