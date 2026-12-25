@@ -1041,6 +1041,62 @@ guest's outstanding disk commands completed:
   and write of the image for up to 729 ms, and the guest's reads no longer hit
   the host's page cache.
 
+The image is saved as the guest writes, and not only at its flushes. Linux
+lets writes wait in RAM up to a share of the memory (`vm.dirty_ratio`, 20 % by
+default), and a guest's flush then waits for all of them. macOS 26.7.2 panics
+43 s after it sent a flush that does not end ("nvme: 3rd party NVMe
+controller. Command timeout. Flush."), and 11.7.11 panics too, with another
+text (**measured** 2026-12-24, on a drive that let no write through). So our
+QEMU counts what a host file has not saved yet, and saves the file itself in
+rounds as the guest writes (`block/write-out.c`, on every host). A round starts
+at half of a limit, and at the whole of it the guest's next write waits for the
+round. One limit is of bytes, 4 to 256 MiB, and one of writes 4 MiB or more from
+the one before, 16 to 16,384, as a hard disk moves its head for each. A round
+that took under 0.5 s or over 1.5 s moves the limit that had it start. The
+rounds change when data goes out, never what a flush promises: a round that
+fails gives its error to the guest's next flush. QEMU's trace event
+`write_out_round` shows each round and the limits. `cache=none` and
+`cache=unsafe` have no rounds.
+
+**Measured** on 2026-12-24, one run of each, macOS 26.7.2 in a VM inside a Linux
+VM whose drive was slowed on purpose, with a kernel that lets 2 GB of writes
+wait. No guest panicked or restarted:
+
+| the load | longest flush | longest write | longest read |
+|---|---|---|---|
+| writes for 80 s, on a drive that drops from its full speed to 30 MB/s | 7.58 s | 8.78 s | 1.25 s |
+| 4,000 files of 8 KiB, a `sync` after each 40, on a drive of 150 writes a second | 1.39 s | 0.07 s | 0.09 s |
+
+The longest waits are of what a fast drive had let wait as it slowed down: up to
+256 MiB, which take 9 s at 30 MB/s. As the code reads, a round beside a flush of
+the guest's can also find its work done, take that for a fast drive and let 256
+MiB wait again.
+
+Without the rounds, 6 GB written on a drive of 60 MB/s, where 3.2 GB could wait,
+had a flush wait 26.2 s, and reads and writes 24.9 s.
+
+**Measured** the same day, what the rounds cost where no drive is slow: QEMU's
+storage daemon with and without them in turn, on one NVMe SSD under btrfs that
+saves 1,086 MiB/s, medians of six runs of about 3 s, each with the flush that
+ends it counted in, and a 4 KiB read of the SSD every 10 ms beside it. The
+host's kernel let only 256 MiB wait, so without the rounds not much more could.
+
+| the load | without | with | reads beside, 99th percentile |
+|---|---|---|---|
+| 4 KiB writes all over, one at a time | 3,637 a second | 3,469 | 8.9, 2.7 ms |
+| the same, 32 at a time | 5,124 a second | 4,987 | 8.8, 7.9 ms |
+| 2 GiB in 1 MiB writes | 1,085 MiB/s | 1,116 MiB/s | 1.9, 2.4 ms |
+| small writes with a flush after each 128 | 1,514 a second | 1,441 | 1.4, 1.6 ms |
+
+The mark set before was 0.95 of the rate and 1.1 times the reads' wait. The
+rates and the median reads (0.89 to 1.01 times) met it, and the 99th percentile
+of the reads beside the last two loads missed it (1.26 and 1.18 times). Each
+QEMU had an image of its own, and what the two images' places on the drive did
+to this is **unknown**.
+
+**Unknown**: the same on a hard disk, on a network share and on a Windows
+host's drive, where the rounds have not been measured.
+
 ### Linux hosts: KVM halt polling
 
 QEMU sets no halt polling for a VM (`KVM_CAP_HALT_POLL`), and `reims-ctl`
