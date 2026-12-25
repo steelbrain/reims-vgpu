@@ -44,6 +44,8 @@
 # driver died in a pipeline's create that way, and the run that had compiled the same shaders passed.
 # The second run finds what the first compiled.
 #
+# The tests' job keeps the machine's screen on while it runs (scripts/internal/windows-screen.ps1).
+#
 # TEST_RAM's default is 1.25 times the largest commit charge the tests' job was measured at: runs
 # peaked at 14.7 to 18.1 GiB, then one at 20.7 GiB (potluck job 56017), and a job that
 # reserved 20 was ended over memory at 20.1 GiB (job 61085).
@@ -101,6 +103,15 @@ if [ -n "$job" ]; then
       [ -n "${POTLUCK_GPUS:-}" ] || { echo "windows-tests: the tests' job holds no GPU" >&2; exit 1; }
       [ "$(cat "$built" 2>/dev/null)" = "$(git rev-parse HEAD)" ] ||
         { echo "windows-tests: no build of this commit passed in this workspace" >&2; exit 1; }
+      # The window's tests present to the machine's screen, which sleeps after hours with no input: a
+      # window's frames then reach no capture and come at a third of their rate (docs/lessons.md).
+      mark=target/windows-screen.state
+      rm -f "$mark"
+      powershell -NoProfile -ExecutionPolicy Bypass -File scripts/internal/windows-screen.ps1 \
+        -Keep "$(cygpath -w "$PWD/$mark")" > /dev/null &
+      screen=$!
+      for _ in $(seq 1 60); do [ -s "$mark" ] && break; sleep 1; done
+      echo "== windows-tests: the screen is $(cat "$mark" 2>/dev/null || echo unknown)"
       cargo nextest run --target "$target" "${args[@]}" --no-fail-fast "$@"
       rc=$?
       if [ $# = 0 ]; then
@@ -108,6 +119,7 @@ if [ -n "$job" ]; then
         cargo nextest run --target "$target" "${args[@]}" --no-fail-fast --no-tests=pass \
           -E 'test(/vulkan/)' || rc=$?
       fi
+      kill "$screen" 2>/dev/null
       (exit "$rc")
       ;;
     *) echo "windows-tests: --job build|test" >&2; exit 2 ;;
