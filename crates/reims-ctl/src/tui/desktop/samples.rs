@@ -97,3 +97,48 @@ pub fn settings_audio() -> Board {
     desk.app.open_edit();
     desk.board()
 }
+
+/// What the window says of a computer of `os` whose lines reims-ctl doctor has as `lines`.
+pub fn checks(os: Os, lines: &[&str]) -> Vec<Check> {
+    let arch = match os {
+        Os::Mac => crate::host::Arch::Aarch64,
+        _ => crate::host::Arch::X86_64,
+    };
+    let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    checks::checks_of(Host { os, arch }, &lines)
+}
+
+/// `reims-ctl doctor`'s lines on an x86-64 Linux computer that has all a VM needs, but as `other`
+/// has them.
+pub fn doctor(other: &[&'static str]) -> Vec<&'static str> {
+    let what = |l: &str| l[4..].trim().split(": ").next().map(String::from);
+    let mut lines = vec![
+        "ok   host: Linux on x86-64, runs q35-x86_64 and vmapple-arm64 VMs",
+        "ok   files: settings in ~/.config/reims-ctl, VMs and QEMU in ~/.local/share/reims-ctl",
+        "ok   cpu: AMD Ryzen 7 8745H w/ Radeon 780M Graphics, with AVX2",
+        "ok   qemu: /home/ada/.local/share/reims-ctl/qemu/bin/qemu-system-x86_64 (11.2.0)",
+        "ok   audio backends: pipewire, pa, alsa (default pipewire)",
+        "ok   qemu for vmapple-arm64 VMs: /home/ada/.local/share/reims-ctl/qemu/bin/\
+         qemu-system-aarch64 (11.2.0)",
+        "ok   audio backends: pipewire, pa, alsa (default pipewire)",
+        "ok   ambrosia: 0.4.1 is not downloaded yet: an arm64 VM's start downloads it",
+        "ok   arm64 bundle: the arm64 guest's kexts and the device's module for Ambrosia",
+        "ok   release: 2026-12-25.0a1b2c3, following the weekly releases",
+        "ok   kernel: Linux 7.2",
+        "ok   /dev/kvm: usable",
+        "ok   /dev/udmabuf: usable",
+        "ok   vm.max_map_count: 1048576",
+        "ok   lru_gen min_ttl_ms: 0",
+        "ok   vulkan: AMD Radeon 780M Graphics (RADV PHOENIX) (integrated, radeon_icd.json); \
+         llvmpipe (LLVM 22.1.0, 256 bits) (cpu, lvp_icd.json)",
+        "ok   usb: 3 devices to pass through (reims-ctl usb)",
+        "ok   desktop session: found",
+        "ok   reims-util: /home/ada/.local/bin/reims-util (reims-util 2026-12-25.03cc8f5)",
+    ];
+    for l in &mut lines {
+        if let Some(o) = other.iter().find(|o| what(o) == what(l)) {
+            *l = o;
+        }
+    }
+    lines
+}

@@ -75,6 +75,13 @@ fn linux() -> Host {
     }
 }
 
+fn mac() -> Host {
+    Host {
+        os: Os::Mac,
+        arch: crate::host::Arch::Aarch64,
+    }
+}
+
 /// Whether `s` names a key of the terminal interface in a way [`plain`] does not know.
 fn keyed(s: &str) -> bool {
     let words: Vec<&str> = s.split_whitespace().collect();
@@ -256,12 +263,149 @@ fn the_doctor_s_lines_are_checks() {
         "     more",
         "ok   files: a: b",
     ];
-    let checks = checks_of(&lines.map(String::from));
+    let checks = checks::lines_of(&lines.map(String::from));
     assert_eq!(checks.len(), 3);
     assert_eq!((checks[0].ok, checks[0].what.as_str()), (true, "qemu"));
     assert!(!checks[1].ok);
     assert_eq!(checks[1].detail, "7.1\nmore");
     assert_eq!(checks[2].detail, "a: b");
+}
+
+/// This computer's page says what works and what doesn't in whole sentences, what doesn't first and
+/// with what to do, and none of reims-ctl's own names; doctor's lines keep those.
+#[test]
+fn what_doctor_finds_is_said_in_a_persons_words() {
+    let said = |of: &[Check]| -> Vec<(bool, String, String)> {
+        let row = |c: &Check| (c.ok, c.what.clone(), c.detail.clone());
+        of.iter().map(row).collect()
+    };
+    let fine = samples::checks(Os::Linux, &samples::doctor(&[]));
+    assert!(fine.iter().all(|c| c.ok), "{fine:?}");
+    let has = |all: &[Check], what: &str, detail: &str| {
+        let found = all.iter().find(|c| c.what == what);
+        assert_eq!(
+            found.map(|c| c.detail.as_str()),
+            Some(detail),
+            "{:?}",
+            said(all)
+        );
+    };
+    has(
+        &fine,
+        "macOS",
+        "It runs macOS for Intel Macs, and macOS for Macs with Apple silicon, several times \
+         slower.",
+    );
+    has(
+        &fine,
+        "QEMU",
+        "Version 11.2.0, the program that runs the VMs.",
+    );
+    has(&fine, "Virtualization", "On.");
+    has(
+        &fine,
+        "Graphics",
+        "AMD Radeon 780M Graphics (RADV PHOENIX).",
+    );
+    has(
+        &fine,
+        "USB devices",
+        "3 devices plugged in that a VM can have.",
+    );
+
+    let kernel = format!("FAIL kernel: {}", runtime::kernel_problem((6, 8)).unwrap());
+    let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let kvm = format!(
+        "FAIL /dev/kvm: {refused}: {}",
+        crate::host::kvm_fix(linux(), &refused)
+    );
+    let udmabuf = |e: std::io::ErrorKind, group: Option<(u32, String)>| {
+        let e = std::io::Error::from(e);
+        format!(
+            "FAIL /dev/udmabuf: {}",
+            runtime::udmabuf_message(&e, group, false)
+        )
+    };
+    let closed = udmabuf(
+        std::io::ErrorKind::PermissionDenied,
+        Some((78, "kvm".into())),
+    );
+    let missing = udmabuf(std::io::ErrorKind::NotFound, None);
+    let speed = format!(
+        "ok   vm.max_map_count: 65530: {}",
+        runtime::map_count_note(65530, 16384).unwrap()
+    );
+    let memory = format!(
+        "ok   lru_gen min_ttl_ms: {}",
+        runtime::min_ttl_note(100).unwrap()
+    );
+    let of = |line: &str| {
+        let mut c = samples::checks(Os::Linux, &[line]);
+        assert_eq!(c.len(), 1, "{line}");
+        c.remove(0)
+    };
+    for (line, detail) in [
+        (
+            &kernel,
+            "This computer has Linux 6.8, and VMs need Linux 7.2 or later to use the GPU. Install \
+             a newer kernel, and restart this computer.",
+        ),
+        (
+            &kvm,
+            "This account may not use this computer's virtualization, KVM, which VMs run on. Add \
+             yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again.",
+        ),
+        (
+            &closed,
+            "At high resolutions macOS can crash, at 4K even at its desktop, as the GPU can't \
+             reach a VM's memory by itself. Add yourself to the kvm group (sudo usermod -aG kvm \
+             $USER) and log in again.",
+        ),
+        (
+            &missing,
+            "At high resolutions macOS can crash, at 4K even at its desktop, as the GPU can't \
+             reach a VM's memory by itself. Run sudo modprobe udmabuf, and put the word udmabuf \
+             in a file in /etc/modules-load.d to keep it so after a restart.",
+        ),
+    ] {
+        assert_eq!(of(line).detail, detail);
+        assert!(!of(line).ok);
+    }
+    let speed = of(&speed);
+    assert!(
+        speed
+            .detail
+            .contains("run sudo sysctl -w vm.max_map_count=")
+    );
+    assert_eq!(commands(&speed.detail).len(), 1, "{}", speed.detail);
+    let memory = commands(&of(&memory).detail);
+    assert_eq!(
+        memory,
+        [format!("echo 0 | sudo tee {}", runtime::MIN_TTL_FILE)]
+    );
+
+    // What fails comes first, and no line has a name of reims-ctl's own.
+    let gone = "FAIL vulkan: no GPU found: install your GPU's Vulkan driver";
+    let all = samples::checks(Os::Linux, &samples::doctor(&[gone]));
+    assert_eq!(
+        all[0].detail,
+        "No GPU was found. Install your GPU's Vulkan driver."
+    );
+    assert!(all[1..].iter().all(|c| c.ok));
+    let lines = [&kernel, &kvm, &closed].map(String::as_str);
+    let inner = [
+        "q35",
+        "vmapple",
+        "ambrosia",
+        "Vulkan driver:",
+        "x86-64",
+        "arm64",
+    ];
+    for c in fine.iter().chain(&samples::checks(Os::Linux, &lines)) {
+        let text = format!("{} {}", c.what, c.detail);
+        assert!(!inner.iter().any(|i| text.contains(i)), "{text}");
+        assert!(c.detail.ends_with('.'), "{text}");
+    }
 }
 
 fn told(desk: &mut Desk, event: Event) {
@@ -487,12 +631,12 @@ fn the_hypervisor_platform_is_turned_on_once() {
         "FAIL hypervisor platform: {}",
         crate::host::whpx_problem(Some(false)).unwrap()
     );
-    assert!(!checks_of(&[restart])[0].can_turn_on);
+    assert!(!checks::checks_of(linux(), &[restart])[0].can_turn_on);
     told(&mut desk, Event::Ask(Ask::TurnOn));
     assert!(!desk.board().turning_on, "nothing is off");
     told(
         &mut desk,
-        Event::Checks(checks_of(std::slice::from_ref(&off))),
+        Event::Checks(checks::checks_of(linux(), std::slice::from_ref(&off))),
     );
     assert!(desk.board().checks.unwrap()[0].can_turn_on);
     told(&mut desk, Event::Ask(Ask::TurnOn));
@@ -507,7 +651,7 @@ fn the_hypervisor_platform_is_turned_on_once() {
     let board = desk.board();
     assert!(board.status.unwrap().0.contains("restart Windows"));
     assert!(!board.checks.unwrap()[0].can_turn_on);
-    told(&mut desk, Event::Checks(checks_of(&[off])));
+    told(&mut desk, Event::Checks(checks::checks_of(linux(), &[off])));
     assert!(!desk.board().checks.unwrap()[0].can_turn_on);
 }
 
@@ -524,16 +668,16 @@ fn a_macs_missing_packages_are_installed_from_the_window() {
         format!("FAIL vulkan: a link leads nowhere: {how} {command} {why}")
     };
     let mends = |line: &str| -> Vec<Option<Mend>> {
-        let checks = checks_of(&["ok   qemu: 11.2".to_string(), line.to_string()]);
+        let checks = checks::checks_of(mac(), &["ok   qemu: 11.2".to_string(), line.to_string()]);
         checks.into_iter().map(|c| c.mend).collect()
     };
     let here = [vulkan("run")];
     let all = Mend::Install("brew install mesa vulkan-loader".into());
-    assert_eq!(mends(&here[0]), [None, Some(all)]);
+    assert_eq!(mends(&here[0]), [Some(all), None]);
     let none = vulkan("install Homebrew (https://brew.sh), then run");
-    assert_eq!(mends(&none), [None, Some(Mend::GetHomebrew)]);
+    assert_eq!(mends(&none), [Some(Mend::GetHomebrew), None]);
 
-    told(&mut desk, Event::Checks(checks_of(&here)));
+    told(&mut desk, Event::Checks(checks::checks_of(mac(), &here)));
     told(&mut desk, Event::Ask(Ask::Focus(false)));
     told(&mut desk, Event::Ask(Ask::Focus(true)));
     assert!(desk.checks.is_some(), "nothing was begun");
@@ -547,7 +691,7 @@ fn a_macs_missing_packages_are_installed_from_the_window() {
         told(&mut desk, Event::Ask(Ask::Focus(false)));
         told(&mut desk, Event::Ask(Ask::Focus(true)));
         assert!(desk.checks.is_none(), "it is checked again");
-        told(&mut desk, Event::Checks(checks_of(lines)));
+        told(&mut desk, Event::Checks(checks::checks_of(mac(), lines)));
     }
     told(&mut desk, Event::Ask(Ask::Focus(false)));
     told(&mut desk, Event::Ask(Ask::Focus(true)));

@@ -7,7 +7,7 @@ use iced::theme::Mode;
 use iced::widget::image;
 use iced_test::simulator::Simulator;
 use reims_ctl::desktop::{
-    Answer, Board, Check, Device, Dialog, Download, Look, Mend, Problem, Services, Shot, TextOf,
+    Answer, Board, Check, Device, Dialog, Download, Look, Os, Problem, Services, Shot, TextOf,
     Tone, samples,
 };
 
@@ -40,28 +40,7 @@ pub fn settings() -> Filling {
 }
 
 fn checks() -> Vec<Check> {
-    let check = |what: &str, detail: &str| Check {
-        ok: true,
-        what: what.into(),
-        detail: detail.into(),
-        can_turn_on: false,
-        mend: None,
-    };
-    vec![
-        check(
-            "host",
-            "Linux on x86-64, runs q35-x86_64 and vmapple-arm64 VMs",
-        ),
-        check("cpu", "AMD Ryzen 7 8745H, with AVX2"),
-        check(
-            "qemu",
-            "~/.local/share/reims-ctl/qemu/bin/qemu-system-x86_64 (11.2.0)",
-        ),
-        check("kernel", "7.2.4"),
-        check("kvm", "/dev/kvm opens"),
-        check("udmabuf", "/dev/udmabuf opens"),
-        check("gpu", "AMD Radeon 780M Graphics (RADV PHOENIX)"),
-    ]
+    samples::checks(Os::Linux, &samples::doctor(&[]))
 }
 
 /// The board of the VM as it runs its first install, or before.
@@ -134,53 +113,47 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     empty.checks = Some(checks());
     add("02-welcome", empty.clone(), &same);
     let mut wrong = empty.clone();
-    wrong.checks.get_or_insert_default().push(Check {
-        ok: false,
-        what: "kernel".into(),
-        detail: "Linux 7.1.3: a VM on reims-vgpu needs Linux 7.2 or later, as an older one hands \
-                 an AMD GPU the wrong pages of the guest's memory"
-            .into(),
-        can_turn_on: false,
-        mend: None,
-    });
-    wrong.checks.get_or_insert_default().push(Check {
-        ok: false,
-        what: "kvm".into(),
-        detail: "/dev/kvm: permission denied: add yourself to the kvm group (sudo usermod -aG kvm \
-                 $USER) and log in again"
-            .into(),
-        can_turn_on: false,
-        mend: None,
-    });
+    wrong.checks = Some(samples::checks(
+        Os::Linux,
+        &samples::doctor(&[
+            "FAIL kernel: this host runs Linux 6.12, and a VM on reims-vgpu's GPU needs Linux 7.2 \
+             or later: before 7.2 a udmabuf over large pages is malformed, and an AMD GPU is bound \
+             to the wrong pages of the guest's memory. Install a newer kernel, then start the VM \
+             again. Debian 13 has one in its backports: add trixie-backports to apt's sources \
+             (https://backports.debian.org/Instructions/), then sudo apt install -t \
+             trixie-backports linux-image-amd64, and restart",
+            "FAIL /dev/kvm: Permission denied (os error 13): add yourself to the kvm group (sudo \
+             usermod -aG kvm $USER) and log in again",
+            "FAIL /dev/udmabuf: You can't open /dev/udmabuf (Permission denied (os error 13)): the \
+             guest's memory reaches the GPU through it, and without it the guest can crash at \
+             higher resolutions, at 4K even at its desktop. Add yourself to the kvm group that \
+             owns it (sudo usermod -aG kvm $USER) and log in again",
+        ]),
+    ));
     add("03-welcome-problem", wrong.clone(), &same);
     let mut windows = empty.clone();
-    windows.checks = Some(vec![Check {
-        ok: false,
-        what: "hypervisor platform".into(),
-        detail: "the Windows Hypervisor Platform, which x86-64 VMs run on, is off: turn it on in \
-                 Windows Features (optionalfeatures), then restart Windows. If you have just \
-                 turned it on, it works after the restart"
-            .into(),
-        can_turn_on: true,
-        mend: None,
-    }]);
+    windows.checks = Some(samples::checks(
+        Os::Windows,
+        &[
+            "ok   host: Windows on x86-64, runs q35-x86_64 and vmapple-arm64 VMs",
+            "FAIL hypervisor platform: the Windows Hypervisor Platform, which x86-64 VMs run on, \
+             is off: turn it on in Windows Features (optionalfeatures), then restart Windows. If \
+             you have just turned it on, it works after the restart",
+        ],
+    ));
     add("04-welcome-windows", windows, &same);
-    let mac = |how: &str, mend: Mend| Check {
-        ok: false,
-        what: "vulkan".into(),
-        detail: format!(
-            "the driver's file is missing: {how} brew install mesa vulkan-loader (VMs run on \
-             mesa's KosmicKrisp Vulkan driver, which needs macOS 26 or later)"
-        ),
-        can_turn_on: false,
-        mend: Some(mend),
-    };
-    let brew = "brew install mesa vulkan-loader";
+    let mac = |line: &str| Some(samples::checks(Os::Mac, &[line]));
     let mut lacks = empty.clone();
-    lacks.checks = Some(vec![mac("run", Mend::Install(brew.into()))]);
+    lacks.checks = mac(
+        "FAIL vulkan: no libvulkan_kosmickrisp.dylib beside QEMU: run brew install mesa \
+         vulkan-loader (VMs run on mesa's KosmicKrisp Vulkan driver, which needs macOS 26 or later)",
+    );
     add("05-welcome-mac-packages", lacks.clone(), &same);
-    let how = "install Homebrew (https://brew.sh), then run";
-    lacks.checks = Some(vec![mac(how, Mend::GetHomebrew)]);
+    lacks.checks = mac(
+        "FAIL vulkan: no libvulkan_kosmickrisp.dylib beside QEMU: install Homebrew \
+         (https://brew.sh), then run brew install mesa vulkan-loader (VMs run on mesa's \
+         KosmicKrisp Vulkan driver, which needs macOS 26 or later)",
+    );
     add("06-welcome-mac-homebrew", lacks, &same);
 
     add("10-create-macos", samples::create(X86_64), &same);

@@ -504,20 +504,25 @@ pub fn has_screen(_env: &BTreeMap<String, String>) -> bool {
     crate::os::desktop_shown()
 }
 
-impl fmt::Display for Host {
+impl fmt::Display for Os {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let os = match self.os {
+        f.write_str(match self {
             Os::Mac => "macOS",
             Os::Linux => "Linux",
             Os::Windows => "Windows",
             Os::Other => std::env::consts::OS,
-        };
+        })
+    }
+}
+
+impl fmt::Display for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let arch = match self.arch {
             Arch::Aarch64 => "arm64",
             Arch::X86_64 => "x86-64",
             Arch::Other => std::env::consts::ARCH,
         };
-        write!(f, "{os} on {arch}")
+        write!(f, "{} on {arch}", self.os)
     }
 }
 

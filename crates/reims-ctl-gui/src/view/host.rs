@@ -1,8 +1,6 @@
-//! This computer: the welcome while there is no VM, and what reims-ctl doctor finds.
+//! This computer: the welcome while there is no VM, and what is found of it.
 
-use super::{
-    E, body, button, card, commands, heading, named, problem, problem_with, quiet, small, title,
-};
+use super::{E, body, button, card, commands, heading, problem, problem_with, quiet, small, title};
 use crate::app::Message;
 use crate::icon;
 use crate::theme::STRONG;
@@ -28,12 +26,7 @@ pub fn welcome(board: &Board) -> E<'_> {
     // What stands in a VM's way comes before the button that makes one.
     if !bad.is_empty() {
         let list = bad.iter().map(|c| {
-            let what = named(&c.what);
-            let said = match c.detail.starts_with(&what) {
-                true => c.detail.clone(),
-                false => format!("{what}: {}", c.detail),
-            };
-            column![problem(&said)]
+            column![problem(&c.detail)]
                 .spacing(10)
                 .push(turn_on(board, c))
                 .push(mend(c))
@@ -180,10 +173,10 @@ fn check<'a>(board: &'a Board, c: &'a Check) -> E<'a> {
     let detail = small(c.detail.as_str())
         .width(Fill)
         .wrapping(text::Wrapping::WordOrGlyph);
-    let commands = (!c.ok).then(|| commands(&c.detail)).flatten();
+    let commands = commands(&c.detail);
     row![
         icon::small(i, 18.0, color),
-        text(named(&c.what)).font(STRONG).size(13).width(170),
+        text(c.what.as_str()).font(STRONG).size(13).width(170),
         column![detail]
             .spacing(10)
             .push(commands)

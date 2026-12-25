@@ -26,6 +26,7 @@ pub const VERSION: &str = crate::release::VERSION;
 pub use super::VmCommand;
 pub use crate::commands::{of as commands, sentence};
 pub use crate::form::{Field, Form, Taken, Value};
+pub use crate::host::Os;
 
 /// What the person did in the window.
 #[derive(Clone, Debug)]
@@ -142,7 +143,7 @@ pub enum Tone {
 /// All there is to show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Board {
-    /// This computer, as "Linux on x86-64".
+    /// This computer's system, as "Linux".
     pub host: String,
     pub version: String,
     /// QEMU's version, or None where it is not installed.
@@ -191,11 +192,13 @@ pub struct Kind {
     pub why_not: Option<String>,
 }
 
-/// A line of reims-ctl doctor's.
+/// What was found of one part of this computer, of what reims-ctl doctor looks at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
     pub ok: bool,
+    /// The part, as a person names it.
     pub what: String,
+    /// What is so of it, and what to do where it doesn't work, in whole sentences.
     pub detail: String,
     /// It is the Windows Hypervisor Platform, which is off: [`Ask::TurnOn`] turns it on.
     pub can_turn_on: bool,
@@ -1207,7 +1210,7 @@ impl Desk {
                 _ => Vec::new(),
             };
             let lines = cli::doctor_checks(host, &gpus);
-            let _ = tx.send(Event::Checks(checks_of(&lines)));
+            let _ = tx.send(Event::Checks(checks::checks_of(host, &lines)));
         });
     }
 
@@ -1380,7 +1383,7 @@ impl Desk {
         let progress =
             |s: &str| (app.activity.iter()).any(|(vm, step)| s == format!("{vm}: {step}"));
         Board {
-            host: app.host.to_string(),
+            host: app.host.os.to_string(),
             version: VERSION.to_string(),
             qemu: app.qemu.clone(),
             kinds: (Profile::supported_on(app.host).iter())
@@ -1708,47 +1711,6 @@ fn out_of_date(said: &str) -> String {
     plain(what).replace("from an earlier version of reims-vgpu", "out of date")
 }
 
-/// The Windows Hypervisor Platform's line in reims-ctl doctor.
-const PLATFORM: &str = "hypervisor platform";
-
-/// reims-ctl doctor's `lines`: "ok   qemu: …" and "FAIL qemu: …"; a line that is neither belongs
-/// to the one before it.
-fn checks_of(lines: &[String]) -> Vec<Check> {
-    let off = crate::host::whpx_problem(None);
-    let mut checks: Vec<Check> = Vec::new();
-    for line in lines {
-        let (ok, rest) = match (line.strip_prefix("ok  "), line.strip_prefix("FAIL")) {
-            (Some(rest), _) => (true, rest),
-            (_, Some(rest)) => (false, rest),
-            _ => {
-                if let Some(last) = checks.last_mut() {
-                    last.detail.push('\n');
-                    last.detail.push_str(line.trim());
-                }
-                continue;
-            }
-        };
-        let (what, detail) = rest.trim_start().split_once(": ").unwrap_or((rest, ""));
-        checks.push(Check {
-            ok,
-            what: what.trim().to_string(),
-            detail: detail.to_string(),
-            can_turn_on: !ok && what.trim() == PLATFORM && off == Some(detail),
-            mend: None,
-        });
-    }
-    let lacks = |c: &&mut Check| !c.ok && c.detail.contains("brew install ");
-    if let Some(c) = checks.iter_mut().find(lacks) {
-        c.mend = match c.detail.contains(crate::install::HOMEBREW_PAGE) {
-            true => Some(Mend::GetHomebrew),
-            false => (commands(&c.detail).into_iter())
-                .find(|c| c.starts_with("brew install "))
-                .map(Mend::Install),
-        };
-    }
-    checks
-}
-
 /// What the terminal interface's texts say of its keys, and what a window says in its place.
 const KEYED: &[(&str, &str)] = &[
     (runtime::KEYS_SENT, "asked macOS to shut down"),
@@ -1939,6 +1901,7 @@ pub fn hide_consoles() {
     console::hidden();
 }
 
+mod checks;
 #[cfg(windows)]
 mod console;
 #[cfg(windows)]
