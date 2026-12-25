@@ -170,7 +170,8 @@ lost its connection. The VM has it again by itself, some seconds after your conn
 file that was under way breaks off, and you send it again. At times nothing tells of a join before
 it begins, as when you pick a network from a list that was just made, or when your computer goes to
 another access point of its network. AirDrop's link is then on the card for the join's first
-moments: 33 ms with a simulated card. We haven't tried that with a real one.
+moments, 20 to 50 ms with a simulated card. There, your computer joined as fast with a VM as
+without. We haven't tried a join beside AirDrop's link with a real card.
 
 With any other card, or on 6 GHz, or with a hotspot, do this to use AirDrop:
 
