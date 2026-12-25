@@ -218,7 +218,7 @@ again worked. We haven't tried it with a real iPhone, iPad or Mac, nor over a re
 
 If the other device is on a Wi-Fi network, the sound drops out about twice a second, unless that
 network is on channel 149; the picture goes on. Disconnect the other device from Wi-Fi while it shows
-its screen, and the sound is whole.
+its screen, and only the short drop-outs are left: about 1 second of 24 when we measured it.
 
 If another program keeps the VM's GPU busy, the picture can stand still. End the mirroring and
 connect again. On an AMD or NVIDIA GPU it takes work of about 0.7 seconds at a time, and on an
