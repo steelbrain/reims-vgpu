@@ -270,10 +270,11 @@ fn the_vm(vm: &Vm, os: Os, running: Option<i32>) -> String {
             );
         }
         says.extend(crate::wireless::left_out(vm, host));
-        says.extend(crate::wireless::airdrop_says(vm, host).map(|says| {
+        if let Some((airdrop, airplay)) = crate::wireless::airdrop_says(vm, host) {
             // The card's sentence comes first in what is said of a VM that has AirDrop.
-            format!("AirDrop, by the card's driver alone: {says}")
-        }));
+            says.push(format!("AirDrop, by the card's driver alone: {airdrop}"));
+            says.extend(airplay.map(|says| format!("AirPlay, by the same: {says}")));
+        }
     }
     says.join("\n")
 }

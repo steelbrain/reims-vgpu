@@ -39,6 +39,12 @@ const WORKS_IN: &str = "With AirDrop set to Everyone, macOS 26.7.2, 26.6.2, 15.8
                         11.7.11 send and receive files, and 14.8.10, 14.8.9, 13.7.8 and 12.7.6 \
                         receive them.";
 
+/// The same of AirPlay, another Mac's screen in the VM, which goes over the same link. A guest asks
+/// as its driver starts, and never again.
+const AIRPLAY_WORKS_IN: &str = "It needs macOS 26 in the VM, with AirPlay Receiver set to \
+                                Everyone. A VM looks once, as it starts: after a change, shut it \
+                                down and start it again.";
+
 /// What is said of an arm64 VM, whatever it is given.
 const ARM64: &str = "arm64 VMs don't have it yet";
 
@@ -49,6 +55,8 @@ pub struct Card {
     pub says: String,
     /// Whether a VM is to be given AirDrop on it.
     pub can: bool,
+    /// What it says of AirPlay for a VM that starts now.
+    pub airplay: Option<String>,
 }
 
 /// Why a VM has no AirDrop.
@@ -137,6 +145,16 @@ impl AirDrop {
             Err(No::Card) => self.card.says.clone(),
             Err(no) => no.to_string(),
         }
+    }
+
+    /// Whether the VM can be had for AirPlay, and why not, as `reims-ctl show` says it. None for a VM
+    /// without AirDrop, whose own line says why.
+    pub fn airplay_says(&self) -> Option<String> {
+        if self.arm64 || self.given.is_err() {
+            return None;
+        }
+        let says = self.card.airplay.as_ref()?;
+        Some(format!("{says} {AIRPLAY_WORKS_IN}"))
     }
 }
 
@@ -232,7 +250,8 @@ pub fn by_the_driver<T>(find_out: impl FnOnce() -> T) -> T {
     find_out()
 }
 
-/// What `check` says: a sentence on its standard output, and whether it ended well.
+/// What `check` says: a line on its standard output, and whether it ended well. A second line is of
+/// AirPlay.
 fn asked(check: &mut Command) -> Card {
     /// How long it may take: some milliseconds, but up to about 12 s where the service tries a card
     /// that stops under it.
@@ -242,14 +261,17 @@ fn asked(check: &mut Command) -> Card {
         Err(_) => (false, Vec::new()),
     };
     let said = String::from_utf8_lossy(&said);
-    match said.lines().next().map(str::trim) {
+    let mut lines = said.lines().map(str::trim);
+    match lines.next() {
         Some(says) if !says.is_empty() => Card {
             says: says.into(),
             can,
+            airplay: lines.next().filter(|says| !says.is_empty()).map(Into::into),
         },
         _ => Card {
             says: "This computer doesn't say whether its Wi-Fi card can do it.".into(),
             can: false,
+            airplay: None,
         },
     }
 }

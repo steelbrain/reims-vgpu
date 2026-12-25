@@ -889,8 +889,8 @@ impl Service {
         }
     }
 
-    /// Whether the card can carry the link, and a sentence for the host's user. None while it is
-    /// being tried. Where `why` is given it couldn't be tried.
+    /// Whether the card can carry the link, and [`check::Says::lines`] for the host's user. None while
+    /// it is being tried. Where `why` is given it couldn't be tried.
     fn can(&mut self, why: Option<Why>) -> Option<(String, bool)> {
         let place = if let Some(why) = why {
             Err(why)
@@ -901,15 +901,24 @@ impl Service {
         } else {
             self.place(Channels::ALL, true).map(drop)
         };
-        let asked = || check::driver_s(self.given.card).map_err(passing("the kernel"));
+        let only = self.given.card;
+        let asked = |service: &mut Service| {
+            let said = check::driver_s(only, |card, there| {
+                if let Some(used) = &service.radio {
+                    used.radio.leave_its_own_out(there);
+                }
+                service.leave_out(card, there);
+            });
+            said.map_err(passing("the kernel"))
+        };
         let why = match place {
-            Ok(()) | Err(Why::No(_)) => match asked() {
-                Ok((mut says, can)) => {
-                    let of = |s: &&Spot| self.given.card.is_none_or(|n| n == s.card);
+            Ok(()) | Err(Why::No(_)) => match asked(self) {
+                Ok(mut said) => {
+                    let of = |s: &&Spot| only.is_none_or(|n| n == s.card);
                     for spot in self.silent.iter().filter(of) {
-                        says = format!("{says} {}", LeftOut::Silent.says(spot.channel));
+                        said.says = format!("{} {}", said.says, LeftOut::Silent.says(spot.channel));
                     }
-                    return Some((says, can));
+                    return Some((said.lines(), said.can));
                 }
                 Err(why) => why,
             },

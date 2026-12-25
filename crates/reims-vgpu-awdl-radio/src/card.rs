@@ -496,14 +496,62 @@ pub fn planned(card: &Card, interfaces: &[Interface], plan: &[u8], mhz: u32) -> 
     all
 }
 
+/// Why macOS isn't offered a session for AirPlay on a card that can carry the link ([`sessions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoSessions {
+    /// The card may start nothing on channel 149.
+    No149,
+    /// The host is on another channel.
+    Channel,
+    /// The host is on several channels at once: a hotspot beside its connection, or a connection
+    /// over several.
+    Several,
+}
+
+impl std::fmt::Display for NoSessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NoSessions::No149 => {
+                "the card can't start a link on channel 149 here, by the rules for this place as its \
+                 driver has them"
+            }
+            NoSessions::Channel => {
+                "the computer's Wi-Fi is on a channel other than 149, and the card has to stay on 149 \
+                 for it. Disconnect the computer from Wi-Fi before you start the VM"
+            }
+            NoSessions::Several => {
+                "the computer's Wi-Fi is on several channels at once, as with a hotspot beside its \
+                 connection, and the card has to stay on channel 149 for it"
+            }
+        })
+    }
+}
+
+/// Whether the link on `card` can carry a session as macOS has for AirPlay: a stream that stops at no
+/// time for long. The card has to stay on channel 149 for that, whatever network macOS is on itself:
+/// where the link may be there, and no other interface of the card's is on another channel, as the
+/// host's connection or its hotspot there takes part of the card's time.
+///
+/// # Errors
+/// Why not.
+pub fn sessions(card: &Card, interfaces: &[Interface]) -> Result<(), NoSessions> {
+    let there = (interfaces.iter()).filter(|i| i.card == card.number && i.kind != LISTENER);
+    let mut on: Vec<u32> = there.flat_map(|i| i.on.iter().copied()).collect();
+    on.sort_unstable();
+    on.dedup();
+    match on[..] {
+        [] | [5745] if carries(card, interfaces, 5745) => Ok(()),
+        [] | [5745] => Err(NoSessions::No149),
+        [_] => Err(NoSessions::Channel),
+        _ => Err(NoSessions::Several),
+    }
+}
+
 /// What a guest that starts now is to plan for on `card`: the connection's channel, where the link
 /// would share it, and else every meeting channel it may be on in turn ([`others`]). On any other
 /// the guest goes by what it is told then, which its macOS takes as well.
 ///
-/// It is told [`Channels::SOLO`] where the card can stay on channel 149, which macOS takes for a
-/// session on one channel, whatever network it is on itself: where the link may be there, and no
-/// other interface of the card's is on another channel, as the host's connection or its hotspot
-/// there takes part of the card's time.
+/// It is told [`Channels::SOLO`] where the link has a place and can carry a session ([`sessions`]).
 pub fn plan(card: &Card, interfaces: &[Interface]) -> Plan {
     let all = match place(card, interfaces, Channels::ALL) {
         Ok((channel, mhz)) if connected(card, interfaces, mhz) => vec![channel],
@@ -516,10 +564,7 @@ pub fn plan(card: &Card, interfaces: &[Interface]) -> Plan {
     let channels = (all.iter()).fold(Channels::default(), |c, n| {
         Channels(c.0 | Channels::of(*n).0)
     });
-    let mut there = interfaces
-        .iter()
-        .filter(|i| i.card == card.number && i.kind != LISTENER);
-    let solo = all.contains(&149) && there.all(|i| i.on.iter().all(|mhz| *mhz == 5745));
+    let solo = !all.is_empty() && sessions(card, interfaces).is_ok();
     let [slow, fast] = card.hears;
     let hears = match (all.contains(&6), channels == Channels::default()) {
         (_, true) => slow,
@@ -562,6 +607,11 @@ mod tests {
         let limits = (limits.iter().zip(1..)).fold(Attributes::default(), |a, (l, n)| a.nest(n, l));
         let a = Attributes::default().nest(1, &limits);
         a.number(2, most).number(4, channels)
+    }
+
+    /// The channels a guest is told of, without the word on sessions.
+    fn meets_on(card: &Card, there: &[Interface]) -> Channels {
+        Channels(plan(card, there).channels.0 & !Channels::SOLO.0)
     }
 
     fn frequency(mhz: u32, flags: &[u16]) -> Attributes {
@@ -661,13 +711,13 @@ mod tests {
         let told = |channels, mhz| place(&card, &on(mhz), channels).map(|(c, _)| c);
         // The driver may only listen on 149, so no guest is told of that.
         for (mhz, plans, starts) in [(2437, 0, 6), (5180, 1, 6), (5220, 1, 44), (5745, 1, 6)] {
-            assert_eq!(plan(&card, &on(mhz)).channels, Channels(plans), "{mhz}");
+            assert_eq!(meets_on(&card, &on(mhz)), Channels(plans), "{mhz}");
             assert_eq!(told(Channels(plans), mhz), Ok(starts), "{mhz}");
             assert_eq!(told(Channels::ALL, mhz), Ok(starts), "{mhz}");
             // A guest that plans for channel 6 alone.
             assert_eq!(told(Channels::default(), mhz), Ok(6), "{mhz}");
         }
-        assert_eq!(plan(&card, &[]).channels, Channels::C44);
+        assert_eq!(meets_on(&card, &[]), Channels::C44);
         assert!(keeps(&card, &on(5180), 2437));
     }
 
@@ -706,7 +756,11 @@ mod tests {
         let free = with(&[]);
         assert!(plan(&free, &[]).channels.solo() && solo(&free, &[]) && solo(&free, &[5745]));
         // The host's connection takes the card away from there.
-        assert!([2437, 5180, 5785].iter().all(|mhz| !solo(&free, &[*mhz])));
+        for mhz in [2437, 5180, 5785] {
+            assert!(!solo(&free, &[mhz]), "{mhz}");
+            let there = [interface(STATION, &[mhz])];
+            assert_eq!(sessions(&free, &there), Err(NoSessions::Channel));
+        }
         // And so does its hotspot, but not another card's.
         let mut hotspot = interface(3, &[2437]);
         assert!(
@@ -714,10 +768,14 @@ mod tests {
                 .channels
                 .solo()
         );
+        let beside = [interface(STATION, &[5745]), hotspot.clone()];
+        assert_eq!(sessions(&free, &beside), Err(NoSessions::Several));
         hotspot.card = 4;
         assert!(plan(&free, &[hotspot]).channels.solo());
         // The card may only listen on 149.
-        assert!(!solo(&with(&[3]), &[]));
+        let some = with(&[3]);
+        assert!(!solo(&some, &[]));
+        assert_eq!(sessions(&some, &[]), Err(NoSessions::No149));
     }
 
     #[test]
@@ -846,10 +904,10 @@ mod tests {
         };
         let told = |card: &Card, there: &Interface| {
             let there = std::slice::from_ref(there);
-            let (channel, plan) = (place(card, there, Channels::ALL), plan(card, there));
+            let channel = place(card, there, Channels::ALL);
             (
                 channel.map(|(c, _)| c),
-                plan.channels,
+                meets_on(card, there),
                 too_wide(card, there),
             )
         };

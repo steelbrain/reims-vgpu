@@ -10,6 +10,7 @@ fn card(can: bool) -> Card {
     Card {
         says: "This computer's card says so.".into(),
         can,
+        airplay: None,
     }
 }
 
@@ -128,6 +129,33 @@ fn the_services_state_is_told_where_the_card_can() {
     );
 }
 
+/// Of AirPlay a VM is told where it has AirDrop, and with what the service's program says of it.
+#[test]
+fn airplay_is_spoken_of_where_the_vm_has_airdrop() {
+    let of = |profile, can, sharing, airplay: Option<&str>| {
+        let airplay = airplay.map(Into::into);
+        let card = Card {
+            airplay,
+            ..card(can)
+        };
+        AirDrop::with(profile, BOTH, card, &|| sharing).airplay_says()
+    };
+    let (x86, says) = (Profile::Q35X86_64, Some("It can't: a reason."));
+    assert_eq!(
+        of(x86, true, State::Ready, says).unwrap(),
+        "It can't: a reason. It needs macOS 26 in the VM, with AirPlay Receiver set to Everyone. A \
+         VM looks once, as it starts: after a change, shut it down and start it again."
+    );
+    for none in [
+        of(x86, true, State::Ready, None),
+        of(x86, true, State::NotInstalled, says),
+        of(x86, false, State::Ready, says),
+        of(Profile::VmappleArm64, true, State::Ready, says),
+    ] {
+        assert_eq!(none, None);
+    }
+}
+
 /// The card's answer is the first line the service's program says, and whether it ended well. One
 /// that says nothing, is not there or does not end can't have AirDrop.
 #[cfg(unix)]
@@ -135,8 +163,18 @@ fn the_services_state_is_told_where_the_card_can() {
 fn the_program_says_what_the_card_can() {
     let sh = |script: &str| asked(Command::new("/bin/sh").args(["-c", script]));
     let says = "echo \"This computer's card says so.\"";
-    assert_eq!(sh(&format!("{says}; echo more")), card(true));
+    assert_eq!(sh(says), card(true));
     assert_eq!(sh(&format!("{says}; exit 1")), card(false));
+    // A second line is on AirPlay.
+    let airplay = Some("And so of AirPlay.".into());
+    let more = format!("{says}; echo And so of AirPlay.; echo more");
+    assert_eq!(
+        sh(&more),
+        Card {
+            airplay,
+            ..card(true)
+        }
+    );
     for silent in ["exit 0", "echo; exit 0", "echo no >&2; exit 1"] {
         let card = sh(silent);
         assert!(!card.can, "{silent}");

@@ -9,11 +9,12 @@
 //!
 //! What it finds out about a card it keeps in the folder STATE_DIRECTORY names, systemd's for it.
 //!
-//! `reims-vgpu-awdl-radio --check [--card N] [--guests PATH]` says in one line whether this
-//! computer's card can do it, and fails where it can't. It asks the service at PATH, or at the
-//! installed one's socket, which tries a card that was never tried: that takes some seconds. Where
-//! there is none for this user, or a card is named, it goes by what the driver says, and changes
-//! nothing.
+//! `reims-vgpu-awdl-radio --check [--card N] [--guests PATH]` says in a line whether this
+//! computer's card can do it, and fails where it can't. Where the link has a place now, a second line
+//! says whether a VM that starts now is offered to others for AirPlay, and why not. It asks the
+//! service at PATH, or at the installed one's socket, which tries a card that was never tried: that
+//! takes some seconds. Where there is none for this user, or a card is named, it goes by what the
+//! driver says, and changes nothing.
 
 use std::process::ExitCode;
 
@@ -108,7 +109,12 @@ mod linux {
         } else {
             None
         };
-        let (says, can) = asked.map_or_else(|| check::driver_s(args.card), Ok)?;
+        let (says, can) = if let Some(asked) = asked {
+            asked
+        } else {
+            let said = check::driver_s(args.card, |_, _| {})?;
+            (said.lines(), said.can)
+        };
         println!("{says}");
         Ok(if can {
             ExitCode::SUCCESS

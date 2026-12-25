@@ -668,11 +668,11 @@ fn airdrop_lacks(vm: &Vm, halves: Halves, host: Host) -> Option<airdrop::No> {
     airdrop::lacks_the_service(profile, host, &qemu, halves)
 }
 
-/// Whether `vm`, with wireless on, has AirDrop on `host`, and why not; None where nothing is to be
-/// said of it.
-pub fn airdrop_says(vm: &Vm, host: Host) -> Option<String> {
+/// Whether `vm`, with wireless on, has AirDrop on `host`, and why not, and the same of AirPlay where
+/// there is something to say; None where nothing is to be said of either.
+pub fn airdrop_says(vm: &Vm, host: Host) -> Option<(String, Option<String>)> {
     let halves = as_it_runs(of(vm, host)?.ok()?, || runs_with_the_card(vm));
-    airdrop_with(vm.config.profile, halves, host).map(|a| a.says())
+    airdrop_with(vm.config.profile, halves, host).map(|a| (a.says(), a.airplay_says()))
 }
 
 /// The drivers of its Wi-Fi card `vm`'s OpenCore image is to have for a start on `host`.

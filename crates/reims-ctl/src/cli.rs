@@ -3137,8 +3137,11 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
             "wireless",
             crate::wireless::gives(c.profile, host.os).into(),
         );
-        if let Some(says) = crate::wireless::airdrop_says(vm, host) {
-            add("AirDrop", says);
+        if let Some((airdrop, airplay)) = crate::wireless::airdrop_says(vm, host) {
+            add("AirDrop", airdrop);
+            if let Some(says) = airplay {
+                add("AirPlay", says);
+            }
         }
     }
     let named = |name: &str, id: String| match name {
