@@ -859,7 +859,7 @@ impl DeviceLoss {
             return;
         }
         // The loss's time, as the host has it (`super::fault`'s docs).
-        let when = super::fault::wall_now();
+        let (when, now) = (super::fault::wall_now(), rt::host_time());
         let open = self.open.load(Ordering::SeqCst).max(0);
         let LossCause { loss, timing } = cause();
         let at = match &loss {
@@ -872,9 +872,10 @@ impl DeviceLoss {
              makes the device again ({DEVICE_LOST})\n",
             self.gpu
         ));
-        // When the loss came against the GPU's last completion rt saw.
+        // How long ago the last completion rt saw came: these lines may be written well after rt
+        // met the loss, whose time against that completion is rt's to tell.
         let idle = (timing.as_ref()).map_or(0, |timing| {
-            (timing.last_completion).map_or(0, |last| timing.at.saturating_sub(last))
+            (timing.last_completion).map_or(0, |last| now.saturating_sub(last))
         });
         let timing = match timing {
             Some(timing) => timing.to_string(),
@@ -2421,6 +2422,58 @@ mod tests {
         assert!(
             next.ends_with(&format!(" at its loss: {timing}\n")),
             "{next:?}"
+        );
+    }
+
+    /// On the GPU the test holds, the decoders are asked for the pipeline states created near the
+    /// last completion rt saw by its time on the wall clock, however long after the loss the lines
+    /// are written: here 0.3 s after both
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the report's delay
+    fn a_late_report_asks_by_the_last_completion_s_time_on_vulkan() {
+        use crate::rt_platform::fault::{LiveObjects, Walked};
+        /// When each ask said the last completion came.
+        struct Asked(Mutex<Vec<u64>>);
+        impl LiveObjects for Asked {
+            fn walk(&self) -> Walked {
+                Walked::default()
+            }
+            fn live(&self) -> bool {
+                true
+            }
+            fn pipelines(&self, _: &[u64], stopped: u64) -> Vec<String> {
+                self.0.lock().push(stopped);
+                Vec::new()
+            }
+        }
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let asked = Arc::new(Asked(Mutex::new(Vec::new())));
+        device.watch_faults(asked.clone());
+        let queue = device.new_command_queue().expect("a command queue");
+        let ran = || {
+            let made = queue.command_buffer().expect("a command buffer");
+            assert_eq!(made.commit(), Ok(()));
+            made.wait_until_completed();
+        };
+        let before = super::super::fault::wall_now();
+        ran();
+        let after = super::super::fault::wall_now();
+        device.rt().report_loss(rt::DeviceLoss {
+            call: "vkQueuePresentKHR",
+            result: ash::vk::Result::ERROR_DEVICE_LOST,
+            fault: None,
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        ran();
+        let asked = asked.0.lock().clone();
+        // The two clocks are read one after the other.
+        let slack = 1_000_000;
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            (before.saturating_sub(slack)..=after + slack).contains(&asked[0]),
+            "{} is not within {before} to {after}",
+            asked[0]
         );
     }
 
