@@ -448,7 +448,8 @@ fn number_of(mhz: u32) -> Option<u8> {
 pub fn own(card: &Card, interfaces: &[Interface]) -> Option<(u8, u32)> {
     let of = |i: &&Interface| i.card == card.number && i.kind == STATION;
     let mut on = interfaces.iter().filter(of).flat_map(|i| &i.on);
-    on.find_map(|mhz| Some((number_of(*mhz)?, *mhz)).filter(|_| carries(card, interfaces, *mhz)))
+    on.find(|mhz| carries(card, interfaces, **mhz) && number_of(**mhz).is_some())
+        .and_then(|mhz| Some((number_of(*mhz)?, *mhz)))
 }
 
 /// The channels the link may be on in turn where it starts on the one at `mhz`, each by its number
