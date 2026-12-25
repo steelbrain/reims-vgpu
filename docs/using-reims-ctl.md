@@ -26,6 +26,11 @@ disk; with the offline installer, run `sh /Volumes/Installer/install-macos.sh` i
 instead. A new VM's disk comes formatted for macOS, so there is no need to erase it in Disk Utility.
 Should an installer show no disk to install onto, erase the VM's disk there as APFS (the QEMU NVMe
 Ctrl Media; the others are the installer and OpenCore's).
+
+At the first login macOS says that it can't identify your QEMU device, as it does on a Mac with a
+keyboard not made by Apple. The keyboard works all the same. Click Continue and press the two keys
+it asks for, so that macOS knows which layout yours has: quit instead, and it asks at every login.
+
 Once macOS is installed,
 `reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
 the VM first, and `reims-ctl set mac --network` turns the network of one made without it on

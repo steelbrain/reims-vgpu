@@ -323,6 +323,10 @@ fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
             button(Button::Plain, Some(icon::CHECK), "macOS is installed").on_maybe(
                 (card.look != Look::Busy).then(|| Message::Ask(Ask::Eject(card.name.clone())))
             ),
+            small(
+                "If macOS says it cannot identify your keyboard, click Continue there and press the \
+                 keys it asks for. It asks once.",
+            ),
         ]
         .spacing(10)
         .into(),
