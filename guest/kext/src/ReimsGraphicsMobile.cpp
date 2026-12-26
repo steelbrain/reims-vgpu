@@ -225,7 +225,6 @@ bool ReimsGraphics::startMobile()
 	mobileChange.reset();
 	mobileHotPlugged = false;
 	mobileTimingId = 0;
-	mobileShortList = false;
 	// The ICC pairs, held from nothing at each start, with the release's numbering of the blocks
 	// by the kernel's major version; without them every block is refused.
 	if (!mobileICCLock)
@@ -282,7 +281,6 @@ void ReimsGraphics::stopMobile()
 	// No change of the display's is taken from here: one under way ends first, and one the
 	// device's work loop asked for meanwhile finds the framebuffer stopped (mobileDisplayChanged).
 	mobileChange.stopped();
-	__atomic_store_n(&mobileShortList, false, __ATOMIC_SEQ_CST);
 	if (mobileChangeCall)
 		thread_call_cancel_wait(mobileChangeCall);
 	removeProperty("CursorPlane");
@@ -987,7 +985,7 @@ void ReimsGraphics::republishMobileDisplay()
 	if (wasPlugged && !live)
 		rgfxLegacyHotPlugNotify(this, 0);
 	publishMobileDisplay(withheld);
-	__atomic_store_n(&mobileShortList, withheld != 0, __ATOMIC_SEQ_CST);
+	mobileChange.published(withheld != 0);
 	Mode shown = kept;
 	IOReturn set = kIOReturnSuccess;
 	if (!keeps)
@@ -1585,10 +1583,11 @@ RgfxIOMFBWord ReimsGraphics::set_digital_out_mode(uint32_t colorId, uint32_t tim
 	Mode mode{};
 	const IOReturn r = setMobileMode(colorId, timingId, &mode);
 	// WindowServer has left the mode a short list lacks: the whole list follows, once it sets no
-	// other for a while (kRgfxMobileWholeListMs).
-	if (__atomic_load_n(&mobileShortList, __ATOMIC_SEQ_CST) && mobileChangeCall) {
+	// other for a while (RgfxModesChange.hpp).
+	const uint32_t after = mobileChange.modeSet();
+	if (after && mobileChangeCall) {
 		uint64_t due = 0;
-		clock_interval_to_deadline(kRgfxMobileWholeListMs, kMillisecondScale, &due);
+		clock_interval_to_deadline(after, kMillisecondScale, &due);
 		thread_call_enter_delayed(mobileChangeCall, due);
 	}
 	if (logged(kSetDigitalOutMode))

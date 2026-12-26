@@ -13,9 +13,21 @@
 // each writes its word before it reads the other's (sequentially consistent): one of them takes a
 // change that comes as the start ends, and never both.
 //
+// A list published short (rgfxMobileWithheldTiming) is followed by the whole one, but not before
+// WindowServer has settled on a mode. It sets several for one change: QuartzCore the start timing's
+// as it reads the list, and SkyLight its own pick some milliseconds later, the mode the display
+// showed among them where the list has it again by then (measured on macOS 27.3: a display went back
+// to the withheld mode and stayed at it). So each set puts the whole list off anew.
+//
 // Our own code.
 #ifndef RGFX_MODES_CHANGE_HPP_
 #define RGFX_MODES_CHANGE_HPP_
+
+#include <stdint.h>
+
+// How long after WindowServer's last set of a mode the whole list follows a short one, in
+// milliseconds.
+constexpr uint32_t kRgfxWholeListMs = 1000;
 
 // Atomic.
 struct RgfxModesChange {
@@ -26,6 +38,8 @@ struct RgfxModesChange {
 	// The publish the caller makes next is of a change, and not of the whole list after one
 	// published short (rgfxMobileWithheldTiming).
 	bool fresh;
+	// The list last published was short, and the whole one is still to follow.
+	bool cut;
 
 	// The display's start, before it publishes the modes it has: nothing owed.
 	void reset()
@@ -33,6 +47,7 @@ struct RgfxModesChange {
 		__atomic_store_n(&owed, false, __ATOMIC_SEQ_CST);
 		__atomic_store_n(&up, false, __ATOMIC_SEQ_CST);
 		__atomic_store_n(&fresh, false, __ATOMIC_SEQ_CST);
+		__atomic_store_n(&cut, false, __ATOMIC_SEQ_CST);
 	}
 	// A list was taken, which changed the display's modes or scale where `changed`.
 	void listed(bool changed)
@@ -54,8 +69,20 @@ struct RgfxModesChange {
 	// The display is published again: whether for a change, once for each that `refreshed` or
 	// `started` answered, and one for those that came together.
 	bool publishing() { return __atomic_exchange_n(&fresh, false, __ATOMIC_SEQ_CST); }
+	// A list was published, short of a mode or whole.
+	void published(bool isShort) { __atomic_store_n(&cut, isShort, __ATOMIC_SEQ_CST); }
+	// WindowServer set a mode: how long from now the whole list is to be published, in
+	// milliseconds, in place of any time an earlier set gave it. 0: none is to follow.
+	uint32_t modeSet() const
+	{
+		return __atomic_load_n(&cut, __ATOMIC_SEQ_CST) ? kRgfxWholeListMs : 0;
+	}
 	// The display's stop begins: it is published again no more.
-	void stopped() { __atomic_store_n(&up, false, __ATOMIC_SEQ_CST); }
+	void stopped()
+	{
+		__atomic_store_n(&up, false, __ATOMIC_SEQ_CST);
+		__atomic_store_n(&cut, false, __ATOMIC_SEQ_CST);
+	}
 
   private:
 	bool take()

@@ -1013,10 +1013,8 @@ private:
 	// as the paravirtual display records it; and the timing the display shows (setMobileMode).
 	bool mobileHotPlugged;
 	uint32_t mobileTimingId;
-	// The scale the display was last published at, and whether its list lacks the timing it
-	// showed until WindowServer sets one (rgfxMobileWithheldTiming).
+	// The scale the display was last published at.
 	UInt32 mobileScale;
-	bool mobileShortList;
 	// The ICC pairs set_block holds (RgfxMobileICC.hpp), the framebuffer's own, under
 	// mobileICCLock: both allocated in startMobile and let go in free; null where they could not
 	// be, and then every block is refused.
