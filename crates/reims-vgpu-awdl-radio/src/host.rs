@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::shown;
 
@@ -177,6 +178,21 @@ pub fn release() -> String {
 /// What tells this start of the computer from another.
 pub fn start() -> String {
     word(Path::new("/proc/sys/kernel/random/boot_id")).unwrap_or_default()
+}
+
+/// How long the computer runs since that, in microseconds, the time asleep among it.
+pub fn runs() -> u64 {
+    let mut up = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the time is live. It is left at 0 where there is no such clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut up) };
+    let up = Duration::new(
+        up.tv_sec.try_into().unwrap_or(0),
+        up.tv_nsec.try_into().unwrap_or(0),
+    );
+    up.as_micros().try_into().unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

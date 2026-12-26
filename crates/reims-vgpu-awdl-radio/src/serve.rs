@@ -87,11 +87,10 @@ const QUICK: u64 = 500_000;
 /// free.
 const QUIET: u64 = 60_000_000;
 /// How many connections that the host lost right after the link came beside them keep the link off for
-/// now, and how long each counts, in microseconds. One alone says little: a computer that is carried
+/// now ([`Memory::broke`]). One alone says little: a computer that is carried
 /// out of its network's reach loses it too, and just before it looks for a better access point again
 /// and again, with the link back after each time.
 const EARLY_ENOUGH: usize = 2;
-const FORGOTTEN: u64 = 3_600_000_000;
 /// How long a card is left alone, in microseconds, after a try that came to nothing.
 const AGAIN: u64 = 30_000_000;
 /// How long a guest or a user that asked whether the card can waits at the most, in microseconds: a
@@ -617,9 +616,6 @@ struct Service {
     hosts: BTreeMap<u32, Joins>,
     /// The cards that just gave the link up, by the names of their seats.
     left: BTreeMap<String, (Seat, Left)>,
-    /// When the host lost a connection by nobody's choice right after the link came beside it, by the
-    /// names of the cards' seats.
-    early: BTreeMap<String, Vec<u64>>,
     /// When the computer was last seen to use each card, by its number.
     seen: BTreeMap<u32, u64>,
     /// The host's own interfaces, as the kernel last listed them.
@@ -727,7 +723,6 @@ pub fn run(given: Given) -> io::Result<()> {
         joins: Often::new(JOINS, JOINS_AT_ONCE),
         hosts: BTreeMap::new(),
         left: BTreeMap::new(),
-        early: BTreeMap::new(),
         seen: BTreeMap::new(),
         there: Vec::new(),
         signs: Vec::new(),
@@ -1091,15 +1086,13 @@ impl Service {
     /// seen. And a computer that lost its connection twice, each time as the link had just come beside
     /// it, may have lost it by that.
     fn beside(&self, seat: &Seat) -> Option<&'static str> {
-        let now = self.now();
-        let early = self.early.get(&seat.name).into_iter().flatten();
-        let early = early.filter(|at| now.saturating_sub(**at) < FORGOTTEN);
+        let early = self.memory.broke(&seat.name, host::runs() / 1_000_000);
         if !seat.dumps().is_empty() {
             Some(
                 "its driver reported a fault some minutes ago. Wait five minutes, and start the VM \
                  again",
             )
-        } else if early.count() >= EARLY_ENOUGH {
+        } else if early >= EARLY_ENOUGH {
             Some(
                 "the computer lost its connection twice in the last hour, right after AirDrop had \
                  begun to share the card. Connect the computer by cable and disconnect it from \
@@ -2411,15 +2404,15 @@ impl Service {
         if let Some(used) = its.filter(|used| used.radio.is_new(now)) {
             let shown = |seat: &&Seat| !shown::bands(&seat.driver).is_empty();
             if let Some(seat) = used.seat.as_ref().filter(shown) {
-                let all = self.early.entry(seat.name.clone()).or_default();
-                all.retain(|at| now.saturating_sub(*at) < FORGOTTEN);
-                all.push(now);
+                let (release, start) = (host::release(), host::start());
+                let up = host::runs() / 1_000_000;
+                let all = self.memory.breaks(&seat.name, &release, &start, up);
                 log::warn!(
                     "the host's own connection was lost soon after the Wi-Fi card took a VM's direct \
-                     link, {} times in an hour",
-                    all.len()
+                     link, {all} times in an hour"
                 );
                 self.let_go("the host's own connection is gone");
+                self.keep();
             } else {
                 log::warn!(
                     "the host's own connection was lost as the Wi-Fi card took a VM's direct link: \
@@ -2716,7 +2709,6 @@ mod tests {
             joins: Often::new(JOINS, JOINS_AT_ONCE),
             hosts: BTreeMap::new(),
             left: BTreeMap::new(),
-            early: BTreeMap::new(),
             seen: BTreeMap::new(),
             there: Vec::new(),
             signs: Vec::new(),
@@ -2983,9 +2975,11 @@ mod tests {
                 assert!(service.radio.is_none());
                 assert_eq!(service.known(&seat), known, "{driver}");
                 assert_eq!(service.beside(&seat).is_some(), off, "{driver}");
+                // Nor does the next service give it, as this one ends soon after its last guest.
+                let (mut next, _ends, _kernel) = beside_a_good_card();
+                next.memory = Memory::read(&service.memory.text(), &host::start());
+                assert_eq!(next.beside(&seat).is_some(), off, "{driver}");
             }
-            service.start = now().checked_sub(Duration::from_secs(3601)).unwrap();
-            assert!(service.beside(&seat).is_none(), "{driver}");
         }
     }
 

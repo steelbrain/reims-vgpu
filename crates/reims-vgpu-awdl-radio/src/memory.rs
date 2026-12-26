@@ -18,6 +18,8 @@
 const MOST: usize = 16;
 /// How many bad findings in a row are a verdict, where they cost nothing.
 const VERDICT: u8 = 2;
+/// How long a connection that was lost right after the link came beside it counts, in seconds.
+const FORGOTTEN: u64 = 3600;
 
 /// What a try of a card came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +78,43 @@ struct Line {
     release: String,
     /// The computer's start it was found in, or in which the try began.
     start: String,
+    /// When the computer lost its connection right after the link came beside it.
+    breaks: Breaks,
+}
+
+/// Some moments of one start of the computer.
+#[derive(Clone, Default)]
+struct Breaks {
+    start: String,
+    /// The seconds since then, the time asleep among them.
+    at: Vec<u64>,
+}
+
+impl Breaks {
+    /// The ones in a field of the file, `start` and each moment with a colon between. None from another
+    /// start than this one, by which nobody knows how long ago they were.
+    fn read(field: &str, start: &str) -> Option<Breaks> {
+        let (began, at) = field.split_once(':')?;
+        let at: Result<Vec<u64>, _> = at.split(':').map(str::parse).collect();
+        (began == start).then_some(Breaks {
+            start: began.into(),
+            at: at.ok()?,
+        })
+    }
+
+    /// The field with its tab, nothing where there are none.
+    fn text(&self) -> String {
+        if self.at.is_empty() {
+            return String::new();
+        }
+        let at: String = self.at.iter().map(|at| format!(":{at}")).collect();
+        format!("\t{}{at}", self.start)
+    }
+
+    /// Whether the moment `at` counts still, `now` in the same start.
+    fn counts(at: u64, now: u64) -> bool {
+        now.saturating_sub(at) < FORGOTTEN
+    }
 }
 
 /// What is known of the cards.
@@ -108,6 +147,9 @@ impl Memory {
                 due: TRYING[..2].contains(&trying),
                 release: release.into(),
                 start: began.into(),
+                breaks: next()
+                    .and_then(|field| Breaks::read(field, start))
+                    .unwrap_or_default(),
             };
             if line.trying && line.start != start {
                 (line.found, line.bad) = (Some(Found::Hung), line.bad.saturating_add(1));
@@ -131,7 +173,11 @@ impl Memory {
                 false => TRYING[2],
             };
             let (bad, release, start) = (l.bad, &l.release, &l.start);
-            format!("{}\t{word}\t{bad}\t{trying}\t{release}\t{start}\n", l.card)
+            let breaks = l.breaks.text();
+            format!(
+                "{}\t{word}\t{bad}\t{trying}\t{release}\t{start}{breaks}\n",
+                l.card
+            )
         };
         self.0.iter().map(line).collect()
     }
@@ -151,6 +197,7 @@ impl Memory {
                 due: false,
                 release,
                 start: String::new(),
+                breaks: Breaks::default(),
             })
     }
 
@@ -218,6 +265,31 @@ impl Memory {
             start: clean(start),
             ..line
         });
+    }
+
+    /// Notes that the computer lost its connection right after the link of `card` came beside it, `now`
+    /// seconds after its `start`. How often that was so in the last hour.
+    pub fn breaks(&mut self, card: &str, release: &str, start: &str, now: u64) -> usize {
+        let mut line = self.take(card, release);
+        let mut breaks = std::mem::take(&mut line.breaks);
+        breaks.at.retain(|at| Breaks::counts(*at, now));
+        if breaks.start != clean(start) {
+            breaks = Breaks {
+                start: clean(start),
+                at: Vec::new(),
+            };
+        }
+        breaks.at.push(now);
+        let all = breaks.at.len();
+        self.put(Line { breaks, ..line });
+        all
+    }
+
+    /// How often the computer lost its connection so in the last hour, `now` seconds after its start.
+    pub fn broke(&self, card: &str, now: u64) -> usize {
+        let line = self.0.iter().find(|l| l.card == card);
+        let at = line.into_iter().flat_map(|l| &l.breaks.at);
+        at.filter(|at| Breaks::counts(**at, now)).count()
     }
 
     /// Whether `card` was found good beside a connection alone.
@@ -421,6 +493,40 @@ mod tests {
         assert_eq!(after(&[silent("today"), anew("today")]), Some(Anew));
         assert_eq!(after(&[anew("today"), anew("today")]), Some(Anew));
         assert_eq!(after(&[anew("before"), anew("before")]), None);
+    }
+
+    /// The service ends half a minute after its last guest, and none of that is to be forgotten then.
+    #[test]
+    fn connections_that_were_lost_count_for_an_hour_whatever_the_service_did_meanwhile() {
+        let again = |m: &Memory, start: &str| Memory::read(&m.text(), start);
+        let mut m = Memory::default();
+        m.note("a card", Can, "7.3", "before");
+        assert_eq!(m.broke("a card", 100), 0);
+        assert_eq!(m.breaks("a card", "7.3", "today", 100), 1);
+        m = again(&m, "today");
+        assert_eq!(m.breaks("a card", "7.3", "today", 1000), 2);
+        // What is found meanwhile is another matter.
+        m.begins("a card", "7.3", "today");
+        m.note("a card", Can, "7.3", "today");
+        m = again(&m, "today");
+        assert_eq!(m.of("a card", "7.3", "today"), Some(Can));
+        assert_eq!((m.broke("a card", 1000), m.broke("other", 1000)), (2, 0));
+        assert_eq!((m.broke("a card", 3699), m.broke("a card", 3700)), (2, 1));
+        assert_eq!(m.breaks("a card", "7.3", "today", 4000), 2);
+        // Nobody knows how long ago one of another start was.
+        let next = again(&m, "tomorrow");
+        assert_eq!(next.broke("a card", 4000), 0);
+        assert_eq!(next.of("a card", "7.3", "tomorrow"), Some(Can));
+        assert_eq!(m.breaks("a card", "7.3", "tomorrow", 5), 1);
+        // A field that is none.
+        for bad in ["today", "today:", "today:x", "today:1:-2"] {
+            let m = Memory::read(
+                &format!("a card\talone\t0\t-\t7.3\ttoday\t{bad}\n"),
+                "today",
+            );
+            assert_eq!(m.broke("a card", 1), 0, "{bad}");
+            assert_eq!(m.of("a card", "7.3", "today"), Some(Can), "{bad}");
+        }
     }
 
     #[test]
