@@ -80,7 +80,7 @@ struct Requests {
 
 /// A transfer, or the few frames that may become one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Transfer {
+pub struct Transfer {
     first: u64,
     last: u64,
     /// The data frames since a moment, and whether they were ever a transfer's.
@@ -183,15 +183,8 @@ impl Transfers {
         }
     }
 
-    /// Says what the one was like that is over at `now`, or that `ends` with the link.
-    pub fn tell(&mut self, now: u64, ends: bool) {
-        if let Some(transfer) = self.over(now, ends) {
-            log::info!("a transfer over the direct link: {transfer}");
-        }
-    }
-
-    /// That one.
-    fn over(&mut self, now: u64, ends: bool) -> Option<Transfer> {
+    /// The one that is over at `now`, or that `ends` with the link.
+    pub fn over(&mut self, now: u64, ends: bool) -> Option<Transfer> {
         let quiet = |t: &mut Transfer| ends || now.saturating_sub(t.last) >= OVER;
         self.0.take_if(quiet).filter(|transfer| transfer.is)
     }

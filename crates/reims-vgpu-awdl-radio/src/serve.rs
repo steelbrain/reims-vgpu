@@ -255,6 +255,13 @@ impl InUse {
     }
 }
 
+/// Says what a transfer was like that is over at `now`, or that `ends` with the link.
+fn tell(transfers: &mut Transfers, now: u64, ends: bool) {
+    if let Some(transfer) = transfers.over(now, ends) {
+        log::info!("a transfer over the direct link: {transfer}");
+    }
+}
+
 /// What became of the frames for one node, for the log: how fast the link was, and why.
 #[derive(Clone, Copy, Debug, Default)]
 struct Sent {
@@ -2093,7 +2100,7 @@ impl Service {
                 return;
             }
             used.radio.count_the_lost(now);
-            used.transfers.tell(now, false);
+            tell(&mut used.transfers, now, false);
             self.look_beside();
             self.look_around(now);
             return;
@@ -2149,7 +2156,7 @@ impl Service {
         log::info!("the Wi-Fi card is the host's alone again: {why}");
         // Each VM's own, so its log says the whole of what it lost.
         log::info!("left out: {}", std::mem::take(&mut self.counts));
-        used.transfers.tell(now, true);
+        tell(&mut used.transfers, now, true);
         if used.sent.frames > 0 {
             log::info!("sent: {}", used.sent);
         }
