@@ -27,8 +27,9 @@ pub fn is(frame: &[u8]) -> bool {
 pub struct Asked {
     /// Whether its third address was the link's network, as in every other frame of the link.
     pub by_network: bool,
-    /// The class of traffic it is for, and the request's own number.
+    /// The class of traffic it is for.
     pub class: u8,
+    /// The request's own number, which one that is sent again has too.
     pub number: u8,
     /// The answer, None where the kernel gives one itself.
     pub answer: Option<Vec<u8>>,

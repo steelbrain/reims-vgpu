@@ -232,13 +232,6 @@ impl InUse {
         uses.is_empty() || shown::keeps(driver.unwrap_or_default(), uses)
     }
 
-    /// Says what a transfer was like that is over, or that ends with the link.
-    fn tell(&mut self, now: u64, ends: bool) {
-        if let Some(transfer) = self.transfers.over(now, ends) {
-            log::info!("a transfer over the direct link: {transfer}");
-        }
-    }
-
     /// Whether the card crashed since it has the link.
     fn crashed(&self) -> bool {
         let dumps = self.seat.as_ref().map(Seat::dumps);
@@ -2100,7 +2093,7 @@ impl Service {
                 return;
             }
             used.radio.count_the_lost(now);
-            used.tell(now, false);
+            used.transfers.tell(now, false);
             self.look_beside();
             self.look_around(now);
             return;
@@ -2156,7 +2149,7 @@ impl Service {
         log::info!("the Wi-Fi card is the host's alone again: {why}");
         // Each VM's own, so its log says the whole of what it lost.
         log::info!("left out: {}", std::mem::take(&mut self.counts));
-        used.tell(now, true);
+        used.transfers.tell(now, true);
         if used.sent.frames > 0 {
             log::info!("sent: {}", used.sent);
         }
