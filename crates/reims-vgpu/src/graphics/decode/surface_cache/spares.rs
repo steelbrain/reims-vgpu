@@ -176,6 +176,11 @@ where
     /// about to, is `ask`'s, the spare it keeps, waited for (the module doc); `None` where none is, or the
     /// make made none or ran past the wait. Counted either way, and the wait.
     pub(super) fn take(&self, ask: &K) -> Option<T> {
+        self.take_within(ask, TAKE_WAIT_NS)
+    }
+
+    /// [`Self::take`], its wait of at most `bound` nanoseconds.
+    fn take_within(&self, ask: &K, bound: u64) -> Option<T> {
         let mut state = self.kept.state.lock();
         let (mut waited, mut by) = (None, u64::MAX);
         let taken = loop {
@@ -187,7 +192,7 @@ where
             }
             if waited.is_none() {
                 waited = Some((self.now)());
-                by = now_ns().saturating_add(TAKE_WAIT_NS);
+                by = now_ns().saturating_add(bound);
             }
             let left = by.saturating_sub(now_ns());
             if left == 0 {
@@ -456,6 +461,10 @@ mod tests {
         (spares, go)
     }
 
+    /// The bound of a take whose make ends once the test lets it: a busy host may run the make's
+    /// thread, or the taker's, only after [`TAKE_WAIT_NS`].
+    const LONG_WAIT_NS: u64 = 60_000_000_000;
+
     /// A make of `ask`'s spares that counts its calls in `makes` and its spares' drops in `gone`.
     fn counting(
         ask: u32,
@@ -573,7 +582,7 @@ mod tests {
         let codes = waited_as("test-spares-waited-for-the-make");
         let (spares, go) = making(codes);
         std::thread::scope(|s| {
-            let taker = s.spawn(|| spares.take(&1));
+            let taker = s.spawn(|| spares.take_within(&1, LONG_WAIT_NS));
             // The make ends once the taker waits for it: a wake its wait loops past.
             while spares.kept.ended.notify_all() == 0 && !taker.is_finished() {
                 std::thread::yield_now();
@@ -597,7 +606,7 @@ mod tests {
         spares.want(1, || Some(7));
         assert!(spares.take(&2).is_none(), "another's");
         std::thread::scope(|s| {
-            let taker = s.spawn(|| spares.take(&1));
+            let taker = s.spawn(|| spares.take_within(&1, LONG_WAIT_NS));
             while spares.kept.ended.notify_all() == 0 && !taker.is_finished() {
                 std::thread::yield_now();
             }
