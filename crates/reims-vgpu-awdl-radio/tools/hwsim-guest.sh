@@ -147,7 +147,7 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
   left() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '/alone again: the host joins/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }'; }
   # joined WHAT COMMAND...: the computer joins with the link on the card. That has to be off before the join's first step where a search or an end came before it, and else soon after, and back within seconds.
   joined() {
-    local what=$1 t u v a b g k s; shift; rm -f up.txt; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; v=$(cat up.txt 2> /dev/null || echo "$t"); is "$what: the computer joins its network" on "$W0"; u=$(ms); sleep 0.5
+    local what=$1 t u v a b g k s; shift; rm -f up.txt; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; v=$(cat up.txt 2> /dev/null || echo "$t"); is "$what: the computer joins its network" on "$W0"; u=$(ms); [ "$1" != fresh ] || listed "$what"; sleep 0.5
     a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
     is "$what: the link left for the join" [ -n "$g" ]; is "$what: $s time(s)" [ "$s" -ge 1 -a "$s" -le "${TIMES:-1}" ]
     # The link leaves at the first sign, a search or the join's first step. It has to be gone EARLY ms after that, and before the step where the search came that long before it. The longest seen is 77 ms. One that is gone before both left for a connection's end.
@@ -163,7 +163,11 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
   }
   up() { ms > up.txt; nmcli --wait 25 connection up id mine ifname "$W0"; }
   leaves() { nmcli --wait 10 connection down id mine > /dev/null; sleep 0.5; }
-  list() { local k; for k in $(seq 1 40); do iw dev "$W0" scan > /dev/null 2>&1 && break; sleep 0.5; done; } # a list of the networks near, once nothing else searches
+  # How long a join takes here is wpa_supplicant's doing, the same with the link and without it (measured). It joins at once only from results that are 5 s old at most. Else it
+  # waits for the search NetworkManager has under way, whose results it doesn't join from, and makes one of its own, 11.9 s with a made-up card. So a join takes about 13 s in all
+  # where the search under way soon ends, and 24 s where it just began. On no network, NetworkManager begins the next 0.2 s after the last: a list has to get in between.
+  list() { local k; rm -f no-list; for k in $(seq 1 600); do iw dev "$W0" scan > /dev/null 2>&1 && return; sleep 0.05; done; touch no-list; } # a list of the networks near
+  listed() { is "$1: the list was just made" [ ! -e no-list ]; }
   fresh() { list; up; } # the user picks it from a list that was just made
   named() { local k; for k in $(seq 1 120); do iw dev "$W0" scan trigger ssid "$1" ssid "" > /dev/null 2>&1 && return; sleep 0.5; done; bad "no search began"; }
 }
@@ -193,8 +197,8 @@ joins() {
   takes() { # takes COMMAND: how long the computer takes to join, 20 s after it left, when the VM has the link again
     local t; leaves; sleep 20; [ "$1" = up ] || list; t=$(ms); up > /dev/null; t=$(($(ms) - t)); on "$W0" && echo "$t"; }
   for b in "from a fresh list" "after a search"; do
-    [ "$b" = "after a search" ] && k=up || k=list; : > times.txt
-    for n in 1 2 3; do parts; a=$(takes $k); stays "case 21"; u=$(offs); g=$(takes $k); is "case 21: the link left for it" [ "$(offs)" -gt "$u" ]; echo "$a $g" | tee -a times.txt | sed "s/^/RH   ms, $b, with none and with one: /"; done
+    [ "$b" = "after a search" ] && k=up || k=list; : > times.txt; rm -f no-list
+    for n in 1 2 3; do parts; a=$(takes $k); [ $k = up ] || listed "case 21, with none"; stays "case 21"; u=$(offs); g=$(takes $k); [ $k = up ] || listed "case 21, with one"; is "case 21: the link left for it" [ "$(offs)" -gt "$u" ]; echo "$a $g" | tee -a times.txt | sed "s/^/RH   ms, $b, with none and with one: /"; done
     a=$(cut -d' ' -f1 times.txt | sort -n | sed -n 2p) g=$(cut -d' ' -f2 times.txt | sort -n | sed -n 2p); is "case 21: a join $b takes ${a:-?} ms with no VM, and ${g:-?} with one" [ -n "$a" -a -n "$g" -a "${g:-9999}" -le $((${a:-0} + 1000)) ]
   done
   parts; kill "$E"; nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
