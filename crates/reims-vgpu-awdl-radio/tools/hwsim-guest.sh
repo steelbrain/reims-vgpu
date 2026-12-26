@@ -145,22 +145,25 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
   back() { local k; for k in $(seq 1 "$1"); do has && break; sleep 0.1; done; is "$2: the VM has the link, after about $((k * 100 - 100)) ms" has; } # back TENTHS WHAT
   first() { awk -v t="$2" -v w="$W0 " -v what="$1" 'index($0, w) && $0 ~ what && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; } # first WHAT SINCE: when the kernel told of it, in ms since 1970
   left() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '/alone again: the host joins/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }'; }
+  # stopped SINCE: when the kernel told that the group owner stopped on the computer's card. The card is the join's from there on, and the link's interfaces send nothing more.
+  stopped() { awk -v t="$1" -v w="$W0 " -v p="(phy #$(cat "/sys/class/net/$W0/phy80211/index"))" 'index($0, p) && !index($0, w) && /: stop ap/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; }
   # joined WHAT COMMAND...: the computer joins with the link on the card. That has to be off before the join's first step where a search or an end came before it, and else soon after, and back within seconds.
   joined() {
-    local what=$1 t u v a b g k s; shift; rm -f up.txt; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; v=$(cat up.txt 2> /dev/null || echo "$t"); is "$what: the computer joins its network" on "$W0"; u=$(ms); [ "$1" != fresh ] || listed "$what"; sleep 0.5
-    a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
+    local what=$1 t u v a b g h k s; shift; rm -f up.txt; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; v=$(cat up.txt 2> /dev/null || echo "$t"); is "$what: the computer joins its network" on "$W0"; u=$(ms); [ "$1" != fresh ] || listed "$what"; sleep 0.5
+    a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t") h=$(stopped "$t"); rh "$what: the join took $((u - t)) ms; since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the group owner stopped after $((${h:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
     is "$what: the link left for the join" [ -n "$g" ]
     if [ -z "${SLEPT:-}" ]; then is "$what: $s time(s)" [ "$s" = 1 ]; else # as often as there is a reason, each in its own place
       for k in "nm NetworkManager" "link awdl$N0"; do journalctl -u "${k#* }" -o short-unix | awk -v t="$t" -v k="${k% *}" '$1 * 1000 >= t { at = $1 * 1000 - t; $1 = ""; printf "%d %s%s\n", at, k, $0 }'; done | sort -n > why.txt
       awk -v W="$W0" -v C=mine -f /rvg/hwsim-leaves.awk why.txt > leaves.txt; k=$?; sed 's/^/RH   /' leaves.txt; is "$what: each of $s leaves is the sleep's or one try's" [ "$k" = 0 -a "$(grep -c '^LEAVES at' leaves.txt)" = "$s" ]
       [ "$k" = 0 ] || grep -E 'sleep:|starting connection|state change:|alone again|is shared with' why.txt | sed 's/^/RH   /' | cut -c1-230
     fi
-    # The link leaves at the first sign, a search or the join's first step. It has to be gone EARLY ms after that, and before the step where the search came that long before it. The longest seen is 77 ms. One that is gone before both left for a connection's end.
-    b=$(first 'scan started' "$v") EARLY=100; [ -n "$a" ] || a=9999999999999; [ -n "$b" ] && [ "$b" -lt "$a" ] || b=
-    if [ -z "$g" ] || [ "$a" = 9999999999999 ]; then bad "$what: no time from the join's signs to the link's end"; else
-      k=$((g - ${b:-$a})); rh "$what: the link gone $([ -z "$b" ] || echo "$((g - b)) ms after the search, ")$((g - a)) ms after the first step"
-      [ $((a - ${b:-$a})) -lt "$EARLY" ] || is "$what: before the join's first step" [ "$g" -le "$a" ]
-      is "$what: at most $EARLY ms after the first sign, by $k ms" [ "$k" -le "$EARLY" ]
+    # The link leaves at the first sign, a search or the join's first step. Its group owner has to have stopped EARLY ms after that, and before the step where the search came that long before it. One that stopped before both left for a connection's end.
+    # The kernel deletes the two interfaces after that, which holds up no join: 11 to 35 ms each on a quiet machine. In 85 leaves the link was gone 32 ms after the sign (the median), and 163 at the most, on a busy one. GONE is for one that hangs.
+    b=$(first 'scan started' "$v") EARLY=100 GONE=500; [ -n "$a" ] || a=9999999999999; [ -n "$b" ] && [ "$b" -lt "$a" ] || b=
+    if [ -z "$g" ] || [ -z "$h" ] || [ "$a" = 9999999999999 ]; then bad "$what: no time from the join's signs to the link's end"; else
+      k=$((h - ${b:-$a})); rh "$what: the group owner stopped $([ -z "$b" ] || echo "$((h - b)) ms after the search, ")$((h - a)) ms after the first step, and the link was gone $((g - h)) ms later"
+      [ $((a - ${b:-$a})) -lt "$EARLY" ] || is "$what: before the join's first step" [ "$h" -le "$a" ]
+      is "$what: at most $EARLY ms after the first sign, by $k ms" [ "$k" -le "$EARLY" ]; is "$what: and gone at most $GONE ms after it" [ $((g - ${b:-$a})) -le "$GONE" ]
     fi
     [ -z "${OFF:-}" ] || { sleep 12; is "$what: the VM hasn't it beside the connection, which stays" eval '! has && on "$W0"'; return; }
     for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -n 's/^TRY on \([0-9]*\) .*/\1/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
