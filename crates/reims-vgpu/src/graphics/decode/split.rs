@@ -1194,6 +1194,7 @@ mod tests {
             status: CommandBufferStatus::COMPLETED,
             error: None,
             gpu_times_ns: gpu.map(|gpu| (0, gpu.as_nanos() as u64)),
+            submitted_ns: None,
         }
     }
 
