@@ -8850,6 +8850,31 @@ pub(super) mod tests {
         assert_eq!(seen.decodes.lock().len(), 2);
     }
 
+    /// A video encode whose source is a decode's output, begun after the decode's completion went at
+    /// its decode, waits on the CPU for the decode's buffer's end before its session reads the
+    /// source. The guest's video driver gives each session a queue of its own.
+    #[test]
+    fn an_encode_after_a_decode_completed_ahead_waits_on_the_cpu_for_its_end() {
+        let (mut r, seen, records, _) = video_posting();
+        with_encode_session(&mut r);
+        let decode = writes_cached_video(100, 1, true);
+        assert_eq!(r.dec.decode(&r.device, &decode).unwrap(), Ok(()));
+        Arc::clone(&seen.landings.lock()[0]).decoded();
+        assert_eq!(posted(&records).len(), 1);
+        let message = on_queue(encodes_cached_video(200, 1, 0), 9);
+        let mut walker = r.dec.sender(None, super::super::Sinks::default());
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| walker.decode(&r.p.device(), &message).unwrap());
+            assert!(
+                !encoded_within_patience(&seen, 0),
+                "the session read the output before the picture landed"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        assert_eq!(*seen.encodes.lock(), [0]);
+    }
+
     /// How long a test of a decode that waits for a buffer of its own queue gives its session to
     /// be handed the decode before the buffer has finished, in milliseconds: one handed it within
     /// that wrote the output under the buffer's work.
@@ -9384,6 +9409,74 @@ pub(super) mod tests {
         assert_eq!(r.dec.shared.completed_ahead.presents_held(), 1);
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(writers(&r).is_empty());
+    }
+
+    /// Two pictures of one output, the second told of at its decode while the first's copy still
+    /// waits, as a player hands an output it dropped to its decoder again: a reader committed after
+    /// is begun once the second's planes are said written, not the first's, and comes after the end
+    /// of the second's buffer on the GPU; a present names that buffer.
+    #[test]
+    fn a_reader_of_an_output_decoded_into_twice_ahead_waits_for_the_later_picture() {
+        let (mut r, seen, records, _) = video_posting();
+        seen.after_uses.store(true, Ordering::Relaxed);
+        let first = writes_cached_video(100, 1, true);
+        assert_eq!(r.dec.decode(&r.device, &first).unwrap(), Ok(()));
+        let mark = r.p.call_log().mark();
+        let second = writes_cached_video(101, 2, true);
+        assert_eq!(r.dec.decode(&r.device, &second).unwrap(), Ok(()));
+        assert_eq!(
+            seen.decodes.lock().len(),
+            2,
+            "no decode waits for the other"
+        );
+        let signals: Vec<_> = (event_calls(&r, mark).into_iter())
+            .filter(|&(signals, ..)| signals)
+            .collect();
+        for landed in seen
+            .landings
+            .lock()
+            .iter()
+            .map(Arc::clone)
+            .collect::<Vec<_>>()
+        {
+            landed.decoded();
+        }
+        assert_eq!(
+            posted(&records).len(),
+            2,
+            "both told of ahead of their ends"
+        );
+        let writers: Vec<_> = (r.dec.surface_present(0x99).unwrap().writers.iter())
+            .map(|w| (w.queue_obj_id, w.seqno))
+            .collect();
+        assert_eq!(writers, [(1, 2)], "a present waits for the later one");
+
+        let planes = seen.events.lock()[0].clone_ref();
+        r.dec.end_message();
+        let message = reads_cached_video(200, 1);
+        let mut reader = r.dec.sender(None, super::super::Sinks::default());
+        let mark = r.p.call_log().mark();
+        std::thread::scope(|scope| {
+            let read = scope.spawn(|| reader.decode(&r.p.device(), &message).unwrap());
+            let holds = || {
+                (r.p.call_log().since(mark).iter())
+                    .any(|c| c.obj == planes.id() && c.sel == "waitUntilSignaledValue:timeoutMS:")
+            };
+            let held = crate::graphics::tests::eventually(|| read.is_finished() || holds());
+            assert!(held && !read.is_finished());
+            planes.set_signaled_value(1);
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!read.is_finished(), "begun at the first picture's landing");
+            planes.set_signaled_value(2);
+            assert_eq!(read.join().unwrap(), Ok(()));
+        });
+        let waits: Vec<_> = (event_calls(&r, mark).into_iter())
+            .filter(|&(signals, ..)| !signals)
+            .collect();
+        assert!(
+            (waits.iter()).any(|&(_, event, value)| signals.contains(&(true, event, value))),
+            "the reader waits for the second's end: {waits:?}, its signals {signals:?}"
+        );
     }
 
     /// A blit of another queue that copies from a decode's output, its luma texture's texels and

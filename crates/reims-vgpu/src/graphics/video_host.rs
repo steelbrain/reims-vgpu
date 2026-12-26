@@ -88,10 +88,20 @@
 //!   player that sees its decodes held for half a second twice decodes key frames alone from
 //!   then on, and a live stream, which sends no more of them, stands for good (docs/lessons.md,
 //!   "A decode that waits for the GPU"). The pictures are signalled in decode order all
-//!   the same, each after the one before it ([`Order`]), a picture into an output an earlier one
-//!   still lands in waits for that one, and every other landing keeps the turn to its end. A
-//!   picture's own copy is waited for once those before it have landed, and its deadline counts
-//!   from then: many copies behind a busy GPU are no stall of the last one's.
+//!   the same, each after the one before it ([`Order`]), and every other landing keeps the turn to
+//!   its end. A picture's own copy is waited for once those before it have landed, and its
+//!   deadline counts from then: many copies behind a busy GPU are no stall of the last one's.
+//!
+//!   **Nor does a picture into an output that an earlier one still lands in hold the decodes.**
+//!   A player that is late drops pictures and hands their outputs to its decoder again at once,
+//!   while a busy GPU still holds the copies of the pictures it dropped. The later picture lies in
+//!   a surface of the decoder's own, so its decode is told done and the turn given on; then its
+//!   landing waits for the earlier one's signal before it writes anything of the output
+//!   ([`Lander::wait_for_output`]). So the output takes its pictures one after another in decode
+//!   order, and whoever reads it waits for the end of its own picture's command buffer as for any
+//!   picture told of before its copy (`super::decode`'s video module docs, "Completed at the
+//!   decode"). A backend that can't say that a decode is done ([`HostPicture::is_decoded`]) keeps
+//!   the turn over that wait.
 //!
 //!   **An output the guest's GPU work still uses holds no decode whose picture lands by a copy.**
 //!   The guest's app gives an output it was handed back to its decoder while the GPU still reads
@@ -2383,6 +2393,16 @@ struct Order {
     idle: usize,
 }
 
+impl Order {
+    /// Whether a picture before `value` still lands in the output `key`, or one of the two has no
+    /// identity to tell.
+    fn lands_before(&self, value: u64, key: Option<u64>) -> bool {
+        (self.landing.iter()).any(|&(earlier, other)| {
+            earlier < value && (key.is_none() || other.is_none() || other == key)
+        })
+    }
+}
+
 /// The memory a picture lands in, by its identity's key; `None` where it has none.
 fn output_key<P: Platform>(output: &DecodeOutput<P>) -> Option<u64> {
     output.luma.cache.as_ref().map(MemoryIdentity::key)
@@ -2449,19 +2469,28 @@ impl<P: Platform> Lander<P> {
         }
     }
 
-    /// Notes the landing of `value` in the output `key` begun, once no earlier picture still
-    /// lands there, nor any where either has no identity: what is left of an earlier one's
-    /// landing would come over this one's. Answers whether the failure of the picture before it is
-    /// carried to it, which it takes ([`Order::carried`]).
+    /// Notes the landing of `value` in the output `key` begun, by the thread that holds the turn,
+    /// so in decode order. It writes nothing of the output before [`Self::wait_for_output`].
+    /// Answers whether the failure of the picture before it is carried to it, which it takes
+    /// ([`Order::carried`]).
     fn begin(&self, value: u64, key: Option<u64>) -> bool {
         let mut order = self.order.lock();
-        let same =
-            |&(_, other): &(u64, Option<u64>)| key.is_none() || other.is_none() || other == key;
-        while order.landing.iter().any(same) {
-            self.signalled.wait(&mut order);
-        }
         order.landing.push((value, key));
         order.signalled + 1 == value && std::mem::take(&mut order.carried)
+    }
+
+    /// Whether an earlier picture than `value` still lands in its output, `key`.
+    fn output_lands(&self, value: u64, key: Option<u64>) -> bool {
+        self.order.lock().lands_before(value, key)
+    }
+
+    /// Waits until no earlier picture than `value` still lands in its output, `key`: what is left
+    /// of an earlier one's landing would come over this one's.
+    fn wait_for_output(&self, value: u64, key: Option<u64>) {
+        let mut order = self.order.lock();
+        while order.lands_before(value, key) {
+            self.signalled.wait(&mut order);
+        }
     }
 
     /// Waits until every picture before `value` is signalled.
@@ -2542,7 +2571,8 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             landed,
             taken,
         } = job;
-        if lander.begin(value, output_key(&output)) {
+        let key = output_key(&output);
+        if lander.begin(value, key) {
             // Before its landing, which then posts no completion at its decode: its command
             // buffer completes failed, at its end.
             landed.fail();
@@ -2563,8 +2593,17 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
         let answer = match picture {
             Ok(Some(picture)) => {
                 let uses = uses.as_deref().map(|uses| (uses, &mut waited));
+                let earlier = || lander.wait_for_output(value, key);
+                let earlier = (lander.output_lands(value, key)).then_some(&earlier as &dyn Fn());
                 let landing = (&landed, &next as &dyn Fn(), &before as &dyn Fn());
-                Some(land(picture, &output, uses, &mut stage, clock, landing))
+                Some(land(
+                    picture,
+                    &output,
+                    OutputWaits { earlier, uses },
+                    &mut stage,
+                    clock,
+                    landing,
+                ))
             }
             refused_or_none => {
                 // A new output's planes are cleared below, over nothing that still reads them.
@@ -2692,18 +2731,27 @@ fn clear_unlanded<P: Platform>(output: &DecodeOutput<P>, stage: &mut Stage<P>, n
     }
 }
 
+/// What a landing waits for before it writes anything of its output.
+struct OutputWaits<'a, P: Platform> {
+    /// The wait for the pictures before it that still land in the output, where any does.
+    earlier: Option<&'a dyn Fn()>,
+    /// The guest's GPU work that still uses the output, and where how long that took is said.
+    uses: Option<(&'a OutputUses<P>, &'a mut Option<Duration>)>,
+}
+
 /// Lands `picture` in `output`, copying its staged planes into their device caches, and answers
 /// how, what the hardware answered where it failed the decode and the picture landed all the
 /// same ([`Landing::hardware_failed`]), and how long the CPU's copy took where the CPU copied it
 /// (from its start to the end of [`Landing::copy_rows`], or to the picture's landing's return).
-/// Where the guest's GPU work still `uses` the output, the decode is told done first, and the
-/// landing begins once those uses ended, how long that took said.
+/// Where an `earlier` picture still lands in the output, or the guest's GPU work still `uses` it,
+/// the decode is told done first, and the landing begins once the one landed and the other ended,
+/// how long the uses took said.
 /// `landed` is told where the decode is done before the landing ends ([`Landing::told_decoded`]),
 /// and then `next` called, and `before` where what is left waits for the pictures before.
 fn land<P: Platform>(
     mut picture: Box<dyn HostPicture<P>>,
     output: &DecodeOutput<P>,
-    uses: Option<(&OutputUses<P>, &mut Option<Duration>)>,
+    OutputWaits { earlier, uses }: OutputWaits<'_, P>,
     stage: &mut Stage<P>,
     clock: &dyn Runtime,
     (landed, next, before): (&Arc<Landed>, &dyn Fn(), &dyn Fn()),
@@ -2725,10 +2773,14 @@ fn land<P: Platform>(
         cpu_took: None,
         landed,
     };
+    // The guest is told first: neither wait is the decode's.
+    if (earlier.is_some() || uses.is_some()) && picture.is_decoded() {
+        landing.told_decoded();
+    }
+    if let Some(earlier) = earlier {
+        earlier();
+    }
     if let Some((uses, waited)) = uses {
-        if picture.is_decoded() {
-            landing.told_decoded();
-        }
         let from = clock.now();
         let ended = uses.wait();
         *waited = Some(clock.elapsed_since(from));
