@@ -279,7 +279,7 @@ impl<R, S> Lifetimes<R, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::runtime::StdRuntime;
+    use crate::core::runtime::{Runtime as _, StdRuntime};
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -447,11 +447,18 @@ mod tests {
         let order: &'static Order = Box::leak(Box::new(Order::new()));
         let driver = Arc::new(Driver::<NoContext>::new(order));
         let fake = Arc::new(Fake::default());
+        // Each through the display's calls, as every call of a display's is: behind the teardowns
+        // its call thread still has, which may be its own last context's.
+        let call = |line: &Line, call: &dyn Fn()| {
+            let deadline = || StdRuntime.deadline_in(Duration::from_secs(60));
+            line.calls.call(deadline, |_| call()).map_err(|_| "late")
+        };
         let context = |line: &Line| {
             let made = driver.create(line, || {
-                fake.live.fetch_add(1, Ordering::SeqCst);
-                fake.call();
-                Ok::<_, ()>(())
+                call(line, &|| {
+                    fake.live.fetch_add(1, Ordering::SeqCst);
+                    fake.call();
+                })
             });
             made.unwrap();
         };
@@ -467,12 +474,12 @@ mod tests {
             let line = Line::new(Owner::display(), Arc::new(calls));
             {
                 let _turn = driver.turn(&line, "an open").unwrap();
-                fake.call();
+                call(&line, &|| fake.call()).unwrap();
             }
             {
                 let _turn = driver.turn(&line, "a check").unwrap();
                 context(&line);
-                fake.call();
+                call(&line, &|| fake.call()).unwrap();
                 let_go(&line);
             }
             context(&line);
