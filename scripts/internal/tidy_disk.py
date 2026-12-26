@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -272,6 +273,36 @@ def kache_stores():
     return own, [other] if other.is_dir() else []
 
 
+def indexed(store):
+    """The bytes of the files kache keeps in STORE/store, by the sum it holds against its limit, in its index; None
+    where that does not say. Nothing is written, and no daemon started: with no journal beside it, no one has the
+    index open, and it is read as a file that does not change, since SQLite would make a journal."""
+    index = store / "index.db"
+    how = "mode=ro" if index.with_name("index.db-wal").exists() else "mode=ro&immutable=1"
+    try:
+        with contextlib.closing(sqlite3.connect(f"{index.as_uri()}?{how}", uri=True, timeout=5)) as db:
+            return db.execute("SELECT COALESCE(SUM(size), 0) FROM blobs").fetchone()[0]
+    except sqlite3.Error:
+        return None
+
+
+def kache_sizes(store, left):
+    """The bytes of the parts of kache's STORE, None for one that takes longer than the LEFT() seconds. Its files,
+    most of it, are too many to walk each time, and its index has their sum."""
+    files = indexed(store)
+    if files is None:
+        return [size(store, left())]
+    sizes = [files]
+    # The probes last: they are many files and few bytes.
+    for path in sorted(store.iterdir(), key=lambda p: p.name == "probes"):
+        with contextlib.suppress(OSError):
+            if directory(path):
+                sizes += [size(path, left())] if path.name != "store" else []
+            else:
+                sizes.append(path.lstat().st_blocks * 512)
+    return sizes
+
+
 def measure(main, trees, ours):
     """The line about what is ours here and how much is free."""
     device = os.stat(main).st_dev
@@ -296,9 +327,10 @@ def measure(main, trees, ours):
         cargos = checkouts()
         parts = {"target": ask([Path(main) / "target"]), "worktrees": ask(filter(local, trees)),
                  "cargo's metal2vulkan": ask({database(c) for c in cargos}) + ask(cargos, lambda c: [database(c)])}
-        stores, scratches = ask([own, *others]), ask(lanes)
+        stores = [pool.submit(kache_sizes, p, lambda: end - time.monotonic()) for p in (own, *others) if p.is_dir()]
+        scratches = ask(lanes)
         parts = {name: [f.result() for f in asked] for name, asked in parts.items()}
-        stores, scratches = [f.result() for f in stores], [f.result() for f in scratches]
+        stores, scratches = [n for f in stores for n in f.result()], [f.result() for f in scratches]
     parts["workspaces"] = [w.get("size_bytes") for w in ours]
     total = sum(n or 0 for sizes in parts.values() for n in sizes)
     free = shutil.disk_usage(main).free

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -303,6 +304,49 @@ class Said(Disk):
         for place in (".cache/kache", "Library/Caches/kache"):
             (self.home / place).mkdir(parents=True, exist_ok=True)
         self.assertIn("DISK: kache has a second store, ", self.last())
+
+    def index(self, sizes):
+        """kache's store with an index of files of SIZES, and a journal, as while its daemon runs."""
+        own, _ = tidy_disk.kache_stores()
+        (own / "store").mkdir(parents=True)
+        db = sqlite3.connect(own / "index.db")
+        self.addCleanup(db.close)
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("CREATE TABLE blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL)")
+        db.executemany("INSERT INTO blobs VALUES (?, ?)", enumerate(sizes))
+        db.commit()
+        return own, db
+
+    def test_kaches_files_are_summed_by_its_index_and_not_walked(self):
+        own, _ = self.index([40 << 30, 45 << 30])
+        for part in ("incremental-seeds", "probes"):
+            (own / part).mkdir()
+        walked = []
+
+        def size(path, *_, **__):
+            walked.append(Path(path))
+            return {"incremental-seeds": 8 << 30, "probes": None}.get(Path(path).name, 0)
+
+        with mock.patch.object(tidy_disk, "size", size):
+            self.assertIn(", kache 93.0+?, ", self.last())
+        self.assertEqual([p.name for p in walked if own in (p, *p.parents)], ["incremental-seeds", "probes"])
+
+    def test_the_index_is_left_as_it_is(self):
+        own, db = self.index([3 << 30])
+        self.assertEqual(tidy_disk.indexed(own), 3 << 30)
+        db.close()  # which ends the journal, as with no daemon
+        before = {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in own.iterdir()}
+        self.assertEqual(sorted(before), ["index.db", "store"])
+        self.assertEqual(tidy_disk.indexed(own), 3 << 30)
+        self.assertEqual({p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in own.iterdir()}, before)
+
+    def test_a_store_whose_index_does_not_say_is_walked(self):
+        own, _ = tidy_disk.kache_stores()
+        own.mkdir(parents=True)
+        self.assertIsNone(tidy_disk.indexed(own))
+        (own / "index.db").write_text("no database")
+        with mock.patch.object(tidy_disk, "size", lambda path, *_, **__: (2 << 30) if path == own else 0):
+            self.assertIn(", kache 2.0, ", self.last())
 
     def test_the_scratch_directorys_lanes_are_named_by_size(self):
         for lane in ("a", "b", "c"):
