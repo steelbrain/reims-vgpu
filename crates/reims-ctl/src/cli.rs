@@ -482,6 +482,10 @@ pub enum Cmd {
         /// the old image has it)
         #[arg(long, num_args = 0..=1, default_missing_value = "true")]
         boot_selection: Option<bool>,
+        /// macOS's System Integrity Protection, on or off (default: as the old image has it, on in
+        /// a new VM)
+        #[arg(long, value_enum)]
+        sip: Option<OnOff>,
     },
     /// List the GPUs a VM can be given (Linux and Windows)
     Gpus,
@@ -650,6 +654,13 @@ pub enum Cmd {
         #[arg(long)]
         shell: Option<PathBuf>,
     },
+}
+
+/// What an option turns on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -972,7 +983,10 @@ presents the same Mac (its model, \
 serial number, MLB, UUID and ROM, read from the old image's config.plist), so macOS sees no new \
 machine, and the VM keeps its OVMF variables, which hold its boot entries. Its boot selection, \
 OpenCore's picker, is carried over unless --boot-selection gives it; hidden, OpenCore boots \
-macOS's startup disk at once. Whatever else was changed in the old image is not carried over. The \
+macOS's startup disk at once. So is System Integrity Protection, unless --sip gives it: \
+OpenCore sets it at each start, so csrutil in the VM's Recovery doesn't change it for good. With it \
+off, macOS no longer protects its own files and processes from programs with administrator rights, \
+malware among them. Whatever else was changed in the old image is not carried over. The \
 VM must be stopped.";
 
 /// `webcams --help`'s account of what `set --webcam` gives a VM.
@@ -2049,11 +2063,14 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::UpdateOpencore {
             name,
             boot_selection,
+            sip,
         } => {
             let mut vm = Registry::load()?.open(&name)?;
+            let sip = sip.map(|sip| sip == OnOff::On);
+            let mut say = |p: &str| println!("{name}: {p}");
             println!(
                 "{}",
-                opencore::renew(&mut vm, boot_selection, &mut |p| println!("{name}: {p}"))?
+                opencore::renew_with_sip(&mut vm, boot_selection, sip, &mut say)?
             );
         }
         Cmd::Gpus => gpus(host),
@@ -3314,6 +3331,9 @@ fn show(vm: &Vm, host: Host) {
     let paused = runtime::running(vm).then(|| paused(vm)).flatten();
     for (k, v) in shown(vm, host, paused.as_ref()) {
         println!("  {k:<13} {v}");
+    }
+    if let Some(changed) = opencore::sip_changed(vm) {
+        println!("  System Integrity Protection: {changed}");
     }
 }
 
@@ -5826,6 +5846,24 @@ mod tests {
             );
             assert!(!help.contains(KEPT_SPACE), "{width}: {help}");
         }
+    }
+
+    /// `update-opencore` takes System Integrity Protection on or off where `--sip` gives it, and
+    /// leaves it as it is without; nothing else is a value for it.
+    #[test]
+    fn update_opencore_takes_sip_on_or_off() {
+        let sip = |more: &[&str]| {
+            let argv = [&["reims-ctl", "update-opencore", "t"], more].concat();
+            Cli::try_parse_from(argv).map(|cli| match cli.command {
+                Some(Cmd::UpdateOpencore { sip, .. }) => sip,
+                _ => unreachable!(),
+            })
+        };
+        assert_eq!(sip(&[]).unwrap(), None);
+        assert_eq!(sip(&["--sip", "off"]).unwrap(), Some(OnOff::Off));
+        assert_eq!(sip(&["--sip=on"]).unwrap(), Some(OnOff::On));
+        assert_eq!(sip(&["--boot-selection"]).unwrap(), None);
+        assert!(sip(&["--sip"]).is_err() && sip(&["--sip", "maybe"]).is_err());
     }
 
     /// `create` takes the installer's language where given, and none when left out, so a VM

@@ -38,7 +38,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 mod nvram;
+mod sip;
 pub use nvram::Named;
+pub use sip::Sip;
 
 /// The kexts of reims-vgpu's own that images held before today's set, by bundle name: only
 /// reims-util put them in one, so an image that lists any is one an older reims-ctl made. Lilu,
@@ -512,6 +514,14 @@ pub fn shows_picker(vm: &Vm) -> Option<bool> {
         .map(|c| c.shows_picker())
 }
 
+/// What a VM's OpenCore image makes of System Integrity Protection where it is not on
+/// ([`Sip::changed`]); None too for an image reims-ctl cannot read, or a VM with no OpenCore.
+pub fn sip_changed(vm: &Vm) -> Option<String> {
+    let q = vm.config.q35.as_ref()?;
+    let config = Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
+    config.sip().changed()
+}
+
 /// How an image holds the guest's kexts for reims-vgpu's own device.
 #[derive(Clone, Debug, PartialEq)]
 enum GuestKexts {
@@ -916,7 +926,8 @@ pub fn made_for_other_graphics(vm: &Vm) -> bool {
 /// It holds the kexts for the VM's graphics ([`reims_util::kext_args`]): on reims-vgpu's own
 /// device, the guest's that this reims-ctl carries, the Wi-Fi card's drivers among them where the VM
 /// has wireless on. It keeps the installer's language the old image sets, where it sets one
-/// ([`Config::prev_lang`]), so a renewal changes neither the image's Mac nor its language. The VM
+/// ([`Config::prev_lang`]), and what it makes of System Integrity Protection ([`Config::sip`]), so a
+/// renewal changes neither the image's Mac, nor its language, nor its protection. The VM
 /// keeps its OVMF: its variables hold its boot entries. The image is set in the VM's settings as they are once it is made, which
 /// `vm` becomes: others may be saved meanwhile. Returns what happened, and, where the old image
 /// loaded reims-vgpu's kexts on other graphics, what they left in the guest
@@ -929,7 +940,24 @@ pub fn renew(
     show_picker: Option<bool>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
-    renewal(vm, show_picker, false, progress)
+    renewal(vm, show_picker, None, false, progress)
+}
+
+/// [`renew`], with System Integrity Protection on or off as `sip` says, or as the old image has it
+/// when `None`: what update-opencore's `--sip` asks for. macOS takes it from its next boot on, and
+/// each later renewal keeps it. Refused for an arm64 VM, which boots no OpenCore.
+pub fn renew_with_sip(
+    vm: &mut Vm,
+    show_picker: Option<bool>,
+    sip: Option<bool>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String> {
+    ensure!(
+        sip.is_none() || vm.config.q35.is_some(),
+        "{} is an arm64 VM, which boots without OpenCore: --sip is for x86-64 VMs",
+        vm.name()
+    );
+    renewal(vm, show_picker, sip, false, progress)
 }
 
 /// Renews a stopped VM's OpenCore image as a start does, where its image holds other builds of
@@ -945,13 +973,15 @@ pub fn renew_keeping(
     show_picker: Option<bool>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
-    renewal(vm, show_picker, true, progress)
+    renewal(vm, show_picker, None, true, progress)
 }
 
-/// [`renew`], or, where `keep` says, [`renew_keeping`].
+/// [`renew_with_sip`], or, where `keep` says, [`renew_keeping`], whose merge keeps the image's
+/// config.plist, and so what it makes of System Integrity Protection.
 fn renewal(
     vm: &mut Vm,
     show_picker: Option<bool>,
+    sip: Option<bool>,
     keep: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
@@ -980,6 +1010,11 @@ fn renewal(
     let id = config.identity().with_context(read)?;
     let picker = show_picker.unwrap_or_else(|| config.shows_picker());
     let prev_lang = config.prev_lang().unwrap_or_default();
+    let protection = match sip {
+        Some(true) => Sip::On,
+        Some(false) => Sip::Off,
+        None => config.sip(),
+    };
     // An image of the user's own that already loads reims-vgpu's kexts, with the support kexts,
     // drivers and patches it may hold: keep all of it, replacing only the guest's kext files,
     // where the boot selection asked for is the one its config.plist, which a merge keeps,
@@ -1003,7 +1038,13 @@ fn renewal(
     let dropped = holds_unused_guest_kexts(vm);
     let drivers = crate::wireless::drivers(vm, crate::host::Host::current());
     let kexts = reims_util::kext_args(vm.config.graphics(), drivers)?;
-    let made = reims_util::opencore_as(&new, &id, picker, &kexts, &prev_lang, progress).and_then(|()| {
+    let off = protection != Sip::On;
+    let made = reims_util::opencore_as(&new, &id, picker, off, &kexts, &prev_lang, progress).and_then(|()| {
+        // reims-util writes one value for off: another is the old image's own.
+        if matches!(protection, Sip::Other(_)) {
+            carry_sip(&new, &old, q.opencore_format)
+                .context("keep the old image's System Integrity Protection setting")?;
+        }
         let config = Config::read(&new, ImageFormat::Qcow2)
             .context("read the new OpenCore image before replacing the old one")?;
         ensure!(
@@ -1024,6 +1065,13 @@ fn renewal(
             "the installed reims-util did not {} OpenCore's picker: {}, which installs the \
              reims-util it needs",
             if picker { "show" } else { "hide" },
+            crate::install::run_install_again()
+        );
+        ensure!(
+            config.sip() == protection,
+            "the installed reims-util did not turn System Integrity Protection {}: {}, which \
+             installs the reims-util it needs",
+            if off { "off" } else { "on" },
             crate::install::run_install_again()
         );
         Ok(())
@@ -1063,8 +1111,9 @@ fn renewal(
         None => String::new(),
     };
     let mut s = format!(
-        "{name}: a new OpenCore image, presenting {}{kept}",
-        the_same(&id, picker)
+        "{name}: a new OpenCore image, presenting {}{kept}{}",
+        the_same(&id, picker),
+        said_of_sip(sip, &protection)
     );
     if guest_kexts_differ(vm) {
         s.push_str(&format!(
@@ -1123,6 +1172,39 @@ fn name_image(
         let _ = std::fs::remove_file(e);
     }
     Ok(())
+}
+
+/// Writes the csr-active-config of the image `old` into `new`, a qcow2 image reims-util just made
+/// ([`sip::carried`]).
+fn carry_sip(new: &Path, old: &Path, format: ImageFormat) -> Result<()> {
+    let config = |image, format| {
+        read_file(image, format, CONFIG_PLIST)?
+            .context("its EFI system partition has no EFI/OC/config.plist")
+    };
+    let made = config(new, ImageFormat::Qcow2)?;
+    let edited = sip::carried(&made, &config(old, format)?)?;
+    let disk = Disk::open_rw(new, ImageFormat::Qcow2)?;
+    let volume = Fat32::open(&disk, esp(&disk)?)?;
+    if edited.len() == made.len() {
+        volume.overwrite(CONFIG_PLIST, &edited)?;
+    } else {
+        volume.replace(CONFIG_PLIST, &edited)?;
+    }
+    disk.sync()
+}
+
+/// What a renewal's line says of System Integrity Protection, which the image makes `now`: what
+/// `asked` changed, from macOS's next boot on, or that it stays other than on; empty where it stays
+/// on.
+fn said_of_sip(asked: Option<bool>, now: &Sip) -> String {
+    match (asked, now.changed()) {
+        (Some(on), _) => format!(
+            "; System Integrity Protection is {} from its next start",
+            if on { "on" } else { "off" }
+        ),
+        (None, Some(changed)) => format!("; System Integrity Protection stays {changed}"),
+        (None, None) => String::new(),
+    }
 }
 
 /// What a renewed image keeps, as its line tells it: the Mac it presents, the macOS that Mac
@@ -1583,6 +1665,10 @@ fn merge_guest_kexts(
             new_config.loaded_kexts() == config.loaded_kexts(),
             "the kept image does not load the same kexts"
         );
+        ensure!(
+            new_config.sip() == config.sip(),
+            "the kept image does not keep its System Integrity Protection setting"
+        );
         for k in set {
             for (path, bytes) in k.files {
                 let at = format!("EFI/OC/Kexts/{}/{}", k.bundle, path);
@@ -1602,9 +1688,10 @@ fn merge_guest_kexts(
     let bundles: Vec<&str> = set.iter().map(|k| k.bundle).collect();
     Ok(format!(
         "{name}: kept its OpenCore image, with reims-vgpu's macOS drivers ({}) replaced by this \
-         reims-ctl's; it presents {}",
+         reims-ctl's; it presents {}{}",
         bundles.join(", "),
-        the_same(id, picker)
+        the_same(id, picker),
+        said_of_sip(None, &config.sip())
     ))
 }
 
@@ -5562,7 +5649,7 @@ pub(crate) mod tests {
     }
 
     /// [`set_entry`] of each kext of the set the tests carry, in its order.
-    fn set_entries() -> String {
+    pub(crate) fn set_entries() -> String {
         set_entry("A.kext") + &set_entry("B.kext")
     }
 
@@ -5585,7 +5672,7 @@ pub(crate) mod tests {
     }
 
     /// [`image_loading`]'s files, its config.plist `config`.
-    fn image_of_config(config: &str, a: &[u8], more: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn image_of_config(config: &str, a: &[u8], more: &[(&str, &[u8])]) -> Vec<u8> {
         let mut files: Vec<(&str, &[u8])> = vec![
             ("EFI/OC/config.plist", config.as_bytes()),
             (

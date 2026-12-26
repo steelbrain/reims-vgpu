@@ -99,6 +99,7 @@ reims-ctl list                  # the VMs and whether they run
 reims-ctl suspend mac           # save it to disk with its open apps and end it; start brings it back
 reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
+reims-ctl update-opencore mac --sip off   # turn off System Integrity Protection, below
 reims-ctl command mac           # a script that starts it as start does, with the QEMU command it runs; on Windows add -o mac.cmd
 reims-ctl screenshot mac        # save what its screen shows as a PNG
 reims-ctl mcp-server mac        # let an AI client use its screen, mouse and keyboard: docs/mcp-server.md
@@ -107,6 +108,12 @@ reims-ctl update                # see install.md, "Update"
 ```
 
 `reims-ctl help` lists every command; every option takes `--name value` or `--name=value`.
+
+`csrutil disable` in Recovery lasts only until an x86-64 VM's next start.
+`reims-ctl update-opencore mac --sip off` turns System Integrity Protection off for good, and
+`--sip on` turns it on again, each from the next start of a VM that is shut down. While it's off,
+macOS no longer protects its own files and processes from programs with administrator rights,
+malware among them. `reims-ctl show mac` says so while it's off.
 
 On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluetooth, and AirDrop
 and AirPlay to the VM where the Wi-Fi card can do them and, for now, your computer doesn't use that

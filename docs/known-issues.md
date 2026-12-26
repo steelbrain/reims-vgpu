@@ -989,7 +989,14 @@ the fingers as it does on a real trackpad. Use the browser's buttons, or Command
 
 `sudo nvram boot-args=...` in macOS and `csrutil disable` in Recovery are undone at the next
 start. The VM's boot loader, OpenCore, sets both values again each time: boot arguments of its
-own, and System Integrity Protection on. No `reims-ctl` setting changes them.
+own, and System Integrity Protection on. No `reims-ctl` setting changes the boot arguments.
+
+To turn System Integrity Protection off, shut the VM down and run
+`reims-ctl update-opencore NAME --sip off`. It's off from the VM's next start, and stays off, also
+when `reims-ctl` is updated, until you run the command with `--sip on`. While it's off, macOS no
+longer protects its own files and processes from programs with administrator rights, malware among
+them. The command makes the VM a new OpenCore image, so other changes you made in the old one by
+hand are gone; a `csr-active-config` you put there yourself is kept unless you give `--sip`.
 
 ## Text your host composes doesn't reach the guest
 

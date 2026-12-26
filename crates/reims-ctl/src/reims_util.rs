@@ -404,12 +404,14 @@ fn opencore_args(
 
 /// Makes an OpenCore image at `image` presenting the Mac `id`, for a VM that has its OVMF: no
 /// OVMF is written. `show_picker` shows OpenCore's boot picker at each start, which reims-util
-/// hides by default; `kexts` adds kexts ([`kext_args`]), and `prev_lang` sets the installer's
-/// language where it is not empty ([`lang_args`]).
+/// hides by default; `sip_off` turns System Integrity Protection off, which it leaves on by default;
+/// `kexts` adds kexts ([`kext_args`]), and `prev_lang` sets the installer's language where it is not
+/// empty ([`lang_args`]).
 pub fn opencore_as(
     image: &Path,
     id: &Identity,
     show_picker: bool,
+    sip_off: bool,
     kexts: &[String],
     prev_lang: &str,
     progress: &mut dyn FnMut(&str),
@@ -418,6 +420,9 @@ pub fn opencore_as(
     args.push("--no-ovmf".to_string());
     if show_picker {
         args.push("--show-picker".to_string());
+    }
+    if sip_off {
+        args.push("--disable-sip".to_string());
     }
     args.extend(kexts.iter().cloned());
     make_opencore(image, &args, progress)
