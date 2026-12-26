@@ -410,11 +410,18 @@ below):
   entry. An HEVC decode entry's `max_references` is 8 on both arms: the most current
   references with which every picture decodes ([vaapi.md](vaapi.md), "What it refuses";
   [nvidia.md](nvidia.md)).
+  Its `flags` say `RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE` where the host's driver decodes HEVC
+  Main 10 with wrong colours at the sizes whose width and height, each rounded up to 16, are both odd
+  multiples of 16, which the host then refuses, for every guest: the VA-API arm asks its driver with
+  a stream of ours, once a display ([bugs.md](bugs.md), U45). An older host leaves the word 0, and an
+  older guest reads nothing there, so either beside a newer one decodes as before, but that the
+  newer host's decoder refuses such a stream, and its frames then fail.
 
 The guest's video driver checks an HEVC picture against these before it schedules it
 (`hevcTaken`, `guest/bundle/src/RgfxVideoDriver.cpp`): a picture whose coded size is outside its
 entry's, whose PPS has a tile column narrower than `decode`'s, or whose first slice segment's
-header names more current references than `max_references` fails its schedule, and VideoToolbox
+header names more current references than `max_references`, or that is Main 10 of a size `decode`'s flags
+leave out, fails its schedule, and VideoToolbox
 reports `kVTVideoDecoderMalfunctionErr` for it and every picture after it. Sent, the host would
 refuse it after it took it, and the schedule would fail only once the host's verdict came back.
 AppleGVA's H.264 decoder delivers a picture whose schedule failed, so an H.264 decode is checked
