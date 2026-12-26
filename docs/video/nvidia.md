@@ -54,6 +54,15 @@ NVIDIA parser is used: the codec module parses every stream, as for VA-API.
   names as checked (`CHECKED_HEADER_NVENCAPI_MINOR_VERSION`, 1), and the
   NVENC struct versions are the header's macros at the version sessions
   ask (13.0, below).
+- **Its code stays in memory.** Linux drops pages of a library's file while other
+  programs keep the memory and the disk busy, and a decode that needs one then
+  waits for the disk. The guest's first video session makes the code of libcuda
+  and libnvcuvid the process's own, on a thread nothing waits for
+  (`reims-vgpu-vulkan/src/os/linux/code.rs`). That takes 25 MiB more of each
+  VM's memory from then until the VM ends, since neither library is unloaded.
+  Where the host refuses it, the log says so once and the pages stay the files'.
+  The libraries' constants, 113 MiB, are never kept: with a decode running 14 MiB
+  of them were in memory, and reading the rest would hold it up.
 - **NVENC API 13.0.** Sessions ask API 13.0, and the driver's NVENC must
   answer at least that (`NvEncodeAPIGetMaxSupportedVersion`), or the
   module refuses it before a session opens. Video Codec SDK 13.0's headers

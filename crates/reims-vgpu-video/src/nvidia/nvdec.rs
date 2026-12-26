@@ -44,6 +44,12 @@ impl Nvdec {
             .as_ref()
             .map_err(Clone::clone)
     }
+
+    /// The address of a function of libnvcuvid's, where a call loaded it.
+    pub(crate) fn loaded() -> Option<usize> {
+        let nvdec = NVDEC.get()?.as_ref().ok()?;
+        Some(nvdec.f.cuvidCreateDecoder as *const () as usize)
+    }
 }
 
 /// A codec NVDEC is asked about.

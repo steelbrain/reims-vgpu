@@ -76,3 +76,10 @@ pub use wait::use_runtime;
 pub fn devices() -> Result<Vec<DeviceInfo>, Error> {
     cuda::Cuda::get()?.devices()
 }
+
+/// The address of a function of each of the driver's libraries a decode runs, libcuda and
+/// libnvcuvid, that this process has loaded; loads none. They stay loaded until the process ends.
+pub fn loaded_functions() -> Vec<usize> {
+    let functions = [cuda::Cuda::loaded(), nvdec::Nvdec::loaded()];
+    functions.into_iter().flatten().collect()
+}

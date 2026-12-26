@@ -70,6 +70,16 @@
 //! when the thread starts. The mappings are read once more afterwards, and code that became writable
 //! or went meanwhile is said in the log, as a driver that did so could have met the thread.
 //!
+//! **NVIDIA's video.** The code of its CUDA library and of its decoder's is written back in place
+//! too, on a thread of its own, once the guest first uses them ([`keep_video_code_in_memory`]).
+//! Nothing waits for that thread. In a boot beside builds and image copies one picture's decode took
+//! 2,042 ms, and the decode's threads that waited for the disk meanwhile ran the CUDA library's code
+//! (**measured**, an RTX 2080, driver 620.85.02). That is 25 MiB there, and 20 MiB of driver
+//! 615.71.09. Their constants, 113 MiB of that driver, are left: with a decode running, 14 MiB of
+//! them were in memory (**measured**, an RTX 5080 Laptop GPU), and to read the rest from a busy disk
+//! would hold up what the decode reads. Both libraries stay loaded until the process ends, and so
+//! does what is kept of them.
+//!
 //! **When.** The process's first graphics device on its own platform starts the thread, so a
 //! process that makes none, a test's among them, copies nothing. A second device starts none.
 //!
@@ -90,6 +100,7 @@ use std::ops::Range;
 use std::os::unix::fs::FileExt as _;
 
 use crate::core::platform::os::Clock as _;
+use crate::core::sync::Mutex;
 
 use super::clock::LinuxClock;
 use super::threads::try_spawn_thread;
@@ -130,10 +141,12 @@ pub fn keep_code_in_memory(driver: usize) {
     STARTED.call_once(|| {
         let body = move || {
             super::hints::drop_inherited_floor();
-            keep("the program", || {
+            keep("the program's code and constants", || {
                 copy_segments(&object_of(copy as *const () as usize))
             });
-            keep("the GPU driver", || keep_library(driver));
+            keep("the GPU driver's code and constants", || {
+                keep_library(driver)
+            });
         };
         if let Err(error) = try_spawn_thread("reims-vgpu.code", STACK, Box::new(body)) {
             log::warn!("the code stays pages of its files, for want of a thread: {error}");
@@ -141,20 +154,44 @@ pub fn keep_code_in_memory(driver: usize) {
     });
 }
 
-/// Runs `copied`, which copies the code of `whose`, and logs its bytes and its time, or why the
+/// Puts the code of the libraries that hold `functions`, those of NVIDIA's video, in memory of the
+/// process's own where it lies, on a thread of its own, each library once in the
+/// process (the module docs, "NVIDIA's video"). Returns at once.
+pub fn keep_video_code_in_memory(functions: &[usize]) {
+    static ASKED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock();
+    let new = functions.iter().copied().filter(|at| !asked.contains(at));
+    let new: Vec<usize> = new.collect();
+    if new.is_empty() {
+        return;
+    }
+    asked.extend(&new);
+    drop(asked);
+    let body = move || {
+        super::hints::drop_inherited_floor();
+        keep("the video driver's code", || keep_in_place(&new, CODE));
+    };
+    if let Err(error) = try_spawn_thread("reims-vgpu.code", STACK, Box::new(body)) {
+        log::warn!(
+            "the video driver's code stays pages of its files, for want of a thread: {error}"
+        );
+    }
+}
+
+/// Runs `copied`, which keeps `what`, and logs its bytes and its time, or why the
 /// code stays the file's.
-fn keep(whose: &str, copied: impl FnOnce() -> Result<usize>) {
+fn keep(what: &str, copied: impl FnOnce() -> Result<usize>) {
     let clock = LinuxClock::new();
     let started = clock.now_mono();
     let copied = copied();
     let took = clock.now_mono().saturating_duration_since(started);
     match copied {
         Ok(bytes) => log::info!(
-            "{} KiB of {whose}'s code and constants are in memory of the process's own, in {} ms",
+            "{} KiB of {what} are in memory of the process's own, in {} ms",
             bytes / 1024,
             took.as_millis()
         ),
-        Err(error) => log::info!("{whose}'s code stays pages of its file: {error}"),
+        Err(error) => log::info!("{what}, left as pages of the file: {error}"),
     }
 }
 
@@ -162,18 +199,31 @@ fn keep(whose: &str, copied: impl FnOnce() -> Result<usize>) {
 /// kept, or why neither was.
 pub(crate) fn keep_library(at: usize) -> Result<usize> {
     copy_library(at).or_else(|uncopied| {
-        let mut options = File::options();
-        let memory = options.read(true).write(true).open("/proc/self/mem");
-        memory
-            .and_then(|memory| write_back(at, &memory))
+        keep_in_place(&[at], CODE_AND_CONSTANTS)
             .map_err(|error| Error::other(format!("{uncopied}; written back in place: {error}")))
     })
 }
 
-/// Writes a byte of each page back that is not writable, of the library that holds the function
+/// The protection of a library's code and constants, as `/proc/self/maps` starts it.
+const CODE_AND_CONSTANTS: &str = "r-";
+/// The protection of its code alone.
+const CODE: &str = "r-x";
+
+/// [`write_back`] of what has the protection `kept` in the libraries that hold `functions`; the
+/// bytes.
+fn keep_in_place(functions: &[usize], kept: &str) -> Result<usize> {
+    let mut options = File::options();
+    let memory = options.read(true).write(true).open("/proc/self/mem")?;
+    functions
+        .iter()
+        .map(|&at| write_back(at, kept, &memory))
+        .sum()
+}
+
+/// Writes a byte of each page back that has `protection`, of the library that holds the function
 /// `at` and of the one it draws with ([`CORES`]), through `memory`, the process's (the module docs,
 /// "Written back in place"); their bytes.
-fn write_back(at: usize, memory: &File) -> Result<usize> {
+fn write_back(at: usize, protection: &str, memory: &File) -> Result<usize> {
     let maps = std::fs::read_to_string("/proc/self/maps")?;
     let mut kept = 0;
     for path in libraries(&maps, at) {
@@ -183,7 +233,7 @@ fn write_back(at: usize, memory: &File) -> Result<usize> {
         if library.is_null() {
             return Err(Error::other(format!("{path} is no longer loaded")));
         }
-        let written = write_back_file(path, memory);
+        let written = write_back_file(path, protection, memory);
         // SAFETY: the handle dlopen gave above.
         unsafe { libc::dlclose(library) };
         kept += written?;
@@ -220,8 +270,12 @@ fn libraries(maps: &str, at: usize) -> Vec<&str> {
 
 /// [`write_back`] for the file at `path`; says in the log what of its code became writable, or went,
 /// meanwhile.
-fn write_back_file(path: &str, memory: &File) -> Result<usize> {
-    let kept = unwritable(&std::fs::read_to_string("/proc/self/maps")?, path);
+fn write_back_file(path: &str, protection: &str, memory: &File) -> Result<usize> {
+    let kept = unwritable(
+        &std::fs::read_to_string("/proc/self/maps")?,
+        path,
+        protection,
+    );
     for pages in &kept {
         for page in pages.clone().step_by(page_size() as usize) {
             let mut byte = [0];
@@ -229,7 +283,11 @@ fn write_back_file(path: &str, memory: &File) -> Result<usize> {
             memory.write_all_at(&byte, page as u64)?;
         }
     }
-    let now = unwritable(&std::fs::read_to_string("/proc/self/maps")?, path);
+    let now = unwritable(
+        &std::fs::read_to_string("/proc/self/maps")?,
+        path,
+        protection,
+    );
     let changed = missing(&kept, &now);
     if changed != 0 {
         log::warn!(
@@ -269,10 +327,11 @@ fn mapped(line: &str) -> Option<Mapped<'_>> {
     })
 }
 
-/// The private mappings in `maps` of the file at `path` that are readable and not writable.
-fn unwritable(maps: &str, path: &str) -> Vec<Range<usize>> {
+/// The private mappings in `maps` of the file at `path` whose protection starts with `protection`,
+/// that of its code, its constants included or not.
+fn unwritable(maps: &str, path: &str, protection: &str) -> Vec<Range<usize>> {
     let kept = |m: &Mapped<'_>| {
-        m.path == path && m.protection.starts_with("r-") && m.protection.ends_with('p')
+        m.path == path && m.protection.starts_with(protection) && m.protection.ends_with('p')
     };
     let all = maps.lines().filter_map(mapped).filter(kept);
     all.map(|m| m.pages).collect()
@@ -632,9 +691,17 @@ mod tests {
         sums
     }
 
-    /// The files of a pair as NVIDIA names it ([`CORES`]), made of a library of glibc's in a folder
-    /// of the process's own, and loaded; and the function `ns_get16` of each.
+    /// The files of a pair as NVIDIA names it ([`CORES`]), as [`loaded_as`] makes them.
     fn a_loaded_pair(folder: &std::path::Path) -> [(String, usize); 2] {
+        loaded_as(folder, ["libGLX_nvidia.so.1", "libnvidia-glcore.so.1"])
+    }
+
+    /// Files of these `names`, each a library of glibc's in a folder of the process's own, and
+    /// loaded; and the function `ns_get16` of each.
+    fn loaded_as<const N: usize>(
+        folder: &std::path::Path,
+        names: [&str; N],
+    ) -> [(String, usize); N] {
         // SAFETY: a library of glibc's, and a function of its.
         let there = unsafe {
             let library = libc::dlopen(c"libresolv.so.2".as_ptr(), libc::RTLD_NOW);
@@ -642,8 +709,8 @@ mod tests {
         };
         let from = mapping_of(there.expose_provenance()).1.unwrap();
         std::fs::create_dir_all(folder).unwrap();
-        CORES[0].map(|name| {
-            let path = folder.join(format!("{name}.1"));
+        names.map(|name| {
+            let path = folder.join(name);
             std::fs::copy(&from, &path).unwrap();
             let path = path.to_str().unwrap().to_owned();
             let name = CString::new(path.as_str()).unwrap();
@@ -753,6 +820,47 @@ mod tests {
         eprintln!("in place");
     }
 
+    /// The video driver's libraries are kept from their first use on a thread of its own, which the
+    /// caller does not wait for, and each once: one named again starts none, and one named later is
+    /// kept then. Their constants, and a library that is not named, stay pages of their files.
+    #[test]
+    fn the_video_driver_s_code_is_kept_from_its_first_use() {
+        if std::env::var_os(CHILD).is_none() {
+            let (passed, stderr) = in_a_child("the_video_driver_s_code_is_kept_from_its_first_use");
+            return assert!(passed && stderr.contains("kept both"), "{stderr}");
+        }
+        let folder = std::env::temp_dir().join(format!("rvg-code-{}", std::process::id()));
+        let names = ["libcuda.so.1", "libnvcuvid.so.1", "libother.so.1"];
+        let [cuda, decoder, other] = loaded_as(&folder, names);
+        let is_own = |(path, _): &(String, usize)| {
+            let [size, _, own] = kib_of(path, "r-x");
+            own == size
+        };
+        let wait_for = |library: &(String, usize)| {
+            let is_kept = (0..2000).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                is_own(library)
+            });
+            assert!(is_kept, "{}", library.0);
+        };
+        keep_video_code_in_memory(&[]);
+        keep_video_code_in_memory(&[cuda.1]);
+        wait_for(&cuda);
+        assert!(!is_own(&decoder));
+        keep_video_code_in_memory(&[cuda.1, decoder.1]);
+        wait_for(&decoder);
+        assert!(!is_own(&other));
+        for (path, _) in [&cuda, &decoder] {
+            let [size, _, own] = kib_of(path, "r--");
+            assert!(own < size, "{own} of {size} KiB of {path}'s constants");
+        }
+        for (_, function) in [&cuda, &decoder, &other] {
+            assert_eq!(run(*function), 0x1234);
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        eprintln!("kept both");
+    }
+
     /// Where the kernel refuses the write, the library stays pages of its file and runs on.
     #[test]
     fn a_refused_write_back_leaves_the_file_s_pages() {
@@ -765,7 +873,7 @@ mod tests {
         let own = || pair.each_ref().map(|(path, _)| kib_of(path, "r-")[2]);
         let before = own();
         let unwritable = File::open("/proc/self/mem").unwrap();
-        let error = write_back(pair[0].1, &unwritable).unwrap_err();
+        let error = write_back(pair[0].1, CODE_AND_CONSTANTS, &unwritable).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EBADF));
         assert_eq!(own(), before);
         for (_, function) in &pair {
@@ -795,8 +903,14 @@ mod tests {
         assert_eq!(libraries(maps, 0x4800), [pair[1], pair[0]]);
         assert_eq!(libraries(maps, 0x8800), ["/usr/lib/libvulkan_radeon.so"]);
         assert!(libraries(maps, 0x3800).is_empty() && libraries(maps, 0x9000).is_empty());
-        assert_eq!(unwritable(maps, pair[0]), [0x1000..0x2000, 0x2000..0x3000]);
-        assert_eq!(unwritable(maps, pair[1]), [0x4000..0x5000, 0x6000..0x7000]);
+        assert_eq!(
+            unwritable(maps, pair[0], CODE_AND_CONSTANTS),
+            [0x1000..0x2000, 0x2000..0x3000]
+        );
+        assert_eq!(
+            unwritable(maps, pair[1], CODE_AND_CONSTANTS),
+            [0x4000..0x5000, 0x6000..0x7000]
+        );
     }
 
     /// The bytes that became writable, or went, are those no unwritable mapping holds any more.

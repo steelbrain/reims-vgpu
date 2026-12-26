@@ -506,7 +506,8 @@ section 5, "The locks around `raise_interrupt`", lists the locks of the library'
   started with the process's first graphics device), so Linux drops none of their pages while
   another program keeps the disk busy (`reims-vgpu-vulkan/src/os/linux/code.rs`). Where the
   process has code mapped writable, as with NVIDIA's driver loaded, it makes the driver's pages the
-  process's own where they lie. It ends then.
+  process's own where they lie. It ends then. The guest's first video session on an NVIDIA GPU
+  starts another such thread for the driver's CUDA and decoder libraries, and does not wait for it.
 
 No thread of the library's that runs Rust code sending Objective-C messages has a Rust unwind
 handler at its base (D35): the platform starts them as pthreads (`reims-vgpu-vulkan/src/os/macos/threads.rs`).

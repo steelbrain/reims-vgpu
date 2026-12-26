@@ -185,9 +185,12 @@ mod linux {
 
     /// The parts of its file that hold the pages of `segment` this process has mapped, by `map`,
     /// its page map (the kernel's `pagemap.rst`: 64 bits a page, the top one set for a page in
-    /// memory). None where the map does not read.
+    /// memory, bit 61 for one of a file). A page that is the process's own, as one its host keeps
+    /// in memory, is not of the file any more, and no read of the file brings it. None where the
+    /// map does not read.
     fn used_of(map: &File, segment: &Segment) -> Vec<Range<usize>> {
         const ENTRY: usize = size_of::<u64>();
+        const IN_MEMORY_OF_THE_FILE: u64 = 1 << 63 | 1 << 61;
         let page = page_size();
         let mut entries = vec![0_u8; segment.length.div_ceil(page) * ENTRY];
         let place = u64::try_from(segment.address / page * ENTRY).unwrap_or(u64::MAX);
@@ -195,7 +198,7 @@ mod linux {
             return Vec::new();
         }
         let in_use = (entries.as_chunks::<ENTRY>().0.iter())
-            .map(|entry| u64::from_ne_bytes(*entry) >> 63 == 1);
+            .map(|entry| !u64::from_ne_bytes(*entry) & IN_MEMORY_OF_THE_FILE == 0);
         (runs(in_use, page).into_iter())
             .map(|run| segment.offset + run.start..segment.offset + run.end)
             .collect()
@@ -386,6 +389,29 @@ pub mod testkit {
             assert!(held * 2 < all, "{held} of {all} pages stay in memory");
         }
 
+        /// Makes each of its pages the process's own, with the same bytes, as a host does that
+        /// keeps them in memory.
+        ///
+        /// # Panics
+        ///
+        /// Where the kernel refuses that.
+        pub fn becomes_the_processs(&self) {
+            use std::os::unix::fs::FileExt as _;
+            let mut options = File::options();
+            let memory = options.read(true).write(true).open("/proc/self/mem");
+            let memory = memory.unwrap();
+            for &Segment {
+                address, length, ..
+            } in &self.segments
+            {
+                for at in (address..address + length).step_by(page_size()) {
+                    let (mut byte, at) = ([0], u64::try_from(at).unwrap());
+                    memory.read_exact_at(&mut byte, at).unwrap();
+                    memory.write_all_at(&byte, at).unwrap();
+                }
+            }
+        }
+
         /// How many of its pages are in memory, and how many it has.
         fn held(&self) -> (usize, usize) {
             let (mut held, mut all) = (0, 0);
@@ -446,6 +472,16 @@ mod tests {
         library.take_back();
         read_ahead(&StdRuntime::shared());
         assert!(library.comes_in());
+    }
+
+    /// Pages of a driver's library that are the process's own are not read ahead: the file has
+    /// nothing for them.
+    #[test]
+    fn a_driver_library_s_pages_of_the_process_s_own_are_not_read_ahead() {
+        let [of_the_file, own] = std::array::from_fn(|_| testkit::DriverLibrary::loaded());
+        own.becomes_the_processs();
+        remember_used();
+        assert!(of_the_file.is_kept() && !own.is_kept());
     }
 
     /// The pages asked for are those in use, with the short gaps between them and no long one.

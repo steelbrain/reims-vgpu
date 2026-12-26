@@ -60,6 +60,12 @@ impl Cuda {
         CUDA.get_or_init(Self::load).as_ref().map_err(Clone::clone)
     }
 
+    /// The address of a function of libcuda's, where a call loaded it.
+    pub(crate) fn loaded() -> Option<usize> {
+        let cuda = CUDA.get()?.as_ref().ok()?;
+        Some(cuda.f.cuInit as *const () as usize)
+    }
+
     fn load() -> Result<Self, Error> {
         #[cfg(target_os = "linux")]
         let library = dl::open(c"libcuda.so.1")?;

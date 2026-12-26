@@ -106,6 +106,13 @@ pub use host_os::keep_code_in_memory;
 /// The code stays pages of its files on this host.
 #[cfg(not(target_os = "linux"))]
 pub fn keep_code_in_memory(_driver: usize) {}
+/// [`keep_code_in_memory`] for the libraries of NVIDIA's video, each named by a function it holds,
+/// each once in the process, from the guest's first use of video.
+#[cfg(target_os = "linux")]
+pub use host_os::keep_video_code_in_memory;
+/// The code stays pages of its files on this host.
+#[cfg(not(target_os = "linux"))]
+pub fn keep_video_code_in_memory(_functions: &[usize]) {}
 /// The calling thread keeps its whole name for the pacing line, which Linux cuts at 15 bytes
 /// (`os/linux/thread_times.rs`).
 #[cfg(target_os = "linux")]

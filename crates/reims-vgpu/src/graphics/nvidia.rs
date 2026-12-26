@@ -386,6 +386,14 @@ impl<P: Platform> NvidiaVideo<P> {
         self.gpu.lease().into()
     }
 
+    /// The guest uses the video: the driver's libraries it runs are kept in memory from the first
+    /// such use, on a thread this does not wait for
+    /// ([`reims_vgpu_vulkan::os::keep_video_code_in_memory`]).
+    fn used(&self) {
+        let functions = reims_vgpu_video::nvidia::loaded_functions();
+        reims_vgpu_vulkan::os::keep_video_code_in_memory(&functions);
+    }
+
     /// The open GPU, for a test: its context stays open while the test holds it.
     #[cfg(test)]
     fn open_gpu(&self) -> Arc<Gpu> {
@@ -741,6 +749,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
 
     fn session(&self, codec: u32, direction: u32) -> Option<Arc<dyn GraphicsVideoSession<P>>> {
         let video = &self.0;
+        video.used();
         if direction == RGFX_VIDEO_ENCODE {
             let entry = (video.encode.iter()).find(|c| c.codec == codec)?;
             let caps = encode::encode_caps(entry, &video.encoders);
@@ -806,6 +815,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         config: &EncoderConfig,
     ) -> Result<Box<dyn GuestEncoder<P>>, VideoError> {
         let video = &self.0;
+        video.used();
         let gpu = video.lease();
         let encoder = encode::NvGuestEncoder::new(&gpu, config, video.filler(&gpu))?;
         Ok(Box::new(encoder))
@@ -817,6 +827,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
 
     fn guest_decoder(&self, codec: u32) -> Option<Box<dyn GuestDecoder<P>>> {
         let video = &self.0;
+        video.used();
         let annex_b = match codec {
             RGFX_VIDEO_CODEC_H264 if video.h264.is_some() => AnnexBCodec::H264,
             RGFX_VIDEO_CODEC_HEVC if video.hevc.is_some() => AnnexBCodec::Hevc,

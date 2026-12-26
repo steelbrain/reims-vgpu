@@ -206,6 +206,67 @@ fn the_rt_platforms_caps_name_what_nvdec_decodes_and_nvenc_encodes() {
     });
 }
 
+/// The guest's first video session puts the code of the driver's CUDA library and of its decoder's
+/// in memory of the process's own, whole, beside the session's open
+/// ([`reims_vgpu_vulkan::os::keep_video_code_in_memory`]), and none of their constants. Before the
+/// first session the code is pages of its files, and a second opens on what is kept.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn the_first_session_keeps_the_video_driver_s_code_in_memory() {
+    /// The KiB of the mappings of the library `name` of this `protection`, and those that are the
+    /// process's.
+    fn kept(name: &str, protection: &str) -> [usize; 2] {
+        let smaps = std::fs::read_to_string("/proc/self/smaps").expect("the mappings");
+        let (mut kib, mut here) = ([0; 2], false);
+        for line in smaps.lines() {
+            let words: Vec<&str> = line.split_ascii_whitespace().collect();
+            match words[..] {
+                ["Size:", size, _] if here => kib[0] += size.parse::<usize>().expect("KiB"),
+                ["Anonymous:", own, _] if here => kib[1] += own.parse::<usize>().expect("KiB"),
+                [range, own, ..] if !range.ends_with(':') => {
+                    here = own == protection && line.contains(name);
+                }
+                _ => {}
+            }
+        }
+        kib
+    }
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let gpu = super::super::video_choice::rt_nvidia_gpu(&device);
+        let video = NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
+            .expect("NVDEC on the device's GPU");
+        let video = Shared(Arc::new(video));
+        let libraries = ["/libcuda.so", "/libnvcuvid.so"];
+        for name in libraries {
+            let [size, own] = kept(name, "r-xp");
+            assert!(size > 0 && own < size / 2, "{name}: {own} of {size} KiB");
+        }
+        let open = || video.session(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_DECODE);
+        let first = open().expect("an H.264 session");
+        for name in libraries {
+            let is_kept = (0..6000).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                let [size, own] = kept(name, "r-xp");
+                own == size
+            });
+            let [size, own] = kept(name, "r-xp");
+            assert!(is_kept, "{name}: {own} of {size} KiB");
+            let [constants, own] = kept(name, "r--p");
+            assert!(
+                own < constants / 2,
+                "{name}: {own} of {constants} KiB of constants"
+            );
+            eprintln!("{name}: {size} KiB kept, and {own} of {constants} KiB of constants");
+        }
+        drop((first, open().expect("a second session")));
+    });
+}
+
 /// The body of the imported cache's tests, on `P`'s `device`, NVDEC's arm on it `video`: each
 /// picture, a 1080-row crop of a 1088-row coded one, lands with its coded rows below the crop,
 /// as the read back has them, where the planes hold them (`take_rows`), as a Mac's decoder

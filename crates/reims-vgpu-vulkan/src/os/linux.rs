@@ -23,7 +23,7 @@ use std::ffi::CStr;
 
 pub use clock::LinuxClock;
 pub(crate) use clock::thread_cpu_ns;
-pub use code::keep_code_in_memory;
+pub use code::{keep_code_in_memory, keep_video_code_in_memory};
 pub use device_lend::{
     LendRefusal, LentDmaBuf, MappingsHeld, dma_buf_of_host, hold_mappings, map_for_pointer,
     mappings_held,
