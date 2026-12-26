@@ -34,6 +34,13 @@
 //! a node is on more by what it says itself. A Mac that said for a moment that it is on 149 in 2
 //! slots and on 6 in 1 did come along to 6, but to 5 slots, and was on 149 in 7 to 11 before and
 //! after (measured).
+//!
+//! A node may be in no slot of the radio's channel any more while there is something to carry, and
+//! then neither hears the other's packets. The radio goes after it even where it still rests from
+//! its last move ([`AFTER`]). It learns of it only from a node that comes by this channel, as a Mac
+//! does, which is on several. Two cards that are on one channel each don't hear each other while they
+//! are apart. For them it counts that they aren't parted: after it went home the radio goes by nothing
+//! that a node said before.
 
 use std::collections::BTreeMap;
 
