@@ -22,6 +22,8 @@
 //! - a wide network on channels 36 to 48 or on 2.4 GHz;
 //! - a transfer: no other node was there to answer on the link.
 //!
+//! It is in where the crate is built with its feature `testkit`, for the run that is to show those.
+//!
 //! Intel's Wi-Fi 7 cards aren't told as `iwlmvm`'s where it has one (`WIFI_7`).
 //!
 //! Where a connection comes while a card has the link, the kernel's first word of it is that of
@@ -67,6 +69,13 @@ const SHOWN: &[(&str, &[Band], &str)] = &[
         "mac80211_hwsim",
         EVERY,
         "the kernel's made-up card: tools/hwsim-guest.sh, case 9",
+    ),
+    // For the run that is to show it, by a build that no host has.
+    #[cfg(feature = "testkit")]
+    (
+        "iwlmvm",
+        &[Band::Two, Band::Five],
+        "not shown yet: one connected all the while was, and a join beside the link wasn't",
     ),
     #[cfg(test)]
     (
@@ -171,9 +180,13 @@ pub(crate) mod tests {
         assert!(on_every_band("mac80211_hwsim"));
         assert_eq!(bands(SOME), [Band::Two, Band::Five]);
         assert!(!on_every_band(SOME));
-        // No real card's: none was shown to stand a join beside the link.
-        assert_eq!(SHOWN.len(), 2);
-        for driver in ["iwlmvm", "iwlmld", "iwldvm", "iwlwifi", "ath11k_pci", ""] {
+        // No real card's: none was shown to stand a join beside the link. The one that is to be shown
+        // is in a run's build alone.
+        let run = cfg!(feature = "testkit");
+        assert_eq!(SHOWN.len(), if run { 3 } else { 2 });
+        assert_eq!(!bands("iwlmvm").is_empty(), run);
+        assert!(!on_every_band("iwlmvm"));
+        for driver in ["iwlmld", "iwldvm", "iwlwifi", "ath11k_pci", ""] {
             assert!(bands(driver).is_empty(), "{driver}");
         }
     }
