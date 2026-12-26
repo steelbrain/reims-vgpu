@@ -35,17 +35,18 @@ pub(crate) fn sdl_error() -> String {
         .into_owned()
 }
 
-/// Turns SDL's own file-drop events off: a window that accepts host files reports
-/// live drags through its own target (`crate::host_drag`), and no window takes
-/// SDL's gathered drops. Called on the thread SDL's video runs on, once it has
-/// started.
-pub(crate) fn gate_drop_events() {
+/// Turns SDL's own file-drop events on or off on Linux: the Wayland drag target lets SDL accept
+/// the drag (and, on compositors with one data device per client, lets it finish the drag source),
+/// while its own drop events are ignored in the UI loop; during a Wayland drag out they are off
+/// so a drop back onto the VM's own window is refused.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_drop_events(enabled: bool) {
     use sdl3_sys::everything::{
         SDL_EVENT_DROP_BEGIN, SDL_EVENT_DROP_COMPLETE, SDL_EVENT_DROP_FILE,
         SDL_EVENT_DROP_POSITION, SDL_EVENT_DROP_TEXT, SDL_SetEventEnabled,
     };
 
-    // SAFETY: SDL's video runs and its event types are its own constants.
+    // SAFETY: SDL's video runs on the UI thread and its event types are its own constants.
     unsafe {
         for kind in [
             SDL_EVENT_DROP_BEGIN,
@@ -54,7 +55,36 @@ pub(crate) fn gate_drop_events() {
             SDL_EVENT_DROP_POSITION,
             SDL_EVENT_DROP_TEXT,
         ] {
-            SDL_SetEventEnabled(kind.0, false);
+            SDL_SetEventEnabled(kind.0, enabled);
+        }
+    }
+}
+
+/// Turns SDL's own file-drop events off: a window that accepts host files reports
+/// live drags through its own target (`crate::host_drag`), and no window takes
+/// SDL's gathered drops. Called on the thread SDL's video runs on, once it has
+/// started.
+pub(crate) fn gate_drop_events() {
+    #[cfg(target_os = "linux")]
+    set_drop_events(false);
+    #[cfg(not(target_os = "linux"))]
+    {
+        use sdl3_sys::everything::{
+            SDL_EVENT_DROP_BEGIN, SDL_EVENT_DROP_COMPLETE, SDL_EVENT_DROP_FILE,
+            SDL_EVENT_DROP_POSITION, SDL_EVENT_DROP_TEXT, SDL_SetEventEnabled,
+        };
+
+        // SAFETY: SDL's video runs and its event types are its own constants.
+        unsafe {
+            for kind in [
+                SDL_EVENT_DROP_BEGIN,
+                SDL_EVENT_DROP_COMPLETE,
+                SDL_EVENT_DROP_FILE,
+                SDL_EVENT_DROP_POSITION,
+                SDL_EVENT_DROP_TEXT,
+            ] {
+                SDL_SetEventEnabled(kind.0, false);
+            }
         }
     }
 }

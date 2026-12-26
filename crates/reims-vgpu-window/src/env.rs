@@ -18,7 +18,8 @@
 //!   none. Default: none.
 //! - `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the full path of a directory: on a Windows or Linux
 //!   host, files and folders a launcher stages there for a drag that leaves the guest go out as
-//!   the host's own drag (`crate::drag_out`), but in a Wayland session, where each is refused. A
+//!   the host's own drag (`crate::drag_out`; Windows' OLE drag, Linux X11's XDND source and
+//!   Linux Wayland's `wl_data_source`). A
 //!   path that is not absolute leaves it off, and so does a host other than Windows or Linux,
 //!   each logged once. Default: off.
 

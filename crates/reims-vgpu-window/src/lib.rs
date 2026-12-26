@@ -67,16 +67,17 @@ pub mod handle;
     not(any(target_os = "windows", target_os = "linux")),
     allow(
         dead_code,
-        reason = "only Windows and Linux X11 have a live drop target of their own"
+        reason = "only Windows and Linux (X11 or Wayland) have a live drop target of their own"
     )
 )]
 pub(crate) mod host_drag;
 // The host's own drag of files dragged out of the guest: Windows runs OLE's, Linux X11 runs
-// XDND's (`native/windows/drag.rs`, `native/linux/x11_dnd/source.rs`). Its decisions are tested on
-// every host.
+// XDND's and Linux Wayland a wl_data_source (`native/windows/drag.rs`,
+// `native/linux/x11_dnd/source.rs`, `native/linux/wayland_dnd/source.rs`). Its decisions are
+// tested on every host.
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub(crate) mod drag_out;
-// The files of an X server's drags, tested on every host.
+// The files of the drags of an X server and a Wayland compositor, tested on every host.
 #[cfg(any(target_os = "linux", test))]
 mod drag_uri;
 mod icon;

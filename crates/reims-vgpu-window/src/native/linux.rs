@@ -7,14 +7,16 @@
 //! over a Wayland window that the compositor shows a presented surface's own buffer on (`plane`,
 //! on the timelines of `syncobj`), which a window's render thread asks for (`direct_plane`), where a
 //! touchpad's scrolling is in its gesture on Wayland (`fingers`) and on an X server
-//! (`x11_fingers`), files dragged into and out of a window on an X server (`x11_dnd`), and Linux's
-//! names for the release chord's keys in the title ([`HOST_OS`]).
+//! (`x11_fingers`), files dragged into and out of a window on an X server (`x11_dnd`) or a
+//! Wayland compositor (`wayland_dnd`), and Linux's names for the release chord's keys in the
+//! title ([`HOST_OS`]).
 
 mod connectors;
 mod feedback;
 mod fingers;
 mod plane;
 mod syncobj;
+mod wayland_dnd;
 mod winsys;
 mod x11_dnd;
 mod x11_fingers;
@@ -25,6 +27,10 @@ pub(super) use connectors::connector_rates;
 pub(super) use feedback::main_device_of as compositor_device;
 pub(super) use fingers::listen as listen_to_fingers;
 pub(super) use plane::plane_of as direct_plane;
+pub(super) use wayland_dnd::{
+    install as wayland_dnd_install, pass as wayland_dnd_pass, remove as wayland_dnd_remove,
+    wait as wayland_dnd_wait,
+};
 pub(super) use winsys::window_system;
 pub(super) use x11_dnd::{
     event as x11_dnd_event, install as x11_dnd_install, pass as x11_dnd_pass,

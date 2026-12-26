@@ -450,7 +450,10 @@ fn serve(started: bool) {
         #[cfg(target_os = "windows")]
         super::super::windows::drag::pass();
         #[cfg(target_os = "linux")]
-        super::super::x11_dnd_pass();
+        {
+            super::super::x11_dnd_pass();
+            super::super::wayland_dnd_pass();
+        }
         if has_window() && !DESKTOP_ENDED.get() {
             wait_in_sdl();
         } else {
@@ -495,7 +498,12 @@ fn wait_in_sdl() {
             let now = unsafe { SDL_GetTicksNS() };
             crate::sdl::shell::swipe_wait(now).unwrap_or(WAIT_MS)
         };
-        super::super::x11_dnd_wait().map_or(base, |drag| base.min(drag))
+        let sim = super::super::x11_dnd_wait();
+        let wayland = super::super::wayland_dnd_wait();
+        sim.into_iter()
+            .chain(wayland)
+            .min()
+            .map_or(base, |drag| base.min(drag))
     };
     #[cfg(target_os = "windows")]
     let wait = super::super::windows::drag::wait().unwrap_or(WAIT_MS);
@@ -624,6 +632,18 @@ fn dispatch(event: &SDL_Event) {
     // SAFETY: every event starts with its type.
     let kind = unsafe { event.r#type };
     if kind == WAKE.load(Ordering::Relaxed) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if [
+        SDL_EVENT_DROP_BEGIN.0,
+        SDL_EVENT_DROP_COMPLETE.0,
+        SDL_EVENT_DROP_FILE.0,
+        SDL_EVENT_DROP_POSITION.0,
+        SDL_EVENT_DROP_TEXT.0,
+    ]
+    .contains(&kind)
+    {
         return;
     }
     #[cfg(target_os = "linux")]

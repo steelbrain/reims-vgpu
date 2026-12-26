@@ -29,9 +29,9 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `resolution=16:9` | the shape the window keeps ("A shape kept" below; reims-ctl's `--resolution 16:9`, the C API's `ratio_width` and `ratio_height`); with several displays one for each, sizes and shapes mixed (`resolution=16:9,,2560x1440` keeps display 0's window at 16:9 and leaves display 1's free) |
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
 | `connected=1` | the displays plugged in, display i at bit i, on a device whose displays have a connected state (x86-64 guests; QEMU's reims-graphics-pci property, also set while the VM runs; 0, no connected state, by default): a window each only while plugged in ("Opening") |
-| `REIMS_VGPU_WINDOW_HOST_DRAG_URL=http://127.0.0.1:7311/host-drag` | a window on a Windows host or an X server (its own OLE or XDND drop target) reports live drag enter/over/leave/drop events there; the literal loopback URL and nothing else, off when unset |
+| `REIMS_VGPU_WINDOW_HOST_DRAG_URL=http://127.0.0.1:7311/host-drag` | a Windows window with its own OLE drop target, a Linux X11 window with its own XDND drop target, or a Linux Wayland window with its own `wl_data_device` drop target, reports live drag enter/over/leave/drop events there; the literal loopback URL and nothing else, off when unset |
 | `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN=…` | the bearer token such drag events carry; none when unset or empty |
-| `REIMS_VGPU_WINDOW_DRAG_OUT_DIR=C:\Users\me\staged` | on a Windows host or an X server, a hook for launchers: files and folders a launcher stages there for a drag that leaves the guest go out as the host's own drag ("Files and folders dragged out of the guest" below); a full path, off when unset. Nothing in this repository stages files or writes requests there |
+| `REIMS_VGPU_WINDOW_DRAG_OUT_DIR=C:\Users\me\staged` | on a Windows host, an X server or a Wayland compositor, a hook for launchers: files and folders a launcher stages there for a drag that leaves the guest go out as the host's own drag ("Files and folders dragged out of the guest" below); a full path, off when unset. Nothing in this repository stages files or writes requests there |
 
 Unset or unparsable values give the defaults below.
 `test: env::unset_or_unparsable_values_are_the_defaults`,
@@ -1258,13 +1258,16 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: surface::an_expose_of_a_shown_window_asks_a_draw`,
   `manual` (X11 with no compositing manager: cover part of the window with
   another during a boot's still screen and uncover it)
-- Files dragged from the host's file manager onto a window on a Windows host
-  or an X server, for a launcher that names an endpoint: the window is a live
-  drop target of its own, on Windows OLE's (`IDropTarget`, which reads
-  `CF_HDROP`), and on an X server XDND's (version 5, with sources of 3 up;
-  `text/uri-list`, asked for as the drag comes over the window: the local
-  `file://` paths in it, each once, with no wait for the source). A drag of
-  no file or more than 64 is refused. It reports enter (with the paths),
+- Files dragged from the host's file manager onto a window on a Windows host,
+  an X server or a Wayland compositor, for a launcher that names an endpoint:
+  the window is a live drop target of its own, on Windows OLE's (`IDropTarget`,
+  which reads `CF_HDROP`), on an X server XDND's (version 5, with sources of 3
+  up; `text/uri-list`, asked for as the drag comes over the window: the local
+  `file://` paths in it, each once, with no wait for the source), and on
+  Wayland its own `wl_data_device`'s (`text/uri-list` and copy actions, read
+  at enter over a nonblocking pipe while the drag is still held: the local
+  `file://` paths in it, each once, and the offer finished only on a valid
+  drop). A drag of no file or more than 64 is refused. It reports enter (with the paths),
   over, leave and drop as JSON to the loopback endpoint
   `REIMS_VGPU_WINDOW_HOST_DRAG_URL` (`http://127.0.0.1:<port>/<path>`), with
   `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN` as the bearer token. The pointer's
@@ -1281,8 +1284,12 @@ runtime's own device. The switches above apply, and `resolution=` too.
   alone: where a drop fails or its answer names none, the person saw the
   files taken and they do not arrive, and the log says so. Telling them is
   the launcher's part. The log never has the token or a path. SDL's own drop
-  events stay off, so SDL's drop target does not replace the window's; with
-  no endpoint, on Wayland and on macOS, a window takes no files.
+  events stay off on X11 and Windows, so SDL's drop target does not replace
+  the window's; on Wayland they are enabled so SDL accepts the same
+  `text/uri-list` (and finishes the source on compositors with one data
+  device per client), while the UI loop ignores SDL's drop events and the
+  window's own data device reads the list at enter. With no endpoint, and on
+  any other host, a window takes no files.
   Whatever listens on that port of the host gets the files' full paths and
   the token: a loopback address does not prove who is listening, and any
   program that takes the port before the launcher, another user's among
@@ -1302,24 +1309,30 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: drag_uri::remote_malformed_relative_and_non_file_lines_are_skipped`,
   `test: drag_uri::too_many_paths_refuses_the_whole_payload`,
   `test: native::linux::x11_dnd::files_dragged_over_a_window_are_told_to_the_launcher`,
+  `test: native::linux::wayland_dnd::wayland_fixed_point_reads_pixels_and_fractions`,
+  `test: native::linux::wayland_dnd::an_offer_carries_uri_list_case_insensitively`,
+  `test: native::linux::wayland_dnd::a_pending_drop_finishes_after_leave_and_a_leave_before_drop_does_not`,
   `test: native::windows::drop::a_source_is_told_of_a_copy_or_nothing`,
   `test: env::the_host_drag_url_is_the_loopback_url_or_off`,
   `test: env::the_host_drag_token_is_the_trimmed_value_or_none`,
   `test: env::the_token_never_shows_in_debug`,
-  `manual` (a drag from Explorer, and on a Linux desktop with an X server from
-  its file manager, onto a VM window: enter/over/leave/drop over the image, a
-  cancelled drag, a drop whose launcher answers late, and a drag with no
-  launcher at the endpoint; still to do: no drag from Explorer has been made
-  since the window stopped waiting for the drop's answer, and on Linux drags
-  of GTK 3's and of Dolphin alone have come, on an X server with no screen and
-  no desktop, none through XWayland)
-- Files and folders dragged out of the guest, on a Windows host or an X
-  server, for a launcher that names a directory in
+  `manual` (a drag from Explorer, and on a Linux desktop from its file manager
+  onto a VM window: enter/over/leave/drop over the image, a cancelled drag, a
+  drop whose launcher answers late, and a drag with no launcher at the
+  endpoint; on GNOME Wayland verified with Nautilus for text, PNG, nested
+  folders and a 32 MiB file; still to do: no drag from Explorer has been made
+  since the window stopped waiting for the drop's answer, on Linux X11 drags
+  of GTK 3's and of Dolphin alone have come, and KDE Wayland has not been
+  tested)
+- Files and folders dragged out of the guest, on a Windows host, an X server
+  or a Wayland compositor, for a launcher that names a directory in
   `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the window takes the guest's drag over as
   the host's own (on Windows OLE's, `CF_HDROP`; on an X server XDND's,
-  `text/uri-list`; a copy) of files and folders the launcher staged for it,
-  and drops them where the person lets go. A folder goes out whole with its
-  tree, empty folders included. The launcher writes `request`
+  `text/uri-list`; on Wayland a `wl_data_source` of `text/uri-list`, started
+  from the window's surface with the left pointer press serial, its events
+  arriving over later UI passes; a copy) of files and folders the launcher
+  staged for it, and drops them where the person lets go. A folder goes out
+  whole with its tree, empty folders included. The launcher writes `request`
   (`gen=<number>`, then a full path a line) and, once the files are whole,
   `ready` (`gen=<number>`); the window
   writes `taken` as it takes the request and `result`, `dropped` or `cancelled`
@@ -1339,19 +1352,21 @@ runtime's own device. The switches above apply, and `resolution=` too.
   not at all: at most 64 top-level files or folders, 4096 entries and 16 GiB
   together, that lie in the directory and are reached through no link, each
   regular file, those inside a folder too, marked on Windows as from the
-  internet (the Mark of the Web) before the drag starts. In the guest the drag
+  internet (the Mark of the Web) before the drag starts, and left as it is on
+  Linux. In the guest the drag
   ends with nothing dropped: Escape is pressed there as the host's drag
   starts, and the button goes up after it. The VM's own windows take no drop
-  of the host's drag. Escape cancels the host's drag, and so does the
+  of the host's drag (on Wayland SDL's drop events are off while the drag
+  runs). Escape cancels the host's drag, and so does the
   window's end. While the host's drag runs, the guest runs
-  and its picture goes on, and the input of the VM's windows waits, as
-  while a window is moved. On an X server no other program gets the pointer
+  and its picture goes on; X11 and Windows hold the window's input loop,
+  while Wayland's continues across passes. On an X server no other program
+  gets the pointer
   until the button goes up; then a target has 5 s to answer, and 5 s more to
   take the files. The pointer's shape does not say there whether a target
   takes them; the target's own window may.
-  With the variable unset, on Wayland and on a macOS host, which have no such
-  drag here, a drag ends in the guest as ever; on Wayland a launcher's request
-  is answered `cancelled`.
+  With the variable unset, and on a macOS host, a drag ends in the guest as
+  ever.
   `test: drag_out::a_request_is_taken_once_its_files_are_ready`,
   `test: drag_out::a_request_left_behind_is_cancelled`,
   `test: drag_out::a_refused_request_goes_nowhere`,
@@ -1371,15 +1386,18 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::windows::drop::a_window_takes_no_drag_out_of_the_vm`,
   `test: native::windows::drag::the_hdrop_payload_is_the_header_then_wide_paths_and_a_last_nul`,
   `test: native::linux::x11_dnd::files_dragged_out_of_a_window_drop_on_another_program_s`,
+  `test: native::linux::wayland_dnd::only_a_left_press_on_a_surface_starts_its_drag`,
+  `test: native::linux::wayland_dnd::source::writing_a_uri_list_closes_the_pipe`,
   `test: native::sdl_thread::input::a_drag_out_has_the_input_until_it_ended`,
   `manual` (on a Windows host: files staged by hand, dragged from the guest
   to an Explorer window and to the desktop, a folder of thousands of files,
   one let go before they are marked, cancelled with Escape, and the VM
-  turned off in a drag; on a Linux desktop with an X server: the same, but the
-  marks, to its file manager and the desktop; still to do: none has been made
-  by hand on Windows since folders go out and a thread of the request's own
-  marks the files, and on Linux GTK 3 and Dolphin alone have taken a drop, on
-  an X server with no screen and no desktop, none through XWayland)
+  turned off in a drag; on a Linux desktop: the same to its file manager and
+  the desktop; on GNOME Wayland verified with Nautilus for text, a nested
+  folder, a PNG and a 32 MiB file; still to do: none has been made by hand on
+  Windows since folders go out and a thread of the request's own marks the
+  files, on Linux X11 GTK 3 and Dolphin alone have taken a drop, and KDE
+  Wayland has not been tested)
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the
