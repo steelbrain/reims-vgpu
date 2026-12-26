@@ -184,6 +184,14 @@ struct Spot {
     connections: Vec<Interface>,
 }
 
+impl Spot {
+    /// Whether it may be the rules of the place that keep a card silent here, as off channel 6. That says
+    /// nothing about the card, which is tried on another channel before anything is held against it.
+    fn may_be_silent(&self) -> bool {
+        self.mhz != MEETING[0].1
+    }
+}
+
 /// The radio a guest has.
 struct InUse {
     radio: Radio,
@@ -434,7 +442,8 @@ impl std::fmt::Display for Why {
             Why::No(no) => write!(f, "{no}"),
             Why::Tried(Found::Hung) => f.write_str("the Wi-Fi card stopped working with it"),
             Why::Tried(Found::Silent | Found::Anew) => f.write_str(
-                "the Wi-Fi card doesn't say what becomes of its frames, or ends it by itself",
+                "the Wi-Fi card doesn't answer in time, doesn't say what becomes of its frames, or ends \
+                 it by itself",
             ),
             Why::Tried(Found::Lost) => f.write_str(
                 "the Wi-Fi card stopped with it once, or the host's own connection was lost",
@@ -1206,33 +1215,16 @@ impl Service {
         let Some(work) = self.work.take() else { return };
         let seat = work.seat;
         let mut nothing = None;
-        // Off channel 6 it may be the rules that keep the card from sending, which says nothing about
-        // the card: it is tried on another channel before anything is held against it.
         let card = work.at.card;
         match work.done.recv().map(|found| self.weighs(&seat, found)) {
-            Ok(Ok(Found::Silent)) if work.at.mhz != MEETING[0].1 => {
+            Ok(Ok(Found::Silent)) if work.at.may_be_silent() => {
                 self.is_silent(work.at);
                 self.memory.let_be(&seat.name);
                 self.keep();
             }
-            Ok(Ok(found)) => {
-                log::info!("the Wi-Fi card was tried: {found:?}");
-                self.note(&seat, found);
-                // One that isn't good may be no verdict yet, and is not tried again at once.
-                if !matches!(found, Found::Can | Found::Beside) {
-                    self.tries = self.now().saturating_add(AGAIN);
-                }
-                if self.known(&seat).is_none() {
-                    nothing = Some(once(found).into());
-                } else if found.is_for_good() {
-                    log::warn!("the Wi-Fi card is left alone from now on: {}", once(found));
-                } else if matches!(found, Found::Silent | Found::Anew) {
-                    log::warn!(
-                        "the Wi-Fi card is left alone until the computer starts again: {}",
-                        once(found)
-                    );
-                }
-            }
+            Ok(Ok(found)) => nothing = self.finds(&seat, found, once(found)),
+            // Whatever the channel: no rule holds a command up.
+            Ok(Err(Nothing::Held(why))) => nothing = self.finds(&seat, Found::Silent, &why),
             Ok(Err(Nothing::Now(why))) => nothing = Some(why),
             Ok(Err(Nothing::Lost)) => {
                 nothing = Some("the computer's connection ended meanwhile".into());
@@ -1252,6 +1244,26 @@ impl Service {
         self.say_can(nothing.map(Why::Now));
     }
 
+    /// Keeps what a try of the card at `seat` `found`, which `says` in words. Gives these back where they
+    /// are no verdict yet.
+    fn finds(&mut self, seat: &Seat, found: Found, says: &str) -> Option<String> {
+        log::info!("the Wi-Fi card was tried: {found:?}");
+        self.note(seat, found);
+        // One that isn't good is not tried again at once.
+        if !matches!(found, Found::Can | Found::Beside) {
+            self.tries = self.now().saturating_add(AGAIN);
+        }
+        if self.known(seat).is_none() {
+            return Some(says.into());
+        }
+        if found.is_for_good() {
+            log::warn!("the Wi-Fi card is left alone from now on: {says}");
+        } else if matches!(found, Found::Silent | Found::Anew) {
+            log::warn!("the Wi-Fi card is left alone until the computer starts again: {says}");
+        }
+        None
+    }
+
     /// Says of a try that the service's end cuts off that it was none, but where it goes on for longer
     /// than one does: the card may be what holds it up. One that is over holds nothing up, however long
     /// nobody took what it found.
@@ -1260,9 +1272,10 @@ impl Service {
         // It may be over, and nobody took what it found yet.
         let (found, hangs) = taken(work.since, || self.now(), || work.done.try_recv());
         match found.map(|found| self.weighs(&work.seat, found)) {
-            Ok(Ok(found)) if found != Found::Silent => {
+            Ok(Ok(found)) if found != Found::Silent || !work.at.may_be_silent() => {
                 self.note(&work.seat, found);
             }
+            Ok(Err(Nothing::Held(_))) => self.note(&work.seat, Found::Silent),
             Err(_) if hangs => {}
             _ => {
                 self.memory.let_be(&work.seat.name);
@@ -1405,9 +1418,9 @@ impl Service {
                     .into()
             }
             Why::Tried(Found::Silent | Found::Anew) => {
-                "This computer's Wi-Fi card was tried twice with AirDrop for a VM, and didn't say \
-                 what became of its frames, or ended it by itself, so it stays off until the \
-                 computer starts again."
+                "This computer's Wi-Fi card was tried twice with AirDrop for a VM, and didn't \
+                 answer in time, didn't say what became of its frames, or ended it by itself, so it \
+                 stays off until the computer starts again."
                     .into()
             }
             Why::Tried(_) => {
@@ -4128,6 +4141,42 @@ mod tests {
         assert_eq!(kept(5220, 2), (None, 2));
         assert_eq!(kept(2437, 1), (None, 0));
         assert_eq!(kept(2437, 2), (Some(Found::Silent), 0));
+    }
+
+    /// It says so whoever takes what the try found, on any channel, and the card isn't asked again at once.
+    #[test]
+    fn a_try_that_the_card_held_up_counts_on_any_channel_and_as_the_service_ends() {
+        let held = || Err(Nothing::Held("trying it took 20 seconds".into()));
+        for (found, mhz, known) in [
+            (held(), 2437, Some(Found::Silent)),
+            (held(), 5220, Some(Found::Silent)),
+            (Ok(Found::Silent), 2437, Some(Found::Silent)),
+            (Ok(Found::Silent), 5220, None),
+        ] {
+            for ends in [false, true] {
+                let (mut service, mut guest, _card) = service();
+                for _ in 0..2 {
+                    let tell = tries(&mut service, mhz);
+                    tell.send(found.clone()).unwrap();
+                    service.tries = 0;
+                    if ends {
+                        service.leave_the_try();
+                        continue;
+                    }
+                    service.guests[0].asks = Some(service.now());
+                    service.finish();
+                    let waits = found.is_err() || mhz == 2437;
+                    assert_eq!(service.tries > 0, waits, "{found:?}, {mhz}");
+                    assert_eq!(service.silent.is_empty(), waits, "{found:?}, {mhz}");
+                    let told = format!("{:?}", told(&mut guest));
+                    if found.is_err() && service.known(&Seat::made_up("made-up")).is_none() {
+                        assert!(told.contains("trying it took 20 seconds"), "{told}");
+                    }
+                }
+                let is = service.known(&Seat::made_up("made-up"));
+                assert_eq!(is, known, "{found:?}, {mhz}, {ends}");
+            }
+        }
     }
 
     /// The next number is another card to what is left out by that, so each would be tried at once.

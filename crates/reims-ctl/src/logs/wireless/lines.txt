@@ -245,6 +245,7 @@ the Wi-Fi card is tried once
 the Wi-Fi card was tried: {found}
 a try of the Wi-Fi card took {n} seconds and came to nothing: {hidden}
 the Wi-Fi card is left alone until the computer starts again: it didn't say what became of its frames, or ended the direct link by itself
+the Wi-Fi card is left alone until the computer starts again: trying it took {n} seconds, and came to nothing: {hidden}
 the Wi-Fi card is left alone from now on: it stopped, or the connection was lost
 the Wi-Fi card crashed with a VM's direct link: it gets none any more
 the host's own connection, beside a VM's direct link: {over}
@@ -280,7 +281,7 @@ thread '{hidden}
 
 [why]
 the Wi-Fi card stopped working with it
-the Wi-Fi card doesn't say what becomes of its frames, or ends it by itself
+the Wi-Fi card doesn't answer in time, doesn't say what becomes of its frames, or ends it by itself
 the Wi-Fi card stopped with it once, or the host's own connection was lost
 the host uses the Wi-Fi card itself, and its driver {driver} wasn't shown to stand both
 the host uses the Wi-Fi card itself, and its driver wasn't shown to stand both

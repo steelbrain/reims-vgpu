@@ -373,11 +373,21 @@ struct Saw {
     touched: bool,
 }
 
+impl Saw {
+    /// Whether the host joined a network meanwhile, or somebody ended its connection, switched Wi-Fi off
+    /// or took the card out: that may hold a try up, whatever the card.
+    fn is_the_host_s(&self) -> bool {
+        self.joins || self.chosen || matches!(self.after, After::Off | After::Gone)
+    }
+}
+
 /// Why a try has found nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Nothing {
     /// The card couldn't be tried now, for this reason.
     Now(String),
+    /// It took so long that the card must have held a command up, and came to nothing for this reason.
+    Held(String),
     /// The host lost its connection meanwhile by nobody's choice, and nothing says that the card
     /// stopped: it may be the link's doing, or the network's.
     Lost,
@@ -428,7 +438,7 @@ pub fn run(
 
 /// What a try finds, by the `clock` too. Its own waits are over well before [`ANSWERS`], so that a command
 /// was held up in one that took longer: where it then came to nothing, and nothing that the host did says
-/// why ([`tried`]), that is as if the card had said nothing.
+/// why ([`Saw::is_the_host_s`]), that is held against the card.
 fn timed(
     clock: impl Fn() -> Instant,
     tries: impl FnOnce() -> (Result<Found, Nothing>, bool),
@@ -440,14 +450,15 @@ fn timed(
         Err(Nothing::Now(why)) if took >= Duration::from_micros(ANSWERS) && !is_the_host_s => {
             let seconds = took.as_secs();
             log::warn!("a try of the Wi-Fi card took {seconds} seconds and came to nothing: {why}");
-            Ok(Found::Silent)
+            Err(Nothing::Held(format!(
+                "trying it took {seconds} seconds, and came to nothing: {why}"
+            )))
         }
         found => found,
     }
 }
 
-/// The try, and whether the host joined a network meanwhile, or somebody ended its connection, switched
-/// Wi-Fi off or took the card out.
+/// The try, and [`Saw::is_the_host_s`].
 fn tried(
     seat: &Seat,
     place: Place,
@@ -472,7 +483,6 @@ fn tried(
         joins,
         touched: watch.touched,
     };
-    let is_the_host_s = joins || saw.chosen || matches!(after, After::Off | After::Gone);
     let found = verdict(&saw).unwrap_or_else(|| match sent {
         // The connection may have ended since, and nobody searched all the same.
         Ok(Found::Can) if connected(&card, &there) || !matches!(is_on, Ok(false)) => {
@@ -485,7 +495,7 @@ fn tried(
             Ok(Found::Cannot)
         }
     });
-    (found, is_the_host_s)
+    (found, saw.is_the_host_s())
 }
 
 #[cfg(test)]
@@ -617,7 +627,8 @@ mod tests {
                 },
             )
         };
-        assert_eq!(of(nothing(), long, false), Ok(Found::Silent));
+        assert!(matches!(of(nothing(), long, false), Err(Nothing::Held(why))
+            if why == "trying it took 17 seconds, and came to nothing: the card couldn't be asked"));
         assert_eq!(of(nothing(), short, false), nothing());
         assert_eq!(of(nothing(), long, true), nothing());
         for found in [Ok(Found::Can), Ok(Found::Hung), Err(Nothing::Lost)] {
@@ -625,6 +636,37 @@ mod tests {
         }
         // Its own waits leave it a while for the commands.
         assert!(FRAMES + STANDS + RECOVERS + SCAN < short);
+    }
+
+    #[test]
+    fn what_the_host_or_its_user_did_may_hold_a_try_up() {
+        let of = |after, chosen, joins| {
+            let saw = Saw {
+                after,
+                crashed: true,
+                lost: true,
+                chosen,
+                joins,
+                touched: true,
+            };
+            saw.is_the_host_s()
+        };
+        for after in [
+            After::Works,
+            After::Down,
+            After::Hung,
+            After::Again,
+            After::Unknown,
+            After::Joins,
+            After::Apart,
+        ] {
+            assert!(!of(after, false, false), "{after:?}");
+            assert!(
+                of(after, true, false) && of(after, false, true),
+                "{after:?}"
+            );
+        }
+        assert!(of(After::Off, false, false) && of(After::Gone, false, false));
     }
 
     /// The host's own station may go down and come up as the join begins, whoever sees it first.
