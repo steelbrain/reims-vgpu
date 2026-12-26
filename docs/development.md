@@ -59,7 +59,9 @@ scripts/internal/           what developing the project runs
   land.py                   lands finished branches: the checks, then the push
                             (land_test.py is its test, which xtask's tests run)
   dispatch.sh               potluck's dispatch for a job that names its machine,
-                            and to no machine that takes no job of ours
+                            and to no machine that takes no job of ours; one
+                            that asks for no GPU is shown none
+                            (dispatch_test.py is its test, as land.py's)
   mac-lints.sh              clippy and rustdoc for the Mac, and reims-ctl's
                             lints for the Mac and Windows, on Linux
   conformance.sh            the video decoders' conformance suite in a job,

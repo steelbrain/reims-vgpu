@@ -57,6 +57,9 @@ starts none.
   RAM, the whole machine) and how urgent it is (`--priority`: a landing's
   legs 5, a lane's jobs 3), and nobody writes permits, tokens or bookings for
   it. Where two jobs must not meet, the dispatch says so.
+- A job that asks for no `--gpu` finds no Vulkan driver and no CUDA card, as
+  `dispatch.sh` starts it, so a test in it that needs a card fails at once. A
+  card that no job may touch is one value of git's `land.never-gpu`.
 - Never let an agent block on a command that returns only when a queued job
   starts: submit and poll, or time out near the expected wait. Every 15
   minutes, check each agent and remote job, and act on any with no new
