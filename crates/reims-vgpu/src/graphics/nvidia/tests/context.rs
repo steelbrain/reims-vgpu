@@ -33,9 +33,11 @@ fn active<P: Platform>(video: &NvidiaVideo<P>) -> bool {
     context_is_active(&video.address).expect("the context's state")
 }
 
-/// Whether the context goes within 20 s: the open's own watch may still wait out its ten.
+/// Whether the context goes within a minute: the open's own watch may still wait out its ten
+/// seconds, and then the thread that lets it go asks NVDEC eight caps and has the driver release
+/// the context, which may take long where the host is busy.
 fn goes<P: Platform>(video: &NvidiaVideo<P>) -> bool {
-    for _ in 0..2000 {
+    for _ in 0..6000 {
         if !active(video) && !video.gpu.is_open() {
             return true;
         }
@@ -71,9 +73,11 @@ fn the_context_is_active_only_while_a_session_uses_it() {
                     packet.expect("a packet").data.clone()
                 })
                 .collect();
+            // Asked while the encoder holds the context: after its end the context goes in a
+            // second, which a busy host may take to get here.
+            assert!(active(video), "the encoder's");
             (encoder.sequence_parameters().to_vec(), packets)
         };
-        assert!(active(video), "the open's");
         assert!(goes(video), "no session yet");
 
         let layout = surface_layout(*b"420v", (width, height), 0x400, 1984);
