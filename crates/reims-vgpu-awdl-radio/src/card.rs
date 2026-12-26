@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use reims_vgpu_awdl::follow::MET;
 use reims_vgpu_awdl::service::{Channels, Plan};
 
 use crate::attributes::{number, read};
@@ -462,8 +463,9 @@ fn free_of(
 
 /// The channel, by its number and frequency, the link starts on on `card` beside its other
 /// `interfaces`, for a guest that was told of `channels`. It is the connection's own where that is a
-/// meeting channel on which the link's frames go out ([`carries`]), as the card then need not
-/// divide its time, and else channel 6, where every node comes by.
+/// channel that Macs visit ([`MET`]) and the link's frames go out on it ([`carries`]), as the
+/// card then need not divide its time, and else channel 6, where every node comes by too. A card of
+/// one channel shares any meeting channel, as it can have no other.
 ///
 /// # Errors
 /// Why there is none.
@@ -472,7 +474,9 @@ pub fn place(card: &Card, interfaces: &[Interface], channels: Channels) -> Resul
         return Err(no);
     }
     let mut free = free_of(card, interfaces, channels);
-    let shared = (free.clone()).find(|(_, mhz)| connected(card, interfaces, *mhz));
+    let shares = |channel: u8| card.channels == 1 || MET.contains(&channel);
+    let shared =
+        (free.clone()).find(|(channel, mhz)| shares(*channel) && connected(card, interfaces, *mhz));
     match (shared, card.channels) {
         (Some(place), _) => Ok(place),
         (None, 1) => Err(No::Now),
@@ -795,7 +799,7 @@ mod tests {
         let on = |mhz| [interface(STATION, &[mhz])];
         let told = |channels, mhz| place(&card, &on(mhz), channels).map(|(c, _)| c);
         // The driver may only listen on 149, so no guest is told of that.
-        for (mhz, plans, starts) in [(2437, 0, 6), (5180, 1, 6), (5220, 1, 44), (5745, 1, 6)] {
+        for (mhz, plans, starts) in [(2437, 0, 6), (5180, 1, 6), (5220, 1, 6), (5745, 1, 6)] {
             assert_eq!(meets_on(&card, &on(mhz)), Channels(plans), "{mhz}");
             assert_eq!(told(Channels(plans), mhz), Ok(starts), "{mhz}");
             assert_eq!(told(Channels::ALL, mhz), Ok(starts), "{mhz}");
@@ -934,6 +938,10 @@ mod tests {
             let combination = combination(&[limit(2, &kinds)], 2, channels);
             let card = card(&kinds, &[combination], &all);
             for (channel, mhz) in MEETING {
+                // Two channels at once, and one where Macs are in no slot: the link is elsewhere.
+                if channels == 2 && channel == 44 {
+                    continue;
+                }
                 let there = [interface(STATION, &[mhz])];
                 assert_eq!(place(&card, &there, Channels::ALL), Ok((channel, mhz)));
                 assert!(others(&card, &there, Channels::ALL, mhz).is_empty());
@@ -942,6 +950,22 @@ mod tests {
                 assert_eq!(told & !Channels::SOLO.0, Channels::of(channel).0);
             }
         }
+    }
+
+    #[test]
+    fn a_link_beside_a_connection_on_44_starts_where_macs_come_by() {
+        let kinds = [STATION, GROUP_OWNER];
+        let all: Vec<_> = MEETING
+            .iter()
+            .map(|(_, mhz)| frequency(*mhz, &[]))
+            .collect();
+        let card = card(&kinds, &[combination(&[limit(2, &kinds)], 2, 2)], &all);
+        let there = [interface(STATION, &[5220])];
+        assert_eq!(place(&card, &there, Channels::ALL), Ok((6, 2437)));
+        let may = others(&card, &there, Channels::ALL, 2437);
+        assert_eq!(may, [(44, 5220), (6, 2437), (149, 5745)]);
+        // So a guest is told of all of them.
+        assert_eq!(meets_on(&card, &there), Channels::ALL);
     }
 
     #[test]
@@ -1005,7 +1029,9 @@ mod tests {
         for flag in [2, 3, 5] {
             let card = of(2, &[flag]);
             for good in &on_44[..2] {
-                assert_eq!(told(&card, good), (Ok(44), Channels::C44, None));
+                assert_eq!(told(&card, good), (Ok(6), Channels::ALL, None));
+                let alone = (Ok(44), Channels::C44, None);
+                assert_eq!(told(&of(1, &[flag]), good), alone);
             }
             let kept = (Ok(6), Channels::C149, Some(44));
             assert_eq!(told(&card, &on_44[2]), kept);
@@ -1018,10 +1044,13 @@ mod tests {
             assert_eq!(told(&card, &beside), (Ok(6), Channels::ALL, Some(48)));
             assert_eq!(own(&card, &[beside]), None);
         }
-        assert_eq!(told(&of(2, &[]), &on_44[2]), (Ok(44), Channels::C44, None));
+        assert_eq!(told(&of(1, &[]), &on_44[2]), (Ok(44), Channels::C44, None));
         // A connection of 160 MHz takes the radars' channels in.
         let radars = wide(5, 5220, &[5250]);
-        assert_eq!(told(&of(2, &[]), &radars).0, Ok(6));
+        assert_eq!(
+            told(&of(2, &[]), &radars),
+            (Ok(6), Channels::C149, Some(44))
+        );
         let on_48 = |kind, center| wide(kind, 5240, &[center]);
         let its = |there: Interface| own(&of(2, &[]), &[there]);
         assert_eq!(its(on_48(3, 5210)), Some((48, 5240)));

@@ -18,7 +18,7 @@ use crate::Address;
 use crate::air::{Air, is_from};
 use crate::element;
 use crate::end::Send;
-use crate::follow::Follow;
+use crate::follow::{Follow, MET};
 use crate::frame::{self, ELEMENTS_AT, Is, copy_for};
 use crate::peers::Peers;
 use crate::sequence::{Sequence, Slots};
@@ -223,7 +223,7 @@ impl Hub {
         let mut state = self.0.lock();
         state.networks = Some(networks);
         let meets = match networks.ours {
-            Some(channel) if MEETING.contains(&channel) => Channels::of(channel),
+            Some(channel) if MET.contains(&channel) => Channels::of(channel),
             _ => Channels::ALL,
         };
         let solo = state.plan.channels.0 & Channels::SOLO.0;
@@ -375,8 +375,8 @@ impl State {
             return;
         };
         let own = self.networks.and_then(|n| n.ours);
-        // As the service of a host's own card, which leaves a connection's meeting channel for none.
-        if own.is_some_and(|own| MEETING.contains(&own) && own == follow.channel()) {
+        // As the service of a host's own card, which leaves a connection's channel for none there.
+        if own.is_some_and(|own| MET.contains(&own) && own == follow.channel()) {
             return;
         }
         let planned = follow.session().into_iter().flatten().filter(|c| *c != 0);
@@ -749,7 +749,12 @@ mod tests {
     fn a_radio_stays_on_a_meeting_channel_that_its_own_connection_is_on() {
         // A session, in which no frame comes on channel 6, moves a radio at once where it may go.
         let plan = std::array::from_fn(|slot| if slot % 4 == 0 { 149 } else { 157 });
-        for (ours, goes) in [(Some(6), false), (Some(36), true), (None, true)] {
+        for (ours, goes) in [
+            (Some(6), false),
+            (Some(36), true),
+            (Some(44), true),
+            (None, true),
+        ] {
             let hub = Hub::new(6, 0);
             hub.moves();
             hub.on(Networks { ours, theirs: 157 });

@@ -9,10 +9,10 @@
 //! as it lasts, so a node that is on channel 6 alone finds it after the transfer, and after an offer
 //! that nobody answers a minute later.
 //!
-//! All this is for a radio that has other channels to go to. Beside a connection of the host's on a
-//! channel where nodes meet, the link starts on that one and has no other (`others` in
-//! reims-vgpu-awdl-radio's `card.rs`), so the card serves one channel and a file takes as long as
-//! the node's slots there have it take.
+//! All this is for a radio that has other channels to go to. Beside a connection of the host's on 6 or
+//! 149 ([`MET`]) the link starts on that one and has no other (`others` in reims-vgpu-awdl-radio's
+//! `card.rs`), so the card serves one channel and a file takes as long as the node's slots there have
+//! it take.
 //!
 //! Best of all is the channel of the host's own connection ([`Follow::own`]), where a node names
 //! it, as it does where both use one access point: the card has no other channel to serve then, so
@@ -43,6 +43,10 @@ use crate::sequence::{SLOTS, Sequence, Slots};
 
 /// The channel every node visits, but in a session.
 const MEETS: u8 = 6;
+/// The channels where a link beside the host's own connection meets the others without leaving it:
+/// every plan that a Mac was heard to say has slots on both (measured). None had one on 44, where
+/// nodes may meet too: a link that stayed there met only those with an access point there.
+pub const MET: [u8; 2] = [MEETS, 149];
 /// How many data frames within [`WHILE`] to or from a node are a transfer. What finds a device and
 /// agrees with it is less.
 const MANY: u32 = 16;
@@ -498,6 +502,26 @@ mod tests {
             149 => sequence(&[(6, 1), (149, 11), (157, 4)]),
             157 => sequence(&[(6, 1), (149, 7), (157, 8)]),
             _ => mac(),
+        }
+    }
+
+    /// Where nodes meet on 44, a host connected there has a card with one channel to serve within a
+    /// second of a file's or an offer's begin, for as long as that lasts.
+    #[test]
+    fn beside_a_connection_on_44_it_is_there_within_a_second_where_nodes_meet_there() {
+        for plan in [sequence(&[(44, 11), (6, 5)]), sequence(&[(44, 9), (6, 7)])] {
+            let (mut f, may) = (Follow::new(6), [44, 6, 149]);
+            f.own(Some(44));
+            let mut moves = Vec::new();
+            for now in (0..60_000_000).step_by(20_000) {
+                f.heard(node(1), plan, now);
+                f.data(node(1), now);
+                if let Some(channel) = f.next(&may, now) {
+                    moves.push((channel, now));
+                    f.moved(channel, now);
+                }
+            }
+            assert!(matches!(moves[..], [(44, at)] if at < S), "{moves:?}");
         }
     }
 
