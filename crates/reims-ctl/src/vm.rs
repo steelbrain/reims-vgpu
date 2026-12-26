@@ -4616,8 +4616,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The serial number extra QEMU arguments give is found in both of `-global`'s forms, the last
-    /// of several, and in no other argument.
+    /// A firmware that extra QEMU arguments give is found as `-bios` and as a `-machine`'s
+    /// `firmware`, and in no other argument.
     #[test]
     fn a_firmware_in_the_extra_arguments_is_found() {
         let of = |args| firmware_in(&split_args(args, "--extra-args").unwrap());
@@ -4630,6 +4630,8 @@ pub(crate) mod tests {
         assert!(!of("-drive file=-bios"));
     }
 
+    /// The serial number extra QEMU arguments give is found in both of `-global`'s forms, the last
+    /// of several, and in no other argument.
     #[test]
     fn a_serial_number_in_the_extra_arguments_is_found() {
         let of = |args: &str| {
