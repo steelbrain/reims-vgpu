@@ -922,6 +922,14 @@ impl RtDevice {
         &self.rt
     }
 
+    /// The address of a function of its driver's: `vkCmdSetBlendConstants`, as the device's table
+    /// has it. The loader gives the driver's own but where a layer has one in its place, and a
+    /// layer that shows figures or changes the picture has the draws and the presents, not this
+    /// one.
+    pub fn driver_function(&self) -> usize {
+        self.rt.raw().device.fp_v1_0().cmd_set_blend_constants as usize
+    }
+
     /// The bytes of the host's memory it may still take for the guest before rt refuses an
     /// allocation (`Limit::HostMemory`): its limit less what it holds (`Gauges::host_bytes`), idle
     /// allocations, which rt frees at a refusal, among it. `None` where it has no limit. On a GPU

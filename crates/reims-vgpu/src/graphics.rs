@@ -899,6 +899,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // The device the decoder drives, and its caps blob, which the guest bundle reads
             // before it makes any queue. A host with no GPU device cannot run the lane.
             let gpu_device = platform.metal_device(None).ok_or(Error::HostResources)?;
+            if P::is_process(&platform) {
+                platform.keep_code_in_memory(&gpu_device);
+            }
             // Before anything else of this device makes a queue or a texture on it.
             reserve_guest_texture_ids(platform.as_ref(), &gpu_device, !config.loads_snapshot);
             let clock = Arc::clone(&platform);
@@ -1536,7 +1539,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let _ = pointer.set(device.pointer_link());
             if P::is_process(&platform) {
                 start_counts_thread();
-                reims_vgpu_vulkan::os::keep_code_in_memory();
             }
             LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(GraphicsDevice {

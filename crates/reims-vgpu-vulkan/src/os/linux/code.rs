@@ -1,5 +1,5 @@
-//! The program's code and constants in memory of the process's own, in place of pages of its file
-//! ([`keep_code_in_memory`]).
+//! The program's code and constants, and the GPU driver's, in memory of the process's own, in place
+//! of pages of their files ([`keep_code_in_memory`]).
 //!
 //! **Why.** Linux drops pages of files while memory is free: it frees them to make 2 MiB blocks
 //! for whoever asks for one, another program's huge pages among them. A page of the program's code
@@ -11,10 +11,13 @@
 //! code, and the rest the GPU driver's. In one play the file's pages in memory fell from 36 MiB
 //! to 7. On a machine with another card and an idle disk, 12 such plays had no frame past 211 ms.
 //!
+//! With the program's code kept, no thread stood so in it over two plays, and four stood in the
+//! driver's code (RADV's), 0.74 s in all, in the play's longest frame.
+//!
 //! Pages of the process's own (anonymous) are never dropped. A system with swap may write them
 //! there, as it may the rest of the process.
 //!
-//! **How.** A thread copies each segment of the program that is never written, but the one that
+//! **How.** A thread copies each segment of the program's that is never written, but the one that
 //! starts with the ELF header, gives the copy the segment's protection, and puts it in the
 //! segment's place with one `mremap`. The kernel replaces the one with the other under the lock of
 //! the process's address space, so no thread finds the place empty: one that runs into it
@@ -24,17 +27,39 @@
 //! coherent as the page becomes executable, at the `mprotect`, and the move keeps the page (read in
 //! its source; not run on an arm64 Linux host).
 //!
-//! **When.** The process's first graphics device on its own platform starts the thread, so a
-//! process that makes none, a test's among them, copies nothing.
+//! **The driver.** Its library is the one that holds a function of the device's
+//! (`RtDevice::driver_function`). It is copied as the program is, but not where something may write
+//! its code while it is copied, as the copy would lose that. Two things tell:
 //!
-//! **Costs.** The segments' bytes for each VM (42 MiB in a release QEMU), where the file's pages
-//! would be shared, and one read of them from the disk as the device is made, on the thread.
+//! - The library imports `mprotect`, so it can make its code writable.
+//! - The process has a file's code mapped writable, so something in it writes code, perhaps the
+//!   driver's too. NVIDIA's driver does so to two of its OpenGL libraries, one of which imports no
+//!   `mprotect`, and so its Vulkan library, which imports none and whose code was unwritten, is
+//!   left (**measured** in a process with a Vulkan device, on driver 615.71.09). A process may have
+//!   that driver loaded and draw with another, on a machine with two makers' cards: the other is
+//!   left too, and the log names the file.
+//!
+//! Mesa's drivers do neither: RADV, ANV and lavapipe import none, and RADV's and ANV's source has
+//! no other way to their code (read of Mesa 26.3.2). A library whose code is written for the first
+//! time during those milliseconds, by another one, is not seen.
+//!
+//! The library is held loaded while it is copied. A later unload unmaps the copy, which lies at its
+//! addresses. Where a layer between the program and the driver has that function of the device's to
+//! itself, as a validation layer has, the layer's library is copied or left by the same rule, and
+//! the driver's stays pages of its file.
+//!
+//! **When.** The process's first graphics device on its own platform starts the thread, so a
+//! process that makes none, a test's among them, copies nothing. A second device starts none.
+//!
+//! **Costs.** The segments' bytes for each VM (42 MiB in a release QEMU, and 20 MiB in RADV or 25
+//! to 28 MiB in ANV, as two distributions build them), where the files' pages would be shared, and
+//! one read of them from the disk as the device is made, on the thread.
 //!
 //! Where the system refuses a step (SELinux's `execmem`, a kernel that lets no memory become code,
 //! no memory), before anything is replaced, the segment stays the file's and no further one is
 //! tried.
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 use std::io::{Error, Result};
 use std::ops::Range;
 
@@ -47,62 +72,133 @@ use super::vm::page_size;
 /// The copying thread's stack: it copies and logs a line.
 const STACK: usize = 256 * 1024;
 
-/// A segment of the program that is never written: its whole pages, and their protection.
+/// Why a library that imports `mprotect` is left.
+const MAY_WRITE: &str = "it may write its code (mprotect)";
+
+/// A segment that is never written: its whole pages, and their protection.
 type Segment = (Range<usize>, libc::c_int);
 
-/// Puts the program's code and constants in memory of the process's own, on a thread of its own,
-/// once in the process (the module docs).
-pub fn keep_code_in_memory() {
+/// The program or library an address lies in.
+#[derive(Default)]
+struct Object {
+    /// The address, which [`find`] looks for.
+    at: usize,
+    /// Its segments that are never written, but the one with its ELF header.
+    segments: Vec<Segment>,
+    /// Whether it imports `mprotect`.
+    imports_mprotect: bool,
+}
+
+/// Puts the program's code and constants in memory of the process's own, and those of the GPU
+/// driver, whose function `driver` is, on a thread of its own, once in the process (the module
+/// docs).
+pub fn keep_code_in_memory(driver: usize) {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let body = || {
+        let body = move || {
             super::hints::drop_inherited_floor();
-            let clock = LinuxClock::new();
-            let started = clock.now_mono();
-            match copy_segments() {
-                Ok(bytes) => log::info!(
-                    "{} KiB of the program's code and constants are in memory of the process's \
-                     own, in {} ms",
-                    bytes / 1024,
-                    clock
-                        .now_mono()
-                        .saturating_duration_since(started)
-                        .as_millis()
-                ),
-                Err(error) => log::info!("the program's code stays pages of its file: {error}"),
-            }
+            keep("the program", || {
+                copy_segments(&object_of(copy as *const () as usize))
+            });
+            keep("the GPU driver", || copy_library(driver));
         };
         if let Err(error) = try_spawn_thread("reims-vgpu.code", STACK, Box::new(body)) {
-            log::warn!("the program's code stays pages of its file, for want of a thread: {error}");
+            log::warn!("the code stays pages of its files, for want of a thread: {error}");
         }
     });
 }
 
-/// Copies each segment and puts the copy in its place, up to the first the system refuses; their
-/// bytes.
-fn copy_segments() -> Result<usize> {
-    let mut segments: Vec<Segment> = Vec::new();
-    // SAFETY: `find` takes each object's entry as the call gives it, and `segments` outlives it.
-    unsafe { libc::dl_iterate_phdr(Some(find), (&raw mut segments).cast()) };
-    for segment in &segments {
-        copy(segment)?;
+/// Runs `copied`, which copies the code of `whose`, and logs its bytes and its time, or why the
+/// code stays the file's.
+fn keep(whose: &str, copied: impl FnOnce() -> Result<usize>) {
+    let clock = LinuxClock::new();
+    let started = clock.now_mono();
+    let copied = copied();
+    let took = clock.now_mono().saturating_duration_since(started);
+    match copied {
+        Ok(bytes) => log::info!(
+            "{} KiB of {whose}'s code and constants are in memory of the process's own, in {} ms",
+            bytes / 1024,
+            took.as_millis()
+        ),
+        Err(error) => log::info!("{whose}'s code stays pages of its file: {error}"),
     }
-    Ok(segments.iter().map(|(pages, _)| pages.len()).sum())
 }
 
-/// `dl_iterate_phdr`'s callback: fills the `Vec<Segment>` at `found` from the object that holds
-/// this function, the program or a library, and ends the walk there.
+/// [`copy_segments`] of the library that holds the function `at`, held loaded meanwhile; refused
+/// where it may write its code (the module docs, "The driver").
+fn copy_library(at: usize) -> Result<usize> {
+    // SAFETY: `at` is a function's address, which dladdr only looks up. The name it gives lives as
+    // long as the library, which the handle then holds.
+    let library = unsafe {
+        let mut found = std::mem::zeroed::<libc::Dl_info>();
+        match libc::dladdr(std::ptr::with_exposed_provenance(at), &raw mut found) {
+            0 => std::ptr::null_mut(),
+            _ => libc::dlopen(found.dli_fname, libc::RTLD_NOLOAD | libc::RTLD_NOW),
+        }
+    };
+    if library.is_null() {
+        return Err(Error::other("no library holds it"));
+    }
+    let copied = copy_unless_it_may_write(&object_of(at));
+    // SAFETY: the handle dlopen gave above.
+    unsafe { libc::dlclose(library) };
+    copied
+}
+
+/// [`copy_segments`], refused where something may write the object's code meanwhile.
+fn copy_unless_it_may_write(object: &Object) -> Result<usize> {
+    if object.imports_mprotect {
+        return Err(Error::other(MAY_WRITE));
+    }
+    match written_code(&std::fs::read_to_string("/proc/self/maps")?) {
+        Some(file) => Err(Error::other(format!("{file}'s code is mapped writable"))),
+        None => copy_segments(object),
+    }
+}
+
+/// The first file in `maps`, which `/proc/self/maps` had, whose code is mapped writable. Memory of
+/// no file, as a compiler's own, has no path there.
+fn written_code(maps: &str) -> Option<&str> {
+    let line = maps
+        .lines()
+        .find(|m| m.contains(" rwx") && m.contains('/'))?;
+    line.find('/').map(|path| &line[path..])
+}
+
+/// Copies each segment and puts the copy in its place, up to the first the system refuses; their
+/// bytes.
+fn copy_segments(object: &Object) -> Result<usize> {
+    for segment in &object.segments {
+        copy(segment)?;
+    }
+    Ok(object.segments.iter().map(|(pages, _)| pages.len()).sum())
+}
+
+/// The object `at` lies in; one without segments where none does.
+fn object_of(at: usize) -> Object {
+    let mut object = Object {
+        at,
+        ..Object::default()
+    };
+    // SAFETY: `find` takes each object's entry as the call gives it, and `object` outlives it.
+    unsafe { libc::dl_iterate_phdr(Some(find), (&raw mut object).cast()) };
+    object
+}
+
+/// `dl_iterate_phdr`'s callback: fills the [`Object`] at `found` where its address lies in this
+/// one, and ends the walk there.
 unsafe extern "C" fn find(
     object: *mut libc::dl_phdr_info,
     _size: libc::size_t,
     found: *mut c_void,
 ) -> libc::c_int {
     // SAFETY: the loader gives a whole entry, whose headers stay while the object is loaded, and
-    // `copy_segments` gave `found`.
+    // `object_of` gave `found`.
     let (object, headers, found) = unsafe {
         let object = &*object;
         let headers = std::slice::from_raw_parts(object.dlpi_phdr, object.dlpi_phnum.into());
-        (object, headers, &mut *found.cast::<Vec<Segment>>())
+        (object, headers, &mut *found.cast::<Object>())
     };
     let page = page_size() as usize;
     let pages = |header: &libc::Elf64_Phdr| {
@@ -110,18 +206,55 @@ unsafe extern "C" fn find(
         start & !(page - 1)..(start + header.p_memsz as usize).next_multiple_of(page)
     };
     let loaded = || headers.iter().filter(|h| h.p_type == libc::PT_LOAD);
-    if !loaded().any(|h| pages(h).contains(&(find as *const () as usize))) {
+    if !loaded().any(|h| pages(h).contains(&found.at)) {
         return 0;
     }
     let kept = |h: &&libc::Elf64_Phdr| h.p_flags & libc::PF_W == 0 && h.p_offset != 0;
-    found.extend(loaded().filter(kept).map(|h| {
+    found.segments.extend(loaded().filter(kept).map(|h| {
         let runs = h.p_flags & libc::PF_X != 0;
         (
             pages(h),
             libc::PROT_READ | if runs { libc::PROT_EXEC } else { 0 },
         )
     }));
+    let dynamic = headers.iter().find(|h| h.p_type == libc::PT_DYNAMIC);
+    found.imports_mprotect = dynamic.is_some_and(|dynamic| {
+        // SAFETY: the loaded object's own dynamic section.
+        unsafe { imports(object.dlpi_addr as usize, dynamic, c"mprotect") }
+    });
     1
+}
+
+/// Whether the loaded object at `base`, whose dynamic section `dynamic` names, has a relocation
+/// against a symbol called `name`, as it has for each function it imports.
+///
+/// # Safety
+/// The object is loaded and its loader has relocated it.
+unsafe fn imports(base: usize, dynamic: &libc::Elf64_Phdr, name: &CStr) -> bool {
+    /// `DT_STRTAB`, `DT_SYMTAB`, and `DT_RELA` and `DT_JMPREL` with their sizes.
+    const TAGS: [usize; 6] = [5, 6, 7, 8, 23, 2];
+    // SAFETY: the caller's contract: the section, and the tables it names, are the object's.
+    unsafe {
+        let section =
+            std::ptr::with_exposed_provenance::<[usize; 2]>(base + dynamic.p_vaddr as usize);
+        let entries = std::slice::from_raw_parts(section, dynamic.p_memsz as usize / 16);
+        let value = |tag| entries.iter().find(|e| e[0] == tag).map_or(0, |e| e[1]);
+        let [strings, symbols, rela, rela_size, plt, plt_size] = TAGS.map(value);
+        // glibc puts the tables' addresses in place of their offsets as it loads an object.
+        let at = |table: usize| if table < base { base + table } else { table };
+        [(rela, rela_size), (plt, plt_size)]
+            .iter()
+            .any(|&(table, bytes)| {
+                let relocations = std::ptr::with_exposed_provenance::<[u64; 3]>(at(table));
+                (0..bytes / 24).any(|i| {
+                    let symbol = ((*relocations.add(i))[1] >> 32) as usize;
+                    let symbol =
+                        std::ptr::with_exposed_provenance::<u32>(at(symbols) + symbol * 24);
+                    let text = at(strings) + *symbol as usize;
+                    CStr::from_ptr(std::ptr::with_exposed_provenance::<c_char>(text)) == name
+                })
+            })
+    }
 }
 
 /// Puts a copy of `segment`, in memory of the process's own, in its place.
@@ -158,6 +291,7 @@ fn copy((pages, protection): &Segment) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::hint::black_box;
+    use std::os::fd::AsRawFd as _;
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -235,13 +369,92 @@ mod tests {
                 });
             }
             wait(1000);
-            assert!(copy_segments().unwrap() > 0);
+            assert!(copy_segments(&object_of(code)).unwrap() > 0);
             wait(1000);
             over.store(true, Ordering::Relaxed);
         });
         assert_eq!(mapping_of(code), ("r-xp".to_owned(), None));
         eprintln!("kept, now a panic");
         a_function_that_panics();
+    }
+
+    /// A library's copied code runs, its unload unmaps the copy, and it loads again.
+    #[test]
+    fn a_copied_library_runs_and_unloads() {
+        // SAFETY: a library of glibc's, which nothing else here loads, and one of its functions,
+        // which reads two bytes, the high one first.
+        let load = || unsafe {
+            let library = libc::dlopen(c"libresolv.so.2".as_ptr(), libc::RTLD_NOW);
+            let function = libc::dlsym(library, c"ns_get16".as_ptr());
+            assert!(!function.is_null());
+            let run = std::mem::transmute::<*mut c_void, extern "C" fn(*const u8) -> libc::c_uint>(
+                function,
+            );
+            (library, run)
+        };
+        let (library, run) = load();
+        assert!(copy_library(run as usize).unwrap() > 0);
+        assert_eq!(mapping_of(run as usize), ("r-xp".to_owned(), None));
+        assert_eq!(run([0x12, 0x34].as_ptr()), 0x1234);
+        // SAFETY: the handle dlopen gave.
+        assert_eq!(unsafe { libc::dlclose(library) }, 0);
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        assert!(!maps.contains("libresolv"), "{maps}");
+        assert_eq!(load().1([0x12, 0x34].as_ptr()), 0x1234);
+    }
+
+    /// An object that imports `mprotect` may write its code, as this program may, and is left.
+    #[test]
+    fn a_library_that_may_write_its_code_is_left() {
+        let here = copy as *const () as usize;
+        let object = object_of(here);
+        assert!(object.imports_mprotect && !object.segments.is_empty());
+        let error = copy_unless_it_may_write(&object).unwrap_err();
+        assert_eq!(error.to_string(), MAY_WRITE);
+        assert!(mapping_of(here).1.is_some());
+    }
+
+    /// Of a process's mappings, only a file's whose code is writable counts, on a machine with two
+    /// makers' drivers too.
+    #[test]
+    fn only_a_file_s_writable_code_counts() {
+        let one = "7f00a0000000-7f00a0001000 rwxp 00000000 00:00 0 \n\
+                   7f00b0011000-7f00b0a02000 r-xp 00011000 00:22 11      /usr/lib/libvulkan_a.so\n\
+                   7f00b1410000-7f00b1489000 rw-p 01410000 00:22 11      /usr/lib/libvulkan_a.so\n";
+        assert_eq!(written_code(one), None);
+        let other = "7f00c00ae000-7f00c00e3000 rwxp 000ae000 00:22 12      /usr/lib/libb.so.1\n";
+        assert_eq!(
+            written_code(&format!("{one}{other}")),
+            Some("/usr/lib/libb.so.1")
+        );
+    }
+
+    /// Where a file's code is mapped writable, a library is left that imports no `mprotect` itself.
+    #[test]
+    fn a_library_is_left_where_code_is_written() {
+        if std::env::var_os(CHILD).is_none() {
+            let (passed, stderr) = in_a_child("a_library_is_left_where_code_is_written");
+            return assert!(passed && stderr.contains("left"), "{stderr}");
+        }
+        let program = std::fs::File::open("/proc/self/exe").unwrap();
+        let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+        // SAFETY: a new private mapping, which nothing names, of the program's first page; then a
+        // library of glibc's and a function of its.
+        let function = unsafe {
+            let fd = program.as_raw_fd();
+            let code = libc::mmap(std::ptr::null_mut(), 4096, all, libc::MAP_PRIVATE, fd, 0);
+            assert_ne!(code, libc::MAP_FAILED, "{}", Error::last_os_error());
+            let library = libc::dlopen(c"libresolv.so.2".as_ptr(), libc::RTLD_NOW);
+            libc::dlsym(library, c"ns_get16".as_ptr())
+        };
+        let function = function.expose_provenance();
+        assert!(!object_of(function).imports_mprotect);
+        let error = copy_library(function).unwrap_err();
+        let program = std::env::current_exe().unwrap();
+        let reason = format!("{}'s code is mapped writable", program.display());
+        assert_eq!(error.to_string(), reason);
+        assert!(mapping_of(function).1.is_some());
+        eprintln!("left");
     }
 
     /// Where the system lets no memory become code, the code stays the file's and runs on.
@@ -258,7 +471,7 @@ mod tests {
         let here = copy as *const () as usize;
         let before = mapping_of(here);
         assert!(before.1.is_some());
-        let error = copy_segments().unwrap_err();
+        let error = copy_segments(&object_of(here)).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EACCES));
         assert_eq!(mapping_of(here), before);
         eprintln!("refused");

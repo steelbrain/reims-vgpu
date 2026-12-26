@@ -145,6 +145,13 @@ pub trait ApiPlatform: Platform {
         false
     }
 
+    /// Keeps the program's code, and that of `device`'s driver, in memory the host does not drop,
+    /// asked for by the first graphics device on the process's platform
+    /// (`reims_vgpu_vulkan::os::keep_code_in_memory`). Nothing by default.
+    fn keep_code_in_memory(&self, device: &Self::Device) {
+        let _ = device;
+    }
+
     /// The Metal device a config names: `None` is the system's default device, `Some(id)` the
     /// device whose registry ID is `id`. `None` when there is no such device.
     fn metal_device(&self, registry_id: Option<u64>) -> Option<Self::Device>;

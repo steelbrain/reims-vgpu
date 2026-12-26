@@ -98,14 +98,14 @@ pub use host_os::ask_wake_slice;
 /// Asks for the wake slice for the process's threads of a name, on Linux (`os/linux/hints.rs`).
 #[cfg(target_os = "linux")]
 pub(crate) use host_os::give_wake_slice;
-/// The program's code and constants put in memory of the process's own, which Linux does not drop
-/// as it drops pages of files, on a thread of its own, once in the process
-/// (`os/linux/code.rs`); nothing on other hosts.
+/// The program's code and constants, and those of the GPU driver, whose function is given, put in
+/// memory of the process's own, which Linux does not drop as it drops pages of files, on a thread
+/// of its own, once in the process (`os/linux/code.rs`); nothing on other hosts.
 #[cfg(target_os = "linux")]
 pub use host_os::keep_code_in_memory;
-/// The program's code stays pages of its file on this host.
+/// The code stays pages of its files on this host.
 #[cfg(not(target_os = "linux"))]
-pub fn keep_code_in_memory() {}
+pub fn keep_code_in_memory(_driver: usize) {}
 /// The calling thread keeps its whole name for the pacing line, which Linux cuts at 15 bytes
 /// (`os/linux/thread_times.rs`).
 #[cfg(target_os = "linux")]

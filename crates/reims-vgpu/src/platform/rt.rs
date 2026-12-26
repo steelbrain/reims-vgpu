@@ -61,6 +61,10 @@ impl ApiPlatform for RtPlatform {
         crate::singleton::made().is_some_and(|made| Arc::ptr_eq(made, platform))
     }
 
+    fn keep_code_in_memory(&self, device: &<Self as Platform>::Device) {
+        reims_vgpu_vulkan::os::keep_code_in_memory(device.driver_function());
+    }
+
     /// The files behind the map's ranges, registered while the device lives
     /// ([`lease_guest_ram`]): on Linux the views of a pages block's guest pages, an
     /// app's no-copy memory, are mapped from them, and where the GPU takes no pointer to those
