@@ -68,6 +68,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxDisplayTable.hpp"
 #include "RgfxHiddenCursor.hpp"
 #include "RgfxKeptPosts.hpp"
+#include "RgfxKickGate.hpp"
 #include "RgfxModeTiming.hpp"
 #include "RgfxPipeClients.hpp"
 #include "RgfxPointerOver.hpp"
@@ -642,10 +643,9 @@ private:
 	IOInterruptEventSource *msix;
 	IOInterruptEventSource *kick;
 	// Whether kickWorkLoop may signal `kick`: from its add to the work loop until quiesce, which
-	// waits out the kicks in flight (kicksInFlight) before it takes `kick` off the work loop, whose
-	// signal a kick after that would follow through a null pointer.
-	bool kickable;
-	UInt32 kicksInFlight;
+	// waits out the kicks in flight before it takes `kick` off the work loop, whose signal a kick
+	// after that would follow through a null pointer.
+	RgfxKickGate kickGate;
 	// The work loop's gate as a waiter takes it, never waiting for it (lookForAnswer); none where
 	// it was not made, and waiters then only sleep.
 	IOCommandGate *lookGate;

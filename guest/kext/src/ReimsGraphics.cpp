@@ -637,11 +637,10 @@ void ReimsGraphics::kickWorkLoop()
 		return;
 	}
 	// IOFramebuffer::stop unregisters its interrupts after stop's quiesce, and each unregistration
-	// kicks: a kick then finds kickable false and signals nothing.
-	__atomic_fetch_add(&kicksInFlight, 1, __ATOMIC_SEQ_CST);
-	if (kick && __atomic_load_n(&kickable, __ATOMIC_SEQ_CST))
+	// kicks: a kick then finds the gate shut and signals nothing.
+	if (rgfxKickBegin(kickGate))
 		kick->interruptOccurred(nullptr, nullptr, 0);
-	__atomic_fetch_sub(&kicksInFlight, 1, __ATOMIC_RELEASE);
+	rgfxKickEnd(kickGate);
 }
 
 // MARK: - The display's panel
@@ -2218,7 +2217,7 @@ bool ReimsGraphics::start(IOService *provider)
 		IOLog("ReimsGraphics: no work loop\n");
 		goto fail;
 	}
-	__atomic_store_n(&kickable, true, __ATOMIC_RELEASE);
+	rgfxKickOpen(kickGate);
 	// The gate a waiter takes the completion ring in (lookForAnswer): without it, waiters sleep
 	// for their answers alone.
 	lookGate = IOCommandGate::commandGate(this);
@@ -2490,9 +2489,7 @@ void ReimsGraphics::quiesce()
 		workLoop->removeEventSource(msix);
 	}
 	if (kick) {
-		__atomic_store_n(&kickable, false, __ATOMIC_SEQ_CST);
-		while (__atomic_load_n(&kicksInFlight, __ATOMIC_ACQUIRE))
-			IODelay(1);
+		rgfxKickClose(kickGate, [] { IODelay(1); });
 		kick->disable();
 		workLoop->removeEventSource(kick);
 	}
