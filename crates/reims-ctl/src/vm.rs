@@ -1601,11 +1601,11 @@ impl VmConfig {
 
 impl VmConfig {
     /// What in these settings the VM's guest does not work with, each a sentence to show the
-    /// user: audio off, without which the streaming players of Apple's browser fail
-    /// (docs/qemu.md, "x86-64 macOS guests: audio").
+    /// user; empty for an arm64 VM. For an x86-64 VM: audio off, without which the streaming
+    /// players of Apple's browser fail (docs/qemu.md, "x86-64 macOS guests: audio").
     pub fn incompatibilities(&self) -> Vec<String> {
         let mut w = Vec::new();
-        if !self.audio.enabled {
+        if self.profile == Profile::Q35X86_64 && !self.audio.enabled {
             w.push(format!(
                 "Audio is off, and without an audio device an x86-64 macOS guest's Safari can't \
                  play YouTube or other streaming video. Turn it on; to keep the guest silent, \
@@ -4433,6 +4433,8 @@ pub(crate) mod tests {
             w[0].contains("reims-ctl set t --audio-backend none"),
             "{w:?}"
         );
+        c.profile = Profile::VmappleArm64;
+        assert!(c.incompatibilities().is_empty());
     }
 
     /// Silent audio keeps the sound devices, and heard again leaves a backend that was picked.
