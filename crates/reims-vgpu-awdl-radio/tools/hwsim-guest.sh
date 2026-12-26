@@ -148,10 +148,8 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
   back() { local k; for k in $(seq 1 "$1"); do has && break; sleep 0.1; done; is "$2: the VM has the link, after about $((k * 100 - 100)) ms" has; } # back TENTHS WHAT
   first() { awk -v t="$2" -v w="$W0 " -v what="$1" 'index($0, w) && $0 ~ what && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; } # first WHAT SINCE: when the kernel told of it, in ms since 1970
   left() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '/alone again: the host joins/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }'; }
-  # stopped SINCE: when a group owner had stopped on the computer's card. The card is the join's from there on, and the link's interfaces send nothing more.
-  stopped() {
-    awk -v t="$1" -v p="$P0" 'match($0, / [0-9]+\.[0-9]+: /) { at = substr($0, RSTART + 1, RLENGTH - 3) * 1000 } / mark [0-9]+$/ { zero = $NF / 1e6 - at; next }
-      index($0, " " p ",") && / rdev_stop_ap: / { stops = 1; next } stops && index($0, " " p ",") && / rdev_return_int: / { stops = 0; if (zero + at >= t) { printf "%d", zero + at; exit } }' "$TRACE/trace"; }
+  # stopped SINCE: when the link's group owner had stopped on the computer's card. The card is the join's from there on, and the link's interfaces send nothing more.
+  stopped() { awk -v T="$1" -v P="$P0" -v O="rvg-awdl$N0" -f /rvg/hwsim-stopped.awk "$TRACE/trace"; }
   # joined WHAT COMMAND...: the computer joins with the link on the card. The times are of the first leave alone. After a sleep that is the sleep's, and the case doesn't show how soon the link is off for the join of the wake: only that it leaves for each try, by hwsim-leaves.awk.
   # That has to be off before the join's first step where a search or an end came before it, and else soon after, and back within seconds.
   joined() {

@@ -1,5 +1,6 @@
-//! What `tools/hwsim-leaves.awk` makes of a computer's journal after a sleep, whose words the lines here
-//! have: the case of a made-up card goes by it.
+//! What the cases of a made-up card go by: `tools/hwsim-leaves.awk` of a computer's journal after a
+//! sleep, and `tools/hwsim-stopped.awk` of the kernel's trace of its Wi-Fi, whose words the lines here
+//! have.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
@@ -33,27 +34,96 @@ const GOOD: [(u32, &str); 11] = [
     (43_020, IS_ON),
 ];
 
-/// Whether `lines` are right, and what is said of them.
-fn judged(lines: &[(u32, &str)]) -> (bool, String) {
+/// What the script named `name` says of `text`, with each of `given` set, and whether it is right.
+fn says(name: &str, given: &[&str], text: &str) -> (bool, String) {
     let mut awk = Command::new("awk")
-        .args(["-v", "W=wlan0", "-v", "C=mine", "-f"])
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tools/hwsim-leaves.awk"
-        ))
+        .args(given.iter().flat_map(|one| ["-v", one]))
+        .arg("-f")
+        .arg(format!("{}/tools/{name}", env!("CARGO_MANIFEST_DIR")))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = lines.to_vec();
-    lines.sort_by_key(|(at, _)| *at);
     let mut to = awk.stdin.take().unwrap();
-    for (at, line) in lines {
-        writeln!(to, "{at} {line}").unwrap();
-    }
+    to.write_all(text.as_bytes()).unwrap();
     drop(to);
     let got = awk.wait_with_output().unwrap();
     (got.status.success(), String::from_utf8(got.stdout).unwrap())
+}
+
+/// Whether `lines` are right, and what is said of them.
+fn judged(lines: &[(u32, &str)]) -> (bool, String) {
+    let mut lines = lines.to_vec();
+    lines.sort_by_key(|(at, _)| *at);
+    let lines: Vec<_> = lines.iter().map(|(at, l)| format!("{at} {l}\n")).collect();
+    says("hwsim-leaves.awk", &["W=wlan0", "C=mine"], &lines.concat())
+}
+
+/// When a group owner stopped, in ms from the 10 s on that the trace's own clock has at the time asked
+/// for. Each of `lines` is a task, a ms and the kernel's words.
+fn stopped(lines: &[(&str, u32, &str)]) -> Option<u32> {
+    let line = |(task, ms, words): &(&str, u32, &str)| {
+        format!(
+            "{task:>22} [002] ..... {}.{:03}000: {words}\n",
+            10 + ms / 1000,
+            ms % 1000
+        )
+    };
+    let mark = "tracing_mark_write: mark 1700000000000000000";
+    let mark = line(&("bash-1", 0, mark));
+    let text = [mark, lines.iter().map(line).collect()].concat();
+    let given = ["T=1700000000000", "P=phy0", "O=rvg-awdl0"];
+    let (right, said) = says("hwsim-stopped.awk", &given, &text);
+    assert!(right);
+    let at = said.strip_prefix("1700000")?;
+    at.parse().ok()
+}
+
+const STOPS: &str = "rdev_stop_ap: phy0, netdev:rvg-awdl0(9), link_id: 0";
+const DID: &str = "rdev_return_int: phy0, returned: 0";
+
+#[test]
+fn a_group_owner_stopped_as_the_card_said_so_to_the_task_that_asked() {
+    let (its, other) = ("reims vgpu-awdl-77", "wpa_supplicant-78");
+    let good = [(its, 20, STOPS), (its, 31, DID)];
+    assert_eq!(stopped(&good), Some(31));
+    // It failed, and the kernel stops it with the interface.
+    let busy = "rdev_return_int: phy0, returned: -16";
+    let late = [(its, 20, STOPS), (its, 21, busy), (its, 30, DID)];
+    assert_eq!(stopped(&late), None);
+    let late = [&late[..], &[(its, 300, STOPS), (its, 310, DID)]].concat();
+    assert_eq!(stopped(&late), Some(310));
+    // Other answers, and another's stop.
+    let between = [
+        (its, 20, STOPS),
+        (other, 22, DID),
+        (its, 23, "rdev_return_int: phy1, returned: 0"),
+        (its, 31, DID),
+    ];
+    assert_eq!(stopped(&between), Some(31));
+    for words in [
+        "rdev_stop_ap: phy0, netdev:rvg-awdl01(9), link_id: 0",
+        "rdev_stop_ap: phy1, netdev:rvg-awdl0(9), link_id: 0",
+    ] {
+        assert_eq!(stopped(&[(its, 20, words), (its, 31, DID)]), None);
+    }
+    assert_eq!(stopped(&[(its, 20, STOPS)]), None);
+}
+
+#[test]
+fn a_trace_that_lost_something_or_is_of_before_says_nothing() {
+    let its = "reims vgpu-awdl-77";
+    let given = ["T=1700000000000", "P=phy0", "O=rvg-awdl0"];
+    let text = |ns: &str, lost: &str| {
+        format!(
+            "bash-1 [001] ..... 10.000000: tracing_mark_write: mark {ns}\n{lost}\
+             {its} [002] ..... 10.020000: {STOPS}\n{its} [002] ..... 10.031000: {DID}\n"
+        )
+    };
+    let of = |ns, lost| says("hwsim-stopped.awk", &given, &text(ns, lost)).1;
+    assert_eq!(of("1700000000000000000", ""), "1700000000031");
+    assert_eq!(of("1700000000000000000", "CPU:2 [LOST 12 EVENTS]\n"), "");
+    assert_eq!(of("1699999999000000000", ""), "");
 }
 
 /// [`GOOD`] with `more` lines.
