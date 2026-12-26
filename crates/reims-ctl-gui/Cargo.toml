@@ -12,6 +12,7 @@ description = "Create, run and manage macOS VMs in a window, with reims-ctl"
 default-run = "reims-ctl-gui"
 
 [workspace]
+members = ["open"]
 # Another project's code, which our lints leave alone.
 exclude = ["vendor"]
 

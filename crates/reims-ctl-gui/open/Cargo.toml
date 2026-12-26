@@ -1,0 +1,10 @@
+# The program at the top of the Windows archive, `Open reims-ctl.exe` there (.github/release.sh,
+# `opener`): it starts bin/reims-ctl-gui.exe and ends. The standard library alone, so it is small.
+[package]
+name = "reims-ctl-open"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+license = "GPL-2.0-or-later OR LGPL-3.0-or-later"
+description = "Open reims-ctl's window from the top of its unpacked archive"

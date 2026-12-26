@@ -93,10 +93,14 @@ another folder: `... | sh -s -- --channel nightly --dir ~/apps/reims-ctl`.
 ### From the releases page
 
 You can also download the archive for your computer from the
-[releases page](https://github.com/steelbrain/reims-vgpu/releases), unpack it into a folder of
-yours, and open `bin/reims-ctl-gui` in it. Keep that folder whole. Its `THIRD-PARTY.txt` lists
-every library it takes from your system. A browser marks what it downloads, which the commands
-above don't:
+[releases page](https://github.com/steelbrain/reims-vgpu/releases):
+
+- **Windows:** right-click the zip, choose **Extract All**, then double-click **Open reims-ctl** in
+  the folder that makes. It can't start from inside the zip.
+- **Linux and a Mac:** unpack it into a folder of yours, and open `bin/reims-ctl-gui` in it.
+
+Keep that folder whole. Its `THIRD-PARTY.txt` lists every library it takes from your system. A
+browser marks what it downloads, which the commands above don't:
 
 - **Windows** says "Windows protected your PC" when you open the program. Choose **More info**, then
   **Run anyway**.

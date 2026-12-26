@@ -17,7 +17,7 @@
 #       reims-vgpu-VERSION-PLATFORM.tar.gz, or .zip on Windows; prints the archive's path. Beside
 #       the programs it holds the guest's side that reims-ctl embeds, at their paths in this
 #       checkout (GUEST_FILES): the guest's kext sets and the device's option ROM, with their
-#       records.
+#       records. On Windows it has the program a person opens at its top (OPENER), built here.
 #   .github/release.sh check ARCHIVE PLATFORM VERSION
 #       Unpacks ARCHIVE into an empty directory and checks it there, with no install and no
 #       checkout. First what it holds: on Linux, that each of its ELF files loads on this host,
@@ -25,6 +25,7 @@
 #       GLIBC_FLOOR and no glib newer than GLIB_FLOOR, and names only libraries that every distribution has (LINUX_LIBRARIES);
 #       on a Mac, that each of its programs and libraries names only macOS's own libraries and the
 #       archive's; on
+#       Windows, that the program to open is at its top (OPENER); on
 #       every platform, that the guest's files are the bytes its reims-ctl embeds, and that the
 #       list of Rust crates names each its programs were compiled from. Then it runs it: each
 #       program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or doctor's QEMU line
@@ -113,6 +114,9 @@ LINUX_LIBRARIES=(ld-linux-x86-64.so.2 ld-linux-aarch64.so.1 libX11.so.6 libasoun
 # (crates/reims-ctl/src/prebuilt.rs); the archive gives them as files, of its own build.
 GUEST_FILES=(guest/prebuilt guest/prebuilt-arm64e firmware/prebuilt/ReimsGraphics.rom
   firmware/prebuilt/ReimsGraphics.toml)
+# The program at the top of the Windows archive, which opens bin/reims-ctl-gui.exe
+# (crates/reims-ctl-gui/open).
+OPENER="Open reims-ctl.exe"
 
 die() {
   echo "release.sh: $*" >&2
@@ -436,7 +440,12 @@ third_party() { # PLATFORM ARCHIVE-ROOT CARRIED
   echo "- Rust crates, linked into the programs in bin/ and qemu/bin/: each with its version, licence"
   echo "  and licence texts in third-party/rust/crates.txt. On Linux and Windows SDL3 is among them,"
   echo "  in sdl3-src."
-  echo "- Rust's standard library, in the same programs: third-party/rust/COPYRIGHT-library.html."
+  if [[ $platform == windows-* ]]; then
+    echo "- Rust's standard library, in the same programs and in $OPENER:"
+    echo "  third-party/rust/COPYRIGHT-library.html."
+  else
+    echo "- Rust's standard library, in the same programs: third-party/rust/COPYRIGHT-library.html."
+  fi
   echo "- IBM Plex Sans and IBM Plex Mono, fonts in bin/reims-ctl-gui, from"
   echo "  https://github.com/IBM/plex. Their licence: third-party/ibm-plex/."
   echo "- Graft $(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/guest/graft/source.toml"), guest/prebuilt/Graft.kext and guest/prebuilt-arm64e/Graft-arm64e.kext:"
@@ -513,6 +522,21 @@ third_party() { # PLATFORM ARCHIVE-ROOT CARRIED
   esac
 }
 
+# opener ROOT: builds OPENER and puts it at the top of ROOT, by the toolchain install-ctl.sh built with.
+opener() {
+  local root=$1 dir
+  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/opener.XXXXXX")
+  (
+    cd "$ROOT"
+    PATH="$(unix "${CARGO_HOME:-${USERPROFILE:-$HOME}/.cargo}")/bin:$PATH"
+    RUSTUP_TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)-x86_64-pc-windows-gnullvm
+    export RUSTUP_TOOLCHAIN CARGO_TARGET_DIR
+    CARGO_TARGET_DIR=$(native "$dir")
+    cargo build --release --locked --manifest-path crates/reims-ctl-gui/open/Cargo.toml
+  ) >&2 || die "$OPENER did not build"
+  cp "$dir/release/reims-ctl-open.exe" "$root/$OPENER"
+}
+
 package() { # PLATFORM VERSION STAGE OUT
   local platform=$1 version=$2 stage out exe='' builds name root b f util_rev util_src='' carried=''
   stage=$(unix "$3") out=$(unix "$4")
@@ -541,6 +565,7 @@ package() { # PLATFORM VERSION STAGE OUT
       die "the install has no $b$exe"
     fi
   done
+  [[ $platform != windows-* ]] || opener "$root"
   if [[ $platform == macos-* ]]; then carried=$(homebrew_carried "$root") || die "the archive can't carry Homebrew's libraries"; fi
   cp "$ROOT/LICENSE" "$root/"
   cp -R "$ROOT/LICENSES" "$root/"
@@ -800,6 +825,23 @@ print(f"check: third-party/rust/crates.txt names {len(listed)} crates, the {len(
 EOF
 }
 
+# opens ROOT PLATFORM: whether OPENER is at the top of ROOT on Windows, a program that opens no
+# console, with what it opens in bin; and whether no other platform's archive has it.
+opens() {
+  local root=$1 f=$1/$OPENER at
+  if [[ $2 != windows-* ]]; then
+    [[ ! -e $f ]] || { echo "check: $2's archive has $OPENER, which is Windows'" >&2; return 1; }
+    return 0
+  fi
+  [[ -f $f ]] || { echo "check: the archive has no $OPENER at its top" >&2; return 1; }
+  [[ -f $root/bin/reims-ctl-gui.exe ]] || { echo "check: $OPENER finds no bin/reims-ctl-gui.exe" >&2; return 1; }
+  # The PE header is where the word at 60 says, and its Subsystem 92 bytes on: 2 has no console.
+  at=$(od -An -tu4 -j60 -N4 "$f" | tr -d ' ')
+  [[ $(od -An -tu2 -j$((at + 92)) -N2 "$f" | tr -d ' ') == 2 ]] ||
+    { echo "check: $OPENER opens a console" >&2; return 1; }
+  echo "check: $OPENER is at the top of the archive, and opens bin/reims-ctl-gui.exe"
+}
+
 check() { # ARCHIVE PLATFORM VERSION
   local platform=$2 version=$3 dir root exe='' out q bad=0
   [[ $platform == windows-* ]] && exe=.exe
@@ -813,6 +855,7 @@ check() { # ARCHIVE PLATFORM VERSION
     known_libraries "$root" || bad=1
   fi
   if [[ $platform == macos-* ]]; then own_libraries "$root" || bad=1; fi
+  opens "$root" "$platform" || bad=1
   embedded "$root" "reims-ctl$exe" || bad=1
   crates_named "$root" || bad=1
   ((bad == 0)) || die "the archive is not one a release takes: its misses are above"
@@ -1028,7 +1071,9 @@ $(desktop_lacks)
   curl -fsSL https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.sh | sh$channel
   For one you downloaded in a browser, open bin/reims-ctl, then choose Open Anyway in System
   Settings, under Privacy & Security. macOS can ask again for other files in the folder.
-- Windows binaries come with the MSYS2 libraries QEMU loads, which THIRD-PARTY.txt lists with
+- On Windows, right-click the zip, choose Extract All, then open "${OPENER%.exe}" in the folder that
+  makes. Inside the zip, before that, it can't start.
+  The binaries come with the MSYS2 libraries QEMU loads, which THIRD-PARTY.txt lists with
   their versions and licences. The source of each of those MSYS2 packages is MSYS2's own source
   package, at the version THIRD-PARTY.txt lists.
   They are not signed, so Windows can warn before it runs one of them, or refuse to. See "Windows
