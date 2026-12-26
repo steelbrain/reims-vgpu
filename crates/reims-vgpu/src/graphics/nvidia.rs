@@ -190,7 +190,7 @@ const SCRATCH_PITCH: u64 = 256;
 pub(crate) const PAST_REGISTRATION_CODE: &str = "video-pictures-past-registration";
 
 /// What the arm reads of a platform device's GPU ([`open`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct NvidiaGpu {
     /// The device's registry ID, which keys its one video.
     pub(crate) registry_id: u64,
