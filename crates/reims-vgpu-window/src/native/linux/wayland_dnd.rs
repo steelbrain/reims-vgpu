@@ -59,6 +59,8 @@ const PATHS_MAX: usize = 64;
 const URI_LIST_MAX: usize = 1 << 20;
 /// The most a host drag's over event is reported to the launcher, in ms.
 const OVER_MS: u64 = 40;
+/// How long a source has to give its list of files once they are dropped.
+const LIST_WAIT: Duration = Duration::from_secs(5);
 
 /// `wl_data_device_manager`'s requests this module makes.
 const CREATE_DATA_SOURCE: u32 = 0;
@@ -161,11 +163,9 @@ struct PointerPress {
     surface: *mut c_void,
 }
 
-/// One `wl_data_offer` the compositor made, and the MIME types and actions it has advertised.
+/// One `wl_data_offer` the compositor made, and the MIME types it has advertised.
 struct Offer {
     mimes: Vec<Vec<u8>>,
-    source_actions: u32,
-    action: u32,
 }
 
 impl Offer {
@@ -199,7 +199,10 @@ struct Incoming {
     enter_serial: u32,
     invalid: bool,
     enter_posted: bool,
-    drop_pending: bool,
+    /// Whether the source was last told that it may drop here; `None` before it was told.
+    offers: Option<bool>,
+    /// When it was let go, where its list of files was still to come.
+    dropped_at: Option<MonoTime>,
     paths: Option<Vec<String>>,
     read_fd: Option<RawFd>,
     read_buf: Vec<u8>,
@@ -407,23 +410,12 @@ unsafe extern "C" fn offer_mime(_data: *mut c_void, offer: *mut c_void, mime: *c
     });
 }
 
-/// A data offer's source actions arrived.
-unsafe extern "C" fn offer_source_actions(_data: *mut c_void, offer: *mut c_void, actions: u32) {
-    with_dnd_mut(|dnd| {
-        if let Some(offer) = dnd.offers.get_mut(&offer) {
-            offer.source_actions = actions;
-        }
-    });
-}
+/// A data offer's source actions arrived: the compositor matches them with the offer's.
+unsafe extern "C" fn offer_source_actions(_data: *mut c_void, _offer: *mut c_void, _actions: u32) {}
 
-/// A data offer's selected action changed.
-unsafe extern "C" fn offer_action(_data: *mut c_void, offer: *mut c_void, action: u32) {
-    with_dnd_mut(|dnd| {
-        if let Some(offer) = dnd.offers.get_mut(&offer) {
-            offer.action = action;
-        }
-    });
-}
+/// A data offer's selected action changed. It is not kept: of a client's several offers of one drag
+/// wlroots tells one alone, which may be SDL's, and a drop comes only with an action chosen.
+unsafe extern "C" fn offer_action(_data: *mut c_void, _offer: *mut c_void, _action: u32) {}
 
 #[repr(C)]
 struct OfferListener {
@@ -445,14 +437,7 @@ unsafe extern "C" fn device_data_offer(
     offer: *mut c_void,
 ) {
     with_dnd_mut(|dnd| {
-        dnd.offers.insert(
-            offer,
-            Offer {
-                mimes: Vec::new(),
-                source_actions: ACTION_NONE,
-                action: ACTION_NONE,
-            },
-        );
+        dnd.offers.insert(offer, Offer { mimes: Vec::new() });
         // SAFETY: the offer is live on this thread; no listener works on it while it is added.
         unsafe {
             (dnd.core.client.set_queue)(offer, dnd.queue);
@@ -570,6 +555,7 @@ unsafe fn bind_context(
             (&raw mut globals).cast(),
         );
     }
+    // SAFETY: the live display and this module's queue, on SDL's thread.
     if unsafe { (client.roundtrip_queue)(display, queue) } < 0 {
         return None;
     }
@@ -633,6 +619,7 @@ unsafe fn bind_context(
         )
     };
     if seat.is_null() {
+        // SAFETY: the live manager, used no more.
         unsafe { forget_proxy(client, manager) };
         return None;
     }
@@ -647,7 +634,9 @@ unsafe fn bind_context(
             (&raw mut *caps).cast(),
         );
     }
+    // SAFETY: the live display and this module's queue, on SDL's thread.
     if unsafe { (client.roundtrip_queue)(display, queue) } < 0 {
+        // SAFETY: the live proxies just made, used no more.
         unsafe {
             forget_proxy(client, seat);
             forget_proxy(client, manager);
@@ -655,9 +644,11 @@ unsafe fn bind_context(
         return None;
     }
     let pointer = if caps.pointer {
+        // SAFETY: the live seat just made.
         match unsafe { create_pointer(core, seat, queue) } {
             Some(pointer) => pointer,
             None => {
+                // SAFETY: as above, used no more.
                 unsafe {
                     forget_proxy(client, seat);
                     forget_proxy(client, manager);
@@ -686,6 +677,7 @@ unsafe fn bind_context(
         )
     };
     if data_device.is_null() {
+        // SAFETY: the live proxies just made, used no more; the pointer may be null.
         unsafe {
             forget_proxy(client, pointer);
             forget_proxy(client, seat);
@@ -756,6 +748,7 @@ fn ensure_context(display: *mut c_void) -> bool {
     let Some((queue, registry)) = (unsafe { own_registry(core.client, display) }) else {
         return false;
     };
+    // SAFETY: SDL's live display, and the queue and registry just made.
     let bound = unsafe { bind_context(core, display, queue, registry) };
     // The registry is no longer needed; its globals were bound.
     // SAFETY: the live registry of this call's own.
@@ -877,10 +870,7 @@ pub(crate) unsafe fn remove(sdl: *mut SDL_Window) {
 
 /// One pass of the UI thread over the Wayland queue and the drag-out exchange.
 pub(crate) fn pass() {
-    let Some(core) = core() else {
-        return;
-    };
-    let Some((display, queue)) = with_dnd(|dnd| (dnd.display, dnd.queue)) else {
+    let Some((core, display, queue)) = with_dnd(|dnd| (dnd.core, dnd.display, dnd.queue)) else {
         return;
     };
     // SAFETY: the live display and queue of this module's own; SDL's thread reads the connection
@@ -902,12 +892,13 @@ pub(crate) fn pass() {
 }
 
 /// How long the UI thread may wait in SDL, in ms, while a Wayland drag or a drag-out exchange is
-/// under way, or a window is open to take a host drag; `None` with no Wayland drag-and-drop state.
+/// under way, or a window is open to take a host drag, whose events wake SDL's wait only where they
+/// come to SDL's data device too; `None` otherwise.
 pub(crate) fn wait() -> Option<i32> {
-    let (incoming, has_windows) = with_dnd(|dnd| {
+    let (incoming, takes_drags) = with_dnd(|dnd| {
         (
             dnd.incoming.is_some() || dnd.outgoing.is_some(),
-            !dnd.windows.is_empty(),
+            dnd.windows.values().any(|entry| entry.target.is_some()),
         )
     })?;
     if incoming {
@@ -916,7 +907,7 @@ pub(crate) fn wait() -> Option<i32> {
     if let Some(timeout) = with_dnd_mut(source::wait_timeout).flatten() {
         return Some(timeout);
     }
-    has_windows.then_some(50)
+    takes_drags.then_some(50)
 }
 
 /// Whether a launcher's requests for a drag out are this module's to answer: a window is open here.
@@ -927,6 +918,7 @@ pub(super) fn answers_requests() -> bool {
 impl WaylandDnd {
     /// Sends a request on `proxy` with its own version.
     fn request(&self, proxy: *mut c_void, opcode: u32, args: &mut [Argument]) {
+        // SAFETY: a live proxy of this module's, on SDL's thread.
         let version = unsafe { (self.core.client.proxy_version)(proxy) };
         // SAFETY: `proxy` is a live proxy on this thread; `args` are the message's arguments.
         unsafe {
@@ -954,6 +946,7 @@ impl WaylandDnd {
         if self.drag_offer == Some(offer) {
             self.drag_offer = None;
         }
+        // SAFETY: the live offer, on SDL's thread.
         let version = unsafe { (self.core.client.proxy_version)(offer) };
         // SAFETY: the live offer on this thread; the destructor message destroys the proxy.
         unsafe {
@@ -1003,6 +996,22 @@ impl WaylandDnd {
         }
         self.offer_accept(offer, serial, None);
         self.offer_set_actions(offer, ACTION_NONE, ACTION_NONE);
+    }
+
+    /// Tells the source of the drag held over a window whether it may drop there, as that changes:
+    /// a copy while the pointer is over the image, and nothing where its list is no good or the
+    /// launcher refused the drag.
+    fn tell_source(&self, active: &mut Incoming) {
+        let offers = !active.invalid && offered(active.session, active.position.3);
+        if active.offers.replace(offers) == Some(offers) {
+            return;
+        }
+        if offers {
+            self.offer_accept(active.offer, active.enter_serial, Some(URI_LIST));
+            self.offer_set_actions(active.offer, ACTION_COPY, ACTION_COPY);
+        } else {
+            self.decline(active.offer, active.enter_serial);
+        }
     }
 
     /// Creates a wayland data source for a drag out of the guest.
@@ -1118,8 +1127,6 @@ impl WaylandDnd {
         let window_id = entry.window_id;
         let url = target.url.clone();
         let token = target.token.clone();
-        self.offer_accept(offer, serial, Some(URI_LIST));
-        self.offer_set_actions(offer, ACTION_COPY, ACTION_COPY);
         let Some((read_fd, write_fd)) = pipe_pair() else {
             self.decline(offer, serial);
             return;
@@ -1129,7 +1136,7 @@ impl WaylandDnd {
         let position =
             shell::drag_point(window_id, (fixed(x), fixed(y))).unwrap_or((0, 0.0, 0.0, false));
         let (session, _) = self.sessions.enter();
-        self.incoming = Some(Incoming {
+        let mut active = Incoming {
             session,
             window_id,
             url,
@@ -1138,13 +1145,16 @@ impl WaylandDnd {
             enter_serial: serial,
             invalid: false,
             enter_posted: false,
-            drop_pending: false,
+            offers: None,
+            dropped_at: None,
             paths: None,
             read_fd: Some(read_fd),
             read_buf: Vec::new(),
             position,
             last_over_at: None,
-        });
+        };
+        self.tell_source(&mut active);
+        self.incoming = Some(active);
     }
 
     /// A host drag left the surface.
@@ -1154,7 +1164,7 @@ impl WaylandDnd {
         if self
             .incoming
             .as_ref()
-            .is_some_and(|active| active.drop_pending)
+            .is_some_and(|active| active.dropped_at.is_some())
         {
             return;
         }
@@ -1179,13 +1189,19 @@ impl WaylandDnd {
 
     /// A host drag moved over the surface.
     fn motion(&mut self, x: c_int, y: c_int) {
-        let Some(active) = self.incoming.as_mut() else {
+        let Some(mut active) = self.incoming.take() else {
             return;
         };
-        let Some(position) = shell::drag_point(active.window_id, (fixed(x), fixed(y))) else {
-            return;
-        };
-        active.position = position;
+        if let Some(position) = shell::drag_point(active.window_id, (fixed(x), fixed(y))) {
+            active.position = position;
+            self.tell_source(&mut active);
+            Self::report_over(&mut active);
+        }
+        self.incoming = Some(active);
+    }
+
+    /// Reports where a drag the launcher knows of is, every [`OVER_MS`] at most.
+    fn report_over(active: &mut Incoming) {
         if active.invalid || !active.enter_posted || active.paths.is_none() {
             return;
         }
@@ -1208,28 +1224,29 @@ impl WaylandDnd {
             }
             return;
         };
-        if active.invalid {
+        // A drop the compositor sent before it heard that the source may not drop here.
+        if active.offers != Some(true) {
             self.reject(active);
             return;
         }
         if let Some(paths) = active.paths.clone() {
             self.complete_drop(active, paths);
         } else if active.read_fd.is_some() {
-            active.drop_pending = true;
+            active.dropped_at = Some(now());
             self.incoming = Some(active);
         } else {
             self.reject(active);
         }
     }
 
-    /// Reads the URI list of a host drag-in as it arrives, without blocking.
+    /// Reads the URI list of a host drag-in as it arrives, without blocking, and tells the source
+    /// of a held one where the launcher has refused it since.
     fn pump_incoming(&mut self) {
         let Some(mut active) = self.incoming.take() else {
             return;
         };
-        if active.read_fd.is_none() {
-            self.incoming = Some(active);
-            return;
+        if active.dropped_at.is_none() {
+            self.tell_source(&mut active);
         }
         let Some(fd) = active.read_fd else {
             self.incoming = Some(active);
@@ -1256,7 +1273,8 @@ impl WaylandDnd {
                 if error.kind() == ErrorKind::Interrupted {
                     continue;
                 }
-                if error.kind() == ErrorKind::WouldBlock {
+                let late = |at| now().saturating_duration_since(at) >= LIST_WAIT;
+                if error.kind() == ErrorKind::WouldBlock && !active.dropped_at.is_some_and(late) {
                     self.incoming = Some(active);
                     return;
                 }
@@ -1280,7 +1298,7 @@ impl WaylandDnd {
             return;
         }
         active.paths = Some(paths.clone());
-        if active.drop_pending {
+        if active.dropped_at.is_some() {
             self.complete_drop(active, paths);
             return;
         }
@@ -1293,20 +1311,18 @@ impl WaylandDnd {
     }
 
     /// Refuses a drag whose URI list was invalid after it was read.
-    fn reject_after_read(&mut self, active: Incoming) {
-        if active.enter_posted && active.session != 0 {
-            post_phase(&active, active.session, DragPhase::Leave);
-        }
-        if active.drop_pending {
+    fn reject_after_read(&mut self, mut active: Incoming) {
+        if active.dropped_at.is_some() {
             self.reject(active);
         } else {
-            self.decline(active.offer, active.enter_serial);
+            self.tell_source(&mut active);
             self.incoming = Some(active);
         }
     }
 
     /// Refuses a drop that was not offered.
-    fn reject(&mut self, active: Incoming) {
+    fn reject(&mut self, mut active: Incoming) {
+        close_read(&mut active);
         if active.enter_posted && active.session != 0 {
             post_phase(&active, active.session, DragPhase::Leave);
         }
@@ -1316,7 +1332,7 @@ impl WaylandDnd {
 
     /// Completes a valid drop of `paths`.
     fn complete_drop(&mut self, mut active: Incoming, paths: Vec<String>) {
-        if active.session == 0 || !offered(active.session, active.position.3) {
+        if !offered(active.session, active.position.3) {
             self.reject(active);
             return;
         }
@@ -1384,6 +1400,7 @@ fn pipe_pair() -> Option<(RawFd, RawFd)> {
     let set = if flags < 0 {
         -1
     } else {
+        // SAFETY: as above.
         unsafe { libc::fcntl(fds[0], libc::F_SETFL, flags | libc::O_NONBLOCK) }
     };
     if set < 0 {
@@ -1413,7 +1430,6 @@ fn close_read(active: &mut Incoming) {
 mod tests {
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     use reims_vgpu_vulkan::core::work::spawn_named;
     use reims_vgpu_vulkan::os::OsThreads;
@@ -1445,8 +1461,14 @@ mod tests {
         port
     }
 
-    static FINISHED: AtomicU32 = AtomicU32::new(0);
-    static DESTROYED: AtomicU32 = AtomicU32::new(0);
+    /// The requests made of the offers on this thread, a word each.
+    pub(super) fn said() -> Vec<&'static str> {
+        SAID.take()
+    }
+
+    thread_local! {
+        static SAID: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
 
     unsafe extern "C" fn fake_queue(_: *mut c_void) -> *mut c_void {
         std::ptr::null_mut()
@@ -1459,14 +1481,19 @@ mod tests {
         _: *const Interface,
         _: u32,
         flags: u32,
-        _: *mut Argument,
+        args: *mut Argument,
     ) -> *mut c_void {
-        if opcode == OFFER_FINISH && flags == 0 {
-            FINISHED.fetch_add(1, Ordering::SeqCst);
-        }
-        if flags & MARSHAL_DESTROY != 0 {
-            DESTROYED.fetch_add(1, Ordering::SeqCst);
-        }
+        let word = match (opcode, flags & MARSHAL_DESTROY) {
+            // SAFETY: an accept's two arguments, its serial and its MIME type.
+            (OFFER_ACCEPT, 0) => match unsafe { (*args.add(1)).s.is_null() } {
+                true => "refuse",
+                false => "accept",
+            },
+            (OFFER_FINISH, 0) => "finish",
+            (OFFER_DESTROY, MARSHAL_DESTROY) => "destroy",
+            _ => return std::ptr::null_mut(),
+        };
+        SAID.with_borrow_mut(|said| said.push(word));
         std::ptr::null_mut()
     }
     unsafe extern "C" fn fake_add_listener(
@@ -1515,8 +1542,7 @@ mod tests {
     };
 
     pub(super) fn test_dnd() -> (WaylandDnd, *mut c_void, *mut c_void) {
-        FINISHED.store(0, Ordering::SeqCst);
-        DESTROYED.store(0, Ordering::SeqCst);
+        said();
         let surface = 0x10 as *mut c_void;
         let offer = 0x20 as *mut c_void;
         let mut windows = HashMap::new();
@@ -1539,8 +1565,6 @@ mod tests {
             offer,
             Offer {
                 mimes: vec![URI_LIST_BYTES.to_vec()],
-                source_actions: ACTION_COPY,
-                action: ACTION_COPY,
             },
         );
         (
@@ -1572,7 +1596,7 @@ mod tests {
         dnd: &mut WaylandDnd,
         offer: *mut c_void,
         read_fd: RawFd,
-        drop_pending: bool,
+        dropped: bool,
     ) -> Incoming {
         let (session, _) = dnd.sessions.enter();
         let port = host_drag_endpoint();
@@ -1588,7 +1612,8 @@ mod tests {
             enter_serial: 9,
             invalid: false,
             enter_posted: true,
-            drop_pending,
+            offers: Some(true),
+            dropped_at: dropped.then(now),
             paths: None,
             read_fd: Some(read_fd),
             read_buf: Vec::new(),
@@ -1621,8 +1646,6 @@ mod tests {
     fn an_offer_carries_uri_list_case_insensitively() {
         let mut offer = Offer {
             mimes: vec![b"text/plain".to_vec()],
-            source_actions: ACTION_NONE,
-            action: ACTION_NONE,
         };
         assert!(!offer.has_uri_list());
         offer.mimes.push(b"TEXT/URI-LIST".to_vec());
@@ -1644,8 +1667,7 @@ mod tests {
         dnd.pump_incoming();
         assert!(dnd.incoming.is_none());
         assert!(dnd.offers.is_empty());
-        assert_eq!(FINISHED.load(Ordering::SeqCst), 1);
-        assert!(DESTROYED.load(Ordering::SeqCst) >= 1);
+        assert_eq!(said(), ["finish", "destroy"]);
 
         let (mut dnd, _, offer) = test_dnd();
         dnd.drag_offer = Some(offer);
@@ -1655,8 +1677,63 @@ mod tests {
         dnd.leave();
         assert!(dnd.incoming.is_none());
         assert!(dnd.offers.is_empty());
-        assert_eq!(FINISHED.load(Ordering::SeqCst), 0);
-        assert!(DESTROYED.load(Ordering::SeqCst) >= 1);
+        assert_eq!(said(), ["destroy"]);
+    }
+
+    /// The source is told that it may drop while the pointer is over the image, once for each
+    /// change, and a drop outside the image is not taken.
+    #[test]
+    fn a_drag_is_offered_a_copy_over_the_image_alone() {
+        let (mut dnd, _, offer) = test_dnd();
+        let (fd, write) = pipe_pair().expect("pipe");
+        let mut active = active_for(&mut dnd, offer, fd, false);
+        active.offers = None;
+        for (in_image, told) in [
+            (true, vec!["accept"]),
+            (true, vec![]),
+            (false, vec!["refuse"]),
+            (false, vec![]),
+            (true, vec!["accept"]),
+            (false, vec!["refuse"]),
+        ] {
+            active.position.3 = in_image;
+            dnd.tell_source(&mut active);
+            assert_eq!(said(), told, "{in_image}");
+        }
+        dnd.incoming = Some(active);
+        dnd.drop();
+        assert!(dnd.incoming.is_none());
+        assert_eq!(said(), ["destroy"]);
+        // The list, which had not come, is waited for no more: its pipe has no reader.
+        let mut end = libc::pollfd {
+            fd: write,
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: one live descriptor, polled for the call.
+        assert_eq!(unsafe { libc::poll(&mut end, 1, 0) }, 1);
+        assert_eq!(end.revents, libc::POLLERR);
+        close_fd(write);
+    }
+
+    /// A drop whose source never gives its list is given up, not waited for without end.
+    #[test]
+    fn a_drop_whose_list_never_comes_is_given_up() {
+        let (mut dnd, _, offer) = test_dnd();
+        let (fd, write) = pipe_pair().expect("pipe");
+        let active = active_for(&mut dnd, offer, fd, true);
+        let let_go = active.dropped_at.unwrap();
+        dnd.incoming = Some(active);
+        dnd.pump_incoming();
+        assert!(dnd.incoming.is_some(), "it has some time");
+        assert_eq!(said(), [""; 0]);
+        while now().saturating_duration_since(let_go) < LIST_WAIT {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        dnd.pump_incoming();
+        assert!(dnd.incoming.is_none());
+        assert_eq!(said(), ["destroy"]);
+        close_fd(write);
     }
 
     /// The press serial is offered only to its own surface while the left button is held.

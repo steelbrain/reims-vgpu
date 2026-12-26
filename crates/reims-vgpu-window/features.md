@@ -1267,8 +1267,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   Wayland its own `wl_data_device`'s (`text/uri-list` and copy actions, read
   at enter over a nonblocking pipe while the drag is still held: the local
   `file://` paths in it, each once, and the offer finished only on a valid
-  drop). A drag of no file or more than 64 is refused. It reports enter (with the paths),
-  over, leave and drop as JSON to the loopback endpoint
+  drop). A drag of no file or more than 64 is refused. It reports enter (with
+  the paths), over, leave and drop as JSON to the loopback endpoint
   `REIMS_VGPU_WINDOW_HOST_DRAG_URL` (`http://127.0.0.1:<port>/<path>`), with
   `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN` as the bearer token. The pointer's
   place is its normalized position over the window's image. One worker
@@ -1289,7 +1289,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `text/uri-list` (and finishes the source on compositors with one data
   device per client), while the UI loop ignores SDL's drop events and the
   window's own data device reads the list at enter. With no endpoint, and on
-  any other host, a window takes no files.
+  any other host, a window takes no files. A source that never gives its files
+  is waited for for 5 s after the drop.
   Whatever listens on that port of the host gets the files' full paths and
   the token: a loopback address does not prove who is listening, and any
   program that takes the port before the launcher, another user's among
@@ -1312,6 +1313,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::linux::wayland_dnd::wayland_fixed_point_reads_pixels_and_fractions`,
   `test: native::linux::wayland_dnd::an_offer_carries_uri_list_case_insensitively`,
   `test: native::linux::wayland_dnd::a_pending_drop_finishes_after_leave_and_a_leave_before_drop_does_not`,
+  `test: native::linux::wayland_dnd::a_drag_is_offered_a_copy_over_the_image_alone`,
+  `test: native::linux::wayland_dnd::a_drop_whose_list_never_comes_is_given_up`,
   `test: native::windows::drop::a_source_is_told_of_a_copy_or_nothing`,
   `test: env::the_host_drag_url_is_the_loopback_url_or_off`,
   `test: env::the_host_drag_token_is_the_trimmed_value_or_none`,
@@ -1320,10 +1323,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   onto a VM window: enter/over/leave/drop over the image, a cancelled drag, a
   drop whose launcher answers late, and a drag with no launcher at the
   endpoint; on GNOME Wayland verified with Nautilus for text, PNG, nested
-  folders and a 32 MiB file; still to do: no drag from Explorer has been made
-  since the window stopped waiting for the drop's answer, on Linux X11 drags
-  of GTK 3's and of Dolphin alone have come, and KDE Wayland has not been
-  tested)
+  folders and a 32 MiB file; on compositors with no screen, sway 1.12 and KWin
+  6.6 and 6.8, drags of a GTK 4 window's were taken, refused and left; still to
+  do: no drag from Explorer has been made since the window stopped waiting for
+  the drop's answer, on Linux X11 drags of GTK 3's and of Dolphin alone have
+  come, and no drag of a file manager's on a KDE Plasma Wayland desktop)
 - Files and folders dragged out of the guest, on a Windows host, an X server
   or a Wayland compositor, for a launcher that names a directory in
   `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the window takes the guest's drag over as
@@ -1399,10 +1403,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   one let go before they are marked, cancelled with Escape, and the VM
   turned off in a drag; on a Linux desktop: the same to its file manager and
   the desktop; on GNOME Wayland verified with Nautilus for text, a nested
-  folder, a PNG and a 32 MiB file; still to do: none has been made by hand on
+  folder, a PNG and a 32 MiB file; a GTK 4 window took one on sway 1.12 and on
+  KWin 6.6 and 6.8 with no screen; still to do: none has been made by hand on
   Windows since folders go out and a thread of the request's own marks the
-  files, on Linux X11 GTK 3 and Dolphin alone have taken a drop, and KDE
-  Wayland has not been tested)
+  files, on Linux X11 GTK 3 and Dolphin alone have taken a drop, and no file
+  manager on a KDE Plasma Wayland desktop has)
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the
