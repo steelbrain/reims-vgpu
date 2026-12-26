@@ -14,6 +14,9 @@
 //                  presents a drawable may
 //   arm inside:    on a queue of one, a completed handler makes the next buffer: whether the
 //                  creator returns within 400 ms
+//   arm releases:  on a queue of one, a buffer keeps something whose dealloc takes 100 ms: when
+//                  that dealloc starts, when a creator that stands gets the slot and when
+//                  waitUntilCompleted returns, in ms from the end of the buffer's completed handler
 // On queues of 8 (newCommandQueueWithMaxCommandBufferCount:) and of newCommandQueue's count.
 // Off screen, a few bytes of GPU work a buffer. Build: see README.md.
 #import "oracle_common.h"
@@ -125,6 +128,61 @@ static void inside(id<MTLDevice> d)
 	usleep(100000);
 }
 
+static _Atomic double gSlowStart;
+
+@interface Slow : NSObject
+@end
+@implementation Slow
+- (void)dealloc
+{
+	atomic_store(&gSlowStart, oracle_now_ms());
+	usleep(100000);
+}
+@end
+
+static void releases(id<MTLDevice> d)
+{
+	id<MTLCommandQueue> q = [d newCommandQueueWithMaxCommandBufferCount:1];
+	dispatch_semaphore_t got = dispatch_semaphore_create(0);
+	__block _Atomic double handled = 0, slot = 0;
+	double wait;
+	atomic_store(&gSlowStart, 0);
+	@autoreleasepool {
+		id<MTLCommandBuffer> cb;
+		@autoreleasepool {
+			cb = [q commandBuffer];
+			id<MTLBuffer> own = [d newBufferWithLength:64 options:MTLResourceStorageModeShared];
+			static char key;
+			objc_setAssociatedObject(own, &key, [Slow new], OBJC_ASSOCIATION_RETAIN);
+			id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+			[e fillBuffer:own range:NSMakeRange(0, 16) value:1];
+			[e endEncoding];
+			[cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+				usleep(20000); // The creator and the wait both stand by now.
+				atomic_store(&handled, oracle_now_ms());
+			}];
+		}
+		NSThread *t = [[NSThread alloc] initWithBlock:^{
+			@autoreleasepool {
+				id<MTLCommandBuffer> next = [q commandBuffer];
+				atomic_store(&slot, oracle_now_ms());
+				[next commit];
+			}
+			dispatch_semaphore_signal(got);
+		}];
+		[t start];
+		[cb commit];
+		[cb waitUntilCompleted];
+		wait = oracle_now_ms();
+		dispatch_semaphore_wait(got, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+	}
+	usleep(150000);
+	const double h = atomic_load(&handled);
+	printf("  count  1, releases : from the handler's end, the dealloc starts at %.3f and takes 100; "
+	       "the slot is back at %.3f, the wait returns at %.3f\n",
+	       atomic_load(&gSlowStart) - h, atomic_load(&slot) - h, wait - h);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -143,6 +201,8 @@ int main(int argc, char **argv)
 				arm(d, a, 0);
 			}
 			inside(d);
+			for (int i = 0; i < 5; i++)
+				releases(d);
 		}
 	}
 	return 0;
