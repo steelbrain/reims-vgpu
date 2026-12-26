@@ -132,10 +132,15 @@ fn the_cursor_is_hidden_once_every_display_it_sees_hides_it() {
     assert!(link.cursor_hidden_for().unwrap() >= hidden);
     moved(&mut rig, cursor_of(0, 1, 1, true));
     assert_eq!(link.cursor_hidden_for(), None, "shown on display 0");
-    // Hidden again after the show: counted from this hide.
+    // Hidden again after the show: counted from this hide, however long a busy host takes over it.
+    let before = now_ns();
     moved(&mut rig, cursor_of(0, 1, 1, false));
     let again = link.cursor_hidden_for().expect("hidden on both again");
-    assert!(again < hidden, "counted from the new hide: {again} ns");
+    let most = now_ns() - before;
+    assert!(
+        again <= most,
+        "counted from the new hide: {again} of {most} ns"
+    );
 }
 
 /// A crossing's hide is the cursor going from one display to the next: while a `POINTER_OVER`
@@ -255,10 +260,13 @@ fn a_hide_whose_cursor_follows_the_tablet_is_a_games() {
         None,
         "a hide the tablet has not moved"
     );
+    let before = now_ns();
     link.tablet_moved(0);
     assert_eq!(look(&mut rig), 0);
     link.tablet_moved(0);
-    assert!(rig.quiet_for(20), "one look every 50 ms at most");
+    // On a busy host the second move can come once the next look is due.
+    let soon = now_ns() - before < LOOK_EVERY_NS;
+    assert!(rig.quiet_for(20) || !soon, "one look every 50 ms at most");
     moved(&mut rig, cursor_of(0, 100, 100, false));
     assert_eq!(
         link.cursor_hidden_for(),
