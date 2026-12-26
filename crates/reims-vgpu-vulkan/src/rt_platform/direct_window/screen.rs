@@ -21,7 +21,7 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 use super::{PICTURES, TARGET, WAIT_MS, class, give_up, handle, refused};
 use crate::core::long_waits;
 use crate::core::platform::Handle as _;
-use crate::core::sync::{Condvar, Mutex};
+use crate::core::sync::{Condvar, Mutex, MutexGuard};
 use crate::core::trace;
 use crate::core::work::spawn_driver;
 use crate::rt_platform::RtObj;
@@ -300,6 +300,36 @@ impl Drop for Ahead {
     }
 }
 
+/// How many frames in a row find the one after them drawn as their turn comes before one of them is
+/// left out ([`Line`]).
+const BEHIND: u32 = 8;
+
+/// Whether the frames drawn ahead stand in line. A guest that draws as fast as the screen refreshes
+/// never lets a line end that one late frame began, and each of its frames would show a refresh
+/// late from then on: so where [`BEHIND`] in a row found the next one drawn by their own turn, one
+/// is left out for that next one.
+#[derive(Default)]
+struct Line {
+    /// The frames in a row whose turn found the next one drawn.
+    behind: u32,
+}
+
+impl Line {
+    /// Whether a frame whose turn has come is left out for the next one, `drawn` already or not.
+    fn leaves_out(&mut self, drawn: bool) -> bool {
+        self.behind = if drawn {
+            self.behind.saturating_add(1)
+        } else {
+            0
+        };
+        let out = self.behind >= BEHIND;
+        if out {
+            self.behind = 0;
+        }
+        out
+    }
+}
+
 /// The thread's work: shows each of `frames` until no other can come.
 fn show_all(
     device: &RtObj<RtDevice>,
@@ -308,16 +338,31 @@ fn show_all(
     frames: &Receiver<Drawn>,
 ) {
     let mut failed = false;
-    for frame in frames {
+    let mut line = Line::default();
+    let mut next = None;
+    while let Some(frame) = next.take().or_else(|| frames.recv().ok()) {
         let drawing = trace::now();
         let ended = drawn(device, &frame.command_buffer);
-        let called = trace::now();
-        let copy = match ended {
-            Ended::Ran if !failed => shown(screen, told, &frame, (drawing, called)),
-            _ => Ok(None),
+        let drew = trace::now();
+        let copy = if failed || !matches!(ended, Ended::Ran) {
+            Ok(None)
+        } else {
+            turn(screen, told, drew).and_then(|screen| {
+                let Some(mut screen) = screen else {
+                    return Ok(None);
+                };
+                next = frames.try_recv().ok();
+                let newer = (next.as_ref()).is_some_and(|next| {
+                    next.command_buffer.status() == rt::CommandBufferStatus::Completed
+                });
+                if line.leaves_out(newer) {
+                    return Ok(None);
+                }
+                screen.show(&frame.shared, drawing).map(Some)
+            })
         };
         let mut shown = told.shown.lock();
-        shown.spent = Some(called.saturating_sub(frame.began));
+        shown.spent = Some(drew.saturating_sub(frame.began));
         shown.unshown |= matches!(ended, Ended::Failed);
         match copy {
             Ok(Some(copy)) => {
@@ -337,14 +382,13 @@ fn show_all(
     }
 }
 
-/// Shows `frame`, whose draw was waited for from `drawing` and ended at `drew`, once its turn has
-/// come: the copy's number, or none where the window's frames end first.
-fn shown(
-    screen: &Mutex<Screen>,
+/// The turn of a frame whose draw ended at `drew`, waited for: the screen, to show it on, or none
+/// where the window's frames end first.
+fn turn<'a>(
+    screen: &'a Mutex<Screen>,
     told: &Told,
-    frame: &Drawn,
-    (drawing, drew): (u64, u64),
-) -> Result<Option<u64>, Refused> {
+    drew: u64,
+) -> Result<Option<MutexGuard<'a, Screen>>, Refused> {
     let mut screen = screen.lock();
     while !screen.taken {
         if told.closing.load(Ordering::Acquire) {
@@ -355,5 +399,27 @@ fn shown(
     if window_times::on() {
         window_times::drawn_ahead(trace::now().saturating_sub(drew));
     }
-    screen.show(&frame.shared, drawing).map(Some)
+    Ok(Some(screen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame is left out once eight in a row found the next one drawn by their turn, and then the
+    /// count begins anew; one whose next is not drawn yet ends a row.
+    #[test]
+    fn a_line_of_frames_drawn_ahead_loses_one_frame() {
+        let mut line = Line::default();
+        for _ in 0..2 {
+            for frame in 1..=BEHIND {
+                assert_eq!(line.leaves_out(true), frame == BEHIND);
+            }
+        }
+        for _ in 1..BEHIND {
+            assert!(!line.leaves_out(true));
+        }
+        assert!(!line.leaves_out(false));
+        assert!(!line.leaves_out(true));
+    }
 }
