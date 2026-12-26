@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 
 use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::airtime::once;
 
 use crate::gate::{Share, airtime, airtime_for_all};
 
@@ -28,6 +29,8 @@ pub struct Frame {
     pub one: bool,
     /// The frame.
     pub bytes: Vec<u8>,
+    /// How long it was taken for keeping the air as it had its turn, in microseconds.
+    pub lasts: u64,
 }
 
 impl Frame {
@@ -63,23 +66,25 @@ pub struct Pace {
 }
 
 impl Pace {
-    /// The guest gave `frame` at `now`, for which the card has room where it `takes` it. An action
-    /// frame waits for nothing, as it carries the time it was written at.
-    pub fn given(&mut self, frame: Frame, takes: bool, now: u64) -> Turn {
-        let lasts = airtime(frame.bytes.len());
+    /// The guest gave `frame` at `now`, for which the card has room where it `takes` it, and whose node
+    /// gets its data at `kbits` a second. An action frame waits for nothing, as it carries the time it
+    /// was written at, and goes at a rate of its own.
+    pub fn given(&mut self, mut frame: Frame, takes: bool, kbits: u32, now: u64) -> Turn {
+        let len = frame.bytes.len();
         if Frame::acts(&frame.bytes) {
-            let lasts = if frame.one {
-                lasts
+            frame.lasts = if frame.one {
+                airtime(len)
             } else {
-                airtime_for_all(frame.bytes.len())
+                airtime_for_all(len)
             };
-            return if takes && self.share.take_ahead(lasts, now) {
+            return if takes && self.share.take_ahead(frame.lasts, now) {
                 Turn::Now(frame)
             } else {
                 Turn::Never
             };
         }
-        if takes && self.held.is_empty() && self.share.take(lasts, now) {
+        frame.lasts = once(len, kbits);
+        if takes && self.held.is_empty() && self.share.take(frame.lasts, now) {
             return Turn::Now(frame);
         }
         if self.held.len() >= MOST {
@@ -90,25 +95,37 @@ impl Pace {
     }
 
     /// The next frame that waited, where its turn is now, and whether it may still go. It is the
-    /// oldest that the card `takes`.
-    pub fn next(&mut self, takes: impl Fn(&Frame) -> bool, now: u64) -> Option<(Frame, bool)> {
+    /// oldest that the card `takes`. `kbits` says how fast a node gets its data.
+    pub fn next(
+        &mut self,
+        takes: impl Fn(&Frame) -> bool,
+        kbits: impl Fn(Address) -> u32,
+        now: u64,
+    ) -> Option<(Frame, bool)> {
         let (_, since) = self.held.front()?;
         if now.saturating_sub(*since) >= LATE {
             return self.held.pop_front().map(|(frame, _)| (frame, false));
         }
         let at = self.held.iter().position(|(frame, _)| takes(frame))?;
-        let (frame, _) = self.held.get(at)?;
-        if !self.share.take(airtime(frame.bytes.len()), now) {
+        let (frame, _) = self.held.get_mut(at)?;
+        frame.lasts = once(frame.bytes.len(), kbits(frame.to()));
+        if !self.share.take(frame.lasts, now) {
             return None;
         }
         self.held.remove(at).map(|(frame, _)| (frame, true))
     }
 
     /// How long until the next one's turn, in microseconds.
-    pub fn wait(&self, takes: impl Fn(&Frame) -> bool, now: u64) -> Option<u64> {
+    pub fn wait(
+        &self,
+        takes: impl Fn(&Frame) -> bool,
+        kbits: impl Fn(Address) -> u32,
+        now: u64,
+    ) -> Option<u64> {
         self.held.front()?;
         let next = self.held.iter().find(|(frame, _)| takes(frame));
-        let turn = next.map(|(frame, _)| self.share.wait(airtime(frame.bytes.len()), now));
+        let lasts = |frame: &Frame| once(frame.bytes.len(), kbits(frame.to()));
+        let turn = next.map(|(frame, _)| self.share.wait(lasts(frame), now));
         Some(turn.unwrap_or(CARD))
     }
 }
@@ -116,6 +133,7 @@ impl Pace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reims_vgpu_awdl::airtime::UNKNOWN;
 
     fn frame(number: u64, kind: u8) -> Frame {
         let mut bytes = vec![0; 1428];
@@ -124,6 +142,7 @@ mod tests {
             number,
             one: true,
             bytes,
+            lasts: 0,
         }
     }
 
@@ -134,18 +153,18 @@ mod tests {
         while out.len() < 2_000 {
             // The guest's end gives the next as one of its 16 is out: this card is done at once.
             while given < 2_000 && with_card < 16 {
-                match pace.given(frame(given, 0x08), true, now) {
+                match pace.given(frame(given, 0x08), true, UNKNOWN, now) {
                     Turn::Now(f) => out.push(f.number),
                     Turn::Later => with_card += 1,
                     Turn::Never => panic!("frame {given} is left out"),
                 }
                 given += 1;
             }
-            let Some(wait) = pace.wait(|_| true, now) else {
+            let Some(wait) = pace.wait(|_| true, |_| UNKNOWN, now) else {
                 continue;
             };
             now += wait;
-            while let Some((f, goes)) = pace.next(|_| true, now) {
+            while let Some((f, goes)) = pace.next(|_| true, |_| UNKNOWN, now) {
                 assert!(goes);
                 out.push(f.number);
                 with_card -= 1;
@@ -159,9 +178,13 @@ mod tests {
     #[test]
     fn action_frames_pass_the_data_that_waits_and_have_an_end_too() {
         let mut pace = Pace::default();
-        while !matches!(pace.given(frame(0, 0x08), true, 0), Turn::Later) {}
-        assert!(matches!(pace.given(frame(1, 0xd0), true, 0), Turn::Now(_)));
-        let more = (0..10_000).take_while(|n| pace.given(frame(*n, 0xd0), true, 0) != Turn::Never);
+        while !matches!(pace.given(frame(0, 0x08), true, UNKNOWN, 0), Turn::Later) {}
+        assert!(matches!(
+            pace.given(frame(1, 0xd0), true, UNKNOWN, 0),
+            Turn::Now(_)
+        ));
+        let more = (0..10_000)
+            .take_while(|n| pace.given(frame(*n, 0xd0), true, UNKNOWN, 0) != Turn::Never);
         assert!(more.count() < 200);
     }
 
@@ -173,29 +196,33 @@ mod tests {
             f
         };
         let mut pace = Pace::default();
-        assert_eq!(pace.given(to(0, 1), false, 0), Turn::Later);
-        assert_eq!(pace.given(to(1, 1), true, 0), Turn::Later, "in order");
-        assert_eq!(pace.given(to(2, 2), true, 0), Turn::Later);
+        assert_eq!(pace.given(to(0, 1), false, UNKNOWN, 0), Turn::Later);
+        assert_eq!(
+            pace.given(to(1, 1), true, UNKNOWN, 0),
+            Turn::Later,
+            "in order"
+        );
+        assert_eq!(pace.given(to(2, 2), true, UNKNOWN, 0), Turn::Later);
         let not_one = |f: &Frame| f.to().0[5] != 1;
-        assert_eq!(pace.wait(not_one, 0), Some(0));
-        assert_eq!(pace.next(not_one, 0).unwrap().0.number, 2);
-        assert_eq!(pace.next(not_one, 0), None);
-        assert_eq!(pace.wait(not_one, 0), Some(CARD));
-        assert_eq!(pace.next(|_| true, 0).unwrap().0.number, 0);
-        assert!(!pace.next(not_one, LATE).unwrap().1);
-        assert_eq!(pace.wait(not_one, LATE), None);
-        assert_eq!(pace.given(frame(3, 0xd0), false, 0), Turn::Never);
+        assert_eq!(pace.wait(not_one, |_| UNKNOWN, 0), Some(0));
+        assert_eq!(pace.next(not_one, |_| UNKNOWN, 0).unwrap().0.number, 2);
+        assert_eq!(pace.next(not_one, |_| UNKNOWN, 0), None);
+        assert_eq!(pace.wait(not_one, |_| UNKNOWN, 0), Some(CARD));
+        assert_eq!(pace.next(|_| true, |_| UNKNOWN, 0).unwrap().0.number, 0);
+        assert!(!pace.next(not_one, |_| UNKNOWN, LATE).unwrap().1);
+        assert_eq!(pace.wait(not_one, |_| UNKNOWN, LATE), None);
+        assert_eq!(pace.given(frame(3, 0xd0), false, UNKNOWN, 0), Turn::Never);
     }
 
     #[test]
     fn few_wait_and_none_for_long() {
         let mut pace = Pace::default();
-        while !matches!(pace.given(frame(0, 0x08), true, 0), Turn::Later) {}
+        while !matches!(pace.given(frame(0, 0x08), true, UNKNOWN, 0), Turn::Later) {}
         for n in 1..MOST as u64 {
-            assert_eq!(pace.given(frame(n, 0x08), true, 0), Turn::Later);
+            assert_eq!(pace.given(frame(n, 0x08), true, UNKNOWN, 0), Turn::Later);
         }
-        assert_eq!(pace.given(frame(99, 0x08), true, 0), Turn::Never);
-        let (first, goes) = pace.next(|_| true, LATE).unwrap();
+        assert_eq!(pace.given(frame(99, 0x08), true, UNKNOWN, 0), Turn::Never);
+        let (first, goes) = pace.next(|_| true, |_| UNKNOWN, LATE).unwrap();
         assert_eq!((first.number, goes), (0, false));
     }
 
@@ -209,7 +236,7 @@ mod tests {
                 ..frame(n, 0xd0)
             };
             (0..10_000)
-                .take_while(|n| pace.given(frame(*n), true, 0) != Turn::Never)
+                .take_while(|n| pace.given(frame(*n), true, UNKNOWN, 0) != Turn::Never)
                 .count()
         };
         let (one, all) = (fit(true), fit(false));

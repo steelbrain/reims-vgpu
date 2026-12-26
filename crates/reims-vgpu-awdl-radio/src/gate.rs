@@ -2,6 +2,7 @@
 //! was taken over must get nothing out of it but the link's own frames.
 
 use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::airtime::{UNKNOWN, once};
 use reims_vgpu_awdl::frame::{self, Is, LONGEST_BODY};
 
 use crate::radiotap::GROUPS_RATE;
@@ -10,7 +11,7 @@ use crate::radiotap::GROUPS_RATE;
 const KINDS: [u8; 2] = [0xd0, 0x08];
 /// The air that a guest's data may take ahead of its share while the host uses its own connection,
 /// in microseconds, whatever the guest left unused before: a call of the host's would hear more.
-/// What is with the card counts in it as sent at [`RATE`], and keeps a card busy that sends faster.
+/// What is with the card counts in it as sent at the rate its node had last.
 const AHEAD: u64 = 20_000;
 /// The same while the host doesn't: a node that is on the channel in seven slots of 16 in a row gets
 /// frames all that time, and the rest of the time pays for them.
@@ -128,41 +129,30 @@ pub fn heard(frame: &[u8]) -> Vec<Vec<u8>> {
     parts
 }
 
-/// The rate that is taken for a frame for one node before the card says, 12 Mbit/s in halves of one.
-const RATE: u8 = 24;
 /// How many times a card sends a frame that no node acknowledges, where it doesn't say: more than
 /// most do.
 const TRIES: u64 = 10;
 
-/// About how long a frame of `len` bytes keeps the air at `rate`, in halves of a Mbit/s, with its
-/// acknowledgement, in microseconds.
-fn once(len: usize, rate: u8) -> u64 {
-    let bits = u64::try_from(len).unwrap_or(u64::MAX).saturating_mul(8);
-    let bits = bits.saturating_mul(2);
-    let rate = u64::from(rate.max(2));
-    bits.checked_div(rate).unwrap_or(bits).saturating_add(150)
-}
-
-/// The same for a frame for one node that is still to go.
+/// About how long a frame of `len` bytes for a node nothing is known of keeps the air, in microseconds.
 pub fn airtime(len: usize) -> u64 {
-    once(len, RATE)
+    once(len, UNKNOWN)
 }
 
 /// The same for a frame for a group, which goes out once. It is counted at the slowest rate it goes
 /// out at, though a faster one may be named (`radiotap::for_all`).
 pub fn airtime_for_all(len: usize) -> u64 {
-    once(len, GROUPS_RATE)
+    once(len, u32::from(GROUPS_RATE).saturating_mul(500))
 }
 
 /// How long a frame of `len` bytes kept the air once its outcome is there: every time that it was
-/// sent, at the rate the card says. Where a card gives no number for one that no node `heard`, or
-/// no outcome at all, it was sent as often as cards do.
-pub fn kept(len: usize, rate: Option<u8>, retries: Option<u8>, heard: bool) -> u64 {
+/// sent, at `kbits` a second. Where a card gives no number for one that no node `heard`, or no
+/// outcome at all, it was sent as often as cards do.
+pub fn kept(len: usize, kbits: u32, retries: Option<u8>, heard: bool) -> u64 {
     let tries = match retries.unwrap_or(0) {
         0 if !heard => TRIES,
         more => u64::from(more).saturating_add(1),
     };
-    once(len, rate.unwrap_or(RATE)).saturating_mul(tries)
+    once(len, kbits).saturating_mul(tries)
 }
 
 /// A guest's share of the air: half of the time while the host uses its own connection on the card,
@@ -426,14 +416,14 @@ mod tests {
 
     #[test]
     fn a_frame_costs_what_the_card_sent_for_it() {
-        assert_eq!(kept(1400, None, None, true), airtime(1400));
-        assert_eq!(kept(1400, Some(24), Some(2), true), 3 * airtime(1400));
-        assert_eq!(kept(1400, None, Some(6), false), 7 * airtime(1400));
+        assert_eq!(kept(1400, UNKNOWN, None, true), airtime(1400));
+        assert_eq!(kept(1400, UNKNOWN, Some(2), true), 3 * airtime(1400));
+        assert_eq!(kept(1400, UNKNOWN, Some(6), false), 7 * airtime(1400));
         for unsaid in [None, Some(0)] {
-            assert_eq!(kept(1400, None, unsaid, false), 10 * airtime(1400));
+            assert_eq!(kept(1400, UNKNOWN, unsaid, false), 10 * airtime(1400));
         }
-        assert!(kept(1400, Some(108), None, true) < airtime(1400) / 2);
-        assert!(kept(1400, Some(0), None, true) > 0);
+        assert!(kept(1400, 54_000, None, true) < airtime(1400) / 2);
+        assert!(kept(1400, 0, None, true) > 0);
     }
 
     #[test]
@@ -459,7 +449,7 @@ mod tests {
         for alone in [false, true] {
             let mut share = Share::default();
             share.is_alone(alone);
-            let (taken, kept) = (airtime(1428), kept(1428, None, None, false));
+            let (taken, kept) = (airtime(1428), kept(1428, UNKNOWN, None, false));
             for _ in 0..8 {
                 assert!(share.take(taken, 0));
             }
@@ -474,7 +464,7 @@ mod tests {
     fn frames_that_no_node_hears_have_half_of_the_time_too() {
         // Each lasts ten times what it is taken for, and its outcome comes that much later.
         let (mut share, mut free, mut sent) = (Share::default(), 0, 0);
-        let (taken, kept) = (airtime(1400), kept(1400, None, None, false));
+        let (taken, kept) = (airtime(1400), kept(1400, UNKNOWN, None, false));
         for now in (0..20_000_000).step_by(100) {
             if now >= free && share.take(taken, now) {
                 sent += kept;

@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 
+use crate::airtime;
 use crate::bytes::Address;
 use crate::clock::{Clock, Followed, ROUND, SLOT, Stay, TU, Timers, WINDOWS};
 use crate::election::Standing;
@@ -931,11 +932,9 @@ impl End {
     }
 }
 
-/// About how long a frame of `len` bytes keeps the air, at 12 Mbit/s with its acknowledgement: the
-/// rate a card takes for a node it knows nothing of. In microseconds.
+/// About how long a frame of `len` bytes for one node keeps the air, in microseconds.
 fn airtime(len: usize) -> u64 {
-    let bits = u64::try_from(len).unwrap_or(u64::MAX).saturating_mul(8);
-    (bits / 12).saturating_add(150)
+    airtime::once(len, airtime::UNKNOWN)
 }
 
 #[cfg(test)]

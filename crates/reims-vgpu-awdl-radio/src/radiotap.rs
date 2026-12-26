@@ -95,10 +95,63 @@ pub struct Got<'a> {
     pub rate: Option<u8>,
     /// How it came or was sent, where the header says.
     pub how: Option<How>,
+    /// How fast that is, in kbit/s.
+    pub speed: Option<u32>,
     /// Of a frame that was sent here, how many more times it was.
     pub retries: Option<u8>,
     /// The frame, without its check sequence.
     pub frame: &'a [u8],
+}
+
+/// How many bits a carrier has in a symbol by each MCS, in sixths of one, from 0 on (IEEE 802.11,
+/// 19.5 and 21.5).
+const SIXTHS: [u32; 10] = [3, 6, 9, 12, 18, 24, 27, 30, 36, 40];
+/// How many carriers of a channel have data, by its width of 20 MHz times 1, 2, 4 and 8.
+const CARRIERS: [u32; 4] = [52, 108, 234, 468];
+
+/// How fast one is, in kbit/s, by its MCS, how many streams, how wide its channel is as a place in
+/// [`CARRIERS`], and whether the pause between its symbols is the `short` one.
+fn speed(mcs: u8, streams: u8, wide: usize, short: bool) -> Option<u32> {
+    let sixths = SIXTHS.get(usize::from(mcs))?;
+    let streams = Some(u32::from(streams)).filter(|n| (1..=8).contains(n))?;
+    let bits = CARRIERS.get(wide)?.checked_mul(*sixths)?;
+    // A symbol is 4 us long, and nine tenths of that with the short pause.
+    let kbits = bits.checked_mul(streams)?.checked_mul(250)? / 6;
+    Some(if short {
+        kbits.checked_mul(10)? / 9
+    } else {
+        kbits
+    })
+}
+
+/// That of 802.11n by the three bytes of its field. One that doesn't say how wide it is is taken for
+/// 20 MHz, as the link is, and for one with the long pause where it doesn't say that.
+fn speed_of_ht(field: &[u8]) -> Option<u32> {
+    let [known, flags, mcs] = *field else {
+        return None;
+    };
+    let wide = known & 1 != 0 && flags & 3 == 1;
+    let short = known & 4 != 0 && flags & 4 != 0;
+    // Those from 32 on are odd ones, which no card uses by itself.
+    let mcs = Some(mcs).filter(|mcs| *mcs < 32)?;
+    speed(mcs % 8, (mcs / 8).saturating_add(1), wide.into(), short)
+}
+
+/// And of 802.11ac by its twelve, by the first of the four it may be for.
+fn speed_of_vht(field: &[u8]) -> Option<u32> {
+    let [known, more, flags, width, user, ..] = *field else {
+        return None;
+    };
+    let known = u16::from_le_bytes([known, more]);
+    // Others are a part of a wider channel, and 20 MHz of it.
+    let wide = match width {
+        1 | 5 | 6 | 14..=17 => 1,
+        4 | 12 | 13 => 2,
+        11 => 3,
+        _ => 0,
+    };
+    let wide = if known & 0x40 != 0 { wide } else { 0 };
+    speed(user >> 4, user & 15, wide, known & 4 != 0 && flags & 4 != 0)
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
@@ -161,6 +214,12 @@ pub fn read(bytes: &[u8]) -> Option<Got<'_>> {
             .map(|flags| u16::from_le_bytes(flags) & FAILED == 0),
         rate: first(RATE),
         how,
+        speed: match how {
+            Some(How::Older(halves)) => Some(u32::from(halves).saturating_mul(500)),
+            Some(How::Ht(_)) => whole(HT).and_then(speed_of_ht),
+            Some(How::Vht(..)) => whole(VHT).and_then(speed_of_vht),
+            None => None,
+        },
         retries: first(RETRIES),
         frame,
     })
@@ -258,6 +317,46 @@ mod tests {
         let got = read(&b).unwrap();
         assert_eq!((got.how, got.rate), (Some(How::Older(108)), Some(108)));
         assert_eq!(How::Older(108).to_string(), "older rate 54");
+    }
+
+    #[test]
+    fn a_frame_says_how_fast_it_was() {
+        let ht = |field: [u8; 3]| read(&header(&[1 << 19], &field)).unwrap().speed;
+        // Which of the width, the MCS and the pause are known, 40 MHz and the short pause, and the MCS.
+        for (field, kbits) in [
+            ([7, 0, 0], Some(6_500)),
+            ([7, 0, 7], Some(65_000)),
+            ([7, 4, 7], Some(72_222)),
+            ([7, 1, 15], Some(270_000)),
+            ([7, 5, 15], Some(300_000)),
+            ([7, 2, 7], Some(65_000)), // the lower half of 40 MHz
+            ([2, 5, 7], Some(65_000)), // nothing known but the MCS
+            ([7, 0, 32], None),
+            ([5, 0, 7], None),
+        ] {
+            assert_eq!(ht(field), kbits, "{field:?}");
+        }
+        let vht = |known: u8, flags: u8, width: u8, user: u8| {
+            let field = [known, 0, flags, width, user, 0, 0, 0, 0, 0, 0, 0];
+            read(&header(&[1 << 21], &field)).unwrap().speed
+        };
+        for (known, flags, width, user, kbits) in [
+            (0x44, 0, 0, 0x81, Some(78_000)),
+            (0x44, 0, 1, 0x91, Some(180_000)),
+            (0x44, 0, 4, 0x92, Some(780_000)),
+            (0x44, 4, 4, 0x92, Some(866_666)),
+            (0x44, 4, 11, 0x92, Some(1_733_333)),
+            (0x44, 0, 7, 0x71, Some(65_000)), // a quarter of 80 MHz
+            (0, 4, 4, 0x71, Some(65_000)),    // neither the width nor the pause known
+            (0x44, 0, 4, 0xa1, None),
+            (0x44, 0, 4, 0x70, None),
+        ] {
+            let got = vht(known, flags, width, user);
+            assert_eq!(got, kbits, "{known:x} {flags} {width} {user:x}");
+        }
+        let older = |halves| read(&header(&[1 << 2], &[halves])).unwrap().speed;
+        assert_eq!((older(108), older(12)), (Some(54_000), Some(6_000)));
+        assert_eq!(read(&header(&[0], &[])).unwrap().speed, None);
     }
 
     #[test]

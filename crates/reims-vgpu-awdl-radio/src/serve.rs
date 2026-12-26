@@ -34,6 +34,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
 use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::airtime;
 use reims_vgpu_awdl::element;
 use reims_vgpu_awdl::flow::Flow;
 use reims_vgpu_awdl::follow::Follow;
@@ -861,7 +862,12 @@ impl Service {
             }
             Order::Send { number, one, bytes } => {
                 let has_radio = self.guests.get(n).is_some_and(|g| g.has_radio);
-                let frame = Frame { number, one, bytes };
+                let frame = Frame {
+                    number,
+                    one,
+                    bytes,
+                    lasts: 0,
+                };
                 let outcome = if has_radio {
                     self.send(frame)
                 } else {
@@ -1518,7 +1524,8 @@ impl Service {
         let takes = !frame.one
             || radio.takes(frame.to())
             || Frame::acts(&frame.bytes) && radio.flights.room();
-        match radio.pace.given(frame, takes, now) {
+        let kbits = radio.kbits(frame.to());
+        match radio.pace.given(frame, takes, kbits, now) {
             Turn::Now(frame) => self.transmit(frame),
             Turn::Later => None,
             Turn::Never => {
@@ -1708,7 +1715,12 @@ impl Service {
     fn transmit(&mut self, frame: Frame) -> Option<bool> {
         self.look_again();
         let to = frame.to();
-        let Frame { number, one, bytes } = frame;
+        let Frame {
+            number,
+            one,
+            bytes,
+            lasts,
+        } = frame;
         let now = self.now();
         let Some(used) = &mut self.radio else {
             return Some(false);
@@ -1724,8 +1736,7 @@ impl Service {
         // for by the copy.
         let data = !one && !Frame::acts(&bytes);
         if data {
-            let share = &mut radio.pace.share;
-            share.settle(gate::airtime(bytes.len()), 0, now);
+            radio.pace.share.settle(lasts, 0, now);
         }
         let near = if data {
             radio.near.now(now)
@@ -1743,14 +1754,14 @@ impl Service {
             let Some(copy) = copy_for(&bytes, node) else {
                 break;
             };
-            let lasts = gate::airtime(copy.len());
+            let lasts = airtime::once(copy.len(), radio.kbits(node));
             if radio.pace.share.take_ahead(lasts, now) && radio.know(node, now).is_ok() {
                 let whole = radiotap::for_one(&copy);
                 if let Err(e) = radio.send(&self.given.packets, &copy, &whole) {
                     untaken(&mut self.counts, whole.len(), &e);
                     continue;
                 }
-                radio.has(None, copy, now);
+                radio.has(None, copy, lasts, now);
                 radio.near.copied(node, now);
                 copies = copies.saturating_add(1);
             }
@@ -1787,7 +1798,7 @@ impl Service {
             return Some(false);
         }
         if one {
-            radio.has(Some(number), bytes, now);
+            radio.has(Some(number), bytes, lasts, now);
             return None;
         }
         Some(true)
@@ -1897,13 +1908,14 @@ impl Service {
         }
         radio.sessions.add(asked);
         let Some(answer) = &asked.answer else { return };
+        let lasts = gate::airtime(answer.len());
         let frame = Frame {
             number: 0,
             one: true,
             bytes: answer.clone(),
+            lasts,
         };
         let to = frame.to();
-        let lasts = gate::airtime(answer.len());
         if !radio.is_node(to)
             || !radio.declines.may(now)
             || !radio.flights.room()
@@ -1917,7 +1929,7 @@ impl Service {
             untaken(&mut self.counts, whole.len(), &e);
             return;
         }
-        radio.has(None, frame.bytes, now);
+        radio.has(None, frame.bytes, lasts, now);
         radio.sessions.declined = radio.sessions.declined.saturating_add(1);
     }
 
@@ -2358,6 +2370,7 @@ mod tests {
                 number,
                 one: true,
                 bytes: write_action(NODE, OWN, &body),
+                lasts: 0,
             };
             assert_eq!(service.send(frame), None, "the {number}th is on its way");
         }
@@ -2867,7 +2880,7 @@ mod tests {
         let (mut service, _ends, kernel) = beside_the_link([lists(there()), lists(there())]);
         let used = service.radio.as_mut().unwrap();
         let frame = write_action(NODE, OWN, &begin_body(0));
-        used.radio.has(Some(1), frame, 0);
+        used.radio.has(Some(1), frame, 0, 0);
         service.start = now().checked_sub(Duration::from_secs(4)).unwrap();
         kernel.send(&event(AUTHENTICATES, 3)).unwrap();
         service.events();

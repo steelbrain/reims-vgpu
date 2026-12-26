@@ -4,6 +4,7 @@
 use std::io;
 
 use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::airtime::UNKNOWN;
 use reims_vgpu_awdl::frame::write_data;
 
 use crate::busy::Busy;
@@ -69,6 +70,8 @@ struct Known {
     misses: u8,
     /// Whether the last outcome of a frame for it came late, or none has come yet.
     late: bool,
+    /// How fast it gets its data, in kbit/s, by the frames so far.
+    kbits: u32,
     /// When it last got one although it didn't.
     asked: u64,
     /// Whether the card is to forget it, and didn't when it was told to.
@@ -88,6 +91,7 @@ impl Known {
             used: now,
             misses: MISSES.saturating_sub(1),
             late: true,
+            kbits: UNKNOWN,
             asked: now,
             leaves: false,
             just: false,
@@ -104,6 +108,14 @@ impl Known {
             self.asked = now;
         }
         asks
+    }
+
+    /// A frame of the guest's data went at `kbits` a second. The next ones go about as fast: a card
+    /// tries another rate now and then, so each moves this by an eighth.
+    fn went(&mut self, kbits: u32) {
+        let (now, new) = (u64::from(self.kbits), u64::from(kbits));
+        let new = now.saturating_mul(7).saturating_add(new) / 8;
+        self.kbits = u32::try_from(new).unwrap_or(self.kbits);
     }
 
     /// It acknowledged a frame, or didn't.
@@ -125,6 +137,12 @@ impl Known {
 fn takes(flights: &Flights, known: &[Known], to: Address) -> bool {
     let late = known.iter().any(|k| k.address == to && k.late);
     flights.room() && flights.of(to) < if late { FEW } else { MANY }
+}
+
+/// How fast the node at `to` gets its data, in kbit/s.
+fn kbits(known: &[Known], to: Address) -> u32 {
+    let of = known.iter().find(|k| k.address == to);
+    of.map_or(UNKNOWN, |k| k.kbits)
 }
 
 /// What became of `flight` at `now`, whether its node `heard` it or not. It says nothing of a node
@@ -524,12 +542,18 @@ impl Radio {
         }
     }
 
-    /// The card has `frame`, which the guest calls `number`, for a node it knows.
-    pub fn has(&mut self, number: Option<u64>, frame: Vec<u8>, now: u64) {
+    /// How fast the node at `to` gets its data, in kbit/s, as far as the card said.
+    pub fn kbits(&self, to: Address) -> u32 {
+        kbits(&self.known, to)
+    }
+
+    /// The card has `frame`, which the guest calls `number`, for a node it knows, and which was taken
+    /// for keeping the air for `lasts`.
+    pub fn has(&mut self, number: Option<u64>, frame: Vec<u8>, lasts: u64, now: u64) {
         let to = frame.get(4..10);
         let node = self.known.iter().find(|k| Some(&k.address.0[..]) == to);
         let node = node.map_or(0, |k| k.number);
-        self.flights.add(number, frame, now, node);
+        self.flights.add(number, frame, lasts, now, node);
     }
 
     /// Sends a frame for a node that isn't there, where it is not known whether any goes out: a card
@@ -551,7 +575,8 @@ impl Radio {
         let frame = write_data(nobody, self.address, 0, &[0x60; 40]);
         let whole = radiotap::for_one(&frame);
         if self.send(packets, &frame, &whole).is_ok() {
-            self.has(None, frame, now);
+            let lasts = gate::airtime(frame.len());
+            self.has(None, frame, lasts, now);
             self.asks = Some(nobody);
         }
     }
@@ -570,8 +595,7 @@ impl Radio {
         let lost = self.flights.all();
         for flight in &lost {
             // It is paid for as sent once.
-            let once = gate::airtime(flight.frame.len());
-            self.pace.share.settle(once, once, now);
+            self.pace.share.settle(flight.lasts, flight.lasts, now);
         }
         let (owner, address) = (self.owner, self.address);
         let went = go_on(
@@ -672,12 +696,14 @@ impl Radio {
     /// go.
     pub fn next(&mut self, now: u64) -> Option<(Frame, bool)> {
         let (flights, known) = (&self.flights, &self.known);
-        self.pace.next(|f| takes(flights, known, f.to()), now)
+        let fits = |f: &Frame| takes(flights, known, f.to());
+        self.pace.next(fits, |to| kbits(known, to), now)
     }
 
     /// How long until that, in microseconds.
     pub fn wait(&self, now: u64) -> Option<u64> {
-        self.pace.wait(|f| self.takes(f.to()), now)
+        let fits = |f: &Frame| self.takes(f.to());
+        self.pace.wait(fits, |to| self.kbits(to), now)
     }
 
     /// Has the guest's share of the air go by whether the host uses its own connection.
@@ -727,9 +753,15 @@ impl Radio {
     fn settle(&mut self, flight: &Flight, got: Option<&Got<'_>>, now: u64) {
         let len = flight.frame.len();
         let heard = got.and_then(|g| g.sent) == Some(true);
-        let (rate, retries) = got.map_or((None, None), |g| (g.rate, g.retries));
-        let kept = gate::kept(len, rate, retries, heard);
-        self.pace.share.settle(gate::airtime(len), kept, now);
+        let (said, retries) = got.map_or((None, None), |g| (g.speed, g.retries));
+        let known = self.known.iter_mut().find(|k| k.number == flight.node);
+        let kbits = said.or(known.as_ref().map(|k| k.kbits));
+        let kept = gate::kept(len, kbits.unwrap_or(UNKNOWN), retries, heard);
+        self.pace.share.settle(flight.lasts, kept, now);
+        // An action frame goes at a rate of its own.
+        if let (Some(known), Some(kbits), false) = (known, said, Frame::acts(&flight.frame)) {
+            known.went(kbits);
+        }
         came(&mut self.known, flight, heard, now);
     }
 
@@ -870,8 +902,12 @@ pub fn connected(card: &Card, there: &[Interface]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use super::*;
     use crate::card::LISTENER;
+    use crate::pace::Turn;
+    use crate::radiotap;
 
     #[test]
     fn the_card_has_few_frames_for_a_node_and_fewer_for_a_slow_one() {
@@ -882,7 +918,7 @@ mod tests {
         let frame = |to: Address| [&[0x08, 0, 0, 0][..], &to.0, &[0; 30]].concat();
         for n in 0..MANY {
             assert!(takes(&flights, &known, one), "{n}");
-            flights.add(None, frame(one), 0, 1);
+            flights.add(None, frame(one), 0, 0, 1);
         }
         assert!(!takes(&flights, &known, one));
         assert!(takes(&flights, &known, two));
@@ -1011,7 +1047,7 @@ mod tests {
         let frame = [&[0x08, 0, 0, 0][..], &address.0, &[0; 30]].concat();
         for _ in 0..FEW {
             assert!(takes(&flights, std::slice::from_ref(&node), address));
-            flights.add(None, frame.clone(), now, 1);
+            flights.add(None, frame.clone(), 0, now, 1);
         }
         assert!(!takes(&flights, std::slice::from_ref(&node), address));
         assert!(node.answers(now));
@@ -1029,7 +1065,7 @@ mod tests {
         let mut flights = Flights::default();
         for n in 0..3 {
             let frame = [&[0x08, 0, 0, 0][..], &address.0, &[n; 30]].concat();
-            flights.add(None, frame, 0, 1);
+            flights.add(None, frame, 0, 0, 1);
         }
         let now = 5_000_000;
         let first = flights.lost(now).unwrap();
@@ -1080,7 +1116,7 @@ mod tests {
         // The card has frames for all but node 1, which is told every other time then.
         for n in 2..=3 {
             let frame = [&[0x08, 0, 0, 0][..], &node(n).0, &[0; 30]].concat();
-            flights.add(None, frame, 0, n.into());
+            flights.add(None, frame, 0, 0, n.into());
         }
         assert_eq!(makes_room(&mut known, &flights), Some(1));
         leave(&mut known, 1, fails).unwrap_err();
@@ -1267,7 +1303,7 @@ mod tests {
             let mut radio = Radio::made_up(own, nobody);
             radio.at = at;
             radio.asks = Some(nobody);
-            radio.has(None, write_data(nobody, own, 0, &[0x60; 40]), 0);
+            radio.has(None, write_data(nobody, own, 0, &[0x60; 40]), 0, 0);
             radio.count_the_lost(1_000_000);
             assert_eq!(radio.mute(), None, "it may still come");
             radio.count_the_lost(2_000_000);
@@ -1292,7 +1328,7 @@ mod tests {
     fn a_node_whose_frame_the_card_never_spoke_of_is_forgotten() {
         let [own, node] = [1, 2].map(|last| Address([2, 0, 0, 0, 0, last]));
         let mut radio = Radio::made_up(own, node);
-        radio.has(None, write_data(node, own, 0, &[0x60; 40]), 0);
+        radio.has(None, write_data(node, own, 0, &[0x60; 40]), 0, 0);
         radio.count_the_lost(1_000_000);
         assert_eq!(radio.known.len(), 1);
         radio.count_the_lost(2_000_000);
@@ -1329,5 +1365,59 @@ mod tests {
             assert_eq!(radio.stands_by(Some(&there), 0), Ok(()));
             assert_eq!(radio.mute(), mute);
         }
+    }
+
+    /// A node that gets 802.11n at 65 Mbit/s from a card that sends one frame after the other: each is
+    /// charged for as it was sent, and counted on as the last ones went.
+    #[test]
+    fn a_fast_node_s_data_is_charged_for_at_its_own_rate() {
+        let [own, node] = [1, 2].map(|last| Address([2, 0, 0, 0, 0, last]));
+        // How many bytes go in a second, and whether the host uses its connection meanwhile.
+        let sends = |head: &[u8], alone: bool| {
+            let mut radio = Radio::made_up(own, node);
+            radio.pace.share.is_alone(alone);
+            let (mut now, mut free, mut sent, mut with_card) = (0, 0, 0, VecDeque::new());
+            let bytes = write_data(node, own, 0, &[0x60; 1400]);
+            while now < 1_000_000 {
+                while radio.takes(node) {
+                    let frame = Frame {
+                        number: 0,
+                        one: true,
+                        bytes: bytes.clone(),
+                        lasts: 0,
+                    };
+                    let turn = radio.pace.given(frame, true, radio.kbits(node), now);
+                    let Turn::Now(frame) = turn else {
+                        while radio.pace.next(|_| true, |_| UNKNOWN, u64::MAX).is_some() {}
+                        break;
+                    };
+                    radio.has(None, frame.bytes, frame.lasts, now);
+                    // With the pauses and the acknowledgement, 330 us at 65 Mbit/s.
+                    free = now.max(free) + 330;
+                    with_card.push_back(free);
+                }
+                now += 10;
+                while with_card.pop_front_if(|out| *out <= now).is_some() {
+                    let got = [head, &bytes].concat();
+                    let got = radiotap::read(&got).unwrap();
+                    assert!(got.sent == Some(true) && radio.outcome(&got, now).is_some());
+                    sent += bytes.len();
+                }
+            }
+            sent * 8 / 1_000_000
+        };
+        // The transmit flags, no retry, and 802.11n's MCS 7 with all known.
+        let there: u32 = 1 << 15 | 1 << 17 | 1 << 19;
+        let ht = [
+            &[0, 0, 14, 0][..],
+            &there.to_le_bytes(),
+            &[0, 0, 0, 7, 0, 7],
+        ]
+        .concat();
+        let (alone, beside) = (sends(&ht, true), sends(&ht, false));
+        assert!(
+            alone >= 29 && (16..=18).contains(&beside),
+            "{alone} and {beside} Mbit/s"
+        );
     }
 }
