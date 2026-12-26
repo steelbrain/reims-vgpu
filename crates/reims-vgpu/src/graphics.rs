@@ -8272,6 +8272,8 @@ struct SlotState {
     moved: Option<(i32, i32, bool)>,
     /// Whether the display's panel is on, once told.
     on: Option<bool>,
+    /// The size of the last scanout it was given, which the log names at each change.
+    size: Option<(u32, u32)>,
 }
 
 impl ScreenSlot {
@@ -8288,6 +8290,7 @@ impl ScreenSlot {
                 image: None,
                 moved: None,
                 on: None,
+                size: None,
             }),
             cursor,
             import,
@@ -8379,7 +8382,23 @@ impl Screen for ScreenSlot {
             import(scanout);
         }
         self.sleep(|of| of.shows = scanout.is_some());
-        self.state.lock().screen.scanout(scanout);
+        let mut state = self.state.lock();
+        // The firmware's mode, then the guest's: a guest that restarts or stops as it starts may
+        // do so for the size of a window, which nothing else in the log tells.
+        if let Some(size) = scanout.map(|s| (s.width, s.height))
+            && state.size.replace(size) != Some(size)
+        {
+            let display = self.sleeps.as_ref().map_or(0, |(_, display)| *display);
+            let offered = state.screen.mode();
+            log::info!(
+                "display {display} shows a mode of {}x{}, and offers {}x{}",
+                size.0,
+                size.1,
+                offered.width,
+                offered.height
+            );
+        }
+        state.screen.scanout(scanout);
     }
 
     fn shows_scanout(&self) -> bool {
