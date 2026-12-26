@@ -1736,7 +1736,7 @@ mod tests {
         let ended = std::sync::Arc::new(std::sync::Mutex::new(ended));
         let threads = before.map(|priority| {
             let ended = ended.clone();
-            let thread = std::thread::spawn(move || drop(ended.lock().unwrap().recv()));
+            let thread = std::thread::spawn(move || ended.lock().unwrap().recv().is_err());
             // SAFETY: the thread's handle is open while its JoinHandle lives.
             assert_ne!(
                 unsafe { SetThreadPriority(thread.as_raw_handle(), priority) },
