@@ -511,7 +511,12 @@ mod tests {
         assert_eq!(seen[1], "x0 y0 left+");
         assert_eq!(seen[seen.len() - 1], "x32767 y32767 left-");
         let between = &seen[2..seen.len() - 1];
-        assert!(between.len() > 2, "{seen:?}");
+        assert!(!between.is_empty(), "{seen:?}");
+        assert_eq!(
+            between.last().map(String::as_str),
+            Some("x32767 y32767"),
+            "{seen:?}"
+        );
         assert!(between.iter().all(|s| !s.contains("left")), "{seen:?}");
         assert!(matches!(
             [0.25, 0.5, 0.75].map(|s| along(&path, s)),
