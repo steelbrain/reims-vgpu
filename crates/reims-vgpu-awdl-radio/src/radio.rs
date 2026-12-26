@@ -675,20 +675,25 @@ impl Radio {
         let Ok(there) = self.wifi.interfaces() else {
             return Err(Fell::Unknown);
         };
+        self.stands_by(&there, now)
+    }
+
+    /// [`Radio::stands`] where the computer's interfaces are `there`.
+    fn stands_by(&mut self, there: &[Interface], now: u64) -> Result<(), Fell> {
         let is = |index: u32| there.iter().find(|i| i.index == Some(index));
         let (_, mhz) = self.at;
         if is(self.listener).is_none() || is(self.owner).is_none_or(|i| !i.on.contains(&mhz)) {
             return Err(Fell::Stopped);
         }
-        if !keeps(&self.card, &there, mhz) {
+        if !keeps(&self.card, there, mhz) {
             return Err(Fell::Channel);
         }
         // The connection may have come to its channel, or be wider there than before.
-        if mhz > SLOW && !carries(&self.card, &there, mhz) {
+        if mhz > SLOW && !carries(&self.card, there, mhz) {
             self.mute = Some(LeftOut::Wide);
         }
-        self.own = names_of(&self.card, &there);
-        if connected(&self.card, &there) {
+        self.own = names_of(&self.card, there);
+        if connected(&self.card, there) {
             (self.connected, self.away) = (true, None);
         } else if self.connected && now.saturating_sub(*self.away.get_or_insert(now)) >= AWAY {
             return Err(Fell::Connection);
