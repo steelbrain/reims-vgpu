@@ -1750,36 +1750,14 @@ pub fn main(cli: Cli) -> Result<i32> {
             yes,
         } => {
             let extras = runtime::StartExtras::parse(extra_args.as_deref(), &env)?;
-            let mut vm = Registry::load()?.open(&name)?;
-            if discard_suspended && crate::suspend::saved(&vm) {
-                if !yes
-                    && !confirm(&format!(
-                        "Boot {name} fresh, and lose what was unsaved in its open apps when it was \
-                         suspended?"
-                    ))
-                {
-                    println!("nothing discarded: {name} is still suspended");
-                    return Ok(0);
-                }
-                crate::suspend::discard(&vm)?;
-            }
-            if crate::suspend::saved(&vm) {
-                crate::suspend::stop_at_interrupt();
-            }
-            prepare_and_warn(&mut vm, host)?;
-            start_and_wait(&vm, host, headless, &extras)?;
+            start_cmd(&name, discard_suspended, yes, |vm| {
+                prepare_and_warn(vm, host)?;
+                start_and_wait(vm, host, headless, &extras)
+            })?;
         }
-        Cmd::Suspend { name } => {
-            let vm = Registry::load()?.open(&name)?;
-            crate::suspend::stop_at_interrupt();
-            let said = crate::suspend::suspend(
-                &vm,
-                host,
-                &mut |s| crate::os::say(&format!("{name}: {s}")),
-                crate::suspend::cancel_flag(),
-            )?;
-            crate::os::say(&said);
-        }
+        Cmd::Suspend { name } => suspend_cmd(&name, |vm, progress, cancel| {
+            crate::suspend::suspend(vm, host, progress, cancel)
+        })?,
         Cmd::Stop {
             name,
             force,
@@ -2303,6 +2281,51 @@ fn script_command(
         unset: unset.to_vec(),
         dirs: Vec::new(),
     })
+}
+
+/// `start`: `start` starts the VM. Where that brings a suspended one back, Ctrl-C gives it up and
+/// the state is kept, and the terminal's close and SIGTERM let it finish; any other start ends at
+/// them.
+fn start_cmd(
+    name: &str,
+    discard_suspended: bool,
+    yes: bool,
+    start: impl FnOnce(&mut Vm) -> Result<()>,
+) -> Result<()> {
+    let mut vm = Registry::load()?.open(name)?;
+    if discard_suspended && crate::suspend::saved(&vm) {
+        if !yes
+            && !confirm(&format!(
+                "Boot {name} fresh, and lose what was unsaved in its open apps when it was \
+                 suspended?"
+            ))
+        {
+            println!("nothing discarded: {name} is still suspended");
+            return Ok(());
+        }
+        crate::suspend::discard(&vm)?;
+    }
+    if crate::suspend::saved(&vm) {
+        crate::suspend::stop_at_interrupt();
+    }
+    start(&mut vm)
+}
+
+/// `suspend`: `suspend` saves the VM, given what says how far it is and the flag that gives it up.
+/// Ctrl-C sets that, and the terminal's close and SIGTERM let the save finish.
+fn suspend_cmd(
+    name: &str,
+    suspend: impl FnOnce(&Vm, &mut dyn FnMut(&str), &AtomicBool) -> Result<String>,
+) -> Result<()> {
+    let vm = Registry::load()?.open(name)?;
+    crate::suspend::stop_at_interrupt();
+    let said = suspend(
+        &vm,
+        &mut |s| crate::os::say(&format!("{name}: {s}")),
+        crate::suspend::cancel_flag(),
+    )?;
+    crate::os::say(&said);
+    Ok(())
 }
 
 /// What a start from the command line does first ([`runtime::prepare`]), its notes printed, and
@@ -6819,6 +6842,74 @@ mod tests {
             drop(stops);
             assert_eq!(taken(), [false; 2], "once it is done");
         }
+    }
+
+    /// Nothing ends reims-ctl as it saves a VM, or brings a suspended one back: Ctrl-C asks that work
+    /// to be given up, and SIGTERM and the terminal's close, as when the person logs out, do
+    /// nothing. A start of a VM that is not suspended takes none of them.
+    #[cfg(unix)]
+    #[test]
+    fn no_signal_ends_a_suspend_or_what_brings_the_vm_back() {
+        static OURS: AtomicBool = AtomicBool::new(false);
+        let env = Env::new("suspend-signals");
+        let mut c = crate::vm::tests::x86_64_config();
+        (c.disk, c.disk_format) = ("disk.img".into(), vm::ImageFormat::Raw);
+        let vm = Vm {
+            dir: env.root.join("t"),
+            config: c,
+        };
+        std::fs::create_dir_all(&vm.dir).unwrap();
+        vm.save().unwrap();
+        let vms = vec![vm::Entry {
+            name: "t".into(),
+            dir: vm.dir.clone(),
+        }];
+        Registry { vms }.save().unwrap();
+
+        // Whether each signal reached the test, whose own the process's signals are, and Ctrl-C the
+        // flag that gives the work up.
+        let sent = || {
+            let to_us = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT].map(|signal| {
+                OURS.store(false, Ordering::SeqCst);
+                // SAFETY: a handler of this process's own takes the signal, or it is ignored.
+                assert_eq!(unsafe { libc::raise(signal) }, 0);
+                OURS.load(Ordering::SeqCst)
+            });
+            (
+                to_us,
+                crate::suspend::cancel_flag().swap(false, Ordering::SeqCst),
+            )
+        };
+        let take_all = || {
+            // SAFETY: SIG_DFL is always a valid disposition. A shell can start its background jobs
+            // with SIGHUP ignored, which would stay so.
+            unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
+            crate::os::at_interrupt_while(&OURS)
+        };
+        let start = || {
+            let mut seen = None;
+            let _until_seen = take_all();
+            start_cmd("t", false, false, |_| {
+                seen = Some(sent());
+                Ok(())
+            })
+            .unwrap();
+            seen.unwrap()
+        };
+        assert_eq!(start(), ([true; 3], false), "a start");
+
+        crate::suspend::tests::leave_suspended(&vm);
+        assert_eq!(start(), ([false; 3], true), "one that brings it back");
+
+        let mut seen = None;
+        let _until_seen = take_all();
+        suspend_cmd("t", |_, _, cancel| {
+            assert!(std::ptr::eq(cancel, crate::suspend::cancel_flag()));
+            seen = Some(sent());
+            Ok("saved".into())
+        })
+        .unwrap();
+        assert_eq!(seen, Some(([false; 3], true)), "a suspend");
     }
 
     /// An update of a prebuilt release fetches the arm64 VMs' firmware where there is such a VM,
