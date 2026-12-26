@@ -892,8 +892,8 @@ bool beginRenderPass(RgfxEncoder *enc, id<MTLDevice> device, MTLRenderPassDescri
 // =============================================================================
 
 @interface RgfxCmdBuffer ()
-/// The buffer holds one of its queue's `slots` (maxCommandBufferCount), given back once it
-/// completes, or at its dealloc where it never does.
+/// The buffer holds one of its queue's `slots` (maxCommandBufferCount), given back once its
+/// completed handlers have run, or at its dealloc where it never completes.
 - (void)rgfxHoldSlot:(dispatch_semaphore_t)slots;
 /// If it is long, its first ops go to the host as they are encoded, where it takes them. Told
 /// before its first op.
@@ -1047,7 +1047,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	RgfxIdSpace *_ids;             // borrowed: the device id space, for cb ids
 	NSUInteger _maxCount;
 	// maxCommandBufferCount slots, one taken by each command buffer made while the queue has a
-	// reader, given back as it completes.
+	// reader, given back once its completed handlers have run (rgfxTakeSlot).
 	dispatch_semaphore_t _slots;
 	NSString *_queueLabel;
 	std::shared_ptr<RgfxReplyReader> _ownedReader; // adoptReplyReader:'s per-queue completion reader
@@ -1365,11 +1365,16 @@ RGFX_ANSWERS(uint32_t, rgfxCompiling, _compiling.load(std::memory_order_acquire)
 }
 
 // Takes one of the queue's slots, blocking while every one is held, as Metal's -commandBuffer
-// does. The completion thread gives each back as it takes the buffer's completion off the ring,
-// before its handlers run, so a handler that makes a buffer never waits for handlers behind it;
-// where no thread drives the ring (a unit test, or its thread was destroyed), the ring is taken
-// here meanwhile. At the device's stop every buffer in flight fails, giving its slot back
-// (RgfxReplyReader::stop).
+// does. A buffer gives its slot back once its completed handlers have run, as Metal's does
+// (measured on the M3 Max, macOS 27.0.1, tools/oracle/oracle_slots: behind a completed or a
+// scheduled handler that stands, a queue makes its count of buffers and no more, though the GPU
+// has done them all, and each keeps its resources; and on a queue of one, a completed handler that
+// makes the next buffer does not get it; the release of what the buffer kept, 100 ms long there,
+// holds nobody up). So an app whose handler stands waits here at the queue's count: given back as
+// the completion was taken, its frames went on past it, a new surface each. A part of a buffer
+// (rgfxNewPart) takes no slot, so an app has its whole count for its own buffers. Where no thread
+// drives the ring (a unit test, or its thread was destroyed), the ring is taken here meanwhile. At
+// the device's stop every buffer in flight fails, giving its slot back (RgfxReplyReader::stop).
 - (void)rgfxTakeSlot
 {
 	if (dispatch_semaphore_wait(_slots, DISPATCH_TIME_NOW) == 0)
@@ -3007,9 +3012,9 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	//
 	// What the host is done with goes back on the thread that takes a record off the ring:
 	// the buffer is submitted (commitAndWaitUntilSubmitted returns), and at its completion its
-	// queue's slot, its message's block and its inline bytes' chunks go back and its times are
-	// known, whatever handlers of the queue still run. What the app sees, its write-backs, its
-	// status, its handlers and its waiters, goes in ring order to its queue's completion queue
+	// message's block and its inline bytes' chunks go back and its times are known, whatever
+	// handlers of the queue still run. What the app sees, its write-backs, its status, its
+	// handlers, its queue's slot and its waiters, goes in ring order to its queue's completion queue
 	// (rgfxDeliver:here:), where Metal runs its handlers. Where no thread drives the ring, the
 	// thread that took it off runs that too.
 	RgfxCommandQueue *queue = _queue;
@@ -3628,10 +3633,10 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 
 // What the host is done with at the buffer's completion, on the thread that took it off the
 // ring, before its record goes to the queue's completion queue: it is submitted where it was
-// not yet (its CB_COMPLETE stands for both); its writes of surfaces all in place retire; the
-// queue's slot goes back, so a handler that makes the next buffer never waits for handlers
-// behind it; its message's block and its inline bytes' chunks go back, whether some found none
-// noted for its status; and its times are taken.
+// not yet (its CB_COMPLETE stands for both); its writes of surfaces all in place retire; its
+// message's block and its inline bytes' chunks go back, whether some found none noted for its
+// status; and its times are taken. Its queue's slot waits for its handlers
+// (rgfxDeliverCompletion:).
 - (void)rgfxHostDone:(const RgfxCbComplete *)msg
 {
 	// Failed at the device's stop (RgfxReplyReader::stop), or taken as it stopped.
@@ -3738,7 +3743,6 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	// earlier handlers; else once the copies are written back (rgfxWriteBackCopies).
 	if (_writtenBack == nil)
 		_kept.land();
-	[self rgfxGiveSlotBack];
 	[self rgfxNoteGPUTimes:msg];
 	if (_whole != nil) {
 		// Told as its record is taken, before the whole's own.
@@ -3860,8 +3864,11 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	[self rgfxNoteStage:kRgfxStageCompletionHandlerEnqueue];
 	[self rgfxNoteStage:kRgfxStageCompletionHandlerExecution];
 	_completedHandlers.run(self);
-	// Its handlers have run: the blocks __waitUntilCompletedAsync: was given run, then its waits
-	// return.
+	// Its handlers have run: its queue's slot goes back, so the buffers whose handlers are still to
+	// run, and what they keep, are never more than maxCommandBufferCount (rgfxTakeSlot). Then the
+	// blocks __waitUntilCompletedAsync: was given run, then its waits return, whose threads may
+	// make the next buffer.
+	[self rgfxGiveSlotBack];
 	[self rgfxRunWaiters:&_completedWaiters done:&_completedWaitersDone];
 	if (_done != nil && !_left.exchange(true)) {
 		dispatch_group_leave(_done);

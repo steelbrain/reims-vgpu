@@ -2811,9 +2811,9 @@ adds one.
 
 What our stack does:
 - **The queue's slots.** The bundle gives a queue the slots it asks for (64 for 0), takes one at
-  each buffer's creation and gives it back at `CB_COMPLETE`, which the host posts once the
-  buffer's work is done (`RgfxCommandObjects.mm`, `completion.rs`). The bundle keeps the 5300M's
-  answer, the count asked, not the 630's.
+  each buffer's creation and gives it back once the buffer's completed handlers have run, behind
+  its `CB_COMPLETE` (`RgfxCommandObjects.mm`, `completion.rs`), as Metal does ("Against a handler
+  that stands", below). The bundle keeps the 5300M's answer, the count asked, not the 630's.
 - **Submitted and scheduled.** The host posts `CB_SUBMITTED` and `CB_SCHEDULED` at the buffer's
   take. The backlog does not hold them back, as on the x86 GPUs. The bundle does not take the M3's
   36-buffer scheduling limit: no x86 GPU has it, and the GL renderer's 32 stays under it.
@@ -2825,6 +2825,28 @@ What our stack does:
 - **What a Mac's own GL drivers show.** The x86 Macs' own GL drivers do not run over Metal. The
   frames a GL app keeps in flight on them (about 1.7 on the 5300M's driver, lane mbpscene) belong
   to that driver, and are no reference for the guest's GL.
+
+**Against a handler that stands** (`oracle_slots`, off screen, 12-25). Each buffer is a few bytes of
+blit and names a small buffer of its own, which the program lets go of at the commit. Made on the M3
+(three rounds, the same but for one arm); the 5300M and the 630 have not run it.
+
+| 400 ms on | made | done on the GPU | kept |
+|---|---|---|---|
+| no handler, on a queue of 8 or of 64 | all | all | 0 |
+| the first buffer's completed handler stands, 8; 64 | 8; 64 | 8; 64 | 8; 64 |
+| the first buffer's scheduled handler stands, 8; 64 | 8; 64 | 8; 64 | 8; 64 |
+| the ninth buffer's scheduled handler stands, 16; 64 | 16; 64, and 67 in one round | as many | 16; 64 |
+| on a queue of 1, a completed handler makes the next buffer | it does not get it while it runs | | |
+
+On a queue of 1, a buffer keeps something whose dealloc takes 100 ms, with a thread that stands in
+`-commandBuffer` and one in `waitUntilCompleted` (15 runs, from the completed handler's end): the
+dealloc starts at 0.03 to 0.05 ms, the wait returns at 0.02 to 0.23 ms and the next buffer is made
+at 0.06 to 0.21 ms (once 1.97 and 1.88 ms).
+
+So a queue takes a buffer's slot back once the buffer's handlers have run, not as the GPU has done
+it, and does not wait for the releases of what the buffer kept, which start only then *(class 3 on
+the M3)*: an app that runs on behind a handler that stands waits in `-commandBuffer`, with the
+queue's count of buffers' resources kept and no more.
 
 ## Q50: a background service's queue priority marks, and another process's short buffer
 

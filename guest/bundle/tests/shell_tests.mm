@@ -17780,7 +17780,7 @@ void test_completion_expected_before_publish()
 
 // -commandBuffer blocks while maxCommandBufferCount buffers of the queue are alive and not
 // completed, as Metal's does; a buffer that completes, or one released uncommitted, gives its
-// slot back; and a completed handler that makes the next buffer does not wait for its own.
+// slot back.
 void test_command_buffer_back_pressure()
 {
 	@autoreleasepool {
@@ -17835,21 +17835,6 @@ void test_command_buffer_back_pressure()
 	[b waitUntilCompleted];
 	kext->close();
 	CHECK(eventually([&] { return !thread.running(); }));
-
-	// With one slot, a completed handler that makes the next buffer has the slot back.
-	QueueFixture g(0x8000, 1);
-	id<MTLCommandBuffer> first = [g.queue commandBuffer];
-	__block id<MTLCommandBuffer> next = nil;
-	RgfxCommandQueue *gq = g.queue;
-	[first addCompletedHandler:^(id<MTLCommandBuffer> x) {
-		(void)x;
-		next = [gq commandBuffer];
-	}];
-	[first commit];
-	RgfxCbComplete d1 = cbComplete(g.nextSeqno(), ((RgfxResource *)first).rgfxObjId);
-	CHECK(g.completion.postFromHost(&d1, sizeof(d1)));
-	[first waitUntilCompleted]; // pumps: the handler runs here, and gets its buffer
-	CHECK(next != nil);
 	}
 }
 

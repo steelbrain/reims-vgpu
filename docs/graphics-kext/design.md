@@ -6781,19 +6781,20 @@ completion posted while it works shows in the count or in its last look, so none
 is missed and nothing polls. The thread takes each command buffer's records
 whether or not anything waits, and runs no handler. At a `CB_SUBMITTED` or
 `CB_SCHEDULED` the buffer is submitted there, and at its `CB_COMPLETE` what the
-host is done with goes back: the queue's slot, the message's block and the
-inline bytes' chunks. The rest runs on the queue's completion queue, in ring
-order: the dispatch queue `setCompletionQueue:` gave (WindowServer sets one), or
+host is done with goes back: the message's block and the inline bytes' chunks.
+The rest runs on the queue's completion queue, in ring order: the dispatch queue `setCompletionQueue:` gave (WindowServer sets one), or
 a serial queue of the queue's own, labelled `com.Metal.CompletionQueueDispatch`
 at user-interactive QoS. That is where Metal runs a queue's handlers: one
 queue's one at a time, two queues' at once (measured on the M3 Max, an AMD 5300M
 and an Intel 630). The scheduling makes the buffer `Scheduled` and runs its
 scheduled handlers, and the completion runs its write-backs, its status, its
-completed handlers and its waiters. `waitUntilScheduled` and
+completed handlers and its waiters. The queue's slot goes back between the last
+two, as a Mac's does (dgpu-oracle.md, Q49, "Against a handler that stands"):
+where a handler stands, `-commandBuffer` blocks at the queue's count, so no more
+buffers' resources than that wait behind it. `waitUntilScheduled` and
 `waitUntilCompleted` return once the handlers have run, as Metal's do. What the
 buffer kept goes after that, still before the queue's next record runs: a wait
-does not stand for the releases, on Metal's either. A buffer
-with no scheduled or completed handler and nothing to write back (every surface
+does not stand for the releases, on Metal's either. A buffer with no scheduled or completed handler and nothing to write back (every surface
 it writes in place, no copy of app memory) behind none of its queue's records
 still to run has its records run by the completion thread itself, which wakes
 its waiters: one wake where the queue's would be two, as Metal's waiter for a

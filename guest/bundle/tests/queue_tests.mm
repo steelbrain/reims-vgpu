@@ -111,6 +111,18 @@ static std::atomic<bool> gQueueTestWentAfterTheWait{false};
 }
 @end
 
+// A handle that is counted while it lives.
+static std::atomic<int> gQueueTestLiving{0};
+@interface QueueTestCounted : QueueTestHandle
+@end
+
+@implementation QueueTestCounted
+- (void)dealloc
+{
+	gQueueTestLiving.fetch_sub(1);
+}
+@end
+
 // An object of the app's own that an encoder names as a state (none of ours), which a command
 // buffer keeps with what it encodes: it counts the class questions it is asked
 // (isKindOfClass:, which RgfxIsResource sends a class it has not found to be ours).
@@ -1316,32 +1328,31 @@ void test_one_queues_handlers_run_in_order()
 	}
 }
 
-// The queue's slot goes back as the completion thread takes a buffer's completion off the ring,
-// not when its handlers run: a completed handler that makes buffers while every slot is held gets
-// one as a later buffer of its queue completes, though that buffer's handlers wait behind it. And
-// a handler's commitAndWaitUntilSubmitted of a buffer of its own queue returns at the host's
-// CB_SCHEDULED, as Metal's returns there.
-void test_slots_and_submission_do_not_wait_for_handlers()
+// A handler's commitAndWaitUntilSubmitted of a buffer of its own queue returns at the host's
+// CB_SCHEDULED, as Metal's returns there, though the queue's handlers wait behind it. The queue's
+// slots wait for the handlers, as Metal's do (tools/oracle/oracle_slots, the M3 Max): while one
+// stands on a full queue, neither its own buffer's slot nor that of a later one the host has done
+// lets another buffer be made; both go back once it has returned.
+void test_slots_wait_for_handlers_and_submission_does_not()
 {
 	@autoreleasepool {
-		Queue q(true, 2);
+		Queue q(true, 3);
 		Driven driven({&q});
 		RgfxCommandQueue *queue = q.queue;
 		dispatch_semaphore_t made = dispatch_semaphore_create(0);
 		dispatch_semaphore_t submitted = dispatch_semaphore_create(0);
-		__block id<MTLCommandBuffer> first = nil, second = nil, third = nil;
+		dispatch_semaphore_t go = dispatch_semaphore_create(0);
+		__block id<MTLCommandBuffer> inside = nil;
 		__block BOOL submittedOK = NO;
 		id<MTLCommandBuffer> a = [queue commandBuffer];
 		id<MTLCommandBuffer> b = [queue commandBuffer];
 		[a addCompletedHandler:^(id<MTLCommandBuffer> x) {
 			(void)x;
-			first = [queue commandBuffer]; // a's own slot, back already
+			inside = [queue commandBuffer]; // the third slot
 			dispatch_semaphore_signal(made);
-			second = [queue commandBuffer]; // b's, back as its completion is taken
-			dispatch_semaphore_signal(made);
-			third = second;
-			submittedOK = [(id<MTLCommandBufferSPI>)second commitAndWaitUntilSubmitted];
+			submittedOK = [(id<MTLCommandBufferSPI>)inside commitAndWaitUntilSubmitted];
 			dispatch_semaphore_signal(submitted);
+			waitFor(go, 10);
 		}];
 		[a commit];
 		const uint64_t sa = nextSeqno(q);
@@ -1349,18 +1360,96 @@ void test_slots_and_submission_do_not_wait_for_handlers()
 		const uint64_t sb = nextSeqno(q);
 		hostComplete(q, *driven.kext, sa, a);
 		CHECK(waitFor(made, 5) == 0);
-		CHECK(waitFor(made, 0.05) != 0); // both slots held: b's and first's
-		hostComplete(q, *driven.kext, sb, b);
-		CHECK(waitFor(made, 5) == 0);
-		// The host takes `second` and schedules it while a's handler waits in its submission.
-		const uint64_t s2 = nextSeqno(q);
-		hostScheduled(q, *driven.kext, s2, third);
+		// The host takes `inside` and schedules it while a's handler waits in its submission.
+		const uint64_t si = nextSeqno(q);
+		hostScheduled(q, *driven.kext, si, inside);
 		CHECK(waitFor(submitted, 5) == 0);
 		CHECK(submittedOK);
-		hostComplete(q, *driven.kext, s2, third);
-		[third waitUntilCompleted];
+		std::thread maker([queue, made] {
+			@autoreleasepool {
+				for (int i = 0; i < 2; i++) {
+					CHECK([queue commandBuffer] != nil);
+					dispatch_semaphore_signal(made);
+				}
+			}
+		});
+		hostComplete(q, *driven.kext, sb, b);
+		CHECK(waitFor(made, 0.1) != 0); // a and b are done, and a's handler stands
+		dispatch_semaphore_signal(go);
+		CHECK(waitFor(made, 5) == 0);
+		CHECK(waitFor(made, 5) == 0);
+		maker.join();
+		hostComplete(q, *driven.kext, si, inside);
+		[inside waitUntilCompleted];
 		CHECK(b.status == MTLCommandBufferStatusCompleted);
-		(void)first;
+	}
+}
+
+// Behind a handler that stands, a completed one or a scheduled one, an app that goes on makes its
+// queue's count of buffers and no more, as on Metal's queue (tools/oracle/oracle_slots), though the
+// host has done every one: what its buffers keep is never more than that many hold. Once the
+// handler returns, the app goes on and all of it goes.
+void test_a_handler_that_stands_holds_its_queue_at_its_count()
+{
+	constexpr int kCount = 4;
+	for (const bool scheduled : {false, true}) {
+		@autoreleasepool {
+			Queue q(true, kCount);
+			Driven driven({&q});
+			RgfxCommandQueue *queue = q.queue;
+			dispatch_semaphore_t go = dispatch_semaphore_create(0);
+			dispatch_semaphore_t stands = dispatch_semaphore_create(0);
+			gQueueTestLiving.store(0);
+			NSMutableArray<id<MTLCommandBuffer>> *made = [NSMutableArray array];
+			void (^makeOne)(void) = ^{
+				@autoreleasepool {
+					id<MTLCommandBuffer> cb = [queue commandBuffer];
+					QueueTestCounted *kept = [[QueueTestCounted alloc] initWithObjId:0x1000
+					                                                          device:nil
+					                                                      serializer:nullptr];
+					gQueueTestLiving.fetch_add(1);
+					id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+					[e useResource:kept usage:MTLResourceUsageRead];
+					[e endEncoding];
+					if (made.count == 0) {
+						MTLCommandBufferHandler stand = ^(id<MTLCommandBuffer> x) {
+							(void)x;
+							dispatch_semaphore_signal(stands);
+							waitFor(go, 10);
+						};
+						if (scheduled)
+							[cb addScheduledHandler:stand];
+						else
+							[cb addCompletedHandler:stand];
+					}
+					[made addObject:cb];
+					[cb commit];
+				}
+			};
+			for (int i = 0; i < kCount; i++) {
+				makeOne();
+				const uint64_t seqno = nextSeqno(q);
+				hostScheduled(q, *driven.kext, seqno, made[i]);
+				hostComplete(q, *driven.kext, seqno, made[i]);
+			}
+			CHECK(waitFor(stands, 5) == 0);
+			std::thread app([makeOne] {
+				for (int i = 0; i < kCount; i++)
+					makeOne();
+			});
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			CHECK(gQueueTestLiving.load() == kCount);
+			dispatch_semaphore_signal(go);
+			app.join();
+			CHECK(made.count == 2 * kCount);
+			for (int i = kCount; i < 2 * kCount; i++)
+				hostComplete(q, *driven.kext, nextSeqno(q), made[i]);
+			for (id<MTLCommandBuffer> cb in made)
+				[cb waitUntilCompleted];
+			for (int i = 0; i < 5000 && gQueueTestLiving.load() != 0; i++)
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			CHECK(gQueueTestLiving.load() == 0);
+		}
 	}
 }
 
@@ -4304,7 +4393,8 @@ void rgfxQueueTests(const char *self)
 	test_a_wait_returns_before_what_its_buffer_kept_goes();
 	test_scheduling_without_a_scheduled_handler_runs_where_seen();
 	test_one_queues_handlers_run_in_order();
-	test_slots_and_submission_do_not_wait_for_handlers();
+	test_slots_wait_for_handlers_and_submission_does_not();
+	test_a_handler_that_stands_holds_its_queue_at_its_count();
 	test_buffers_run_in_enqueue_order();
 	test_threads_commit_in_enqueue_order();
 	test_submitted_waits_for_the_buffers_before();
