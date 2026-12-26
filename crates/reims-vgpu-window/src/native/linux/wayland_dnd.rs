@@ -918,6 +918,11 @@ pub(crate) fn wait() -> Option<i32> {
     has_windows.then_some(50)
 }
 
+/// Whether a launcher's requests for a drag out are this module's to answer: a window is open here.
+pub(super) fn answers_requests() -> bool {
+    with_dnd(|dnd| !dnd.windows.is_empty()).unwrap_or(false)
+}
+
 impl WaylandDnd {
     /// Sends a request on `proxy` with its own version.
     fn request(&self, proxy: *mut c_void, opcode: u32, args: &mut [Argument]) {

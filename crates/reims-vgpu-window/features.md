@@ -1366,7 +1366,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   take the files. The pointer's shape does not say there whether a target
   takes them; the target's own window may.
   With the variable unset, and on a macOS host, a drag ends in the guest as
-  ever.
+  ever; on a compositor with no `wl_data_device_manager` of version 3 a
+  launcher's request is answered `cancelled`.
   `test: drag_out::a_request_is_taken_once_its_files_are_ready`,
   `test: drag_out::a_request_left_behind_is_cancelled`,
   `test: drag_out::a_refused_request_goes_nowhere`,
