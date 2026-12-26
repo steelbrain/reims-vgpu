@@ -540,14 +540,13 @@ fn when_rs_end_closes_a_dies() {
     guest.closes("G's end");
 }
 
-/// Which of `t`'s ends A closes first as `ends` has it end: its death, and whether H's was first.
-/// The rest of `t` stays as it is until A has ended.
+/// Whether the end whose other `sides[0]` is closes before that of `sides[1]` as `ends` closes the
+/// two, with what `ends` gives.
 /// An epoll set gives the ends that hung up in the order they did (fs/eventpoll.c: each goes to
 /// its ready list's end as it does).
 #[cfg(target_os = "linux")]
-fn first_closed(mut t: Running, ends: impl FnOnce(&mut Running)) -> (Death, bool) {
+fn first_closed<T>(sides: [&UnixStream; 2], ends: impl FnOnce() -> T) -> (T, bool) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let sides = [t.host.stream.try_clone(), t.r.try_clone()].map(Result::unwrap);
     // SAFETY: epoll_create1 takes flags alone, and gives a descriptor nothing else owns.
     let set = unsafe { OwnedFd::from_raw_fd(libc::epoll_create1(libc::EPOLL_CLOEXEC)) };
     for (n, side) in sides.iter().enumerate() {
@@ -560,13 +559,23 @@ fn first_closed(mut t: Running, ends: impl FnOnce(&mut Running)) -> (Death, bool
         let added = unsafe { libc::epoll_ctl(set, libc::EPOLL_CTL_ADD, side, &raw mut hung_up) };
         assert_eq!(added, 0);
     }
-    ends(&mut t);
-    let (death, _) = t.runner.join().unwrap();
+    let ended = ends();
     let mut first = libc::epoll_event { events: 0, u64: 9 };
     // SAFETY: `set` is open, and `first` has room for the one event asked for.
     let got = unsafe { libc::epoll_wait(set.as_raw_fd(), &raw mut first, 1, 0) };
     assert_eq!(got, 1);
-    (death.unwrap(), first.u64 == 0)
+    (ended, first.u64 == 0)
+}
+
+/// How A ends as `ends` has it end `t`, and whether it closes H's end before R's. The rest of `t`
+/// stays as it is until then.
+#[cfg(target_os = "linux")]
+fn ended(mut t: Running, ends: impl FnOnce(&mut Running)) -> (Death, bool) {
+    let sides = [t.host.stream.try_clone(), t.r.try_clone()].map(Result::unwrap);
+    first_closed([&sides[0], &sides[1]], || {
+        ends(&mut t);
+        t.runner.join().unwrap().0.unwrap()
+    })
 }
 
 /// Whatever ends A with R still there, H's end closes before R's: the host's Bluetooth service
@@ -576,27 +585,45 @@ fn first_closed(mut t: Running, ends: impl FnOnce(&mut Running)) -> (Death, bool
 #[test]
 fn hs_end_closes_before_rs_whatever_ends_a() {
     let stop = |t: &mut Running| t.stop.shutdown(Shutdown::Both).unwrap();
-    assert_eq!(first_closed(start(r()), stop), (Death::Stopped, true));
+    assert_eq!(ended(start(r()), stop), (Death::Stopped, true));
     let with_a_guest = |t: &mut Running| {
         let _guest = t.attached();
         stop(t);
     };
     let t = start(r());
-    assert_eq!(first_closed(t, with_a_guest), (Death::Stopped, true));
+    assert_eq!(ended(t, with_a_guest), (Death::Stopped, true));
     let by_itself = |_: &mut Running| {};
-    assert_eq!(first_closed(start_idle(), by_itself), (Death::Idle, true));
+    assert_eq!(ended(start_idle(), by_itself), (Death::Idle, true));
     let (t, mut switches) = start_switched();
     let off = |_: &mut Running| switch::set(&mut switches, 7, true).unwrap();
-    assert_eq!(first_closed(t, off), (Death::SwitchedOff, true));
+    assert_eq!(ended(t, off), (Death::SwitchedOff, true));
     let mut features = Caps::default().features;
     features[4] &= !0x40;
     let without_le = Virt::new(Caps {
         features,
         ..Caps::default()
     });
-    let (death, host_first) = first_closed(start(without_le), by_itself);
+    let (death, host_first) = ended(start(without_le), by_itself);
     assert_eq!(death, Death::Refused("R has no LE"));
     assert!(host_first);
+}
+
+/// So it is where A never began, as where an end can't be made non-blocking.
+#[cfg(target_os = "linux")]
+#[test]
+fn hs_end_closes_before_rs_where_a_never_began() {
+    let [(host, h), (real, r), (_, guests)] = [(); 3].map(|()| UnixStream::pair().unwrap());
+    let ends = Ends {
+        host: host.into(),
+        real: real.into(),
+        guests: std::os::fd::OwnedFd::from(guests).into(),
+        guest_uid: None,
+        records: None,
+        guest_sets: None,
+        idle_ms: None,
+        switch: None,
+    };
+    assert!(first_closed([&h, &r], || drop(ends)).1);
 }
 
 /// A guest that stops reading never stalls the host: its end holds one packet partly
