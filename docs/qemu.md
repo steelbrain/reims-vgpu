@@ -3264,6 +3264,11 @@ that what it shows is the change's:
   first, with `set-action`), and the reason of QEMU's `SHUTDOWN` event tells a
   restart (`guest-reset`) from a power-off (`guest-shutdown`). The panic's text
   is in the guest's NVRAM, the variables `AAPL,PanicInfo0000` on.
+- **The guest is asked which kext set it runs.** `reims-ctl start` replaces
+  the drivers of an OpenCore image that are other builds than its own, so a
+  boot with another commit's `reims-ctl` ran the older set and passed. The
+  boot pipes the guest's `kextstat -l` to `scripts/internal/loaded_set.py`
+  with the set's directory, and fails where that does.
 - **Copies only.** A boot runs on an APFS clone, a copy or a `snapshot=on`
   overlay of the guest's disk, and a step that changes the guest's state (a
   `defaults write`, an app relaunched with new settings, a file written)
