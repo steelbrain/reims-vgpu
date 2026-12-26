@@ -18,6 +18,12 @@
  * run as if unlisted, so tests/bundle_files_check.sh bans the bundle's imports of the library
  * calls that make them. The controls show that the sandbox kills: setattrlist, which sets a file's
  * times, and open_dprotected_np, which Foundation's atomic write makes on macOS 11.
+ *
+ * The clocks a command queue reads at each buffer (RgfxQueueWaits::now, src/RgfxPieces.cpp) run
+ * under the same sandbox, which also kills at thread_selfusage, the system call of
+ * CLOCK_THREAD_CPUTIME_ID, that 11's list and those from 13 on leave out: its control. Of the
+ * other system calls the bundle's imports make, macOS 11's and 12's lists leave out none (read:
+ * WebKit's published profiles of 11 to 26).
  */
 #include <dirent.h>
 #include <fcntl.h>
@@ -28,6 +34,7 @@
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <crt_externs.h>
@@ -41,6 +48,7 @@
 
 #include "RgfxFiles.hpp"
 #include "RgfxGLStore.hpp"
+#include "RgfxPieces.hpp"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks
 #import "rgfx_test_sdk_compat.hpp" // the macOS 27 SDK's names on an older SDK
 
@@ -77,6 +85,10 @@ const int kLeftOut[] = {
 	SYS_preadv_nocancel, SYS_pwritev_nocancel, SYS_freadlink, SYS_mkfifoat, SYS_mknodat,
 	SYS_aio_read, SYS_aio_write, SYS_aio_fsync, SYS_aio_readv, SYS_aio_writev, SYS_lio_listio,
 };
+
+// The other system calls some WebContent profile leaves out that a library call the bundle has a
+// use for makes: the thread's CPU time, by CLOCK_THREAD_CPUTIME_ID and by thread_selfcounts.
+const int kLeftOutClocks[] = {SYS_thread_selfusage, SYS_thread_selfcounts};
 
 // A directory of the test's own, removed with what it holds when the test ends.
 struct Scratch {
@@ -340,7 +352,11 @@ void test_calls_every_webcontent_list_takes()
 	if (!exitedZero(store))
 		std::fprintf(stderr, "--files-sandboxed store ended with status %d\n", store);
 	CHECK(exitedZero(store));
-	for (const char *control : {"setattrlist", "open_dprotected_np"}) {
+	const int waits = runSandboxed(s.path, "waits");
+	if (!exitedZero(waits))
+		std::fprintf(stderr, "--files-sandboxed waits ended with status %d\n", waits);
+	CHECK(exitedZero(waits));
+	for (const char *control : {"setattrlist", "open_dprotected_np", "thread_selfusage"}) {
 		const int status = runSandboxed(s.path, control);
 		if (!killed(status))
 			std::fprintf(stderr, "--files-sandboxed %s ended with status %d\n", control, status);
@@ -352,6 +368,8 @@ std::string sandboxProfile()
 {
 	std::string p = "(version 1)(allow default)(deny syscall-unix (with send-signal SIGKILL) (syscall-number";
 	for (int n : kLeftOut)
+		p += " " + std::to_string(n);
+	for (int n : kLeftOutClocks)
 		p += " " + std::to_string(n);
 	return p + "))";
 }
@@ -417,13 +435,27 @@ void sandboxedStore(const std::string &dir)
 	CHECK(store.get(keyOf(6), got) && got == value);
 }
 
+// A queue's clocks: the time a thread runs is its CPU time, and the time it sleeps is not.
+void sandboxedWaits()
+{
+	const RgfxQueueWaits::Now start = RgfxQueueWaits::now();
+	while (RgfxQueueWaits::now().ran - start.ran < 5000000)
+		CHECK(RgfxQueueWaits::wall() - start.wall < 60000000000);
+	const RgfxQueueWaits::Now ran = RgfxQueueWaits::now();
+	CHECK(ran.wall - start.wall >= 4990000);
+	usleep(20000);
+	const RgfxQueueWaits::Now slept = RgfxQueueWaits::now();
+	CHECK(slept.wall - ran.wall >= 20000000 && slept.ran - ran.ran < 10000000);
+}
+
 } // namespace
 
 int rgfxFilesSandboxedCase(const char *directory, const char *name)
 {
 	const std::string dir = directory;
 	const std::string control = dir + "/control";
-	if (std::strcmp(name, "files") != 0 && std::strcmp(name, "store") != 0)
+	if (std::strcmp(name, "files") != 0 && std::strcmp(name, "store") != 0 &&
+	    std::strcmp(name, "waits") != 0)
 		CHECK(RgfxWriteFileWhole(control, "x", 1) == 0);
 	char *error = nullptr;
 	if (sandbox_init(sandboxProfile().c_str(), 0, &error) != 0) {
@@ -434,6 +466,10 @@ int rgfxFilesSandboxedCase(const char *directory, const char *name)
 		sandboxedFiles(dir);
 	else if (std::strcmp(name, "store") == 0)
 		sandboxedStore(dir);
+	else if (std::strcmp(name, "waits") == 0)
+		sandboxedWaits();
+	else if (std::strcmp(name, "thread_selfusage") == 0)
+		clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
 	else if (std::strcmp(name, "setattrlist") == 0) {
 		struct attrlist list = {};
 		list.bitmapcount = ATTR_BIT_MAP_COUNT;

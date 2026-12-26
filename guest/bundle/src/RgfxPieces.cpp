@@ -4,6 +4,7 @@
 
 #include "RgfxPieces.hpp"
 
+#include <mach/mach.h>
 #include <pthread.h>
 #include <time.h>
 
@@ -146,7 +147,18 @@ RgfxQueueWaits::Now RgfxQueueWaits::now()
 	Now at;
 	pthread_threadid_np(nullptr, &at.thread);
 	at.wall = wall();
-	at.ran = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+	thread_basic_info_data_t info = {};
+	mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+	if (thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO,
+	                reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS) {
+		at.ran = at.wall; // as if it never slept: no pieces
+		return at;
+	}
+	const auto ns = [](const time_value_t &t) {
+		return static_cast<uint64_t>(t.seconds) * 1000000000 +
+		       static_cast<uint64_t>(t.microseconds) * 1000;
+	};
+	at.ran = ns(info.user_time) + ns(info.system_time);
 	return at;
 }
 

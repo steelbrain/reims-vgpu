@@ -11,6 +11,10 @@
 # writes is the app's own: a binary archive or a dynamic library at the app's URL, and the GL
 # shader variants it lowered, in the app's own cache directory beside Metal's
 # (src/RgfxGLStore.hpp); what it reports goes to os_log. Part of `make test`.
+# macOS 11's list also leaves out the system calls that read a thread's CPU time, which the bundle
+# does at each command buffer, so its sources name no clock that makes one: it asks thread_info
+# (src/RgfxPieces.hpp). Which clock a call reads is an argument, not an import, so this reads the
+# sources.
 set -euo pipefail
 exe=$1
 [ -f "$exe" ] || exe=$1/Contents/MacOS/reims-graphics
@@ -35,5 +39,10 @@ if [ -n "$selectors" ]; then
 	echo "bundle_files_check: FAIL: $exe names Foundation's file writes:" $selectors
 	fails=1
 fi
+clocks=$(cd "$(dirname "$0")/../src" && grep -nE '^[^/]*(CLOCK_THREAD_CPUTIME_ID|thread_self(usage|counts))' -- *.cpp *.mm *.hpp *.h || true)
+if [ -n "$clocks" ]; then
+	echo "bundle_files_check: FAIL: the bundle's sources read a CPU time by a system call: $clocks"
+	fails=1
+fi
 [ $fails = 0 ] || exit 1
-echo "bundle_files_check: no temporary path, no Foundation file write, no file call a WebContent list leaves out in $exe"
+echo "bundle_files_check: no temporary path, no Foundation file write, no file call or clock a WebContent list leaves out in $exe"

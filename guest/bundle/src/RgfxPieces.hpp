@@ -122,9 +122,15 @@ public:
 	struct Now {
 		uint64_t thread = 0;
 		uint64_t wall = 0;
-		uint64_t ran = 0; // its CPU time
+		uint64_t ran = 0; // its CPU time, to the microsecond
 	};
-	/// The calling thread's.
+	/// The calling thread's. Its CPU time comes from thread_info, a Mach call, and not from
+	/// CLOCK_THREAD_CPUTIME_ID: that clock's system call, thread_selfusage, is not on the list of
+	/// macOS 11's WebContent sandbox, which kills the process at it, so no web page was drawn, nor
+	/// on 13's and later ones' or the GPU process's, where it fails (RgfxFiles.hpp). thread_info is
+	/// on each list of Mach calls those profiles have, and costs 0.46 us a call where the clock
+	/// costs 0.10 (measured: macOS 27.0.1, an M3 Max), twice a command buffer. Where it is refused
+	/// all the same, the thread counts as never asleep, and its queue sends no pieces.
 	static Now now();
 	/// The clock of Now's `wall`.
 	static uint64_t wall();
