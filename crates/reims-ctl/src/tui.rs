@@ -4512,22 +4512,17 @@ const LIBRARY: &[&str] = &["reims-vgpu"];
 
 /// A new VM's directory, vCPUs and memory: the create forms' fields.
 fn place_fields() -> Vec<Field> {
+    let of_name = paths::tilde(&create::default_dir(create::NAME_PLACEHOLDER));
     vec![
         Field::path(
             "dir",
             "Storage directory",
             "",
             &format!(
-                "Where its disks and settings go (Tab completes). Empty for the default, {}/{}.",
-                paths::tilde(&paths::default_vms_dir()),
-                create::NAME_PLACEHOLDER
+                "Where its disks and settings go (Tab completes). Empty for the default, {of_name}."
             ),
         )
-        .placeholder(&format!(
-            "{}/{}",
-            paths::tilde(&paths::default_vms_dir()),
-            create::NAME_PLACEHOLDER
-        ))
+        .placeholder(&of_name)
         .tip(""),
         Field::text(
             "cpus",
@@ -5234,7 +5229,7 @@ fn usb_view(
     // guard refuses whatever its driver.
     let closed = (rows.iter().filter_map(|r| r.device.as_ref()))
         .any(|d| !d.usable() && d.holds().is_none())
-        .then(|| format!("QEMU can't open what you can't: {}.", usb::fix()));
+        .then(|| format!("A VM can't use what you can't open: {}.", usb::fix()));
     GivenView {
         title: format!("{vm}: USB devices"),
         intro: format!(
@@ -5280,7 +5275,7 @@ fn disks_view(
     let closed = (choice.and_then(|i| rows.get(i)))
         .and_then(|r| r.disk.as_ref())
         .filter(|d| !d.usable() && disks::refusal(d, own).is_none())
-        .map(|d| format!("QEMU can't open what you can't: {}", disks::fix(d)));
+        .map(|d| format!("A VM can't use what you can't open: {}", disks::fix(d)));
     GivenView {
         title: format!("{vm}: host disks"),
         intro: format!(
@@ -6352,6 +6347,13 @@ mod tests {
             press(&mut app, [KeyCode::Down]);
         }
         assert_eq!(form(&app).focused_key(), "dir");
+        let dir = form(&app).fields.iter().find(|f| f.key == "dir").unwrap();
+        let crate::form::Value::Text { placeholder, .. } = &dir.value else {
+            panic!("no text");
+        };
+        // In the host's own form.
+        let end = format!("{}<name>", std::path::MAIN_SEPARATOR);
+        assert!(placeholder.ends_with(&end), "{placeholder}");
         press(&mut app, "~/vms/<name>".chars().map(KeyCode::Char));
         app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
         let f = form(&app);

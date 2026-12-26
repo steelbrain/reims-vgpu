@@ -155,7 +155,7 @@ fn in_words(host: Host, c: &Line) -> Option<(&'static str, Words)> {
         ("qemu", true) => (
             "QEMU",
             only(match d.rsplit_once(" (").map(|(_, v)| v.trim_end_matches(')')) {
-                Some(version) => version.to_string(),
+                Some(version) => after(version, "version ").to_string(),
                 None => sentence(d),
             }),
         ),
@@ -260,7 +260,7 @@ fn in_words(host: Host, c: &Line) -> Option<(&'static str, Words)> {
             ("Memory", Words::new(said, more))
         }
         ("vulkan", ok) => ("Graphics", graphics(host, d, ok)),
-        ("usb", ok) => ("USB devices", only(usb(d, ok))),
+        ("usb", ok) => ("USB devices", usb(d, ok)),
         ("reims-util", false) => (
             "New VMs",
             Words::new(sentence(d), "reims-util is the tool that makes new VMs."),
@@ -424,29 +424,33 @@ fn graphics(host: Host, d: &str, ok: bool) -> Words {
     Words::new(said, "")
 }
 
-fn usb(d: &str, ok: bool) -> String {
+fn usb(d: &str, ok: bool) -> Words {
+    let only = |said: &str| Words::new(said, "");
     if let Some((n, _)) = d.split_once(" to pass through") {
-        return n.to_string();
+        return only(n);
     }
     if d.starts_with("no devices plugged in") {
-        return "None plugged in".into();
+        return only("None plugged in");
     }
     if let Some((which, fix)) = d
         .strip_prefix("you can't open ")
         .and_then(|d| d.split_once("): "))
     {
         let n = which.split_once(" (").map_or(which, |(n, _)| n);
-        return format!(
-            "This account may not open {n}, so a VM can't have them. {}",
-            sentence(fix)
-        );
+        let fix = sentence(fix);
+        if commands(&fix).is_empty() {
+            let more = format!("This account may not open them. {fix}");
+            return Words::new(format!("A VM can't have {n}."), more);
+        }
+        let said = format!("This account may not open {n}, so a VM can't have them. {fix}");
+        return only(&said);
     }
     match d.strip_prefix("this QEMU has no usb-host, which passes USB devices through: ") {
-        Some(fix) => format!(
+        Some(fix) => only(&format!(
             "The QEMU here can't give a VM a USB device. {}",
             sentence(fix)
-        ),
-        None if ok => sentence(d),
-        None => format!("A VM can't have any. {}", sentence(d)),
+        )),
+        None if ok => only(&sentence(d)),
+        None => only(&format!("A VM can't have any. {}", sentence(d))),
     }
 }

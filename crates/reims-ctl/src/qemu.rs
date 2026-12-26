@@ -1404,6 +1404,10 @@ pub fn unheard_note(log: &str) -> Option<String> {
     })
 }
 
+/// What [`sound_note`] says where a recording device alone is missing.
+pub const NO_MICROPHONE: &str = "this PC has no recording device (a microphone), so the VM's \
+                                 microphone records silence";
+
 /// What a start on QEMU's DirectSound (`dsound`) says of the VM's sound where Windows has no
 /// output device, or no recording device ([`input_apart`]), or neither.
 pub fn sound_note(backend: &str, devices: crate::os::SoundDevices) -> Option<String> {
@@ -1412,13 +1416,11 @@ pub fn sound_note(backend: &str, devices: crate::os::SoundDevices) -> Option<Str
     }
     let output = "this PC has no sound output device: the VM is silent until you connect speakers \
                   or headphones";
-    let input = "this PC has no recording device (a microphone), so the VM's microphone records \
-                 silence";
     match (devices.output, devices.input) {
         (true, true) => None,
         (false, true) => Some(output.into()),
-        (true, false) => Some(input.into()),
-        (false, false) => Some(format!("{output}; {input}")),
+        (true, false) => Some(NO_MICROPHONE.into()),
+        (false, false) => Some(format!("{output}; {NO_MICROPHONE}")),
     }
 }
 

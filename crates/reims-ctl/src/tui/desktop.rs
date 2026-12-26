@@ -1516,6 +1516,8 @@ impl Desk {
         for p in (r.reset.iter())
             .chain(r.problems.iter().flatten())
             .chain(began.iter().flat_map(|b| &b.heed))
+            // Many a PC has no microphone, which is nothing to mend in the VM: This computer says it.
+            .filter(|p| *p != crate::qemu::NO_MICROPHONE)
         {
             let no_sound = of_audio.contains(p);
             let said = match no_sound {

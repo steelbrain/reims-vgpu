@@ -473,6 +473,19 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
         "ok   lru_gen min_ttl_ms: {}",
         runtime::min_ttl_note(100).unwrap()
     );
+    let windows = samples::checks(
+        Os::Windows,
+        &[
+            r"ok   qemu: C:\q\qemu-system-x86_64.exe (QEMU emulator version 11.2.0)",
+            "ok   usb: you can't open 3 of the 4 devices plugged in (0a5c:22be, 05ac:8233, \
+             05ac:024f): install UsbDk",
+        ],
+    );
+    has(&windows, "QEMU", "11.2.0");
+    let usb = "A VM can't have 3 of the 4 devices plugged in.";
+    has(&windows, "USB devices", usb);
+    let more = &windows.iter().find(|c| c.said == usb).unwrap().more;
+    assert_eq!(more, "This account may not open them. Install UsbDk.");
     let of = |line: &str| {
         let mut c = samples::checks(Os::Linux, &[line]);
         assert_eq!(c.len(), 1, "{line}");
@@ -1006,7 +1019,10 @@ fn a_vm_without_audio_is_told_in_the_window_s_words() {
     let row = &mut desk.app.rows[0];
     let config = &mut row.vm.as_mut().unwrap().config;
     config.audio.hear(None);
-    row.problems = Some(config.incompatibilities());
+    let mut problems = config.incompatibilities();
+    // A PC without a microphone is no fault of the VM's.
+    problems.push(crate::qemu::NO_MICROPHONE.into());
+    row.problems = Some(problems);
     let board = desk.board();
     let more = board.vms[0].more.as_ref().unwrap();
     assert_eq!(
