@@ -190,16 +190,15 @@ or Windows host.
 
 ## Not built
 
-- **N1. HEVC encode on Windows hosts whose GPU is not NVIDIA's.** On an NVIDIA GPU NVENC encodes
-  there too, and H.264 is encoded through Media Foundation. The way that takes
-  H.264 cannot take HEVC. macOS's HEVC encoder codes
+- **N1. HEVC encode on Windows hosts whose driver has no HEVC encoder in Direct3D 12**, the UHD
+  630's among them (potluck job 120675), and Main 10 on any whose GPU is not NVIDIA's. Where the
+  driver has one of Main, it is offered once it passed a trial ([devices.md](devices.md), "HEVC on
+  Windows"), and on an NVIDIA GPU NVENC encodes both. H.264 is encoded through Media Foundation, and
+  the way that takes H.264 cannot take HEVC. macOS's HEVC encoder codes
   a picture again where it came out over its data rate limit, at a higher QP, in place of the last
   and from the references that one was coded from, so the guest is offered HEVC only where the
   host's encoder takes a picture back (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`). Media Foundation has no
-  call for it: a picture handed to its encoder is in the encoder's references. VA-API's encoders
-  could, but the arm opens with none on Windows (`open_on_rt`, `encodes: false`), because the
-  runtime imports no shared Direct3D 12 texture to write an encoder's input through, and the UHD
-  630's `vaon12` lists no encoder entrypoint (devices.md, "Which hardware"; potluck job 78560).
+  call for it: a picture handed to its encoder is in the encoder's references.
 - **N2. Mac hosts: x86-64 guests, and ProRes.** A Mac host's arm, VideoToolbox's, decodes H.264,
   HEVC, VP9 and AV1 and encodes H.264 and HEVC for arm64 guests ([devices.md](devices.md), "Which
   hardware"). The M3's ProRes hardware has no route. An encode cell's runs are

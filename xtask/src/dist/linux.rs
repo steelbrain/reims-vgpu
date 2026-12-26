@@ -264,7 +264,7 @@ pub mod tests {
         );
         assert!(
             calls[7].ends_with(
-                " build --profile release -p reims-vgpu-c -p reims-vgpu-vulkan \
+                " build --profile release -p reims-vgpu-c -p reims-vgpu \
                  --bin reims-vgpu-compile -p reims-vgpu-bt-arbiter --bin reims-vgpu-bt-arbiter \
                  -p reims-vgpu-awdl-radio --bin reims-vgpu-awdl-radio"
             ),

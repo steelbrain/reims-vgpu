@@ -250,6 +250,9 @@ mod vt;
 mod vt_encode;
 mod walks;
 
+/// The helper program's trial of the driver's HEVC encoder (`vaapi`'s `tried_hevc`).
+#[cfg(windows)]
+pub(crate) use vaapi::try_hevc_encode;
 pub(crate) use video_choice::rt_graphics_video;
 #[cfg(any(target_os = "linux", windows))]
 pub use video_choice::{VideoLanding, video_landing_check};
@@ -1222,11 +1225,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let mut vt = paravirt::Host::default();
             let mut awaited_video = None;
             let mut encodes_h264 = false;
+            // The video is told as the guest's displays sleep and wake.
+            let sleeps = Arc::new(Sleeps::new(count));
             let video_runtime = crate::video::runtime::PlatformRuntime::of(&platform);
             if let Some(video) = platform.graphics_video(&gpu_device, video_runtime) {
                 let caps = video_caps(&*video);
                 debug_assert!(caps.codec_count as usize <= RGFX_VIDEO_CAPS_CODECS);
                 encodes_h264 = encodes_ordinary_h264(&caps);
+                let told = Arc::downgrade(&video);
+                sleeps.tell(Box::new(move |asleep| {
+                    if let Some(video) = told.upgrade() {
+                        video.displays_asleep(asleep);
+                    }
+                }));
                 region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
                 // A codec the video finds later, once: the thread that found it adds its entry.
                 let into = Arc::downgrade(&region);
@@ -1484,7 +1495,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     Box::new(move |scanout: &Scanout| known.import(scanout)) as ImportScanout
                 });
                 let cursor = Arc::clone(&cursors[display]);
-                let slot = Arc::new(ScreenSlot::new(screen, cursor, import));
+                let slot = ScreenSlot::new(screen, cursor, import);
+                let slot = Arc::new(slot.sleeping(Arc::clone(&sleeps), display));
                 let room = match config.connected_displays {
                     Some(_) => ScanoutRoom::connected(id),
                     None => ScanoutRoom::split(id, displays),
@@ -8186,6 +8198,64 @@ struct ScreenSlot {
     /// The device's wake of the display's refresh thread ([`Screen::watch`]), which each screen
     /// it holds is given, and which a swap wakes: the new screen offers other modes.
     wake: OnceLock<ScreenWake>,
+    /// The displays' sleep, which this one's is part of, and its number among them.
+    sleeps: Option<(Arc<Sleeps>, usize)>,
+}
+
+/// Whether every display of the guest sleeps, for who is told of it ([`Sleeps::tell`]). A display
+/// after display 0 counts while it shows a scanout: one no guest drives never sleeps.
+struct Sleeps {
+    state: Mutex<SleepState>,
+    told: OnceLock<Box<dyn Fn(bool) + Send + Sync>>,
+}
+
+/// [`Sleeps`]' state.
+struct SleepState {
+    displays: Vec<SleepOf>,
+    asleep: bool,
+}
+
+/// What [`Sleeps`] keeps of a display.
+#[derive(Clone, Copy, Default)]
+struct SleepOf {
+    /// Its panel is off.
+    off: bool,
+    /// It shows a scanout.
+    shows: bool,
+}
+
+impl Sleeps {
+    /// The sleep of `count` displays, all awake.
+    fn new(count: usize) -> Sleeps {
+        Sleeps {
+            state: Mutex::new(SleepState {
+                displays: vec![SleepOf::default(); count],
+                asleep: false,
+            }),
+            told: OnceLock::new(),
+        }
+    }
+
+    /// Has `told` called as the last display falls asleep and as the first wakes, in their order.
+    /// It returns at once, and calls nothing of the device's.
+    fn tell(&self, told: Box<dyn Fn(bool) + Send + Sync>) {
+        let _ = self.told.set(told);
+    }
+
+    /// `change`s what is kept of `display`.
+    fn change(&self, display: usize, change: impl FnOnce(&mut SleepOf)) {
+        let mut state = self.state.lock();
+        if let Some(of) = state.displays.get_mut(display) {
+            change(of);
+        }
+        let mut displays = state.displays.iter().enumerate();
+        let asleep = displays.all(|(display, of)| of.off || display > 0 && !of.shows);
+        if std::mem::replace(&mut state.asleep, asleep) != asleep
+            && let Some(told) = self.told.get()
+        {
+            told(asleep);
+        }
+    }
 }
 
 /// [`ScreenSlot`]'s state.
@@ -8218,6 +8288,22 @@ impl ScreenSlot {
             cursor,
             import,
             wake: OnceLock::new(),
+            sleeps: None,
+        }
+    }
+
+    /// The slot as display `display`'s, whose sleep is part of `sleeps`.
+    fn sleeping(self, sleeps: Arc<Sleeps>, display: usize) -> ScreenSlot {
+        ScreenSlot {
+            sleeps: Some((sleeps, display)),
+            ..self
+        }
+    }
+
+    /// `change`s what the displays' sleep keeps of this one.
+    fn sleep(&self, change: impl FnOnce(&mut SleepOf)) {
+        if let Some((sleeps, display)) = &self.sleeps {
+            sleeps.change(*display, change);
         }
     }
 
@@ -8288,6 +8374,7 @@ impl Screen for ScreenSlot {
         if let (Some(import), Some(scanout)) = (&self.import, &scanout) {
             import(scanout);
         }
+        self.sleep(|of| of.shows = scanout.is_some());
         self.state.lock().screen.scanout(scanout);
     }
 
@@ -8318,6 +8405,8 @@ impl Screen for ScreenSlot {
         let mut state = self.state.lock();
         state.on = Some(on);
         state.screen.power(on);
+        drop(state);
+        self.sleep(|of| of.off = !on);
     }
 }
 

@@ -33,10 +33,8 @@ none, they come back through `vaGetImage` and the CPU's copy ([vaapi.md](vaapi.m
 0 and profile 2 at 10 bits, all 4:2:0 and up to 8192x4352, and encodes nothing: it lists no AV1,
 no HEVC range extensions, no VP9 at 12 bits or other than 4:2:0, and no encoder entrypoint
 (**measured** with libva-utils' `vainfo -a`, Mesa 26.3.1, 2026-12-02, potluck job 78560).
-The Windows VA-API arm answers none of VA-API's
-encoders on any GPU, whatever `vaon12` encodes (`open_on_rt` in
-`crates/reims-vgpu/src/graphics/vaapi.rs` opens with `encodes: false`): rt imports no shared
-Direct3D 12 texture, which an encoder's input would be written through. Beside its decoders the
+Beside its decoders the Windows arm encodes HEVC Main on `vaon12`'s encoder, where the GPU's
+driver gives Direct3D 12 one and it passed a trial in an earlier run ("HEVC on Windows" below). The
 arm encodes H.264 on the encoder the GPU's driver gives Windows through Media Foundation
 (`graphics/media_foundation.rs`, "H.264 through Media Foundation" below), where that encoder does
 what a guest's sessions ask.
@@ -712,6 +710,52 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
 |---|---|---|
 | NVENC | `NvencEncoder` ([nvidia.md](nvidia.md)); `quality` picks the preset at the high-quality tuning: P1 up to the middle, 50, then P2 to P7, and the keyframe interval is the GOP (`graphics/nvidia/encode.rs`) | Annex B as NVENC writes it, its parameter sets before each IDR picture |
 | VA-API | `VideoEncoder` ([vaapi.md](vaapi.md)), on `EncSlice`, else `EncSliceLP`; `quality` maps onto the driver's quality levels (`graphics/vaapi/encode.rs`), the nearest the driver takes where it refuses the one asked ([vaapi.md](vaapi.md), "Shape") | the encoder's length-prefixed sample, written as Annex B, a keyframe's parameter sets first from its configuration record |
+
+### HEVC on Windows
+
+On a Windows host whose GPU is not NVIDIA's, HEVC is encoded through Mesa's VA-API driver on
+Direct3D 12, `vaon12`, whose encoder is the GPU driver's own, by the same encoder of the VA crate as
+on Linux (`graphics/vaapi/tried_hevc.rs`). That encoder holds the references each picture is coded
+from, which is what coding a picture again in its place takes, and what Media Foundation has no call
+for ([formats.md](formats.md), N1).
+
+- **Main alone is offered**, whatever the driver lists. macOS then rates the encoder after its own
+  software one, so only a session that requires hardware is coded on it, one that failed before; 10
+  bits, and every session that takes either, stay in software.
+- **It is offered once it is tried**, by what the driver answers and never by whose it is. A driver
+  that lists no Main encoder at a constant QP is asked nothing more, and the host encodes no HEVC.
+  Elsewhere the encoder codes 22 pictures of ours, at 1920x1080 and at 1366x766, and the driver's
+  decoder gives them back (`crates/reims-vgpu-video/src/vaapi/va/encoder/trial.rs`): P pictures, a
+  key frame asked for, a picture coded three times in its place, the first of them another image, and
+  pictures sent in coding order. Each must decode as its own image, at its place and size, the key
+  frames must be those asked for, the higher of two QPs must take fewer bytes, and half the pictures
+  of 1920x1080 must take 75 ms at the most, the rate of 1280x720 at 30 a second.
+- **It is tried once, while no one is there** (`graphics/vaapi/try_once.rs`): after every display of
+  the guest has slept 3 minutes, with at most 600 command buffers committed in the last of them, and
+  no other VM on the PC. A guest whose displays never sleep has it never tried. The verdict counts
+  from the next start, as the guest's kext reads the video caps once, as its kernel starts. It is
+  kept in the library's cache directory, under `device-checks`, for the GPU and its driver's version,
+  Mesa's version and the library's build; another of any of them has it tried again.
+- **A try that never finished is never repeated for that driver**, whatever Mesa's version or the
+  build. A driver asked for what it cannot do may stop the GPU, and Windows then resets it for every
+  process. So a marker is on the disk before the trial's process starts, and goes once there is a
+  verdict. It stays where that process crashed or was not done within a minute, where the VM's
+  process or the PC went down meanwhile, and where the VM's own GPU device was lost during the try or
+  in the minute after it. Nothing is tried on a PC whose last run lost its GPU device either.
+- **The trial is a process of its own**, `reims-vgpu-compile`, the helper that compiles heavy
+  pipelines, asked for this work instead (`os/helper_work.rs`).
+- **The log says at each start** what the guest gets and why, in one line that starts
+  `hardware video: HEVC encode through VA-API:`, and after a try how it went.
+- **A frame's planes** are read as host bytes, a plane in a device cache through the session's
+  staging, and the CPU copies them into the encoder's input through `vaDeriveImage`: the runtime
+  imports no shared Direct3D 12 texture to write it through on the GPU. On an Intel UHD 630 every
+  byte uploaded so was right, in NV12 and P010 at 1920x1080, 1366x766 and 3840x2160, in 0.6 to 1.5 ms
+  for NV12 at 1080p and 1.9 to 4.0 ms at 4K. `vaPutImage`, the VA crate's fallback elsewhere, writes
+  `vaon12`'s luma wrong in every one of them, on Microsoft's software adapter too, so on Windows a
+  frame that cannot be derived fails (**measured**, Mesa 26.3.2, 2026-12-25, potluck job 131883).
+- **No encoder has run it under Windows yet.** The UHD 630, the one GPU of ours there, has no HEVC
+  encoder in Direct3D 12 (**measured**, 2026-12-24, potluck job 120675), and Microsoft's software
+  adapter answers no video device, Windows' own and version 1.0.23 of its package alike (job 131883).
 
 ### H.264 through Media Foundation
 

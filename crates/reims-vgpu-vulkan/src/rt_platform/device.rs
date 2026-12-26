@@ -1016,6 +1016,11 @@ impl RtDevice {
         self.present_wait
     }
 
+    /// How many command buffers it was given so far, the platform's own among them.
+    pub fn committed(&self) -> u64 {
+        self.loss.flights().committed()
+    }
+
     /// Where its GPU lies on the host.
     pub fn host_gpu(&self) -> HostGpu {
         self.host_gpu

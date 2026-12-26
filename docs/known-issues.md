@@ -189,8 +189,13 @@ or has no player for them at all:
   encoding, and only at 8 bits. For every other app, macOS uses its own software encoder, at 8 and
   10 bits: if it put the GPU first, some apps' 10-bit video would fail or come out at 8 bits.
 - **HEVC encoding on a Windows host with an Intel or AMD GPU.** There the guest encodes HEVC in
-  software. Your GPU decodes it, and encodes H.264 where its driver does what macOS asks of it. We
-  haven't tried that on an AMD GPU.
+  software, unless an app insists on hardware encoding and your GPU's driver passes a test of ours.
+  The test runs once, after the guest's displays have been asleep for three minutes with no other VM
+  running, and what it finds counts from the VM's next start. It covers 8 bits only. An update of
+  the driver or of reims-vgpu has it run again. If the test ever crashes or stops your GPU, it isn't
+  repeated with that driver. The Intel UHD 630 we have on Windows can't encode HEVC this way, and we
+  haven't tried an AMD GPU. Your GPU decodes HEVC, and encodes H.264 where its driver does what macOS
+  asks of it.
 - **H.264 encoding at 4K on a Windows host with an Intel GPU.** On the one we tried, a UHD 630, a
   3840x2160 recording was encoded at about 17 frames a second, and low-latency video, which apps
   that share your screen may ask for, at about 27. At 1920x1080 a recording ran at 34 to 46.

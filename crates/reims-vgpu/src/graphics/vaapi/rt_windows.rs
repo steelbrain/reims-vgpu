@@ -40,15 +40,17 @@ pub(crate) const DECLINED_CODE: &str = "rt-video-gpu-copy-declined";
 /// Why the rt platform's GPU copy declines a picture on Windows.
 const WHY: &str = "the rt platform imports no shared Direct3D 12 texture to copy from";
 
-/// The rt platform's GPU copies on Windows: a copier that declines each picture, no VA-API
-/// encoder's fills, as the arm answers none there, the draws into a cache's planes over Direct3D
-/// 11 textures where they were made (module doc), and the driver's encoder through Media
-/// Foundation (`graphics::media_foundation`).
+/// The rt platform's GPU copies on Windows: a copier that declines each picture, no fills of the
+/// VA-API encoder's inputs, whose frames the CPU uploads (`super::tried_hevc`), the draws into a
+/// cache's planes over Direct3D 11 textures where they were made (module doc), and the driver's
+/// encoder through Media Foundation (`graphics::media_foundation`).
 pub(super) struct RtCopies {
     /// The draws, made at the video's open.
     draw: Option<Arc<PlaneDraw>>,
     /// The driver's H.264 encoder through Media Foundation, its trial begun at the video's open.
     encoders: Option<Encoders>,
+    /// How many command buffers the device was given.
+    committed: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl RtCopies {
@@ -56,7 +58,11 @@ impl RtCopies {
     /// waits bounded on `runtime`'s clock, by their frame's deadline and then [`DRAW_HOLD`] where
     /// the GPU's work stalled, as a landing's are; where none are made, the line says why (module
     /// doc's "The draws").
-    pub(super) fn new(luid: [u8; 8], runtime: Arc<dyn Runtime>) -> RtCopies {
+    pub(super) fn new(
+        luid: [u8; 8],
+        runtime: Arc<dyn Runtime>,
+        committed: Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> RtCopies {
         let encoders = Some(Encoders::open(luid, &runtime));
         let draw = match PlaneDraw::new(Some(luid), runtime, DRAW_HOLD) {
             Ok(draw) => Some(Arc::new(draw)),
@@ -68,7 +74,11 @@ impl RtCopies {
                 None
             }
         };
-        RtCopies { draw, encoders }
+        RtCopies {
+            draw,
+            encoders,
+            committed,
+        }
     }
 }
 
@@ -87,6 +97,10 @@ impl GpuCopies<RtPlatform> for RtCopies {
 
     fn encoders(&self) -> Option<&Encoders> {
         self.encoders.as_ref()
+    }
+
+    fn committed(&self) -> Arc<dyn Fn() -> u64 + Send + Sync> {
+        Arc::clone(&self.committed)
     }
 }
 
@@ -123,6 +137,7 @@ mod tests {
         let copies = RtCopies {
             draw: None,
             encoders: None,
+            committed: Arc::new(|| 0),
         };
         assert!(copies.copier().is_ok());
         assert_eq!(copies.filler().err().as_deref(), Some(WHY));

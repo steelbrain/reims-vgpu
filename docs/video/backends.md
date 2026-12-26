@@ -62,7 +62,8 @@ reims-vgpu's `graphics` module holds the arms themselves: `graphics/nvidia.rs`,
 `graphics_video` (`graphics/video_choice.rs`) asks each arm in turn for the runtime device:
 NVIDIA's (NVDEC and NVENC), then VA-API. Each that declines says why in one line at info, and costs no more than
 asking: a GPU that is not NVIDIA's loads no CUDA. Both are built on Linux and Windows. On Windows
-the VA-API arm holds Media Foundation's encoder too (`graphics/media_foundation.rs`). On macOS
+the VA-API arm tries its HEVC encoder before it offers it (`graphics/vaapi/tried_hevc.rs`), and
+holds Media Foundation's encoder of H.264 too (`graphics/media_foundation.rs`). On macOS
 the one arm is VideoToolbox's, which declines where the host's hardware decodes none of the
 streams it would list; its encoders are those its hardware encodes a profile of.
 

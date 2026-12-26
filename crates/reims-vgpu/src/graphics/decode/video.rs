@@ -197,6 +197,9 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
     fn on_later_codec(&self, _found: LaterCodec) -> bool {
         false
     }
+    /// Every display of the guest sleeps, or one woke (`SET_DISPLAY_POWER`). It returns at once. An
+    /// arm with nothing to do meanwhile, the default, does nothing.
+    fn displays_asleep(&self, _asleep: bool) {}
     /// What a decode of `codec`, one of [`Self::caps`] in the decode direction, refuses beyond
     /// it, for the guest's video driver to refuse first: the bounds of the video crate's codec
     /// decoders, which both arms decode through, HEVC's narrowest tile column

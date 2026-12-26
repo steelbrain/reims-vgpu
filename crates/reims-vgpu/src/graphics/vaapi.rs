@@ -217,6 +217,12 @@ pub(super) use fill::stand_in_fills;
 pub(super) use gpu_copy::{ScratchCopier, ScratchSource};
 #[cfg(windows)]
 mod rt_windows;
+#[cfg(windows)]
+mod tried_hevc;
+#[cfg(any(windows, test))]
+mod try_once;
+#[cfg(windows)]
+pub(crate) use tried_hevc::{losses, work_of as try_hevc_encode};
 #[cfg(unix)]
 mod xyuv;
 
@@ -311,10 +317,10 @@ pub(crate) fn open_on_rt(
 /// The VA-API video of the rt platform's `device` on Windows: on the DXGI adapter of its GPU, by
 /// the LUID Vulkan answers for it (`rt_platform::HostGpu`), over Mesa's VA-on-D3D12 driver, as
 /// [`open`] opens it; `None`, logged, where its GPU names none. Its pictures land by the CPU's
-/// copy, at the GPU's copy's refusal of each, counted (`rt_windows`). None of VA-API's encoders
-/// is answered, as rt imports no shared Direct3D 12 texture, which an encoder's input would be
-/// written through: H.264 is encoded through Media Foundation, where the driver's encoder there
-/// does what a guest asks (`super::media_foundation`).
+/// copy, at the GPU's copy's refusal of each, counted (`rt_windows`). Of VA-API's encoders HEVC's
+/// alone is answered, where it passed a trial in an earlier run (`tried_hevc`): H.264 is encoded
+/// through Media Foundation, where the driver's encoder there does what a guest asks
+/// (`super::media_foundation`).
 #[cfg(windows)]
 pub(crate) fn open_on_rt(
     device: &RtDevice,
@@ -325,7 +331,10 @@ pub(crate) fn open_on_rt(
         return None;
     };
     let copies: Arc<dyn GpuCopies<reims_vgpu_vulkan::RtPlatform>> =
-        Arc::new(rt_windows::RtCopies::new(luid, Arc::clone(&runtime)));
+        Arc::new(rt_windows::RtCopies::new(luid, Arc::clone(&runtime), {
+            let device = device.clone_ref();
+            Arc::new(move || device.committed())
+        }));
     open::<reims_vgpu_vulkan::RtPlatform>(
         device,
         device.facts().registry_id,
@@ -381,6 +390,9 @@ struct VaapiVideo<P: Platform> {
     imports: Arc<GuestWrites>,
     /// What makes each session's GPU copies of its pictures (the module doc's second way).
     copies: Arc<dyn GpuCopies<P>>,
+    /// The driver's HEVC encoder, where its trial has passed, and the trial where none was run.
+    #[cfg(windows)]
+    hevc: tried_hevc::TriedHevc,
     /// What writes pictures into device caches through their memory, where the platform makes
     /// caches of dma-bufs and the driver's checks passed anything (`cache_writes`, on Unix): made
     /// at its first ask ([`Self::targets`]), as it takes GPU memory, which a graphics device made
@@ -414,14 +426,21 @@ impl<P: Platform> VaapiVideo<P> {
         let started = runtime.now();
         let display = at.open(Arc::clone(&runtime)).map_err(|e| e.to_string())?;
         let capabilities = display.capabilities().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let hevc = {
+            let DisplayAt::Adapter(luid, _) = at;
+            let committed = copies.committed();
+            let work = Box::new(move || committed());
+            tried_hevc::TriedHevc::open(&display, *luid, &capabilities, &runtime, work)
+        };
+        #[cfg(windows)]
+        let tried = hevc.found().map(|(support, _)| support.clone());
+        #[cfg(not(windows))]
+        let tried: Option<EncoderSupport> = None;
         let encoders: Arc<[EncoderSupport]> = if encodes {
             encoder_support(&display).into()
         } else {
-            log::info!(
-                "hardware video: {NAME} at {at}: no encoder answered: the platform reads no \
-                 encoder's sources for it"
-            );
-            Arc::new([])
+            tried.into_iter().collect()
         };
         let encoders = repacked_profiles(encoders, &*copies, at);
         let mut caps = caps_of(&capabilities);
@@ -481,6 +500,8 @@ impl<P: Platform> VaapiVideo<P> {
             writes_imports,
             imports,
             copies,
+            #[cfg(windows)]
+            hevc,
             targets: OnceLock::new(),
             checks: checks.map(Path::to_path_buf),
             decoders,
@@ -543,6 +564,12 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
     #[cfg(windows)]
     fn on_later_codec(&self, found: super::decode::LaterCodec) -> bool {
         (self.copies.encoders()).is_some_and(|encoders| encoders.on_found(found))
+    }
+
+    /// The driver's HEVC encoder is tried while they sleep, where it was not yet (`tried_hevc`).
+    #[cfg(windows)]
+    fn displays_asleep(&self, asleep: bool) {
+        self.hevc.asleep(asleep);
     }
 
     /// Where the platform makes caches of dma-bufs and the driver's checks passed anything
@@ -621,8 +648,12 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
         declines(&self.decoders, codec, stream)
     }
 
-    /// One for each codec the driver encodes a profile of (`encode::guest_encoders`).
+    /// One for each codec the driver encodes a profile of (`encode::guest_encoders`). None on
+    /// Windows, whose one encoder was tried for an x86-64 guest's sessions alone (`tried_hevc`).
     fn guest_encoders(&self) -> Vec<Encoder> {
+        if cfg!(windows) {
+            return Vec::new();
+        }
         encode::guest_encoders(&self.encoders)
     }
 
@@ -2188,6 +2219,12 @@ pub(crate) trait GpuCopies<P: Platform>: Send + Sync {
     #[cfg(windows)]
     fn encoders(&self) -> Option<&super::media_foundation::Encoders> {
         None
+    }
+
+    /// Counts the command buffers the device was given; always 0 by default.
+    #[cfg(windows)]
+    fn committed(&self) -> Arc<dyn Fn() -> u64 + Send + Sync> {
+        Arc::new(|| 0)
     }
 }
 

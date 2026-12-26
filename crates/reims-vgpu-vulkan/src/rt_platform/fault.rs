@@ -1535,6 +1535,11 @@ impl Flights {
         self.resets.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// How many command buffers were committed so far.
+    pub fn committed(&self) -> u64 {
+        self.list.lock().0
+    }
+
     /// Adds `flight`, committed now: its number, which removes it and settles it, never 0. One of
     /// the platform's is unsettled until [`Flights::settled`].
     pub fn add(&self, flight: Flight) -> u64 {

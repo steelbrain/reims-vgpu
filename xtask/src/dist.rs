@@ -66,7 +66,7 @@ pub const WIRE_HEADERS: [(&str, &str); 2] = [
         include_str!("../../crates/reims-vgpu-wireless/include/reims_wlan_wire_sizes.h"),
     ),
 ];
-/// The stage helper's program (`reims_vgpu_vulkan::rt_platform::stage`), `reims-vgpu-vulkan`'s,
+/// The stage helper's program (`reims_vgpu_vulkan::rt_platform::stage`), `reims-vgpu`'s,
 /// in the tree's `bin` with the OS's executable suffix ([`helper_file`]).
 pub const HELPER: &str = "reims-vgpu-compile";
 /// The programs of the Bluetooth sharing service and of AirDrop's, in a Linux tree's `bin`, each
@@ -159,7 +159,7 @@ pub fn helper_file() -> String {
 /// they share are resolved with the library's build's features, and built once.
 fn helper_args(o: &Options, own: &[String]) -> Vec<String> {
     let mut args = strs(&["build", "--profile", o.profile.0.as_str()]);
-    args.extend(strs(&["-p", "reims-vgpu-c", "-p", "reims-vgpu-vulkan"]));
+    args.extend(strs(&["-p", "reims-vgpu-c", "-p", "reims-vgpu"]));
     args.extend(strs(&["--bin", HELPER]));
     if cfg!(target_os = "linux") {
         for service in SERVICES {

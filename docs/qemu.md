@@ -39,8 +39,9 @@ make qemu          # cargo xtask dist, then build/qemu/qemu-system-x86_64
 Beside the binary it copies the dist tree's `bin/reims-vgpu-compile`, the
 library's stage helper, which the library starts from beside the process's
 executable to compile a kernel's pipeline past rt's stage bound
-(`crates/reims-vgpu-vulkan/src/rt_platform/stage.rs`). A QEMU without it
-beside it refuses those pipelines' makes, and skips a dispatch of one, whose
+(`crates/reims-vgpu-vulkan/src/rt_platform/stage.rs`), and on Windows to try
+the GPU driver's HEVC encoder (`crates/reims-vgpu/src/graphics/vaapi/tried_hevc.rs`).
+A QEMU without it beside it refuses those pipelines' makes, and skips a dispatch of one, whose
 command buffer then fails with Metal's `Internal` error (1). On Linux it copies
 `bin/reims-vgpu-bt-arbiter` and `bin/reims-vgpu-awdl-radio` too, the programs of
 the host's Bluetooth sharing and AirDrop services, from which `reims-ctl

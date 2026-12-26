@@ -5,6 +5,8 @@
 //! that adapter and the fault was the Vulkan device's own; `DXGI_ERROR_DEVICE_RESET` or
 //! `DXGI_ERROR_DEVICE_HUNG` says the adapter's driver was reset. Where the video holds none there,
 //! the line says so, and nothing is made to ask. The line is a diagnostic: nothing decides on it.
+//! The loss itself is kept for the driver's trials, which run on no PC whose last run had one
+//! (`super::vaapi::losses`).
 //!
 //! The answers' names and the line are written on every host, where the tests read them; the
 //! wiring is Windows' ([`set`]).
@@ -46,12 +48,14 @@ pub(crate) fn removed_line(answers: &[(&str, i32)]) -> String {
 /// Sets the line a Vulkan device's first loss adds (module doc), once a process.
 #[cfg(windows)]
 pub(crate) fn set() {
+    let _ = super::vaapi::losses();
     reims_vgpu_vulkan::rt_platform::command::at_loss(at_loss);
 }
 
 /// The line of the lost device on the DXGI adapter of `luid`: none held where it names none.
 #[cfg(windows)]
 fn at_loss(luid: Option<[u8; 8]>) -> String {
+    super::vaapi::losses().lost();
     let answers = luid.map(reims_vgpu_video::vaapi::removed_reasons);
     removed_line(&answers.unwrap_or_default())
 }

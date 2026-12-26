@@ -1362,3 +1362,28 @@ fn a_load_takes_the_guest_s_blocks_before_the_device_takes_anything() {
     assert_eq!(kind(loaded(&other, &bytes)), Err(Error::InvalidArgument));
     assert_eq!(platform.call_log().count(REPLAYED), 0);
 }
+
+/// Who is told of the displays' sleep hears of it as the last one that shows anything turns its
+/// panel off, and of the wake as the first turns it on; a display no guest drives keeps none awake.
+#[test]
+fn the_displays_sleep_once_the_last_one_does() {
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sleeps = Arc::new(Sleeps::new(3));
+    let hears = Arc::clone(&told);
+    sleeps.tell(Box::new(move |asleep| hears.lock().push(asleep)));
+    let shows = |display, shows| sleeps.change(display, |of| of.shows = shows);
+    let off = |display, off| sleeps.change(display, |of| of.off = off);
+    shows(0, true);
+    shows(1, true);
+    off(0, true);
+    assert!(told.lock().is_empty(), "display 1 is awake");
+    off(1, true);
+    off(1, true);
+    assert_eq!(*told.lock(), [true]);
+    shows(2, true);
+    assert_eq!(*told.lock(), [true, false], "display 2 shows a scanout");
+    shows(2, false);
+    off(0, false);
+    off(1, false);
+    assert_eq!(*told.lock(), [true, false, true, false]);
+}
