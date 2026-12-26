@@ -220,11 +220,27 @@ where
     /// being made, up to the depth, made one at a time and each kept once made, the oldest spare
     /// dropped past [`MOST_SPARES`]. `make`'s `None` makes no spare, and ends those makes.
     /// Nothing waits for them.
+    #[cfg(any(windows, test))]
     pub(super) fn want(&self, ask: K, make: impl FnMut() -> Option<T> + Send + 'static) {
+        self.hand_over(ask, make, false);
+    }
+
+    /// [`Self::want`], where no spare of another ask is kept or being made; else nothing, so all
+    /// the spares are of one ask and no more than the depth.
+    pub(super) fn want_alone(&self, ask: K, make: impl FnMut() -> Option<T> + Send + 'static) {
+        self.hand_over(ask, make, true);
+    }
+
+    /// [`Self::want`]'s hand-over, or, where `alone`, [`Self::want_alone`]'s.
+    fn hand_over(&self, ask: K, make: impl FnMut() -> Option<T> + Send + 'static, alone: bool) {
         let depth = self.depth.load(Ordering::Relaxed);
         let need = {
             let mut state = self.kept.state.lock();
-            let need = depth.saturating_sub(state.of(&ask));
+            let of = state.of(&ask);
+            if alone && of < state.ready.len() + state.making.len() {
+                return;
+            }
+            let need = depth.saturating_sub(of);
             state.making.extend(std::iter::repeat_n(ask.clone(), need));
             need
         };

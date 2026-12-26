@@ -2239,6 +2239,16 @@ mod tests {
         message
     }
 
+    /// Waits until no image made ahead is kept, their second over on the rig's clock.
+    fn none_kept(r: &Rig) {
+        let mut looks = 0;
+        while r.dec.surface_caches.images_ahead() > 0 {
+            looks += 1;
+            assert!(looks < 20_000, "none kept past a second");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// An app's layer takes three surfaces: the first makes its image as it is asked for, the next
     /// two take images made ahead on another thread, and no more are made than the three. A
     /// fourth makes its own and has two more made, which go a second after, as no surface takes
@@ -2268,12 +2278,7 @@ mod tests {
         assert_eq!(r.dec.surface_caches.images_ahead(), 2);
         assert_eq!(counts(), (2, 4));
         (r.p.virtual_clock()).advance(std::time::Duration::from_millis(1001));
-        let mut looks = 0;
-        while r.dec.surface_caches.images_ahead() > 0 {
-            looks += 1;
-            assert!(looks < 20_000, "none kept past a second");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        none_kept(&r);
 
         texture(&mut r, 30, 80, (4, 8));
         assert_eq!(r.dec.surface_caches.images_ahead(), 0, "a small image");
@@ -2298,6 +2303,34 @@ mod tests {
             Ok(())
         );
         assert_eq!(made.asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A large window being resized asks for an image of a new size at each step: of ten in a row,
+    /// each makes its own, only the first has two made ahead, and no more than those two are kept.
+    /// Once they went, the next size has its own made
+    #[test]
+    fn a_resized_window_has_two_images_made_ahead_and_no_more() {
+        let (mut r, made) = ahead();
+        let asked = |r: &mut Rig, n: u32| {
+            texture(r, 40 + u64::from(n), 80, (8 + n, 8));
+            r.dec.surface_caches.images_ahead()
+        };
+        let ahead = || made.ahead.load(Ordering::SeqCst);
+        for n in 0..10 {
+            assert_eq!(asked(&mut r, n), 2, "step {n}");
+        }
+        assert_eq!((made.asked.load(Ordering::SeqCst), ahead()), (10, 2));
+
+        // The same with none of them made yet.
+        (r.p.virtual_clock()).advance(std::time::Duration::from_millis(1001));
+        none_kept(&r);
+        let held = made.held.write().unwrap();
+        for n in 10..20 {
+            texture(&mut r, 40 + u64::from(n), 80, (8 + n, 8));
+        }
+        drop(held);
+        assert_eq!(r.dec.surface_caches.images_ahead(), 2);
+        assert_eq!((made.asked.load(Ordering::SeqCst), ahead()), (20, 4));
     }
 
     /// No image is made ahead where the two would be over an eighth of the caches' budget: the

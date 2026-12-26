@@ -11,7 +11,9 @@
 //! on a CPU, and one start took 8 surfaces where the others took 3.
 //!
 //! So an ask of an image over [`AHEAD_OVER`] that finds none ready makes its own, as before, and
-//! has [`AHEAD`] more of its kind made after it on a thread of these images' own. An app's layer
+//! has [`AHEAD`] more of its kind made after it on a thread of these images' own, unless images
+//! of another kind are kept or being made: a large window being resized asks for a new size at each
+//! step, and one alone of these has images made ahead that none takes until they go. An app's layer
 //! takes three surfaces, so the two after its first find theirs made. An ask that finds one
 //! ready has none made: a layer of three costs three makes, as without this, and one that takes
 //! more has the next two made after its fourth. An ask that comes while its kind's make runs waits
@@ -21,8 +23,9 @@
 //!   as an image of a lost device's is made again without its bytes.
 //! - **What the guest sees** does not change: the image is the platform's own, at no resource index,
 //!   address or id of the guest's, cleared at its make as one made at the ask is.
-//! - **Memory.** An image no ask took goes [`KEPT_NS`] after its make, so at most [`AHEAD`] of them
-//!   are held for a second, and none at rest. None is made where they would be over an eighth of
+//! - **Memory.** Those kept and being made are of one kind, so they are never more than [`AHEAD`],
+//!   whatever is asked for. One no ask took goes [`KEPT_NS`] after its make, so none is held at
+//!   rest. None is made where they would be over an eighth of
 //!   the caches' budget, or while the process records.
 //! - **A reset, a save or the device's end** waits for the one make running, at most.
 
@@ -121,7 +124,7 @@ impl<P: Platform> ImagesAhead<P> {
     }
 
     /// An image of `desc` on `device`: one made ahead, where one is or is being made, else one
-    /// `maker` makes now, with [`AHEAD`] more made after it. `None` where `maker` makes none.
+    /// `maker` makes now, with [`AHEAD`] more made after it where none of another kind are. `None` where `maker` makes none.
     pub(super) fn image(
         &self,
         maker: &ShapeMaker<P>,
@@ -134,7 +137,7 @@ impl<P: Platform> ImagesAhead<P> {
         }
         let image = maker(device, desc, false)?;
         let (maker, device, desc) = (Arc::clone(maker), device.clone_ref(), *desc);
-        (self.spares).want(kind, move || maker(&device, &desc, false));
+        (self.spares).want_alone(kind, move || maker(&device, &desc, false));
         self.timer.0.wanted();
         Some(image)
     }
