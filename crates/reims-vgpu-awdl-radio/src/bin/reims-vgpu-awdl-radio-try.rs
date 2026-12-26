@@ -1506,6 +1506,33 @@ mod unix {
         }
     }
 
+    /// How far apart the slots of two nodes may be, in microseconds.
+    const CLOSE: i64 = 3_000;
+
+    /// How long two nodes' slots were further apart than nodes allow, by the two nodes' own clocks, and
+    /// what was lost meanwhile.
+    #[derive(Default)]
+    struct Off {
+        since: Option<u64>,
+        all: u64,
+        longest: u64,
+        most: i64,
+        unheard: u32,
+    }
+
+    impl Off {
+        fn add(&mut self, apart: i64, now: u64, unheard: u32) {
+            if apart >= CLOSE {
+                let since = *self.since.get_or_insert(now);
+                self.longest = self.longest.max(now - since);
+                self.most = self.most.max(apart);
+                self.unheard += unheard;
+            } else if let Some(since) = self.since.take() {
+                self.all += now - since;
+            }
+        }
+    }
+
     /// Two whole nodes, each a guest with its end of the link.
     fn nodes(a: &str, b: &str, said: &mut Said) {
         let start = Instant::now();
@@ -1537,7 +1564,12 @@ mod unix {
             let apart = (of(0) - of(1)).abs() % 65_536;
             apart.min(65_536 - apart)
         };
+        let (mut off, mut told) = (Off::default(), 0);
         while now() < until || !ways.short() && now() < until + 30_000_000 {
+            if now() >= Station::AGREED + 1_000_000 {
+                off.add(apart(&both), now(), unheard - told);
+            }
+            told = unheard;
             if now() >= until && then.is_none() {
                 then = Some((apart(&both), ways.longest()));
             }
@@ -1619,8 +1651,18 @@ mod unix {
             let ago = now().saturating_sub(until) / 1000;
             what = format!("{what}; {ago} ms before that, {apart} us apart, where it was {way}");
         }
+        off.add(0, now(), 0);
+        println!(
+            "TRY {CLOSE} us or more apart for {} ms of {}, for {} at once at most, and by {} us; {} frames \
+             not heard meanwhile",
+            off.all / 1000,
+            (now() - Station::AGREED) / 1000 - 1000,
+            off.longest / 1000,
+            off.most,
+            off.unheard
+        );
         if ways.short() {
-            said.is(apart < 3_000, &what);
+            said.is(apart < CLOSE, &what);
         } else {
             println!("TRY not measured, as this machine is too busy: {what}");
             said.none = true;
