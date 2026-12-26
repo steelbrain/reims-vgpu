@@ -73,6 +73,7 @@ mod owed_merges;
 pub(crate) mod pipeline;
 pub(crate) mod precision;
 pub(crate) mod queue;
+pub mod raw_compute;
 pub(crate) mod render;
 pub(crate) mod render_pipeline;
 pub mod stage;

@@ -47,6 +47,7 @@ mod window;
 
 pub use cursor::{CursorGlyph, CursorGlyphFn, CursorMoveFn, CursorShowFn};
 pub use error::Error;
+pub use graphics::gpu_check::run as check_gpu;
 pub use graphics::{
     DisplayFrame, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn,
     GraphicsRouteDoorbellFn, GraphicsVideo, GraphicsVideoSession, GuestArch, LET_GO_BOUND,

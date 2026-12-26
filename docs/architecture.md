@@ -312,9 +312,10 @@ frame unwinds, and the closure borrows its receiver and arguments and owns nothi
 `crates/reims-vgpu-vulkan/src/gpu/shaders.metal` holds the library's own shaders, in Metal Shading
 Language: the display's present functions (`displayPresentVertex`, `displayPresentFragment`) and
 the display pipe's colour (`displayPipeColorFragment`, `displayPipeLutFragment`). What each
-computes is written beside it in the source.
+computes is written beside it in the source. `gpu_check.metal` beside it holds the GPU check's
+kernels and draws ([api.md](api.md), "The GPU check"), whose library is made only for the check.
 
-`cargo xtask metallibs` compiles it, and the Vulkan crate's other `.metal` sources, with
+`cargo xtask metallibs` compiles both, and the Vulkan crate's other `.metal` sources, with
 Apple's tools on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which a build copies
 (development.md); one on a Mac compiles its own where a source changed since (`build.rs`).
 `gpu/shaders.rs` holds the metallib (`METALLIB`), which the platform's libraries
@@ -549,7 +550,9 @@ code:
   IOSurface, and the host's read-back; `color`, the display pipe's colour; `compile`, the pipeline
   compiles; `completion`, the completion ring's events and the interrupt; `device_info`, what the
   guest is told of the GPU; and the host video arms (`nvidia` and `vaapi`, over
-  `video_host`, and `videotoolbox`, one of which `video_choice` picks; [video/](video/)).
+  `video_host`, and `videotoolbox`, one of which `video_choice` picks; [video/](video/)); and
+  `gpu_check`, which checks for a report that the host's GPU answers right, on the same platform and
+  video arm.
 - **The decoder runs under a live raise handler**: a platform raise comes out of a command for the
   decoder to fault the guest's command buffer with, and an op-stream reference the host cannot
   honour faults it the same way, except one to an object whose create the host refused, whose uses

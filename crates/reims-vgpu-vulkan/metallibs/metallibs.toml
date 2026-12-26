@@ -1,6 +1,7 @@
 # The metallibs beside this file and the sha256 of the commands and sources each was
 # built from (cargo xtask metallibs; reims-vgpu-vulkan/build.rs).
 "shaders.metallib" = "4e814035d336413a9bf6ec2b162eece904aa1d629fc27e5dbf38eda017f48924"
+"gpu_check.metallib" = "54dd42c3586e06b3bb9ee79c121eb6e0b6cf906feda593c2dd9c27b0207469a1"
 "rounding.metallib" = "b74e50e152b0128f7243f1bb53107d2de846215cd736f954ffda2e98591c6fe0"
 "ycbcr_probe.metallib" = "17bdb088f98a05a51d5a4095d966f529ead04965cb8878117761592910b43155"
 "numbered_samplers.metallib" = "26ca913bfee6705c3ccd56c2e7682fbbf42a26a37b83ada56b361c04bd4711e1"

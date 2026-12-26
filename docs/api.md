@@ -247,6 +247,29 @@ before it was 2 to 60 s earlier, the pacing line of the span between them
 ([conventions.md](conventions.md), "The pacing line"), for which it reads each of the process's
 threads' CPU time; `reims-ctl report` calls it twice, 10 s apart.
 
+### The GPU check
+
+`rvg_check_gpu` tells whether the host's GPU and its driver answer right: some thirty small pieces
+of work whose every answer is known, on the platform a device runs on and the GPU the library picks
+for the process. SPIR-V of our own that loops over a load after its own store, kernels with atomics,
+threadgroup memory and two dispatches in order, a noisy and a flat picture in each kind of texture,
+draws with depth, blending and a resolve, H.264 and HEVC streams of ours through the video decoder a
+VM takes, each picture read back in every way a guest reads one, and a surface through the display's
+own draw. It writes the library's build, the GPU and its driver, then a line a check, on stdout:
+
+```
+compute-atomics: right (2 ms)
+texture-bc7: wrong: noise, tiled, copied out: 3 of 16384 words, first at 512: expected 0xff201008, got 0x00000000; right: noise, tiled, in a kernel (11 ms)
+draw-reads-its-target: not run: the pipeline of add_fragment was refused (0 ms)
+```
+
+A check's name is written before the check runs, so one that crashes the process or hangs is the last
+name there. No check starts once the ones before it took 20 s, and the first to lose the device ends
+the run. The checks are in `reims-vgpu`'s `graphics::gpu_check`. A host calls it in a process of its
+own, with a limit on its time: QEMU does for `-object reims-gpu-check,id=check`, before it makes a
+machine, and exits (0 where every check that ran was right, else 1). `reims-ctl report` runs the VM's
+QEMU so and puts what it wrote into the zip's gpu-check.txt.
+
 ### The GPU's line
 
 As the library chooses its GPU it says so once, at info (`reims_vgpu_vulkan::device_choice`):

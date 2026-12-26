@@ -1,0 +1,297 @@
+//! The GPU check: whether the host's own GPU and driver compute, draw, sample, decode and read
+//! back right, which `reims-ctl report` puts into every report as gpu-check.txt ([`run`], the C
+//! API's `rvg_check_gpu`, which QEMU's `reims-gpu-check` object calls in a process of its own).
+//!
+//! A driver that computes a wrong value says nothing, and neither does the library: the guest's
+//! picture is wrong, and a report of it holds no fault. So each check here does a small piece of
+//! work whose every answer is known, on the product's own path (the platform a VM's device runs on, the
+//! device the library picks, our Metal shaders through metal2vulkan, the video arm a VM takes), and
+//! compares the words it reads back.
+//!
+//! **What it writes**, a line at a time, each flushed: the GPU with its driver, and the library's
+//! build; then a line a check ([`line`]): its name, written before it runs, so that a check that
+//! crashes or hangs is the last name in the file; `right`, or `wrong` with the way the words were
+//! read, how many of them are wrong, the first one's place and both values, or that the GPU's work
+//! failed; or `not run` and why;
+//! and its milliseconds; and last that every check is done. A check reads its answer in several ways where a fault can lie in one of
+//! them alone (a texture sampled by a kernel, by a draw, and copied out), and says which are right.
+//!
+//! **Bounds.** Every loop of a shader is bounded and every buffer is small, each check's work is
+//! a few milliseconds of the GPU's, so it can run beside a VM on the same GPU, and no check starts
+//! once [`LONGEST`] has passed. The first check that finds the device lost ends the run: its line
+//! says so. A check that never returns is the caller's to end.
+//!
+//! The checks are in the order they need each other: a wrong answer of the first ones explains
+//! those of the later ones.
+//!
+//! - `driver-...`: SPIR-V of our own handed to the driver as it is ([`raw`]), with none of
+//!   metal2vulkan's care, so it shows a fault of the driver that our own shaders are kept from.
+//! - `compute-...` ([`compute`]), `texture-...` ([`textures`]), `draw-...` ([`draws`]).
+//! - `video-...` ([`video`]): streams of our own, whose every sample is known, decoded on the arm
+//!   a VM's video runs on.
+//! - `display` ([`display`]): a surface through the display's own draw.
+
+mod compute;
+mod display;
+mod draws;
+mod gpu;
+mod raw;
+mod textures;
+mod video;
+
+use std::fmt::Write as _;
+use std::io::Write;
+use std::sync::Arc;
+use std::time::Duration;
+
+use reims_vgpu_vulkan::RtPlatform;
+use reims_vgpu_vulkan::core::platform::Platform as _;
+use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
+
+use self::gpu::Gpu;
+
+/// No check starts once the ones before it took this long: the rest are written as not run.
+const LONGEST: Duration = Duration::from_secs(20);
+
+/// How long the end waits for the device to be let go of.
+const LET_GO_BOUND: Duration = Duration::from_secs(5);
+
+/// One way a check read its answer.
+#[derive(Debug)]
+struct Read {
+    /// Which way, for a check of several.
+    way: String,
+    /// The words it read, against those they must be; or why it read none.
+    words: Result<Words, NoWords>,
+}
+
+/// What a check answers: its answer each way it was read, or why it read none.
+type Answer = Result<Vec<Read>, NoWords>;
+
+/// Why a check read no words.
+#[derive(Debug)]
+enum NoWords {
+    /// The host's GPU or driver has not what the check needs, or refuses it, as the library
+    /// answers a guest: no fault by itself.
+    NotRun(String),
+    /// The work started and failed, where it must not: the GPU's or its decoder's error.
+    Failed(String),
+}
+
+impl std::fmt::Display for NoWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoWords::NotRun(why) => write!(f, "not run: {why}"),
+            NoWords::Failed(why) => write!(f, "failed: {why}"),
+        }
+    }
+}
+
+impl From<String> for NoWords {
+    fn from(why: String) -> NoWords {
+        NoWords::NotRun(why)
+    }
+}
+
+impl From<&str> for NoWords {
+    fn from(why: &str) -> NoWords {
+        NoWords::NotRun(why.to_owned())
+    }
+}
+
+/// The words of one answer.
+#[derive(Debug)]
+struct Words {
+    expected: Vec<u32>,
+    got: Vec<u32>,
+}
+
+impl Read {
+    /// `got`, read by `way`, where `expected` must be.
+    fn new(way: impl Into<String>, expected: Vec<u32>, got: Vec<u32>) -> Read {
+        Read {
+            way: way.into(),
+            words: Ok(Words { expected, got }),
+        }
+    }
+
+    /// `way` read nothing: `why`.
+    fn none(way: impl Into<String>, why: impl Into<NoWords>) -> Read {
+        Read {
+            way: way.into(),
+            words: Err(why.into()),
+        }
+    }
+
+    /// Whether it says the GPU is right; `None` where it did not run.
+    fn right(&self) -> Option<bool> {
+        match &self.words {
+            Ok(words) => Some(words.wrong().is_none()),
+            Err(NoWords::Failed(_)) => Some(false),
+            Err(NoWords::NotRun(_)) => None,
+        }
+    }
+}
+
+impl Words {
+    /// How many words are wrong, and the first one's place, where any is.
+    fn wrong(&self) -> Option<(usize, usize)> {
+        let short = self.expected.len().abs_diff(self.got.len());
+        let mut wrong = (self.expected.iter().zip(&self.got).enumerate())
+            .filter(|(_, (expected, got))| expected != got)
+            .map(|(at, _)| at);
+        let first = wrong.next();
+        let count = wrong.count() + usize::from(first.is_some()) + short;
+        (count > 0).then(|| {
+            (
+                count,
+                first.unwrap_or(self.expected.len().min(self.got.len())),
+            )
+        })
+    }
+}
+
+/// What a check says after its name: `right`; `wrong: ` with each way that is wrong or failed, and
+/// the ways that are right; or `not run: ` and why.
+fn verdict(reads: &[Read]) -> String {
+    let (mut right, mut wrong, mut not_run) = (Vec::new(), Vec::new(), Vec::new());
+    for Read { way, words } in reads {
+        let of = if way.is_empty() {
+            String::new()
+        } else {
+            format!("{way}: ")
+        };
+        match words {
+            Err(NoWords::NotRun(why)) => not_run.push(format!("{of}{why}")),
+            Err(NoWords::Failed(why)) => wrong.push(format!("{of}failed: {why}")),
+            Ok(words) => match words.wrong() {
+                None => right.push(way.as_str()),
+                Some((count, at)) => {
+                    let word = |of: &[u32]| match of.get(at) {
+                        Some(word) => format!("{word:#010x}"),
+                        None => "nothing".to_owned(),
+                    };
+                    wrong.push(format!(
+                        "{of}{count} of {} words, first at {at}: expected {}, got {}",
+                        words.expected.len(),
+                        word(&words.expected),
+                        word(&words.got)
+                    ));
+                }
+            },
+        }
+    }
+    let mut said = if !wrong.is_empty() {
+        let mut said = format!("wrong: {}", wrong.join("; "));
+        if !right.is_empty() {
+            let _ = write!(said, "; right: {}", right.join(", "));
+        }
+        said
+    } else if !right.is_empty() {
+        "right".to_owned()
+    } else {
+        return format!("not run: {}", not_run.join("; "));
+    };
+    if !not_run.is_empty() {
+        let _ = write!(said, "; not run: {}", not_run.join("; "));
+    }
+    said
+}
+
+/// A check: its name, and what runs it. `Err` says why it did not run.
+struct Check {
+    name: String,
+    run: Box<dyn Fn(&Gpu) -> Answer>,
+}
+
+impl Check {
+    fn new(name: impl Into<String>, run: impl Fn(&Gpu) -> Answer + 'static) -> Check {
+        Check {
+            name: name.into(),
+            run: Box::new(run),
+        }
+    }
+}
+
+/// Every check, in order (the module doc).
+fn checks() -> Vec<Check> {
+    let mut checks = raw::checks();
+    checks.extend(compute::checks());
+    checks.extend(textures::checks());
+    checks.extend(draws::checks());
+    checks.extend(display::checks());
+    checks.extend(video::checks());
+    checks
+}
+
+/// Runs the checks on the GPU the library picks for this process and writes what they say into
+/// `out` (the module doc). Answers whether every check that ran was right, at least one having
+/// run. `Err` is `out`'s refusal of a line.
+pub fn run(out: &mut dyn Write) -> std::io::Result<bool> {
+    crate::entry::run(|| {
+        let platform = <RtPlatform as crate::platform::ApiPlatform>::process();
+        let right = run_on(&platform, out);
+        // None is live as the process exits (docs/api.md, "The process's exit").
+        if let Err(held) = platform.let_go_of_device(LET_GO_BOUND) {
+            log::warn!("the GPU check's device was kept: {held}");
+        }
+        right
+    })
+}
+
+/// [`run`], on `platform`, whose device it leaves.
+fn run_on(platform: &Arc<RtPlatform>, out: &mut dyn Write) -> std::io::Result<bool> {
+    write!(out, "{}", reims_vgpu_vulkan::stamp::line())?;
+    out.flush()?;
+    let gpu = match Gpu::open(platform) {
+        Ok(gpu) => gpu,
+        Err(why) => {
+            writeln!(out, "no check ran: {why}")?;
+            out.flush()?;
+            return Ok(false);
+        }
+    };
+    writeln!(out, "GPU: {}", gpu.names())?;
+    let started = platform.clock().now_mono();
+    let mut every_one = true;
+    let mut ran = 0;
+    for check in checks() {
+        write!(out, "{}: ", check.name)?;
+        out.flush()?;
+        let before = platform.clock().now_mono();
+        let reads = if before.saturating_duration_since(started) > LONGEST {
+            Err(format!("the checks before it took {} s", LONGEST.as_secs()).into())
+        } else {
+            (check.run)(&gpu)
+        };
+        let reads = reads.unwrap_or_else(|why| vec![Read::none("", why)]);
+        let ms = platform
+            .clock()
+            .now_mono()
+            .saturating_duration_since(before)
+            .as_secs_f64()
+            * 1e3;
+        writeln!(out, "{} ({ms:.0} ms)", verdict(&reads))?;
+        out.flush()?;
+        for right in reads.iter().filter_map(Read::right) {
+            ran += 1;
+            every_one &= right;
+        }
+        if gpu.lost() {
+            writeln!(out, "GPU lost in: {}, so no later check ran", check.name)?;
+            out.flush()?;
+            return Ok(false);
+        }
+    }
+    let ms = platform
+        .clock()
+        .now_mono()
+        .saturating_duration_since(started)
+        .as_millis();
+    writeln!(out, "every check is done, after {ms} ms")?;
+    out.flush()?;
+    Ok(every_one && ran > 0)
+}
+
+#[cfg(test)]
+mod tests;

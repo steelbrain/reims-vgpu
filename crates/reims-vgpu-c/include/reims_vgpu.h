@@ -1162,6 +1162,18 @@ bool rvg_quiesce_for_exit(uint64_t timeout_ms);
 // and waits for no thread of the library's. Calls back: never.
 void rvg_write_counts(void);
 
+// Checks that the host's GPU and its driver compute, draw, sample, decode and read back right,
+// and writes what each check says on stdout, a line at a time, each flushed: the library's build
+// and the GPU with its driver, then a line a check: its name, which is written before the check
+// runs, `right`, `wrong` with the first wrong word and both values, or `not run` and why, and its
+// milliseconds. It makes the GPU device the library's graphics devices of this process would use,
+// so the process's environment picks the GPU, and lets go of it again. Each check's work on the
+// GPU is a few milliseconds'; a check that never returns is the host's to end, so the host calls
+// it in a process of its own, with a time limit. Answers whether every check that ran was right.
+// For `reims-ctl report`: QEMU's `reims-gpu-check` object calls it, then rvg_quiesce_for_exit.
+// Calls back: never.
+bool rvg_check_gpu(void);
+
 // The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
 // its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
 // host's process (on Linux a shared mapping of a memfd of the library's, on macOS private

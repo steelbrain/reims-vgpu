@@ -219,6 +219,7 @@ mod every;
 mod fault_walk;
 #[cfg(any(target_os = "linux", windows, test))]
 mod gather;
+pub(crate) mod gpu_check;
 mod guest_drivers;
 mod makes;
 #[cfg(windows)]

@@ -268,6 +268,7 @@ pub(crate) mod worker;
 
 #[cfg(windows)]
 pub(crate) use video::LaterCodec;
+pub(crate) use video::RegionMemory;
 pub use video::SurfaceTarget;
 pub(crate) use video::running_takes;
 pub use video::{

@@ -1,5 +1,6 @@
 //! Compiles the library's own shaders, `src/gpu/shaders.metal`, into `$OUT_DIR/shaders.metallib`
-//! with Apple's tools, which `src/gpu/shaders.rs` includes, and the tests' into a metallib each:
+//! with Apple's tools, which `src/gpu/shaders.rs` includes, the GPU check's, `gpu_check.metal`, into
+//! one of their own, and the tests' into a metallib each:
 //! the runtime makes libraries of metallibs, not of source. The tests' are those of one source
 //! each, `src/gpu/<name>.metal` ([`TEST_LIBRARIES`]), whose head says what it is for; and the shell
 //! tests' stitchable functions, `guest/bundle/tests/stitchable.metal`, with the library Metal's
@@ -46,6 +47,9 @@ const STITCH_TOOL: [&str; 6] = [
     "Foundation",
 ];
 
+/// The metallib of the GPU check's shaders, `src/gpu/gpu_check.metal`, which the library holds.
+const GPU_CHECK: &str = "gpu_check";
+
 /// The tests' metallibs of one source each, `src/gpu/<name>.metal`, in the record's order.
 const TEST_LIBRARIES: [&str; 8] = [
     "rounding",
@@ -74,7 +78,7 @@ fn steps(manifest: &Path) -> Vec<Step> {
         commands: format!("{} | metallib", COMPILE.join(" ")),
         sources: vec![gpu.join(format!("{name}.metal"))],
     };
-    let mut steps = vec![one("shaders")];
+    let mut steps = vec![one("shaders"), one(GPU_CHECK)];
     steps.extend(TEST_LIBRARIES.map(one));
     steps.push(Step {
         files: vec![
@@ -144,7 +148,7 @@ fn main() -> Result<(), String> {
 
 /// Compiles the metallibs into `out` with Apple's tools (module docs).
 fn compile(manifest: &Path, out: &Path) -> Result<(), String> {
-    for name in ["shaders"].into_iter().chain(TEST_LIBRARIES) {
+    for name in ["shaders", GPU_CHECK].into_iter().chain(TEST_LIBRARIES) {
         let source = manifest.join(format!("src/gpu/{name}.metal"));
         let air = out.join(format!("{name}.air"));
         xcrun(&COMPILE, &source, &air)?;

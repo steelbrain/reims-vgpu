@@ -318,8 +318,10 @@ impl<P: Platform> NvidiaVideo<P> {
             return None;
         }
         log::info!(
-            "hardware video: {NAME} on {} at {address}: H.264 {}, HEVC {}, VP9 {}",
+            "hardware video: {NAME} on {} at {address}, CUDA {}.{}: H.264 {}, HEVC {}, VP9 {}",
             gpu.info().name,
+            gpu.driver_version() / 1000,
+            gpu.driver_version() % 1000 / 10,
             if h264.is_some() { "yes" } else { "no" },
             match &hevc {
                 Some(caps) if caps.profiles & RGFX_VIDEO_HEVC_MAIN_10 != 0 => "Main and Main 10",

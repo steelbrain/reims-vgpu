@@ -947,7 +947,7 @@ pub struct VideoEncode<'a, P: Platform> {
 /// A block of the region as the host's video devices take memory ([`PlanePages`]): its bytes in
 /// the region's mapping, which stays mapped while the region lives, held by the host view, and
 /// the block's life, which its `BLOCK_RELEASE` ends ([`GraphicsDecoder::block_released_keeping`]).
-struct RegionMemory {
+pub(crate) struct RegionMemory {
     identity: MemoryIdentity,
     /// The block's first byte's host address.
     first: u64,
@@ -961,7 +961,7 @@ struct RegionMemory {
 impl RegionMemory {
     /// The block of `size` bytes at `block` in `region`, of life `identity`, in host pages of
     /// `page` bytes; `None` past it.
-    fn new(
+    pub(crate) fn new(
         region: &Arc<reims_vgpu_graphics::region::Region>,
         block: u64,
         size: u64,

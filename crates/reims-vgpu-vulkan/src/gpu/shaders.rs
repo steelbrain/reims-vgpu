@@ -6,6 +6,10 @@
 /// The metallib of `shaders.metal`, as `build.rs` gives it.
 pub const METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.metallib"));
 
+/// The metallib of `gpu_check.metal`, as `build.rs` gives it: the shaders of the GPU check
+/// (reims-vgpu's `graphics::gpu_check`), which `reims-ctl report` runs.
+pub const GPU_CHECK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gpu_check.metallib"));
+
 #[cfg(test)]
 mod tests {
     /// The metallibs the repository holds for a build without Apple's tools (`metallibs/`,
