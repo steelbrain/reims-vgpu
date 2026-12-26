@@ -118,6 +118,33 @@ fn takes(flights: &Flights, known: &[Known], to: Address) -> bool {
     flights.room() && flights.of(to) < if late { FEW } else { MANY }
 }
 
+/// Has a group owner that is stopped `begin` in the first of `ways` that the card takes, and says
+/// which that is. One that failed may have begun all the same, as there is more to it than the start,
+/// and the kernel starts none twice: it is stopped before the next, and after the last.
+///
+/// # Errors
+/// The last one's, or that of a group owner that doesn't stop.
+fn first_of<T, W: Copy>(
+    wifi: &mut T,
+    ways: &[W],
+    begin: impl Fn(&mut T, W) -> io::Result<()>,
+    stop: impl Fn(&mut T) -> io::Result<()>,
+) -> io::Result<W> {
+    let mut last = io::Error::from(io::ErrorKind::InvalidInput);
+    for way in ways {
+        match begin(wifi, *way) {
+            Ok(()) => return Ok(*way),
+            Err(e) => last = e,
+        }
+        match stop(wifi) {
+            // It never began.
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+            stopped => stopped?,
+        }
+    }
+    Err(last)
+}
+
 /// The names of the interfaces that have the host's connections on `card`.
 fn names_of(card: &Card, there: &[Interface]) -> Vec<String> {
     let all = connections(card, there).into_iter();
@@ -344,17 +371,22 @@ impl Radio {
         // Some cards start their clock again.
         self.stamp = Stamp::default();
         self.since = now;
-        let (channel, mhz) = to;
-        if let Err(e) = self.wifi.begin(self.owner, self.address, channel, mhz) {
-            log::warn!("the Wi-Fi card doesn't take the direct link to channel {channel}: {e}");
-            let (channel, mhz) = self.at;
-            self.wifi.begin(self.owner, self.address, channel, mhz)?;
-            self.doubts = mhz > SLOW;
-            return Ok((false, lost));
-        }
-        self.at = to;
-        self.doubts = mhz > SLOW;
-        Ok((true, lost))
+        let (owner, address) = (self.owner, self.address);
+        self.at = first_of(
+            &mut self.wifi,
+            &[to, self.at],
+            |wifi, (channel, mhz)| {
+                let began = wifi.begin(owner, address, channel, mhz);
+                began.inspect_err(|e| {
+                    log::warn!(
+                        "the Wi-Fi card doesn't take the direct link to channel {channel}: {e}"
+                    );
+                })
+            },
+            |wifi| wifi.stop(owner),
+        )?;
+        self.doubts = self.at.1 > SLOW;
+        Ok((self.at == to, lost))
     }
 
     /// Has the card know the node at `to`, the one not used for the longest making room where the
@@ -639,6 +671,59 @@ mod tests {
         assert!(!takes(&flights, &known, one));
         flights.back(&frame(one));
         assert!(takes(&flights, &known, one));
+    }
+
+    #[test]
+    fn a_group_owner_begins_another_way_only_once_it_is_stopped() {
+        /// What the kernel has, and what it is to do: the ways that fail before the start and after
+        /// it, and whether it stops.
+        struct Kernel {
+            on: Option<u8>,
+            refuses: &'static [u8],
+            fails: &'static [u8],
+            stops: bool,
+        }
+        let error = |number| Err(io::Error::from_raw_os_error(number));
+        let go = |refuses, fails, stops| {
+            let mut kernel = Kernel {
+                on: None,
+                refuses,
+                fails,
+                stops,
+            };
+            let went = first_of(
+                &mut kernel,
+                &[1, 2],
+                |kernel, way| {
+                    if kernel.on.is_some() {
+                        return error(libc::EALREADY);
+                    }
+                    if kernel.refuses.contains(&way) {
+                        return error(libc::EINVAL);
+                    }
+                    kernel.on = Some(way);
+                    if kernel.fails.contains(&way) {
+                        return error(libc::EIO);
+                    }
+                    Ok(())
+                },
+                |kernel| {
+                    if !kernel.stops {
+                        return error(libc::EBUSY);
+                    }
+                    kernel
+                        .on
+                        .take()
+                        .map_or_else(|| error(libc::ENOENT), |_| Ok(()))
+                },
+            );
+            (went.map_err(|e| e.raw_os_error()), kernel.on)
+        };
+        assert_eq!(go(&[], &[], true), (Ok(1), Some(1)));
+        assert_eq!(go(&[1], &[], true), (Ok(2), Some(2)));
+        assert_eq!(go(&[], &[1], true), (Ok(2), Some(2)));
+        assert_eq!(go(&[1], &[2], true), (Err(Some(libc::EIO)), None));
+        assert_eq!(go(&[], &[1], false), (Err(Some(libc::EBUSY)), Some(1)));
     }
 
     #[test]
