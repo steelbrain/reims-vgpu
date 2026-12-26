@@ -2965,6 +2965,9 @@ mod tests {
         ] {
             let seat = Seat::made_up(driver);
             let (mut service, _ends, kernel) = beside_a_good_card();
+            let state = std::env::temp_dir().join(format!("rvg-{driver}-{}", std::process::id()));
+            std::fs::create_dir_all(&state).unwrap();
+            service.given.state = Some(state.clone());
             service.note(&seat, Found::Can);
             for (known, off) in [(first, false), (second, first.is_none())] {
                 let (mut other, _ends, _kernel) = beside_a_good_card();
@@ -2977,9 +2980,11 @@ mod tests {
                 assert_eq!(service.beside(&seat).is_some(), off, "{driver}");
                 // Nor does the next service give it, as this one ends soon after its last guest.
                 let (mut next, _ends, _kernel) = beside_a_good_card();
-                next.memory = Memory::read(&service.memory.text(), &host::start());
+                let kept = std::fs::read_to_string(state.join(CARDS)).unwrap();
+                next.memory = Memory::read(&kept, &host::start());
                 assert_eq!(next.beside(&seat).is_some(), off, "{driver}");
             }
+            std::fs::remove_dir_all(&state).unwrap();
         }
     }
 
