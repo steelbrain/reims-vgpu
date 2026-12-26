@@ -8904,6 +8904,64 @@ fn stencil(s: &RgfxStencilDescriptor) -> StencilDesc {
 #[cfg(test)]
 mod tests {
 
+    /// A quiesce's wait for the workers ends once every job is done, those a worker's job hands to
+    /// another among them: a save would else read the decoder's tables beside one
+    #[test]
+    fn a_wait_for_the_workers_waits_for_what_their_jobs_hand_on() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use reims_vgpu_graphics::region::Region;
+        use reims_vgpu_graphics::wire::RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+        use reims_vgpu_vulkan::core::testkit::FakePlatform;
+
+        use super::worker::Worker;
+
+        type Shared = super::Shared<FakePlatform>;
+        type Of = fn(&Shared) -> &Worker;
+        // Each worker with those its jobs hand work to behind it.
+        const CHAINS: [&[Of]; 2] = [
+            &[
+                |shared| &shared.surface_worker,
+                |shared| &shared.view_worker,
+                |shared| &shared.let_go_worker,
+                |shared| shared.views_let_go.worker(),
+            ],
+            &[
+                |shared| &shared.close_worker,
+                |shared| &shared.video_worker,
+                |shared| &shared.let_go_worker,
+                |shared| shared.views_let_go.worker(),
+            ],
+        ];
+        /// Has each of `chain`'s workers take a while over a job, then hand the next its own.
+        fn hand_on(shared: &Arc<Shared>, chain: &'static [Of], done: &Arc<AtomicUsize>) {
+            let Some((first, rest)) = chain.split_first() else {
+                done.fetch_add(1, Ordering::SeqCst);
+                return;
+            };
+            let (next, done) = (Arc::clone(shared), Arc::clone(done));
+            let job = move || {
+                std::thread::sleep(Duration::from_millis(30));
+                hand_on(&next, rest, &done);
+            };
+            first(shared).submit(1, Box::new(job));
+        }
+
+        let size = usize::try_from(RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000).unwrap();
+        let decoder = super::GraphicsDecoder::<FakePlatform>::new(
+            Arc::new(FakePlatform::new()),
+            Arc::new(Region::new(size).unwrap()),
+        );
+        for chain in CHAINS {
+            let done = Arc::new(AtomicUsize::new(0));
+            hand_on(&decoder.shared, chain, &done);
+            decoder.flush_workers();
+            assert_eq!(done.load(Ordering::SeqCst), 1);
+        }
+    }
+
     /// A texture's destroy forgets its name of its surface and its copy's writers, and leaves the
     /// surface's other textures, in the order made, and every other surface's; one that names no
     /// surface changes nothing, and an id that names another surface now is that one's alone
