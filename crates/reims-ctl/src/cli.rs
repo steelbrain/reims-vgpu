@@ -4489,6 +4489,10 @@ fn doctor_on(
                     },
                 );
             }
+            // Never a failure, as the guest's drivers make up for a TSC the host doesn't trust.
+            if let Some(source) = runtime::host_clock_source() {
+                line(true, "clock", runtime::clock_note(&source));
+            }
             // MGLRU's thrashing guard, told of above 0; never a failure, as VMs run with it.
             if let Some(ms) = runtime::min_ttl_ms(Path::new(runtime::MIN_TTL_FILE)) {
                 let note = runtime::min_ttl_note(ms);

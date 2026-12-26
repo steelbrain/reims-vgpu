@@ -1089,6 +1089,29 @@ pub fn host_max_map_count() -> Option<u64> {
         .and_then(|s| s.trim().parse().ok())
 }
 
+/// The clock the host's kernel keeps time by (Linux's `current_clocksource`).
+pub fn host_clock_source() -> Option<String> {
+    let at = "/sys/devices/system/clocksource/clocksource0/current_clocksource";
+    let source = std::fs::read_to_string(at).ok()?;
+    Some(source.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// What `reims-ctl doctor` says of a host's clock `source` ([`host_clock_source`]). Linux keeps
+/// time by another clock than the CPUs' own time counter, the TSC, where it has found that it can't
+/// trust it. KVM then sets each vCPU's counter by itself, so a guest's part by microseconds, and
+/// RgfxGate keeps macOS's time in step (guest/rgfxgate/src/rgfx_clock.h).
+pub fn clock_note(source: &str) -> String {
+    match source {
+        "tsc" | "kvm-clock" | "hyperv_clocksource_tsc_page" => source.to_string(),
+        _ => format!(
+            "{source}, as Linux doesn't trust this CPU's own clock, the TSC. The usual cause is the \
+             PC's firmware, and an update of it (BIOS or UEFI) can mend that. Until then reims-vgpu's \
+             drivers in the VM keep macOS's time in step; a macOS release they don't know yet can \
+             panic and restart"
+        ),
+    }
+}
+
 /// The file of MGLRU's thrashing guard (Linux; the kernel's
 /// Documentation/admin-guide/mm/multigen_lru.rst, "Thrashing prevention"): the pages used in the
 /// last that many milliseconds are kept from eviction, and where they can't be kept in memory the
@@ -6538,6 +6561,20 @@ mod tests {
         for how in [None, Some(Silent), Some(Allocation)] {
             assert_eq!(retry_after(how, 1), None, "{how:?}");
         }
+    }
+
+    /// doctor names the clock a host keeps time by, and says what it means where that is not the
+    /// CPUs' own, as on a computer whose Linux runs on the HPET.
+    #[test]
+    fn a_host_that_distrusts_its_cpus_clock_is_told_so() {
+        assert_eq!(clock_note("tsc"), "tsc");
+        assert_eq!(
+            clock_note("hpet"),
+            "hpet, as Linux doesn't trust this CPU's own clock, the TSC. The usual cause is the \
+             PC's firmware, and an update of it (BIOS or UEFI) can mend that. Until then \
+             reims-vgpu's drivers in the VM keep macOS's time in step; a macOS release they don't \
+             know yet can panic and restart"
+        );
     }
 
     /// The thrashing guard is told of above 0 only, read from its file as the kernel writes it,
