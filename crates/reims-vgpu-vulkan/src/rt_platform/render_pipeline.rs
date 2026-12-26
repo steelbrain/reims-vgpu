@@ -51,6 +51,7 @@
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
+use metal2vulkan::Budget;
 use metal2vulkan::metal::{
     BlendFactor, BlendOperation, ColorWriteMask, PixelFormat, PrimitiveTopologyClass,
     TessellationControlPointIndexType, TessellationFactorFormat, TessellationFactorStepFunction,
@@ -633,19 +634,104 @@ fn make(
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let mut taking = Taking::new(device);
     let made = timed(|| (device.rt()).new_render_pipeline_state(descriptor, |all| taking.ids(all)));
+    let functions = names([
+        ("vertex", Some(&descriptor.vertex)),
+        ("fragment", descriptor.fragment.as_ref()),
+    ]);
     if let Err(error) = &made {
         super::diag::keep_refused_render(WITH_DESCRIPTOR, error, descriptor);
+        vertex_input_detail(error, descriptor, &functions);
     }
     let shape = Shape {
         mesh: false,
         raster: Raster::of(descriptor),
         formats: Formats::of(descriptor),
-        functions: names([
-            ("vertex", Some(&descriptor.vertex)),
-            ("fragment", descriptor.fragment.as_ref()),
-        ]),
+        functions,
     };
     state(WITH_DESCRIPTOR, taking, made, shape)
+}
+
+/// Writes the first line of a refusal of `descriptor`'s vertex input, naming what its vertex
+/// descriptor sets and its vertex function reads ([`VertexInput`]): the translator's `error` names
+/// the attribute alone. Of any other error it writes nothing.
+fn vertex_input_detail(
+    error: &rt::Error,
+    descriptor: &rt::RenderPipelineDescriptor,
+    functions: &Named,
+) {
+    use metal2vulkan::error::{Error as Translator, Feature, LowerFamily};
+    let of_input = match error {
+        rt::Error::Translation { error, .. } => match error {
+            Translator::InvalidDescriptor(_) => true,
+            Translator::Unsupported(u) => {
+                matches!(u.feature, Feature::Lowering(LowerFamily::StageIo))
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if of_input {
+        naming_functions(functions.clone(), || {
+            super::unbuilt::refusal_detail(WITH_DESCRIPTOR, error, Some(&VertexInput(descriptor)));
+        });
+    }
+}
+
+/// The vertex input a render pipeline's descriptor asks for: the attributes its vertex function
+/// reads, each with its type, and the attributes and layouts its vertex descriptor sets. Structure
+/// alone: an attribute's name is the guest's.
+struct VertexInput<'a>(&'a rt::RenderPipelineDescriptor);
+
+impl std::fmt::Display for VertexInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let properties = match &self.0.vertex {
+            rt::StageSource::Function(v) => v.function.properties(&Budget::standard()).ok(),
+            rt::StageSource::Compiled(_) => None,
+        };
+        match &properties {
+            Some(p) => {
+                f.write_str("a vertex function that reads")?;
+                let all = p.vertex_attributes().unwrap_or_default();
+                let mut any = false;
+                for a in all.iter().filter(|a| a.is_active()) {
+                    let split = if any { "," } else { "" };
+                    let (index, data_type) = (a.attribute_index(), a.attribute_type());
+                    write!(f, "{split} attribute {index} as {data_type:?}")?;
+                    any = true;
+                }
+                if !any {
+                    f.write_str(" no attribute")?;
+                }
+            }
+            None => f.write_str("a vertex function of unknown attributes")?,
+        }
+        let Some(set) = &self.0.vertex_descriptor else {
+            return f.write_str(", and no vertex descriptor");
+        };
+        f.write_str(", and a vertex descriptor of")?;
+        if set.attributes.is_empty() && set.layouts.is_empty() {
+            return f.write_str(" nothing");
+        }
+        let mut split = "";
+        for (index, a) in &set.attributes {
+            write!(
+                f,
+                "{split} attribute {index} {:?} at offset {} of buffer {}",
+                a.format, a.offset, a.buffer_index
+            )?;
+            split = ",";
+        }
+        for (buffer, l) in &set.layouts {
+            write!(f, "{split} buffer {buffer}'s layout of ")?;
+            match l.stride {
+                Some(stride) => write!(f, "stride {stride}")?,
+                None => f.write_str("dynamic stride")?,
+            }
+            write!(f, ", {:?} at rate {}", l.step_function, l.step_rate)?;
+            split = ",";
+        }
+        Ok(())
+    }
 }
 
 /// As [`make`], of a mesh descriptor.
@@ -870,6 +956,73 @@ mod tests {
 
     /// `mesh.metal`'s functions, compiled by build.rs.
     const MESH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mesh.metallib"));
+
+    /// The first line of a refusal of a vertex input names the attributes the vertex function
+    /// reads and what the vertex descriptor sets, where the translator names an attribute alone,
+    /// and no name of the guest's but its functions' (in a child, whose stderr is its own).
+    #[test]
+    fn a_refused_vertex_input_s_line_names_its_attributes_and_layouts() {
+        use crate::core::testkit::child::said_by_a_child;
+        use metal2vulkan::error::{DescriptorError, Error as Translator};
+        let descriptor = |vertex_descriptor| {
+            let library = rt::Library::from_metallib(VDESC).expect("a library");
+            let vertex = library.function("render_vdesc").expect("the function");
+            let vertex = rt::StageSource::Function(rt::FunctionDescriptor::new(vertex));
+            let mut d = rt::RenderPipelineDescriptor::new(vertex);
+            d.vertex_descriptor = vertex_descriptor;
+            d
+        };
+        let reads = "a vertex function that reads attribute 0 as Float2, attribute 1 as Float4";
+        assert_eq!(
+            VertexInput(&descriptor(None)).to_string(),
+            format!("{reads}, and no vertex descriptor")
+        );
+        let empty = descriptor(Some(rt::VertexDescriptor::new()));
+        assert_eq!(
+            VertexInput(&empty).to_string(),
+            format!("{reads}, and a vertex descriptor of nothing")
+        );
+        let out = said_by_a_child(
+            module_path!(),
+            "a_refused_vertex_input_s_line_names_its_attributes_and_layouts",
+            || {
+                let layout = |buffer_index, stride| BufferLayoutDesc {
+                    buffer_index,
+                    stride,
+                    step_function: 1,
+                    step_rate: 1,
+                };
+                // Attribute 1 alone, of two layouts, one of a dynamic stride.
+                let set = VertexDesc {
+                    layouts: vec![layout(0, 12), layout(3, STRIDE_DYNAMIC)],
+                    attributes: vec![AttributeDesc {
+                        attribute_index: 1,
+                        format: 9,
+                        offset: 8,
+                        buffer_index: 0,
+                    }],
+                };
+                let d = descriptor(Some(vertex_descriptor(&set).expect("rt's")));
+                let error = rt::Error::Translation {
+                    error: Translator::InvalidDescriptor(DescriptorError::VertexAttribute {
+                        attribute: 0,
+                    }),
+                    functions: Box::default(),
+                };
+                let functions = names([("vertex", Some(&d.vertex))]);
+                vertex_input_detail(&error, &d, &functions);
+            },
+        );
+        let Some(out) = out else { return };
+        let line = format!(
+            "(the translator refused it: InvalidDescriptor(VertexAttribute {{ attribute: 0 }})); \
+             the first of Translation-InvalidDescriptor (rt-refused-translation): {reads}, and a \
+             vertex descriptor of attribute 1 UChar4Normalized at offset 8 of buffer 0, buffer 0's \
+             layout of stride 12, PerVertex at rate 1, buffer 3's layout of dynamic stride, \
+             PerVertex at rate 1; vertex "
+        );
+        assert!(out.contains(&line), "{out}");
+    }
 
     /// Each value of a whole descriptor is rt's, Metal's defaults where the value's are; a value
     /// rt has none of is named.
