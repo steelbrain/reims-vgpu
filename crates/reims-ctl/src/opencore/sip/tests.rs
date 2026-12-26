@@ -7,7 +7,7 @@ use crate::vm::{ImageFormat, Vm};
 use std::path::{Path, PathBuf};
 
 const ON: &str = "<data>\n\t\t\t\tAAAAAA==\n\t\t\t\t</data>";
-/// 0x67, as reims-util's `--disable-sip` writes it.
+/// 0x67, as guides have it and reims-util's `--disable-sip` writes it.
 const DISABLED: &str = "<data>\n\t\t\t\tZwAAAA==\n\t\t\t\t</data>";
 
 /// A config.plist as reims-util writes one, its csr-active-config `value`, loading `kexts`.
@@ -23,26 +23,20 @@ fn image(value: &str) -> Vec<u8> {
     image_of_config(&plist(value, &set_entries()), b"another build", &[])
 }
 
-/// A VM whose image is `image`, with a stand-in reims-util that makes one with System Integrity
-/// Protection as it is told, or, where it is `deaf`, on whatever it is told, and records its
-/// arguments in the file returned.
-fn vm(env: &Env, image: &[u8], format: ImageFormat, deaf: bool) -> (Vm, PathBuf) {
+/// A VM whose image is `image`, with a stand-in reims-util that makes one whose csr-active-config
+/// is `makes`, and records its arguments in the file returned.
+fn vm(env: &Env, image: &[u8], format: ImageFormat, makes: &str) -> (Vm, PathBuf) {
     let root = &env.root;
-    for (name, value) in [("on.img", ON), ("off.img", DISABLED)] {
-        let kexts = enabled("A.kext") + &enabled("B.kext");
-        let new = image_of_config(&plist(value, &kexts), carried_a(), &[]);
-        std::fs::write(root.join(name), qcow2(&new)).unwrap();
-    }
+    let kexts = enabled("A.kext") + &enabled("B.kext");
+    let new = image_of_config(&plist(makes, &kexts), carried_a(), &[]);
+    std::fs::write(root.join("made.img"), qcow2(&new)).unwrap();
     let args = root.join("args");
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\nmade='{on}'\n\
-         for a; do [ \"$a\" = {told} ] && made='{off}'; done\n\
-         while [ \"$1\" != -o ]; do shift; done\ncp \"$made\" \"$2\"\n\
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
+         while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
          echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
         args = args.display(),
-        on = root.join("on.img").display(),
-        off = root.join("off.img").display(),
-        told = if deaf { "none" } else { "--disable-sip" },
+        made = root.join("made.img").display(),
     );
     let util = crate::testenv::program(&root.join("reims-util"), &script);
     env.set("REIMS_CTL_UTIL", &util);
@@ -58,8 +52,8 @@ fn sip_of(vm: &Vm) -> Sip {
 }
 
 /// The protection is on where NVRAM's csr-active-config sets no bit, or is not there, off where it
-/// sets each that reims-util's `--disable-sip` does, more with them or not, and any other value is
-/// told as it is.
+/// sets each bit that guides have people set, more with them or not, and any other value is told as
+/// it is.
 #[test]
 fn an_images_protection_is_its_csr_active_config() {
     let read = |value: &str| Config::parse(plist(value, "").as_bytes()).unwrap().sip();
@@ -75,7 +69,11 @@ fn an_images_protection_is_its_csr_active_config() {
     assert!(!none.contains("<key>csr-active-config"));
     assert_eq!(Config::parse(none.as_bytes()).unwrap().sip(), Sip::On);
     assert_eq!(Sip::On.changed(), None);
-    assert_eq!(read("<data>ZwAAAA==</data>"), Sip::Off);
+    // What `--sip off` writes, 0x6F, which csrutil status in macOS 26 calls disabled, as it doesn't
+    // 0x67.
+    let off = read(OFF_WRITTEN);
+    assert_eq!((off.changed().as_deref(), off), (Some("off"), Sip::Off));
+    assert_eq!(OFF, [0x6F, 0, 0, 0]);
     for (value, says) in [
         ("<data>ZwAAAA==</data>", "off"),
         // 0x7F, and 0x867, which leaves the sealed system volume open too.
@@ -94,26 +92,21 @@ fn an_images_protection_is_its_csr_active_config() {
     }
 }
 
-/// `--sip off` has reims-util make an image with the protection off, and so does every renewal
-/// after it that names none, a start's too, until `--sip on`.
+/// `--sip off` makes an image with the protection off, and so does every renewal after it that
+/// names none, a start's too, until `--sip on`.
 #[test]
 fn off_lasts_through_renewals_until_on() {
     let env = Env::new("sip-lasts");
-    let (mut vm, args) = vm(&env, &image(ON), ImageFormat::Raw, false);
+    let (mut vm, _) = vm(&env, &image(ON), ImageFormat::Raw, ON);
     let mut quiet = |_: &str| {};
-    let told_off = || {
-        std::fs::read_to_string(&args)
-            .unwrap()
-            .contains("--disable-sip")
-    };
 
     let said = renew(&mut vm, None, &mut quiet).unwrap();
-    assert!(!told_off() && !said.contains("Integrity"), "{said}");
+    assert!(!said.contains("Integrity"), "{said}");
     assert_eq!((sip_of(&vm), sip_changed(&vm)), (Sip::On, None));
 
     let said = renew_with_sip(&mut vm, None, Some(false), &mut quiet).unwrap();
     let off = "; System Integrity Protection is off from its next start";
-    assert!(told_off() && said.ends_with(off), "{said}");
+    assert!(said.ends_with(off), "{said}");
     assert_eq!(
         (sip_of(&vm), sip_changed(&vm)),
         (Sip::Off, Some("off".into()))
@@ -123,20 +116,20 @@ fn off_lasts_through_renewals_until_on() {
     let again = [renew, renew_keeping].map(|renew| renew(&mut vm, None, &mut quiet).unwrap());
     for said in again {
         let stays = "; System Integrity Protection stays off";
-        assert!(told_off() && said.ends_with(stays), "{said}");
+        assert!(said.ends_with(stays), "{said}");
         assert_eq!(sip_of(&vm), Sip::Off);
     }
 
     let said = renew_with_sip(&mut vm, None, Some(true), &mut quiet).unwrap();
     let on = "; System Integrity Protection is on from its next start";
-    assert!(!told_off() && said.ends_with(on), "{said}");
+    assert!(said.ends_with(on), "{said}");
     let said = renew(&mut vm, None, &mut quiet).unwrap();
-    assert!(!told_off() && !said.contains("Integrity"), "{said}");
+    assert!(!said.contains("Integrity"), "{said}");
     assert_eq!(sip_of(&vm), Sip::On);
 }
 
-/// A value someone wrote into the image by hand stays as written, reims-util's own for off or any
-/// other, through a renewal that makes the image new; `--sip` replaces it.
+/// A value someone wrote into the image by hand stays as written, one for off or any other,
+/// through a renewal that makes the image new; `--sip` replaces it.
 #[test]
 fn a_hand_edited_value_is_kept() {
     let env = Env::new("sip-hand");
@@ -152,7 +145,7 @@ fn a_hand_edited_value_is_kept() {
             (image(value), ImageFormat::Raw),
             (qcow2(&image(value)), ImageFormat::Qcow2),
         ] {
-            let (mut vm, _) = vm(&env, &image, format, false);
+            let (mut vm, _) = vm(&env, &image, format, ON);
             let hand = sip_of(&vm);
             assert_ne!(hand, Sip::On, "{value}");
             let said = renew(&mut vm, None, &mut |_| {}).unwrap();
@@ -198,7 +191,7 @@ fn a_merge_keeps_the_images_protection() {
             Some("changed (csr-active-config 03080000)"),
         ),
     ] {
-        let (mut vm, args) = vm(&env, &image(value), ImageFormat::Raw, false);
+        let (mut vm, args) = vm(&env, &image(value), ImageFormat::Raw, ON);
         let had = sip_of(&vm);
         let said = renew_keeping(&mut vm, None, &mut |_| {}).unwrap();
         assert!(said.contains("kept its OpenCore image"), "{said}");
@@ -242,19 +235,20 @@ fn an_arm64_vm_refuses_it() {
     }
 }
 
-/// Where the image a reims-util makes has not the protection asked for, it replaces none.
+/// Where a reims-util makes its image with the protection off, though it is to be on, the image
+/// replaces none.
 #[test]
 fn an_image_with_other_protection_than_asked_replaces_none() {
-    let env = Env::new("sip-deaf");
-    let old = image(ON);
-    let (mut vm, _) = vm(&env, &old, ImageFormat::Raw, true);
-    let e = renew_with_sip(&mut vm, None, Some(false), &mut |_| {}).unwrap_err();
+    let env = Env::new("sip-made-off");
+    let old = image(DISABLED);
+    let (mut vm, _) = vm(&env, &old, ImageFormat::Raw, DISABLED);
+    let e = renew_with_sip(&mut vm, None, Some(true), &mut |_| {}).unwrap_err();
     let e = format!("{e:#}");
     assert!(
-        e.contains("did not turn System Integrity Protection off"),
+        e.contains("did not leave System Integrity Protection on"),
         "{e}"
     );
     assert_eq!(std::fs::read(vm.dir.join("opencore.img")).unwrap(), old);
     assert!(!vm.dir.join("opencore.new.qcow2").exists());
-    assert_eq!(sip_changed(&vm), None);
+    assert_eq!(sip_changed(&vm), Some("off".into()));
 }

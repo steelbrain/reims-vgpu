@@ -995,10 +995,7 @@ To turn System Integrity Protection off, shut the VM down and run
 `reims-ctl update-opencore NAME --sip off`. It's off from the VM's next start, and stays off, also
 when `reims-ctl` is updated, until you run the command with `--sip on`. While it's off, macOS no
 longer protects its own files and processes from programs with administrator rights, malware among
-them. `csrutil status` in macOS 26 then says "unknown (Custom Configuration)", not "disabled", and
-lists each protection that is off, Filesystem Protections among them.
-
-The command makes the VM a new OpenCore image, so other changes you made in the old one by
+them. The command makes the VM a new OpenCore image, so other changes you made in the old one by
 hand are gone; a `csr-active-config` you put there yourself is kept unless you give `--sip`.
 
 ## Text your host composes doesn't reach the guest

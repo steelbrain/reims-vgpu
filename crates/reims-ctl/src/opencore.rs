@@ -1038,12 +1038,14 @@ fn renewal(
     let dropped = holds_unused_guest_kexts(vm);
     let drivers = crate::wireless::drivers(vm, crate::host::Host::current());
     let kexts = reims_util::kext_args(vm.config.graphics(), drivers)?;
-    let off = protection != Sip::On;
-    let made = reims_util::opencore_as(&new, &id, picker, off, &kexts, &prev_lang, progress).and_then(|()| {
-        // reims-util writes one value for off: another is the old image's own.
-        if matches!(protection, Sip::Other(_)) {
-            carry_sip(&new, &old, q.opencore_format)
-                .context("keep the old image's System Integrity Protection setting")?;
+    let made = reims_util::opencore_as(&new, &id, picker, &kexts, &prev_lang, progress).and_then(|()| {
+        // reims-util leaves it on.
+        if protection != Sip::On {
+            let value = match protection {
+                Sip::Other(_) => sip::written(&config_plist(&old, q.opencore_format)?),
+                _ => Ok(sip::OFF_WRITTEN.to_string()),
+            };
+            write_sip(&new, &value?).context("set System Integrity Protection in the new image")?;
         }
         let config = Config::read(&new, ImageFormat::Qcow2)
             .context("read the new OpenCore image before replacing the old one")?;
@@ -1069,9 +1071,8 @@ fn renewal(
         );
         ensure!(
             config.sip() == protection,
-            "the installed reims-util did not turn System Integrity Protection {}: {}, which \
+            "the installed reims-util did not leave System Integrity Protection on: {}, which \
              installs the reims-util it needs",
-            if off { "off" } else { "on" },
             crate::install::run_install_again()
         );
         Ok(())
@@ -1174,15 +1175,17 @@ fn name_image(
     Ok(())
 }
 
-/// Writes the csr-active-config of the image `old` into `new`, a qcow2 image reims-util just made
-/// ([`sip::carried`]).
-fn carry_sip(new: &Path, old: &Path, format: ImageFormat) -> Result<()> {
-    let config = |image, format| {
-        read_file(image, format, CONFIG_PLIST)?
-            .context("its EFI system partition has no EFI/OC/config.plist")
-    };
-    let made = config(new, ImageFormat::Qcow2)?;
-    let edited = sip::carried(&made, &config(old, format)?)?;
+/// An OpenCore image's config.plist.
+fn config_plist(image: &Path, format: ImageFormat) -> Result<Vec<u8>> {
+    read_file(image, format, CONFIG_PLIST)?
+        .context("its EFI system partition has no EFI/OC/config.plist")
+}
+
+/// Writes `value` as the csr-active-config of `new`, a qcow2 image reims-util just made
+/// ([`sip::with`]).
+fn write_sip(new: &Path, value: &str) -> Result<()> {
+    let made = config_plist(new, ImageFormat::Qcow2)?;
+    let edited = sip::with(&made, value)?;
     let disk = Disk::open_rw(new, ImageFormat::Qcow2)?;
     let volume = Fat32::open(&disk, esp(&disk)?)?;
     if edited.len() == made.len() {

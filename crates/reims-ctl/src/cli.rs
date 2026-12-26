@@ -986,8 +986,7 @@ OpenCore's picker, is carried over unless --boot-selection gives it; hidden, Ope
 macOS's startup disk at once. So is System Integrity Protection, unless --sip gives it: \
 OpenCore sets it at each start, so csrutil in the VM's Recovery doesn't change it for good. With it \
 off, macOS no longer protects its own files and processes from programs with administrator rights, \
-malware among them, and macOS 26's csrutil status says \"unknown (Custom Configuration)\" and lists \
-each protection that is off. Whatever else was changed in the old image is not carried over. The \
+malware among them. Whatever else was changed in the old image is not carried over. The \
 VM must be stopped.";
 
 /// `webcams --help`'s account of what `set --webcam` gives a VM.
