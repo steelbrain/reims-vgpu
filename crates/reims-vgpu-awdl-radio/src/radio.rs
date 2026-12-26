@@ -157,22 +157,34 @@ fn leave(
     Ok(())
 }
 
-/// Has a group owner that is stopped `begin` in the first of `ways` that the card takes, and says
-/// which that is. One that failed may have begun all the same, as there is more to it than the start,
-/// and the kernel starts none twice: it is stopped before the next, and after the last.
+/// Whether the kernel refused what it was asked, and so did nothing of it. Else its answer got lost,
+/// and it may have done it: nothing came in time, or the socket had no room for it.
+fn refused(e: &io::Error) -> bool {
+    !matches!(e.raw_os_error(), None | Some(libc::ENOBUFS | libc::ENOMEM))
+}
+
+/// Has a group owner `stop`, and `begin` in the first of `ways` that the card takes. Says which that
+/// is, and None where the kernel refuses to stop it, so that it goes on as it was. One that failed to
+/// begin may have begun all the same, as there is more to it than the start, and the kernel starts
+/// none twice: it is stopped before the next, and after the last.
 ///
 /// # Errors
-/// The last one's, or that of a group owner that doesn't stop.
-fn first_of<T, W: Copy>(
+/// The last one's, or that of a group owner that may not have stopped. Nothing is known to be right
+/// with it then, though it may be on one of the channels.
+fn go_on<T, W: Copy>(
     wifi: &mut T,
     ways: &[W],
     begin: impl Fn(&mut T, W) -> io::Result<()>,
     stop: impl Fn(&mut T) -> io::Result<()>,
-) -> io::Result<W> {
+) -> io::Result<Option<W>> {
+    if let Err(e) = stop(wifi) {
+        log::warn!("the direct link doesn't leave its channel: {e}");
+        return if refused(&e) { Ok(None) } else { Err(e) };
+    }
     let mut last = io::Error::from(io::ErrorKind::InvalidInput);
     for way in ways {
         match begin(wifi, *way) {
-            Ok(()) => return Ok(*way),
+            Ok(()) => return Ok(Some(*way)),
             Err(e) => last = e,
         }
         match stop(wifi) {
@@ -201,6 +213,8 @@ pub enum Fell {
     Channel,
     /// The host's own connection is gone.
     Connection,
+    /// It failed to go to a channel, and nobody knows how it is now.
+    Nowhere,
 }
 
 impl std::fmt::Display for Fell {
@@ -210,6 +224,7 @@ impl std::fmt::Display for Fell {
             Fell::Stopped => "the card stopped it",
             Fell::Channel => "the host's own connection needs its channel",
             Fell::Connection => "the host's own connection is gone",
+            Fell::Nowhere => "it failed to go to a channel",
         })
     }
 }
@@ -276,6 +291,8 @@ pub struct Radio {
     doubts: bool,
     /// Why no frame goes out on the channel, where that is so.
     mute: Option<LeftOut>,
+    /// Whether it failed to go to a channel, and to come back to its old one.
+    nowhere: bool,
 }
 
 impl Radio {
@@ -322,6 +339,7 @@ impl Radio {
             asks: None,
             doubts: mhz > SLOW,
             mute: None,
+            nowhere: false,
         })
     }
 
@@ -402,7 +420,8 @@ impl Radio {
     /// as it sends none of that any more.
     ///
     /// # Errors
-    /// The kernel's, where the group owner is on none.
+    /// The kernel's, where the group owner is on none, or may be on one and not as it has to be. The
+    /// radio doesn't stand from then on ([`Fell::Nowhere`]).
     pub fn go(&mut self, to: (u8, u32), now: u64) -> io::Result<(bool, Vec<Flight>)> {
         // The nodes first, and with them what waits for them, as in [`Radio::end`].
         while let Ok(true) = self.forget_one() {}
@@ -412,17 +431,8 @@ impl Radio {
             let once = gate::airtime(flight.frame.len());
             self.pace.share.settle(once, once, now);
         }
-        if let Err(e) = self.wifi.stop(self.owner) {
-            log::warn!("the direct link doesn't leave its channel: {e}");
-            return Ok((false, lost));
-        }
-        self.known.clear();
-        (self.said, self.asks, self.mute) = (now, None, None);
-        // Some cards start their clock again.
-        self.stamp = Stamp::default();
-        self.since = now;
         let (owner, address) = (self.owner, self.address);
-        self.at = first_of(
+        let went = go_on(
             &mut self.wifi,
             &[to, self.at],
             |wifi, (channel, mhz)| {
@@ -434,7 +444,17 @@ impl Radio {
                 })
             },
             |wifi| wifi.stop(owner),
-        )?;
+        );
+        self.nowhere = went.is_err();
+        let Some(at) = went? else {
+            return Ok((false, lost));
+        };
+        self.at = at;
+        self.known.clear();
+        (self.said, self.asks, self.mute) = (now, None, None);
+        // Some cards start their clock again.
+        self.stamp = Stamp::default();
+        self.since = now;
         self.doubts = self.at.1 > SLOW;
         Ok((self.at == to, lost))
     }
@@ -612,6 +632,9 @@ impl Radio {
     /// # Errors
     /// What is not so.
     pub fn stands(&mut self, now: u64) -> Result<(), Fell> {
+        if self.nowhere {
+            return Err(Fell::Nowhere);
+        }
         let Ok(there) = self.wifi.interfaces() else {
             return Err(Fell::Unknown);
         };
@@ -727,57 +750,92 @@ mod tests {
         assert!(takes(&flights, &known, one));
     }
 
+    /// A kernel with a group owner on channel 1. A start or a stop that `fails` has the error given
+    /// for its turn, 0 for an answer that got lost, and is done all the same where it says so.
+    struct Kernel {
+        on: Option<u8>,
+        starts: Vec<u8>,
+        fails: Vec<(&'static str, i32, bool)>,
+    }
+
+    impl Kernel {
+        fn does(&mut self, what: &str) -> (io::Result<()>, bool) {
+            let next = self.fails.first().copied();
+            let Some((_, error, done)) = next.filter(|(turn, ..)| *turn == what) else {
+                return (Ok(()), true);
+            };
+            self.fails.remove(0);
+            let lost = || io::Error::from(io::ErrorKind::TimedOut);
+            let e = Some(error).filter(|e| *e != 0);
+            (Err(e.map_or_else(lost, io::Error::from_raw_os_error)), done)
+        }
+
+        fn begin(&mut self, way: u8) -> io::Result<()> {
+            assert_eq!(self.on, None, "the kernel starts none twice");
+            self.starts.push(way);
+            let (answer, done) = self.does("start");
+            self.on = done.then_some(way);
+            answer
+        }
+
+        fn stop(&mut self) -> io::Result<()> {
+            if self.on.is_none() {
+                return Err(io::Error::from_raw_os_error(libc::ENOENT));
+            }
+            let (answer, done) = self.does("stop");
+            self.on = self.on.filter(|_| !done);
+            answer
+        }
+    }
+
+    /// Where a link on channel 1 that is to go to 2 comes, None for nowhere for certain, and what the
+    /// kernel has on the air then, after the starts it was asked for.
+    fn goes(fails: &[(&'static str, i32, bool)]) -> (Option<Option<u8>>, Option<u8>, Vec<u8>) {
+        let mut kernel = Kernel {
+            on: Some(1),
+            starts: Vec::new(),
+            fails: fails.to_vec(),
+        };
+        let went = go_on(&mut kernel, &[2, 1], Kernel::begin, Kernel::stop);
+        assert!(kernel.fails.is_empty(), "each had its turn");
+        (went.ok(), kernel.on, kernel.starts)
+    }
+
     #[test]
     fn a_group_owner_begins_another_way_only_once_it_is_stopped() {
-        /// What the kernel has, and what it is to do: the ways that fail before the start and after
-        /// it, and whether it stops.
-        struct Kernel {
-            on: Option<u8>,
-            refuses: &'static [u8],
-            fails: &'static [u8],
-            stops: bool,
+        assert_eq!(goes(&[]), (Some(Some(2)), Some(2), vec![2]));
+        // The card doesn't take the other channel, or only what comes after the start fails.
+        for done in [false, true] {
+            let went = goes(&[("start", libc::EINVAL, done)]);
+            assert_eq!(went, (Some(Some(1)), Some(1), vec![2, 1]));
         }
-        let error = |number| Err(io::Error::from_raw_os_error(number));
-        let go = |refuses, fails, stops| {
-            let mut kernel = Kernel {
-                on: None,
-                refuses,
-                fails,
-                stops,
-            };
-            let went = first_of(
-                &mut kernel,
-                &[1, 2],
-                |kernel, way| {
-                    if kernel.on.is_some() {
-                        return error(libc::EALREADY);
-                    }
-                    if kernel.refuses.contains(&way) {
-                        return error(libc::EINVAL);
-                    }
-                    kernel.on = Some(way);
-                    if kernel.fails.contains(&way) {
-                        return error(libc::EIO);
-                    }
-                    Ok(())
-                },
-                |kernel| {
-                    if !kernel.stops {
-                        return error(libc::EBUSY);
-                    }
-                    kernel
-                        .on
-                        .take()
-                        .map_or_else(|| error(libc::ENOENT), |_| Ok(()))
-                },
-            );
-            (went.map_err(|e| e.raw_os_error()), kernel.on)
-        };
-        assert_eq!(go(&[], &[], true), (Ok(1), Some(1)));
-        assert_eq!(go(&[1], &[], true), (Ok(2), Some(2)));
-        assert_eq!(go(&[], &[1], true), (Ok(2), Some(2)));
-        assert_eq!(go(&[1], &[2], true), (Err(Some(libc::EIO)), None));
-        assert_eq!(go(&[], &[1], false), (Err(Some(libc::EBUSY)), Some(1)));
+        // It takes neither: it is on none.
+        let both = [("start", libc::EINVAL, false), ("start", libc::EIO, true)];
+        assert_eq!(goes(&both), (None, None, vec![2, 1]));
+        // It fails, and may be on the air: nothing begins beside it.
+        let stays = [("start", libc::EIO, true), ("stop", libc::EBUSY, false)];
+        assert_eq!(goes(&stays), (None, Some(2), vec![2]));
+    }
+
+    #[test]
+    fn a_link_whose_way_back_fails_is_nowhere_though_it_may_be_on_its_channel() {
+        let back = [
+            ("start", libc::EINVAL, false),
+            ("start", libc::EIO, true),
+            ("stop", libc::EIO, false),
+        ];
+        assert_eq!(goes(&back), (None, Some(1), vec![2, 1]));
+    }
+
+    #[test]
+    fn a_link_stays_where_the_kernel_refuses_to_stop_it_and_not_where_no_answer_came() {
+        let refuses = goes(&[("stop", libc::EBUSY, false)]);
+        assert_eq!(refuses, (Some(None), Some(1), vec![]));
+        for error in [0, libc::ENOBUFS] {
+            for (done, on) in [(true, None), (false, Some(1))] {
+                assert_eq!(goes(&[("stop", error, done)]), (None, on, vec![]));
+            }
+        }
     }
 
     #[test]
