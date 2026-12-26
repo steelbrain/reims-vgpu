@@ -71,8 +71,8 @@ pub(crate) struct Order {
 }
 
 struct State {
-    /// Who holds the turn, for what, and how many times over.
-    held: Option<(Owner, &'static str, usize)>,
+    /// Who holds the turn, for what, and the thread of each time it was taken.
+    held: Option<(Owner, &'static str, Vec<ThreadId>)>,
     /// The teardowns asked for and not yet made, each by its display ([`Order::ending`]).
     endings: Vec<Owner>,
 }
@@ -87,24 +87,31 @@ enum For {
 }
 
 impl State {
-    /// The turn, taken for `owner` where it may be had now. Who holds it takes it again whatever
-    /// teardowns are to be made: they wait for it to be given back.
-    fn take(&mut self, owner: Owner, what: &'static str, wanted: For) -> bool {
+    /// The turn, taken for `owner` on `thread` where it may be had now. Who holds it takes it
+    /// again. A context's making waits for other displays' teardowns even so, but on a thread
+    /// that has the turn already: the teardowns wait for that one to be given back. A turn that
+    /// the display's call thread has, for a teardown of its own, ends by itself, and a context
+    /// made beside it would live as the other displays' are made.
+    fn take(&mut self, owner: Owner, thread: ThreadId, what: &'static str, wanted: For) -> bool {
+        let others = wanted == For::Making && self.endings.iter().any(|by| *by != owner);
         match &mut self.held {
-            Some((holder, _, times)) if *holder == owner => *times += 1,
-            Some(_) => return false,
-            None if wanted == For::Making && self.endings.iter().any(|by| *by != owner) => {
-                return false;
+            Some((holder, _, takers)) if *holder == owner => {
+                if others && !takers.contains(&thread) {
+                    return false;
+                }
+                takers.push(thread);
             }
-            None => self.held = Some((owner, what, 1)),
+            Some(_) => return false,
+            None if others => return false,
+            None => self.held = Some((owner, what, vec![thread])),
         }
         true
     }
 
     /// What keeps `owner` from its turn, in words.
     fn busy(&self, owner: Owner) -> &'static str {
-        match self.held {
-            Some((holder, what, _)) if holder != owner => what,
+        match &self.held {
+            Some((holder, what, _)) if *holder != owner => what,
             _ => "another display's teardowns",
         }
     }
@@ -151,11 +158,19 @@ impl Order {
         wanted: For,
     ) -> Result<Turn, &'static str> {
         let deadline = runtime.deadline_in(WAIT_MOST);
+        let thread = std::thread::current().id();
         let had = self.bell.wait_until(runtime, deadline, || {
-            self.state.lock().take(owner, what, wanted).then_some(())
+            self.state
+                .lock()
+                .take(owner, thread, what, wanted)
+                .then_some(())
         });
         if had.is_some() {
-            return Ok(Turn { order: self, owner });
+            return Ok(Turn {
+                order: self,
+                owner,
+                thread,
+            });
         }
         let busy = self.state.lock().busy(owner);
         log::warn!(
@@ -167,8 +182,13 @@ impl Order {
 
     /// `owner`'s turn for `what` where it may be had now.
     pub(crate) fn try_turn(&'static self, owner: Owner, what: &'static str) -> Option<Turn> {
-        let had = self.state.lock().take(owner, what, For::Any);
-        had.then(|| Turn { order: self, owner })
+        let thread = std::thread::current().id();
+        let had = self.state.lock().take(owner, thread, what, For::Any);
+        had.then(|| Turn {
+            order: self,
+            owner,
+            thread,
+        })
     }
 
     /// A teardown of `owner`'s, asked for now and made once what this returns drops.
@@ -183,16 +203,23 @@ impl Order {
 pub(crate) struct Turn {
     order: &'static Order,
     owner: Owner,
+    /// The thread that took it.
+    thread: ThreadId,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
         {
             let mut state = self.order.state.lock();
-            debug_assert!(state.held.is_some_and(|(holder, ..)| holder == self.owner));
-            state.held = (state.held.take())
-                .filter(|(_, _, times)| *times > 1)
-                .map(|(holder, what, times)| (holder, what, times - 1));
+            if let Some((holder, _, takers)) = &mut state.held {
+                debug_assert!(*holder == self.owner);
+                if let Some(at) = takers.iter().position(|thread| *thread == self.thread) {
+                    takers.swap_remove(at);
+                }
+                if takers.is_empty() {
+                    state.held = None;
+                }
+            }
         }
         self.order.bell.ring();
     }
@@ -281,5 +308,28 @@ mod tests {
             assert!(waits.join().unwrap());
         });
         drop(own);
+    }
+
+    /// A context whose display's call thread has the turn, for a teardown of its own, still waits
+    /// for the other displays' teardowns: that turn ends by itself, and the context would live as
+    /// theirs are made. On a thread that has the turn, for a check, they are what waits.
+    #[test]
+    fn a_making_beside_its_displays_own_teardown_waits_for_other_displays_too() {
+        let (order, clock) = (order(), VirtualRuntime::default());
+        let others = order.ending(OTHER);
+        let check = order.turn(&clock, ONE, "a check").unwrap();
+        drop(order.turn_to_make(&clock, ONE, "a making").unwrap());
+        std::thread::scope(|threads| {
+            // `check` stands for the call thread's from here on.
+            let waits = threads.spawn(|| order.turn_to_make(&clock, ONE, "a making").is_ok());
+            assert!(clock.wait_for_looks(2, Duration::from_secs(5), || waits.is_finished()));
+            assert!(!waits.is_finished(), "made beside another's teardown");
+            drop(check);
+            let teardown = order.turn(&clock, OTHER, "a teardown").unwrap();
+            drop(others);
+            assert!(!waits.is_finished(), "made beside another's teardown");
+            drop(teardown);
+            assert!(waits.join().unwrap());
+        });
     }
 }
