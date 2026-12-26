@@ -5777,7 +5777,7 @@ mod tests {
     /// driver's to a DriverStore directory of another hash and removes the old one: the start
     /// finds the GPU through the new manifest of the same file name, saves it in the VM's
     /// settings, says so once, and QEMU's loader is limited to the new one, not to the path
-    /// that is gone.
+    /// that is gone. What another command saved in the settings meanwhile stays.
     #[test]
     fn a_start_finds_its_gpus_moved_driver_and_saves_it() {
         let env = crate::testenv::Env::new("refind-gpu");
@@ -5789,6 +5789,9 @@ mod tests {
         std::fs::create_dir_all(new.parent().unwrap()).unwrap();
         std::fs::write(&new, "{}").unwrap();
         let (mut vm, windows) = vm_with_driver(&env, Some("Intel(R) UHD Graphics 630"), &old);
+        let mut theirs = Vm::load(&vm.dir).unwrap();
+        theirs.config.cpus += 1;
+        theirs.save().unwrap();
         let mut said = Vec::new();
         let new_ = new.clone();
         refind_gpu(
@@ -5799,11 +5802,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(vm.config.gpu.driver_file.as_deref(), Some(new.as_path()));
-        assert_eq!(
-            Vm::load(&vm.dir).unwrap().config.gpu.driver_file.as_deref(),
-            Some(new.as_path()),
-            "saved"
-        );
+        let saved = Vm::load(&vm.dir).unwrap().config;
+        assert_eq!(saved.gpu.driver_file.as_deref(), Some(new.as_path()));
+        assert_eq!(saved.cpus, theirs.config.cpus);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
             said[0].contains(&new.display().to_string()) && said[0].contains("is gone"),

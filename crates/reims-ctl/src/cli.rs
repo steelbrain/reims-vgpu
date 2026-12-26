@@ -5334,6 +5334,68 @@ mod tests {
         );
     }
 
+    /// The changes of a VM's USB devices and of its disks hold the VM from before they read its
+    /// settings until they saved them, and two `set`s at once, each of another setting, are both
+    /// kept: what another command saves in between would be lost otherwise.
+    #[test]
+    fn a_change_of_a_vms_settings_holds_the_vm_as_it_reads_them() {
+        let env = Env::new("settings-held");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let vm = Vm::load(&dir).unwrap();
+        let free = || !crate::hold::held(&vm);
+        assert!(free());
+        let mut frees = Vec::new();
+        crate::usb::apply(&vm, |_| {
+            frees.push(("usb", free()));
+            Vec::new()
+        })
+        .unwrap();
+        crate::disks::apply(&vm, |_| {
+            frees.push(("disks", free()));
+            Ok(Vec::new())
+        })
+        .unwrap();
+        assert_eq!(frees, [("usb", false), ("disks", false)]);
+
+        let together = std::sync::Barrier::new(2);
+        let set = |setting: &str, to: u32| {
+            let a = set_args(&["reims-ctl", "set", "t", setting, &to.to_string()]);
+            together.wait();
+            set(a, Host::current()).map_err(|e| format!("{e:#}"))
+        };
+        for n in 0..20 {
+            let (cpus, timeout) = (1 + n % 4, 100 + n);
+            let done = std::thread::scope(|s| {
+                let other = s.spawn(|| set("--stop-timeout", timeout));
+                (set("--cpus", cpus), other.join().unwrap())
+            });
+            assert_eq!(done, (Ok(()), Ok(())));
+            let now = Vm::load(&dir).unwrap().config;
+            assert_eq!((now.cpus, now.stop_timeout_secs), (cpus, timeout.into()));
+        }
+    }
+
+    /// A start from the command line takes the VM's settings as they are once it holds the VM: what
+    /// another command saved since it read them stays, also where the start saves some of its own.
+    /// The VM is suspended here, so that the start's first steps change nothing.
+    #[test]
+    fn a_start_takes_the_settings_another_command_saved_meanwhile() {
+        let env = Env::new("start-beside-set");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let mut vm = Vm::load(&dir).unwrap();
+        let more = vm.config.cpus + 1;
+        let theirs = |vm: &mut Vm| {
+            vm.config.cpus = more;
+            Ok(())
+        };
+        Vm::change(&dir, theirs).unwrap();
+        std::fs::create_dir(dir.join("suspended")).unwrap();
+        prepare_and_warn(&mut vm, Host::current()).unwrap();
+        assert_eq!(vm.config.cpus, more);
+    }
+
     #[test]
     fn a_running_vm_whose_settings_do_not_read_is_not_deleted() {
         let env = Env::new("delete-running");

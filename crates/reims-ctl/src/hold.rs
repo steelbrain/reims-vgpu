@@ -596,13 +596,13 @@ pub(crate) mod tests {
     }
 
     /// Whatever writes a VM's disk, image, variables or settings is refused while another command
-    /// holds the VM, before it changes anything: a second start, a snapshot taken, restored,
-    /// renamed or deleted, a new image, an installer, a save of the settings, a suspended state
-    /// discarded and a delete.
+    /// holds the VM, before it changes anything: a second start, what a script runs before its
+    /// QEMU, a snapshot taken, restored, renamed or deleted, a new image, an installer, a save of
+    /// the settings, a suspended state discarded and a delete.
     #[test]
     fn whatever_writes_a_vm_is_refused_while_another_command_holds_it() {
-        use crate::runtime::{StartExtras, start};
-        use crate::{cli, opencore, snapshot, vm::CONFIG_FILE};
+        use crate::runtime::{StartExtras, prepare_start, start};
+        use crate::{cli, opencore, qemu, snapshot, vm::CONFIG_FILE};
         let env = Env::new("hold-writers");
         let vm = vm(&env);
         vm.save().unwrap();
@@ -626,10 +626,22 @@ pub(crate) mod tests {
         let go = std::sync::atomic::AtomicBool::new(false);
         let mut quiet = |_: &str| {};
         let mut copy = vm.clone();
+        let extras = StartExtras::default();
+        let script = qemu::Invocation {
+            program: "qemu".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            unset: Vec::new(),
+            dirs: Vec::new(),
+        };
         let refused: Vec<(&str, Result<()>)> = vec![
             (
                 "start",
-                start(&vm, linux, true, &StartExtras::default(), &mut quiet).map(drop),
+                start(&vm, linux, true, &extras, &mut quiet).map(drop),
+            ),
+            (
+                "script",
+                prepare_start(&vm, linux, true, &extras, "", &script, &mut quiet),
             ),
             ("take", snapshot::take(&vm, None, &mut quiet, &go).map(drop)),
             (
