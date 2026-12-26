@@ -3193,9 +3193,9 @@ impl Device {
         quiesced
     }
 
-    /// Sets how long [`Self::quiesce`] waits for the device's work under way, in place of 5 s: for
-    /// the tests of a route that waits for the host's lock, which run on Linux.
-    #[cfg(all(test, target_os = "linux"))]
+    /// Sets how long [`Self::quiesce`] waits for the device's work under way: the tests' own bound
+    /// for a quiesce that is refused, and [`QUIESCE_WITHIN`] again for the one after it.
+    #[cfg(test)]
     pub(crate) fn set_quiesce_within(&self, within: Duration) {
         *self.shared.quiesce_within.lock() = within;
     }

@@ -1427,7 +1427,7 @@ fn a_stalled_landing_whose_kept_work_writes_nothing_lent_fails_at_once() {
     let stalled = c.decode();
     let next = c.decode();
     assert!(
-        signalled_within(&c.s, 2, Duration::from_secs(2)),
+        signalled_within(&c.s, 2, STALL_HOLD / 2),
         "signalled with the work still kept"
     );
     assert_eq!(
@@ -1450,7 +1450,7 @@ fn a_stalled_landing_whose_kept_work_writes_nothing_lent_fails_at_once() {
     let stalled = s.decode(&d()).unwrap();
     let next = s.decode(&d()).unwrap();
     assert!(
-        signalled_within(&s, 2, Duration::from_secs(2)),
+        signalled_within(&s, 2, STALL_HOLD / 2),
         "signalled with the work still kept"
     );
     assert!(stalled.landed.as_deref().is_some_and(Landed::failed));

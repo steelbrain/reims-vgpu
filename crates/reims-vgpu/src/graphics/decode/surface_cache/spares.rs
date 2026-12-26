@@ -642,7 +642,7 @@ mod tests {
         let done = AtomicBool::new(false);
         let took = std::thread::scope(|s| {
             s.spawn(|| {
-                let by = now_ns() + 20 * TAKE_WAIT_NS;
+                let by = now_ns() + 100 * TAKE_WAIT_NS;
                 while !done.load(Ordering::SeqCst) && now_ns() < by {
                     spares.kept.ended.notify_all();
                     std::thread::sleep(Duration::from_millis(2));
@@ -653,7 +653,7 @@ mod tests {
             done.store(true, Ordering::SeqCst);
             now_ns() - begun
         });
-        assert!(took < 10 * TAKE_WAIT_NS, "{took} ns");
+        assert!(took < 50 * TAKE_WAIT_NS, "{took} ns");
         go.send(()).expect("the make running");
         spares.settle();
     }

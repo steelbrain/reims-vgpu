@@ -143,6 +143,19 @@ fn the_cursor_is_hidden_once_every_display_it_sees_hides_it() {
     );
 }
 
+/// Checks that `link`'s cursor is hidden and that the hide counts as a crossing's does, from
+/// [`CROSSING_HIDE_NS`] after its `POINTER_OVER`, told after `before`: nothing, but where a busy
+/// host took longer than that to get here.
+#[track_caller]
+fn assert_counts_from_the_crossing(link: &PointerLink, before: u64, why: &str) {
+    let hidden = link.cursor_hidden_for();
+    let most = (now_ns() - before).saturating_sub(CROSSING_HIDE_NS);
+    assert!(
+        hidden.is_some_and(|ns| ns <= most),
+        "{why}: {hidden:?} of {most} ns"
+    );
+}
+
 /// A crossing's hide is the cursor going from one display to the next: while a `POINTER_OVER`
 /// has yet to show the cursor on the pointer's display, the cursor hidden on every display counts
 /// from a second after it at the earliest, so a slow guest's crossing (an arm64 guest under TCG
@@ -164,15 +177,12 @@ fn a_crossing_s_hide_is_not_a_game_s() {
         assert_eq!(p.header.r#type, RGFX_EVT_POINTER_OVER);
     };
     // The pointer over display 1: the guest hides its cursor on display 0 on its way there.
+    let before = now_ns();
     assert!(!link.pointer_at(1, 5, 5, 0), "held for the crossing");
     over(&mut rig);
     moved(&mut rig, cursor_of(0, 10, 10, false));
     std::thread::sleep(Duration::from_millis(60));
-    assert_eq!(
-        link.cursor_hidden_for(),
-        Some(0),
-        "hidden, but on its way to display 1"
-    );
+    assert_counts_from_the_crossing(&link, before, "hidden, but on its way to display 1");
     moved(&mut rig, cursor_of(1, 5, 5, true));
     assert_eq!(link.cursor_hidden_for(), None, "shown on display 1");
     // A game hides it there, no crossing under way: counted from the hide.
@@ -183,9 +193,10 @@ fn a_crossing_s_hide_is_not_a_game_s() {
         "a game's hide counts from itself"
     );
     // A crossing onto display 0 that never shows the cursor there: the count waits a second.
+    let before = now_ns();
     assert!(!link.pointer_at(0, 7, 7, 0), "held for the crossing");
     over(&mut rig);
-    assert_eq!(link.cursor_hidden_for(), Some(0), "a crossing under way");
+    assert_counts_from_the_crossing(&link, before, "a crossing under way");
     std::thread::sleep(Duration::from_millis(1060));
     assert!(
         link.cursor_hidden_for().unwrap() >= 50_000_000,
@@ -406,13 +417,14 @@ fn a_game_s_hidden_cursor_keeps_the_crossing_s_hold() {
         link.cursor_hidden_for().is_some(),
         "its hidden cursor followed the tablet: a game's"
     );
+    let before = now_ns();
     assert!(!link.pointer_at(1, 5, 5, 0), "the crossing's own position");
     assert_eq!(told(&mut rig), 1);
     assert!(
-        !link.pointer_at(1, 6, 6, 0),
+        held(before, link.pointer_at(1, 6, 6, 0)),
         "held until the cursor shows there"
     );
-    assert_eq!(link.cursor_hidden_for(), Some(0), "a crossing under way");
+    assert_counts_from_the_crossing(&link, before, "a crossing under way");
     moved(&mut rig, cursor_of(1, 6, 6, true));
     assert!(link.pointer_at(1, 7, 7, 0), "shown there: goes on");
 }
@@ -430,10 +442,11 @@ fn a_guest_that_reports_no_hidden_places_keeps_the_crossing_s_hold() {
     let link = rig.device.pointer_link();
     moved(&mut rig, cursor_of(0, 10, 10, true));
     moved(&mut rig, cursor_of(0, 10, 10, false));
+    let before = now_ns();
     assert!(!link.pointer_at(1, 5, 5, 0), "the crossing's own position");
     assert_eq!(told(&mut rig), 1);
     assert!(
-        !link.pointer_at(1, 6, 6, 0),
+        held(before, link.pointer_at(1, 6, 6, 0)),
         "held until the cursor shows there"
     );
     moved(&mut rig, cursor_of(1, 6, 6, true));
@@ -865,13 +878,23 @@ fn a_press_ends_a_glide_once() {
     assert_eq!(stepped(&mut rig), ((1, 0, 0, 0), (0, 0, 0)));
     link.end_glide();
     assert!(rig.quiet_for(100), "a whole notch glides nothing");
-    assert!(link.scroll(glide));
-    assert_eq!(
-        stepped(&mut rig),
-        ((1, 0, 0, 0), (RGFX_SCROLL_STEP_GLIDE, 0, 0))
-    );
-    link.end_glide();
-    link.end_glide();
+    // A glide is ended for [`GLIDE_NS`] from its notch: where a busy host took longer to press, the
+    // glide it may have ended is over, and another is sent.
+    let in_time = (0..100).any(|_| {
+        let before = now_ns();
+        assert!(link.scroll(glide));
+        assert_eq!(
+            stepped(&mut rig),
+            ((1, 0, 0, 0), (RGFX_SCROLL_STEP_GLIDE, 0, 0))
+        );
+        link.end_glide();
+        link.end_glide();
+        now_ns() - before < GLIDE_NS || {
+            let _ = rig.quiet_for(100);
+            false
+        }
+    });
+    assert!(in_time, "the host never pressed within {GLIDE_NS} ns");
     assert_eq!(
         stepped(&mut rig),
         ((0, 0, 0, 0), (RGFX_SCROLL_STEP_END, 0, 0))

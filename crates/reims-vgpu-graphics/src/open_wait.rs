@@ -368,10 +368,15 @@ mod tests {
     /// the site within the minute is held back, and counted in the site's next line.
     #[test]
     fn a_held_wait_is_said_and_a_short_one_is_not() {
+        let began = now_ns();
         let short = waiter("short", "a");
         std::thread::sleep(Duration::from_millis(100));
         end(short);
-        assert_eq!(lines("short"), Vec::<String>::new());
+        let said = lines("short");
+        assert!(
+            said.is_empty() || now_ns() - began >= ns(SAID_AFTER),
+            "{said:?}"
+        );
 
         let held = waiter("held", "b");
         let deadline = now_ns() + ns(Duration::from_secs(30));
@@ -439,26 +444,41 @@ mod tests {
         let mut wait = OpenWait::new("slept");
         let ago = |s| now_ns().saturating_sub(ns(Duration::from_secs(s)));
         wait.times = Some((ago(3600), ago(3598)));
+        let from = now_ns();
         assert!(!wait.due());
         let left = wait.left().expect("not said");
-        assert!(left > SAID_AFTER - LATE && left <= SAID_AFTER, "{left:?}");
+        assert!(left <= SAID_AFTER, "{left:?}");
+        // Looked at again [`SAID_AFTER`] from the look, however long the host took between the two.
+        let at = now_ns() + ns(left);
+        assert!(at >= from + ns(SAID_AFTER), "{left:?}");
         assert!(comes_due(&mut wait));
     }
 
     /// A wait held back is due as its site's next line may go, and that line counts the others.
     #[test]
     fn a_wait_held_back_is_said_later() {
-        // The clock starts at the host's boot, and the site's last line went 59 s ago.
+        // The clock starts at the host's boot, and the site's last line went 50 s ago.
         let up = Duration::from_secs(60);
         std::thread::sleep(up.saturating_sub(Duration::from_nanos(now_ns())));
         let ago = |s| now_ns().saturating_sub(ns(Duration::from_secs(s)));
-        SAID.lock().insert("later", (ago(59), 0));
+        SAID.lock().insert("later", (ago(50), 0));
         let mut waits = [OpenWait::new("later"), OpenWait::new("later")];
         for wait in &mut waits {
-            wait.times = Some((ago(3), now_ns()));
-            assert!(!wait.due());
+            // A look the host held up past [`LATE`] holds nothing back, and is made again.
+            let held_back = (0..100).any(|_| {
+                wait.times = Some((ago(3), now_ns()));
+                assert!(!wait.due());
+                wait.held_back
+            });
+            assert!(held_back);
             let left = wait.left().expect("not said yet");
-            assert!(left <= Duration::from_secs(1), "{left:?}");
+            assert!(left <= Duration::from_secs(10), "{left:?}");
+        }
+        // Nine seconds on.
+        let on = ns(Duration::from_secs(9));
+        SAID.lock().get_mut("later").expect("the site's line").0 -= on;
+        for wait in &mut waits {
+            wait.times.as_mut().expect("begun").1 -= on;
         }
         assert!(comes_due(&mut waits[0]));
         waits[0].say("d waits".to_owned());

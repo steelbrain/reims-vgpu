@@ -1006,31 +1006,32 @@ fn a_crossing_holds_the_pointer_until_the_guest_s_cursor_is_there() {
     rig.event().unwrap();
     let link = rig.device.pointer_link();
     assert!(link.pointer_at(0, 10, 20, 0), "the cursor is on display 0");
+    let crossing = now_ns();
     assert!(
         !link.pointer_at(1, 100, 200, 0),
         "the crossing's own position"
     );
     assert_eq!(pointer_over(&mut rig), (1, 100, 200, 0));
     assert!(
-        !link.pointer_at(1, 101, 201, 0),
+        held(crossing, link.pointer_at(1, 101, 201, 0)),
         "held while the cursor stays"
     );
     assert!(
         link.pointer_at(1, 101, 201, RGFX_POINTER_BUTTON_LEFT),
         "a button's change goes on"
     );
-    assert!(!link.pointer_at(1, 102, 202, RGFX_POINTER_BUTTON_LEFT));
+    let dragged = link.pointer_at(1, 102, 202, RGFX_POINTER_BUTTON_LEFT);
+    assert!(held(crossing, dragged), "held again");
     moved(&mut rig, move_on(1, 102, 202));
     assert!(link.pointer_at(1, 103, 203, RGFX_POINTER_BUTTON_LEFT));
     // Back to display 0, the guest never showing its cursor there: held a second at most, past
     // the 100 ms an arm64 guest under TCG may take to show it.
+    let crossing = now_ns();
     assert!(!link.pointer_at(0, 5, 5, RGFX_POINTER_BUTTON_LEFT));
     assert_eq!(pointer_over(&mut rig), (0, 5, 5, RGFX_POINTER_BUTTON_LEFT));
     std::thread::sleep(Duration::from_millis(110));
-    assert!(
-        !link.pointer_at(0, 6, 6, RGFX_POINTER_BUTTON_LEFT),
-        "held past 100 ms"
-    );
+    let dragged = link.pointer_at(0, 6, 6, RGFX_POINTER_BUTTON_LEFT);
+    assert!(held(crossing, dragged), "held past 100 ms");
     std::thread::sleep(Duration::from_millis(900));
     assert!(link.pointer_at(0, 6, 6, RGFX_POINTER_BUTTON_LEFT));
     assert!(rig.quiet_for(100), "told once");

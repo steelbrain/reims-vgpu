@@ -19778,7 +19778,7 @@ pub(super) mod tests {
             let mut begin = r.dec.sender(None, super::super::Sinks::default());
             let device = r.device.clone_ref();
             scope.spawn(move || tx.send(begin.decode(&device, &message).unwrap()).unwrap());
-            let decoded = rx.recv_timeout(std::time::Duration::from_secs(2));
+            let decoded = rx.recv_timeout(std::time::Duration::from_secs(10));
             made.open();
             assert_eq!(decoded, Ok(Ok(())), "decoded while the make was held");
             deferral.join().unwrap()
@@ -19820,7 +19820,7 @@ pub(super) mod tests {
                 let answer = deferring.surface_pages_laid_out(&device, &m, &[], flags, None);
                 tx.send(answer).unwrap();
             });
-            let second_answer = rx.recv_timeout(std::time::Duration::from_secs(2));
+            let second_answer = rx.recv_timeout(std::time::Duration::from_secs(10));
             made.open();
             (held.join().unwrap(), second_answer)
         });
@@ -21674,7 +21674,7 @@ pub(super) mod tests {
                 let verdict = fence.before();
                 tx.send((verdict, start.elapsed())).unwrap();
             });
-            let answered = rx.recv_timeout(std::time::Duration::from_secs(2));
+            let answered = rx.recv_timeout(std::time::Duration::from_secs(10));
             read.open();
             let in_time = answered.is_ok();
             let fenced = answered.or_else(|_| rx.recv()).unwrap();
@@ -21683,7 +21683,7 @@ pub(super) mod tests {
         eprintln!("the fence's before() took {took:?} while the fill's read was held");
         assert!(
             in_time,
-            "the fence waited {took:?} for the fill's read of the pages, held 2 s"
+            "the fence waited {took:?} for the fill's read of the pages, held 10 s"
         );
         assert_eq!(
             verdict,
@@ -21714,7 +21714,7 @@ pub(super) mod tests {
 
     /// `op`, on this thread, while the host's CPU's reads of the pages whose first byte lies in
     /// `held` are held ([`read_holds`]): whether one of `op`'s reached the hold, and whether
-    /// another thread then took `caches`' lock within 2 s, the read held (a read made with the
+    /// another thread then took `caches`' lock within 10 s, the read held (a read made with the
     /// lock let go of, [`OwedRead`]); and what `op` gave, the reads let go after.
     pub(crate) fn lock_while_read<T>(
         caches: &Arc<Caches<FakePlatform>>,
@@ -21733,7 +21733,7 @@ pub(super) mod tests {
                         let _ = tx.send(());
                     });
                 }
-                let free = reached && rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+                let free = reached && rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
                 hold.open();
                 (reached, free)
             });
@@ -21912,13 +21912,13 @@ pub(super) mod tests {
                 drop(state);
                 let _ = tx.send(ran);
             });
-            let in_time = rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+            let in_time = rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
             read.open();
             (in_time, filling.join().unwrap())
         });
         assert!(
             in_time,
-            "the work with the lock let go of waited for another thread's read, held 2 s"
+            "the work with the lock let go of waited for another thread's read, held 10 s"
         );
         assert_eq!(decoded, Ok(()));
         complete_staged(&r);

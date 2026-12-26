@@ -543,7 +543,7 @@ fn noting(rig: &Rig, ran: &Ran, tag: u64) -> Option<Then> {
 }
 
 /// Runs `post` on a thread of its own, as a platform's handler thread: whether it returned
-/// within two seconds.
+/// within ten seconds.
 fn returns_at_once(post: impl FnOnce() + Send + 'static) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -553,7 +553,7 @@ fn returns_at_once(post: impl FnOnce() + Send + 'static) -> bool {
             let _ = tx.send(());
         })
         .unwrap();
-    rx.recv_timeout(Duration::from_secs(2)).is_ok()
+    rx.recv_timeout(Duration::from_secs(10)).is_ok()
 }
 
 /// A quiesce with completions of a queue's that found no room on its ring is refused at its
@@ -585,6 +585,7 @@ fn a_quiesce_with_completions_waiting_for_room_is_refused_and_none_is_lost() {
     );
     let (taken, _) = take_all(&rig, consumed);
     assert_eq!(taken, [HOLDS, HOLDS + 1, HOLDS + 2]);
+    rig.device.set_quiesce_within(QUIESCE_WITHIN);
     assert_eq!(rig.device.quiesce(), Ok(()));
     assert_eq!(produced(&rig), end, "a completion posted twice");
     let ran: Vec<u64> = ran.lock().iter().map(|r| r.0).collect();

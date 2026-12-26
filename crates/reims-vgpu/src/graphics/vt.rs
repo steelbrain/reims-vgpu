@@ -1011,7 +1011,7 @@ mod tests {
             answered_once_written(&*runtime, since, within, Ok(true)),
             Ok(true)
         );
-        assert!(runtime.elapsed_since(started) < Duration::from_secs(1));
+        assert!(runtime.elapsed_since(started) < within, "held for nothing");
         assert_eq!(counted(VT_DECODE_STALL_HELD), held);
         for done in [&before, &elsewhere] {
             done.store(true, Ordering::SeqCst);

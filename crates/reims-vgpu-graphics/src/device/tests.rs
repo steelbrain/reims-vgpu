@@ -39,6 +39,13 @@ pub(super) fn eventually(mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
+/// Whether a crossing's hold kept back a position that `went_on` or not, over a display told of
+/// after `before`: the hold is [`CROSSING_HOLD_NS`] from there, and where the host took that long
+/// over the check, either is right.
+fn held(before: u64, went_on: bool) -> bool {
+    !went_on || now_ns() - before >= CROSSING_HOLD_NS
+}
+
 /// A refresh rate at which the refresh thread never runs during a test: a period of 1000 s. The
 /// tests run each refresh themselves ([`Shared::refresh`]). A refresh thread reads its screen's
 /// mode for its next refresh's time and sleeps to it, so a rig hands its device over only once
@@ -5700,7 +5707,6 @@ fn a_route_that_lands_after_a_reset_loses_no_doorbell_of_the_ring_s_new_queue() 
 #[test]
 fn a_quiesce_while_a_queue_s_route_waits_for_the_host_s_lock_stops_the_device() {
     const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
-    const WITHIN: Duration = Duration::from_millis(200);
     let taking = Arc::new(Taking::default());
     taking.asks.store(true, Ordering::SeqCst);
     let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
@@ -5709,7 +5715,6 @@ fn a_quiesce_while_a_queue_s_route_waits_for_the_host_s_lock_stops_the_device() 
         (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
     );
     rig.start();
-    rig.device.set_quiesce_within(WITHIN);
     let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
 
@@ -5734,7 +5739,6 @@ fn a_quiesce_while_a_queue_s_route_waits_for_the_host_s_lock_stops_the_device() 
 #[test]
 fn a_quiesce_after_a_reset_while_a_queue_s_route_waits_stops_the_device() {
     const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
-    const WITHIN: Duration = Duration::from_millis(200);
     let taking = Arc::new(Taking::default());
     taking.asks.store(true, Ordering::SeqCst);
     let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
@@ -5743,7 +5747,6 @@ fn a_quiesce_after_a_reset_while_a_queue_s_route_waits_stops_the_device() {
         (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
     );
     rig.start();
-    rig.device.set_quiesce_within(WITHIN);
     let (held, _, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
     rig.device.reset();
 
@@ -5818,6 +5821,7 @@ fn a_quiesce_with_an_answer_waiting_for_room_is_refused_and_none_is_lost() {
         assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
     }
     assert!(rig.quiet_for(100), "an answer posted twice");
+    rig.device.set_quiesce_within(QUIESCE_WITHIN);
     assert_eq!(rig.device.quiesce(), Ok(()));
     let snap = rig.device.export_snapshot();
     assert_eq!(snap.control_completion_count, rig.consumed);
