@@ -293,7 +293,7 @@ does not hold the next run for long, a job ends at about three times the time it
 | macOS, cargo xtask check --tests | the check's tests |
 | macOS, make check-ctl | `make check-ctl`, with Homebrew's `mingw-w64` and the `qemu-img` of its `qemu` |
 | macOS, guest tests | `make -C guest test` on the `xcode-27` image, with its Xcode 27.2 and Metal compiler |
-| Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu`, `reims-vgpu-c`, `reims-vgpu-video` and `reims-vgpu-wireless` |
+| Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu`, `reims-vgpu-c`, `reims-vgpu-video` and `reims-vgpu-wireless`; then what a dist makes of the library's archive for QEMU's link, on the archive those tests were built with, and a link of the C harness with it |
 | Windows, make check-ctl | `make check-ctl` in CLANG64, with the `qemu-img` of a release of ours, kept in GitHub's cache |
 
 The tests run under nextest's `ci` profile (`.config/nextest.toml`), which the workflow selects with
