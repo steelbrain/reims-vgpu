@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
-landing would run are noted instead. What runs again after a rebase. Which fixes it refuses for want of a test.
-And a leg's script run here: its jobs where the landing is stopped, and a second call beside it. xtask's tests
-run it."""
+landing would run are noted instead. What runs again after a rebase, and where a job is sent. Which fixes it
+refuses for want of a test. And a leg's script run here: its jobs where the landing is stopped, and a second
+call beside it. xtask's tests run it."""
 
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -283,6 +284,41 @@ class ReachesCtl(Origin):
 
     def test_its_tests_run_again_where_reims_ctl_came_in(self):
         self.assertEqual(self.land_with({WINDOW: "// other\n", CTL: "// other\n"}).count("ctl-tests"), 2)
+
+
+class Place(Origin):
+    """The machine a job is sent to, of three that git's configuration names."""
+
+    def place(self, reserved, queued):
+        """Its name, and whether it has room, with RESERVED of each one's 100 GiB in use and QUEUED (its number,
+        GiB, priority, and whether it asks for the machine to itself)."""
+        for n in range(3):
+            self.git("config", "--add", "land.linux", f"node=n{n}")
+        status = {"nodes": [{"alive": True, "exclusive_job": None, "gpus_busy": [], "ram_capacity_mib": 102400,
+                             "ram_reserved_mib": ram * 1024, "facts": {"node": f"n{n}", "gpus": []}}
+                            for n, ram in enumerate(reserved)],
+                  "queued": [{"spec": {"on": {"node": f"n{n}"} if n < 2 else {}, "workspace": f"n{n}-w7" if n == 2 else None,
+                                       "priority": priority, "request": {"ram_mib": ram * 1024, "exclusive": alone}}}
+                             for n, ram, priority, alone in queued]}
+        said = types.SimpleNamespace(stdout=json.dumps(status))
+        run = subprocess.run
+        with mock.patch.object(subprocess, "run", lambda c, **k: said if c[0] == "potluck" else run(c, **k)):
+            words, room = land.place("linux", 8, self.main)
+        return words[0].removeprefix("node="), room
+
+    def test_the_first_with_room_takes_it(self):
+        self.assertEqual(self.place([99, 90, 0], [(1, 50, 5, False)]), ("n1", True))
+
+    def test_where_all_are_full_the_shortest_queue_takes_it(self):
+        # A lane's jobs, of a lower priority, start behind the landing's.
+        queued = [(n, ram, priority, False) for n, ram, priority in ((0, 18, 5), (1, 13, 5), (2, 6, 5), (2, 6, 5), (2, 90, 3))]
+        self.assertEqual(self.place([99, 99, 99], queued), ("n2", False))
+        self.assertEqual(self.place([99, 99, 99], []), ("n0", False))
+
+    def test_one_that_a_job_waits_to_have_alone_is_left_to_it(self):
+        self.assertEqual(self.place([99, 99, 0], [(0, 60, 5, False), (1, 70, 5, False), (2, 1, 5, True)]), ("n0", False))
+        # But not to a lane's.
+        self.assertEqual(self.place([99, 99, 0], [(0, 60, 5, False), (2, 1, 4, True)]), ("n2", True))
 
 
 class Here(unittest.TestCase):

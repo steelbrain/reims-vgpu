@@ -454,27 +454,37 @@ def free(words, ram, nodes):
 
 def place(kind, ram, repo, workspace=None):
     """(the words of a machine of KIND, whether it has RAM GiB and its GPU free now): the one WORKSPACE is
-    on, where a step before made one; else of those git's configuration names the first with room, else the
-    first that no job has to itself or waits for so; else any."""
+    on, where a step before made one; else of those git's configuration names the first with room, else, of
+    those that no job has to itself or waits for so, the one whose queue asks for the least; else any."""
     choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
     if workspace:  # NODE-wNUMBER
         choices = [c for c in choices if f"node={workspace.rpartition('-w')[0]}" in c]
     if len(choices) < 2:
         return (choices[0] if choices else KINDS.get(kind, "").split()), False
     status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True).stdout
+
+    def of(job):  # the machine it is for, by its name or its workspace's
+        return job["spec"]["on"].get("node") or (job["spec"].get("workspace") or "").rpartition("-w")[0]
+
     try:
         status = json.loads(status)
-        # A machine is left to a job that waits to have it alone: each job that starts there meanwhile
-        # keeps it waiting, and behind one that holds the line none starts.
-        held = {j["spec"]["on"].get("node") for j in status["queued"]
-                if j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line")}
+        # A machine is left to a job that waits to have it alone, if it is as urgent as a landing's: each
+        # job that starts there meanwhile keeps it waiting, and behind one that holds the line none starts.
+        held = {of(j) for j in status["queued"] if j["spec"]["priority"] >= 5
+                and (j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line"))}
         nodes = {n["facts"]["node"]: {**n, "exclusive_job": n["exclusive_job"] or n["facts"]["node"] in held}
                  for n in status["nodes"] if n["alive"]}
+        # What the jobs ahead of a landing's ask for, in the RAM of their machine.
+        asked = dict.fromkeys(nodes, 0)
+        for j in status["queued"]:
+            if of(j) in asked and j["spec"]["priority"] >= 5:
+                asked[of(j)] += j["spec"]["request"]["ram_mib"] / nodes[of(j)]["ram_capacity_mib"]
     except (ValueError, KeyError):
         return choices[0], False
     for words in choices:
         if free(words, ram, nodes):
             return words, True
+    choices.sort(key=lambda c: min([asked[n] for n in asked if f"node={n}" in c], default=0))
     shared = [c for c in choices if any(f"node={n}" in c and not at["exclusive_job"] for n, at in nodes.items())]
     return (shared or choices)[0], False
 
