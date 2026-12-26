@@ -268,7 +268,8 @@
 //!   reserves those of its fill of the buffer too. The copy takes them first; what it leaves is
 //!   the next copy's of the block under the same hold of the lock ([`SurfaceCaches::left_over`]),
 //!   and what is left is given back as the lock is let go of, the scratch pieces let go of with
-//!   no lock held. A copy
+//!   no lock held. So is a reserve no copy took, as its copy found nothing to copy once it was
+//!   its turn ([`SurfaceCaches::give_back_reserved`]). A copy
 //!   that still finds no piece (one with no reservation, or one that moves more bytes than its
 //!   reservation saw) makes its piece on its own thread, under the caches' lock, counted
 //!   (`rt-staging-piece-makes-locked`). Each piece taken is counted (`rt-staging-pieces`, and
@@ -7121,7 +7122,8 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Makes the copies of the block at `block`'s cache whose command buffers have all finished,
-    /// in the order they were asked ([`Self::carry_out`]).
+    /// in the order they were asked ([`Self::carry_out`]). The pieces reserved for them that none
+    /// took go back with the last ([`Self::give_back_reserved`]).
     fn run_deferred(&mut self, block: u64) {
         loop {
             let Some(front) = self.deferred.get(&block).and_then(VecDeque::front) else {
@@ -7139,6 +7141,7 @@ impl<P: Platform> SurfaceCaches<P> {
             }
             if let Some(deferred) = deferred {
                 self.carry_out(block, deferred);
+                self.give_back_reserved(block);
             }
         }
     }
@@ -8128,6 +8131,19 @@ impl<P: Platform> SurfaceCaches<P> {
     fn give_back(&mut self, pieces: Vec<Piece<P>>) {
         for piece in pieces {
             self.let_go.extend(piece.give_back());
+        }
+    }
+
+    /// Gives back the pieces reserved for the block at `block` ([`Self::reserved`]) that no copy of
+    /// it waits for: its copies are made, or were found to have nothing to copy, and only a copy
+    /// deferred still takes them. The pieces another thread reserved for the same block meanwhile,
+    /// a release's ([`Reserve::make`]) among them, go back with these: a cost of time alone, as the
+    /// copy they were made for takes the idle kept pieces and makes what it still lacks.
+    fn give_back_reserved(&mut self, block: u64) {
+        if !self.deferring(block)
+            && let Some(pieces) = self.reserved.remove(&block)
+        {
+            self.give_back(pieces);
         }
     }
 
@@ -11916,19 +11932,9 @@ impl<P: Platform> Caches<P> {
             }
         }
         // A fill may have gone while the lock was let go of, or been refused before it
-        // took its pieces. Only a deferred copy keeps them past this begin. The pieces another
-        // thread reserved for the same block meanwhile, a release's ([`Reserve::make`]) among
-        // them, go back with these: a cost of time alone, as the copy they were made for takes
-        // the idle kept pieces and makes what it still lacks.
+        // took its pieces. Only a deferred copy keeps them past this begin.
         for (block, _) in fills {
-            if state.reserved.is_empty() {
-                break;
-            }
-            if !state.deferring(block)
-                && let Some(pieces) = state.reserved.remove(&block)
-            {
-                state.give_back(pieces);
-            }
+            state.give_back_reserved(block);
         }
         failure = failure.max(std::mem::take(&mut state.failed));
         let counted = state.next_user;
@@ -12460,6 +12466,7 @@ impl<P: Platform> Caches<P> {
         reserve_ahead(&mut state, device, &wants);
         let op = download_op(device, block, region, ran, trace, done, failed);
         state.after_writers(device, block, op);
+        state.give_back_reserved(block);
         drop(state);
         self.moved.notify_all();
     }
@@ -22696,6 +22703,48 @@ pub(super) mod tests {
         assert_eq!(found.unwrap().unwrap().1.id(), first.id());
         assert!(scratch_made(&r.p.call_log().since(mark)).is_empty());
         shape_spares_back(&r);
+    }
+
+    /// The kept pieces reserved for a download that then copies nothing, as the CPU's generation of
+    /// the surface moved past the cache's, go back to the idle ones: of one asked at once, and of
+    /// one deferred behind a writer. They stayed the block's until its next staged copy, which may
+    /// never come, and other caches' copies made pieces of their own meanwhile.
+    #[test]
+    fn a_download_that_copies_nothing_gives_its_pieces_back() {
+        for deferred in [false, true] {
+            let mut r = staged_for_shape(false);
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, true)]);
+            complete_staged(&r);
+            let queue = r.device.new_command_queue().unwrap();
+            let cb = queue.command_buffer().unwrap();
+            let writing = [RgfxOpSurfaceUse {
+                flags: RGFX_SURFACE_USE_WRITES,
+                ..reading(BLOCK, 2)[0]
+            }];
+            let writer = deferred.then(|| {
+                (r.dec.surface_caches)
+                    .before(&r.device, &cb, &writing, &NO_REACH)
+                    .unwrap()
+                    .1
+            });
+            let mark = r.p.call_log().mark();
+            let move_cpu = || {
+                let at = BLOCK + CPU_GEN_OFFSET;
+                assert!(r.dec.region.write(at, &3u64.to_le_bytes()));
+            };
+            if !deferred {
+                move_cpu();
+            }
+            let done = download(&r, BLOCK);
+            assert_eq!(done.load(Ordering::SeqCst), !deferred);
+            move_cpu();
+            drop(writer);
+            complete_staged(&r);
+            assert!(done.load(Ordering::SeqCst), "answered");
+            assert_eq!(copies(&r.p.call_log().since(mark)), []);
+            assert_eq!(r.dec.caches().counts().behind, 1);
+            shape_spares_back(&r);
+        }
     }
 
     /// A block named again over other pages while a present's shape fill or a placed
