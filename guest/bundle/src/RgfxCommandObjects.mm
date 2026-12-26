@@ -2415,6 +2415,9 @@ enum RgfxStage : unsigned {
 	// The copies of app memory (no-copy buffers') this buffer may write, written back to the
 	// memory when it completes (RgfxMemoryShadow.hpp).
 	std::vector<std::shared_ptr<RgfxMemoryShadow>> _shadowWrites;
+	// It waited for an event and completed: its write-back takes the copies the buffers in flight
+	// wrote too, the one it waited for among them, whose completion may be taken after its own.
+	bool _writesBackInFlight;
 	// Whether its records run where they are seen (rgfxDeliver:here:), fixed at its commit: it
 	// has no scheduled or completed handler, and nothing to write back at its completion (every
 	// surface it writes is in place, and it writes no copy of app memory).
@@ -2529,6 +2532,7 @@ enum RgfxStage : unsigned {
 		dispatch_group_leave(_scheduled);
 	// A buffer never committed, or whose completion never came, gives its slot back, and lets
 	// what it kept go with it, out of flight.
+	rgfxShadowsLetGo(_shadowWrites);
 	_kept.land();
 	[self rgfxGiveSlotBack];
 	[self rgfxLeaveFlight];
@@ -3442,7 +3446,7 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	}
 	_surfaceWrites.clear();
 	_surfaceReads.clear();
-	_shadowWrites.clear();
+	rgfxShadowsLetGo(_shadowWrites);
 	_surfaceWritesRegion = nullptr;
 }
 
@@ -3676,6 +3680,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 				[(RgfxEvent *)wait.first rgfxNoteSignalled:wait.second];
 		}
 	}
+	_writesBackInFlight = msg->status == RGFX_CB_OK && !_eventWaits.empty() &&
+	                      RgfxShadowsInFlight::all().any.load(std::memory_order_acquire);
 	_uploadsFailed = _uploads != nullptr && _uploads->failed();
 	// A part's are its whole's too.
 	if (_whole != nil)
@@ -3717,7 +3723,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	// the GPU's writes as the buffer is done, as on Metal's shared memory. Its delivery waits for
 	// them.
 	if (_writtenBack == nil &&
-	    (!_shadowWrites.empty() ||
+	    (!_shadowWrites.empty() || _writesBackInFlight ||
 	     (!_surfaceWrites.empty() && !rgfxIOSurfaceWritesInPlace(_surfaceWrites)))) {
 		dispatch_semaphore_t writtenBack = dispatch_semaphore_create(0);
 		_writtenBack = writtenBack;
@@ -3777,12 +3783,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 }
 
 // Writes back what this buffer wrote of its copies, on its queue's write-back queue: its
-// surfaces' copies, then the app memory under its no-copy buffers; the resources it kept are
-// then out of flight.
+// surfaces' copies, then the app memory under its no-copy buffers, and under those of the buffers
+// in flight where it waited for an event; the resources it kept are then out of flight.
 - (void)rgfxWriteBackCopies
 {
 	rgfxIOSurfaceWriteBack(_surfaceWrites);
 	_surfaceWrites.clear();
+	if (_writesBackInFlight)
+		rgfxShadowsWriteBackInFlight();
 	rgfxShadowsWriteBack(_shadowWrites);
 	_kept.land();
 }

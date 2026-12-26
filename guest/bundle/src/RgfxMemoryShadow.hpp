@@ -20,6 +20,11 @@
  * the bytes both agreed on last are kept (`m_agreed`). Where both moved the same byte, the
  * side that syncs last wins, as a data race on Metal's shared memory has no answer either.
  *
+ * The buffers of a queue complete in its order, but a buffer of one queue that waited by an event
+ * for another's may be taken first, and the app then reads what the other wrote: so its completion
+ * writes back the shadows of every buffer in flight (rgfxShadowsWriteBackInFlight). A write-back
+ * twice, or of a block the GPU still writes, does no harm: each moves what changed since the last.
+ *
  * Memory the process maps read-only is never written back, and keeps no agreed copy: each
  * commit that uses its block writes the whole of the memory into it, with no compare, so the
  * GPU's writes to the block are dropped at the next such commit, as Metal's GPU drops writes to
@@ -51,6 +56,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -224,8 +230,66 @@ struct RgfxShadowUse {
 	bool writes;
 };
 
+/// The writable shadows the process's command buffers in flight may write, each with how many of
+/// them: from the commit of each until it has written them back or let go of them, so the block
+/// and the app's memory of each live while `lock` is held.
+struct RgfxShadowsInFlight {
+	std::mutex lock;
+	std::map<RgfxMemoryShadow *, size_t> writes;
+	std::atomic<bool> any{false}; // `writes` holds some; read without the lock
+	static RgfxShadowsInFlight &all()
+	{
+		static RgfxShadowsInFlight *a = new RgfxShadowsInFlight;
+		return *a;
+	}
+};
+
+/// Lets go of `writes`, those rgfxShadowsSyncIn answered, written back or not.
+inline void rgfxShadowsLetGo(std::vector<std::shared_ptr<RgfxMemoryShadow>> &writes)
+{
+	if (writes.empty())
+		return;
+	RgfxShadowsInFlight &inFlight = RgfxShadowsInFlight::all();
+	{
+		std::lock_guard<std::mutex> g(inFlight.lock);
+		for (const std::shared_ptr<RgfxMemoryShadow> &shadow : writes) {
+			const auto it = inFlight.writes.find(shadow.get());
+			if (it != inFlight.writes.end() && --it->second == 0)
+				inFlight.writes.erase(it);
+		}
+		inFlight.any.store(!inFlight.writes.empty(), std::memory_order_release);
+	}
+	writes.clear();
+}
+
+/// Writes `shadow` back, a completion's, counted in `delta`.
+inline void rgfxShadowWriteBack(RgfxMemoryShadow &shadow, RgfxShadowCounts &delta)
+{
+	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	shadow.writeBack();
+	delta.writeBacks = 1;
+	delta.bytes[RgfxShadowCounts::kWritable] += shadow.length();
+	delta.ns[RgfxShadowCounts::kWritable] += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+}
+
+/// At the completion of a command buffer that waited for an event: writes back what the GPU wrote
+/// so far of the shadows of every command buffer in flight; counted.
+inline void rgfxShadowsWriteBackInFlight()
+{
+	RgfxShadowsInFlight &inFlight = RgfxShadowsInFlight::all();
+	RgfxShadowCounts delta = {};
+	{
+		std::lock_guard<std::mutex> g(inFlight.lock);
+		for (const auto &write : inFlight.writes)
+			rgfxShadowWriteBack(*write.first, delta);
+	}
+	if (delta.writeBacks != 0)
+		rgfxShadowsNote(delta);
+}
+
 /// At a commit: syncs in each shadow `uses` names, once each, and answers those the command
-/// buffer may write, which its completion writes back (rgfxShadowsWriteBack); counted.
+/// buffer may write, which its completion writes back (rgfxShadowsWriteBack); counted. They are
+/// among those in flight from here.
 inline std::vector<std::shared_ptr<RgfxMemoryShadow>> rgfxShadowsSyncIn(
     std::vector<RgfxShadowUse> uses)
 {
@@ -253,6 +317,15 @@ inline std::vector<std::shared_ptr<RgfxMemoryShadow>> rgfxShadowsSyncIn(
 		i = j;
 	}
 	rgfxShadowsNote(delta);
+	if (!writes.empty()) {
+		RgfxShadowsInFlight &inFlight = RgfxShadowsInFlight::all();
+		std::lock_guard<std::mutex> g(inFlight.lock);
+		for (const std::shared_ptr<RgfxMemoryShadow> &shadow : writes) {
+			if (shadow->writable())
+				inFlight.writes[shadow.get()]++;
+		}
+		inFlight.any.store(!inFlight.writes.empty(), std::memory_order_release);
+	}
 	return writes;
 }
 
@@ -264,15 +337,10 @@ inline void rgfxShadowsWriteBack(std::vector<std::shared_ptr<RgfxMemoryShadow>> 
 		return;
 	RgfxShadowCounts delta = {};
 	for (const std::shared_ptr<RgfxMemoryShadow> &shadow : writes) {
-		if (!shadow->writable())
-			continue;
-		const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-		shadow->writeBack();
-		delta.writeBacks = 1;
-		delta.bytes[RgfxShadowCounts::kWritable] += shadow->length();
-		delta.ns[RgfxShadowCounts::kWritable] += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+		if (shadow->writable())
+			rgfxShadowWriteBack(*shadow, delta);
 	}
-	writes.clear();
+	rgfxShadowsLetGo(writes);
 	if (delta.writeBacks != 0)
 		rgfxShadowsNote(delta);
 }

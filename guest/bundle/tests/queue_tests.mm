@@ -2069,15 +2069,15 @@ void test_in_place_writes_retire_at_the_take()
 	}
 }
 
-// A buffer that writes app memory under a no-copy buffer (its GPU copy a block of the region)
-// writes the copy back into the memory as its completion is taken, on its queue's write-back
-// queue, while a handler before it on the queue still holds its delivery: the CPU sees the GPU's
-// write as the buffer is done, as on Metal's shared memory, not once the handlers before it have
-// run. Its delivery, its status and its waiters come after the write-back.
-void test_no_copy_write_backs_land_at_the_take()
-{
-	@autoreleasepool {
-		Queue q(true, 3);
+// App memory of 0x4000 bytes at 0x11 under a no-copy buffer of `q`'s that the host does not use in
+// place, and its GPU copy, a block of the region.
+struct NoCopyBuffer {
+	uint8_t *p = nullptr;
+	RgfxBuffer *b = nil;
+	uint8_t *block = nullptr;
+
+	explicit NoCopyBuffer(Queue &q)
+	{
 		int &calls = *new int(0);
 		q.ids.setResourceIdSource(&fourIdChunks, &calls);
 		std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0);
@@ -2086,17 +2086,17 @@ void test_no_copy_write_backs_land_at_the_take()
 		RgfxSlabs &slabs = *new RgfxSlabs(slabSource);
 		vm_address_t app = 0;
 		CHECK(vm_allocate(mach_task_self(), &app, 0x4000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
-		uint8_t *p = reinterpret_cast<uint8_t *>(app);
+		p = reinterpret_cast<uint8_t *>(app);
 		std::memset(p, 0x11, 0x4000);
-		RgfxBuffer *b = [RgfxBuffer bufferWithBytesNoCopy:p
-		                                           length:0x4000
-		                                          options:MTLResourceStorageModeShared
-		                                      deallocator:nil
-		                                        maxLength:0
-		                                           region:&region
-		                                            slabs:&slabs
-		                                           device:nil
-		                                       serializer:&q.ser];
+		b = [RgfxBuffer bufferWithBytesNoCopy:p
+		                               length:0x4000
+		                              options:MTLResourceStorageModeShared
+		                          deallocator:nil
+		                            maxLength:0
+		                               region:&region
+		                                slabs:&slabs
+		                               device:nil
+		                           serializer:&q.ser];
 		CHECK(b != nil && [b rgfxShadow] != nullptr);
 		// Its GPU copy: a range of a slab, a heap over a block of the region.
 		RgfxHeapOverHostMemory heap = {};
@@ -2116,8 +2116,23 @@ void test_no_copy_write_backs_land_at_the_take()
 			}
 			CHECK(sawHeap && sawBuffer && create.obj_id == b.rgfxObjId);
 		}
-		uint8_t *block = mem.data() + heap.region_offset + create.offset;
+		block = mem.data() + heap.region_offset + create.offset;
 		CHECK(std::memcmp(block, p, 0x4000) == 0);
+	}
+};
+
+// A buffer that writes app memory under a no-copy buffer (its GPU copy a block of the region)
+// writes the copy back into the memory as its completion is taken, on its queue's write-back
+// queue, while a handler before it on the queue still holds its delivery: the CPU sees the GPU's
+// write as the buffer is done, as on Metal's shared memory, not once the handlers before it have
+// run. Its delivery, its status and its waiters come after the write-back.
+void test_no_copy_write_backs_land_at_the_take()
+{
+	@autoreleasepool {
+		Queue q(true, 3);
+		NoCopyBuffer app(q);
+		RgfxBuffer *b = app.b;
+		uint8_t *p = app.p, *block = app.block;
 		dispatch_semaphore_t held = dispatch_semaphore_create(0);
 		dispatch_semaphore_t letGo = dispatch_semaphore_create(0);
 		Driven driven({&q});
@@ -2152,6 +2167,54 @@ void test_no_copy_write_backs_land_at_the_take()
 		dispatch_semaphore_signal(letGo);
 		[fill waitUntilCompleted];
 		CHECK(fill.status == MTLCommandBufferStatusCompleted);
+	}
+}
+
+// A command buffer that waited by an event for one of another queue may have its completion taken
+// first. What the other wrote in app memory under a no-copy buffer is in the memory all the same
+// once the waiter is seen complete, as on Metal, where the memory is the buffer: the waiter's
+// completion writes back the copies of the buffers in flight. The other's own completion, taken
+// later, leaves what the CPU wrote since.
+void test_a_waiter_s_end_writes_back_what_the_buffer_it_waited_for_wrote()
+{
+	@autoreleasepool {
+		Queue a(true), b(true);
+		NoCopyBuffer app(a);
+		Driven driven({&a, &b});
+		for (bool handler : {false, true}) {
+			RgfxEvent *ev = [RgfxEvent eventWithDevice:nil serializer:&a.ser];
+			const uint8_t value = handler ? 0x78 : 0x77;
+			id<MTLCommandBuffer> writer = [a.queue commandBuffer];
+			id<MTLBlitCommandEncoder> blit = [writer blitCommandEncoder];
+			[blit fillBuffer:app.b range:NSMakeRange(0x100, 0x10) value:value];
+			[blit endEncoding];
+			[writer encodeSignalEvent:ev value:1];
+			[writer commit];
+			const uint64_t sw = nextSeqno(a);
+			id<MTLCommandBuffer> waiter = [b.queue commandBuffer];
+			[waiter encodeWaitForEvent:ev value:1];
+			std::atomic<int> &seen = *new std::atomic<int>(-1);
+			const uint8_t *p = app.p;
+			if (handler) {
+				[waiter addCompletedHandler:^(id<MTLCommandBuffer> c) {
+					(void)c;
+					seen = p[0x10f];
+				}];
+			}
+			[waiter commit];
+			const uint64_t sb = nextSeqno(b);
+			// What the host's fill wrote into the GPU's copy.
+			std::memset(app.block + 0x100, value, 0x10);
+			hostComplete(b, *driven.kext, sb, waiter);
+			[waiter waitUntilCompleted];
+			CHECK(app.p[0x100] == value && app.p[0x10f] == value && app.p[0x110] == 0x11);
+			CHECK(seen == (handler ? value : -1));
+			CHECK(writer.status != MTLCommandBufferStatusCompleted);
+			app.p[0x101] = 0x55; // the app's, between the two
+			hostComplete(a, *driven.kext, sw, writer);
+			[writer waitUntilCompleted];
+			CHECK(app.p[0x100] == value && app.p[0x101] == 0x55);
+		}
 	}
 }
 
@@ -4257,6 +4320,7 @@ void rgfxQueueTests(const char *self)
 	test_buffers_let_go_give_their_blocks_back();
 	test_in_place_writes_retire_at_the_take();
 	test_no_copy_write_backs_land_at_the_take();
+	test_a_waiter_s_end_writes_back_what_the_buffer_it_waited_for_wrote();
 	test_a_mid_buffer_signal_wakes_a_cpu_wait_before_the_buffer_ends();
 	test_a_waiter_s_end_raises_the_events_it_waited_for();
 	test_async_waits_run_after_their_handlers();
