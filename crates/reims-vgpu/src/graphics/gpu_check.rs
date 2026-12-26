@@ -77,7 +77,12 @@ enum NoWords {
     NotRun(String),
     /// The work started and failed, where it must not: the GPU's or its decoder's error.
     Failed(String),
-    /// What was read is wrong, in the words of the library's own check that read it.
+    /// What was read is wrong, in the words of the library's own check that read it: NVIDIA's
+    /// landing, which a Mac has not ([`video`]).
+    #[cfg_attr(
+        not(any(target_os = "linux", windows)),
+        allow(dead_code, reason = "only NVIDIA's landing answers so")
+    )]
     Wrong(String),
 }
 
