@@ -115,6 +115,11 @@ impl Pace {
         self.held.remove(at).map(|(frame, _)| (frame, true))
     }
 
+    /// Those that wait, by the guest's numbers, as none of them goes any more.
+    pub fn all(&mut self) -> Vec<u64> {
+        self.held.drain(..).map(|(frame, _)| frame.number).collect()
+    }
+
     /// How long until the next one's turn, in microseconds.
     pub fn wait(
         &self,
@@ -224,6 +229,8 @@ mod tests {
         assert_eq!(pace.given(frame(99, 0x08), true, UNKNOWN, 0), Turn::Never);
         let (first, goes) = pace.next(|_| true, |_| UNKNOWN, LATE).unwrap();
         assert_eq!((first.number, goes), (0, false));
+        assert!(pace.all().into_iter().eq(1..MOST as u64));
+        assert_eq!(pace.wait(|_| true, |_| UNKNOWN, 0), None);
     }
 
     /// Those are sent at 6 Mbit/s, for the slowest near.

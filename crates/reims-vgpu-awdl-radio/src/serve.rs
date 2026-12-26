@@ -494,13 +494,24 @@ impl Left {
     }
 }
 
+/// What a guest that waits for the radio asked for.
+#[derive(Clone, Debug)]
+struct Waits {
+    since: u64,
+    address: Address,
+    channels: Channels,
+    /// Where its link was, for one that had it until the host began to join a network. It is told that
+    /// its radio is on no slot meanwhile, and nothing of the join.
+    before: Option<Follow>,
+}
+
 struct Guest {
     stream: UnixStream,
     inbox: Inbox,
     unread: Vec<u8>,
     has_radio: bool,
     /// Since when it waits for the radio while the host joins a network, and what it asked for.
-    waits: Option<(u64, Address, Channels)>,
+    waits: Option<Waits>,
     /// Since when it waits to be told whether the card can, None where it doesn't.
     asks: Option<u64>,
     gone: bool,
@@ -854,8 +865,13 @@ impl Service {
                 return;
             }
             Order::Join(address, channels) => {
-                let now = self.now();
-                match self.join(n, address, channels, now) {
+                let waits = Waits {
+                    since: self.now(),
+                    address,
+                    channels,
+                    before: None,
+                };
+                match self.join(n, waits) {
                     Some(report) => report,
                     None => return,
                 }
@@ -878,6 +894,10 @@ impl Service {
             }
             Order::Plans(channels) => {
                 let has_radio = self.guests.get(n).is_some_and(|g| g.has_radio);
+                let waits = self.guests.get_mut(n).and_then(|g| g.waits.as_mut());
+                if let Some(before) = waits.and_then(|w| w.before.as_mut()) {
+                    before.plans(Sequence::over(channels));
+                }
                 if let Some(used) = self.radio.as_mut().filter(|_| has_radio) {
                     used.follow.plans(Sequence::over(channels));
                     used.takes_the_plan();
@@ -1241,10 +1261,10 @@ impl Service {
     fn join_the_waiting(&mut self) {
         for n in 0..self.guests.len() {
             let waits = self.guests.get_mut(n).and_then(|g| g.waits.take());
-            let Some((since, address, channels)) = waits else {
+            let Some(waits) = waits else {
                 continue;
             };
-            if let Some(report) = self.join(n, address, channels, since)
+            if let Some(report) = self.join(n, waits)
                 && let Some(guest) = self.guests.get_mut(n)
             {
                 guest.write(&report.bytes());
@@ -1379,15 +1399,32 @@ impl Service {
     }
 
     /// Gives the guest numbered `n` the radio, where there is one and no other guest has it. None where
-    /// it is kept waiting, since `since`, as the host joins a network.
-    fn join(
-        &mut self,
-        n: usize,
-        address: Address,
-        channels: Channels,
-        since: u64,
-    ) -> Option<Report> {
-        if self.radio.is_some() || self.work.is_some() {
+    /// it is kept waiting, as the host joins a network. One that had it before is let go of where it
+    /// gets none.
+    fn join(&mut self, n: usize, waits: Waits) -> Option<Report> {
+        let had = waits.before.is_some();
+        let report = self.make(n, waits)?;
+        Some(match report {
+            report if !had => report,
+            Report::Joined(served) => Report::Moved(served),
+            _ => {
+                if let Some(guest) = self.guests.get_mut(n) {
+                    guest.gone = true;
+                }
+                Report::Busy
+            }
+        })
+    }
+
+    /// Makes the radio for the guest numbered `n`, or says why it has none ([`Service::join`]).
+    fn make(&mut self, n: usize, waits: Waits) -> Option<Report> {
+        let Waits {
+            address, channels, ..
+        } = waits;
+        // One that is off the card for a join has it back before another gets it.
+        let mut others_wait = (self.guests.iter().zip(0..)).filter(|(_, of)| *of != n);
+        let another = |g: &Guest| (g.waits.as_ref()).is_some_and(|w| w.before.is_some());
+        if self.radio.is_some() || self.work.is_some() || others_wait.any(|(g, _)| another(g)) {
             return Some(Report::Busy);
         }
         let around = Wifi::new().and_then(|mut wifi| {
@@ -1428,9 +1465,12 @@ impl Service {
             });
             let mut radio = self.made(radio, seat.as_ref(), &dumps)?;
             radio.look_around(&there);
-            let mut follow = Follow::new(channel);
+            let mut follow = match &waits.before {
+                Some(before) => before.back(channel),
+                None => Follow::new(channel),
+            };
             follow.own(its);
-            let used = InUse {
+            let mut used = InUse {
                 radio,
                 card,
                 seat,
@@ -1454,6 +1494,7 @@ impl Service {
                 transfers: Transfers::default(),
                 presence: Came::default(),
             };
+            used.takes_the_plan_beside(&there);
             Ok((used, channel, wide))
         });
         match made {
@@ -1474,9 +1515,9 @@ impl Service {
                     slots: Slots::ALL,
                 }))
             }
-            Err(Why::Joins) if self.now().saturating_sub(since) < WAITS => {
+            Err(Why::Joins) if self.now().saturating_sub(waits.since) < WAITS => {
                 if let Some(guest) = self.guests.get_mut(n) {
-                    guest.waits = Some((since, address, channels));
+                    guest.waits = Some(waits);
                 }
                 None
             }
@@ -2124,9 +2165,43 @@ impl Service {
     }
 
     /// Gives the card back for as long as the host joins a network, whatever its driver: where that
-    /// was not shown to keep both, the link stays off for the connection too.
+    /// was not shown to keep both, the link stays off for the connection too. Where it was, on some band
+    /// at least, the guest keeps its link: its radio is on no slot until the join is over, and then
+    /// back. macOS asks for a link that ended again only after some ten seconds, and a computer that
+    /// goes from one access point to another would end each transfer.
     fn leave_for_a_join(&mut self) {
-        self.let_go("the host joins a network, or is about to");
+        let why = "the host joins a network, or is about to";
+        let since = self.now();
+        let Some(used) = &mut self.radio else { return };
+        let shown = |seat: &Seat| !shown::bands(&seat.driver).is_empty();
+        if used.lost || !used.channels.moves() || !used.seat.as_ref().is_some_and(shown) {
+            self.let_go(why);
+            return;
+        }
+        let waits = Waits {
+            since,
+            address: used.radio.address,
+            channels: used.channels,
+            before: Some(used.follow.clone()),
+        };
+        let nowhere = Report::Moved(Served {
+            channel: used.follow.channel(),
+            slots: Slots::default(),
+        });
+        let flights = used.radio.flights.all().into_iter();
+        let mut lost: Vec<u64> = flights.filter_map(|f| f.number).collect();
+        lost.extend(used.radio.pace.all());
+        self.give_back(why);
+        if let Some(guest) = self.guests.iter_mut().find(|g| g.has_radio) {
+            guest.has_radio = false;
+            guest.waits = Some(waits);
+            // First, so that it sends none of the others again.
+            guest.write(&nowhere.bytes());
+            for number in lost {
+                let heard = false;
+                guest.write(&Report::Sent { number, heard }.bytes());
+            }
+        }
     }
 
     /// Has the radio find out who is around, now and then.
@@ -2223,6 +2298,7 @@ mod tests {
     use std::os::unix::net::UnixDatagram;
 
     use reims_vgpu_awdl::frame::{begin_body, write_action};
+    use reims_vgpu_awdl::sequence::SLOTS;
 
     use super::*;
     use crate::attributes::Attributes;
@@ -2647,6 +2723,85 @@ mod tests {
                 assert!(service.radio.is_none(), "{n}");
                 assert_eq!(is_due(&service), lost, "the {n}th, {lost}");
             }
+        }
+    }
+
+    /// The driver, whether the guest's end takes a move, and whether the host lost its connection by
+    /// nobody's choice.
+    #[test]
+    fn a_guest_keeps_its_link_through_a_join_where_the_card_can_keep_both() {
+        for (driver, moves, lost, keeps) in [
+            ("mac80211_hwsim", true, false, true),
+            ("mac80211_hwsim", false, false, false),
+            ("mac80211_hwsim", true, true, false),
+            ("ath11k_pci", true, false, false),
+        ] {
+            let what = format!("{driver}, {moves}, {lost}");
+            let (mut service, mut ends, _kernel) = beside_a_good_card();
+            told(&mut ends.0);
+            service.guests[0].has_radio = true;
+            let used = service.radio.as_mut().unwrap();
+            (used.seat, used.lost) = (Some(Seat::made_up(driver)), lost);
+            if moves {
+                used.channels = Channels::ALL.and_moves();
+            }
+            used.follow.moved(149, 0);
+            used.radio.has(Some(5), vec![0; 40], 0, 0);
+            service.leave_for_a_join();
+            assert!(service.radio.is_none(), "{what}");
+            let guest = &service.guests[0];
+            assert!(!guest.has_radio && guest.gone != keeps, "{what}");
+            assert_eq!(guest.waits.is_some(), keeps, "{what}");
+            if !keeps {
+                assert_eq!(told(&mut ends.0), [Report::Busy], "{what}");
+                continue;
+            }
+            let nowhere = Served {
+                channel: 149,
+                slots: Slots::default(),
+            };
+            let unheard = |number| Report::Sent {
+                number,
+                heard: false,
+            };
+            assert_eq!(told(&mut ends.0), [Report::Moved(nowhere), unheard(5)]);
+            // What it sends or plans meanwhile.
+            let send = Order::Send {
+                number: 6,
+                one: true,
+                bytes: vec![0; 40],
+            };
+            service.order(0, send);
+            assert_eq!(told(&mut ends.0), [unheard(6)]);
+            service.order(0, Order::Plans([157; SLOTS]));
+            let waits = service.guests[0].waits.clone().unwrap();
+            let before = waits.before.clone().unwrap();
+            assert_eq!(
+                (before.channel(), before.session()),
+                (149, Some([157; SLOTS]))
+            );
+            // Another guest doesn't get the card in between.
+            let (stream, _other) = UnixStream::pair().unwrap();
+            service.guests.push(Guest {
+                stream,
+                inbox: Inbox::default(),
+                unread: Vec::new(),
+                has_radio: false,
+                waits: None,
+                asks: None,
+                gone: false,
+            });
+            let asks = Waits {
+                before: None,
+                ..waits.clone()
+            };
+            assert_eq!(service.join(1, asks), Some(Report::Busy));
+            assert!(!service.guests[1].gone);
+            // Where the card is another's by then, it is told as before.
+            service.radio = Some(in_use());
+            service.guests[0].waits = None;
+            assert_eq!(service.join(0, waits), Some(Report::Busy));
+            assert!(service.guests[0].gone);
         }
     }
 

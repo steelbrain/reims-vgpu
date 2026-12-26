@@ -131,6 +131,21 @@ impl Follow {
         }
     }
 
+    /// For the same guest's radio that is back on `home` after a moment on no channel, as the host joined
+    /// a network. It knows the nodes still, and goes on at once to the channel it was on where that is
+    /// best.
+    #[must_use]
+    pub fn back(&self, home: u8) -> Follow {
+        Follow {
+            home,
+            channel: home,
+            better: (self.channel != home).then_some((self.channel, 0)),
+            rests: 0,
+            moves: 0,
+            ..self.clone()
+        }
+    }
+
     /// The channel it starts on, and goes back to.
     pub fn home(&self) -> u8 {
         self.home
@@ -583,6 +598,23 @@ mod tests {
         plan[..4].copy_from_slice(&[149, 149, 149, 6]);
         assert_eq!(follow.plan(149, 1), Some(plan));
         assert_eq!(follow.plan(149, BUSY), None);
+    }
+
+    #[test]
+    fn it_is_back_at_once_where_a_file_went_as_the_host_joined_a_network() {
+        let mut follow = Follow::new(6);
+        follow.heard(node(1), mac(), 0);
+        (0..MANY).for_each(|_| follow.data(node(1), 0));
+        follow.moved(149, 0);
+        let back = follow.back(6);
+        assert_eq!((back.home(), back.channel()), (6, 6));
+        assert_eq!(back.clone().next(&ALL, 1), Some(149));
+        assert_eq!(follow.back(149).next(&ALL, 1), None, "it is there");
+        // Not where the file is over, nor where the radio may not be there now.
+        assert_eq!(back.clone().next(&ALL, BUSY), None);
+        assert_eq!(back.clone().next(&[6, 44], 1), None);
+        // A new one doesn't know the node yet.
+        assert_eq!(follow.again(6).next(&ALL, 1), None);
     }
 
     #[test]

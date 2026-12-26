@@ -1052,3 +1052,38 @@ fn a_stream_with_one_packet_at_a_time_does_not_shut_out_another() {
     let part = had[0] * 100 / (had[0] + had[1]);
     assert!((35..=55).contains(&part), "{had:?}");
 }
+
+/// As while the host joins a network, which takes the radio off the card for a moment.
+#[test]
+fn a_radio_on_no_slot_sends_nothing_and_loses_nothing() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+    let mut own = Vec::new();
+    element::add(&mut own, element::VERSION, &[0x34, 1]);
+    end.periodic(PERIODIC, &own, 110, 0).unwrap();
+    for n in 0..20_u8 {
+        end.packet(PEER, &[0x60 | n % 4; 1400], GUARD).unwrap();
+    }
+    let given: Vec<_> = std::iter::from_fn(|| end.next_frame(GUARD)).collect();
+    assert_eq!(given.len(), MOST_WITH_RADIO);
+    end.serve(Served {
+        channel: 6,
+        slots: Slots::default(),
+    });
+    for send in given {
+        end.sent(send.number, false, 2 * GUARD);
+    }
+    let mut now = 2 * GUARD;
+    while now < ROUND / 2 {
+        assert_eq!(end.next_frame(now), None, "{now}");
+        events(&mut end, now);
+        let wakes = end.wakes_at(now);
+        assert!(wakes > now, "{now}");
+        now = wakes;
+    }
+    end.serve(ALL);
+    let sent = sends(&mut end, &mut now, ROUND);
+    let data = sent.iter().filter(|(_, s)| s.one.is_some());
+    assert_eq!(data.count(), 20);
+    assert_eq!(end.counts().late + end.counts().unheard, 0);
+}
