@@ -20,7 +20,9 @@
 //! kernel said of GPU faults then, as far as the user may read it ([`kernel`]). system.txt says
 //! too which firmware the VM boots, what kind of address the host's name servers have, and what
 //! the PCI devices are that the VM is given ([`facts`]). gpu-check.txt says whether the
-//! host's GPU and driver answer right, checked by the VM's own QEMU ([`mod@gpu_check`]). wireless.txt says how the
+//! host's GPU and driver answer right, checked by the VM's own QEMU ([`mod@gpu_check`]).
+//! guest-panic.txt, where there is one, is the text of the last panic of its kernel that an x86-64
+//! VM's macOS left in the firmware's variables ([`crate::firmware_vars::last_panic`]). wireless.txt says how the
 //! VM's Wi-Fi, Bluetooth and AirDrop stand, and holds no name or address ([`mod@wireless`]). Every
 //! file written into the zip
 //! goes through [`private`] so known host and VM values (home directory, user name in paths, MAC,
@@ -180,6 +182,10 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
             inv.shell_script(&format!("{LAUNCH_COMMENT}{cpus}"))
                 .as_bytes(),
         )?;
+    }
+    if let Some(panic) = crate::firmware_vars::last_panic(vm) {
+        state.push_str("macOS's kernel panicked: guest-panic.txt has what it said the last time\n");
+        zip.add(&format!("{prefix}/guest-panic.txt"), panic.as_bytes())?;
     }
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
     let radios = wireless::report(vm, host.os, radios, running);
@@ -499,6 +505,41 @@ fn stopped_state(log: &str, ended: Option<runtime::Stopped>) -> String {
         }
     };
     format!("stopped: {}\n{counts}\n", s.why)
+}
+
+/// What `sh` runs for system.txt's section on a Linux host's clock ([`clock`]): the source its
+/// kernel keeps time by, of those it has, then the lines of its log, where the user may read it,
+/// that may be about the CPUs' time counters.
+const CLOCK_QUERY: &str = "cd /sys/devices/system/clocksource/clocksource0 && \
+     echo \"clock source: $(cat current_clocksource), of $(cat available_clocksource)\"; \
+     { dmesg || journalctl -k -b --no-pager -o cat; } 2>/dev/null | grep -iE 'tsc|clocksource'";
+
+/// system.txt's section on a Linux host's clock, of what [`CLOCK_QUERY`] wrote: its first line,
+/// and of the kernel's lines the last 20 that its clock code or KVM wrote of the time counters,
+/// and no other's, whose lines can hold a command of the user's. macOS reads the same counters as
+/// the time, and a kernel that found them unfit says so, and keeps time by another source.
+fn clock(said: &str) -> String {
+    let kernels = |line: &str| {
+        let line = match line.strip_prefix('[').and_then(|l| l.split_once("] ")) {
+            Some((time, rest)) if time.trim().parse::<f64>().is_ok() => rest.trim_start(),
+            _ => line,
+        };
+        let begins = [
+            "tsc: ",
+            "TSC ",
+            "clocksource: ",
+            "[Firmware Bug]: TSC ",
+            "kvm: SMP vm created on host with unstable TSC",
+        ];
+        // Each source's own line as the kernel takes it on tells its limits alone.
+        let limits = line.contains(": mask: 0x");
+        (begins.iter().any(|b| line.starts_with(b)) && !limits).then(|| line.to_owned())
+    };
+    let mut lines = said.lines();
+    let source = lines.next().unwrap_or_default().to_owned();
+    let mut log: Vec<String> = lines.filter_map(kernels).collect();
+    let log = log.split_off(log.len().saturating_sub(20));
+    [vec![source], log].concat().join("\n")
 }
 
 /// How the library's line of its degradation counts starts (docs/conventions.md).
@@ -1039,6 +1080,7 @@ fn system_info(
             let options =
                 boot_options(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default());
             section("kernel", format!("{devices}\n{groups}\n{options}"));
+            section("clock", clock(&sh(CLOCK_QUERY)));
             section(
                 "session",
                 format!(
@@ -1164,12 +1206,16 @@ impl Zip {
 
     fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
         let is = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
-        // state.txt quotes the log of a start that failed, gpu-check.txt has a log, and
-        // display-resets.txt a system's. The settings and the commands made of
+        // state.txt quotes the log of a start that failed, gpu-check.txt and guest-panic.txt have
+        // a log, and display-resets.txt a system's. The settings and the commands made of
         // them hold what the user gave QEMU, another card's address or a network's.
         let data = if name.contains("/logs/")
-            || is(&["/state.txt", "/gpu-check.txt", "/display-resets.txt"])
-        {
+            || is(&[
+                "/state.txt",
+                "/gpu-check.txt",
+                "/display-resets.txt",
+                "/guest-panic.txt",
+            ]) {
             self.private.scrub_log(data)
         } else if is(&["/system.txt", "/vm.toml", "/launch.sh"]) {
             self.private.scrub_settings(data)
@@ -2237,6 +2283,30 @@ Graphics/Displays:
                 .any(|w| w.eq_ignore_ascii_case(needle))
     }
 
+    /// system.txt's lines on a Linux host's clock are the source its kernel keeps time by and what
+    /// the kernel's clock code and KVM said of the CPUs' time counters, as `dmesg` or the journal
+    /// writes them, and none of another program's, whose command can name the user.
+    #[test]
+    fn a_hosts_clock_is_told_without_other_programs_lines() {
+        let said = "clock source: hpet, of hpet acpi_pm \n\
+            [    0.000000] tsc: Detected 1796.618 MHz processor\n\
+            [    0.028310] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff\n\
+            [   12.310000] tsc: Marking TSC unstable due to clocksource watchdog\n\
+            [   12.310001] TSC found unstable after boot, most likely due to broken BIOS. \
+            Use 'tsc=unstable'.\n\
+            [   40.000000] ptrace attach of \"/home/ann/qemu -cpu host,+invtsc\"[1]\n\
+            kvm: SMP vm created on host with unstable TSC; guest TSC will not be reliable\n";
+        assert_eq!(
+            clock(said),
+            "clock source: hpet, of hpet acpi_pm \n\
+             tsc: Detected 1796.618 MHz processor\n\
+             tsc: Marking TSC unstable due to clocksource watchdog\n\
+             TSC found unstable after boot, most likely due to broken BIOS. Use 'tsc=unstable'.\n\
+             kvm: SMP vm created on host with unstable TSC; guest TSC will not be reliable"
+        );
+        assert_eq!(clock(""), "");
+    }
+
     /// End-to-end check of [`bundle`]: every file added to the report zip has the host's home,
     /// user path component, VM MAC, USB serial, `/dev/disk/by-id/` link names, OpenCore identity
     /// and secret `extra_env` values replaced, while ordinary settings and non-UTF-8 bytes stay.
@@ -2328,6 +2398,9 @@ Graphics/Displays:
         writeln!(log, "API_TOKEN={token} MESA_VK_DEVICE_SELECT=10de:2204").unwrap();
         log.extend_from_slice(b"raw=\xff\xfe\x80\n");
         std::fs::write(vm.qemu_log(), &log).unwrap();
+        let panic = "panic(cpu 0): of our own\nSystem serial: C02D40VEPN5T\n";
+        let vars = crate::firmware_vars::tests::with_panic(panic);
+        std::fs::write(dir.join("OVMF_VARS.fd"), vars).unwrap();
 
         let none = wireless::Host::at(&env.root);
         let zip_path = bundle_with(&vm, Host::current(), "reims-ctl-no-vulkaninfo", &none).unwrap();
@@ -2356,6 +2429,15 @@ Graphics/Displays:
             runtime::invocation_for_print(&vm, Host::current(), false).is_ok()
         );
         assert!(entries.iter().any(|(n, _)| n.ends_with("/logs/qemu.log")));
+        // The panic macOS left in the firmware's variables is a file of its own, and state.txt
+        // names it.
+        let text = |file: &str| {
+            let (_, bytes) = (entries.iter()).find(|(n, _)| n.ends_with(file)).unwrap();
+            String::from_utf8_lossy(bytes)
+        };
+        let panic = "panic(cpu 0): of our own\nSystem serial: <serial>\n";
+        assert_eq!(text("/guest-panic.txt"), panic);
+        assert!(text("/state.txt").contains("guest-panic.txt has what it said"));
 
         for (name, bytes) in &entries {
             assert!(!contains_bytes_icase(bytes, mac.as_bytes()), "{name}");

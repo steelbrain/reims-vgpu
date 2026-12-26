@@ -18,6 +18,9 @@
 //! So a start finishes the copy itself, from the file's own bytes, before QEMU opens the file. A
 //! file whose store and spare are both gone is kept under another name, and the VM gets an empty
 //! one, the bytes a new VM's file has.
+//!
+//! macOS's kernel keeps the text of its last panic there too, which a report reads
+//! ([`last_panic`]).
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -231,6 +234,77 @@ pub fn put_right(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
     Ok(())
 }
 
+/// The start of the names of the variables macOS's kernel keeps a panic's text in, each followed by
+/// its number in four hexadecimal digits.
+const PANIC_VARIABLE: &str = "AAPL,PanicInfo";
+
+/// The text of the last panic of its kernel that macOS left in `vm`'s firmware variables, or None
+/// where they hold none. An x86-64 macOS writes it there before it restarts, and an installer's or
+/// a kernel's that never reaches its disk leaves it nowhere else.
+pub fn last_panic(vm: &Vm) -> Option<String> {
+    let q = vm.config.q35.as_ref()?;
+    let file = vm.path(&q.firmware_vars);
+    let len = std::fs::metadata(&file).ok()?.len();
+    let l = LAYOUTS.iter().find(|l| l.len as u64 == len)?;
+    panic_in(&std::fs::read(file).ok()?, l)
+}
+
+/// The text of the last panic in the store `b` begins with. Each variable stands behind a header, at
+/// 4 bytes from the one before it, and one that is deleted keeps its bytes until the firmware tidies
+/// the store: macOS's next start deletes a panic's as it takes it into a report. A panic's variables
+/// are written together, so a number seen again starts another. The text is their data in the order
+/// of their numbers, its characters of 7 bits packed from the low bit up.
+fn panic_in(b: &[u8], l: &Layout) -> Option<String> {
+    let store = b.get(..l.store).filter(|_| is_store(b, l))?;
+    let u32_at = |at: usize| {
+        let word = store.get(at..at.checked_add(4)?)?;
+        usize::try_from(u32::from_le_bytes(word.try_into().ok()?)).ok()
+    };
+    // A variable's header: its name's length, its data's, and where the name starts.
+    let (sizes, header) = match store[VOLUME..VOLUME + 16] == STORE_GUID {
+        true => (36, 60),
+        false => (8, 32),
+    };
+    let mut panic = std::collections::BTreeMap::new();
+    let mut at = VOLUME + 28;
+    while store.get(at..at + 2) == Some(&[0xaa, 0x55]) {
+        let (name, data) = (u32_at(at + sizes)?, u32_at(at + sizes + 4)?);
+        let start = at + header;
+        let data_at = start.checked_add(name)?;
+        let end = data_at.checked_add(data)?;
+        let (Some(name), Some(data)) = (store.get(start..data_at), store.get(data_at..end)) else {
+            break;
+        };
+        let name = String::from_utf16_lossy(
+            &(name.as_chunks::<2>().0.iter())
+                .map(|c| u16::from_le_bytes(*c))
+                .collect::<Vec<_>>(),
+        );
+        let number = name
+            .trim_end_matches('\0')
+            .strip_prefix(PANIC_VARIABLE)
+            .and_then(|n| u16::from_str_radix(n, 16).ok());
+        if let Some(number) = number {
+            if panic.contains_key(&number) {
+                panic.clear();
+            }
+            panic.insert(number, data);
+        }
+        at = end.next_multiple_of(4);
+    }
+    let packed: Vec<u8> = panic.into_values().flatten().copied().collect();
+    let text: String = (0..packed.len() * 8 / 7)
+        .map(|k| {
+            let (byte, bit) = (k * 7 / 8, k * 7 % 8);
+            let next = packed.get(byte + 1).copied().unwrap_or(0);
+            char::from((u16::from_le_bytes([packed[byte], next]) >> bit) as u8 & 0x7f)
+        })
+        .take_while(|c| *c != '\0')
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// Keeps `old`, what `file` holds, under a name of its own beside it, `OVMF_VARS.fd.broken` or the
 /// first free of `.broken-2` and on, and gives that name.
 fn keep(file: &Path, old: &[u8]) -> Result<PathBuf> {
@@ -252,4 +326,4 @@ fn keep(file: &Path, old: &[u8]) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -188,3 +188,81 @@ fn a_start_puts_a_cut_off_firmware_store_right_first() {
     let allowed = crate::runtime::preflight(&vm, host);
     assert_eq!(repaired, allowed.is_ok(), "{allowed:?}");
 }
+
+/// `text` as macOS's kernel packs it: characters of 7 bits, from the low bit up.
+fn packed(text: &str) -> Vec<u8> {
+    let mut b = vec![0u8; (text.len() * 7).div_ceil(8)];
+    for (k, c) in text.bytes().enumerate() {
+        for bit in (0..7).filter(|bit| c >> bit & 1 != 0) {
+            b[(k * 7 + bit) / 8] |= 1 << ((k * 7 + bit) % 8);
+        }
+    }
+    b
+}
+
+/// The variables `vars`, of a state, a name and data each, in an empty file's store, of a build with
+/// authenticated variables or without.
+fn holding(vars: &[(u8, String, Vec<u8>)], authenticated: bool) -> Vec<u8> {
+    let mut b = empty(&LAYOUTS[0]);
+    if !authenticated {
+        b[VOLUME..VOLUME + 16].copy_from_slice(&PLAIN_STORE_GUID);
+    }
+    let mut at = VOLUME + 28;
+    for (state, name, data) in vars {
+        let name: Vec<u8> = (name.encode_utf16().chain([0]))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let mut v = vec![0xaa, 0x55, *state, 0, 7, 0, 0, 0];
+        v.resize(if authenticated { 36 } else { 8 }, 0);
+        v.extend((name.len() as u32).to_le_bytes());
+        v.extend((data.len() as u32).to_le_bytes());
+        v.extend([0x7c; 16]);
+        v.extend(name);
+        v.extend(data);
+        b[at..at + v.len()].copy_from_slice(&v);
+        at = (at + v.len()).next_multiple_of(4);
+    }
+    b
+}
+
+/// A variables file in which macOS's kernel left a panic of `text`.
+pub(crate) fn with_panic(text: &str) -> Vec<u8> {
+    holding(&[(0x3f, "AAPL,PanicInfo0000".into(), packed(text))], true)
+}
+
+/// The text of macOS's last panic is read out of the variables its kernel leaves, in the order of
+/// their numbers, whether they stand or macOS has deleted them, and never an earlier panic's, or a
+/// part of one; a file with none, or that is no store, has none.
+#[test]
+fn the_last_panics_text_is_read_from_the_variables() {
+    const STANDS: u8 = 0x3f;
+    const DELETED: u8 = 0x3d;
+    let l = &LAYOUTS[0];
+    let panic = |state: u8, text: &str, order: &[usize]| {
+        let packed = packed(text);
+        let parts: Vec<_> = packed.chunks(100).collect();
+        assert_eq!(parts.len(), order.len());
+        (order.iter())
+            .map(|&n| (state, format!("AAPL,PanicInfo{n:04X}"), parts[n].to_vec()))
+            .collect::<Vec<_>>()
+    };
+    let earlier = format!("panic(cpu 1): an earlier one\n{}", "e".repeat(300));
+    let last = format!("panic(cpu 0): of our own\n\t{}\nend", "0x1234 ".repeat(25));
+    let other = (STANDS, "boot-args".to_owned(), b"-v".to_vec());
+    for authenticated in [true, false] {
+        let read = |vars: &[(u8, String, Vec<u8>)]| panic_in(&holding(vars, authenticated), l);
+        assert_eq!(read(&[]), None);
+        assert_eq!(read(std::slice::from_ref(&other)), None);
+        for state in [STANDS, DELETED] {
+            let mut vars = panic(DELETED, &earlier, &[0, 1, 2]);
+            vars.push(other.clone());
+            vars.extend(panic(state, &last, &[1, 0]));
+            assert_eq!(read(&vars).as_deref(), Some(last.as_str()));
+        }
+    }
+    // Cut off in the middle, or no store at all.
+    let mut cut = holding(&panic(STANDS, &last, &[0, 1]), true);
+    cut[VOLUME + 28 + 40..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(panic_in(&cut, l), None);
+    assert_eq!(panic_in(&vec![0xff; l.len], l), None);
+}

@@ -881,7 +881,8 @@ fn report_help() -> String {
          last run, and the first blue screens since that run began, with their times, to set \
          beside qemu.log's; on a Linux host, \
          display-resets.txt has what the kernel said of GPU faults then, where you may read its \
-         lines, without the names of your other programs; wireless.txt, why the VM has or \
+         lines, without the names of your other programs; guest-panic.txt, where macOS's kernel \
+         panicked in an x86-64 VM, what it said the last time; wireless.txt, why the VM has or \
          lacks Wi-Fi, Bluetooth and AirDrop; and logs/, the end of each of its logs, \
          those of the last five starts and of the first, where \
          qemu.log says which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
