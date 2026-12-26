@@ -4929,6 +4929,32 @@ from the public xnu source, `IOMemoryDescriptor::doUnmap`), so only another
 mapping over it takes a span back; vm_protect is not a KPI a third-party kext
 may link.
 
+**A device pulled out.** Where the PCI function goes while the guest runs, as a
+host other than QEMU may take it away (QEMU's device is not hotpluggable), IOKit
+terminates the drivers from the framebuffer down, and stops each only once what
+is above it has gone:
+- *Every wait ends at `willTerminate`*, which reaches each driver before any
+  stops. The framebuffer stops answering (`endAnswers`): asks waiting for the
+  device return, and later ones are refused, so no context's close waits for an
+  answer. The accelerator's clients wake their completion waiters: IOKit stops
+  a client only once its calls have returned, and the bundle's completion
+  thread sleeps in one.
+- *A process keeps what it maps of the device.* IOKit lets go of a terminated
+  client while its process runs on, and the process still reads and writes
+  there before it learns that the device is gone (WindowServer at a commit, and
+  at a texture's release). So the client's stop hands the window with every span
+  in it, the pool blocks and the doorbell page to the task, each mapping held by
+  a send right of its own (`exportObjectToClient`), until the process exits. No
+  span or block of them goes to another process, as the device makes no context
+  again in that boot. The client holds a reference on its task for this.
+  A client whose process closed its connection or died lets go of them at once,
+  as ever.
+- *The accelerator object stays* for the kernel's life, as its state does, since
+  surfaces outlive the device and their releases run on it.
+- *No kick after the quiesce.* `IOFramebuffer::stop` unregisters its interrupts
+  after the framebuffer's own quiesce, and each unregistration kicks the work
+  loop, whose source is off it by then (`RgfxKickGate.hpp`).
+
 **The scanout is its owner's.** The scanout holds the display's pixels, so only
 the process that drives the display reaches it: the task that holds the
 framebuffer's server connection (`kIOFBServerConnectType`), WindowServer. The
@@ -5259,7 +5285,11 @@ block the bundle holds, so its create and its free call neither the kext nor
 the host's import, and the kext's block table holds one entry per slab:
 - A Shared slab is one Placement `HEAP_OVER_HOST_MEMORY` of the buffers'
   options, hazard tracking resolved, and each buffer a `BUFFER_AT_OFFSET` there,
-  at the heap's GPU address plus its offset. A Managed buffer lies in the Shared
+  at the heap's GPU address plus its offset. The heap of a slab the region gives
+  (a device with no Shared pool) names no address: the host places it, as
+  metal2vulkan-runtime's device keeps a guest's pick only in a block it knows,
+  which the region is not, and the create asks the address
+  (`PAGES_BUFFER_ADDRESS`), once a slab. A Managed buffer lies in the Shared
   class of its cache and hazard tracking modes: its CPU copy is a Shared buffer
   of that class, made as any (a `BUFFER_AT_OFFSET`), and the buffer a
   `MANAGED_BUFFER_CREATE` over it at an address of its own
