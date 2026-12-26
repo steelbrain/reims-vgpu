@@ -126,10 +126,12 @@ guard() {
     is "case 17: one under the try is no yes" eval '! wait $A'; is "case 17: and the last" grep -q "${TAB}lost${TAB}1${TAB}" "$KEPT"; umount /sys/class/devcoredump
   else rh "case 17: this kernel keeps no crashes"; fi
   for k in try link; do # the driver takes the card's interfaces out and makes the card anew, with another number
-    again; [ $k = try ] || asks > /dev/null; n=$(tries); if [ $k = try ]; then asks > /dev/null & A=$!; sleep 1.5; else hold "$N0"; fi
+    again; [ $k = try ] || asks > /dev/null; if [ $k = try ]; then asks > /dev/null & A=$!; sleep 1.5; else hold "$N0"; fi
     mount -t tmpfs none "$D/ieee80211"; mkdir "$D/ieee80211/phy99"; echo 99 > "$D/ieee80211/phy99/index"; iw dev "rvg-awdl$N0" del
-    if [ $k = try ]; then is "case 17: a card made anew under the try is no yes" eval '! wait $A'; else told "case 17, a card made anew under the link"; sleep 2; fi
-    umount "$D/ieee80211"; is "case 17: it is off after one, in the $k" grep -q "${TAB}lost${TAB}1${TAB}" "$KEPT"; is "case 17: and asked again it stays off" eval '! asks > /dev/null'; [ $k = link ] || n=$((n + 1)); is "case 17: with no other try" [ "$(tries)" = "$n" ]
+    # Its user may have plugged it in again too, so it is tried once more.
+    if [ $k = try ]; then is "case 17: a card made anew under the try is no yes" eval '! wait $A'; is "case 17: which counts once" grep -q "${TAB}mute${TAB}1${TAB}" "$KEPT"
+    else told "case 17, a card made anew under the link"; sleep 2; is "case 17: which has it tried" grep -q "${TAB}alone${TAB}0${TAB}due${TAB}" "$KEPT"; fi
+    umount "$D/ieee80211"; n=$(tries); is "case 17: made anew in the $k, the card can" asks; is "case 17: after one try more" [ "$(tries)" = $((n + 1)) ]
   done
   again; is "case 17: a card whose service was removed and installed again is tried anew" asks
   nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"

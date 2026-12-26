@@ -6,19 +6,20 @@
 //! # What may happen during each step with a card
 //!
 //! A join is any sign of one on the card, and so are events that the kernel lost during a try. A dump
-//! is what a crash of the card leaves, and stands here for the card's new number too. One request to
-//! the kernel isn't taken back: a join that begins during it waits for its end.
+//! is what a crash of the card leaves. That alone tells of a stop here: another number has a card too
+//! that its user plugged in again. A join is looked for between the stages of a step, each of which is
+//! a few requests to the kernel, and one that begins during a stage waits for its end.
 //!
 //! | step | a join | a fault or a dump | the service's end |
 //! |---|---|---|---|
-//! | the card is chosen ([`Service::place`]) | no link and no try, and the guest waits | what the last link or try left is looked at first: a stop is for good | nothing is begun |
+//! | the card is chosen ([`Service::place`]) | no link and no try, and the guest waits | what the last link or try left is looked at first: a crash is for good | nothing is begun |
 //! | a try is decided on ([`Service::try_card`]) | it is watched for from before the last question | the try goes on with what was to be seen before the last link | the file says that a try is on, which a start of the computer's after it takes for a hang |
-//! | its interfaces are made, the node is made known, the frames go | looked for before each: what is there is taken down, and nothing goes out | the try says so at its end | the kernel deletes the interfaces |
+//! | its interfaces are made, the node is made known, the frames go | looked for before each, and before each two of the eight frames: what is there is taken down, and nothing more goes out | the try says so at its end | the kernel deletes the interfaces |
 //! | its frames come back, the link stands for 3 s | looked for every 5 ms: the link is taken down | the same | the same |
 //! | the link is taken down | it waits for that, some 10 ms | the same | the same |
-//! | the card is asked how it is, and searches | the last look is right before the search, which takes 0.1 s | a stop is for good | the same |
-//! | the try's result is taken ([`Service::finish`]) | it came to nothing, and the next waits for the join alone. A stop counts all the same, and a connection lost with the link on the card | looked at now and 5 s later. What is for good stays so | a result that waits is taken, else the try was none |
-//! | a guest gets the link ([`Service::join`]) | looked for between the steps, as in a try: the guest waits | a card that doesn't take it gives the guest an error. The last look goes on, and a stop takes the link away | the kernel deletes the interfaces |
+//! | the card is asked how it is, and searches | the last look is right before the search, which takes 0.1 s | a crash or a hang is for good. A new number means that the link ended by itself | the same |
+//! | the try's result is taken ([`Service::finish`]) | it came to nothing, and the next waits for the join alone. A crash counts all the same, and a connection lost with the link on the card | looked at now and 5 s later. What is for good stays so | a result that waits is taken, else the try was none |
+//! | a guest gets the link ([`Service::join`]) | looked for between the stages, as in a try: the guest waits, and the card is looked at as after a link | where the card doesn't take it, the guest is told, and the card is looked at too. The last look goes on, and a crash takes the link away | the kernel deletes the interfaces |
 //! | the link is on the card ([`Service::look`]) | it leaves at the first sign, as the next event is read, and before each frame and move | a dump: it leaves for good. A fault: it leaves, and a try is due | it leaves, as below |
 //! | the card is given back ([`Service::give_back`]) | the group owner stops first, and nothing is asked of the card | looked at now and 5 s later. The due try is in the file only after the card is free | looked at once. The due try is kept, and a dump that comes later isn't seen |
 
@@ -470,9 +471,6 @@ struct Work {
 struct Left {
     /// When it did.
     since: u64,
-    /// The card's number, where the link ended by a fault. A driver that starts its card again from
-    /// nothing gives it another.
-    number: Option<u32>,
     /// What its crashes had left before the link came.
     dumps: BTreeSet<OsString>,
 }
@@ -481,18 +479,8 @@ impl Left {
     /// This, with what is still to be seen of the `older` time before: that a crash of then left
     /// something only once the link was back.
     fn after(self, older: Option<Left>) -> Left {
-        let Some(older) = older else { return self };
-        Left {
-            number: older.number.or(self.number),
-            dumps: older.dumps,
-            ..self
-        }
-    }
-
-    /// Whether the card stopped, by what crashes have left by now and the card's `number` now.
-    fn stopped(&self, dumps: &BTreeSet<OsString>, number: Option<u32>) -> bool {
-        let another = |(was, is)| was != is;
-        !dumps.is_subset(&self.dumps) || self.number.zip(number).is_some_and(another)
+        let dumps = older.map_or(self.dumps, |older| older.dumps);
+        Left { dumps, ..self }
     }
 }
 
@@ -974,7 +962,7 @@ impl Service {
         };
         (self.memory).begins(&seat.name, &host::release(), &host::start());
         self.keep();
-        let left = self.evidence(&seat, here.card.number);
+        let left = self.evidence(&seat);
         let (dumps, packets) = (left.dumps.clone(), Arc::clone(&self.given.packets));
         let of = seat.clone();
         let (tell, done) = sync_channel(1);
@@ -993,6 +981,7 @@ impl Service {
         let ends = begun.map_err(|e| {
             self.memory.let_be(&seat.name);
             self.keep();
+            self.leaves(seat.clone(), left.dumps.clone());
             passing("no thread to try the card on")(e)
         })?;
         self.work = Some(Work {
@@ -1006,26 +995,43 @@ impl Service {
         Ok(())
     }
 
-    /// What the card at `seat`, of this `number`, is looked at by once a try of it is over: what was to
-    /// be seen before the try, and before a link that just ended. That is the try's to look for now.
-    fn evidence(&mut self, seat: &Seat, number: u32) -> Left {
+    /// What the card at `seat` is looked at by once a try of it is over: what was to be seen before the
+    /// try, and before a link that just ended. That is the try's to look for now.
+    fn evidence(&mut self, seat: &Seat) -> Left {
         let left = Left {
             since: 0,
-            number: Some(number),
             dumps: seat.dumps(),
         };
         left.after(self.left.remove(&seat.name).map(|(_, left)| left))
     }
 
-    /// Has the card at `seat` looked at, once it gave the link up or a try of it is over.
-    fn leaves(&mut self, seat: Seat, left: Left) {
-        let left = Left {
-            since: self.now(),
-            ..left
-        };
+    /// Has the card at `seat` looked at, once it gave the link up or a try of it is over, by what its
+    /// crashes had left before (`dumps`).
+    fn leaves(&mut self, seat: Seat, dumps: BTreeSet<OsString>) {
+        let since = self.now();
+        let left = Left { since, dumps };
         let older = self.left.remove(&seat.name).map(|(_, left)| left);
         (self.left).insert(seat.name.clone(), (seat, left.after(older)));
         self.look_at_the_left(true);
+    }
+
+    /// The radio of a guest's that the card at `seat` was to make. Where there is none, as the host
+    /// joins a network or the card doesn't take it, the card had it for a moment all the same.
+    fn made<T>(
+        &mut self,
+        radio: io::Result<Option<T>>,
+        seat: Option<&Seat>,
+        dumps: &BTreeSet<OsString>,
+    ) -> Result<T, Why> {
+        let why = match radio {
+            Ok(Some(radio)) => return Ok(radio),
+            Ok(None) => Why::Joins,
+            Err(e) => passing("the Wi-Fi card doesn't take the direct link")(e),
+        };
+        if let Some(seat) = seat {
+            self.leaves(seat.clone(), dumps.clone());
+        }
+        Err(why)
     }
 
     /// Takes what the second thread found out.
@@ -1072,7 +1078,7 @@ impl Service {
             self.memory.let_be(&seat.name);
             self.keep();
         }
-        self.leaves(seat, work.left);
+        self.leaves(seat, work.left.dumps);
         self.say_can(nothing.map(Why::Now));
     }
 
@@ -1091,7 +1097,7 @@ impl Service {
             }
             _ => {}
         }
-        self.leaves(work.seat, work.left);
+        self.leaves(work.seat, work.left.dumps);
     }
 
     /// Answers those that asked too long ago whether the card can.
@@ -1342,7 +1348,7 @@ impl Service {
             if self.known(&seat).is_some_and(Found::is_for_good) {
                 continue;
             }
-            if !left.stopped(&seat.dumps(), seat.number()) {
+            if seat.dumps().is_subset(&left.dumps) {
                 if !over {
                     self.left.insert(name, (seat, left));
                 }
@@ -1405,8 +1411,7 @@ impl Service {
             let radio = Radio::make(place, address, &packets, now, || {
                 self.joins_by_events(card.number)
             });
-            let radio = radio.map_err(passing("the Wi-Fi card doesn't take the direct link"))?;
-            let mut radio = radio.ok_or(Why::Joins)?;
+            let mut radio = self.made(radio, seat.as_ref(), &dumps)?;
             radio.look_around(&there);
             let mut follow = Follow::new(channel);
             follow.own(its);
@@ -2151,12 +2156,7 @@ impl Service {
         if used.lost && self.memory.is_due(&seat.name) {
             self.keep();
         }
-        let left = Left {
-            since: 0,
-            number: used.lost.then_some(used.card.number),
-            dumps: used.dumps,
-        };
-        self.leaves(seat, left);
+        self.leaves(seat, used.dumps);
     }
 }
 
@@ -2293,10 +2293,7 @@ mod tests {
             since: 0,
             ends,
             done,
-            left: Left {
-                number: Some(7),
-                ..Left::default()
-            },
+            left: Left::default(),
         });
         tell
     }
@@ -2635,26 +2632,37 @@ mod tests {
         }
     }
 
-    /// A device of a card that stopped, or not yet, whose place no other test has.
+    /// A device of a card that crashed, or not yet, whose place no other test has.
     struct Device(std::path::PathBuf);
 
     impl Device {
         fn new(what: &str) -> Device {
             let name = format!("rvg-awdl-{what}-{}", std::process::id());
             let device = Device(std::env::temp_dir().join(name));
-            std::fs::create_dir_all(device.0.join("ieee80211/phy")).unwrap();
+            for part in ["device/ieee80211/phy", "crashes"] {
+                std::fs::create_dir_all(device.0.join(part)).unwrap();
+            }
             device.is(7);
             device
         }
 
-        /// Its driver gave the card this number.
+        /// The kernel gave the card this number.
         fn is(&self, number: u32) {
-            let index = self.0.join("ieee80211/phy/index");
+            let index = self.0.join("device/ieee80211/phy/index");
             std::fs::write(index, format!("{number}\n")).unwrap();
         }
 
+        /// The card crashes, and leaves something by this name.
+        fn crashes(&self, name: &str) {
+            let dump = self.0.join("crashes").join(name);
+            std::fs::create_dir(&dump).unwrap();
+            let its = dump.join("failing_device");
+            std::os::unix::fs::symlink(self.0.join("device").canonicalize().unwrap(), its).unwrap();
+        }
+
         fn seat(&self) -> Seat {
-            Seat::made_up_at("mac80211_hwsim", &self.0)
+            let device = self.0.join("device").canonicalize().unwrap();
+            Seat::made_up_at("mac80211_hwsim", &device, &self.0.join("crashes"))
         }
     }
 
@@ -2680,9 +2688,9 @@ mod tests {
         let device = Device::new("before");
         let seat = device.seat();
         let (mut service, _ends) = after_a_fault(&seat);
-        for (stopped, known) in [(false, None), (true, Some(Found::Lost))] {
-            if stopped {
-                device.is(8);
+        for (crashes, known) in [(false, None), (true, Some(Found::Lost))] {
+            if crashes {
+                device.crashes("a");
             }
             // The kernel has no such card, whatever it says.
             let _ = service.place(Channels::ALL, true);
@@ -2695,13 +2703,53 @@ mod tests {
         let device = Device::new("on");
         let seat = device.seat();
         let (mut service, _ends) = after_a_fault(&seat);
-        service.left.get_mut(&seat.name).unwrap().1.dumps = ["of before".into()].into();
-        let left = service.evidence(&seat, 8);
+        device.crashes("a");
+        let left = service.evidence(&seat);
         assert!(service.left.is_empty(), "nobody else judges it meanwhile");
-        assert_eq!((left.number, left.dumps.len()), (Some(7), 1));
-        // With no link before it is the card as it is now.
-        let left = service.evidence(&seat, 8);
-        assert_eq!((left.number, left.dumps.len()), (Some(8), 0));
+        assert!(left.dumps.is_empty(), "it is of the link before");
+        // With no link before it is of another time.
+        assert_eq!(service.evidence(&seat).dumps.len(), 1);
+    }
+
+    /// The host's join, or the card's refusal, may come after some of it was made.
+    #[test]
+    fn a_link_that_was_not_made_to_the_end_leaves_the_card_to_be_looked_at_too() {
+        for fails in [false, true] {
+            let device = Device::new(&format!("made-{fails}"));
+            let (mut service, _ends, _kernel) = beside_a_good_card();
+            service.radio = None;
+            let (seat, dumps) = (device.seat(), BTreeSet::new());
+            let made = if fails {
+                Err(ErrorKind::Other.into())
+            } else {
+                Ok(None::<()>)
+            };
+            let why = service.made(made, Some(&seat), &dumps).unwrap_err();
+            assert_eq!(why == Why::Joins, !fails);
+            assert_eq!(service.known(&seat), Some(Found::Can));
+            device.crashes("a");
+            let _ = service.place(Channels::ALL, true);
+            assert_eq!(service.known(&seat), Some(Found::Lost));
+        }
+    }
+
+    /// The kernel gives it another number then, as it does where a driver starts its card anew.
+    #[test]
+    fn a_card_that_its_user_plugs_in_again_is_not_held_to_have_stopped() {
+        let device = Device::new("again");
+        let seat = device.seat();
+        let (mut service, _ends) = after_a_fault(&seat);
+        let found = [Err("the card was taken out".into()), Ok(Found::Can)];
+        for (n, found) in (8..).zip(found) {
+            let good = found.is_ok();
+            let tell = tries(&mut service, 2437);
+            service.work.as_mut().unwrap().seat = seat.clone();
+            tell.send(found).unwrap();
+            service.finish();
+            device.is(n);
+            service.look_at_the_left(true);
+            assert_eq!(service.known(&seat), good.then_some(Found::Can));
+        }
     }
 
     /// The card may stop as the try takes the link off it, or a moment later.
@@ -2717,7 +2765,7 @@ mod tests {
                 service.work.as_mut().unwrap().seat = seat.clone();
                 tell.send(Ok(Found::Can)).unwrap();
                 if !late {
-                    device.is(8);
+                    device.crashes("a");
                 }
                 if ends {
                     service.leave_the_try();
@@ -2726,7 +2774,7 @@ mod tests {
                 }
                 if late {
                     assert_eq!(service.known(&seat), Some(Found::Can), "{what}");
-                    device.is(8);
+                    device.crashes("a");
                     service.start = now().checked_sub(Duration::from_secs(6)).unwrap();
                     service.look_at_the_left(false);
                 }
@@ -2735,39 +2783,6 @@ mod tests {
                 assert_eq!(service.known(&seat), Some(Found::Lost), "{what}");
             }
         }
-    }
-
-    #[test]
-    fn a_card_that_stopped_is_told_by_what_is_left_of_it() {
-        let dumps = |all: &[&str]| all.iter().map(OsString::from).collect::<BTreeSet<_>>();
-        let left = |since, number, all| Left {
-            since,
-            number,
-            dumps: dumps(all),
-        };
-        let fell = left(1, Some(7), &["one"]);
-        for (all, number, stopped) in [
-            (&["one"][..], Some(7), false),
-            // Each goes after some minutes, and a card that is taken out has no number.
-            (&[], None, false),
-            (&["one", "two"], Some(7), true),
-            (&["two"], None, true),
-            (&["one"], Some(8), true),
-        ] {
-            assert_eq!(
-                fell.stopped(&dumps(all), number),
-                stopped,
-                "{all:?}, {number:?}"
-            );
-        }
-        // Where the link ended by no fault the user may have loaded the driver anew.
-        let gave = left(9, None, &["one", "two"]);
-        assert!(!gave.stopped(&dumps(&["one"]), Some(8)));
-        // A crash of the time before that was there already as the link was back.
-        let both = gave.clone().after(Some(fell));
-        assert_eq!(both, left(9, Some(7), &["one"]));
-        assert!(both.stopped(&dumps(&["one", "two"]), Some(7)));
-        assert_eq!(gave.clone().after(None), gave);
     }
 
     /// Another try 30 s later would keep the link from the VM for all of that.

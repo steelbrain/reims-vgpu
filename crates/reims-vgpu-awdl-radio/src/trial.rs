@@ -59,7 +59,8 @@ pub enum After {
     Down,
     /// It answers nothing any more, each time it is asked.
     Hung,
-    /// Its driver started it again from nothing: it stopped, and works now.
+    /// It has another number, and works: its driver started it again from nothing, or it was taken
+    /// out and plugged in again.
     Again,
     /// Something else is in the way of an answer.
     Unknown,
@@ -339,7 +340,6 @@ fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
     Some(match saw.after {
         After::Off => Err("Wi-Fi was switched off".into()),
         After::Gone => Err("the card was taken out".into()),
-        After::Again => Ok(Found::Lost),
         _ if saw.crashed => Ok(Found::Lost),
         _ if !saw.touched => return None,
         After::Hung => Ok(Found::Hung),
@@ -349,7 +349,9 @@ fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
         }
         After::Unknown => Err("the card couldn't be asked whether it still works".into()),
         After::Down => Ok(Found::Lost),
-        _ if saw.lost => Ok(Found::Lost),
+        _ if lost => Ok(Found::Lost),
+        // Whose doing that was nobody knows, but the link ended with it.
+        After::Again => Ok(Found::Silent),
         After::Joins => Err(JOINS.into()),
         After::Works => return None,
     })
@@ -463,10 +465,16 @@ mod tests {
             };
             verdict(&saw).map(Result::ok)
         };
-        // The driver starts the card again, which ends the connection as a user who leaves does.
-        for (crashed, lost, chosen) in [(false, true, true), (true, true, true)] {
+        // The driver starts the card again, which ends the connection as a user who leaves does. Or
+        // the user plugged it in again.
+        for (crashed, lost, chosen, found) in [
+            (false, false, false, Found::Silent),
+            (false, true, true, Found::Silent),
+            (false, true, false, Found::Lost),
+            (true, true, true, Found::Lost),
+        ] {
             let again = of(After::Again, crashed, lost, chosen);
-            assert_eq!(again, Some(Some(Found::Lost)));
+            assert_eq!(again, Some(Some(found)));
         }
         // Its crash was mended within the connection.
         for after in [After::Works, After::Hung, After::Unknown] {
@@ -511,7 +519,13 @@ mod tests {
             };
             verdict(&saw).map(Result::ok)
         };
-        for after in [After::Works, After::Down, After::Unknown, After::Joins] {
+        for after in [
+            After::Works,
+            After::Down,
+            After::Unknown,
+            After::Joins,
+            After::Again,
+        ] {
             assert_eq!(of(after, false, false, true), Some(None), "{after:?}");
             // Nothing had been done with the card, so the frames say why: none was sent.
             for lost in [false, true] {
@@ -521,10 +535,6 @@ mod tests {
                 let crashed = of(after, true, false, touched);
                 assert_eq!(crashed, Some(Some(Found::Lost)), "{after:?}");
             }
-        }
-        for touched in [false, true] {
-            let again = of(After::Again, false, false, touched);
-            assert_eq!(again, Some(Some(Found::Lost)));
         }
         assert_eq!(of(After::Hung, false, false, true), Some(Some(Found::Hung)));
         assert_eq!(of(After::Works, false, true, true), Some(Some(Found::Lost)));

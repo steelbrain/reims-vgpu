@@ -27,6 +27,9 @@ pub struct Seat {
     wifi: PathBuf,
     /// And of the device it is.
     device: PathBuf,
+    /// For tests: where its crashes are, in place of the kernel's folder.
+    #[cfg(test)]
+    pub crashes: Option<PathBuf>,
 }
 
 fn word(path: &Path) -> Option<String> {
@@ -62,6 +65,10 @@ impl Seat {
     /// minutes (drivers/base/devcoredump.c). One more than before is a crash since, which the driver
     /// may have mended by itself.
     pub fn dumps(&self) -> BTreeSet<OsString> {
+        #[cfg(test)]
+        if let Some(crashes) = &self.crashes {
+            return self.dumps_in(crashes);
+        }
         self.dumps_in(Path::new("/sys/class/devcoredump"))
     }
 
@@ -83,14 +90,16 @@ impl Seat {
             numbers: String::new(),
             wifi: PathBuf::from("/nowhere/wifi"),
             device: PathBuf::from("/nowhere/device"),
+            crashes: None,
         }
     }
 
-    /// For tests: the same with its device there.
+    /// For tests: one whose device is at `device`, and whose crashes leave something in `crashes`.
     #[cfg(test)]
-    pub fn made_up_at(driver: &str, device: &Path) -> Seat {
+    pub fn made_up_at(driver: &str, device: &Path, crashes: &Path) -> Seat {
         Seat {
             device: device.into(),
+            crashes: Some(crashes.into()),
             ..Seat::made_up(driver)
         }
     }
@@ -115,6 +124,8 @@ impl Seat {
             numbers,
             wifi,
             device,
+            #[cfg(test)]
+            crashes: None,
         })
     }
 

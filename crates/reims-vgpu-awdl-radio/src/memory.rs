@@ -25,10 +25,10 @@ pub enum Found {
     Can,
     /// Its driver, or the kernel, refused the link.
     Cannot,
-    /// The host's connection, or its whole interface, was gone after it, or the card's driver had
-    /// to start it again.
+    /// The host's connection, or its whole interface, was gone after it, or the card crashed.
     Lost,
-    /// The card never said what became of a frame, or the link ended by itself.
+    /// The card never said what became of a frame, or the link ended by itself, as where the card's
+    /// driver started it again from nothing, or its user plugged it in again.
     Silent,
     /// The card stopped working.
     Hung,
