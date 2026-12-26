@@ -154,6 +154,16 @@ pub fn give_up(why: &Refused) {
     );
 }
 
+/// The next present through Direct3D fails, for a test of what follows.
+#[cfg(any(test, feature = "testkit"))]
+pub fn fail_next_present() {
+    FAIL_NEXT.store(true, Ordering::Release);
+}
+
+/// [`fail_next_present`] was called, and no present has failed for it yet.
+#[cfg(any(test, feature = "testkit"))]
+static FAIL_NEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `call`'s refusal with Windows' `error`.
 fn refused(call: &str, error: &windows::core::Error) -> Refused {
     Refused(format!("{call}: {:#010x}", error.code().0))
@@ -624,6 +634,10 @@ impl DirectWindow {
     fn show(&mut self) -> Result<(), Refused> {
         let picture =
             (self.picture.as_ref()).ok_or_else(|| Refused("no texture to present".to_owned()))?;
+        #[cfg(any(test, feature = "testkit"))]
+        if FAIL_NEXT.swap(false, Ordering::AcqRel) {
+            return Err(Refused("a test's fault".to_owned()));
+        }
         self.copied = self.copied.saturating_add(1);
         // SAFETY: the texture and the buffer are of one device, size and format; rt's draw into
         // the texture has ended, and its release to Direct3D with it. The buffer is let go of
@@ -769,8 +783,7 @@ mod tests {
         drop(platform);
     }
 
-    /// Where a call of Direct3D's fails at a frame (here a present with its texture gone), the
-    /// frame did not show, no other is drawn, and the process's windows show through Vulkan's
+    /// Where a call of Direct3D's fails at a frame ([`fail_next_present`]), the frame did not show, no other is drawn, and the process's windows show through Vulkan's
     /// swapchain from then on, said once in the log and counted.
     #[test]
     fn a_failed_present_sends_the_windows_back_to_the_swapchain_on_vulkan() {
@@ -780,8 +793,9 @@ mod tests {
         take(&mut window, (64, 48));
         let texture = window.texture().expect("the frame's texture");
         let drawn = asks::cleared(&window.device, texture, |_| true).expect("a clear");
-        window.picture = None;
+        fail_next_present();
         assert_eq!(window.present(&drawn), Present::Unshown);
+        drop(drawn);
         assert_eq!(route(), Route::Vulkan);
         assert!(matches!(
             window.acquire_deferred((64, 48)),

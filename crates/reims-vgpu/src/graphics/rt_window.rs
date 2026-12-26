@@ -585,11 +585,14 @@ mod tests {
     /// at most: a harness handles it meanwhile (resizes it, takes it in and out of full screen,
     /// puts it in front, lets the screen sleep) and looks at what the desktop shows. The picture is
     /// 1280 x 720 of one colour, red 20, green 200 and blue 100, under a white bar of 64 columns
-    /// that goes right by 8 a frame. It prints `WINDOW SHOWN` once it shows. Ignored, as it opens a
-    /// window on the desktop
+    /// that goes right by 8 a frame. It prints `WINDOW SHOWN` once it shows. On Windows an `f` on its
+    /// standard input has the next present through Direct3D fail. Ignored, as it opens a window on
+    /// the desktop.
     #[test]
     #[ignore = "opens a window on the host's desktop"]
     fn on_vulkan_a_window_stays_up_with_a_moving_picture() {
+        #[cfg(windows)]
+        use reims_vgpu_vulkan::rt_platform::direct_window;
         use std::io::Read as _;
         use std::sync::mpsc;
 
@@ -604,7 +607,12 @@ mod tests {
                 std::thread::Builder::new()
                     .name("picture-stdin".into())
                     .spawn(move || {
-                        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+                        for byte in std::io::stdin().lock().bytes().map_while(Result::ok) {
+                            if cfg!(windows) && byte == b'f' {
+                                #[cfg(windows)]
+                                direct_window::fail_next_present();
+                            }
+                        }
                         let _ = closed.send(());
                     })
                     .expect("the thread reading standard input");
