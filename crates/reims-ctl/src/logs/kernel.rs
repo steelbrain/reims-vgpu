@@ -124,8 +124,12 @@ fn without_programs(line: &str) -> String {
         if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        // A name may have spaces, so it goes back to what no name has, but a channel's address.
+        // [`PROGRAMS`] has seen to the forms with a space before the bracket.
         let before = &line[..bracket];
+        if before.ends_with(' ') || before.rsplit(' ').next().is_some_and(ours) {
+            continue;
+        }
+        // A name may have spaces, so it goes back to what no name has, but a channel's address.
         let mut start = before
             .rfind(['[', ']', '(', ')', ','])
             .map_or(0, |at| at + 1);
@@ -336,6 +340,10 @@ mod tests {
             (
                 "nouveau 0000:01:00.0: gr: channel 7 [00ff85d000 qemu-system-x86[12]] fault",
                 "nouveau 0000:01:00.0: gr: channel 7 [00ff85d000 qemu-system-x86[12]] fault",
+            ),
+            (
+                "amdgpu 0000:c4:00.0: amdgpu: page fault of qemu-system-x86[9] on ring gfx",
+                "amdgpu 0000:c4:00.0: amdgpu: page fault of qemu-system-x86[9] on ring gfx",
             ),
             (
                 "Alices Game[9]: segfault at 0 ip 0 sp 0 error 4 in libnvidia-glcore.so",
