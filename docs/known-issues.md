@@ -68,10 +68,11 @@ Apple named only its Xeon W processors with 16 cores, so a VM with 9 to 16 cores
 W whatever your processor is. With more than 16 cores, About This Mac says "Unknown". So does a VM
 with 4 cores on a Core i9 host, or 6 on a Core i3 host. To see your processor's own family, give the
 VM a count from the list: "CPU cores" in its settings, with "Threads per core" for the threads of
-each. A new VM gets as many cores as your host has, at most 8, each with two threads where your
-host's cores run two. On an Intel processor that has performance and efficiency cores, a new VM gets
-all the performance cores and half the efficiency cores instead, at most 16, with one thread each:
-16 on a Core Ultra 9 275HX, for example, which About This Mac shows as "16-Core Intel Xeon W".
+each. A new VM gets as many cores as your host has, at most 8, each with two threads where your host
+runs Linux and its cores run two. On an Intel processor that has performance and efficiency cores, a
+new VM gets all the performance cores and half the efficiency cores instead, at most 16, with one
+thread each: 16 on a Core Ultra 9 275HX, for example, which About This Mac shows as "16-Core Intel
+Xeon W".
 
 macOS has names for Intel processors only. On an AMD host, About This Mac shows the Intel family
 of the same rank: a Ryzen 7 shows as a Core i7, and a Threadripper or an EPYC as a Xeon. A newer

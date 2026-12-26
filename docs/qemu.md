@@ -2712,7 +2712,8 @@ as given.
 - **A host whose cores are of one kind**: one for each core, at least 2 and
   at most 8. Where each core runs two threads and reims-ctl may run on them
   all, one for each thread of at most 8 cores, so 16 on 8 cores. An arm64
-  VM, which TCG emulates on such a host, has one for each core.
+  VM, which TCG emulates on such a host, has one for each core, and so has
+  any VM on a Windows host.
 - **An x86-64 host that lists efficiency cores beside others**, a hybrid
   Intel CPU: its performance cores plus half its efficiency cores, at least 2
   and at most 16. Linux and Windows both list them; the count was measured on
@@ -2740,8 +2741,8 @@ forms ask for "CPU cores" and "Threads per core", and `--threads-per-core`
 of `create` and `set` gives it beside `--cpus`, the total; `set` without
 `--cpus` keeps the cores. It is saved only where someone chose it, or where
 the count alone would be laid out in another way, as a new VM's 16 on a host
-of 16 cores of two threads. The forms start at 2 on a host whose cores are of
-one kind and run two threads each, and at 1 on any other.
+of 16 cores of two threads. The forms start at 2 on a Linux host whose cores
+are of one kind and run two threads each, and at 1 on any other.
 
 Measured 2026-12-26 on a Ryzen 7 7840HS (8 cores, 16 threads) under its
 Radeon 780M, macOS 26.7.2, 8 GiB, the host otherwise idle and its threads all
@@ -2767,6 +2768,26 @@ at 16. As 16 cores of one thread the guest did the same work as with 8 of two,
 in two boots (2,283 and 2,257, `bzip2` 183 and 181). Not measured: other
 counts of cores with two threads, a hybrid Intel CPU's second threads, and
 vCPUs tied to the host's threads.
+
+Measured 2026-12-26 on Windows with WHPX, on a Core i7-8700B (6 cores, 12
+threads) under its UHD Graphics 630, macOS 26.7.2, two boots at 6 vCPUs and two
+at 12 as 6 cores of two threads, in the order 6, 12, 12, 6. The late frames are
+the host's gaps over 25 ms in a scene of 10 s:
+
+| | 6 vCPUs | 12 vCPUs |
+|---|---|---|
+| integers on every CPU | 722, 688 | 880, 878 |
+| `bzip2` on every CPU | 52, 57 | 74, 70 |
+| integers on one CPU | 196, 178 | 195, 157 |
+| integers beside a scrolling page | 631, 591 | 598, 835 |
+| the page's shows a second | 55, 58 | 46, 52 |
+| its late frames | 42, 14 | 126, 93 |
+| integers beside a WebGL scene | 519, 667 | 861, 887 |
+| the scene's shows a second | 38, 34 | 37, 35 |
+| Dock, s | 72, 58 | 39, 36 |
+
+The page's frames came later at 12 in both boots, so a new VM on Windows has a
+vCPU for each core, and two threads a core only where someone picks them.
 
 Measured 2026-12-23 on a Ryzen 9 7940HS (8 cores) under its Radeon 780M,
 macOS 26.7.2, three boots at each count, the first of them cold, with QEMU

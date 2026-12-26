@@ -1505,9 +1505,9 @@ pub struct Settings {
     /// vCPUs, all of its cores' threads together: at most one for each of the host's threads
     #[arg(long)]
     pub cpus: Option<u32>,
-    /// The threads of each of an x86-64 VM's cores, 1 or 2 (the default where the host's cores
-    /// run two threads each and are of one kind): 16 vCPUs of 2 threads each are 8 cores. Without
-    /// --cpus, the cores stay as many as they are
+    /// The threads of each of an x86-64 VM's cores, 1 or 2 (the default on a Linux host whose
+    /// cores run two threads each and are of one kind): 16 vCPUs of 2 threads each are 8 cores.
+    /// Without --cpus, the cores stay as many as they are
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=2))]
     pub threads_per_core: Option<u32>,
     /// RAM, such as 8G
