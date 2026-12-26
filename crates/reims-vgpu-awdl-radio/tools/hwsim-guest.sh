@@ -10,6 +10,7 @@ bad() { rh "RED: $*"; red=$((red + 1)); }
 well() { # well WHAT RESULT: of the program that uses the host's connection. 75 says that this machine is too busy for made-up air
   if [ "$2" = 75 ]; then rh "NO VERDICT: $1: node too busy"; none=$((none + 1)); else is "$1" [ "$2" = 0 ]; fi; }
 is() { local w=$1; shift; if "$@"; then ok "$w"; else bad "$w"; fi; }
+systemctl mask --runtime --now systemd-tmpfiles-clean.timer 2> /dev/null # after a quarter of an hour it would run beside a case, and fail in this guest
 cards() { # cards CHANNELS [CARDS]: made-up cards that can be on this many channels at once, two or more
   modprobe -r mac80211_hwsim 2> /dev/null; modprobe mac80211_hwsim radios="${2:-2}" channels="$1" || bad "no made-up cards"
   P0=$(ls /sys/class/ieee80211 | sort -V | sed -n 1p) P1=$(ls /sys/class/ieee80211 | sort -V | sed -n 2p) P2=$(ls /sys/class/ieee80211 | sort -V | sed -n 3p)
