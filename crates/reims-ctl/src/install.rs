@@ -1868,6 +1868,95 @@ mod tests {
         assert_eq!(String::from_utf8(out.stdout).unwrap(), said);
     }
 
+    /// The installer replaces nothing until both programs are built, the window after reims-ctl, and
+    /// has the QEMU it built taken last, by the reims-ctl it installed: a build that stops leaves the
+    /// install as it was, with the QEMU that matches it, and an open window that finds its file
+    /// replaced starts again on the new reims-ctl.
+    #[cfg(unix)]
+    #[test]
+    fn the_installer_replaces_nothing_until_all_is_built_and_links_its_qemu_last() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
+        let start = text.find("\nsay \"Installing reims-ctl and").unwrap();
+        let end = text.find("\n# check_note BIN").unwrap();
+        let installs = &text[start..end];
+        let functions: String = ["set_aside", "put_back", "replacing"]
+            .iter()
+            .map(|f| script_function(&text, f))
+            .collect();
+        // Runs the installer's step over an earlier install, with a cargo that stops at `stops`:
+        // what was built, installed and run, in order, and the programs left.
+        let run = |stops: &str| {
+            let env = crate::testenv::Env::new("install-order");
+            let d = &env.root;
+            std::fs::create_dir_all(d.join("bin")).unwrap();
+            for program in ["reims-ctl", "reims-ctl-gui"] {
+                let old = format!(
+                    "#!/bin/sh\necho \"old {program} $1\" >>'{0}/log'\n",
+                    d.display()
+                );
+                crate::testenv::program(&d.join("bin").join(program), &old);
+            }
+            let cargo = format!(
+                r#"#!/bin/sh
+for last; do :; done
+did="$1 $(basename "${{last%/Cargo.toml}}")"
+echo "$did" >>'{0}/log'
+[ "$did" != '{stops}' ] || exit 101
+[ "$1" = install ] || exit 0
+program=$(basename "$last")
+printf '#!/bin/sh\necho "new %s $1 $5" >>"%s"\n' "$program" '{0}/log' >'{0}/bin/'"$program"
+chmod +x '{0}/bin/'"$program"
+"#,
+                d.display()
+            );
+            std::fs::create_dir_all(d.join("path")).unwrap();
+            crate::testenv::program(&d.join("path/cargo"), &cargo);
+            let body = format!(
+                "set -euo pipefail\nPATH='{0}/path':$PATH CARGO_INSTALL_ROOT='{0}' ROOT='{0}'\n\
+                 CACHE='{0}' BUILDS='{0}' DATA='{0}' QEMU_DIR='{0}/qemu/new' COMMIT=c\n\
+                 WINDOWS=0 EXE=\nsay() {{ :; }}\nshown() {{ echo \"$1\"; }}\ndie() {{ exit 1; }}\n\
+                 letters_fit() {{ :; }}\n{functions}{installs}",
+                d.display()
+            );
+            let out = bash().args(["-c", &body]).output().unwrap();
+            let log = std::fs::read_to_string(d.join("log")).unwrap();
+            let kept = std::fs::read_to_string(d.join("bin/reims-ctl"))
+                .unwrap()
+                .contains("old reims-ctl");
+            let log: Vec<String> = log.lines().map(str::to_string).collect();
+            (out.status.success(), log, kept)
+        };
+        let qemu = |log: &[String]| {
+            log.iter()
+                .filter(|l| l.contains("__record-install"))
+                .count()
+        };
+
+        let (done, log, _) = run("");
+        assert!(done, "{log:?}");
+        assert_eq!(log.len(), 4, "{log:?}");
+        assert_eq!(
+            log[..3],
+            [
+                "build reims-ctl-gui",
+                "install reims-ctl",
+                "install reims-ctl-gui"
+            ]
+        );
+        assert!(
+            log[3].starts_with("new reims-ctl __record-install") && log[3].ends_with("/qemu/new"),
+            "{log:?}"
+        );
+        for stops in ["build reims-ctl-gui", "install reims-ctl"] {
+            let (done, log, kept) = run(stops);
+            assert!(!done && kept, "{stops}: {log:?}");
+            assert_eq!(qemu(&log), 0, "{stops}: {log:?}");
+        }
+    }
+
     /// Runs `body` in bash with the installer's `set_aside` and `put_back` defined, in `dir`;
     /// returns its standard output.
     fn with_set_aside(dir: &Path, body: &str) -> String {
