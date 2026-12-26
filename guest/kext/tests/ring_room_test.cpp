@@ -1,6 +1,7 @@
 // The native test of RgfxRingRoom.hpp: a post that found the control ring full sleeps only where
 // no work-loop pass came since its mark, a pass wakes the posts counted waiting and only where
-// one is, and a sleep ends at its backstop or the post's deadline, whichever comes first.
+// one is, and a sleep ends at its backstop or the post's deadline, whichever comes first, and a post looks
+// once more after it.
 #include "RgfxRingRoom.hpp"
 #include "check.hpp"
 
@@ -61,6 +62,39 @@ int main()
 	check(rgfxRingRoomSleepUntil(UINT64_MAX - 5, 10, UINT64_MAX - 1) == UINT64_MAX - 1,
 	      "a backstop past the clock's end is the deadline");
 	check(rgfxRingRoomSleepUntil(1000, 10, 1000) == 1000, "at the deadline, the deadline");
+
+	// A post against a ring that has room from its look `from` on, whose sleep `last` ends past the
+	// deadline: the looks it takes, and whether it was put on the ring.
+	{
+		struct Post {
+			int looks, sleeps;
+			bool posted;
+		};
+		auto post = [](int from, int last, bool ready) {
+			Post p = {};
+			p.posted = rgfxRingRoomPost([] { return uint64_t{7}; }, [&] { return ++p.looks >= from; },
+			                            [&] { return ready; },
+			                            [&](uint64_t mark) {
+				                            check(mark == 7, "it sleeps on the mark it read");
+				                            return ++p.sleeps < last;
+			                            });
+			return p;
+		};
+		Post p = post(1, 9, true);
+		check(p.posted && p.looks == 1 && p.sleeps == 0, "with room a post waits for nothing");
+		p = post(2, 9, true);
+		check(p.posted && p.sleeps == 0, "room come before the host was asked is found at once");
+		p = post(4, 9, true);
+		check(p.posted && p.sleeps == 1, "woken with time left, it looks again");
+		// The guest's clock jumps past the deadline while the VM is paused, and the host has taken
+		// from the ring by then: a post given up here loses its message.
+		p = post(3, 1, true);
+		check(p.posted && p.sleeps == 1, "woken past its deadline, it looks a last time");
+		p = post(99, 1, true);
+		check(!p.posted && p.sleeps == 1 && p.looks == 3, "and gives up where the ring is still full");
+		p = post(99, 9, false);
+		check(!p.posted && p.sleeps == 0, "a device that is not ready is not waited for");
+	}
 
 	// The sleeps' counts: each sleep counted, a woken one apart, the time in all and at most;
 	// a line at the first sleep, then none until the interval passed.

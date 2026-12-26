@@ -293,26 +293,23 @@ IOReturn ReimsGraphics::post(UInt32 type, const void *message, UInt32 size, UInt
 		return kIOReturnBadArgument;
 	uint64_t deadline = 0;
 	clock_interval_to_deadline(kPostTimeoutMs, kMillisecondScale, &deadline);
-	for (;;) {
-		const UInt64 mark = roomMark();
-		if (tryPost(type, message, size, seqno, waiterSeqno))
-			return kIOReturnSuccess;
-		if (!ready)
-			return kIOReturnNotReady;
-		askForRoom();
-		if (tryPost(type, message, size, seqno, waiterSeqno))
-			return kIOReturnSuccess;
-		if (!waitForRoom(mark, deadline)) {
-			// Room may have come by the deadline, as where the clock jumped while the VM stood.
-			if (tryPost(type, message, size, seqno, waiterSeqno))
-				return kIOReturnSuccess;
-			// Once per command type a boot: every post meets a ring that stays full.
-			static char site;
-			if (rgfxFirstCalls(&site, type, 1))
-				IOLog("ReimsGraphics: command %u: the control ring stayed full\n", type);
-			return ready ? kIOReturnTimeout : kIOReturnNotReady;
-		}
-	}
+	if (rgfxRingRoomPost([&] { return roomMark(); },
+	                     [&] { return tryPost(type, message, size, seqno, waiterSeqno); },
+	                     [&] {
+		                     if (!ready)
+			                     return false;
+		                     askForRoom();
+		                     return true;
+	                     },
+	                     [&](UInt64 mark) { return waitForRoom(mark, deadline); }))
+		return kIOReturnSuccess;
+	if (!ready)
+		return kIOReturnNotReady;
+	// Once per command type a boot: every post meets a ring that stays full.
+	static char site;
+	if (rgfxFirstCalls(&site, type, 1))
+		IOLog("ReimsGraphics: command %u: the control ring stayed full\n", type);
+	return kIOReturnTimeout;
 }
 
 UInt64 ReimsGraphics::roomMark() const
@@ -3814,6 +3811,10 @@ IOReturn ReimsGraphics::postRun(UInt32 type, const void *messages, UInt32 size, 
 	// all are posted. `next` is where the first not yet posted lies.
 	size_t next = 0;
 	auto look = [&]() {
+		if (*posted == count)
+			return true;
+		if (!ready)
+			return false;
 		UInt32 n = 0;
 		IOSimpleLockLock(submitLock);
 		while (*posted + n < count) {
@@ -3832,28 +3833,23 @@ IOReturn ReimsGraphics::postRun(UInt32 type, const void *messages, UInt32 size, 
 		*posted += n;
 		return *posted == count;
 	};
-	while (*posted < count) {
-		if (!ready)
-			return kIOReturnNotReady;
-		const UInt64 mark = roomMark();
-		if (look())
-			break;
-		askForRoom();
-		if (look())
-			break;
-		if (!waitForRoom(mark, deadline)) {
-			// Room may have come by the deadline, as in post.
-			if (ready && look())
-				break;
-			UInt32 t = 0, m = 0;
-			at(next, &t, &m);
-			static char site;
-			if (rgfxFirstCalls(&site, t, 1))
-				IOLog("ReimsGraphics: command %u: the control ring stayed full\n", t);
-			return ready ? kIOReturnTimeout : kIOReturnNotReady;
-		}
-	}
-	return kIOReturnSuccess;
+	if (rgfxRingRoomPost([&] { return roomMark(); }, look,
+	                     [&] {
+		                     if (!ready)
+			                     return false;
+		                     askForRoom();
+		                     return true;
+	                     },
+	                     [&](UInt64 mark) { return waitForRoom(mark, deadline); }))
+		return kIOReturnSuccess;
+	if (!ready)
+		return kIOReturnNotReady;
+	UInt32 t = 0, m = 0;
+	at(next, &t, &m);
+	static char site;
+	if (rgfxFirstCalls(&site, t, 1))
+		IOLog("ReimsGraphics: command %u: the control ring stayed full\n", t);
+	return kIOReturnTimeout;
 }
 
 void ReimsGraphics::setPipeVblankEnabled(OSObject *client, bool enabled)

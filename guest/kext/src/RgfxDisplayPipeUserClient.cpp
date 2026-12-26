@@ -631,27 +631,24 @@ IOReturn RgfxDisplayPipeUserClient::post(const UInt8 *t, UInt32 id, UInt32 plane
 	uint64_t ringDeadline = 0;
 	clock_interval_to_deadline(5000, kMillisecondScale, &ringDeadline);
 	UInt64 seqno = 0;
+	// The answer of the last look; one that any but a full ring refused is not waited over.
 	IOReturn r = kIOReturnSuccess;
-	for (;;) {
-		const UInt64 mark = framebuffer->roomMark();
-		r = framebuffer->postPresent(present, id, flags, &seqno);
-		if (r != kIOReturnNoSpace)
-			break;
-		framebuffer->askForRoom();
-		r = framebuffer->postPresent(present, id, flags, &seqno);
-		if (r != kIOReturnNoSpace)
-			break;
-		IOLockUnlock(lock);
-		const bool more = framebuffer->waitForRoom(mark, ringDeadline);
-		IOLockLock(lock);
-		if (!more) {
-			// Room may have come by the deadline, as in ReimsGraphics::post.
-			r = framebuffer->postPresent(present, id, flags, &seqno);
-			if (r == kIOReturnNoSpace)
-				r = kIOReturnTimeout;
-			break;
-		}
-	}
+	if (!rgfxRingRoomPost([&] { return framebuffer->roomMark(); },
+	                      [&] {
+		                      r = framebuffer->postPresent(present, id, flags, &seqno);
+		                      return r != kIOReturnNoSpace;
+	                      },
+	                      [&] {
+		                      framebuffer->askForRoom();
+		                      return true;
+	                      },
+	                      [&](UInt64 mark) {
+		                      IOLockUnlock(lock);
+		                      const bool more = framebuffer->waitForRoom(mark, ringDeadline);
+		                      IOLockLock(lock);
+		                      return more;
+	                      }))
+		r = kIOReturnTimeout;
 	if (r != kIOReturnSuccess) {
 		IOLockUnlock(lock);
 		static char site;
