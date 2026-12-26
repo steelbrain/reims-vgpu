@@ -283,8 +283,7 @@ impl Packaged {
     /// What `update` says in place of an update.
     pub fn note(&self) -> String {
         format!(
-            "reims-ctl and its QEMU are packages of this system, whose updates replace them: run \
-             {} to update them",
+            "reims-ctl and its QEMU are packages of this system: run {} to update them",
             self.update
         )
     }

@@ -75,6 +75,7 @@ mod webcam;
 mod wireless;
 #[cfg(test)]
 mod wlan_builds;
+mod words;
 mod work;
 
 /// What a desktop interface runs on.

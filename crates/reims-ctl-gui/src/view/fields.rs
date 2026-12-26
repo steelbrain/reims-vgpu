@@ -1,7 +1,7 @@
-//! A form's fields: each drawn by what it takes, with its label and the first sentence of its
-//! help. reims-ctl's forms say what there is to set, so an option added there shows here.
+//! A form's fields: each drawn by what it takes, with its label, and what explains it behind the
+//! label's "?". reims-ctl's forms say what there is to set, so an option added there shows here.
 
-use super::{E, small, why_not};
+use super::{E, explained, small, why_not};
 use crate::app::{Filling, Message};
 use crate::icon;
 use crate::theme::{self, MONO, STRONG, tones};
@@ -9,7 +9,6 @@ use crate::widget::{Look, press};
 use iced::widget::{column, container, pick_list, row, space, text, text_input};
 use iced::{Center, Fill, Length, Theme, border};
 use reims_ctl::desktop::{Field, Value};
-use std::collections::BTreeSet;
 
 /// The numbers with buttons to step them, and by how much.
 const STEPPED: &[(&str, i64)] = &[
@@ -21,6 +20,9 @@ const STEPPED: &[(&str, i64)] = &[
 
 /// The fields whose text is for a program: in the font commands have.
 const CODE: &[&str] = &["extra_args", "extra_env", "log_level", "forwards"];
+
+/// The room for what a number is of.
+const UNIT: f32 = 76.0;
 
 /// An option of a choice.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,12 +70,29 @@ pub fn wrong(f: &Filling, keys: impl Iterator<Item = &'static str>) -> Vec<&'sta
         .collect()
 }
 
+/// The form's fields.
+pub fn all(f: &Filling) -> impl Iterator<Item = &'static str> {
+    f.form.fields.iter().map(|x| x.key)
+}
+
+/// The button `label` that goes on with the form by `does`; grey while one of `keys` holds what the
+/// form is refused for, and says what.
+pub fn go<'a>(
+    f: &Filling,
+    keys: impl Iterator<Item = &'static str>,
+    label: &'a str,
+    does: Message,
+) -> E<'a> {
+    let why = wrong(f, keys).first().and_then(|k| {
+        let label = &shown(f, k)?.label;
+        Some(format!("{label}: {}", f.form.wrong(k)?))
+    });
+    let next = super::button(Look::Main, None, label);
+    super::grey(next, why.is_none().then_some(does), why.as_deref())
+}
+
 /// The fields of `keys` that show, each in a row of a card; None where none does.
-pub fn group<'a>(
-    f: &'a Filling,
-    keys: &[&'a str],
-    explained: &BTreeSet<&'static str>,
-) -> Option<E<'a>> {
+pub fn group<'a>(f: &'a Filling, keys: &[&'a str]) -> Option<E<'a>> {
     let mut rows: Vec<E> = Vec::new();
     for field in keys.iter().filter_map(|k| shown(f, k)) {
         if !rows.is_empty() {
@@ -86,7 +105,7 @@ pub fn group<'a>(
             );
         }
         let wrong = f.form.wrong(field.key);
-        rows.push(line(field, wrong, explained.contains(field.key)));
+        rows.push(line(field, wrong));
     }
     (!rows.is_empty()).then(|| {
         container(column(rows))
@@ -98,7 +117,7 @@ pub fn group<'a>(
 
 /// A field in a row: what it is at the left, and what sets it at the right, or below where that is
 /// wide; `wrong` is why what is typed there is not taken.
-fn line(f: &Field, wrong: Option<String>, whole: bool) -> E<'_> {
+fn line(f: &Field, wrong: Option<String>) -> E<'_> {
     let bad = wrong.is_some();
     let fixed = f.fixed.as_deref();
     let note = (wrong.or_else(|| fixed.or(f.note()).map(String::from))).map(|said| {
@@ -110,7 +129,8 @@ fn line(f: &Field, wrong: Option<String>, whole: bool) -> E<'_> {
             }),
         })
     });
-    let what = column![text(f.label.as_str()).font(STRONG).size(14), help(f, whole)]
+    let label = text(f.label.as_str()).font(STRONG).size(14);
+    let what = column![explained(label, f.told().unwrap_or_default())]
         .push(note)
         .spacing(4)
         .width(Length::FillPortion(3));
@@ -132,66 +152,6 @@ fn line(f: &Field, wrong: Option<String>, whole: bool) -> E<'_> {
         .into()
     };
     container(all).padding([15, 18]).width(Fill).into()
-}
-
-/// What a field that everyone sees is, in fewer and plainer words than its help, which "More"
-/// shows.
-const PLAIN: &[(&str, &str)] = &[
-    (
-        "disk_size",
-        "The most it can grow to. It takes only what macOS writes.",
-    ),
-    (
-        "resolution",
-        "The size its window opens at, in width x height.",
-    ),
-    (
-        "displays",
-        "How many displays macOS has, each in a window of its own.",
-    ),
-    (
-        "network",
-        "The VM gets on the network through this computer.",
-    ),
-    (
-        "wireless",
-        "macOS shares this computer's Wi-Fi and Bluetooth.",
-    ),
-    (
-        "audio",
-        "macOS plays and records on this computer's speakers and microphone. Silent, it can play \
-         videos too, and nothing is heard.",
-    ),
-];
-
-/// The first sentence of `help`, and the rest.
-pub fn brief(help: &str) -> (&str, &str) {
-    match help.find(". ") {
-        Some(i) => (&help[..=i], &help[i + 2..]),
-        None => (help, ""),
-    }
-}
-
-fn help(f: &Field, whole: bool) -> E<'_> {
-    let (first, rest) = match PLAIN.iter().find(|p| p.0 == f.key) {
-        Some((_, plain)) => (*plain, f.help.as_str()),
-        None => brief(&f.help),
-    };
-    if rest.is_empty() {
-        return small(first).into();
-    }
-    let more = text(if whole { "Less" } else { "More" })
-        .size(13)
-        .font(STRONG)
-        .style(|theme: &Theme| text::Style {
-            color: Some(tones(theme).accent_text),
-        });
-    column![
-        small(if whole { f.help.as_str() } else { first }),
-        press(Look::Bare, more).on(Message::Explain(f.key)),
-    ]
-    .spacing(2)
-    .into()
 }
 
 /// What sets the field.
@@ -258,7 +218,9 @@ pub fn control(f: &Field) -> E<'_> {
                 return row![
                     step(icon::MINUS, -by),
                     input.width(110).align_x(Center),
-                    step(icon::PLUS, *by)
+                    step(icon::PLUS, *by),
+                    // Of one width, by which the buttons of all rows stand below each other.
+                    container(small(f.unit.as_str())).width(UNIT),
                 ]
                 .spacing(6)
                 .align_y(Center)
@@ -356,15 +318,4 @@ pub fn every<'a>(on: bool, label: &'a str) -> E<'a> {
         .padding([7, 12])
         .on(Message::Every(!on))
         .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_help_is_its_first_sentence_first() {
-        assert_eq!(brief("One. Two. Three."), ("One.", "Two. Three."));
-        assert_eq!(brief("Such as 26.6.2"), ("Such as 26.6.2", ""));
-    }
 }

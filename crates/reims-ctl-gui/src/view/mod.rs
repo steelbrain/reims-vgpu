@@ -1,5 +1,9 @@
 //! What the window shows: the VMs at the left, and at the right the selected one, or what is open
 //! over it. A question lies over all of it.
+//!
+//! A page has a label, a value and a button, and a line of help at the most. What explains is
+//! behind the "?" beside a label (`explained`), and why a button is grey on the button
+//! (`grey`). What is wrong, with what to do about it, and what would be lost stand on the page.
 
 mod create;
 mod fields;
@@ -12,7 +16,8 @@ use crate::app::{App, Does, Entry, Message, Page};
 use crate::icon::{self, Icon};
 use crate::popup;
 use crate::theme::{self, MONO, STRONG, Tones, tones};
-use crate::widget::{Look as Button, inert, press};
+use crate::tip;
+use crate::widget::{Look as Button, Press, inert, press};
 use iced::widget::{column, container, row, scrollable, space, stack, text};
 use iced::{Center, Color, Element, Fill, Length, Shrink, Theme, border};
 use reims_ctl::desktop::{
@@ -35,8 +40,9 @@ pub fn window(app: &App) -> E<'_> {
         Some(Dialog::Question {
             title,
             body,
+            more,
             answers,
-        }) => Some(question(title, body, answers)),
+        }) => Some(question(title, body, more, answers)),
         Some(Dialog::Text {
             title,
             text,
@@ -158,9 +164,12 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     });
     let mut list = column![].spacing(2);
     list = list.extend(vms);
-    let new = button(Button::Plain, Some(icon::PLUS), "New VM")
-        .width(Fill)
-        .on_maybe(kind(board).map(|k| Message::Ask(Ask::Create(k.id))));
+    let new = button(Button::Plain, Some(icon::PLUS), "New VM").width(Fill);
+    let new = grey(
+        new,
+        kind(board).map(|k| Message::Ask(Ask::Create(k.id))),
+        board.kinds.first().and_then(|k| k.why_not.as_deref()),
+    );
     let side = column![
         row![icon::project(30.0), text("reims-ctl").font(STRONG).size(17)]
             .spacing(11)
@@ -283,7 +292,7 @@ fn side_look(on: bool) -> Button {
     if on { Button::Row(true) } else { Button::Quiet }
 }
 
-fn nav<'a>(i: Icon, label: &'a str, on: bool) -> crate::widget::Press<'a, Message> {
+fn nav<'a>(i: Icon, label: &'a str, on: bool) -> Press<'a, Message> {
     let line = row![icon::small(i, 18.0, |t| t.quiet), text(label).size(14)]
         .spacing(11)
         .align_y(Center);
@@ -336,7 +345,7 @@ fn status(board: &Board) -> E<'_> {
     .into()
 }
 
-fn question<'a>(title: &'a str, body: &'a str, answers: &'a [Answer]) -> E<'a> {
+fn question<'a>(title: &'a str, body: &'a str, more: &'a str, answers: &'a [Answer]) -> E<'a> {
     // The way out at the left, and the first thing that does something as the one to press.
     let buttons = answers.iter().enumerate().map(|(i, a)| {
         let first = answers.iter().position(|a| !a.cancels) == Some(i);
@@ -352,7 +361,8 @@ fn question<'a>(title: &'a str, body: &'a str, answers: &'a [Answer]) -> E<'a> {
     let body = scrollable(text(body).size(14).line_height(1.5).width(Fill)).style(theme::scroll);
     boxed(
         title,
-        container(body).max_height(360).into(),
+        more,
+        Some(container(body).max_height(360).into()),
         row(buttons).spacing(10).wrap().vertical_spacing(10).into(),
     )
 }
@@ -361,9 +371,8 @@ fn question<'a>(title: &'a str, body: &'a str, answers: &'a [Answer]) -> E<'a> {
 fn leaving<'a>() -> E<'a> {
     boxed(
         "Discard your changes?",
-        body("What you filled in on this page isn't saved.")
-            .width(Fill)
-            .into(),
+        "",
+        None,
         row![
             button(Button::Plain, None, "Keep editing").on(Message::Leave(false)),
             button(Button::Grave, None, "Discard").on(Message::Leave(true)),
@@ -378,7 +387,8 @@ fn note<'a>(title: &'a str, body: &'a str) -> E<'a> {
         scrollable(text(body).size(14).line_height(1.5).width(Fill)).style(theme::scroll);
     boxed(
         title,
-        container(body_text).max_height(360).into(),
+        "",
+        Some(container(body_text).max_height(360).into()),
         row![
             button(Button::Main, None, "Close").on(Message::Ask(Ask::Close)),
             button(Button::Plain, None, "Copy").on(Message::Copy(body.to_string())),
@@ -388,10 +398,13 @@ fn note<'a>(title: &'a str, body: &'a str) -> E<'a> {
     )
 }
 
-/// A box that lies over the page.
-fn boxed<'a>(title: &'a str, body: E<'a>, buttons: E<'a>) -> E<'a> {
+/// A box that lies over the page, and what explains its title.
+fn boxed<'a>(title: &'a str, more: &str, body: Option<E<'a>>, buttons: E<'a>) -> E<'a> {
+    let title = text(title).font(STRONG).size(19);
     container(
-        column![text(title).font(STRONG).size(19), body, buttons]
+        column![explained(title, more)]
+            .push(body)
+            .push(buttons)
             .spacing(18)
             .width(Fill),
     )
@@ -403,8 +416,32 @@ fn boxed<'a>(title: &'a str, body: E<'a>, buttons: E<'a>) -> E<'a> {
 
 // ---------------------------------------------------------------- the parts the pages share
 
+/// `label`, with a "?" beside it that says `more`, where there is more to say.
+fn explained<'a>(label: impl Into<E<'a>>, more: &str) -> E<'a> {
+    if more.is_empty() {
+        return label.into();
+    }
+    // Where the label takes the whole width, the mark is below it.
+    row![label.into(), tip::more(more)]
+        .spacing(5)
+        .align_y(Center)
+        .wrap()
+        .into()
+}
+
+/// `button`, which does `does`; else it is grey, and says `why`.
+fn grey<'a>(button: Press<'a, Message>, does: Option<Message>, why: Option<&str>) -> E<'a> {
+    match (&does, why) {
+        (None, Some(why)) => {
+            let why = sentence(why);
+            tip::why(button, format!("{}.", why.trim_end_matches('.')))
+        }
+        _ => button.on_maybe(does).into(),
+    }
+}
+
 /// A button with `label`, and an icon before it.
-fn button<'a>(look: Button, i: Option<Icon>, label: &'a str) -> crate::widget::Press<'a, Message> {
+fn button<'a>(look: Button, i: Option<Icon>, label: &'a str) -> Press<'a, Message> {
     let tint: fn(&Tones) -> Color = match look {
         Button::Main => |t| t.on_accent,
         Button::Grave => |t| t.bad,
@@ -506,12 +543,13 @@ fn notice<'a>(i: Icon, color: fn(&Tones) -> Color, inner: impl Into<E<'a>>) -> E
 }
 
 fn problem<'a>(s: &str) -> E<'a> {
-    problem_with(s, None)
+    problem_with(s, "", None)
 }
 
-/// A [`problem`] with what mends it below.
-fn problem_with<'a>(s: &str, mend: Option<E<'a>>) -> E<'a> {
-    let said = column![body(capital(&sentence(s))).width(Fill)]
+/// A [`problem`] with what explains it, and what mends it below.
+fn problem_with<'a>(s: &str, more: &str, mend: Option<E<'a>>) -> E<'a> {
+    let said = column![explained(body(capital(&sentence(s))), more)]
+        .width(Fill)
         .spacing(10)
         .push(commands(s))
         .push(mend);
@@ -527,7 +565,11 @@ fn error<'a>(s: &str) -> E<'a> {
 
 /// The commands that `said` names, each with a button that copies it.
 fn commands<'a>(said: &str) -> Option<E<'a>> {
-    let all = reims_ctl::desktop::commands(said);
+    to_run(&reims_ctl::desktop::commands(said))
+}
+
+/// The commands `all`, each with a button that copies it.
+fn to_run<'a>(all: &[String]) -> Option<E<'a>> {
     let rows = all.iter().map(|c| {
         row![
             text(c.clone())
@@ -610,6 +652,7 @@ fn named(what: &str) -> String {
     match what {
         "cpu" | "gpu" | "kvm" | "qemu" | "usb" => what.to_uppercase(),
         "cpus" => "CPU cores".into(),
+        "cpu model" => "CPU model".into(),
         "opencore" => "OpenCore".into(),
         // A setting of the system's, by its own name: vm.max_map_count.
         _ if what.contains(['_', '.']) => what.into(),

@@ -96,6 +96,9 @@ fn refuse_in_use(item: &Item) -> Result<()> {
     Ok(())
 }
 
+/// [`what`] of a file that isn't one reims-ctl downloads.
+pub const UNKNOWN: &str = "a file reims-ctl didn't download";
+
 /// What the file `name` is, from its name.
 pub fn what(name: &str) -> String {
     if let Some(base) = name.strip_suffix(".part") {
@@ -120,7 +123,7 @@ pub fn what(name: &str) -> String {
             rest.replace('-', " ")
         );
     }
-    "a file reims-ctl didn't download".into()
+    UNKNOWN.into()
 }
 
 /// What to tell of `err`, a request's, where this computer's clock may be what is wrong
@@ -208,7 +211,7 @@ mod tests {
             what("macOS-Tahoe-26.6.2-25G83-offline-installer.img"),
             "macOS Tahoe 26.6.2 (25G83) offline installer"
         );
-        assert_eq!(what("notes.txt"), "a file reims-ctl didn't download");
+        assert_eq!(what("notes.txt"), UNKNOWN);
         assert_eq!(size(25_595_954_706), "25.6 GB");
         assert_eq!(size(950_000_000), "950 MB");
     }

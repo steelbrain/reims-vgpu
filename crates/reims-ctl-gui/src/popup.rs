@@ -5,15 +5,15 @@
 //! the page does, and so knows where in the window a menu is to open. Its sizes are between those
 //! of the desktops' menus: a row is 32 pixels high in GNOME's, and about 27 in KDE's.
 
-use crate::theme::tones;
+use crate::theme::{Tones, tones};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, renderer};
 use iced::keyboard::{self, key::Named};
 use iced::widget::{row, text};
 use iced::{
-    Color, Element, Event, Length, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector, border,
-    mouse, touch, window,
+    Border, Color, Element, Event, Length, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector,
+    border, mouse, touch, window,
 };
 
 /// A row's height, the space at each side of its words, and that about all rows.
@@ -95,6 +95,41 @@ pub fn open<'a, Message: 'a>(
         rows: rows.into_iter().map(|r| (r, words(r))).collect(),
         on,
     }
+}
+
+pub fn quad(bounds: Rectangle, border: Border) -> renderer::Quad {
+    renderer::Quad {
+        bounds,
+        border,
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Draws a box at `bounds` that lies over the page, with its shadow, and `within` in it.
+pub fn raised(
+    renderer: &mut Renderer,
+    t: &Tones,
+    bounds: Rectangle,
+    within: impl FnOnce(&mut Renderer),
+) {
+    // A layer of its own size: what is under it is drawn again there alone as it closes.
+    renderer.with_layer(bounds.expand(SHADOW + DROP), |renderer| {
+        // As plain shapes: the renderer's own shadow is not kept to the part it draws again, and
+        // would darken there each time.
+        let steps = SHADOW as u8;
+        let shares = f32::from(steps) * (f32::from(steps) + 1.0) / 2.0;
+        for i in 1..=steps {
+            // Fainter further out.
+            let dark = Color::from_rgba(0.0, 0.0, 0.05, t.shadow * f32::from(i) / shares);
+            let out = SHADOW - f32::from(i - 1);
+            let shade = bounds.expand(out) + Vector::new(0.0, DROP);
+            renderer.fill_quad(quad(shade, border::rounded(8.0 + out)), dark);
+        }
+        let edge = border::rounded(8).width(1).color(t.line);
+        renderer.fill_quad(quad(bounds, edge), t.raised);
+        within(renderer);
+    });
 }
 
 #[derive(Debug, Default)]
@@ -364,27 +399,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
             return;
         };
         let t = tones(theme);
-        let quad = |bounds, border| renderer::Quad {
-            bounds,
-            border,
-            shadow: Shadow::default(),
-            snap: true,
-        };
-        // A layer of its own size: what is under it is drawn again there alone as it closes.
-        renderer.with_layer(menu.expand(SHADOW + DROP), |renderer| {
-            // As plain shapes: the renderer's own shadow is not kept to the part it draws again,
-            // and would darken there each time.
-            let steps = SHADOW as u8;
-            let shares = f32::from(steps) * (f32::from(steps) + 1.0) / 2.0;
-            for i in 1..=steps {
-                // Fainter further out.
-                let dark = Color::from_rgba(0.0, 0.0, 0.05, t.shadow * f32::from(i) / shares);
-                let out = SHADOW - f32::from(i - 1);
-                let bounds = menu.expand(out) + Vector::new(0.0, DROP);
-                renderer.fill_quad(quad(bounds, border::rounded(8.0 + out)), dark);
-            }
-            let edge = border::rounded(8).width(1).color(t.line);
-            renderer.fill_quad(quad(menu, edge), t.raised);
+        raised(renderer, t, menu, |renderer| {
             for (i, (row, words)) in self.rows.iter().enumerate() {
                 let bounds = rows[i];
                 let Row::Entry { on, .. } = row else {

@@ -10,6 +10,7 @@ use crate::screen::{self, Area, Cut, FrameDir, Target};
 use crate::update::Services;
 use crate::view::keys::Mods;
 use crate::vm::{self, Registry, Vm, format_mib, parse_size_mib};
+use crate::words::Words;
 use crate::{
     bluetooth_sharing, cells, gpu, install, logs, opencore, paths, qemu, reims_util, runtime,
     update, view,
@@ -2879,13 +2880,15 @@ pub fn also_lost(dir: &Path) -> String {
     lost
 }
 
-/// What is asked before the VM `name` goes off the list, whose directory, `dir`, is not there.
-pub fn gone_question(name: &str, dir: &Path) -> String {
-    format!(
-        "Its folder, {}, is not there. If it is on a drive that isn't attached, attach that \
-         instead: reims-ctl has no command that puts a VM back on the list. Taking {name} off the \
-         list deletes no file.",
-        paths::tilde(dir)
+/// What is asked before a VM goes off the list whose directory, `dir`, is not there.
+pub fn gone_question(dir: &Path) -> Words {
+    Words::new(
+        format!(
+            "Its folder, {}, is not there. If it is on a drive that isn't attached, attach that \
+             instead.",
+            paths::tilde(dir)
+        ),
+        "reims-ctl has no command that puts a VM back on the list. Taking one off deletes no file.",
     )
 }
 
@@ -2893,7 +2896,7 @@ fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
     let reg = Registry::load()?;
     let entry = reg.entry(name)?.clone();
     if !yes && vm::gone(&entry.dir) {
-        let what = gone_question(name, &entry.dir);
+        let what = gone_question(&entry.dir).joined(" ");
         if !confirm(&format!("{what} Take {name} off the list?")) {
             println!("nothing deleted");
             return Ok(());

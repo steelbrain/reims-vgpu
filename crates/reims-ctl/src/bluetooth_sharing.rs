@@ -24,6 +24,7 @@ use crate::airdrop;
 use crate::bluetooth_address::Address;
 use crate::bluetooth_advertising::{self, SETS};
 use crate::host::{Host, Os, Profile};
+use crate::words::Words;
 use anyhow::{Context, Result, anyhow, bail};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -108,6 +109,24 @@ A VM with wireless on can connect to Bluetooth devices you paired with this host
 or a phone, without asking you again. Such a device may then reconnect to the VM while the VM runs,
 and not to this host. So turn wireless on only for VMs you trust.
 reims-ctl bluetooth-sharing remove takes it out again.";
+
+/// [`what`] in fewer words, for the window.
+pub fn in_short(airdrop: bool) -> Words {
+    let (services, share) = match airdrop {
+        true => ("two system services that share", "Bluetooth and AirDrop"),
+        false => ("a system service that shares", "Bluetooth"),
+    };
+    Words::new(
+        format!(
+            "reims-ctl installs {services} this computer's {share} with your VMs. A VM can then use \
+             the Bluetooth devices you paired here without asking: turn wireless on only for VMs you \
+             trust."
+        ),
+        "It runs as root, only while a VM uses it, and only programs you run reach it. Bluetooth \
+         devices drop for some seconds as a VM starts to share them, and again when that ends. \
+         reims-ctl bluetooth-sharing remove takes it out again.",
+    )
+}
 
 /// The file, in reims-ctl's settings, with the version of the services whose renewal the user put
 /// off ([`put_off_renewal`]).
@@ -898,6 +917,11 @@ fn with_airdrop(host: Host) -> Option<PathBuf> {
 /// What an install on `host` does ([`what`]).
 pub fn what_here(host: Host) -> &'static str {
     what(with_airdrop(host).is_some())
+}
+
+/// [`in_short`] of `host`.
+pub fn in_short_here(host: Host) -> Words {
+    in_short(with_airdrop(host).is_some())
 }
 
 /// The user the service is installed for: whoever runs reims-ctl.

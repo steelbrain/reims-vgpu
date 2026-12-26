@@ -5,7 +5,8 @@
 //!
 //! The window sends an [`Ask`] for each thing the person does and gets a [`Board`], all there is
 //! to show, each time that differs from the last. Texts that name the terminal interface's keys
-//! come without them ([`plain`]).
+//! come without them ([`plain`]), and in two parts where the window shows the first alone, with
+//! the rest behind a "?" ([`Words`], [`Field::told`]).
 //!
 //! The thread sleeps until something happens. While a VM runs or work is under way it reads the
 //! VMs' states each second, and each 5 s where the window is without the focus. Else nothing wakes
@@ -27,6 +28,7 @@ pub use super::VmCommand;
 pub use crate::commands::{of as commands, sentence};
 pub use crate::form::{Field, Form, Taken, Value};
 pub use crate::host::Os;
+pub use crate::words::{MOST, Words};
 
 /// What the person did in the window.
 #[derive(Clone, Debug)]
@@ -198,8 +200,12 @@ pub struct Check {
     pub ok: bool,
     /// The part, as a person names it.
     pub what: String,
-    /// What is so of it, and what to do where it doesn't work, in whole sentences.
-    pub detail: String,
+    /// Its name or number where it works; else what is wrong and what to do.
+    pub said: String,
+    /// What explains that.
+    pub more: String,
+    /// The commands to run, which `said` calls "this".
+    pub run: Vec<String>,
     /// It is the Windows Hypervisor Platform, which is off: [`Ask::TurnOn`] turns it on.
     pub can_turn_on: bool,
     /// What [`Ask::Mend`] does about it.
@@ -271,7 +277,12 @@ impl Card {
 /// The selected VM's details.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct More {
+    /// What it does now, in a few words; or why its settings can't be read.
     pub state: String,
+    /// What explains the state.
+    pub about: String,
+    /// What to do before something is lost, in a line.
+    pub warn: Option<String>,
     /// Its settings, each with its name.
     pub facts: Vec<(String, String)>,
     /// What is known to be wrong with it here, and what its start said that asks something of the
@@ -320,7 +331,10 @@ pub enum Dialog {
     },
     Question {
         title: String,
+        /// What to know to answer it.
         body: String,
+        /// The rest.
+        more: String,
         answers: Vec<Answer>,
     },
     /// This computer's USB devices, or its disks, to give the VM.
@@ -391,7 +405,7 @@ pub struct Device {
     /// It is here now.
     pub here: bool,
     /// Why the VM can't be given it.
-    pub why_not: Option<String>,
+    pub why_not: Option<Words>,
 }
 
 /// A snapshot.
@@ -407,6 +421,8 @@ pub struct Shot {
 pub struct Download {
     pub name: String,
     pub what: String,
+    /// It is one that reims-ctl downloads.
+    pub known: bool,
     pub size: String,
     /// Why it can't be deleted now.
     pub in_use: Option<String>,
@@ -1389,7 +1405,7 @@ impl Desk {
             kinds: (Profile::supported_on(app.host).iter())
                 .map(|p| Kind {
                     id: p.id(),
-                    label: profile_label(*p),
+                    label: macos_of(*p),
                     how: p.describe(app.host).to_string(),
                     emulated: p.accel(app.host) == "tcg",
                     why_not: cannot_make(*p, app.host),
@@ -1477,7 +1493,8 @@ impl Desk {
             }
         };
         let mut facts = describe(vm, self.app.host, r.paused.as_ref());
-        let state = facts.remove(0).1;
+        let state = plain(&facts.remove(0).1);
+        let facts = facts.into_iter().filter_map(|(k, v)| fact(vm, k, v));
         let of_audio = vm.config.incompatibilities();
         let mut problems: Vec<Problem> = Vec::new();
         let began = self.began(r);
@@ -1498,9 +1515,28 @@ impl Desk {
         if began.is_some_and(|b| b.cut.is_some()) {
             problems.push(CUT.into());
         }
+        let saved = crate::suspend::since(vm).filter(|_| r.pid.is_none());
+        let state = match &saved {
+            Some(since) => {
+                let since = when(since, &crate::os::now_stamp("%Y-%m-%d"));
+                Words::new(
+                    format!("suspended since {since}"),
+                    "Start VM brings it back where it was.",
+                )
+            }
+            None => {
+                let (state, heed) = state_in_words(&state, r.paused.is_some());
+                if let Some(heed) = heed {
+                    problems.insert(0, heed.as_str().into());
+                }
+                state
+            }
+        };
         More {
-            state: plain(&state),
-            facts,
+            state: state.said,
+            about: state.more,
+            warn: saved.map(|_| crate::suspend::before_an_update_in_short(vm)),
+            facts: facts.collect(),
             problems,
             started: (began.iter())
                 .flat_map(|b| b.done.iter().chain(&b.cut))
@@ -1519,6 +1555,7 @@ impl Desk {
                 form.error = None;
                 for field in &mut form.fields {
                     field.help = plain(&field.help);
+                    field.tip = field.tip.as_deref().map(plain);
                     if let Some((_, said)) = &mut field.over {
                         *said = plain(said);
                     }
@@ -1554,16 +1591,26 @@ impl Desk {
                 body,
                 options,
                 ..
-            } => Dialog::Question {
-                title: title.clone(),
-                body: plain(body),
-                answers: options.iter().map(|(l, a)| answer(l, a)).collect(),
-            },
+            } => {
+                let shares = |(_, a): &(_, Action)| matches!(a, Action::InstallSharing(_));
+                let words = match options.iter().any(shares) {
+                    true => bluetooth_sharing::in_short_here(app.host),
+                    false => Words::of(body),
+                };
+                let words = words.map(plain);
+                Dialog::Question {
+                    title: title.clone(),
+                    body: words.said,
+                    more: words.more,
+                    answers: options.iter().map(|(l, a)| answer(l, a)).collect(),
+                }
+            }
             Overlay::Downloads { items, .. } => Dialog::Downloads {
                 rows: (items.iter())
                     .map(|i| Download {
                         name: i.name(),
                         what: i.what.clone(),
+                        known: i.what != crate::downloads::UNKNOWN,
                         size: crate::downloads::size(i.bytes).to_string(),
                         in_use: i.in_use.as_deref().map(plain),
                     })
@@ -1585,10 +1632,10 @@ impl Desk {
                 let running = app.runs(vm);
                 let mut view = disks_view(vm, running, &rows, own, most, None);
                 for i in 0..rows.len() {
-                    for hint in disks_view(vm, running, &rows, own, most, Some(i)).hints {
-                        if !view.hints.contains(&hint) {
-                            view.hints.push(hint);
-                        }
+                    let hint = disks_view(vm, running, &rows, own, most, Some(i)).hints;
+                    let hint = hint.join("\n");
+                    if !hint.is_empty() && !view.hints.contains(&hint) {
+                        view.hints.push(hint);
                     }
                 }
                 given(vm, true, view)
@@ -1635,12 +1682,12 @@ fn given(vm: &str, disks: bool, v: GivenView) -> Dialog {
                 name: r.name,
                 what: r.what,
                 notes: (r.notes.iter())
-                    .filter(|n| !r.why.as_ref().is_some_and(|why| repeats(why, n)))
+                    .filter(|n| !r.why.as_ref().is_some_and(|w| repeats(&w.joined(" "), n)))
                     .map(|n| plain(n))
                     .collect(),
                 given: r.given,
                 here: r.here,
-                why_not: r.why.as_deref().map(plain),
+                why_not: r.why.as_ref().map(|w| w.map(plain)),
             })
             .collect(),
         hints: v.hints.iter().map(|h| plain(h)).collect(),
@@ -1693,16 +1740,74 @@ fn number(p: &Screen) -> u64 {
 
 /// What the window says of a VM without sound devices ([`crate::vm::VmConfig::incompatibilities`]),
 /// beside what gives it them.
-const NO_SOUND: &str = "Audio is off. Without it, Safari in this VM can't play YouTube or other \
-                        streaming video.";
+const NO_SOUND: &str = "Audio is off, so Safari in this VM can't play streaming video, such as \
+                        YouTube.";
 
 /// What the window says of a VM that this computer's shutdown cuts the power of
 /// ([`runtime::launch_note`]).
-const CUT: &str = "Shut this VM down before you shut this computer down: it would lose its power \
-                   with it, and what is unsaved in it.";
+const CUT: &str = "Shut this VM down before this computer, or its unsaved work is lost.";
 
 /// What is said once the person put an update of [`Services`] off.
 const LATER: &str = "you can update them at any time under This computer";
+
+/// The macOS that a VM of `p` runs, as a person knows it.
+fn macos_of(p: Profile) -> &'static str {
+    match p {
+        Profile::Q35X86_64 => "Intel macOS",
+        Profile::VmappleArm64 => "Apple silicon macOS",
+    }
+}
+
+/// `line`, a VM's state ([`runtime::state_line`]), and what explains it; and what is for the page
+/// itself, where it says what to do about it: of one that stands still (`paused`), and of one that
+/// ended by a fault.
+fn state_in_words(line: &str, paused: bool) -> (Words, Option<String>) {
+    let Some((state, why)) = line.split_once(": ") else {
+        return (Words::new(line, ""), None);
+    };
+    let named = why.starts_with("macOS") || why.starts_with("reims-");
+    let why = match named {
+        true => format!("{}.", why.trim_end_matches('.')),
+        false => crate::form::sentence(why),
+    };
+    match paused || why.contains(". ") {
+        true => (Words::new(state, ""), Some(why)),
+        // How one was turned off is nobody's question.
+        false if state == "stopped" => (Words::new(state, ""), None),
+        false => (Words::new(state, why), None),
+    }
+}
+
+/// `stamp`, a "2026-12-25 09:14:03", by its time alone where it is of `today`, and without its
+/// seconds.
+fn when(stamp: &str, today: &str) -> String {
+    let short = stamp.rsplit_once(':').map_or(stamp, |(minutes, _)| minutes);
+    let time = short.strip_prefix(today).unwrap_or(short);
+    time.trim().to_string()
+}
+
+/// The setting `k` of `vm` as the window lists it, its value `v` in fewer words; None for what the
+/// page has at its top.
+fn fact(vm: &Vm, k: String, v: String) -> Option<(String, String)> {
+    let c = &vm.config;
+    let same = |of: &str| v == of;
+    let up_to = |end: &str| v.split(end).next().unwrap_or(&v).to_string();
+    let v = match k.as_str() {
+        "cpus" if same(&c.cpus.to_string()) => return None,
+        "memory" => return None,
+        "kind" => macos_of(c.profile).into(),
+        "graphics" => up_to(","),
+        "display" | "displays" => up_to(", whose "),
+        "gpu" if v.starts_with("automatic: the only GPU") => "automatic".into(),
+        // In the VM's own directory, which is a line of its own.
+        "opencore" => match v.strip_prefix(paths::tilde(&vm.dir).as_str()) {
+            Some(name) => name.trim_start_matches(['/', '\\']).into(),
+            None => v,
+        },
+        _ => v,
+    };
+    Some((k, v))
+}
 
 /// What [`bluetooth_sharing::renewal`] says in a few words, without the command that a button stands
 /// for.
@@ -1790,6 +1895,17 @@ const COMMANDS: &[(&str, &str)] = &[
         "reims-ctl start {} brings it back",
         "Start VM brings it back",
     ),
+    ("reims-ctl start {} finishes it", "Start VM finishes it"),
+    (
+        "reims-ctl view {} shows its screen",
+        "this page shows its screen",
+    ),
+    (
+        "reims-ctl report {} zips what a bug report needs",
+        "Write a bug report, under Advanced, zips what one needs",
+    ),
+    (" (reims-ctl resume {}, or R in the interface)", ""),
+    (" (reims-ctl stop {} --force)", ""),
     (
         "reims-ctl doctor says why",
         "This computer, at the left, says why",

@@ -52,6 +52,18 @@ fn a_window_names_no_key_of_the_terminal() {
             "suspended since noon: reims-ctl start my.mac brings it back where it was. Do",
             "suspended since noon: Start VM brings it back where it was. Do",
         ),
+        (
+            "stopped, its first boot unfinished: reims-ctl start my.mac finishes it",
+            "stopped, its first boot unfinished: Start VM finishes it",
+        ),
+        (
+            "if it happens again, reims-ctl report mac zips what a bug report needs",
+            "if it happens again, Write a bug report, under Advanced, zips what one needs",
+        ),
+        (
+            "resume the VM (reims-ctl resume mac, or R in the interface): its guest carries on",
+            "resume the VM: its guest carries on",
+        ),
         ("(x) at the start", "(x) at the start"),
         ("ends in (", "ends in ("),
     ] {
@@ -71,9 +83,103 @@ fn the_details_of_a_suspended_vm_say_suspended() {
     std::fs::create_dir_all(vm.dir.join("suspended")).unwrap();
     let card = desk.board().vms.remove(0);
     assert_eq!((card.look, &*card.word), (Look::Suspended, "suspended"));
-    let state = card.more.unwrap().state;
-    assert!(state.starts_with("suspended"), "{state}");
-    assert!(!state.contains("reims-ctl start"), "{state}");
+    let more = card.more.unwrap();
+    assert!(more.state.starts_with("suspended since"), "{}", more.state);
+    assert_eq!(more.about, "Start VM brings it back where it was.");
+    let warn = more.warn.unwrap();
+    assert!(warn.ends_with("or its unsaved work is lost."), "{warn}");
+}
+
+/// What a state says to do about it stands on the page, and what only explains it is behind the
+/// "?".
+#[test]
+fn a_state_that_asks_something_is_said_on_the_page() {
+    let of = |line, paused| {
+        let (state, heed) = state_in_words(line, paused);
+        (state.said, state.more, heed.unwrap_or_default())
+    };
+    let said = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    assert_eq!(of("running", false), said("running", "", ""));
+    assert_eq!(
+        of("stopped: its guest shut down", false),
+        said("stopped", "", "")
+    );
+    assert_eq!(
+        of(
+            "stopped, its first boot unfinished: Start VM finishes it",
+            false
+        ),
+        said(
+            "stopped, its first boot unfinished",
+            "Start VM finishes it.",
+            ""
+        )
+    );
+    assert_eq!(
+        of("stopped: QEMU crashed. Start it again", false),
+        said("stopped", "", "QEMU crashed. Start it again.")
+    );
+    assert_eq!(
+        of("paused: the disk is full", true),
+        said("paused", "", "The disk is full.")
+    );
+}
+
+/// A time is without its day where that is today, and without its seconds.
+#[test]
+fn a_time_of_today_has_no_day() {
+    let at = |stamp| when(stamp, "2026-12-25");
+    assert_eq!(at("2026-12-25 09:14:03"), "09:14");
+    assert_eq!(at("2026-12-24 21:00:59"), "2026-12-24 21:00");
+    assert_eq!(at("an unknown time"), "an unknown time");
+}
+
+/// What the page lists of a VM is a name or a value, and nothing twice.
+#[test]
+fn a_vms_settings_are_listed_by_their_values() {
+    let _env = Env::new("desktop-facts");
+    let more = samples::vm().vms.remove(0).more.unwrap();
+    let of = |k: &str| {
+        let found = more.facts.iter().find(|f| f.0 == k);
+        found.map(|f| f.1.as_str())
+    };
+    assert_eq!(of("kind"), Some("Intel macOS"));
+    assert_eq!(of("graphics"), Some("reims-vgpu"));
+    assert_eq!(of("gpu"), Some("automatic"));
+    assert_eq!(of("display"), Some("one, in a window opening at 1920x1080"));
+    assert_eq!(of("opencore"), Some("opencore.qcow2"));
+    assert_eq!((of("state"), of("cpus"), of("memory")), (None, None, None));
+}
+
+/// What a field says behind its "?" is short, names no key of the terminal interface, and is no
+/// longer than what that interface says of it.
+#[test]
+fn what_a_field_explains_is_short() {
+    let _env = Env::new("desktop-tips");
+    let boards = [
+        samples::create("q35-x86_64"),
+        samples::create("vmapple-arm64"),
+        samples::settings_audio(),
+    ];
+    let mut seen = 0;
+    for board in boards {
+        let Some(Dialog::Form { form, .. }) = board.dialog else {
+            panic!("no form");
+        };
+        for f in &form.fields {
+            let told = f.told().unwrap_or_default();
+            assert!(told.split_whitespace().count() <= MOST, "{}: {told}", f.key);
+            assert!(!keyed(told), "{}: {told}", f.key);
+            assert!(told.is_empty() || told.ends_with('.'), "{}: {told}", f.key);
+            seen += usize::from(!told.is_empty());
+        }
+        // The label and the value say it all.
+        for key in ["name", "cpus", "memory", "dir"] {
+            let f = form.fields.iter().find(|f| f.key == key);
+            assert!(f.is_none_or(|f| f.told().is_none() && !f.help.is_empty()));
+        }
+    }
+    assert!(seen > 20, "{seen}");
 }
 
 fn session(host: Host) -> (Desk, Receiver<Event>) {
@@ -211,7 +317,7 @@ fn a_question_says_which_answer_loses_something() {
     let (mut desk, _rx) = session(linux());
     desk.app.overlay = Some(Overlay::Confirm {
         title: "Delete tahoe?".into(),
-        body: "Stop (x) first.".into(),
+        body: "Stop (x) first.\n\nIts files.".into(),
         options: vec![
             ("Cancel", Action::None),
             (
@@ -227,12 +333,16 @@ fn a_question_says_which_answer_loses_something() {
     let Some(Dialog::Question {
         title,
         body,
+        more,
         answers,
     }) = desk.board().dialog
     else {
         panic!("no question");
     };
-    assert_eq!(body, "Stop first.");
+    assert_eq!(
+        (body.as_str(), more.as_str()),
+        ("Stop first.", "Its files.")
+    );
     assert!(answers[0].cancels && !answers[0].grave);
     assert!(answers[1].grave && !answers[1].cancels);
     // One given to another question, which was there until just now, answers nothing.
@@ -292,12 +402,12 @@ fn the_doctor_s_lines_are_checks() {
     assert_eq!(checks[2].detail, "a: b");
 }
 
-/// This computer's page says what works and what doesn't in whole sentences, what doesn't first and
-/// with what to do, and none of reims-ctl's own names; doctor's lines keep those.
+/// This computer's page says what works by its name, and what doesn't in whole sentences, that first
+/// and with what to do, and none of reims-ctl's own names; doctor's lines keep those.
 #[test]
 fn what_doctor_finds_is_said_in_a_persons_words() {
     let said = |of: &[Check]| -> Vec<(bool, String, String)> {
-        let row = |c: &Check| (c.ok, c.what.clone(), c.detail.clone());
+        let row = |c: &Check| (c.ok, c.what.clone(), c.said.clone());
         of.iter().map(row).collect()
     };
     let fine = samples::checks(Os::Linux, &samples::doctor(&[]));
@@ -305,34 +415,19 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
     let has = |all: &[Check], what: &str, detail: &str| {
         let found = all.iter().find(|c| c.what == what);
         assert_eq!(
-            found.map(|c| c.detail.as_str()),
+            found.map(|c| c.said.as_str()),
             Some(detail),
             "{:?}",
             said(all)
         );
     };
-    has(
-        &fine,
-        "macOS",
-        "It runs macOS for Intel Macs, and macOS for Macs with Apple silicon, several times \
-         slower.",
-    );
-    has(
-        &fine,
-        "QEMU",
-        "Version 11.2.0, the program that runs the VMs.",
-    );
-    has(&fine, "Virtualization", "On.");
-    has(
-        &fine,
-        "Graphics",
-        "AMD Radeon 780M Graphics (RADV PHOENIX).",
-    );
-    has(
-        &fine,
-        "USB devices",
-        "3 devices plugged in that a VM can have.",
-    );
+    has(&fine, "macOS", "Intel, Apple silicon (emulated)");
+    has(&fine, "QEMU", "11.2.0");
+    has(&fine, "Virtualization", "On");
+    has(&fine, "Graphics", "AMD Radeon 780M Graphics");
+    has(&fine, "USB devices", "3 devices");
+    has(&fine, "Linux", "7.2");
+    has(&fine, "reims-ctl", "Weekly releases");
 
     let kernel = format!("FAIL kernel: {}", runtime::kernel_problem((6, 8)).unwrap());
     let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
@@ -368,48 +463,81 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
     for (line, detail) in [
         (
             &kernel,
-            "This computer has Linux 6.8, and VMs need Linux 7.2 or later to use the GPU. Install \
-             a newer kernel, and restart this computer.",
+            "This computer has Linux 6.8, and VMs need 7.2 or later. Install a newer kernel, and \
+             restart.",
         ),
         (
             &kvm,
-            "This account may not use this computer's virtualization, KVM, which VMs run on. Add \
-             yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again.",
+            "This account may not use KVM, which VMs run on. Add yourself to the kvm group and log \
+             in again.",
         ),
         (
             &closed,
-            "At high resolutions macOS can crash, at 4K even at its desktop, as the GPU can't \
-             reach a VM's memory by itself. Add yourself to the kvm group (sudo usermod -aG kvm \
-             $USER) and log in again.",
+            "macOS can crash at high resolutions. Add yourself to the kvm group and log in again.",
         ),
         (
             &missing,
-            "At high resolutions macOS can crash, at 4K even at its desktop, as the GPU can't \
-             reach a VM's memory by itself. Run sudo modprobe udmabuf, and put the word udmabuf \
-             in a file in /etc/modules-load.d to keep it so after a restart.",
+            "macOS can crash at high resolutions. Run this, and put the word udmabuf in a file in \
+             /etc/modules-load.d to keep it so after a restart.",
         ),
     ] {
-        assert_eq!(of(line).detail, detail);
+        assert_eq!(of(line).said, detail);
         assert!(!of(line).ok);
     }
+    let join = "sudo usermod -aG kvm $USER".to_string();
+    assert_eq!(
+        (of(&kvm).run, of(&closed).run),
+        (vec![join.clone()], vec![join])
+    );
+    assert_eq!(of(&missing).run, ["sudo modprobe udmabuf"]);
     let speed = of(&speed);
     assert!(
-        speed
-            .detail
-            .contains("run sudo sysctl -w vm.max_map_count=")
+        speed.said.ends_with("Run this to mend that."),
+        "{}",
+        speed.said
     );
-    assert_eq!(commands(&speed.detail).len(), 1, "{}", speed.detail);
-    let memory = commands(&of(&memory).detail);
+    let [raise] = &speed.run[..] else {
+        panic!("{:?}", speed.run);
+    };
+    assert!(
+        raise.starts_with("sudo sysctl -w vm.max_map_count="),
+        "{raise}"
+    );
     assert_eq!(
-        memory,
+        of(&memory).run,
         [format!("echo 0 | sudo tee {}", runtime::MIN_TTL_FILE)]
     );
+
+    // A distribution's own way to a newer kernel, whose page is behind the "?".
+    let debian = "ID=debian\nVERSION_ID=\"13\"\n";
+    let way = runtime::newer_kernel(debian).unwrap();
+    let c = of(&format!("{kernel}. {way}"));
+    assert_eq!(
+        c.said,
+        "This computer has Linux 6.8, and VMs need 7.2 or later. Debian 13 has a newer kernel in its \
+         backports: add them to apt's sources, then run this, and restart."
+    );
+    assert!(
+        c.run[0].starts_with("sudo apt install -t trixie-backports"),
+        "{:?}",
+        c.run
+    );
+    assert!(
+        c.more.starts_with("https://backports.debian.org/"),
+        "{}",
+        c.more
+    );
+
+    // One command that mends two of them stands there once.
+    let both = samples::checks(Os::Linux, &[&kvm, &closed]);
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert_eq!(both[0].what, "Virtualization");
 
     // What fails comes first, and no line has a name of reims-ctl's own.
     let gone = "FAIL vulkan: no GPU found: install your GPU's Vulkan driver";
     let all = samples::checks(Os::Linux, &samples::doctor(&[gone]));
     assert_eq!(
-        all[0].detail,
+        all[0].said,
         "No GPU was found. Install your GPU's Vulkan driver."
     );
     assert!(all[1..].iter().all(|c| c.ok));
@@ -423,9 +551,11 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
         "arm64",
     ];
     for c in fine.iter().chain(&samples::checks(Os::Linux, &lines)) {
-        let text = format!("{} {}", c.what, c.detail);
+        let text = format!("{} {} {}", c.what, c.said, c.more);
         assert!(!inner.iter().any(|i| text.contains(i)), "{text}");
-        assert!(c.detail.ends_with('.'), "{text}");
+        assert!(c.said.ends_with('.') != c.ok, "{text}");
+        assert!(c.more.split_whitespace().count() <= MOST, "{text}");
+        assert!(!c.run.iter().any(|r| text.contains(r.as_str())), "{text}");
     }
 }
 

@@ -2,7 +2,8 @@
 //!
 //! - [`app`] is what the window holds and what each event does to it (iced's update);
 //! - [`view`] draws it: a few plain questions first, and every option one switch away;
-//! - [`widget`], [`popup`] and [`theme`] are its buttons, its context menu and its colours.
+//! - [`widget`], [`popup`], [`tip`] and [`theme`] are its buttons, its context menu, the words
+//!   behind a "?" and its colours.
 //!
 //! It is drawn on the CPU, and only where something changed: iced draws again for an event that a
 //! widget or [`app::App::update`] takes, and the session's thread sleeps where nothing happens
@@ -19,6 +20,7 @@ pub mod popup;
 mod quit;
 mod reveal;
 pub mod theme;
+pub mod tip;
 pub mod view;
 pub mod widget;
 

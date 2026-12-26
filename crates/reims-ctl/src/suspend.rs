@@ -88,16 +88,29 @@ const RECORD_UNPACKED: u32 = 1;
 /// not matter: the VM comes back on the QEMU it ran on, which is kept ([`keep_qemu`]). One of the
 /// whole system asks first ([`crate::update::Source::loses_suspended`]).
 pub fn before_an_update(vm: &Vm) -> String {
+    format!(
+        "Do that before you update this computer's {}: after an update it can't be brought back, \
+         only booted fresh, and what was unsaved in its open apps is lost",
+        what_loses(vm)
+    )
+}
+
+/// [`before_an_update`] in a line.
+pub fn before_an_update_in_short(vm: &Vm) -> String {
+    format!(
+        "Start it before you update this computer's {}, or its unsaved work is lost.",
+        what_loses(vm)
+    )
+}
+
+/// What of the host's an update of loses the suspended `vm`.
+fn what_loses(vm: &Vm) -> &'static str {
     let amd = matches!(vm.config.gpu.selected(), Ok(Some((0x1002, _))));
-    let what = if amd {
+    if amd {
         "graphics driver"
     } else {
         "graphics driver or its system"
-    };
-    format!(
-        "Do that before you update this computer's {what}: after an update it can't be brought \
-         back, only booted fresh, and what was unsaved in its open apps is lost"
-    )
+    }
 }
 
 /// The graphics device's property that says why a save asked now would be refused, "" where it

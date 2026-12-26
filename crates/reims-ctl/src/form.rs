@@ -38,6 +38,10 @@ pub struct Field {
     pub key: &'static str,
     pub label: String,
     pub help: String,
+    /// What the window says of it behind a "?", where that is not the help ([`Field::tip`]).
+    pub tip: Option<String>,
+    /// What its number is of, as "of 16".
+    pub unit: String,
     pub value: Value,
     pub show_if: Option<(&'static str, Vec<&'static str>)>,
     /// The number past which a text field says more, and what ([`Field::note`]).
@@ -99,6 +103,8 @@ impl Field {
             key,
             label: label.into(),
             help: help.into(),
+            tip: None,
+            unit: String::new(),
             value: Value::Text {
                 text: value.into(),
                 cursor: value.chars().count(),
@@ -137,6 +143,8 @@ impl Field {
             key,
             label: label.into(),
             help: help.into(),
+            tip: None,
+            unit: String::new(),
             value: Value::Choice { options, index },
             show_if: None,
             over: None,
@@ -152,6 +160,8 @@ impl Field {
             key,
             label: label.into(),
             help: help.into(),
+            tip: None,
+            unit: String::new(),
             value: Value::Toggle(on),
             show_if: None,
             over: None,
@@ -167,6 +177,25 @@ impl Field {
             *placeholder = p.into();
         }
         self
+    }
+
+    /// Has the window say `tip` of it, in fewer words than the help; nothing, where that is empty.
+    pub fn tip(mut self, tip: &str) -> Field {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    /// Has the field name what its number is of.
+    pub fn unit(mut self, unit: &str) -> Field {
+        self.unit = unit.into();
+        self
+    }
+
+    /// What the window says of it behind a "?": its own words for that, or the help's first
+    /// sentences; None where the label says it all.
+    pub fn told(&self) -> Option<&str> {
+        let said = (self.tip.as_deref()).unwrap_or_else(|| crate::words::first(&self.help));
+        (!said.is_empty()).then_some(said)
     }
 
     /// Has the field say what `over` holds while its number is above the one there.
@@ -491,6 +520,7 @@ impl Form {
             }
             if let Some(own) = self.fields.iter_mut().find(|o| o.key == f.key) {
                 own.help.clone_from(&f.help);
+                own.tip.clone_from(&f.tip);
                 own.names.clone_from(&f.names);
                 own.refused.clone_from(&f.refused);
                 own.fixed.clone_from(&f.fixed);

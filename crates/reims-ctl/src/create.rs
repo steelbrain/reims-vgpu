@@ -271,6 +271,15 @@ pub fn cpus_help() -> String {
     cpus_help_for(default_cpus(), host_cpus(), shown_cores())
 }
 
+/// What a VM's CPU cores are of, beside their number in a form: the host's, or its threads where its
+/// cores aren't known.
+pub fn cpus_unit() -> String {
+    match shown_cores() {
+        Some(c) => format!("of {}", c.performance + c.efficiency),
+        None => format!("of {}", count_of(host_cpus(), "thread")),
+    }
+}
+
 /// The count past which a form's CPU cores are more than the host has, and what it says then; None
 /// where the cores aren't known, or run one thread each, as a VM gets no more than those anyway
 /// ([`vm_cpus`]).

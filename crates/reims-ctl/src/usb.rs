@@ -49,6 +49,7 @@ use crate::host::{Host, Os, Profile};
 #[cfg(not(windows))]
 use crate::vm::parse_usb_port;
 use crate::vm::{UsbDevice, Vm};
+use crate::words::Words;
 use crate::{qmp, runtime};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -563,17 +564,22 @@ impl Row {
     }
 }
 
-/// Why the VM can't be given `row`'s device now, a sentence: the host uses a disk on it, or the VM
-/// has the `most` it takes, `has` of them. None where it can, and for one the VM has.
-pub fn not_given(row: &Row, has: usize, most: usize) -> Option<String> {
+/// Why the VM can't be given `row`'s device now: the host uses a disk on it, or the VM has the
+/// `most` it takes, `has` of them. None where it can, and for one the VM has.
+pub fn not_given(row: &Row, has: usize, most: usize) -> Option<Words> {
     let d = row.device.as_ref().filter(|_| row.chosen.is_none())?;
     if let Some(k) = d.holds() {
-        return Some(format!(
-            "This host uses the disk on it: {}. Eject it here first.",
-            k.uses.join(", ")
+        return Some(Words::new(
+            "In use by this host. Eject it first.",
+            format!("The disk on it is {}.", k.uses.join(", ")),
         ));
     }
-    (has >= most).then(|| format!("The VM has {has} already, as many as it takes."))
+    (has >= most).then(|| {
+        Words::new(
+            format!("The VM has {has} already, as many as it takes."),
+            "",
+        )
+    })
 }
 
 /// The host's devices, each with the choice in `chosen` that gives it, then the chosen devices
@@ -1926,10 +1932,11 @@ mod tests {
         hold(&mut devices, &sys, &disks);
         let why = |has: usize| -> Vec<Option<String>> {
             let rows = rows(std::slice::from_ref(&free), &devices[..3]);
-            rows.iter().map(|r| not_given(r, has, 4)).collect()
+            let why = |r| not_given(r, has, 4).map(|w| w.joined(" "));
+            rows.iter().map(why).collect()
         };
-        let used = "This host uses the disk on it: sdb1 mounted at /media/u/STICK. Eject it here \
-                    first.";
+        let used = "In use by this host. Eject it first. The disk on it is sdb1 mounted at \
+                    /media/u/STICK.";
         assert_eq!(why(1), [Some(used.into()), None, None]);
         let full = "The VM has 4 already, as many as it takes.";
         assert_eq!(why(4), [Some(used.into()), None, Some(full.into())]);

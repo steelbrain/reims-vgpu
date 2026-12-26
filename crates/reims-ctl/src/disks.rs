@@ -34,6 +34,7 @@
 
 use crate::host::{Host, Os};
 use crate::vm::{HostDiskChoice, Vm};
+use crate::words::Words;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -467,27 +468,34 @@ pub fn refusal(d: &HostDisk, own: &[Dev]) -> Option<String> {
     })
 }
 
-/// Why the VM can't be given `row`'s disk now, a sentence in fewer words than [`refusal`]'s, or that
-/// it has the `most` it takes, `has` of them. None where it can, and for one the VM has.
-pub fn not_given(row: &Row, own: &[Dev], has: usize, most: usize) -> Option<String> {
+/// Why the VM can't be given `row`'s disk now, in fewer words than [`refusal`]'s, or that it has the
+/// `most` it takes, `has` of them. None where it can, and for one the VM has.
+pub fn not_given(row: &Row, own: &[Dev], has: usize, most: usize) -> Option<Words> {
     let d = row.disk.as_ref().filter(|_| row.chosen.is_none())?;
     if d.devs.iter().any(|x| own.contains(x)) {
-        return Some("This VM's own disk is on it.".into());
+        return Some(Words::new("This VM's own disk is on it.", ""));
     }
     if !d.uses.is_empty() {
-        return Some(format!(
-            "This host uses it: {}. A VM would destroy what is on it.",
-            d.uses.join(", ")
+        return Some(Words::new(
+            "In use by this host.",
+            format!(
+                "It is {}. A VM would destroy what is on it.",
+                d.uses.join(", ")
+            ),
         ));
     }
     if unnamed(d) {
-        return Some(
-            "The system knows it by no lasting name, so a VM could be given another disk in its \
-             place."
-                .into(),
-        );
+        return Some(Words::new(
+            "The system has no lasting name for it.",
+            "A VM could be given another disk in its place.",
+        ));
     }
-    (has >= most).then(|| format!("The VM has {has} already, as many as it takes."))
+    (has >= most).then(|| {
+        Words::new(
+            format!("The VM has {has} already, as many as it takes."),
+            "",
+        )
+    })
 }
 
 /// Whether `d` is a disk with no stable name: no link in `/dev/disk/by-id`, and no loop device,
@@ -1183,9 +1191,11 @@ mod tests {
             disk: Some(disks[i].clone()),
             chosen: given.then(|| choice_of(&disks[i])),
         };
-        let why = |i, given, own: &[Dev], has| not_given(&row(i, given), own, has, 4);
+        let why = |i, given, own: &[Dev], has| {
+            not_given(&row(i, given), own, has, 4).map(|w| w.joined(" "))
+        };
         let root = why(2, false, &[], 0).unwrap();
-        assert!(root.starts_with("This host uses it: "), "{root}");
+        assert!(root.starts_with("In use by this host. It is "), "{root}");
         assert_eq!(why(2, true, &[], 0), None);
         let own = why(4, false, &[(8, 17)], 0);
         assert_eq!(own.as_deref(), Some("This VM's own disk is on it."));

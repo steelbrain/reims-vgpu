@@ -1,7 +1,10 @@
 //! What a VM has several of, or reims-ctl keeps: snapshots, this computer's USB devices and disks
 //! to give it, and downloads; and the pages of text, its logs and its QEMU command.
 
-use super::{E, body, boxed, button, card, error, notice, quiet, small, title, why_not};
+use super::{
+    E, body, boxed, button, card, error, explained, grey, notice, problem, quiet, small, title,
+    why_not,
+};
 use crate::app::{App, Message};
 use crate::icon;
 use crate::theme::{self, MONO, STRONG, Tones};
@@ -10,25 +13,28 @@ use iced::widget::{column, container, row, space, text, text_editor, text_input}
 use iced::{Center, Fill};
 use reims_ctl::desktop::{Ask, Board, Device, Dialog, Download, Shot, TextOf, Value};
 
-/// A page's title, what it is about, and the way back.
-fn head<'a>(name: String, about: &'a str) -> E<'a> {
+/// A page's title, with what it is about behind its "?", and the way back.
+fn head<'a>(name: String, about: &str) -> E<'a> {
     row![
-        column![title(name), quiet(about)].spacing(4).width(Fill),
+        container(explained(title(name), about)).width(Fill),
         button(Look::Plain, None, "Done").on(Message::Ask(Ask::Close)),
     ]
     .spacing(20)
+    .align_y(Center)
     .into()
 }
 
-/// The button that deletes a row's thing, grey where it can't now.
-fn trash<'a>(does: Option<Message>) -> E<'a> {
+/// The button that deletes a row's thing, grey where it can't now, for `why`.
+fn trash<'a>(does: Option<Message>, why: Option<&str>) -> E<'a> {
     let tint = match does {
         Some(_) => |t: &Tones| t.bad,
         None => |t: &Tones| t.quiet,
     };
-    press(Look::Quiet, icon::small(icon::TRASH, 18.0, tint))
-        .on_maybe(does)
-        .into()
+    grey(
+        press(Look::Quiet, icon::small(icon::TRASH, 18.0, tint)),
+        does,
+        why,
+    )
 }
 
 /// The rows of a list, in a card, with a line between two.
@@ -55,10 +61,11 @@ pub fn snapshots<'a>(
         let why = body(why);
         notice(icon::ALERT, |t| t.warn, why)
     }));
-    all = all.push(
-        button(Look::Main, Some(icon::PLUS), "Take a snapshot")
-            .on_maybe(now(Message::Ask(Ask::TakeSnapshot))),
-    );
+    all = all.push(grey(
+        button(Look::Main, Some(icon::PLUS), "Take a snapshot"),
+        now(Message::Ask(Ask::TakeSnapshot)),
+        wait,
+    ));
     all = all.push(if shots.is_empty() {
         E::from(card(quiet("No snapshots yet.")))
     } else {
@@ -73,10 +80,13 @@ pub fn snapshots<'a>(
                         ]
                         .spacing(2)
                         .width(Fill),
-                        button(Look::Plain, None, "Go back to it")
-                            .on_maybe(now(named(Ask::RestoreSnapshot))),
+                        grey(
+                            button(Look::Plain, None, "Go back to it"),
+                            now(named(Ask::RestoreSnapshot)),
+                            wait,
+                        ),
                         button(Look::Quiet, None, "Rename").on(named(Ask::RenameSnapshot)),
-                        trash(now(named(Ask::DeleteSnapshot))),
+                        trash(now(named(Ask::DeleteSnapshot)), wait),
                     ]
                     .spacing(8)
                     .align_y(Center)
@@ -127,13 +137,19 @@ pub fn given<'a>(
                     } else {
                         "Give to the VM"
                     };
+                    let why = d.why_not.as_ref();
+                    let give = why
+                        .is_none()
+                        .then(|| Message::Ask(Ask::Give(d.key.clone())));
                     row![
                         column![text(d.name.as_str()).font(STRONG).size(14), small(about)]
-                            .push(d.why_not.as_deref().map(why_not))
+                            .push(why.map(|w| explained(why_not(&w.said), &w.more)))
                             .spacing(2)
                             .width(Fill),
-                        button(Look::Plain, None, label).on_maybe(
-                            (d.why_not.is_none()).then(|| Message::Ask(Ask::Give(d.key.clone())))
+                        grey(
+                            button(Look::Plain, None, label),
+                            give,
+                            why.map(|w| w.said.as_str()),
                         ),
                     ]
                     .spacing(12)
@@ -144,7 +160,7 @@ pub fn given<'a>(
         ));
     }
     for h in hints {
-        all = all.push(notice(icon::ALERT, |t| t.warn, body(h.as_str())));
+        all = all.push(problem(h));
     }
     let what = if disks {
         "this computer's disks"
@@ -163,17 +179,17 @@ pub fn downloads<'a>(files: &'a [Download], total: &'a str) -> E<'a> {
             (files.iter())
                 .map(|d| {
                     row![
-                        column![
-                            text(d.what.as_str()).font(STRONG).size(14),
-                            small(d.name.as_str()).wrapping(text::Wrapping::Glyph),
-                        ]
-                        .push(d.in_use.as_deref().map(why_not))
-                        .spacing(2)
-                        .width(Fill),
+                        column![text(d.what.as_str()).font(STRONG).size(14)]
+                            // One that reims-ctl knows is told from the others by what it is.
+                            .push((!d.known).then(|| small(d.name.as_str())))
+                            .push(d.in_use.as_deref().map(why_not))
+                            .spacing(2)
+                            .width(Fill),
                         text(d.size.as_str()).size(14),
                         trash(
                             (d.in_use.is_none())
-                                .then(|| Message::Ask(Ask::DeleteDownload(d.name.clone())))
+                                .then(|| Message::Ask(Ask::DeleteDownload(d.name.clone()))),
+                            d.in_use.as_deref(),
                         ),
                     ]
                     .spacing(12)
@@ -216,7 +232,7 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
             );
     }
     let about = match kind {
-        TextOf::Log { .. } => "Its last 2000 lines.",
+        TextOf::Log { .. } => "The last 2000 lines of it.",
         _ if cfg!(windows) => {
             "What reims-ctl starts this VM with. Saved, it is launch.cmd in the VM's folder."
         }
@@ -262,7 +278,7 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
         .size(14)
         .padding([10, 12])
         .style(theme::input);
-    let mut inner = column![small(field.help.as_str()), input].spacing(10);
+    let mut inner = column![input].spacing(10);
     let not_yet = f.form.wrong(key);
     inner = inner.push(not_yet.as_deref().map(why_not));
     if let Some(e) = wrong {
@@ -274,9 +290,13 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
         ("Take a snapshot", "Take it")
     };
     let buttons = row![
-        button(Look::Main, None, label).on_maybe(not_yet.is_none().then_some(Message::Submit)),
+        grey(
+            button(Look::Main, None, label),
+            not_yet.is_none().then_some(Message::Submit),
+            not_yet.as_deref(),
+        ),
         button(Look::Plain, None, "Cancel").on(Message::Ask(Ask::Close)),
     ]
     .spacing(10);
-    Some(boxed(name, inner.into(), buttons.into()))
+    Some(boxed(name, "", Some(inner.into()), buttons.into()))
 }

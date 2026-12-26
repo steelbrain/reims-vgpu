@@ -22,6 +22,7 @@ use crate::runtime::{StartWindow, State};
 use crate::update::Channel;
 use crate::vm::{DiskController, Graphics, Registry, SILENT, Vm, format_mib, parse_size_mib};
 use crate::webcam::Webcam;
+use crate::words::Words;
 use crate::{
     bluetooth_sharing, cells, disks, install, logs, opencore, paths, reims_util, runtime, update,
     usb,
@@ -1048,6 +1049,7 @@ impl App {
                         "What to call the snapshot, such as before the update. Left empty, it's \
                          named by the date and time it's taken.",
                     )
+                    .tip("")
                     .placeholder("the date and time")
                     .names(Names::Snapshot, taken_by(&items, None));
                     let form =
@@ -1060,6 +1062,7 @@ impl App {
             KeyCode::Char('n') => {
                 if let Some(s) = selected {
                     let field = Field::text("name", "Name", &s.name, "The snapshot's new name.")
+                        .tip("")
                         .needed("Give it a name.")
                         .names(Names::Snapshot, taken_by(&items, Some(&s.name)));
                     let form = Form::new(&format!("Rename {:?}", s.name), "Rename it", vec![field]);
@@ -1080,16 +1083,16 @@ impl App {
                     let copy = self
                         .vm_named(&vm)
                         .and_then(|v| crate::snapshot::restore_copy(&v, &s))
-                        .map(|c| format!("\n\nThis takes a while: {}.", c.line))
+                        .map(|c| format!(" This takes a while: {}.", c.line))
                         .unwrap_or_default();
                     self.overlay = Some(Overlay::Confirm {
                         title: format!("Restore {vm} to {:?}?", s.name),
                         body: format!(
-                            "{vm} goes back to the way it was when {:?} was taken, {}: its \
-                             disks, firmware variables and settings. Whatever changed since \
-                             is lost, unless you take a snapshot first (t). The snapshot \
-                             stays, and so do the others.{copy}",
-                            s.name, s.taken
+                            "What changed in {vm} since {} is lost, unless you take a snapshot \
+                             first (t).{copy}\n\nIts disks, firmware variables and settings \
+                             go back to what they were then. The snapshot stays, and so do the \
+                             others.",
+                            s.taken
                         ),
                         options: vec![
                             ("Cancel", Action::Snapshots(vm.clone())),
@@ -1801,12 +1804,10 @@ impl App {
         self.overlay = Some(Overlay::Confirm {
             title: "Quit while work is running?".into(),
             body: format!(
-                "{busy}\n\nQuitting stops this work where it is: a guest asked to shut down still does, \
-                 but is no longer powered off if it does not; a VM being created is left unfinished, \
-                 though a download of macOS picks up where it stopped when you create it again; an \
-                 arm64 VM being restored, or a VM whose disk is being copied, is stopped, and its \
-                 files removed; a snapshot being taken or \
-                 restored stops, and leaves its VM as it was; a VM being suspended is saved first."
+                "Quitting stops this work:\n{busy}\n\nA guest asked to shut down still does, but is \
+                 not powered off if it does not. A VM being created is left unfinished; its download \
+                 of macOS goes on when you create it again. A VM being restored or copied is removed. \
+                 A snapshot under way leaves its VM as it was. A VM being suspended is saved first."
             ),
             options: vec![("Keep working", Action::None), ("Quit", Action::Quit)],
             choice: 0,
@@ -1918,14 +1919,13 @@ impl App {
         }
         if row.pid.is_some() {
             return Some(format!(
-                "{vm} is running. Stop it to take a snapshot, go back to one or delete one."
+                "{vm} is running. Stop it to take a snapshot, or to go back to one."
             ));
         }
         let of = row.vm.as_ref().ok()?;
         if crate::suspend::saved(of) {
             return Some(format!(
-                "{vm} is suspended. Start it, then stop it, to take a snapshot, go back to one \
-                 or delete one."
+                "{vm} is suspended. Start it, then stop it, to take a snapshot or go back to one."
             ));
         }
         crate::first_boot::left(of).then(|| {
@@ -2229,11 +2229,10 @@ impl App {
         let name = row.name.clone();
         let saving = (row.vm.as_ref()).is_ok_and(crate::suspend::under_way);
         let body = if saving {
-            "It is being suspended, and turns off by itself once it is saved. Powering off now gives the save \
-             up: what is unsaved in its open apps is lost."
+            "It is being suspended, and turns off by itself once it is saved. Powered off now, it loses \
+             what is unsaved in its open apps."
         } else {
-            "Powering off is pulling the plug: whatever the guest has not written to its disk is lost. \
-             Stop VM (x) asks the guest to shut down first."
+            "What the guest has not written to its disk is lost. Stop VM (x) asks it to shut down first."
         };
         self.ask_power_off(&name, body);
     }
@@ -2260,7 +2259,7 @@ impl App {
         if row.missing() {
             self.overlay = Some(Overlay::Confirm {
                 title: format!("Take {name} off the list?"),
-                body: crate::cli::gone_question(&name, &row.dir),
+                body: crate::cli::gone_question(&row.dir).joined("\n\n"),
                 options: vec![
                     ("Cancel", Action::None),
                     (
@@ -2287,14 +2286,14 @@ impl App {
         // Its files can't go where another VM's are among them.
         let (body, options) = match crate::cli::files_in_use(&name, &row.dir) {
             Some(why) => (
-                format!("Its files stay: {why}. Deleting it only takes it off this list."),
+                format!("Its files stay: {why}. It only goes off this list."),
                 vec![("Cancel", Action::None), keeping],
             ),
             None => (
                 format!(
-                    "{}Deleting the VM and its files removes {dir}, with its disks, for good. Keeping \
-                     its files only takes it off this list. A disk used in place, outside that \
-                     directory, stays either way.",
+                    "{}Deleting its files removes {dir}, with its disks, for good.\n\nKeeping its files \
+                     only takes it off this list. A disk used in place, outside that directory, \
+                     stays either way.",
                     crate::cli::also_lost(&row.dir)
                 ),
                 vec![
@@ -2351,12 +2350,10 @@ impl App {
         self.overlay = Some(Overlay::Confirm {
             title: format!("Make {name} a new OpenCore image?"),
             body: format!(
-                "reims-util makes it a new OpenCore image for its graphics, {}, with what it \
-                 carries now, and on reims-vgpu the macOS drivers of its GPU device that this \
-                 reims-ctl carries. It presents the same Mac, {}, with serial {}, and the VM \
-                 keeps its OVMF variables, which hold its boot entries, and its boot selection \
-                 (e changes it).\n\nThe image it replaces is deleted, with anything else \
-                 changed in it.",
+                "The image it has is deleted, with anything else changed in it.\n\nThe new one is for \
+                 its graphics, {}, with the drivers this reims-ctl carries. It presents the same Mac, \
+                 {}, with serial {}, and the VM keeps its OVMF variables, which hold its boot \
+                 entries, and its boot selection (e changes it).",
                 vm.config.graphics().id(),
                 crate::reims_util::mac_named(&id.model),
                 id.serial
@@ -2379,20 +2376,21 @@ impl App {
         };
         let running = self.rows.iter().filter(|r| r.pid.is_some()).count();
         let mut note = if running > 0 {
-            format!("\n\n{running} VM(s) running keep their current QEMU until they restart.")
+            format!(" {running} VM(s) running keep their current QEMU until they restart.")
         } else {
             String::new()
         };
         if let Some(slower) = update::slower_start(self.host) {
-            note.push_str(&format!("\n\n{slower}"));
+            note.push_str(&format!(" {slower}"));
         }
-        note.push_str(&self.restart_stops_work());
+        let stops = self.restart_stops_work();
         match source.follows() {
             Ok(Some(kind)) => {
                 self.overlay = Some(release_offer(
                     &source,
                     kind,
                     &note,
+                    &stops,
                     source.loses_suspended(),
                 ));
                 return;
@@ -2435,9 +2433,10 @@ impl App {
         self.overlay = Some(Overlay::Confirm {
             title: "Update reims-ctl?".into(),
             body: format!(
-                "This pulls {}, which follows {}, and rebuilds {what} (a few minutes; the build's \
-                 output shows here), then restarts reims-ctl.\n\nA switch checks out that channel's branch first, and \
-                 later updates stay on it: stable is master, and development gets changes first.{note}",
+                "This pulls {}, which follows {}, and rebuilds it (a few minutes; the build's output \
+                 shows here), then restarts reims-ctl.{stops}\n\nIt rebuilds {what}. A switch checks \
+                 out that channel's branch first, and later updates stay on it: stable is master, and \
+                 development gets changes first.{note}",
                 paths::tilde(&i.repo),
                 update::following(&i.repo)
             ),
@@ -2446,16 +2445,16 @@ impl App {
         });
     }
 
-    /// What a restart of reims-ctl stops, where work runs: a paragraph to end a question with,
-    /// or nothing.
+    /// What a restart of reims-ctl stops, where work runs: lines to end a question's first paragraph
+    /// with, or nothing.
     fn restart_stops_work(&self) -> String {
         if self.activity.is_empty() {
             return String::new();
         }
         let busy = self.work();
         format!(
-            "\n\nThe restart stops this work where it is, as quitting does (a download of macOS \
-             picks up where it stopped):\n{busy}"
+            "\nThe restart stops this work, as quitting does (a download of macOS picks up where it \
+             stopped):\n{busy}"
         )
     }
 
@@ -2476,8 +2475,8 @@ impl App {
         self.overlay = Some(Overlay::Confirm {
             title: "reims-ctl was updated: restart it?".into(),
             body: format!(
-                "{}.\n\nRestart quits this one and runs the new one. VMs that are running keep \
-                 running.{}",
+                "{}.{}\n\nRestart quits this one and runs the new one. VMs that are running keep \
+                 running.",
                 update::replaced_note(&exe),
                 self.restart_stops_work()
             ),
@@ -2827,7 +2826,8 @@ impl App {
                 current.name.clone().unwrap_or_else(|| selected.clone()),
             ));
         }
-        let help = if self.gpus.is_none() {
+        let looks = self.gpus.is_none();
+        let help = if looks {
             "Looking for the host's GPUs…".to_string()
         } else {
             format!(
@@ -2836,7 +2836,14 @@ impl App {
                 crate::cli::CROSSING
             )
         };
-        Field::choice("gpu", "GPU", options, &selected, &help)
+        let field = Field::choice("gpu", "GPU", options, &selected, &help);
+        match looks {
+            true => field,
+            false => field.tip(
+                "Automatic takes a discrete GPU before an integrated one. Take the one your screen \
+                 is plugged into: from another, every frame is copied across to it.",
+            ),
+        }
     }
 
     /// The form of a new VM, or, where the host runs VMs of two profiles (x86-64 and arm64 VMs on
@@ -2884,6 +2891,7 @@ impl App {
             let first = options[0].0.clone();
             let mut fields = vec![
                 Field::text("name", "Name", "", "Letters, digits, '-', '_' and '.'.")
+                    .tip("")
                     .names(Names::Vm, self.taken()),
                 Field::choice(
                     "source",
@@ -2909,7 +2917,7 @@ impl App {
                     "disk_size",
                     "Disk size",
                     &format_mib(create::DEFAULT_DISK_MIB),
-                    "The new disk's size; it takes only what macOS writes, about the IPSW's size.",
+                    DISK_SIZE_HELP,
                 ),
             ];
             fields.extend(place_fields());
@@ -2925,6 +2933,7 @@ impl App {
                 "Letters, digits, '-', '_' and '.'. Empty names a VM of downloaded macOS after it.",
             )
             .placeholder("the macOS version's, such as tahoe")
+            .tip("")
             .names(Names::Vm, self.taken()),
         ];
         if !matches!(self.macos_versions, Some(Ok(_))) {
@@ -2942,7 +2951,10 @@ impl App {
                 opts(&[("", "none")]),
                 "reims-util lists no versions.".to_string(),
             ),
-            Some(Err(e)) => (opts(&[("", "unavailable")]), e.clone()),
+            Some(Err(_)) => (
+                opts(&[("", "unavailable")]),
+                "The macOS to download from Apple.".to_string(),
+            ),
             None => (opts(&[("", "unavailable")]), String::new()),
         };
         // A create refuses them, as this computer's CPU can't run them.
@@ -2952,21 +2964,26 @@ impl App {
                 Some((v.slug.clone(), sentence(&why)))
             })
             .collect();
+        let refused = match &self.macos_versions {
+            Some(Err(e)) => vec![(String::new(), sentence(e))],
+            _ => refused,
+        };
         let can = |o: &&(String, String)| !refused.iter().any(|r| r.0 == o.0);
         let first = (options.iter().find(can).or(options.first()))
             .map(|o| o.0.clone())
             .unwrap_or_default();
         fields.extend([
-            Field::choice("source", "macOS from", opts(&[("download", "Download it from Apple"), ("installer", "An installer image of my own"), ("disk", "A disk that has macOS already")]), "download", "reims-ctl downloads the installer, makes the VM's OpenCore image and a new disk, and the VM boots into the installer."),
+            Field::choice("source", "macOS from", opts(&[("download", "Download it from Apple"), ("installer", "An installer image of my own"), ("disk", "A disk that has macOS already")]), "download", "reims-ctl downloads the installer, makes the VM's OpenCore image and a new disk, and the VM boots into the installer.").tip(""),
             Field::choice("macos", "macOS version", options, &first, &version_help).refused(refused).show_if("source", &["download"]),
             Field::choice("installer_kind", "Installer", opts(&[("online", "Online, about 1 GB"), ("offline", "Offline, 13 to 20 GB")]), "online", "Online is Apple's recovery image: macOS downloads the newest release as it installs. Offline holds one release whole, and installs with no network. Either is kept for the next VM, and a stopped download picks up where it stopped.").show_if("source", &["download"]),
             Field::text("release", "Release", "", "Optional: an exact release of that macOS, such as 26.6.2; empty for the newest. reims-util offline-installer list lists them.").placeholder("the newest").show_if("installer_kind", &["offline"]),
             Field::path("installer", "Installer image", "", "An installer to boot (Tab completes): a raw image, such as a recovery image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory. Once macOS is installed, eject it in the edit form (e), with the VM running or not: it goes at the VM's next start.").needed("Choose the installer image first.").show_if("source", &["installer"]),
-            Field::text("disk_size", "Disk size", &format_mib(create::DEFAULT_DISK_MIB), "The new disk's size; it takes only what the guest writes.").show_if("source", &["download", "installer"]),
+            Field::text("disk_size", "Disk size", &format_mib(create::DEFAULT_DISK_MIB), DISK_SIZE_HELP).show_if("source", &["download", "installer"]),
             Field::path("disk_path", "Disk image", "", "A disk image (Tab completes): qcow2 or raw, or another qemu-img reads, such as a VDI or VMDK, converted to qcow2 in the VM's directory.").needed("Choose the disk image first.").show_if("source", &["disk"]),
             Field::choice("disk_mode", "Use the disk by", opts(&[("copy", "Copying it (instant where the file system reflinks)"), ("in-place", "Using it in place")]), "copy", "A copy leaves the image as it was; in place, the VM writes the image itself. A copy is instant where the image and the VM's directory are on one file system that makes reflinks, such as btrfs or XFS; else it is a full copy, which says so, with its size, before it starts. An image neither qcow2 nor raw is converted, in either case, and left as it was.")
                 .show_if("source", &["disk"]),
             Field::path("opencore", "OpenCore image", "", "Empty makes one for this VM, with OVMF, presenting the Mac of the image beside an existing disk (opencore.qcow2, as a VM's directory holds them), unless the disk is copied from a VM reims-ctl has, else a Mac identity of its own. Or an OpenCore image of yours to copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it, such as the one a disk of macOS booted from, which keeps its Mac's identity.")
+                .tip("Left empty, reims-ctl makes one for this VM. Or give one of yours, with OVMF_CODE.fd and OVMF_VARS.fd beside it: the one that a disk of macOS booted from keeps its Mac's identity.")
                 .placeholder("made for this VM"),
         ]);
         fields.extend(place_fields());
@@ -2979,15 +2996,18 @@ impl App {
         }
         fields.extend([
             Field::text("resolution", "Resolution", "1920x1080", RESOLUTION_HELP)
+                .tip(RESOLUTION_TIP)
                 .show_if("graphics", LIBRARY),
             Field::text("refresh_rate", "Refresh rate", "auto", REFRESH_RATE_HELP)
+                .tip(REFRESH_RATE_TIP)
                 .show_if("graphics", LIBRARY),
             Field::toggle(
                 "logs",
                 "Logs",
                 false,
                 "Keep the library's log and the serial console, for bug reports.",
-            ),
+            )
+            .tip(""),
             Field::toggle(
                 "network",
                 "Network",
@@ -2995,6 +3015,10 @@ impl App {
                 "User-mode networking (NAT). Installing from an offline installer, turn it off: \
                  with a network, its installer can download an update as it installs, a second \
                  download of the release. Turn it on in the VM's edit form once macOS is set up.",
+            )
+            .tip(
+                "Off, an offline installer installs its own release. With a network, it can download \
+                 an update as well.",
             ),
             Field::text(
                 "ssh_port",
@@ -3022,13 +3046,17 @@ impl App {
                 &c.cpus.to_string(),
                 &create::cpus_help(),
             )
+            .tip("")
+            .unit(&create::cpus_unit())
             .over(create::cpus_over()),
             Field::text(
                 "memory",
                 "Memory",
                 &format_mib(c.memory_mib),
                 "Such as 8 GB.",
-            ),
+            )
+            .tip("")
+            .unit(&memory_unit()),
         ];
         // The displays', the resolution's, borderless's, the refresh rate's and the GPU's fields
         // are reims-vgpu's. An arm64 VM runs on nothing else, so it has them with no graphics to
@@ -3045,6 +3073,7 @@ impl App {
                 &c.display.resolution,
                 RESOLUTION_HELP,
             )
+            .tip(RESOLUTION_TIP)
             .show_if("graphics", LIBRARY),
             Field::toggle(
                 "borderless",
@@ -3059,6 +3088,7 @@ impl App {
                 &refresh_rate_named(c.display.refresh_rate),
                 REFRESH_RATE_HELP,
             )
+            .tip(REFRESH_RATE_TIP)
             .show_if("graphics", LIBRARY),
         ]);
         if c.profile.gpu_choice(self.host) {
@@ -3076,22 +3106,31 @@ impl App {
                 "Two virtio sound devices on the host's sound, a speaker and a microphone, and the \
                  HDA controller OpenCore's boot chime plays on."
             };
-            fields.push(Field::choice(
-                "audio",
-                "Audio",
-                [("on", "On"), ("silent", "On, but silent"), ("off", "Off")]
-                    .map(|(id, label)| (id.to_string(), label.to_string()))
-                    .to_vec(),
-                match &c.audio {
-                    a if !a.enabled => "off",
-                    a if a.backend.as_deref() == Some(SILENT) => "silent",
-                    _ => "on",
-                },
-                &format!(
-                    "{devices} Silent, macOS has them, and nothing of them is heard here or \
+            let audio_tip = if self.host.os == Os::Mac {
+                "Silent, macOS can still play video, and nothing is heard here or recorded. When an \
+                 app in the VM first records, this Mac asks whether it may use the microphone."
+            } else {
+                "Silent, macOS can still play video, and nothing is heard here or recorded."
+            };
+            fields.push(
+                Field::choice(
+                    "audio",
+                    "Audio",
+                    [("on", "On"), ("silent", "On, but silent"), ("off", "Off")]
+                        .map(|(id, label)| (id.to_string(), label.to_string()))
+                        .to_vec(),
+                    match &c.audio {
+                        a if !a.enabled => "off",
+                        a if a.backend.as_deref() == Some(SILENT) => "silent",
+                        _ => "on",
+                    },
+                    &format!(
+                        "{devices} Silent, macOS has them, and nothing of them is heard here or \
                      recorded."
-                ),
-            ));
+                    ),
+                )
+                .tip(audio_tip),
+            );
             // The rows are built for the backend the VM would have once Audio is On: its own, or,
             // where it is silent (backend "none") or on default, the host's default backend. So a
             // VM set to "On, but silent" on a Linux host still lists its pinnable devices, rather
@@ -3127,24 +3166,30 @@ impl App {
                  ALSA); this host uses the system default."
             };
             let can_list = can_pin && devices.missing_tool.is_none();
-            fields.push(audio_stream_field(
-                "audio_input",
-                "Microphone",
-                &c.audio.input,
-                &devices.inputs,
-                can_pin,
-                can_list,
-                mic_help,
-            ));
-            fields.push(audio_stream_field(
-                "audio_output",
-                "Speaker",
-                &c.audio.output,
-                &devices.outputs,
-                can_pin,
-                can_list,
-                speaker_help,
-            ));
+            fields.push(
+                audio_stream_field(
+                    "audio_input",
+                    "Microphone",
+                    &c.audio.input,
+                    &devices.inputs,
+                    can_pin,
+                    can_list,
+                    mic_help,
+                )
+                .tip(""),
+            );
+            fields.push(
+                audio_stream_field(
+                    "audio_output",
+                    "Speaker",
+                    &c.audio.output,
+                    &devices.outputs,
+                    can_pin,
+                    can_list,
+                    speaker_help,
+                )
+                .tip(""),
+            );
         }
         // Not on a Mac, where no VM is given one.
         if crate::webcam::available(c.profile, self.host).is_ok() {
@@ -3157,7 +3202,8 @@ impl App {
                 c.logs.enabled,
                 "The library's full log and the serial console, in the VM's logs/. Off, QEMU's \
                  log still keeps the library's warnings.",
-            ),
+            )
+            .tip(""),
             Field::text(
                 "log_level",
                 "Log level",
@@ -3170,7 +3216,8 @@ impl App {
                 "Network",
                 c.network.enabled,
                 "User-mode networking (NAT).",
-            ),
+            )
+            .tip(""),
             Field::text(
                 "ssh_port",
                 "SSH port",
@@ -3200,7 +3247,12 @@ impl App {
                 "Seconds Stop VM (x) waits for the guest to shut down before it powers the VM \
                  off; 0 for no limit: it waits until the guest shuts down, and only Power off \
                  (K) pulls the plug.",
-            ),
+            )
+            .tip(
+                "How long Stop VM waits for macOS to shut down before it powers the VM off. 0 is no \
+                 limit.",
+            )
+            .unit("seconds"),
         ]);
         if let Some(v) = &c.vmapple {
             fields.push(
@@ -3233,6 +3285,11 @@ impl App {
                  and take effect at its next start. A VM made before NVMe was the default moves \
                  to NVMe by itself at its first start with no installer attached; pick SATA to \
                  keep it there.",
+            )
+            .tip(
+                "macOS finds the disk on SATA and on NVMe. On virtio, only an installed macOS 26 has \
+                 been tried. Take the installer out before you change it, or the VM may start that \
+                 instead.",
             ));
             fields.push(
                 Field::path(
@@ -3276,7 +3333,8 @@ impl App {
                 "More arguments for QEMU, shell-quoted; one with a backslash, as a Windows path \
                  has, in '...'.",
             )
-            .placeholder("none"),
+            .placeholder("none")
+            .tip(""),
             Field::text(
                 "extra_env",
                 "Extra environment",
@@ -4048,11 +4106,12 @@ fn services_offer(asked: String) -> Overlay {
 }
 
 /// The question before an update of an install that follows the releases of `kind`, with `note`,
-/// what the update does to what runs now.
+/// what the update does to what runs now, and the work it `stops` and what it `loses`.
 fn release_offer(
     source: &update::Source,
     kind: Kind,
     note: &str,
+    stops: &str,
     loses: Option<String>,
 ) -> Overlay {
     let (switch, other) = match kind {
@@ -4061,24 +4120,22 @@ fn release_offer(
     };
     let what = match source {
         update::Source::System(p, _) => format!(
-            "This updates this system and reims-ctl with it, as {} does: it asks before it \
-             changes anything. Then it restarts reims-ctl",
+            "This updates this system and reims-ctl with it, as {} does, then restarts reims-ctl. It \
+             asks before it changes anything",
             p.update
         ),
-        _ => "This downloads the newest release, checks it and puts it in place of this one, then \
-              restarts reims-ctl"
+        _ => "This downloads the newest release, puts it in place of this one, and restarts reims-ctl"
             .into(),
     };
     Overlay::Confirm {
         title: "Update reims-ctl?".into(),
         body: format!(
-            "This is reims-ctl {}, which follows the {} releases. {what}.\n\nA switch changes \
-             which releases it follows from now on: a nightly one is made each day reims-vgpu \
-             changes, and a weekly one each Monday. Neither puts back an older build than this \
-             one.{}{note}",
+            "{what}.{}{stops}\n\nThis is reims-ctl {}, which follows the {} releases. A switch \
+             changes which it follows from now on: a nightly one is made each day reims-vgpu changes, \
+             and a weekly one each Monday. Neither puts back an older build than this one.{note}",
+            (loses.as_ref()).map_or(String::new(), |l| format!("\n{l}")),
             crate::release::VERSION,
             kind.noun(),
-            (loses.as_ref()).map_or(String::new(), |l| format!("\n\n{l}"))
         ),
         options: vec![
             ("Cancel", Action::None),
@@ -4097,8 +4154,8 @@ const MISSING: &str =
 const STOP: &str = "Stop VM";
 
 /// What the question whether to power off a VM says where its macOS is not up yet.
-const NOT_UP: &str = "macOS isn't up yet, so nothing in the VM can shut it down. Powering off is \
-                      pulling the plug: whatever the guest has not written to its disk is lost.";
+const NOT_UP: &str = "macOS isn't up yet, so it can't shut down. What the guest has not written to its \
+                      disk is lost.";
 
 /// A VM's menu: what can be done with it as it is now, each with its label. A VM whose
 /// settings do not load can only be deleted. With `all`, every command, whatever the VM's
@@ -4233,6 +4290,10 @@ const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in th
      pixels either way is refused. On a headless start (reims-ctl start NAME --headless) it is \
      each display's mode.";
 
+const RESOLUTION_TIP: &str = "The size the VM's window opens at, such as 1920x1080. A shape, such as \
+     16:9, is one the window keeps as you resize it. For each display its own, put a comma between: \
+     2560x1440,16:9.";
+
 /// The webcam a VM has, of the host's `devices`: off, the first one free, or one of them, and the
 /// one it is pinned to where that is not plugged in.
 fn webcam_field(
@@ -4267,6 +4328,10 @@ fn webcam_field(
         &selected,
         "A USB webcam of this host's. The VM has it alone while it runs, and hears the microphone \
          built into it, even with Microphone off. It changes at once in a running VM.",
+    )
+    .tip(
+        "The VM has it alone while it runs, and hears its microphone, even with Microphone off. It \
+         changes at once in a running VM.",
     )
     .refused(refused)
 }
@@ -4343,8 +4408,22 @@ fn wireless_field(on: bool, os: Os) -> Field {
              card can do it."
         }
     };
-    Field::toggle("wireless", "Wireless", on, help)
+    let tip = match os {
+        Os::Windows => {
+            "macOS 15 and 26 share this computer's Wi-Fi. Windows may ask whether QEMU may use your \
+             location: without a yes, macOS finds no networks. Bluetooth stays this computer's own."
+        }
+        _ => {
+            "macOS shares this computer's Wi-Fi, where NetworkManager runs it, and an Intel macOS \
+             its Bluetooth too, through a service reims-ctl offers to install. AirDrop works in \
+             some macOS releases, with some Wi-Fi cards."
+        }
+    };
+    Field::toggle("wireless", "Wireless", on, help).tip(tip)
 }
+
+const REFRESH_RATE_TIP: &str = "auto is the rate of the screen the window is on. A number, such as 60 \
+     or 59.94, is the one rate macOS is offered.";
 
 const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.94, that each \
      display offers the guest every size at, titled or borderless; auto, the rate of the screen a \
@@ -4413,6 +4492,7 @@ fn displays_field(current: u32) -> Field {
         "How many displays the guest has, each in a window of its own, where macOS shows its \
          desktop; closing any of the windows powers the VM off. VMware SVGA has one.",
     )
+    .tip("Each is in a window of its own. Closing any of them powers the VM off.")
 }
 
 /// The graphics field's values that show a field of the library's.
@@ -4431,13 +4511,16 @@ fn place_fields() -> Vec<Field> {
             "default: {}/{}",
             paths::tilde(&paths::default_vms_dir()),
             create::NAME_PLACEHOLDER
-        )),
+        ))
+        .tip(""),
         Field::text(
             "cpus",
             "CPU cores",
             &create::default_cpus().to_string(),
             &create::cpus_help(),
         )
+        .tip("")
+        .unit(&create::cpus_unit())
         .over(create::cpus_over()),
         Field::text(
             "memory",
@@ -4447,9 +4530,19 @@ fn place_fields() -> Vec<Field> {
                 "Such as 8 GB; this host has {}.",
                 format_mib(create::host_memory_mib() / 1024 * 1024)
             ),
-        ),
+        )
+        .tip("")
+        .unit(&memory_unit()),
     ]
 }
+
+/// The host's memory, as what a VM's is of.
+fn memory_unit() -> String {
+    format!("of {}", format_mib(create::host_memory_mib() / 1024 * 1024))
+}
+
+const DISK_SIZE_HELP: &str = "The most the new disk can grow to, which can't be changed later. It takes \
+                              only what macOS writes.";
 
 /// The graphics choice of a VM, at `current`.
 fn graphics_field(current: Graphics) -> Field {
@@ -4464,6 +4557,11 @@ fn graphics_field(current: Graphics) -> Field {
          displays, each in a window whose size the guest follows. VMware SVGA is QEMU's: one \
          display at the firmware's resolution, with no GPU acceleration (macOS has no driver \
          for it), in QEMU's own window.",
+    )
+    .tip(
+        "reims-vgpu is its own GPU device: one to four displays, each in a window whose size macOS \
+         follows. VMware SVGA is QEMU's: one display, with no GPU acceleration. After a change, make \
+         the VM a new OpenCore image, under Advanced on its page.",
     )
 }
 
@@ -5078,7 +5176,7 @@ struct GivenRow {
     given: bool,
     here: bool,
     /// Why the VM can't be given it now.
-    why: Option<String>,
+    why: Option<Words>,
 }
 
 /// The USB devices' view of the VM `vm`, whose machine takes `max` of them.
@@ -5207,8 +5305,8 @@ fn draw_given(f: &mut Frame, area: Rect, v: GivenView, choice: Option<usize>) {
     }
     lines.push(Line::from(""));
     let yellow = Style::new().fg(Color::Yellow);
-    let why = choice.and_then(|i| v.rows.get(i)?.why.clone());
-    lines.extend(why.map(|w| Line::from(w).style(yellow)));
+    let why = choice.and_then(|i| v.rows.get(i)?.why.as_ref());
+    lines.extend(why.map(|w| Line::from(w.joined(" ")).style(yellow)));
     lines.extend(v.hints.into_iter().map(|h| Line::from(h).style(yellow)));
     lines.push(Line::from(v.keys).dim());
     let chosen = first_row + choice.unwrap_or(0);
@@ -5763,8 +5861,8 @@ mod tests {
                 assert_eq!(title, "Delete t?");
                 assert!(
                     body.starts_with(&format!(
-                        "{cut}. Deleting its files loses the VM as it was before it. Deleting the \
-                         VM and its files removes "
+                        "{cut}. Deleting its files loses the VM as it was before it. Deleting \
+                         its files removes "
                     )),
                     "{body}"
                 );
@@ -5779,7 +5877,7 @@ mod tests {
             Some(Overlay::Confirm { body, .. }) => assert!(
                 body.starts_with(
                     "It is suspended: deleting its files also loses what was unsaved in its open \
-                     apps. Deleting the VM and its files removes "
+                     apps. Deleting its files removes "
                 ),
                 "{body}"
             ),
@@ -5975,7 +6073,7 @@ mod tests {
                 options,
                 choice,
                 ..
-            } = release_offer(source, kind, "!", None)
+            } = release_offer(source, kind, "!", "", None)
             else {
                 panic!("no question");
             };
@@ -5987,12 +6085,14 @@ mod tests {
             assert!(matches!(options[2].1, Action::Update(Some(c)) if c == to));
         }
         // With a VM suspended, the question says what the update can lose, and Cancel is chosen.
-        let lost = release_offer(&system, Kind::Weekly, "", Some("Suspended: mac.".into()));
+        let suspended = Some("Suspended: mac.".into());
+        let lost = release_offer(&system, Kind::Weekly, "", "", suspended);
         let Overlay::Confirm { body, choice, .. } = lost else {
             panic!("no question");
         };
+        let first = body.split("\n\n").next().unwrap();
         assert!(
-            body.ends_with("\n\nSuspended: mac.") && choice == 0,
+            first.ends_with("\nSuspended: mac.") && choice == 0,
             "{body}"
         );
     }
@@ -6040,7 +6140,7 @@ mod tests {
             panic!("nothing offers the restart");
         };
         assert!(
-            body.ends_with("picks up where it stopped):\nt: creating"),
+            body.contains("picks up where it stopped):\nt: creating\n\n"),
             "{body}"
         );
         press(&mut app, [KeyCode::Enter]);

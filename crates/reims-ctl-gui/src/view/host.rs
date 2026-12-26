@@ -1,23 +1,26 @@
 //! This computer: the welcome while there is no VM, and what is found of it.
 
-use super::{E, body, button, card, commands, heading, problem, problem_with, quiet, small, title};
+use super::{
+    E, body, button, card, explained, grey, heading, notice, problem, problem_with, quiet,
+    sentence, small, title, to_run,
+};
 use crate::app::Message;
 use crate::icon;
 use crate::theme::STRONG;
 use crate::widget::Look;
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, row, text};
 use iced::{Center, Fill};
-use reims_ctl::desktop::{Ask, Board, Check, Mend, Services, sentence};
+use reims_ctl::desktop::{Ask, Board, Check, Mend, Services};
 
 /// The window's first page.
 pub fn welcome(board: &Board) -> E<'_> {
     let bad: Vec<&Check> = (board.checks.iter().flatten()).filter(|c| !c.ok).collect();
     let mut all = column![
         icon::project(84.0),
-        text("Run macOS on this computer").font(STRONG).size(30),
-        body(
+        explained(
+            text("Run macOS on this computer").font(STRONG).size(30),
             "A virtual machine, or VM, is a Mac in a window. reims-ctl gets macOS from Apple, sets \
-             the VM up, and shows you each step of installing it."
+             the VM up, and shows you each step of installing it.",
         ),
     ]
     .spacing(18)
@@ -26,11 +29,9 @@ pub fn welcome(board: &Board) -> E<'_> {
     // What stands in a VM's way comes before the button that makes one.
     if !bad.is_empty() {
         let list = bad.iter().map(|c| {
-            column![problem(&c.detail)]
-                .spacing(10)
-                .push(turn_on(board, c))
-                .push(mend(c))
-                .into()
+            let label = text(c.what.as_str()).font(STRONG).size(14);
+            let said = column![explained(label, &c.more), body(c.said.as_str()).width(Fill)];
+            notice(icon::ALERT, |t| t.warn, mending(board, c, said.spacing(4)))
         });
         all = all
             .push(heading("Look at this first"))
@@ -59,7 +60,7 @@ pub fn welcome(board: &Board) -> E<'_> {
 fn ready<'a>() -> E<'a> {
     row![
         icon::small(icon::CHECK, 18.0, |t| t.good),
-        small("This computer has all that a VM needs.")
+        small("This computer is ready.")
     ]
     .spacing(8)
     .align_y(Center)
@@ -77,23 +78,29 @@ pub fn page(board: &Board) -> E<'_> {
         }
     });
     all = all.push(board.services.as_ref().map(|s| services(s, false)));
+    let checked = board.checks.is_some();
+    let no_update = board.no_update.as_deref();
     all = all.push(
         row![
-            button(Look::Plain, Some(icon::REFRESH), "Check again")
-                .on_maybe(board.checks.is_some().then_some(Message::Ask(Ask::Check))),
-            button(Look::Plain, Some(icon::DOWNLOAD), "Update reims-ctl").on_maybe(
-                board
-                    .no_update
-                    .is_none()
-                    .then_some(Message::Ask(Ask::Update))
+            grey(
+                button(Look::Plain, Some(icon::REFRESH), "Check again"),
+                checked.then_some(Message::Ask(Ask::Check)),
+                Some("It is being checked"),
+            ),
+            grey(
+                button(Look::Plain, Some(icon::DOWNLOAD), "Update reims-ctl"),
+                no_update.is_none().then_some(Message::Ask(Ask::Update)),
+                no_update,
             ),
         ]
         .spacing(10),
     );
-    all = all.push(board.no_update.as_deref().map(|why| {
-        column![small(super::capital(&sentence(why)))]
-            .spacing(10)
-            .push(commands(why))
+    // A tip's command can't be copied.
+    all = all.push(no_update.and_then(|why| {
+        let run = super::commands(why)?;
+        let why = sentence(why);
+        let why = small(format!("{}.", why.trim_end_matches('.')));
+        Some(column![why, run].spacing(8))
     }));
     let about = format!("{} · reims-ctl {}", board.host, board.version);
     super::page(
@@ -120,48 +127,38 @@ fn services(s: &Services, later: bool) -> E<'_> {
     if later && !s.busy {
         row = row.push(button(Look::Quiet, None, "Not now").on(Message::Ask(Ask::ServicesLater)));
     }
-    let row = row.push(small("Your system may ask for your password."));
-    let below = column![].spacing(10).push(s.touches.as_deref().map(small));
-    let below = below.push(row.align_y(Center));
-    problem_with(&s.said, Some(below.into()))
+    let asks = "Your system may ask for your password.";
+    let more = match &s.touches {
+        Some(touches) => format!("{touches} {asks}"),
+        None => asks.into(),
+    };
+    problem_with(&s.said, &more, Some(row.into()))
 }
 
-/// The button that has Homebrew install what `c` says this Mac lacks, or that leads to Homebrew.
-fn mend<'a>(c: &Check) -> Option<E<'a>> {
-    let (label, note) = match c.mend.as_ref()? {
-        Mend::Install(_) => (
-            "Install them",
-            "Homebrew lists them in a Terminal window and asks first. Come back when it is done.",
-        ),
-        Mend::GetHomebrew => (
-            "Get Homebrew",
-            "Its page has the one line that installs it. Come back here when it is done.",
-        ),
+/// The button that does what [`Check::mend`] or [`Check::can_turn_on`] says.
+fn mend<'a>(board: &Board, c: &Check) -> Option<E<'a>> {
+    let (label, ask) = match &c.mend {
+        Some(Mend::Install(_)) => ("Install them", Ask::Mend),
+        Some(Mend::GetHomebrew) => ("Get Homebrew", Ask::Mend),
+        None if !c.can_turn_on => return None,
+        None if board.turning_on => ("Turning it on…", Ask::TurnOn),
+        None => ("Turn it on", Ask::TurnOn),
     };
-    let button = button(Look::Plain, None, label).on(Message::Ask(Ask::Mend));
-    let row = row![button, small(note)].spacing(12);
-    Some(row.align_y(Center).into())
+    let can = c.mend.is_some() || !board.turning_on;
+    let button = button(Look::Plain, None, label);
+    Some(button.on_maybe(can.then_some(Message::Ask(ask))).into())
 }
 
-/// The button that turns the Windows Hypervisor Platform on, where `c` is that it is off.
-fn turn_on<'a>(board: &Board, c: &Check) -> Option<E<'a>> {
-    let (label, note) = match board.turning_on {
-        true => ("Turning it on…", "Windows can take a few minutes."),
-        false => (
-            "Turn it on",
-            "Windows asks for an administrator. Restart Windows after it.",
-        ),
-    };
-    c.can_turn_on.then(|| {
-        row![
-            button(Look::Plain, None, label)
-                .on_maybe((!board.turning_on).then_some(Message::Ask(Ask::TurnOn))),
-            small(note),
-        ]
-        .spacing(12)
-        .align_y(Center)
-        .into()
-    })
+/// `said`, of what is wrong with `c`, and below it the commands and the button that mend it.
+fn mending<'a>(
+    board: &Board,
+    c: &Check,
+    said: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
+    column![said]
+        .spacing(10)
+        .push(to_run(&c.run))
+        .push(mend(board, c))
 }
 
 fn check<'a>(board: &'a Board, c: &'a Check) -> E<'a> {
@@ -170,19 +167,18 @@ fn check<'a>(board: &'a Board, c: &'a Check) -> E<'a> {
     } else {
         (icon::ALERT, |t| t.bad)
     };
-    let detail = small(c.detail.as_str())
+    let said = small(c.said.as_str())
         .width(Fill)
         .wrapping(text::Wrapping::WordOrGlyph);
-    let commands = commands(&c.detail);
+    let label = text(c.what.as_str()).font(STRONG).size(13);
+    // The first line of each is as high as a label with a "?".
+    let high = 22.0;
     row![
-        icon::small(i, 18.0, color),
-        text(c.what.as_str()).font(STRONG).size(13).width(170),
-        column![detail]
-            .spacing(10)
-            .push(commands)
-            .push(turn_on(board, c))
-            .push(mend(c)),
-        space(),
+        container(icon::small(i, 18.0, color)).center_y(high),
+        container(explained(label, &c.more))
+            .width(170)
+            .center_y(high),
+        mending(board, c, column![said].padding(iced::padding::top(1.5))),
     ]
     .spacing(12)
     .into()

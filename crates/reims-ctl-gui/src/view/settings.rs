@@ -51,20 +51,18 @@ fn other(f: &Filling) -> Vec<&'static str> {
 }
 
 pub fn view<'a>(app: &'a App, f: &'a Filling) -> E<'a> {
-    let mut all = column![]
-        .spacing(14)
-        .push(fields::group(f, MAIN, &app.explained));
+    let mut all = column![].spacing(14).push(fields::group(f, MAIN));
     all = all.push(fields::every(app.every, "All settings"));
     if !app.every {
         let others = MORE.iter().flat_map(|(_, keys)| *keys).copied();
         let wrong = fields::wrong(f, others.chain(other(f)));
-        all = all.push(fields::group(f, &wrong, &app.explained));
+        all = all.push(fields::group(f, &wrong));
     } else {
         let other = other(f);
         let groups = (MORE.iter().map(|(name, keys)| (*name, keys.to_vec())))
             .chain(std::iter::once(("Other", other)));
         for (name, keys) in groups {
-            if let Some(g) = fields::group(f, &keys, &app.explained) {
+            if let Some(g) = fields::group(f, &keys) {
                 all = all.push(column![heading(name), g].spacing(10));
             }
         }
@@ -80,11 +78,7 @@ pub fn page<'a>(
     wrong: Option<&'a str>,
 ) -> E<'a> {
     let running = (board.vms.iter()).any(|v| v.running && Some(&v.name) == board.selected.as_ref());
-    let note = if running {
-        "It's running: what you change applies when it next starts."
-    } else {
-        "What you change applies when it next starts."
-    };
+    let note = running.then(|| quiet("What you change applies when it next starts."));
     let name = match &f.purpose {
         reims_ctl::desktop::Purpose::Edit(vm) => vm.as_str(),
         _ => "",
@@ -105,13 +99,13 @@ pub fn page<'a>(
         None => row![
             button(Look::Plain, None, "Cancel").on(Message::Ask(Ask::Close)),
             iced::widget::space().width(iced::Fill),
-            button(Look::Main, None, "Save")
-                .on_maybe((!f.form.any_wrong()).then_some(Message::Submit)),
+            fields::go(f, fields::all(f), "Save", Message::Submit),
         ]
         .into(),
     };
     super::page(
-        column![title(format!("{name}: settings")), quiet(note)]
+        column![title(format!("{name}: settings"))]
+            .push(note)
             .spacing(4)
             .into(),
         body.into(),

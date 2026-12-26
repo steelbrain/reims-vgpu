@@ -12,7 +12,6 @@ use reims_ctl::desktop::{
     self, Ask, Board, Dialog, Field, Form, Look, Purpose, Session, Sight, TextOf, Tone, Value,
     VmCommand,
 };
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -115,8 +114,6 @@ pub enum Message {
     Browsed(&'static str, Option<PathBuf>),
     /// Shows every option, or the ones most people need.
     Every(bool),
-    /// Shows the whole help of a field, or its first sentence.
-    Explain(&'static str),
     /// Opens or closes the VM's advanced part.
     Advanced,
     /// Goes on with what would lose what was filled in, or not ([`App::leaving`]).
@@ -197,7 +194,6 @@ pub struct App {
     /// The open log or command, whose text can be selected.
     pub log: Option<(String, text_editor::Content)>,
     pub every: bool,
-    pub explained: BTreeSet<&'static str>,
     pub advanced: bool,
     /// What the person did that would lose what they filled in, while they are asked whether to.
     pub leaving: Option<Box<Message>>,
@@ -422,11 +418,6 @@ impl App {
                 self.every = on;
                 desktop::remember_every_option(on);
             }
-            Message::Explain(key) => {
-                if !self.explained.remove(key) {
-                    self.explained.insert(key);
-                }
-            }
             Message::Advanced => self.advanced = !self.advanced,
             Message::Leave(on) => {
                 if let Some(message) = self.leaving.take()
@@ -627,7 +618,6 @@ impl App {
                             None => Step::Macos,
                         },
                     });
-                    self.explained.clear();
                 }
             },
             // A question over a form is of the session's own; the form is gone with it.
