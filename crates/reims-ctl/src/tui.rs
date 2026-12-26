@@ -8121,7 +8121,9 @@ mod tests {
             vm.dir.clone_from(&r.dir);
             std::fs::create_dir_all(&r.dir).unwrap();
         }
-        rows[1].vm.as_mut().unwrap().config.disk = rows[0].dir.join("beta.qcow2");
+        let disk = rows[0].dir.join("beta.qcow2");
+        std::fs::write(&disk, "").unwrap();
+        rows[1].vm.as_mut().unwrap().config.disk = disk;
         for r in &rows {
             r.vm.as_ref().unwrap().save().unwrap();
             Registry::change(&mut |_| {}, |reg| reg.add(&r.name, &r.dir)).unwrap();
