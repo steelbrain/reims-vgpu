@@ -200,6 +200,16 @@ fn channel(of: &[u8]) -> Option<(u32, Vec<u32>)> {
 }
 
 impl Card {
+    /// For tests: one that is on as many `channels` at once, and may begin to send on those of `free`.
+    #[cfg(test)]
+    pub fn made_up(channels: u32, free: &[u32]) -> Card {
+        Card {
+            channels,
+            free: free.to_vec(),
+            ..Card::default()
+        }
+    }
+
     /// Takes one message of the kernel's list of cards into `cards`. A card comes in several.
     pub fn take(cards: &mut Vec<Card>, message: &[u8]) {
         let find = |wanted: u16| read(message).find(|(kind, _)| *kind == wanted);

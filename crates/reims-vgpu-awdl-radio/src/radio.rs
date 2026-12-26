@@ -768,6 +768,7 @@ pub fn connected(card: &Card, there: &[Interface]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card::LISTENER;
 
     #[test]
     fn the_card_has_few_frames_for_a_node_and_fewer_for_a_slow_one() {
@@ -1094,5 +1095,28 @@ mod tests {
         let mut radio = Radio::made_up(own, node);
         assert!(radio.know(other, 0).is_err(), "this one refuses all");
         assert_eq!(radio.known.len(), 0);
+    }
+
+    /// The card is on all of the connection's channel then, and may not begin to send on each part.
+    #[test]
+    fn the_link_leaves_its_channel_once_the_connection_there_is_wider() {
+        let [own, node] = [1, 2].map(|last| Address([2, 0, 0, 0, 0, last]));
+        let mut radio = Radio::made_up(own, node);
+        (radio.at, radio.card) = ((44, 5220), Card::made_up(2, &[5220]));
+        let one = |index, kind, parts: &[u32]| Interface {
+            index: Some(index),
+            name: format!("made-up{index}"),
+            kind,
+            card: radio.card.number,
+            on: vec![5220],
+            parts: parts.iter().map(|part| (5220, *part)).collect(),
+        };
+        let links = [1, 2].map(|index| one(index, LISTENER, &[5220]));
+        let narrow = [&links[..], &[one(3, STATION, &[5220])]].concat();
+        let wide = [&links[..], &[one(3, STATION, &[5180, 5200, 5220, 5240])]].concat();
+        for (there, mute) in [(narrow, None), (wide, Some(LeftOut::Wide))] {
+            assert_eq!(radio.stands_by(&there, 0), Ok(()));
+            assert_eq!(radio.mute(), mute);
+        }
     }
 }
