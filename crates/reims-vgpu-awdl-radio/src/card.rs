@@ -1066,8 +1066,10 @@ mod tests {
     fn a_channel_the_card_was_silent_on_is_left_out() {
         let mut card = two_channels();
         let there = [interface(STATION, &[5220])];
-        assert_eq!(place(&card, &there, Channels::ALL), Ok((44, 5220)));
+        let may = |card: &Card| others(card, &there, Channels::ALL, 2437);
+        assert_eq!(may(&card), [(44, 5220), (6, 2437)]);
         card.leave_out(5220);
+        assert_eq!(may(&card), [(6, 2437)]);
         assert_eq!(place(&card, &there, Channels::ALL), Ok((6, 2437)));
         assert_eq!(plan(&card, &there).channels, Channels::default());
         assert_eq!(too_wide(&card, &there), None);
@@ -1100,10 +1102,12 @@ mod tests {
         Card::take(&mut wider, message.bytes());
         assert_eq!(bands(&wider), [Band::Two, Band::Five, Band::Six]);
         let card = cards.remove(0);
-        let on = |mhz| plan(&card, &[interface(STATION, &[mhz])]);
+        let mut one = card.clone();
+        one.channels = 1;
         // On both in turn, what it hears on either.
-        for (mhz, n) in [(2437, 5), (5180, 5 & 6), (5220, 6)] {
-            let Plan { ht, vht, .. } = on(mhz);
+        let of = [(&card, 2437, 5), (&card, 5180, 5 & 6), (&one, 5220, 6)];
+        for (card, mhz, n) in of {
+            let Plan { ht, vht, .. } = plan(card, &[interface(STATION, &[mhz])]);
             assert_eq!(ht[..8], [0xbd, 0x83, 0, 0xff, 0xff, 0, 0, 0]);
             assert_eq!(ht[8..], [&[n; 11][..], &[0; 7]].concat());
             assert_eq!(vht, [0x90, 7, 0, 0, n, n, n, n, n, n, n, n]);
