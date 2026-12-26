@@ -73,6 +73,8 @@ struct Known {
     asked: u64,
     /// Whether the card is to forget it, and didn't when it was told to.
     leaves: bool,
+    /// Whether that was the last time that one was to make room.
+    just: bool,
 }
 
 impl Known {
@@ -88,6 +90,7 @@ impl Known {
             late: true,
             asked: now,
             leaves: false,
+            just: false,
         }
     }
 
@@ -149,8 +152,8 @@ fn leave(
     };
     let last = known.iter().map(|k| k.used).max();
     if let Some(node) = known.get_mut(at) {
-        node.leaves = true;
-        node.used = last.unwrap_or(node.used);
+        (node.leaves, node.just) = (true, true);
+        node.used = last.unwrap_or(node.used).saturating_add(1);
         match forget(node.address) {
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
             forgotten => forgotten?,
@@ -160,10 +163,24 @@ fn leave(
     Ok(())
 }
 
-/// Whether the kernel refused what it was asked, and so did nothing of it. Else its answer got lost,
-/// and it may have done it: nothing came in time, or the socket had no room for it.
-fn refused(e: &io::Error) -> bool {
-    !matches!(e.raw_os_error(), None | Some(libc::ENOBUFS | libc::ENOMEM))
+/// The number of the node that is to make room: the one not used for the longest, one the card has no
+/// frame for before the others, and one that it has just failed to forget after all of them.
+fn makes_room(known: &mut [Known], flights: &Flights) -> Option<u64> {
+    let busy = |k: &Known| flights.of(k.address) > 0;
+    let next = known.iter().min_by_key(|k| (k.just, busy(k), k.used));
+    let next = next.map(|k| k.number);
+    known.iter_mut().for_each(|k| k.just = false);
+    next
+}
+
+/// Whether a group owner that didn't stop for the reason `e` goes on as it was, as the kernel refused.
+/// Else there is none, or no interface for one, or the answer got lost, and it may have stopped:
+/// nothing came in time, or the socket had no room for it.
+fn goes_on(e: &io::Error) -> bool {
+    !matches!(
+        e.raw_os_error(),
+        None | Some(libc::ENOENT | libc::ENODEV | libc::ENOBUFS | libc::ENOMEM)
+    )
 }
 
 /// Has a group owner `stop`, and `begin` in the first of `ways` that the card takes. Says which that
@@ -172,8 +189,8 @@ fn refused(e: &io::Error) -> bool {
 /// none twice: it is stopped before the next, and after the last.
 ///
 /// # Errors
-/// The last one's, or that of a group owner that may not have stopped. Nothing is known to be right
-/// with it then, though it may be on one of the channels.
+/// The last one's, or that of a group owner that wasn't there or may not have stopped. Nothing is known
+/// to be right with it then, though it may be on one of the channels.
 fn go_on<T, W: Copy>(
     wifi: &mut T,
     ways: &[W],
@@ -182,7 +199,7 @@ fn go_on<T, W: Copy>(
 ) -> io::Result<Option<W>> {
     if let Err(e) = stop(wifi) {
         log::warn!("the direct link doesn't leave its channel: {e}");
-        return if refused(&e) { Ok(None) } else { Err(e) };
+        return if goes_on(&e) { Ok(None) } else { Err(e) };
     }
     let mut last = io::Error::from(io::ErrorKind::InvalidInput);
     for way in ways {
@@ -615,12 +632,9 @@ impl Radio {
         free.unwrap_or(1)
     }
 
-    /// Has the card forget the node not used for the longest, one it has no frame for before the
-    /// others, and says whether there was one.
+    /// Has the card forget the node that is to make room, and says whether there was one.
     fn forget_one(&mut self) -> io::Result<bool> {
-        let busy = |k: &Known| self.flights.of(k.address) > 0;
-        let oldest = self.known.iter().min_by_key(|k| (busy(k), k.used));
-        let Some(number) = oldest.map(|k| k.number) else {
+        let Some(number) = makes_room(&mut self.known, &self.flights) else {
             return Ok(false);
         };
         self.forget(number).map(|()| true)
@@ -831,6 +845,10 @@ mod tests {
     fn a_link_stays_where_the_kernel_refuses_to_stop_it_and_not_where_no_answer_came() {
         let refuses = goes(&[("stop", libc::EBUSY, false)]);
         assert_eq!(refuses, (Some(None), Some(1), vec![]));
+        // Nor where there was none to stop: someone else did.
+        for error in [libc::ENOENT, libc::ENODEV] {
+            assert_eq!(goes(&[("stop", error, true)]), (None, None, vec![]));
+        }
         for error in [0, libc::ENOBUFS] {
             for (done, on) in [(true, None), (false, Some(1))] {
                 assert_eq!(goes(&[("stop", error, done)]), (None, on, vec![]));
@@ -876,14 +894,6 @@ mod tests {
         });
         assert_eq!(failed.unwrap_err().raw_os_error(), Some(libc::EIO));
         assert!(known.len() == 1 && known[0].leaves);
-        // Nor does it make room at once again: the others that the card knows are asked for first.
-        known.push(Known::new(Address([2, 0, 0, 0, 0, 2]), 9, 2, 7));
-        leave(&mut known, first.node, |_| {
-            Err(io::ErrorKind::TimedOut.into())
-        })
-        .unwrap_err();
-        assert_eq!(known.iter().map(|k| k.used).collect::<Vec<_>>(), [7, 7]);
-        known.pop();
         // Then it says that there is none.
         let none = |_| Err(io::Error::from_raw_os_error(libc::ENOENT));
         leave(&mut known, first.node, none).unwrap();
@@ -902,6 +912,38 @@ mod tests {
             .unwrap();
         }
         assert!(known.len() == 1 && known[0].misses == 0 && !known[0].late);
+    }
+
+    #[test]
+    fn a_node_that_the_card_fails_to_forget_is_not_the_only_one_to_make_room() {
+        let node = |n: u8| Address([2, 0, 0, 0, 0, n]);
+        let mut known: Vec<_> = (1..=3)
+            .map(|n| Known::new(node(n), n.into(), n.into(), 7))
+            .collect();
+        let mut flights = Flights::default();
+        let fails = |_| Err(io::ErrorKind::TimedOut.into());
+        // Node 1 never goes: all the others have their turn before it is told again.
+        let mut told = Vec::new();
+        for _ in 0..6 {
+            let number = makes_room(&mut known, &flights).unwrap();
+            told.push(number);
+            leave(&mut known, number, fails).unwrap_err();
+        }
+        assert_eq!(told, [1, 2, 3, 1, 2, 3]);
+        // The card has frames for all but node 1, which is told every other time then.
+        for n in 2..=3 {
+            let frame = [&[0x08, 0, 0, 0][..], &node(n).0, &[0; 30]].concat();
+            flights.add(None, frame, 0, n.into());
+        }
+        assert_eq!(makes_room(&mut known, &flights), Some(1));
+        leave(&mut known, 1, fails).unwrap_err();
+        assert_eq!(makes_room(&mut known, &flights), Some(2));
+        leave(&mut known, 2, |_| Ok(())).unwrap();
+        assert_eq!(makes_room(&mut known, &flights), Some(1));
+        // One alone is told each time.
+        known.retain(|k| k.number == 1);
+        leave(&mut known, 1, fails).unwrap_err();
+        assert_eq!(makes_room(&mut known, &flights), Some(1));
     }
 
     #[test]
