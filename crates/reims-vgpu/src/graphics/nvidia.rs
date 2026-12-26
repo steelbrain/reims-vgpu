@@ -395,9 +395,12 @@ impl<P: Platform> NvidiaVideo<P> {
     /// The device caches pictures land in: checked now where nothing asked yet.
     fn lands(&self) -> CacheImports {
         *self.lands.get_or_init(|| {
-            let gpu = self.lease().gpu().map_err(|error| error.to_string());
+            // Held for the whole check, so that the idle context is not let go beside it.
+            let lease = self.lease();
+            let gpu = lease.gpu().map_err(|error| error.to_string());
             let checked =
                 gpu.and_then(|gpu| landing_check::check::<P>(&self.device, &gpu, &self.runtime));
+            drop(lease);
             landing_of(&self.driver, &checked)
         })
     }
