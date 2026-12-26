@@ -4096,7 +4096,26 @@ current: 0` and gone on without a display. Under HVF the same checks took 1.6
 seconds. A WindowServer that gave up takes no display that comes later, so the
 guest ran on with its displays black. One display has the same limit as two.
 
-The kext cannot start earlier, so it gives WindowServer a second start
+The GPU has such a limit as well. In a 26.6.2 boot under TCG whose
+WindowServer had given up on the displays, it then logged `Metal device
+initially absent.`, and 30 seconds later `No suitable Metal devices present
+after 30 seconds.`, and ended itself (SIGABRT) half a minute after that, about
+the time the kexts came. launchd started it again. A login that macOS had begun
+by itself is lost when WindowServer goes under it, whichever way it goes, and
+the guest then stands at the login window.
+
+So under TCG reims-ctl has Ambrosia (0.1.6 or later) mark our three kexts
+`Early`: it names them in the kernel collection's list of kexts, and the kernel
+registers them with its own, before user space, from where it has mapped the
+auxiliary collection already. The displays' services and the accelerator are
+then there before WindowServer starts. The three go together: the accelerator
+settles for the boot as WindowServer opens a display, and waits only 5 seconds
+for RgfxGate's pass, so a display that came early with RgfxGate late would
+leave the guest without its GPU. On HVF and KVM, where the checks take a second
+or two, the kexts keep their place. The Wi-Fi card's drivers keep it
+everywhere.
+
+Where the kexts do come late, the kext gives WindowServer a second start
 (`RgfxLateDisplays.hpp`, arm64e alone). Before any display's service
 registers, display 0's start notes the process named WindowServer that already
 runs, and 31 seconds after the registrations it looks once: a wait begun
@@ -4119,7 +4138,8 @@ drew from 156 seconds on, and pointer and keyboard worked once the password was
 typed. Under HVF, 14.6.1 at two displays and 27.0.1 at one had their displays
 from the start, and nothing was ended.
 
-A guest that logs in by itself asks for the password in such a boot: that login
+That second start loses the automatic login, which is why it is no longer what
+an emulated guest relies on: that login
 had begun under the first WindowServer, the second one exited by itself as
 loginwindow went on with it, and loginwindow then logged the session out and
 started afresh. Someone who used that boot through screen sharing alone in its

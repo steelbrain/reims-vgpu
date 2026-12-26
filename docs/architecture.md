@@ -911,8 +911,11 @@ revision 1, or on a device of one display, it takes no feature and sets no count
 **The display's node.** IOMobileFramebuffer.framework finds an arm64 guest's displays by counting
 the children of `IODeviceTree:/arm-io` whose `device_type` is `display-subsystem`, once in a process,
 and waits up to 30 seconds for as many IOMobileFramebuffer services as it counted; a count of 0
-leaves the process with no display. Our kexts load from the auxiliary kernel collection, after
-WindowServer has counted, so the node must be in the device tree before the kernel starts. Our
+leaves the process with no display. Our kexts are in the auxiliary kernel collection, whose kexts
+the kernel registers after WindowServer has counted, so the node must be in the device tree before
+the kernel starts. (On an emulated CPU they are registered before user space, by Ambrosia's `Early`, as
+WindowServer's wait would run out: [graphics-kext/design.md](graphics-kext/design.md), "Displays that
+come after WindowServer's wait".) Our
 configuration's `Graphics` > `DisplayNode`, the list `reims-display0` to `reims-display3`, has
 Ambrosia 0.1.3 or later add `/arm-io/reims-display<i>` with only a `name` and that `device_type`
 for each display the module reports (one, display 0's, under Ambrosia's interface revision 1), and

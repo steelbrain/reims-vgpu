@@ -1957,12 +1957,12 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
             crate::install::run_install_again()
         );
     }
-    let kvm = vm.config.profile.accel(host) == "kvm";
+    let accel = vm.config.profile.accel(host);
     let wireless = crate::wireless::given(vm, host);
     let bundle = match vm.config.profile {
         Profile::VmappleArm64 => {
             let drivers = WifiDrivers::of(vm.config.wireless, wireless.airdrop);
-            crate::prebuilt::ambrosia_bundle(vm, kvm, drivers)?
+            crate::prebuilt::ambrosia_bundle(vm, accel, drivers)?
         }
         Profile::Q35X86_64 => PathBuf::new(),
     };
@@ -2190,12 +2190,12 @@ pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocat
     let vm = &started;
     let ctx = context_but_gpu(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
-        let kvm = vm.config.profile.accel(host) == "kvm";
+        let accel = vm.config.profile.accel(host);
         let wireless = crate::wireless::given(vm, host);
         let bundle = match vm.config.profile {
             Profile::VmappleArm64 => {
                 let drivers = WifiDrivers::of(vm.config.wireless, wireless.airdrop);
-                crate::prebuilt::ambrosia_bundle_path(vm, kvm, drivers)
+                crate::prebuilt::ambrosia_bundle_path(vm, accel, drivers)
             }
             Profile::Q35X86_64 => None,
         };

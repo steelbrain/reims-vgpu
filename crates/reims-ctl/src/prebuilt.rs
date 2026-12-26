@@ -257,8 +257,9 @@ fn content_file(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> PathBuf {
 /// into the guest's memory, where Ambrosia reads it. It is ours, with the VM's own patches where
 /// it has them, its [`Vm::ambrosia_config`]'s, where the VM runs on KVM (`kvm`),
 /// [`AMBROSIA_KVM`]'s after them, where its first boot is left, [`FIRST_BOOT_ARGS`], and `drivers`
-/// for its Wi-Fi card.
-pub fn ambrosia_bundle(vm: &Vm, kvm: bool, drivers: WifiDrivers) -> Result<PathBuf> {
+/// for its Wi-Fi card. On an emulated CPU (`accel` tcg) its display's kexts are early
+/// ([`config_bundle`]).
+pub fn ambrosia_bundle(vm: &Vm, accel: &str, drivers: WifiDrivers) -> Result<PathBuf> {
     let (set, module) = carried_arm64();
     let set = set.context(
         "this reims-ctl was built without reims-vgpu's arm64 guest kexts \
@@ -271,8 +272,9 @@ pub fn ambrosia_bundle(vm: &Vm, kvm: bool, drivers: WifiDrivers) -> Result<PathB
             crate::install::install_again_with("clang")
         )
     })?;
-    let patches = patches(&vm.ambrosia_config(), kvm)?;
-    let bundle = config_bundle(set, module, drivers, patches, boot_args(vm))?;
+    let patches = patches(&vm.ambrosia_config(), accel == "kvm")?;
+    let early = displays_early(vm, accel);
+    let bundle = config_bundle(set, module, drivers, patches, boot_args(vm), early)?;
     file_in(&dir(), "Config", "cpio", &bundle)
 }
 
@@ -282,13 +284,21 @@ pub fn carries_arm64() -> bool {
     matches!(carried_arm64(), (Some(_), Some(_)))
 }
 
+/// Whether the display's kexts of `vm` on `accel` are `Early` ([`config_bundle`]): on an emulated CPU,
+/// under the Ambrosia that reims-ctl pins. A firmware the user gives the VM may be an Ambrosia
+/// before 0.1.6, which stops the boot on the key.
+fn displays_early(vm: &Vm, accel: &str) -> bool {
+    accel == "tcg" && !vm.config.firmware_in_extra_args()
+}
+
 /// Where [`ambrosia_bundle`] writes it, or None where this reims-ctl can't make one.
-pub fn ambrosia_bundle_path(vm: &Vm, kvm: bool, drivers: WifiDrivers) -> Option<PathBuf> {
+pub fn ambrosia_bundle_path(vm: &Vm, accel: &str, drivers: WifiDrivers) -> Option<PathBuf> {
     let (Some(set), Some(module)) = carried_arm64() else {
         return None;
     };
-    let patches = patches(&vm.ambrosia_config(), kvm).ok()?;
-    let bundle = config_bundle(set, module, drivers, patches, boot_args(vm)).ok()?;
+    let patches = patches(&vm.ambrosia_config(), accel == "kvm").ok()?;
+    let early = displays_early(vm, accel);
+    let bundle = config_bundle(set, module, drivers, patches, boot_args(vm), early).ok()?;
     Some(content_file(&dir(), "Config", "cpio", &bundle))
 }
 
@@ -390,12 +400,20 @@ fn newc_config_plist(bytes: &[u8]) -> Result<&[u8]> {
 /// `drivers` are the last of the kexts ([`ambrosia_wifi`]). A VM's own `patches`
 /// ([`vm_patches`]) follow the configuration's in its `Kernel > Patch`, and `boot_args` is its
 /// `BootArgs`.
+///
+/// Where `early` is set, the entries of [`AMBROSIA_KEXTS`] are `Early`: the kernel registers those
+/// kexts with its own, not once macOS's kernelmanagerd has made its checks. On an emulated CPU
+/// those take longer than the 30 seconds WindowServer waits for the displays, and a guest set to
+/// log in by itself came to the login window instead (docs/graphics-kext/design.md, "Displays that
+/// come after WindowServer's wait"). The three go together, since the accelerator settles on what
+/// RgfxGate has done as WindowServer opens a display.
 fn config_bundle(
     set: &[Kext],
     module: &[u8],
     drivers: WifiDrivers,
     patches: Vec<plist::Value>,
     boot_args: Option<&str>,
+    early: bool,
 ) -> Result<Vec<u8>> {
     let mut config = match plist::Value::from_reader(std::io::Cursor::new(AMBROSIA_CONFIG))
         .context("read firmware/ambrosia/config.plist")?
@@ -421,9 +439,13 @@ fn config_bundle(
     let mut kernel = section(&mut config, "Kernel")?;
     let add = kexts
         .iter()
-        .map(|(name, _)| {
+        .enumerate()
+        .map(|(i, (name, _))| {
             let mut entry = plist::Dictionary::new();
             entry.insert("BundlePath".into(), format!("Kexts/{name}").into());
+            if early && i < AMBROSIA_KEXTS.len() {
+                entry.insert("Early".into(), true.into());
+            }
             plist::Value::Dictionary(entry)
         })
         .collect();
@@ -921,6 +943,7 @@ mod tests {
             WifiDrivers::None,
             Vec::new(),
             None,
+            false,
         )
         .unwrap();
         let m = members(&a);
@@ -1000,7 +1023,8 @@ mod tests {
                 b"\x7fELF module",
                 WifiDrivers::None,
                 Vec::new(),
-                None
+                None,
+                false
             )
             .unwrap(),
             a
@@ -1038,8 +1062,9 @@ mod tests {
         .unwrap();
         assert_eq!(vm_patches(&file).unwrap(), patches);
         let patched = vm_patches(&file).unwrap();
-        let bundle =
-            members(&config_bundle(SET_ARM64E, b"m", WifiDrivers::None, patched, None).unwrap());
+        let bundle = members(
+            &config_bundle(SET_ARM64E, b"m", WifiDrivers::None, patched, None, false).unwrap(),
+        );
         let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
         let kernel = plist.as_dictionary().unwrap()["Kernel"]
             .as_dictionary()
@@ -1086,8 +1111,9 @@ mod tests {
         assert_eq!(replace, Some(&b"/usr/libexec/rosetta/refused\0"[..]));
         assert_eq!(p["Count"].as_signed_integer(), Some(1));
         assert!(!p.contains_key("Expect"));
-        let bundle =
-            members(&config_bundle(SET_ARM64E, b"m", WifiDrivers::None, Vec::new(), None).unwrap());
+        let bundle = members(
+            &config_bundle(SET_ARM64E, b"m", WifiDrivers::None, Vec::new(), None, false).unwrap(),
+        );
         let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
         let kernel = plist.as_dictionary().unwrap()["Kernel"].as_dictionary();
         assert_eq!(kernel.unwrap()["Patch"], plist::Value::Array(patches));
@@ -1149,8 +1175,9 @@ mod tests {
         want.extend(gic);
         assert_eq!(patches(&file, true).unwrap(), want);
         let patched = patches(&file, true).unwrap();
-        let bundle =
-            members(&config_bundle(SET_ARM64E, b"m", WifiDrivers::None, patched, None).unwrap());
+        let bundle = members(
+            &config_bundle(SET_ARM64E, b"m", WifiDrivers::None, patched, None, false).unwrap(),
+        );
         let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
         let kernel = plist.as_dictionary().unwrap()["Kernel"]
             .as_dictionary()
@@ -1181,6 +1208,7 @@ mod tests {
                 WifiDrivers::None,
                 Vec::new(),
                 boot_args(vm),
+                false,
             )
             .unwrap();
             let mut files = members(&made);
@@ -1204,11 +1232,78 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// The display's three kexts are `Early` in the bundle of an emulated CPU's VM, and the Wi-Fi
+    /// card's drivers are not; nothing else of the bundle differs, and without it no entry has the
+    /// key.
+    #[test]
+    fn the_displays_kexts_are_early_on_an_emulated_cpu() {
+        let of = |early| {
+            let drivers = WifiDrivers::Plain;
+            let made = config_bundle(SET_ARM64E, b"m", drivers, Vec::new(), None, early).unwrap();
+            let mut files = members(&made);
+            let plist = files.remove(0).2;
+            let plist = plist::Value::from_reader(std::io::Cursor::new(plist)).unwrap();
+            (plist.into_dictionary().unwrap(), files)
+        };
+        let (mut early, early_files) = of(true);
+        let (plain, plain_files) = of(false);
+        assert!(early_files == plain_files);
+        let add = early["Kernel"].as_dictionary().unwrap()["Add"].as_array();
+        let mut add = add.unwrap().clone();
+        let marked: Vec<_> = add
+            .iter_mut()
+            .map(|e| e.as_dictionary_mut().unwrap().remove("Early"))
+            .collect();
+        let yes = Some(plist::Value::Boolean(true));
+        assert_eq!(marked, [yes.clone(), yes.clone(), yes, None, None, None]);
+        let kernel = early.get_mut("Kernel").unwrap().as_dictionary_mut();
+        kernel.unwrap().insert("Add".into(), add.into());
+        assert_eq!(early, plain);
+    }
+
+    /// Ambrosia reads `Early` from 0.1.6 on, and 0.1.5 stops the boot on it. So the pinned one, whose
+    /// bytes a start checks, is 0.1.6 or later, and a VM whose extra QEMU arguments give it a
+    /// firmware of the user's own gets no `Early`; nor does one on HVF or KVM.
+    #[test]
+    fn no_firmware_that_refuses_early_is_given_it() {
+        let part = |i| crate::ambrosia::VERSION.split('.').nth(i)?.parse().ok();
+        let version: [Option<u32>; 3] = [part(0), part(1), part(2)];
+        assert!(version >= [Some(0), Some(1), Some(6)], "{version:?}");
+        let vm = |extra: &str| {
+            let config = format!(
+                "name = \"t\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
+                 disk = \"disk.img\"\ndisk_format = \"raw\"\nextra_args = [{extra}]\n\n\
+                 [vmapple]\naux = \"aux.img\"\necid = \"0x7\"\n"
+            );
+            Vm {
+                dir: "/v".into(),
+                config: toml::from_str(&config).unwrap(),
+            }
+        };
+        assert!(displays_early(&vm(""), "tcg"));
+        assert!(displays_early(&vm("\"-vnc\", \":1\""), "tcg"));
+        assert!(!displays_early(&vm("\"-bios\", \"own.bin\""), "tcg"));
+        assert!(!displays_early(
+            &vm("\"-machine\", \"firmware=own.bin\""),
+            "tcg"
+        ));
+        for accel in ["hvf", "kvm"] {
+            assert!(!displays_early(&vm(""), accel));
+        }
+    }
+
     /// A set without a kext of a role makes no bundle, and says which.
     #[test]
     fn a_set_without_a_role_makes_no_bundle() {
-        let e =
-            config_bundle(&SET_ARM64E[..2], b"m", WifiDrivers::None, Vec::new(), None).unwrap_err();
+        let e = config_bundle(
+            &SET_ARM64E[..2],
+            b"m",
+            WifiDrivers::None,
+            Vec::new(),
+            None,
+            false,
+        )
+        .unwrap_err();
         assert!(
             e.to_string().contains("ai.aneesiqbal.ReimsGraphics"),
             "{e:#}"
@@ -1244,7 +1339,7 @@ mod tests {
     fn the_ambrosia_bundle_holds_the_wifi_drivers_with_wireless_alone() {
         let of = |wireless, airdrop| {
             let drivers = WifiDrivers::of(wireless, airdrop);
-            members(&config_bundle(SET_ARM64E, b"m", drivers, Vec::new(), None).unwrap())
+            members(&config_bundle(SET_ARM64E, b"m", drivers, Vec::new(), None, false).unwrap())
         };
         let (without, with, linked) = (of(false, false), of(true, false), of(true, true));
         assert!(of(false, true) == without);
@@ -1319,7 +1414,7 @@ mod tests {
     fn embedded_bundle_is_the_makefiles(drivers: WifiDrivers) {
         let set = super::SET_ARM64E.expect("guest/prebuilt-arm64e/set.toml");
         let module = AMBROSIA_MODULE.expect("the module (the_module_is_built)");
-        let ours = members(&config_bundle(set, module, drivers, Vec::new(), None).unwrap());
+        let ours = members(&config_bundle(set, module, drivers, Vec::new(), None, false).unwrap());
         let d = scratch(&format!("stage-config-{drivers:?}"));
         let bundles = kexts_in(&d.join("set"), set).unwrap();
         std::fs::write(d.join("ReimsGraphics.elf"), module).unwrap();

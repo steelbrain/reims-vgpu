@@ -1269,6 +1269,16 @@ fn serial_in(args: &[String]) -> Option<&str> {
         })
 }
 
+/// Whether QEMU's arguments `args` name the machine's firmware, by `-bios` or by the `firmware` of a
+/// `-machine`, either of which goes before the one reims-ctl gives.
+fn firmware_in(args: &[String]) -> bool {
+    args.windows(2).any(|w| match w[0].trim_start_matches('-') {
+        "bios" => true,
+        "machine" | "M" => w[1].split(',').any(|o| o.starts_with("firmware=")),
+        _ => false,
+    })
+}
+
 /// An ECID in settings: written as `"0x…"`, and read from that, from decimal text, or from an
 /// integer, as settings of an earlier reims-ctl hold it, or settings written by hand: one past
 /// 2^63 too, which TOML need not hold and the toml crate reads.
@@ -1499,6 +1509,12 @@ impl VmConfig {
     /// [`Vmapple::serial`].
     pub fn serial_in_extra_args(&self) -> Option<&str> {
         serial_in(&self.extra_args)
+    }
+
+    /// Whether the VM's extra QEMU arguments give it a firmware of the user's own in place of the
+    /// Ambrosia that reims-ctl pins.
+    pub fn firmware_in_extra_args(&self) -> bool {
+        firmware_in(&self.extra_args)
     }
 
     /// Gives an arm64 VM the serial number `serial`, or a random one for `new`. Refused where the
@@ -4602,6 +4618,18 @@ pub(crate) mod tests {
 
     /// The serial number extra QEMU arguments give is found in both of `-global`'s forms, the last
     /// of several, and in no other argument.
+    #[test]
+    fn a_firmware_in_the_extra_arguments_is_found() {
+        let of = |args| firmware_in(&split_args(args, "--extra-args").unwrap());
+        assert!(of("-bios /tmp/own.bin"));
+        assert!(of("-vnc :1 --bios own.bin"));
+        assert!(of("-machine gic-version=3,firmware=own.bin"));
+        assert!(of("-M firmware=own.bin"));
+        assert!(!of(""));
+        assert!(!of("-machine gic-version=3 -device x,firmware=y"));
+        assert!(!of("-drive file=-bios"));
+    }
+
     #[test]
     fn a_serial_number_in_the_extra_arguments_is_found() {
         let of = |args: &str| {

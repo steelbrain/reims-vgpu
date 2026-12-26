@@ -3540,6 +3540,15 @@ replaced 0 matches, not the 1 it requires`.
 HVF and TCG take the store as it is, and their VMs' bundles have no such
 patch.
 
+Under TCG the bundle's entries for Graft, ReimsGraphics and RgfxGate are
+marked `Early`, which has the kernel register them before user space.
+WindowServer waits 30 seconds for the displays, and macOS's checks before it
+starts an auxiliary collection's kexts take longer than that on an emulated
+CPU ([graphics-kext/design.md](graphics-kext/design.md), "Displays that come
+after WindowServer's wait"). Ambrosia 0.1.5 and earlier stop the boot on the
+key, so a VM whose extra QEMU arguments name a firmware (`-bios`) doesn't get
+it.
+
 **Measured** 2026-11-23 under KVM on an M1 Pro (10 cores, 32 GB) with
 Fedora Asahi Remix 45 (kernel `7.3.4-401.asahi.fc45`, 16 KiB pages; KVM's
 IPA size limit 42 bits; Mesa 26.2.7's Honeykrisp), QEMU in a Fedora 45
