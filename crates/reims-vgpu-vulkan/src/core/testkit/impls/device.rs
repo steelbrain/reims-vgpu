@@ -804,7 +804,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         max_count: u64,
         options: u64,
     ) -> Option<<FakePlatform as Platform>::Icb> {
-        let refused = super::icb::the_platform_refuses(desc, max_count);
+        let refused = super::icb::the_platform_refuses(desc);
         self.make_unless_refused(
             "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
             vec![Arg::val(desc), Arg::U64(max_count), Arg::U64(options)],
@@ -825,7 +825,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
 
     /// Where the Vulkan platform makes the buffer in a block, 64 bytes a command.
     fn indirect_command_buffer_length(&self, desc: &IcbDesc, max_count: u64) -> Option<u64> {
-        let refused = super::icb::the_platform_refuses(desc, max_count);
+        let refused = super::icb::the_platform_refuses(desc);
         (!refused).then(|| max_count.saturating_mul(64))
     }
 

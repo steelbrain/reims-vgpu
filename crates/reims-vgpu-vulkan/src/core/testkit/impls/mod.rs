@@ -614,8 +614,8 @@ mod tests {
     /// An indirect command buffer the Vulkan platform refuses is nil, its call still sent: one of a
     /// resource index, of command types other than one draw kind alone (every draw kind, plain and
     /// indexed draws together, a compute one), of commands that set their own pipeline state or
-    /// draw with the encoder's buffers, of 32 vertex or fragment buffers, or of no commands. One
-    /// in the platform's form, of 31 of each, is made, of each draw kind alone, and so is a
+    /// draw with the encoder's buffers, or of 32 vertex or fragment buffers. One in the platform's
+    /// form, of 31 of each, is made, of each draw kind alone and of no commands, and so is a
     /// refused one where the script answers a value for it
     #[test]
     fn an_icb_the_platform_refuses_is_nil_unless_scripted() {
@@ -639,15 +639,16 @@ mod tests {
             (with(|d| d.inherit_buffers = true), 4),
             (with(|d| d.max_vertex_buffer_bind_count = 32), 4),
             (with(|d| d.max_fragment_buffer_bind_count = 32), 4),
-            (form, 0),
         ];
         for (desc, count) in refused {
             let made = d.new_indirect_command_buffer(&desc, count, 0);
             assert!(made.is_none(), "{desc:?} of {count}");
         }
         assert_eq!(p.call_log().count(SEL), refused.len(), "every make sent");
-        let made = d.new_indirect_command_buffer(&form, 4, 0).unwrap();
-        assert_eq!(made.size(), 4);
+        for count in [4, 0] {
+            let made = d.new_indirect_command_buffer(&form, count, 0).unwrap();
+            assert_eq!(made.size(), count);
+        }
         let own_states = with(|d| d.inherit_pipeline_state = false);
         let made = d.new_indirect_command_buffer(&own_states, 4, 0);
         assert!(made.is_some(), "commands of their own states");

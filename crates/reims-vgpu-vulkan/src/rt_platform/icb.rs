@@ -19,9 +19,10 @@
 //!   descriptor's types in hex (`command types 0x80`; `super::diag::TypedCause`),
 //!   `TessellationStages` for patch draws alone on a device whose executions do not run the
 //!   tessellation stages (a buffer of other draws too is refused at an execution of patches there),
-//!   `BindCount` past 31 vertex or fragment buffers, and `Capacity` for no commands or more than the
-//!   device runs in one execution. A descriptor of a resource index (`setResourceIndex:`) is unbuilt
-//!   ([`Unbuilt::Icb`]): nil, counted.
+//!   `BindCount` past 31 vertex or fragment buffers, and `Capacity` for more commands than the
+//!   device runs in one execution. A buffer of no commands is made, as Metal makes one. A
+//!   descriptor of a resource index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil,
+//!   counted.
 //! - **Its memory.** Its records lie in a block the host took for them where a VM can be suspended
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
@@ -342,6 +343,10 @@ pub(super) fn kept(
     pipeline: &dyn Fn(u64) -> Option<RtObj<RtRenderPipeline>>,
 ) -> Result<Vec<KeptCommands>, String> {
     let size = icb.rt.size();
+    // A buffer of no commands has no records, and no buffer is of their zero bytes.
+    if size == 0 {
+        return Ok(Vec::new());
+    }
     let length = icb.rt.records_length(size.min(READ_AT_ONCE));
     let bytes = super::buffer::scratch_of_length(device, "newBufferWithLength:options:", length, 0)
         .ok_or("the host has no memory to read an app's recorded GPU commands in")?;

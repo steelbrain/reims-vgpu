@@ -5854,9 +5854,9 @@ mod tests {
     /// range past the commands, a range buffer's offset off a multiple of 4 or without 8 bytes
     /// after it, and an execution with no pipeline state set or in a compute encoder are Metal's
     /// refusals; a state made without `supportIndirectCommandBuffers` and a buffer of draws and
-    /// dispatches together, of 32 vertex buffers or of no commands are rt's gaps; a buffer of a
-    /// resource index is unbuilt; each is counted and draws or makes nothing. Where rt runs no
-    /// commands on the device the make answers nil, rt's gap, which the test prints and stops at.
+    /// dispatches together or of 32 vertex buffers are rt's gaps; a buffer of a resource index is
+    /// unbuilt; each is counted and draws or makes nothing. Where rt runs no commands on the device
+    /// the make answers nil, rt's gap, which the test prints and stops at.
     #[test]
     fn indirect_command_buffers_on_vulkan() {
         let platform = RtPlatform::new();
@@ -5885,8 +5885,8 @@ mod tests {
         assert!(other.unique_identifier() > icb.unique_identifier());
 
         // Plain draws alone are made, and so are plain and indexed draws together, and commands
-        // that set their own pipeline state. Plain draws and dispatches together, 32 vertex buffers
-        // and no commands: rt's gaps. A resource index: unbuilt.
+        // that set their own pipeline state. Plain draws and dispatches together and 32 vertex
+        // buffers: rt's gaps. A resource index: unbuilt.
         let plain = IcbDesc {
             command_types: 1,
             ..icb_desc(1)
@@ -5914,9 +5914,8 @@ mod tests {
         for (desc, count) in [(&drawing, 2), (&icb_desc(32), 2)] {
             assert!(make(desc, count).is_none());
         }
-        assert!(make(&icb_desc(1), 0).is_none());
         assert!(make(&indexed, 2).is_none());
-        assert_eq!(counted(gap), before.1 + 3);
+        assert_eq!(counted(gap), before.1 + 2);
         assert_eq!(counted(unbuilt), before.2 + 1);
 
         let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
@@ -5964,7 +5963,7 @@ mod tests {
         assert_eq!(drawn(ranged(4)), every(green));
         assert_eq!(drawn(ranged(12)), every(blue));
         assert_eq!(counted(metal), before.0);
-        assert_eq!(counted(gap), before.1 + 3);
+        assert_eq!(counted(gap), before.1 + 2);
 
         // Metal's refusals: a range past the commands and one past 32 bits, a range buffer's
         // offset off a multiple of 4 and one 4 bytes before its end, no pipeline state set.
@@ -5978,7 +5977,7 @@ mod tests {
         // rt's gap: a state made without `supportIndirectCommandBuffers`.
         let unflagged = &icb_state(&device, "icb_vertex", false);
         assert_eq!(drawn(executed(unflagged, &icb, (0, 2))), every(red));
-        assert_eq!(counted(gap), before.1 + 4);
+        assert_eq!(counted(gap), before.1 + 3);
 
         // A blit's reset of command 1, an optimize and a synchronize: command 0 draws alone.
         let blit = |cmds: Vec<BlitCmd<'_, RtPlatform>>| {
@@ -6054,7 +6053,7 @@ mod tests {
         commands.wait_until_completed();
         assert_eq!(commands.status(), done);
         assert_eq!(counted(metal), before.0 + 7);
-        assert_eq!(counted(gap), before.1 + 4);
+        assert_eq!(counted(gap), before.1 + 3);
     }
 
     /// A blit's copy of commands from one indirect command buffer to another is rt's
@@ -6767,6 +6766,60 @@ mod tests {
         let set = device.keep_commands_again(again, &kept, &|_| None);
         assert_eq!(set, Ok(()));
         assert_eq!(read(again), kept);
+        assert_eq!(refusals(), before, "nothing refused");
+    }
+
+    /// An indirect command buffer of no commands is made, as Metal makes one: its size is 0, its
+    /// executions over no commands and over a range a buffer holds, which names commands it has
+    /// not, draw nothing, and the save of a VM reads that nothing was set of its commands, which a
+    /// load sets again. Nothing is refused. Where rt makes no indirect command buffer on the
+    /// device, the test prints so and stops.
+    #[test]
+    fn an_indirect_command_buffer_of_no_commands_draws_nothing_and_is_kept_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        if !makes_commands(&device) {
+            return;
+        }
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
+        let state = &icb_state(&device, "icb_vertex", true);
+        let range = &shared(&device, &words(&[0, 2]));
+        let before = refusals();
+        for inherit_pipeline_state in [true, false] {
+            let desc = IcbDesc {
+                inherit_pipeline_state,
+                ..icb_desc(1)
+            };
+            assert!(device.indirect_command_buffer_length(&desc, 0).is_some());
+            let icb = device.new_indirect_command_buffer(&desc, 0, 0);
+            let icb = icb.expect("a buffer of no commands");
+            assert_eq!(icb.size(), 0);
+            assert_ne!(icb.gpu_resource_id(), 0);
+            let mut cmds = executed(state, &icb, (0, 0));
+            cmds.push(RenderCmd::ExecuteCommandsIndirect {
+                indirect_commandbuffer: &icb,
+                indirect_range_buffer: range,
+                indirect_buffer_offset: 0,
+            });
+            let made = queue.command_buffer().expect("a command buffer");
+            assert_eq!(
+                run(&made, &pass(&target, 2), cmds),
+                CommandBufferStatus::COMPLETED
+            );
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            assert!(texels.chunks(4).all(|texel| texel == [255, 0, 0, 255]));
+            let kept = device.kept_commands(&icb, &|_| None).expect("read");
+            assert!(kept.is_empty());
+            assert_eq!(device.keep_commands_again(&icb, &kept, &|_| None), Ok(()));
+        }
         assert_eq!(refusals(), before, "nothing refused");
     }
 
