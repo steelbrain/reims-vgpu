@@ -1892,6 +1892,7 @@ mod unix {
     }
 
     /// One of the two in [`asks`].
+    #[cfg(target_os = "linux")]
     struct Asker {
         guest: Guest,
         node: Station,
@@ -1903,10 +1904,14 @@ mod unix {
     }
 
     /// The kinds of packets in [`asks`], in their second byte.
+    #[cfg(target_os = "linux")]
     const OFFERS: u8 = 1;
+    #[cfg(target_os = "linux")]
     const ASKED: u8 = 2;
+    #[cfg(target_os = "linux")]
     const ANSWERED: u8 = 3;
 
+    #[cfg(target_os = "linux")]
     impl Asker {
         fn turn(&mut self, now: &impl Fn() -> u64) {
             while let Ok(report) = self.guest.hear(Duration::from_micros(200)) {
