@@ -20,6 +20,12 @@ $(BUILD)/tests/wire_test: tests/wire_test.cpp $(TEST_DEPS)
 	$(TEST_CXX) -fsyntax-only -arch x86_64 -mmacosx-version-min=11.0 $<
 	$(TEST_CXX) $< -o $@
 
+# What a kext tells AWDL goes by its own architecture as well as by its release.
+$(BUILD)/tests/channel_test: tests/channel_test.cpp $(TEST_DEPS)
+	@mkdir -p $(@D)
+	$(TEST_CXX) -DRWLN_TEST_AS_KEXT=1 -fsyntax-only $(ARCH) $<
+	$(TEST_CXX) $< -o $@
+
 # Graft binds what the kext takes from Apple's Wi-Fi kexts. One such name left to the kernel's own
 # linker, for want of its class in graft*.json, keeps the whole kext out of the guest's kernel. An
 # x86-64 kext holds no such name; an arm64e one lists those Graft binds too, and `make kc-check` in
