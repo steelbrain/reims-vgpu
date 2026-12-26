@@ -181,11 +181,20 @@ pub fn short_runtime_dir() -> PathBuf {
     std::env::temp_dir().join("reims-ctl")
 }
 
-/// Where a bug report's zip and a screenshot go: `$XDG_DOWNLOAD_DIR`, else `~/Downloads`, else the
-/// home.
+/// Where a bug report's zip and a screenshot go: `$XDG_DOWNLOAD_DIR`, else the folder that Windows
+/// has for downloads, which a person can move, or a Linux desktop's own settings name, in the
+/// person's language, else `~/Downloads`, else the home. A folder that is not there is passed over.
 pub fn downloads_dir() -> PathBuf {
     if let Some(v) = std::env::var_os("XDG_DOWNLOAD_DIR").filter(|v| Path::new(v).is_absolute()) {
         return native(PathBuf::from(v));
+    }
+    #[cfg(windows)]
+    let named = crate::os::downloads_dir();
+    #[cfg(target_os = "linux")]
+    let named = user_dir("XDG_DOWNLOAD_DIR");
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(dir) = named.filter(|d| d.is_dir()) {
+        return dir;
     }
     let d = home().join("Downloads");
     if d.is_dir() { d } else { home() }
@@ -201,10 +210,7 @@ pub fn desktop_dir() -> PathBuf {
     #[cfg(windows)]
     let named = crate::os::desktop_dir();
     #[cfg(target_os = "linux")]
-    let named = {
-        let dirs = xdg("XDG_CONFIG_HOME", &[".config"]).join("user-dirs.dirs");
-        named_desktop(&std::fs::read_to_string(dirs).unwrap_or_default(), &home())
-    };
+    let named = user_dir("XDG_DESKTOP_DIR");
     #[cfg(any(target_os = "linux", windows))]
     if let Some(dir) = named {
         return dir;
@@ -212,12 +218,23 @@ pub fn desktop_dir() -> PathBuf {
     home().join("Desktop")
 }
 
-/// The desktop that `dirs` names, the settings xdg-user-dirs keeps for the home `home`: a line
-/// `XDG_DESKTOP_DIR="$HOME/Bureau"`, or with an absolute path. None where it names none, or the
-/// home itself, by which it says that there is none.
+/// The folder that the person's xdg-user-dirs settings name as `var` ([`named_dir`]).
+#[cfg(target_os = "linux")]
+fn user_dir(var: &str) -> Option<PathBuf> {
+    let dirs = xdg("XDG_CONFIG_HOME", &[".config"]).join("user-dirs.dirs");
+    named_dir(
+        &std::fs::read_to_string(dirs).unwrap_or_default(),
+        var,
+        &home(),
+    )
+}
+
+/// The folder that `dirs` names as `var`, the settings xdg-user-dirs keeps for the home `home`: a
+/// line `XDG_DESKTOP_DIR="$HOME/Bureau"`, or with an absolute path. None where it names none, or
+/// the home itself, by which it says that there is none.
 #[cfg(any(target_os = "linux", all(test, unix)))]
-fn named_desktop(dirs: &str, home: &Path) -> Option<PathBuf> {
-    let set = |l: &str| Some(l.trim().strip_prefix("XDG_DESKTOP_DIR=")?.to_string());
+fn named_dir(dirs: &str, var: &str, home: &Path) -> Option<PathBuf> {
+    let set = |l: &str| Some(l.trim().strip_prefix(var)?.strip_prefix('=')?.to_string());
     let value = dirs.lines().rev().find_map(set)?;
     let value = value.trim().trim_matches('"').replace('\\', "");
     let dir = match value.strip_prefix("$HOME") {
@@ -364,7 +381,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_desktop_is_the_one_the_settings_name() {
-        let of = |dirs: &str| named_desktop(dirs, Path::new("/home/me"));
+        let of = |dirs: &str| named_dir(dirs, "XDG_DESKTOP_DIR", Path::new("/home/me"));
         let at = |p: &str| Some(PathBuf::from(p));
         assert_eq!(
             of("# a comment\nXDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\nXDG_MUSIC_DIR=\"$HOME/M\"\n"),
@@ -374,6 +391,27 @@ mod tests {
         for none in ["", "XDG_DESKTOP_DIR=\"$HOME/\"\n", "XDG_DESKTOP_DIR=x\n"] {
             assert_eq!(of(none), None, "{none}");
         }
+    }
+
+    /// Downloads go to the folder the person's settings name, in their language, where it is there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn downloads_go_where_the_settings_name() {
+        let env = crate::testenv::Env::new("named-downloads");
+        let folder = env.root.join("T\u{e9}l\u{e9}chargements");
+        let settings = format!(
+            "XDG_DESKTOP_DIR=\"$HOME/Bureau\"\nXDG_DOWNLOAD_DIR=\"{}\"\n",
+            folder.display()
+        );
+        std::fs::write(env.root.join("user-dirs.dirs"), settings).unwrap();
+        env.set("XDG_CONFIG_HOME", &env.root);
+        env.set("XDG_DOWNLOAD_DIR", "");
+        assert_ne!(downloads_dir(), folder);
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(downloads_dir(), folder);
+        // The variable goes before the settings.
+        env.set("XDG_DOWNLOAD_DIR", &env.root);
+        assert_eq!(downloads_dir(), env.root);
     }
 
     /// On Windows, the paths reims-ctl makes and prints have `\` alone between their parts:

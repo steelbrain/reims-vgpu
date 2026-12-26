@@ -19,7 +19,7 @@ use crate::os::{UnixListener, UnixStream};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-const VARS: [&str; 10] = [
+const VARS: [&str; 11] = [
     "PATH",
     "REIMS_CTL_CONFIG_DIR",
     "REIMS_CTL_DATA_DIR",
@@ -28,6 +28,7 @@ const VARS: [&str; 10] = [
     "VK_DRIVER_FILES",
     "VK_ICD_FILENAMES",
     "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
     "XDG_DESKTOP_DIR",
     "XDG_DOWNLOAD_DIR",
 ];
