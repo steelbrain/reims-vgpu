@@ -93,8 +93,10 @@ const SYSFS: &str = "/sys/bus/usb/devices";
 /// its USB device's ([`disks_on`]).
 #[cfg(not(windows))]
 const SYS: &str = "/sys";
+/// Where lsusb's `usb.ids` is, below the root, by distribution: Arch's and Fedora's hwdata, and
+/// Debian's and Ubuntu's usb.ids package, to whose file their hwdata, where it is installed, links.
 #[cfg(not(windows))]
-const USB_IDS: &str = "/usr/share/hwdata/usb.ids";
+const USB_IDS: [&str; 2] = ["usr/share/hwdata/usb.ids", "usr/share/misc/usb.ids"];
 /// Linux's list of processes, each a directory named by its pid holding its name, `comm`.
 #[cfg(not(windows))]
 const PROC: &str = "/proc";
@@ -293,9 +295,7 @@ pub fn host_devices() -> Vec<HostDevice> {
         // Read once, where a device first needs it: the interface's view rescans every second.
         static IDS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         read_devices(Path::new(SYSFS), || {
-            IDS.get_or_init(|| {
-                String::from_utf8_lossy(&std::fs::read(USB_IDS).unwrap_or_default()).into_owned()
-            })
+            IDS.get_or_init(|| usb_ids_below(Path::new("/")))
         })
     }
 }
@@ -420,6 +420,14 @@ fn name_of(manufacturer: Option<String>, product: Option<String>) -> Option<Stri
         Some(m) if !named(&m) => format!("{m} {product}"),
         _ => product,
     })
+}
+
+/// The text of the first of [`USB_IDS`] below `root` that can be read; empty where none can.
+#[cfg(not(windows))]
+fn usb_ids_below(root: &Path) -> String {
+    let read = |f: &&str| std::fs::read(root.join(f)).ok();
+    let ids = USB_IDS.iter().find_map(read).unwrap_or_default();
+    String::from_utf8_lossy(&ids).into_owned()
 }
 
 /// lsusb's name for a device in `usb.ids`: its vendor's line, `vvvv  Name`, then the product's
@@ -2126,6 +2134,20 @@ mod tests {
             Some("Logitech Unifying")
         );
         assert_eq!(name_of(Some("FTDI".into()), None), None);
+    }
+
+    /// Each distribution's `usb.ids` is found: Debian 13's GNOME and KDE have no hwdata.
+    #[cfg(not(windows))]
+    #[test]
+    fn usb_ids_are_found_on_each_distribution() {
+        for file in ["usr/share/hwdata/usb.ids", "usr/share/misc/usb.ids"] {
+            let env = crate::testenv::Env::new("usb-ids");
+            assert_eq!(usb_ids_below(&env.root), "");
+            let file = env.root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, USB_IDS_TEXT).unwrap();
+            assert_eq!(usb_ids_below(&env.root), USB_IDS_TEXT, "{}", file.display());
+        }
     }
 
     #[test]
