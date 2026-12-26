@@ -82,6 +82,11 @@ const NO_ARP: u32 = 0x80;
 /// an access point has to have some. They are no rarer, as the kernel keeps every frame for all until
 /// the next one while a node says that it sleeps, which anyone near can say in a node's name.
 const BEACON: u16 = 1_000;
+/// The highest number that a node gets. The firmware of an AX200 stopped at 1000, with 16 next to that in its
+/// report, and took 1 (measured). Linux 7.3's iwlwifi hands the number on as it is (`assoc_id` in
+/// iwlwifi/mvm/mld-sta.c), so nobody checks it before the card, and whether 16 is one too many isn't known: no
+/// node gets it. Of the other drivers mt7921 refuses more than 20 (read).
+pub const MOST_PLACE: u16 = 15;
 /// The rates each node has, 6 to 54 Mbit/s in halves of one: those of both bands.
 const RATES: [u8; 8] = [0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108];
 /// The group's name, which its beacon leaves out. Wi-Fi Direct's all begin so.
@@ -511,11 +516,14 @@ impl Wifi {
     }
 
     /// Makes the node at `peer` known to the card as one of the group owner's, by the number
-    /// `place`, which each has its own of.
+    /// `place`, which each has its own of, from 1 to [`MOST_PLACE`].
     ///
     /// # Errors
-    /// The kernel's, the driver's among them.
+    /// The kernel's, the driver's among them. Another number is refused here, and nothing asked.
     pub fn know(&mut self, owner: u32, peer: Address, place: u16) -> io::Result<()> {
+        if !(1..=MOST_PLACE).contains(&place) {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
         // It may be sent data at once: the kernel then takes it as one that joined.
         let authorized = [2_u32.to_ne_bytes(), 2_u32.to_ne_bytes()].concat();
         let a = Attributes::default()
@@ -743,6 +751,24 @@ pub fn addresses(ours: bool) -> Vec<Address> {
 mod tests {
     use super::*;
     use reims_vgpu_awdl::frame::{LONGEST_PACKET, write_data};
+
+    #[test]
+    fn a_node_s_number_is_one_that_every_card_takes() {
+        let mut wifi = Wifi::of_none();
+        wifi.takes = true;
+        let (tells, given) = std::sync::mpsc::channel();
+        wifi.given = Some(Box::new(move |command| tells.send(command).unwrap()));
+        let node = Address([2, 0, 0, 0, 0, 1]);
+        for place in [0, 16, 17, 1000, u16::MAX] {
+            let e = wifi.know(1, node, place).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::EINVAL), "{place}");
+        }
+        assert_eq!(given.try_iter().count(), 0, "the kernel is asked nothing");
+        for place in 1..=15 {
+            wifi.know(1, node, place).unwrap();
+        }
+        assert_eq!(given.try_iter().count(), 15);
+    }
 
     /// The answer is shaped as `nl80211_send_station` does: a computer that this one talks to past its
     /// access point is listed next to that.

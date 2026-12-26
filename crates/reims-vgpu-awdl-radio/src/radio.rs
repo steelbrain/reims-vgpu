@@ -22,8 +22,9 @@ use crate::searches::{self, Search};
 use crate::session;
 use crate::stamp::Stamp;
 
-/// The most nodes the card knows for the guest at once, the most a guest's end keeps.
-const MOST_KNOWN: usize = 16;
+/// The most nodes the card knows for the guest at once, each by a number that it takes. A guest's end keeps
+/// one more.
+const MOST_KNOWN: usize = kernel::MOST_PLACE as usize;
 /// How many frames in a row a node may leave without an acknowledgement before it counts as not
 /// there, as the card sends each of them many times over.
 const MISSES: u8 = 6;
@@ -1032,6 +1033,31 @@ mod tests {
             assert_eq!(why, (!goes).then_some(libc::ENETDOWN), "{flags}");
             assert_eq!(card.recv(&mut [0; 512]).is_ok(), goes, "{flags}");
         }
+    }
+
+    /// [`Wifi::know`] refuses a node with a number past the most, so none is left out here either.
+    #[test]
+    fn however_many_are_near_each_node_has_a_number_of_its_own_that_the_card_takes() {
+        const DEL_STATION: u8 = 20;
+        let node = |n: u8| Address([2, 0, 0, 0, 1, n]);
+        let mut radio = Radio::made_up(Address([2, 0, 0, 0, 0, 1]), Address([2, 0, 0, 0, 0, 2]));
+        radio.known.clear();
+        radio.wifi.takes = true;
+        let given = radio.given();
+        for n in 0..=u8::MAX {
+            radio.know(node(n), u64::from(n) * NEW).unwrap();
+            let mut places: Vec<_> = radio.known.iter().map(|k| k.place).collect();
+            places.sort_unstable();
+            let most = u16::from(n).saturating_add(1).min(15);
+            assert!(places.into_iter().eq(1..=most), "after {n}");
+            assert!(radio.known.iter().any(|k| k.address == node(n)));
+        }
+        let gone = given.try_iter().filter(|command| *command == DEL_STATION);
+        assert_eq!(
+            gone.count(),
+            256 - 15,
+            "one makes room for each of the others"
+        );
     }
 
     #[test]
