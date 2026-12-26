@@ -145,6 +145,19 @@ fn frame_md5s(display: &Display, file: &[u8]) -> Vec<String> {
     hashes
 }
 
+/// Whether the driver decodes `profile`; false, with a note, where it lists no such decoder, as on
+/// a GPU with none.
+fn lists(display: &Display, profile: Profile) -> bool {
+    let listed = display.supports(profile, Entrypoint::VLD);
+    if !listed {
+        eprintln!(
+            "{}: not run: the driver lists no decode of {profile:?}",
+            display.path()
+        );
+    }
+    listed
+}
+
 /// Each frame's hash of `file` against `md5s`, one a line.
 fn assert_frames(display: &Display, name: &str, file: &[u8], md5s: &str) {
     let got = frame_md5s(display, file);
@@ -156,14 +169,26 @@ fn assert_frames(display: &Display, name: &str, file: &[u8], md5s: &str) {
 }
 
 #[test]
-#[ignore = "needs a VA-API driver that decodes VP9 profiles 0 and 2: run on a VA-API host"]
+#[ignore = "needs a VA-API driver: run on a VA-API host"]
 fn libvpx_streams_decode_to_libvpx_frames() {
     let display = display();
-    for (name, file, md5s) in [
-        ("profile 0", PROFILE_0_IVF, PROFILE_0_MD5),
-        ("profile 2", PROFILE_2_IVF, PROFILE_2_MD5),
+    for (name, profile, file, md5s) in [
+        (
+            "profile 0",
+            Profile::VP9_PROFILE0,
+            PROFILE_0_IVF,
+            PROFILE_0_MD5,
+        ),
+        (
+            "profile 2",
+            Profile::VP9_PROFILE2,
+            PROFILE_2_IVF,
+            PROFILE_2_MD5,
+        ),
     ] {
-        assert_frames(&display, name, file, md5s);
+        if lists(&display, profile) {
+            assert_frames(&display, name, file, md5s);
+        }
     }
 }
 
@@ -171,9 +196,12 @@ fn libvpx_streams_decode_to_libvpx_frames() {
 /// own size: the frames after each change predict from the surfaces of the
 /// context before, which the driver scales.
 #[test]
-#[ignore = "needs a VA-API driver that decodes VP9 profile 0: run on a VA-API host"]
+#[ignore = "needs a VA-API driver: run on a VA-API host"]
 fn a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames() {
-    assert_frames(&display(), "resizing", RESIZE_IVF, RESIZE_MD5);
+    let display = display();
+    if lists(&display, Profile::VP9_PROFILE0) {
+        assert_frames(&display, "resizing", RESIZE_IVF, RESIZE_MD5);
+    }
 }
 
 /// Each picture of the stream of spatial layers is libvpx's: its largest layer,
@@ -182,12 +210,16 @@ fn a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames() {
 /// instead (`super` module doc), and the decoder goes on with a stream of one
 /// size.
 #[test]
-#[ignore = "needs a VA-API driver that decodes VP9 profile 0: run on a VA-API host"]
+#[ignore = "needs a VA-API driver: run on a VA-API host"]
 fn a_stream_of_spatial_layers_decodes_to_libvpx_frames() {
-    if !cfg!(windows) {
-        return assert_frames(&display(), "layers", LAYERS_IVF, LAYERS_MD5);
+    let display = display();
+    if !lists(&display, Profile::VP9_PROFILE0) {
+        return;
     }
-    let mut decoder = Vp9Decoder::new(&display());
+    if !cfg!(windows) {
+        return assert_frames(&display, "layers", LAYERS_IVF, LAYERS_MD5);
+    }
+    let mut decoder = Vp9Decoder::new(&display);
     decoder.make_room_for((640, 360));
     for (id, sample) in (0u64..).zip(ivf_frames(LAYERS_IVF)) {
         assert!(decoder.decode(sample, id).is_err(), "sample {id}");
@@ -224,9 +256,12 @@ fn libvpx_streams_of_every_format_the_driver_lists_decode_to_libvpx_frames() {
 }
 
 #[test]
-#[ignore = "needs a VA-API driver that decodes VP9 profile 0: run on a VA-API host"]
+#[ignore = "needs a VA-API driver: run on a VA-API host"]
 fn a_stream_that_starts_after_its_key_frame_decodes_from_the_next_one() {
     let display = display();
+    if !lists(&display, Profile::VP9_PROFILE0) {
+        return;
+    }
     let samples = ivf_frames(PROFILE_0_IVF);
     let mut decoder = Vp9Decoder::new(&display);
     let error = decoder

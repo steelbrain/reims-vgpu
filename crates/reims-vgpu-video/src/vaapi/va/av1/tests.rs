@@ -19,6 +19,19 @@ fn display() -> Display {
     Display::open(node, Arc::new(GatedRuntime)).expect("a VA display")
 }
 
+/// What the driver's AV1 decoder takes; none, with a note, where it lists none, as on a GPU with
+/// no AV1 decoder.
+fn limits_or_note(display: &Display) -> Option<Limits> {
+    let limits = limits(display);
+    if limits.is_none() {
+        eprintln!(
+            "{}: not run: the driver lists no AV1Profile0 decode",
+            display.path()
+        );
+    }
+    limits
+}
+
 /// `frame` read back: each plane's rows, cropped, with no padding, as `framemd5` hashes them.
 pub(crate) fn read_frame(frame: &Frame, bit_depth: u8) -> ReadFrame {
     let sample = if bit_depth > 8 { 2 } else { 1 };
@@ -77,10 +90,12 @@ fn decode(
 /// grain to its frames before grain, and with the grain the driver applies, the
 /// specification's or the driver's own (`judge`).
 #[test]
-#[ignore = "needs a VA-API GPU that decodes AV1: run on the VA-API host"]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn our_streams_decode_to_their_reference_frames() {
     let display = display();
-    let limits = limits(&display).expect("the driver lists AV1Profile0 decode");
+    let Some(limits) = limits_or_note(&display) else {
+        return;
+    };
     eprintln!(
         "AV1Profile0 up to {}x{}",
         limits.max_width, limits.max_height
@@ -136,10 +151,12 @@ fn our_streams_decode_to_their_reference_frames() {
 /// grain made half as strong, put on luma alone, or made strong where it is weak, each frame of
 /// it refused.
 #[test]
-#[ignore = "needs a VA-API GPU that decodes AV1: run on the VA-API host"]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn grain_of_other_parameters_is_refused_by_the_grain_check() {
     let display = display();
-    let limits = limits(&display).expect("the driver lists AV1Profile0 decode");
+    let Some(limits) = limits_or_note(&display) else {
+        return;
+    };
     let stream = STREAMS
         .iter()
         .find(|s| s.grain.is_some())
@@ -157,10 +174,12 @@ fn grain_of_other_parameters_is_refused_by_the_grain_check() {
 /// 4:4:4 (High) and 12-bit (Professional) streams are refused at their sequence header,
 /// before the driver sees a frame.
 #[test]
-#[ignore = "needs a VA-API GPU that decodes AV1: run on the VA-API host"]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn profiles_other_than_main_are_refused() {
     let display = display();
-    let limits = limits(&display).expect("the driver lists AV1Profile0 decode");
+    let Some(limits) = limits_or_note(&display) else {
+        return;
+    };
     for name in ["aom-444", "aom-main12"] {
         let stream = STREAMS.iter().find(|s| s.name == name).expect("the stream");
         let mut decoder = Av1Decoder::without_record(&display, limits);
