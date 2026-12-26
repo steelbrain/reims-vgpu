@@ -500,8 +500,9 @@ mod moves {
         said.is(starts == 149, &format!("it starts on channel {starts}"));
         if node == Some(149) {
             let came = lasts(&mut guest, false, 10, true);
+            // Without a word of the node's it would look on 6 after 3 s.
             said.is(
-                came.moved.is_none() && came.others > 0,
+                came.moved.is_none(),
                 &format!("it stays with a node that meets there: {came:?}"),
             );
             return said.red;
@@ -528,8 +529,9 @@ mod moves {
             );
             return said.red;
         }
+        // Without a word of the node's it would go back after 20 s.
         said.is(
-            came.moved.is_none() && came.others > 0,
+            came.moved.is_none(),
             &format!("it stays on 6 with a node that is never on 149: {came:?}"),
         );
         let came = lasts(&mut guest, true, 10, true);

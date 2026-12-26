@@ -75,6 +75,13 @@ unshown() {
   n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; back 400 "case 23: after searches by name that no join follows"; is "case 23: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
   parts; kill "$E"; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
 }
+elsewhere() { # from cards 2 3 and the first one's service
+  rh "case 28: a connection on 149, where nodes meet on 44 instead, on 149, or there are none"; network "$W1" theirs 149 a; is "case 28: the card has a connection on 149" join "$W0"; look > before.txt
+  for k in 44 149 ""; do # what a link found holds for the next one of the same service
+    systemctl stop "awdl$N0.service"; /rvg/reims-vgpu-awdl-radio-try looks "/run/awdl/$N0" "$N2" $k > looks.txt 2>&1; r=$?; sed 's/^/RH   /' looks.txt; is "case 28: the radio looks for nodes that meet elsewhere once, and goes by them, ${k:-none}" [ $r = 0 ]
+    is "case 28: and the connection on 149 stays, ${k:-none}" on "$W0"; same "case 28, ${k:-none}"
+  done
+}
 logged() { journalctl -u "awdl$N0" -o cat | grep -q "$1"; }
 finish() { # of this start alone: the machine's own logs are there too, and a search through all of them takes minutes
   echo "RH_LOGS"; journalctl -b -t reims-vgpu-awdl-radio -o short-monotonic | sed 's/ rvg-guest / /; s/reims-vgpu-awdl-radio\[/r[/' | grep -v 'Start\|Stopp\|Deactivat\|Consumed\|Closed\|Listening' | cut -c1-170 | tail -80
@@ -355,6 +362,7 @@ if [ -e just-downs ]; then downs; finish; exit; fi
 if [ -e just-joins ] || [ -e just-joined ]; then joins; finish; exit; fi
 if [ -e just-unshown ]; then unshown; finish; exit; fi
 if [ -e just-roams ]; then roams; finish; exit; fi
+if [ -e just-elsewhere ]; then cards 2 3; service "$N0"; elsewhere; finish; exit; fi
 cards 2
 nobody /rvg/reims-vgpu-awdl-radio --check; is "a plain user is told that the card can" [ $? = 0 ]
 sysctl -qw net.ipv4.conf.all.rp_filter=0 # the least any interface has: the node that means harm is to find that it isn't this which stops it
@@ -454,11 +462,7 @@ nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null; kill $E; is "cas
 rh "case 12: a connection on 44, where the node is on no channel but 6 until the radio has found it"; nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 44 a; is "case 12: the card has a connection on 44" join "$W0"; look > before.txt
 /rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N2" 44 > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 12: the radio meets the node on 6, and shares 44 with the connection while data flows" [ $r = 0 ]
 is "case 12: and the connection on 44 stays" on "$W0"; same "case 12, on 44"
-rh "case 28: a connection on 149, where nodes meet on 44 instead, on 149, or there are none"; nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 149 a; is "case 28: the card has a connection on 149" join "$W0"; look > before.txt
-for k in 44 149 ""; do # what a link found holds for the next one of the same service
-  systemctl stop "awdl$N0.service"; /rvg/reims-vgpu-awdl-radio-try looks "/run/awdl/$N0" "$N2" $k > looks.txt 2>&1; r=$?; sed 's/^/RH   /' looks.txt; is "case 28: the radio looks for nodes that meet elsewhere once, and goes by them, ${k:-none}" [ $r = 0 ]
-  is "case 28: and the connection on 149 stays, ${k:-none}" on "$W0"; same "case 28, ${k:-none}"
-done
+nmcli --wait 10 connection delete id theirs > /dev/null; elsewhere
 nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/*
 
 rh "case 10: a card with one channel"; cards 1; nobody /rvg/reims-vgpu-awdl-radio --check --card "$N0"

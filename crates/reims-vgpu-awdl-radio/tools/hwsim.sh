@@ -8,6 +8,7 @@
 # JUST=guard runs the cases of which cards are tried and which never again (15 to 17 and 22) and no others, and JUST=joins those of a network that is
 # joined beside the link (18 to 21), JUST=joined 18 and 19 alone, JUST=ends a link that ends as a search of the computer's does (29) and one whose group owner another program takes down (31), JUST=downs 31 alone, JUST=unshown the same with a driver that was not shown to keep both (23), and JUST=roams
 # a connected computer that goes to another access point, and an access point that goes to another channel (24 to 27). A run without it leaves them out.
+# JUST=elsewhere runs the case of nodes that meet elsewhere than on a connection's channel 149 alone (28), which a run without it has too.
 # Last line: RH_OK, RH_NOT_RUN: why, RH_FAILED: why.
 set -uo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin LC_ALL=C
