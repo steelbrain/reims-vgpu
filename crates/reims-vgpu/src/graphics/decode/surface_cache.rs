@@ -23455,7 +23455,9 @@ pub(super) mod tests {
             r.dec.surface_download(
                 &r.device,
                 BLOCK,
-                Box::new(move || drop(end.fetch_add(1, Ordering::SeqCst))),
+                Box::new(move || {
+                    end.fetch_add(1, Ordering::SeqCst);
+                }),
                 no_raise(),
             );
             let own = signals_of(&r.p.call_log().since(mark), r.p.world().committed()[1])[0].0;
