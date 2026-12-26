@@ -170,7 +170,7 @@ fn member_globals(nm: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 pub mod tests {
     use super::super::archive::with_json_messages;
-    use super::super::testing::{Log, built, put};
+    use super::super::testing::{Log, built, put, tmp};
     use super::super::{dist, library_args, parse_args};
     use super::*;
 
@@ -188,6 +188,52 @@ pub mod tests {
 
     fn options(args: &[&str], target: &Path) -> Options {
         parse_args(&strs(args), target).unwrap()
+    }
+
+    /// The archive a build of the library's tests left, the newest: the tests link the crate's
+    /// dynamic library, and Cargo builds each of the crate's types with it. In each of Cargo's
+    /// layouts of its build directory (`crates/reims-vgpu-c/tests/support/cdylib.rs`).
+    fn tests_archive(target: &Path) -> Option<PathBuf> {
+        let debug = build_dir(target).join("debug");
+        let units = std::fs::read_dir(debug.join("build").join("reims-vgpu-c"));
+        (units.into_iter().flatten().flatten())
+            .map(|unit| unit.path().join("out"))
+            .chain([debug.join("deps")])
+            .map(|dir| dir.join("libreims_vgpu_c.a"))
+            .filter_map(|archive| Some((archive.metadata().ok()?.modified().ok()?, archive)))
+            .max()
+            .map(|(_, archive)| archive)
+    }
+
+    /// What a dist does with the library's archive, by the real tools and on the real archive, and
+    /// a host's link with it: the archive the library's tests were built with goes through
+    /// [`localize`], and the C harness, which calls every function of the C API, links with it as
+    /// QEMU does. A crate of Windows' bindings that brings imports [`is_import`] does not know
+    /// fails here, before a dist does. Ignored, as it needs that build; the CI's Windows job runs
+    /// it after the library's tests.
+    #[test]
+    #[ignore = "needs the build of the library's tests, and MSYS2 CLANG64's tools"]
+    fn the_tests_archive_is_one_a_host_links() {
+        let mut tools = crate::tools::System;
+        let target = crate::tools::target_dir(&mut tools).unwrap();
+        let built = tests_archive(&target).expect("build the library's tests first");
+        // Not in the target directory: a CI's cache keeps that, and these are gigabytes.
+        let work = tmp("tests-archive");
+        let archive = work.join("lib").join(format!("lib{LIB}.a"));
+        std::fs::create_dir_all(work.join("lib")).unwrap();
+        let localized = localize(&mut tools, &options(&[], &target), &built, &work, &archive);
+        let linked = localized.and_then(|()| {
+            let api = crate::util::repo_root().join("crates/reims-vgpu-c");
+            let mut args = strs_with(&["-std=c11", "-I"], &api.join("include"));
+            args.extend(strs_with(&["-o"], &work.join("harness.exe")));
+            args.push(api.join("tests/c/harness.c").to_string_lossy().into_owned());
+            args.push(archive.to_string_lossy().into_owned());
+            // The libraries of a build of 2026-11-15: a crate that needs another adds it here.
+            args.extend(super::super::archive::native_static_libs(CARGO)?);
+            tools.run("clang", &args)
+        });
+        std::fs::remove_dir_all(&work).unwrap();
+        linked.unwrap();
     }
 
     /// The JSON build is the same build, so Cargo finds it fresh
