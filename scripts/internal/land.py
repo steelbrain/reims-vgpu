@@ -137,7 +137,7 @@ LEGS = {
         30, 8)]),
     "tests-mac": Leg("mac", [
         Step("scripts/internal/mac-tests.sh build", 40, 7),
-        Step("scripts/internal/mac-tests.sh device", 20, 5, gpu=True),
+        Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
     ]),
     "tests-gpus": Archive(("amd", "nvidia", "intel")),
     "video-amd": Archive(("amd",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^vaapi::/)"),
