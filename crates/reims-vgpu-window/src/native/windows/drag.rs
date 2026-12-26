@@ -42,7 +42,9 @@ use windows::Win32::System::Ole::{
     IDropSource_Impl,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::core::{BOOL, HRESULT, Result, implement};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
@@ -249,9 +251,13 @@ fn hdrop_payload(paths: &[PathBuf]) -> Vec<u8> {
 fn button_down() -> bool {
     // SAFETY: a plain query of a setting.
     let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
-    let button = if swapped { VK_RBUTTON } else { VK_LBUTTON };
     // SAFETY: a plain query of the button's state.
-    (unsafe { GetAsyncKeyState(i32::from(button.0)) } as u16) & 0x8000 != 0
+    (unsafe { GetAsyncKeyState(i32::from(mouse_s_own(swapped).0)) } as u16) & 0x8000 != 0
+}
+
+/// The mouse's own button that is the person's left one, where they `swapped` the two or not.
+fn mouse_s_own(swapped: bool) -> VIRTUAL_KEY {
+    if swapped { VK_RBUTTON } else { VK_LBUTTON }
 }
 
 /// The data object of a drag: its files as `CF_HDROP`, given to a target as global memory it owns.
@@ -470,6 +476,13 @@ pub(super) mod tests {
         let own = enter(&data);
         RUNNING.set(false);
         [others, own]
+    }
+
+    /// A person who swapped the mouse's buttons drags with its right one
+    #[test]
+    fn the_left_button_is_the_mouse_s_right_one_where_they_are_swapped() {
+        assert_eq!(mouse_s_own(false), VK_LBUTTON);
+        assert_eq!(mouse_s_own(true), VK_RBUTTON);
     }
 
     /// A file is marked as from the internet, its own bytes as they were
