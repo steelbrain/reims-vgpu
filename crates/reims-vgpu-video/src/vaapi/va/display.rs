@@ -421,7 +421,9 @@ impl Display {
         unsafe { ffi::vaSetInfoCallback(raw, None, core::ptr::null_mut()) };
         let (mut major, mut minor) = (0, 0);
         // SAFETY: `raw` is a display, and the out-pointers are valid.
-        let status = unsafe { ffi::vaInitialize(raw, &mut major, &mut minor) };
+        let load = || unsafe { ffi::vaInitialize(raw, &mut major, &mut minor) };
+        // It loads the driver, whose code is read ahead of a later decode.
+        let status = crate::library_pages::loading(load);
         // vaInitialize loaded the driver, which may have registered exit-time destructors: the
         // host's exit gate runs its handler before them (`Runtime::arm_exit`), and so after
         // every call of the display's still in progress (`super::calls`).

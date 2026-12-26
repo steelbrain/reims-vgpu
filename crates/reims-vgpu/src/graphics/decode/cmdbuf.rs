@@ -6855,6 +6855,21 @@ pub(super) mod tests {
         }
     }
 
+    /// A session's create reads the driver's libraries in, so that its first decode finds their
+    /// code in memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_video_session_reads_the_driver_s_libraries_ahead() {
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let library = reims_vgpu_video::library_pages::testkit::DriverLibrary::loaded();
+        dec.set_video(Arc::new(FakeVideo(Arc::default(), p.device())));
+        library.take_back();
+        let create = video_session_create(40);
+        assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
+        assert!(library.comes_in());
+    }
+
     /// A video session's `OBJECT_DESTROY` lets it go on the video worker: the session ends there,
     /// not on the thread that carries the destroy out.
     #[test]

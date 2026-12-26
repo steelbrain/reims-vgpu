@@ -642,6 +642,29 @@ fn a_decode_session_s_event_is_shared() {
     assert!(matches!(s.event(), EventRef::Shared(_)));
 }
 
+/// A session that landed a picture keeps what of the driver's code it had in use as it ends, for
+/// the next one's to be read ahead; one that landed none leaves what was kept.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_that_landed_a_picture_keeps_the_driver_s_code_it_used() {
+    use reims_vgpu_video::library_pages::testkit::DriverLibrary;
+
+    let p = FakePlatform::new();
+    let library = DriverLibrary::loaded();
+    let s = session(&p, vec![], &Log::default());
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    s.decode(&decode(&bitstream, planes(&pages, &pages, 96)))
+        .unwrap();
+    assert!(!library.is_kept());
+    drop(s);
+    assert!(library.is_kept());
+    // The process has few of its pages in use now.
+    library.take_back();
+    drop(session(&p, vec![], &Log::default()));
+    assert!(library.is_kept());
+}
+
 #[test]
 fn a_decode_hands_its_parameter_sets_then_its_access_unit_in_place() {
     let p = FakePlatform::new();

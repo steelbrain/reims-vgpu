@@ -1423,6 +1423,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     pub(crate) fn set_video(&mut self, video: Arc<dyn GraphicsVideo<P>>) {
         // Set once, at the device's make.
         let _ = self.shared.video.set(video);
+        // Its open decoded its checks' streams: a first session's decode uses that code.
+        reims_vgpu_video::library_pages::remember_used();
     }
 
     /// Makes the device's laid-out caches of two planes exportable from now on, for the host's

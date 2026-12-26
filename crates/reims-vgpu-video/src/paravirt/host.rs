@@ -307,6 +307,10 @@ impl Host {
             Ok(reply) => Answer::reply(reply),
             Err(error) => Answer::status(error.status()),
         };
+        // A guest that asks for the lists, or opens a session, is about to decode or encode.
+        if let Some((_, runtime)) = &self.backend {
+            crate::library_pages::read_ahead(runtime);
+        }
         match kind {
             HostMessage::DecoderList => replied(lists::decoder_list(&message, &self.decoders)),
             HostMessage::DecoderCapabilities => {
@@ -537,6 +541,33 @@ mod tests {
 
     fn integers(values: &[i64]) -> Value {
         Value::Array(values.iter().map(|&v| Value::Integer(v)).collect())
+    }
+
+    /// The driver's libraries are read in as the guest asks what the host decodes, so that a
+    /// first decode finds their code in memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_decoder_list_reads_the_driver_s_libraries_ahead() {
+        use crate::core::runtime::StdRuntime;
+
+        /// A backend that makes no decoder.
+        struct NoDecoder;
+        impl Backend for NoDecoder {
+            fn open(
+                &self,
+                _config: &crate::paravirt::DecoderConfig,
+            ) -> Result<Box<dyn crate::paravirt::BackendDecoder>, OsStatus> {
+                Err(status::COULD_NOT_FIND_VIDEO_DECODER)
+            }
+        }
+        let library = crate::library_pages::testkit::DriverLibrary::loaded();
+        crate::library_pages::remember_used();
+        library.take_back();
+        let host = Host::with_backend(decoders(), Arc::new(NoDecoder), StdRuntime::shared());
+        let mut decs = request(b"decs");
+        decs.u32(names::VERSION, 6);
+        one_reply(&host.deliver(&decs.finish()), b"decs");
+        assert!(library.comes_in());
     }
 
     /// `decs` lists each decoder, its profiles and its level, as the module doc of `lists` says.

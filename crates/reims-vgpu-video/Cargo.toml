@@ -26,6 +26,10 @@ parking_lot.workspace = true
 # The Annex B start-code scan (`codec::h264::nal`), a vectorized substring search.
 memchr.workspace = true
 
+# The loaded objects and `madvise` (`library_pages`).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 # The examples' stream readers and writers, and their frame hashes.
 reims-vgpu-video-conformance = { path = "conformance" }

@@ -146,11 +146,13 @@ impl Library {
     /// `search`, which is Windows' alone.
     pub(crate) fn open(name: &'static CStr, _search: Search) -> Result<Self, LoadError> {
         let library = name.to_str().unwrap_or("?");
-        // SAFETY: `name` is NUL-terminated; dlopen runs the library's
-        // initialisers, which for libva's and NVIDIA's libraries register
-        // nothing in this process's globals.
-        let handle = unsafe { dlopen(name.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-        Self::opened(library, handle)
+        crate::library_pages::loading(|| {
+            // SAFETY: `name` is NUL-terminated; dlopen runs the library's
+            // initialisers, which for libva's and NVIDIA's libraries register
+            // nothing in this process's globals.
+            let handle = unsafe { dlopen(name.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+            Self::opened(library, handle)
+        })
     }
 }
 

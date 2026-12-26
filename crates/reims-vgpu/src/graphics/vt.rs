@@ -215,6 +215,7 @@ impl<P: Platform> Backend for VtBackend<P> {
             kept: VecDeque::new(),
             tiles,
             told_slow: false,
+            landed: false,
         }))
     }
 }
@@ -232,6 +233,18 @@ struct VtDecoder<P: Platform> {
     tiles: Option<TileLimits>,
     /// Whether a decode of [`SLOW_DECODE`] was logged: a session's first one is.
     told_slow: bool,
+    /// Whether a picture landed: the driver's code its decodes used is then in memory.
+    landed: bool,
+}
+
+/// Keeps what of the driver's code a session that landed a picture had in use, for the next one's
+/// first decode.
+impl<P: Platform> Drop for VtDecoder<P> {
+    fn drop(&mut self) {
+        if self.landed {
+            reims_vgpu_video::library_pages::remember_used();
+        }
+    }
 }
 
 /// How long a decode takes, from the surface's mapping to its picture landed, to be logged with
@@ -423,6 +436,7 @@ impl<P: Platform> VtDecoder<P> {
                 took.saturating_sub(mapping + decode).as_secs_f64() * 1e3
             );
         }
+        self.landed |= matches!(decoded, Ok(Decoded::Landed(_)));
         match decoded {
             Ok(decoded) => Ok(decoded),
             Err(VideoError::SkippedLeadingPicture(_)) => Ok(Decoded::Skipped),
@@ -1073,6 +1087,7 @@ mod tests {
             kept: VecDeque::new(),
             tiles: None,
             told_slow: false,
+            landed: false,
         };
         let record = nv12();
         let surface = GuestSurface::new(VtSurface {
@@ -1162,6 +1177,54 @@ mod tests {
         assert_eq!(said.len(), 1, "{lines:?}");
         assert!(decode >= Some(1000), "{said:?}");
         surface.letting_go();
+    }
+
+    /// An arm whose every picture lands.
+    #[cfg(target_os = "linux")]
+    struct LandingArm;
+
+    #[cfg(target_os = "linux")]
+    impl GuestDecoder<FakePlatform> for LandingArm {
+        fn decode(
+            &mut self,
+            _parameter_sets: &[u8],
+            _au: &[u8],
+            _output: &GuestOutput<'_, FakePlatform>,
+            _region: Option<[u32; 4]>,
+        ) -> Result<Decoded, VideoError> {
+            Ok(Decoded::Landed(
+                reims_vgpu_video::paravirt::LandedBy::Hardware,
+            ))
+        }
+    }
+
+    /// A session that landed a picture keeps what of the driver's code it had in use as it ends,
+    /// for the next one's to be read ahead; one that landed none leaves what was kept.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_that_landed_a_picture_keeps_the_code_it_used() {
+        use reims_vgpu_video::library_pages::testkit::DriverLibrary;
+
+        let end_of = |arm: Box<dyn GuestDecoder<FakePlatform>>| {
+            let Lent {
+                mut decoder,
+                surface,
+                ..
+            } = lent(arm, StdRuntime::shared());
+            decoder
+                .decode(&[], &[0, 0, 0, 1, 0x41, 0x9a], &surface)
+                .unwrap();
+            drop(decoder);
+            surface.letting_go();
+        };
+        let library = DriverLibrary::loaded();
+        assert!(!library.is_kept());
+        end_of(Box::new(LandingArm));
+        assert!(library.is_kept());
+        // The process has few of its pages in use now.
+        library.take_back();
+        end_of(Box::new(NoReferenceArm));
+        assert!(library.is_kept());
     }
 
     /// An arm whose decoder holds no reference picture for any picture it is given, as a

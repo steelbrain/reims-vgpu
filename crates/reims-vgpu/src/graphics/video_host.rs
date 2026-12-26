@@ -2397,6 +2397,9 @@ impl<P: Platform> Drop for HostVideoSession<P> {
             .filter(|(_, n)| *n > 0)
             .map(|(way, n)| format!("{n} {}", way.says()))
             .collect::<Vec<_>>();
+        if !landed.is_empty() {
+            reims_vgpu_video::library_pages::remember_used();
+        }
         let mut outputs_said = format!(
             "; its outputs lay in {} surfaces' memory, {} live at once at most",
             outputs.distinct, outputs.most_live

@@ -5914,6 +5914,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_CMD_VIDEO_SESSION_CREATE => {
                 let m = message_of::<RgfxVideoSessionCreate>(message)?;
+                reims_vgpu_video::library_pages::read_ahead(
+                    &crate::video::runtime::PlatformRuntime::of(&self.platform),
+                );
                 let Some(session) =
                     (self.shared.video.get()).and_then(|video| video.session(m.codec, m.direction))
                 else {
