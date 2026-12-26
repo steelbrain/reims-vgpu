@@ -4690,6 +4690,24 @@ mod tests {
         );
     }
 
+    /// On the GPU the test holds: a deferred buffer whose memory rt refuses, here for a length no
+    /// buffer has, stays unmade, and the refusal is counted among the degradations, which a boot's
+    /// check for refusals reads, and not among the measures
+    #[test]
+    fn a_deferred_buffer_s_refused_memory_is_a_degradation_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let mut buffer = RtBuffer::over(&device, OnceLock::new(), 0x20);
+        buffer.deferred = Some(Deferred {
+            length: 1 << 50,
+            making: Mutex::new(()),
+            export: None,
+        });
+        assert!(buffer.made(Some(MemoryFor::Fill)).is_none());
+        assert!(buffer.rt.get().is_none());
+        assert_eq!(crate::answer::degraded(DEFERRED_REFUSED_CODE), 1);
+    }
+
     /// On the GPU the test holds: a deferred buffer whose first use writes it, a copy of two
     /// planes' bytes into it that makes its memory there, reads those bytes after, its zeroing
     /// ahead of that write; counted as made by the use itself

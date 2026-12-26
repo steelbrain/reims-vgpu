@@ -591,6 +591,15 @@ pub fn counted(code: &str) -> u64 {
         .map_or(0, |(_, n)| n)
 }
 
+/// How many times this process counted `code` as a degradation, 0 where it counted it as a measure.
+#[cfg(test)]
+pub(crate) fn degraded(code: &str) -> u64 {
+    let [degradations, _] = counts_by_sort();
+    (degradations.into_iter())
+        .find(|(c, _)| c == code)
+        .map_or(0, |(_, n)| n)
+}
+
 /// The degradations this process counted, the calls answered as when memory runs out
 /// (`out-of-host-memory`, [`out_of_host_memory_count`]) among them, then its measures, each as
 /// [`counts`] gives them, read under one hold of the counts.
