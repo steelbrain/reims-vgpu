@@ -242,7 +242,14 @@ need no network in common. There's nothing to turn on in `reims-ctl`.
 
 **We've tried this between two macOS 26.7.2 VMs over simulated Wi-Fi only.** Picture and sound came
 through, for ten minutes at the longest, and the sound had short drop-outs. Ending it and connecting
-again worked. We haven't tried it with a real iPhone, iPad or Mac, nor over a real Wi-Fi card.
+again worked. A film sent alone, from the AirPlay button of an app, came through too, with its
+sound, for about three minutes. We haven't tried any of this with a real iPhone, iPad or Mac, nor over
+a real Wi-Fi card or Bluetooth adapter.
+
+**The VM needs Bluetooth as well as Wi-Fi**, so your computer has to have a Bluetooth adapter that
+it shares with the VM ([AirDrop](#airdrop) needs the same). A VM without Bluetooth doesn't appear in the
+other device's AirPlay list. In our test it was missing from the list three times out of three, and
+it appeared once the same VM had been given a simulated Bluetooth adapter.
 
 If the other device is on a Wi-Fi network, the sound has many very short drop-outs, unless that
 network is on channel 149; the picture goes on. To hear hardly any, disconnect the other device from
@@ -259,13 +266,16 @@ others:
 2. Under "Allow AirPlay for", choose Everyone. macOS asks for the guest's password, and whether you
    mean to allow everyone: choose Allow Everyone.
 3. On the other device, choose the VM under Screen Mirroring. The VM asks whether to accept it.
-4. The first time, the VM shows a code of four digits. Type it on the other device.
+4. The first time, the VM shows a code of four digits. Type it on the other device at once. When we
+   finished typing it more than a minute late, the other device took the code, but nothing was shown.
+   If that happens, choose the VM again: it asks once more and shows a new code.
 
 Your computer's Wi-Fi card has to be free for this, and not one of MediaTek's ([AirDrop](#airdrop)):
 your computer must not be connected to Wi-Fi, nor have a hotspot. The VM looks once, as it starts.
 If the card isn't free, the VM doesn't appear in the other device's Screen Mirroring list, and
 nothing in the VM says why. `reims-ctl show mac` says in its AirPlay line whether a VM that starts
-now can have it, and why not. If your computer joins a network later, AirPlay to the VM ends until
+now can have it, and why not. If that line is missing, the AirDrop line says why, for example that
+the VM has no Bluetooth. If your computer joins a network later, AirPlay to the VM ends until
 you leave that network, shut the VM down and start it again.
 
 ## Send us a report
