@@ -479,6 +479,10 @@ section 5, "The locks around `raise_interrupt`", lists the locks of the library'
   showing again, and draws only while the window is at least partly visible: into the swapchain's
   next image, through the window's sink (10). The image is its pacing. The thread ends at the
   window's end, and nothing joins it.
+- On Windows, a thread per window whose frames go through Direct3D (`reims-vgpu.window-ahead`,
+  8 MiB), from the first frame its render thread draws ahead of its turn, as it does where the
+  guest keeps the GPU full. It waits for each such frame's draw to end and for its turn, and shows
+  it. It ends with the window's presenter, which joins it.
 - One thread while the guest plays a video and a window is open (`reims-vgpu.awake`): it has the
   thread the windows are on look whether the host's screen is to stay on, sleeps until the last
   decode is 10 s old, and has it look again (`reims-vgpu-window/src/awake.rs`).
