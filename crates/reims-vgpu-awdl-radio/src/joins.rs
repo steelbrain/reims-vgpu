@@ -27,6 +27,7 @@ const STEPS: [u8; 3] = [37, 38, 46];
 const CARD: u16 = 1;
 const INTERFACE: u16 = 3;
 const NAMES: u16 = 45;
+const DEVICE: u16 = 153;
 
 /// How long a sign holds, in microseconds, where nothing follows it: a connection's end, a step, a
 /// search under way, which has its own end however long that takes, and one that is over.
@@ -66,9 +67,13 @@ pub fn sign(body: &[u8]) -> Option<(u32, u32, Sign)> {
         command if command == ENTRY || STEPS.contains(&command) => Sign::Steps,
         _ => return None,
     };
+    // An entry names the card by its device's number alone, whose upper half is the card's
+    // (net/wireless/nl80211.c, `nl80211_send_station` and `wdev_id`).
+    let device = || Some(u64::from_ne_bytes(*of(DEVICE)?.first_chunk()?));
+    let card = || u32::try_from(device()? >> 32).ok();
     // A device with no interface looks for others of its kind, and joins no network.
     Some((
-        of(CARD).and_then(number)?,
+        of(CARD).and_then(number).or_else(card)?,
         of(INTERFACE).and_then(number)?,
         sign,
     ))
@@ -137,8 +142,17 @@ mod tests {
         for (n, name) in (0..).zip(names) {
             all = all.with(n, name);
         }
-        let of = Attributes::default().number(CARD, 2);
-        let of = of.number(INTERFACE, interface).nest(NAMES, &all);
+        let of = Attributes::default();
+        let of = match command {
+            // Shaped as `nl80211_send_station` does: with no number of the card's own.
+            ENTRY => {
+                let device = 2_u64 << 32 | 1;
+                let of = of.number(INTERFACE, interface);
+                of.with(DEVICE, &device.to_ne_bytes()).with(6, &[2; 6])
+            }
+            _ => of.number(CARD, 2).number(INTERFACE, interface),
+        };
+        let of = of.nest(NAMES, &all);
         [&[command, 1, 0, 0][..], of.bytes()].concat()
     }
 
