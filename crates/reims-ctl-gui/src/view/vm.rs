@@ -147,7 +147,7 @@ fn state<'a>(card: &Card, more: &More, room: f32) -> E<'a> {
         _ => capital(&card.word),
     };
     if card.cpus > 0 {
-        s.push_str(&format!(" · {} CPU cores · {}", card.cpus, card.memory));
+        s.push_str(&format!(" · {} CPUs · {}", card.cpus, card.memory));
     }
     let about = match &*more.about {
         "" if card.running => "Use the VM in its own window: this is a picture of it.",

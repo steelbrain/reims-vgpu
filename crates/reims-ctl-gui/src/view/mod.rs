@@ -833,7 +833,7 @@ fn fact<'a>(label: impl text::IntoFragment<'a>, value: impl text::IntoFragment<'
 fn named(what: &str) -> String {
     match what {
         "cpu" | "gpu" | "kvm" | "qemu" | "usb" => what.to_uppercase(),
-        "cpus" => "CPU cores".into(),
+        "cpus" => "CPUs".into(),
         "cpu model" => "CPU model".into(),
         "opencore" => "OpenCore".into(),
         // A setting of the system's, by its own name: vm.max_map_count.

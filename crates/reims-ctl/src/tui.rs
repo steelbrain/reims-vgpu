@@ -3114,15 +3114,10 @@ impl App {
         let Some(vm) = self.selected_vm() else { return };
         let c = &vm.config;
         let mut fields = vec![
-            Field::text(
-                "cpus",
-                "CPU cores",
-                &c.cpus.to_string(),
-                &create::cpus_help(),
-            )
-            .tip("")
-            .unit(&create::cpus_unit())
-            .over(create::cpus_over()),
+            Field::text("cpus", "CPUs", &c.cpus.to_string(), &create::cpus_help())
+                .tip("")
+                .unit(&create::cpus_unit())
+                .over(create::cpus_over()),
             Field::text(
                 "memory",
                 "Memory",
@@ -3655,7 +3650,7 @@ impl App {
         let dir = f.text("dir");
         create::check_dir(std::path::Path::new(&dir))?;
         s.dir = (!dir.is_empty()).then(|| paths::absolute(&dir));
-        s.cpus = Some(f.text("cpus").parse().context("CPU cores: a number")?);
+        s.cpus = Some(f.text("cpus").parse().context("CPUs: a number")?);
         s.memory_mib = Some(parse_size_mib(&f.text("memory")).context("memory")?);
         if f.is_shown("gpu") {
             s.gpu = gpu_from_choice(&f.choice("gpu"), self.gpus.as_deref().unwrap_or(&[]));
@@ -4582,7 +4577,7 @@ fn place_fields() -> Vec<Field> {
         .tip(""),
         Field::text(
             "cpus",
-            "CPU cores",
+            "CPUs",
             &create::default_cpus().to_string(),
             &create::cpus_help(),
         )
@@ -4698,7 +4693,7 @@ fn picker_change(vm: &Vm, f: &Form) -> Result<Option<bool>> {
 
 fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     let c = &mut vm.config;
-    c.cpus = f.text("cpus").parse().context("CPU cores: a number")?;
+    c.cpus = f.text("cpus").parse().context("CPUs: a number")?;
     c.memory_mib = parse_size_mib(&f.text("memory")).context("memory")?;
     if f.is_shown("graphics") {
         c.graphics = Some(Graphics::parse(&f.choice("graphics"))?);
@@ -4979,7 +4974,7 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               several times slower
   s           start it. An x86-64 VM's About This Mac names this host's processor family,
               Core i3 to i9 or Xeon (a Core Ultra 7 or a Ryzen 7 as Core i7), its cores
-              the VM's CPUs rounded up to a power of two (reims-ctl start --help says more).
+              the VM's rounded up to a power of two (reims-ctl start --help says more).
               reims-ctl start NAME --headless starts it with no window, for a VM used
               through v alone (reims-ctl help start)
   x           stop it: the guest is asked to shut down, and powered off if it has not

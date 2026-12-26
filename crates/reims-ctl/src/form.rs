@@ -539,7 +539,7 @@ impl Form {
         match key {
             "cpus" => {
                 let right = text.parse().is_ok_and(|n: u32| (1..=256).contains(&n));
-                unless(right, "Give a number of cores, from 1 to 256.")
+                unless(right, "Give a number of CPUs, from 1 to 256.")
             }
             "memory" => {
                 let right = vm::parse_size_mib(text).is_ok_and(|m| m >= vm::LEAST_MEMORY_MIB);
@@ -1357,7 +1357,7 @@ mod tests {
                     .optional("named <name>"),
                 Field::path("dir", "Directory", "", "").optional("/vms/<name>"),
                 Field::path("disk_path", "Disk image", "", "").required(),
-                Field::text("cpus", "CPU cores", "4", "").required(),
+                Field::text("cpus", "CPUs", "4", "").required(),
             ],
         );
         let shown = |f: &Form| {
@@ -1390,7 +1390,7 @@ mod tests {
         assert!(!shown(&f).contains("Required"));
         // Of a number there is more to say than that it is missing.
         f.set_text("cpus", "");
-        assert_eq!(f.lacks().as_deref(), Some("Required: CPU cores"));
+        assert_eq!(f.lacks().as_deref(), Some("Required: CPUs"));
         assert_eq!(f.said_of("cpus"), f.wrong("cpus"));
         assert!(f.said_of("cpus").unwrap().contains("from 1 to 256"));
     }

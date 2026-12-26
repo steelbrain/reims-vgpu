@@ -622,7 +622,7 @@ mod tests {
         let _ = set.update(Message::Text("cpus", "many".into()));
         assert!(
             window(&set)
-                .find("Give a number of cores, from 1 to 256.")
+                .find("Give a number of CPUs, from 1 to 256.")
                 .is_ok()
         );
         assert!(click(&mut set, "Save").is_empty());
@@ -859,7 +859,7 @@ mod tests {
         );
         let size = [
             "Name",
-            "CPU cores",
+            "CPUs",
             "Memory",
             "Disk size",
             "More options (all optional)",
@@ -896,7 +896,7 @@ mod tests {
         );
 
         let set = samples::settings;
-        let main = ["CPU cores", "Memory", "Displays", "Webcam", "All settings"];
+        let main = ["CPUs", "Memory", "Displays", "Webcam", "All settings"];
         let was = &mut of(set(), Step::Macos, false, a);
         stays("settings", was, &mut of(set(), Step::Macos, true, a), &main);
         let bad = [("cpus", "many"), ("memory", "?"), ("resolution", "wide")];
@@ -1304,7 +1304,7 @@ mod tests {
         for key in ["disk_size", "cpus"] {
             let _ = emptied.update(Message::Text(key, String::new()));
         }
-        assert!(has(&emptied, "Required: CPU cores"));
+        assert!(has(&emptied, "Required: CPUs"));
         // Where macOS comes from is picked in one place, whatever stands below it then.
         let (was, is) = (of(X86_64, "download", false), of(X86_64, "disk", false));
         let place = |app: &App, said: &str| {

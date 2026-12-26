@@ -663,7 +663,7 @@ fn a_vm_without_a_name_is_not_refused_for_it() {
     let Some(Dialog::Form { form, error, .. }) = desk.board().dialog else {
         panic!("no form");
     };
-    assert!(error.is_some_and(|e| e.starts_with("CPU cores: a number")));
+    assert!(error.is_some_and(|e| e.starts_with("CPUs: a number")));
     assert_eq!(form.text("name"), "");
 }
 
