@@ -50,6 +50,13 @@ struct Cookie {
     data: *mut c_void,
 }
 
+/// `XIButtonState`: a bit each for the buttons down.
+#[repr(C)]
+struct Buttons {
+    mask_len: c_int,
+    mask: *const c_uchar,
+}
+
 /// `XIValuatorState`: a bit each for the valuators the event has, and their values in order.
 #[repr(C)]
 struct Valuators {
@@ -79,8 +86,7 @@ struct DeviceEvent {
     event_x: f64,
     event_y: f64,
     flags: c_int,
-    buttons_len: c_int,
-    buttons: *const c_uchar,
+    buttons: Buttons,
     valuators: Valuators,
 }
 
@@ -405,7 +411,8 @@ mod tests {
         assert_eq!(offset_of!(DeviceEvent, root), 64);
         assert_eq!(offset_of!(DeviceEvent, root_x), 88);
         assert_eq!(offset_of!(DeviceEvent, flags), 120);
-        assert_eq!(offset_of!(DeviceEvent, valuators), 136);
+        assert_eq!(offset_of!(DeviceEvent, buttons), 128);
+        assert_eq!(offset_of!(DeviceEvent, valuators), 144);
         assert_eq!(offset_of!(Valuators, values), 16);
     }
 
