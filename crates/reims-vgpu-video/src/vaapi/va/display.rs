@@ -10,11 +10,13 @@ use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::path::Path;
 #[cfg(windows)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::sync::{Arc, OnceLock};
 
 use crate::core::runtime::{ExitStep, MonoTime, Runtime, park_for_good};
 use crate::core::sync::Mutex;
+#[cfg(windows)]
+use crate::driver_order::{Owner, PROCESS};
 
 use super::calls::{Calls, Late};
 use super::caps::Answers;
@@ -22,12 +24,10 @@ use super::caps::Answers;
 use super::caps::{ContextShape, KeptContext};
 use super::encoder::PictureQp;
 use super::ffi;
-#[cfg(windows)]
-use super::held::{Asked, Kept};
 use super::import_check::{ImportWrite, ImportWrites};
 use super::learned::Learned;
 #[cfg(windows)]
-use super::lifecycle::Lifetimes;
+use super::lifecycle::{Destroy, Driver, Line};
 use super::main10_check::LearnedMain10;
 use super::surface::SurfaceFormat;
 use super::wait;
@@ -177,10 +177,20 @@ mod idle;
 #[cfg(windows)]
 pub use idle::DecoderCache;
 
+/// Where on Windows a display is and whose turns its calls take ([`Display::open_adapter`]).
+#[cfg(windows)]
+type At = (Option<[u8; 8]>, Owner);
+/// As above, elsewhere nothing.
+#[cfg(unix)]
+type At = ();
+
 struct DisplayInner {
     /// Its driver calls, and the thread that makes those that may wait for
     /// the GPU.
-    calls: Calls,
+    calls: Arc<Calls>,
+    /// On Windows, the display among the process's turns at the driver ([`DRIVER`]).
+    #[cfg(windows)]
+    line: Line,
     version: (i32, i32),
     vendor: String,
     path: String,
@@ -211,12 +221,28 @@ struct DisplayInner {
     adapter: Option<[u8; 8]>,
     #[cfg(windows)]
     d3d12: OnceLock<Result<super::d3d12::Device, String>>,
-    /// On Windows, the display's live contexts, and the teardowns held and the decoders'
-    /// contexts kept while one lives ([`Display::release_teardown`],
-    /// [`Display::context_let_go`]).
-    #[cfg(windows)]
-    teardowns: Lifetimes<HeldRelease, KeptContext>,
 }
+
+/// On Windows, what the process's displays share: the count of their live contexts, the teardowns
+/// held and the decoders' contexts kept while one lives ([`Display::release_teardown`],
+/// [`Display::context_let_go`]), and their turns at the driver.
+#[cfg(windows)]
+pub(super) static DRIVER: LazyLock<Driver<KeptContext>> =
+    LazyLock::new(|| Driver::new(&crate::driver_order::PROCESS));
+
+#[cfg(windows)]
+impl Destroy for KeptContext {
+    fn destroy(self) {
+        KeptContext::destroy(self);
+    }
+}
+
+/// A turn at the driver ([`Display::turn`]).
+#[cfg(windows)]
+pub(crate) use crate::driver_order::Turn;
+/// As above: elsewhere a driver's own locks order its displays, and a turn is nothing.
+#[cfg(unix)]
+pub(crate) struct Turn;
 
 /// Whether the render node `node` is the kernel driver i915's, as sysfs names it.
 #[cfg(target_os = "linux")]
@@ -240,10 +266,6 @@ fn is_i915(_node: &File) -> bool {
     false
 }
 
-/// A teardown held on Windows ([`Display::release_teardown`]).
-#[cfg(windows)]
-type HeldRelease = Box<dyn FnOnce(ffi::VADisplay) + Send>;
-
 /// What a teardown ends ([`Display::release_teardown`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Teardown {
@@ -253,12 +275,10 @@ pub(crate) enum Teardown {
     Config,
     /// A pool's surfaces (`vaDestroySurfaces`), and on Windows the textures they are.
     Surfaces,
+    /// The display (`vaTerminate`).
+    #[cfg(any(windows, test))]
+    Display,
 }
-
-/// Whether a teardown was held, or a decoder's context kept, yet in this process, which the log
-/// says once.
-#[cfg(windows)]
-static HELD_LOGGED: AtomicBool = AtomicBool::new(false);
 
 // SAFETY: "All VAAPI functions implemented in libva are thread-safe" and
 // a backend's must be too (va.h, "Multithreading Guide"). The handle is
@@ -269,15 +289,24 @@ unsafe impl Sync for DisplayInner {}
 
 impl Drop for DisplayInner {
     fn drop(&mut self) {
-        let node = self.node.take();
-        // Behind every call the call thread has, the last of them.
-        self.calls.release(move |raw| {
+        #[cfg(unix)]
+        let held = self.node.take();
+        // The pools' device goes after the display.
+        #[cfg(windows)]
+        let held = self.d3d12.take();
+        let terminate = move |raw| {
             // SAFETY: the display was initialised, and every object made on
             // it holds a handle, so none is left to use it but the releases
             // made before this.
             unsafe { ffi::vaTerminate(raw) };
-            drop(node);
-        });
+            drop(held);
+        };
+        // Behind every call the call thread has, the last of them; on Windows once no context
+        // lives in the process, as any teardown there.
+        #[cfg(unix)]
+        self.calls.release(terminate);
+        #[cfg(windows)]
+        DRIVER.ask(&self.line, Teardown::Display, Box::new(terminate));
     }
 }
 
@@ -318,7 +347,7 @@ impl Display {
             raw,
             path.display().to_string(),
             Some(node),
-            None,
+            (),
             runtime,
             step,
         )
@@ -340,6 +369,10 @@ impl Display {
             park_for_good()
         };
         super::libva::load().map_err(Error::Load)?;
+        // The whole open, past which the display's own calls take their turns; not had, the open
+        // goes on beside what holds it.
+        let owner = Owner::display();
+        let _turn = PROCESS.turn(&*runtime, owner, "a VA-API display's open");
         let adapter = luid
             .as_ref()
             .map_or(core::ptr::null(), |luid| luid.as_ptr().cast());
@@ -354,7 +387,7 @@ impl Display {
             Some(luid) => format!("the DXGI adapter of LUID {:#x}", u64::from_le_bytes(luid)),
             None => "the DXGI adapter the driver picks".to_owned(),
         };
-        let display = Self::initialise(raw, name, None, luid, runtime, step)?;
+        let display = Self::initialise(raw, name, None, (luid, owner), runtime, step)?;
         super::surface::takes_resources(&display)?;
         Ok(display)
     }
@@ -375,12 +408,14 @@ impl Display {
         raw: ffi::VADisplay,
         path: String,
         node: Option<File>,
-        adapter: Option<[u8; 8]>,
+        at: At,
         runtime: Arc<dyn Runtime>,
         step: ExitStep,
     ) -> Result<Self, Error> {
         #[cfg(unix)]
-        let _ = adapter;
+        let () = at;
+        #[cfg(windows)]
+        let (adapter, owner) = at;
         // SAFETY: `raw` is a display; a null callback disables the
         // messages (va.h, vaSetInfoCallback).
         unsafe { ffi::vaSetInfoCallback(raw, None, core::ptr::null_mut()) };
@@ -408,9 +443,12 @@ impl Display {
                 .into_owned()
         };
         drop(step);
+        let calls = Arc::new(Calls::new(raw, Arc::clone(&runtime)));
         let display = Self {
             inner: Arc::new(DisplayInner {
-                calls: Calls::new(raw, Arc::clone(&runtime)),
+                #[cfg(windows)]
+                line: Line::new(owner, Arc::clone(&calls)),
+                calls,
                 version: (major, minor),
                 vendor,
                 path,
@@ -425,8 +463,6 @@ impl Display {
                 adapter,
                 #[cfg(windows)]
                 d3d12: OnceLock::new(),
-                #[cfg(windows)]
-                teardowns: Lifetimes::new(),
             }),
         };
         display.prime();
@@ -581,16 +617,33 @@ impl Display {
         self.inner.calls.release(release);
     }
 
+    /// The process's turn at the driver for `what` (`crate::driver_order`): on Windows waited for
+    /// while a trial, another display or an encoder's making or ending has it, up to that module's
+    /// bound, past which `Err` says what holds it; elsewhere at once.
+    #[cfg_attr(unix, allow(clippy::unused_self, clippy::unnecessary_wraps))]
+    pub(crate) fn turn(&self, what: &'static str) -> Result<Turn, &'static str> {
+        #[cfg(windows)]
+        {
+            DRIVER.turn(&self.inner.line, what)
+        }
+        #[cfg(unix)]
+        {
+            let _ = what;
+            Ok(Turn)
+        }
+    }
+
     /// A context made by `make`. On Windows it is counted live before `make` asks the driver,
     /// behind any teardowns being made, and the count is taken back where `make` fails
-    /// (`super::lifecycle`), so that no teardown is made while a context is being made.
+    /// (`super::lifecycle`), so that no teardown of the process's displays is made while a context
+    /// is being made, and it is made in the display's turn.
     pub(crate) fn create_context<T>(
         &self,
         make: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
         #[cfg(windows)]
         {
-            self.inner.teardowns.create(make, |asked| self.made(asked))
+            DRIVER.create(&self.inner.line, make)
         }
         #[cfg(unix)]
         {
@@ -600,8 +653,8 @@ impl Display {
 
     /// `release`, the teardown `kind`, made as [`Display::release`] makes a release.
     ///
-    /// On Windows it is held while a context lives on the display (a context's, while another
-    /// does), and made, behind the teardowns held and the contexts kept before it
+    /// On Windows it is held while a context lives in the process, on any display (a context's,
+    /// while another does), and made, behind the teardowns held and the contexts kept before it
     /// (`Display::context_let_go`), once the last live context's end is asked for. **Measured**
     /// on the UHD Graphics 630 (vaon12 of Mesa 26.2.7 over Intel's Direct3D 12 video driver,
     /// 2026-11-17), two threads each decoding a 4K H.264 stream on one display, their decoders
@@ -635,9 +688,7 @@ impl Display {
     ) {
         #[cfg(windows)]
         {
-            self.inner
-                .teardowns
-                .ask(kind, Box::new(release), |asked| self.made(asked));
+            DRIVER.ask(&self.inner.line, kind, Box::new(release));
         }
         #[cfg(unix)]
         {
@@ -647,7 +698,7 @@ impl Display {
     }
 
     /// A decoder's context let go (`Context::new_decoder`), with its config and its pool: kept
-    /// while another context lives on the display, or while a decoder cache's idle epoch holds
+    /// while another context lives, or while a decoder cache's idle epoch holds
     /// it, for a decoder of its shape to take back
     /// ([`Display::take_context`]), else destroyed, behind what was held and kept before it, as
     /// a context's teardown is made ([`Display::release_teardown`]). A context kept holds what
@@ -656,44 +707,33 @@ impl Display {
     /// at once; an idle epoch is bounded by its entries and their charge (`super::held`).
     #[cfg(windows)]
     pub(crate) fn context_let_go(&self, context: KeptContext) {
-        self.inner
-            .teardowns
-            .let_go(context, |asked| self.made(asked));
+        debug_assert!(
+            self.is_same(context.display()),
+            "a context of the display's"
+        );
+        DRIVER.let_go(context);
+    }
+
+    /// `release`, a teardown nothing holds any longer, made in the display's turn
+    /// ([`Driver::end`]).
+    #[cfg(windows)]
+    pub(super) fn end(&self, release: impl FnOnce(ffi::VADisplay) + Send + 'static) {
+        DRIVER.end(&self.inner.line, release);
+    }
+
+    /// Whose turns the display's calls take.
+    #[cfg(windows)]
+    fn owner(&self) -> Owner {
+        self.inner.line.owner()
     }
 
     /// A decoder's context of `shape` kept on the display ([`Display::context_let_go`]), whose
     /// pool has not stalled since, taken back and counted live.
     #[cfg(windows)]
     pub(crate) fn take_context(&self, shape: &ContextShape) -> Option<KeptContext> {
-        self.inner
-            .teardowns
-            .take(|kept| kept.shape == *shape && !kept.pool.is_stalled())
-    }
-
-    /// What [`super::held::Held`] made of what was let go: nothing yet where it was kept, else
-    /// each release made and each context kept destroyed, in order.
-    #[cfg(windows)]
-    fn made(&self, asked: Asked<HeldRelease, KeptContext>) {
-        match asked {
-            Asked::Kept => {
-                if !HELD_LOGGED.swap(true, Ordering::Relaxed) {
-                    log::info!(
-                        "hardware video: VA-API: a session's context, its config and its \
-                         surfaces are kept while another session lives, or while the device's \
-                         decoder cache keeps them for a session of their shape, and destroyed \
-                         once neither does"
-                    );
-                }
-            }
-            Asked::Now(now) => {
-                for kept in now {
-                    match kept {
-                        Kept::Release(release) => self.release(release),
-                        Kept::Context(context) => context.destroy(self),
-                    }
-                }
-            }
-        }
+        DRIVER.take(|kept| {
+            self.is_same(kept.display()) && kept.shape == *shape && !kept.pool.is_stalled()
+        })
     }
 }
 

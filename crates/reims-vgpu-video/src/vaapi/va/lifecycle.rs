@@ -1,13 +1,20 @@
-//! On Windows, a display's contexts' making and ending against what it holds ([`super::held`]):
-//! a context is counted live before the driver is asked to make it, and what is made of a
-//! teardown, a context let go or a decoder cache let go is carried out (`dispatch`, the display's
-//! `made`) before another context is counted.
+//! On Windows, the making and ending of the process's contexts against what is held
+//! ([`super::held`]): a context is counted live before the driver is asked to make it, and what is
+//! made of a teardown, a context let go or a decoder cache let go is carried out (`dispatch`,
+//! [`Driver::made`]) before another context is counted.
+//!
+//! [`Driver`] is what the process's displays share, as they share the driver's one instance on
+//! their adapter (`crate::driver_order`): one count of live contexts between them, so that no
+//! teardown of one display is made while another decodes, and one turn at a time for each
+//! context's making and each teardown, a display's `vaTerminate` among them. A context waits for
+//! the teardowns of other displays asked for before it was counted, and not yet made: those asked
+//! for later are held.
 //!
 //! Two locks, taken in this order: the lifecycle gate, reentrant, held across a change to the
 //! count and its dispatch, and the accounting's mutex, held for the change alone and let go
 //! before the dispatch. The dispatch destroys on the display's call thread, or inline where no
-//! call that may wait holds the display's gate (`Display::release`, which never waits for that
-//! gate), and the configs and pools it drops ask their own teardowns on the same thread, under the
+//! call that may wait holds the display's gate (`Calls::release_in_turn`, which never waits for that
+//! gate, nor for a turn), and the configs and pools it drops ask their own teardowns on the same thread, under the
 //! same lifecycle gate. The call thread may take the lifecycle gate inside the display's gate,
 //! where what an order it makes holds (a late answer's) is the last of a pool or a config. No
 //! holder of the lifecycle gate waits for the display's gate while that thread runs, since a
@@ -15,12 +22,172 @@
 //! callers' threads and none takes the lifecycle gate inside the display's. So the two orders
 //! never meet. A context's creation takes the lifecycle gate only to count it, and calls the
 //! driver with neither lock held.
+//!
+//! A turn is waited for before a display's gate, or by a display's call thread inside its own,
+//! which only that display's calls wait for, and those take its turn with it. It is never waited
+//! for with the lifecycle gate held.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::calls::Calls;
 use super::display::Teardown;
-use super::held::{Asked, Held};
+use super::ffi::VADisplay;
+use super::held::{Asked, Charge, Held, Kept};
 use crate::core::sync::{Mutex, ReentrantMutex};
+use crate::driver_order::{Order, Owner, Turn};
 
-/// A display's count of its contexts and what it holds (`R` a teardown's release, `S` a context
+/// What a turn is for, as the log names it.
+const MAKING: &str = "a VA-API context's making";
+const ENDING: &str = "a VA-API session's end";
+
+/// A display as the process's driver knows it: who it is among the turns, and its calls, which a
+/// teardown held past the display's own end keeps.
+#[derive(Clone)]
+pub(super) struct Line {
+    owner: Owner,
+    calls: Arc<Calls>,
+}
+
+impl Line {
+    /// A display of `owner`'s turns.
+    pub(super) fn new(owner: Owner, calls: Arc<Calls>) -> Self {
+        Self { owner, calls }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn owner(&self) -> Owner {
+        self.owner
+    }
+}
+
+/// A teardown's calls.
+type Release = Box<dyn FnOnce(VADisplay) + Send>;
+
+/// A context kept, which its display destroys once none lives.
+pub(super) trait Destroy {
+    fn destroy(self);
+}
+
+/// Whether a teardown was held, or a decoder's context kept, yet in this process, which the log
+/// says once.
+static HELD_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// What the process's displays share (module doc), `S` a context kept.
+pub(super) struct Driver<S> {
+    order: &'static Order,
+    lifetimes: Lifetimes<(Line, Release), S>,
+}
+
+impl<S: Destroy> Driver<S> {
+    /// Nothing counted or held, its turns `order`'s.
+    pub(super) fn new(order: &'static Order) -> Self {
+        Self {
+            order,
+            lifetimes: Lifetimes::new(),
+        }
+    }
+
+    /// The display's turn at the driver for `what` ([`Order::turn`]).
+    pub(super) fn turn(&self, line: &Line, what: &'static str) -> Result<Turn, &'static str> {
+        (self.order).turn(&**line.calls.runtime(), line.owner, what)
+    }
+
+    /// A context of the display's made by `make`, counted live before it, in its turn.
+    pub(super) fn create<T, E>(
+        &self,
+        line: &Line,
+        make: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let runtime = &**line.calls.runtime();
+        self.lifetimes.create(
+            || {
+                // Not had, the driver is asked all the same: a session beside a trial that hangs
+                // may still decode.
+                let _turn = self.order.turn_to_make(runtime, line.owner, MAKING);
+                make()
+            },
+            |asked| self.made(asked),
+        )
+    }
+
+    /// The teardown `kind` of the display's, made by `release` once it may be ([`Held::ask`]).
+    pub(super) fn ask(&self, line: &Line, kind: Teardown, release: Release) {
+        self.lifetimes
+            .ask(kind, (line.clone(), release), |asked| self.made(asked));
+    }
+
+    /// A decoder's context let go ([`Held::let_go`]).
+    #[cfg(windows)]
+    pub(super) fn let_go(&self, context: S) {
+        self.lifetimes.let_go(context, |asked| self.made(asked));
+    }
+
+    /// A decoder cache of the display's held ([`Held::hold_idle`]).
+    #[cfg(windows)]
+    pub(super) fn hold_idle(&self, line: &Line, cost: Charge<S>) {
+        self.lifetimes.hold_idle(line.owner, cost);
+    }
+
+    /// A decoder cache of the display's let go ([`Held::release_idle`]).
+    #[cfg(windows)]
+    pub(super) fn release_idle(&self, line: &Line) {
+        (self.lifetimes).release_idle(line.owner, |asked| self.made(asked));
+    }
+
+    /// The first context kept that `fits`, taken back and counted live ([`Held::take`]).
+    #[cfg(windows)]
+    pub(super) fn take(&self, fits: impl Fn(&S) -> bool) -> Option<S> {
+        self.lifetimes.take(fits)
+    }
+
+    /// How many contexts were taken back ([`Held::taken_back`]).
+    #[cfg(windows)]
+    pub(super) fn taken_back(&self) -> u64 {
+        self.lifetimes.taken_back()
+    }
+
+    /// `release`, a teardown of the display's that none keeps from being made: now, where its turn
+    /// is had at once and no call holds the display, else on the display's call thread in its
+    /// turn. Never waited for but by the making of another display's next context.
+    pub(super) fn end(&self, line: &Line, release: impl FnOnce(VADisplay) + Send + 'static) {
+        let (order, owner) = (self.order, line.owner);
+        let ending = order.ending(owner);
+        let runtime = Arc::clone(line.calls.runtime());
+        (line.calls).release_in_turn(order.try_turn(owner, ENDING), move |raw, turn| {
+            let _turn = turn.or_else(|| order.turn(&*runtime, owner, ENDING).ok());
+            release(raw);
+            drop(ending);
+        });
+    }
+
+    /// What [`Held`] made of what was let go: nothing yet where it was kept, else each release
+    /// made and each context kept destroyed, in order.
+    fn made(&self, asked: Asked<(Line, Release), S>) {
+        match asked {
+            Asked::Kept => {
+                if !HELD_LOGGED.swap(true, Ordering::Relaxed) {
+                    log::info!(
+                        "hardware video: VA-API: a session's context, its config and its \
+                         surfaces are kept while another session lives, or while the device's \
+                         decoder cache keeps them for a session of their shape, and destroyed \
+                         once neither does"
+                    );
+                }
+            }
+            Asked::Now(now) => {
+                for kept in now {
+                    match kept {
+                        Kept::Release((line, release)) => self.end(&line, release),
+                        Kept::Context(context) => context.destroy(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The process's count of its contexts and what it holds (`R` a teardown's release, `S` a context
 /// kept), behind the gate (module doc).
 pub(super) struct Lifetimes<R, S> {
     /// The lifecycle gate: held across each change and its dispatch, and to count a context made.
@@ -72,15 +239,15 @@ impl<R, S> Lifetimes<R, S> {
     }
 
     /// A decoder cache held ([`Held::hold_idle`]).
-    pub(super) fn hold_idle(&self, cost: fn(&S) -> u64) {
+    pub(super) fn hold_idle(&self, owner: Owner, cost: Charge<S>) {
         let _gate = self.gate.lock();
-        self.held.lock().hold_idle(cost);
+        self.held.lock().hold_idle(owner, cost);
     }
 
     /// A decoder cache let go ([`Held::release_idle`]), what it leaves to make going to
     /// `dispatch`.
-    pub(super) fn release_idle(&self, dispatch: impl FnOnce(Asked<R, S>)) {
-        self.change(Held::release_idle, dispatch);
+    pub(super) fn release_idle(&self, owner: Owner, dispatch: impl FnOnce(Asked<R, S>)) {
+        self.change(|held| held.release_idle(owner), dispatch);
     }
 
     /// The first context kept that `fits`, taken back and counted live ([`Held::take`]).
@@ -111,10 +278,10 @@ impl<R, S> Lifetimes<R, S> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::held::Kept;
     use super::*;
     use crate::core::runtime::StdRuntime;
-    use std::sync::{Arc, mpsc};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
     use std::time::Duration;
 
     #[test]
@@ -168,13 +335,13 @@ mod tests {
     #[test]
     fn an_owner_removed_during_a_failed_create_is_drained_after_failure() {
         let lifetime = Lifetimes::<u32, u32>::new();
-        lifetime.hold_idle(|_| 1);
+        lifetime.hold_idle(Owner::Display(1), |_| (Owner::Display(1), 1));
         lifetime.create(|| Ok::<_, ()>(()), |_| {}).unwrap();
         lifetime.let_go(7, |asked| assert_eq!(asked, Asked::Kept));
         let drained = std::cell::Cell::new(false);
         let result = lifetime.create(
             || {
-                lifetime.release_idle(|asked| assert_eq!(asked, Asked::Kept));
+                lifetime.release_idle(Owner::Display(1), |asked| assert_eq!(asked, Asked::Kept));
                 Err::<(), _>(9)
             },
             |asked| {
@@ -228,6 +395,119 @@ mod tests {
         retiring.join().unwrap();
         creator.join().unwrap().unwrap();
         assert!(ordered, "creation raced a teardown being dispatched");
+    }
+
+    /// A context that is destroyed with nothing to do.
+    struct NoContext;
+
+    impl Destroy for NoContext {
+        fn destroy(self) {}
+    }
+
+    /// A model of the one instance of a GPU's video driver that a process's displays and trials
+    /// share, which counts what it cannot take: two of its calls at once, and a teardown while a
+    /// context lives.
+    #[derive(Default)]
+    struct Fake {
+        inside: AtomicUsize,
+        live: AtomicUsize,
+        teardowns: AtomicUsize,
+        overlaps: AtomicUsize,
+        beside_a_context: AtomicUsize,
+    }
+
+    impl Fake {
+        /// One call into the driver, long enough for another to come beside it.
+        fn call(&self) {
+            if self.inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                self.overlaps.fetch_add(1, Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_micros(300));
+            self.inside.fetch_sub(1, Ordering::SeqCst);
+        }
+
+        fn teardown(&self) {
+            if self.live.load(Ordering::SeqCst) != 0 {
+                self.beside_a_context.fetch_add(1, Ordering::SeqCst);
+            }
+            self.call();
+            self.teardowns.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The rounds of each thread of [`checks_trials_and_displays_ends_never_overlap`].
+    const ROUNDS: usize = 40;
+
+    /// Devices opened and let go of one beside another in one process: on two threads, displays
+    /// that each open, check the driver on a context of their own, decode on another, and end; on
+    /// a third, the encoders of trials, on no display. No call of one runs beside another's, and no
+    /// teardown while a context of any display lives.
+    #[test]
+    fn checks_trials_and_displays_ends_never_overlap() {
+        let order: &'static Order = Box::leak(Box::new(Order::new()));
+        let driver = Arc::new(Driver::<NoContext>::new(order));
+        let fake = Arc::new(Fake::default());
+        let context = |line: &Line| {
+            let made = driver.create(line, || {
+                fake.live.fetch_add(1, Ordering::SeqCst);
+                fake.call();
+                Ok::<_, ()>(())
+            });
+            made.unwrap();
+        };
+        let let_go = |line: &Line| {
+            fake.live.fetch_sub(1, Ordering::SeqCst);
+            for kind in [Teardown::Context, Teardown::Config, Teardown::Surfaces] {
+                let fake = Arc::clone(&fake);
+                driver.ask(line, kind, Box::new(move |_| fake.teardown()));
+            }
+        };
+        let device = || {
+            let calls = Calls::new(std::ptr::null_mut(), StdRuntime::shared());
+            let line = Line::new(Owner::display(), Arc::new(calls));
+            {
+                let _turn = driver.turn(&line, "an open").unwrap();
+                fake.call();
+            }
+            {
+                let _turn = driver.turn(&line, "a check").unwrap();
+                context(&line);
+                fake.call();
+                let_go(&line);
+            }
+            context(&line);
+            std::thread::sleep(Duration::from_micros(500));
+            let_go(&line);
+            let ends = Arc::clone(&fake);
+            driver.ask(&line, Teardown::Display, Box::new(move |_| ends.teardown()));
+        };
+        std::thread::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| (0..ROUNDS).for_each(|_| device()));
+            }
+            threads.spawn(|| {
+                for _ in 0..ROUNDS {
+                    let trial = order.turn(&StdRuntime, Owner::thread(), "a trial").unwrap();
+                    (0..3).for_each(|_| fake.call());
+                    drop(trial);
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+            });
+        });
+        // The last teardowns may be made on their displays' threads still.
+        let asked = 2 * ROUNDS * 7;
+        let made = (0..10_000).any(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            fake.teardowns.load(Ordering::SeqCst) == asked
+        });
+        assert!(made, "a teardown not made");
+        let [overlaps, beside] =
+            [&fake.overlaps, &fake.beside_a_context].map(|count| count.load(Ordering::SeqCst));
+        assert_eq!(
+            (overlaps, beside),
+            (0, 0),
+            "calls beside others, and teardowns beside a context"
+        );
     }
 
     #[test]

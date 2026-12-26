@@ -808,11 +808,14 @@ one queue 25.4 to 27.4 pictures a second alone, 53.2 to 56.1 in all two
 at once and 113.6 to 116.0 four at once, against 22.9 to 26.9, 49.7 to
 52.2 and 101.8 to 111.9 with a queue each, 2 runs of each, alternated.
 
-**On Windows a teardown waits for the display's other contexts**
+**On Windows a teardown waits for the process's other contexts**
 (`Display::release_teardown`): the destroy of a context, of a config or
-of a pool's surfaces, asked for while a context lives on the display (for
-a context's, another context), is held, and made once the last live
-context's end is asked for, in the order asked. **Measured** on the UHD
+of a pool's surfaces, and a display's `vaTerminate`, asked for while a
+context lives on any display of the process (for a context's, another
+context), is held, and made once the last live context's end is asked
+for, in the order asked. The displays count together because Direct3D 12
+makes one device a process and adapter, so they share one instance of its
+video driver. **Measured** on the UHD
 Graphics 630 (vaon12 of Mesa 26.2.7 over Intel's Direct3D 12 video
 driver, 2026-11-17), two threads each decoding a 4K H.264 stream of 240
 pictures on one display, their decoders let go round after round or kept
@@ -848,6 +851,32 @@ with every destroy held (jobs 61878 and 61926). The full-pace test of
 `src/vaapi/va/teardown.rs` runs that shape. A destroy held keeps its
 memory until it is made, which the next paragraph bounds; the log says
 once a process that one was held.
+
+**One order for the process, on Windows** (`src/driver_order.rs`): the
+displays also take turns, with each other and with the trials of the
+driver that a device's open begins. A display's open and its
+`vaTerminate`, the making and the ending of a context with what is its
+own, a context's first picture (at which the driver makes the decoder or
+the encoder), the whole check of HEVC Main 10, and the making and the
+ending of an H.264 encoder through Media Foundation, in the trial of the
+driver's encoder as in a session, each hold the process's one turn; the
+other pictures hold none, a trial's neither. A context's making also
+waits for the teardowns of other displays that were asked for before it
+was counted. The Main 10 check goes before the trial of the encoder,
+which runs on a thread of its own, once a process and adapter, so a VM's
+start waits for no trial. A turn is waited for 10 s at most, as a call
+may hang in the driver: the log then names what holds it, a session goes
+on without its turn, and the check declines the sizes it is for. The
+HEVC encoder's trial is in a process of its own and takes no turn.
+**Measured** on the UHD Graphics 630 (`igd12dxva64.dll` 31.0.101.2145,
+Mesa 26.3.2, 2026-12-26): without the order, 2 processes that made
+device after device ended in an access violation in that driver as a
+later device's open made the context it asks the driver's filters
+through, one beside other tests, the other 1 of 11 processes of 12 opens
+each. None of 28 processes of one open did. With it, an open took as
+long as before (a median of 388 ms for 392), an encoder's making held
+the turn 143 ms at the mean and 0.9 s at most beside other jobs, and no
+call waited over 0.21 s for its turn.
 
 **A decoder's context is kept for a decoder of its shape**
 (`Context::new_decoder`, `Display::context_let_go`): on Windows a
@@ -900,8 +929,8 @@ DXGI's local count measured above for each context kept with its surfaces
 and config destroyed, scaled by its coded pixels. The charge is an
 estimate of what the driver holds, not a bound of the GPU's memory. A
 teardown held has no charge, so an epoch that holds one is made as soon
-as no context lives. Past either bound, or once the last cache goes with
-no context living, the whole epoch is made at once in the order it was
+as no context lives. Past either bound, or once a display's last cache goes
+with no context living and a context of the display's kept, the whole epoch is made at once in the order it was
 let go: making part of it would destroy a context while others are kept,
 which the rule above keeps whole. The cache drops before the device's
 display, so the configs and pools kept let go of the display with it, and
@@ -918,7 +947,8 @@ neither held, so no context is being made while an epoch, found with none
 living, is made; and the releases queued on the call thread before it are
 made before `Display::call` enters `vaCreateContext`. The teardowns made
 under the lifecycle gate are queued on the call thread or made inline,
-neither waiting for the display's gate (`Display::release`), and the
+neither waiting for the display's gate nor for a turn
+(`Calls::release_in_turn`), and the
 configs and pools they drop ask their own teardowns under the same
 lifecycle gate on the same thread. The call thread may take the lifecycle
 gate inside the display's gate, where a late answer it holds is the last

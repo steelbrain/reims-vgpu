@@ -135,8 +135,10 @@ pub(crate) fn quality_choices(asked: u32, range: Option<u32>) -> Vec<u32> {
 }
 
 impl Session {
-    fn context_id(&self) -> ffi::VAContextID {
-        self.context.as_ref().map_or(ffi::VA_INVALID_ID, |c| c.id)
+    /// Its context, which it has until it drops.
+    fn context(&self) -> Result<&Context, Error> {
+        (self.context.as_ref())
+            .ok_or_else(|| Error::Unsupported("an encode on a session let go".to_owned()))
     }
 
     /// The bytes of its surfaces' samples and its coded buffer: the driver's own memory for the
@@ -496,7 +498,7 @@ fn code_picture(
     reconstructed: &Lent,
 ) -> Result<Vec<u8>, Error> {
     let (packed_headers, quality_range, whose_qp) = config;
-    let context = session.context_id();
+    let context = session.context()?.id;
     // The quality level's choices, where the picture sends its misc buffers (module docs): the
     // level the driver took for the same ask alone, else the ask's choices in turn.
     let misc = p.frame_type == FrameType::Idr || p.rate_control_changed;
@@ -593,7 +595,13 @@ fn code_picture(
     let buffers = out.buffers;
     let all: Vec<&Buffer<'_>> = buffers.iter().collect();
     let choice_refs: Vec<&Buffer<'_>> = choices.iter().collect();
-    let taken = render_encode(display, context, input.id(), &choice_refs, &[&all])?;
+    let taken = render_encode(
+        display,
+        session.context()?,
+        input.id(),
+        &choice_refs,
+        &[&all],
+    )?;
     if let (Some(asked), false) = (p.settings.quality_level, levels.is_empty()) {
         let taken = taken.and_then(|index| levels.get(index).copied());
         session.quality = Some(QualityLevel { asked, taken });

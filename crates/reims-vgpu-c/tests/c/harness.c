@@ -727,6 +727,28 @@ static int check_gpu(void) {
     _Exit(0);
 }
 
+/* Many devices made and released one after another in one process: at each make the library asks
+ * and checks the GPU's video driver, beside what the device before left running and ending. */
+static int many_opens(void) {
+    for (int i = 0; i < 8; i++) {
+        RvgGraphicsCallbacks cb;
+        memset(&cb, 0, sizeof cb);
+        cb.struct_size = sizeof cb;
+        RvgGraphicsDeviceConfig c = {
+            sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
+        RvgGraphicsDevice *d = NULL;
+        CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+        CHECK(d != NULL);
+        rvg_graphics_device_release(d);
+        printf("harness: device %d opened and let go\n", i + 1);
+        fflush(NULL);
+    }
+    bool may_exit = rvg_quiesce_for_exit(60000);
+    printf("harness: after its opens, quiesce answered %s\n", may_exit ? "true" : "false");
+    fflush(NULL);
+    _Exit(failures ? 1 : 0);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "die-null") == 0) {
         rvg_graphics_device_reset(NULL);
@@ -738,6 +760,9 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && strcmp(argv[1], "check-gpu") == 0) {
         return check_gpu();
+    }
+    if (argc > 1 && strcmp(argv[1], "many-opens") == 0) {
+        return many_opens();
     }
     check_status();
     check_graphics();

@@ -554,7 +554,7 @@ pub(crate) fn copy(
     )?;
     // The pipeline's two rectangles are `regions`', borrowed past the
     // render.
-    super::buffer::render_picture(display, context.id, target, &[&[&buffer]])
+    super::buffer::render_picture(display, context, target, &[&[&buffer]])
 }
 
 /// Destroys `surface`, made by `vaCreateSurfaces` on `display` and used by

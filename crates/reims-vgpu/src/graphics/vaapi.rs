@@ -491,6 +491,20 @@ impl<P: Platform> VaapiVideo<P> {
             min_height: av1_surfaces.and_then(|s| s.min_height).unwrap_or(0),
         });
         super::av1::said(NAME, at, av1);
+        // The checks that the device's making waits for go before the encoder's trial, which runs
+        // on a thread of its own, as they would wait for the encoders it makes.
+        #[cfg(windows)]
+        {
+            if capabilities
+                .find(Profile::HEVC_MAIN10, Entrypoint::VLD)
+                .is_some()
+            {
+                display.decodes_main10_at_every_size();
+            }
+            if let Some(encoders) = copies.encoders() {
+                encoders.begin();
+            }
+        }
         let imports = Arc::new(GuestWrites::new(&display));
         Ok(Self {
             #[cfg(windows)]

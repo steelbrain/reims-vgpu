@@ -186,6 +186,26 @@ fn c_harness_passes() {
     assert!(stdout.lines().any(|line| line == answered));
 }
 
+/// A process opens and lets go of device after device, as no VM does and a host with several might:
+/// at each open the GPU's video driver is asked and checked, beside what the device before left
+/// running, its driver's trials and its display's end among them. A process that did so ended once
+/// in a crash of Intel's video driver on Windows (docs/video/vaapi.md, "One order for the process").
+#[test]
+fn a_process_opens_many_devices_one_after_another() {
+    let h = harness("many-opens");
+    let missing = h.vulkan_missing.join(" and ");
+    assert!(missing.is_empty(), "no Vulkan driver to run on: {missing}");
+    let out = run(&h, &["many-opens"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}\n{stdout}\n{stderr}", out.status);
+    let answered = "harness: after its opens, quiesce answered true";
+    assert!(
+        stdout.lines().any(|line| line == answered),
+        "{stdout}\n{stderr}"
+    );
+}
+
 /// A create refused once the GPU device is open leaves none live: the host has no device to
 /// release, and QEMU then ends with `exit`, which runs the driver's exit handlers
 #[test]

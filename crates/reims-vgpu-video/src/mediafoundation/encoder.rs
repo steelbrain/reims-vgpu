@@ -13,6 +13,7 @@ use crate::codec::encode::{EncoderSettings, Entropy, Plane, Profile, level_holds
 use crate::com::{Com, Guid};
 use crate::core::device_wait::{deadline, poll_until};
 use crate::core::runtime::{Runtime, park_for_good};
+use crate::driver_order::{Owner, PROCESS, Turn};
 
 /// A second in Media Foundation's times, which count 100 ns.
 const SECOND: u64 = 10_000_000;
@@ -38,6 +39,9 @@ impl Speed {
         }
     }
 }
+
+/// What the turns of its making are for, as the log names them.
+const MAKING: &str = "an H.264 encoder's making";
 
 /// The samples kept for the pictures to come: one, and one for each the encoder still holds.
 const KEPT: usize = 4;
@@ -84,6 +88,9 @@ pub struct Encoder {
     failed: Option<String>,
     /// Whether it missed a deadline.
     late: bool,
+    /// The process's turn at the driver, taken as it drops: the last field, given back once the
+    /// driver's encoder went with the ones before it.
+    turn: Option<Turn>,
 }
 
 /// Where an encoder's pictures spent their time, for the log.
@@ -229,6 +236,8 @@ impl Encoder {
         settings: &EncoderSettings,
         runtime: &Arc<dyn Runtime>,
     ) -> Result<Self, String> {
+        // Not had, the driver is asked all the same, beside what holds it.
+        let _turn = PROCESS.turn(&**runtime, Owner::thread(), MAKING);
         let transform = activate.activate()?;
         let attributes = transform.attributes()?;
         if attributes.get_u32(&ffi::TRANSFORM_ASYNC) != Some(1) {
@@ -270,6 +279,7 @@ impl Encoder {
             times: Times::default(),
             failed: None,
             late: false,
+            turn: None,
         })
     }
 
@@ -281,6 +291,7 @@ impl Encoder {
         layers: Layers,
         speed: u32,
     ) -> Result<(), String> {
+        let _turn = PROCESS.turn(&*self.runtime, Owner::thread(), MAKING);
         self.layers = layers;
         let codec = &self.codec;
         // Those `support` finds the encoder to need: a QP a picture and no key frame of its own.
@@ -585,6 +596,9 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        self.turn = (PROCESS)
+            .turn(&*self.runtime, Owner::thread(), "an H.264 encoder's end")
+            .ok();
         for message in [
             Message::NotifyEndOfStream,
             Message::CommandFlush,
@@ -674,7 +688,9 @@ const SMALLEST: [[u32; 2]; 4] = [[64, 64], [128, 96], [176, 144], [320, 240]];
 /// encoder that does not do what its video driver asks of one: `Err` with why where it does not
 /// (module doc). The profiles and sizes are those the encoder says it takes; what it does with a QP
 /// a picture and a key frame asked, and how quickly, is tried on eight pictures of our own. A guest
-/// reads the caps once as it boots, so the answer is to be quick: one encoder is made.
+/// reads the caps once as it boots, so the answer is to be quick: one encoder is made. It holds the
+/// process's turn at the driver as its encoders are made and end, as any encoder of a session does
+/// (`crate::driver_order`), and not while they code.
 pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, String> {
     let api = Api::get()?;
     let encoders = api.h264_encoders(luid)?;

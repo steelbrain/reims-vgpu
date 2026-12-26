@@ -18,6 +18,10 @@
 //! it. It runs once for a display ([`super::learned::Learned`]), and goes by what the driver
 //! decodes, not by its name. A check that saw fewer than both pictures answers nothing.
 //!
+//! On Windows it holds the process's turn at the driver throughout (`crate::driver_order`), so that
+//! no trial and no other display's end runs beside it. Where the turn is not had, as a trial hangs
+//! in the driver, the check does not run and the sizes it is for are declined.
+//!
 //! The device asks as it is made, for the video caps the guest reads: on QEMU's main thread, after
 //! the display's import check and before the guest starts, so only the VM's start waits for it.
 
@@ -57,9 +61,16 @@ fn both_odd((width, height): (u32, u32)) -> bool {
 
 impl Display {
     /// Whether the driver decodes HEVC Main 10 right at every size (module docs), checked now
-    /// where nothing asked yet. True where the check did not run to its end.
+    /// where nothing asked yet. True where the check did not run to its end, and false where it
+    /// had no turn at the driver.
     pub fn decodes_main10_at_every_size(&self) -> bool {
-        self.main10().or_check(|| learn(self)) != Some(Main10::WithAnEvenSide)
+        let mut had = true;
+        let known = self.main10().or_check(|| {
+            let turn = self.turn("the check of HEVC Main 10");
+            had = turn.is_ok();
+            turn.is_ok().then(|| learn(self)).flatten()
+        });
+        had && known != Some(Main10::WithAnEvenSide)
     }
 
     /// Why the driver decodes no HEVC Main 10 stream of `size`, its coded one, right; `None` where

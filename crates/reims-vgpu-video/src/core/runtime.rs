@@ -188,8 +188,11 @@ pub struct Bell {
 
 impl Bell {
     /// A bell no one has rung.
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            rings: Mutex::new(Rings(0)),
+            rung: Condvar::new(),
+        }
     }
 
     /// Wakes every wait on the bell, to ask its question again: after the change it answers, from

@@ -1327,7 +1327,7 @@ impl Surface {
             vpp::VAProcPipelineParameterBufferType,
             &params,
         )?;
-        super::buffer::render_picture(&pool.display, context.id, to.id, &[&[&buffer]])?;
+        super::buffer::render_picture(&pool.display, context, to.id, &[&[&buffer]])?;
         drop(processing);
         to.sync()?;
         Ok(true)

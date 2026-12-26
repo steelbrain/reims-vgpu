@@ -26,6 +26,8 @@ mod com;
 pub mod core;
 #[cfg(any(target_os = "linux", windows))]
 mod dl;
+#[cfg(any(windows, all(test, target_os = "linux")))]
+mod driver_order;
 pub mod known_streams;
 #[cfg(windows)]
 pub mod mediafoundation;

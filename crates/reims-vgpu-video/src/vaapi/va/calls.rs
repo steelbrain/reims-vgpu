@@ -270,6 +270,38 @@ impl Calls {
         self.order(Order { make, site });
     }
 
+    /// [`Calls::release`] for a teardown that needs a turn at the driver
+    /// (`crate::driver_order`): made now where `turn` is had too, and given
+    /// it, else ordered on the call thread, where it waits for one of its
+    /// own.
+    #[cfg(any(windows, test))]
+    #[track_caller]
+    pub(super) fn release_in_turn<T>(
+        &self,
+        turn: Option<T>,
+        release: impl FnOnce(VADisplay, Option<T>) + Send + 'static,
+    ) {
+        let site = Location::caller();
+        let shared = &*self.shared;
+        if turn.is_some()
+            && shared.queue.lock().idle()
+            && let Some(_gate) = shared.gate.try_read()
+        {
+            let _step = exit_step(shared, site);
+            release(shared.raw.0, turn);
+            return;
+        }
+        drop(turn);
+        let make = Box::new(move |raw| release(raw, None));
+        self.order(Order { make, site });
+    }
+
+    /// The runtime its waits are timed on.
+    #[cfg(any(windows, test))]
+    pub(super) fn runtime(&self) -> &Arc<dyn Runtime> {
+        &self.shared.runtime
+    }
+
     /// Queues `order` on the call thread, starting it where none runs:
     /// `false` where no thread starts, and `order` was made on this thread
     /// instead.

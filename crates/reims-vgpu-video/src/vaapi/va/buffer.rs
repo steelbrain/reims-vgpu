@@ -47,7 +47,7 @@
 //! it alone (`vaRenderPicture(dpy, context, &buf_id, 1)`, libva 2.24.1).
 
 use super::caps::Context;
-use super::display::{Display, Error, check};
+use super::display::{Display, Error, Turn, check};
 use super::ffi;
 
 /// A VA buffer, destroyed on drop.
@@ -138,7 +138,7 @@ impl Drop for Buffer<'_> {
 /// render are not rendered.
 pub(crate) fn render_picture(
     display: &Display,
-    context: ffi::VAContextID,
+    context: &Context,
     target: ffi::VASurfaceID,
     groups: &[&[&Buffer<'_>]],
 ) -> Result<(), Error> {
@@ -146,7 +146,8 @@ pub(crate) fn render_picture(
         display,
         context,
         target,
-        decoder: None,
+        decoder: false,
+        turn: None,
     };
     render_with(&mut calls, &[], groups).map(|_| ())
 }
@@ -158,7 +159,7 @@ pub(crate) fn render_picture(
 /// `choices` is empty or it took none, the picture rendered on.
 pub(crate) fn render_encode(
     display: &Display,
-    context: ffi::VAContextID,
+    context: &Context,
     target: ffi::VASurfaceID,
     choices: &[&Buffer<'_>],
     groups: &[&[&Buffer<'_>]],
@@ -167,7 +168,8 @@ pub(crate) fn render_encode(
         display,
         context,
         target,
-        decoder: None,
+        decoder: false,
+        turn: None,
     };
     render_with(&mut calls, choices, groups)
 }
@@ -189,9 +191,10 @@ pub(crate) fn render_decode(
 ) -> Result<(), Error> {
     let mut calls = VaCalls {
         display,
-        context: context.id,
+        context,
         target,
-        decoder: Some(context),
+        decoder: true,
+        turn: None,
     };
     render_with(&mut calls, &[], groups).map(|_| ())
 }
@@ -226,15 +229,21 @@ fn render_with<B: ?Sized>(
 /// the display's call thread ([`render_decode`]).
 struct VaCalls<'a> {
     display: &'a Display,
-    context: ffi::VAContextID,
+    context: &'a Context,
     target: ffi::VASurfaceID,
-    /// The decoder's context, where the picture is a decoder's.
-    decoder: Option<&'a Context>,
+    /// Whether the picture is a decoder's.
+    decoder: bool,
+    /// The process's turn at its GPU's driver, from the begin to the end of a context's first
+    /// picture, within which Mesa's driver on Windows makes the context's decoder or encoder.
+    turn: Option<Turn>,
 }
 
 impl PictureCalls<Buffer<'_>> for VaCalls<'_> {
     fn begin(&mut self) -> Result<(), Error> {
-        let (display, context, target) = (self.display, self.context, self.target);
+        if !self.context.is_ended() {
+            self.turn = self.display.turn(FIRST_PICTURE).ok();
+        }
+        let (display, context, target) = (self.display, self.context.id, self.target);
         check(
             "vaBeginPicture",
             // SAFETY: the context and the surface are this display's, alive for the
@@ -244,7 +253,7 @@ impl PictureCalls<Buffer<'_>> for VaCalls<'_> {
     }
 
     fn render(&mut self, group: &[&Buffer<'_>]) -> Result<(), Error> {
-        let context = self.context;
+        let context = self.context.id;
         let mut ids: Vec<ffi::VABufferID> = group.iter().map(|b| b.id).collect();
         let count = i32::try_from(ids.len())
             .map_err(|_| Error::Unsupported("over 2 Gi buffers in a render".into()))?;
@@ -261,14 +270,18 @@ impl PictureCalls<Buffer<'_>> for VaCalls<'_> {
     }
 
     fn end(&mut self) -> Result<(), Error> {
-        let context = self.context;
-        if self.decoder.is_some_and(Context::first_end) {
+        let context = self.context.id;
+        let turn = self.turn.take();
+        if self.context.first_end() && self.decoder {
             self.display.wait_call(
                 FIRST_PICTURE,
-                // SAFETY: a picture begun on this context, ended once.
-                // The context and the buffers outlive the call wherever it
-                // returns: their destroys are made behind it.
-                move |raw| unsafe { ffi::vaEndPicture(raw, context) },
+                move |raw| {
+                    let _turn = turn;
+                    // SAFETY: a picture begun on this context, ended once.
+                    // The context and the buffers outlive the call wherever it
+                    // returns: their destroys are made behind it.
+                    unsafe { ffi::vaEndPicture(raw, context) }
+                },
                 |_, _| {},
             )
         } else {

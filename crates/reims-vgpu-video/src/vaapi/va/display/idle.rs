@@ -4,21 +4,26 @@
 //! make no context, config or surfaces each. The graphics device holds one for as long as its
 //! VA-API video lives.
 
-use super::Display;
+use super::{DRIVER, Display};
 
 /// A display's decoder cache, held until it drops: then, where no context lives, everything the
 /// display kept is destroyed, and the configs and pools kept let go of the display.
 pub struct DecoderCache {
     display: Display,
+    /// How many contexts the process's sessions had taken back as it was made.
+    taken_before: u64,
 }
 
 impl Display {
     /// A decoder cache of this display's (module doc): the contexts kept while it is held are at
     /// most `IDLE_MAX_ENTRIES` and `IDLE_MAX_BYTES` of their charge (`super::super::held`).
     pub fn cache_decoders(&self) -> DecoderCache {
-        self.inner.teardowns.hold_idle(|kept| kept.idle_bytes);
+        DRIVER.hold_idle(&self.inner.line, |kept| {
+            (kept.display().owner(), kept.idle_bytes)
+        });
         DecoderCache {
             display: self.clone_ref(),
+            taken_before: DRIVER.taken_back(),
         }
     }
 }
@@ -26,17 +31,14 @@ impl Display {
 impl Drop for DecoderCache {
     /// Says how many contexts the display's sessions took back, where any did, then lets go.
     fn drop(&mut self) {
-        let taken = self.display.inner.teardowns.taken_back();
+        let taken = DRIVER.taken_back() - self.taken_before;
         if taken > 0 {
             log::info!(
                 "hardware video: VA-API: {taken} decoder sessions took back a context the display \
                  kept, its config and surfaces with it"
             );
         }
-        self.display
-            .inner
-            .teardowns
-            .release_idle(|asked| self.display.made(asked));
+        DRIVER.release_idle(&self.display.inner.line);
     }
 }
 
@@ -64,9 +66,7 @@ mod tests {
         .expect("a decoder's context");
         drop(context);
         drop(pool);
-        let kept = display
-            .inner
-            .teardowns
+        let kept = DRIVER
             .take(|_| true)
             .expect("the sole decoder retained between sessions");
         display.context_let_go(kept);
@@ -109,9 +109,7 @@ mod tests {
                 expected = Some(pixels);
             }
             drop(decoder);
-            let kept = display
-                .inner
-                .teardowns
+            let kept = DRIVER
                 .take(|_| true)
                 .expect("the decoded context retained with outstanding frames");
             display.context_let_go(kept);
@@ -188,10 +186,10 @@ mod tests {
             for _ in 0..BLOCKS {
                 off.extend((0..PER_BLOCK).map(|_| session(false)));
                 let cache = display.cache_decoders();
-                let before = display.inner.teardowns.taken_back();
+                let before = DRIVER.taken_back();
                 session(false);
                 on.extend((0..PER_BLOCK).map(|n| session(n == 0 || n == PER_BLOCK - 1)));
-                taken += display.inner.teardowns.taken_back() - before;
+                taken += DRIVER.taken_back() - before;
                 drop(cache);
             }
             let row = |times: &mut Vec<Duration>| {

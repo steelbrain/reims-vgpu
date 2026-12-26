@@ -931,7 +931,7 @@ impl GuestImport {
             vpp::VAProcPipelineParameterBufferType,
             &params,
         )?;
-        super::buffer::render_picture(&self.display, context.id, strip.surface, &[&[&buffer]])
+        super::buffer::render_picture(&self.display, context, strip.surface, &[&[&buffer]])
     }
 }
 

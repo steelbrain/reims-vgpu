@@ -47,7 +47,7 @@ const WHY: &str = "the rt platform imports no shared Direct3D 12 texture to copy
 pub(super) struct RtCopies {
     /// The draws, made at the video's open.
     draw: Option<Arc<PlaneDraw>>,
-    /// The driver's H.264 encoder through Media Foundation, its trial begun at the video's open.
+    /// The driver's H.264 encoder through Media Foundation, its trial begun once the video opened.
     encoders: Option<Encoders>,
     /// How many command buffers the device was given.
     committed: Arc<dyn Fn() -> u64 + Send + Sync>,

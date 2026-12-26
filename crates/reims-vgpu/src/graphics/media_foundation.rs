@@ -3,13 +3,15 @@
 //! beside the VA-API arm's decoders (`super::vaapi`), whose driver there has no encoder the
 //! device's frames reach.
 //!
-//! - **Which hosts have it** is found by trying ([`Encoders::open`]): as the video opens, a thread
-//!   of its own codes a few pictures of ours on the driver's encoder and reads what came out. The
-//!   video opens without waiting for it. Where the encoder does what a guest asks, its entry is
-//!   given to the device ([`Encoders::on_found`]), which adds it to the caps in the region, before
-//!   a guest's kext reads them, once, as its kernel starts; where it does not, the host encodes
-//!   nothing, as before, and the log says why. A guest restored from a snapshot may ask for a
-//!   session as the trial runs: the session waits for it.
+//! - **Which hosts have it** is found by trying ([`Encoders::begin`]): once the video opened, a
+//!   thread of its own codes a few pictures of ours on the driver's encoder and reads what came
+//!   out. The device's making does not wait for it: the check of HEVC Main 10 goes before it, on
+//!   the opening thread. It runs once a process and adapter, and each later device there has its
+//!   answer. Where the encoder does what a guest asks, its entry is given to the device
+//!   ([`Encoders::on_found`]), which adds it to the caps in the region, before a guest's kext reads
+//!   them, once, as its kernel starts; where it does not, the host encodes nothing, as before, and
+//!   the log says why. A guest restored from a snapshot may ask for a session as the trial runs:
+//!   the session waits for it.
 //! - **What it answers**: H.264 of the profiles the trial passed, from NV12, up to the largest
 //!   picture the encoder takes, at a constant QP: AppleGVA's own rate control picks each picture's.
 //! - **An ordinary session's** pictures each predict from the one coded before. Where the guest
@@ -30,7 +32,7 @@
 //!   an IDR picture first. An encoder that missed a deadline is the session's last, as its device
 //!   may still be at the picture: each later frame fails at once.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use reims_vgpu_graphics::ops::video::{
@@ -64,24 +66,60 @@ const TRIAL_WAIT: Duration = Duration::from_secs(10);
 /// What the trial found so far.
 #[derive(Default)]
 struct Trial {
+    /// Whether a device had it begun ([`Encoders::begin`]).
+    begun: bool,
     /// `None` while it runs; then the encoder's, or that the host has none.
     answer: Option<Option<Arc<Support>>>,
     /// Who is told of an encoder found.
     told: Vec<LaterCodec>,
 }
 
+/// A trial, and what is rung once it answers.
+type SharedTrial = Arc<(Mutex<Trial>, Bell)>;
+
+/// The process's trials, each by its adapter's LUID.
+#[derive(Default)]
+struct Trials(Mutex<Vec<([u8; 8], SharedTrial)>>);
+
+impl Trials {
+    /// The adapter's trial, which its devices share.
+    fn of(&self, luid: [u8; 8]) -> SharedTrial {
+        let mut trials = self.0.lock();
+        if let Some((_, trial)) = trials.iter().find(|(at, _)| *at == luid) {
+            return Arc::clone(trial);
+        }
+        let trial = SharedTrial::default();
+        trials.push((luid, Arc::clone(&trial)));
+        trial
+    }
+}
+
 /// The driver's H.264 encoder on one DXGI adapter, as the trial finds it (module doc).
 pub(super) struct Encoders {
     luid: [u8; 8],
     runtime: Arc<dyn Runtime>,
-    trial: Arc<(Mutex<Trial>, Bell)>,
+    trial: SharedTrial,
 }
 
 impl Encoders {
-    /// The encoder of the adapter of `luid`, its trial started on a thread of `runtime`'s.
+    /// The encoder of the adapter of `luid`, tried from [`Self::begin`] on.
     pub(super) fn open(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Self {
-        let trial = Arc::new((Mutex::new(Trial::default()), Bell::new()));
-        let (clock, answered) = (Arc::clone(runtime), Arc::clone(&trial));
+        static TRIALS: LazyLock<Trials> = LazyLock::new(Trials::default);
+        Self {
+            luid,
+            runtime: Arc::clone(runtime),
+            trial: TRIALS.of(luid),
+        }
+    }
+
+    /// Starts its trial on a thread of the runtime's, where no device of the process has: after
+    /// the video's other checks of the driver, which would wait as its encoders are made and end.
+    pub(super) fn begin(&self) {
+        if std::mem::replace(&mut self.trial.0.lock().begun, true) {
+            return;
+        }
+        let (luid, runtime) = (self.luid, &self.runtime);
+        let (clock, answered) = (Arc::clone(runtime), Arc::clone(&self.trial));
         let started = runtime.spawn(
             "reims-vgpu.graphics-video-trial",
             Box::new(move || {
@@ -113,12 +151,7 @@ impl Encoders {
         );
         if let Err(error) = started {
             log::warn!("hardware video: {NAME}: no thread for the encoder's trial ({error})");
-            answer(&trial, None);
-        }
-        Self {
-            luid,
-            runtime: Arc::clone(runtime),
-            trial,
+            answer(&self.trial, None);
         }
     }
 
@@ -420,6 +453,15 @@ mod tests {
         assert!(tell(&trial.0, Box::new(|_, _| panic!("found none"))));
         answer(&trial, None);
         assert!(!tell(&trial.0, Box::new(|_, _| panic!("found none"))));
+    }
+
+    /// The devices of an adapter share its trial, and those of another have their own.
+    #[test]
+    fn an_adapter_is_tried_once_for_its_devices() {
+        let trials = Trials::default();
+        let first = trials.of([1; 8]);
+        assert!(Arc::ptr_eq(&first, &trials.of([1; 8])));
+        assert!(!Arc::ptr_eq(&first, &trials.of([2; 8])));
     }
 
     /// A session is low-latency by its own flag, whatever order its frames come in: an ordinary

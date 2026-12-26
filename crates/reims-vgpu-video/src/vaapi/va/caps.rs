@@ -754,17 +754,22 @@ pub(crate) struct KeptContext {
 impl KeptContext {
     /// Destroys the context, as [`Context`]'s drop does, behind the releases asked for before,
     /// and lets go of its config and its pool, whose teardowns are asked for behind it.
-    pub(super) fn destroy(self, display: &Display) {
+    pub(super) fn destroy(self) {
         let KeptContext {
             id, config, pool, ..
         } = self;
         // SAFETY: made by vaCreateContext on this display, destroyed once, here, before its
         // config and its pool's surfaces, whose teardowns are asked for behind this as they drop.
-        display.release(move |raw| unsafe {
+        config.display.end(move |raw| unsafe {
             ffi::vaDestroyContext(raw, id);
         });
         drop(config);
         drop(pool);
+    }
+
+    /// The display it was made on.
+    pub(super) fn display(&self) -> &Display {
+        &self.config.display
     }
 }
 
@@ -883,6 +888,11 @@ impl Context {
             context.decoder = Some((shape, pool.clone()));
         }
         Ok((context, pool))
+    }
+
+    /// Whether a picture of the context was ended ([`Self::first_end`]).
+    pub(crate) fn is_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
     }
 
     /// Whether no picture of the context was ended before: `true` once,

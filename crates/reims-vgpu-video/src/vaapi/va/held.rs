@@ -1,16 +1,25 @@
-//! On Windows, the count of a display's live contexts, the teardowns held while one lives, and
-//! the decoders' contexts kept then for a decoder of their shape
+//! On Windows, the count of the process's live contexts, the teardowns held while one lives, and
+//! the decoders' contexts kept then for a decoder of their display and shape
 //! ([`super::display::Display::release_teardown`], [`super::display::Display::context_let_go`]):
 //! the accounting alone, apart from libva and its driver, so that its tests run on every host.
 //!
 //! While a decoder cache is held ([`super::display::Display::cache_decoders`]), the decoders'
 //! contexts kept when no context lives stay too, an idle epoch, for the next session of their
 //! shape to take back, within [`IDLE_MAX_ENTRIES`] contexts and [`IDLE_MAX_BYTES`] of their charge
-//! ([`idle_charge`]); past either, or once the last cache goes, the whole epoch is made at once.
+//! ([`idle_charge`]); past either, or once a cache goes and with it the last of a display whose
+//! contexts it keeps, the whole epoch is made at once.
+//!
+//! The count is the process's and not a display's, as Direct3D 12 gives every display on an adapter
+//! one device, and so one instance of its video driver (`crate::driver_order`).
+
+use crate::driver_order::Owner;
 
 use super::display::Teardown;
 
-/// A display's live or reserved contexts, and what was let go while one lived, in the
+/// What answers a kept context's display, and its charge against [`IDLE_MAX_BYTES`].
+pub(super) type Charge<S> = fn(&S) -> (Owner, u64);
+
+/// The process's live or reserved contexts, and what was let go while one lived, in the
 /// order let go: teardowns held (`R`, a teardown's release) and contexts kept (`S`).
 pub(super) struct Held<R, S> {
     /// The contexts made and not yet ended, those being made in the driver among them
@@ -18,11 +27,11 @@ pub(super) struct Held<R, S> {
     live: usize,
     /// What was let go while a context lived or an idle epoch held it, in the order let go.
     kept: Vec<Kept<R, S>>,
-    /// The decoder caches held ([`Held::hold_idle`]): while any is, the contexts kept when no
-    /// context lives stay, within the idle bounds.
-    idle_owners: usize,
-    /// A kept context's charge against [`IDLE_MAX_BYTES`] ([`idle_charge`]).
-    idle_cost: Option<fn(&S) -> u64>,
+    /// The decoder caches held, each by its display ([`Held::hold_idle`]): the contexts of those
+    /// displays kept when no context lives stay, within the idle bounds.
+    idle_owners: Vec<Owner>,
+    /// A kept context's display, and its charge against [`IDLE_MAX_BYTES`] ([`idle_charge`]).
+    idle_cost: Option<Charge<S>>,
     /// The contexts taken back by a decoder of their shape ([`Held::take`]).
     taken_back: u64,
 }
@@ -70,7 +79,7 @@ pub(super) fn idle_charge(width: u32, height: u32, bits_per_pixel: u32, surfaces
         .unwrap_or(u64::MAX)
 }
 
-/// What a display keeps while a context lives on it.
+/// What is kept while a context lives.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Kept<R, S> {
     /// A teardown, held until the live contexts and any bounded idle epoch end.
@@ -83,7 +92,7 @@ pub(super) enum Kept<R, S> {
 /// What [`Held::ask`] and [`Held::let_go`] make of what is let go.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Asked<R, S> {
-    /// Kept: another context lives on the display.
+    /// Kept: another context lives.
     Kept,
     /// Made now: what was kept before it, in the order let go, once no context lives, and it
     /// last.
@@ -95,27 +104,27 @@ impl<R, S> Held<R, S> {
         Held {
             live: 0,
             kept: Vec::new(),
-            idle_owners: 0,
+            idle_owners: Vec::new(),
             idle_cost: None,
             taken_back: 0,
         }
     }
 
-    /// A decoder cache held: while it is, the contexts kept when no context lives stay, an idle
-    /// epoch, each charged `cost` against [`IDLE_MAX_BYTES`].
-    pub(super) fn hold_idle(&mut self, cost: fn(&S) -> u64) {
-        self.idle_owners += 1;
+    /// A decoder cache of the display `owner` held: while it is, the display's contexts kept when
+    /// no context lives stay, an idle epoch. `cost` answers a context's display and its charge
+    /// against [`IDLE_MAX_BYTES`].
+    pub(super) fn hold_idle(&mut self, owner: Owner, cost: Charge<S>) {
+        self.idle_owners.push(owner);
         self.idle_cost = Some(cost);
     }
 
-    /// A decoder cache let go: the last one makes everything kept now, where no context lives.
-    pub(super) fn release_idle(&mut self) -> Asked<R, S> {
-        self.idle_owners = self.idle_owners.saturating_sub(1);
-        if self.idle_owners == 0 && self.live == 0 {
-            Asked::Now(std::mem::take(&mut self.kept))
-        } else {
-            Asked::Kept
+    /// A decoder cache of `owner`'s let go: everything kept is made now, where no context lives
+    /// and a context of the display's, which has no other cache, is among it.
+    pub(super) fn release_idle(&mut self, owner: Owner) -> Asked<R, S> {
+        if let Some(at) = self.idle_owners.iter().position(|by| *by == owner) {
+            self.idle_owners.swap_remove(at);
         }
+        self.keep_or_drain()
     }
 
     /// Reserves a live count before a context's driver call (`super::lifecycle`).
@@ -129,7 +138,7 @@ impl<R, S> Held<R, S> {
         self.keep_or_drain()
     }
 
-    /// The teardown `kind`'s `release`, asked for: held while a context lives on the display (a
+    /// The teardown `kind`'s `release`, asked for: held while a context lives (a
     /// context's, while another does), else made now, behind what was kept before it once none
     /// does.
     pub(super) fn ask(&mut self, kind: Teardown, release: R) -> Asked<R, S> {
@@ -140,7 +149,7 @@ impl<R, S> Held<R, S> {
     }
 
     /// A context let go that a context of its shape may take back: kept while another context
-    /// lives on the display, else made now, as [`Held::ask`] makes a context's teardown.
+    /// lives, else made now, as [`Held::ask`] makes a context's teardown.
     pub(super) fn let_go(&mut self, context: S) -> Asked<R, S> {
         self.ended(Kept::Context(context))
     }
@@ -186,11 +195,12 @@ impl<R, S> Held<R, S> {
         Asked::Now(std::mem::take(&mut self.kept))
     }
 
-    /// Whether a decoder cache is held and what is kept is an idle epoch within its bounds: at
-    /// least one context, contexts alone (a teardown held owns what no charge counts), at most
-    /// [`IDLE_MAX_ENTRIES`] of them, and at most [`IDLE_MAX_BYTES`] of charge together.
+    /// Whether what is kept is an idle epoch within its bounds: at least one context, contexts
+    /// alone (a teardown held owns what no charge counts), each of a display whose decoder cache is
+    /// held, at most [`IDLE_MAX_ENTRIES`] of them, and at most [`IDLE_MAX_BYTES`] of charge
+    /// together.
     fn idle_fits(&self) -> bool {
-        if self.idle_owners == 0 || self.kept.len() > IDLE_MAX_ENTRIES {
+        if self.kept.len() > IDLE_MAX_ENTRIES {
             return false;
         }
         let Some(cost) = self.idle_cost else {
@@ -204,7 +214,10 @@ impl<R, S> Held<R, S> {
             }
             if let Kept::Context(kept) = it {
                 context = true;
-                let bytes = cost(kept);
+                let (owner, bytes) = cost(kept);
+                if !self.idle_owners.contains(&owner) {
+                    return false;
+                }
                 if bytes > IDLE_MAX_BYTES - total {
                     return false;
                 }
@@ -217,9 +230,13 @@ impl<R, S> Held<R, S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, CONTEXT_BYTES, Held, IDLE_MAX_ENTRIES, Kept, Teardown, idle_charge};
+    use super::{Asked, CONTEXT_BYTES, Held, IDLE_MAX_ENTRIES, Kept, Owner, Teardown, idle_charge};
 
     type Counted = Held<u32, &'static str>;
+
+    /// The tests' display, and another.
+    const ONE: Owner = Owner::Display(1);
+    const OTHER: Owner = Owner::Display(2);
 
     #[test]
     fn the_idle_charge_is_the_pools_surfaces_at_their_format_and_the_contexts_own() {
@@ -241,7 +258,7 @@ mod tests {
     #[test]
     fn an_idle_epoch_keeps_at_most_its_entries_then_makes_them_all_in_order() {
         let mut held = Counted::new();
-        held.hold_idle(|_| 1);
+        held.hold_idle(ONE, |_| (ONE, 1));
         let names: Vec<&'static str> = (0..=IDLE_MAX_ENTRIES)
             .map(|n| &*Box::leak(format!("decoder {n}").into_boxed_str()))
             .collect();
@@ -274,7 +291,7 @@ mod tests {
     #[test]
     fn idle_byte_budget_is_shared_by_all_contexts_and_flushes_them_together() {
         let mut held = Held::<u32, u64>::new();
-        held.hold_idle(|bytes| *bytes);
+        held.hold_idle(ONE, |bytes| (ONE, *bytes));
         held.context_made();
         held.context_made();
         assert_eq!(held.let_go(32 << 20), Asked::Kept);
@@ -289,13 +306,13 @@ mod tests {
     #[test]
     fn an_idle_owner_keeps_the_last_decoder_for_reuse_then_drains_on_drop() {
         let mut held = Counted::new();
-        held.hold_idle(|_| 1);
+        held.hold_idle(ONE, |_| (ONE, 1));
         held.context_made();
         assert_eq!(held.let_go("decoder"), Asked::Kept);
         assert_eq!(held.take(|value| *value == "decoder"), Some("decoder"));
         assert_eq!(held.let_go("decoder"), Asked::Kept);
         assert_eq!(
-            held.release_idle(),
+            held.release_idle(ONE),
             Asked::Now(vec![Kept::Context("decoder")])
         );
     }
@@ -303,11 +320,11 @@ mod tests {
     #[test]
     fn releasing_an_idle_owner_waits_for_every_live_context() {
         let mut held = Counted::new();
-        held.hold_idle(|_| 1);
+        held.hold_idle(ONE, |_| (ONE, 1));
         held.context_made();
         held.context_made();
         assert_eq!(held.let_go("first"), Asked::Kept);
-        assert_eq!(held.release_idle(), Asked::Kept);
+        assert_eq!(held.release_idle(ONE), Asked::Kept);
         assert_eq!(
             held.let_go("last"),
             Asked::Now(vec![Kept::Context("first"), Kept::Context("last")])
@@ -317,7 +334,7 @@ mod tests {
     #[test]
     fn teardowns_held_while_a_context_lives_are_made_with_it_in_order_despite_a_cache() {
         let mut held = Counted::new();
-        held.hold_idle(|_| 1);
+        held.hold_idle(ONE, |_| (ONE, 1));
         held.context_made();
         for n in 0..16 {
             assert_eq!(held.ask(Teardown::Config, n), Asked::Kept);
@@ -333,7 +350,7 @@ mod tests {
     #[test]
     fn idle_bytes_over_budget_are_not_kept() {
         let mut held = Held::<u32, u64>::new();
-        held.hold_idle(|bytes| *bytes);
+        held.hold_idle(ONE, |bytes| (ONE, *bytes));
         held.context_made();
         assert_eq!(
             held.let_go((64 << 20) + 1),
@@ -344,7 +361,7 @@ mod tests {
     #[test]
     fn idle_releases_without_a_reusable_context_are_not_kept() {
         let mut held = Counted::new();
-        held.hold_idle(|_| 1);
+        held.hold_idle(ONE, |_| (ONE, 1));
         held.context_made();
         assert_eq!(
             held.ask(Teardown::Context, 4),
@@ -355,7 +372,7 @@ mod tests {
     #[test]
     fn idle_epochs_with_uncharged_teardown_resources_are_drained() {
         let mut held = Counted::new();
-        held.hold_idle(|_| 1);
+        held.hold_idle(ONE, |_| (ONE, 1));
         held.context_made();
         assert_eq!(held.ask(Teardown::Surfaces, 1), Asked::Kept);
         assert_eq!(
@@ -367,14 +384,37 @@ mod tests {
     #[test]
     fn the_last_idle_owner_alone_flushes_the_cache() {
         let mut held = Counted::new();
-        held.hold_idle(|_| 1);
-        held.hold_idle(|_| 1);
+        held.hold_idle(ONE, |_| (ONE, 1));
+        held.hold_idle(ONE, |_| (ONE, 1));
         held.context_made();
         assert_eq!(held.let_go("decoder"), Asked::Kept);
-        assert_eq!(held.release_idle(), Asked::Kept);
+        assert_eq!(held.release_idle(ONE), Asked::Kept);
         assert_eq!(
-            held.release_idle(),
+            held.release_idle(ONE),
             Asked::Now(vec![Kept::Context("decoder")])
+        );
+    }
+
+    /// Two displays of one process, as two of its devices have: a cache let go takes the contexts
+    /// of its own display, and those of a display whose cache is held stay.
+    #[test]
+    fn a_displays_idle_contexts_go_with_its_own_cache() {
+        let mut held = Held::<u32, (Owner, u64)>::new();
+        held.hold_idle(ONE, |kept| *kept);
+        held.hold_idle(OTHER, |kept| *kept);
+        held.context_made();
+        assert_eq!(held.let_go((ONE, 1)), Asked::Kept);
+        assert_eq!(held.release_idle(OTHER), Asked::Kept, "none of its own");
+        held.hold_idle(OTHER, |kept| *kept);
+        assert_eq!(
+            held.release_idle(ONE),
+            Asked::Now(vec![Kept::Context((ONE, 1))])
+        );
+        held.context_made();
+        assert_eq!(
+            held.let_go((ONE, 1)),
+            Asked::Now(vec![Kept::Context((ONE, 1))]),
+            "a display whose cache is let go"
         );
     }
 
