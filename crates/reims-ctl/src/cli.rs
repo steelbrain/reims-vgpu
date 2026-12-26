@@ -2052,16 +2052,11 @@ pub fn main(cli: Cli) -> Result<i32> {
             ..
         } => {
             let vm = Registry::load()?.open(&name)?;
-            // Until the answer nothing is changed, and Ctrl-C ends the question as any.
             let mut stops = None;
             let said = crate::upgrade::run(
                 &vm,
                 &ipsw,
-                &mut |question| {
-                    let agreed = yes || confirm(question);
-                    stops = agreed.then(crate::restore::stop_at_interrupt);
-                    agreed
-                },
+                &mut |question| agreed_then_stopping(yes, || confirm(question), &mut stops),
                 &mut |p| crate::os::say(&format!("{name}: {p}")),
                 &crate::restore::Pipeline,
                 crate::restore::cancel_flag(),
@@ -2626,6 +2621,19 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
 fn stopping_at_interrupt<T>(stops: bool, create: impl FnOnce() -> T) -> T {
     let _until_made = stops.then(crate::restore::stop_at_interrupt);
     create()
+}
+
+/// Whether the person agrees to an upgrade, by `yes` or as `ask` says, and Ctrl-C then stops the
+/// upgrade until what it puts in `stops` drops. Until the answer nothing is changed, and Ctrl-C ends
+/// the question as any.
+fn agreed_then_stopping(
+    yes: bool,
+    ask: impl FnOnce() -> bool,
+    stops: &mut Option<crate::os::AtInterrupt>,
+) -> bool {
+    let agreed = yes || ask();
+    *stops = agreed.then(crate::restore::stop_at_interrupt);
+    agreed
 }
 
 /// Starts `vm` from the command line, saying its pid and its window; where QEMU runs an arm64
@@ -6766,6 +6774,20 @@ mod tests {
         }
     }
 
+    /// Whether this process takes Ctrl-C and SIGTERM itself, rather than ending at them.
+    #[cfg(unix)]
+    fn taken() -> [bool; 2] {
+        [libc::SIGINT, libc::SIGTERM].map(|signal| {
+            // SAFETY: a null action only reads the signal's, into a structure of its own.
+            unsafe {
+                let mut now: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut now), 0);
+                // A shell can start its background jobs with the signals ignored.
+                ![libc::SIG_DFL, libc::SIG_IGN].contains(&now.sa_sigaction)
+            }
+        })
+    }
+
     /// Ctrl-C is a create's to take only while it makes the VM: the start after it, which can wait
     /// long for an arm64 VM's first boot, ends at Ctrl-C and SIGTERM, as a start by itself does.
     #[cfg(unix)]
@@ -6773,21 +6795,30 @@ mod tests {
     fn a_create_gives_ctrl_c_back_before_its_start() {
         // Held against the tests whose starts take the signals too.
         let _env = crate::testenv::Env::new("create-interrupt");
-        let handled = || {
-            [libc::SIGINT, libc::SIGTERM].map(|signal| {
-                // SAFETY: a null action only reads the signal's, into a structure of its own.
-                unsafe {
-                    let mut now: libc::sigaction = std::mem::zeroed();
-                    assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut now), 0);
-                    // A shell can start its background jobs with the signals ignored.
-                    ![libc::SIG_DFL, libc::SIG_IGN].contains(&now.sa_sigaction)
-                }
-            })
-        };
-        assert_eq!(handled(), [false; 2]);
-        assert_eq!(stopping_at_interrupt(true, handled), [true; 2]);
-        assert_eq!(handled(), [false; 2]);
-        assert_eq!(stopping_at_interrupt(false, handled), [false; 2]);
+        assert_eq!(taken(), [false; 2]);
+        assert_eq!(stopping_at_interrupt(true, taken), [true; 2]);
+        assert_eq!(taken(), [false; 2]);
+        assert_eq!(stopping_at_interrupt(false, taken), [false; 2]);
+    }
+
+    /// Ctrl-C ends an upgrade's question, and stops the upgrade itself only once it is agreed to.
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_ends_an_upgrades_question() {
+        // Held against the tests whose starts take the signals too.
+        let _env = crate::testenv::Env::new("upgrade-interrupt");
+        for (yes, answer) in [(false, true), (false, false), (true, false)] {
+            let mut stops = None;
+            let ask = || {
+                assert_eq!(taken(), [false; 2], "at the question");
+                answer
+            };
+            let agreed = agreed_then_stopping(yes, ask, &mut stops);
+            assert_eq!(agreed, yes || answer);
+            assert_eq!(taken(), [agreed; 2], "after it");
+            drop(stops);
+            assert_eq!(taken(), [false; 2], "once it is done");
+        }
     }
 
     /// An update of a prebuilt release fetches the arm64 VMs' firmware where there is such a VM,
