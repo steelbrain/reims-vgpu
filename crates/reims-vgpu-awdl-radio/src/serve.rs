@@ -2068,7 +2068,184 @@ impl Guest {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixDatagram;
+
+    use reims_vgpu_awdl::frame::{begin_body, write_action};
+
     use super::*;
+
+    const OWN: Address = Address([2, 0, 0, 0, 0, 1]);
+    const NODE: Address = Address([2, 0, 0, 0, 0, 2]);
+
+    /// The service with one guest, whose end comes back with the card's, and with no host around it.
+    fn service() -> (Service, UnixStream, UnixDatagram) {
+        let [(ours, guest), (stop, waits)] =
+            [UnixStream::pair(), UnixStream::pair()].map(Result::unwrap);
+        let (packets, card) = UnixDatagram::pair().unwrap();
+        for end in [&ours, &guest] {
+            end.set_nonblocking(true).unwrap();
+        }
+        card.set_nonblocking(true).unwrap();
+        let service = Service {
+            given: Given {
+                listener: UnixListener::from(OwnedFd::from(waits)),
+                packets: Arc::new(Packets::made_up(packets)),
+                stop: stop.into(),
+                card: None,
+                state: None,
+                ends: false,
+            },
+            events: None,
+            guests: vec![Guest {
+                stream: ours,
+                inbox: Inbox::default(),
+                unread: Vec::new(),
+                has_radio: false,
+                waits: None,
+                asks: None,
+                gone: false,
+            }],
+            radio: None,
+            work: None,
+            memory: Memory::default(),
+            tries: 0,
+            silent: Vec::new(),
+            plan: Plan::default(),
+            counts: Counts::default(),
+            start: now(),
+            alone: 0,
+            joins: Often::new(JOINS, JOINS_AT_ONCE),
+            hosts: BTreeMap::new(),
+            doubt: None,
+            seen: BTreeMap::new(),
+            no: String::new(),
+        };
+        (service, guest, card)
+    }
+
+    /// Has the service try a card on the channel at `mhz`. What the try found goes to the end that
+    /// comes back.
+    fn tries(service: &mut Service, mhz: u32) -> std::sync::mpsc::SyncSender<Done> {
+        let (tell, done) = sync_channel(1);
+        let (ends, _) = UnixStream::pair().unwrap();
+        service.work = Some(Work {
+            seat: Seat::made_up("made-up"),
+            tries: Some(Spot {
+                card: 0,
+                channel: 6,
+                mhz,
+                connections: Vec::new(),
+            }),
+            since: 0,
+            ends,
+            done,
+        });
+        tell
+    }
+
+    fn told(guest: &mut UnixStream) -> Vec<Report> {
+        let (mut inbox, mut buffer, mut told) = (Inbox::default(), [0; 4096], Vec::new());
+        while let Ok(len @ 1..) = guest.read(&mut buffer) {
+            inbox.take(&buffer[..len]);
+        }
+        while let Some(m) = inbox.message().unwrap() {
+            told.push(Report::read(&m).unwrap());
+        }
+        told
+    }
+
+    /// The kernel may be long about any question then.
+    #[test]
+    fn a_guest_is_told_the_last_plan_while_a_card_is_tried() {
+        let (mut service, mut guest, _card) = service();
+        let _try = tries(&mut service, 2437);
+        let last = Plan {
+            channels: Channels::C149,
+            ht: [7; 26],
+            vht: [9; 12],
+        };
+        service.plan = last;
+        service.order(0, Order::Which);
+        assert_eq!(told(&mut guest), [Report::May(last)]);
+    }
+
+    /// A node that is new gets two frames until it acknowledges one. Data waits for that, and an
+    /// action frame would be lost.
+    #[test]
+    fn a_vm_s_action_frames_go_past_the_few_of_a_new_node() {
+        let (mut service, _guest, card) = service();
+        service.radio = Some(InUse {
+            radio: Radio::made_up(OWN, NODE),
+            card: Card::default(),
+            seat: None,
+            station: None,
+            mhz: 2437,
+            lost: false,
+            dumps: BTreeSet::new(),
+            channels: Channels::default(),
+            around: 0,
+            may: Vec::new(),
+            planned: Vec::new(),
+            first: 2437,
+            follow: Follow::new(6),
+            flow: Flow::default(),
+            searches: Searches::default(),
+            heard_of: None,
+            searched: 0,
+            stopped: 0,
+            sent: Sent::default(),
+            came: Came::default(),
+            presence: Came::default(),
+        });
+        let body = [begin_body(0), vec![0x15, 2, 0, 0x34, 1]].concat();
+        for number in 0..5 {
+            let frame = Frame {
+                number,
+                one: true,
+                bytes: write_action(NODE, OWN, &body),
+            };
+            assert_eq!(service.send(frame), None, "the {number}th is on its way");
+        }
+        let mut buffer = [0; 512];
+        let went = (0..6).map_while(|_| card.recv(&mut buffer).ok()).count();
+        assert_eq!((went, service.counts.crowded), (5, 0));
+    }
+
+    #[test]
+    fn a_card_whose_driver_has_no_name_or_may_stop_for_good_gets_no_link() {
+        let of = |driver: &str| seated(Some(Seat::made_up(driver))).map(|seat| seat.driver);
+        for driver in ["iwlmld", "mac80211_hwsim"] {
+            assert_eq!(of(driver), Ok(driver.into()));
+        }
+        assert_eq!(of("mt7921e"), Err(Why::Stops("mt7921e".into())));
+        // It comes or goes, so a guest asks again.
+        for none in [of(""), seated(None).map(|seat| seat.driver)] {
+            assert!(
+                matches!(&none, Err(why @ Why::Now(_)) if why.may_pass()),
+                "{none:?}"
+            );
+        }
+    }
+
+    /// Off channel 6 it may be the rules of the place that keep a card silent.
+    #[test]
+    fn a_card_that_says_nothing_on_a_try_is_judged_by_channel_6_alone() {
+        let kept = |mhz: u32, times: usize| {
+            let (mut service, _guest, _card) = service();
+            for _ in 0..times {
+                let tell = tries(&mut service, mhz);
+                assert!(tell.send(Done::Tried(Ok(Found::Silent))).is_ok());
+                service.finish();
+            }
+            (
+                service.known(&Seat::made_up("made-up")),
+                service.silent.len(),
+            )
+        };
+        assert_eq!(kept(5220, 2), (None, 2));
+        assert_eq!(kept(2437, 1), (None, 0));
+        assert_eq!(kept(2437, 2), (Some(Found::Silent), 0));
+    }
 
     #[test]
     fn a_link_that_failed_to_go_to_a_channel_ends_and_the_card_is_asked() {

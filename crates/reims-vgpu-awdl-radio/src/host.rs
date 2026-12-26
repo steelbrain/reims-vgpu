@@ -74,6 +74,18 @@ impl Seat {
         all.filter(its).map(|dump| dump.file_name()).collect()
     }
 
+    /// For tests: that of a card which no computer has.
+    #[cfg(test)]
+    pub fn made_up(driver: &str) -> Seat {
+        Seat {
+            name: "made up".into(),
+            driver: driver.into(),
+            numbers: String::new(),
+            wifi: PathBuf::from("/nowhere/wifi"),
+            device: PathBuf::from("/nowhere/device"),
+        }
+    }
+
     fn within(cards: &Path, card: u32) -> Option<Seat> {
         let mut cards = fs::read_dir(cards).ok()?.flatten().map(|c| c.path());
         let wifi = cards.find(|c| word(&c.join("index")) == Some(card.to_string()))?;
