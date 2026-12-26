@@ -42,8 +42,8 @@ impl Family {
     /// The family a CPU's brand string states, by its words, whatever their case, "(R)" and
     /// "(TM)" aside:
     /// - Intel's "i3", "i5", "i7" and "i9", alone or before a model number ("Core(TM) i7-8700B");
-    /// - Intel's newer "Core Ultra 5", "Core Ultra 7" and "Core Ultra 9", and "Core 3" to "Core 7",
-    ///   as the same steps;
+    /// - Intel's newer "Core Ultra 5", "Core Ultra 7" and "Core Ultra 9", "Core Ultra X7" and "Core
+    ///   Ultra X9", whose X tells of a larger GPU, and "Core 3" to "Core 7", as the same steps;
     /// - "Xeon", and AMD's "Threadripper" and "EPYC", as Xeon;
     /// - AMD's "Ryzen 3", "Ryzen 5", "Ryzen 7" and "Ryzen 9", "AI" and "PRO" between the two
     ///   words read past ("Ryzen AI 9 HX 370"), as i3 to i9, the same rank.
@@ -85,7 +85,7 @@ impl Family {
             let next = words[i + 1..]
                 .iter()
                 .find(|x| !skip.contains(&x.as_str()))?;
-            next.parse::<u8>().ok().and_then(|_| rank(next))
+            rank(next.strip_prefix('x').unwrap_or(next))
         })
     }
 
@@ -165,6 +165,8 @@ mod tests {
             ("Intel(R) Core(TM) Ultra 5 125H", Some(CoreI5)),
             ("Intel(R) Core(TM) Ultra 7 155H", Some(CoreI7)),
             ("Intel(R) Core(TM) Ultra 9 275HX", Some(CoreI9)),
+            ("Intel(R) Core(TM) Ultra X7 358H", Some(CoreI7)),
+            ("Intel(R) Core(TM) Ultra X9 388H", Some(CoreI9)),
             ("Intel(R) Core(TM) 3 100U", Some(CoreI3)),
             ("Intel(R) Core(TM) 7 150U", Some(CoreI7)),
             ("Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz", Some(Xeon)),
