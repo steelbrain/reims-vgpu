@@ -5,7 +5,7 @@
 //!
 //! Where the host has a connection by it, there is no scan of ours, as that takes the card off the
 //! connection's channel for a moment: the card is asked for the state of the connection instead, which
-//! says less. Such a try is made up for ([`Found::Beside`]) once the host has none.
+//! says less, and where the driver doesn't say it either, the try has found nothing. Such a try is made up for ([`Found::Beside`]) once the host has none.
 //!
 //! A try shows that the driver takes the link and that the host's connection stands it. Whether
 //! other nodes hear the frames it can't show, with none there: a card may drop frames for all and
@@ -70,6 +70,8 @@ pub enum After {
     Unknown,
     /// The host joins a network with it, or is about to, so it isn't asked.
     Joins,
+    /// It has no connection any more, where the host had one by it.
+    Apart,
     /// Wi-Fi was switched off.
     Off,
     /// It was taken out of the computer.
@@ -142,15 +144,19 @@ impl Watch {
     }
 }
 
-/// The host's own interface on `card`, where it is up.
+/// The host's own interface on `card`, where it is up: one with a connection, where one has.
 fn station(card: &Card, there: &[Interface]) -> Option<Interface> {
-    let mut of = there.iter().filter(|i| i.card == card.number);
-    of.find(|i| i.kind == STATION && host::up(&i.name)).cloned()
+    let of = |i: &&Interface| i.card == card.number && i.kind == STATION && host::up(&i.name);
+    there
+        .iter()
+        .filter(of)
+        .min_by_key(|i| i.on.is_empty())
+        .cloned()
 }
 
 /// Asks the card at `seat` whether it still works, by a scan of the channel at `mhz` on the host's
-/// `station`, whose results no one reads, or where that was on a network as the try began by what it has
-/// of that. It waits for a card that is starting again. A join comes first.
+/// `station`, whose results no one reads, or where the host has connections by the card by what it has of
+/// those. It waits for a card that is starting again. A join comes first.
 fn after(
     seat: &Seat,
     card: &Card,
@@ -195,23 +201,39 @@ fn look(
     if watch.joins() {
         return After::Joins;
     }
-    let Some((station, index)) = station.and_then(|s| Some((s, s.index?))) else {
+    let Some(station) = station else {
         return After::Works;
     };
     if !host::up(&station.name) {
         return After::Down;
     }
-    asks(&mut wifi, station, index, mhz, watch)
+    asks(&mut wifi, card, station, mhz, watch)
 }
 
-/// Has the card do something for the host's `station`, numbered `index`, and says how it is by that.
-fn asks(wifi: &mut Wifi, station: &Interface, index: u32, mhz: u32, watch: &mut Watch) -> After {
-    let answer = if station.on.is_empty() {
-        wifi.scan(index, mhz, SCAN, || watch.joins())
-    } else {
-        wifi.joined(index).map(|_| true)
+/// Has the `card` do something for the host, whose `station` was there as the try began, and says how it
+/// is by that. A scan is for a card with no connection now, whichever interface that would be of. What the
+/// kernel can't say of a connection is no word against the card, and none for it.
+fn asks(wifi: &mut Wifi, card: &Card, station: &Interface, mhz: u32, watch: &mut Watch) -> After {
+    let Ok(there) = wifi.interfaces() else {
+        return After::Unknown;
     };
-    match answer {
+    if connected(card, &there) {
+        let of = |i: &&Interface| i.card == card.number && i.kind == STATION && !i.on.is_empty();
+        for index in there.iter().filter(of).map(|i| i.index) {
+            if watch.joins() {
+                return After::Joins;
+            }
+            let its = index.and_then(|index| wifi.joined(index).ok()?);
+            if its.and_then(|its| its.let_in) != Some(true) {
+                return After::Unknown;
+            }
+        }
+        return After::Works;
+    }
+    let Some(index) = station.index.filter(|_| station.on.is_empty()) else {
+        return After::Apart;
+    };
+    match wifi.scan(index, mhz, SCAN, || watch.joins()) {
         Ok(true) => After::Works,
         Ok(false) => After::Joins,
         // It is busy with another scan, or with joining a network.
@@ -361,15 +383,18 @@ fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
         _ if !saw.touched => return None,
         After::Hung => Ok(Found::Hung),
         _ if saw.joins && !lost => Err(JOINS.into()),
-        After::Down | After::Works if saw.chosen && (saw.lost || saw.after == After::Down) => {
+        After::Down | After::Works | After::Apart
+            if saw.chosen && (saw.lost || saw.after == After::Down) =>
+        {
             left()
         }
-        After::Unknown => Err("the card couldn't be asked whether it still works".into()),
         After::Down => Ok(Found::Lost),
         _ if lost => Ok(Found::Lost),
+        After::Unknown => Err("the card couldn't be asked whether it still works".into()),
         // Whose doing that was nobody knows.
         After::Again => Ok(Found::Anew),
         After::Joins => Err(JOINS.into()),
+        After::Apart => left(),
         After::Works => return None,
     })
 }
@@ -390,7 +415,8 @@ pub fn run(
     let sent = frames(place, packets, &mut watch);
     let after = after(seat, &card, own.as_ref(), mhz, &mut watch);
     let there_now = Wifi::new().and_then(|mut wifi| wifi.interfaces());
-    let gone = connected(&card, &there) && there_now.is_ok_and(|now| !connected(&card, &now));
+    let is_on = there_now.map(|now| connected(&card, &now));
+    let gone = after == After::Apart || connected(&card, &there) && matches!(is_on, Ok(false));
     let joins = watch.joins();
     let saw = Saw {
         after,
@@ -405,7 +431,9 @@ pub fn run(
     }
     match sent {
         // The connection may have ended since, and nobody searched all the same.
-        Ok(Found::Can) if connected(&card, &there) => Ok(Found::Beside),
+        Ok(Found::Can) if connected(&card, &there) || !matches!(is_on, Ok(false)) => {
+            Ok(Found::Beside)
+        }
         Ok(found) => Ok(found),
         Err(Failed::Passing(why)) => Err(why),
         Err(Failed::Card(e)) => {
@@ -506,7 +534,13 @@ mod tests {
             of(After::Works, false, true, false),
             Some(Some(Found::Lost))
         );
-        assert_eq!(of(After::Down, false, true, false), Some(Some(Found::Lost)));
+        for after in [After::Down, After::Apart, After::Unknown] {
+            assert_eq!(of(after, false, true, false), Some(Some(Found::Lost)));
+        }
+        for after in [After::Apart, After::Unknown] {
+            assert_eq!(of(after, false, true, true), Some(None));
+        }
+        assert_eq!(of(After::Unknown, false, false, false), Some(None));
         // Somebody did, or switched Wi-Fi off, or took the card out.
         assert_eq!(of(After::Works, false, true, true), Some(None));
         assert_eq!(of(After::Down, false, true, true), Some(None));
@@ -557,7 +591,9 @@ mod tests {
             }
         }
         assert_eq!(of(After::Hung, false, false, true), Some(Some(Found::Hung)));
-        assert_eq!(of(After::Works, false, true, true), Some(Some(Found::Lost)));
+        for after in [After::Works, After::Unknown] {
+            assert_eq!(of(after, false, true, true), Some(Some(Found::Lost)));
+        }
     }
 
     /// Each command waits for the kernel, and a join may begin in any of them.
@@ -621,35 +657,63 @@ mod tests {
         assert!(!passes(&io::ErrorKind::InvalidData.into()));
     }
 
-    /// Its search would take the card off the connection's channel.
-    #[test]
-    fn a_connected_computer_s_card_is_asked_for_no_search() {
-        // NL80211_CMD_GET_STATION and NL80211_CMD_TRIGGER_SCAN.
-        const ASKS: u8 = 17;
-        const SEARCHES: u8 = 33;
-        for (on, given) in [(vec![5180], ASKS), (vec![], SEARCHES)] {
-            let (tells, commands) = std::sync::mpsc::channel();
-            // It refuses each, as no driver does.
-            let mut wifi = Wifi::of_none();
-            wifi.given = Some(Box::new(move |command| tells.send(command).unwrap()));
-            let station = Interface {
-                index: Some(3),
-                name: "made-up3".into(),
-                kind: STATION,
-                card: 7,
-                on,
-                parts: Vec::new(),
-                network: crate::card::Name::default(),
-            };
-            let (mut watch, _kernel) = watch(7);
-            asks(&mut wifi, &station, 3, 2437, &mut watch);
-            let commands: Vec<_> = commands.try_iter().collect();
-            // Where the machine has no Wi-Fi, a search ends before the command.
-            assert!(
-                commands == [given] || given == SEARCHES && commands.is_empty(),
-                "{commands:?}"
-            );
+    /// The host's interface numbered `index` of the card, on the channel at `on` or on none.
+    fn of_the_host(index: u32, on: &[u32]) -> Interface {
+        Interface {
+            index: Some(index),
+            name: format!("made-up{index}"),
+            kind: STATION,
+            card: 7,
+            on: on.to_vec(),
+            parts: Vec::new(),
+            network: crate::card::Name::default(),
         }
+    }
+
+    /// How a card is, whose interface numbered 3 was `on` a channel or on none as the try began, and what
+    /// the kernel is asked for that, which refuses all but the list.
+    fn asked(on: &[u32], there: io::Result<Vec<Interface>>) -> (After, Vec<u8>) {
+        let mut card = Card::made_up(2, &[2437]);
+        card.number = 7;
+        let (tells, commands) = std::sync::mpsc::channel();
+        let mut wifi = Wifi::of_none();
+        wifi.lists.push_back(Box::new(|| there));
+        wifi.given = Some(Box::new(move |command| tells.send(command).unwrap()));
+        let (mut watch, _kernel) = watch(7);
+        let after = asks(&mut wifi, &card, &of_the_host(3, on), 2437, &mut watch);
+        (after, commands.try_iter().collect())
+    }
+
+    /// NL80211_CMD_GET_STATION and NL80211_CMD_TRIGGER_SCAN.
+    const ASKS: u8 = 17;
+    const SEARCHES: u8 = 33;
+
+    /// Its search would take the card off the connection's channel, whichever interface that is of. And what
+    /// the kernel can't say of a connection is no word against the card, and none for it.
+    #[test]
+    fn a_connected_computer_s_card_is_asked_for_no_search_and_not_held_to_hang() {
+        let (idle, on) = (of_the_host(3, &[]), of_the_host(4, &[5180]));
+        for there in [
+            vec![of_the_host(3, &[5180])],
+            vec![idle.clone(), on.clone()],
+            vec![on.clone(), idle.clone()],
+        ] {
+            for before in [&[][..], &[5180]] {
+                let (after, commands) = asked(before, Ok(there.clone()));
+                assert_eq!((after, &commands[..]), (After::Unknown, &[ASKS][..]));
+            }
+        }
+        let fails = || Err(io::ErrorKind::TimedOut.into());
+        for (before, there, after) in [
+            (&[][..], fails(), After::Unknown),
+            (&[5180], fails(), After::Unknown),
+            (&[5180], Ok(vec![idle.clone()]), After::Apart),
+        ] {
+            assert_eq!(asked(before, there), (after, Vec::new()));
+        }
+        // Where the machine has no Wi-Fi, a search ends before the command.
+        let (_, commands) = asked(&[], Ok(vec![idle]));
+        assert!(commands.is_empty() || commands == [SEARCHES]);
     }
 
     #[test]

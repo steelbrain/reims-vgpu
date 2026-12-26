@@ -257,6 +257,7 @@ no radio for a VM's direct link: no thread to try the card on: {error}
 no radio for a VM's direct link: the Wi-Fi card doesn't take the direct link: {error}
 no radio for a VM's direct link: {error}
 the Wi-Fi card is the host's alone again: {end}
+the direct link ends, and may still be on the Wi-Fi card: {end}
 a VM's process doesn't read what its link hears
 a VM's packets longer than {n} bytes stay off its direct link: the kernel leaves its interface at 1500: {error}
 the Wi-Fi card doesn't take the direct link: {error}
@@ -290,6 +291,10 @@ the computer lost its connection twice in the last hour, right after AirDrop had
 the Wi-Fi card's driver refuses it
 the Wi-Fi card is being tried
 the host joins a network, or is about to
+the host's Wi-Fi just changed, or can't be asked
+the Wi-Fi card's driver doesn't say whether the computer's connection is ready
+the last link is still on its card
+what the host's Wi-Fi does can't be watched
 the Wi-Fi card has one channel, and the computer's connection needs it
 the Wi-Fi card's driver has no second link beside a connection
 the Wi-Fi card's driver doesn't let programs listen to other devices
@@ -309,6 +314,10 @@ the host's own connection is gone
 the host uses the card itself
 its frames don't go out there
 it failed to go to a channel
+the host joins a network, or is about to
+the host looks for a better access point of its network
+the host's network goes to another channel
+the kernel took the link off it
 
 [over]
 ended, with no reason given
@@ -328,10 +337,11 @@ It stays off channel {n} until the computer's connection changes: the card gave 
 
 [found]
 Can
-Alone
+Beside
 Cannot
 Lost
 Silent
+Anew
 Hung
 
 [bands]

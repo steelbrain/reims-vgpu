@@ -15,10 +15,11 @@
 //!   supplicant stay). This one counts though the connection stands, for a moment. The search itself,
 //!   which takes seconds, is no reason to leave. The kernel says with an end what was searched for, so
 //!   nothing depends on its beginning, which may have come before the service, or together with the
-//!   end. On simulated cards the link's group owner was told to
-//!   stop less than 9 ms after the search, and 15 to 38 ms before the join's first step, 24 times of 24
-//!   (measured with tools/hwsim-guest.sh, case 24). A computer that is told to go to another access
-//!   point, or finds one by a search for any network, goes with no such word before it;
+//!   end. On simulated cards the link's group owner had stopped at most 39 ms after the search, and 16 to
+//!   162 ms before the join's first step, 12 times of 12 (measured on Linux 7.3.1 and 7.3.8 with
+//!   tools/hwsim-guest.sh, case 24, by the kernel's trace of the stop's return). A computer that is told
+//!   to go to another access point, or finds one by a search for any network, goes with no such word
+//!   before it: the group owner had stopped at most 16 ms after the first step there;
 //! - the access point's word that it goes to another channel, which counts until it is there. The kernel
 //!   passes it on only once the card's driver has prepared the change and a channel is kept for it
 //!   (`ieee80211_sta_process_chanswitch` in net/mac80211/mlme.c), and nothing tells of it before. So both
@@ -27,7 +28,8 @@
 //! - a step of the join itself, of which the first the kernel tells is the access point's entry. The
 //!   link is beside the beginning of the join then, until its group owner stopped: less than 1 ms with
 //!   simulated cards and no node on the link, and some 25 ms with three (measured with
-//!   tools/hwsim-guest.sh, case 18). Its interfaces are gone 25 to 45 ms after that.
+//!   tools/hwsim-guest.sh, case 18). Its interfaces are gone 18 to 76 ms after that, so the kernel may
+//!   still delete them as the join begins.
 
 use crate::attributes::{number, read};
 use crate::card::{Interface, STATION};
@@ -45,6 +47,7 @@ const MOVED: u8 = 88;
 /// Their attributes (`enum nl80211_attrs`).
 const CARD: u16 = 1;
 const INTERFACE: u16 = 3;
+const FREQUENCY: u16 = 38;
 const NAMES: u16 = 45;
 const DEVICE: u16 = 153;
 const BEACONS: u16 = 183;
@@ -58,10 +61,10 @@ const SEARCHED: u64 = 2_000_000;
 /// And one for the network the computer is on, from its end: a program that goes to an access point it
 /// found does that some milliseconds later.
 const ROAMS: u64 = 250_000;
-/// How long an access point's move to another channel may take past the beacons it says, and the whole
-/// of it at the most, in microseconds.
+/// How long an access point's move to another channel may take past the beacons it says, and how much
+/// longer it is waited for that the computer is there, in microseconds.
 const MOVES: u64 = 2_000_000;
-const MOST_MOVES: u64 = 60_000_000;
+const LATE_MOVES: u64 = 60_000_000;
 /// The unit of the time between two beacons, in microseconds, and how many most access points take.
 const UNIT: u64 = 1024;
 const COMMON: u16 = 100;
@@ -93,8 +96,9 @@ pub enum Sign {
     Searches,
     /// A search is over.
     Searched(For),
-    /// The access point it is on says that it goes to another channel, after so many beacons.
-    WillMove(u32),
+    /// The access point it is on says that it goes to another channel, after so many beacons, to the
+    /// frequency given, in MHz.
+    WillMove(u32, Option<u32>),
     /// The connection stands on the other channel.
     Moved,
     /// Something enters an interface: the access point of a join, whose first step that is, or a node of
@@ -109,7 +113,7 @@ impl Sign {
     pub fn is_a_join_s(self) -> bool {
         matches!(
             self,
-            Sign::Ended | Sign::Steps | Sign::WillMove(_) | Sign::Moved
+            Sign::Ended | Sign::Steps | Sign::WillMove(..) | Sign::Moved
         )
     }
 
@@ -154,7 +158,7 @@ pub fn sign(body: &[u8], there: &[Interface]) -> Option<(u32, u32, Sign)> {
             let sign = if command == MOVED {
                 Sign::Moved
             } else {
-                Sign::WillMove(beacons)
+                Sign::WillMove(beacons, of(FREQUENCY).and_then(number))
             };
             return Some((station?.card, interface, sign));
         }
@@ -186,8 +190,19 @@ pub fn sign(body: &[u8], there: &[Interface]) -> Option<(u32, u32, Sign)> {
 /// When a sign came, and until when it holds.
 type Holds = Option<(u64, u64)>;
 
+/// The way of one interface's access point to another channel.
+#[derive(Clone, Copy, Debug)]
+struct Move {
+    interface: u32,
+    /// The frequency it goes to, in MHz.
+    to: Option<u32>,
+    /// When it is over by what the access point said. The kernel says nothing of one that is given up, so
+    /// from then on it takes a list to tell where the computer is.
+    until: u64,
+}
+
 /// The joins of one card's host.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Joins {
     /// The last of each sign that counted: a connection's end, a search and a step.
     ended: Holds,
@@ -196,8 +211,8 @@ pub struct Joins {
     /// The last sign that counts though the connection stands: that it goes to another access point, or
     /// its access point to another channel.
     roams: Holds,
-    /// The access point of the interface with this number is the one that moves.
-    moves: Option<(u32, u64)>,
+    /// The access points that move, of an interface each.
+    moves: Vec<Move>,
     /// Until when the access point is not asked again whether it let the computer in, and how long the
     /// next such wait is.
     shut: Option<(u64, u64)>,
@@ -215,19 +230,35 @@ impl Joins {
         stands: bool,
         now: u64,
     ) {
-        if let Sign::WillMove(beacons) = sign {
+        if let Sign::WillMove(beacons, to) = sign {
             let every = u64::from(every.unwrap_or(COMMON)).saturating_mul(UNIT);
             let lasts = u64::from(beacons).saturating_mul(every);
-            let lasts = lasts.saturating_add(MOVES).min(MOST_MOVES);
-            self.moves = Some((interface, now.saturating_add(lasts)));
+            let until = now.saturating_add(lasts).saturating_add(MOVES);
+            self.moves.retain(|its| its.interface != interface);
+            self.moves.push(Move {
+                interface,
+                to,
+                until,
+            });
             return;
         }
         // One that goes elsewhere waits for that access point no more. What else enters an interface,
         // as another computer that this one talks to past it, says nothing of that.
         if matches!(sign, Sign::Moved | Sign::Ended | Sign::Steps) {
-            self.moves = self.moves.filter(|(of, _)| *of != interface);
+            self.moves.retain(|its| its.interface != interface);
         }
         self.heard(sign, stands, now);
+    }
+
+    /// The host's interfaces are `there`, as the kernel lists them at `now`: a move whose time is over is
+    /// so where the computer is on the channel it was for, or on none any more.
+    pub fn sees(&mut self, there: &[Interface], now: u64) {
+        self.moves.retain(|its| {
+            let of = |i: &&Interface| i.index == Some(its.interface);
+            let on = there.iter().find(of).map_or(&[][..], |i| &i.on);
+            let is_there = on.is_empty() || its.to.is_none_or(|to| on.contains(&to));
+            now < its.until || !is_there
+        });
     }
 
     /// The access point didn't let the computer in yet at `now`, or nobody can say.
@@ -251,14 +282,14 @@ impl Joins {
                     ended: holds(ENDED),
                     searches: self.searches,
                     steps: self.steps,
-                    moves: self.moves,
+                    moves: std::mem::take(&mut self.moves),
                     ..Joins::default()
                 }
             }
             Sign::Enters | Sign::Steps => {
                 *self = Joins {
                     steps: holds(STEP),
-                    moves: self.moves,
+                    moves: std::mem::take(&mut self.moves),
                     ..Joins::default()
                 }
             }
@@ -273,7 +304,7 @@ impl Joins {
                 }
             }
             // Each is of one interface alone ([`Joins::takes`]).
-            Sign::WillMove(_) | Sign::Moved => {}
+            Sign::WillMove(..) | Sign::Moved => {}
         }
     }
 
@@ -282,7 +313,7 @@ impl Joins {
         let joins = [self.ended, self.searches, self.steps] != [None; 3];
         if !joins && self.roams.is_some() {
             "the host looks for a better access point of its network"
-        } else if !joins && self.moves.is_some() {
+        } else if !joins && !self.moves.is_empty() {
             "the host's network goes to another channel"
         } else {
             "the host joins a network, or is about to"
@@ -293,9 +324,9 @@ impl Joins {
     /// for another access point or on another channel too.
     pub fn go_on(&mut self, stands: bool, now: u64) -> bool {
         self.roams = self.roams.filter(|(_, until)| now < *until);
-        self.moves = self.moves.filter(|(_, until)| now < *until);
+        (self.moves).retain(|its| now < its.until.saturating_add(LATE_MOVES));
         let shut = self.shut.is_some_and(|(until, _)| now < until);
-        if self.roams.is_some() || self.moves.is_some() || shut {
+        if self.roams.is_some() || !self.moves.is_empty() || shut {
             return true;
         }
         let all = [self.ended, self.searches, self.steps];
@@ -434,7 +465,7 @@ mod tests {
             sign(&[&[command, 1, 0, 0][..], of.bytes()].concat(), there)
         };
         let home = on(b"home");
-        assert_eq!(moves(110, &home), Some((2, 4, Sign::WillMove(5))));
+        assert_eq!(moves(110, &home), Some((2, 4, Sign::WillMove(5, None))));
         assert_eq!(moves(88, &home), Some((2, 4, Sign::Moved)));
         for there in [&[][..], &[station(3, b"home")]] {
             assert_eq!((moves(110, there), moves(88, there)), (None, None));
@@ -473,7 +504,7 @@ mod tests {
     fn an_access_point_s_move_to_another_channel_is_waited_for() {
         let mut joins = Joins::default();
         let its = (4, Some(100));
-        joins.takes(Sign::WillMove(10), its, true, S);
+        joins.takes(Sign::WillMove(10, None), its, true, S);
         assert!(joins.go_on(true, S) && joins.go_on(true, 3 * S));
         assert!(joins.what().contains("another channel"));
         joins.takes(Sign::Moved, (5, None), true, 3 * S);
@@ -482,14 +513,16 @@ mod tests {
         assert!(!joins.go_on(true, 3 * S));
         // The kernel doesn't tell of one that is given up.
         for every in [Some(100), None] {
-            joins.takes(Sign::WillMove(10), (4, every), true, 10 * S);
-            assert!(joins.go_on(true, 13 * S) && !joins.go_on(true, 13 * S + S / 40));
+            joins.takes(Sign::WillMove(10, None), (4, every), true, 10 * S);
+            let over = 13 * S + S / 40;
+            joins.sees(&[], over - S);
+            assert!(joins.go_on(true, over - S / 40));
+            joins.sees(&[], over);
+            assert!(!joins.go_on(true, over));
         }
-        joins.takes(Sign::WillMove(u32::MAX), its, true, 20 * S);
-        assert!(joins.go_on(true, 80 * S - 1) && !joins.go_on(true, 80 * S));
         // One that ends in a lost connection is that, and so is one where the computer goes elsewhere.
         for sign in [Sign::Ended, Sign::Steps] {
-            joins.takes(Sign::WillMove(200), its, true, 90 * S);
+            joins.takes(Sign::WillMove(200, None), its, true, 90 * S);
             joins.takes(sign, its, true, 91 * S);
             assert!(!joins.go_on(true, 92 * S));
         }
@@ -500,16 +533,52 @@ mod tests {
     #[test]
     fn a_move_lasts_as_long_as_the_access_point_s_own_beacons_take() {
         let mut joins = Joins::default();
-        joins.takes(Sign::WillMove(30), (4, Some(200)), true, 0);
+        joins.takes(Sign::WillMove(30, None), (4, Some(200)), true, 0);
+        joins.sees(&[], 29 * 200 * UNIT + S);
         assert!(
             joins.go_on(true, 29 * 200 * UNIT + S),
             "Linux waits so long"
         );
+        joins.sees(&[], 30 * 200 * UNIT + MOVES);
         assert!(!joins.go_on(true, 30 * 200 * UNIT + MOVES));
         // Another computer that this one talks to past its access point.
-        joins.takes(Sign::WillMove(30), (4, Some(200)), true, 10 * S);
+        joins.takes(Sign::WillMove(30, None), (4, Some(200)), true, 10 * S);
         joins.takes(Sign::Enters, (4, Some(200)), true, 11 * S);
         assert!(joins.go_on(true, 15 * S));
+    }
+
+    /// The kernel says nothing of one that is given up, nor always in time of one that is done.
+    #[test]
+    fn a_move_whose_time_is_over_holds_until_the_computer_is_seen_there() {
+        let on = |index, mhz: &[u32]| Interface {
+            index: Some(index),
+            name: String::new(),
+            kind: STATION,
+            card: 2,
+            on: mhz.to_vec(),
+            parts: Vec::new(),
+            network: Name::default(),
+        };
+        let to = |mhz| Sign::WillMove(10, Some(mhz));
+        // Two of them, and the word that one is over.
+        let mut joins = Joins::default();
+        joins.takes(to(5745), (4, None), true, 0);
+        joins.takes(to(5180), (5, None), true, 0);
+        joins.takes(Sign::Moved, (5, None), true, S);
+        assert!(joins.go_on(true, S), "the other goes on");
+        for (there, over) in [
+            (vec![on(4, &[5220]), on(5, &[5745])], false),
+            (vec![on(4, &[5745]), on(5, &[5180])], true),
+            (vec![on(4, &[]), on(5, &[5180])], true),
+            (vec![on(5, &[5180])], true),
+        ] {
+            let mut joins = joins.clone();
+            joins.sees(&there, 2 * S);
+            assert!(joins.go_on(true, 2 * S), "its time is not over: {there:?}");
+            joins.sees(&there, 4 * S);
+            assert_eq!(joins.go_on(true, 4 * S), !over, "{there:?}");
+            assert!(!joins.go_on(true, 4 * S + LATE_MOVES), "{there:?}");
+        }
     }
 
     #[test]

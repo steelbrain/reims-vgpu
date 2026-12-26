@@ -229,8 +229,9 @@ fn all_of(names: &[&str], groups: &[(String, u32)]) -> io::Result<Vec<u32>> {
 /// A network that an interface of the host's is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Joined {
-    /// Whether the access point let the interface in, its keys agreed on where it has any.
-    pub let_in: bool,
+    /// Whether the access point let the interface in, its keys agreed on where it has any. None where the
+    /// driver doesn't say.
+    pub let_in: Option<bool>,
     /// How far apart the access point's beacons are, in 1024 us, where the driver says so.
     pub every: Option<u16>,
 }
@@ -261,8 +262,9 @@ impl Joined {
         }
         let every = find(&info, NETWORK).and_then(|of| find(&of, EVERY));
         let every = every.and_then(|of| Some(u16::from_ne_bytes(*of.first_chunk()?)));
+        let says = number(known).is_some_and(|known| known & IN == IN);
         Some(Joined {
-            let_in: is & IN == IN,
+            let_in: says.then_some(is & IN == IN),
             every: every.filter(|every| *every > 0),
         })
     }
@@ -333,14 +335,15 @@ impl Wifi {
     /// Every card's interfaces.
     ///
     /// # Errors
-    /// The kernel's.
+    /// The kernel's, or that one of them can't be read: a list that leaves one out says something else.
     pub fn interfaces(&mut self) -> io::Result<Vec<Interface>> {
         #[cfg(test)]
         if let Some(answers) = self.lists.pop_front() {
             return answers();
         }
         let answers = self.ask(command::GET_INTERFACE, LIST, &Attributes::default())?;
-        Ok(answers.iter().filter_map(|m| Interface::read(m)).collect())
+        let all: Option<Vec<_>> = answers.iter().map(|m| Interface::read(m)).collect();
+        all.ok_or_else(|| ErrorKind::InvalidData.into())
     }
 
     /// What the kernel has of the network that the host's interface numbered `index` is on, None where
@@ -735,11 +738,15 @@ mod tests {
         };
         let (all, is) = (0xfe, 1 << 1 | 1 << 3 | 1 << 5 | 1 << 7);
         let joined = |let_in, every| Some(Joined { let_in, every });
-        assert_eq!(answer(all, is, Some(200)), joined(true, Some(200)));
-        assert_eq!(answer(all, is, None), joined(true, None));
-        assert_eq!(answer(all, is, Some(0)), joined(true, None));
-        for (known, set) in [(all, is & !2), (all, is & !0x80), (all & !2, is), (0, 0)] {
-            assert_eq!(answer(known, set, None), joined(false, None));
+        assert_eq!(answer(all, is, Some(200)), joined(Some(true), Some(200)));
+        assert_eq!(answer(all, is, None), joined(Some(true), None));
+        assert_eq!(answer(all, is, Some(0)), joined(Some(true), None));
+        for set in [is & !2, is & !0x80] {
+            assert_eq!(answer(all, set, None), joined(Some(false), None));
+        }
+        // A driver that doesn't know of a flag says nothing by leaving it out.
+        for known in [all & !2, all & !0x80, 0] {
+            assert_eq!(answer(known, is & known, None), joined(None, None));
         }
         assert_eq!(answer(all, is | 1 << 6, None), None);
         assert_eq!(Joined::read(&[]), None);
