@@ -540,6 +540,8 @@ struct Service {
     doubt: Option<Doubt>,
     /// When the computer was last seen to use each card, by its number.
     seen: BTreeMap<u32, u64>,
+    /// The host's own stations, as the kernel last listed them.
+    stations: Vec<Interface>,
     /// Why there was no radio for a guest, as the log last said so: a guest asks every few seconds.
     no: String,
 }
@@ -617,6 +619,7 @@ pub fn run(given: Given) -> io::Result<()> {
         hosts: BTreeMap::new(),
         doubt: None,
         seen: BTreeMap::new(),
+        stations: Vec::new(),
         no: String::new(),
     };
     let result = service.serve();
@@ -1174,16 +1177,20 @@ impl Service {
     }
 
     /// The host's own stations now, and whether the connection of each stands: None where it has none.
+    /// Where the kernel doesn't list them now, those of its last list: a sign of a join would be
+    /// taken for another's else, and the link stay beside the join.
     fn stations(&mut self) -> Vec<(Interface, Option<bool>)> {
         let there = match &mut self.radio {
             Some(used) => used.radio.there(),
             None => Wifi::new().and_then(|mut wifi| wifi.interfaces()),
         };
-        let its = there.unwrap_or_default().into_iter();
+        if let Ok(there) = there {
+            let its = there.into_iter().filter(|i| i.kind == card::STATION);
+            self.stations = its.collect();
+        }
         let stands = |i: &Interface| (!i.on.is_empty()).then(|| host::carries(&i.name));
-        its.filter(|i| i.kind == card::STATION)
-            .map(|i| (i.clone(), stands(&i)))
-            .collect()
+        let its = self.stations.iter();
+        its.map(|i| (i.clone(), stands(i))).collect()
     }
 
     /// Takes in what events said of the host's joins, by the numbers of a card and its interface.
@@ -2118,6 +2125,7 @@ mod tests {
             hosts: BTreeMap::new(),
             doubt: None,
             seen: BTreeMap::new(),
+            stations: Vec::new(),
             no: String::new(),
         };
         (service, guest, card)
@@ -2260,6 +2268,24 @@ mod tests {
             }
             service.look(true);
             assert_eq!(service.radio.is_some(), stays, "{what}");
+        }
+    }
+
+    /// The card is the host's within 0.1 s of a join's first sign, and no other sign may come for long.
+    #[test]
+    fn a_join_s_sign_counts_though_the_kernel_doesn_t_list_the_stations_as_it_comes() {
+        // The link's own interfaces join nothing.
+        for (interface, joins) in [(3, true), (1, false)] {
+            let (mut service, _guest, _card) = service();
+            let mut used = in_use();
+            let fails = Err(ErrorKind::TimedOut.into());
+            let lists = [Ok(there()), fails, Ok(there()), Ok(there())];
+            used.radio.lists(lists);
+            service.radio = Some(used);
+            assert!(!service.joins_on(0));
+            service.take_the_signs(&[(0, interface, Sign::Steps)]);
+            service.look(true);
+            assert_eq!(service.radio.is_none(), joins, "{interface}");
         }
     }
 
