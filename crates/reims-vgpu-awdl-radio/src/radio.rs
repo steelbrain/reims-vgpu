@@ -22,9 +22,6 @@ use crate::searches::{self, Search};
 use crate::session;
 use crate::stamp::Stamp;
 
-/// The most nodes the card knows for the guest at once, each by a number that it takes. A guest's end keeps
-/// one more.
-const MOST_KNOWN: usize = kernel::MOST_PLACE as usize;
 /// How many frames in a row a node may leave without an acknowledgement before it counts as not
 /// there, as the card sends each of them many times over.
 const MISSES: u8 = 6;
@@ -193,10 +190,10 @@ fn makes_room(known: &mut [Known], flights: &Flights) -> Option<u64> {
     next
 }
 
-/// The first number that none of the `known` has.
-fn free(known: &[Known]) -> u16 {
-    let free = (1..).find(|place| known.iter().all(|k| k.place != *place));
-    free.unwrap_or(1)
+/// The first number that none of the `known` has, None where each that a node may get is taken.
+fn free(known: &[Known]) -> Option<u16> {
+    let mut all = 1..=kernel::MOST_PLACE;
+    all.find(|place| known.iter().all(|k| k.place != *place))
 }
 
 /// Whether the kernel may know a node though it said `e` to being told of it: the answer got lost, as
@@ -209,10 +206,11 @@ fn may_know(e: &io::Error) -> bool {
     )
 }
 
-/// Has the card know `node`, by `tell`. Each driver has its own error for a card that knows as many as it
-/// can: one of the `known` makes room then, and it is told once more. Where the card may know the node all
-/// the same, it is to `forget` it first, as it takes no second one at an address. If it did know it, no
-/// other makes room. If nobody can say, it is kept as one that is to be forgotten.
+/// Has the card know `node`, by `tell`. Where no number is free, one of the `known` makes room first. Each
+/// driver has its own error for a card that knows as many as it can: another makes room then, and it is told
+/// once more. Where the card may know the node all the same, it is to `forget` it first, as it takes no second
+/// one at an address. If it did know it, no other makes room. If nobody can say, it is kept as one that is to
+/// be forgotten.
 ///
 /// # Errors
 /// The kernel's.
@@ -226,7 +224,12 @@ fn enter<T>(
 ) -> io::Result<()> {
     let (mut again, mut room) = (true, true);
     loop {
-        node.place = free(known);
+        let Some(place) = free(known) else {
+            let number = makes_room(known, flights).ok_or(io::ErrorKind::StorageFull)?;
+            leave(known, number, |to| forget(wifi, to))?;
+            continue;
+        };
+        node.place = place;
         let Err(e) = tell(wifi, node.address, node.place) else {
             known.push(node);
             return Ok(());
@@ -694,9 +697,6 @@ impl Radio {
         if let Some(number) = leaves {
             self.forget(number)?;
         }
-        if self.known.len() >= MOST_KNOWN {
-            self.forget_one()?;
-        }
         self.told = self.told.saturating_add(1);
         let owner = self.owner;
         enter(
@@ -1035,7 +1035,6 @@ mod tests {
         }
     }
 
-    /// [`Wifi::know`] refuses a node with a number past the most, so none is left out here either.
     #[test]
     fn however_many_are_near_each_node_has_a_number_of_its_own_that_the_card_takes() {
         const DEL_STATION: u8 = 20;
@@ -1363,6 +1362,94 @@ mod tests {
         assert_eq!(places.len(), all.len(), "each has its own number");
         let known = |k: &Known| i16::from(k.address.0[5]) * if k.leaves { -1 } else { 1 };
         (went.is_ok(), all.iter().map(known).collect(), card.1)
+    }
+
+    /// The nodes 1 to 15 with their numbers, the first not used for the longest.
+    fn full() -> Vec<Known> {
+        let known = |n: u8| {
+            let node = Address([2, 0, 0, 0, 0, n]);
+            Known::new(node, n.into(), n.into(), n.into())
+        };
+        (1..=15).map(known).collect()
+    }
+
+    /// Has a card with the `known` told of node 99, where it answers in turn what `tells` and `forgets`
+    /// say, and takes all after that. Whether it knows the node, and what it was told: of 99 with which
+    /// number, and below 0 of the nodes it is to forget.
+    fn one_more(known: &mut Vec<Known>, tells: &[i32], forgets: &[i32]) -> (bool, Vec<i32>) {
+        let mut card = (tells.to_vec(), forgets.to_vec(), Vec::new());
+        let next = |errors: &mut Vec<i32>| match errors.first() {
+            Some(_) => Err(io::Error::from_raw_os_error(errors.remove(0))),
+            None => Ok(()),
+        };
+        let node = Known::new(Address([2, 0, 0, 0, 0, 99]), 99, 0, 99);
+        let went = enter(
+            &mut card,
+            known,
+            &Flights::default(),
+            node,
+            |card, _, place| {
+                card.2.push(i32::from(place));
+                next(&mut card.0)
+            },
+            |card, to| {
+                card.2.push(-i32::from(to.0[5]));
+                next(&mut card.1)
+            },
+        );
+        let mut places: Vec<_> = known.iter().map(|k| k.place).collect();
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), known.len(), "each has its own number");
+        assert!(places.iter().all(|place| (1..=15).contains(place)));
+        (went.is_ok(), card.2)
+    }
+
+    #[test]
+    fn where_every_number_is_taken_one_node_makes_room_and_the_next_has_its_number() {
+        let mut known = full();
+        assert_eq!(one_more(&mut known, &[], &[]), (true, vec![-1, 1]));
+        assert_eq!(known.len(), 15);
+        // The numbers in between are given first, the lowest before the others.
+        let mut known = full();
+        known.retain(|k| ![3, 9, 14].contains(&k.place));
+        for place in [3, 9, 14] {
+            assert_eq!(one_more(&mut known, &[], &[]), (true, vec![place]));
+        }
+        assert_eq!(one_more(&mut known, &[], &[]), (true, vec![-1, 1]));
+    }
+
+    #[test]
+    fn a_node_that_the_card_fails_to_forget_keeps_its_number() {
+        let mut known = full();
+        // The card is told of no other as long as none went.
+        let went = one_more(&mut known, &[], &[libc::EBUSY]);
+        assert_eq!(went, (false, vec![-1]));
+        assert_eq!(known.len(), 15);
+        assert!(known.iter().any(|k| k.place == 1 && k.leaves));
+        // The next time another makes room.
+        assert_eq!(one_more(&mut known, &[], &[]), (true, vec![-2, 2]));
+        assert!(known.iter().any(|k| k.place == 1 && k.leaves));
+    }
+
+    #[test]
+    fn a_node_that_is_told_of_again_gets_no_number_past_the_most_either() {
+        // The card has less room than there are numbers.
+        let mut known = full();
+        let went = one_more(&mut known, &[libc::ENOSPC], &[]);
+        assert_eq!(went, (true, vec![-1, 1, -2, 1]));
+        assert_eq!(known.len(), 14);
+        // An answer that got lost: it is forgotten first, and told of with the same number.
+        let mut known = full();
+        let went = one_more(&mut known, &[libc::ENOBUFS], &[]);
+        assert_eq!(went, (true, vec![-1, 1, -99, 1]));
+        assert_eq!(known.len(), 15);
+        // Nobody knows whether the card has it: its number is taken until it is forgotten.
+        let mut known = full();
+        known.retain(|k| k.place != 15);
+        let went = one_more(&mut known, &[libc::ENOBUFS], &[libc::EBUSY]);
+        assert_eq!(went, (false, vec![15, -99]));
+        assert_eq!(free(&known), None);
     }
 
     #[test]

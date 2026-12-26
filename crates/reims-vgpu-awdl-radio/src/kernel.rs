@@ -82,10 +82,12 @@ const NO_ARP: u32 = 0x80;
 /// an access point has to have some. They are no rarer, as the kernel keeps every frame for all until
 /// the next one while a node says that it sleeps, which anyone near can say in a node's name.
 const BEACON: u16 = 1_000;
-/// The highest number that a node gets. The firmware of an AX200 stopped at 1000, with 16 next to that in its
-/// report, and took 1 (measured). Linux 7.3's iwlwifi hands the number on as it is (`assoc_id` in
-/// iwlwifi/mvm/mld-sta.c), so nobody checks it before the card, and whether 16 is one too many isn't known: no
-/// node gets it. Of the other drivers mt7921 refuses more than 20 (read).
+/// The highest number that a node gets, and so the most nodes that the card knows at once: one less than a
+/// guest's end keeps. It is chosen with care and no limit that was measured. The firmware of an AX200 stopped at
+/// 1000, with 16 next to that in its report, and took 1 (measured); what the 16 is, and what becomes of
+/// numbers between, isn't known. Linux 7.3's iwlwifi hands the number on as it is (`assoc_id` in
+/// iwlwifi/mvm/mld-sta.c), so nothing checks it before the card. Of the other drivers mt7921 refuses more than
+/// 20 (read).
 pub const MOST_PLACE: u16 = 15;
 /// The rates each node has, 6 to 54 Mbit/s in halves of one: those of both bands.
 const RATES: [u8; 8] = [0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108];
