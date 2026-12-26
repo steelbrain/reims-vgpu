@@ -2429,6 +2429,93 @@ void test_a_mid_buffer_signal_wakes_a_cpu_wait_before_the_buffer_ends()
 	}
 }
 
+// The host posts the value a command buffer signals a shared event to with that buffer's records,
+// and the records of one of another queue that waited for it may come first. As the waiter
+// completes, the event is at the value it waited for, a plain event too, before its handlers run:
+// a read of signaledValue sees it, as on Metal, where the value is the GPU's own, and a listener at
+// the value is told. The signal's record, which comes after, tells it no second time and leaves the
+// value. A waiter's end never lowers a value, and one that ends in error raises none.
+void test_a_waiter_s_end_raises_the_events_it_waited_for()
+{
+	@autoreleasepool {
+		Queue a(true), b(true);
+		Driven driven({&a, &b});
+		RgfxSharedEvent *ev = [RgfxSharedEvent sharedEventWithInitialValue:0
+		                                                            device:nil
+		                                                        serializer:&a.ser];
+		RgfxEvent *plain = [RgfxEvent eventWithDevice:nil serializer:&a.ser];
+		CHECK(ev != nil && plain != nil);
+		[ev rgfxRegisterWithReplyReader:[a.queue sharedReplyReader].get()];
+		dispatch_queue_t told = dispatch_queue_create("told", DISPATCH_QUEUE_SERIAL);
+		MTLSharedEventListener *listener =
+		    [[MTLSharedEventListener alloc] initWithDispatchQueue:told];
+		std::atomic<int> &at3 = *new std::atomic<int>(0), &at4 = *new std::atomic<int>(0);
+		[ev notifyListener:listener
+		           atValue:3
+		             block:^(id<MTLSharedEvent> e, uint64_t value) {
+			             CHECK(e == ev && value == 3);
+			             at3++;
+		             }];
+		[ev notifyListener:listener
+		           atValue:4
+		             block:^(id<MTLSharedEvent> e, uint64_t value) {
+			             (void)e;
+			             (void)value;
+			             at4++;
+		             }];
+		// What waits on `b` for each event at a value, and how it ends.
+		std::atomic<uint64_t> &seen = *new std::atomic<uint64_t>(0);
+		auto waits = [&](uint64_t shared, uint64_t value, bool fails) {
+			id<MTLCommandBuffer> cb = [b.queue commandBuffer];
+			[cb encodeWaitForEvent:ev value:shared];
+			[cb encodeWaitForEvent:plain value:value];
+			[[cb blitCommandEncoder] endEncoding];
+			[cb addCompletedHandler:^(id<MTLCommandBuffer> x) {
+				(void)x;
+				seen = ev.signaledValue;
+			}];
+			[cb commit];
+			RgfxCbComplete done = {};
+			done.header.type = RGFX_EVT_CB_COMPLETE;
+			done.header.size = sizeof(done);
+			done.header.seqno = nextSeqno(b);
+			done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+			done.status = fails ? RGFX_CB_INTERNAL : RGFX_CB_OK;
+			done.error_code = fails ? static_cast<uint32_t>(MTLCommandBufferErrorInternal) : 0;
+			hostPost(b.completion, *driven.kext, &done, sizeof(done));
+			[cb waitUntilCompleted];
+			CHECK((cb.status == MTLCommandBufferStatusError) == fails);
+		};
+
+		id<MTLCommandBuffer> writer = [a.queue commandBuffer];
+		[[writer blitCommandEncoder] endEncoding];
+		[writer encodeSignalEvent:ev value:3];
+		[writer encodeSignalEvent:plain value:7];
+		[writer commit];
+		const uint64_t sw = nextSeqno(a);
+		waits(3, 7, false);
+		CHECK(seen == 3 && ev.signaledValue == 3 && plain.rgfxSignalledValue == 7);
+		dispatch_sync(told, ^{
+			CHECK(at3 == 1 && at4 == 0);
+		});
+		// The writer's records, late.
+		RgfxEventSignalled sig = {};
+		sig.header.type = RGFX_EVT_EVENT_SIGNALLED;
+		sig.header.size = sizeof(sig);
+		sig.obj_id = ev.rgfxObjId;
+		sig.value = 3;
+		hostPost(a.completion, *driven.kext, &sig, sizeof(sig));
+		hostComplete(a, *driven.kext, sw, writer);
+		[writer waitUntilCompleted];
+		waits(2, 6, false);
+		waits(4, 8, true);
+		CHECK(ev.signaledValue == 3 && plain.rgfxSignalledValue == 7);
+		dispatch_sync(told, ^{
+			CHECK(at3 == 1 && at4 == 0);
+		});
+	}
+}
+
 // The guest's share of a command buffer's scheduling and completion: how long after the host
 // posts a buffer's CB_SCHEDULED, then its CB_COMPLETE, its handlers run and its waits return,
 // through the queue's reader, the completion thread (woken by a stand-in of the kext's wait, as
@@ -4171,6 +4258,7 @@ void rgfxQueueTests(const char *self)
 	test_in_place_writes_retire_at_the_take();
 	test_no_copy_write_backs_land_at_the_take();
 	test_a_mid_buffer_signal_wakes_a_cpu_wait_before_the_buffer_ends();
+	test_a_waiter_s_end_raises_the_events_it_waited_for();
 	test_async_waits_run_after_their_handlers();
 	test_command_buffer_spi_state();
 	test_command_queue_spi_state();

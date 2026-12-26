@@ -1548,6 +1548,9 @@ void test_shared_event_ports_and_handles()
 		CHECK(alias.signaledValue == 9);
 		expectMessage<RgfxSharedEventSetValue>(fx.ring, RGFX_CMD_SHARED_EVENT_SET_VALUE);
 		CHECK([alias waitUntilSignaledValue:9 timeoutMS:0]);
+		// A completed buffer that waited for the alias raises the event, telling the host nothing.
+		[alias rgfxRaiseTo:10];
+		CHECK(ev.signaledValue == 10 && alias.signaledValue == 10);
 
 		// Metal's handle over the port: a reference of its own, and the event's label.
 		ev.label = @"shared";
@@ -25680,7 +25683,8 @@ void test_plain_signals_noted_where_the_host_ran_them()
 			CHECK([queue rgfxHeldBuffers] == (c.ran ? 0u : 1u));
 			finished(waiter, seqno, RGFX_CB_OK, 0);
 			CHECK([queue rgfxHeldBuffers] == 0);
-			CHECK([event rgfxSignalledValue] == (c.ran ? value : was));
+			// It ran, so the event is at the value it waited for, whoever signalled it.
+			CHECK([event rgfxSignalledValue] == value);
 		}
 		drainRing(control);
 	}

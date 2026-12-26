@@ -29,7 +29,6 @@ RGFX_LOG_UNRECOGNIZED
 @end
 
 @interface RgfxSharedEvent () <RgfxMetalSharedEventInternals>
-- (void)rgfxRaiseTo:(uint64_t)value;
 @end
 
 namespace {
@@ -355,12 +354,17 @@ RGFX_ANSWERS(BOOL, rgfxIsAlias, _original != nil)
 	});
 }
 
-// The value reached `value` (a command buffer's signal the host posted, or the CPU's set): it
-// rises to it where it is higher, and each pending notifyListener block whose value it reached
-// fires on its listener's queue, in registration order, with the value it was registered at, as
-// Metal's do (measured).
+// The value reached `value` (a command buffer's signal the host posted, one a completed command
+// buffer waited for, or the CPU's set): it rises to it where it is higher, and each pending
+// notifyListener block whose value it reached fires on its listener's queue, in registration
+// order, with the value it was registered at, as Metal's do (measured). An alias's is its
+// original's.
 - (void)rgfxRaiseTo:(uint64_t)value
 {
+	if (_original != nil) {
+		[_original rgfxRaiseTo:value];
+		return;
+	}
 	NSMutableArray<RgfxSharedEventPending *> *fired = [NSMutableArray array];
 	[_valueChanged lock];
 	if (value > _signaledValue)

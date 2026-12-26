@@ -6522,7 +6522,10 @@ there could come before the buffer's earlier work is done. So a thread that
 waits on the CPU for such a mid-buffer signal before it sets a value the buffer
 waits for later waits for good, the one case where ours deadlocks where Metal's
 goes on (below). The queue's reader hands each to the device's, where the
-process's shared events listen. `notifyListener:` blocks run on their listener's queue with the value
+process's shared events listen. The records of a buffer on another queue that
+waited for the event may come first, so a buffer's completion with no error
+raises each event it waited for to the value it waited for too: an app that
+waited for that buffer reads the value then, as on Metal. `notifyListener:` blocks run on their listener's queue with the value
 they were registered at, at once where the value has reached it, as Metal's do
 (measured). A shared event made at another value is set to it on the host after
 its create.

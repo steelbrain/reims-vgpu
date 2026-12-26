@@ -159,6 +159,11 @@ bool RgfxHoldsSharedEventToken(mach_port_t port);
 /// test calls it directly before feeding the signal.
 - (void)rgfxRegisterWithReplyReader:(RgfxReplyReader *)reader;
 
+/// The host's event has reached `value`: this process's value rises to it where it is lower, and
+/// the notifyListener blocks it reached fire, each once. The host's EVENT_SIGNALLED calls it, and
+/// the completion of a command buffer that waited for the value (RgfxCmdBuffer's rgfxHostDone:).
+- (void)rgfxRaiseTo:(uint64_t)value;
+
 @end
 
 NS_ASSUME_NONNULL_END

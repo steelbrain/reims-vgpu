@@ -2396,7 +2396,7 @@ enum RgfxStage : unsigned {
 	bool _namedGone;
 	// The events it waits on, each with its value, and the plain events it signals: whether a
 	// wait is met at its post decides whether the post names its accesses (rgfxPost); the host's
-	// finish of the buffer raises each plain event's value as this process knows it.
+	// finish of the buffer raises the value of each as this process knows it.
 	std::vector<std::pair<id, uint64_t>> _eventWaits;
 	std::vector<std::pair<RgfxEvent *, uint64_t>> _plainSignals;
 #if defined(__arm64__)
@@ -3663,6 +3663,18 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	if (!_failedUnposted && (_eventsRan || rgfxHostRanSignals(msg))) {
 		for (const auto &signal : _plainSignals)
 			[signal.first rgfxNoteSignalled:signal.second];
+	}
+	// So are the events it waited for, whoever signalled them. The host posts a signal of another
+	// queue's buffer with that buffer's records, which may come after this one's; on Metal the
+	// value is there once a buffer that waited for it has completed. That record then finds the
+	// value reached and its listeners told.
+	if (msg->status == RGFX_CB_OK) {
+		for (const auto &wait : _eventWaits) {
+			if ([wait.first isKindOfClass:[RgfxSharedEvent class]])
+				[(RgfxSharedEvent *)wait.first rgfxRaiseTo:wait.second];
+			else if ([wait.first isKindOfClass:[RgfxEvent class]])
+				[(RgfxEvent *)wait.first rgfxNoteSignalled:wait.second];
+		}
 	}
 	_uploadsFailed = _uploads != nullptr && _uploads->failed();
 	// A part's are its whole's too.
