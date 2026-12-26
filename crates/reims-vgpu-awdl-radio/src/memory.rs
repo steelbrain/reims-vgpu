@@ -10,8 +10,9 @@
 //! and its file is read the same way: one "lost" in it is enough.
 //!
 //! What cost nothing takes two tries in a row to be a verdict. A driver's refusal holds for the
-//! kernel's release it was found on, and a card that doesn't say what became of its frames is left
-//! alone until the computer starts again: that says nothing about the next start's.
+//! kernel's release it was found on, and a card that doesn't say what became of its frames, or was
+//! started again during the try, is left alone until the computer starts again: that says nothing about
+//! the next start's.
 
 /// The most cards kept: the oldest is forgotten then.
 const MOST: usize = 16;
@@ -27,9 +28,11 @@ pub enum Found {
     Cannot,
     /// The host's connection, or its whole interface, was gone after it, or the card crashed.
     Lost,
-    /// The card never said what became of a frame, or the link ended by itself, as where the card's
-    /// driver started it again from nothing, or its user plugged it in again.
+    /// The card never said what became of a frame, or the link ended by itself.
     Silent,
+    /// The card has another number: its driver started it again from nothing, or its user plugged it in
+    /// again.
+    Anew,
     /// The card stopped working.
     Hung,
 }
@@ -39,13 +42,14 @@ pub enum Found {
 /// one from then on. No join was tried so, and the word says no more now than "alone". A card that
 /// was "silent" may have been asked on a channel where the rules let it send nothing, so that word
 /// of an earlier version's says nothing, and its line is left out.
-const WORDS: [(&str, Option<Found>); 7] = [
+const WORDS: [(&str, Option<Found>); 8] = [
     ("untried", None),
     ("alone", Some(Found::Can)),
     ("can", Some(Found::Can)),
     ("cannot", Some(Found::Cannot)),
     ("lost", Some(Found::Lost)),
     ("mute", Some(Found::Silent)),
+    ("anew", Some(Found::Anew)),
     ("hung", Some(Found::Hung)),
 ];
 /// The word where a try is going on, where one is due before the card gets the link again, and where
@@ -193,7 +197,7 @@ impl Memory {
         }
         let release = clean(release);
         // One finding for this start and one for this kernel are not two in a row.
-        let silent = |found| found == Some(Found::Silent);
+        let silent = |found| matches!(found, Some(Found::Silent | Found::Anew));
         let bad = match found {
             Found::Can => 0,
             _ if silent(Some(found)) != silent(line.found) => 1,
@@ -218,7 +222,7 @@ impl Memory {
         let holds = match found {
             Found::Lost | Found::Hung => true,
             Found::Can => same && !line.due,
-            Found::Silent => same && line.start == start && line.bad >= VERDICT,
+            Found::Silent | Found::Anew => same && line.start == start && line.bad >= VERDICT,
             Found::Cannot => same && line.bad >= VERDICT,
         };
         holds.then_some(found)
@@ -322,7 +326,7 @@ mod tests {
             ];
             assert_eq!(after(&begun), Some(bad));
             // Nor one that found something else than was found meanwhile.
-            for found in [Can, Cannot, Silent] {
+            for found in [Can, Cannot, Silent, Anew] {
                 let meanwhile = [
                     (Begins, "7.3", "today"),
                     (Finds(bad), "7.3", "today"),
@@ -377,6 +381,12 @@ mod tests {
         assert_eq!(after(&[refused(), silent("today")]), None);
         let then = [silent("today"), refused(), refused()];
         assert_eq!(after(&then), Some(Cannot));
+        // But with one that was started again.
+        let anew = |start| (Finds(Anew), "7.3", start);
+        assert_eq!(after(&[anew("today")]), None);
+        assert_eq!(after(&[silent("today"), anew("today")]), Some(Anew));
+        assert_eq!(after(&[anew("today"), anew("today")]), Some(Anew));
+        assert_eq!(after(&[anew("before"), anew("before")]), None);
     }
 
     #[test]

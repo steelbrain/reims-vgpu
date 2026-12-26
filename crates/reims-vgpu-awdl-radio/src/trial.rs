@@ -350,8 +350,8 @@ fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
         After::Unknown => Err("the card couldn't be asked whether it still works".into()),
         After::Down => Ok(Found::Lost),
         _ if lost => Ok(Found::Lost),
-        // Whose doing that was nobody knows, but the link ended with it.
-        After::Again => Ok(Found::Silent),
+        // Whose doing that was nobody knows.
+        After::Again => Ok(Found::Anew),
         After::Joins => Err(JOINS.into()),
         After::Works => return None,
     })
@@ -468,8 +468,8 @@ mod tests {
         // The driver starts the card again, which ends the connection as a user who leaves does. Or
         // the user plugged it in again.
         for (crashed, lost, chosen, found) in [
-            (false, false, false, Found::Silent),
-            (false, true, true, Found::Silent),
+            (false, false, false, Found::Anew),
+            (false, true, true, Found::Anew),
             (false, true, false, Found::Lost),
             (true, true, true, Found::Lost),
         ] {

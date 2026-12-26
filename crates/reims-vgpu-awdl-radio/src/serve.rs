@@ -17,7 +17,7 @@
 //! | its interfaces are made, the node is made known, the frames go | looked for before each, and before each two of the eight frames: what is there is taken down, and nothing more goes out | the try says so at its end | the kernel deletes the interfaces |
 //! | its frames come back, the link stands for 3 s | looked for every 5 ms: the link is taken down | the same | the same |
 //! | the link is taken down | it waits for that, some 10 ms | the same | the same |
-//! | the card is asked how it is, and searches | the last look is right before the search, which takes 0.1 s | a crash or a hang is for good. A new number means that the link ended by itself | the same |
+//! | the card is asked how it is, and searches | the last look is right before the search, which takes 0.1 s | a crash or a hang is for good. A new number is no stop by itself, and a second one leaves the card alone for this start | the same |
 //! | the try's result is taken ([`Service::finish`]) | it came to nothing, and the next waits for the join alone. A crash counts all the same, and a connection lost with the link on the card | looked at now and 5 s later. What is for good stays so | a result that waits is taken, else the try was none |
 //! | a guest gets the link ([`Service::join`]) | looked for between the stages, as in a try: the guest waits, and the card is looked at as after a link | where the card doesn't take it, the guest is told, and the card is looked at too. The last look goes on, and a crash takes the link away | the kernel deletes the interfaces |
 //! | the link is on the card ([`Service::look`]) | it leaves at the first sign, as the next event is read, and before each frame and move | a dump: it leaves for good. A fault: it leaves, and a try is due | it leaves, as below |
@@ -394,7 +394,7 @@ impl std::fmt::Display for Why {
         match self {
             Why::No(no) => write!(f, "{no}"),
             Why::Tried(Found::Hung) => f.write_str("the Wi-Fi card stopped working with it"),
-            Why::Tried(Found::Silent) => f.write_str(
+            Why::Tried(Found::Silent | Found::Anew) => f.write_str(
                 "the Wi-Fi card doesn't say what becomes of its frames, or ends it by itself",
             ),
             Why::Tried(Found::Lost) => f.write_str(
@@ -426,7 +426,7 @@ fn once(found: Found) -> &'static str {
         Found::Can => "it can",
         Found::Cannot => "its driver refused",
         Found::Lost => "it stopped, or the connection was lost",
-        Found::Silent => {
+        Found::Silent | Found::Anew => {
             "it didn't say what became of its frames, or ended the direct link by itself"
         }
         Found::Hung => "it stopped working",
@@ -1059,7 +1059,7 @@ impl Service {
                     nothing = Some(once(found).into());
                 } else if found.is_for_good() {
                     log::warn!("the Wi-Fi card is left alone from now on: {}", once(found));
-                } else if found == Found::Silent {
+                } else if matches!(found, Found::Silent | Found::Anew) {
                     log::warn!(
                         "the Wi-Fi card is left alone until the computer starts again: {}",
                         once(found)
@@ -1088,7 +1088,7 @@ impl Service {
         let Some(work) = self.work.take() else { return };
         // It may be over, and nobody took what it found yet.
         match work.done.try_recv() {
-            Ok(Ok(found)) if found == Found::Can || found.is_for_good() => {
+            Ok(Ok(found)) if found != Found::Silent => {
                 self.note(&work.seat, found);
             }
             _ if self.now().saturating_sub(work.since) < ANSWERS => {
@@ -1202,7 +1202,7 @@ impl Service {
                  for some seconds. It isn't tried again."
                     .into()
             }
-            Why::Tried(Found::Silent) => {
+            Why::Tried(Found::Silent | Found::Anew) => {
                 "This computer's Wi-Fi card was tried twice with AirDrop for a VM, and didn't say \
                  what became of its frames, or ended it by itself, so it stays off until the \
                  computer starts again."
@@ -2928,6 +2928,22 @@ mod tests {
         assert_eq!(kept(2437, 2), (Some(Found::Silent), 0));
     }
 
+    /// The next number is another card to what is left out by that, so each would be tried at once.
+    #[test]
+    fn a_card_that_is_started_again_by_two_tries_is_left_alone_whatever_the_channel() {
+        for mhz in [2437, 5220] {
+            let (mut service, _guest, _card) = service();
+            for known in [None, Some(Found::Anew)] {
+                let tell = tries(&mut service, mhz);
+                assert!(tell.send(Ok(Found::Anew)).is_ok());
+                service.tries = 0;
+                service.finish();
+                assert!(service.tries > 0 && service.silent.is_empty(), "{mhz}");
+                assert_eq!(service.known(&Seat::made_up("made-up")), known, "{mhz}");
+            }
+        }
+    }
+
     #[test]
     fn a_link_that_failed_to_go_to_a_channel_ends() {
         let next = |crashed, stands| Next::of(crashed, stands, || false);
@@ -2967,7 +2983,13 @@ mod tests {
             assert!(of(shown, None, used, true).is_none());
             assert!(of(shown, Some(Found::Can), used, true).is_none());
             // Its verdict is the reason to tell.
-            for bad in [Found::Lost, Found::Hung, Found::Silent, Found::Cannot] {
+            for bad in [
+                Found::Lost,
+                Found::Hung,
+                Found::Silent,
+                Found::Anew,
+                Found::Cannot,
+            ] {
                 assert!(of("iwlmld", Some(bad), used, true).is_none());
             }
         }
