@@ -3,6 +3,10 @@
 //! can't may stop altogether, so the card is asked for a scan at the end, which one that works
 //! always answers.
 //!
+//! Where the host has a connection by it, there is no scan of ours, as that takes the card off the
+//! connection's channel for a moment: the card is asked for the state of the connection instead, which
+//! says less. Such a try is made up for ([`Found::Beside`]) once the host has none.
+//!
 //! A try shows that the driver takes the link and that the host's connection stands it. Whether
 //! other nodes hear the frames it can't show, with none there: a card may drop frames for all and
 //! call them sent, and the time a driver says it has spent sending tells nothing either (one card's
@@ -145,8 +149,8 @@ fn station(card: &Card, there: &[Interface]) -> Option<Interface> {
 }
 
 /// Asks the card at `seat` whether it still works, by a scan of the channel at `mhz` on the host's
-/// `station`, whose results no one reads. It waits for a card that is starting again. A join comes
-/// first.
+/// `station`, whose results no one reads, or where that was on a network as the try began by what it has
+/// of that. It waits for a card that is starting again. A join comes first.
 fn after(
     seat: &Seat,
     card: &Card,
@@ -191,13 +195,23 @@ fn look(
     if watch.joins() {
         return After::Joins;
     }
-    let Some((name, index)) = station.and_then(|s| Some((&s.name, s.index?))) else {
+    let Some((station, index)) = station.and_then(|s| Some((s, s.index?))) else {
         return After::Works;
     };
-    if !host::up(name) {
+    if !host::up(&station.name) {
         return After::Down;
     }
-    match wifi.scan(index, mhz, SCAN, || watch.joins()) {
+    asks(&mut wifi, station, index, mhz, watch)
+}
+
+/// Has the card do something for the host's `station`, numbered `index`, and says how it is by that.
+fn asks(wifi: &mut Wifi, station: &Interface, index: u32, mhz: u32, watch: &mut Watch) -> After {
+    let answer = if station.on.is_empty() {
+        wifi.scan(index, mhz, SCAN, || watch.joins())
+    } else {
+        wifi.joined(index).map(|_| true)
+    };
+    match answer {
         Ok(true) => After::Works,
         Ok(false) => After::Joins,
         // It is busy with another scan, or with joining a network.
@@ -390,6 +404,8 @@ pub fn run(
         return verdict;
     }
     match sent {
+        // The connection may have ended since, and nobody searched all the same.
+        Ok(Found::Can) if connected(&card, &there) => Ok(Found::Beside),
         Ok(found) => Ok(found),
         Err(Failed::Passing(why)) => Err(why),
         Err(Failed::Card(e)) => {
@@ -603,6 +619,37 @@ mod tests {
         // A kernel without what closes the link's interface to the host.
         assert!(passes(&io::ErrorKind::Unsupported.into()));
         assert!(!passes(&io::ErrorKind::InvalidData.into()));
+    }
+
+    /// Its search would take the card off the connection's channel.
+    #[test]
+    fn a_connected_computer_s_card_is_asked_for_no_search() {
+        // NL80211_CMD_GET_STATION and NL80211_CMD_TRIGGER_SCAN.
+        const ASKS: u8 = 17;
+        const SEARCHES: u8 = 33;
+        for (on, given) in [(vec![5180], ASKS), (vec![], SEARCHES)] {
+            let (tells, commands) = std::sync::mpsc::channel();
+            // It refuses each, as no driver does.
+            let mut wifi = Wifi::of_none();
+            wifi.given = Some(Box::new(move |command| tells.send(command).unwrap()));
+            let station = Interface {
+                index: Some(3),
+                name: "made-up3".into(),
+                kind: STATION,
+                card: 7,
+                on,
+                parts: Vec::new(),
+                network: crate::card::Name::default(),
+            };
+            let (mut watch, _kernel) = watch(7);
+            asks(&mut wifi, &station, 3, 2437, &mut watch);
+            let commands: Vec<_> = commands.try_iter().collect();
+            // Where the machine has no Wi-Fi, a search ends before the command.
+            assert!(
+                commands == [given] || given == SEARCHES && commands.is_empty(),
+                "{commands:?}"
+            );
+        }
     }
 
     #[test]

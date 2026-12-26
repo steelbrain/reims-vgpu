@@ -24,6 +24,9 @@ const VERDICT: u8 = 2;
 pub enum Found {
     /// It took the link and its frames, and went on working.
     Can,
+    /// The same beside a connection of the computer's, for which the card was asked for no search after
+    /// it, so that is less than [`Found::Can`]. It counts as that until the computer has no connection.
+    Beside,
     /// Its driver, or the kernel, refused the link.
     Cannot,
     /// The host's connection, or its whole interface, was gone after it, or the card crashed.
@@ -42,9 +45,10 @@ pub enum Found {
 /// one from then on. No join was tried so, and the word says no more now than "alone". A card that
 /// was "silent" may have been asked on a channel where the rules let it send nothing, so that word
 /// of an earlier version's says nothing, and its line is left out.
-const WORDS: [(&str, Option<Found>); 8] = [
+const WORDS: [(&str, Option<Found>); 9] = [
     ("untried", None),
     ("alone", Some(Found::Can)),
+    ("beside", Some(Found::Beside)),
     ("can", Some(Found::Can)),
     ("cannot", Some(Found::Cannot)),
     ("lost", Some(Found::Lost)),
@@ -172,7 +176,9 @@ impl Memory {
     /// Whether that is news.
     pub fn is_due(&mut self, card: &str) -> bool {
         let card = clean(card);
-        let good = |l: &&mut Line| l.card == card && l.found == Some(Found::Can) && !l.due;
+        let good = |l: &&mut Line| {
+            l.card == card && matches!(l.found, Some(Found::Can | Found::Beside)) && !l.due
+        };
         let line = self.0.iter_mut().find(good);
         line.map(|line| line.due = true).is_some()
     }
@@ -199,7 +205,7 @@ impl Memory {
         // One finding for this start and one for this kernel are not two in a row.
         let silent = |found| matches!(found, Some(Found::Silent | Found::Anew));
         let bad = match found {
-            Found::Can => 0,
+            Found::Can | Found::Beside => 0,
             _ if silent(Some(found)) != silent(line.found) => 1,
             _ => line.bad.saturating_add(1),
         };
@@ -214,6 +220,12 @@ impl Memory {
         });
     }
 
+    /// Whether `card` was found good beside a connection alone.
+    pub fn is_by_half(&self, card: &str) -> bool {
+        let its = |l: &Line| l.card == card && l.found == Some(Found::Beside);
+        self.0.iter().any(its)
+    }
+
     /// What holds for `card`, None for one that is to be tried.
     pub fn of(&self, card: &str, release: &str, start: &str) -> Option<Found> {
         let line = self.0.iter().find(|l| l.card == card)?;
@@ -221,9 +233,13 @@ impl Memory {
         let found = line.found?;
         let holds = match found {
             Found::Lost | Found::Hung => true,
-            Found::Can => same && !line.due,
+            Found::Can | Found::Beside => same && !line.due,
             Found::Silent | Found::Anew => same && line.start == start && line.bad >= VERDICT,
             Found::Cannot => same && line.bad >= VERDICT,
+        };
+        let found = match found {
+            Found::Beside => Found::Can,
+            found => found,
         };
         holds.then_some(found)
     }
@@ -280,6 +296,24 @@ mod tests {
         assert_eq!(after(&[]), None);
         assert_eq!(after(&[(Finds(Can), "7.3", "before")]), Some(Can));
         assert_eq!(after(&[(Finds(Can), "7.2", "today")]), None);
+    }
+
+    #[test]
+    fn a_card_found_good_beside_a_connection_is_good_and_to_be_tried_without_one() {
+        let found = (Finds(Beside), "7.3", "before");
+        assert_eq!(after(&[found]), Some(Can));
+        assert_eq!(after(&[(Finds(Beside), "7.2", "today")]), None);
+        assert_eq!(
+            after(&[(Finds(Beside), "7.3", "today"), (Due, "7.3", "today")]),
+            None
+        );
+        let mut m = Memory::default();
+        assert!(!m.is_by_half("a card"));
+        for (found, half) in [(Beside, true), (Can, false), (Beside, true), (Lost, false)] {
+            m.note("a card", found, "7.3", "today");
+            m = Memory::read(&m.text(), "today");
+            assert_eq!(m.is_by_half("a card"), half, "{found:?}");
+        }
     }
 
     /// The mark is kept as the service ends, or the computer. That is no finding.

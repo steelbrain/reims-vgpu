@@ -21,6 +21,7 @@ mod command {
     pub const DEL_INTERFACE: u8 = 8;
     pub const START_AP: u8 = 15;
     pub const STOP_AP: u8 = 16;
+    pub const GET_STATION: u8 = 17;
     pub const NEW_STATION: u8 = 19;
     pub const DEL_STATION: u8 = 20;
     pub const SET_BSS: u8 = 25;
@@ -39,6 +40,7 @@ mod given {
     pub const STA_AID: u16 = 16;
     pub const STA_LISTEN_INTERVAL: u16 = 18;
     pub const STA_SUPPORTED_RATES: u16 = 19;
+    pub const STA_INFO: u16 = 21;
     pub const BASIC_RATES: u16 = 36;
     pub const QUEUES: u16 = 37;
     pub const SCAN_FREQUENCIES: u16 = 44;
@@ -210,12 +212,60 @@ pub fn searches() -> io::Result<Socket> {
 fn events_of(names: &[&str]) -> io::Result<Socket> {
     let mut socket = Socket::new(libc::NETLINK_GENERIC)?;
     let (_, groups) = family(&mut socket)?;
-    for (name, group) in groups {
-        if names.contains(&&*name) {
-            socket.join(group)?;
-        }
+    for group in all_of(names, &groups)? {
+        socket.join(group)?;
     }
     Ok(socket)
+}
+
+/// The numbers of the groups with these names. Events of which some are never told are worse than none.
+fn all_of(names: &[&str], groups: &[(String, u32)]) -> io::Result<Vec<u32>> {
+    let of = |name: &&str| groups.iter().find(|(its, _)| its == name);
+    let numbers = names.iter().map(|name| of(name).map(|(_, number)| *number));
+    let all: Option<Vec<_>> = numbers.collect();
+    all.ok_or_else(|| io::Error::new(ErrorKind::NotFound, "this kernel doesn't tell of all of it"))
+}
+
+/// A network that an interface of the host's is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Joined {
+    /// Whether the access point let the interface in, its keys agreed on where it has any.
+    pub let_in: bool,
+    /// How far apart the access point's beacons are, in 1024 us, where the driver says so.
+    pub every: Option<u16>,
+}
+
+impl Joined {
+    /// What an answer says of the access point there. None of another computer that the interface talks
+    /// to past it.
+    fn read(answer: &[u8]) -> Option<Joined> {
+        // NL80211_STA_INFO_BSS_PARAM and in it NL80211_STA_BSS_PARAM_BEACON_INTERVAL, and
+        // NL80211_STA_INFO_STA_FLAGS: which flags are known, and which of them are set.
+        const NETWORK: u16 = 15;
+        const EVERY: u16 = 5;
+        const FLAGS: u16 = 17;
+        const AUTHORIZED: u32 = 1 << 1;
+        const PAST_IT: u32 = 1 << 6;
+        const ASSOCIATED: u32 = 1 << 7;
+        const IN: u32 = AUTHORIZED | ASSOCIATED;
+        let find = |of: &[u8], wanted: u16| {
+            let (_, value) = read(of).find(|(kind, _)| *kind == wanted)?;
+            Some(value.to_vec())
+        };
+        let info = find(answer, given::STA_INFO)?;
+        let flags = find(&info, FLAGS).unwrap_or_default();
+        let (known, set) = flags.split_at_checked(4).unwrap_or_default();
+        let is = number(known).unwrap_or(0) & number(set).unwrap_or(0);
+        if is & PAST_IT != 0 {
+            return None;
+        }
+        let every = find(&info, NETWORK).and_then(|of| find(&of, EVERY));
+        let every = every.and_then(|of| Some(u16::from_ne_bytes(*of.first_chunk()?)));
+        Some(Joined {
+            let_in: is & IN == IN,
+            every: every.filter(|every| *every > 0),
+        })
+    }
 }
 
 impl Wifi {
@@ -291,6 +341,17 @@ impl Wifi {
         }
         let answers = self.ask(command::GET_INTERFACE, LIST, &Attributes::default())?;
         Ok(answers.iter().filter_map(|m| Interface::read(m)).collect())
+    }
+
+    /// What the kernel has of the network that the host's interface numbered `index` is on, None where
+    /// it is on none. Some drivers ask the card for that.
+    ///
+    /// # Errors
+    /// The kernel's, the driver's among them.
+    pub fn joined(&mut self, index: u32) -> io::Result<Option<Joined>> {
+        let a = Attributes::default().number(attribute::IFINDEX, index);
+        let answers = self.ask(command::GET_STATION, LIST, &a)?;
+        Ok(answers.iter().find_map(|answer| Joined::read(answer)))
     }
 
     /// Makes an interface of `kind` on a card, up, that is gone with this socket. Its number.
@@ -654,6 +715,44 @@ pub fn addresses(ours: bool) -> Vec<Address> {
 mod tests {
     use super::*;
     use reims_vgpu_awdl::frame::{LONGEST_PACKET, write_data};
+
+    /// The answer is shaped as `nl80211_send_station` does: a computer that this one talks to past its
+    /// access point is listed next to that.
+    #[test]
+    fn an_access_point_let_the_computer_in_once_both_flags_are_known_and_set() {
+        let answer = |known: u32, set: u32, every: Option<u16>| {
+            let flags = [known.to_ne_bytes(), set.to_ne_bytes()].concat();
+            let info = Attributes::default().with(1, &[0; 4]).with(17, &flags);
+            let info = match every {
+                Some(every) => {
+                    let of = Attributes::default().with(4, &[1]);
+                    info.nest(15, &of.with(5, &every.to_ne_bytes()))
+                }
+                None => info,
+            };
+            let of = Attributes::default().number(3, 4).with(6, &[2; 6]);
+            Joined::read(of.nest(given::STA_INFO, &info).bytes())
+        };
+        let (all, is) = (0xfe, 1 << 1 | 1 << 3 | 1 << 5 | 1 << 7);
+        let joined = |let_in, every| Some(Joined { let_in, every });
+        assert_eq!(answer(all, is, Some(200)), joined(true, Some(200)));
+        assert_eq!(answer(all, is, None), joined(true, None));
+        assert_eq!(answer(all, is, Some(0)), joined(true, None));
+        for (known, set) in [(all, is & !2), (all, is & !0x80), (all & !2, is), (0, 0)] {
+            assert_eq!(answer(known, set, None), joined(false, None));
+        }
+        assert_eq!(answer(all, is | 1 << 6, None), None);
+        assert_eq!(Joined::read(&[]), None);
+    }
+
+    #[test]
+    fn events_are_all_told_of_or_none() {
+        let groups = [("config", 1), ("scan", 2), ("mlme", 3)];
+        let groups = groups.map(|(name, of)| (name.to_owned(), of));
+        let all = all_of(&["mlme", "config", "scan"], &groups).unwrap();
+        assert_eq!(all, [3, 1, 2]);
+        assert!(all_of(&["mlme", "config", "scan"], &groups[..2]).is_err());
+    }
 
     /// A join may begin while the kernel is asked how to hear of the end.
     #[test]

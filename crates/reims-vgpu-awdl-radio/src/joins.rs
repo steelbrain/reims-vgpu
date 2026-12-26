@@ -58,10 +58,17 @@ const SEARCHED: u64 = 2_000_000;
 /// And one for the network the computer is on, from its end: a program that goes to an access point it
 /// found does that some milliseconds later.
 const ROAMS: u64 = 250_000;
-/// How long an access point's move to another channel may take past the beacons it says, and how far
-/// apart those are at the most common pace, in microseconds.
+/// How long an access point's move to another channel may take past the beacons it says, and the whole
+/// of it at the most, in microseconds.
 const MOVES: u64 = 2_000_000;
-const BEACON: u64 = 102_400;
+const MOST_MOVES: u64 = 60_000_000;
+/// The unit of the time between two beacons, in microseconds, and how many most access points take.
+const UNIT: u64 = 1024;
+const COMMON: u16 = 100;
+/// How long an access point that didn't let the computer in yet is not asked for again, in microseconds,
+/// the first time and at the most.
+const LETS_IN: u64 = 1_000_000;
+const MOST_LETS_IN: u64 = 8_000_000;
 /// How long after a sign a connection is not yet taken for one that came of it, in microseconds. It is no
 /// proof that the access point let the computer in: that is what [`crate::host::carries`] goes by.
 const SETTLES: u64 = 300_000;
@@ -189,12 +196,52 @@ pub struct Joins {
     /// The last sign that counts though the connection stands: that it goes to another access point, or
     /// its access point to another channel.
     roams: Holds,
-    moves: Holds,
+    /// The access point of the interface with this number is the one that moves.
+    moves: Option<(u32, u64)>,
+    /// Until when the access point is not asked again whether it let the computer in, and how long the
+    /// next such wait is.
+    shut: Option<(u64, u64)>,
     /// Whether nothing came of a search by name since the host last joined or lost a network.
     idle: bool,
 }
 
 impl Joins {
+    /// Takes in a sign of the host's interface numbered `interface`, whose access point's beacons are
+    /// so far apart (`every`, [`crate::kernel::Joined::every`]), as [`Joins::heard`] does.
+    pub fn takes(
+        &mut self,
+        sign: Sign,
+        (interface, every): (u32, Option<u16>),
+        stands: bool,
+        now: u64,
+    ) {
+        if let Sign::WillMove(beacons) = sign {
+            let every = u64::from(every.unwrap_or(COMMON)).saturating_mul(UNIT);
+            let lasts = u64::from(beacons).saturating_mul(every);
+            let lasts = lasts.saturating_add(MOVES).min(MOST_MOVES);
+            self.moves = Some((interface, now.saturating_add(lasts)));
+            return;
+        }
+        // One that goes elsewhere waits for that access point no more. What else enters an interface,
+        // as another computer that this one talks to past it, says nothing of that.
+        if matches!(sign, Sign::Moved | Sign::Ended | Sign::Steps) {
+            self.moves = self.moves.filter(|(of, _)| *of != interface);
+        }
+        self.heard(sign, stands, now);
+    }
+
+    /// The access point didn't let the computer in yet at `now`, or nobody can say.
+    pub fn is_shut_out(&mut self, now: u64) {
+        let (_, wait) = self.shut.unwrap_or((0, LETS_IN));
+        let next = wait.saturating_mul(2).min(MOST_LETS_IN);
+        self.shut = Some((now.saturating_add(wait), next));
+    }
+
+    /// It did.
+    pub fn is_let_in(&mut self) {
+        self.shut = None;
+    }
+
     /// Takes in a sign that came at `now`, where the host's connection `stands` or not.
     pub fn heard(&mut self, sign: Sign, stands: bool, now: u64) {
         let holds = |lasts: u64| Some((now, now.saturating_add(lasts)));
@@ -204,12 +251,14 @@ impl Joins {
                     ended: holds(ENDED),
                     searches: self.searches,
                     steps: self.steps,
+                    moves: self.moves,
                     ..Joins::default()
                 }
             }
             Sign::Enters | Sign::Steps => {
                 *self = Joins {
                     steps: holds(STEP),
+                    moves: self.moves,
                     ..Joins::default()
                 }
             }
@@ -223,11 +272,8 @@ impl Joins {
                     self.searches = holds(SEARCHED);
                 }
             }
-            Sign::WillMove(beacons) => {
-                let lasts = u64::from(beacons).saturating_mul(BEACON);
-                self.moves = holds(lasts.saturating_add(MOVES).min(SEARCH));
-            }
-            Sign::Moved => self.moves = None,
+            // Each is of one interface alone ([`Joins::takes`]).
+            Sign::WillMove(_) | Sign::Moved => {}
         }
     }
 
@@ -246,10 +292,10 @@ impl Joins {
     /// Whether the host joins a network at `now`, or is about to, where its connection `stands` or not:
     /// for another access point or on another channel too.
     pub fn go_on(&mut self, stands: bool, now: u64) -> bool {
-        for of in [&mut self.roams, &mut self.moves] {
-            *of = of.filter(|(_, until)| now < *until);
-        }
-        if self.roams.or(self.moves).is_some() {
+        self.roams = self.roams.filter(|(_, until)| now < *until);
+        self.moves = self.moves.filter(|(_, until)| now < *until);
+        let shut = self.shut.is_some_and(|(until, _)| now < until);
+        if self.roams.is_some() || self.moves.is_some() || shut {
             return true;
         }
         let all = [self.ended, self.searches, self.steps];
@@ -257,7 +303,10 @@ impl Joins {
             return false;
         };
         if stands && now.saturating_sub(last) >= SETTLES {
-            *self = Joins::default();
+            *self = Joins {
+                shut: self.shut,
+                ..Joins::default()
+            };
             return false;
         }
         let over = |of: Holds| of.is_some_and(|(_, until)| now >= until);
@@ -423,20 +472,67 @@ mod tests {
     #[test]
     fn an_access_point_s_move_to_another_channel_is_waited_for() {
         let mut joins = Joins::default();
-        joins.heard(Sign::WillMove(10), true, S);
+        let its = (4, Some(100));
+        joins.takes(Sign::WillMove(10), its, true, S);
         assert!(joins.go_on(true, S) && joins.go_on(true, 3 * S));
         assert!(joins.what().contains("another channel"));
-        joins.heard(Sign::Moved, true, 3 * S);
+        joins.takes(Sign::Moved, (5, None), true, 3 * S);
+        assert!(joins.go_on(true, 3 * S), "that was another's");
+        joins.takes(Sign::Moved, its, true, 3 * S);
         assert!(!joins.go_on(true, 3 * S));
         // The kernel doesn't tell of one that is given up.
-        joins.heard(Sign::WillMove(10), true, 10 * S);
-        assert!(joins.go_on(true, 13 * S) && !joins.go_on(true, 13 * S + S / 40));
-        joins.heard(Sign::WillMove(u32::MAX), true, 20 * S);
-        assert!(!joins.go_on(true, 50 * S));
-        // One that ends in a lost connection is that.
-        joins.heard(Sign::WillMove(200), true, 60 * S);
-        joins.heard(Sign::Ended, true, 61 * S);
-        assert!(!joins.go_on(true, 62 * S));
+        for every in [Some(100), None] {
+            joins.takes(Sign::WillMove(10), (4, every), true, 10 * S);
+            assert!(joins.go_on(true, 13 * S) && !joins.go_on(true, 13 * S + S / 40));
+        }
+        joins.takes(Sign::WillMove(u32::MAX), its, true, 20 * S);
+        assert!(joins.go_on(true, 80 * S - 1) && !joins.go_on(true, 80 * S));
+        // One that ends in a lost connection is that, and so is one where the computer goes elsewhere.
+        for sign in [Sign::Ended, Sign::Steps] {
+            joins.takes(Sign::WillMove(200), its, true, 90 * S);
+            joins.takes(sign, its, true, 91 * S);
+            assert!(!joins.go_on(true, 92 * S));
+        }
+    }
+
+    /// The computer comes to the other channel with the first beacon there, and the kernel waits for one
+    /// less than it was told, as many times as they are far apart.
+    #[test]
+    fn a_move_lasts_as_long_as_the_access_point_s_own_beacons_take() {
+        let mut joins = Joins::default();
+        joins.takes(Sign::WillMove(30), (4, Some(200)), true, 0);
+        assert!(
+            joins.go_on(true, 29 * 200 * UNIT + S),
+            "Linux waits so long"
+        );
+        assert!(!joins.go_on(true, 30 * 200 * UNIT + MOVES));
+        // Another computer that this one talks to past its access point.
+        joins.takes(Sign::WillMove(30), (4, Some(200)), true, 10 * S);
+        joins.takes(Sign::Enters, (4, Some(200)), true, 11 * S);
+        assert!(joins.go_on(true, 15 * S));
+    }
+
+    #[test]
+    fn an_access_point_is_asked_less_and_less_often_whether_it_let_the_computer_in() {
+        let mut joins = Joins::default();
+        for round in 0..2 {
+            let mut now = round * 1000 * S;
+            for wait in [1, 2, 4, 8, 8] {
+                assert!(!joins.go_on(true, now));
+                joins.is_shut_out(now);
+                assert!(joins.go_on(true, now + wait * S - 1), "{wait}");
+                now += wait * S;
+            }
+            // Until it did, or the computer goes to another.
+            if round == 0 {
+                joins.is_let_in();
+            } else {
+                joins.heard(Sign::Steps, true, now);
+                assert!(!joins.go_on(true, now + S));
+                joins.is_shut_out(now + S);
+                assert!(!joins.go_on(true, now + 2 * S));
+            }
+        }
     }
 
     #[test]

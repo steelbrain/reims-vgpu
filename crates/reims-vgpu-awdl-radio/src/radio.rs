@@ -261,8 +261,19 @@ fn goes_on(e: &io::Error) -> bool {
     )
 }
 
-/// Has a group owner `stop`, and `begin` in the first of `ways` that the card takes. Says which that
-/// is, and None where the kernel refuses to stop it, so that it goes on as it was. One that failed to
+/// Where a group owner is that was to go another way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Went<W> {
+    /// It goes on this way.
+    On(W),
+    /// The kernel refused to stop it, so it goes on as it was.
+    As,
+    /// It is stopped, and the host joins a network.
+    Off,
+}
+
+/// Has a group owner `stop`, and `begin` in the first of `ways` that the card takes, but none where the
+/// host `joins` a network by then, which is asked right before each. One that failed to
 /// begin may have begun all the same, as there is more to it than the start, and the kernel starts
 /// none twice: it is stopped before the next, and after the last.
 ///
@@ -274,15 +285,19 @@ fn go_on<T, W: Copy>(
     ways: &[W],
     begin: impl Fn(&mut T, W) -> io::Result<()>,
     stop: impl Fn(&mut T) -> io::Result<()>,
-) -> io::Result<Option<W>> {
+    mut joins: impl FnMut() -> bool,
+) -> io::Result<Went<W>> {
     if let Err(e) = stop(wifi) {
         log::warn!("the direct link doesn't leave its channel: {e}");
-        return if goes_on(&e) { Ok(None) } else { Err(e) };
+        return if goes_on(&e) { Ok(Went::As) } else { Err(e) };
     }
     let mut last = io::Error::from(io::ErrorKind::InvalidInput);
     for way in ways {
+        if joins() {
+            return Ok(Went::Off);
+        }
         match begin(wifi, *way) {
-            Ok(()) => return Ok(Some(*way)),
+            Ok(()) => return Ok(Went::On(*way)),
             Err(e) => last = e,
         }
         match stop(wifi) {
@@ -498,6 +513,13 @@ impl Radio {
         given
     }
 
+    /// For tests: its card takes every command from now on, of which `each` is told first.
+    #[cfg(test)]
+    pub fn takes_all(&mut self, each: impl FnMut(u8) + Send + 'static) {
+        self.wifi.given = Some(Box::new(each));
+        self.wifi.takes = true;
+    }
+
     /// Where it is, by the channel's number and frequency.
     pub fn at(&self) -> (u8, u32) {
         self.at
@@ -582,14 +604,20 @@ impl Radio {
     }
 
     /// Has the group owner go on on the channel `to`, by its number and frequency, and says whether
-    /// it did: where the card doesn't take that, it is on its old one again. The listener stays,
-    /// as it hears whatever channel the group owner is on. What the card still had is given back,
-    /// as it sends none of that any more.
+    /// it did: where the card doesn't take that, it is on its old one again, and None where the host
+    /// `joins` a network by the time it would begin: it is on none then, and is to end. The listener
+    /// stays, as it hears whatever channel the group owner is on. What the card still had is given
+    /// back, as it sends none of that any more, whatever became of the way.
     ///
     /// # Errors
     /// The kernel's, where the group owner is on none, or may be on one and not as it has to be. The
     /// radio doesn't stand from then on ([`Fell::Nowhere`]).
-    pub fn go(&mut self, to: (u8, u32), now: u64) -> io::Result<(bool, Vec<Flight>)> {
+    pub fn go(
+        &mut self,
+        to: (u8, u32),
+        now: u64,
+        joins: impl FnMut() -> bool,
+    ) -> (io::Result<Option<bool>>, Vec<Flight>) {
         // The nodes first, and with them what waits for them, as in [`Radio::end`].
         while let Ok(true) = self.forget_one() {}
         let lost = self.flights.all();
@@ -610,10 +638,14 @@ impl Radio {
                 })
             },
             |wifi| wifi.stop(owner),
+            joins,
         );
-        self.nowhere = went.is_err();
-        let Some(at) = went? else {
-            return Ok((false, lost));
+        self.nowhere = !matches!(went, Ok(Went::On(_) | Went::As));
+        let at = match went {
+            Ok(Went::On(at)) => at,
+            Ok(Went::As) => return (Ok(Some(false)), lost),
+            Ok(Went::Off) => return (Ok(None), lost),
+            Err(e) => return (Err(e), lost),
         };
         self.at = at;
         self.known.clear();
@@ -622,7 +654,7 @@ impl Radio {
         self.stamp = Stamp::default();
         self.since = now;
         self.doubts = self.at.1 > SLOW;
-        Ok((self.at == to, lost))
+        (Ok(Some(self.at == to)), lost)
     }
 
     /// Has the card know the node at `to`, the one not used for the longest making room where the
@@ -864,18 +896,22 @@ impl Radio {
     /// that, which may be joining a network, and the kernel has the card forget all of its nodes at
     /// once. With a node goes what still waits for it, which a card else goes on sending for seconds,
     /// so they go one by one where the kernel doesn't stop it. Then both interfaces are deleted, the
-    /// listener first. The kernel does so too as `wifi` goes.
-    pub fn end(mut self) {
+    /// listener first. The kernel does so too as `wifi` goes. It gives the numbers of those of which nobody
+    /// said that they are gone.
+    pub fn end(mut self) -> Vec<u32> {
         if self.wifi.stop(self.owner).is_err() {
             while let Ok(true) = self.forget_one() {}
         }
+        let mut left = Vec::new();
         for index in [self.listener, self.owner] {
             if let Err(e) = self.wifi.delete(index)
                 && e.raw_os_error() != Some(libc::ENODEV)
             {
                 log::warn!("an interface is left to the kernel to delete: {e}");
+                left.push(index);
             }
         }
+        left
     }
 }
 
@@ -978,9 +1014,32 @@ mod tests {
             starts: Vec::new(),
             fails: fails.to_vec(),
         };
-        let went = go_on(&mut kernel, &[2, 1], Kernel::begin, Kernel::stop);
+        let went = go_on(&mut kernel, &[2, 1], Kernel::begin, Kernel::stop, || false);
         assert!(kernel.fails.is_empty(), "each had its turn");
-        (went.ok(), kernel.on, kernel.starts)
+        let went = went.ok().map(|went| match went {
+            Went::On(way) => Some(way),
+            Went::As => None,
+            Went::Off => panic!("nobody joins a network"),
+        });
+        (went, kernel.on, kernel.starts)
+    }
+
+    /// The host may begin to join a network while the group owner stops, or while the card refuses the
+    /// first way.
+    #[test]
+    fn a_group_owner_begins_no_way_once_the_host_joins_a_network() {
+        for (n, starts) in [(0, &[][..]), (1, &[2])] {
+            let mut kernel = Kernel {
+                on: Some(1),
+                starts: Vec::new(),
+                fails: vec![("start", libc::EINVAL, true)],
+            };
+            let mut asked = 0..;
+            let joins = || asked.next() == Some(n);
+            let went = go_on(&mut kernel, &[2, 1], Kernel::begin, Kernel::stop, joins);
+            assert_eq!(went.unwrap(), Went::Off, "{n}");
+            assert_eq!((kernel.on, &kernel.starts[..]), (None, starts), "{n}");
+        }
     }
 
     #[test]
@@ -1020,7 +1079,7 @@ mod tests {
         };
         let mut radio = Radio::over(place, Address([2, 0, 0, 0, 0, 1]), [1, 2], 0);
         assert_eq!(radio.stands(0), Err(Fell::Unknown), "it is asked for");
-        radio.go((149, 5745), 0).unwrap_err();
+        radio.go((149, 5745), 0, || false).0.unwrap_err();
         assert_eq!(radio.stands(0), Err(Fell::Nowhere));
     }
 
