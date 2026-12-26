@@ -73,6 +73,13 @@ const HOLDS: u64 = 500_000;
 /// times as long, so that a node that changes all the time moves the radio seldom.
 const RESTS: u64 = 5_000_000;
 const DOUBLES: u32 = 2;
+/// A node with data that is in no slot of the radio's channel any more gets and gives nothing for as
+/// long as the radio rests, so the radio goes after it before. It does so once in this long, in
+/// microseconds, so that a node that changes all the time still moves it seldom.
+const AFTER: u64 = 20_000_000;
+/// Two radios that go by this rule and are apart would both go, and swap places. So the one with the
+/// higher address lets the other go first and stays this long, in microseconds: a round.
+const LETS: u64 = 1_048_576;
 /// How many slots of a node come along with this radio at most, and how long after a move they are
 /// counted, in microseconds.
 const ALONG: u32 = 4;
@@ -96,6 +103,9 @@ struct Node {
     many: u64,
     /// The same by any frame between the two, where it is on one channel alone.
     met: u64,
+    /// Its channels are what it said before this radio went home, as nothing was to carry. It may
+    /// have gone home too since.
+    old: bool,
 }
 
 impl Node {
@@ -107,13 +117,15 @@ impl Node {
     /// Whether the radio goes by it at `now`: a transfer is under way, or it began a session on one
     /// channel.
     fn counts(&self, now: u64) -> bool {
-        self.busy > now || self.met > now && self.sequence.whole()
+        self.busy > now || self.met > now && !self.old && self.sequence.whole()
     }
 }
 
 /// The nodes near, and the channel the radio is on.
 #[derive(Clone, Debug)]
 pub struct Follow {
+    /// This radio's address, the highest where it isn't told.
+    me: Address,
     home: u8,
     /// The host's connection's channel.
     own: Option<u8>,
@@ -126,12 +138,15 @@ pub struct Follow {
     /// When it may move again, and how often it moved from home.
     rests: u64,
     moves: u32,
+    /// When it may go after a node before it has rested.
+    after: u64,
 }
 
 impl Follow {
     /// For a radio that starts on `home`, where it meets every node.
     pub fn new(home: u8) -> Follow {
         Follow {
+            me: Address([u8::MAX; 6]),
             home,
             own: None,
             channel: home,
@@ -140,13 +155,20 @@ impl Follow {
             better: None,
             rests: 0,
             moves: 0,
+            after: 0,
         }
+    }
+
+    /// This radio's address is `me`.
+    pub fn is(&mut self, me: Address) {
+        self.me = me;
     }
 
     /// For the same guest's radio that starts again on `home`.
     #[must_use]
     pub fn again(&self, home: u8) -> Follow {
         Follow {
+            me: self.me,
             session: self.session,
             ..Follow::new(home)
         }
@@ -201,7 +223,7 @@ impl Follow {
     /// The node at `from` said at `now` that it is on the channels of `sequence`.
     pub fn heard(&mut self, from: Address, sequence: Sequence, now: u64) {
         if let Some(node) = self.nodes.get_mut(&from) {
-            (node.sequence, node.heard) = (sequence, now);
+            (node.sequence, node.heard, node.old) = (sequence, now, false);
             if let Some((channel, before, at)) = node.moved
                 && now.saturating_sub(at) >= SETTLES
             {
@@ -229,6 +251,7 @@ impl Follow {
             frames: 0,
             many: 0,
             met: 0,
+            old: false,
         };
         self.nodes.insert(from, node);
     }
@@ -337,12 +360,28 @@ impl Follow {
         // Nor is a session that is in no slot here, and nothing of it comes until the radio goes.
         let silent = self.session.is_some_and(|s| s.on(self.channel).none());
         let holds = if whole || silent { 0 } else { HOLDS };
-        let rested = now >= self.rests || silent;
-        (rested && now.saturating_sub(since) >= holds).then_some(best)
+        let better_for = now.saturating_sub(since);
+        if now >= self.rests || silent {
+            return (better_for >= holds).then_some(best);
+        }
+        let lets = if self.goes_first(now) { 0 } else { LETS };
+        let after = here == 0 && now >= self.after && better_for >= holds.max(lets);
+        after.then_some(best)
+    }
+
+    /// Whether this radio is the one to go where it and a node with data are apart: its address is
+    /// lower than that of each such node.
+    fn goes_first(&self, now: u64) -> bool {
+        let busy = self.nodes.iter().filter(|(_, n)| n.counts(now));
+        let mut gone = busy.filter(|(_, n)| n.on(self.channel) == 0);
+        gone.all(|(address, _)| self.me.0 < address.0)
     }
 
     /// The radio is on `channel` since `now`.
     pub fn moved(&mut self, channel: u8, now: u64) {
+        if now < self.rests && self.slots(self.channel, now) == Some(0) {
+            self.after = now.saturating_add(AFTER);
+        }
         for node in self.nodes.values_mut().filter(|n| n.counts(now)) {
             node.moved = Some((channel, node.on(channel), now));
         }
@@ -350,6 +389,7 @@ impl Follow {
         // It came back as nothing was to carry, so the next file finds it ready to move.
         if channel == self.home && self.slots(channel, now).is_none() {
             (self.rests, self.moves) = (now, 0);
+            self.nodes.values_mut().for_each(|n| n.old = true);
             return;
         }
         let times = 1_u64.checked_shl(self.moves.min(DOUBLES)).unwrap_or(1);
@@ -762,6 +802,85 @@ mod tests {
             moves += goes(&mut f, 1, says, true, &mut now, 1_000_000).len();
         }
         assert!((3..=60).contains(&moves), "{moves} in 10 minutes");
+    }
+
+    /// Two radios that go by this rule, on the channels `on`, after so many moves each while both had
+    /// data. Each hears where the other is and has a frame for it every second. Gives, by the tenth of
+    /// a second, whether they were on one channel.
+    fn two(on: [u8; 2], moves: u32) -> Vec<bool> {
+        let mut both = [1, 2].map(|n| {
+            let mut f = Follow::new(6);
+            f.is(node(n));
+            f
+        });
+        let whole = |c: u8| Sequence::one(c, Slots::ALL);
+        for (n, f) in both.iter_mut().enumerate() {
+            let other = node(2 - u8::try_from(n).unwrap());
+            f.heard(other, whole(on[n]), S);
+            (0..MANY).for_each(|_| f.data(other, S));
+            (0..moves).for_each(|_| f.moved(on[n], S));
+            assert_eq!(f.channel(), on[n]);
+        }
+        let mut together = Vec::new();
+        for tenth in 0..400 {
+            let now = S + tenth * S / 10;
+            let on = both.each_ref().map(Follow::channel);
+            together.push(on[0] == on[1]);
+            for (n, f) in both.iter_mut().enumerate() {
+                let other = node(2 - u8::try_from(n).unwrap());
+                f.heard(other, whole(on[1 - n]), now);
+                if tenth % 10 == 0 {
+                    f.data(other, now);
+                }
+                if let Some(channel) = f.next(&ALL, now) {
+                    f.moved(channel, now);
+                }
+            }
+        }
+        together
+    }
+
+    #[test]
+    fn it_goes_after_a_node_with_data_that_left_its_channel_and_two_don_t_swap_places() {
+        // One radio, that moved often, and a node that is on 6 alone all at once.
+        let (mut f, mut now) = (Follow::new(6), S);
+        f.heard(node(1), Sequence::one(149, Slots::ALL), now);
+        (0..MANY).for_each(|_| f.data(node(1), now));
+        (0..3).for_each(|_| f.moved(149, now));
+        assert!(f.rests > now + 15 * S);
+        // It is seldom here, and the radio rests.
+        let few = sequence(&[(6, 14), (149, 2)]);
+        assert!(goes(&mut f, 1, few, true, &mut now, 3 * S).is_empty());
+        let moves = goes(&mut f, 1, sequence(&[(6, 16)]), true, &mut now, 5 * S);
+        assert!(
+            matches!(moves[..], [(at, 6)] if at <= LETS + S / 10),
+            "{moves:?}"
+        );
+        // Two of them, whichever is where.
+        for on in [[6, 149], [149, 6]] {
+            for moves in 0..4 {
+                let together = two(on, moves);
+                let met = together.iter().position(|t| *t).unwrap();
+                assert!(met <= 25, "{on:?} after {moves} moves: {met} tenths");
+                assert!(together[met..].iter().all(|t| *t), "{on:?}, {moves}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_right_after_it_went_home_doesn_t_take_it_back_where_the_other_was() {
+        let mut f = Follow::new(6);
+        let now = 6 * S;
+        f.heard(node(1), Sequence::one(149, Slots::ALL), now);
+        f.moved(149, 0);
+        assert_eq!(f.next(&ALL, now), Some(6), "nothing is to carry");
+        f.moved(6, now);
+        f.met(node(1), now);
+        f.data(node(1), now);
+        assert_eq!(f.next(&ALL, now + 10_000), None);
+        // The other says that it is there still.
+        f.heard(node(1), Sequence::one(149, Slots::ALL), now + S);
+        assert_eq!(f.next(&ALL, now + S), Some(149));
     }
 
     #[test]

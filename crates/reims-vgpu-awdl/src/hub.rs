@@ -514,6 +514,7 @@ impl State {
                     self.came.insert(number, self.time());
                     if self.moves && channels.moves() && !mac {
                         let mut follow = Follow::new(self.channel);
+                        follow.is(address);
                         follow.own(self.networks.and_then(|n| n.ours));
                         self.follows.insert(number, follow);
                     }

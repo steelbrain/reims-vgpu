@@ -1803,6 +1803,7 @@ impl Service {
                 None => Follow::new(channel),
             };
             follow.own(its);
+            follow.is(address);
             let mut used = InUse {
                 radio,
                 card,
