@@ -131,7 +131,13 @@ std::vector<RgfxDescriptorBuffer> RgfxStageInputBuffers(MTLStageInputOutputDescr
 
 // One stage's answers.
 struct RgfxStageReflection {
-	NSArray *_Nullable bindings = nil; // nil where there are none
+	NSArray *_Nullable bindings = nil; // its arguments' and descriptor's; nil where there are none
+	// The bindings its program names at its own scope that it reads, itself or through a function it
+	// calls, nil where there are none: Metal's lists of bindings have them behind `bindings`, and its
+	// older lists of arguments have none; each says it is no argument (isArgument), but a kernel's
+	// (measured: tests/program_scope.metal, the M3 Max under macOS 27).
+	NSArray *_Nullable programScope = nil;
+	bool fragment = false; // a fragment function's
 	NSArray *_Nullable builtIns = nil; // nil where there are none
 	NSString *_Nullable leftOut = nil; // the first built-in `builtIns` lacks, unmeasured; nil for none
 	uint64_t outputBytes = 0;          // a vertex function's outputs' size, its patch's position's
@@ -197,7 +203,10 @@ id _Nullable RgfxComputePipelineReflectionMake(const RgfxStageReflection &kernel
 // Metal's reflection of a function by itself (MTLFunctionReflectionInternal, which
 // -[_MTLFunction reflectionWithOptions:] answers): its arguments and bindings, the same objects, as
 // a pipeline's of the function lists them (measured: macOS 26.7.1, the AMD 5300M and the Intel 630
-// alike, OpenCL C and Metal kernels). nil, with `*why`, as RgfxComputePipelineReflectionMake.
+// alike, OpenCL C and Metal kernels), the bindings its program names among both. Of a fragment
+// function that has no binding but those, Metal lists them as arguments alone, and so does this
+// (measured: tests/program_scope.metal's shown_alone, the M3 Max under macOS 27). nil, with
+// `*why`, as RgfxComputePipelineReflectionMake.
 id _Nullable RgfxFunctionReflectionMake(const RgfxStageReflection &stage, NSString *__strong _Nullable *_Nonnull why);
 
 // A function's stage input attributes, as Metal's function answers them as its vertexAttributes

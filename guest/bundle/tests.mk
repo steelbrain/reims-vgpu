@@ -70,7 +70,8 @@
 #                   pipelines' reflection the bundle builds against Metal's own,
 #                   build/pipeline_reflection_check-x86_64 (ARCH=arm64 likewise) over
 #                   build/oracle_reflection.metallib (its c_atomic_texture case over
-#                   build/oracle_reflection_31.metallib, c_width over oracle_reflection_24.metallib,
+#                   build/oracle_reflection_31.metallib, program_scope over program_scope.metallib,
+#                   c_width over oracle_reflection_24.metallib,
 #                   and c_ab_depth over oracle_bundle_ds.metallib).
 
 # What each rule here is made again for.
@@ -462,7 +463,7 @@ PIPEREFLECTBIN = $(BUILD)/pipeline_reflection_check-$(ARCH)
 
 pipeline-reflection-check: $(PIPEREFLECTBIN) $(BUILD)/oracle_reflection.metallib \
 	$(BUILD)/oracle_reflection_31.metallib $(BUILD)/oracle_reflection_24.metallib \
-	$(ORACLE_BUNDLE_DS_LIB)
+	$(ORACLE_BUNDLE_DS_LIB) $(BUILD)/program_scope.metallib
 
 $(PIPEREFLECTBIN): tools/pipeline_reflection_check.mm tools/oracle/oracle_walk.h src/RgfxPipelineReflection.mm \
 	src/RgfxAirArguments.cpp $(HEADERS) $(MK)

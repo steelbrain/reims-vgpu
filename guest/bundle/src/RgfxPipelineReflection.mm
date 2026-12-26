@@ -1571,6 +1571,7 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
 	Maker m{c};
 	m.appleGPU = appleGPU;
 	NSMutableArray *bindings = [NSMutableArray array];
+	NSMutableArray *programScope = [NSMutableArray array];
 	NSMutableArray *builtIns = [NSMutableArray array];
 	// The function as its constants' values specialise it: its nodes' indices, counts and
 	// predicates where constants compute them, and which arguments its specialised code uses. A
@@ -1587,6 +1588,17 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
 		if (!specialise(s, specialised ? &spec : nullptr, module, values, count, byName, kept, why))
 			return false;
 		if (kept)
+			nodes.push_back(std::move(s));
+	}
+	// And the bindings the program names at its own scope that the function reads, itself or through
+	// a function it calls: one only code the constants remove reads is not listed, where an argument
+	// is, unused (measured: tests/program_scope.metal, the M3 Max under macOS 27).
+	for (const RgfxAirNode &n : entry.programScope) {
+		RgfxAirNode s = n;
+		bool kept = true;
+		if (!specialise(s, specialised ? &spec : nullptr, module, values, count, byName, kept, why))
+			return false;
+		if (kept && spec.unreadGlobals.count(n.programGlobal) == 0)
 			nodes.push_back(std::move(s));
 	}
 	// The descriptor's buffers, each used where the function reads an attribute it holds through a
@@ -1626,11 +1638,14 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
 			for (const RgfxAirNode &one : eachBuffer(n)) {
 				id info = nil;
 				id b = m.resource(one, entry.stage, &info, nullptr);
-				if (b == nil) {
+				// One the program names at its own scope says it is no argument, but a kernel's.
+				const bool own = one.programGlobal == UINT64_MAX;
+				if (b == nil || (!own && entry.stage != RgfxAirEntryStage::Kernel &&
+				                 !m.setNumber(b, "_argument", @encode(BOOL)[0], 0))) {
 					*why = m.why ?: [NSString stringWithFormat:@"Metal's binding of %s was not made", n.kind.c_str()];
 					return false;
 				}
-				[bindings addObject:b];
+				[own ? bindings : programScope addObject:b];
 			}
 			continue;
 		}
@@ -1665,10 +1680,21 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
 	if (entry.stage == RgfxAirEntryStage::Vertex)
 		bytes += entry.patch == RgfxAirPatch::Triangle ? 12 : entry.patch == RgfxAirPatch::Quad ? 8 : 0;
 	out.bindings = listOf(bindings);
+	out.programScope = listOf(programScope);
+	out.fragment = entry.stage == RgfxAirEntryStage::Fragment;
 	out.builtIns = listOf(builtIns);
 	out.leftOut = m.leftOut;
 	out.outputBytes = bytes;
 	return true;
+}
+
+// What Metal's `bindings` of a stage lists, nil where there are none.
+static NSArray *everyBinding(const RgfxStageReflection &stage)
+{
+	if (stage.programScope == nil)
+		return stage.bindings != nil ? [NSArray arrayWithArray:stage.bindings] : nil;
+	return stage.bindings != nil ? [stage.bindings arrayByAddingObjectsFromArray:stage.programScope]
+	                             : stage.programScope;
 }
 
 id RgfxComputePipelineReflectionMake(const RgfxStageReflection &kernel, NSString *__strong *why)
@@ -1687,7 +1713,7 @@ id RgfxComputePipelineReflectionMake(const RgfxStageReflection &kernel, NSString
 	    (kernel.pluginReturnData != nil && keepsReturnData &&
 	     !m.setObject(r, "_pluginReturnData", kernel.pluginReturnData)) ||
 	    (!c.legacy &&
-	     !m.setObject(r, "_bindings", kernel.bindings ? [NSArray arrayWithArray:kernel.bindings] : nil)) ||
+	     !m.setObject(r, "_bindings", everyBinding(kernel))) ||
 	    !m.setObject(r, "_builtInArguments", kernel.builtIns) || !m.setNumber(r, "_traceBufferIndex", 'I', kNoIndex)) {
 		*why = m.why ?: @"Metal's compute pipeline reflection was not made";
 		return nil;
@@ -1714,8 +1740,10 @@ id RgfxFunctionReflectionMake(const RgfxStageReflection &stage, NSString *__stro
 	// As the compute pipeline's, a GL shader variant's return data where the class keeps one
 	// (measured: macOS 26.7.1's does).
 	const bool keepsReturnData = class_getInstanceVariable(cls, "_pluginReturnData") != nullptr;
-	if (r == nil || !m.setObject(r, "_arguments", stage.bindings) ||
-	    (!c.legacy && !m.setObject(r, "_bindings", stage.bindings ? [NSArray arrayWithArray:stage.bindings] : nil)) ||
+	NSArray *every = everyBinding(stage);
+	const bool alone = stage.fragment && stage.bindings == nil && stage.programScope != nil;
+	if (r == nil || !m.setObject(r, "_arguments", every) ||
+	    (!c.legacy && !m.setObject(r, "_bindings", alone ? nil : every)) ||
 	    !m.setObject(r, "_builtInArguments", stage.builtIns) ||
 	    (stage.pluginReturnData != nil && keepsReturnData &&
 	     !m.setObject(r, "_pluginReturnData", stage.pluginReturnData))) {
@@ -1817,10 +1845,12 @@ id RgfxRenderPipelineReflectionMake(const RgfxStageReflection *vertex, const Rgf
 	    {mesh, "_meshArguments", "_meshBindings", "_meshBuiltInArguments", "_meshPluginReturnData"},
 	};
 	for (const auto &s : kStages) {
-		if (!ok || s.stage == nullptr || s.stage->bindings == nil)
+		if (!ok || s.stage == nullptr)
 			continue;
-		ok = m.setObject(r, s.arguments, s.stage->bindings) &&
-		     (c.legacy || m.setObject(r, s.bindings, [NSArray arrayWithArray:s.stage->bindings]));
+		if (s.stage->bindings != nil)
+			ok = m.setObject(r, s.arguments, s.stage->bindings);
+		if (NSArray *every = ok && !c.legacy ? everyBinding(*s.stage) : nil)
+			ok = m.setObject(r, s.bindings, every);
 	}
 	for (const auto &s : kStages) {
 		if (ok && s.stage != nullptr && s.stage->builtIns != nil && s.builtIns != nullptr)

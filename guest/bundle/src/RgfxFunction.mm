@@ -706,11 +706,13 @@ RGFX_ANSWERS(std::shared_ptr<const RgfxAirFunction>, rgfxAirFunction, _air)
 	RgfxStageReflection stage;
 	NSString *why = nil;
 	if (RgfxStageReflectionOf(self, @"stageInBuffer", {}, stage, &why)) {
-		for (id binding in stage.bindings) {
-			if ([binding isKindOfClass:[MTLArgument class]] &&
-			    ((MTLArgument *)binding).type == MTLArgumentTypeBuffer &&
-			    ((MTLArgument *)binding).index == bufferIndex)
-				return (MTLArgument *)binding;
+		for (NSArray *list : {stage.bindings, stage.programScope}) {
+			for (id binding in list) {
+				if ([binding isKindOfClass:[MTLArgument class]] &&
+				    ((MTLArgument *)binding).type == MTLArgumentTypeBuffer &&
+				    ((MTLArgument *)binding).index == bufferIndex)
+					return (MTLArgument *)binding;
+			}
 		}
 	}
 	RgfxResource *library = [self rgfxLibrary];

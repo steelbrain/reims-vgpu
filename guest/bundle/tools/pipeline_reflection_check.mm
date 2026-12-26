@@ -52,6 +52,10 @@
 //                tools/oracle/oracle_reflection_24.metal's)
 //   c_ab_depth   an argument buffer's depth/stencil state (its LIB is
 //                tools/oracle/oracle_bundle_ds.metal's)
+//   s_...        the functions of tests/program_scope.metal (its LIB), which read bindings their
+//                program names at its own scope: each kernel's pipeline, gated ones with the constant
+//                true and false, vertex and fragment functions', and each function's own reflection
+//                (-[_MTLFunction reflectionWithOptions:]); all of them as CASE program_scope
 //   r_fetch      v_buffers and f_fetch, which reads its colour attachments (framebuffer fetch)
 //   r_fetch_group  v_buffers and f_fetch_group, which reads colour attachment 0 in raster order
 //                group 0
@@ -339,6 +343,49 @@ void renderCase(const char *name, const Fn &vertex, const Fn *fragment, MTLVerte
 	}
 }
 
+// The reflection of a function by itself, by the SPI reflectionWithOptions: of Metal's functions.
+void functionCase(const char *name, const Fn &fn)
+{
+	id<MTLFunction> f = metalFunction(fn);
+	const SEL ask = NSSelectorFromString(@"reflectionWithOptions:");
+	if (f == nil || ![(id)f respondsToSelector:ask]) {
+		printf("%s: skipped: no function, or none that answers its reflection\n", name);
+		return;
+	}
+	id metal = reinterpret_cast<id (*)(id, SEL, NSUInteger)>(objc_msgSend)(f, ask, 3);
+	NSString *why = nil;
+	RgfxStageReflection s;
+	id ours = stageOf(fn, @"stageInBuffer", {}, s, &why) ? RgfxFunctionReflectionMake(s, &why) : nil;
+	compare(name, 3, metal, ours, why);
+}
+
+void meshCase(const char *name, const Fn &object, const Fn &mesh, const Fn &fragment);
+
+void programScopeCases()
+{
+	const std::vector<RgfxFunctionConstant> kOn = {constant(0, MTLDataTypeBool, 1)},
+	                                        kOff = {constant(0, MTLDataTypeBool, 0)};
+	std::vector<std::pair<std::string, Fn>> kernels;
+	for (const char *k : {"writes_texture", "writes_through_a_call", "writes_words", "writes_held", "reads_only",
+	                      "none_of_them", "reads_every_kind", "reads_beside_its_own"})
+		kernels.push_back({k, Fn{k, {}}});
+	for (const char *k : {"writes_behind_a_constant", "calls_behind_a_constant"}) {
+		kernels.push_back({std::string(k) + "-on", Fn{k, kOn}});
+		kernels.push_back({std::string(k) + "-off", Fn{k, kOff}});
+	}
+	for (const auto &[name, fn] : kernels) {
+		computeCase(("s_" + name).c_str(), fn, nil, false);
+		functionCase(("s_function_" + name).c_str(), fn);
+	}
+	for (const char *f : {"writes_in_vertex", "corners", "shown_alone", "shown_beside", "hands_on", "meshes"})
+		functionCase((std::string("s_function_") + f).c_str(), Fn{f, {}});
+	const Fn corners{"corners", {}}, alone{"shown_alone", {}}, beside{"shown_beside", {}};
+	renderCase("s_alone", corners, &alone, nil, MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid);
+	renderCase("s_beside", corners, &beside, nil, MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid);
+	meshCase("s_mesh", Fn{"hands_on", {}}, Fn{"meshes", {}}, alone);
+	renderCase("s_vertex", Fn{"writes_in_vertex", {}}, nullptr, nil, MTLPixelFormatInvalid, MTLPixelFormatInvalid);
+}
+
 void meshCase(const char *name, const Fn &object, const Fn &mesh, const Fn &fragment)
 {
 	Class cls = NSClassFromString(@"MTLMeshRenderPipelineDescriptor");
@@ -510,6 +557,8 @@ int main(int argc, char **argv)
 			systemCase("c_void_array", "ndArrayIdentity");
 		if (only != nullptr && strcmp(only, "c_void_system") == 0)
 			systemCase("c_void_system", "NDArrayVectorMatrixMultiply_1_4");
+		if (only != nullptr && strcmp(only, "program_scope") == 0)
+			programScopeCases();
 		if (only != nullptr && strcmp(only, "c_width") == 0)
 			computeCase("c_width", Fn{"k_width", {}}, nil, false);
 		if (only != nullptr && strcmp(only, "c_ab_depth") == 0)

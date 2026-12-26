@@ -10102,6 +10102,111 @@ static int gKindGettersFailed11;
 {
 	return _traceBufferIndex;
 }
+
+// A pipeline's and a function's reflection list the bindings the function reads that its program
+// names at its own scope (tests/program_scope.metal, RGFX_PROGRAM_SCOPE), as the M3 Max's Metal
+// answers them under macOS 27 (tools/pipeline_reflection_check's program_scope): behind the
+// function's own, by the names of their globals, whatever index they share with one of its own, and
+// none that only code its constants remove reads. A pipeline's older lists of arguments have none.
+// A function's own reflection has them in both lists, but of a fragment function that has no other
+// binding, whose bindings are then none.
+void test_reflection_of_program_scope()
+{
+	Fixture fx(0x80000); // the library's bytes fit
+	const char *path = getenv("RGFX_PROGRAM_SCOPE");
+	CHECK(path != nullptr);
+	NSData *bytes = path != nullptr ? [NSData dataWithContentsOfFile:@(path)] : nil;
+	uint32_t status = 0;
+	RgfxLibrary *lib = [RgfxLibrary libraryWithData:bytes.bytes
+	                                         length:bytes.length
+	                                            key:nullptr
+	                                         device:nil
+	                                     serializer:&fx.ser
+	                                         status:&status];
+	CHECK(lib != nil);
+	[lib rgfxSetSource:dispatch_data_create(bytes.bytes, bytes.length, nil, ^{
+		     (void)bytes;
+	     })
+	       shadowMaker:^id<MTLLibrary>(dispatch_data_t) {
+		       return nil;
+	       }];
+	auto ask = [](id object, NSString *member) -> id {
+		return ((id (*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(member));
+	};
+	auto number = [](id object, NSString *member) {
+		return ((NSUInteger(*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(member));
+	};
+	auto flag = [](id object, NSString *member) {
+		return ((BOOL (*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(member));
+	};
+	// Each binding's name, type and index, `*` where it is no argument, and `-` where it is not used.
+	auto shape = [&](NSArray *bindings) {
+		std::string out;
+		for (id b in bindings)
+			out += std::string([ask(b, @"name") UTF8String]) + ":" + std::to_string(number(b, @"type")) + "@" +
+			       std::to_string(number(b, @"index")) + (flag(b, @"isArgument") ? "" : "*") +
+			       (flag(b, @"isUsed") ? "" : "-") + " ";
+		return out;
+	};
+	auto kernel = [&](id<MTLFunction> fn) {
+		return RgfxComputePipelineReflectionOf(fn, nil, MTLPipelineOptionBindingInfo);
+	};
+	auto gated = [&](NSString *name, bool gate) {
+		MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+		[values setConstantValue:&gate type:MTLDataTypeBool atIndex:0];
+		return [lib newFunctionWithName:name constantValues:values error:nil];
+	};
+	static const struct {
+		NSString *name;
+		const char *own, *every;
+	} kKernels[] = {
+	    {@"writes_texture", "", "into:2@3 "},
+	    {@"writes_through_a_call", "", "into:2@3 "},
+	    {@"writes_words", "", "scale:0@4 words:0@2 "},
+	    {@"writes_held", "", "held:0@5 "},
+	    {@"reads_only", "out:0@0 ", "out:0@0 from:2@1 scale:0@4 "},
+	    {@"none_of_them", "out:0@0 ", "out:0@0 "},
+	    {@"reads_every_kind", "out:0@0 ", "out:0@0 from:2@1 pair:2@4 slab:1@1 scale:0@4 taken:3@6 words:0@2 "},
+	    {@"reads_beside_its_own", "out:0@0 own:2@1 scale4:0@4 ",
+	     "out:0@0 own:2@1 scale4:0@4 from:2@1 scale:0@4 "},
+	};
+	for (const auto &k : kKernels) {
+		id<MTLFunction> fn = [lib newFunctionWithName:k.name];
+		id pipeline = kernel(fn), itself = RgfxFunctionReflectionOf(fn);
+		CHECK(pipeline != nil && shape(ask(pipeline, @"arguments")) == k.own);
+		CHECK(shape(ask(pipeline, @"bindings")) == k.every);
+		CHECK(itself != nil && shape(ask(itself, @"arguments")) == k.every);
+		CHECK(shape(ask(itself, @"bindings")) == k.every);
+	}
+	for (bool gate : {true, false}) {
+		id writes = kernel(gated(@"writes_behind_a_constant", gate));
+		CHECK(shape(ask(writes, @"bindings")) == (gate ? "out:0@0 into:2@3 " : "out:0@0 "));
+		id calls = kernel(gated(@"calls_behind_a_constant", gate));
+		CHECK(shape(ask(calls, @"bindings")) ==
+		      (gate ? "out:0@0 own:0@1 into:2@3 scale:0@4 " : "out:0@0 own:0@1- scale:0@4 "));
+	}
+	id<MTLFunction> corners = [lib newFunctionWithName:@"corners"], alone = [lib newFunctionWithName:@"shown_alone"],
+	                beside = [lib newFunctionWithName:@"shown_beside"];
+	id drawn = RgfxRenderPipelineReflectionOf(corners, nil, alone, MTLPipelineOptionBindingInfo);
+	CHECK(drawn != nil && ask(drawn, @"vertexArguments") == nil && ask(drawn, @"fragmentArguments") == nil);
+	CHECK(shape(ask(drawn, @"vertexBindings")) == "scale:0@4* " &&
+	      shape(ask(drawn, @"fragmentBindings")) == "from:2@1* taken:3@6* ");
+	drawn = RgfxRenderPipelineReflectionOf(corners, nil, beside, MTLPipelineOptionBindingInfo);
+	CHECK(shape(ask(drawn, @"fragmentBindings")) == "own:0@0 from:2@1* " &&
+	      shape(ask(drawn, @"fragmentArguments")) == "own:0@0 ");
+	drawn = RgfxMeshPipelineReflectionOf([lib newFunctionWithName:@"hands_on"], [lib newFunctionWithName:@"meshes"], alone,
+	                                     MTLPipelineOptionBindingInfo);
+	CHECK(shape(ask(drawn, @"objectBindings")).find("scale:0@4* ") != std::string::npos &&
+	      shape(ask(drawn, @"meshBindings")).find("words:0@2* ") != std::string::npos);
+	id itself = RgfxFunctionReflectionOf(alone);
+	NSArray *arguments = ask(itself, @"arguments");
+	CHECK(shape(arguments) == "from:2@1* taken:3@6* " && shape(ask(itself, @"bindings")).empty());
+	CHECK(shape(ask(RgfxFunctionReflectionOf(beside), @"bindings")) == "own:0@0 from:2@1* ");
+
+	// The binding an argument buffer's encoder answers, of a buffer the program names.
+	MTLArgument *held = [(RgfxFunction *)[lib newFunctionWithName:@"writes_held"] rgfxArgumentOfBufferAtIndex:5];
+	CHECK([held.name isEqualToString:@"held"] && held.bufferStructType.members.count == 1);
+}
 @end
 
 namespace {
@@ -28965,6 +29070,7 @@ int main(int argc, char **argv)
 		test_pipeline_reflection_from_air();
 		test_function_reflection_of_predicated_arguments();
 		test_pipeline_reflection_before_macos13();
+		test_reflection_of_program_scope();
 		test_linked_functions_of_macos_11();
 		test_library_members_as_metal();
 		test_library_type_and_install_name();
