@@ -594,10 +594,28 @@ impl HostCores {
         (one_kind && n > 0 && logical >= 2 * n).then_some(n)
     }
 
+    /// The cores Linux's sysfs states ([`HostCores::of_sysfs`]), `read` giving a file's text.
+    #[cfg(any(target_os = "linux", test))]
+    pub fn of_files(read: impl Fn(&str) -> Option<String>) -> Option<HostCores> {
+        let online = read("/sys/devices/system/cpu/online")?;
+        // Linux lists Arrow Lake-H's low-power efficiency cores apart from its others.
+        let atom = ["cpu_atom", "cpu_lowpower"]
+            .map(|pmu| read(&format!("/sys/devices/{pmu}/cpus")).unwrap_or_default())
+            .join(",");
+        HostCores::of_sysfs(&online, Some(&atom), |cpu| {
+            let dir = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
+            Some((
+                read(&format!("{dir}/physical_package_id"))?,
+                read(&format!("{dir}/core_id"))?,
+            ))
+        })
+    }
+
     /// The cores Linux's sysfs states, from its text: `online`, the online CPUs'
     /// list (`/sys/devices/system/cpu/online`); `atom`, the efficiency cores' CPUs
-    /// (`/sys/devices/cpu_atom/cpus`, the hybrid PMU's list, which only a hybrid Intel CPU has);
-    /// and `topology`, each online CPU's `physical_package_id` and `core_id` (its
+    /// (the lists of the hybrid PMUs `cpu_atom` and `cpu_lowpower`, `/sys/devices/cpu_atom/cpus`,
+    /// which only a hybrid Intel CPU has); and `topology`, each online CPU's
+    /// `physical_package_id` and `core_id` (its
     /// `/sys/devices/system/cpu/cpuN/topology/` files). A core is one (package, core) pair, so
     /// a performance core's two threads count once; a core is an efficiency one where its CPUs
     /// are in `atom`, and none is where `atom` is absent or empty (not a hybrid CPU). None where
@@ -664,7 +682,7 @@ impl HostCores {
 #[cfg(any(target_os = "linux", test))]
 fn cpu_list(text: &str) -> Option<Vec<u32>> {
     let mut cpus = Vec::new();
-    for part in text.trim().split(',').filter(|p| !p.is_empty()) {
+    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         match part.split_once('-') {
             Some((a, b)) => {
                 let (a, b) = (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?);
@@ -2722,6 +2740,34 @@ mod tests {
         let cores = (0..12).map(|c| if c < 4 { c / 2 } else { 8 + c }).collect();
         let hybrid = HostCores::of_sysfs("0-11", Some("4-11"), topology(cores));
         assert_eq!(cpus_for(12, hybrid, false).cpus(), 6);
+    }
+
+    /// A Core Ultra 9 285H's shape: 6 performance cores (CPUs 0-5), 8 efficiency cores (CPUs 6-13)
+    /// and 2 low-power efficiency cores (CPUs 14-15), no SMT. Linux lists the last apart from the
+    /// others, and they are efficiency cores all the same: 6 + 10 / 2 = 11.
+    #[test]
+    fn low_power_cores_are_efficiency_ones() {
+        let read = |path: &str| {
+            let text = match path {
+                "/sys/devices/system/cpu/online" => "0-15",
+                "/sys/devices/cpu_core/cpus" => "0-5",
+                "/sys/devices/cpu_atom/cpus" => "6-13",
+                "/sys/devices/cpu_lowpower/cpus" => "14-15",
+                _ if path.ends_with("/physical_package_id") => "0",
+                _ => {
+                    let cpu = path.strip_prefix("/sys/devices/system/cpu/cpu")?;
+                    cpu.strip_suffix("/topology/core_id")?
+                }
+            };
+            Some(format!("{text}\n"))
+        };
+        let hybrid = HostCores::of_files(read);
+        let want = HostCores {
+            performance: 6,
+            efficiency: 10,
+        };
+        assert_eq!(hybrid, Some(want));
+        assert_eq!(cpus_for(16, hybrid, false).cpus(), 11);
     }
 
     /// A CPU of one kind has no cpu_atom list, or an empty one, and gets a vCPU for each core: 4 and

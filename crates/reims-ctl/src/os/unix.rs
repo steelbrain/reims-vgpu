@@ -162,23 +162,14 @@ pub fn memory_mib() -> Option<u64> {
         .map(|kib| kib / 1024)
 }
 
-/// The host's cores, as Linux's sysfs states them ([`crate::create::HostCores::of_sysfs`]); None
+/// The host's cores, as Linux's sysfs states them ([`crate::create::HostCores::of_files`]); None
 /// where it cannot be read, and on arm64, whose sysfs has no list of a CPU's smaller cores.
 #[cfg(target_os = "linux")]
 pub fn host_cores() -> Option<crate::create::HostCores> {
     if cfg!(target_arch = "aarch64") {
         return None;
     }
-    let read = |p: &str| std::fs::read_to_string(p).ok();
-    let online = read("/sys/devices/system/cpu/online")?;
-    let atom = read("/sys/devices/cpu_atom/cpus");
-    crate::create::HostCores::of_sysfs(&online, atom.as_deref(), |cpu| {
-        let dir = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
-        Some((
-            read(&format!("{dir}/physical_package_id"))?,
-            read(&format!("{dir}/core_id"))?,
-        ))
-    })
+    crate::create::HostCores::of_files(|p| std::fs::read_to_string(p).ok())
 }
 
 /// The host's cores: a Mac's are not read.
