@@ -121,9 +121,9 @@ impl Source for Apple {
     }
 }
 
-/// The IPSW at `path`, which must be a file.
+/// The IPSW at `path`, `~` expanded, which must be a file.
 pub fn here(path: &str) -> Result<Found> {
-    let p = PathBuf::from(path);
+    let p = paths::expand(path);
     let m = std::fs::metadata(&p).with_context(|| format!("the IPSW {path} does not exist"))?;
     anyhow::ensure!(m.is_file(), "the IPSW {path} is not a file");
     Ok(Found::Here(p))
@@ -141,6 +141,15 @@ mod tests {
         assert!(!is_path("latest"));
         assert!(!is_path("27.2.1"));
         assert!(!is_path("26B131"));
+    }
+
+    /// A path from the home directory is taken there, as a shell may leave the `~` of `--ipsw=~/x`:
+    /// `~/` is the home, a directory, and not a file that does not exist.
+    #[test]
+    fn an_ipsw_s_path_may_start_at_the_home() {
+        assert!(is_path("~/"));
+        let e = here("~/").unwrap_err().to_string();
+        assert_eq!(e, "the IPSW ~/ is not a file");
     }
 
     /// IPSWs downloaded go in the installers directory, and the previous reims-ctl's are found
