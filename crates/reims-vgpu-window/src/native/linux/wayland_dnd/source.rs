@@ -5,11 +5,18 @@
 //! XDND source loop, Wayland's drag runs in the compositor: `wl_data_device.start_drag` starts it
 //! with the pointer press serial captured from the seat's pointer, and its source events (a
 //! target's `send`, `cancelled`, `dnd_finished`) arrive on this module's queue in later UI passes.
+//!
+//! The guest's button goes up, and the person's input is the guest's again, once the drag is let
+//! go; the request is answered once its target finished, which has [`TAKE_MS`] for it. A compositor
+//! may pass over a drag's start without a word (Mutter does where the button is up by then): the
+//! button's release then comes to the window's own pointer, which hears nothing during a drag, and
+//! ends it.
+//!
 //! While it runs, SDL's own drop events are off, so a drop back onto the VM's own window is
 //! refused rather than taken as a host drag-in.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::ErrorKind;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -19,17 +26,19 @@ use reims_vgpu_vulkan::core::work::spawn_named;
 use reims_vgpu_vulkan::os::OsThreads;
 use sdl3_sys::everything::SDL_GetTicks;
 
-use super::{ACTION_COPY, MARSHAL_DESTROY, SOURCE_DESTROY, URI_LIST_BYTES, WaylandDnd};
+use super::{MARSHAL_DESTROY, SOURCE_DESTROY, URI_LIST_BYTES, WaylandDnd};
 use crate::drag_out::{Exchange, LOOK_MS, Pass, Step, Taken, Watch};
 use crate::drag_uri;
 use crate::env::settings;
 use crate::host_drag::parse_host_drag_url;
 use crate::sdl::shell::{each_open, with_shell};
 
-/// How long after the host drag ends the guest's button goes up, in ms.
+/// How long after Escape the guest's button goes up at the earliest, in ms.
 const ESCAPE_MS: u64 = 100;
-/// How long a host drag may run before it is cancelled, in ms.
-const OUT_MAX_MS: u64 = 60_000;
+/// How long a target may take from the drop until it says that it has the files, in ms.
+const TAKE_MS: u64 = 60_000;
+/// How long a target may leave the pipe it reads the list from full, in ms.
+const PIPE_MS: c_int = 10_000;
 /// The stack of a thread writing a `text/uri-list` payload, in bytes.
 const STACK: usize = 1024 * 1024;
 
@@ -50,8 +59,10 @@ pub(super) struct Outgoing {
     pub(super) source: *mut c_void,
     pub(super) uri_list: String,
     pub(super) done: Option<bool>,
-    pub(super) action: u32,
-    pub(super) drop_performed: bool,
+    /// When it was dropped on a target, in SDL's ms.
+    pub(super) dropped_at: Option<u64>,
+    /// Whether the guest's button was sent up, or is about to be ([`LIFT`]).
+    pub(super) lifted: bool,
     pub(super) started: u64,
 }
 
@@ -120,7 +131,8 @@ unsafe extern "C" fn source_drop_performed(_data: *mut c_void, source: *mut c_vo
         if let Some(out) = dnd.outgoing.as_mut()
             && out.source == source
         {
-            out.drop_performed = true;
+            // SAFETY: SDL's clock.
+            out.dropped_at = Some(unsafe { SDL_GetTicks() });
         }
     });
 }
@@ -137,16 +149,8 @@ unsafe extern "C" fn source_finished(_data: *mut c_void, source: *mut c_void) {
     });
 }
 
-/// The selected action changed.
-unsafe extern "C" fn source_action(_data: *mut c_void, source: *mut c_void, action: u32) {
-    super::with_dnd_mut(|dnd| {
-        if let Some(out) = dnd.outgoing.as_mut()
-            && out.source == source
-        {
-            out.action = action;
-        }
-    });
-}
+/// The selected action changed: a copy is the only one offered.
+unsafe extern "C" fn source_action(_data: *mut c_void, _source: *mut c_void, _action: u32) {}
 
 pub(super) static SOURCE_LISTENER: SourceListener = SourceListener {
     target: source_target,
@@ -157,8 +161,20 @@ pub(super) static SOURCE_LISTENER: SourceListener = SourceListener {
     action: source_action,
 };
 
-/// Writes `bytes` to `fd` and closes it.
+/// Writes `bytes` to `fd` and closes it. The target made the pipe: it may close its end first,
+/// have made it non-blocking, or never read it.
 fn write_fd(fd: RawFd, bytes: &[u8]) {
+    // SAFETY: the set is initialised by sigemptyset before the others read it, for this thread
+    // alone, which writes this one list and ends: a pipe closed at its other end is an error of the
+    // write, not the process's death.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
     let mut written = 0;
     while written < bytes.len() {
         // SAFETY: `fd` is the live pipe write end the event handed over; the slice is valid.
@@ -168,6 +184,17 @@ fn write_fd(fd: RawFd, bytes: &[u8]) {
         } else {
             let error = std::io::Error::last_os_error();
             if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            let mut room = libc::pollfd {
+                fd,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: one live descriptor, polled for the call.
+            if error.kind() == ErrorKind::WouldBlock
+                && unsafe { libc::poll(&mut room, 1, PIPE_MS) } > 0
+            {
                 continue;
             }
             break;
@@ -219,6 +246,17 @@ pub(super) fn wait_timeout(dnd: &mut WaylandDnd) -> Option<i32> {
     None
 }
 
+/// The left button's release came to a window of the VM's: the pointer is no drag's, so one that
+/// was not dropped never started.
+pub(super) fn button_up(dnd: &mut WaylandDnd) {
+    if let Some(out) = dnd.outgoing.as_mut()
+        && out.dropped_at.is_none()
+        && out.done.is_none()
+    {
+        out.done = Some(false);
+    }
+}
+
 /// Ends a drag out whose window closed: its exchange is answered `cancelled` in the next pass.
 pub(super) fn window_closed(dnd: &mut WaylandDnd, window_id: u64) {
     if let Some(out) = dnd.outgoing.as_mut()
@@ -249,6 +287,29 @@ fn destroy_source(dnd: &WaylandDnd, source: *mut c_void) {
     }
 }
 
+/// Gives up a drag whose target does not finish, and has the guest's button go up once the drag is
+/// let go or over, at `now`.
+fn let_go(dnd: &mut WaylandDnd, now: u64) {
+    let Some(out) = dnd.outgoing.as_mut() else {
+        return;
+    };
+    let late = |at| now.saturating_sub(at) >= TAKE_MS;
+    if out.done.is_none() && out.dropped_at.is_some_and(late) {
+        log::warn!(
+            "window {}: the target of the drag out of the guest does not finish",
+            out.window_id
+        );
+        out.done = Some(false);
+    }
+    if (out.done.is_some() || out.dropped_at.is_some()) && !out.lifted {
+        out.lifted = true;
+        LIFT.set(Some((out.window_id, now.max(out.started + ESCAPE_MS))));
+        // The release came to no window of the VM's.
+        dnd.pointer_down = false;
+        dnd.press = None;
+    }
+}
+
 /// One pass of the UI thread over the drag-out exchange and the running Wayland drag out.
 pub(super) fn pass(dnd: &mut WaylandDnd) {
     let Some(dir) = settings().drag_out_dir.as_deref() else {
@@ -256,23 +317,12 @@ pub(super) fn pass(dnd: &mut WaylandDnd) {
     };
     // SAFETY: SDL's clock.
     let now = unsafe { SDL_GetTicks() };
-    if let Some(out) = dnd.outgoing.as_mut()
-        && out.done.is_none()
-        && now.saturating_sub(out.started) >= OUT_MAX_MS
-    {
-        log::warn!(
-            "window {}: the host drag out of the guest timed out",
-            out.window_id
-        );
-        out.done = Some(false);
-    }
+    let_go(dnd, now);
     if let Some((generation, window_id, source, dropped)) = dnd.outgoing.as_ref().and_then(|out| {
         out.done
             .map(|done| (out.generation, out.window_id, out.source, done))
     }) {
         dnd.outgoing = None;
-        dnd.pointer_down = false;
-        dnd.press = None;
         destroy_source(dnd, source);
         if incoming_configured() {
             crate::sdl::set_drop_events(true);
@@ -282,8 +332,6 @@ pub(super) fn pass(dnd: &mut WaylandDnd) {
             "window {window_id}: the drag out of the guest ended: {}",
             if dropped { "dropped" } else { "cancelled" }
         );
-        LIFT.with(|lift| lift.set(Some((window_id, now.saturating_add(ESCAPE_MS)))));
-        return;
     }
     if let Some((id, at)) = LIFT.with(Cell::get) {
         if now < at {
@@ -397,14 +445,12 @@ fn start_out(dnd: &mut WaylandDnd, id: u64, generation: u64, files: &[PathBuf], 
         source,
         uri_list: drag_uri::encode_paths(files),
         done: None,
-        action: ACTION_COPY,
-        drop_performed: false,
+        dropped_at: None,
+        lifted: false,
         started: now,
     });
     true
 }
-
-// (pointer capture in the parent module uses the same left button value.)
 
 #[cfg(test)]
 mod tests {
@@ -428,5 +474,89 @@ mod tests {
         assert_eq!(end, 0);
         // SAFETY: our own read end.
         unsafe { libc::close(fds[0]) };
+    }
+
+    /// A list longer than a pipe holds goes whole to a target that reads it late through a
+    /// non-blocking pipe, as SDL's own target makes it, and a target that closes its end early
+    /// costs the process nothing.
+    #[test]
+    fn a_long_uri_list_goes_whole_through_a_non_blocking_pipe() {
+        use std::io::Read as _;
+        use std::os::fd::FromRawFd as _;
+
+        let list = "file:///a\r\n".repeat(40_000).into_bytes();
+        for reads in [true, false] {
+            let mut fds = [0; 2];
+            let flags = libc::O_CLOEXEC | libc::O_NONBLOCK;
+            // SAFETY: two local integers for a live pipe.
+            assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), flags) }, 0);
+            // SAFETY: the live read end, which the file owns from here.
+            let mut end = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+            let (write, sent) = (fds[1], list.clone());
+            // SAFETY: SIGPIPE's action is the process's: the default here, as in a C host's.
+            let before = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+            let writer = std::thread::Builder::new()
+                .spawn(move || write_fd(write, &sent))
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let mut got = Vec::new();
+            while reads && got.len() < list.len() {
+                let mut part = [0; 5000];
+                match end.read(&mut part) {
+                    Ok(0) => break,
+                    Ok(n) => got.extend_from_slice(&part[..n]),
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            drop(end);
+            writer.join().unwrap();
+            // SAFETY: as above.
+            unsafe { libc::signal(libc::SIGPIPE, before) };
+            assert!(!reads || got == list, "{} bytes came", got.len());
+        }
+    }
+
+    /// The guest's button goes up as the drag is dropped, not once its target is done with the
+    /// files; a target that never finishes is given up, a drag the person holds is not, and a
+    /// release that comes to the window ends a drag that never started.
+    #[test]
+    fn a_drag_out_ends_as_it_is_let_go_and_never_while_it_is_held() {
+        let (mut dnd, _, _) = super::super::tests::test_dnd();
+        let out = |dropped_at| Outgoing {
+            generation: 1,
+            window_id: 7,
+            source: std::ptr::null_mut(),
+            uri_list: String::new(),
+            done: None,
+            dropped_at,
+            lifted: false,
+            started: 1000,
+        };
+        let done = |dnd: &WaylandDnd| dnd.outgoing.as_ref().unwrap().done;
+
+        dnd.outgoing = Some(out(None));
+        let_go(&mut dnd, 10_000_000);
+        assert_eq!((done(&dnd), LIFT.take()), (None, None), "held for hours");
+        button_up(&mut dnd);
+        let_go(&mut dnd, 10_000_000);
+        assert_eq!(done(&dnd), Some(false), "it never started");
+        assert_eq!(LIFT.take(), Some((7, 10_000_000)));
+
+        dnd.outgoing = Some(out(Some(1010)));
+        dnd.pointer_down = true;
+        let_go(&mut dnd, 1020);
+        assert_eq!(LIFT.take(), Some((7, 1100)), "Escape comes first");
+        assert!(!dnd.pointer_down);
+        // The next press, with the files still on their way, is the guest's.
+        dnd.pointer_down = true;
+        button_up(&mut dnd);
+        let_go(&mut dnd, 1010 + TAKE_MS - 1);
+        assert_eq!((done(&dnd), LIFT.take()), (None, None));
+        let_go(&mut dnd, 1010 + TAKE_MS);
+        assert_eq!((done(&dnd), LIFT.take()), (Some(false), None));
+        assert!(dnd.pointer_down);
     }
 }

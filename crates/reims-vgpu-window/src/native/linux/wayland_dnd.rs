@@ -361,6 +361,7 @@ unsafe extern "C" fn pointer_button(
         } else {
             dnd.pointer_down = false;
             dnd.press = None;
+            source::button_up(dnd);
         }
     });
 }
@@ -1513,7 +1514,7 @@ mod tests {
         pointer: std::ptr::null(),
     };
 
-    fn test_dnd() -> (WaylandDnd, *mut c_void, *mut c_void) {
+    pub(super) fn test_dnd() -> (WaylandDnd, *mut c_void, *mut c_void) {
         FINISHED.store(0, Ordering::SeqCst);
         DESTROYED.store(0, Ordering::SeqCst);
         let surface = 0x10 as *mut c_void;

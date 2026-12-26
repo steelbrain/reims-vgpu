@@ -1364,7 +1364,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   gets the pointer
   until the button goes up; then a target has 5 s to answer, and 5 s more to
   take the files. The pointer's shape does not say there whether a target
-  takes them; the target's own window may.
+  takes them; the target's own window may. On Wayland the input is the guest's
+  again as the person lets go, and the target has 60 s to say that it has the
+  files.
   With the variable unset, and on a macOS host, a drag ends in the guest as
   ever; on a compositor with no `wl_data_device_manager` of version 3 a
   launcher's request is answered `cancelled`.
@@ -1389,6 +1391,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::linux::x11_dnd::files_dragged_out_of_a_window_drop_on_another_program_s`,
   `test: native::linux::wayland_dnd::only_a_left_press_on_a_surface_starts_its_drag`,
   `test: native::linux::wayland_dnd::source::writing_a_uri_list_closes_the_pipe`,
+  `test: native::linux::wayland_dnd::source::a_long_uri_list_goes_whole_through_a_non_blocking_pipe`,
+  `test: native::linux::wayland_dnd::source::a_drag_out_ends_as_it_is_let_go_and_never_while_it_is_held`,
   `test: native::sdl_thread::input::a_drag_out_has_the_input_until_it_ended`,
   `manual` (on a Windows host: files staged by hand, dragged from the guest
   to an Explorer window and to the desktop, a folder of thousands of files,
