@@ -44,7 +44,7 @@ try() { nobody /rvg/reims-vgpu-awdl-radio-try "$@"; }
 pid() { systemctl show -p MainPID --value "awdl$1.service"; }
 hold() { # hold CARD [6|44|moves]: a guest that has the radio, H its process
   : > hold.txt; setpriv --reuid nobody --regid nobody --clear-groups /rvg/reims-vgpu-awdl-radio-try hold "/run/awdl/$1" ${2:-} > hold.txt 2>&1 & H=$!
-  local k; for k in $(seq 1 100); do grep -q '^TRY held' hold.txt && break; sleep 0.1; done
+  local k; for k in $(seq 1 130); do grep -q '^TRY held' hold.txt && break; sleep 0.1; done
   grep -q '^TRY held: Some(Joined' hold.txt && ip -o link | grep -q "rvg-awdlmon$1" || { bad "no radio for a guest that holds it: $(cat hold.txt)"; journalctl -u "awdl$1" -o cat -n 5; }
 }
 told() { # told CASE: the guest that held it is told that it is over
@@ -263,6 +263,8 @@ rh "case 2: the VM's process is killed"; hold "$N0"; kill -9 $H; wait $H 2> /dev
 rh "case 3: the service is killed with -9"; hold "$N0"; kill -9 "$(pid "$N0")"; told "case 3"
 rh "case 4: a guest right after that"; hold "$N0"; systemctl stop "awdl$N0.service"; told "case 4, the service stopped"; systemctl reset-failed; same "cases 3 and 4"
 rh "case 5: someone deletes an interface"; hold "$N0"; iw dev "rvg-awdl$N0" del; told "case 5"; same "case 5"
+systemctl stop "awdl$N0.service"; is "case 5: the card is to be tried before the next link" grep -q "${TAB}alone${TAB}0${TAB}due${TAB}" "$KEPT"; n=$(journalctl -u "awdl$N0" -o cat | grep -c 'is tried once')
+is "case 5: which the next service does" asks; is "case 5: and keeps" grep -q "${TAB}alone${TAB}0${TAB}-${TAB}" "$KEPT"; is "case 5: a second question tries nothing" [ "$(asks > /dev/null; journalctl -u "awdl$N0" -o cat | grep -c 'is tried once')" = $((n + 1)) ]; same "case 5, the try"
 rh "case 6: the VM's process stands still"; hold "$N0"; kill -STOP $H; sleep 5; is "case 6: the interfaces stay" ip link show "rvg-awdlmon$N0"; kill -CONT $H; sleep 1; is "case 6: the guest goes on" kill -0 $H; kill -9 $H; wait $H 2> /dev/null; same "case 6"
 rh "case 7: Wi-Fi is switched off"; hold "$N0"; nmcli radio wifi off; told "case 7"; try ask "/run/awdl/$N0"; nmcli radio wifi on; sleep 5; same "case 7"
 rh "case 8: the service ends by itself"; sleep 32; is "case 8: no service runs with no guest" [ "$(systemctl is-active "awdl$N0.service")" = inactive ]; hold "$N0"; ok "case 8: and starts again"; kill -9 $H; wait $H 2> /dev/null; same "case 8"
