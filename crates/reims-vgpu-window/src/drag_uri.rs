@@ -1,4 +1,4 @@
-//! The `text/uri-list` payload of X11 file drags, encoded and decoded.
+//! The `text/uri-list` payload of file drags, encoded and decoded, on X11 and Wayland.
 //!
 //! File managers put `file://` URIs in the selection a drag target reads, one a line (a
 //! line starting with `#` is a comment). A path may hold any byte except NUL, so

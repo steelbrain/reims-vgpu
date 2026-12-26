@@ -812,7 +812,7 @@ pub(crate) fn drag_point(shell: &Shell, client: (f64, f64)) -> (f64, f64, bool) 
 }
 
 /// Registers the window's own live host-drag target where the OS has one (Windows' OLE, Linux
-/// X11's XDND), after its SDL window is open and laid out.
+/// X11's XDND, Linux Wayland's `wl_data_device`), after its SDL window is open and laid out.
 pub(crate) fn drag_in_install(shell: &Shell) {
     #[cfg(target_os = "windows")]
     // SAFETY: the window is SDL's, on this thread.
@@ -823,12 +823,18 @@ pub(crate) fn drag_in_install(shell: &Shell) {
         unsafe {
             super::super::linux::x11_dnd_install(shell.sdl, shell.window.id());
         }
+    } else {
+        // SAFETY: the window is SDL's, on this thread.
+        unsafe {
+            super::super::linux::wayland_dnd_install(shell.sdl, shell.window.id());
+        }
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = shell;
 }
 
-/// Revokes the window's own live host-drag target before the window goes.
+/// Revokes the window's own live host-drag target before the window goes (X11's XDND or
+/// Wayland's `wl_data_device`).
 pub(crate) fn drag_in_remove(shell: &Shell) {
     #[cfg(target_os = "windows")]
     // SAFETY: the window is SDL's, still alive, on this thread.
@@ -838,6 +844,11 @@ pub(crate) fn drag_in_remove(shell: &Shell) {
         // SAFETY: the window is SDL's, still alive, on this thread.
         unsafe {
             super::super::linux::x11_dnd_remove(shell.sdl);
+        }
+    } else {
+        // SAFETY: the window is SDL's, still alive, on this thread.
+        unsafe {
+            super::super::linux::wayland_dnd_remove(shell.sdl);
         }
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]

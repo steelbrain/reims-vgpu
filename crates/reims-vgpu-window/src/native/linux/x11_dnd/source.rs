@@ -192,8 +192,9 @@ pub(crate) fn wait() -> Option<i32> {
 /// (`crate::drag_out`): it takes a request whose files are ready while the guest's drag is at an
 /// edge of its desktop, has a thread look them through, and once that thread is done and the button
 /// still down, with the drag at the edge, starts the host's drag of them, of which each later pass
-/// makes a step until it is over. A request made in a Wayland session, where there is no such drag,
-/// is answered `cancelled`. Nothing with no exchange named.
+/// makes a step until it is over. A request made in a Wayland session, where this X server's drag
+/// is not the host's own, is left to `wayland_dnd`; with no window open it is answered
+/// `cancelled`. Nothing with no exchange named.
 pub(crate) fn pass() {
     let Some(dir) = settings().drag_out_dir.as_deref() else {
         return;
@@ -206,7 +207,11 @@ pub(crate) fn pass() {
         return;
     }
     if each_open(|shell| on_x11(shell).then_some(())).is_empty() {
-        exchange.cancel();
+        // A Wayland window has its own host drag (`wayland_dnd`), which leaves the exchange to
+        // itself; only with no window open is the request answered here.
+        if each_open(|_| Some(())).is_empty() {
+            exchange.cancel();
+        }
         return;
     }
     let drag = dragging();
