@@ -4,7 +4,7 @@
 //! one whose pages were not used for a while, takes them back, and the next call into the library
 //! reads them from the disk again, a few at a time, each read waited for.
 //!
-//! [`loading`] keeps which objects a driver's load brought into the process: whatever their
+//! `loading` keeps which objects a driver's load brought into the process: whatever their
 //! names, as VA-API's driver is the host's choice and loads libraries of its own.
 //! [`remember_used`] keeps which parts of their files the process has in use, once the video
 //! opened and after each session that landed a picture, and [`read_ahead`] asks the kernel for
