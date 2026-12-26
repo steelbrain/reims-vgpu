@@ -1480,7 +1480,7 @@ mod tests {
     #[test]
     fn an_asks_lines_are_read_where_they_come_after_its_answer() {
         let env = crate::testenv::Env::new("report-late-lines");
-        let dir = crate::testenv::SocketDir::new("report-late-lines");
+        let dir = crate::testenv::SocketDir::new("report-late-qmp");
         let socket = dir.0.join("qmp");
         let log = env.root.join("qemu.log");
         std::fs::write(&log, "a start's head\n").unwrap();
