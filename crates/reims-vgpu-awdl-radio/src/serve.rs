@@ -51,7 +51,7 @@ use crate::check;
 use crate::ends;
 use crate::gate::{self, Often};
 use crate::host::{self, Seat};
-use crate::joins::{self, Joins, Sign};
+use crate::joins::{self, For, Joins, Sign};
 use crate::kernel::{self, Wifi, names};
 use crate::memory::{Found, Memory};
 use crate::near;
@@ -1367,7 +1367,14 @@ impl Service {
         let (now, stations) = (self.now(), self.stations());
         for (card, interface, sign) in std::mem::take(&mut self.signs) {
             let is_a_station = stations.iter().any(|(i, _)| i.index == Some(interface));
-            let at_once = listed || matches!(sign, Sign::Enters | Sign::Searched);
+            // What a connected computer's search was for is known without a list, and that one is over
+            // says nothing where none waits.
+            let waits = self.signs.iter().any(|(of, _, _)| *of == card);
+            let at_once = match sign {
+                Sign::Enters | Sign::Searched(For::Own) => true,
+                Sign::Searched(For::Any) => listed || !waits,
+                _ => listed,
+            };
             let counts = sign.is_a_join_s() || is_a_station && at_once;
             if !counts {
                 if !listed {
@@ -1375,7 +1382,9 @@ impl Service {
                 }
                 continue;
             }
-            self.signs.retain(|(of, _, _)| *of != card);
+            if sign.says_it_all() {
+                self.signs.retain(|(of, _, _)| *of != card);
+            }
             let stands =
                 |(i, stands): &(Interface, Option<bool>)| i.card == card && *stands == Some(true);
             let stands = stations.iter().any(stands);
@@ -1426,7 +1435,7 @@ impl Service {
     }
 
     /// Whether a sign of a join on the card numbered `card` waits for the next list. The end of a search
-    /// alone is none.
+    /// for any network is none.
     fn has_signs(&self, card: u32) -> bool {
         let is = |(of, _, sign): &(u32, u32, Sign)| *of == card && !sign.is_an_end();
         self.signs.iter().any(is)
@@ -2100,7 +2109,7 @@ impl Service {
             gap |= event.is_empty();
             let sign = joins::sign(event, &self.there);
             signs.extend(sign);
-            if !searches::is_one(event) || matches!(sign, Some((_, _, Sign::Searches))) {
+            if !searches::is_one(event) || sign.is_some_and(|(_, _, sign)| !sign.is_an_end()) {
                 others = true;
             }
             let end = ends::end(event).filter(|end| Some(end.card) == card);
@@ -2593,7 +2602,7 @@ mod tests {
                 let of = of.number(3, interface).with(153, &device.to_ne_bytes());
                 of.with(6, &NODE.0).number(46, 1).with(21, &[])
             }
-            BEGINS => {
+            BEGINS | OVER | GIVEN_UP => {
                 let names = Attributes::default().with(0, b"home");
                 of.number(1, 7).number(3, interface).nest(45, &names)
             }
@@ -2611,6 +2620,7 @@ mod tests {
     const AUTHENTICATES: u8 = 37;
     const BEGINS: u8 = 33;
     const OVER: u8 = 34;
+    const GIVEN_UP: u8 = 35;
 
     /// An answer that comes after so many ms.
     fn late(ms: u64, answers: Answers) -> Answers {
@@ -3150,6 +3160,46 @@ mod tests {
             service.hears();
             service.take_the_signs(true);
             assert!(service.joins_by_events(7), "{step}: the next search counts");
+        }
+    }
+
+    /// A search in the card's memory of what is near is over at once, and one that began before the
+    /// service has but an end.
+    #[test]
+    fn a_search_by_name_counts_whatever_the_service_heard_of_it() {
+        for heard in [
+            &[BEGINS][..],
+            &[BEGINS, OVER],
+            &[BEGINS, GIVEN_UP],
+            &[OVER],
+            &[BEGINS, OVER, BEGINS],
+        ] {
+            for fails_first in [false, true] {
+                let (mut service, _ends, kernel) = beside_the_link([lists(there())]);
+                service.look(true);
+                let used = service.radio.as_mut().unwrap();
+                let first = fails_first.then(|| fails(ErrorKind::Other));
+                (used.radio.lists()).extend(first.into_iter().chain([lists(there())]));
+                for command in heard {
+                    kernel.send(&event(*command, 3)).unwrap();
+                }
+                let changed = service.events();
+                service.look(changed);
+                assert!(service.radio.is_none(), "{heard:?}, {fails_first}");
+                assert!(service.joins_by_events(7), "{heard:?}, {fails_first}");
+            }
+        }
+    }
+
+    /// Another program's may be under way at the same time, on another interface.
+    #[test]
+    fn the_end_of_one_search_leaves_the_others_as_they_are() {
+        let (mut service, _ends, _kernel) = beside_a_good_card();
+        service.there = there();
+        for (interface, end) in [(3, For::Any), (3, For::Own), (9, For::Any)] {
+            service.signs = vec![(7, 3, Sign::Searches), (7, interface, Sign::Searched(end))];
+            service.take_the_signs(false);
+            assert!(service.has_signs(7), "{interface}, {end:?}");
         }
     }
 

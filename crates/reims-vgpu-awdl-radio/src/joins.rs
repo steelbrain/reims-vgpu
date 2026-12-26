@@ -13,11 +13,17 @@
 //!   computer looks for a better access point, to which it goes some 10 ms after the search is over
 //!   (wpa_supplicant's `bgscan` and iwd's `station_roam_scan`; NetworkManager's own searches have the
 //!   supplicant stay). This one counts though the connection stands, for a moment. The search itself,
-//!   which takes seconds, is no reason to leave. On simulated cards the link's group owner was told to
+//!   which takes seconds, is no reason to leave. The kernel says with an end what was searched for, so
+//!   nothing depends on its beginning, which may have come before the service, or together with the
+//!   end. On simulated cards the link's group owner was told to
 //!   stop less than 9 ms after the search, and 15 to 38 ms before the join's first step, 24 times of 24
 //!   (measured with tools/hwsim-guest.sh, case 24). A computer that is told to go to another access
 //!   point, or finds one by a search for any network, goes with no such word before it;
-//! - the access point's word that it goes to another channel, which counts until it is there;
+//! - the access point's word that it goes to another channel, which counts until it is there. The kernel
+//!   passes it on only once the card's driver has prepared the change and a channel is kept for it
+//!   (`ieee80211_sta_process_chanswitch` in net/mac80211/mlme.c), and nothing tells of it before. So both
+//!   are done with the link there still, and where they fail the kernel ends the connection, which the
+//!   computer then makes anew;
 //! - a step of the join itself, of which the first the kernel tells is the access point's entry. The
 //!   link is beside the beginning of the join then, until its group owner stopped: less than 1 ms with
 //!   simulated cards and no node on the link, and some 25 ms with three (measured with
@@ -56,8 +62,20 @@ const ROAMS: u64 = 250_000;
 /// apart those are at the most common pace, in microseconds.
 const MOVES: u64 = 2_000_000;
 const BEACON: u64 = 102_400;
-/// How long after a sign a connection is not yet taken for one that came of it, in microseconds.
+/// How long after a sign a connection is not yet taken for one that came of it, in microseconds. It is no
+/// proof that the access point let the computer in: that is what [`crate::host::carries`] goes by.
 const SETTLES: u64 = 300_000;
+
+/// What a search that is over was for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    /// The network the computer is on, or it may have been: the kernel didn't say.
+    Own,
+    /// Another, by its name.
+    Name,
+    /// Whatever there is.
+    Any,
+}
 
 /// What an event says of a join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,9 +85,7 @@ pub enum Sign {
     /// A search for a network by its name begins.
     Searches,
     /// A search is over.
-    Searched,
-    /// A search begins for the network the interface is on.
-    Roams,
+    Searched(For),
     /// The access point it is on says that it goes to another channel, after so many beacons.
     WillMove(u32),
     /// The connection stands on the other channel.
@@ -86,13 +102,18 @@ impl Sign {
     pub fn is_a_join_s(self) -> bool {
         matches!(
             self,
-            Sign::Ended | Sign::Steps | Sign::Roams | Sign::WillMove(_) | Sign::Moved
+            Sign::Ended | Sign::Steps | Sign::WillMove(_) | Sign::Moved
         )
     }
 
     /// Whether it says that something is over, and nothing begins with it.
     pub fn is_an_end(self) -> bool {
-        matches!(self, Sign::Searched | Sign::Moved)
+        matches!(self, Sign::Searched(For::Any) | Sign::Moved)
+    }
+
+    /// Whether what came before it says nothing any more.
+    pub fn says_it_all(self) -> bool {
+        matches!(self, Sign::Ended | Sign::Enters | Sign::Steps)
     }
 }
 
@@ -130,9 +151,19 @@ pub fn sign(body: &[u8], there: &[Interface]) -> Option<(u32, u32, Sign)> {
             };
             return Some((station?.card, interface, sign));
         }
-        BEGINS if its_own() => Sign::Roams,
+        // What it finds matters, and it says so once it is over.
+        BEGINS if its_own() => return None,
         BEGINS if named() => Sign::Searches,
-        command if OVER.contains(&command) => Sign::Searched,
+        command if OVER.contains(&command) => {
+            // One for any network says that too. With none said at all it may have been any.
+            let connected = || station.is_some_and(|i| !i.on.is_empty());
+            Sign::Searched(match of(NAMES) {
+                None if connected() => For::Own,
+                _ if its_own() => For::Own,
+                _ if named() => For::Name,
+                _ => For::Any,
+            })
+        }
         ENTRY => Sign::Enters,
         command if STEPS.contains(&command) => Sign::Steps,
         _ => return None,
@@ -159,8 +190,6 @@ pub struct Joins {
     /// its access point to another channel.
     roams: Holds,
     moves: Holds,
-    /// Whether a search for a better access point is under way.
-    looks: bool,
     /// Whether nothing came of a search by name since the host last joined or lost a network.
     idle: bool,
 }
@@ -184,15 +213,16 @@ impl Joins {
                     ..Joins::default()
                 }
             }
-            Sign::Roams if stands => self.looks = true,
-            Sign::Searches | Sign::Roams if !stands && !self.idle => self.searches = holds(SEARCH),
-            Sign::Searched => {
-                self.searches = self.searches.and(holds(SEARCHED));
-                if std::mem::take(&mut self.looks) {
-                    self.roams = holds(ROAMS);
+            Sign::Searches if !stands && !self.idle => self.searches = holds(SEARCH),
+            Sign::Searches => {}
+            Sign::Searched(For::Own) if stands => self.roams = holds(ROAMS),
+            // It counts as its beginning would have.
+            Sign::Searched(what) => {
+                let by_name = what != For::Any && !stands && !self.idle;
+                if by_name || self.searches.is_some() {
+                    self.searches = holds(SEARCHED);
                 }
             }
-            Sign::Searches | Sign::Roams => {}
             Sign::WillMove(beacons) => {
                 let lasts = u64::from(beacons).saturating_mul(BEACON);
                 self.moves = holds(lasts.saturating_add(MOVES).min(SEARCH));
@@ -274,8 +304,10 @@ mod tests {
             (33, &[&b""[..], b"home"], Some(Sign::Searches)),
             (33, &[b""], None),
             (33, &[], None),
-            (34, &[], Some(Sign::Searched)),
-            (35, &[], Some(Sign::Searched)),
+            (34, &[], Some(Sign::Searched(For::Any))),
+            (35, &[b""], Some(Sign::Searched(For::Any))),
+            (34, &[b"", b"home"], Some(Sign::Searched(For::Name))),
+            (35, &[b"home"], Some(Sign::Searched(For::Name))),
             (19, &[], Some(Sign::Enters)),
             (37, &[], Some(Sign::Steps)),
             (38, &[], Some(Sign::Steps)),
@@ -312,16 +344,40 @@ mod tests {
         let on = |name: &[u8]| [station(STATION, name)];
         let says = |of: Option<(u32, u32, Sign)>| of.map(|(.., says)| says);
         let search = |names: &[&[u8]], there: &[Interface]| says(sign(&event(33, 4, names), there));
-        assert_eq!(search(&[b"home"], &on(b"home")), Some(Sign::Roams));
-        assert_eq!(search(&[b"", b"home"], &on(b"home")), Some(Sign::Roams));
+        let over = |names: &[&[u8]], there: &[Interface]| {
+            let of = [34, 35].map(|command| says(sign(&event(command, 4, names), there)));
+            assert_eq!(of[0], of[1]);
+            match of[0] {
+                Some(Sign::Searched(what)) => what,
+                other => panic!("{other:?}"),
+            }
+        };
+        // An older kernel doesn't say the name of the network that a connection is on.
+        for (names, its) in [
+            (&[&b"home"[..]][..], &b"home"[..]),
+            (&[b"", b"home"], b"home"),
+            (&[b"home"], b""),
+        ] {
+            assert_eq!(over(names, &on(its)), For::Own);
+            assert_eq!(search(names, &on(its)), None, "its end says so");
+        }
         assert_eq!(search(&[b"other"], &on(b"home")), Some(Sign::Searches));
-        // An older kernel doesn't say its name, and one with no connection is on none.
-        assert_eq!(search(&[b"home"], &on(b"")), Some(Sign::Roams));
+        assert_eq!(over(&[b"other"], &on(b"home")), For::Name);
+        // One with no connection is on none.
         let [mut off] = on(b"");
         off.on.clear();
-        assert_eq!(search(&[b"home"], &[off]), Some(Sign::Searches));
+        for there in [&[off][..], &[]] {
+            assert_eq!(search(&[b"home"], there), Some(Sign::Searches));
+            assert_eq!(over(&[b"home"], there), For::Name);
+        }
         assert_eq!(search(&[b""], &on(b"")), None, "any network");
-        assert_eq!(search(&[b"home"], &[]), Some(Sign::Searches));
+        assert_eq!(over(&[b""], &on(b"")), For::Any);
+        // The kernel leaves out what was searched for where its message has no room for that.
+        let of = Attributes::default().number(CARD, 2).number(INTERFACE, 4);
+        let bare = [&[34, 1, 0, 0][..], of.bytes()].concat();
+        let own = says(sign(&bare, &on(b"home")));
+        assert_eq!(own, Some(Sign::Searched(For::Own)));
+        assert_eq!(says(sign(&bare, &[])), Some(Sign::Searched(For::Any)));
         // The kernel names no card with these two, and tells them of an access point too.
         let moves = |command: u8, there: &[Interface]| {
             let of = Attributes::default().number(INTERFACE, 4);
@@ -341,28 +397,26 @@ mod tests {
         let mut joins = Joins::default();
         // Each time, whatever came of the last ones, and for a moment from the search's end.
         for at in (1..100).step_by(10).map(|s| s * S) {
-            joins.heard(Sign::Roams, true, at);
-            assert!(!joins.go_on(true, at) && !joins.go_on(true, at + 9 * S));
-            joins.heard(Sign::Searched, true, at + 9 * S);
+            joins.heard(Sign::Searched(For::Own), true, at + 9 * S);
             assert!(joins.go_on(true, at + 9 * S));
             assert!(joins.what().contains("better access point"));
             assert!(joins.go_on(true, at + 9 * S + ROAMS - 1));
             assert!(!joins.go_on(true, at + 9 * S + ROAMS));
             // Another search's end says nothing.
-            joins.heard(Sign::Searched, true, at + 9 * S + ROAMS);
+            for what in [For::Any, For::Name] {
+                joins.heard(Sign::Searched(what), true, at + 9 * S + ROAMS);
+            }
             assert!(!joins.go_on(true, at + 9 * S + ROAMS));
         }
         // And where it goes, until it is there.
-        joins.heard(Sign::Roams, true, 200 * S);
-        joins.heard(Sign::Searched, true, 202 * S);
+        joins.heard(Sign::Searched(For::Own), true, 202 * S);
         joins.heard(Sign::Ended, true, 202 * S + 1);
         joins.heard(Sign::Enters, true, 202 * S + 2);
         assert!(joins.what().contains("joins a network"));
         assert!(joins.go_on(true, 202 * S + 3) && joins.go_on(false, 204 * S));
         assert!(!joins.go_on(true, 204 * S));
         // With no connection it is a search like any other.
-        joins.heard(Sign::Roams, false, 300 * S);
-        joins.heard(Sign::Searched, false, 301 * S);
+        joins.heard(Sign::Searched(For::Own), false, 301 * S);
         assert!(joins.go_on(false, 303 * S - 1) && !joins.go_on(false, 303 * S));
     }
 
@@ -411,12 +465,12 @@ mod tests {
         joins.heard(Sign::Ended, false, S);
         joins.heard(Sign::Searches, false, 2 * S);
         assert!(joins.go_on(false, 25 * S));
-        joins.heard(Sign::Searched, false, 26 * S);
+        joins.heard(Sign::Searched(For::Name), false, 26 * S);
         assert!(joins.go_on(false, 28 * S - 1) && !joins.go_on(false, 28 * S));
         // A short one that found nothing leaves the time that the end gave.
         joins.heard(Sign::Ended, false, 100 * S);
         joins.heard(Sign::Searches, false, 101 * S);
-        joins.heard(Sign::Searched, false, 102 * S);
+        joins.heard(Sign::Searched(For::Name), false, 102 * S);
         assert!(joins.go_on(false, 115 * S - 1) && !joins.go_on(false, 115 * S));
     }
 
@@ -435,7 +489,7 @@ mod tests {
         for (n, sign) in (0..).zip([Sign::Steps, Sign::Ended]) {
             let at = |s: u64| (n * 1000 + s) * S;
             joins.heard(Sign::Searches, false, at(1));
-            joins.heard(Sign::Searched, false, at(3));
+            joins.heard(Sign::Searched(For::Name), false, at(3));
             assert!(joins.go_on(false, at(5) - 1) && !joins.go_on(false, at(5)));
             for s in (20..900).step_by(20) {
                 joins.heard(Sign::Searches, false, at(s));
@@ -446,5 +500,18 @@ mod tests {
         }
         joins.heard(Sign::Searches, false, 3000 * S);
         assert!(joins.go_on(false, 3000 * S));
+    }
+
+    /// The service may have come after its beginning.
+    #[test]
+    fn the_end_of_a_search_by_name_counts_alone() {
+        for (what, counts) in [(For::Own, true), (For::Name, true), (For::Any, false)] {
+            let mut joins = Joins::default();
+            joins.heard(Sign::Searched(what), false, S);
+            assert_eq!(joins.go_on(false, 3 * S - 1), counts, "{what:?}");
+            assert!(!joins.go_on(false, 3 * S), "{what:?}");
+            joins.heard(Sign::Searched(what), false, 9 * S);
+            assert!(!joins.go_on(false, 9 * S), "nothing came of the last");
+        }
     }
 }

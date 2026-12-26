@@ -160,7 +160,10 @@ pub fn up(name: &str) -> bool {
 }
 
 /// Whether the interface named `name` carries what is sent: a station's does once its connection
-/// stands, its keys agreed on (RFC 2863's "up", which who joins tells the kernel then).
+/// stands, its keys agreed on. That is RFC 2863's "up", which the program that joins tells the kernel
+/// then and no sooner (wpa_supplicant at its state COMPLETED). By one that leaves it to the kernel an
+/// interface is up from the association on: with that the link could be back while the keys are agreed
+/// on.
 pub fn carries(name: &str) -> bool {
     let is = word(&Path::new("/sys/class/net").join(name).join("operstate"));
     is.is_some_and(|is| !["down", "dormant", "lowerlayerdown", "notpresent"].contains(&&*is))
