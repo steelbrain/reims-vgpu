@@ -70,10 +70,10 @@ const _: () = assert!(16 + 1 + super::session::SPARE_FRAMES <= MAX_SURFACES && M
 
 /// The free surfaces a pool keeps. Past them it lets one go at each picture it lends a surface
 /// for, so that what a caller held behind a busy GPU goes back to the system while the stream
-/// plays on. A few stay free: the surfaces in use at once go up and down by that many from picture
-/// to picture.
+/// plays on. 16 stay free, the most references a picture has: a key frame frees them all, and the
+/// pictures after it take them up again, so a steady stream makes and destroys no surface.
 #[cfg(unix)]
-const KEPT_FREE: usize = 8;
+const KEPT_FREE: usize = 16;
 
 /// What a pool's surfaces hold: 4:2:0 in two planes, luma then
 /// interleaved Cb/Cr, or 4:2:2 or 4:4:4 packed in one (va_fourcc.h's layouts).

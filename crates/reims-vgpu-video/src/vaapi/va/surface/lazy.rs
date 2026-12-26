@@ -116,6 +116,31 @@ fn a_pool_lets_the_surfaces_past_those_it_keeps_free_go_one_at_a_time() {
     assert_eq!(state.all, (20 - left..20).collect::<Vec<_>>());
 }
 
+/// A stream of 16 references, all let go of at each key frame, plays on the surfaces its first
+/// pictures made: no picture after them makes one, and none is destroyed.
+#[cfg(unix)]
+#[test]
+fn a_steady_stream_of_sixteen_references_makes_and_destroys_no_surface() {
+    let mut state = PoolState::default();
+    let mut references = std::collections::VecDeque::new();
+    let mut made = 0;
+    for picture in 0..120 {
+        let new = state.take_or_make(|_| {
+            made += 1;
+            Ok(made)
+        });
+        assert_eq!(state.take_surplus(), None, "picture {picture}");
+        if picture % 30 == 0 {
+            state.free.extend(references.drain(..));
+        }
+        references.push_back(new.expect("a surface"));
+        if references.len() > 16 {
+            state.free.extend(references.pop_front());
+        }
+    }
+    assert_eq!(made, 17, "16 references and the picture being decoded");
+}
+
 #[test]
 fn a_failed_make_leaves_the_pool_as_it_was() {
     let mut state = PoolState::default();

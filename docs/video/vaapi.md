@@ -1066,10 +1066,12 @@ by radeonsi; a driver that reads them is their hardware test.
   to be decoded into one of its own and none is free, and lends the one
   freed last first. So it holds as many surfaces as were in use at once:
   the DPB's references, the picture being decoded and the frames the
-  caller holds. Off Windows, where more than 8 are free it lets one go at each
-  picture (`KEPT_FREE`), so those a busy GPU held are given back while the
-  stream plays on. A session whose every picture is decoded into a target
-  makes none.
+  caller holds. Where more than 16 are free it lets one go at each picture
+  (`KEPT_FREE`), so those a busy GPU held are given back while the stream
+  plays on; a steady stream, whose key frames free 16 references at most,
+  makes and destroys none. On Windows a pool keeps every surface it made
+  until its session ends. A session whose every picture is decoded into a
+  target makes none.
 - A `Frame` holds its surface until it is dropped. A caller that holds
   frames makes the pool grow, up to 114 surfaces, then `OutOfSurfaces`.
 - Surfaces made after the context are decoded into fine: main-720p
