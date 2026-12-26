@@ -12,6 +12,15 @@
 //! listing none. Opening a card no compositor holds makes this read its DRM master while the card
 //! is open, as any opener of a primary node is; each card is closed once read.
 //!
+//! **Only a card with a screen is opened** ([`cards`]). Opening a card may wake it: amdgpu's open
+//! resumes a laptop's second GPU that sleeps, and one whose driver hangs can hold the open for
+//! good. So each connector's `status` under `/sys/class/drm` is read first, and a card none of
+//! whose connectors says `connected` stays closed, as it has no connector to be the screen's. The
+//! file gives the status the kernel keeps of its last probe, the one `GETCONNECTOR` answers with:
+//! its read takes no lock of the card's, asks its driver nothing and wakes nothing (**read** in
+//! Linux 7.0: `status_show`, `drm_sysfs.c`; `amdgpu_driver_open_kms`, `amdgpu_kms.c`). A card
+//! `/sys` does not tell of is opened.
+//!
 //! **The match** ([`rates_of`]): the screen's connector is the one connected connector, of every
 //! card, that lists a mode of the screen's pixels within [`RATE_SLACK_HZ`] of its rate, and its
 //! rates are those of its modes of that size, interlaced ones left out. A screen turned a quarter
@@ -23,7 +32,7 @@
 
 use std::fs::File;
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::screens::screen_rates;
 
@@ -172,18 +181,45 @@ fn rates_of(connectors: &[Vec<Mode>], pixels: (u32, u32), hz: f64) -> Option<Vec
     Some(screen_rates(pixels, only.iter().map(|m| (m.pixels, m.hz))))
 }
 
-/// The modes of every connected connector of every DRM card; `None` where a card cannot be
-/// opened or read.
+/// The modes of every connected connector of every DRM card; `None` where a card that may have
+/// one cannot be opened or read.
 fn connected() -> Option<Vec<Vec<Mode>>> {
-    let dri = Path::new("/dev/dri");
     let mut connectors = Vec::new();
-    for entry in std::fs::read_dir(dri).ok()? {
-        let name = entry.ok()?.file_name();
-        if name.to_string_lossy().starts_with("card") {
-            connectors.extend(card_connectors(&File::open(dri.join(name)).ok()?)?);
-        }
+    for card in cards(Path::new("/dev/dri"), Path::new("/sys/class/drm"))? {
+        connectors.extend(card_connectors(&File::open(card).ok()?)?);
     }
     Some(connectors)
+}
+
+/// The primary nodes in `dri` of the cards that may have a connected connector, by what `sys`,
+/// the kernel's `/sys/class/drm`, says of each ([`may_be_connected`]).
+fn cards(dri: &Path, sys: &Path) -> Option<Vec<PathBuf>> {
+    let mut cards = Vec::new();
+    for entry in std::fs::read_dir(dri).ok()? {
+        let name = entry.ok()?.file_name();
+        let card = name.to_string_lossy();
+        if card.starts_with("card") && may_be_connected(sys, &card) != Some(false) {
+            cards.push(dri.join(&name));
+        }
+    }
+    Some(cards)
+}
+
+/// Whether a connector of `card` (`cardN`) says `connected` in its `sys/cardN-*/status`; `None`
+/// where `sys` has no such card, or it or a connector's status cannot be read.
+fn may_be_connected(sys: &Path, card: &str) -> Option<bool> {
+    let theirs = format!("{card}-");
+    let (mut listed, mut connected) = (false, false);
+    for entry in std::fs::read_dir(sys).ok()? {
+        let name = entry.ok()?.file_name();
+        let name = name.to_string_lossy();
+        listed |= name == card;
+        if name.starts_with(&theirs) {
+            let status = std::fs::read_to_string(sys.join(&*name).join("status")).ok()?;
+            connected |= status.trim_end() == "connected";
+        }
+    }
+    listed.then_some(connected)
 }
 
 /// The modes of each connected connector of `card`, a primary node opened read-only.
@@ -270,6 +306,52 @@ mod tests {
         }
         // A file that is no card answers `ENOTTY`.
         assert!(card_connectors(&File::open("/dev/null").unwrap()).is_none());
+    }
+
+    /// Only the cards `/sys` tells of a connected connector of are opened, and those it does not
+    /// tell of: not one whose connectors are all disconnected, a laptop's second GPU that sleeps
+    /// or one whose driver hangs, nor one with none. A card's number is read whole: card1's
+    /// screen is not card10's, nor the other way round
+    #[test]
+    fn a_card_with_no_connected_connector_is_not_opened() {
+        let dir = std::env::temp_dir().join(format!("rvg-cards-{}", std::process::id()));
+        let (dri, sys) = (dir.join("dri"), dir.join("drm"));
+        std::fs::create_dir_all(&dri).unwrap();
+        for node in [
+            "by-path",
+            "card0",
+            "card1",
+            "card10",
+            "card2",
+            "card3",
+            "card4",
+            "renderD128",
+        ] {
+            std::fs::write(dri.join(node), "").unwrap();
+        }
+        for card in ["card0", "card1", "card10", "card2", "card4", "renderD128"] {
+            std::fs::create_dir_all(sys.join(card)).unwrap();
+        }
+        for (connector, status) in [
+            ("card0-DP-1", "disconnected"),
+            ("card0-eDP-1", "connected"),
+            ("card1-DP-1", "disconnected"),
+            ("card1-Writeback-1", "unknown"),
+            ("card10-HDMI-A-1", "connected"),
+        ] {
+            std::fs::create_dir_all(sys.join(connector)).unwrap();
+            std::fs::write(sys.join(connector).join("status"), format!("{status}\n")).unwrap();
+        }
+        // A connector whose status is gone.
+        std::fs::create_dir_all(sys.join("card4-DP-1")).unwrap();
+        let mut opened = cards(&dri, &sys).unwrap();
+        opened.sort();
+        // card2 has no connector, and card3 is not in `/sys`.
+        let expected = ["card0", "card10", "card3", "card4"];
+        assert_eq!(opened, expected.map(|card| dri.join(card)));
+        // Where `/sys` cannot be read, every card is.
+        assert_eq!(cards(&dri, &dir.join("none")).unwrap().len(), 6);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Modes as `drm_mode_modeinfo` gives them: pixels, htotal, vtotal, clock in kHz and flags.

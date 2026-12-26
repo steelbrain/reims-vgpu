@@ -1022,10 +1022,12 @@ runtime's own device. The switches above apply, and `resolution=` too.
   connector's the other way round. Where none does, two do (two
   screens of one model at one mode), or a card cannot be opened or read, the
   guest is offered the screen's rate alone; a card whose driver sets no modes
-  has no connectors, and is passed over.
+  has no connectors, and is passed over. A card the kernel keeps no connected
+  screen of is not opened, so a second GPU that sleeps is not woken for it.
   `test: native::linux::connectors::a_screen_takes_the_rates_of_the_one_connector_listing_its_mode`,
   `test: native::linux::connectors::two_connectors_listing_the_mode_or_none_give_no_rates`,
   `test: native::linux::connectors::a_card_that_sets_no_modes_has_no_connectors`,
+  `test: native::linux::connectors::a_card_with_no_connected_connector_is_not_opened`,
   `test: native::linux::connectors::a_turned_screen_takes_its_connector_s_rates`,
   `test: native::sdl_thread::sdl::a_screen_is_turned_where_it_lies_and_its_panel_stands_or_the_other_way`,
   `test: native::sdl_thread::ui::a_scaled_screen_is_the_size_of_its_own_mode`,
