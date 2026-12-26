@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
-landing would run are noted instead. Which fixes it refuses for want of a test. And a leg's script run here: its
-jobs where the landing is stopped, and a second call beside it. xtask's tests run it."""
+landing would run are noted instead. What runs again after a rebase. Which fixes it refuses for want of a test.
+And a leg's script run here: its jobs where the landing is stopped, and a second call beside it. xtask's tests
+run it."""
 
 import contextlib
 import importlib.util
@@ -25,6 +26,7 @@ spec.loader.exec_module(land)
 
 LIBRARY = "crates/reims-vgpu/src/lib.rs"
 CTL = "crates/reims-ctl/src/main.rs"
+WINDOW = "crates/reims-vgpu-window/src/lib.rs"
 CHEAP = ["lints", "lints-mac", "rustdoc"]
 
 
@@ -69,8 +71,9 @@ class Origin(unittest.TestCase):
         self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
         self.git("checkout", "-q", at)
 
-    def land(self, *words):
-        """The exit code of land.py; self.runs has the legs of each of its rounds, self.said what it printed."""
+    def land(self, *words, legs=None):
+        """The exit code of land.py; self.runs has the legs of each of its rounds, self.said what it printed. LEGS
+        stands in for each leg instead, where a test is about which of them a round runs."""
         self.runs, said = [], io.StringIO()
 
         def run(landing, plan, only=None):
@@ -80,7 +83,8 @@ class Origin(unittest.TestCase):
                 during()
             return True
 
-        patches = [mock.patch.object(land.Landing, "run", run), mock.patch.object(land, "machines", lambda repo: None),
+        patches = [mock.patch.object(land.Landing, *(("run_leg", legs) if legs else ("run", run))),
+                   mock.patch.object(land, "machines", lambda repo: None),
                    mock.patch.object(land, "ci_is_red", lambda url: None), mock.patch.object(land, "windows", lambda *_: 0),
                    mock.patch.object(sys, "argv", ["land.py", *words])]
         at = os.getcwd()
@@ -250,6 +254,35 @@ class Fixes(Origin):
                                 'fn g() {}\n#[cfg(test)]\nmod tests;\n')
         helper, test = [n for n in found if not found[n]], [n for n in found if found[n]]
         self.assertEqual((helper, test), ([3, 4, 5, 6], [9, 10, 11, 12, 13, 14, 16, 17]))
+
+
+class ReachesCtl(Origin):
+    """A library change that only the lints know to reach reims-ctl."""
+
+    def land_with(self, other):
+        """The legs run, in their order, where a landing of the files OTHER comes in before the push."""
+        ran = []
+
+        def leg(landing, name):
+            ran.append(name)
+            if name == "lints":
+                (landing.out / f"{landing.head()[:12]}-lints-1.log").write_text(
+                    f"check: this change reaches `make check-ctl` too: {LIBRARY} changed, which reims-ctl reads\n")
+            if name == "ctl-tests" and ran.count(name) == 1:
+                self.git("checkout", "-q", "-b", "other", "origin/development")
+                self.commit("another landing", other)
+                self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+                self.git("checkout", "-q", "change")
+            return name, True
+
+        self.assertEqual(self.land("--push", "change", legs=leg), 0)
+        return ran
+
+    def test_its_tests_run_once_where_what_came_in_does_not_reach_it(self):
+        self.assertEqual(self.land_with({WINDOW: "// other\n"}).count("ctl-tests"), 1)
+
+    def test_its_tests_run_again_where_reims_ctl_came_in(self):
+        self.assertEqual(self.land_with({WINDOW: "// other\n", CTL: "// other\n"}).count("ctl-tests"), 2)
 
 
 class Here(unittest.TestCase):

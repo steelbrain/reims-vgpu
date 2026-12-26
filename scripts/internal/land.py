@@ -537,6 +537,7 @@ class Landing:
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.live = set()
+        self.ctl_green = False  # reims-ctl's tests, and nothing that asks for them came in since
 
     def head(self):
         return git("rev-parse", "HEAD", cwd=self.tree)
@@ -738,7 +739,7 @@ class Landing:
         cheap = [name for name in legs if name in LEGS and LEGS[name].cheap]
         rest = [name for name in legs if name not in cheap]
         for stage, names in (("cheap legs", cheap), ("legs", rest)):
-            if names is rest and "lints" in cheap and "ctl-tests" not in rest and self.reaches_ctl():
+            if names is rest and "lints" in cheap and not (self.ctl_green or "ctl-tests" in rest) and self.reaches_ctl():
                 rest.append("ctl-tests")
             if not names:
                 continue
@@ -766,6 +767,8 @@ class Landing:
 
     def finish(self, name, stops):
         _, green = self.run_leg(name)
+        if name == "ctl-tests":
+            self.ctl_green = green
         if not green and stops:
             self.stopping.set()
         return green
@@ -1126,6 +1129,7 @@ def main():
             came = Plan(tree, before, landing.head())
             base, plan = now, leave_out(Plan(tree, now, landing.head()), o.skip)
             landing.base = base
+            landing.ctl_green &= "ctl-tests" not in came.legs
             refuse_skip(tree, plan)
             only = [name for name in plan.legs if name in came.legs or (checked and LEGS[name].cheap)]
             only += ["boot"] if plan.boots and came.boots else []
