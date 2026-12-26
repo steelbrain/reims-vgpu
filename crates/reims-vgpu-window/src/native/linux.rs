@@ -15,6 +15,7 @@ mod fingers;
 mod plane;
 mod syncobj;
 mod winsys;
+mod x11_dnd;
 mod x11_fingers;
 mod x11_steps;
 
@@ -23,6 +24,10 @@ pub(super) use feedback::main_device_of as compositor_device;
 pub(super) use fingers::listen as listen_to_fingers;
 pub(super) use plane::plane_of as direct_plane;
 pub(super) use winsys::window_system;
+pub(super) use x11_dnd::{
+    event as x11_dnd_event, install as x11_dnd_install, pass as x11_dnd_pass,
+    remove as x11_dnd_remove, wait as x11_dnd_wait,
+};
 pub(super) use x11_fingers::event as x11_fingers_event;
 pub(super) use x11_steps::ask_steps as ask_x11_steps;
 

@@ -181,6 +181,13 @@ impl DropSessions {
     }
 
     /// The drag currently over the window, if any.
+    #[cfg_attr(
+        not(target_os = "windows"),
+        allow(
+            dead_code,
+            reason = "Windows' OLE drag-over callback asks which session is active"
+        )
+    )]
     pub(crate) fn current(&self) -> Option<u64> {
         self.active
     }

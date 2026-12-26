@@ -272,25 +272,25 @@ impl Input {
     }
 
     /// Whether a drag of the guest's that may leave it is under way ([`Guest::drags`]).
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn drags(&self) -> bool {
         self.guest.drags()
     }
 
     /// Whether the guest's pointer is at an edge of its desktop ([`Guest::at_outer_edge`]).
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn at_outer_edge(&self, image: geometry::Rect, mode: (u16, u16)) -> bool {
         self.guest.at_outer_edge(image, mode)
     }
 
     /// The host's own drag takes the guest's over ([`Guest::drag_out_starts`]).
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn drag_out_starts(&mut self) {
         self.guest.drag_out_starts();
     }
 
     /// The host's own drag took the guest's over and ended ([`Guest::drag_out_ended`]).
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn drag_out_ended(&mut self) {
         self.guest.drag_out_ended();
     }

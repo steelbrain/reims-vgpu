@@ -60,7 +60,8 @@
 //! the keyboard, which SDL passes over, lifts what the focused window's input holds once the batch
 //! of events it came in has been handed over (`super::sdl`'s module doc). An X server's
 //! touchpad's scrolling says there when its fingers lift, which SDL drops
-//! (`super::super::x11_fingers_event`).
+//! (`super::super::x11_fingers_event`), and the XDND messages of a window's own drop target are
+//! consumed there (`super::super::x11_dnd_event`).
 //!
 //! **The window system** the windows open through on Linux is chosen as SDL's video starts, by the
 //! GPU of the sink of the window whose opening starts the UI thread (`crate::winsys`,
@@ -448,6 +449,8 @@ fn serve(started: bool) {
         run_jobs();
         #[cfg(target_os = "windows")]
         super::super::windows::drag::pass();
+        #[cfg(target_os = "linux")]
+        super::super::x11_dnd_pass();
         if has_window() && !DESKTOP_ENDED.get() {
             wait_in_sdl();
         } else {
@@ -484,12 +487,15 @@ fn wait_in_sdl() {
     // SAFETY: an all-zero event is a valid one for SDL to fill.
     let mut event: SDL_Event = unsafe { std::mem::zeroed() };
     #[cfg(target_os = "linux")]
-    let wait = if crate::sdl::shell::settling() {
-        SETTLE_MS
-    } else {
-        // SAFETY: SDL's clock.
-        let now = unsafe { SDL_GetTicksNS() };
-        crate::sdl::shell::swipe_wait(now).unwrap_or(WAIT_MS)
+    let wait = {
+        let base = if crate::sdl::shell::settling() {
+            SETTLE_MS
+        } else {
+            // SAFETY: SDL's clock.
+            let now = unsafe { SDL_GetTicksNS() };
+            crate::sdl::shell::swipe_wait(now).unwrap_or(WAIT_MS)
+        };
+        super::super::x11_dnd_wait().map_or(base, |drag| base.min(drag))
     };
     #[cfg(target_os = "windows")]
     let wait = super::super::windows::drag::wait().unwrap_or(WAIT_MS);
@@ -573,12 +579,16 @@ static KEYBOARD_TAKEN: AtomicBool = AtomicBool::new(false);
 
 /// SDL's hook of every X11 event, on this thread, before SDL handles it (the module doc): a
 /// window's `FocusOut` in `NotifyGrab` mode, which SDL passes over as a global hot key's, marks
-/// the keyboard taken, and a touchpad's scrolling tells of its fingers
-/// (`super::super::x11_fingers_event`). Every event goes on to SDL.
+/// the keyboard taken, a touchpad's scrolling tells of its fingers
+/// (`super::super::x11_fingers_event`), and the XDND messages of the window's own drop target
+/// are consumed there (`super::super::x11_dnd_event`). Every other event goes on to SDL.
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn x11_event(_userdata: *mut std::ffi::c_void, event: *mut XEvent) -> bool {
     // SAFETY: SDL's event, with a generic one's data fetched, on the thread SDL runs on.
     unsafe { super::super::x11_fingers_event(event.cast()) };
+    if unsafe { super::super::x11_dnd_event(event.cast()) } {
+        return false;
+    }
     // SAFETY: SDL hands an Xlib `XEvent`, a union whose every member starts with the event's type
     // and which is larger than a focus event, so a focus event's fields are in it.
     let focus = unsafe { &*event.cast::<FocusChange>() };

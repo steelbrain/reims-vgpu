@@ -16,10 +16,11 @@
 //!   host drag-in off, logged once without the value. Default: off.
 //! - `REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN`: the bearer token such drag events carry; empty is
 //!   none. Default: none.
-//! - `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the full path of a directory: on a Windows host, files and
-//!   folders a launcher stages there for a drag that leaves the guest go out as the host's own
-//!   drag (`crate::drag_out`). A path that is not absolute leaves it off, and so does a host other
-//!   than Windows, each logged once. Default: off.
+//! - `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the full path of a directory: on a Windows or Linux
+//!   host, files and folders a launcher stages there for a drag that leaves the guest go out as
+//!   the host's own drag (`crate::drag_out`; Windows' OLE drag and Linux X11's XDND source). A
+//!   path that is not absolute leaves it off, and so does a host other than Windows or Linux,
+//!   each logged once. Default: off.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -57,7 +58,7 @@ pub struct Settings {
     /// The bearer token live host-drag events carry (`REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN`).
     pub host_drag_token: Option<HostDragToken>,
     /// Where a launcher stages files dragged out of the guest, `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`;
-    /// `None` when unset, empty or not absolute, and on a host other than Windows.
+    /// `None` when unset, empty or not absolute, and on a host other than Windows or Linux.
     pub drag_out_dir: Option<PathBuf>,
 }
 
@@ -159,8 +160,7 @@ pub fn settings() -> &'static Settings {
         let (drag_url, drag_token) = (var(HOST_DRAG_URL_VAR), var(HOST_DRAG_TOKEN_VAR));
         let host_drag_endpoint = host_drag_url(drag_url.as_deref());
         // Read once, here: an unusable endpoint is logged once, and neither value is logged.
-        if drag_url.as_deref().is_some_and(|v| !v.trim().is_empty())
-            && host_drag_endpoint.is_none()
+        if drag_url.as_deref().is_some_and(|v| !v.trim().is_empty()) && host_drag_endpoint.is_none()
         {
             log::warn!(
                 "{HOST_DRAG_URL_VAR} is not http://127.0.0.1:<port>/<path>: host drag-in stays off"
@@ -174,10 +174,14 @@ pub fn settings() -> &'static Settings {
             );
         }
         let drag_out = var(DRAG_OUT_DIR_VAR).filter(|value| !value.is_empty());
-        let drag_out_dir = drag_out_dir(drag_out.as_deref(), cfg!(target_os = "windows"));
+        let drag_out_dir = drag_out_dir(
+            drag_out.as_deref(),
+            cfg!(any(target_os = "windows", target_os = "linux")),
+        );
         if drag_out.is_some() && drag_out_dir.is_none() {
             log::warn!(
-                "{DRAG_OUT_DIR_VAR} is not a full path on a Windows host: no file is dragged out of a window"
+                "{DRAG_OUT_DIR_VAR} is not a full path or this host has no drag-out: no file is \
+                 dragged out of a window"
             );
         }
         Settings {

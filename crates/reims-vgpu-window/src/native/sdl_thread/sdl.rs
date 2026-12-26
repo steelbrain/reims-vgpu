@@ -757,13 +757,19 @@ fn pointer_point(point: (f32, f32), pixels: Pixels, image: Rect) -> (f64, f64) {
     )
 }
 
+/// Whether `shell`'s SDL window is an X11 window (SDL's driver is X11/XWayland, not Wayland).
+#[cfg(target_os = "linux")]
+pub(crate) fn on_x11(shell: &Shell) -> bool {
+    shell.os.x11
+}
+
 /// The pointer `client` (a window client pixel) over `shell`'s image, normalized as a drop's
 /// point is: `(norm_x, norm_y, in_image)`.
 #[cfg_attr(
-    not(target_os = "windows"),
+    not(any(target_os = "windows", target_os = "linux")),
     allow(
         dead_code,
-        reason = "only Windows' own OLE drop target reports live drag points so far"
+        reason = "Windows' OLE and Linux X11 drop targets report live drag points"
     )
 )]
 pub(crate) fn drag_point(shell: &Shell, client: (f64, f64)) -> (f64, f64, bool) {
@@ -775,13 +781,20 @@ pub(crate) fn drag_point(shell: &Shell, client: (f64, f64)) -> (f64, f64, bool) 
     crate::geometry::normalized(point, &shell.layout.image)
 }
 
-/// Registers the window's own live host-drag target where the OS has one (Windows), after its
-/// SDL window is open and laid out.
+/// Registers the window's own live host-drag target where the OS has one (Windows' OLE, Linux
+/// X11's XDND), after its SDL window is open and laid out.
 pub(crate) fn drag_in_install(shell: &Shell) {
     #[cfg(target_os = "windows")]
     // SAFETY: the window is SDL's, on this thread.
     super::super::windows::drop_target_install(shell.sdl, shell.window.id());
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    if shell.os.x11 {
+        // SAFETY: the window is SDL's, on this thread.
+        unsafe {
+            super::super::linux::x11_dnd_install(shell.sdl, shell.window.id());
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = shell;
 }
 
@@ -790,7 +803,14 @@ pub(crate) fn drag_in_remove(shell: &Shell) {
     #[cfg(target_os = "windows")]
     // SAFETY: the window is SDL's, still alive, on this thread.
     super::super::windows::drop_target_remove(shell.sdl);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    if shell.os.x11 {
+        // SAFETY: the window is SDL's, still alive, on this thread.
+        unsafe {
+            super::super::linux::x11_dnd_remove(shell.sdl);
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = shell;
 }
 
