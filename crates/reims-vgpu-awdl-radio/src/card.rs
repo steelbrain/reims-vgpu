@@ -517,14 +517,15 @@ pub fn own(card: &Card, interfaces: &[Interface]) -> Option<(u8, u32)> {
 /// and frequency: the host's own connection's ([`own`]), and every meeting channel the guest was
 /// told of on which the card may begin to send, by its driver's word. None that is off, for
 /// listening alone or shared with radars is among them. There is no other where the link starts on
-/// the connection's channel, or the card has one.
+/// the connection's channel, or the card has one. Where that is 149 it may still have to look
+/// elsewhere, as nodes don't meet there in every country (`follow.rs` in reims-vgpu-awdl).
 pub fn others(
     card: &Card,
     interfaces: &[Interface],
     channels: Channels,
     mhz: u32,
 ) -> Vec<(u8, u32)> {
-    if card.channels < 2 || connected(card, interfaces, mhz) {
+    if card.channels < 2 || connected(card, interfaces, mhz) && mhz != MEETING[2].1 {
         return Vec::new();
     }
     let mut all: Vec<_> = own(card, interfaces).into_iter().collect();
@@ -952,7 +953,10 @@ mod tests {
                 }
                 let there = [interface(STATION, &[mhz])];
                 assert_eq!(place(&card, &there, Channels::ALL), Ok((channel, mhz)));
-                assert!(others(&card, &there, Channels::ALL, mhz).is_empty());
+                // But that it may look elsewhere from 149, once, where it hears nobody (`follow.rs`).
+                let looks = channels == 2 && channel == 149;
+                let may = others(&card, &there, Channels::ALL, mhz);
+                assert_eq!(may.is_empty(), !looks, "{may:?}");
                 // So its guest is told of no other either.
                 let Channels(told) = plan(&card, &there).channels;
                 assert_eq!(told & !Channels::SOLO.0, Channels::of(channel).0);

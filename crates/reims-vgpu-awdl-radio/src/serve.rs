@@ -635,6 +635,9 @@ struct Service {
     /// The channels on which a card was silent, each left out while the host's connections on the
     /// card stay as they were.
     silent: Vec<Spot>,
+    /// Whether nodes meet on 149, as a link found that was beside a connection there: the card's number, the
+    /// host's connections on it then, and the answer, which holds for as long as they are the same.
+    second: Option<(u32, Vec<Interface>, bool)>,
     /// What a guest was told last to plan for.
     plan: Plan,
     counts: Counts,
@@ -746,6 +749,7 @@ pub fn run(given: Given) -> io::Result<()> {
         memory,
         tries: 0,
         silent: Vec::new(),
+        second: None,
         plan: Plan::default(),
         counts: Counts::default(),
         start: now(),
@@ -1804,6 +1808,13 @@ impl Service {
             };
             follow.own(its);
             follow.is(address);
+            let found = self.second.as_ref();
+            let same = |(of, on, _): &&(u32, Vec<Interface>, bool)| {
+                *of == card.number && *on == connections(&card, &there)
+            };
+            if let Some((_, _, meets)) = found.filter(same) {
+                follow.knows(*meets);
+            }
             let mut used = InUse {
                 radio,
                 card,
@@ -2668,6 +2679,10 @@ impl Service {
         let Some(mut used) = self.radio.take() else {
             return;
         };
+        if let Some(meets) = used.follow.found() {
+            let on = connections(&used.card, &self.there);
+            self.second = Some((used.card.number, on, meets));
+        }
         let sessions = used.radio.sessions;
         let left = used.radio.end();
         if left.is_empty() {
@@ -2775,6 +2790,7 @@ mod tests {
             memory: Memory::default(),
             tries: 0,
             silent: Vec::new(),
+            second: None,
             plan: Plan::default(),
             counts: Counts::default(),
             start: now(),

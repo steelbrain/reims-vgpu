@@ -10,9 +10,13 @@
 //! that nobody answers a minute later.
 //!
 //! All this is for a radio that has other channels to go to. Beside a connection of the host's on 6 or
-//! 149 ([`MET`]) the link starts on that one and has no other (`others` in reims-vgpu-awdl-radio's
-//! `card.rs`), so the card serves one channel and a file takes as long as the node's slots there have
-//! it take.
+//! 149 ([`MET`]) the link starts on that one and stays, so the card serves one channel and a file takes
+//! as long as the node's slots there have it take.
+//!
+//! In some countries nodes meet on 44 and never on 149 (published: 44 in slots 0, 1, 9 and 10, and 6 in
+//! 8). Which they are nobody has written down, and a link that stays on 149 can't hear it there. So one
+//! that has heard no node there after a moment looks on 6, once: a node that names 149 brings it back,
+//! and so does nobody at all. Beside one that doesn't, it goes on as beside a connection elsewhere.
 //!
 //! Best of all is the channel of the host's own connection ([`Follow::own`]), where a node names
 //! it, as it does where both use one access point: the card has no other channel to serve then, so
@@ -53,7 +57,15 @@ const MEETS: u8 = 6;
 /// The channels where a link beside the host's own connection meets the others without leaving it:
 /// every plan that a Mac was heard to say has slots on both (measured). None had one on 44, where
 /// nodes may meet too: a link that stayed there met only those with an access point there.
-pub const MET: [u8; 2] = [MEETS, 149];
+pub const MET: [u8; 2] = [MEETS, SECOND];
+/// The second meeting channel, but in the countries where that is 44.
+const SECOND: u8 = 149;
+/// How long a link beside a connection on [`SECOND`] waits there for a first node, in microseconds: one
+/// that is there says so some nine times a second.
+const HEARS: u64 = 3_000_000;
+/// And how long it looks for one on [`MEETS`] then: a node that is on another channel for the rest comes
+/// by once a second, and may have been told of the guest a moment later than the guest of it.
+const LOOKS: u64 = 20_000_000;
 /// How many data frames within [`WHILE`] to or from a node are a transfer. What finds a device and
 /// agrees with it is less.
 const MANY: u32 = 16;
@@ -128,6 +140,19 @@ impl Node {
     }
 }
 
+/// Whether nodes meet on [`SECOND`], for a link that starts there beside the host's connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Second {
+    /// Not known yet, since this moment, where the radio has begun.
+    Waits(Option<u64>),
+    /// It looks on [`MEETS`] since then.
+    Looks(u64),
+    /// They do, or nobody is near.
+    Meets,
+    /// They don't.
+    Not,
+}
+
 /// The nodes near, and the channel the radio is on.
 #[derive(Clone, Debug)]
 pub struct Follow {
@@ -147,6 +172,7 @@ pub struct Follow {
     moves: u32,
     /// When it may go after a node before it has rested.
     after: u64,
+    second: Second,
 }
 
 impl Follow {
@@ -163,6 +189,7 @@ impl Follow {
             rests: 0,
             moves: 0,
             after: 0,
+            second: Second::Waits(None),
         }
     }
 
@@ -335,9 +362,58 @@ impl Follow {
         self.slots_then(channel, now).map(of)
     }
 
+    /// What an earlier link found beside the same connection of the host's: whether nodes meet on 149.
+    pub fn knows(&mut self, meets: bool) {
+        self.second = if meets { Second::Meets } else { Second::Not };
+    }
+
+    /// The same, for a link after this one. One look is all that a connection pays for it, so one that
+    /// was cut short counts as one that heard nobody.
+    pub fn found(&self) -> Option<bool> {
+        match self.second {
+            Second::Waits(_) => None,
+            Second::Looks(_) | Second::Meets => Some(true),
+            Second::Not => Some(false),
+        }
+    }
+
+    /// The channel for a link that started on [`SECOND`] beside the host's connection there. None where
+    /// it goes by the nodes' data as any other.
+    fn second(&mut self, may: &[u8], now: u64) -> Option<u8> {
+        if self.own != Some(SECOND) || self.home != SECOND && self.second != Second::Not {
+            return None;
+        }
+        let names = |n: &Node| !n.sequence.on(SECOND).none();
+        if self.nodes.values().any(names) {
+            (self.home, self.second) = (SECOND, Second::Meets);
+        }
+        match self.second {
+            Second::Waits(None) => self.second = Second::Waits(Some(now)),
+            Second::Waits(Some(since)) => {
+                if now.saturating_sub(since) >= HEARS && may.contains(&MEETS) {
+                    return Some(MEETS);
+                }
+            }
+            Second::Looks(_) if !self.nodes.is_empty() => self.second = Second::Not,
+            Second::Looks(since) if now.saturating_sub(since) < LOOKS => return Some(MEETS),
+            Second::Looks(_) => self.second = Second::Meets,
+            Second::Meets | Second::Not => {}
+        }
+        if self.second == Second::Not {
+            if self.home == SECOND {
+                (self.home, self.rests, self.moves) = (MEETS, now, 0);
+            }
+            return None;
+        }
+        Some(SECOND)
+    }
+
     /// The channel to move to at `now`, of those in `may`, which are the ones the radio may send
     /// on. None where it stays.
     pub fn next(&mut self, may: &[u8], now: u64) -> Option<u8> {
+        if let Some(channel) = self.second(may, now) {
+            return (channel != self.channel && may.contains(&channel)).then_some(channel);
+        }
         let Some(here) = self.worth(self.channel, now) else {
             self.better = None;
             if self.channel == self.home {
@@ -393,6 +469,12 @@ impl Follow {
             node.moved = Some((channel, node.on(channel), now));
         }
         (self.channel, self.better) = (channel, None);
+        if let Second::Waits(_) = self.second
+            && self.home == SECOND
+            && channel == MEETS
+        {
+            self.second = Second::Looks(now);
+        }
         // It came back as nothing was to carry, so the next file finds it ready to move.
         if channel == self.home && self.slots(channel, now).is_none() {
             (self.rests, self.moves) = (now, 0);
@@ -570,6 +652,78 @@ mod tests {
             }
             assert!(matches!(moves[..], [(44, at)] if at < S), "{moves:?}");
         }
+    }
+
+    /// A link that started on 149 beside a connection there, for two minutes, with what each node says
+    /// of itself that it hears: a node's plan, and from when on it is there. Its moves, and where it
+    /// ends.
+    fn beside_149(mut f: Follow, nodes: &[(Sequence, u64)], data: bool) -> (Vec<(u8, u64)>, Follow) {
+        f.own(Some(149));
+        let mut moves = Vec::new();
+        for now in (0..120 * S).step_by(100_000) {
+            for (n, (plan, from)) in (1..).zip(nodes) {
+                if now >= *from && !plan.on(f.channel()).none() {
+                    f.heard(node(n), *plan, now);
+                    (0..if data { MANY } else { 0 }).for_each(|_| f.data(node(n), now));
+                }
+            }
+            if let Some(channel) = f.next(&[149, 6, 44], now) {
+                moves.push((channel, now / S));
+                f.moved(channel, now);
+            }
+        }
+        (moves, f)
+    }
+
+    #[test]
+    fn beside_a_connection_on_149_it_stays_where_a_node_is_heard_there() {
+        for data in [false, true] {
+            let (moves, f) = beside_149(Follow::new(149), &[(mac(), S)], data);
+            assert_eq!((moves, f.found()), (vec![], Some(true)));
+            // One that is on 6 more, too: the card has one channel to serve here.
+            let most_on_6 = sequence(&[(6, 14), (149, 2)]);
+            let (moves, _) = beside_149(Follow::new(149), &[(most_on_6, 0)], data);
+            assert_eq!(moves, []);
+        }
+    }
+
+    #[test]
+    fn beside_a_connection_on_149_it_looks_on_6_once_where_nobody_is_heard() {
+        let (moves, f) = beside_149(Follow::new(149), &[], false);
+        assert_eq!((moves, f.found()), (vec![(6, 3), (149, 23)], Some(true)));
+        // Nor does the next link beside the same connection, though the one before was cut short.
+        let mut next = Follow::new(149);
+        next.knows(f.found().unwrap());
+        assert_eq!(beside_149(next, &[], false).0, []);
+        // A guest that takes no move has nowhere to look.
+        let mut f = Follow::new(149);
+        f.own(Some(149));
+        assert!((0..60).all(|n| f.next(&[], n * S).is_none()));
+    }
+
+    #[test]
+    fn beside_a_connection_on_149_a_node_that_names_it_brings_the_link_back_there() {
+        // It comes as the link looks on 6, and is on 149 too.
+        let (moves, f) = beside_149(Follow::new(149), &[(mac(), 10 * S)], false);
+        assert_eq!((moves, f.found()), (vec![(6, 3), (149, 10)], Some(true)));
+    }
+
+    /// The plan that macOS has where the second meeting channel is 44 (published).
+    #[test]
+    fn beside_a_connection_on_149_nodes_that_meet_on_44_are_found() {
+        let there = sequence(&[(44, 4), (6, 1)]);
+        let (moves, f) = beside_149(Follow::new(149), &[(there, 0)], false);
+        assert_eq!((moves, f.found()), (vec![(6, 3)], Some(false)));
+        // With a file it goes where they are, and the next link beside the same connection knows it.
+        let mut next = Follow::new(149);
+        next.knows(false);
+        let (moves, _) = beside_149(next, &[(there, 0)], true);
+        assert_eq!(moves.iter().map(|m| m.0).collect::<Vec<_>>(), [6, 44]);
+        assert!(moves[1].1 <= 2, "{moves:?}");
+        // One of the others' country among them is on 149: the card has one channel to serve then.
+        let both = [(there, 0), (mac(), 30 * S)];
+        let (moves, f) = beside_149(Follow::new(149), &both, false);
+        assert_eq!((moves, f.found()), (vec![(6, 3), (149, 30)], Some(true)));
     }
 
     #[test]
