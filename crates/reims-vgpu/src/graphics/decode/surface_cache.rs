@@ -17176,7 +17176,11 @@ pub(super) mod tests {
         assert_eq!(turn_at(0, None, at(5)), TurnAt::Now);
         assert_eq!(turn_at(1, None, at(5)), TurnAt::Later, "a turn out");
         let copy = Landing::new();
-        copy.land_timed(Some((1_000_000, 9_000_000)), Duration::ZERO);
+        copy.land_timed(CopyTimes {
+            gpu: Some((1_000_000, 9_000_000)),
+            submitted: None,
+            staged: Duration::ZERO,
+        });
         let mut last = LastCopy { copy, landed: None };
         assert_eq!(turn_at(0, Some(&last), at(5)), TurnAt::Later, "in flight");
         last.landed = Some(at(100));
