@@ -57,7 +57,7 @@ use crate::memory::{Found, Memory};
 use crate::near;
 use crate::netlink::Socket;
 use crate::own_time::OwnTime;
-use crate::pace::{Frame, Turn};
+use crate::pace::{Frame, Turn, Waited};
 use crate::packet::{self, Packets};
 use crate::radio::{Fell, Place, Radio};
 use crate::radiotap::{self, How};
@@ -996,6 +996,7 @@ impl Service {
                     one,
                     bytes,
                     lasts: 0,
+                    waited: Waited::default(),
                 };
                 let outcome = if has_radio {
                     self.send(frame)
@@ -1941,6 +1942,7 @@ impl Service {
             let Some((frame, goes)) = used.radio.next(now) else {
                 return;
             };
+            used.transfers.waited(&frame, goes);
             let number = frame.number;
             let outcome = if goes {
                 self.transmit(frame)
@@ -2154,6 +2156,7 @@ impl Service {
             one,
             bytes,
             lasts,
+            ..
         } = frame;
         let now = self.now();
         let Some(used) = &mut self.radio else {
@@ -2265,8 +2268,10 @@ impl Service {
                 let Some(flight) = radio.outcome(&got, now) else {
                     continue;
                 };
-                sent.add(&got, now.saturating_sub(flight.since));
+                let time = now.saturating_sub(flight.since);
+                sent.add(&got, time);
                 transfers.got(&got, now);
+                transfers.was_with_the_card(got.frame, time);
                 let Some(number) = flight.number else {
                     continue;
                 };
@@ -2296,6 +2301,7 @@ impl Service {
                             radio.near.heard(from, got.signal, now);
                             radio.heard(from);
                             presence.add(&got);
+                            transfers.heard(from, now);
                             let said = element::first(&a.elements, element::SEQUENCE);
                             if let Some(said) = said.and_then(|e| Sequence::read(e.value)) {
                                 follow.heard(from, said, now);
@@ -2348,6 +2354,7 @@ impl Service {
             one: true,
             bytes: answer.clone(),
             lasts,
+            waited: Waited::default(),
         };
         let to = frame.to();
         if !radio.is_node(to)
@@ -2904,6 +2911,7 @@ mod tests {
                 one: true,
                 bytes: write_action(NODE, OWN, &body),
                 lasts: 0,
+                waited: Waited::default(),
             };
             assert_eq!(service.send(frame), None, "the {number}th is on its way");
         }

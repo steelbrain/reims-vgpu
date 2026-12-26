@@ -1,12 +1,16 @@
 //! What a transfer over the link was like, for the log: how much went and came, how often frames were
 //! sent again, in how many slots the other node was on the link's channel, and whether it asked for
-//! block acknowledgement. One that is slow is told from another by these, as nothing else of it is
-//! kept. They are numbers alone.
+//! block acknowledgement, how often the other node was heard to say anything of itself, and how long the
+//! guest's frames waited in the service and were with the card. One that is slow is told from another by
+//! these, as nothing else of it is kept. They are numbers alone. How long a frame waited for a slot of the
+//! other node's is not among them: the guest's end holds it for that, before the service has it.
 
 use std::collections::BTreeMap;
 
+use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::sequence::SLOTS;
 
+use crate::pace::Frame;
 use crate::radiotap::Got;
 use crate::session::{self, Asked};
 
@@ -21,6 +25,8 @@ const OVER: u64 = 5_000_000;
 const CLASSES: usize = 16;
 /// The most plans of the other node's that are counted apart: anyone near can say many.
 const PLANS: usize = 64;
+/// And the most nodes: each that has data of the guest's, as copies of a group's have.
+const NODES: usize = 16;
 
 /// Frames of data one way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,6 +96,55 @@ struct Requests {
     longest: u64,
 }
 
+/// A node with data in the transfer, and what was heard that it says of itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Node {
+    address: Address,
+    data: u64,
+    heard: u64,
+    /// When it was last heard, or had its first data, and the longest time with nothing.
+    last: u64,
+    longest: u64,
+}
+
+impl Node {
+    fn silent(&self, now: u64) -> u64 {
+        self.longest.max(now.saturating_sub(self.last))
+    }
+}
+
+/// Times in microseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Times {
+    count: u64,
+    sum: u64,
+    longest: u64,
+}
+
+impl Times {
+    fn add(&mut self, time: u64) {
+        self.count = self.count.saturating_add(1);
+        self.sum = self.sum.saturating_add(time);
+        self.longest = self.longest.max(time);
+    }
+
+    fn mean(&self) -> u64 {
+        self.sum.checked_div(self.count).unwrap_or(0)
+    }
+}
+
+/// How long the guest's frames waited in the service, and were with the card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Waits {
+    /// For the card's room and for the share of the air, of those that waited for either.
+    card: Times,
+    share: Times,
+    /// Those that waited for too long, and didn't go.
+    late: u64,
+    /// From when the card had one until it said what became of it.
+    with_card: Times,
+}
+
 /// A transfer, or the few frames that may become one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
@@ -102,6 +157,8 @@ pub struct Transfer {
     went: Data,
     here: Here,
     requests: Requests,
+    nodes: Vec<Node>,
+    waits: Waits,
 }
 
 impl Transfer {
@@ -115,10 +172,25 @@ impl Transfer {
             went: Data::default(),
             here: Here::default(),
             requests: Requests::default(),
+            nodes: Vec::new(),
+            waits: Waits::default(),
         }
     }
 
-    fn data(&mut self, now: u64) {
+    fn data(&mut self, node: Option<Address>, now: u64) {
+        if let Some(address) = node {
+            if let Some(node) = self.nodes.iter_mut().find(|n| n.address == address) {
+                node.data = node.data.saturating_add(1);
+            } else if self.nodes.len() < NODES {
+                self.nodes.push(Node {
+                    address,
+                    data: 1,
+                    heard: 0,
+                    last: now,
+                    longest: 0,
+                });
+            }
+        }
         self.last = now;
         if now.saturating_sub(self.late.1) >= WHILE {
             self.late = (0, now);
@@ -158,7 +230,9 @@ impl Transfers {
             return;
         };
         let transfer = self.0.get_or_insert_with(|| Transfer::new(now));
-        transfer.data(now);
+        let at = if got.sent.is_some() { 4..10 } else { 10..16 };
+        let node = got.frame.get(at).and_then(|a| a.try_into().ok());
+        transfer.data(node.map(Address), now);
         let len = got.frame.len();
         if let Some(heard) = got.sent {
             let again = got.retries.unwrap_or(0).into();
@@ -192,6 +266,37 @@ impl Transfers {
     pub fn here(&mut self, channel: u8, plan: [u8; SLOTS]) {
         if let Some(transfer) = &mut self.0 {
             transfer.here.add(channel, plan);
+        }
+    }
+
+    /// The node at `from` said something of itself.
+    pub fn heard(&mut self, from: Address, now: u64) {
+        let nodes = self.0.iter_mut().flat_map(|transfer| &mut transfer.nodes);
+        for node in nodes.filter(|node| node.address == from) {
+            node.longest = node.silent(now);
+            node.last = now;
+            node.heard = node.heard.saturating_add(1);
+        }
+    }
+
+    /// A `frame` of the guest's waits no more, and `goes` to the card or not.
+    pub fn waited(&mut self, frame: &Frame, goes: bool) {
+        if let Some(transfer) = &mut self.0
+            && class(&frame.bytes).is_some()
+        {
+            let waits = &mut transfer.waits;
+            waits.card.add(frame.waited.card);
+            waits.share.add(frame.waited.share);
+            waits.late = waits.late.saturating_add(u64::from(!goes));
+        }
+    }
+
+    /// The card had the data `frame` for so long until it said what became of it, in microseconds.
+    pub fn was_with_the_card(&mut self, frame: &[u8], time: u64) {
+        if let Some(transfer) = &mut self.0
+            && class(frame).is_some()
+        {
+            transfer.waits.with_card.add(time);
         }
     }
 
@@ -242,6 +347,29 @@ impl std::fmt::Display for Transfer {
             asks.again,
             asks.answered,
             asks.longest / 1000
+        )?;
+        // The one that had most of the data.
+        let node = self.nodes.iter().max_by_key(|node| node.data);
+        let (heard, silent) = node.map_or((0, 0), |n| (n.heard, n.silent(self.last)));
+        let Waits {
+            card,
+            share,
+            late,
+            with_card,
+        } = &self.waits;
+        write!(
+            f,
+            "; it was heard {heard} times, with {} ms of silence at most; {} of the VM's frames waited, \
+             {} us in the mean and {} ms at most for the card, {} us and {} ms for their share of the \
+             air, and {late} too long; the card had one for {} us in the mean and {} ms at most",
+            silent / 1000,
+            card.count,
+            card.mean(),
+            card.longest / 1000,
+            share.mean(),
+            share.longest / 1000,
+            with_card.mean(),
+            with_card.longest / 1000
         )
     }
 }
@@ -334,9 +462,69 @@ mod tests {
              times again, 1 of them not acknowledged; the other device was there in 4 to 11 of 16 \
              slots, 6 in the mean, with 1 changes; its plan by slot was 149 149 149 149 6 0 0 0 0 0 \
              0 0 0 0 0 0 in 60 of 100 words; it asked for block acknowledgement 2 times, 1 of them \
-             again, took 1 answers, and waited 30 ms at most with its data"
+             again, took 1 answers, and waited 30 ms at most with its data; it was heard 0 times, with \
+             990 ms of silence at most; 0 of the VM's frames waited, 0 us in the mean and 0 ms at most \
+             for the card, 0 us and 0 ms for their share of the air, and 0 too long; the card had one \
+             for 0 us in the mean and 0 ms at most"
         );
         assert_eq!(transfers.over(30 * S, true), None, "once");
+    }
+
+    #[test]
+    fn a_transfer_says_how_long_its_node_was_silent_and_frames_waited() {
+        use crate::pace::Waited;
+        let node = |n: u8| Address([2, 0, 0, 0, 0, n]);
+        let mut transfers = Transfers::default();
+        // What is heard before the first data is no transfer's.
+        transfers.heard(node(1), 0);
+        let mut frame = data(0, false);
+        for n in 0..40 {
+            let now = S + n * 10_000;
+            // Two of three are for the first, and one comes from it.
+            let to = if n % 4 == 0 { 2 } else { 1 };
+            frame[4..10].copy_from_slice(&node(to).0);
+            frame[10..16].copy_from_slice(&node(1).0);
+            let sent = (n % 2 == 0).then_some(true);
+            let frame = &frame;
+            transfers.got(
+                &Got {
+                    sent,
+                    frame,
+                    ..FROM_IT
+                },
+                now,
+            );
+            // The first is silent from 100 ms on for 200 ms, and the other speaks all along.
+            if !(100_000..300_000).contains(&(now - S)) {
+                transfers.heard(node(1), now);
+            }
+            transfers.heard(node(2), now);
+            transfers.heard(node(9), now);
+        }
+        for (card, share, goes) in [(2_000, 0, true), (4_000, 6_000, true), (500_000, 0, false)] {
+            let frame = Frame {
+                number: 0,
+                one: true,
+                bytes: frame.clone(),
+                lasts: 0,
+                waited: Waited { card, share },
+            };
+            transfers.waited(&frame, goes);
+            // The frames by which nodes agree wait for nothing.
+            let bytes = vec![0xd0; 30];
+            transfers.waited(&Frame { bytes, ..frame }, goes);
+        }
+        transfers.was_with_the_card(&frame, 700);
+        transfers.was_with_the_card(&frame, 21_300);
+        transfers.was_with_the_card(&[0xd0; 30], 900_000);
+        let over = transfers.over(10 * S, false).unwrap().to_string();
+        let (_, says) = over.split_once("with its data; ").unwrap();
+        assert_eq!(
+            says,
+            "it was heard 20 times, with 210 ms of silence at most; 3 of the VM's frames waited, \
+             168666 us in the mean and 500 ms at most for the card, 2000 us and 6 ms for their share \
+             of the air, and 1 too long; the card had one for 11000 us in the mean and 21 ms at most"
+        );
     }
 
     #[test]

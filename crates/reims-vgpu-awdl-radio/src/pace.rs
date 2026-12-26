@@ -31,6 +31,37 @@ pub struct Frame {
     pub bytes: Vec<u8>,
     /// How long it was taken for keeping the air as it had its turn, in microseconds.
     pub lasts: u64,
+    /// How long it waited for that.
+    pub waited: Waited,
+}
+
+/// How long a frame waited, in microseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Waited {
+    /// Until the card had room for one more for its node, as far as the service saw.
+    pub card: u64,
+    /// From then on, for the guest's share of the air and the frames before it.
+    pub share: u64,
+}
+
+/// A frame that waits.
+struct Held {
+    frame: Frame,
+    since: u64,
+    /// When the card was first seen to have room for it.
+    room: Option<u64>,
+}
+
+impl Held {
+    /// The frame, which waits no more from `now` on.
+    fn over(mut self, now: u64) -> Frame {
+        let room = self.room.unwrap_or(now);
+        self.frame.waited = Waited {
+            card: room.saturating_sub(self.since),
+            share: now.saturating_sub(room),
+        };
+        self.frame
+    }
 }
 
 impl Frame {
@@ -62,7 +93,7 @@ pub enum Turn {
 pub struct Pace {
     /// The guest's share of the air.
     pub share: Share,
-    held: VecDeque<(Frame, u64)>,
+    held: VecDeque<Held>,
 }
 
 impl Pace {
@@ -90,7 +121,11 @@ impl Pace {
         if self.held.len() >= MOST {
             return Turn::Never;
         }
-        self.held.push_back((frame, now));
+        self.held.push_back(Held {
+            frame,
+            since: now,
+            room: takes.then_some(now),
+        });
         Turn::Later
     }
 
@@ -102,22 +137,25 @@ impl Pace {
         kbits: impl Fn(Address) -> u32,
         now: u64,
     ) -> Option<(Frame, bool)> {
-        let (_, since) = self.held.front()?;
-        if now.saturating_sub(*since) >= LATE {
-            return self.held.pop_front().map(|(frame, _)| (frame, false));
+        let first = self.held.front()?;
+        if now.saturating_sub(first.since) >= LATE {
+            return self.held.pop_front().map(|held| (held.over(now), false));
         }
-        let at = self.held.iter().position(|(frame, _)| takes(frame))?;
-        let (frame, _) = self.held.get_mut(at)?;
+        for held in self.held.iter_mut().filter(|held| held.room.is_none()) {
+            held.room = takes(&held.frame).then_some(now);
+        }
+        let at = self.held.iter().position(|held| takes(&held.frame))?;
+        let frame = &mut self.held.get_mut(at)?.frame;
         frame.lasts = once(frame.bytes.len(), kbits(frame.to()));
         if !self.share.take(frame.lasts, now) {
             return None;
         }
-        self.held.remove(at).map(|(frame, _)| (frame, true))
+        self.held.remove(at).map(|held| (held.over(now), true))
     }
 
     /// Those that wait, by the guest's numbers, as none of them goes any more.
     pub fn all(&mut self) -> Vec<u64> {
-        self.held.drain(..).map(|(frame, _)| frame.number).collect()
+        self.held.drain(..).map(|held| held.frame.number).collect()
     }
 
     /// How long until the next one's turn, in microseconds.
@@ -128,9 +166,9 @@ impl Pace {
         now: u64,
     ) -> Option<u64> {
         self.held.front()?;
-        let next = self.held.iter().find(|(frame, _)| takes(frame));
+        let next = self.held.iter().find(|held| takes(&held.frame));
         let lasts = |frame: &Frame| once(frame.bytes.len(), kbits(frame.to()));
-        let turn = next.map(|(frame, _)| self.share.wait(lasts(frame), now));
+        let turn = next.map(|held| self.share.wait(lasts(&held.frame), now));
         Some(turn.unwrap_or(CARD))
     }
 }
@@ -148,7 +186,46 @@ mod tests {
             one: true,
             bytes,
             lasts: 0,
+            waited: Waited::default(),
         }
+    }
+
+    #[test]
+    fn a_frame_s_wait_is_told_apart_by_what_it_was_for() {
+        let mut pace = Pace::default();
+        let mut waits = |pace: &mut Pace, room: bool, now| {
+            let next = pace.next(|_| room, |_| UNKNOWN, now);
+            next.map(|(f, goes)| (f.number, goes, f.waited))
+        };
+        let of = |card, share| Waited { card, share };
+        // For the card alone.
+        assert_eq!(pace.given(frame(0, 0x08), false, UNKNOWN, 0), Turn::Later);
+        assert_eq!(waits(&mut pace, false, 1_000), None);
+        assert_eq!(waits(&mut pace, true, 3_000), Some((0, true, of(3_000, 0))));
+        // For the share alone, once that is used up.
+        let used_up = |pace: &mut Pace, now| {
+            while let Turn::Now(f) = pace.given(frame(1, 0x08), true, UNKNOWN, now) {
+                assert_eq!(f.waited, Waited::default());
+            }
+        };
+        used_up(&mut pace, 10_000);
+        let wait = pace.wait(|_| true, |_| UNKNOWN, 10_000).unwrap();
+        let (now, waited) = (10_000 + wait, of(0, wait));
+        assert!(wait > 0);
+        assert_eq!(waits(&mut pace, true, now), Some((1, true, waited)));
+        // For the card first, and then for the share.
+        used_up(&mut pace, now);
+        assert_eq!(pace.all(), [1]);
+        assert_eq!(pace.given(frame(2, 0x08), false, UNKNOWN, now), Turn::Later);
+        assert_eq!(waits(&mut pace, true, now + 10), None);
+        let wait = pace.wait(|_| true, |_| UNKNOWN, now + 10).unwrap();
+        let goes = waits(&mut pace, true, now + 10 + wait);
+        assert_eq!(goes, Some((2, true, of(10, wait))));
+        // One that waited for too long says so too.
+        let now = now + 10 + wait;
+        assert_eq!(pace.given(frame(3, 0x08), false, UNKNOWN, now), Turn::Later);
+        let late = Some((3, false, of(LATE, 0)));
+        assert_eq!(waits(&mut pace, false, now + LATE), late);
     }
 
     #[test]

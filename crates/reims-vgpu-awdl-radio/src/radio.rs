@@ -982,7 +982,7 @@ mod tests {
 
     use super::*;
     use crate::card::LISTENER;
-    use crate::pace::Turn;
+    use crate::pace::{Turn, Waited};
     use crate::radiotap;
 
     /// Whatever the kernel says to each step. A listener that is up as it is deleted can have work waiting,
@@ -1649,6 +1649,7 @@ mod tests {
                         one: true,
                         bytes: bytes.clone(),
                         lasts: 0,
+                        waited: Waited::default(),
                     };
                     let turn = radio.pace.given(frame, true, radio.kbits(node), now);
                     let Turn::Now(frame) = turn else {
