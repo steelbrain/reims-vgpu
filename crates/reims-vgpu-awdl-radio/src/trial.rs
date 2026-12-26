@@ -22,8 +22,10 @@ use reims_vgpu_awdl::frame::{begin_body, write_action, write_data};
 use crate::card::{Card, Interface, STATION};
 use crate::ends::end;
 use crate::host::{self, Seat};
+use crate::joins::{self, Sign};
 use crate::kernel::{self, Wifi};
 use crate::memory::Found;
+use crate::netlink::Socket;
 use crate::packet::{LONGEST, Packets};
 use crate::radio::{Fell, Place, Radio, connected, random};
 use crate::radiotap;
@@ -53,6 +55,8 @@ pub enum After {
     Again,
     /// Something else is in the way of an answer.
     Unknown,
+    /// The host joins a network with it, or is about to, so it isn't asked.
+    Joins,
     /// Wi-Fi was switched off.
     Off,
     /// It was taken out of the computer.
@@ -66,11 +70,18 @@ pub fn station(card: &Card, there: &[Interface]) -> Option<Interface> {
 }
 
 /// Asks the card at `seat` whether it still works, by a scan of the channel at `mhz` on the host's
-/// `station`, whose results no one reads. It waits for a card that is starting again.
-pub fn after(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> After {
+/// `station`, whose results no one reads. It waits for a card that is starting again. A join that
+/// `events` tell of comes first.
+pub fn after(
+    seat: &Seat,
+    card: &Card,
+    station: Option<&Interface>,
+    mhz: u32,
+    events: Option<&Socket>,
+) -> After {
     let end = serve::after(RECOVERS);
     loop {
-        let after = look(seat, card, station, mhz);
+        let after = look(seat, card, station, mhz, events);
         if !matches!(after, After::Down | After::Hung | After::Unknown) || now() >= end {
             return after;
         }
@@ -78,7 +89,24 @@ pub fn after(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) ->
     }
 }
 
-fn look(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> After {
+/// Whether the `events` that wait tell that the interface numbered `station` joins a network, or is
+/// about to.
+pub fn joins(events: &Socket, station: u32) -> bool {
+    let mut joins = false;
+    events.take(|event| {
+        let sign = joins::sign(event).filter(|(_, interface, _)| *interface == station);
+        joins |= sign.is_some_and(|(_, _, sign)| sign != Sign::Searched);
+    });
+    joins
+}
+
+fn look(
+    seat: &Seat,
+    card: &Card,
+    station: Option<&Interface>,
+    mhz: u32,
+    events: Option<&Socket>,
+) -> After {
     if !seat.there() {
         return After::Gone;
     }
@@ -101,6 +129,9 @@ fn look(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> Afte
     };
     if !host::up(name) {
         return After::Down;
+    }
+    if events.is_some_and(|events| joins(events, index)) {
+        return After::Joins;
     }
     match wifi.scan(index, mhz, SCAN) {
         Ok(()) => After::Works,
@@ -229,12 +260,15 @@ fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
         After::Again => Ok(Found::Lost),
         _ if saw.crashed => Ok(Found::Lost),
         After::Hung => Ok(Found::Hung),
-        After::Down | After::Works if saw.chosen && (saw.lost || saw.after == After::Down) => {
+        After::Down | After::Works | After::Joins
+            if saw.chosen && (saw.lost || saw.after == After::Down) =>
+        {
             left()
         }
         After::Down => Ok(Found::Lost),
         After::Unknown => Err("the card couldn't be asked whether it still works".into()),
-        After::Works if saw.lost => Ok(Found::Lost),
+        After::Works | After::Joins if saw.lost => Ok(Found::Lost),
+        After::Joins => Err("the computer joins a network".into()),
         After::Works => return None,
     })
 }
@@ -244,8 +278,9 @@ pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String
     let (card, there, mhz) = (place.card.clone(), place.there.clone(), place.mhz);
     let own = station(&card, &there);
     let (dumps, events) = (seat.dumps(), kernel::events().ok());
+    let joins = kernel::events().ok();
     let sent = frames(place, packets);
-    let after = after(seat, &card, own.as_ref(), mhz);
+    let after = after(seat, &card, own.as_ref(), mhz, joins.as_ref());
     let there_now = Wifi::new().and_then(|mut wifi| wifi.interfaces());
     let gone = connected(&card, &there) && there_now.is_ok_and(|now| !connected(&card, &now));
     let mut chosen = false;
@@ -314,6 +349,14 @@ mod tests {
         // Another access point's, by the computer's choice.
         assert_eq!(of(After::Works, false, false, true), None);
         assert_eq!(of(After::Works, false, false, false), None);
+        // The computer joins again, or for the first time.
+        assert_eq!(
+            of(After::Joins, false, true, false),
+            Some(Some(Found::Lost))
+        );
+        for (lost, chosen) in [(true, true), (false, true), (false, false)] {
+            assert_eq!(of(After::Joins, false, lost, chosen), Some(None));
+        }
     }
 
     #[test]

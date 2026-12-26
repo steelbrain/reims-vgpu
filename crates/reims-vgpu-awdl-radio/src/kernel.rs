@@ -143,6 +143,9 @@ pub struct Wifi {
     /// asked.
     #[cfg(test)]
     pub lists: std::collections::VecDeque<Answers>,
+    /// For tests: what is told of each command that the kernel is given.
+    #[cfg(test)]
+    pub given: Option<std::sync::mpsc::Sender<u8>>,
 }
 
 /// For tests: what is done as the kernel is asked for the interfaces, and its answer.
@@ -224,6 +227,8 @@ impl Wifi {
             family,
             #[cfg(test)]
             lists: std::collections::VecDeque::new(),
+            #[cfg(test)]
+            given: None,
         })
     }
 
@@ -234,10 +239,15 @@ impl Wifi {
             socket: Socket::new(libc::NETLINK_GENERIC).unwrap(),
             family: 0x3ff,
             lists: std::collections::VecDeque::new(),
+            given: None,
         }
     }
 
     fn ask(&mut self, command: u8, flags: u16, a: &Attributes) -> io::Result<Vec<Vec<u8>>> {
+        #[cfg(test)]
+        self.given
+            .iter()
+            .for_each(|given| given.send(command).unwrap());
         let body = [&[command, 0, 0, 0][..], a.bytes()].concat();
         let mut answers = self.socket.ask(self.family, flags, &body)?;
         for answer in &mut answers {
@@ -487,13 +497,11 @@ impl Wifi {
     }
 
     /// The addresses of the access points that the host's interfaces heard of late, those they are
-    /// connected to among them. It asks for what the kernel knows, and has no card listen for it.
-    ///
-    /// # Errors
-    /// The kernel's.
-    pub fn networks(&mut self) -> io::Result<Vec<Address>> {
+    /// connected to among them, where the interfaces are `there`. It asks for what the kernel knows,
+    /// and has no card listen for it.
+    pub fn networks(&mut self, there: &[Interface]) -> Vec<Address> {
         let mut found = Vec::new();
-        for i in self.interfaces()? {
+        for i in there {
             let (STATION, Some(index)) = (i.kind, i.index) else {
                 continue;
             };
@@ -502,7 +510,7 @@ impl Wifi {
             let answers = self.ask(command::GET_SCAN, LIST, &a).unwrap_or_default();
             found.extend(answers.iter().filter_map(|a| access_point(a)));
         }
-        Ok(found)
+        found
     }
 
     /// Deletes one of the service's interfaces, by its number.

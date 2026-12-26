@@ -453,6 +453,14 @@ impl Radio {
         &mut self.wifi.lists
     }
 
+    /// For tests: the commands that it gives the kernel from now on.
+    #[cfg(test)]
+    pub fn given(&mut self) -> std::sync::mpsc::Receiver<u8> {
+        let (tells, given) = std::sync::mpsc::channel();
+        self.wifi.given = Some(tells);
+        given
+    }
+
     /// Where it is, by the channel's number and frequency.
     pub fn at(&self) -> (u8, u32) {
         self.at
@@ -706,12 +714,9 @@ impl Radio {
         came(&mut self.known, flight, heard, now);
     }
 
-    /// Finds out whose addresses are no node's.
-    pub fn look_around(&mut self) {
-        match self.wifi.networks() {
-            Ok(networks) => self.others = [networks, kernel::addresses(false)].concat(),
-            Err(e) => log::warn!("the networks in reach are not known: {e}"),
-        }
+    /// Finds out whose addresses are no node's, where the computer's interfaces are `there`.
+    pub fn look_around(&mut self, there: &[Interface]) {
+        self.others = [self.wifi.networks(there), kernel::addresses(false)].concat();
     }
 
     /// Whether an address may be a node's of the link's.
