@@ -1917,7 +1917,8 @@ host). With the keyboard silent it had used 2 s after 6 minutes.
 No key is lost after a silence: ten letters typed after 65 s without one came
 whole each time, in 10 rounds on an arm64 guest under HVF, 8 on one under TCG
 and 10 on an x86-64 guest under KVM. Letters typed while a sleeping display
-wakes are lost until it is on, as many with the QEMU before this change.
+wakes are lost until it is on. On the x86-64 guest that was as many with the
+QEMU from before this change (five wakes of each).
 
 ### x86-64 macOS guests: USB passthrough
 
