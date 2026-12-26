@@ -282,6 +282,15 @@ fn names_of(card: &Card, there: &[Interface]) -> Vec<String> {
     all.map(|i| i.name).collect()
 }
 
+/// Asks for something, and once more at once where that fails, but where no answer came in time: the
+/// service would do nothing else for as long again, and a host that joins a network waits for it.
+fn twice<T>(mut asks: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    match asks() {
+        Err(e) if e.kind() != io::ErrorKind::TimedOut => asks(),
+        got => got,
+    }
+}
+
 /// Why a radio doesn't stand any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fell {
@@ -436,7 +445,7 @@ impl Radio {
     pub fn made_up(address: Address, node: Address) -> Radio {
         let place = Place {
             wifi: Wifi::of_none(),
-            card: Card::default(),
+            card: Card::made_up(2, &[2437]),
             there: Vec::new(),
             channel: 6,
             mhz: 2437,
@@ -444,6 +453,12 @@ impl Radio {
         let mut radio = Radio::over(place, address, [1, 2], 0);
         radio.known.push(Known::new(node, 1, 1, 0));
         radio
+    }
+
+    /// For tests: what its next questions for the interfaces get.
+    #[cfg(test)]
+    pub fn lists(&mut self, lists: impl IntoIterator<Item = io::Result<Vec<Interface>>>) {
+        self.wifi.lists = lists.into_iter().collect();
     }
 
     /// Where it is, by the channel's number and frequency.
@@ -716,7 +731,7 @@ impl Radio {
     }
 
     /// Whether both interfaces are there and the group owner is on its channel, which the host's
-    /// connection leaves it.
+    /// connection leaves it. One failed question says nothing of that.
     ///
     /// # Errors
     /// What is not so.
@@ -724,7 +739,7 @@ impl Radio {
         if self.nowhere {
             return Err(Fell::Nowhere);
         }
-        let Ok(there) = self.wifi.interfaces() else {
+        let Ok(there) = twice(|| self.wifi.interfaces()) else {
             return Err(Fell::Unknown);
         };
         self.stands_by(&there, now)

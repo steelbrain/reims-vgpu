@@ -139,6 +139,9 @@ fn resized(index: u32, mtu: u32) -> Vec<u8> {
 pub struct Wifi {
     socket: Socket,
     family: u16,
+    /// For tests: what the next questions for the interfaces get, before the kernel is asked.
+    #[cfg(test)]
+    pub lists: std::collections::VecDeque<io::Result<Vec<Interface>>>,
 }
 
 /// The number of generic netlink's family nl80211, and of its groups by their names.
@@ -211,7 +214,12 @@ impl Wifi {
     pub fn new() -> io::Result<Wifi> {
         let mut socket = Socket::new(libc::NETLINK_GENERIC)?;
         let (family, _) = family(&mut socket)?;
-        Ok(Wifi { socket, family })
+        Ok(Wifi {
+            socket,
+            family,
+            #[cfg(test)]
+            lists: std::collections::VecDeque::new(),
+        })
     }
 
     /// One whose questions are for a family that the kernel has none of, so it refuses each.
@@ -220,6 +228,7 @@ impl Wifi {
         Wifi {
             socket: Socket::new(libc::NETLINK_GENERIC).unwrap(),
             family: 0x3ff,
+            lists: std::collections::VecDeque::new(),
         }
     }
 
@@ -250,6 +259,10 @@ impl Wifi {
     /// # Errors
     /// The kernel's.
     pub fn interfaces(&mut self) -> io::Result<Vec<Interface>> {
+        #[cfg(test)]
+        if let Some(list) = self.lists.pop_front() {
+            return list;
+        }
         let answers = self.ask(command::GET_INTERFACE, LIST, &Attributes::default())?;
         Ok(answers.iter().filter_map(|m| Interface::read(m)).collect())
     }

@@ -2123,6 +2123,33 @@ mod tests {
         (service, guest, card)
     }
 
+    /// A card with the link of [`Radio::made_up`].
+    fn in_use() -> InUse {
+        InUse {
+            radio: Radio::made_up(OWN, NODE),
+            card: Card::default(),
+            seat: None,
+            station: None,
+            mhz: 2437,
+            lost: false,
+            dumps: BTreeSet::new(),
+            channels: Channels::default(),
+            around: 0,
+            may: Vec::new(),
+            planned: Vec::new(),
+            first: 2437,
+            follow: Follow::new(6),
+            flow: Flow::default(),
+            searches: Searches::default(),
+            heard_of: None,
+            searched: 0,
+            stopped: 0,
+            sent: Sent::default(),
+            came: Came::default(),
+            presence: Came::default(),
+        }
+    }
+
     /// Has the service try a card on the channel at `mhz`. What the try found goes to the end that
     /// comes back.
     fn tries(service: &mut Service, mhz: u32) -> std::sync::mpsc::SyncSender<Done> {
@@ -2174,29 +2201,7 @@ mod tests {
     #[test]
     fn a_vm_s_action_frames_go_past_the_few_of_a_new_node() {
         let (mut service, _guest, card) = service();
-        service.radio = Some(InUse {
-            radio: Radio::made_up(OWN, NODE),
-            card: Card::default(),
-            seat: None,
-            station: None,
-            mhz: 2437,
-            lost: false,
-            dumps: BTreeSet::new(),
-            channels: Channels::default(),
-            around: 0,
-            may: Vec::new(),
-            planned: Vec::new(),
-            first: 2437,
-            follow: Follow::new(6),
-            flow: Flow::default(),
-            searches: Searches::default(),
-            heard_of: None,
-            searched: 0,
-            stopped: 0,
-            sent: Sent::default(),
-            came: Came::default(),
-            presence: Came::default(),
-        });
+        service.radio = Some(in_use());
         let body = [begin_body(0), vec![0x15, 2, 0, 0x34, 1]].concat();
         for number in 0..5 {
             let frame = Frame {
@@ -2209,6 +2214,53 @@ mod tests {
         let mut buffer = [0; 512];
         let went = (0..6).map_while(|_| card.recv(&mut buffer).ok()).count();
         assert_eq!((went, service.counts.crowded), (5, 0));
+    }
+
+    /// The made-up link's two interfaces, and a station of the host's with no connection.
+    fn there() -> Vec<Interface> {
+        let of = |(index, kind, on): (u32, u32, &[u32])| Interface {
+            index: Some(index),
+            name: format!("made-up{index}"),
+            kind,
+            card: 0,
+            on: on.to_vec(),
+            parts: Vec::new(),
+        };
+        let all: [(u32, u32, &[u32]); 3] = [
+            (1, card::GROUP_OWNER, &[2437]),
+            (2, card::LISTENER, &[2437]),
+            (3, card::STATION, &[]),
+        ];
+        all.map(of).to_vec()
+    }
+
+    /// The end is a message to the VM that it has no radio, and AirDrop breaks off.
+    #[test]
+    fn one_question_that_fails_ends_no_link_and_one_that_gets_no_answer_does() {
+        let fails = || Err(ErrorKind::Other.into());
+        let late = || Err(ErrorKind::TimedOut.into());
+        for (lists, joins, stays) in [
+            (vec![fails(), Ok(there())], false, true),
+            (vec![fails(), fails(), Ok(there())], false, false),
+            // It is not waited for again.
+            (vec![late(), Ok(there())], false, false),
+            (vec![fails(), late(), Ok(there())], false, false),
+            // The card is free at once for a join that came meanwhile.
+            (vec![fails(), Ok(there()), Ok(there())], true, false),
+        ] {
+            let what = format!("{lists:?}, joins: {joins}");
+            let (mut service, _guest, _card) = service();
+            let mut used = in_use();
+            used.radio.lists(lists);
+            service.radio = Some(used);
+            if joins {
+                let now = service.now();
+                let host = service.hosts.entry(0).or_default();
+                host.heard(Sign::Steps, false, now);
+            }
+            service.look(true);
+            assert_eq!(service.radio.is_some(), stays, "{what}");
+        }
     }
 
     #[test]
