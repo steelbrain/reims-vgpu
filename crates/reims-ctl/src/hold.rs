@@ -546,6 +546,55 @@ pub(crate) mod tests {
         assert!(!vm.dir.exists());
     }
 
+    /// A delete holds the VM until its files are gone: another command never gets hold of what is
+    /// left of them, to start it or write in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_holds_the_vm_until_its_files_are_gone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let env = Env::new("hold-to-the-end");
+        let vm = vm(&env);
+        vm.save().unwrap();
+        crate::vm::Registry::change(&mut |_| {}, |reg| reg.add("t", &vm.dir)).unwrap();
+        // Enough that their removal takes a while, for a command that asks all along.
+        let many = vm.dir.join("many");
+        std::fs::create_dir(&many).unwrap();
+        for i in 0..5000 {
+            std::fs::write(many.join(i.to_string()), "").unwrap();
+        }
+        let (asks, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let other = s.spawn(|| {
+                let mut refused = 0;
+                while !done.load(Ordering::SeqCst) {
+                    match of_dir("t", &vm.dir, "starting it") {
+                        // The delete has it from now on.
+                        Err(_) => refused += 1,
+                        Ok(_held) if refused > 0 => {
+                            assert!(!vm.dir.exists(), "held while its files are being removed");
+                        }
+                        Ok(_held) => asks.store(true, Ordering::SeqCst),
+                    }
+                }
+                refused
+            });
+            while !asks.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            // The delete is refused itself where the other command has the VM just then.
+            let deleted = loop {
+                match crate::cli::delete_vm("t", false) {
+                    Err(e) if e.to_string().starts_with("t is busy") => {}
+                    r => break r,
+                }
+            };
+            done.store(true, Ordering::SeqCst);
+            assert!(other.join().unwrap() > 0);
+            deleted.unwrap();
+        });
+        assert!(!vm.dir.exists());
+    }
+
     /// Whatever writes a VM's disk, image, variables or settings is refused while another command
     /// holds the VM, before it changes anything: a second start, a snapshot taken, restored,
     /// renamed or deleted, a new image, an installer, a save of the settings, a suspended state
