@@ -1,6 +1,8 @@
-//! The check's streams (`super`): short H.264 and HEVC streams of our own, written here, whose
-//! every decoded sample is known. Each starts with an IDR picture coded in PCM, every sample in
-//! the stream as it is decoded ([`sample`]); each later picture predicts all of itself from the
+//! Short H.264 and HEVC streams of our own, written here, whose every decoded sample is known: what
+//! a check of a host's hardware decoder decodes (VA-API's of decodes into targets,
+//! `vaapi::TargetChecks`, and the library's GPU check, reims-vgpu's `graphics::gpu_check`). Each
+//! starts with an IDR picture coded in PCM, every sample in the stream as it is decoded
+//! ([`sample`]); each later picture predicts all of itself from the
 //! one before, every block skipped, so it decodes to the same samples, read from the reference.
 //! After the third picture comes one that no later picture predicts from
 //! ([`Stream::non_reference`]), which predicts all of itself from the third the same way: the
@@ -27,22 +29,33 @@
 use crate::codec::encode::bits::BitWriter;
 use crate::codec::encode::nal::{START_CODE, escape};
 
-/// A stream of the check's (module docs): its access units, Annex B, in decode order, every one
+/// A stream of ours (module docs): its access units, Annex B, in decode order, every one
 /// a picture, and the pictures' size and bit depth.
-pub(crate) struct Stream {
-    pub(crate) units: Vec<Vec<u8>>,
+#[derive(Debug)]
+pub struct Stream {
+    /// Its access units.
+    pub units: Vec<Vec<u8>>,
+    /// The bytes of the parameter sets the first unit starts with.
+    pub parameter_sets: usize,
     /// The index in `units` of the picture no later picture predicts from, the fourth: a decoder
     /// that drops it decodes the others as it would with it.
-    pub(crate) non_reference: usize,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) bit_depth: u32,
+    pub non_reference: usize,
+    /// The pictures' width in luma samples.
+    pub width: u32,
+    /// Their height.
+    pub height: u32,
+    /// Their samples' bits.
+    pub bit_depth: u32,
 }
 
+/// What gives a stream's pictures their samples: the plane (0 luma, 1 Cb, 2 Cr), the column and
+/// the row in it, and the bit depth.
+pub type Sample = fn(usize, u32, u32, u32) -> u16;
+
 /// The sample of `plane` (0 luma, 1 Cb, 2 Cr) at column `x` and row `y` of that plane, at
-/// `bit_depth`, which every picture of the check's streams decodes to: each a value well inside
-/// the range, so that no sample of a picture is the one of a neighbour by chance.
-pub(crate) fn sample(plane: usize, x: u32, y: u32, bit_depth: u32) -> u16 {
+/// `bit_depth`, which every picture of [`h264`]'s and [`hevc`]'s streams decodes to: each a value
+/// well inside the range, so that no sample of a picture is the one of a neighbour by chance.
+pub fn sample(plane: usize, x: u32, y: u32, bit_depth: u32) -> u16 {
     let (base, dx, dy, span) = match plane {
         0 => (16u32, 3u32, 7u32, 220u32),
         1 => (24, 5, 2, 200),
@@ -58,6 +71,13 @@ pub(crate) fn sample(plane: usize, x: u32, y: u32, bit_depth: u32) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX)
 }
 
+/// A sample as [`sample`]'s, but the same over each square of 16 by 16 luma samples (8 by 8
+/// chroma): a picture a GPU's memory compression takes, for a stream of [`h264_of`] or [`hevc_of`].
+pub fn flat_sample(plane: usize, x: u32, y: u32, bit_depth: u32) -> u16 {
+    let square = if plane == 0 { 16 } else { 8 };
+    sample(plane, x / square, y / square, bit_depth)
+}
+
 /// An H.264 NAL unit of `nal_ref_idc` and `nal_unit_type` holding `rbsp`, after a start code.
 fn h264_unit(out: &mut Vec<u8>, nal_ref_idc: u8, nal_unit_type: u8, rbsp: BitWriter) {
     out.extend_from_slice(&START_CODE);
@@ -67,9 +87,14 @@ fn h264_unit(out: &mut Vec<u8>, nal_ref_idc: u8, nal_unit_type: u8, rbsp: BitWri
     ));
 }
 
-/// The check's H.264 stream (module docs) of `width` by `height` samples, each a multiple of 16:
+/// The H.264 stream (module docs) of `width` by `height` samples, each a multiple of 16:
 /// an IDR picture, two P pictures, one of `nal_ref_idc` 0, then one after a gap in `frame_num`.
-pub(crate) fn h264(width: u32, height: u32) -> Stream {
+pub fn h264(width: u32, height: u32) -> Stream {
+    h264_of(width, height, sample)
+}
+
+/// [`h264`]'s stream, of pictures of `sample`'s samples.
+pub fn h264_of(width: u32, height: u32, sample: Sample) -> Stream {
     let (mbs_wide, mbs_high) = (width / 16, height / 16);
     let mut units = Vec::new();
 
@@ -119,6 +144,7 @@ pub(crate) fn h264(width: u32, height: u32) -> Stream {
     pps.flag(false); // redundant_pic_cnt_present_flag
     pps.trailing_bits();
     h264_unit(&mut idr, 3, 8, pps);
+    let parameter_sets = idr.len();
     // The IDR slice (7.3.3, 7.3.4): every macroblock I_PCM (7.3.5).
     let mut slice = BitWriter::new();
     slice.ue(0); // first_mb_in_slice
@@ -177,6 +203,7 @@ pub(crate) fn h264(width: u32, height: u32) -> Stream {
     }
     Stream {
         units,
+        parameter_sets,
         non_reference: 3,
         width,
         height,
@@ -210,9 +237,14 @@ fn profile_tier_level(w: &mut BitWriter, main10: bool) {
     w.u(8, 93); // general_level_idc
 }
 
-/// The check's HEVC stream (module docs) of `width` by `height` samples, each a multiple of 8, at
+/// The HEVC stream (module docs) of `width` by `height` samples, each a multiple of 8, at
 /// `bit_depth` (8 or 10): an IDR picture, two P pictures, then one no later picture predicts from.
-pub(crate) fn hevc(width: u32, height: u32, bit_depth: u32) -> Stream {
+pub fn hevc(width: u32, height: u32, bit_depth: u32) -> Stream {
+    hevc_of(width, height, bit_depth, sample)
+}
+
+/// [`hevc`]'s stream, of pictures of `sample`'s samples.
+pub fn hevc_of(width: u32, height: u32, bit_depth: u32, sample: Sample) -> Stream {
     let main10 = bit_depth > 8;
     let mut units = Vec::new();
     let mut idr = Vec::new();
@@ -315,6 +347,7 @@ pub(crate) fn hevc(width: u32, height: u32, bit_depth: u32) -> Stream {
     pps.flag(false); // pps_extension_present_flag
     pps.trailing_bits();
     hevc_unit(&mut idr, 34, pps);
+    let parameter_sets = idr.len();
 
     // The IDR slice segment (7.3.6.1, IDR_W_RADL), every coding unit PCM.
     let mut slice = BitWriter::new();
@@ -379,6 +412,7 @@ pub(crate) fn hevc(width: u32, height: u32, bit_depth: u32) -> Stream {
     }
     Stream {
         units,
+        parameter_sets,
         non_reference: 3,
         width,
         height,
@@ -454,7 +488,7 @@ enum SliceKind {
     Predicted,
 }
 
-/// The context variables the check's slices code bins with.
+/// The context variables the streams' slices code bins with.
 #[derive(Clone, Copy)]
 enum Ctx {
     SplitCu,

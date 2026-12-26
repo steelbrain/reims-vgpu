@@ -82,8 +82,8 @@ mod tests {
     #[test]
     #[ignore = "needs the Windows VA-API adapter"]
     fn frames_outlive_the_cache_and_reused_decoders_preserve_pixels() {
+        use crate::known_streams as streams;
         use crate::vaapi::H264Decoder;
-        use crate::vaapi::va::target_check::streams;
 
         let stream = streams::h264(128, 128);
         let display = crate::vaapi::va::teardown::display();
@@ -157,8 +157,8 @@ mod tests {
         use std::time::Duration;
 
         use crate::core::runtime::{Runtime, StdRuntime};
+        use crate::known_streams as streams;
         use crate::vaapi::H264Decoder;
-        use crate::vaapi::va::target_check::streams;
 
         let display = crate::vaapi::va::teardown::display();
         for (width, height) in [(1280, 720), (1920, 1088), (3840, 2160)] {

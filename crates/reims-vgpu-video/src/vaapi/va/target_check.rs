@@ -8,7 +8,7 @@
 //! decoded into again while the stream still predicts from the picture (the wire's
 //! `DECODE_H264`). So for each codec and format the driver decodes (H.264 into NV12, HEVC Main
 //! into NV12, HEVC Main 10 into P010), the check decodes one of its streams
-//! (`target_check::streams`: an IDR picture of PCM, then pictures that copy the one before) into
+//! (`crate::known_streams`: an IDR picture of PCM, then pictures that copy the one before) into
 //! targets over memory of its own, laid out as the caller's must be (below), and checks every
 //! byte of that memory after each picture:
 //! 1. The IDR picture into target A: each plane's samples, and every byte around them left as it
@@ -23,7 +23,7 @@
 //!    processing), into target A, which the decoder let go of: exact.
 //!
 //! Steps 1 to 4 leave out the stream's picture that no later one predicts from
-//! (`streams::Stream::non_reference`). Then, in a decoder of its own:
+//! (`known_streams::Stream::non_reference`). Then, in a decoder of its own:
 //! 5. The pictures before that one into the decoder's own surfaces, and that one into a new
 //!    target over memory of its own, C, as a decoder is handed targets some of whose pictures'
 //!    outputs lie in no device cache: exact. Where it is not, no decode of the codec and format
@@ -46,9 +46,6 @@
 //! beside it renamed over it. Until a check passes, nothing is imported. A file of an older check
 //! ([`HEADER`]'s) is not read: one without step 5 answered for a picture no target is given now.
 
-/// Also the decoder cache's hardware tests' streams (`super::display::idle`).
-pub(super) mod streams;
-
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -59,6 +56,7 @@ use super::host_memory::HostMemory;
 use super::target::{Target, TargetFormat, TargetPlane, TargetShape};
 use super::{Entrypoint, H264Decoder, HevcDecoder, Profile};
 use crate::codec::PictureRole;
+use crate::known_streams as streams;
 
 /// What a caller's target memory is aligned to (module docs): the bytes from one row of a plane to
 /// the next, and each plane's first byte from the dma-buf's, are multiples of it.
