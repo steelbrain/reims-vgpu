@@ -211,6 +211,17 @@ fn plan_of(n: u32, vm: &Vm) -> Plan {
     }
 }
 
+/// What [`run`] says first, and in place of what it changed where that is nothing.
+const UPDATED: &str = "reims-ctl is updated. What the update changes in the VMs an older one made:";
+const NOTHING: &str = "nothing: each VM is as this reims-ctl makes them.";
+
+/// Those of the lines `said` by [`run`] that say what it changed or left, for a box whose title says
+/// the rest.
+pub fn changed(mut said: Vec<String>) -> Vec<String> {
+    said.retain(|s| s != UPDATED && s != NOTHING);
+    said
+}
+
 /// Runs the migrations this reims-ctl carries that have not run, on every VM in the registry,
 /// telling `say` what each did. Where none has run yet and there are VMs, the first line says the
 /// update worked. A record that can't be written is told, and the migrations run again next time.
@@ -232,7 +243,7 @@ pub fn run(say: &mut dyn FnMut(&str)) {
         Err(e) => return say(&format!("reims-ctl's update of its VMs waits: {e:#}")),
     };
     if !registry.vms.is_empty() {
-        say("reims-ctl is updated. What the update changes in the VMs an older one made:");
+        say(UPDATED);
     }
     let mut told = false;
     for e in &registry.vms {
@@ -285,7 +296,7 @@ pub fn run(say: &mut dyn FnMut(&str)) {
         }
     }
     if !registry.vms.is_empty() && !told {
-        say("nothing: each VM is as this reims-ctl makes them.");
+        say(NOTHING);
     }
     state.done = CURRENT;
     if let Err(e) = save(&state) {
@@ -886,11 +897,24 @@ mod tests {
             assert!(said.iter().any(|s| s.starts_with(line)), "{said:?}");
         }
         assert_eq!(said.len(), 4, "{said:?}");
+        assert_eq!(changed(said.clone()), said[1..]);
         let state = load().unwrap();
         assert_eq!(state.done, CURRENT);
         assert_eq!(state.deferred, waiting);
         let said = ran();
         assert!(said.is_empty(), "{said:?}");
+
+        // Where it changes none it says so, which is nothing for the desktop interface to show.
+        let _ = std::fs::remove_file(state_file());
+        let mut reg = Registry::load().unwrap();
+        let four = reg.clone();
+        reg.vms.retain(|e| e.name == "plain");
+        reg.save().unwrap();
+        let said = ran();
+        assert_eq!(said, [UPDATED, NOTHING]);
+        assert_eq!(changed(said), Vec::<String>::new());
+        four.save().unwrap();
+        save(&state).unwrap();
 
         // Free again, and back, each one's start migrates it, and only once.
         drop(another);

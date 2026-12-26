@@ -574,6 +574,8 @@ fn run(tx: &Sender<Event>, rx: &Receiver<Event>, mut sink: Sink) {
     let host = Host::current();
     let mut updated = Vec::new();
     crate::migrate::run(&mut |s| updated.push(s.to_string()));
+    // Where it changed no VM there is nothing to know.
+    let updated = crate::migrate::changed(updated);
     let mut app = App::new(host).unwrap_or_else(|e| {
         let mut app = App::with(host);
         app.say(&format!("{e:#}"), Level::Error);
