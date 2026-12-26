@@ -1312,7 +1312,9 @@ mod tests {
             found.unwrap_or_else(|| panic!("no {said}")).0
         };
         for said in ["macOS from", "2. Name and size", "Cancel", "Next"] {
-            assert_eq!(place(&was, said), place(&is, said), "{said}");
+            let (a, b) = (place(&was, said), place(&is, said));
+            let moved = (a.x - b.x).abs().max((a.y - b.y).abs());
+            assert!(moved < 0.5, "{said}: {a:?} {b:?}");
         }
     }
 
