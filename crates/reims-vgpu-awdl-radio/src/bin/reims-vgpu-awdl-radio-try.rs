@@ -1957,7 +1957,13 @@ mod unix {
         let wall = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let mut both = [(ONE, 500, sockets[0]), (TWO, 600, sockets[1])].map(|(a, metric, at)| {
             let mut guest = Guest::at(at);
-            let joined = guest.join_and_move(a);
+            let mut joined = guest.join_and_move(a);
+            // The card may just be tried, or the way to it may open a while after the connection is there.
+            while !matches!(joined, Some(Report::Joined(_))) && now() < 90_000_000 {
+                std::thread::sleep(Duration::from_secs(1));
+                guest = Guest::at(at);
+                joined = guest.join_and_move(a);
+            }
             println!("TRY joined: {joined:?}");
             let Some(Report::Joined(served)) = joined else {
                 panic!("no radio")
@@ -1977,7 +1983,8 @@ mod unix {
                 both.iter_mut().for_each(|b| b.turn(&now));
             }
         };
-        turn(&mut both, Station::AGREED + 2_000_000);
+        let until = now() + Station::AGREED + 2_000_000;
+        turn(&mut both, until);
         let (mut slow, mut number) = (0, 0_u16);
         for (round, wait) in waits.iter().cycle().enumerate() {
             if now() > seconds * 1_000_000 || both.iter().any(|b| b.gone) {
