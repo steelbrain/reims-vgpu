@@ -495,6 +495,7 @@ mod tests {
                 now,
             );
             // The first is silent from 100 ms on for 200 ms, and the other speaks all along.
+            // Its first data is the second frame, and it counts from there on.
             if !(100_000..300_000).contains(&(now - S)) {
                 transfers.heard(node(1), now);
             }
@@ -521,7 +522,7 @@ mod tests {
         let (_, says) = over.split_once("with its data; ").unwrap();
         assert_eq!(
             says,
-            "it was heard 20 times, with 210 ms of silence at most; 3 of the VM's frames waited, \
+            "it was heard 19 times, with 210 ms of silence at most; 3 of the VM's frames waited, \
              168666 us in the mean and 500 ms at most for the card, 2000 us and 6 ms for their share \
              of the air, and 1 too long; the card had one for 11000 us in the mean and 21 ms at most"
         );

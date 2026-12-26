@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn a_frame_s_wait_is_told_apart_by_what_it_was_for() {
         let mut pace = Pace::default();
-        let mut waits = |pace: &mut Pace, room: bool, now| {
+        let waits = |pace: &mut Pace, room: bool, now| {
             let next = pace.next(|_| room, |_| UNKNOWN, now);
             next.map(|(f, goes)| (f.number, goes, f.waited))
         };
