@@ -281,7 +281,7 @@ When something here doesn't work, a report made while the VM runs tells us the m
 4. Start it: `reims-ctl start mac`.
 5. In macOS, open System Settings > Wi-Fi and try to join your network once. For Bluetooth or
    AirDrop, try once more what failed. If there's no Wi-Fi in System Settings, go on.
-6. While the VM still runs: `reims-ctl report mac`. It takes about 15 seconds and puts a zip into
+6. While the VM still runs: `reims-ctl report mac`. It takes about 20 seconds and puts a zip into
    your Downloads folder.
 7. Look through the zip, then attach it to an issue.
 

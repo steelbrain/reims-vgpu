@@ -95,7 +95,7 @@ reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next st
 reims-ctl command mac           # a script that starts it as start does, with the QEMU command it runs; on Windows add -o mac.cmd
 reims-ctl screenshot mac        # save what its screen shows as a PNG
 reims-ctl mcp-server mac        # let an AI client use its screen, mouse and keyboard: docs/mcp-server.md
-reims-ctl report mac            # logs, settings, the host's details and its vulkaninfo, zipped, for a bug report
+reims-ctl report mac            # logs, settings, the host's details, a check of its GPU and its vulkaninfo, zipped, for a bug report
 reims-ctl update                # see install.md, "Update"
 ```
 

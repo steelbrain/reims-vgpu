@@ -2770,9 +2770,9 @@ impl App {
         let host = self.host;
         let logs_on = vm.config.logs.enabled;
         let doing = if runtime::pid(&vm).is_some() {
-            "watching it for 10 s, then writing a bug report"
+            "watching it for 10 s, then checking the GPU and writing a bug report"
         } else {
-            "writing a bug report"
+            "checking the GPU and writing a bug report"
         };
         self.spawn(&vm.config.name.clone(), doing, move |_| {
             let p = logs::bundle(&vm, host)?;

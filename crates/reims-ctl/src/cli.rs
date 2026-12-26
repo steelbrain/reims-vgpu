@@ -817,7 +817,11 @@ fn report_help() -> String {
          vulkaninfo.txt, all vulkaninfo says about this host's \
          Vulkan drivers and GPUs, below a line that says how it ended: its exit status, that it \
          was stopped after {} s, or that vulkaninfo isn't installed (on Linux and on a Mac, the \
-         vulkan-tools package has it); vm.toml, the VM's settings; launch.sh, the QEMU command \
+         vulkan-tools package has it); gpu-check.txt, whether this computer's GPU and its driver \
+         compute, draw, decode video and read back right, which the VM's own QEMU checks in some \
+         seconds, {} s at most, on the GPU the VM uses, with a first line that names the first \
+         check that is wrong, and below it which video decoder the VM takes and why not another, \
+         and the GPU and the driver of each start in the VM's logs; vm.toml, the VM's settings; launch.sh, the QEMU command \
          reims-ctl start runs from those settings (the last start's own, with any --extra-args \
          and --env it was given, is at the head of logs/qemu.log); state.txt, whether the VM \
          runs and, if it does, whether reims-ctl start started it (a QEMU started otherwise, by \
@@ -860,6 +864,7 @@ fn report_help() -> String {
          to them, a MAC or a device the VM no longer has among it, so look through the zip before \
          posting it.",
         logs::VULKANINFO_LIMIT.as_secs(),
+        logs::GPU_CHECK_LIMIT.as_secs(),
         logs::PACING_SPAN.as_secs()
     )
 }
@@ -2085,6 +2090,10 @@ pub fn main(cli: Cli) -> Result<i32> {
                     logs::PACING_SPAN.as_secs()
                 );
             }
+            println!(
+                "checking that this computer's GPU answers right takes some seconds, {} at most",
+                logs::GPU_CHECK_LIMIT.as_secs()
+            );
             let p = logs::bundle(&vm, host)?;
             println!("wrote {}", p.display());
             if !vm.config.logs.enabled {

@@ -16,17 +16,20 @@
 //! ([`guest_macos`]). On a Linux host, system.txt sets a running VM's QEMU command line against
 //! what reims-ctl start would run now, flag by flag ([`command_section`]). On a Windows host,
 //! display-resets.txt holds Windows' own record of display driver resets and GPU engine hangs
-//! around the VM's last run, and of its own stops since ([`resets`]). wireless.txt says how the
+//! around the VM's last run, and of its own stops since ([`resets`]). gpu-check.txt says whether the
+//! host's GPU and driver answer right, checked by the VM's own QEMU ([`mod@gpu_check`]). wireless.txt says how the
 //! VM's Wi-Fi, Bluetooth and AirDrop stand, and holds no name or address ([`mod@wireless`]). Every
 //! file written into the zip
 //! goes through [`private`] so known host and VM values (home directory, user name in paths, MAC,
 //! OpenCore identity, USB and disk serials, and secret environment values) are replaced with
 //! stand-ins, and system.txt leaves out the host name, user id and display serial numbers.
 
+mod gpu_check;
 mod private;
 mod resets;
 mod run;
 mod wireless;
+pub use gpu_check::LIMIT as GPU_CHECK_LIMIT;
 pub(crate) use wireless::{driver_refused, on_iwd};
 
 #[cfg(windows)]
@@ -143,6 +146,8 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
         &format!("{prefix}/vulkaninfo.txt"),
         vulkaninfo.report("vulkaninfo").as_bytes(),
     )?;
+    let check = gpu_check::report(vm, host);
+    zip.add(&format!("{prefix}/gpu-check.txt"), check.as_bytes())?;
     if let Ok(t) = std::fs::read(vm.dir.join(crate::vm::CONFIG_FILE)) {
         zip.add(&format!("{prefix}/vm.toml"), &t)?;
     }
@@ -1101,9 +1106,9 @@ impl Zip {
 
     fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
         let is = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
-        // state.txt quotes the log of a start that failed. The settings and the commands made of
+        // state.txt quotes the log of a start that failed, and gpu-check.txt has a log. The settings and the commands made of
         // them hold what the user gave QEMU, another card's address or a network's.
-        let data = if name.contains("/logs/") || is(&["/state.txt"]) {
+        let data = if name.contains("/logs/") || is(&["/state.txt", "/gpu-check.txt"]) {
             self.private.scrub_log(data)
         } else if is(&["/system.txt", "/vm.toml", "/launch.sh"]) {
             self.private.scrub_settings(data)
