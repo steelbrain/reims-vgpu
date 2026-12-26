@@ -3433,6 +3433,47 @@ mod tests {
         assert!(!device.write_standalone_buffer(&private, &[0; 16]));
     }
 
+    /// On the GPU the test holds, the wait a snapshot's save makes before it reads the guest's
+    /// memory answers false while a command buffer has not ended, one held for an event's value,
+    /// after the time it was given, and true once it has ended, its bytes in place.
+    #[test]
+    fn a_wait_for_the_gpu_s_work_tells_work_that_has_not_ended_on_vulkan() {
+        use crate::core::platform::device::GpuDevice as _;
+        use crate::core::platform::os::Clock as _;
+        use crate::core::platform::resource::Buffer as _;
+        use std::time::Duration;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        assert!(device.wait_idle(Duration::from_secs(20)), "no work yet");
+
+        let out = device.new_buffer_of_length(64, 0);
+        let out = out.expect("a Shared buffer");
+        let event = device.rt().new_event().expect("an event");
+        let queue = device.rt().new_command_queue(1).expect("a command queue");
+        let held = queue.command_buffer().expect("a command buffer");
+        (held.encode_wait_for_event(&event, 1)).expect("a wait for the event");
+        let mut blit = held.blit_command_encoder().expect("a blit encoder");
+        (blit.fill_buffer(out.rt(), 0..64, 0x5a)).expect("a fill");
+        blit.end_encoding();
+        held.commit().expect("committed");
+
+        let within = Duration::from_millis(50);
+        let clock = crate::os::OsClock::new();
+        let began = clock.now_mono();
+        let idle = device.wait_idle(within);
+        let waited = clock.now_mono().saturating_duration_since(began);
+        // Let go before the asserts, so that a wait that fails them leaves no work held.
+        event.restore_signaled_value(1);
+        assert!(!idle, "the held command buffer has not ended");
+        assert!(waited >= within, "{waited:?}");
+
+        assert!(device.wait_idle(Duration::from_secs(20)), "it has ended");
+        // SAFETY: the buffer's 64 bytes are mapped, and no work that writes them is left.
+        let bytes = unsafe { out.contents().as_ptr::<[u8; 64]>().read() };
+        assert_eq!(bytes, [0x5a; 64]);
+    }
+
     /// The threads the runtime starts with a device are those whose panic ends the process
     /// ([`RUNTIME_THREADS`]): one it renames or adds is to be named there too, or left out with its
     /// reason
