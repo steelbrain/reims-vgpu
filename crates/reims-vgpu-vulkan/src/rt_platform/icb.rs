@@ -69,8 +69,11 @@
 //!   region, barrier and grid. What an execution makes a pipeline for (all but the buffers, the
 //!   region and the counts) is the execution's as it was encoded: a change of it while a command
 //!   buffer that executes or copies the command isn't committed yet is rt's gap
-//!   (`IndirectCommandBuffers-StateAfterExecution`). A command never encoded, or reset, dispatches
-//!   nothing, and so does one whose dispatch was refused.
+//!   (`IndirectCommandBuffers-StateAfterExecution`). An execution over a range of which a command
+//!   held no dispatch yet is recorded at the commit instead, with what each of its commands holds
+//!   then, as Metal runs it. There rt refuses what it would have refused of a command at the call,
+//!   and with it the commit, so the command buffer ends in error. A command never encoded, or reset,
+//!   dispatches nothing, and so does one whose dispatch was refused.
 //! - **Its executions and blits.** A render encoder's executions of draws and a compute encoder's of
 //!   dispatches are rt's, of a range the CPU gives and of one a buffer holds (`super::render`,
 //!   `super::compute`), and either's of the other kind is Metal's refusal, counted
