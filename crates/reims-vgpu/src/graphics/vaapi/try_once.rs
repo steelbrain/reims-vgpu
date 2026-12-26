@@ -37,7 +37,10 @@ pub(super) const ASLEEP: Duration = Duration::from_secs(3 * 60);
 /// was too much.
 pub(super) const LOOK: Duration = Duration::from_secs(60);
 
-/// The most command buffers of the guest's in [`LOOK`] that still let a try run.
+/// The most command buffers of the guest's in [`LOOK`] that still let a try run. **Measured** on a
+/// macOS 26.7.2 guest whose display slept with no app open: 2 to 25 a minute, and macOS's own work
+/// in bursts of up to 717, which puts a try off to a later look. An app that draws more than 10 times a
+/// second, a command buffer each, holds it off.
 pub(super) const QUIET: u64 = 600;
 
 /// How long after a try a loss of the VM's GPU device is still laid to it.

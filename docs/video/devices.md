@@ -732,9 +732,12 @@ for ([formats.md](formats.md), N1).
   of 1920x1080 must take 75 ms at the most, the rate of 1280x720 at 30 a second.
 - **It is tried once, while no one is there** (`graphics/vaapi/try_once.rs`): after every display of
   the guest has slept 3 minutes, with at most 600 command buffers committed in the last of them, and
-  no other VM on the PC. A guest whose displays never sleep has it never tried. The verdict counts
-  from the next start, as the guest's kext reads the video caps once, as its kernel starts. It is
-  kept in the library's cache directory, under `device-checks`, for the GPU and its driver's version,
+  no other VM on the PC. A macOS 26.7.2 guest left at its desktop, its display asleep, committed 2 to
+  25 in most minutes and up to 717 in one where macOS worked by itself, which puts the try off to the
+  next minute (**measured** on an RX 550, one boot, 6 minutes asleep, 2026-12-25). An app that goes on
+  drawing more than 10 times a second, a command buffer each, holds it off. A guest whose displays
+  never sleep has it never tried. The verdict counts from the next start, as the guest's kext reads
+  the video caps once, as its kernel starts. It is kept in the library's cache directory, under `device-checks`, for the GPU and its driver's version,
   Mesa's version and the library's build; another of any of them has it tried again.
 - **A try that never finished is never repeated for that driver**, whatever Mesa's version or the
   build. A driver asked for what it cannot do may stop the GPU, and Windows then resets it for every
