@@ -286,6 +286,15 @@ class ReachesCtl(Origin):
         self.assertEqual(self.land_with({WINDOW: "// other\n", CTL: "// other\n"}).count("ctl-tests"), 2)
 
 
+class Scripts(Origin):
+    def test_a_landings_own_scripts_ask_for_the_lints_whose_xtask_runs_their_tests(self):
+        for name in ("land.py", "land_test.py", "dispatch.sh", "without-card.sh"):
+            with self.subTest(name):
+                base = self.git("rev-parse", "HEAD")
+                self.commit(name, {f"scripts/internal/{name}": f"# {name}\n"})
+                self.assertEqual(land.Plan(self.main, base, "HEAD").legs, ["lints"])
+
+
 class Place(Origin):
     """The machine a job is sent to, of three that git's configuration names."""
 
