@@ -166,7 +166,10 @@ fn refused(log: &str) -> bool {
 fn video(log: &str) -> String {
     const VIDEO: &str = "hardware video: ";
     let said: Vec<&str> = (log.lines())
-        .filter_map(|line| Some(&line[line.find(VIDEO)? + VIDEO.len()..]))
+        .filter_map(|line| line.split_once(VIDEO))
+        // Not the log's count of its repeated lines, which has the first of each in parentheses.
+        .filter(|(before, _)| !before.contains('('))
+        .map(|(_, said)| said)
         .filter(|said| !said.contains("session"))
         .collect();
     if said.is_empty() {

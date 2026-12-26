@@ -99,7 +99,9 @@ fn the_video_lines_say_which_decoder_the_vm_takes_and_why_not_another() {
     let log = "2026-12-25T10:00:00.000001Z reims-vgpu: hardware video: no NVDEC: no libcuda.so.1\n\
         2026-12-25T10:00:00.000002Z reims-vgpu: hardware video: VA-API at /dev/dri/renderD128: H.264\n\
         2026-12-25T10:00:00.000003Z reims-vgpu: hardware video: VA-API: a session started, of H.264\n\
-        2026-12-25T10:00:00.000004Z reims-vgpu: a line of something else\n";
+        2026-12-25T10:00:00.000004Z reims-vgpu: a line of something else\n\
+        2026-12-25T10:00:00.000005Z reims-vgpu: repeated: 5 more of video_host.rs:2621 [landed] \
+        (reims_vgpu::graphics::video_host: hardware video: VA-API: a picture landed); 7 more\n";
     assert_eq!(
         video(log),
         "\nThe host's video decoders and encoders, in the order they were tried:\n\
