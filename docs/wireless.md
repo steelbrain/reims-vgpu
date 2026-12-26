@@ -244,12 +244,12 @@ need no network in common. There's nothing to turn on in `reims-ctl`.
 through, for ten minutes at the longest, and the sound had short drop-outs. Ending it and connecting
 again worked. We haven't tried it with a real iPhone, iPad or Mac, nor over a real Wi-Fi card.
 
-If the other device is on a Wi-Fi network, the sound drops out about twice a second, unless that
-network is on channel 149; the picture goes on. Disconnect the other device from Wi-Fi while it shows
-its screen, and only the short drop-outs are left: about 1 second of 24 when we measured it.
+If the other device is on a Wi-Fi network, the sound has many very short drop-outs, unless that
+network is on channel 149; the picture goes on. To hear hardly any, disconnect the other device from
+Wi-Fi while it shows its screen.
 
-If another program keeps the VM's GPU busy, the picture can stand still. End the mirroring and
-connect again. On an AMD or NVIDIA GPU it takes work of about 0.7 seconds at a time, and on an
+If another program keeps the VM's GPU busy, the picture can stand still while the sound goes on. It
+doesn't come back by itself: end the mirroring and connect again. On an AMD or NVIDIA GPU it takes work of about 0.7 seconds at a time, and on an
 Intel GPU about 0.1 seconds.
 
 At first macOS lets only devices with your own Apple Account show their screen in the VM. To let
