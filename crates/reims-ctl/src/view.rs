@@ -11,7 +11,8 @@
 //!   console's updates (vendor/qemu hw/display/reims-graphics-pci.c,
 //!   `rvg_graphics_device_display_frame_at`).
 //! - Input is `input-send-event`: the USB tablet's absolute position and buttons, and the USB
-//!   keyboard's keys (keys.rs).
+//!   keyboard's keys (keys.rs). On a VM of several displays the guest's cursor is brought to the
+//!   one shown as the mouse starts to move or click (`Cursor`).
 //!
 //! QMP's socket serves one client at a time, so the viewer connects for each exchange, a frame's
 //! or a batch of input's, and lets the connection go as QEMU answers: `reims-ctl stop`, a
@@ -41,7 +42,9 @@ pub use term::Protocol;
 
 use crate::qmp::Qmp;
 use crate::runtime;
-use crate::screen::{FrameDir, KEYS_PER_SEC, Target, exchange, send_input, take_batch};
+use crate::screen::{
+    FrameDir, KEYS_PER_SEC, Target, bring_pointer, exchange, send_input, take_batch,
+};
 use crate::vm::Vm;
 use anyhow::{Context, Result, bail};
 use encode::{Encoded, Frame, Payload, Place};
@@ -775,6 +778,41 @@ fn queue(pending: &mut VecDeque<Vec<Ev>>, g: Vec<Ev>) {
     }
 }
 
+/// How long the mouse rests before its next input has the guest's cursor brought again: a window
+/// of another display may have taken it meanwhile.
+const MOUSE_RESTS: Duration = Duration::from_secs(1);
+
+/// Whether the guest's cursor is on the display shown, over which the guest places the mouse.
+#[derive(Default)]
+struct Cursor {
+    /// The mouse's last input, and whether the cursor was brought for it.
+    last: Option<(Instant, bool)>,
+}
+
+impl Cursor {
+    /// Brings the cursor for `batch`'s mouse input, where the mouse rested before it. Where it
+    /// can't be, the moves and presses are left out until the mouse rests again, as they would land
+    /// on another display; keys and releases stay.
+    fn bring(&mut self, c: &Capture, batch: &mut Vec<Ev>) -> Result<()> {
+        if batch.iter().all(|e| matches!(e, Ev::Key(..))) {
+            return Ok(());
+        }
+        let (brought, said) = match self.last {
+            Some((at, brought)) if at.elapsed() < MOUSE_RESTS => (brought, Ok(())),
+            _ => {
+                let stop = || c.sh.stop.load(Ordering::SeqCst);
+                let said = bring_pointer(&c.target, c.vm.name(), &stop);
+                (said.is_ok(), said)
+            }
+        };
+        self.last = Some((Instant::now(), brought));
+        if !brought {
+            batch.retain(|e| matches!(e, Ev::Key(..) | Ev::Btn(_, false)));
+        }
+        said
+    }
+}
+
 fn qmp_thread(c: Capture) {
     let mut pending: VecDeque<Vec<Ev>> = VecDeque::new();
     // Scancodes the guest has yet to take from its queue, by estimate.
@@ -784,6 +822,7 @@ fn qmp_thread(c: Capture) {
     let mut last: Option<Arc<Vec<u8>>> = None;
     let mut same = 0u32;
     let mut input_at: Option<Instant> = None;
+    let mut cursor = Cursor::default();
     let note = |e: &anyhow::Error| {
         let _ = c.ui.send(Ui::Note(format!("{e:#}")));
     };
@@ -832,12 +871,17 @@ fn qmp_thread(c: Capture) {
         let t = Instant::now();
         queued = (queued - t.duration_since(queued_at).as_secs_f64() * KEYS_PER_SEC).max(0.0);
         queued_at = t;
-        let batch = take_batch(&mut pending, &mut queued);
+        let mut batch = take_batch(&mut pending, &mut queued);
         if !batch.is_empty() {
             input_at = Some(t);
             // Show what the input did soon.
             next = next.min(t + Duration::from_millis(30));
-            if let Err(e) = send_input(&c.target, batch) {
+            let brought = cursor.bring(&c, &mut batch);
+            let sent = match batch.is_empty() {
+                true => Ok(()),
+                false => send_input(&c.target, batch),
+            };
+            if let Err(e) = brought.and(sent) {
                 if gone() {
                     break;
                 }
@@ -924,18 +968,14 @@ fn encoder_thread(sh: Arc<Shared>, proto: Protocol, rx: Receiver<Option<Frame>>,
 mod tests {
     use super::*;
 
-    /// The viewer holds the VM's QMP socket, which QEMU serves one client at a time (qmp.rs),
-    /// only for each of its exchanges: a report's ask for the counts, a stop's keys and power
-    /// button, and the interface's probes get in between them, while the viewer sends input
-    /// as its last frame is still being drawn too.
-    #[test]
-    fn the_viewer_leaves_qmp_to_others_between_its_exchanges() {
-        let dir = crate::testenv::SocketDir::new("view-qmp");
-        let sock = dir.0.join("qmp.sock");
-        crate::testenv::one_client_qmp(&sock);
+    /// A viewer's QMP thread on the VM at `sock`, as a frame it captured is still being drawn: what
+    /// it shares, where its input goes, what it tells the interface, and its end.
+    fn viewing(
+        dir: &std::path::Path,
+        sock: &std::path::Path,
+    ) -> (Arc<Shared>, Sender<Vec<Ev>>, Receiver<Ui>, Receiver<()>) {
         let sh = Arc::new(Shared {
             stop: AtomicBool::new(false),
-            // The frame captured last is still being drawn.
             busy: AtomicBool::new(true),
             screen: Mutex::new(Screen {
                 cols: 80,
@@ -948,19 +988,19 @@ mod tests {
             }),
         });
         let (input, rx) = channel();
-        let (enc, _enc_rx) = channel();
-        let (ui, _ui_rx) = channel();
+        let (enc, _) = channel();
+        let (ui, ui_rx) = channel();
         let (done, done_rx) = channel();
         let c = Capture {
             sh: sh.clone(),
             target: Target {
-                socket: sock.clone(),
+                socket: sock.to_path_buf(),
                 device: "gfx",
                 head: 0,
             },
-            file: dir.0.join("frame.ppm"),
+            file: dir.join("frame.ppm"),
             vm: Vm {
-                dir: dir.0.clone(),
+                dir: dir.to_path_buf(),
                 config: crate::vm::tests::x86_64_config(),
             },
             rx,
@@ -970,6 +1010,101 @@ mod tests {
             done,
         };
         std::thread::spawn(move || qmp_thread(c));
+        (sh, input, ui_rx, done_rx)
+    }
+
+    /// On a VM of several displays the guest's cursor is brought to the one shown before the
+    /// mouse's input goes out, which would land on another. Where it can't be, the user is told and
+    /// no press goes out; keys and a button's release do.
+    #[test]
+    fn a_click_lands_on_the_display_shown() {
+        use serde_json::{Value, json};
+        let dir = crate::testenv::SocketDir::new("view-cursor");
+        let mut qemu = crate::runtime::test_qemu(&dir.0.join("qemu.pid"), 60);
+        for moves in [true, false] {
+            let sock = dir.0.join(moves.to_string());
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let noted = sent.clone();
+            let cursor = std::cell::Cell::new(1);
+            crate::testenv::fake_qmp(&sock, move |asked| {
+                let given = &asked["arguments"];
+                let value: Value = match asked["execute"].as_str().unwrap() {
+                    "qom-list" => ["displays", "connected", "cursor-display"]
+                        .map(|n| json!({ "name": n }))
+                        .into(),
+                    "qom-get" => match given["property"].as_str().unwrap() {
+                        "displays" => json!(4),
+                        "connected" => json!(0b0011),
+                        _ => json!(cursor.get()),
+                    },
+                    "qom-set" if moves => {
+                        cursor.set(given["value"].as_u64().unwrap());
+                        json!({})
+                    }
+                    "qom-set" => {
+                        return json!({ "error": { "class": "GenericError",
+                                                  "desc": "the cursor can't be moved" } });
+                    }
+                    _ => {
+                        for e in given["events"].as_array().unwrap() {
+                            let what = match e["type"].as_str().unwrap() {
+                                "btn" if e["data"]["down"] == true => "press",
+                                "btn" => "release",
+                                "key" => "key",
+                                _ => "move",
+                            };
+                            noted.lock().unwrap().push((what, cursor.get()));
+                        }
+                        json!({})
+                    }
+                };
+                json!({ "return": value })
+            });
+            let (sh, input, ui, done) = viewing(&dir.0, &sock);
+            for g in [
+                vec![Ev::Abs(5, 5), Ev::Btn("left", true)],
+                vec![Ev::Abs(5, 5), Ev::Btn("left", false)],
+                vec![Ev::Key("a", true), Ev::Key("a", false)],
+            ] {
+                input.send(g).unwrap();
+            }
+            let all = if moves { 8 } else { 3 };
+            let end = Instant::now() + Duration::from_secs(20);
+            while sent.lock().unwrap().len() < all && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            sh.stop.store(true, Ordering::SeqCst);
+            drop(input);
+            let _ = done.recv_timeout(Duration::from_secs(5));
+            let sent = sent.lock().unwrap().clone();
+            let told = ui
+                .try_iter()
+                .any(|u| matches!(u, Ui::Note(n) if n.contains("can't be")));
+            assert_eq!(told, !moves);
+            if moves {
+                // A move is an event for each axis.
+                let went = [
+                    "move", "move", "press", "move", "move", "release", "key", "key",
+                ];
+                assert_eq!(sent, went.map(|w| (w, 0)));
+            } else {
+                assert_eq!(sent, ["release", "key", "key"].map(|w| (w, 1)));
+            }
+        }
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+    }
+
+    /// The viewer holds the VM's QMP socket, which QEMU serves one client at a time (qmp.rs),
+    /// only for each of its exchanges: a report's ask for the counts, a stop's keys and power
+    /// button, and the interface's probes get in between them, while the viewer sends input
+    /// as its last frame is still being drawn too.
+    #[test]
+    fn the_viewer_leaves_qmp_to_others_between_its_exchanges() {
+        let dir = crate::testenv::SocketDir::new("view-qmp");
+        let sock = dir.0.join("qmp.sock");
+        crate::testenv::one_client_qmp(&sock);
+        let (sh, input, _ui_rx, done_rx) = viewing(&dir.0, &sock);
         // The mouse moving over the frame, as it does while one waits for a slow app.
         let moving = std::thread::spawn(move || {
             for i in 0..100u16 {
