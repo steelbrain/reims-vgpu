@@ -178,6 +178,10 @@ computer's card would connect to it. When your computer connects to Wi-Fi while 
 in the VM stops, a file that was under way breaks off, and your connection goes on. Within about
 three minutes after you disconnect again, the VM has AirDrop back by itself.
 
+When your computer wakes from sleep, the VM gets AirDrop back by itself too. We've tried that with
+simulated cards only, and with no real card. We haven't tried a computer that stays on its Wi-Fi in
+its sleep, so that the network can wake it (Wake-on-WLAN).
+
 AirDrop leaves the card as your computer begins to look for a network to join. At times nothing tells
 of a join before it begins, as when you pick a network from a list that was just made. AirDrop's link
 is then on the card for the join's first moments, 20 to 50 ms with a simulated card. There, your
