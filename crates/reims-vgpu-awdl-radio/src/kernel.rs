@@ -659,4 +659,12 @@ mod tests {
         let what = of(&of(&action, 2), 2);
         assert_eq!(what, [0, 0, 2, 0, 0].map(u32::to_ne_bytes).as_flattened());
     }
+
+    /// The kernel keeps every frame for all until the next beacon while a node says that it sleeps,
+    /// and a guest's action frame is of no use much later.
+    #[test]
+    fn the_group_owner_says_that_it_beacons_every_second() {
+        let every = u16::from_le_bytes(beacon(Address::ALL, 6)[32..34].try_into().unwrap());
+        assert!((900_000..1_100_000).contains(&(u32::from(every) * 1024)));
+    }
 }
