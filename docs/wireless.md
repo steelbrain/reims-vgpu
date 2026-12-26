@@ -220,8 +220,9 @@ you've renewed it.
   spends most of its time, channel 44 or 149. A third device that is only on channel 6 finds the VM
   again a few seconds after the transfer.
 - While a file goes over the link, your computer looks for Wi-Fi networks only about every two
-  minutes, as each search interrupts the transfer. Joining a network works as always, and breaks
-  the transfer off. Nothing in your network settings changes.
+  minutes, as each search interrupts the transfer. AirDrop's service stops the searches in between,
+  and at times that can be one you've just begun yourself. Joining a network works as always, and
+  breaks the transfer off. Nothing in your network settings changes.
 - While the link is up for AirDrop or AirPlay and your computer isn't on Wi-Fi, its list of networks
   takes longer to renew. On the one Intel card we've measured, a search took 19 to 26 seconds, and
   3 seconds at most without the link. macOS turns the link off by itself when it no longer needs it.
