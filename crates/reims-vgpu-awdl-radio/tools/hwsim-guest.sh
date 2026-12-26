@@ -57,7 +57,8 @@ KEY=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word)
 network() { # network CARD-INTERFACE NAME CHANNEL BAND [WIDTH]: an access point on a made-up card, NetworkManager's
   nmcli --wait 20 connection add save no type wifi con-name "$2" ifname "$1" autoconnect no ssid rvg-made-up wifi.mode ap wifi.band "$4" wifi.channel "$3" ${5:+wifi.channel-width "$5"} \
     "${KEY[@]}" ipv4.method manual ipv4.addresses 192.0.2.1/29 ipv4.never-default yes ipv6.method disabled > network.txt 2>&1 &&
-    nmcli --wait 20 connection up id "$2" > network.txt 2>&1 || bad "no made-up network on channel $3: $(cat network.txt)"
+    nmcli --wait 20 connection up id "$2" > network.txt 2>&1 && return
+  bad "no made-up network on channel $3"; { cat network.txt; nmcli -f DEVICE,TYPE,STATE,REASON device; systemctl is-active wpa_supplicant; journalctl -b -u NetworkManager -u wpa_supplicant -o cat -n 25; } 2>&1 | fold -w 200 | sed 's/^/RH   /'
 }
 join() { # join INTERFACE
   local k; for k in 1 2 3 4 5 6; do nmcli --wait 15 connection up id mine ifname "$1" > join.txt 2>&1 && return 0; sleep 1; done; cat join.txt; return 1
