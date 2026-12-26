@@ -171,9 +171,9 @@ pub(crate) fn counted<K>(code: &'static str, stage: Option<K>) -> Option<K> {
     stage
 }
 
-/// The request whose fill a dispatch's refusal `error` waits for ([`stage_of`]), counted under
-/// [`UNFILLED_AT_DISPATCH`] where there is one: twice for a dispatch refused so again after its
-/// stage's fill filled the store.
+/// The request whose fill a dispatch's refusal `error` waits for ([`stage_of`]), or a commit's of an
+/// execution of dispatches it records, counted under [`UNFILLED_AT_DISPATCH`] where there is one:
+/// twice for a dispatch refused so again after its stage's fill filled the store.
 pub(crate) fn unfilled_at_dispatch(error: &rt::Error) -> Option<StageKey> {
     counted(UNFILLED_AT_DISPATCH, stage_of(error))
 }

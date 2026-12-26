@@ -600,66 +600,94 @@ impl<K> Drop for StageFills<K> {
     }
 }
 
-/// What [`held`] answers for a call it did not make: the refusal that stands, and how the fill
-/// of the stage the call's first refusal named ended.
+/// What [`held`] answers for a call it did not make: the refusal that stands, and how the fill it
+/// waited for last ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused<E> {
-    /// The refusal that stands: the first, or the second where the fill filled the store.
+    /// The refusal that stands: the last.
     pub error: E,
-    /// How the stage's fill ended; `None` where the first refusal named no stage.
+    /// How the last fill waited for ended; `None` where the first refusal named no stage.
     pub fill: Option<FillEnd>,
 }
 
 /// A platform call that a stage's fill holds, a dispatch: `attempt`; where it refuses for a stage
 /// whose compile is not in the store (`stage_of` names the stage), the wait for that stage's fill
-/// ([`StageFills::fill`]), then, where the fill filled the store, `attempt` once more, whose
-/// answer stands: where that refuses for the stage too, the store never answers its compile, and
-/// the stage is not filled again ([`StageFills::fill_since`]). Otherwise the first refusal stands:
-/// after a breach, a failed or a cancelled fill, and at once for a stage whose fill's end is kept.
-/// A refusal says how the fill ended ([`Refused`]).
+/// ([`StageFills::fill`]), then, where the fill filled the store, `attempt` again, which may refuse
+/// for another stage and wait for that one, as an execution of several kernels does. Each stage is
+/// waited for once: where `attempt` refuses for one again, the store never answers its compile,
+/// that refusal stands, and the stage is not filled again ([`StageFills::fill_since`]). A refusal
+/// stands too after a breach, a failed or a cancelled fill, and at once for a stage whose fill's
+/// end is kept. A refusal says how the last fill waited for ended ([`Refused`]).
 pub fn held<K, T, E>(
     fills: &StageFills<K>,
-    mut attempt: impl FnMut() -> Result<T, E>,
+    attempt: impl FnMut() -> Result<T, E>,
     stage_of: impl Fn(&E) -> Option<K>,
 ) -> Result<T, Refused<E>>
 where
     K: Eq + Hash + Clone + Send + 'static,
 {
-    let refused = match attempt() {
-        Ok(answer) => return Ok(answer),
-        Err(refused) => refused,
-    };
-    let Some(stage) = stage_of(&refused) else {
-        return Err(Refused {
-            error: refused,
-            fill: None,
-        });
-    };
-    let fill = fills.fill(stage, Site::Dispatch);
-    if fill.end().is_none() {
-        hold(&mut || {
-            fill.wait();
-        });
-    }
-    // Ended already, unless the holder did not run the wait.
-    let end = fill.wait();
-    let after_fill = |error| Refused {
-        error,
-        fill: Some(end),
-    };
-    match end {
-        FillEnd::Filled => {
-            let again = fills.now();
-            attempt().map_err(|refused| {
-                if let Some(stage) = stage_of(&refused) {
-                    fills.fill_since(stage, Site::Dispatch, Some(again));
-                }
-                after_fill(refused)
-            })
+    held_until(fills, attempt, stage_of, |end| end == FillEnd::Filled)
+}
+
+/// [`held`] of a call of many pieces of work, a commit, of which the platform refuses one whose
+/// stage breached alone and goes on: it is made again after a breach too.
+pub fn held_past_breaches<K, T, E>(
+    fills: &StageFills<K>,
+    attempt: impl FnMut() -> Result<T, E>,
+    stage_of: impl Fn(&E) -> Option<K>,
+) -> Result<T, Refused<E>>
+where
+    K: Eq + Hash + Clone + Send + 'static,
+{
+    let again = |end| matches!(end, FillEnd::Filled | FillEnd::Breached);
+    held_until(fills, attempt, stage_of, again)
+}
+
+/// [`held`], made again after each fill whose end `goes_on` answers.
+fn held_until<K, T, E>(
+    fills: &StageFills<K>,
+    mut attempt: impl FnMut() -> Result<T, E>,
+    stage_of: impl Fn(&E) -> Option<K>,
+    goes_on: impl Fn(FillEnd) -> bool,
+) -> Result<T, Refused<E>>
+where
+    K: Eq + Hash + Clone + Send + 'static,
+{
+    // The stages waited for, few, and how the last one's fill ended.
+    let (mut waited, mut last) = (Vec::new(), None);
+    // When the call made again began: none before the first wait, so a call made at once reads no
+    // clock.
+    let mut began = None;
+    loop {
+        let error = match attempt() {
+            Ok(answer) => return Ok(answer),
+            Err(error) => error,
+        };
+        let Some(stage) = stage_of(&error) else {
+            return Err(Refused { error, fill: last });
+        };
+        if waited.contains(&stage) {
+            fills.fill_since(stage, Site::Dispatch, began);
+            return Err(Refused { error, fill: last });
         }
-        // A refusal after it asks for the stage's fill as the first did, a call's own then.
-        FillEnd::Guessed => held(fills, attempt, stage_of),
-        FillEnd::Breached | FillEnd::Failed | FillEnd::Cancelled => Err(after_fill(refused)),
+        let fill = fills.fill(stage.clone(), Site::Dispatch);
+        if fill.end().is_none() {
+            hold(&mut || {
+                fill.wait();
+            });
+        }
+        // Ended already, unless the holder did not run the wait.
+        let end = fill.wait();
+        if end != FillEnd::Guessed {
+            last = Some(end);
+            if !goes_on(end) {
+                return Err(Refused { error, fill: last });
+            }
+            waited.push(stage);
+        }
+        // A refusal after a guess's fill asks for the stage's fill as the first did, a call's own
+        // then.
+        began = Some(fills.now());
     }
 }
 
@@ -1175,6 +1203,51 @@ mod tests {
         assert_eq!(call.join().unwrap(), Err(refused));
         assert!(answers.lock().is_empty());
         assert_eq!(fake.starts(), 1);
+    }
+
+    /// A call refused for one stage after another, as a batch of several kernels is, waits for each
+    /// one's fill once, and is made after the last. A refusal for a stage waited for before stands,
+    /// also where another was waited for since. After a breach a commit is made again
+    /// ([`held_past_breaches`]), and a dispatch is not.
+    #[test]
+    fn a_held_call_waits_once_for_each_stage_it_lacks() {
+        // The stages the call is refused for, in turn, before it is made; how each fill ends; and
+        // how often a dispatch and a commit are made, each with whether it was in the end.
+        type Case = (&'static [u32], &'static [FillEnd], [(usize, bool); 2]);
+        const FILLED: FillEnd = FillEnd::Filled;
+        const CASES: [Case; 5] = [
+            (&[1, 2, 3], &[FILLED; 3], [(4, true); 2]),
+            (&[1, 2, 1], &[FILLED; 2], [(3, false); 2]),
+            (
+                &[1, 2],
+                &[FillEnd::Breached, FILLED],
+                [(1, false), (3, true)],
+            ),
+            (&[1, 1], &[FillEnd::Breached], [(1, false), (2, false)]),
+            (&[1, 2], &[FILLED, FillEnd::Failed], [(2, false); 2]),
+        ];
+        for (stages, ends, want) in CASES {
+            for (past_breaches, want) in [false, true].into_iter().zip(want) {
+                let fills = StageFills::new(
+                    Box::new(move |&stage: &u32, _, done: FillDone| -> Cancel {
+                        done.end(ends[stage as usize - 1]);
+                        Box::new(|| {})
+                    }),
+                    Box::new(MonoTime::default),
+                );
+                let mut made = 0;
+                let attempt = || {
+                    made += 1;
+                    (stages.get(made - 1)).map_or(Ok(()), |&stage| Err(stage))
+                };
+                let answer = if past_breaches {
+                    held_past_breaches(&fills, attempt, |&stage| Some(stage))
+                } else {
+                    held(&fills, attempt, |&stage| Some(stage))
+                };
+                assert_eq!((made, answer.is_ok()), want, "{stages:?} {ends:?}");
+            }
+        }
     }
 
     /// A call refused for a stage whose fill ended otherwise than filled answers its refusal,

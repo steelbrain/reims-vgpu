@@ -65,9 +65,10 @@
 //!   encoder's resources, or of a heap list, is skipped, as Metal skips it.
 //! - **A stage's fill holds a dispatch.** Where rt refuses a dispatch for a stage whose compile is
 //!   not in its store, counted (`super::stage`, `UNFILLED_AT_DISPATCH`), the dispatch waits for
-//!   that stage's fill ([`held`]) and is made once more after the fill filled the store. After a
-//!   fill that failed or breached it is skipped, encoding nothing, counted under its end's code
-//!   (`super::stage::skipped`); after a cancelled fill it is rt's refusal.
+//!   that stage's fill ([`held`]) and is made again after the fill filled the store, an execution of
+//!   several such kernels once for each. After a fill that failed or breached it is skipped,
+//!   encoding nothing, counted under its end's code (`super::stage::skipped`); after a cancelled
+//!   fill it is rt's refusal.
 //! - **A command refused for a reason that is not Metal's fails its command buffer** with Metal's
 //!   `Internal` (1): it is answered as dropped ([`Stop::answer`]), on which its caller fails the
 //!   guest's command buffer. A dispatch whose kernel does not compile is one, each time: Metal

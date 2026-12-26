@@ -210,6 +210,7 @@ use crate::core::platform::command::{
 };
 use crate::core::platform::event::EventRef;
 use crate::core::platform::os::Clock as _;
+use crate::core::platform::stage::held_past_breaches;
 use crate::core::platform::types::{CommandBufferStatus, NsErrorText};
 use crate::core::platform::values::{ComputePassDesc, NilCause, RenderPassDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
@@ -1737,7 +1738,16 @@ impl RtObj<RtCommandBuffer> {
                 if let Some(card) = &card {
                     card.commits();
                 }
-                let committed = self.rt.commit();
+                // An execution of dispatches it records now (`super::icb`) may run a kernel no
+                // dispatch waited for: the commit waits for its stage's fill, and is made again. rt
+                // keeps a breach, and refuses that execution alone for it.
+                let commits = || self.rt.commit();
+                let committed = held_past_breaches(
+                    self.device.stage_fills(),
+                    commits,
+                    super::stage::unfilled_at_dispatch,
+                )
+                .map_err(|refused| refused.error);
                 if called != 0 {
                     let ns = crate::core::trip::stamp().saturating_sub(called);
                     crate::core::trip::set_commit(called, ns);
