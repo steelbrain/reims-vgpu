@@ -382,6 +382,8 @@ public:
 	typedef bool (*AskFn)(void *context, const void *message, uint32_t size, void *reply,
 	                      uint32_t capacity, uint32_t *reply_size);
 	void setAsker(AskFn ask, void *context);
+	/// Whether a query can have an answer: an asker is set.
+	bool asks() const { return m_ask != nullptr; }
 
 	/// Where shared events cross processes (by the tokens the accelerator kext names,
 	/// RgfxSharedEvent.h): `share` names the process's shared event `event` for other processes
@@ -481,6 +483,18 @@ public:
 	RgfxCreated createHeapOverHostMemory(uint64_t size_bytes, uint32_t options, int32_t heap_type,
 	                                     uint64_t region_offset,
 	                                     uint64_t align = kDefaultAddressAlign);
+
+	/// As createHeapOverHostMemory, with no GPU address of the context's: the message names 0,
+	/// and the host makes the heap where its device places it, which a device that keeps a pinned
+	/// address only in a block it knows (metal2vulkan-runtime's, on the Linux and Windows hosts)
+	/// does for any heap over the region, whatever the pick. The create asks the heap's address
+	/// (PAGES_BUFFER_ADDRESS) and waits for the answer: a heap made lies at the host's address
+	/// (`sharesAddress`, none to give back), its buffers at it plus their offsets. One refused, or
+	/// whose address no answer gives, is no object, its id destroyed (obj_id 0, and `status` the
+	/// answer's: RGFX_STATUS_REFUSED where the host refused it, kRgfxNoAnswer where none came);
+	/// one the host never got is answered as it is (refused).
+	RgfxCreated createHeapOverHostMemoryAtHostAddress(uint64_t size_bytes, uint32_t options,
+	                                                  int32_t heap_type, uint64_t region_offset);
 
 	/// A Shared heap over `size_bytes` of the Shared pool's block the process holds at
 	/// `pool_offset` (HEAP_OVER_POOL, where the device took RGFX_FEATURE_POOL).

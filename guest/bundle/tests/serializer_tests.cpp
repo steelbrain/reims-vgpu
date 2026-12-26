@@ -1232,6 +1232,50 @@ struct PagesAddressAsker {
 	}
 };
 
+// A heap over the region at the host's address (createHeapOverHostMemoryAtHostAddress, for a
+// device that keeps a pin only in a block it knows): its message names 0 and picks nothing, so it
+// is made with no room left for a pick; the create asks the heap's address (PAGES_BUFFER_ADDRESS
+// naming it) and answers it, the host's (`sharesAddress`). One refused, NOT_FOUND, or with no
+// answer is no object, its id destroyed after its create.
+void test_heap_over_host_memory_at_the_host_s_address()
+{
+	TestRing ring(0x8000);
+	ring.setConsumerIdle(1);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	// Room for one pick of a page, which the test holds: the heaps pick nothing.
+	RgfxIdSpace ids(RGFX_CONTEXT_VA_BASE, RgfxIdSpace::addressSpan(0x1000));
+	CHECK(ids.allocAddress(0x1000, 1) == RGFX_CONTEXT_VA_BASE && ids.allocAddress(0x1000, 1) == 0);
+	RgfxSerializer ser(writer, ids);
+	PagesAddressAsker asker;
+	ser.setAsker(&PagesAddressAsker::ask, &asker);
+	const uint64_t placed = 1ull << 43;
+	asker.at = placed;
+	RgfxCreated made = ser.createHeapOverHostMemoryAtHostAddress(0x20000, 0, 1, 0x40000);
+	CHECK(made.posted && made.obj_id != 0 && made.gpu_address == placed && made.sharesAddress);
+	const RgfxHeapOverHostMemory m =
+	    expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(m.obj_id == made.obj_id && m.gpu_address == 0 && m.region_offset == 0x40000 &&
+	      m.size_bytes == 0x20000 && m.heap_type == 1);
+	CHECK(asker.asked.size() == 1 && asker.asked[0].obj_id == made.obj_id);
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	CHECK(!ring.next(&h, &bytes));
+	for (int way = 0; way < 3; way++) {
+		asker.status = way == 0 ? RGFX_STATUS_REFUSED : RGFX_STATUS_NOT_FOUND;
+		asker.answers = way != 2;
+		RgfxCreated none = ser.createHeapOverHostMemoryAtHostAddress(0x20000, 0, 1, 0x60000);
+		CHECK(none.obj_id == 0 && !none.posted && none.gpu_address == 0);
+		const RgfxHeapOverHostMemory refused =
+		    expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+		CHECK(asker.asked.size() == 2u + way && asker.asked.back().obj_id == refused.obj_id);
+		CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id ==
+		      refused.obj_id);
+		CHECK(!ring.next(&h, &bytes));
+	}
+	CHECK(ids.allocAddress(0x1000, 1) == 0);
+}
+
 // A buffer over a pages block the host answered before its view had an address
 // (createBufferOverPagesLater, RGFX_FEATURE_IMPORT_ADDRESSES_LATER) picks no address: its message
 // names 0 and the pointer's offset, for the host to place it, and the answer's address is 0; one
@@ -8019,6 +8063,7 @@ int main(int argc, char **argv)
 	test_host_resource_options();
 	test_buffer_over_pages_at_the_host_s_address();
 	test_buffer_over_pages_at_the_host_s_address_later();
+	test_heap_over_host_memory_at_the_host_s_address();
 	test_a_buffer_over_pages_asks_whether_it_was_made_where_a_copy_would_not_fit();
 	test_textures_ask_whether_they_were_made_where_little_memory_is_left();
 	test_a_large_texture_goes_by_the_memory_left_as_it_is_made();
