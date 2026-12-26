@@ -417,6 +417,20 @@ fn an_update_of_either_program_is_told_of_as_that_service() {
         "this host's AirDrop service is from an earlier version of reims-vgpu: reims-ctl \
          bluetooth-sharing install renews it. Run that as the user who runs the VMs, without sudo"
     );
+    // As the sockets of another user's look, which root's file stands in for here.
+    if crate::os::uid() != 0 {
+        let sockets = [&files.bluetooth.socket, &files.airdrop.socket];
+        for socket in sockets {
+            fs::remove_file(socket).unwrap();
+            symlink("/etc/passwd", socket).unwrap();
+        }
+        assert_eq!(to_root(1000, State::AnotherUsers), Some(Old::AirDrop));
+        assert_eq!(to_root(1000, State::Ready), None);
+        for socket in sockets {
+            fs::remove_file(socket).unwrap();
+        }
+        listen(&[&files.bluetooth, &files.airdrop]);
+    }
     fs::remove_file(&airdrops).unwrap();
     assert_eq!(files.old(&carried, 1000), None);
     listen(&[&files.bluetooth]);
