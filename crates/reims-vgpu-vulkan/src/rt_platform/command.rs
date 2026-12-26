@@ -62,17 +62,19 @@
 //!   A line right after it says when the loss came against the GPU's last completion rt saw
 //!   (rt's `Device::loss_timing`, set with `Device::loss`): how long before the loss the
 //!   completion thread last saw the device's work complete, and how many command buffers were in
-//!   flight then, or that it saw none complete; how long the failing call was inside the driver,
-//!   where rt timed it (its submit thread's `vkQueueSubmit2`, its completion thread's wait), and,
-//!   for a failing `vkQueueSubmit2`, whether one of rt's frees ran beside it; rt's frees in flight
-//!   at the loss; and the ranges rt freed in the second before the loss, as a fault report names
-//!   them (or that rt gave no time of the loss, which it gives for every loss it knows). Where rt
-//!   named the call, the fault's lines follow
-//!   (`super::fault`): the driver's report of the fault (rt's `DeviceLoss::fault`, or that rt
-//!   read none, then rt's record of the last command buffers, read from the device), and each
-//!   address it names placed among the decoders' live objects, with
-//!   the nearest below and above where none holds it, and among the tables' objects' ranges
-//!   released before the loss. Two lines
+//!   flight then, or that it saw none complete; who met the loss (rt's `LossMetBy`: its submit
+//!   thread, its completion thread, or this crate, which reported it); how long the failing call
+//!   was inside the driver, where rt timed it (its submit thread's `vkQueueSubmit2`, its completion
+//!   thread's wait), and, for a failing `vkQueueSubmit2`, whether one of rt's frees ran beside it;
+//!   rt's frees in flight at the loss; the ranges rt freed in the second before the loss, as a
+//!   fault report names them; and the command buffers in flight, the oldest first, each with how
+//!   far the GPU came in it (rt's `GpuProgress`: not begun, begun and not ended, ended, or that the
+//!   driver gave no timestamps) and the pipelines it holds (or that rt gave no time of the loss,
+//!   which it gives for every loss it knows). Where rt named the call, the fault's lines follow
+//!   (`super::fault`): the driver's report of the fault (rt's `DeviceLoss::fault`, or that rt read
+//!   none, then rt's record of the last command buffers, read from the device), and each address it
+//!   names placed among the decoders' live objects, with the nearest below and above where none
+//!   holds it, and among the tables' objects' ranges released before the loss. Two lines
 //!   follow, whether rt named the call or not: the command buffers committed and
 //!   not complete, the oldest committed first, each with its context, its commit's time and its
 //!   encoders' kinds, and, for one of the host's own, what its encoders render into and bind and
@@ -2455,7 +2457,8 @@ mod tests {
     /// command buffer committed after it ends with Metal's `MTLCommandBufferErrorInternal` (1),
     /// its status an error, as its completed handler is told, and the device's line names the
     /// reported call and result, the line right after it rt's timing of the loss (rt's
-    /// `Device::loss_timing`; the module's docs, "A lost device's line").
+    /// `Device::loss_timing`; the module's docs, "A lost device's line"), which says that the loss
+    /// was reported and not met by a thread of rt's.
     #[test]
     fn a_loss_reported_to_rt_is_the_device_s_and_its_line_names_the_call_on_vulkan() {
         let platform = RtPlatform::new();
@@ -2500,6 +2503,11 @@ mod tests {
             .expect("a line after the loss's");
         assert!(
             next.ends_with(&format!(" at its loss: {timing}\n")),
+            "{next:?}"
+        );
+        assert_eq!(timing.met_by, rt::LossMetBy::Consumer);
+        assert!(
+            next.contains("; the consumer reported the loss; "),
             "{next:?}"
         );
     }
