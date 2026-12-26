@@ -893,7 +893,10 @@ fn report_help() -> String {
          computer's own Wi-Fi works, and what is missing because the VM has not been started with \
          this reims-ctl. Below are what the card and the Bluetooth adapter can do, on which \
          channel the computer is, how the Bluetooth sharing and AirDrop services stand, and the \
-         last lines those and the VM wrote about wireless. It leaves out the names of networks, \
+         last lines those and the VM wrote about wireless. On Linux there are also the card's \
+         model numbers, whether it is a separate card or built in, how many devices share its \
+         IOMMU group, whether the IOMMU is on and keeps the devices' interrupts apart, and \
+         whether the computer is a laptop or a desktop. The file leaves out the names of networks, \
          devices and people, every address, key and serial number, and which country the Wi-Fi \
          card is set to. Making the report scans for nothing and changes nothing. If you may not \
          read this computer's journal, wireless.txt names the command that shows the services' \

@@ -13,6 +13,7 @@
 //! program it asks has a few seconds ([`LIMIT`]), and one that fails is a line. What only root can
 //! read is left out, and the file says what that is.
 
+mod card;
 mod glance;
 pub(crate) use glance::{driver_refused, on_iwd};
 pub(super) mod lines;
@@ -367,11 +368,12 @@ const WIFI_PROGRAMS: [(&str, &str); 6] = [
     ("dhcpcd", "dhcpcd"),
 ];
 
-/// A Linux host's Wi-Fi: the kernel, what runs it, each card, the connection and the country's
-/// rules.
+/// A Linux host's Wi-Fi: the kernel, what the computer is, what runs its Wi-Fi, each card, the
+/// connection and the country's rules.
 fn wifi(host: &Host) -> String {
     let release = host.file("proc/sys/kernel/osrelease").unwrap_or_default();
     let mut says = vec![format!("kernel: {}", version(&release))];
+    says.extend(card::computer(host));
     let runs: Vec<&str> = (WIFI_PROGRAMS.iter())
         .filter(|(process, _)| host.runs(process))
         .map(|(_, name)| *name)
@@ -394,9 +396,14 @@ fn wifi(host: &Host) -> String {
     if cards.is_empty() {
         says.push("Wi-Fi cards: none".into());
     }
+    let mut nodes = Vec::new();
     for (n, card) in cards.iter().enumerate() {
         let at = format!("sys/class/ieee80211/{card}");
         says.push(format!("card {}: {}", n + 1, device(host, &at)));
+        if let Some(node) = node(host, &at) {
+            says.extend(card::place(&node).map(|place| format!("  {place}")));
+            nodes.push(node);
+        }
         says.push(format!("  {}", switches(host, &at)));
         let index = host.file(&format!("{at}/index"));
         let index = index.as_deref().and_then(|i| number(i, 4));
@@ -415,6 +422,7 @@ fn wifi(host: &Host) -> String {
             );
         }
     }
+    says.extend(card::without_radio(host, &nodes));
     for why in [abilities.err(), interfaces.err()]
         .into_iter()
         .flatten()
@@ -444,25 +452,34 @@ fn wifi(host: &Host) -> String {
 /// A device's bus, its maker's and its own numbers and its driver, by the kernel's folder `at` of
 /// the radio on it.
 fn device(host: &Host, at: &str) -> String {
-    let Ok(node) = std::fs::canonicalize(host.root.join(at).join("device")) else {
-        return "a virtual one".into();
-    };
-    let word = |path: PathBuf| std::fs::read_to_string(path).ok();
-    let hex = |text: String| {
+    node(host, at).map_or("a virtual one".into(), |node| what_is(&node))
+}
+
+/// The kernel's folder of the device that the radio at its folder `at` is on; None for a virtual
+/// one.
+fn node(host: &Host, at: &str) -> Option<PathBuf> {
+    std::fs::canonicalize(host.root.join(at).join("device")).ok()
+}
+
+/// The two numbers of four hexadecimal digits in the files `names` of the kernel's folder `at`.
+fn ids(at: &Path, names: [&str; 2]) -> Option<String> {
+    let [vendor, product] = names.map(|name| {
+        let text = std::fs::read_to_string(at.join(name)).ok()?;
         let text = text.trim().trim_start_matches("0x").to_owned();
         let is = text.len() == 4 && text.bytes().all(|b| b.is_ascii_hexdigit());
         is.then_some(text)
-    };
-    let of = |at: &Path, names: [&str; 2]| {
-        let [vendor, product] = names.map(|name| word(at.join(name)).and_then(hex));
-        Some(format!("{}:{}", vendor?, product?))
-    };
+    });
+    Some(format!("{}:{}", vendor?, product?))
+}
+
+/// The same as [`device`] of the device whose folder is `node`.
+fn what_is(node: &Path) -> String {
     // A USB device's numbers are at the device its interface is a part of.
     let usb = || {
-        let ids = ["idVendor", "idProduct"];
-        of(&node, ids).or_else(|| of(node.parent()?, ids))
+        let names = ["idVendor", "idProduct"];
+        ids(node, names).or_else(|| ids(node.parent()?, names))
     };
-    let known = of(&node, ["vendor", "device"])
+    let known = ids(node, ["vendor", "device"])
         .map(|ids| format!("PCI {ids}"))
         .or_else(|| usb().map(|ids| format!("USB {ids}")));
     let driver = std::fs::canonicalize(node.join("driver")).ok();

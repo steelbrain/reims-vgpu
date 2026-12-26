@@ -309,5 +309,7 @@ When something here doesn't work, a report made while the VM runs tells us the m
 7. Look through the zip, then attach it to an issue.
 
 Its wireless.txt says how your computer's radios and the VM's stand, without the names or addresses
-of your networks and devices. The logs in it have stand-ins for every address and, on Linux, for the
+of your networks and devices. On Linux it also says which Wi-Fi card you have, whether it's separate
+or built in, how your computer keeps it apart from other devices (IOMMU), and whether the computer is
+a laptop or a desktop. The logs in it have stand-ins for every address and, on Linux, for the
 names of the networks and Bluetooth devices your computer knows.
