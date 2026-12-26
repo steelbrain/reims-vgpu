@@ -370,12 +370,38 @@ pub fn is_disconnect(k: &KeyEvent, enhanced: bool) -> bool {
         && (k.code == KeyCode::Char(']') || (!enhanced && k.code == KeyCode::Char('5')))
 }
 
-/// Pasted text as groups of events, a character each, and the characters no US key types.
+/// The character that `letter` and the combining `accent` after it make, where keys type one. A
+/// file's name copied from a Mac can have the two apart.
+fn accented(letter: char, accent: char) -> Option<char> {
+    let dead = match (accent, letter) {
+        ('\u{300}', _) => "grave_accent",
+        ('\u{301}', _) => "e",
+        ('\u{302}', _) => "i",
+        ('\u{303}', _) => "n",
+        ('\u{308}', _) => "u",
+        ('\u{30a}', 'a') => return Some('å'),
+        ('\u{30a}', 'A') => return Some('Å'),
+        ('\u{327}', 'c') => return Some('ç'),
+        ('\u{327}', 'C') => return Some('Ç'),
+        _ => return None,
+    };
+    let (_, letters, made) = DEAD.into_iter().find(|(key, ..)| *key == dead)?;
+    let mut pairs = letters.chars().zip(made.chars());
+    pairs.find(|(l, _)| *l == letter).map(|(_, m)| m)
+}
+
+/// Pasted text as groups of events, a character each, and the characters no US key types. A letter
+/// and the combining accent after it are one character where keys type the two as one.
 pub fn paste(s: &str) -> (Vec<Vec<Ev>>, Vec<char>) {
     let s = s.replace("\r\n", "\n").replace('\r', "\n");
     let mut taps = Vec::new();
     let mut untypable = Vec::new();
-    for c in s.chars() {
+    let mut chars = s.chars().peekable();
+    while let Some(mut c) = chars.next() {
+        if let Some(one) = chars.peek().and_then(|accent| accented(c, *accent)) {
+            c = one;
+            chars.next();
+        }
         match typed(c) {
             Some(t) => taps.push(t),
             None => untypable.push(c),
@@ -594,6 +620,29 @@ mod tests {
         assert_eq!(taps[7], tap(Mods::NONE, "ret"));
         assert_eq!(taps[8], tap(Mods::SHIFT, "1"));
         assert_eq!(bad, vec!['ő']);
+    }
+
+    /// A letter whose accent follows it as a character of its own, as in a file's name from a Mac,
+    /// is typed as the one character the two are. An accent no key gives that letter, and one that
+    /// follows none, are listed.
+    #[test]
+    fn paste_types_a_letter_and_its_accent_as_one() {
+        for (apart, one) in [
+            ("a\u{300}E\u{300}", "àÈ"),
+            ("e\u{301}O\u{301}", "éÓ"),
+            ("i\u{302}U\u{302}", "îÛ"),
+            ("n\u{303}A\u{303}", "ñÃ"),
+            ("u\u{308}y\u{308}", "üÿ"),
+            ("a\u{30a}A\u{30a}", "åÅ"),
+            ("c\u{327}C\u{327}", "çÇ"),
+            ("Re\u{301}sume\u{301}.pdf", "Résumé.pdf"),
+        ] {
+            let taps = one.chars().map(|c| typed(c).unwrap()).collect();
+            assert_eq!(paste(apart), (taps, vec![]), "{one}");
+        }
+        let o = typed('o').unwrap();
+        assert_eq!(paste("o\u{30b}"), (vec![o], vec!['\u{30b}']));
+        assert_eq!(paste("\u{301}"), (vec![], vec!['\u{301}']));
     }
 
     /// A character has one way to be typed, a dead key goes with its letter, and none is typed as
