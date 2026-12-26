@@ -14238,6 +14238,34 @@ template <typename F> bool eventually(F pred)
 	return pred();
 }
 
+// Ends a call that would never return: `end` runs where the call has not returned after a minute,
+// so that a call that misses what it waits for fails its test, and does not hang it. A call that
+// returns by itself may take as long as a busy machine needs. returned() says it did.
+class CallEnd {
+public:
+	template <typename F> explicit CallEnd(F end)
+	    : m_thread([this, end] {
+		      const dispatch_time_t most = dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC);
+		      if (dispatch_semaphore_wait(m_returned, most) != 0) {
+			      m_ended = true;
+			      end();
+		      }
+	      })
+	{
+	}
+	bool returned()
+	{
+		dispatch_semaphore_signal(m_returned);
+		m_thread.join();
+		return !m_ended;
+	}
+
+private:
+	dispatch_semaphore_t m_returned = dispatch_semaphore_create(0);
+	std::atomic<bool> m_ended{false};
+	std::thread m_thread;
+};
+
 // A queue over its own submission and completion rings, as the device makes one, with an
 // owned reader the completion thread can drive.
 // The rings and the serialiser are never freed, as Fixture's: the queue lives on while a
@@ -15398,10 +15426,11 @@ void test_a_present_holds_the_queue_s_later_buffers_until_it_is_scheduled()
 		CHECK(sa != 0);
 		id<MTLCommandBuffer> b = [f.queue commandBuffer];
 		id<MTLCommandBuffer> c = [f.queue commandBuffer];
-		auto start = std::chrono::steady_clock::now();
+		// The commits return, as nothing they could wait for comes before the checks below.
+		CallEnd end([&] { [d reportPresentScheduled]; });
 		[b commit];
 		[c commit];
-		CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
+		CHECK(end.returned());
 		CHECK(b.status == MTLCommandBufferStatusCommitted && c.status == MTLCommandBufferStatusCommitted);
 		CHECK(postedWithin(f, 20) == 0);
 		schedule(sa, a);
@@ -15861,7 +15890,8 @@ void test_a_queue_that_presents_asks_for_its_buffers_submission()
 // counts its RGFX_OP_SUBMITTED ops into `asked`, and after 30 ms posts `type`'s record for it
 // (CB_SUBMITTED or CB_SCHEDULED) on `completion`. `seqno` gets the buffer's seqno.
 std::thread hostAnswers(TestRing *ring, TestRing *completion, FakeKext *kext, uint64_t cbObjId,
-                        uint32_t type, std::atomic<uint64_t> *seqno, std::atomic<int> *asked)
+                        uint32_t type, std::atomic<uint64_t> *seqno, std::atomic<int> *asked,
+                        std::atomic<bool> *answers = nullptr)
 {
 	return std::thread([=] {
 		RgfxMsgHeader h = {};
@@ -15871,6 +15901,8 @@ std::thread hostAnswers(TestRing *ring, TestRing *completion, FakeKext *kext, ui
 		seqno->store(h.seqno);
 		asked->store(submittedOps(bytes));
 		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		if (answers != nullptr)
+			answers->store(true);
 		if (type == RGFX_EVT_CB_SUBMITTED) {
 			RgfxCbSubmitted submitted = cbSubmitted(h.seqno, cbObjId);
 			hostPost(*completion, *kext, &submitted, sizeof(submitted));
@@ -15905,14 +15937,18 @@ void test_submitted_before_scheduled()
 	uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
 	std::atomic<uint64_t> taken{0};
 	std::atomic<int> asked{-1};
-	std::thread host =
-	    hostAnswers(&f.submit, &f.completion, kext, cbObjId, RGFX_EVT_CB_SUBMITTED, &taken, &asked);
-	auto start = std::chrono::steady_clock::now();
+	std::atomic<bool> answers{false};
+	std::thread host = hostAnswers(&f.submit, &f.completion, kext, cbObjId, RGFX_EVT_CB_SUBMITTED,
+	                               &taken, &asked, &answers);
+	CallEnd end([&] {
+		RgfxCbScheduled late = cbScheduled(taken.load(), cbObjId);
+		hostPost(f.completion, *kext, &late, sizeof(late));
+	});
 	CHECK([(id<MTLCommandBufferSPI>)cb commitAndWaitUntilSubmitted]);
-	// Returned at the CB_SUBMITTED the host posts 30 ms after its take: not before it, and within
-	// 500 ms of it (no CB_SCHEDULED comes before the checks below).
-	const auto took = std::chrono::steady_clock::now() - start;
-	CHECK(took >= std::chrono::milliseconds(25) && took < std::chrono::milliseconds(530));
+	// Returned at the CB_SUBMITTED the host posts 30 ms after its take: not before it, and for it,
+	// as the host posts nothing else before the checks below.
+	CHECK(answers.load());
+	CHECK(end.returned());
 	CHECK(cb.status == MTLCommandBufferStatusCommitted);
 	host.join();
 	uint64_t seqno = taken.load();
@@ -16163,14 +16199,18 @@ void test_submitted_at_the_doorbell_wakes_no_thread()
 	uint64_t secondId = ((RgfxResource *)second).rgfxObjId;
 	std::atomic<uint64_t> taken{0};
 	std::atomic<int> asked{-1};
+	std::atomic<bool> answers{false};
 	std::thread host = hostAnswers(&f.submit, &f.completion, kext, secondId, RGFX_EVT_CB_SUBMITTED,
-	                               &taken, &asked);
-	const auto start = std::chrono::steady_clock::now();
+	                               &taken, &asked, &answers);
+	CallEnd end([&] {
+		RgfxCbScheduled late = cbScheduled(taken.load(), secondId);
+		hostPost(f.completion, *kext, &late, sizeof(late));
+	});
 	CHECK([(id<MTLCommandBufferSPI>)second commitAndWaitUntilSubmitted]);
-	// Returned at the CB_SUBMITTED the host posts 30 ms after its take: not before it, and within
-	// 500 ms of it, still Committed (no other record comes before the checks below).
-	const auto took = std::chrono::steady_clock::now() - start;
-	CHECK(took >= std::chrono::milliseconds(25) && took < std::chrono::milliseconds(530));
+	// Returned at the CB_SUBMITTED the host posts 30 ms after its take: not before it, and for it,
+	// still Committed, as the host posts nothing else before the checks below.
+	CHECK(answers.load());
+	CHECK(end.returned());
 	CHECK(second.status == MTLCommandBufferStatusCommitted);
 	host.join();
 	CHECK(asked.load() == 1);
