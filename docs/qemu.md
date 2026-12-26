@@ -1914,6 +1914,11 @@ An arm64 guest under TCG pays for each report in macOS's user-space keyboard
 driver, which had used 7 of its first 10 minutes on them (macOS 26.6.2, a busy
 host). With the keyboard silent it had used 2 s after 6 minutes.
 
+No key is lost after a silence: ten letters typed after 65 s without one came
+whole each time, in 10 rounds on an arm64 guest under HVF, 8 on one under TCG
+and 10 on an x86-64 guest under KVM. Letters typed while a sleeping display
+wakes are lost until it is on, as many with the QEMU before this change.
+
 ### x86-64 macOS guests: USB passthrough
 
 reims-ctl gives a q35 VM the host's USB devices with QEMU's `usb-host`, on
@@ -4067,6 +4072,12 @@ lacks the patch.
 
   15.6.1 under TCG and 26.6.2 at two displays passed on 0.1.3 and have not
   been run on 0.1.4, nor has any guest under KVM.
+- **On a Windows host** a guest runs, but is too slow to work in. **Measured**
+  (2026-12-26, two starts of 26.6.2 on Ambrosia 0.1.6 under TCG with 6 vCPUs,
+  on a 6-core i7-8700B that built other things meanwhile): SSH answered after
+  460 s, and the Dock was up after 19.5 minutes. After 57 minutes QEMU still
+  used 5.2 CPUs, most of it macOS's own work after a login. An hour in, a
+  letter typed in Terminal showed after 0.42 s (median of ten).
 - **WindowServer waits 30 s for its displays**, and under TCG 14.6.1 can load
   ReimsGraphics later than that. ReimsGraphics then ends that WindowServer
   once, and the next one finds the displays
