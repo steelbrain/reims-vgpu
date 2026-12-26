@@ -2935,9 +2935,10 @@ fn a_held_piece_longer_than_a_unit_is_used_again() {
         panic!("not given");
     };
     ledger.free(&[carve]);
-    // Well past the delay, the guest still draws.
+    // Well past the delay, the guest still draws: its present is told before the clock moves, as
+    // the pool's thread, woken by the free, may look between the two and give the piece back.
+    pool.shared.presented.set(at(RELEASE_DELAY * 4));
     hand.on(RELEASE_DELAY * 4);
-    ledger.presented();
     pool.shared.wake();
     let rx = take(&ledger, 2, long);
     assert_eq!(answer(&rx), Some((PAST - BASE, long)));
