@@ -451,10 +451,10 @@ mod sound_device_tests {
     }
 }
 
-/// A way to end a process, by its pid (`ENDS`).
+/// A way to end a process (`ENDS`).
 pub struct End {
     /// Sends it to the process.
-    pub send: fn(i32),
+    pub send: fn(&Held),
     /// What a stop says once the process has ended.
     pub said: &'static str,
     /// Whether QEMU takes it as QMP's `quit`, and so ends as after one, in up to `QUIT_WAIT`:

@@ -61,8 +61,14 @@ pub fn pid(vm: &Vm) -> Option<i32> {
 pub fn pid_at(pidfile: &Path) -> Option<i32> {
     let written = std::fs::read_to_string(pidfile).ok()?;
     let pid: i32 = written.lines().next()?.trim().parse().ok()?;
-    if pid <= 0 || !alive(pid) || !crate::os::may_be_qemu(pid) {
-        return None;
+    (pid > 0 && alive(pid) && runs(pid, pidfile)?).then_some(pid)
+}
+
+/// Whether process `pid` is the QEMU that writes `pidfile` ([`pid_at`]); None where its command
+/// line can't be read, as while it ends.
+fn runs(pid: i32, pidfile: &Path) -> Option<bool> {
+    if !crate::os::may_be_qemu(pid) {
+        return crate::os::cmdline(pid).map(|_| false);
     }
     let sep = |b: &u8| {
         if cfg!(windows) && *b == b'/' {
@@ -78,9 +84,50 @@ pub fn pid_at(pidfile: &Path) -> Option<i32> {
         .map(sep)
         .collect();
     let cmd: Vec<u8> = crate::os::cmdline(pid)?.iter().map(sep).collect();
-    cmd.windows(needle.len())
-        .any(|w| w == needle)
-        .then_some(pid)
+    Some(cmd.windows(needle.len()).any(|w| w == needle))
+}
+
+/// A VM's QEMU from the look that found it until the work on it is done, so that nothing meant for
+/// it reaches another process: QEMU can end between two looks, and its pid go to another program.
+struct Qemu {
+    pid: i32,
+    pidfile: PathBuf,
+    process: crate::os::Held,
+    /// It was this VM's QEMU once it was held, and stays the process it was ([`crate::os::Held`]).
+    kept: bool,
+}
+
+impl Qemu {
+    /// The process that has the pid `pid`, which a look found to be `vm`'s QEMU.
+    fn of(vm: &Vm, pid: i32) -> Qemu {
+        let (pidfile, process) = (vm.pidfile(), crate::os::Held::of(pid));
+        // Read once it is held: what is read is then the held one's.
+        let kept = process.keeps() && runs(pid, &pidfile) == Some(true);
+        Qemu {
+            pid,
+            pidfile,
+            process,
+            kept,
+        }
+    }
+
+    /// Whether it has ended, its pid another process's now or none's.
+    fn ended(&self) -> bool {
+        !self.process.alive() || (!self.kept && runs(self.pid, &self.pidfile) == Some(false))
+    }
+
+    /// Whether it ended within `t`, of the time the computer was awake.
+    fn ends_in(&self, t: Duration) -> bool {
+        until(t, || self.ended())
+    }
+
+    /// Sends it `end`, one of [`crate::os::ENDS`], where the pid is still its own: looked at again
+    /// now, unless it is held.
+    fn end(&self, end: &crate::os::End) {
+        if self.kept || runs(self.pid, &self.pidfile) == Some(true) {
+            (end.send)(&self.process);
+        }
+    }
 }
 
 fn alive(pid: i32) -> bool {
@@ -3868,8 +3915,9 @@ pub fn stop(
             && let Some(p) = pid(vm)
             && let Some(end) = crate::os::ENDS.last()
         {
-            (end.send)(p);
-            wait_gone(p, end_wait(end, true));
+            let qemu = Qemu::of(vm, p);
+            qemu.end(end);
+            qemu.ends_in(end_wait(end, true));
         }
     }
     let stopped = stop_qemu(vm, force, timeout, &mut progress);
@@ -3891,6 +3939,7 @@ fn stop_qemu(
         progress("not running");
         return Ok(Off::Shut);
     };
+    let qemu = Qemu::of(vm, p);
     let sock = vm.qmp_socket();
     let first_boot = !force && crate::first_boot::left(vm);
     if first_boot && timeout.is_none() {
@@ -3901,8 +3950,8 @@ fn stop_qemu(
             vm.name()
         );
     }
-    if !force && !first_boot && !has_socket(vm, p) {
-        if alive(p) {
+    if !force && !first_boot && !has_socket(vm, &qemu) {
+        if !qemu.ended() {
             bail!(unreachable(vm));
         }
         progress("shut down");
@@ -3911,7 +3960,7 @@ fn stop_qemu(
     if !force && crate::suspend::cut_off(vm) && matches!(paused(vm, PAUSE_WAIT), Ok(Some(_))) {
         if crate::suspend::saved(vm) {
             progress("it is suspended, its state whole: ending its QEMU");
-            return power_off(vm, p, &mut progress).map(|()| Off::Shut);
+            return qemu.power_off(vm, &mut progress).map(|()| Off::Shut);
         }
         progress("a suspend of it was cut off, and its guest stands still: resuming it first");
         if let Err(e) = resume(vm) {
@@ -3931,7 +3980,7 @@ fn stop_qemu(
     };
     if !force && !first_boot && failed()? {
         progress(FAILED);
-        return power_off(vm, p, &mut progress).map(|()| Off::Cut);
+        return qemu.power_off(vm, &mut progress).map(|()| Off::Cut);
     }
     if !force && !first_boot {
         let chord: Vec<_> = ["ctrl", "alt", "meta_l", "power"]
@@ -3968,7 +4017,7 @@ fn stop_qemu(
             if unreached.look_over(ASKS_WAIT) >= t * 2 {
                 break None;
             }
-            if wait_gone(p, ASK_AGAIN) {
+            if qemu.ends_in(ASK_AGAIN) {
                 progress("shut down");
                 return Ok(Off::Shut);
             }
@@ -3986,14 +4035,14 @@ fn stop_qemu(
             if timeout.is_some_and(|t| spent >= t) {
                 break;
             }
-            if !alive(p) {
+            if qemu.ended() {
                 progress("shut down");
                 return Ok(Off::Shut);
             }
             if !vm.pidfile().exists() {
                 progress(ENDING);
-                if !wait_gone(p, crate::os::QUIT_WAIT) {
-                    power_off(vm, p, &mut progress)?;
+                if !qemu.ends_in(crate::os::QUIT_WAIT) {
+                    qemu.power_off(vm, &mut progress)?;
                 }
                 progress("shut down");
                 return Ok(Off::Shut);
@@ -4047,7 +4096,7 @@ fn stop_qemu(
         _ if !force => progress(NO_SHUTDOWN),
         _ => {}
     }
-    power_off(vm, p, &mut progress).map(|()| Off::Cut)
+    qemu.power_off(vm, &mut progress).map(|()| Off::Cut)
 }
 
 /// Ends `vm` as the user's session ends or the computer shuts down: macOS is shut down as a stop
@@ -4089,11 +4138,11 @@ pub fn driver_started(vm: &Vm) -> Option<bool> {
 /// it starts, and removes it a moment before it ends.
 const SOCKET_WAIT: Duration = Duration::from_secs(5);
 
-/// Whether the control socket of `vm`, whose QEMU is `p`, is there, within [`SOCKET_WAIT`], or
-/// until `p` ends.
-fn has_socket(vm: &Vm, p: i32) -> bool {
+/// Whether the control socket of `vm`, whose QEMU is `qemu`, is there, within [`SOCKET_WAIT`], or
+/// until `qemu` ends.
+fn has_socket(vm: &Vm, qemu: &Qemu) -> bool {
     let there = || std::fs::symlink_metadata(vm.qmp_socket()).is_ok();
-    until(SOCKET_WAIT, || there() || !alive(p)) && there()
+    until(SOCKET_WAIT, || there() || qemu.ended()) && there()
 }
 
 /// What a stop says of a running VM whose control socket is gone: where it was, and the two ways
@@ -4220,33 +4269,41 @@ pub fn end_saved(vm: &Vm, p: i32) -> Result<()> {
 /// What a stop says of a QEMU that did not take its `quit`, as it goes on to end it.
 pub const UNANSWERED: &str = "QEMU does not answer: ending it";
 
-/// Powers the VM off: QMP's `quit`, then, where QEMU has not ended [`crate::os::QUIT_WAIT`] on,
-/// each of [`crate::os::ENDS`] in turn, each followed by its wait ([`end_wait`]). A QEMU that did
-/// not answer took no `quit`: it is told, and an end QEMU takes as one follows at once.
+/// [`Qemu::power_off`], of the QEMU `p` of `vm`.
 fn power_off(vm: &Vm, p: i32, progress: &mut impl FnMut(&str)) -> Result<()> {
-    let quit = qmp::run(&vm.qmp_socket(), "quit", None);
-    let unanswered = quit.as_ref().is_err_and(qmp::untaken);
-    let quit = quit.is_ok();
-    if unanswered {
-        progress(UNANSWERED);
-    }
-    let asks_again = crate::os::ENDS.first().is_some_and(|end| end.quits);
-    let wait = match unanswered && asks_again {
-        true => Duration::ZERO,
-        false => crate::os::QUIT_WAIT,
-    };
-    if wait_gone(p, wait) {
-        progress("powered off");
-        return Ok(());
-    }
-    for end in crate::os::ENDS {
-        (end.send)(p);
-        if wait_gone(p, end_wait(end, quit)) {
-            progress(end.said);
+    Qemu::of(vm, p).power_off(vm, progress)
+}
+
+impl Qemu {
+    /// Powers `vm`, whose QEMU it is, off: QMP's `quit`, then, where QEMU has not ended
+    /// [`crate::os::QUIT_WAIT`] on, each of [`crate::os::ENDS`] in turn, each followed by its wait
+    /// ([`end_wait`]). A QEMU that did not answer took no `quit`: it is told, and an end QEMU takes as
+    /// one follows at once.
+    fn power_off(&self, vm: &Vm, progress: &mut impl FnMut(&str)) -> Result<()> {
+        let quit = qmp::run(&vm.qmp_socket(), "quit", None);
+        let unanswered = quit.as_ref().is_err_and(qmp::untaken);
+        let quit = quit.is_ok();
+        if unanswered {
+            progress(UNANSWERED);
+        }
+        let asks_again = crate::os::ENDS.first().is_some_and(|end| end.quits);
+        let wait = match unanswered && asks_again {
+            true => Duration::ZERO,
+            false => crate::os::QUIT_WAIT,
+        };
+        if self.ends_in(wait) {
+            progress("powered off");
             return Ok(());
         }
+        for end in crate::os::ENDS {
+            self.end(end);
+            if self.ends_in(end_wait(end, quit)) {
+                progress(end.said);
+                return Ok(());
+            }
+        }
+        bail!("QEMU (pid {}) did not exit", self.pid)
     }
-    bail!("QEMU (pid {p}) did not exit")
 }
 
 /// How long a stop waits for QEMU to end after `end`, one of [`crate::os::ENDS`], `quit` whether
@@ -9258,6 +9315,59 @@ mod tests {
         ended.join().unwrap().unwrap();
         assert_eq!(steps, [UNANSWERED, "powered off (SIGTERM)"]);
         assert!(took < crate::os::QUIT_WAIT, "{took:?}");
+    }
+
+    /// A stop of a VM whose QEMU ended, and whose pid another program has since, takes the VM for
+    /// off, and leaves that program alone.
+    #[test]
+    fn a_stop_ends_no_other_program_that_has_qemu_s_pid() {
+        let f = FakeQemu::new("stop-reused", "running", false);
+        let mut q = f.qemu.lock().unwrap().take().unwrap();
+        let _ = q.kill();
+        let _ = q.wait();
+        // A program that names another VM's pid file has the pid.
+        let theirs = f.vm.pidfile().with_file_name("another.pid");
+        let mut other = test_qemu(&theirs, 60);
+        let other_pid = other.id() as i32;
+        std::fs::write(f.vm.pidfile(), other_pid.to_string()).unwrap();
+        let mut steps = Vec::new();
+        let mut say = |s: &str| steps.push(s.to_string());
+        let stopped = power_off(&f.vm, other_pid, &mut say);
+        // A stop that had looked before the pid was given away, where nothing holds the process.
+        let looked = Qemu {
+            kept: false,
+            ..Qemu::of(&f.vm, other_pid)
+        };
+        for end in crate::os::ENDS {
+            looked.end(end);
+        }
+        let again = (looked.ended(), looked.power_off(&f.vm, &mut say));
+        // What a signal does, it does at once.
+        std::thread::sleep(Duration::from_millis(300));
+        let runs_on = other.try_wait().unwrap().is_none();
+        let _ = other.kill();
+        let _ = other.wait();
+        stopped.unwrap();
+        again.1.unwrap();
+        assert!(runs_on && again.0);
+        assert_eq!(steps, ["powered off", "powered off"]);
+    }
+
+    /// The QEMU a stop holds stays the one it was: once that has ended, it is no other process
+    /// that a later signal could reach.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_held_qemu_that_ended_is_no_other_process() {
+        let f = FakeQemu::new("stop-held", "running", false);
+        let mut q = f.qemu.lock().unwrap().take().unwrap();
+        let held = Qemu::of(&f.vm, q.id() as i32);
+        assert!(held.kept && !held.ended());
+        let _ = q.kill();
+        let _ = q.wait();
+        assert!(held.ended());
+        for end in crate::os::ENDS {
+            held.end(end);
+        }
     }
 
     /// An x86-64 VM with an installer has install steps, which name the disk to erase as Disk

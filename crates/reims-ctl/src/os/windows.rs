@@ -366,6 +366,38 @@ pub fn alive(pid: i32) -> bool {
     }
 }
 
+/// The process that had a pid as it was looked at, held by a handle: Windows gives no other process
+/// its pid while the handle is open, and gives a pid out again soon after.
+pub struct Held {
+    pid: i32,
+    /// Open to end it and to see that it ended; None where this user may not.
+    process: Option<Process>,
+}
+
+impl Held {
+    /// The process that has the pid `pid` now.
+    pub fn of(pid: i32) -> Held {
+        use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+        Held {
+            pid,
+            process: Process::open(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE).ok(),
+        }
+    }
+
+    /// Whether it stays that process, whichever has its pid later.
+    pub fn keeps(&self) -> bool {
+        self.process.is_some()
+    }
+
+    /// [`alive`], of the process.
+    pub fn alive(&self) -> bool {
+        match &self.process {
+            Some(p) => !p.ended(),
+            None => alive(self.pid),
+        }
+    }
+}
+
 /// Whether no process `pid` runs: none has the pid, or the one that has it has ended.
 pub fn gone(pid: i32) -> bool {
     use windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE;
@@ -759,11 +791,10 @@ pub const ENDS: &[super::End] = &[super::End {
     quits: false,
 }];
 
-fn terminate(pid: i32) {
-    use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
-    if let Ok(p) = Process::open(pid, PROCESS_TERMINATE) {
-        // SAFETY: the handle is open with PROCESS_TERMINATE; pid is a QEMU's, checked by
-        // runtime::pid.
+fn terminate(p: &Held) {
+    use windows_sys::Win32::System::Threading::TerminateProcess;
+    if let Some(p) = &p.process {
+        // SAFETY: the handle is open with PROCESS_TERMINATE.
         unsafe { TerminateProcess(p.0, 1) };
     }
 }

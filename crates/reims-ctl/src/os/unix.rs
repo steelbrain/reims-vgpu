@@ -425,6 +425,62 @@ pub fn alive(pid: i32) -> bool {
     r == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// The process that had a pid as it was looked at. On Linux it is held by a descriptor (pidfd), which
+/// stays that process's once it has ended and another has its pid.
+pub struct Held {
+    pid: i32,
+    #[cfg(target_os = "linux")]
+    fd: Option<std::os::fd::OwnedFd>,
+}
+
+impl Held {
+    /// The process that has the pid `pid` now.
+    pub fn of(pid: i32) -> Held {
+        Held {
+            pid,
+            #[cfg(target_os = "linux")]
+            fd: {
+                use std::os::fd::{FromRawFd, OwnedFd};
+                // SAFETY: pidfd_open takes a pid and flags, and gives a new descriptor or -1.
+                let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+                // SAFETY: the descriptor is new, and this Held's own.
+                (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+            },
+        }
+    }
+
+    /// Whether it stays that process, whichever has its pid later. macOS has no hold on a process
+    /// that is not this one's child.
+    pub fn keeps(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.fd.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// [`alive`], of the process.
+    pub fn alive(&self) -> bool {
+        self.signal(0) || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+
+    /// Sends it `signal`: whether it was there to take it.
+    fn signal(&self, signal: i32) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = &self.fd {
+            use std::os::fd::AsRawFd;
+            let info = std::ptr::null::<libc::siginfo_t>();
+            // SAFETY: pidfd_send_signal only sends the signal to the descriptor's process, and with
+            // no siginfo it reads nothing.
+            let r = unsafe {
+                libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, info, 0)
+            };
+            return r == 0;
+        }
+        // SAFETY: kill only sends the signal, to a pid that runtime::Qemu has just looked at.
+        unsafe { libc::kill(self.pid, signal) == 0 }
+    }
+}
+
 /// Whether no process `pid` exists.
 pub fn gone(pid: i32) -> bool {
     // SAFETY: signal 0 sends nothing; it asks only whether the process exists.
@@ -758,14 +814,12 @@ pub const ENDS: &[super::End] = &[
     },
 ];
 
-fn sigterm(pid: i32) {
-    // SAFETY: kill only sends the signal; pid is a QEMU's, checked by runtime::pid.
-    unsafe { libc::kill(pid, libc::SIGTERM) };
+fn sigterm(p: &Held) {
+    p.signal(libc::SIGTERM);
 }
 
-fn sigkill(pid: i32) {
-    // SAFETY: as in sigterm.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+fn sigkill(p: &Held) {
+    p.signal(libc::SIGKILL);
 }
 
 /// Runs `cmd` in this process's place; returns only why it could not.
