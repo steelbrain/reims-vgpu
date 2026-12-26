@@ -55,6 +55,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+/// Starts what the process's first variant needs of the disk, on a thread of the bundle's own, once a
+/// process: the system's LLVM and GL generator are loaded, the generator's builtins read into the
+/// system's file cache, and the names in the app's store of lowered variants listed
+/// (RgfxGLStore.hpp). An OpenGL renderer's queue asks for it as it is made, which is before the app
+/// draws, so the thread that draws first does not wait for the disk where this is done by then; a
+/// variant asked for meanwhile waits for the libraries.
+void RgfxGLMakeReady();
+
 /// The GL code generator's return data of a variant RgfxGLFunction made; nil for any other
 /// function, and for a variant it gave none.
 NSData *_Nullable RgfxGLPluginReturnData(id<MTLFunction> _Nullable function);

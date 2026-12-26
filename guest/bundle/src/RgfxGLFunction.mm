@@ -27,6 +27,7 @@
 #import "RgfxUnsupported.h"
 
 #include "RgfxAirArguments.hpp"
+#include "RgfxFiles.hpp"
 #include "RgfxGLLowering.hpp"
 #include "RgfxGLStore.hpp"
 #include "RgfxLog.hpp"
@@ -72,6 +73,15 @@ void logOnce(const std::string &why)
 // Heaven's variants three times over, and an app's directory holds no more.
 constexpr uint64_t kStoreCap = 64ull << 20;
 
+// How long a variant waits for its entry in the store, in nanoseconds: 2 ms, the median lowering
+// (RgfxGLStore.hpp).
+constexpr uint64_t kStoreReadWait = 2'000'000;
+
+// The generator's builtins, which the first lowering reads (RgfxGLLowering.cpp's kBuiltins, named
+// again here because a change of that file gives every kept variant another key).
+constexpr char kBuiltinsFile[] =
+    "/System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/Resources/GLDBuiltins.bc";
+
 // The bytes of keys and variants a process's memo holds (RgfxGLMemo): 32 MiB, above the 22.3 MB
 // of Heaven's.
 constexpr uint64_t kMemoCap = 32ull << 20;
@@ -111,10 +121,27 @@ RgfxGLStore *store()
 		std::string directory = cache;
 		if (!directory.empty() && directory.back() != '/')
 			directory += '/';
-		kept = new RgfxGLStore(directory + name + "/ai.aneesiqbal.reims-graphics/gl", kStoreCap, identity);
+		kept = new RgfxGLStore(directory + name + "/ai.aneesiqbal.reims-graphics/gl", kStoreCap, identity,
+		                       kStoreReadWait);
 	});
 	return kept;
 }
+
+} // namespace
+
+void RgfxGLMakeReady()
+{
+	static std::once_flag once;
+	std::call_once(once, [] {
+		dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+			store();
+			std::vector<uint8_t> bytes;
+			RgfxReadFile(kBuiltinsFile, bytes);
+		});
+	});
+}
+
+namespace {
 
 // The process's memo of lowered variants (RgfxGLMemo).
 RgfxGLMemo *memo()

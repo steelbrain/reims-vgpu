@@ -7,7 +7,8 @@
  * first failure is said once; a read or write the system refuses turns the store off; a write is
  * a whole entry or none; past the cap the least recently used go first. A lowering's write is
  * queued, so its caller waits for none; queued writes keep the cap, hold at most its bytes, and a
- * write the process ends before is lost alone. A process's memo answers
+ * write the process ends before is lost alone. A disk that answers no open holds no variant past
+ * the store's wait, and one the directory lacks asks nothing of it. A process's memo answers
  * a variant asked for again with the bytes it answered first, the oldest going past its cap. The
  * identity of a lowering names its sources, not the bundle's build. The GL
  * generator is not run: the guest's runs check the store under the real lowering.
@@ -19,6 +20,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -503,6 +505,120 @@ void test_hits_wait_for_no_write()
 	CHECK(timeOf(3) >= now.tv_sec);
 }
 
+// A disk that answers no open, as a named pipe with no writer answers none: until it is let go, any
+// thread that opens the pipe waits, the reads' too. A test that waits on it after all is let go
+// after 10 s and fails.
+struct StuckFile {
+	const std::string path;
+	std::atomic<bool> over{false}, late{false};
+	std::thread watch;
+	explicit StuckFile(std::string p) : path(std::move(p))
+	{
+		CHECK(mkfifo(path.c_str(), 0644) == 0);
+		watch = std::thread([this] {
+			for (int i = 0; i < 1000 && !over; i++)
+				usleep(10000);
+			late = !over;
+			while (!over)
+				answerOnce();
+		});
+	}
+	// An open that waits goes on, and reads no byte.
+	void answerOnce()
+	{
+		const int fd = open(path.c_str(), O_RDWR);
+		usleep(5000);
+		close(fd);
+	}
+	~StuckFile()
+	{
+		over = true;
+		watch.join();
+		CHECK(!late);
+	}
+};
+
+// A variant is made at once whatever the disk does: where the open of its entry does not come back,
+// after the store's wait, and the next variants wait for nothing while it has not; and with no
+// call of the disk's where the directory has no entry of its name.
+void test_a_stuck_disk_holds_no_variant()
+{
+	ScratchDirectory scratch;
+	const std::string dir = scratch.path + "/gl";
+	FakeLowering f;
+	RgfxGLLowered first, out;
+	std::string why, failure;
+	bool hit = true;
+	{
+		RgfxGLStore before(dir, 1 << 20);
+		CHECK(lowerKeptDone(&before, keyOf(1), f.fn(), first, why, &hit) && !hit);
+		CHECK(f.calls == 1);
+	}
+	const std::string stuck = RgfxGLStore(dir, 1 << 20).pathOf(keyOf(2));
+	{
+		StuckFile disk(stuck);
+		RgfxGLStore next(dir, 1 << 20, "", 200'000'000); // its names have the stuck file's
+		// The first variant asked for waits 0.2 s at most, the others not at all.
+		CHECK(RgfxGLLowerKept(&next, keyOf(2), f.fn(), out, why, &hit) && !hit && f.calls == 2);
+		CHECK(sameLowered(first, out));
+		const auto t = std::chrono::steady_clock::now();
+		for (int i = 0; i < 100; i++)
+			CHECK(RgfxGLLowerKept(&next, keyOf(2), f.fn(), out, why, &hit) && !hit);
+		CHECK(std::chrono::steady_clock::now() - t < std::chrono::seconds(5)); // a wait each is 20 s
+		// One the directory lacks is asked of no disk, and is kept.
+		std::vector<uint8_t> got;
+		bool unread = true;
+		CHECK(!next.get(keyOf(9), got, &unread) && !unread);
+		f.seed = 9;
+		CHECK(lowerKeptDone(&next, keyOf(9), f.fn(), out, why, &hit) && !hit);
+		CHECK(readFile(next.pathOf(keyOf(9))).size() > 4096);
+		// The stuck entry's variant is not written again: it is there, and was not read in time.
+		struct stat st;
+		CHECK(stat(stuck.c_str(), &st) == 0 && S_ISFIFO(st.st_mode));
+		// The disk answers: the reads go on, and the entry that was there from the start is read.
+		const int calls = f.calls;
+		f.seed = 1;
+		hit = false;
+		for (int i = 0; i < 1000 && !hit; i++) {
+			disk.answerOnce();
+			CHECK(RgfxGLLowerKept(&next, keyOf(1), f.fn(), out, why, &hit) && sameLowered(first, out));
+		}
+		CHECK(hit && f.calls >= calls);
+		CHECK(!next.takeFirstFailure(failure));
+	}
+}
+
+// The names are read once: an entry another process keeps later is a miss and lowered to the same
+// bytes, one another process removes is a miss and kept again, and a directory whose names may not
+// be read still gives its entries, asked for by name.
+void test_names_are_read_once()
+{
+	ScratchDirectory scratch;
+	const std::string dir = scratch.path + "/gl";
+	FakeLowering f;
+	RgfxGLLowered first, out;
+	std::string why, failure;
+	bool hit = true;
+	RgfxGLStore ours(dir, 1 << 20), theirs(dir, 1 << 20);
+	CHECK(lowerKeptDone(&ours, keyOf(1), f.fn(), first, why, &hit) && !hit);
+	CHECK(lowerKeptDone(&theirs, keyOf(1), f.fn(), out, why, &hit) && !hit && f.calls == 2);
+	CHECK(sameLowered(first, out));
+	CHECK(lowerKeptDone(&theirs, keyOf(1), f.fn(), out, why, &hit) && hit);
+	CHECK(unlink(ours.pathOf(keyOf(1)).c_str()) == 0);
+	CHECK(lowerKeptDone(&ours, keyOf(1), f.fn(), out, why, &hit) && !hit && f.calls == 3);
+	CHECK(sameLowered(first, out) && listNames(dir).size() == 1);
+	CHECK(!ours.takeFirstFailure(failure) && !theirs.takeFirstFailure(failure));
+
+	CHECK(chmod(dir.c_str(), 0300) == 0);
+	{
+		RgfxGLStore unlisted(dir, 1 << 20);
+		CHECK(RgfxGLLowerKept(&unlisted, keyOf(1), f.fn(), out, why, &hit) && hit && f.calls == 3);
+		CHECK(RgfxGLLowerKept(&unlisted, keyOf(2), f.fn(), out, why, &hit) && !hit && f.calls == 4);
+	}
+	CHECK(chmod(dir.c_str(), 0755) == 0);
+	CHECK(listNames(dir).size() == 2);
+}
+
 // Queued writes keep the cap and its order: past it the least recently used go first. The writes
 // queued at once hold at most the cap's bytes, and one past them is dropped, its variant lowered
 // again in a later run.
@@ -671,6 +787,8 @@ void rgfxGLStoreTests()
 		test_cap_drops_least_recently_used();
 		test_queued_writes_lose_only_their_own();
 		test_hits_wait_for_no_write();
+		test_a_stuck_disk_holds_no_variant();
+		test_names_are_read_once();
 		test_queued_writes_keep_the_cap();
 		test_concurrent_writes_are_whole();
 		test_memo_answers_repeats();

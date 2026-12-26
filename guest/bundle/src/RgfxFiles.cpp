@@ -198,6 +198,18 @@ bool RgfxIsDirectory(const std::string &path)
 	return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+int RgfxListNames(const std::string &directory, std::vector<std::string> &out)
+{
+	DIR *d = opendir(directory.c_str());
+	if (d == nullptr)
+		return errno;
+	out.clear();
+	while (struct dirent *e = readdir(d))
+		out.emplace_back(e->d_name);
+	closedir(d);
+	return 0;
+}
+
 int RgfxListFiles(const std::string &directory, std::vector<RgfxDirectoryFile> &out)
 {
 	DIR *d = opendir(directory.c_str());

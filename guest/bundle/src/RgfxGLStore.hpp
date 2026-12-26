@@ -32,6 +32,20 @@
  * these wait at once and one past them is dropped, as are those a process ends before: the entry
  * then keeps its old time, or is removed at a later read.
  *
+ * No thread of the app's reads the directory or a file: a disk that is busy, as a macOS that just
+ * booted keeps it, may answer an open after seconds, that of a file that is not there too
+ * (measured: macOS 26.7.2, a game's first run after a boot stood still for 0.3 to 4 s in opens of
+ * entries the directory did not have). So the store lists its names once, as it is made, on a
+ * serial queue of its own (the reads'). A key whose name is not among them is a miss at once; what
+ * this process keeps later is added to them, and what another process keeps later is missed, which
+ * costs a lowering. An entry that is there is read on that queue, and the caller waits for it for
+ * `readWait` at most: past that it lowers the variant itself. The bundle waits 2 ms, the median
+ * lowering; a read takes 0.24 ms at the median (both measured on macOS 26.7.2). While a read some
+ * caller gave up is still not done, none waits at all. After the names the queue reads each entry
+ * once and lets its bytes go, one file at a time behind the callers' reads, so an entry asked for
+ * later is in the system's file cache. Where the directory's names may not be read, each entry is
+ * asked for by its name, in the same way.
+ *
  * Every failure (no directory, a refused read or write, an entry that does not read whole) leaves
  * the variant to the lowering, as without a store; the store says the first one once
  * (takeFirstFailure), and the caller logs it. A read or write the system refuses turns the store
@@ -86,9 +100,15 @@ bool RgfxGLDecodeLowered(const uint8_t *value, size_t length, RgfxGLLowered &out
 
 class RgfxGLStore {
 public:
+	/// get() waits for its entry however long that takes.
+	static constexpr uint64_t kWaitForRead = UINT64_MAX;
+
 	/// A store in `directory`, made with its parents at the first write, of at most `capBytes`
-	/// bytes of entries, for lowerings of `identity` (RgfxGLLoweringIdentity).
-	RgfxGLStore(std::string directory, uint64_t capBytes, std::string identity = std::string());
+	/// bytes of entries, for lowerings of `identity` (RgfxGLLoweringIdentity), whose get() waits
+	/// for an entry's read for `readWait` nanoseconds at most. Lists the directory's names on the
+	/// reads' queue.
+	RgfxGLStore(std::string directory, uint64_t capBytes, std::string identity = std::string(),
+	            uint64_t readWait = kWaitForRead);
 
 	/// Waits for what is queued.
 	~RgfxGLStore();
@@ -98,9 +118,11 @@ public:
 
 	/// The value kept under `key`, in `value`, and marks the entry used. False where there is
 	/// none, or where the entry does not read whole, with its hash and the key asked for (the
-	/// entry is then removed). It waits for the entry's read alone: the mark and the removal are
-	/// made later, on the store's queue.
-	bool get(const std::string &key, std::vector<uint8_t> &value);
+	/// entry is then removed), and false where its read is not done in the store's `readWait`. It
+	/// waits for the entry's read alone: the mark and the removal are made later, on the store's
+	/// queue. `*unread` (where given) says whether an entry of the name is there and was not read in
+	/// time, so there is nothing to keep.
+	bool get(const std::string &key, std::vector<uint8_t> &value, bool *unread = nullptr);
 
 	/// Keeps `value` under `key`, in place of any entry there, and drops the least recently used
 	/// entries while they hold more than the cap. False where it was not kept.
@@ -137,6 +159,7 @@ public:
 
 private:
 	struct Writes; // the queue get()'s marks and removals and putLater's writes go to (RgfxGLStore.mm)
+	struct Reads;  // the names, and the queue they and the entries are read on (RgfxGLStore.mm)
 
 	/// Queues marking the entry's file at `path` used, or with `remove` removing it.
 	void markLater(const std::string &path, bool remove);
@@ -147,7 +170,9 @@ private:
 	const std::string directory_;
 	const uint64_t cap_;
 	const std::string identity_;
+	const uint64_t readWait_;
 	std::unique_ptr<Writes> writes_;
+	const std::shared_ptr<Reads> reads_; // its queue's too, whose reads outlive a caller's wait
 	std::atomic<uint64_t> queued_{0}; // the bytes of the writes queued and not done
 	std::atomic<size_t> marks_{0};    // the marks and removals queued and not done
 	std::atomic<bool> off_{false};    // refused: nothing is read or written; read without lock_, so
@@ -188,7 +213,7 @@ private:
 
 /// The variant under `key`: the memo's, where `memo` holds one; else the store's, where `store`
 /// holds one that reads and decodes whole; else what `lower` makes, which the store then keeps,
-/// written on its queue (putLater).
+/// written on its queue (putLater), but where it has the entry and did not read it in time.
 /// The memo keeps what the store or `lower` gave. `*hit` (where given) says whether `lower` was
 /// spared. False, with `why`, where `lower` fails. A null `store` or `memo` is not asked.
 bool RgfxGLLowerKept(RgfxGLStore *store, const std::string &key,

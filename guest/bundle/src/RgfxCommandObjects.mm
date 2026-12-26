@@ -41,6 +41,7 @@
 #import "RgfxComputePipelineState.h"
 #import "RgfxDescriptorRead.h"
 #import "RgfxEvent.h"
+#import "RgfxGLFunction.h"
 #import "RgfxSharedEvent.h"
 #import "RgfxIOSurface.h"
 #import "RgfxIndirectCommandBuffer.h"
@@ -1794,6 +1795,8 @@ RGFX_ANSWERS(NSUInteger, getBackgroundGPUPriority, _backgroundGpuPriority)
 		_disableCrossQueueHazardTracking = [spi disableCrossQueueHazardTracking];
 	if ([spi respondsToSelector:@selector(isOpenGLQueue)])
 		_openGLQueue = [spi isOpenGLQueue];
+	if (_openGLQueue)
+		RgfxGLMakeReady();
 	if ([spi respondsToSelector:@selector(completionQueue)]) {
 		dispatch_queue_t completion = [spi completionQueue];
 		if (completion != nil)

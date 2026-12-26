@@ -70,6 +70,10 @@ struct RgfxDirectoryFile {
 /// and directories are left out.
 int RgfxListFiles(const std::string &directory, std::vector<RgfxDirectoryFile> &out);
 
+/// The names of what the directory `directory` holds, whatever it is, in `out`: one read of the
+/// directory, with no call a file.
+int RgfxListNames(const std::string &directory, std::vector<std::string> &out);
+
 /// Now, in seconds since 1970, on the clock RgfxListFiles' and RgfxReadFile's times are on.
 double RgfxFileClockNow();
 
