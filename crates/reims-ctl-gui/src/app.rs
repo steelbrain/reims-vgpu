@@ -181,7 +181,7 @@ enum LaunchStep {
     Up,
 }
 
-/// The field of a snapshot's name ([`crate::view::lists::snapshot_name`]).
+/// The field of a snapshot's name (`view::lists::snapshot_name`).
 pub const SNAPSHOT_NAME: &str = "snapshot-name";
 
 /// How long a VM's start by its shortcut has no window to say how far it is.
