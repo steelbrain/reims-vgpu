@@ -1074,8 +1074,10 @@ void test_mps_names()
 	CHECK(!rgfxIsMpsImage(("/Applications/A.app/Contents" + mps + "MetalPerformanceShaders").c_str()));
 	CHECK(!rgfxIsMpsImage(""));
 	CHECK(!rgfxIsMpsImage(nullptr));
-	CHECK(!rgfxMpsNameOnRelease(0) && !rgfxMpsNameOnRelease(20)); // not read, and macOS 11
-	CHECK(rgfxMpsNameOnRelease(24) && rgfxMpsNameOnRelease(25));  // macOS 15 and 26
+	// Not read, macOS 11 and macOS 12: MPS there ends the process under a name of no vendor.
+	CHECK(!rgfxMpsNameOnRelease(0) && !rgfxMpsNameOnRelease(20) && !rgfxMpsNameOnRelease(21));
+	// macOS 13 to 26: MPS there answers wrong under the name with AMD.
+	CHECK(rgfxMpsNameOnRelease(22) && rgfxMpsNameOnRelease(23) && rgfxMpsNameOnRelease(24) && rgfxMpsNameOnRelease(25));
 	CHECK(!rgfxCalledByMps(nullptr));
 	CHECK(!rgfxCalledByMps(reinterpret_cast<const void *>(&test_metal_names)));
 	const std::string gl = "/System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/";
