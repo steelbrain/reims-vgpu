@@ -552,13 +552,13 @@ inferred. The drivers tried here read every byte right (**measured** on an RTX
 Nothing CUDA or Vulkan answers says whether a driver does this, so the arm asks
 the memory, once a device, before the first cache the video may write is made
 (`reims-vgpu`'s `graphics::nvidia::landing_check`): as the device is made, or, on
-one made to load a snapshot, once the load has the guest's memory. Of a 512x512 NV12 picture, a
-HEIC image's tile, and the first rows of a 4K P010 one, it makes a surface and
-an exportable buffer as the caches make theirs, has CUDA write known bytes into
-both by the copy a picture lands by, from CUDA's own device memory
-(`copy_and_read_back`), and reads them by a copy out of the surface's images, a
-copy out of the buffer, and CUDA. The bytes are of four kinds: one value, blocks
-of one value, a slow gradient, and noise.
+one made to load a snapshot, once the load has the guest's memory. Of a 512x512
+NV12 picture, a HEIC image's tile, and the first rows of a 4K P010 one, it makes
+a surface and an exportable buffer as the caches make theirs, has CUDA write
+known bytes into both by the copy a picture lands by, from CUDA's own device
+memory (`copy_and_read_back`), and reads them by a copy out of the surface's
+images, a copy out of the buffer, and CUDA. The bytes are of four kinds: one
+value, blocks of one value, a slow gradient, and noise.
 
 | what read wrong | where pictures land |
 |---|---|
@@ -571,6 +571,23 @@ has with its logs off too (reims-ctl's `LOGS_OFF`). Where a read was wrong it is
 a warning, with the first wrong word, what was expected and got there, and how
 many were wrong, and counted (`video-export-image-misread`,
 `video-export-buffer-misread`).
+
+What each way costs, in ms from a picture's decode to its landing, one picture
+at a time (**measured**, `time_each_way_a_picture_lands` in a release build,
+December 2026: the medians of 100 pictures in two rounds, the card held alone,
+the hosts at other work; the RTX 2080 is on a Thunderbolt link):
+
+| | in the surfaces | in the buffers | through host pages | read back, by the CPU |
+|---|---|---|---|---|
+| RTX 2080, 1080p NV12 | 1.5 to 1.9 | 1.5 to 1.9 | 5.2 to 5.3 | 5.4 |
+| RTX 2080, 4K NV12 | 4.8 to 5.6 | 4.8 to 5.0 | 16.5 | 17.7 |
+| RTX 2080, 4K P010 | 5.5 to 6.5 | 5.5 | 26.0 | 28.0 |
+| RTX 5080 Laptop GPU, 1080p NV12 | 1.4 to 1.5 | 1.2 to 2.1 | 5.4 to 6.6 | 6.3 to 12.7 |
+| RTX 5080 Laptop GPU, 4K NV12 | 5.6 to 6.0 | 5.6 to 6.3 | 13.7 to 16.1 | 21.3 to 25.7 |
+| RTX 5080 Laptop GPU, 4K P010 | 6.1 to 6.5 | 6.4 to 7.2 | 15.8 to 17.2 | 26.0 to 32.3 |
+
+The check takes 15 to 50 ms, and 30 to 140 the first time in a process, before
+the device is there for the guest.
 
 ## Waiting for the GPU
 
