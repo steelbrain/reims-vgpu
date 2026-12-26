@@ -41,11 +41,14 @@
 //! the guest's own work for most of a refresh, and a frame drawn only once the last one shows
 //! misses every other refresh: a guest that drew 51 frames a second at 3840x2160 showed 30
 //! (**measured** on the same host). So where the last draw took more than half a refresh from its
-//! start to its end ([`behind`]), the next is drawn into a second texture while the last frame
-//! still waits, and waits for its turn once it is drawn. A draw that is quicker waits first, so
-//! that a frame shows what the guest last presented.
+//! start to its end ([`behind`]), the next is drawn into another texture at once, and a thread of
+//! the window's own ([`Ahead`]) shows it once it is drawn and its turn has come: the render thread
+//! draws the one after meanwhile, so that each frame of the guest's is drawn right behind the
+//! guest's own work for it. Still one frame waits at a time. A draw that is quicker waits first,
+//! on the render thread, so that a frame shows what the guest last presented.
 //!
-//! **The wait for the draw's end** is on the window's render thread ([`DirectWindow::present`]):
+//! **The wait for the draw's end** is on the window's render thread ([`DirectWindow::present`]), or
+//! for a frame drawn ahead of its turn on the thread that shows it:
 //! Direct3D 11 may use the texture only once rt's command buffers that use it have completed
 //! (rt's `import_d3d11_surface`), and rt draws into it again only once Direct3D's copy has ended,
 //! which a fence of Direct3D's tells (`ID3D11Fence`), long signalled by the time the last frame no
@@ -59,13 +62,15 @@
 //! `super::swapchain`'s module doc has it ("A lost device").
 
 pub mod asks;
+mod screen;
 
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use ash::vk;
 use metal2vulkan_runtime as rt;
-use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, LUID, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, LUID};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -73,15 +78,13 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
     ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
-};
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE, DXGI_SWAP_CHAIN_DESC1,
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_SCALING_STRETCH, DXGI_SHARED_RESOURCE_READ,
+    DXGI_SHARED_RESOURCE_WRITE, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIFactory4, IDXGIResource1,
     IDXGISwapChain3,
@@ -94,10 +97,11 @@ use super::command::RtCommandBuffer;
 use super::device::RtDevice;
 use super::texture::{self, RtTexture};
 use super::unbuilt::{class, classed};
-use super::window_times;
-use crate::core::long_waits;
 use crate::core::platform::Handle as _;
+use crate::core::sync::Mutex;
 use crate::core::trace;
+use screen::{Ahead, Drawn, Ended, Screen, drawn};
+
 use crate::swapchain::{Acquired, Early, Frame, Present, Refused, WAIT_NS};
 
 /// The log target.
@@ -116,8 +120,8 @@ const BUFFERS: u32 = 3;
 /// The frames' format, the first a window's Vulkan swapchain takes too (`crate::swapchain`).
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 
-/// How many waits more a frame drawn ahead of its turn gets for it, each of [`WAIT_NS`].
-const TURNS: u32 = 3;
+/// The frames' textures: one drawn into, and two whose frames are to be shown.
+const PICTURES: usize = 3;
 
 /// How long a wait lasts at most, in milliseconds: [`WAIT_NS`].
 const WAIT_MS: u32 = 33;
@@ -204,8 +208,11 @@ struct Picture {
     shared: ID3D11Texture2D,
     /// rt's texture over it.
     texture: RtObj<RtTexture>,
-    /// [`DirectWindow::copied`] as of Direct3D's last copy of it, 0 before the first.
+    /// The number of Direct3D's last copy of it ([`Screen::copied`]) that the render thread made,
+    /// 0 before the first.
     copied: u64,
+    /// The number of its last frame that was drawn ahead ([`Ahead::hand`]), 0 before the first.
+    handed: u64,
 }
 
 /// A refresh of a screen whose rate is not known, in nanoseconds.
@@ -225,53 +232,42 @@ pub struct DirectWindow {
     device: RtObj<RtDevice>,
     /// Direct3D's device, on the same GPU.
     d3d: ID3D11Device,
-    /// Its immediate context, this window's alone.
-    context: ID3D11DeviceContext4,
-    /// Signalled with [`DirectWindow::copied`] after each copy.
+    /// Signalled with the number of each copy ([`Screen::copied`]) once it has ended.
     fence: ID3D11Fence,
     /// What a wait for the fence sleeps on.
     event: OwnedHandle,
-    /// The flip-model swapchain.
-    swapchain: IDXGISwapChain3,
-    /// Signalled as the last frame presented no longer waits.
-    turn: OwnedHandle,
-    /// The composition over the window.
-    composition: IDCompositionDevice,
-    /// Its target over the window, which goes with the value.
-    _target: IDCompositionTarget,
-    /// The visual that holds the swapchain.
-    _visual: IDCompositionVisual,
-    /// The composition was put over the window, as the first frame was presented.
-    over_window: bool,
-    /// The frames' textures, of one size: the first from the first frame on, the second from the
-    /// first that is drawn ahead of its turn (the module doc).
-    pictures: [Option<Picture>; 2],
+    /// What the frames reach the screen by.
+    screen: Arc<Mutex<Screen>>,
+    /// What shows the frames drawn ahead of their turn, from the first one on.
+    ahead: Option<Ahead>,
+    /// The frames' textures, of one size: the first from the first frame on, the others from the
+    /// first that are drawn ahead of their turn (the module doc).
+    pictures: [Option<Picture>; PICTURES],
     /// Which of them the frame is drawn into.
     at: usize,
+    /// A frame drawn into it was presented, or is to be.
+    used: bool,
+    /// The frame is drawn ahead of its turn.
+    early: bool,
     /// The next frame is drawn ahead of its turn ([`behind`]).
     behind: bool,
     /// When the frame's draw could begin, on the monotonic clock.
     began: u64,
     /// How often the window's screen refreshes, in nanoseconds; 0 where that is not known.
     refresh: u64,
-    /// The copies made.
-    copied: u64,
-    /// The turn was waited for, and no frame presented since.
-    taken: bool,
     /// A call failed: no frame is drawn any more ([`Acquired::Failed`]).
     ended: bool,
 }
 
 // SAFETY: a presenter is made on the window's render thread and used there alone. Direct3D 11's
-// device and its objects are free-threaded, DXGI's and DirectComposition's too, and the immediate
-// context is used by whichever one thread holds the value.
+// device, its fence and its textures are free-threaded.
 unsafe impl Send for DirectWindow {}
 
 impl std::fmt::Debug for DirectWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DirectWindow")
             .field("size", &self.extent())
-            .field("copied", &self.copied)
+            .field("behind", &self.behind)
             .field("ended", &self.ended)
             .finish_non_exhaustive()
     }
@@ -395,25 +391,32 @@ impl DirectWindow {
             target.SetRoot(&visual).map_err(composed)?;
             (composition, target, visual)
         };
-        Ok(DirectWindow {
-            device: device.clone_ref(),
-            d3d,
+        let screen = Screen {
             context,
-            fence,
-            event,
+            fence: fence.clone(),
             swapchain,
             turn,
             composition,
             _target: target,
             _visual: visual,
             over_window: false,
-            pictures: [None, None],
+            copied: 0,
+            taken: false,
+        };
+        Ok(DirectWindow {
+            device: device.clone_ref(),
+            d3d,
+            fence,
+            event,
+            screen: Arc::new(Mutex::new(screen)),
+            ahead: None,
+            pictures: [const { None }; PICTURES],
             at: 0,
+            used: false,
+            early: false,
             behind: false,
             began: 0,
             refresh: 0,
-            copied: 0,
-            taken: false,
             ended: false,
         })
     }
@@ -440,67 +443,60 @@ impl DirectWindow {
         Acquired::Failed
     }
 
-    /// Waits up to [`WAIT_NS`] for the turn, the last frame presented no longer waiting; whether it
-    /// came.
-    fn turn_came(&mut self) -> Result<bool, Refused> {
-        let began = trace::now();
-        let long = long_waits::begin();
-        // SAFETY: the swapchain's live waitable object.
-        let waited = unsafe { WaitForSingleObject(handle(&self.turn), WAIT_MS) };
-        long.end("window-take");
-        let returned = trace::now();
-        if window_times::on() {
-            window_times::acquired(returned.saturating_sub(began));
-        }
-        self.taken = waited == WAIT_OBJECT_0;
-        if trace::on() {
-            trace::event_at(
-                returned,
-                "winacquire",
-                &[began, began, u64::from(self.taken)],
-            );
-        }
-        match waited {
-            WAIT_OBJECT_0 => Ok(true),
-            WAIT_TIMEOUT => Ok(false),
-            _ => Err(Refused("the frame's turn: no wait".to_owned())),
-        }
-    }
-
     /// The texture for a frame of `size` pixels, once the last frame presented no longer waits, up
     /// to [`WAIT_NS`], and Direct3D's copy of it has ended: [`Acquired::Retry`] where that did
-    /// not come in time, the turn kept where it came. A frame drawn ahead of its turn has the other
+    /// not come in time, the turn kept where it came. A frame drawn ahead of its turn has another
     /// texture at once (the module doc). The answers are a swapchain's
     /// (`super::swapchain::RtSwapchain::acquire_deferred`).
     pub fn acquire_deferred(&mut self, size: (u64, u64)) -> Acquired<Early> {
         if self.device.is_lost() {
             return Acquired::Lost;
         }
+        self.ended |= self.ahead.as_ref().is_some_and(Ahead::failed);
         if self.ended {
             return Acquired::Failed;
         }
         if size.0 == 0 || size.1 == 0 {
             return Acquired::Retry;
         }
-        let ahead = self.behind && self.extent() == Some(size);
-        if !self.taken && !ahead {
-            match self.turn_came() {
+        if let Some(spent) = self.ahead.as_ref().and_then(Ahead::spent) {
+            self.behind = behind(self.behind, spent, self.refresh);
+        }
+        self.early = self.behind && self.extent() == Some(size);
+        if self.early {
+            // The texture whose frame was drawn the longest ago, once it was shown.
+            if std::mem::take(&mut self.used) {
+                self.at = (self.at + 1) % PICTURES;
+            }
+            let last = self.picture().map_or(0, |p| p.handed);
+            if self.ahead.as_ref().is_some_and(|ahead| !ahead.done(last)) {
+                return Acquired::Retry;
+            }
+        } else {
+            if self.ahead.as_ref().is_some_and(|ahead| !ahead.idle()) {
+                return Acquired::Retry;
+            }
+            let mut screen = self.screen.lock();
+            let turn = if screen.taken {
+                Ok(true)
+            } else {
+                screen.turn_came()
+            };
+            drop(screen);
+            match turn {
                 Ok(true) => {}
                 Ok(false) => return Acquired::Retry,
                 Err(why) => return self.failed(&why),
             }
         }
-        // The other texture, where the last frame, which still waits, was drawn into this one.
-        if ahead && self.picture().is_some_and(|p| p.copied == self.copied) {
-            self.at ^= 1;
-        }
         let same = self.pictures.iter().flatten().all(|p| p.size == size);
-        let used = if same {
-            self.picture().map_or(0, |p| p.copied)
+        let copy = if same {
+            let shown = self.ahead.as_ref().map_or(0, |a| a.copy_of(self.at));
+            self.picture().map_or(0, |p| p.copied.max(shown))
         } else {
-            self.copied
+            self.screen.lock().copied
         };
-        match self.copy_ended(used) {
+        match self.copy_ended(copy) {
             Ok(true) => {}
             Ok(false) => return Acquired::Retry,
             Err(why) => return self.failed(&why),
@@ -525,7 +521,7 @@ impl DirectWindow {
         }
     }
 
-    /// Whether Direct3D's copy that made [`DirectWindow::copied`] `copy` has ended, waited for up
+    /// Whether Direct3D's copy that made [`Screen::copied`] `copy` has ended, waited for up
     /// to [`WAIT_NS`].
     fn copy_ended(&self, copy: u64) -> Result<bool, Refused> {
         // SAFETY: the fence is live. A removed device's answers its largest value.
@@ -567,7 +563,7 @@ impl DirectWindow {
         let word = |v: u64| u32::try_from(v).map_err(|_| Refused(format!("a side of {v} pixels")));
         let (width, height) = (word(size.0)?, word(size.1)?);
         if !(self.pictures.iter().flatten()).any(|p| p.size == size) {
-            self.pictures = [None, None];
+            self.pictures = [const { None }; PICTURES];
             self.resize(width, height)?;
         }
         let made = self.made(size, (width, height))?;
@@ -582,7 +578,7 @@ impl DirectWindow {
         // SAFETY: the context's state names none of the swapchain's buffers, and no reference to
         // one is held; the flags are those it was made with.
         unsafe {
-            self.swapchain.ResizeBuffers(
+            self.screen.lock().swapchain.ResizeBuffers(
                 BUFFERS,
                 width,
                 height,
@@ -632,6 +628,7 @@ impl DirectWindow {
             shared,
             texture,
             copied: 0,
+            handed: 0,
         })
     }
 
@@ -684,7 +681,9 @@ impl DirectWindow {
 
     /// Presents the frame `command_buffer` drew, committed: waits for the draw to end (the module
     /// doc, "The wait for the draw's end"), then copies the texture into the swapchain and
-    /// presents that. The answers are a swapchain's (`super::swapchain::RtSwapchain::present`).
+    /// presents that. A frame drawn ahead of its turn is handed to the thread that does so once
+    /// the turn has come. The answers are a swapchain's
+    /// (`super::swapchain::RtSwapchain::present`).
     pub fn present(&mut self, command_buffer: &RtCommandBuffer) -> Present {
         let raw = command_buffer.rt();
         if matches!(
@@ -694,64 +693,22 @@ impl DirectWindow {
             // Not committed: the turn is kept for the next draw.
             return Present::Nothing;
         }
-        let drawing = trace::now();
-        let long = long_waits::begin();
-        let drawn = raw.wait_until_completed();
-        long.end("window-drawn");
-        if self.device.is_lost() {
-            return Present::Nothing;
-        }
-        if drawn.is_err() || raw.status() == rt::CommandBufferStatus::Error {
-            let kind = match &drawn {
-                Ok(()) => "a status of Error".to_owned(),
-                Err(e) => class(e),
-            };
-            log::warn!(
-                target: TARGET, kind:% = kind;
-                "a window frame ended without running ({drawn:?}): it is drawn again"
-            );
-            return Present::Unshown;
-        }
-        let called = trace::now();
-        self.behind = behind(self.behind, called.saturating_sub(self.began), self.refresh);
-        let ahead = !self.taken;
-        // A frame drawn ahead of its turn: nothing shows where the turn does not come, and the next
-        // draw waits for it first.
-        let mut tries = 0;
-        while !self.taken {
-            match self.turn_came() {
-                Ok(true) => {}
-                Ok(false) if tries < TURNS => tries += 1,
-                Ok(false) => {
-                    self.behind = false;
-                    return Present::Nothing;
-                }
-                Err(why) => {
-                    self.ended = true;
-                    give_up(&why);
-                    return Present::Unshown;
-                }
+        self.used = true;
+        let presented = if self.early {
+            self.hand(raw)
+        } else {
+            let drawing = trace::now();
+            match drawn(&self.device, raw) {
+                Ended::Ran => {}
+                Ended::Failed => return Present::Unshown,
+                Ended::Lost => return Present::Nothing,
             }
-        }
-        let drew = called;
-        let called = trace::now();
-        if ahead && window_times::on() {
-            window_times::drawn_ahead(called.saturating_sub(drew));
-        }
-        let presented = self.show();
-        let returned = trace::now();
-        if window_times::on() {
-            window_times::presented(0, returned.saturating_sub(called));
-        }
-        if trace::on() {
-            let ok = u64::from(presented.is_ok());
-            trace::event_at(returned, "winpresent", &[drawing, called, called, ok]);
-        }
+            let spent = trace::now().saturating_sub(self.began);
+            self.behind = behind(self.behind, spent, self.refresh);
+            self.show(drawing)
+        };
         match presented {
-            Ok(()) => {
-                self.taken = false;
-                Present::Taken
-            }
+            Ok(()) => Present::Taken,
             Err(why) => {
                 self.ended = true;
                 give_up(&why);
@@ -760,44 +717,57 @@ impl DirectWindow {
         }
     }
 
-    /// Copies the frames' texture into the swapchain's next buffer and presents it; the first
-    /// presented puts the composition over the window.
-    fn show(&mut self) -> Result<(), Refused> {
-        let picture = (self.pictures.get_mut(self.at).and_then(Option::as_mut))
-            .ok_or_else(|| Refused("no texture to present".to_owned()))?;
-        #[cfg(any(test, feature = "testkit"))]
-        if FAIL_NEXT.swap(false, Ordering::AcqRel) {
-            return Err(Refused("a test's fault".to_owned()));
-        }
-        self.copied = self.copied.saturating_add(1);
-        picture.copied = self.copied;
-        // SAFETY: the texture and the buffer are of one device, size and format; rt's draw into
-        // the texture has ended, and its release to Direct3D with it. The buffer is let go of
-        // before any resize.
-        unsafe {
-            let buffer: ID3D11Texture2D =
-                (self.swapchain.GetBuffer(0)).map_err(|e| refused("GetBuffer", &e))?;
-            self.context.CopyResource(&buffer, &picture.shared);
-            (self.context.Signal(&self.fence, self.copied)).map_err(|e| refused("Signal", &e))?;
-            // A window that is covered answers so with a success.
-            (self.swapchain.Present(1, DXGI_PRESENT(0)).ok())
-                .map_err(|e| refused("Present", &e))?;
-            if !self.over_window {
-                (self.composition.Commit()).map_err(|e| refused("Commit", &e))?;
-                self.over_window = true;
-            }
-        }
+    /// The frame's texture, as its frame is presented.
+    fn drawn_into(&mut self) -> Result<&mut Picture, Refused> {
+        (self.pictures.get_mut(self.at).and_then(Option::as_mut))
+            .ok_or_else(|| Refused("no texture to present".to_owned()))
+    }
+
+    /// Shows the frame, whose draw has ended and was waited for from `drawing`.
+    fn show(&mut self, drawing: u64) -> Result<(), Refused> {
+        let shared = self.drawn_into()?.shared.clone();
+        let copied = self.screen.lock().show(&shared, drawing)?;
+        self.drawn_into()?.copied = copied;
         Ok(())
+    }
+
+    /// Hands the frame, which `command_buffer` draws, to the thread that shows it at its turn.
+    fn hand(&mut self, command_buffer: &rt::CommandBuffer) -> Result<(), Refused> {
+        let frame = Drawn {
+            command_buffer: command_buffer.clone(),
+            shared: self.drawn_into()?.shared.clone(),
+            at: self.at,
+            began: self.began,
+        };
+        let ahead = match self.ahead.take() {
+            Some(ahead) => ahead,
+            None => Ahead::new(&self.device, &self.screen)?,
+        };
+        let number = self.ahead.insert(ahead).hand(frame);
+        self.drawn_into()?.handed = number;
+        Ok(())
+    }
+
+    /// Whether frames drawn ahead of their turn are still to be shown, and whether the window must
+    /// draw another at once, as one of them did not show: each such one is told once, but a
+    /// failure of Direct3D's until the next draw.
+    pub fn look(&self) -> (bool, bool) {
+        match &self.ahead {
+            Some(ahead) if !self.ended => ahead.look(),
+            _ => (false, false),
+        }
     }
 }
 
 impl Drop for DirectWindow {
-    /// The end of the frames, on the render thread: the last copy is waited for, so the texture's
-    /// memory goes with nothing using it, then rt's texture goes, then Direct3D's objects and the
-    /// target over the window.
+    /// The end of the frames, on the render thread: the thread that shows those drawn ahead ends,
+    /// and the last copy is waited for, so the textures' memory goes with nothing using it, then
+    /// rt's textures go, then Direct3D's objects and the target over the window.
     fn drop(&mut self) {
-        let _ = self.copy_ended(self.copied);
-        self.pictures = [None, None];
+        self.ahead = None;
+        let copied = self.screen.lock().copied;
+        let _ = self.copy_ended(copied);
+        self.pictures = [const { None }; PICTURES];
     }
 }
 
@@ -818,6 +788,7 @@ mod tests {
 
     /// The pixels of `window`'s last frame, as Direct3D has them: blue, green, red and alpha.
     fn pixels(window: &DirectWindow) -> Vec<[u8; 4]> {
+        let screen = window.screen.lock();
         let picture = window.picture().expect("a frame's texture");
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         let mut copy: Option<ID3D11Texture2D> = None;
@@ -835,8 +806,8 @@ mod tests {
                 .CreateTexture2D(&raw const desc, None, Some(&raw mut copy)))
             .unwrap();
             let copy = copy.unwrap();
-            window.context.CopyResource(&copy, &picture.shared);
-            (window
+            screen.context.CopyResource(&copy, &picture.shared);
+            (screen
                 .context
                 .Map(&copy, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped)))
             .unwrap();
@@ -848,7 +819,7 @@ mod tests {
                 std::slice::from_raw_parts(row, desc.Width as usize * 4).to_vec()
             });
             let bytes: Vec<u8> = rows.collect();
-            window.context.Unmap(&copy, 0);
+            screen.context.Unmap(&copy, 0);
             bytes.as_chunks::<4>().0.to_vec()
         }
     }
@@ -893,15 +864,15 @@ mod tests {
         let (platform, _under, mut window) = over_hidden();
         for size in [(64, 48), (64, 48), (64, 48), (80, 40), (80, 40)] {
             take(&mut window, size);
-            assert!(window.taken);
+            assert!(window.screen.lock().taken);
             // Taken again, its turn kept.
             take(&mut window, size);
             assert_eq!(window.extent(), Some(size));
             let texture = window.texture().expect("the frame's texture");
             let drawn = asks::cleared(&window.device, texture, |_| true).expect("a clear");
             assert_eq!(window.present(&drawn), Present::Taken, "{size:?}");
-            assert!(!window.taken);
-            assert!(window.over_window);
+            assert!(!window.screen.lock().taken);
+            assert!(window.screen.lock().over_window);
             let [red, green, blue] = asks::COLOUR;
             let seen = pixels(&window);
             assert_eq!(seen.len() as u64, size.0 * size.1);
@@ -915,38 +886,85 @@ mod tests {
         drop(platform);
     }
 
-    /// A frame drawn ahead of its turn has another texture than the last, which still waits, and
-    /// its present waits for the turn; the textures take turns, and each frame shows what was drawn
-    /// into its own.
+    /// The frame `window` has taken, cleared and presented.
+    fn clear(window: &mut DirectWindow) -> Present {
+        let texture = window.texture().expect("the frame's texture");
+        let drawn = asks::cleared(&window.device, texture, |_| true).expect("a clear");
+        window.present(&drawn)
+    }
+
+    /// `window`'s next frame, drawn ahead of its turn, whatever the last one took.
+    fn take_ahead(window: &mut DirectWindow, size: (u64, u64)) {
+        // What the last frame took is asked for, so the take does not ask it.
+        if let Some(ahead) = &window.ahead {
+            let _ = (ahead.idle(), ahead.spent());
+        }
+        window.behind = true;
+        take(window, size);
+    }
+
+    /// Frames drawn ahead of their turn have a texture each while the ones before are to be shown,
+    /// and a thread shows them, each once its turn has come, in their order: every one is shown,
+    /// and holds what was drawn into it.
     #[test]
     fn a_frame_drawn_ahead_of_its_turn_has_the_other_texture_on_vulkan() {
         let (platform, _under, mut window) = over_hidden();
-        let mut taken = Vec::new();
-        for frame in 0..6 {
-            window.behind = frame > 0;
-            take(&mut window, (64, 48));
-            assert_eq!(
-                window.taken,
-                frame == 0,
-                "the turn is waited for at the present"
-            );
-            taken.push(window.at);
-            let texture = window.texture().expect("the frame's texture");
-            let drawn = asks::cleared(&window.device, texture, |_| true).expect("a clear");
-            assert_eq!(window.present(&drawn), Present::Taken, "frame {frame}");
+        let mut textures = Vec::new();
+        for frame in 0..7 {
+            if frame == 0 {
+                take(&mut window, (64, 48));
+            } else {
+                take_ahead(&mut window, (64, 48));
+            }
+            assert_eq!(window.early, frame > 0);
+            textures.push(window.at);
+            assert_eq!(clear(&mut window), Present::Taken, "frame {frame}");
+            let ahead = window.ahead.as_ref();
+            for _ in 0..100 {
+                if ahead.is_none_or(Ahead::idle) {
+                    break;
+                }
+            }
+            assert_eq!(window.screen.lock().copied, frame + 1);
+            assert_eq!(window.look(), (false, false));
             let [red, green, blue] = asks::COLOUR;
-            assert!(
-                pixels(&window)
-                    .iter()
-                    .all(|p| *p == [blue, green, red, 255])
-            );
+            let shown = pixels(&window);
+            assert!(shown.iter().all(|p| *p == [blue, green, red, 255]));
         }
-        assert_eq!(taken, [0, 1, 0, 1, 0, 1]);
-        // Another size waits first, and makes both textures again.
+        assert_eq!(textures, [0, 1, 2, 0, 1, 2, 0]);
+        // Another size waits for them all, then for its turn, and makes the textures again.
         window.behind = true;
-        take(&mut window, (80, 40));
-        assert!(window.taken);
+        assert_eq!(clear(&mut window), Present::Taken);
+        take_ahead(&mut window, (80, 40));
+        assert!(!window.early);
+        assert!(window.screen.lock().taken);
         assert_eq!(window.pictures.iter().flatten().count(), 1);
+        // One is still to be shown as the window ends.
+        assert_eq!(clear(&mut window), Present::Taken);
+        take_ahead(&mut window, (80, 40));
+        assert!(window.early);
+        assert_eq!(clear(&mut window), Present::Taken);
+        drop(window);
+        drop(platform);
+    }
+
+    /// Where a call of Direct3D's fails at a frame drawn ahead of its turn, the window is told to
+    /// draw again, and its next draw ends the route.
+    #[test]
+    fn a_failure_at_a_frame_drawn_ahead_of_its_turn_ends_the_route_on_vulkan() {
+        let (platform, _under, mut window) = over_hidden();
+        set_route(Route::Direct);
+        take(&mut window, (64, 48));
+        assert_eq!(clear(&mut window), Present::Taken);
+        take_ahead(&mut window, (64, 48));
+        fail_next_present();
+        assert_eq!(clear(&mut window), Present::Taken);
+        while !window.ahead.as_ref().expect("the thread").idle() {}
+        assert_eq!(window.look(), (false, true));
+        assert_eq!(route(), Route::Vulkan);
+        let next = window.acquire_deferred((64, 48));
+        assert!(matches!(next, Acquired::Failed), "{next:?}");
+        assert_eq!(window.look(), (false, false));
         drop(window);
         drop(platform);
     }

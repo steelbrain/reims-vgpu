@@ -34,7 +34,8 @@
 //!   fence, its wait for its frame's command buffer to be scheduled, and its present, with the window
 //!   system's lock; `window-idle`: its wait, without present fences, for the presenting queue to
 //!   idle; `window-drawn`: on Windows, where its frames go through Direct3D, its wait for its frame's
-//!   command buffer to end.
+//!   command buffer to end; `window-ahead`: there, its wait for the thread that shows the frames
+//!   drawn ahead of their turn, whose waits are `window-drawn` and `window-take` too.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -303,10 +303,15 @@ struct RtPresenter {
     presented_size: Option<(u64, u64)>,
 }
 
+/// How soon the presenter looks again while a frame it gave is still to be shown.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
+
 impl Presenter for RtPresenter {
     /// The window's direct route's look, where the window has one and it waits on a release
     /// (`super::direct`): nothing otherwise, with no runtime entry, as on every host without a
-    /// plane.
+    /// plane. On Windows, while a frame drawn ahead of its turn is to be shown
+    /// (`reims_vgpu_vulkan::rt_platform::direct_window`), another look a while later, and a draw at
+    /// once where one did not show.
     fn look(&mut self) -> reims_vgpu_window::Look {
         #[cfg(target_os = "linux")]
         if let Some(route) = self.direct.as_mut()
@@ -314,7 +319,11 @@ impl Presenter for RtPresenter {
         {
             return entry::run(|| self.draw.look(route));
         }
-        reims_vgpu_window::Look::default()
+        let (to_show, redraw) = self.frames.look();
+        reims_vgpu_window::Look {
+            wake_in: to_show.then_some(LOOK_AGAIN),
+            redraw,
+        }
     }
 
     /// The next image, the display drawn into it as it is once the image's fence has signalled (the

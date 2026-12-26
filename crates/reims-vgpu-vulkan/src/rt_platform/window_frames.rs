@@ -36,6 +36,17 @@ impl WindowFrames {
         false
     }
 
+    /// Whether frames given to it are still to be shown, and whether the window must draw another
+    /// at once, as one of them did not show (`DirectWindow::look`): through Vulkan's swapchain
+    /// neither, as its present says it.
+    pub fn look(&self) -> (bool, bool) {
+        match self {
+            WindowFrames::Swapchain(_) => (false, false),
+            #[cfg(windows)]
+            WindowFrames::Direct(frames) => frames.look(),
+        }
+    }
+
     /// The window's screen refreshes every `refresh` nanoseconds ([`RtSwapchain::set_refresh`],
     /// `DirectWindow::set_refresh`).
     pub fn set_refresh(&mut self, refresh: u64) {
