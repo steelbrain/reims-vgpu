@@ -321,18 +321,25 @@ impl Radio {
     /// # Errors
     /// The kernel's. Nothing is left then.
     pub fn make(place: Place, address: Address, packets: &Packets, now: u64) -> io::Result<Radio> {
+        let mut place = place;
+        let (card, wifi) = (place.card.number, &mut place.wifi);
+        // On an error `wifi` goes, and what it made with it.
+        let owner = wifi.group_owner(card, address, place.channel, place.mhz)?;
+        let listener = wifi.listener(card, address)?;
+        packets.bind(listener)?;
+        Ok(Radio::over(place, address, [owner, listener], now))
+    }
+
+    /// The radio over the two interfaces with the numbers given, which are there.
+    fn over(place: Place, address: Address, [owner, listener]: [u32; 2], now: u64) -> Radio {
         let Place {
-            mut wifi,
+            wifi,
             card,
             there,
             channel,
             mhz,
         } = place;
-        // On an error `wifi` goes, and what it made with it.
-        let owner = wifi.group_owner(card.number, address, channel, mhz)?;
-        let listener = wifi.listener(card.number, address)?;
-        packets.bind(listener)?;
-        Ok(Radio {
+        Radio {
             connected: connected(&card, &there),
             own: names_of(&card, &there),
             busy: Busy::default(),
@@ -360,7 +367,7 @@ impl Radio {
             doubts: mhz > SLOW,
             mute: None,
             nowhere: false,
-        })
+        }
     }
 
     /// Where it is, by the channel's number and frequency.
@@ -842,6 +849,21 @@ mod tests {
     }
 
     #[test]
+    fn a_radio_that_is_nowhere_doesn_t_stand_whatever_the_kernel_says_of_its_channel() {
+        let place = Place {
+            wifi: Wifi::of_none(),
+            card: Card::default(),
+            there: Vec::new(),
+            channel: 6,
+            mhz: 2437,
+        };
+        let mut radio = Radio::over(place, Address([2, 0, 0, 0, 0, 1]), [1, 2], 0);
+        assert_eq!(radio.stands(0), Err(Fell::Unknown), "it is asked for");
+        radio.go((149, 5745), 0).unwrap_err();
+        assert_eq!(radio.stands(0), Err(Fell::Nowhere));
+    }
+
+    #[test]
     fn a_link_stays_where_the_kernel_refuses_to_stop_it_and_not_where_no_answer_came() {
         let refuses = goes(&[("stop", libc::EBUSY, false)]);
         assert_eq!(refuses, (Some(None), Some(1), vec![]));
@@ -944,6 +966,19 @@ mod tests {
         known.retain(|k| k.number == 1);
         leave(&mut known, 1, fails).unwrap_err();
         assert_eq!(makes_room(&mut known, &flights), Some(1));
+    }
+
+    #[test]
+    fn a_node_that_never_goes_doesn_t_keep_its_place_while_the_others_are_in_use() {
+        let node = |n: u8| Address([2, 0, 0, 0, 0, n]);
+        let mut known: Vec<_> = (1..=3)
+            .map(|n| Known::new(node(n), n.into(), n.into(), 7))
+            .collect();
+        let flights = Flights::default();
+        leave(&mut known, 1, |_| Err(io::ErrorKind::TimedOut.into())).unwrap_err();
+        known.iter_mut().skip(1).for_each(|k| k.used = 100);
+        assert_eq!(makes_room(&mut known, &flights), Some(2), "one goes first");
+        assert_eq!(makes_room(&mut known, &flights), Some(1), "then it is told");
     }
 
     #[test]

@@ -214,6 +214,15 @@ impl Wifi {
         Ok(Wifi { socket, family })
     }
 
+    /// One whose questions are for a family that the kernel has none of, so it refuses each.
+    #[cfg(test)]
+    pub fn of_none() -> Wifi {
+        Wifi {
+            socket: Socket::new(libc::NETLINK_GENERIC).unwrap(),
+            family: 0x3ff,
+        }
+    }
+
     fn ask(&mut self, command: u8, flags: u16, a: &Attributes) -> io::Result<Vec<Vec<u8>>> {
         let body = [&[command, 0, 0, 0][..], a.bytes()].concat();
         let mut answers = self.socket.ask(self.family, flags, &body)?;
