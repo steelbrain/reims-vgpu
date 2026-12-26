@@ -138,6 +138,10 @@ struct RgfxStageReflection {
 	// (measured: tests/program_scope.metal, the M3 Max under macOS 27).
 	NSArray *_Nullable programScope = nil;
 	bool fragment = false; // a fragment function's
+	// What a function's own reflection answers for its [[user_annotation("...")]]: the text, and ""
+	// without one, as Metal answers for a library it has not met before (measured:
+	// tests/annotations.metal, the M3 Max under macOS 27; for some it has, it answers nil).
+	NSString *_Nullable annotation = nil;
 	NSArray *_Nullable builtIns = nil; // nil where there are none
 	NSString *_Nullable leftOut = nil; // the first built-in `builtIns` lacks, unmeasured; nil for none
 	uint64_t outputBytes = 0;          // a vertex function's outputs' size, its patch's position's

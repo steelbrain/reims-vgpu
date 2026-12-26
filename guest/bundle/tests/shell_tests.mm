@@ -10207,6 +10207,45 @@ void test_reflection_of_program_scope()
 	MTLArgument *held = [(RgfxFunction *)[lib newFunctionWithName:@"writes_held"] rgfxArgumentOfBufferAtIndex:5];
 	CHECK([held.name isEqualToString:@"held"] && held.bufferStructType.members.count == 1);
 }
+
+// A function's own reflection answers its [[user_annotation("...")]] (tests/annotations.metal,
+// RGFX_ANNOTATIONS), and "" without one, as the M3 Max's Metal does under macOS 27
+// (tools/pipeline_reflection_check's annotations).
+void test_reflection_of_annotations()
+{
+	Fixture fx(0x80000); // the library's bytes fit
+	const char *path = getenv("RGFX_ANNOTATIONS");
+	CHECK(path != nullptr);
+	NSData *bytes = path != nullptr ? [NSData dataWithContentsOfFile:@(path)] : nil;
+	uint32_t status = 0;
+	RgfxLibrary *lib = [RgfxLibrary libraryWithData:bytes.bytes
+	                                         length:bytes.length
+	                                            key:nullptr
+	                                         device:nil
+	                                     serializer:&fx.ser
+	                                         status:&status];
+	CHECK(lib != nil);
+	[lib rgfxSetSource:dispatch_data_create(bytes.bytes, bytes.length, nil, ^{
+		     (void)bytes;
+	     })
+	       shadowMaker:^id<MTLLibrary>(dispatch_data_t) {
+		       return nil;
+	       }];
+	static const struct {
+		NSString *name, *want;
+	} kFunctions[] = {{@"noted", @"a kernel's"},
+	                  {@"noted_vertex", @"a vertex function's"},
+	                  {@"noted_fragment", @"a fragment function's"},
+	                  {@"plain", @""},
+	                  {@"plain_vertex", @""},
+	                  {@"plain_fragment", @""}};
+	for (const auto &f : kFunctions) {
+		id itself = RgfxFunctionReflectionOf([lib newFunctionWithName:f.name]);
+		NSString *annotation =
+		    ((id (*)(id, SEL))objc_msgSend)(itself, NSSelectorFromString(@"userAnnotation"));
+		CHECK([annotation isEqualToString:f.want]);
+	}
+}
 @end
 
 namespace {
@@ -29071,6 +29110,7 @@ int main(int argc, char **argv)
 		test_function_reflection_of_predicated_arguments();
 		test_pipeline_reflection_before_macos13();
 		test_reflection_of_program_scope();
+		test_reflection_of_annotations();
 		test_linked_functions_of_macos_11();
 		test_library_members_as_metal();
 		test_library_type_and_install_name();

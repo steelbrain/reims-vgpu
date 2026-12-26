@@ -1682,6 +1682,7 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
 	out.bindings = listOf(bindings);
 	out.programScope = listOf(programScope);
 	out.fragment = entry.stage == RgfxAirEntryStage::Fragment;
+	out.annotation = @(entry.annotation.c_str());
 	out.builtIns = listOf(builtIns);
 	out.leftOut = m.leftOut;
 	out.outputBytes = bytes;
@@ -1741,10 +1742,12 @@ id RgfxFunctionReflectionMake(const RgfxStageReflection &stage, NSString *__stro
 	// (measured: macOS 26.7.1's does).
 	const bool keepsReturnData = class_getInstanceVariable(cls, "_pluginReturnData") != nullptr;
 	NSArray *every = everyBinding(stage);
+	const bool keepsAnnotation = class_getInstanceVariable(cls, "_userAnnotation") != nullptr;
 	const bool alone = stage.fragment && stage.bindings == nil && stage.programScope != nil;
 	if (r == nil || !m.setObject(r, "_arguments", every) ||
 	    (!c.legacy && !m.setObject(r, "_bindings", alone ? nil : every)) ||
 	    !m.setObject(r, "_builtInArguments", stage.builtIns) ||
+	    (keepsAnnotation && !m.setObject(r, "_userAnnotation", stage.annotation)) ||
 	    (stage.pluginReturnData != nil && keepsReturnData &&
 	     !m.setObject(r, "_pluginReturnData", stage.pluginReturnData))) {
 		*why = m.why ?: @"Metal's function reflection was not made";

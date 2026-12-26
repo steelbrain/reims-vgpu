@@ -56,6 +56,7 @@
 //                program names at its own scope: each kernel's pipeline, gated ones with the constant
 //                true and false, vertex and fragment functions', and each function's own reflection
 //                (-[_MTLFunction reflectionWithOptions:]); all of them as CASE program_scope
+//   annotations  each function of tests/annotations.metal (its LIB): its own reflection
 //   r_fetch      v_buffers and f_fetch, which reads its colour attachments (framebuffer fetch)
 //   r_fetch_group  v_buffers and f_fetch_group, which reads colour attachment 0 in raster order
 //                group 0
@@ -559,6 +560,9 @@ int main(int argc, char **argv)
 			systemCase("c_void_system", "NDArrayVectorMatrixMultiply_1_4");
 		if (only != nullptr && strcmp(only, "program_scope") == 0)
 			programScopeCases();
+		if (only != nullptr && strcmp(only, "annotations") == 0)
+			for (NSString *f in L.functionNames)
+				functionCase(f.UTF8String, Fn{f.UTF8String, {}});
 		if (only != nullptr && strcmp(only, "c_width") == 0)
 			computeCase("c_width", Fn{"k_width", {}}, nil, false);
 		if (only != nullptr && strcmp(only, "c_ab_depth") == 0)

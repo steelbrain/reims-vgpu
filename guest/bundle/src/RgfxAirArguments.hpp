@@ -424,6 +424,9 @@ struct RgfxAirEntry {
 	// tests/air_arguments.metal's reads_patch, as Apple's Metal compiler builds them); None for any
 	// other function.
 	RgfxAirPatch patch = RgfxAirPatch::None;
+	// Its [[user_annotation("...")]], from its node of `air.user_annotation` after its arguments';
+	// empty without one.
+	std::string annotation;
 };
 
 // The code of a module that declares function constants: its functions' bodies, as the reader

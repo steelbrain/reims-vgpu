@@ -3400,6 +3400,11 @@ bool entryOf(const Module &m, uint64_t id,
 			out.patch = type == "quad" ? RgfxAirPatch::Quad : RgfxAirPatch::Triangle;
 			continue;
 		}
+		if (extra != nullptr && key == "air.user_annotation") {
+			if (!mdText(m, *extra, 1, out.annotation))
+				return false;
+			continue;
+		}
 		if (extra == nullptr || !mdText(m, *extra, 0, key) || key != "air.work_group_size")
 			continue;
 		if (extra->ops.size() != 4 || !mdUnsigned(m, *extra, 1, out.workGroupSize[0]) ||

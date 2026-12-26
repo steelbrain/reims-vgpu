@@ -71,6 +71,7 @@
 #                   build/pipeline_reflection_check-x86_64 (ARCH=arm64 likewise) over
 #                   build/oracle_reflection.metallib (its c_atomic_texture case over
 #                   build/oracle_reflection_31.metallib, program_scope over program_scope.metallib,
+#                   annotations over annotations.metallib,
 #                   c_width over oracle_reflection_24.metallib,
 #                   and c_ab_depth over oracle_bundle_ds.metallib).
 
@@ -237,6 +238,10 @@ $(eval $(call METALLIB,air_arguments_11,tests,macos-metal2.3,11.0))
 # Metal takes from 3.2 on (tests/program_scope.metal), and the shell tests' writes of a surface so.
 $(eval $(call METALLIB,program_scope,tests,metal3.2,15.0))
 
+# The shell tests' functions of [[user_annotation]] (tests/annotations.metal), which Metal takes from
+# 4.0 on.
+$(eval $(call METALLIB,annotations,tests,metal4.0,26.0))
+
 # The repo's committed metallibs, which Apple's compiler built from our own sources: the reader
 # finds every function of them (tests/air_arguments_test.cpp).
 COMMITTED_METALLIBS = ../../tests/suite/fixtures/shaders:../../crates/reims-vgpu-vulkan/metallibs
@@ -312,7 +317,7 @@ $(VIDEO_DRIVER_TESTBIN): $(VIDEO_DRIVER_TESTOBJS) tests/video_driver_tests.cpp $
 TEST_LIBS = $(CI_KERNEL) $(AIR_REFLECTED) $(patsubst %,$(BUILD)/%.metallib,air_arguments \
 	air_arguments_old air_arguments_11 oracle_reflection oracle_overlap oracle_fnreflect \
 	stage_attributes predicated_arguments undecided_locations stitchable stitch_constants patch \
-	stage_in_oracle oracle_bundle_ds program_scope)
+	stage_in_oracle oracle_bundle_ds program_scope annotations)
 
 test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TESTBIN) \
 	$(MEMBERS_TESTBIN) $(TOOLS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) \
@@ -330,6 +335,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 		RGFX_AIR_ARGUMENTS=$(BUILD)/air_arguments.metallib \
 		RGFX_AIR_ARGUMENTS_11=$(BUILD)/air_arguments_11.metallib \
 		RGFX_PROGRAM_SCOPE=$(BUILD)/program_scope.metallib \
+		RGFX_ANNOTATIONS=$(BUILD)/annotations.metallib \
 		RGFX_LIBRARY_FILE=$(LIBRARY_FILE) RGFX_AIR_REFLECTED=$(AIR_REFLECTED) \
 		RGFX_ORACLE_REFLECTION=$(BUILD)/oracle_reflection.metallib \
 		RGFX_PATCH=$(BUILD)/patch.metallib RGFX_ORACLE_OVERLAP=$(BUILD)/oracle_overlap.metallib \
@@ -463,7 +469,7 @@ PIPEREFLECTBIN = $(BUILD)/pipeline_reflection_check-$(ARCH)
 
 pipeline-reflection-check: $(PIPEREFLECTBIN) $(BUILD)/oracle_reflection.metallib \
 	$(BUILD)/oracle_reflection_31.metallib $(BUILD)/oracle_reflection_24.metallib \
-	$(ORACLE_BUNDLE_DS_LIB) $(BUILD)/program_scope.metallib
+	$(ORACLE_BUNDLE_DS_LIB) $(BUILD)/program_scope.metallib $(BUILD)/annotations.metallib
 
 $(PIPEREFLECTBIN): tools/pipeline_reflection_check.mm tools/oracle/oracle_walk.h src/RgfxPipelineReflection.mm \
 	src/RgfxAirArguments.cpp $(HEADERS) $(MK)
