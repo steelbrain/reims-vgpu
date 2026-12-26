@@ -985,7 +985,8 @@ static void publishPass(bool done) {
 }
 
 // The files the pass keeps on a full system's Data volume beside the bundle, each
-// left alone in a base system: AppleGVA's preference and the stop request's job.
+// left alone in a base system: AppleGVA's preference, the stop request's job and
+// the keyboard's type, last as it can wait for the keyboard.
 // arm64 writes them as the install writes the bundle, through the vnode op
 // vector, so only where the live kernel's has been confirmed.
 static void keepDataFiles() {
@@ -1000,6 +1001,7 @@ static void keepDataFiles() {
 #endif
 	keepVideoPreference();
 	keepStopDaemon();
+	keepKeyboardType();
 }
 
 #if defined(__arm64e__)

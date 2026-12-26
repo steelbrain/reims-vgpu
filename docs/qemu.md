@@ -1896,6 +1896,19 @@ controller undriven, with no USB input or storage; why is not known. Not
 measured: guests on a Windows host, and arm64 guests, whose xHCI controller
 is the `vmapple` machine's own.
 
+**The keyboard's kind.** At a login macOS asks for the type of every keyboard not
+made by Apple, in its Keyboard Setup Assistant, unless
+`/Library/Preferences/com.apple.keyboardtype.plist` has one under the keyboard's
+product, vendor and country code, `1-1575-0` for `usb-kbd`. Nothing the keyboard
+says of itself changes that. **Measured** with macOS 26.7.2 and 15.7.9 (x86-64)
+and 27.3 (arm64): the assistant opened as before with a keyboard whose HID report
+names an ANSI layout, though macOS read it, and on 27.3 with a driver match of
+ours that gave it the type 40, generic ANSI. So vendor/qemu's `usb-kbd` takes the
+kind of the host's keyboard as its `layout`, `ansi`, `iso` or `jis`
+(`crates/reims-ctl/src/keyboard.rs`), and gives it as its USB device version, and
+where the file is missing RgfxGate writes it with that type
+(`guest/rgfxgate/src/rgfx_keyboard.h`).
+
 **A keyboard left alone is silent.** macOS sets an idle rate on a USB keyboard,
 24 ms here, and the USB HID specification has the keyboard send its report
 again at that rate though nothing changed. vendor/qemu's `usb-kbd` does so only
