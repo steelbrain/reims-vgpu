@@ -793,9 +793,57 @@ pub const ENDS: &[super::End] = &[super::End {
 
 fn terminate(p: &Held) {
     use windows_sys::Win32::System::Threading::TerminateProcess;
-    if let Some(p) = &p.process {
+    if let Some(process) = &p.process {
+        // Its pid is no other process's while it is held.
+        raise_low_threads(p.pid as u32);
         // SAFETY: the handle is open with PROCESS_TERMINATE.
-        unsafe { TerminateProcess(p.0, 1) };
+        unsafe { TerminateProcess(process.0, 1) };
+    }
+}
+
+/// Gives process `pid`'s threads of a priority below the normal one the normal one, so that it
+/// ends soon: it ends as its last thread does, which gives its memory back at its own priority, and
+/// Direct3D keeps threads of the idle priority in a QEMU. **Measured** on Windows 11 with every
+/// processor busy, 2026-12-25: a QEMU of an 8 GiB VM ended by TerminateProcess took 28.1 s to go,
+/// where a stop waits 5 s.
+fn raise_low_threads(pid: u32) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessIdOfThread, GetThreadPriority, OpenThread, SetThreadPriority,
+        THREAD_PRIORITY_NORMAL, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
+    };
+    let access = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION;
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: entry has its size set, and each handle is open while it is used and closed once.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut more = Thread32First(all, &mut entry);
+        while more != 0 {
+            if entry.th32OwnerProcessID == pid {
+                let thread = OpenThread(access, 0, entry.th32ThreadID);
+                if !thread.is_null() {
+                    // A thread that ended since the list was made can have left its number to
+                    // another process's. The error GetThreadPriority returns is above them all.
+                    if GetProcessIdOfThread(thread) == pid
+                        && GetThreadPriority(thread) < THREAD_PRIORITY_NORMAL
+                    {
+                        SetThreadPriority(thread, THREAD_PRIORITY_NORMAL);
+                    }
+                    CloseHandle(thread);
+                }
+            }
+            more = Thread32Next(all, &mut entry);
+        }
+        CloseHandle(all);
     }
 }
 
@@ -1667,6 +1715,45 @@ mod tests {
             "Wi-Fi adapters {adapters:?}, location {:?}",
             wifi_location()
         );
+    }
+
+    /// A process's threads below the normal priority get it before it is ended, and its others keep
+    /// theirs: its last thread gives its memory back at its own priority.
+    #[test]
+    fn a_process_s_low_threads_are_raised_and_no_others() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+            THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_IDLE, THREAD_PRIORITY_NORMAL,
+        };
+        let before = [
+            THREAD_PRIORITY_IDLE,
+            THREAD_PRIORITY_BELOW_NORMAL,
+            THREAD_PRIORITY_NORMAL,
+            THREAD_PRIORITY_ABOVE_NORMAL,
+        ];
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let ended = std::sync::Arc::new(std::sync::Mutex::new(ended));
+        let threads = before.map(|priority| {
+            let ended = ended.clone();
+            let thread = std::thread::spawn(move || drop(ended.lock().unwrap().recv()));
+            // SAFETY: the thread's handle is open while its JoinHandle lives.
+            assert_ne!(
+                unsafe { SetThreadPriority(thread.as_raw_handle(), priority) },
+                0
+            );
+            thread
+        });
+        raise_low_threads(std::process::id());
+        // SAFETY: as above.
+        let after = threads
+            .each_ref()
+            .map(|t| unsafe { GetThreadPriority(t.as_raw_handle()) });
+        drop(end);
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(after, before.map(|p| p.max(THREAD_PRIORITY_NORMAL)));
     }
 
     /// The null device, as a detached process's log.
