@@ -1916,9 +1916,17 @@ impl Server {
         let steps = a.steps.into_iter().enumerate().map(read);
         let steps = steps.collect::<Result<Vec<_>>>()?;
         let vm = self.running(&a.vm)?;
+        // The display a step names, or names a view of.
+        let named = |s: &Value| match s["view"].as_u64() {
+            Some(v) => Some(self.view(v, &a.vm).map(|(v, _)| v.display)),
+            None => s["display"].as_u64().map(|n| Ok(n as u32)),
+        };
         let display = match a.view {
             Some(v) => self.view(v, &a.vm)?.0.display,
-            None => 0,
+            None => {
+                let last = steps.iter().rev().find_map(|(_, s)| named(s));
+                last.transpose()?.unwrap_or(0)
+            }
         };
         let to = match &a.record {
             Some(to) => Some(create(&save_to(to, &vm, display)?)?),
@@ -3163,6 +3171,76 @@ mod tests {
             );
             assert!(said.contains("image/png"), "{said}");
             assert!(presses.is_empty(), "{presses:?}");
+        }
+    }
+
+    /// The picture after a `do` is of the display its last step to name one is on, where the `do`
+    /// names no view itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_do_shows_the_display_its_steps_name() {
+        let env = Env::new("mcp-do-display");
+        let vm = register(&env, "mac");
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let socket = vm.qmp_socket_made();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let cursor = std::cell::Cell::new(0);
+        fake_qmp(&socket, move |asked| {
+            let given = &asked["arguments"];
+            let value = match asked["execute"].as_str().unwrap() {
+                "qom-list" => json!([
+                    { "name": "displays" }, { "name": "connected" }, { "name": "cursor-display" }
+                ]),
+                "qom-get" => match given["property"].as_str().unwrap() {
+                    "displays" => json!(4),
+                    "connected" => json!(0b0011),
+                    _ => json!(cursor.get()),
+                },
+                "qom-set" => {
+                    cursor.set(given["value"].as_u64().unwrap());
+                    json!({})
+                }
+                "screendump" => {
+                    std::fs::write(given["filename"].as_str().unwrap(), buttons_at(&[20])).unwrap();
+                    json!({})
+                }
+                _ => json!({}),
+            };
+            json!({ "return": value })
+        });
+        let mut server = server(&["mac"]);
+        let mut call = |tool: &str, mut args: Value| {
+            args["vm"] = json!("mac");
+            let content = server.call(tool, args, &|| false).unwrap();
+            content
+                .iter()
+                .filter_map(|c| c["text"].as_str())
+                .collect::<String>()
+        };
+        // Views 1 and 2.
+        call("screenshot", json!({ "display": 0 }));
+        call("screenshot", json!({ "display": 1 }));
+        let click =
+            |view: u32| json!({ "tool": "click", "x": 5, "y": 5, "view": view, "wait": false });
+        let key = json!({ "tool": "press_keys", "keys": "tab", "wait": false });
+        let wait = json!({ "tool": "wait", "seconds": 0.1, "display": 1 });
+        let said = [
+            (json!({ "steps": [click(2)] }), 1),
+            (json!({ "steps": [click(1), click(2), key] }), 1),
+            (json!({ "steps": [click(2), click(1)] }), 0),
+            (json!({ "steps": [key, wait] }), 1),
+            (json!({ "steps": [key] }), 0),
+            (json!({ "view": 1, "steps": [click(2)] }), 0),
+        ]
+        .map(|(args, display)| (call("do", args), display));
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let _ = std::fs::remove_file(&socket);
+        for (i, (said, display)) in said.iter().enumerate() {
+            assert!(
+                said.contains(&format!(", of display {display}, ")),
+                "{i}: {said}"
+            );
         }
     }
 
