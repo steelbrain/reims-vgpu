@@ -221,6 +221,9 @@ you've renewed it.
 - While a file goes over the link, your computer looks for Wi-Fi networks only about every two
   minutes, as each search interrupts the transfer. Joining a network works as always, and breaks
   the transfer off. Nothing in your network settings changes.
+- While the link is up for AirDrop or AirPlay and your computer isn't on Wi-Fi, its list of networks
+  takes longer to renew. On the one Intel card we've measured, a search took 19 to 26 seconds, and
+  3 seconds at most without the link. macOS turns the link off by itself when it no longer needs it.
 - A device that looks for others to send to announces itself over Bluetooth LE. A VM that hears this
   shows itself over the second link, so it can receive. An Intel Mac VM announces itself in macOS
   15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins
