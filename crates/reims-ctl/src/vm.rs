@@ -3817,7 +3817,7 @@ pub(crate) mod tests {
     }
 
     /// The registry's lock as another process, 4242, holds it.
-    fn changing_by_another() -> std::fs::File {
+    pub(crate) fn changing_by_another() -> std::fs::File {
         let file = paths::registry_file();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let lock = std::fs::File::create(file.with_extension("lock")).unwrap();

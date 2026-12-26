@@ -5305,6 +5305,35 @@ mod tests {
         }
     }
 
+    /// A delete takes its own VM off the list of VMs and leaves those another reims-ctl puts on it
+    /// meanwhile, here a thread, as a create's end after an hour's download does: the list is read
+    /// again for the change, and not saved as the delete found it
+    #[test]
+    fn a_delete_keeps_the_vms_put_on_the_list_meanwhile() {
+        let env = Env::new("delete-beside-create");
+        let names = |of: &str| -> Vec<String> { (0..30).map(|n| format!("{of}{n:02}")).collect() };
+        let (new, old) = (names("new"), names("old"));
+        for name in &old {
+            register(name, &env.root.join(name), "");
+        }
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for name in &new {
+                    Registry::change(&mut |_| {}, |reg| reg.add(name, &env.root.join(name)))
+                        .unwrap();
+                }
+            });
+            for name in &old {
+                delete_vm(name, true).unwrap();
+            }
+        });
+        let left = Registry::load().unwrap().vms;
+        assert_eq!(
+            left.iter().map(|e| &e.name).collect::<Vec<_>>(),
+            new.iter().collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn a_running_vm_whose_settings_do_not_read_is_not_deleted() {
         let env = Env::new("delete-running");

@@ -4329,6 +4329,48 @@ esac
         assert!(saved.contains("disk_controller = \"nvme\"\n"), "{saved}");
     }
 
+    /// A VM made while another reims-ctl changes the list of VMs waits for that one and goes on the
+    /// list as it is then: the VM the other put there meanwhile stays on it
+    #[test]
+    fn a_create_keeps_a_vm_put_on_the_list_as_it_ends() {
+        use crate::host::{Arch, Os};
+        use crate::opencore::tests::{image, plist, qcow2};
+        let env = crate::testenv::Env::new("create-beside-create");
+        let made = env.root.join("made.qcow2");
+        std::fs::write(&made, qcow2(&image(plist("").as_bytes()))).unwrap();
+        let script = format!(
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+             echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+            made = made.display(),
+        );
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        std::fs::write(env.root.join("disk.img"), b"a disk").unwrap();
+        let mut spec = Spec::new("mac");
+        spec.dir = Some(env.root.join("vms/mac"));
+        spec.disk = Some(DiskSource::Existing {
+            path: env.root.join("disk.img"),
+            mode: ImportMode::Copy,
+        });
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let mut other = Some(crate::vm::tests::changing_by_another());
+        create(spec, host, &mut |said| {
+            if said.starts_with("waiting to put the VM on the list") {
+                let mut theirs = Registry::load().unwrap();
+                theirs.add("theirs", &env.root.join("theirs")).unwrap();
+                theirs.save().unwrap();
+                drop(other.take());
+            }
+        })
+        .unwrap();
+        let list = Registry::load().unwrap().vms;
+        let names: Vec<&str> = list.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["mac", "theirs"]);
+    }
+
     /// A create given an OpenCore image copies it, and names the Mac it presents with the macOS
     /// releases that Mac runs, which the disk's must be: the image, not the disk's macOS, chose
     /// it.
