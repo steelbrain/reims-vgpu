@@ -420,7 +420,10 @@ mod moves {
         // An offer: as many frames as move it, and while the person thinks one now and then, by which
         // the two keep their connection.
         let came = lasts(true, secs(10), true);
-        said.is(came.moved == Some(to), &format!("an offer moves it: {came:?}"));
+        said.is(
+            came.moved == Some(to),
+            &format!("an offer moves it: {came:?}"),
+        );
         wifi.stop(owner).unwrap();
         wifi.begin(owner, TWO, to, mhz).unwrap();
         let mut gone = None;
