@@ -1843,6 +1843,33 @@ struct Counts {
     to_land: Duration,
     to_land_most: Duration,
     signalled: u64,
+    /// Whether a picture of [`SLOW_PICTURE`] was logged: a session's first one is.
+    told_slow: bool,
+}
+
+/// How long a picture takes, from its decode's take to its signal, to be logged with the steps it
+/// stood in: a person sees the movie stop.
+const SLOW_PICTURE: Duration = Duration::from_millis(250);
+
+/// How much of the last ten seconds some task of the host waited for memory, in Linux's words
+/// (`/proc/pressure/memory`), for the log line of a slow picture; empty where the host does not
+/// say.
+fn memory_waits() -> String {
+    let pressure = if cfg!(target_os = "linux") {
+        std::fs::read_to_string("/proc/pressure/memory").unwrap_or_default()
+    } else {
+        String::new()
+    };
+    memory_waits_of(&pressure)
+}
+
+/// [`memory_waits`] of the file's text.
+fn memory_waits_of(pressure: &str) -> String {
+    let some = pressure.lines().find_map(|line| line.strip_prefix("some "));
+    let share = some.and_then(|some| some.split(' ').find_map(|f| f.strip_prefix("avg10=")));
+    share.map_or_else(String::new, |share| {
+        format!("; programs on this computer waited for memory in {share} % of the last 10 s")
+    })
 }
 
 /// The outputs a session's decodes landed in, told apart by their memory: the luma plane's
@@ -2712,6 +2739,7 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             landed,
             taken,
         } = job;
+        let begun = clock.now();
         let key = output_key(&output);
         if lander.begin(value, key) {
             // Before its landing, which then posts no completion at its decode: its command
@@ -2754,6 +2782,7 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
                 refused_or_none.err().map(Err)
             }
         };
+        let landed_at = clock.now();
         if let Some(waited) = waited {
             let mut counts = lander.counts.lock();
             counts.after_uses += 1;
@@ -2845,11 +2874,36 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
         drop((output, bitstream));
         lander.signal(value, carried);
         let took = clock.now().saturating_duration_since(taken);
-        {
+        let tell = {
             let mut counts = lander.counts.lock();
             counts.to_land += took;
             counts.to_land_most = counts.to_land_most.max(took);
             counts.signalled += 1;
+            // One handed over while the hardware opened waited for that.
+            let slow = took >= SLOW_PICTURE && !late && !counts.told_slow;
+            counts.told_slow |= slow;
+            slow
+        };
+        if tell {
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            let (queued, landing) = (
+                begun.saturating_duration_since(taken),
+                landed_at.saturating_duration_since(begun),
+            );
+            let uses = waited.unwrap_or_default();
+            log::info!(
+                "hardware video: {name}: a picture took {:.0} ms: {:.0} ms until its landing \
+                 began, {:.0} ms for the guest's GPU work on its output, {:.0} ms for the \
+                 hardware and its landing, {:.0} ms for the pictures before it (a session's \
+                 first of over {} ms){}",
+                ms(took),
+                ms(queued),
+                ms(uses),
+                ms(landing.saturating_sub(uses)),
+                ms(took.saturating_sub(queued + landing)),
+                SLOW_PICTURE.as_millis(),
+                memory_waits()
+            );
         }
         lander.order.lock().idle += 1;
     }

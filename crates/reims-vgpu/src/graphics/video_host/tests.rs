@@ -2304,6 +2304,52 @@ fn a_picture_into_an_output_in_use_is_told_at_its_decode_and_lands_after_the_use
     assert_eq!(s.counts.lock().after_uses, 1);
 }
 
+/// A session's first picture that takes [`SLOW_PICTURE`] is logged with the step it stood in, the
+/// hardware's here, and no later one.
+#[test]
+fn a_session_s_first_slow_picture_is_logged_with_its_step() {
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Info);
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let [first, second] = [0; 2].map(|_| gate());
+    let gated = |gate: Gate| Ok(Some(Picture::Gated(7, Arc::clone(&log), gate)));
+    let s = session(&p, vec![gated(first.1), gated(second.1)], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let output = (buffer(&p, 16384, PRIVATE), MemoryLife::new());
+    for (value, key) in (1..).zip([first.0, second.0]) {
+        decode_into(&s, &bitstream, &output.0, &output.1);
+        assert!(key.reached());
+        std::thread::sleep(SLOW_PICTURE);
+        key.open();
+        assert!(event_of(&s).wait_until_signaled_value(value, 10_000));
+    }
+    // Its landing threads are joined: what they log is written.
+    drop(s);
+    let lines = lines.end();
+    let said: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains(": a picture took"))
+        .collect();
+    let hardware = (said.first())
+        .and_then(|line| line.split("on its output, ").nth(1)?.split(" ms").next())
+        .and_then(|ms| ms.parse::<u64>().ok());
+    assert_eq!(said.len(), 1, "{lines:?}");
+    assert!(hardware >= Some(250), "{said:?}");
+}
+
+/// Linux's memory pressure is said by the share in which some task waited, and nothing is said of
+/// a host that tells none.
+#[test]
+fn a_slow_picture_s_line_says_the_host_s_memory_pressure() {
+    let file = "some avg10=12.34 avg60=1.03 avg300=2.99 total=3590777048\n\
+                full avg10=9.87 avg60=0.84 avg300=2.45 total=2958643209\n";
+    assert_eq!(
+        memory_waits_of(file),
+        "; programs on this computer waited for memory in 12.34 % of the last 10 s"
+    );
+    assert_eq!(memory_waits_of(""), "");
+}
+
 /// A decode that answers no picture, or is refused, once its hardware is open clears a new output's
 /// planes only once the guest's GPU work on the output ended: it is signalled no sooner.
 #[test]
