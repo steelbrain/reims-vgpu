@@ -166,8 +166,8 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
      r"|guest/(prebuilt|prebuilt-arm64e|wlan)/|firmware/|scripts/[^/]*$|rust-toolchain\.toml)", ("ctl-tests",)),
     # The records of the prebuilt ROM and kext sets, which prove that they build, and README.md.
     (r"^(guest/|firmware/|README\.md$)", ("lints",)),
-    # This script and dispatch.sh, whose tests xtask's run.
-    (r"^scripts/internal/(land|dispatch|without-card)", ("lints",)),
+    # This script and those beside it, whose tests xtask's run.
+    (r"^scripts/internal/(land|dispatch|without-card|tidy_disk|dev[-_]env)", ("lints",)),
 )]
 # Paths that ask for no leg by themselves. A path neither here nor in a rule takes every library leg.
 NONE = re.compile(r"^(docs/|os/|assets/|scripts/internal/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"

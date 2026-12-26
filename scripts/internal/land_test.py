@@ -362,7 +362,8 @@ class Windows(Origin):
 
 class Scripts(Origin):
     def test_a_landings_own_scripts_ask_for_the_lints_whose_xtask_runs_their_tests(self):
-        for name in ("land.py", "land_test.py", "dispatch.sh", "without-card.sh"):
+        for name in ("land.py", "land_test.py", "dispatch.sh", "without-card.sh", "tidy_disk.py", "tidy_disk_test.py",
+                     "dev-env.sh", "dev_env_test.py"):
             with self.subTest(name):
                 base = self.git("rev-parse", "HEAD")
                 self.commit(name, {f"scripts/internal/{name}": f"# {name}\n"})
