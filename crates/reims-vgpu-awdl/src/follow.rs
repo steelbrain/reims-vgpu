@@ -4,9 +4,10 @@
 //! Every node visits channel 6, but one that has a second meeting channel, or an access point on
 //! another channel, may be there in few slots: a Mac in 5 of 16, and in 149 in 7, or in 1 and 2
 //! (measured on one). A radio that stays on 6 has as few for a file. So it starts where it meets
-//! everyone, moves while there is much to carry, and goes back once nothing is. It doesn't come by
-//! channel 6 in between: each visit stops the transfer for as long as it lasts, so a node that is on
-//! channel 6 alone finds it after the transfer.
+//! everyone, moves while there is much to carry or an offer waits for its answer, and goes back once
+//! neither is so. It doesn't come by channel 6 in between: each visit stops the transfer for as long
+//! as it lasts, so a node that is on channel 6 alone finds it after the transfer, and after an offer
+//! that nobody answers a minute later.
 //!
 //! Best of all is the channel of the host's own connection ([`Follow::own`]), where a node names
 //! it, as it does where both use one access point: the card has no other channel to serve then, so
@@ -45,6 +46,14 @@ const WHILE: u64 = 1_000_000;
 /// How long a node counts as exchanging data after that, in microseconds: a pause between two
 /// files is shorter, and a radio that is back is found again.
 const BUSY: u64 = 5_000_000;
+/// An offer is some 80 data frames in a second, and then the person thinks. All that goes meanwhile
+/// is a frame each way every second or two, by which the two keep their connections (measured between
+/// two macOS 26 guests). The radio waits for the answer where it is, so the file starts at once, for
+/// as long as they do that and at most this long, in microseconds: whoever answers has done it by
+/// then, and other nodes may look for it on [`MEETS`].
+const ANSWERS: u64 = 60_000_000;
+/// More data frames than this are no offer but a file, with which nothing is left to wait for.
+const OFFER: u32 = 400;
 /// How much better another channel must be, as a move costs some of a round: a third at least, and
 /// this many halves of a slot.
 const MORE: u32 = 2;
@@ -71,8 +80,11 @@ struct Node {
     heard: u64,
     /// The data frames since a moment.
     data: (u32, u64),
-    /// Until when it counts as exchanging data.
+    /// Until when it counts as exchanging data, how many frames that were so far, and when they were
+    /// last as many as a transfer's.
     busy: u64,
+    frames: u32,
+    many: u64,
     /// The same by any frame between the two, where it is on one channel alone.
     met: u64,
 }
@@ -205,6 +217,8 @@ impl Follow {
             heard: now,
             data: (0, now),
             busy: 0,
+            frames: 0,
+            many: 0,
             met: 0,
         };
         self.nodes.insert(from, node);
@@ -227,7 +241,14 @@ impl Follow {
             (*count, *since) = (0, now);
         }
         *count = count.saturating_add(1);
+        if node.busy <= now {
+            node.frames = 0;
+        }
+        node.frames = node.frames.saturating_add(1);
         if *count >= MANY {
+            (node.busy, node.many) = (now.saturating_add(BUSY), now);
+        } else if node.busy > now && node.frames <= OFFER && now.saturating_sub(node.many) < ANSWERS
+        {
             node.busy = now.saturating_add(BUSY);
         }
     }
@@ -405,6 +426,40 @@ mod tests {
             matches!(moves[..], [(at, 149)] if at < 1_000_000),
             "{moves:?}"
         );
+    }
+
+    #[test]
+    fn it_waits_for_the_answer_to_an_offer_where_it_is_and_comes_back_where_none_comes() {
+        // `frames` in a second, then one each way every two seconds for `keeps`: how long the radio is
+        // on 149.
+        let stays = |frames: u32, keeps: u64| {
+            let (mut f, mut gone, mut back) = (Follow::new(6), None, None);
+            for now in (S..150 * S).step_by(10_000) {
+                f.heard(node(1), mac(), now);
+                let since = now - S;
+                if since < S && since / 10_000 < 80 {
+                    (0..frames / 80).for_each(|_| f.data(node(1), now));
+                } else if since < keeps && since % (2 * S) < 20_000 {
+                    f.data(node(1), now);
+                }
+                if let Some(channel) = f.next(&ALL, now) {
+                    f.moved(channel, now);
+                    if channel == 149 {
+                        assert_eq!(gone.replace(now), None, "it goes once");
+                    } else {
+                        assert_eq!((channel, back.replace(now)), (6, None));
+                    }
+                }
+            }
+            (back.unwrap() - gone.unwrap()) / S
+        };
+        assert!(
+            (29..=34).contains(&stays(80, 30 * S)),
+            "answered, or taken back"
+        );
+        assert!((59..=66).contains(&stays(80, 149 * S)), "nobody answers");
+        assert!(stays(80, 0) <= 6, "nobody is there any more");
+        assert!(stays(800, 149 * S) <= 6, "a file, and it is over");
     }
 
     #[test]

@@ -17,7 +17,7 @@
 //! CARD OTHER-CARD [CHANNEL]`, as root, has a guest on the first card and on the second a node that
 //! says it is on channel 149 in more slots than on 6, as a Mac may be, or on CHANNEL, that of the
 //! host's connection, in all but one: the guest's radio goes there while data flows between the two,
-//! and comes back. `beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS` has the host use its own
+//! waits there for the answer to an offer, and comes back. `beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS` has the host use its own
 //! connection, on which it has the first address, with a download, an upload and a call: with no
 //! guest on the card, with one that sends nothing, and with one that sends all it can to a second on
 //! the other card. It ends with 75, and no verdict, where the connection isn't well with no guest:
@@ -372,8 +372,8 @@ mod moves {
         let packets = Packets::new().unwrap();
         packets.bind(listener).unwrap();
         let mut number = 0;
-        let mut lasts = |talk, seconds, until_moved| {
-            let lasts = Duration::from_secs(seconds);
+        let secs = Duration::from_secs;
+        let mut lasts = |talk, lasts, until_moved| {
             go(
                 &mut guest,
                 &packets,
@@ -384,12 +384,12 @@ mod moves {
                 |_| (),
             )
         };
-        let came = lasts(false, 3, false);
+        let came = lasts(false, secs(3), false);
         said.is(
             came.moved.is_none(),
             &format!("it stays with no data: {came:?}"),
         );
-        let came = lasts(true, 10, true);
+        let came = lasts(true, secs(10), true);
         said.is(
             came.moved == Some(to) && came.after < Duration::from_secs(3),
             &format!("it goes to channel {to} with data: {came:?}"),
@@ -403,12 +403,12 @@ mod moves {
         said.is(is == [mhz], &format!("the kernel has it there: {is:?}"));
         wifi.stop(owner).unwrap();
         wifi.begin(owner, TWO, to, mhz).unwrap();
-        let came = lasts(true, 5, false);
+        let came = lasts(true, secs(5), false);
         said.is(
             came.heard * 10 >= came.sent * 9 && came.others * 10 >= came.sent * 9,
             &format!("frames go both ways there: {came:?}"),
         );
-        let came = lasts(false, 20, true);
+        let came = lasts(false, secs(20), true);
         said.is(
             came.moved == Some(6) && came.after > Duration::from_secs(3),
             &format!("it comes back once no data flows: {came:?}"),
@@ -417,8 +417,30 @@ mod moves {
         said.is(is == [2437], &format!("the kernel has it there: {is:?}"));
         wifi.stop(owner).unwrap();
         wifi.begin(owner, TWO, 6, 2437).unwrap();
+        // An offer: as many frames as move it, and while the person thinks one now and then, by which
+        // the two keep their connection.
+        let came = lasts(true, secs(10), true);
+        said.is(came.moved == Some(to), &format!("an offer moves it: {came:?}"));
+        wifi.stop(owner).unwrap();
+        wifi.begin(owner, TWO, to, mhz).unwrap();
+        let mut gone = None;
+        for _ in 0..8 {
+            gone = gone.or(lasts(false, secs(2), true).moved);
+            gone = gone.or(lasts(true, Duration::from_millis(5), false).moved);
+        }
+        said.is(
+            gone.is_none(),
+            &format!("it waits there for the answer, 16 s: {gone:?}"),
+        );
+        let came = lasts(false, secs(20), true);
+        said.is(
+            came.moved == Some(6) && came.after > Duration::from_secs(3),
+            &format!("it comes back once the two say nothing more: {came:?}"),
+        );
+        wifi.stop(owner).unwrap();
+        wifi.begin(owner, TWO, 6, 2437).unwrap();
         // Less than what moves it.
-        let came = lasts(true, 1, true);
+        let came = lasts(true, secs(1), true);
         said.is(
             came.others > 0 && came.heard > 0,
             &format!("and frames go both ways again: {came:?}"),

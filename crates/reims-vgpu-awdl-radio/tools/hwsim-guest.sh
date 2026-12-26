@@ -346,7 +346,7 @@ is "case 1: two whole nodes, each its own program" [ $r = 0 ]; same "case 1, the
 rh "loaded after: $(lsmod | grep -cE "^($SHUTS) ") of the 3"
 /rvg/reims-vgpu-awdl-radio-try reach "/run/awdl/$N0" "$N0" "$N1" 198.51.100.2 > reach.txt 2>&1; r=$?; sed 's/^/RH   /' reach.txt; is "case 1: no node reaches the host" [ $r = 0 ]; same "case 1, the node that means harm"
 is "case 1: a session is declined, and counted" logged "block acknowledgement was asked for 2 times, 1 of them by another network's address, 2 declined"
-/rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N1" > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 1: the radio goes where a Mac is most, and comes back" [ $r = 0 ]; is "case 1: the log says at which rate a node's presence came" logged "said of themselves: .* by older rate 6"
+/rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N1" > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 1: the radio goes where a Mac is most, waits there for an offer's answer, and comes back" [ $r = 0 ]; is "case 1: the log says at which rate a node's presence came" logged "said of themselves: .* by older rate 6"
 is "case 1: and what the transfer was like" logged "a transfer over the direct link: [1-9][0-9]* ms, .* in [1-9][0-9]* frames, .* of 16 slots, [1-9][0-9]* in the mean, with [1-9]"; journalctl -u "awdl$N0" -o cat | grep -E "sent: |data heard|of themselves|a transfer over" | tail -5 | sed "s/^/RH   /"; same "case 1, the radio that moves"
 try flood "/run/awdl/$N0" "/run/awdl/$N1" > flood.txt 2>&1; r=$?; sed 's/^/RH   /' flood.txt; is "case 1: a guest that sends all it can" [ $r = 0 ]; same "case 1, the guest that sends all it can"
 may() { try ask "/run/awdl/$N0" 2>&1 | tee -a may.txt | grep '^TRY may:'; }; : > may.txt; ALONE=$(may); same "case 1, one that asks"; hold "$N0" 6; BESIDE=$(may); sed 's/^/RH   /' may.txt
@@ -394,7 +394,7 @@ systemctl stop "awdl$N0.socket" "awdl$N1.socket" "awdl$N0.service" "awdl$N1.serv
 
 # The kernel takes no group owner beside an access point on a made-up card, so the node has a card of its own.
 rh "case 12: a file goes on the connection's channel"; cards 2 3; service "$N0"; is "case 12: the card can" asks; network "$W1" theirs 36 a; is "case 12: the card has a connection" join "$W0"; look > before.txt
-/rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N2" 36 > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 12: the radio goes to the connection's channel while data flows with a node that is there, and comes back" [ $r = 0 ]
+/rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N2" 36 > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 12: the radio goes to the connection's channel while data flows with a node that is there, waits there for an offer's answer, and comes back" [ $r = 0 ]
 is "case 12: and the connection stays" on "$W0"; same "case 12"
 rh "case 14: the host looks for networks while a file goes"; look > before.txt; iw event > seen.txt & E=$!
 ends() { sed -nE "s/^$W0 .*scan (finished|aborted).*/\1/p" seen.txt | tr '\n' ' '; } # how each of the host's searches ended
