@@ -3335,6 +3335,7 @@ esac
     #[cfg(unix)]
     #[test]
     fn a_converted_disk_is_synced_before_it_is_the_vms() {
+        use reims_restore::sys::syncs::{Holds, Synced, watch};
         let env = crate::testenv::Env::new("create-sync");
         let q = fake_qemu_img(&env);
         let src = env.root.join("old.vdi");
@@ -3355,7 +3356,16 @@ esac
         };
         let go = std::sync::atomic::AtomicBool::new(false);
         let convert = || convert_disk(&src, &f, &env.root, "disk", &mut |_| {}, &go);
-        convert().unwrap();
+        // Whole on the disk under the name it is written by, before it takes its own.
+        let (made, synced) = watch(convert);
+        made.unwrap();
+        let part = Synced {
+            path: std::fs::canonicalize(&env.root)
+                .unwrap()
+                .join("disk.qcow2.part"),
+            holds: Holds::Bytes(std::fs::read(env.root.join("disk.qcow2")).unwrap()),
+        };
+        assert!(synced.contains(&part), "{synced:?}");
         std::fs::remove_file(env.root.join("disk.qcow2")).unwrap();
         std::fs::remove_file(&q.img).unwrap();
         crate::testenv::program(&q.img, &shut);
