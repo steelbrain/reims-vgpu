@@ -796,6 +796,19 @@ pub struct VideoPlane<'a, P: Platform> {
     pub(crate) drawn: Option<crate::graphics::drawn::DrawnTarget<P>>,
 }
 
+impl<P: Platform> VideoPlane<'_, P> {
+    /// Whether a decode's picture lands in the plane's surface rather than in its buffer (on
+    /// Windows, over a Direct3D 11 texture too).
+    pub(crate) fn in_surface(&self) -> bool {
+        #[cfg(unix)]
+        return self.surface.is_some();
+        #[cfg(windows)]
+        {
+            self.surface.is_some() || self.drawn.is_some()
+        }
+    }
+}
+
 /// One plane of a video cache's surface, as a decode's picture lands in it
 /// ([`VideoPlane::surface`]): the surface's memory, which the host's video imports, the plane's
 /// image, and where the plane lies in the memory.
@@ -1726,17 +1739,13 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// the surface holds rows for the plane
     /// ([`Caches::decoded_rows`](super::surface_cache::Caches::decoded_rows)), so its pages take
     /// the rows below the crop that the decode wrote, as a Mac's decoder writes them. A plane
-    /// whose picture lands in its cache's surface (`VideoPlane::surface`, on Windows
-    /// `VideoPlane::drawn` too) writes none of the buffer.
+    /// whose picture lands in its cache's surface ([`VideoPlane::in_surface`]) writes none of the
+    /// buffer.
     pub(super) fn coded_rows(&self, planes: [(u64, &VideoPlane<'_, P>); 2], output_rows: u32) {
         let output_rows = u64::from(output_rows);
         let rows = [output_rows, output_rows.div_ceil(2)];
         for ((id, plane), rows) in planes.into_iter().zip(rows) {
-            #[cfg(unix)]
-            let apart = plane.surface.is_some();
-            #[cfg(windows)]
-            let apart = plane.surface.is_some() || plane.drawn.is_some();
-            if !plane.cached || apart || rows <= plane.height {
+            if !plane.cached || plane.in_surface() || rows <= plane.height {
                 continue;
             }
             let Some(place) = self.entry(id).and_then(|e| e.place) else {

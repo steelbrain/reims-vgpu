@@ -2810,6 +2810,8 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     let (luma, chroma) = planes(&cache, &cache, 96);
+    // A picture in the buffer leaves coded rows there to move, and one in the surface none.
+    assert!(!luma.in_surface() && !chroma.in_surface());
     let (luma, chroma) = (
         VideoPlane {
             surface: Some(target(0)),
@@ -2820,6 +2822,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
             ..chroma
         },
     );
+    assert!(luma.in_surface() && chroma.in_surface());
     let output = DecodeOutput::of(&decode(&bitstream, (luma, chroma))).unwrap();
     land_in(Picture::InPlaceOnly(SHORT), &output, &mut stage).unwrap();
     let passes = p.call_log().calls_to(RENDER);
