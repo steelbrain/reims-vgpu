@@ -95,6 +95,8 @@ use crate::config::{
     PointerBeyond, PointerMotion, ScrollEvent, ScrollPhase,
 };
 use crate::geometry;
+#[cfg(any(target_os = "windows", test))]
+use crate::grab::ProgramKey;
 use crate::grab::{self, Grab};
 use crate::input::Guest;
 pub(crate) use crate::input::{At, ToHost};
@@ -221,6 +223,10 @@ pub(crate) struct Input {
     swipe: Option<Swipe>,
     /// A close's question is open over the window: nothing reaches the guest (the module doc).
     question: bool,
+    /// The ways a program made a key the window got since it gained the keyboard
+    /// ([`Self::program_key`]).
+    #[cfg(any(target_os = "windows", test))]
+    program_keys: Vec<ProgramKey>,
 }
 
 impl std::fmt::Debug for Input {
@@ -586,6 +592,8 @@ impl Input {
     /// ([`Grab::focus_gained`]), and the title names the chord where it does.
     pub(crate) fn focus_gained(&mut self) -> Reaction {
         self.focused = true;
+        #[cfg(any(target_os = "windows", test))]
+        self.program_keys.clear();
         let regrab = self.grab.focus_gained();
         Reaction {
             held_changed: regrab || self.holds_keyboard(),
@@ -631,6 +639,18 @@ impl Input {
     #[cfg(any(target_os = "windows", test))]
     pub(crate) fn modal_loop_started(&mut self) {
         self.guest.lift();
+    }
+
+    /// A key came that a program made this way (on Windows, `super::super::windows`): whether the
+    /// window's line of it is due, once each way since the window gained the keyboard. The key
+    /// itself goes to the guest as any other.
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn program_key(&mut self, key: ProgramKey) -> bool {
+        let due = self.focused && !self.program_keys.contains(&key);
+        if due {
+            self.program_keys.push(key);
+        }
+        due
     }
 
     /// The release chord: every key held is lifted, the compositor has its shortcuts until the
@@ -990,6 +1010,23 @@ mod tests {
         );
         input.key(0x05, true, false);
         assert_eq!(input.take(), vec![], "no keys without the keyboard");
+    }
+
+    /// A key a program made is told once each way while the window has the keyboard, and again
+    /// after the window next gains it; a window without the keyboard tells none
+    #[test]
+    fn a_program_s_keys_are_told_once_each_time_the_window_gains_the_keyboard() {
+        let mut input = Input::new();
+        assert!(!input.program_key(ProgramKey::Posted), "no keyboard yet");
+        for _ in 0..2 {
+            input.focus_gained();
+            assert!(input.program_key(ProgramKey::Made));
+            assert!(!input.program_key(ProgramKey::Made));
+            assert!(input.program_key(ProgramKey::Posted));
+            assert!(!input.program_key(ProgramKey::Posted));
+            input.focus_lost();
+            assert!(!input.program_key(ProgramKey::Made), "the keyboard lost");
+        }
     }
 
     /// A modal loop's start (on Windows: moving or sizing the window, its system menu) lifts every

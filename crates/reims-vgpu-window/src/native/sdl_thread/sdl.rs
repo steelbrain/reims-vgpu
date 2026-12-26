@@ -85,6 +85,8 @@ pub(crate) use super::ui::no_screens;
 use crate::beyond::Hold;
 use crate::close::{self, Answer};
 use crate::geometry::{Lead, Rect, Shape};
+#[cfg(target_os = "windows")]
+use crate::grab::ProgramKey;
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
 use crate::screens;
@@ -166,6 +168,25 @@ pub(crate) fn modal_loop_started(hwnd: *mut std::ffi::c_void) {
         if !shell.closed && unsafe { super::super::windows::handle_of(shell.sdl) } == hwnd {
             shell.input.modal_loop_started();
             shell.flush();
+        }
+    });
+}
+
+/// A key a program made this way came for the window whose handle is `hwnd`
+/// (`super::super::windows`, "Which window gets a key"): logged at info the first time since the
+/// window gained the keyboard, naming no key (`crate::grab::keyboard_line`).
+#[cfg(target_os = "windows")]
+pub(crate) fn program_key(hwnd: *mut std::ffi::c_void, key: ProgramKey) {
+    shell::try_each_open_mut(|shell| {
+        // SAFETY: SDL's window, open, on the UI thread, which made it.
+        let its = !shell.closed && unsafe { super::super::windows::handle_of(shell.sdl) } == hwnd;
+        if its && shell.input.program_key(key) {
+            let (id, title) = (shell.window.id(), shell.window.title());
+            let change = KeyboardChange::Program(key);
+            log::info!(
+                "{}",
+                grab::keyboard_line(id, title, crate::native::now(), change)
+            );
         }
     });
 }

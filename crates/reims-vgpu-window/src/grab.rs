@@ -38,7 +38,11 @@
 //! where the release chord let it go, the chord's keys as they went down ([`keyboard_line`]).
 //! Each line names the window by its id and title, and the time on the monotonic clock, so the
 //! lines of several windows show how the keyboard passed between them, and which keys made each
-//! release chord.
+//! release chord. On Windows a window that has the keyboard also logs that a program, and not a
+//! keyboard, makes keys it gets ([`ProgramKey`]), once each time it gains the keyboard and naming
+//! no key. Text typed into a window that also shows in another program's, while the window's lines
+//! have it hold the keyboard, was put there by a program that reads the keyboard itself: Windows
+//! hands each key to one window (`native/windows.rs`, "Which window gets a key").
 
 use reims_vgpu_vulkan::core::platform::os::MonoTime;
 
@@ -120,6 +124,17 @@ pub fn held_suffix(host: HostOs, keyboard: bool, pointer: bool) -> &'static str 
     }
 }
 
+/// Where a key a window got on Windows came from, where a program made it and no keyboard sent it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramKey {
+    /// A program made the key for whichever window has the keyboard (`SendInput`), as one that
+    /// remaps keys or expands text does.
+    Made,
+    /// Windows does not say what sent the key, its answer for a key a program posted to this very
+    /// window.
+    Posted,
+}
+
 /// A change of a window's keyboard that its info line tells ([`keyboard_line`], the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyboardChange<'a> {
@@ -139,6 +154,8 @@ pub enum KeyboardChange<'a> {
         /// in the order they went down; empty otherwise.
         chord: &'a [u16],
     },
+    /// The first key since the window gained the keyboard that a program made this way.
+    Program(ProgramKey),
 }
 
 /// The info line of `change` to the keyboard of window `id`, titled `title`, at `at` on the
@@ -160,6 +177,15 @@ pub fn keyboard_line(id: u64, title: &str, at: MonoTime, change: KeyboardChange<
             let keys: Vec<String> = chord.iter().map(|&usage| key_name(usage)).collect();
             let keys = keys.join(", ");
             format!("{head}: {outcome}; by the release chord, its keys as they went down: {keys}")
+        }
+        KeyboardChange::Program(ProgramKey::Made) => {
+            format!("{head}: a program on the host, not a keyboard, makes keys the window gets")
+        }
+        KeyboardChange::Program(ProgramKey::Posted) => {
+            format!(
+                "{head}: Windows does not say what sent a key the window got, as where a program \
+                 posts it"
+            )
         }
     }
 }
@@ -437,7 +463,7 @@ mod tests {
     /// to the microsecond, and the change: a gain or loss of the keyboard with whether SDL then
     /// holds the keyboard grab, or an ask for the grab or its letting go with what that left, and
     /// where the release chord let it go, the chord's keys as they went down, each by its usage
-    /// and a modifier by its name too
+    /// and a modifier by its name too; or that a program makes keys, with no key named
     #[test]
     fn a_keyboard_line_names_the_window_the_change_the_chord_and_the_time() {
         fn focus(gained: bool, grabbed: bool) -> String {
@@ -491,6 +517,20 @@ mod tests {
         assert_eq!(
             keyboard_line(7, "", MonoTime::from_nanos(0), change),
             "window 7 \"\" at 0.000000 s: x"
+        );
+        let program = |key| {
+            let at = MonoTime::from_nanos(5_000_000_000);
+            keyboard_line(1, "Reims vGPU", at, KeyboardChange::Program(key))
+        };
+        assert_eq!(
+            program(ProgramKey::Made),
+            "window 1 \"Reims vGPU\" at 5.000000 s: a program on the host, not a keyboard, makes \
+             keys the window gets"
+        );
+        assert_eq!(
+            program(ProgramKey::Posted),
+            "window 1 \"Reims vGPU\" at 5.000000 s: Windows does not say what sent a key the \
+             window got, as where a program posts it"
         );
     }
 
