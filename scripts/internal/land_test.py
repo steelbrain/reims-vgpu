@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
-landing would run are noted instead. And a leg's script run here: its jobs where the landing is stopped, and a
-second call beside it. xtask's tests run it."""
+landing would run are noted instead. Which fixes it refuses for want of a test. And a leg's script run here: its
+jobs where the landing is stopped, and a second call beside it. xtask's tests run it."""
 
 import contextlib
 import importlib.util
@@ -28,7 +28,9 @@ CTL = "crates/reims-ctl/src/main.rs"
 CHEAP = ["lints", "lints-mac", "rustdoc"]
 
 
-class Checked(unittest.TestCase):
+class Origin(unittest.TestCase):
+    """An origin of one commit, and its checkout on a branch `change` with another."""
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
@@ -68,8 +70,8 @@ class Checked(unittest.TestCase):
         self.git("checkout", "-q", at)
 
     def land(self, *words):
-        """The exit code of land.py; self.runs has the legs of each of its rounds."""
-        self.runs = []
+        """The exit code of land.py; self.runs has the legs of each of its rounds, self.said what it printed."""
+        self.runs, said = [], io.StringIO()
 
         def run(landing, plan, only=None):
             self.runs.append([name for name in plan.legs if only is None or name in only])
@@ -84,13 +86,16 @@ class Checked(unittest.TestCase):
         at = os.getcwd()
         os.chdir(self.main)
         try:
-            with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.ExitStack() as stack, contextlib.redirect_stdout(said):
                 for patch in patches:
                     stack.enter_context(patch)
                 return land.main()
         finally:
             os.chdir(at)
+            self.said = said.getvalue()
 
+
+class Checked(Origin):
     def check_ahead(self):
         """The tip that a call without --push found green; the change then has another message."""
         self.assertEqual(self.land("change"), 0)
@@ -127,6 +132,124 @@ class Checked(unittest.TestCase):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.land("--push", "--checked", "change", "change")
         self.assertEqual(self.runs, [])
+
+
+FIXED = "pub fn f() -> u32 {\n    2\n}\n"
+WITH_TEST = FIXED + """
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn f_is_two() {
+        assert_eq!(super::f(), 2);
+    }
+}
+"""
+
+
+class Fixes(Origin):
+    """A `:bug:` commit of product code has a test in its branch, or says why not."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("checkout", "-q", "-b", "fix", "origin/development")
+
+    def refused(self, *branches):
+        """What land.py says as it refuses BRANCHES, before any leg."""
+        said = io.StringIO()
+        with self.assertRaises(SystemExit) as end, contextlib.redirect_stderr(said):
+            self.land(*branches)
+        self.assertEqual((end.exception.code, self.runs), (2, []))
+        return said.getvalue()
+
+    def lands(self, *branches):
+        self.assertEqual(self.land(*branches), 0)
+        self.assertEqual(len(self.runs), 1)
+        return self.said
+
+    def test_a_fix_with_no_test_is_refused_by_name(self):
+        self.commit(":bug: Give two", {LIBRARY: FIXED})
+        said = self.refused("fix")
+        self.assertIn(":bug: Give two", said)
+        self.assertIn("No test: WHY", said)
+
+    def test_a_test_beside_the_fix_or_in_a_later_commit_is_enough(self):
+        self.commit(":bug: Give two", {LIBRARY: FIXED})
+        self.commit(":white_check_mark: Hold it", {LIBRARY: WITH_TEST})
+        self.assertNotIn("without a test", self.lands("fix"))
+        self.git("checkout", "-q", "-b", "one", "origin/development")
+        self.commit(":bug: Give two", {LIBRARY: WITH_TEST})
+        self.lands("one")
+
+    def test_a_guests_test_counts_and_a_comment_or_a_helper_does_not(self):
+        guest, its_test = "guest/kext/src/Fence.cpp", "guest/kext/tests/fence_test.cpp"
+        self.commit(":bug: Count the fence", {guest: "int f;\n", its_test: "// says nothing\n",
+                                              "crates/reims-vgpu/src/testkit/ram.rs": "pub fn ram() {}\n"})
+        self.refused("fix")
+        self.commit(":white_check_mark: Hold it", {its_test: "int main() { return 0; }\n"})
+        self.lands("fix")
+
+    def test_a_reason_in_the_message_lands_and_is_told(self):
+        self.commit(":bug: Give two\n\nNo test: only a broken card shows it,\nand no host here has one.\n\nMore.",
+                    {LIBRARY: FIXED})
+        said = self.lands("fix")
+        self.assertEqual(said.count("No test: only a broken card shows it, and no host here has one.\n"), 2)
+
+    def test_a_fix_of_tests_tools_or_docs_needs_none(self):
+        self.commit("a test", {LIBRARY: WITH_TEST})
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+        self.commit(":bug: Mend a test", {LIBRARY: WITH_TEST.replace("f_is_two", "f_gives_two")})
+        self.commit(":bug: Mend a tool", {"scripts/internal/x.sh": "true\n", "crates/reims-vgpu-video/tools/y.sh": "true\n",
+                                          "docs/z.md": "Text.\n", "crates/reims-vgpu/README.md": "Text.\n"})
+        self.lands("fix")
+
+    def test_another_branchs_test_does_not_count(self):
+        self.commit(":bug: Give two", {LIBRARY: FIXED})
+        self.git("checkout", "-q", "-b", "tested", "fix")
+        self.commit(":bug: Write three", {CTL: "// three\nfn main() {}\n", "crates/reims-ctl/tests/three.rs": "fn t() {}\n"})
+        said = self.refused("fix", "tested")
+        self.assertIn("Give two", said)
+        self.assertNotIn("Write three", said)
+
+    def test_what_origin_has_already_is_not_asked_of_the_branch(self):
+        self.commit(":bug: Give two", {LIBRARY: FIXED})
+        self.git("checkout", "-q", "-b", "again", "origin/development")
+        self.commit("another", {CTL: "// other\n"})
+        self.git("cherry-pick", "fix")
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+        self.git("checkout", "-q", "fix")
+        self.commit("more", {CTL + ".txt": "x\n"})
+        self.lands("fix")
+
+    def test_qemus_own_test_counts_for_its_fix(self):
+        qemu = self.main / "vendor/qemu"
+        qemu.mkdir(parents=True)
+        self.git("init", "-q", cwd=qemu)
+        at = []
+        for name in ("hw/display/reims.c", "hw/usb/host.c", "tests/unit/test-reims.c"):
+            (qemu / name).parent.mkdir(parents=True, exist_ok=True)
+            (qemu / name).write_text("int x;\n")
+            self.git("add", name, cwd=qemu)
+            self.git("commit", "-q", "-m", name, cwd=qemu)
+            at.append(self.git("rev-parse", "HEAD", cwd=qemu))
+        (self.main / ".git/info/exclude").write_text("vendor\n")
+
+        def move(commit, message):
+            self.git("update-index", "--add", "--cacheinfo", f"160000,{commit},vendor/qemu")
+            self.git("commit", "-q", "-m", message)
+
+        move(at[0], "QEMU")
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+        move(at[1], ":bug: Take the host's word in QEMU")
+        self.assertIn("Take the host's word", self.refused("--no-boot", "a test", "fix"))
+        move(at[2], ":white_check_mark: Hold it in QEMU")
+        self.assertEqual(self.land("--no-boot", "a test", "fix"), 0)
+
+    def test_the_products_code_that_a_test_build_has_too_is_no_test(self):
+        found = land.rust_tests('#[cfg(any(windows, test))]\nfn a() {}\n#[cfg(all(test, windows))]\nfn b() {\n    c();\n}\n'
+                                '#[cfg(not(test))]\nfn d() {}\n#[tokio::test]\nasync fn e(\n    x: u32,\n) {\n    f();\n}\n'
+                                'fn g() {}\n#[cfg(test)]\nmod tests;\n')
+        helper, test = [n for n in found if not found[n]], [n for n in found if found[n]]
+        self.assertEqual((helper, test), ([3, 4, 5, 6], [9, 10, 11, 12, 13, 14, 16, 17]))
 
 
 class Here(unittest.TestCase):

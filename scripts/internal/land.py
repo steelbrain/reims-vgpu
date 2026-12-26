@@ -12,6 +12,8 @@ and moves origin's development and master to it.
    The branches themselves are left as they are.
 2. Plan: the changed paths give the legs (plan(), below), as AGENTS.md's "Checking a change" does.
    What GitHub's CI covers gets no leg: docs/development.md, "CI".
+   A branch with a fix of product code, a `:bug:` commit, and no test added or changed in it is
+   refused, but where the fix's message has a line `No test: WHY`, which the landing prints.
 3. The cheap legs run first, together. One red stops the landing there.
 4. The other legs run together. The first red cancels the rest. A GPU leg whose few failing tests
    pass when run once more, by themselves on the card, is green.
@@ -270,6 +272,122 @@ class Plan:
                   "loop does, give windows-tests.sh as a --boot too (AGENTS.md, \"Landing work\")")
         if not self.legs and not self.boots:
             print("no leg: GitHub's CI covers it, or nothing builds from it")
+
+
+# --------------------------------------------------------------------------------------------
+# A fix has its test (AGENTS.md, "Rules for changing code").
+
+PRODUCT = re.compile(r"^(crates|guest|firmware)/|^vendor/qemu$")
+# What a build writes, and the tools beside the product.
+NO_PRODUCT = re.compile(r"/tools/|/prebuilt(-arm64e)?/|/metallibs/")
+# Files of tests, and of what tests run on, which are no tests by themselves.
+TESTS = re.compile(r"(^|/)(tests?|conformance|[a-z0-9_-]+[-_]tests?)(/|\.[a-z]+$)")
+TEST_HELPERS = re.compile(r"(^|/)(testkit|testenv|test_[a-z0-9_]+)(/|\.rs$)")
+# `any(linux, test)` is the product's too, but beside the testkit's feature.
+RUST_TEST = re.compile(r"^( *)#\[((?:[a-z_]+::)*test|cfg\((?:test|all\((?!.*not\(test\))(?:.*\W)?test\W.*"
+                       r"|any\(test, feature = \"testkit\"\))\))\]$")
+FIX = re.compile(r"^(:bug:|\U0001f41b)")
+NO_TEST = re.compile(r"^No test: *(\S.*(?:\n.*\S.*)*)", re.M)
+
+
+def rust_tests(text):
+    """The lines of TEXT, a Rust file as rustfmt leaves it, that only a test build has: {line: whether it is a test's,
+    a `#[test]` or in a module of them, and not only a helper's}."""
+    lines, found, at = text.splitlines(), {}, 0
+    while at < len(lines):
+        begins = RUST_TEST.match(lines[at])
+        if not begins:
+            at += 1
+            continue
+        indent, item = begins[1], at + 1
+        while item < len(lines) and re.match(r" *(#\[|//)", lines[item]):
+            item += 1
+        end = item
+        if item < len(lines) and not re.search(r"[;,}]$", lines[item]):
+            closes = re.compile(rf"{indent}[}})\]](?!.*[{{(]$)")
+            end = next((n for n in range(item + 1, len(lines)) if closes.match(lines[n])), len(lines) - 1)
+        test = not begins[2].startswith("cfg") or (
+            item < len(lines) and re.match(r" *(pub(\(.*?\))? )?mod ", lines[item]) is not None)
+        found.update({n + 1: test for n in range(at, end + 1)})
+        at = end + 1
+    return found
+
+
+def changed(repo, commit):
+    """What COMMIT changes: (whether product code, whether it adds to a test)."""
+    product = tests = False
+    old = f"{commit}^"
+    diff = git("diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color", old, commit, cwd=repo, check=False).stdout
+    for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+        path = re.match(r"a/(.*) b/\1$", part.splitlines()[0])
+        path = path[1] if path else part.splitlines()[0]
+        if path == "vendor/qemu":
+            names = qemu(repo, old, commit)
+            tests |= any(n.startswith("tests/") for n in names)
+            product |= any(not n.startswith("tests/") for n in names)
+            continue
+        sides = {"-": {}, "+": {}}
+        if path.endswith(".rs"):
+            for sign, at in (("-", old), ("+", commit)):
+                sides[sign] = rust_tests(git("show", f"{at}:{path}", cwd=repo, check=False).stdout)
+        numbers = {"-": 0, "+": 0}
+        for line in part.splitlines():
+            hunk = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line)
+            if hunk:
+                numbers = {"-": int(hunk[1]), "+": int(hunk[2])}
+                continue
+            sign = line[:1]
+            if sign not in sides or not numbers["+"] and not numbers["-"]:
+                continue
+            number, numbers[sign] = numbers[sign], numbers[sign] + 1
+            if not re.search(r"^\s*(?!//)\S", line[1:]):
+                continue  # blank, or a comment
+            if TESTS.search(path) or sides[sign].get(number):
+                tests |= sign == "+"
+            elif PRODUCT.search(path) and not (NO_PRODUCT.search(path) or TEST_HELPERS.search(path) or TEXT.search(path)
+                                               or number in sides[sign]):
+                product = True
+    return product, tests
+
+
+def qemu(repo, old, new):
+    """The files that vendor/qemu's move from OLD to NEW changes, from the main checkout's submodule."""
+    where = Path(checkout(repo)) / "vendor/qemu"
+    commits = [git("rev-parse", f"{at}:vendor/qemu", cwd=repo) for at in (old, new)]
+    if not (where / ".git").exists():
+        stop(f"vendor/qemu moved, and {where} has no QEMU to read its commits in")
+    r = git("diff", "--name-only", *commits, cwd=where, check=False)
+    if r.returncode != 0:
+        stop(f"vendor/qemu moved from {commits[0][:12]} to {commits[1][:12]}, which {where} does not have: fetch them there")
+    return r.stdout.splitlines()
+
+
+def fixes_without_tests(repo, base, branches):
+    """The fixes of product code, `:bug:` commits, on the BRANCHES to land on BASE that no test holds: [(what to say of it,
+    whether its message says why)]. A test may stand in any commit of the fix's branch, but not in another's."""
+    found, before = [], []
+    for branch in branches:
+        commits = git("rev-list", "--reverse", "--no-merges", "--right-only", "--cherry-pick", f"{base}...{branch}",
+                      *(f"^{b}" for b in before), cwd=repo).split()
+        before.append(branch)
+        seen = [(c, git("log", "-1", "--format=%B", c, cwd=repo), *changed(repo, c)) for c in commits]
+        tested = any(tests for _, _, _, tests in seen)
+        for commit, message, product, _ in seen:
+            subject, why = message.splitlines()[0] if message else "", NO_TEST.search(message)
+            if FIX.search(subject) and product and (why or not tested):
+                found.append((f"{commit[:10]} {subject}" + (f"\n    No test: {' '.join(why[1].split())}" if why else ""),
+                              bool(why)))
+    return found
+
+
+def refuse_untested(repo, base, branches):
+    """What a landing says of its fixes without a test; one whose message has no `No test: WHY` stops it."""
+    found = fixes_without_tests(repo, base, branches)
+    bare = [text for text, why in found if not why]
+    if bare:
+        stop("a fix of product code needs a test in its branch, or a line `No test: WHY` in its message (AGENTS.md, "
+             "\"Rules for changing code\"):\n  " + "\n  ".join(bare))
+    return [text for text, _ in found]
 
 
 def pin(repo, commit):
@@ -936,6 +1054,8 @@ def main():
         for base, tip in pairs:
             print(f"== {base}..{tip}")
             Plan(repo, base, tip).show(repo)
+            for text, why in fixes_without_tests(repo, base, [tip]):
+                print(f"\na fix without a test{'' if why else ', which stops a landing'}: {text}")
         return 0
 
     machines(repo)
@@ -954,10 +1074,16 @@ def main():
     say(f"frozen: {landing.head()} on {base[:12]}, {out}")
     plan = Plan(tree, base, landing.head())
     refuse_skip(tree, plan)
+    untested = refuse_untested(main_checkout, base, [git("rev-parse", b, cwd=repo) for b in o.branches])
     if plan.boots and not o.boot and not o.no_boot and "boot" not in done:
         stop(f"the change asks for a guest's boot ({'; '.join(plan.boots)}): --boot CMD, or --no-boot WHY")
     if o.no_boot:
         say(f"no boot: {o.no_boot}")
+    def tell_untested():
+        for text in untested:
+            say(f"a fix without a test: {text}")
+
+    tell_untested()
     leave_out(plan, o.skip)
     if plan.pin or o.after:  # the landing before may hold a pin
         landing.runtime = runtime(main_checkout, landing.head())
@@ -983,11 +1109,13 @@ def main():
             if now == base or (after and not o.push):
                 note_green(out, landing, plan)
                 if not o.push:
+                    tell_untested()
                     say(f"every leg is green at {landing.head()}; --push lands it")
                     return 0
                 if plan.pin:
                     published(tree, plan)
                 if push(main_checkout, tree, url):
+                    tell_untested()
                     break
                 now = remote_heads(url)["development"]
             # What came in was checked as it landed, so only a leg that both sides ask for is run again.

@@ -343,6 +343,12 @@ agents' and queues' included.
   Metal behaving that way; each carries a doc comment and a test named for
   it ([docs/conventions.md](docs/conventions.md), "An odd behaviour";
   docs/architecture.md 17.2), and changing one is such a change.
+- **A fix has a test.** A branch that fixes product code (`crates/`,
+  `guest/`, `firmware/`, QEMU) in a `:bug:` commit adds or changes a test
+  that would have caught it: a Rust test, one of the guest's, a unit test of
+  QEMU's or a conformance case. Where none can hold it, the commit's message
+  has a line `No test: <why>`; `land.py` refuses a fix with neither, and
+  prints each reason.
 - **The window's features are a register.** What a display's window does
   for the person at the host is listed in
   `crates/reims-vgpu-window/features.md`, each entry with its guard: a named
