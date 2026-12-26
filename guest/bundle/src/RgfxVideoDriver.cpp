@@ -1230,6 +1230,11 @@ bool hevcTaken(const rgfx::video::h265::Sps &sps, const rgfx::video::h265::Pps &
 			return false;
 		}
 	const RgfxVideoDecodeCaps bounds = rgfx::video::decodeCaps(RGFX_VIDEO_CODEC_HEVC);
+	if (sps.bit_depth_luma_minus8 && !rgfx::video::main10SizeTaken(bounds, coded[0], coded[1])) {
+		static std::atomic<bool> said;
+		notSent(said, "the host's driver decodes 10-bit pictures of its size with wrong colours");
+		return false;
+	}
 	uint32_t narrowest;
 	if (bounds.min_tile_width && rgfx::video::h265::narrowestTileColumn(sps, pps, &narrowest) &&
 	    narrowest != 0 && narrowest < bounds.min_tile_width) {

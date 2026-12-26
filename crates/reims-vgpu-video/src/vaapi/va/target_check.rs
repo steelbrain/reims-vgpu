@@ -395,7 +395,13 @@ impl Laid {
 
 /// Row `y` of `plane` (0 luma, 1 the interleaved chroma) of the check's pictures, as `format` lays
 /// it in memory.
-fn write_samples(line: &mut [u8], plane: usize, y: usize, bit_depth: u32, format: TargetFormat) {
+pub(super) fn write_samples(
+    line: &mut [u8],
+    plane: usize,
+    y: usize,
+    bit_depth: u32,
+    format: TargetFormat,
+) {
     let y = u32::try_from(y).unwrap_or(u32::MAX);
     let bytes = usize::try_from(format.bytes_per_sample()).unwrap_or(1);
     for (i, out) in line.chunks_exact_mut(bytes).enumerate() {
@@ -605,6 +611,7 @@ mod tests {
     use crate::vaapi::va::encoder::VideoEncoder;
     use crate::vaapi::va::frame::PlaneRows;
     use crate::vaapi::va::gated::GatedRuntime;
+    use crate::vaapi::va::main10_check::first_wrong;
 
     /// The encoded streams' size: rows of a multiple of 256 bytes.
     const SIZE: (u32, u32) = (1280, 720);
@@ -836,12 +843,14 @@ mod tests {
                     Decoder::Hevc(HevcDecoder::new_annex_b(&display)),
                 ),
             };
-            let (w, h) = (stream.width as usize, stream.height as usize);
-            let bytes = format.bytes_per_sample() as usize;
-            for (n, unit) in stream.units.iter().enumerate() {
+            if format == TargetFormat::P010 && display.declines_main10(HEVC_SIZE).is_some() {
+                eprintln!("{name}: refused: the driver decodes it wrong (super::main10_check)");
+                continue;
+            }
+            for (n, unit) in (0u64..).zip(&stream.units) {
                 let frames = match &mut decoder {
-                    Decoder::H264(d) => d.decode(unit, n as u64),
-                    Decoder::Hevc(d) => d.decode(unit, n as u64),
+                    Decoder::H264(d) => d.decode(unit, n),
+                    Decoder::Hevc(d) => d.decode(unit, n),
                 };
                 let frames = match frames {
                     Ok(frames) => frames,
@@ -851,34 +860,8 @@ mod tests {
                     }
                 };
                 for frame in frames {
-                    let row = w * bytes;
-                    let mut luma = vec![0u8; row * h];
-                    let mut chroma = vec![0u8; row * h.div_ceil(2)];
-                    let rows = |bytes, rows| PlaneRows {
-                        bytes,
-                        bytes_per_row: row,
-                        rows,
-                        row_bytes: row,
-                    };
-                    (frame.read_back().expect("a read back"))
-                        .copy_into(rows(&mut luma, h), rows(&mut chroma, h.div_ceil(2)))
-                        .expect("a copy");
-                    let mut first = None;
-                    for (plane, data, count) in [(0, &luma, h), (1, &chroma, h.div_ceil(2))] {
-                        for y in 0..count {
-                            let mut expected = vec![0u8; row];
-                            write_samples(&mut expected, plane, y, stream.bit_depth, format);
-                            let got = &data[y * row..(y + 1) * row];
-                            if let Some(x) = (0..row).find(|&x| got[x] != expected[x]) {
-                                first.get_or_insert(format!(
-                                    "{name} picture {n}: plane {plane} row {y} byte {x} is {:#04x}, not {:#04x}",
-                                    got[x], expected[x]
-                                ));
-                            }
-                        }
-                    }
-                    match first {
-                        Some(why) => wrong.push(why),
+                    match first_wrong(&frame, &stream).expect("a read back") {
+                        Some(why) => wrong.push(format!("{name} picture {n}: {why}")),
                         None => eprintln!("{name} picture {n}: every sample right"),
                     }
                 }

@@ -2,8 +2,7 @@ use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
-    RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
-    RGFX_VIDEO_VP9_PROFILE_2,
+    RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
 };
 use reims_vgpu_video::vaapi::{Fourcc, ImportWrite, SurfaceCapabilities, TargetFormat};
 use reims_vgpu_video_conformance::marks::{Ended, Marks};
@@ -308,6 +307,65 @@ fn an_hevc_range_extensions_stream_decodes_on_its_profiles_decoder_of_its_surfac
         declines_range_extensions(&no_4_4_4, &stream(3, 8, 1920, 1080)).as_deref(),
         Some("VA-API: the driver's HEVCMain444 decoder has no YUV444 render targets")
     );
+}
+
+/// An x86-64 guest is told of Main 10's sizes in its HEVC decode entry alone, and the driver is
+/// checked for no other entry; an arm64 guest's stream is declined where it is one of Main 10 of
+/// a size the driver decodes wrong, naming why, and no other stream is asked about.
+#[test]
+fn a_driver_that_decodes_some_main_10_sizes_wrong_is_told_of_to_either_guest() {
+    use reims_vgpu_video::paravirt::Codec as StreamCodec;
+    let entry = |codec, direction, profiles| RgfxVideoCodecCaps {
+        codec,
+        direction,
+        profiles,
+        ..RgfxVideoCodecCaps::default()
+    };
+    let both = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10;
+    let main10 = entry(RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, both);
+    assert_eq!(
+        main10_flags(&main10, || false),
+        RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE
+    );
+    assert_eq!(main10_flags(&main10, || true), 0);
+    for other in [
+        entry(
+            RGFX_VIDEO_CODEC_HEVC,
+            RGFX_VIDEO_DECODE,
+            RGFX_VIDEO_HEVC_MAIN,
+        ),
+        entry(RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE, both),
+        entry(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_DECODE, both),
+    ] {
+        assert_eq!(main10_flags(&other, || unreachable!("checked")), 0);
+    }
+
+    let stream = |luma_bits, range_extensions| Stream {
+        codec: StreamCodec::Hevc,
+        profile: 2,
+        chroma_format_idc: 1,
+        luma_bits,
+        chroma_bits: luma_bits,
+        width: 720,
+        height: 400,
+        range_extensions,
+    };
+    let wrong = |(width, height)| Some(format!("wrong at {width}x{height}"));
+    assert_eq!(
+        declines_main10(RGFX_VIDEO_CODEC_HEVC, &stream(10, false), wrong).as_deref(),
+        Some("VA-API: wrong at 720x400")
+    );
+    assert_eq!(
+        declines_main10(RGFX_VIDEO_CODEC_HEVC, &stream(10, false), |_| None),
+        None
+    );
+    for (codec, stream) in [
+        (RGFX_VIDEO_CODEC_HEVC, stream(8, false)),
+        (RGFX_VIDEO_CODEC_HEVC, stream(10, true)),
+        (RGFX_VIDEO_CODEC_H264, stream(10, false)),
+    ] {
+        assert_eq!(declines_main10(codec, &stream, wrong), None);
+    }
 }
 
 /// A VP9 stream past profile 0 and profile 2 at 10 bits decodes where the driver's decoder of its

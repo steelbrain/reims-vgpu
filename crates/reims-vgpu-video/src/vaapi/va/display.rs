@@ -25,8 +25,10 @@ use super::ffi;
 #[cfg(windows)]
 use super::held::{Asked, Kept};
 use super::import_check::{ImportWrite, ImportWrites};
+use super::learned::Learned;
 #[cfg(windows)]
 use super::lifecycle::Lifetimes;
+use super::main10_check::LearnedMain10;
 use super::surface::SurfaceFormat;
 use super::wait;
 
@@ -198,7 +200,9 @@ struct DisplayInner {
     import_writes: OnceLock<ImportWrites>,
     /// Whose QP the driver codes an HEVC P picture at, once the check of its first HEVC encoder
     /// found it (`super::encoder`'s `picture_qp`).
-    picture_qp: Mutex<Option<PictureQp>>,
+    picture_qp: Learned<PictureQp>,
+    /// What the driver decodes of HEVC Main 10, once asked (`super::main10_check`).
+    main10: LearnedMain10,
     /// On Windows, the LUID of the DXGI adapter the display was opened on
     /// (`None`: the adapter the driver picked), and the Direct3D 12 device
     /// on it that the display's pools make their textures with
@@ -415,7 +419,8 @@ impl Display {
                 node,
                 runtime,
                 import_writes: OnceLock::new(),
-                picture_qp: Mutex::new(None),
+                picture_qp: Learned::new(),
+                main10: Learned::new(),
                 #[cfg(windows)]
                 adapter,
                 #[cfg(windows)]
@@ -477,8 +482,13 @@ impl Display {
     }
 
     /// Whose QP the driver codes an HEVC P picture at, once known.
-    pub(crate) fn picture_qp(&self) -> &Mutex<Option<PictureQp>> {
+    pub(crate) fn picture_qp(&self) -> &Learned<PictureQp> {
         &self.inner.picture_qp
+    }
+
+    /// What the driver decodes of HEVC Main 10, once known.
+    pub(crate) fn main10(&self) -> &LearnedMain10 {
+        &self.inner.main10
     }
 
     /// The VA-API version libva reports, major and minor.

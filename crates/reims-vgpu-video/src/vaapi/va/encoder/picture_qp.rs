@@ -83,10 +83,13 @@ pub(super) fn ahead(
 /// Whose QP `display`'s driver codes `profile`'s P pictures at (module docs), kept for the display
 /// once the check ran to its end.
 pub(super) fn learn(display: &Display, profile: Profile) -> PictureQp {
-    let mut known = display.picture_qp().lock();
-    if let Some(known) = *known {
-        return known;
-    }
+    (display.picture_qp())
+        .or_check(|| checked(display, profile))
+        .unwrap_or(PictureQp::Own)
+}
+
+/// The check on `display`'s driver, run now and logged; `None` where it did not run to its end.
+fn checked(display: &Display, profile: Profile) -> Option<PictureQp> {
     // A 4:2:2 encoder takes no upload.
     let profile = if profile.input_format() == InputFormat::P210 {
         Profile::HevcMain
@@ -111,23 +114,21 @@ pub(super) fn learn(display: &Display, profile: Profile) -> PictureQp {
                 "VA-API at {node}: the driver codes an HEVC P picture {whose}, as checked in \
                  {took:.1} ms"
             );
-            *known = Some(picture_qp);
-            picture_qp
+            Some(picture_qp)
         }
         Ok(None) => {
             log::warn!(
                 "VA-API at {node}: the driver codes an HEVC P picture at no QP it is given, as \
                  checked in {took:.1} ms: an HEVC recording may miss its bitrate"
             );
-            *known = Some(PictureQp::Own);
-            PictureQp::Own
+            Some(PictureQp::Own)
         }
         // Not kept: the next encoder made checks again.
         Err(why) => {
             log::info!(
                 "VA-API at {node}: the check of an HEVC P picture's QP did not run to its end: {why}"
             );
-            PictureQp::Own
+            None
         }
     }
 }
@@ -417,7 +418,11 @@ mod tests {
             let learned = learn(&display, Profile::HevcMain);
             let took = clock.elapsed_since(from).as_secs_f64() * 1e3;
             eprintln!("{node}: {learned:?}, checked in {took:.1} ms");
-            assert_eq!(*display.picture_qp().lock(), Some(learned), "kept");
+            assert_eq!(
+                display.picture_qp().or_check(|| None),
+                Some(learned),
+                "kept"
+            );
         }
         let mut ways = vec![learn(&display, Profile::HevcMain)];
         if ways == [PictureQp::Own] {

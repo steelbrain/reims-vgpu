@@ -83,6 +83,16 @@ impl HevcDecoder {
         }
     }
 
+    /// One of Annex B samples for the check of the driver itself (`super::main10_check`): a stream
+    /// of any size is handed to the driver.
+    pub(super) fn unchecked(display: &Display) -> Self {
+        let mut accelerator = VaHevc::new(display);
+        accelerator.checked = false;
+        Self {
+            inner: Decoder::new(accelerator, NalFormat::AnnexB),
+        }
+    }
+
     /// Has a range extensions stream decoded ([`range_extensions_decoders`]),
     /// whose packed frames the caller reads back with
     /// [`super::ReadBack::copy_packed_into`] ([`super::Frame::is_packed`]), and the
@@ -112,6 +122,9 @@ struct VaHevc {
     /// Whether the caller lands the range extensions' pictures
     /// ([`HevcDecoder::lands_range_extensions`]).
     range_extensions: bool,
+    /// Whether a stream the driver is found to decode wrong is refused
+    /// ([`HevcDecoder::unchecked`]).
+    checked: bool,
 }
 
 impl VaHevc {
@@ -121,6 +134,7 @@ impl VaHevc {
             session: None,
             target_for: None,
             range_extensions: false,
+            checked: true,
         }
     }
 
@@ -287,6 +301,12 @@ impl Accelerator for VaHevc {
             sps.pic_width_in_luma_samples,
             sps.pic_height_in_luma_samples,
         );
+        if self.checked
+            && profile == Profile::HEVC_MAIN10
+            && let Some(why) = self.display.declines_main10((width, height))
+        {
+            return Err(Error::Unsupported(why));
+        }
         // The DPB the driver sizes the decoder by: `sps_max_dec_pic_buffering_minus1`.
         let references = u32::from(sps.highest_ordering().max_dec_pic_buffering_minus1);
         self.session = Some(Session::new(

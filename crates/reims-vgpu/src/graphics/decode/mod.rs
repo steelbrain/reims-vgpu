@@ -276,7 +276,7 @@ pub use video::{
     GuestOutput, GuestSource, Landed, PlanePages, VideoDecode, VideoEncode, VideoPlane,
 };
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) use video::{rate_past_first_frame, same_rate_mode};
+pub(crate) use video::{codec_decode_caps, rate_past_first_frame, same_rate_mode};
 
 use age_timer::{AgeStop, AgeTimer};
 use answers::{answered, create_refused};

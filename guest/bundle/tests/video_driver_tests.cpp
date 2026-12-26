@@ -1000,6 +1000,24 @@ void checkHostBounds()
 	sps.pic_width_in_luma_samples = 1280;
 	sps.pic_height_in_luma_samples = 720;
 
+	// Main 10 where both sides, rounded up to 16, are odd multiples of 16, on a host that flags
+	// it: at 10 bits alone, and with no flag, as from an older host, every size.
+	for (const uint32_t flags : {0u, (uint32_t)RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE})
+		for (const uint32_t deep : {0u, 2u})
+			for (const Size &z : {Size{720, 400, false}, Size{1296, 720, false}, Size{426, 240, false},
+			                      Size{720, 480, true}, Size{1280, 720, true}, Size{1920, 1080, true}}) {
+				g_decodeCaps.flags = flags;
+				sps.bit_depth_luma_minus8 = sps.bit_depth_chroma_minus8 = deep;
+				sps.pic_width_in_luma_samples = z.width;
+				sps.pic_height_in_luma_samples = z.height;
+				CHECK(sends(sps, pps) == (z.sent || !deep || !flags), "a %ux%u picture of %u bits, flags %u",
+				      z.width, z.height, 8 + deep, flags);
+			}
+	g_decodeCaps = {};
+	sps.bit_depth_luma_minus8 = sps.bit_depth_chroma_minus8 = 0;
+	sps.pic_width_in_luma_samples = 1280;
+	sps.pic_height_in_luma_samples = 720;
+
 	// Tile columns of 64, 64, 1088 and 64 samples; and of 128, 192, 640 and 320.
 	pps.tiles_enabled_flag = 1;
 	pps.num_tile_columns_minus1 = 3;

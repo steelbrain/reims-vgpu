@@ -86,6 +86,15 @@ inline bool sizeTaken(const RgfxVideoCodecCaps *caps, uint32_t width, uint32_t h
 	return true;
 }
 
+// Whether the host decodes HEVC Main 10 pictures of `width` x `height` coded samples right, by its
+// decode caps: where they flag RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE, one side, rounded up to a
+// multiple of 16, is an even multiple of it.
+inline bool main10SizeTaken(const RgfxVideoDecodeCaps &caps, uint32_t width, uint32_t height)
+{
+	const auto odd = [](uint32_t side) { return (side + 15) / 16 % 2 == 1; };
+	return !(caps.flags & RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE) || !odd(width) || !odd(height);
+}
+
 // The settings an encode session last sent the host, which keeps them for the encodes that carry
 // none: sent with the first encode, with one whose settings changed, and again where the work that
 // carried them failed, as it may never have reached the host, or the host refused it before it read

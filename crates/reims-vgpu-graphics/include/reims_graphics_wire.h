@@ -3809,6 +3809,11 @@
 // ([`RGFX_VIDEO_ENCODE_INTERACTIVE`](crate::ops::video::RGFX_VIDEO_ENCODE_INTERACTIVE)).
 #define RGFX_VIDEO_ENCODE_CAP_INTERACTIVE (1 << 2)
 
+// [`RgfxVideoDecodeCaps::flags`]: of HEVC Main 10, the host decodes only a stream one side of
+// whose coded picture, rounded up to a multiple of 16, is an even multiple of it (its driver was
+// found to decode the rest wrong), and refuses the rest.
+#define RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE (1 << 0)
+
 // A pipeline reflection reply's status: the pipeline was created.
 #define RGFX_PIPELINE_OK 0
 
@@ -8407,8 +8412,9 @@ typedef struct {
   // The narrowest tile column a decode takes, in luma samples: HEVC's
   // `ColumnWidthInLumaSamples`, a column's CTBs times their size; 0 where any is.
   uint32_t min_tile_width;
-  // Zero.
-  uint32_t reserved_04;
+  // `RGFX_VIDEO_DECODE_CAP_*`: [`RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE`]. Zero from a host
+  // older than it.
+  uint32_t flags;
   // Zero.
   uint32_t reserved_08;
   // Zero.

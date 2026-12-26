@@ -5724,13 +5724,19 @@ pub struct RgfxVideoDecodeCaps {
     /// The narrowest tile column a decode takes, in luma samples: HEVC's
     /// `ColumnWidthInLumaSamples`, a column's CTBs times their size; 0 where any is.
     pub min_tile_width: u32,
-    /// Zero.
-    pub reserved_04: u32,
+    /// `RGFX_VIDEO_DECODE_CAP_*`: [`RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE`]. Zero from a host
+    /// older than it.
+    pub flags: u32,
     /// Zero.
     pub reserved_08: u32,
     /// Zero.
     pub reserved_0c: u32,
 }
+
+/// [`RgfxVideoDecodeCaps::flags`]: of HEVC Main 10, the host decodes only a stream one side of
+/// whose coded picture, rounded up to a multiple of 16, is an even multiple of it (its driver was
+/// found to decode the rest wrong), and refuses the rest.
+pub const RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE: u32 = 1 << 0;
 
 /// The video caps the host writes at the device's init, at [`RGFX_VIDEO_CAPS_OFFSET`]: one
 /// [`RgfxVideoCodecCaps`] for each codec and direction its hardware takes, which the guest's

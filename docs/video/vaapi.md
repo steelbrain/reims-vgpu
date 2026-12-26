@@ -30,6 +30,7 @@ Intel runs were made on the Iris Xe of an i9-13900H on iHD. Paths are
 | The HEVC accelerator and `HevcDecoder` | `src/vaapi/va/hevc.rs` |
 | The AV1 accelerator and `Av1Decoder`, for VideoToolbox's decoders alone ([devices.md](devices.md), "AV1 on arm64 guests") | `src/vaapi/va/av1.rs`, its binding `src/vaapi/va/ffi/av1.rs` |
 | NV12 and P010 surface pools, a frame on one, and the ways back into caller planes | `src/vaapi/va/surface.rs`, `src/vaapi/va/frame.rs`, `src/vaapi/va/readback.rs`, `src/vaapi/va/host_memory.rs` |
+| Whether the driver decodes HEVC Main 10 right at every size, checked on it | `src/vaapi/va/main10_check.rs` |
 | What the driver's video processing writes into an imported surface, tried at each display's open ("The import check") | `src/vaapi/va/import_check.rs` |
 | A frame written in place into a caller's pages ("Zero copy"), and the wait for a run's writes outside the driver's lock | `src/vaapi/va/zero_copy.rs`, `src/vaapi/va/fence.rs` |
 | The bounded waits ("Waiting for the GPU"), and their tests on a held GPU | `src/vaapi/va/wait.rs`, `src/vaapi/va/wait/`, `src/vaapi/va/spin.rs` |
@@ -512,8 +513,8 @@ answers for the device (`rt_platform::HostGpu`). The arm
      decodes into targets passed a codec, or the import check a format) and
      this picture was not decoded there: its codec and format failed the
      check, as HEVC Main 10 into P010 does on an RX 550's radeonsi (the
-     check's stream decodes wrong there from its second picture, into the
-     driver's own surfaces too), and every kind does on iHD, whose decodes
+     driver decodes Main 10 of the check's size wrong, and the decoder
+     refuses it: [bugs.md](bugs.md), U45), and every kind does on iHD, whose decodes
      write their render target Y-tiled ([bugs.md](bugs.md), U30), or its planes do not lie as a target's
      must. iHD's run writes a cache's surface, whose luma plane lies at its
      memory's first byte and its chroma plane whole rows after it, a
@@ -1349,6 +1350,11 @@ anything reaches the GPU:
 - luma and chroma of different depths, and the screen content extensions
   (`sps_scc_extension_flag` and the PPS's).
 
+With `Error::Unsupported`, as the SPS is taken: a Main 10 stream whose width
+and height, each rounded up to 16, are both odd multiples of 16, on a driver
+that a check at the display's first ask found to decode such a stream wrong
+(`src/vaapi/va/main10_check.rs`; radeonsi's on UVD, [bugs.md](bugs.md), U45).
+
 The codec module decodes the range extensions' streams it takes with their tools: the
 SPS's nine range extension flags and the PPS's transform skip size,
 cross-component prediction, chroma QP offset lists and SAO offset scales,
@@ -1519,6 +1525,7 @@ is the `vaapi` module's.
 | The driver's encoder attributes | `src/vaapi/va/encoder/caps.rs` |
 | The VA accelerator: config, context, surfaces, buffers, coded buffer | `src/vaapi/va/encoder/accelerator.rs`, `params.rs`, `surfaces.rs` |
 | Whose QP the driver codes an HEVC P picture at, checked on it | `src/vaapi/va/encoder/picture_qp.rs` |
+| What a check of the driver answered, kept for its display | `src/vaapi/va/learned.rs` |
 | `VideoEncoder` | `src/vaapi/va/encoder.rs` |
 | The checks' tool | `examples/vaapi-encode/` |
 

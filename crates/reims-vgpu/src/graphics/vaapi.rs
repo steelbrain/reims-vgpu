@@ -138,7 +138,8 @@ use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
-    RGFX_VIDEO_ENCODE, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE, RGFX_VIDEO_ENCODE, RGFX_VIDEO_HEVC_MAIN_10,
+    RgfxVideoCodecCaps, RgfxVideoDecodeCaps, RgfxVideoEncodeCaps,
 };
 #[cfg(unix)]
 use reims_vgpu_video::codec::PictureRole;
@@ -183,6 +184,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use super::av1::{GuestAv1, HOST_VIDEO_CODEC_AV1};
 use super::decode::{
     GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput, PlanePages,
+    codec_decode_caps,
 };
 use super::decode_sizes::DecodeSizes;
 use reims_vgpu_video::paravirt::{Decoded, Encoder, EncoderConfig, LandedBy, Stream};
@@ -527,6 +529,11 @@ impl<P: Platform> VaapiVideo<P> {
         targets.clone()
     }
 
+    /// Whether the driver lists an HEVC Main 10 decoder.
+    fn lists_main10(&self) -> bool {
+        (self.decoders.iter()).any(|config| config.profile == Profile::HEVC_MAIN10)
+    }
+
     /// A session's GPU copier; `Err` with why where the device refuses it, which the session's CPU
     /// copies log.
     fn copier(&self) -> SessionCopier<P> {
@@ -570,6 +577,16 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
     #[cfg(windows)]
     fn displays_asleep(&self, asleep: bool) {
         self.hevc.asleep(asleep);
+    }
+
+    /// The codec's bounds, and the sizes of HEVC Main 10 the driver decodes wrong
+    /// ([`main10_flags`]).
+    fn decode_caps(&self, codec: &RgfxVideoCodecCaps) -> RgfxVideoDecodeCaps {
+        let every_size = || !self.lists_main10() || self.display.decodes_main10_at_every_size();
+        RgfxVideoDecodeCaps {
+            flags: main10_flags(codec, every_size),
+            ..codec_decode_caps(codec)
+        }
     }
 
     /// Where the platform makes caches of dma-bufs and the driver's checks passed anything
@@ -637,7 +654,8 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
     /// decoder of their chroma format and depth decodes them, by the driver's own answers
     /// ([`declines`]); AV1's at the depths and sizes the driver lists (`super::av1::declines`);
     /// and VP9's where the driver decodes the stream's profile, chroma format, depth and size
-    /// ([`declines_vp9`]).
+    /// ([`declines_vp9`]). A Main 10 stream of a size the driver was found to decode wrong is
+    /// declined too (`Display::declines_main10`).
     fn guest_declines(&self, codec: u32, stream: &Stream) -> Option<String> {
         if codec == HOST_VIDEO_CODEC_AV1 {
             return super::av1::declines(NAME, self.av1, stream);
@@ -646,6 +664,7 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
             return declines_vp9(&self.display, &self.decoders, stream);
         }
         declines(&self.decoders, codec, stream)
+            .or_else(|| declines_main10(codec, stream, |size| self.display.declines_main10(size)))
     }
 
     /// One for each codec the driver encodes a profile of (`encode::guest_encoders`). None on
@@ -707,6 +726,32 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
             _platform: std::marker::PhantomData,
         }))
     }
+}
+
+/// The flags of `codec`'s decode caps: for an HEVC decode of Main 10, that the host decodes a
+/// stream with an even side alone, where the driver does not decode `every_size` right.
+fn main10_flags(codec: &RgfxVideoCodecCaps, every_size: impl FnOnce() -> bool) -> u32 {
+    let main10 = codec.codec == RGFX_VIDEO_CODEC_HEVC
+        && codec.direction == RGFX_VIDEO_DECODE
+        && codec.profiles & RGFX_VIDEO_HEVC_MAIN_10 != 0;
+    if main10 && !every_size() {
+        RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE
+    } else {
+        0
+    }
+}
+
+/// Why the driver decodes `stream`, of `codec`, wrong, as `wrong` says of its coded size where it
+/// is one of HEVC Main 10; `None` where it does not.
+fn declines_main10(
+    codec: u32,
+    stream: &Stream,
+    wrong: impl FnOnce((u32, u32)) -> Option<String>,
+) -> Option<String> {
+    let main10 =
+        codec == RGFX_VIDEO_CODEC_HEVC && !stream.range_extensions && stream.luma_bits == 10;
+    let why = main10.then(|| wrong((stream.width, stream.height)))??;
+    Some(format!("{NAME}: {why}"))
 }
 
 /// Why the driver's decoders among `configs` take none of `stream`'s pictures, a stream of
