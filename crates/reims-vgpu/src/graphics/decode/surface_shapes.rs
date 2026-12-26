@@ -6884,7 +6884,7 @@ mod tests {
                 let of = format!("straight {straight}, {ends:?}");
                 let mut r = shaped_staged();
                 if !straight {
-                    r.dec.caches().set_no_straight_downloads();
+                    r.dec.surface_caches.set_no_straight_downloads();
                 }
                 let cache = cache_id(&r);
                 let posted: Arc<Mutex<Vec<u64>>> = Arc::default();

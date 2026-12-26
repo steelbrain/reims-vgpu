@@ -117,13 +117,13 @@
 //!   behind it (the platform's `CommandBuffer::owes`), and it waits for no download the GPU has not
 //!   finished: it copies what a download took that has not landed, with no write since, by itself.
 //!   A download in rounds ([`Rounds`]) owes nothing and is no exception: a write that follows it
-//!   waits on the GPU until its last round's bytes are in the pages ([`SurfaceCaches::follow`]), so
-//!   neither that write's command buffer nor a synchronize behind it completes before them. So once the command buffer has completed, a
-//!   read of the pages with no lock sees the GPU's write, as on a Mac (**measured** 2026-12-02 on
-//!   the 5300M, macOS 26.7.1, job 79926: after `synchronizeResource:` of a texture over an
-//!   IOSurface, in a command buffer of its own or in the encoder after the write, a read with no
-//!   lock saw the write once the buffer completed; with no synchronize it saw the old bytes until
-//!   the surface's lock).
+//!   waits on the GPU until its last round's bytes are in the pages ([`SurfaceCaches::follow`]),
+//!   so neither that write's command buffer nor a synchronize behind it completes before them. So
+//!   once the command buffer has completed, a read of the pages with no lock sees the GPU's write,
+//!   as on a Mac (**measured** 2026-12-02 on the 5300M, macOS 26.7.1, job 79926: after
+//!   `synchronizeResource:` of a texture over an IOSurface, in a command buffer of its own or in
+//!   the encoder after the write, a read with no lock saw the write once the buffer completed;
+//!   with no synchronize it saw the old bytes until the surface's lock).
 //!   The cache's record of what it holds that the pages lack is kept, so the next download copies
 //!   it again. Where the only writes are through shapes in place over the pages ([`shapes`]' "In
 //!   place"), which hold them already, a synchronize copies nothing.
