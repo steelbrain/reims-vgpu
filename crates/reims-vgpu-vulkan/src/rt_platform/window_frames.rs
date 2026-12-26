@@ -36,13 +36,13 @@ impl WindowFrames {
         false
     }
 
-    /// The window's screen refreshes every `refresh` nanoseconds ([`RtSwapchain::set_refresh`]);
-    /// Direct3D's frames wait for no count of refreshes.
+    /// The window's screen refreshes every `refresh` nanoseconds ([`RtSwapchain::set_refresh`],
+    /// `DirectWindow::set_refresh`).
     pub fn set_refresh(&mut self, refresh: u64) {
         match self {
             WindowFrames::Swapchain(frames) => frames.set_refresh(refresh),
             #[cfg(windows)]
-            WindowFrames::Direct(_) => {}
+            WindowFrames::Direct(frames) => frames.set_refresh(refresh),
         }
     }
 

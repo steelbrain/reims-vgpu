@@ -37,6 +37,14 @@
 //! waited 2 s (**measured** on the same host in about half of the starts; in none of 28 with one
 //! frame).
 //!
+//! **A draw ahead of its turn.** Where the guest keeps the GPU full, a window's draw waits behind
+//! the guest's own work for most of a refresh, and a frame drawn only once the last one shows
+//! misses every other refresh: a guest that drew 51 frames a second at 3840x2160 showed 30
+//! (**measured** on the same host). So where the last draw took more than half a refresh from its
+//! start to its end ([`behind`]), the next is drawn into a second texture while the last frame
+//! still waits, and waits for its turn once it is drawn. A draw that is quicker waits first, so
+//! that a frame shows what the guest last presented.
+//!
 //! **The wait for the draw's end** is on the window's render thread ([`DirectWindow::present`]):
 //! Direct3D 11 may use the texture only once rt's command buffers that use it have completed
 //! (rt's `import_d3d11_surface`), and rt draws into it again only once Direct3D's copy has ended,
@@ -107,6 +115,9 @@ const BUFFERS: u32 = 3;
 
 /// The frames' format, the first a window's Vulkan swapchain takes too (`crate::swapchain`).
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
+
+/// How many waits more a frame drawn ahead of its turn gets for it, each of [`WAIT_NS`].
+const TURNS: u32 = 3;
 
 /// How long a wait lasts at most, in milliseconds: [`WAIT_NS`].
 const WAIT_MS: u32 = 33;
@@ -193,6 +204,19 @@ struct Picture {
     shared: ID3D11Texture2D,
     /// rt's texture over it.
     texture: RtObj<RtTexture>,
+    /// [`DirectWindow::copied`] as of Direct3D's last copy of it, 0 before the first.
+    copied: u64,
+}
+
+/// A refresh of a screen whose rate is not known, in nanoseconds.
+const REFRESH: u64 = 16_666_667;
+
+/// Whether the next frame is drawn ahead of its turn (the module doc), after one whose draw took
+/// `spent` nanoseconds on a screen that refreshes every `refresh`, 0 where that is not known, and
+/// was itself drawn ahead or not (`was`): draws near the limit do not go back and forth.
+fn behind(was: bool, spent: u64, refresh: u64) -> bool {
+    let refresh = if refresh == 0 { REFRESH } else { refresh };
+    spent > refresh / if was { 3 } else { 2 }
 }
 
 /// A window's frames through Direct3D (the module doc), on the window's render thread.
@@ -219,8 +243,17 @@ pub struct DirectWindow {
     _visual: IDCompositionVisual,
     /// The composition was put over the window, as the first frame was presented.
     over_window: bool,
-    /// The frames' texture, once a first frame asked for one.
-    picture: Option<Picture>,
+    /// The frames' textures, of one size: the first from the first frame on, the second from the
+    /// first that is drawn ahead of its turn (the module doc).
+    pictures: [Option<Picture>; 2],
+    /// Which of them the frame is drawn into.
+    at: usize,
+    /// The next frame is drawn ahead of its turn ([`behind`]).
+    behind: bool,
+    /// When the frame's draw could begin, on the monotonic clock.
+    began: u64,
+    /// How often the window's screen refreshes, in nanoseconds; 0 where that is not known.
+    refresh: u64,
     /// The copies made.
     copied: u64,
     /// The turn was waited for, and no frame presented since.
@@ -374,7 +407,11 @@ impl DirectWindow {
             _target: target,
             _visual: visual,
             over_window: false,
-            picture: None,
+            pictures: [None, None],
+            at: 0,
+            behind: false,
+            began: 0,
+            refresh: 0,
             copied: 0,
             taken: false,
             ended: false,
@@ -383,7 +420,17 @@ impl DirectWindow {
 
     /// The size in pixels of the frames, once one was asked for.
     pub fn extent(&self) -> Option<(u64, u64)> {
-        self.picture.as_ref().map(|p| p.size)
+        self.picture().map(|p| p.size)
+    }
+
+    /// The texture the frame is drawn into, once one was asked for.
+    fn picture(&self) -> Option<&Picture> {
+        self.pictures.get(self.at).and_then(Option::as_ref)
+    }
+
+    /// The window's screen refreshes every `refresh` nanoseconds, 0 where that is not known.
+    pub fn set_refresh(&mut self, refresh: u64) {
+        self.refresh = refresh;
     }
 
     /// The route ends for `why`: the answer of the draw that met it.
@@ -393,9 +440,37 @@ impl DirectWindow {
         Acquired::Failed
     }
 
+    /// Waits up to [`WAIT_NS`] for the turn, the last frame presented no longer waiting; whether it
+    /// came.
+    fn turn_came(&mut self) -> Result<bool, Refused> {
+        let began = trace::now();
+        let long = long_waits::begin();
+        // SAFETY: the swapchain's live waitable object.
+        let waited = unsafe { WaitForSingleObject(handle(&self.turn), WAIT_MS) };
+        long.end("window-take");
+        let returned = trace::now();
+        if window_times::on() {
+            window_times::acquired(returned.saturating_sub(began));
+        }
+        self.taken = waited == WAIT_OBJECT_0;
+        if trace::on() {
+            trace::event_at(
+                returned,
+                "winacquire",
+                &[began, began, u64::from(self.taken)],
+            );
+        }
+        match waited {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(Refused("the frame's turn: no wait".to_owned())),
+        }
+    }
+
     /// The texture for a frame of `size` pixels, once the last frame presented no longer waits, up
     /// to [`WAIT_NS`], and Direct3D's copy of it has ended: [`Acquired::Retry`] where that did
-    /// not come in time, the turn kept where it came. The answers are a swapchain's
+    /// not come in time, the turn kept where it came. A frame drawn ahead of its turn has the other
+    /// texture at once (the module doc). The answers are a swapchain's
     /// (`super::swapchain::RtSwapchain::acquire_deferred`).
     pub fn acquire_deferred(&mut self, size: (u64, u64)) -> Acquired<Early> {
         if self.device.is_lost() {
@@ -407,27 +482,25 @@ impl DirectWindow {
         if size.0 == 0 || size.1 == 0 {
             return Acquired::Retry;
         }
-        if !self.taken {
-            let began = trace::now();
-            let long = long_waits::begin();
-            // SAFETY: the swapchain's live waitable object.
-            let waited = unsafe { WaitForSingleObject(handle(&self.turn), WAIT_MS) };
-            long.end("window-take");
-            let returned = trace::now();
-            if window_times::on() {
-                window_times::acquired(returned.saturating_sub(began));
-            }
-            let came = waited == WAIT_OBJECT_0;
-            if trace::on() {
-                trace::event_at(returned, "winacquire", &[began, began, u64::from(came)]);
-            }
-            match waited {
-                WAIT_OBJECT_0 => self.taken = true,
-                WAIT_TIMEOUT => return Acquired::Retry,
-                _ => return self.failed(&Refused("the frame's turn: no wait".to_owned())),
+        let ahead = self.behind && self.extent() == Some(size);
+        if !self.taken && !ahead {
+            match self.turn_came() {
+                Ok(true) => {}
+                Ok(false) => return Acquired::Retry,
+                Err(why) => return self.failed(&why),
             }
         }
-        match self.copy_ended() {
+        // The other texture, where the last frame, which still waits, was drawn into this one.
+        if ahead && self.picture().is_some_and(|p| p.copied == self.copied) {
+            self.at ^= 1;
+        }
+        let same = self.pictures.iter().flatten().all(|p| p.size == size);
+        let used = if same {
+            self.picture().map_or(0, |p| p.copied)
+        } else {
+            self.copied
+        };
+        match self.copy_ended(used) {
             Ok(true) => {}
             Ok(false) => return Acquired::Retry,
             Err(why) => return self.failed(&why),
@@ -437,6 +510,7 @@ impl DirectWindow {
         {
             return self.failed(&why);
         }
+        self.began = trace::now();
         Acquired::Image(Early::at(0))
     }
 
@@ -451,30 +525,29 @@ impl DirectWindow {
         }
     }
 
-    /// Whether Direct3D's last copy has ended, waited for up to [`WAIT_NS`].
-    fn copy_ended(&self) -> Result<bool, Refused> {
+    /// Whether Direct3D's copy that made [`DirectWindow::copied`] `copy` has ended, waited for up
+    /// to [`WAIT_NS`].
+    fn copy_ended(&self, copy: u64) -> Result<bool, Refused> {
         // SAFETY: the fence is live. A removed device's answers its largest value.
         let done = unsafe { self.fence.GetCompletedValue() };
         if done == u64::MAX {
             return Err(self.removed("ID3D11Fence"));
         }
-        if done >= self.copied {
+        if done >= copy {
             return Ok(true);
         }
         // SAFETY: the fence and the event are live; the event resets itself as a wait ends on it.
         // One a wait gave up on may be set by a later copy's end: the value is read again after.
         let waited = unsafe {
-            (self
-                .fence
-                .SetEventOnCompletion(self.copied, handle(&self.event)))
-            .map_err(|e| refused("SetEventOnCompletion", &e))?;
+            (self.fence.SetEventOnCompletion(copy, handle(&self.event)))
+                .map_err(|e| refused("SetEventOnCompletion", &e))?;
             WaitForSingleObject(handle(&self.event), WAIT_MS);
             self.fence.GetCompletedValue()
         };
         if waited == u64::MAX {
             return Err(self.removed("ID3D11Fence"));
         }
-        Ok(waited >= self.copied)
+        Ok(waited >= copy)
     }
 
     /// `call`'s refusal where Direct3D's device was removed, with the reason it gives.
@@ -486,13 +559,26 @@ impl DirectWindow {
         }
     }
 
-    /// Makes the swapchain's buffers and the frames' texture `size` pixels: nothing uses either,
-    /// as the last frame's draw and copy have ended. The window shows its last frame until the
+    /// Makes the frame's texture, of `size` pixels, where there is none; where the frames had
+    /// another size, the swapchain's buffers are made of this one first. Nothing uses either then,
+    /// as the last frame's draw and copy have ended, and the window shows its last frame until the
     /// next is presented.
     fn fit(&mut self, size: (u64, u64)) -> Result<(), Refused> {
-        self.picture = None;
         let word = |v: u64| u32::try_from(v).map_err(|_| Refused(format!("a side of {v} pixels")));
         let (width, height) = (word(size.0)?, word(size.1)?);
+        if !(self.pictures.iter().flatten()).any(|p| p.size == size) {
+            self.pictures = [None, None];
+            self.resize(width, height)?;
+        }
+        let made = self.made(size, (width, height))?;
+        if let Some(picture) = self.pictures.get_mut(self.at) {
+            *picture = Some(made);
+        }
+        Ok(())
+    }
+
+    /// Makes the swapchain's buffers `width` by `height` pixels.
+    fn resize(&self, width: u32, height: u32) -> Result<(), Refused> {
         // SAFETY: the context's state names none of the swapchain's buffers, and no reference to
         // one is held; the flags are those it was made with.
         unsafe {
@@ -504,7 +590,11 @@ impl DirectWindow {
                 DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
             )
         }
-        .map_err(|e| refused("ResizeBuffers", &e))?;
+        .map_err(|e| refused("ResizeBuffers", &e))
+    }
+
+    /// A texture for frames of `size` pixels, `width` by `height`, that Direct3D and rt share.
+    fn made(&self, size: (u64, u64), (width, height): (u32, u32)) -> Result<Picture, Refused> {
         let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
@@ -537,12 +627,12 @@ impl DirectWindow {
             OwnedHandle::from_raw_handle(named.0)
         };
         let texture = self.imported(&named, bind.cast_unsigned(), (width, height))?;
-        self.picture = Some(Picture {
+        Ok(Picture {
             size,
             shared,
             texture,
-        });
-        Ok(())
+            copied: 0,
+        })
     }
 
     /// rt's texture over Direct3D's of `size` pixels, shared as `named` and bound as `bind`: a
@@ -585,7 +675,7 @@ impl DirectWindow {
     /// The texture the frame is drawn into, which a recorded stream makes before its first use, as
     /// a swapchain's.
     pub fn texture(&self) -> Option<&RtObj<RtTexture>> {
-        let texture = self.picture.as_ref().map(|p| &p.texture);
+        let texture = self.picture().map(|p| &p.texture);
         if let Some(t) = texture {
             crate::recorder::adopt_rt_texture(t);
         }
@@ -623,6 +713,26 @@ impl DirectWindow {
             return Present::Unshown;
         }
         let called = trace::now();
+        self.behind = behind(self.behind, called.saturating_sub(self.began), self.refresh);
+        // A frame drawn ahead of its turn: nothing shows where the turn does not come, and the next
+        // draw waits for it first.
+        let mut tries = 0;
+        while !self.taken {
+            match self.turn_came() {
+                Ok(true) => {}
+                Ok(false) if tries < TURNS => tries += 1,
+                Ok(false) => {
+                    self.behind = false;
+                    return Present::Nothing;
+                }
+                Err(why) => {
+                    self.ended = true;
+                    give_up(&why);
+                    return Present::Unshown;
+                }
+            }
+        }
+        let called = trace::now();
         let presented = self.show();
         let returned = trace::now();
         if window_times::on() {
@@ -648,13 +758,14 @@ impl DirectWindow {
     /// Copies the frames' texture into the swapchain's next buffer and presents it; the first
     /// presented puts the composition over the window.
     fn show(&mut self) -> Result<(), Refused> {
-        let picture =
-            (self.picture.as_ref()).ok_or_else(|| Refused("no texture to present".to_owned()))?;
+        let picture = (self.pictures.get_mut(self.at).and_then(Option::as_mut))
+            .ok_or_else(|| Refused("no texture to present".to_owned()))?;
         #[cfg(any(test, feature = "testkit"))]
         if FAIL_NEXT.swap(false, Ordering::AcqRel) {
             return Err(Refused("a test's fault".to_owned()));
         }
         self.copied = self.copied.saturating_add(1);
+        picture.copied = self.copied;
         // SAFETY: the texture and the buffer are of one device, size and format; rt's draw into
         // the texture has ended, and its release to Direct3D with it. The buffer is let go of
         // before any resize.
@@ -680,8 +791,8 @@ impl Drop for DirectWindow {
     /// memory goes with nothing using it, then rt's texture goes, then Direct3D's objects and the
     /// target over the window.
     fn drop(&mut self) {
-        let _ = self.copy_ended();
-        self.picture = None;
+        let _ = self.copy_ended(self.copied);
+        self.pictures = [None, None];
     }
 }
 
@@ -702,7 +813,7 @@ mod tests {
 
     /// The pixels of `window`'s last frame, as Direct3D has them: blue, green, red and alpha.
     fn pixels(window: &DirectWindow) -> Vec<[u8; 4]> {
-        let picture = window.picture.as_ref().expect("a frame's texture");
+        let picture = window.picture().expect("a frame's texture");
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         let mut copy: Option<ID3D11Texture2D> = None;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -799,8 +910,60 @@ mod tests {
         drop(platform);
     }
 
-    /// Where a call of Direct3D's fails at a frame ([`fail_next_present`]), the frame did not show, no other is drawn, and the process's windows show through Vulkan's
-    /// swapchain from then on, said once in the log and counted.
+    /// A frame drawn ahead of its turn has another texture than the last, which still waits, and
+    /// its present waits for the turn; the textures take turns, and each frame shows what was drawn
+    /// into its own.
+    #[test]
+    fn a_frame_drawn_ahead_of_its_turn_has_the_other_texture_on_vulkan() {
+        let (platform, _under, mut window) = over_hidden();
+        let mut taken = Vec::new();
+        for frame in 0..6 {
+            window.behind = frame > 0;
+            take(&mut window, (64, 48));
+            assert_eq!(
+                window.taken,
+                frame == 0,
+                "the turn is waited for at the present"
+            );
+            taken.push(window.at);
+            let texture = window.texture().expect("the frame's texture");
+            let drawn = asks::cleared(&window.device, texture, |_| true).expect("a clear");
+            assert_eq!(window.present(&drawn), Present::Taken, "frame {frame}");
+            let [red, green, blue] = asks::COLOUR;
+            assert!(
+                pixels(&window)
+                    .iter()
+                    .all(|p| *p == [blue, green, red, 255])
+            );
+        }
+        assert_eq!(taken, [0, 1, 0, 1, 0, 1]);
+        // Another size waits first, and makes both textures again.
+        window.behind = true;
+        take(&mut window, (80, 40));
+        assert!(window.taken);
+        assert_eq!(window.pictures.iter().flatten().count(), 1);
+        drop(window);
+        drop(platform);
+    }
+
+    /// A draw of more than half a refresh has the next drawn ahead of its turn, until one takes
+    /// less than a third; the rate of a screen that tells none is taken for 60 a second.
+    #[test]
+    fn a_window_draws_ahead_of_its_turn_while_its_draws_take_half_a_refresh() {
+        const MS: u64 = 1_000_000;
+        for refresh in [0, REFRESH] {
+            assert!(!behind(false, 8 * MS, refresh));
+            assert!(behind(false, 9 * MS, refresh));
+            assert!(behind(true, 6 * MS, refresh));
+            assert!(!behind(true, 5 * MS, refresh));
+        }
+        assert!(behind(false, 3 * MS, REFRESH / 4));
+        assert!(!behind(false, 9 * MS, 2 * REFRESH));
+    }
+
+    /// Where a call of Direct3D's fails at a frame ([`fail_next_present`]), the frame did not show,
+    /// no other is drawn, and the process's windows show through Vulkan's swapchain from then on,
+    /// said once in the log and counted.
     #[test]
     fn a_failed_present_sends_the_windows_back_to_the_swapchain_on_vulkan() {
         let (platform, _under, mut window) = over_hidden();
