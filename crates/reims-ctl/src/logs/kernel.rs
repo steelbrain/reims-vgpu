@@ -8,8 +8,8 @@
 //! asks for no other rights, and says so where the user may not.
 //!
 //! A report is attached to public bug reports, so only a line that names a GPU's driver or an
-//! IOMMU's fault, with a word of a fault, goes in ([`of_a_gpu`]), without the computer's name,
-//! which the journal's own text has, and with the names of the programs a driver blames left out,
+//! IOMMU, with a word of a fault or the program a driver blames, goes in ([`of_a_gpu`]), without
+//! the computer's name, which the journal's own text has, and with every program's name left out
 //! but QEMU's ([`without_programs`]).
 
 use super::resets::{Window, line_time, utc};
@@ -57,64 +57,95 @@ const FAULTS: [&str; 14] = [
     "blocked",
 ];
 
-/// Whether the kernel's `line` tells a fault of a GPU's or of an IOMMU.
+/// Whether the kernel's `line` tells a fault of a GPU's or of an IOMMU, or which program's work a
+/// GPU's driver blames, which amdgpu says on a line of its own: whether it was QEMU's decides most
+/// reports. Never a line of the audit's, nor another that names a program by `comm`: neither is a
+/// driver's, and either may have a path or a program's name anywhere.
 fn of_a_gpu(line: &str) -> bool {
     let line = line.to_ascii_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| line.contains(word));
-    has(&DRIVERS) && has(&FAULTS)
+    if line.starts_with("audit") || line.contains("comm=") || line.contains("comm:") {
+        return false;
+    }
+    let has = |line: &str, words: &[&str]| words.iter().any(|word| line.contains(word));
+    let blames = (line.split_once("process ")).is_some_and(|(_, name)| name.contains(" pid "));
+    // "default" is no fault.
+    has(&line, &DRIVERS) && (blames || has(&line.replace("default", ""), &FAULTS))
 }
 
-/// The forms in which a driver names the program whose work failed: what stands before its name and
-/// after it. amdgpu's `process NAME pid 12` and `thread NAME pid 12`, the NVIDIA driver's
-/// `name=NAME,`, and i915's and xe's `in NAME [12]`.
+/// The forms in which a driver names the program whose work failed, in small letters: what stands
+/// before its name and after it. amdgpu's `process NAME pid 12` and `thread NAME pid 12`, with a
+/// capital in newer kernels, the NVIDIA driver's `name=NAME,`, i915's `in NAME [12]` and xe's
+/// `Process: NAME [12]`.
 const PROGRAMS: [(&str, &str); 5] = [
     ("process ", " pid "),
     ("thread ", " pid "),
     ("name=", ","),
     (" in ", " ["),
-    ("Process: ", " ["),
+    ("process: ", " ["),
 ];
 
-/// Whether a name of [`PROGRAMS`] is QEMU's, or one of its threads', which start with a letter's
-/// case of ours; the kernel cuts it at 15 bytes.
+/// What a report has in the place of a program's name.
+const PROGRAM: &str = "<program>";
+
+/// Whether a name the kernel gives a program, its first 15 bytes, is QEMU's or one of its threads'.
 fn ours(name: &str) -> bool {
-    ["qemu", "reims", "m2v-"]
-        .iter()
-        .any(|of| name.starts_with(of))
-        || name.is_empty()
+    let ours = ["qemu", "reims", "m2v-"];
+    name.is_empty() || name == PROGRAM || ours.iter().any(|of| name.starts_with(of))
 }
 
-/// `line` with `<program>` for the name of each program but QEMU.
+/// `line` with [`PROGRAM`] for the name of each program but QEMU: in each driver's own form
+/// ([`PROGRAMS`]), and then wherever a name stands before its number in brackets, `NAME[12]`, as
+/// i915's `NAME[12] context reset`, nouveau's `channel 7 [00ff85d000 NAME[12]]`, and forms not
+/// known here.
 fn without_programs(line: &str) -> String {
     let mut line = line.to_owned();
     for (before, after) in PROGRAMS {
         let mut from = 0;
-        while let Some(at) = line[from..].find(before) {
+        while let Some(at) = line[from..].to_ascii_lowercase().find(before) {
             let start = from + at + before.len();
             // A line that ends in the name has it all the same.
             let end = line[start..].find(after).map(|len| start + len);
             let Some(end) = end.or((before == "name=").then_some(line.len())) else {
                 break;
             };
-            if ours(&line[start..end]) {
-                from = end;
-            } else {
-                line.replace_range(start..end, "<program>");
-                from = start + "<program>".len();
-            }
+            from = hide(&mut line, start, end);
         }
     }
-    // i915's `NAME[12] context reset due to GPU hang`, after the device's own name.
-    if let Some(bracket) = line
-        .find("] context reset")
-        .and_then(|end| line[..end].rfind('['))
-    {
-        let start = line[..bracket].rfind(": ").map_or(0, |at| at + 2);
-        if !ours(&line[start..bracket]) {
-            line.replace_range(start..bracket, "<program>");
+    let mut from = 0;
+    while let Some(at) = line[from..].find('[') {
+        let bracket = from + at;
+        from = bracket + 1;
+        let number = line[from..].split(']').next().unwrap_or_default();
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
         }
+        // A name may have spaces, so it goes back to what no name has, but a channel's address.
+        let before = &line[..bracket];
+        let mut start = before
+            .rfind(['[', ']', '(', ')', ','])
+            .map_or(0, |at| at + 1);
+        start = start.max(before.rfind(": ").map_or(0, |at| at + 2));
+        let name = &before[start..];
+        start += name.len() - name.trim_start().len();
+        if let Some((address, name)) = before[start..].split_once(' ')
+            && address.len() >= 8
+            && address.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            start = bracket - name.len();
+        }
+        from = hide(&mut line, start, bracket) + 1;
     }
     line
+}
+
+/// Puts [`PROGRAM`] into `line` from `start` to `end`, where that is no name of [`ours`]; answers
+/// where it, or the name, ends.
+fn hide(line: &mut String, start: usize, end: usize) -> usize {
+    if ours(&line[start..end]) {
+        return end;
+    }
+    line.replace_range(start..end, PROGRAM);
+    start + PROGRAM.len()
 }
 
 /// The kernel's lines in `json`, the journal's entries as `journalctl --output=json` writes them,
@@ -255,6 +286,9 @@ mod tests {
             "xe 0000:00:02.0: [drm] Tile0: GT0: Timedout job: seqno=4294967169",
             "vfio-pci 0000:0b:00.3: vfio_bar_restore: reset recovery - restoring BARs",
             "AMD-Vi: Event logged [IO_PAGE_FAULT device=0b:00.3 domain=0x0010]",
+            // Which program's work it was, on a line with no word of a fault.
+            "amdgpu 0000:c4:00.0: amdgpu:  Process qemu-system-x86 pid 9 thread m2v-submit pid 12",
+            "amdgpu 0000:c4:00.0: amdgpu: Process information: process qemu-system-x86 pid 9",
         ] {
             assert!(of_a_gpu(line), "{line}");
         }
@@ -264,6 +298,11 @@ mod tests {
             "Bluetooth: hci0: command 0x0c03 tx timeout",
             "[drm] Initialized amdgpu 3.64.0 for 0000:c4:00.0 on minor 1",
             "EXT4-fs error (device dm-0): ext4_lookup: comm alices-tool",
+            "amdgpu 0000:c4:00.0: [drm] Using the default mode",
+            "nvidia: loading out-of-tree module taints kernel by default",
+            "audit: type=1400 audit(1.2:3): apparmor=\"DENIED\" operation=\"open\" \
+             name=\"/home/alice/nvidia/fault\" pid=9 comm=\"alices-game\"",
+            "CPU: 3 UID: 1000 PID: 9 Comm: alices-game Tainted: nvidia fault",
         ] {
             assert!(!of_a_gpu(line), "{line}");
         }
@@ -281,6 +320,23 @@ mod tests {
                 "amdgpu:  Process qemu-system-x86 pid 9 thread m2v-submit pid 12",
             ),
             (
+                "amdgpu 0000:c4:00.0: amdgpu:  Process Alices Game pid 9 thread alice:cs0 pid 12",
+                "amdgpu 0000:c4:00.0: amdgpu:  Process <program> pid 9 thread <program> pid 12",
+            ),
+            (
+                "nouveau 0000:01:00.0: fifo: fault 00 [READ] at 0 on channel 7 [00ff85d000 Xorg[12]]",
+                "nouveau 0000:01:00.0: fifo: fault 00 [READ] at 0 on channel 7 \
+                 [00ff85d000 <program>[12]]",
+            ),
+            (
+                "nouveau 0000:01:00.0: gr: channel 7 [00ff85d000 qemu-system-x86[12]] fault",
+                "nouveau 0000:01:00.0: gr: channel 7 [00ff85d000 qemu-system-x86[12]] fault",
+            ),
+            (
+                "Alices Game[9]: segfault at 0 ip 0 sp 0 error 4 in libnvidia-glcore.so",
+                "<program>[9]: segfault at 0 ip 0 sp 0 error 4 in libnvidia-glcore.so",
+            ),
+            (
                 "NVRM: Xid (PCI:0000:01:00): 31, pid=9, name=alices-game, Ch 08, intr 0",
                 "NVRM: Xid (PCI:0000:01:00): 31, pid=9, name=<program>, Ch 08, intr 0",
             ),
@@ -294,7 +350,7 @@ mod tests {
             ),
             (
                 "i915 0000:00:02.0: [drm] alices-game[9] context reset due to GPU hang",
-                "i915 0000:00:02.0: <program>[9] context reset due to GPU hang",
+                "i915 0000:00:02.0: [drm] <program>[9] context reset due to GPU hang",
             ),
         ] {
             assert_eq!(without_programs(line), kept);
