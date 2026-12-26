@@ -122,7 +122,10 @@ type): it is made over a buffer of the heap's bytes at its offset, of the same b
 the heap's modes, and `heapTextureSizeAndAlignWithDescriptor:` answers those bytes at a heap
 buffer's alignment, 256, or the texture-buffer alignment, the larger
 (`rt_platform/heap.rs`, `new_texture_buffer`). Among rt's gaps (`rt-refused-gap`),
-nothing encoded: a blit copy to or from a texture buffer (`Gap::TextureCopy`), and a copy
+nothing encoded: a blit copy to or from a texture buffer (`Gap::TextureCopy`); on Windows, under
+Intel's driver from version 101.2140, a blit copy between two multisampled textures of which one
+is a view in another format than the other's (the same gap), as that driver loses the device at
+such a copy; and a copy
 between regions of two textures over one buffer whose bytes meet where rt cannot cut the copy
 into ordered slabs, or between two textures whose memory meets where one is placed in a heap
 (`Gap::OverlappingCopy`). So is a copy between two buffers over the same memory, or of an indirect
