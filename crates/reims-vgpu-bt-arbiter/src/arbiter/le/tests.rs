@@ -386,6 +386,20 @@ fn r12_the_guests_links_alone_go_under_rs_public_address() {
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
 
+/// R has one preference of its links' radio for all to come, the host's: the guest's is taken, and R
+/// is not told of it.
+#[test]
+fn the_guests_default_phy_never_reaches_r() {
+    let mut rig = rig(Caps {
+        kernel: true,
+        ..Caps::default()
+    });
+    assert_eq!(rig.send(Stack::Guest, 0x2031, &[0, 2, 2]), vec![0]);
+    assert!(!rig.r.commands.contains(&0x2031));
+    assert_eq!(rig.host(0x2031, &[0, 1, 1]), vec![0]);
+    assert!(rig.r.commands.contains(&0x2031));
+}
+
 /// macOS names its random address once, by LE Set Random Address, and gives its advertising
 /// sets none. Its set goes on the air under that address all the same: this is AirDrop's round
 /// as macOS sends it, data for a set it never made among it, answered as a radio answers it.
