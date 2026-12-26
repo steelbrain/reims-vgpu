@@ -618,6 +618,16 @@ impl Profile {
         }
     }
 
+    /// An arm64 VM's CPU on `host` as QEMU's `-cpu` names it, None where it is the machine's own:
+    /// under HVF and KVM the host's CPU, which signs pointers itself. An x86-64 host has no
+    /// pointer authentication, and working out each signature takes a tenth of the vCPUs' time,
+    /// so there the VM's CPU signs with nothing: the guest runs as it does on an arm64 host, and
+    /// a forged pointer is not caught. On an arm64 host pointers are signed whatever runs the VM.
+    pub fn emulated_cpu(self, host: Host) -> Option<&'static str> {
+        (self == Profile::VmappleArm64 && self.accel(host) == "tcg" && host.arch == Arch::X86_64)
+            .then_some("max,pauth-null=on")
+    }
+
     /// Whether the guest's RAM must be a shared memfd: the library on Linux builds its views of
     /// guest pages from the file behind the RAM, and refuses RAM without one.
     pub fn memfd_ram(self, host: Host) -> bool {
@@ -1058,6 +1068,8 @@ pub(crate) mod tests {
         let arm = Profile::VmappleArm64;
         assert_eq!(arm.accel(linux), "tcg");
         assert_eq!(arm.accel_arg(linux), "tcg,thread=multi");
+        assert_eq!(arm.emulated_cpu(linux), Some("max,pauth-null=on"));
+        assert_eq!(Profile::Q35X86_64.emulated_cpu(linux), None);
         assert!(arm.memfd_ram(linux) && arm.gpu_choice(linux));
         assert!(arm.ram_whole_at_start(linux));
         assert!(arm.describe(linux).ends_with("emulated by TCG)"));
@@ -1100,6 +1112,14 @@ pub(crate) mod tests {
                 "qemu-system-aarch64"
             }
         );
+        // Pointer authentication is the host's on every arm64 host, one without KVM or HVF too.
+        for os in [Os::Mac, Os::Linux, Os::Windows, Os::Other] {
+            let host = Host {
+                os,
+                arch: Arch::Aarch64,
+            };
+            assert_eq!(arm.emulated_cpu(host), None, "{os:?}");
+        }
         for (os, arch) in [
             (Os::Mac, Arch::X86_64),
             (Os::Windows, Arch::Aarch64),
@@ -1128,6 +1148,7 @@ pub(crate) mod tests {
         assert!(q35.describe(windows).ends_with("WHPX)"));
         assert_eq!(arm.accel(windows), "tcg");
         assert_eq!(arm.accel_arg(windows), "tcg,thread=multi");
+        assert_eq!(arm.emulated_cpu(windows), Some("max,pauth-null=on"));
         assert!(arm.section_ram(windows) && !arm.memfd_ram(windows));
         assert!(arm.ram_whole_at_start(windows));
         assert!(arm.gpu_choice(windows));

@@ -418,6 +418,14 @@ microphone.
 Emulated on an x86-64 host, an Apple silicon VM has neither a speaker nor a microphone. On an arm64
 Linux host it has both, and we haven't tried to record there. `reims-ctl show` says what a VM has.
 
+## An Apple silicon VM has no pointer authentication on an x86-64 host
+
+Apple silicon signs the addresses a program keeps in memory and checks them before it uses them, which
+makes some attacks on macOS harder. An x86-64 CPU has nothing like it. Emulated there, an Apple
+silicon VM runs the same macOS, but its CPU signs nothing and every check passes, because working
+out each signature made the VM slower. On an Apple silicon Mac, in macOS or Linux, a VM uses the
+Mac's own pointer authentication.
+
 ## Safari pages can hang in an Apple silicon VM on an x86-64 host
 
 Safari draws and plays media in a separate process, and stops that process when it hasn't answered

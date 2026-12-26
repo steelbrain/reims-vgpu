@@ -3491,6 +3491,9 @@ Its accelerator is the host's: `hvf,kernel-irqchip=on` on an arm64 Mac,
 KVM runs the guest on the host's CPU, which needs pointer authentication
 and the Armv8.1 atomics (`paca`, `pacg` and `atomics` in `/proc/cpuinfo`):
 reims-ctl refuses to make or start an arm64 VM on a CPU without them.
+An emulated VM has no pointer authentication: on an x86-64 host reims-ctl
+gives it `-cpu max,pauth-null=on` ("arm64 guests: pointer authentication",
+below).
 On Linux the guest's RAM is a shared memfd, allocated whole as QEMU starts
 ("Linux hosts: guest RAM resident from the start"), and on Windows shared
 memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which
@@ -3543,6 +3546,37 @@ refuses such an import refuses the device at its start with one line. This
 form's known gap: it is built and unit-tested here, and run only by its
 contributor, on the M1 Pro above; no lab host is an arm64 Linux host, and its
 speed is not measured by us.
+
+### arm64 guests: pointer authentication
+
+An x86-64 CPU has no pointer authentication, and macOS's arm64e code signs or
+checks a pointer in almost every function. Under TCG each of those was a call
+into QEMU and a hash. So reims-ctl gives an emulated VM `-cpu
+max,pauth-null=on` (`Profile::emulated_cpu`), a property of vendor/qemu's
+arm64 CPUs under TCG: a signed pointer is the pointer itself, and a check
+leaves it as it is. The guest reads the same ID registers, `XPAC` still
+clears a code's bits, and `PACGA` still computes its code, which macOS's
+kernel keeps with a thread's saved registers. What is lost is the
+protection: a forged pointer is used, not caught.
+
+On an arm64 host nothing changes. Its VMs run under HVF or KVM on the host's
+CPU, with its pointer authentication. Under KVM, read from code: QEMU asks for
+it where KVM answers `KVM_CAP_ARM_PTRAUTH_ADDRESS` and
+`KVM_CAP_ARM_PTRAUTH_GENERIC`, which it does on a CPU with `paca` and `pacg`,
+and the guest's `ID_AA64ISAR1_EL1` then shows the host's. reims-ctl gives an
+arm64 host's VM no `-cpu` at all, whatever runs it.
+
+**Measured**: a call that signs its return address and checks it took 74 ns
+with QEMU's own signing and 10 ns without, as long as a call that does
+neither. Up to the first SSH login macOS 26.6.2 signs or checks 24 million
+times in a billion instructions, so signing was about a tenth of its vCPUs'
+time there. That is less than one cold boot differs from the next on a host
+with other jobs: with and without signing SSH answered after 145 to 340 s.
+
+A saved state of QEMU's says how its guest's pointers were signed, and a QEMU
+that loads it goes on that way; one from before the property refuses a state
+saved with it (`VM subsection 'cpu/pauth-null' in 'cpu' does not exist`).
+reims-ctl suspends no arm64 VM.
 
 ### arm64 guests: the network card
 

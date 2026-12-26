@@ -213,6 +213,8 @@ if ((tcg)); then
     export MESA_VK_DEVICE_SELECT="${gpu%%@*}!"
   fi
   accel_name=TCG accel=(-accel tcg,thread=multi) limit=450 desktop_wait=300 slow=5
+  # As reims-ctl gives it, only where the host has no pointer authentication either.
+  [[ $(uname -m) != x86_64 ]] || accel+=(-cpu max,pauth-null=on)
   machine=",memory-backend=ram,dump-guest-core=off"
   mem=(-m "$ram" -object "memory-backend-memfd,id=ram,size=$ram,share=on")
 elif ((kvm)); then

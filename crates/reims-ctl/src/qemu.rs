@@ -108,7 +108,8 @@
 //! has its own xHCI controller with a keyboard and a tablet, given on Linux the seven ports of an
 //! x86-64 VM's below by `-global` (the machine makes the controller itself), and its `uuid` is the
 //! VM's ECID, which the tickets of its macOS are bound to. It runs on HVF on a Mac, with the GIC in the kernel, on
-//! KVM on arm64 Linux, and on TCG, a thread for each vCPU, on x86-64 ([`Profile::accel_arg`]). On
+//! KVM on arm64 Linux, and on TCG, a thread for each vCPU, on x86-64 ([`Profile::accel_arg`]),
+//! where its CPU has no pointer authentication to protect it ([`Profile::emulated_cpu`]). On
 //! Linux its RAM is a shared memfd allocated whole as QEMU starts, and on Windows a
 //! pagefile-backed section committed whole then, both as the x86-64 machine's.
 //! On a Linux host it takes the host's USB devices as an x86-64 VM does, on that controller's
@@ -878,6 +879,9 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let mem = format!("{}M", c.memory_mib);
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
     push(&["-accel", c.profile.accel_arg(ctx.host)]);
+    if let Some(cpu) = c.profile.emulated_cpu(ctx.host) {
+        push(&["-cpu", cpu]);
+    }
     let mut machine = format!("vmapple,uuid=0x{:016x}", v.ecid);
     let ram = ram(c, &mem, ctx);
     if let Some((named, _)) = &ram {
@@ -2040,6 +2044,8 @@ pub(crate) mod tests {
             &[
                 "-accel",
                 "tcg,thread=multi",
+                "-cpu",
+                "max,pauth-null=on",
                 "-machine",
                 "vmapple,uuid=0x9e35f01edc0c5536,memory-backend=ram,dump-guest-core=off",
                 "-m",
@@ -3033,7 +3039,10 @@ pub(crate) mod tests {
         };
         let inv = invocation(&arm64_vm(), &arm64_ctx(win)).unwrap();
         assert!(
-            has(&inv.args, &["-accel", "tcg,thread=multi"]),
+            has(
+                &inv.args,
+                &["-accel", "tcg,thread=multi", "-cpu", "max,pauth-null=on"]
+            ),
             "{:?}",
             inv.args
         );
