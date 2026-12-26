@@ -261,10 +261,26 @@ pub fn file_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// `p`, a path as Windows names it once it is resolved ([`real`]), as people know it: `C:\vms\a`
+/// for `\\?\C:\vms\a`, and `\\nas\vms` for `\\?\UNC\nas\vms`. None for any other.
+#[cfg(any(windows, test))]
+fn usual(p: &str) -> Option<String> {
+    let rest = p.strip_prefix(r"\\?\")?;
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    let drive = matches!(rest.as_bytes(), [d, b':', b'\\', ..] if d.is_ascii_alphabetic());
+    drive.then(|| rest.to_owned())
+}
+
 /// `p` with the home shown as `~`, for display, in the host's own form ([`native`]): `~/a/b`, and
-/// on Windows `~\a\b`.
+/// on Windows `~\a\b`, without the `\\?\` of a path it resolved ([`usual`]).
 pub fn tilde(p: &Path) -> String {
     let h = home();
+    #[cfg(windows)]
+    let named = p.to_str().and_then(usual).map(PathBuf::from);
+    #[cfg(windows)]
+    let p = named.as_deref().unwrap_or(p);
     match p.strip_prefix(&h) {
         Ok(rest) if !h.as_os_str().is_empty() && h != Path::new("/") => {
             if rest.as_os_str().is_empty() {
@@ -303,6 +319,23 @@ mod tests {
     }
 
     use std::path::MAIN_SEPARATOR_STR as SEP;
+
+    /// A path that Windows resolved is shown as people know it.
+    #[test]
+    fn a_resolved_path_is_shown_as_people_know_it() {
+        let shown = |p: &str| usual(p);
+        assert_eq!(shown(r"\\?\C:\vms\a").as_deref(), Some(r"C:\vms\a"));
+        assert_eq!(shown(r"\\?\UNC\nas\vms").as_deref(), Some(r"\\nas\vms"));
+        for other in [r"C:\vms\a", r"\\nas\vms", r"\\?\Volume{1}\a", "/vms/a", "a"] {
+            assert_eq!(shown(other), None, "{other}");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(tilde(Path::new(r"\\?\C:\vms\a")), r"C:\vms\a");
+            let resolved = format!(r"\\?\{}\vms", home().display());
+            assert_eq!(tilde(Path::new(&resolved)), r"~\vms");
+        }
+    }
 
     /// The desktop is the one the person's settings name, in their language.
     #[cfg(unix)]
