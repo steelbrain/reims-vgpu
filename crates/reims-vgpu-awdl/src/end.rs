@@ -48,6 +48,19 @@ pub const ACTION_WAITS: u64 = 2_000_000;
 /// The most events that wait for the guest: what 16 nodes send in a second, and as many data
 /// frames again.
 pub const MOST_EVENTS: usize = 512;
+/// How long the first packet of a connection waits for those behind it, in microseconds. They are
+/// given together then. macOS has a race in how it takes a connection's first two packets: one that
+/// comes while it still makes the connection for the one before is lost ("File exists", by its log),
+/// and its sender repeats it seconds later. QUIC's first message is two packets. Of 189 connections
+/// between two macOS 26.7.2 guests, by how far apart the two came to the second guest: under 40 us
+/// none of 155 lost one, at 40 to 60 us 2 of 11, at 60 to 100 us 1 of 5, at 100 us to 1 ms 10 of 15,
+/// and past 1 ms none of 3 (measured). A radio gives each frame by itself, and one with such a packet
+/// keeps the air for 100 us at 100 Mbit/s, so without this most would be in that range.
+const GATHERS: u64 = 5_000;
+/// How many connections are known to be no new ones, and for how long after a packet of one, in
+/// microseconds.
+const MOST_KNOWN: usize = 64;
+const KNOWN_FOR: u64 = 60_000_000;
 /// How long a frame may be with the radio and have no outcome: the radio lost it.
 const RADIO_LOST: u64 = ROUND;
 /// How often the guest gets the clock when nothing about it changed, in microseconds.
@@ -323,6 +336,12 @@ pub struct End {
     turns: Turns,
     with_radio: Vec<WithRadio>,
     events: VecDeque<Event>,
+    /// The connections of the packets that came of late, and when each one's last did, by when its
+    /// first did.
+    known: VecDeque<(Connection, u64)>,
+    /// The packets that wait are the first of a connection and those behind it: until when, once the
+    /// guest was asked for ([`GATHERS`]).
+    gathers: Option<Option<u64>>,
     /// The outcomes, apart from the other events so that none is lost: there are never more than
     /// single frames taken, which are bounded with these counted in.
     outcomes: VecDeque<(u32, Outcome)>,
@@ -353,6 +372,8 @@ impl End {
             turns: Turns::default(),
             with_radio: Vec::new(),
             events: VecDeque::new(),
+            known: VecDeque::new(),
+            gathers: None,
             outcomes: VecDeque::new(),
             told: None,
             next_number: 0,
@@ -371,6 +392,7 @@ impl End {
             return;
         }
         self.served = served;
+        self.gathers_no_more();
         self.peers.serve(served.channel);
         let mut all: Vec<&mut Template> = Vec::new();
         all.extend(self.periodic.iter_mut().map(|p| &mut p.template));
@@ -616,6 +638,9 @@ impl End {
                     let part = self.peers.part(from, frame.number, frame.again, &packet);
                     self.came.count(part);
                     if self.is_ours(to) && part != Part::Copy {
+                        if to == self.address && self.is_new(Connection::of(&packet), at) {
+                            self.gathers = self.gathers.or(Some(None));
+                        }
                         self.event(Event::Packet { to, from, packet });
                     }
                 }
@@ -627,6 +652,28 @@ impl End {
     /// Whether a frame for `to` is for the guest.
     fn is_ours(&self, to: Address) -> bool {
         to == self.address || to.is_group()
+    }
+
+    /// Whether the packet of `connection` that came at `at` is its first here. It is known from then
+    /// on.
+    fn is_new(&mut self, connection: Connection, at: u64) -> bool {
+        if !connection.is_one() {
+            return false;
+        }
+        if let Some((_, last)) = self.known.iter_mut().find(|(c, _)| *c == connection) {
+            return at.saturating_sub(std::mem::replace(last, at)) > KNOWN_FOR;
+        }
+        if self.known.len() >= MOST_KNOWN {
+            self.known.pop_front();
+        }
+        self.known.push_back((connection, at));
+        true
+    }
+
+    /// The guest gets at once what waits for more of its connection: the link is about to go, or
+    /// its radio to move.
+    pub fn gathers_no_more(&mut self) {
+        self.gathers = None;
     }
 
     fn event(&mut self, event: Event) {
@@ -880,6 +927,16 @@ impl End {
             self.told = Some(now);
             return Some(Event::Clock(self.time(now)));
         }
+        if let Some(until) = self.gathers
+            && matches!(self.events.front(), Some(Event::Packet { .. }))
+        {
+            let until = until.unwrap_or(now.saturating_add(GATHERS));
+            self.gathers = Some(Some(until));
+            if now < until {
+                return None;
+            }
+            self.gathers = None;
+        }
         self.events.pop_front()
     }
 
@@ -908,6 +965,9 @@ impl End {
         let or_next = |due: u64| if due > now { due } else { next_slot };
         let told = self.told.map_or(now, |t| t.saturating_add(CLOCK_EVERY));
         let mut at = or_next(told);
+        if let Some(until) = self.gathers.flatten() {
+            at = at.min(or_next(until));
+        }
         if let Some(p) = &self.periodic {
             at = at.min(or_next(p.next));
         }

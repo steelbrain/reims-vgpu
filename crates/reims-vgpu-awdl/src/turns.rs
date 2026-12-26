@@ -55,6 +55,11 @@ impl Connection {
         (carries, addresses, ports).hash(&mut hash);
         Connection(hash.finish())
     }
+
+    /// Whether it is one of TCP's or UDP's, and not of all the others together.
+    pub fn is_one(self) -> bool {
+        self != Connection(0)
+    }
 }
 
 /// Where a packet stands among those that wait.

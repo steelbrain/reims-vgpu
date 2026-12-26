@@ -1087,3 +1087,75 @@ fn a_radio_on_no_slot_sends_nothing_and_loses_nothing() {
     assert_eq!(data.count(), 20);
     assert_eq!(end.counts().late + end.counts().unheard, 0);
 }
+
+#[test]
+fn the_first_packets_of_a_connection_are_given_together() {
+    let known = || {
+        let mut end = End::new(ME, ALL, 0);
+        end.heard(&peer_says(Slots::ALL, 0, 2), 2, true, None);
+        events(&mut end, 2);
+        end
+    };
+    let mut number = 0;
+    let mut data = |to, packet: &[u8]| {
+        number += 1;
+        frame::write_data(to, PEER, number, packet)
+    };
+    let given = |end: &mut End, now| -> Vec<Vec<u8>> {
+        let packet = |e| match e {
+            Event::Packet { packet, .. } => Some(packet),
+            _ => None,
+        };
+        events(end, now).into_iter().filter_map(packet).collect()
+    };
+    // A second one 0.2 ms after the first, as a radio gives them, and a caller that asks at once and
+    // sleeps until told.
+    let packets: Vec<_> = (0..4).map(|n| packet_of(UDP, 5_000, 1_200, n)).collect();
+    let mut end = known();
+    end.heard(&data(ME, &packets[0]), 1_000, true, None);
+    assert_eq!(given(&mut end, 1_010), Vec::<Vec<u8>>::new());
+    end.heard(&data(ME, &packets[1]), 1_200, true, None);
+    assert_eq!(given(&mut end, 1_210), Vec::<Vec<u8>>::new());
+    let wakes = end.wakes_at(1_210);
+    assert!((1_210..=1_010 + GATHERS).contains(&wakes), "{wakes}");
+    assert_eq!(given(&mut end, 1_010 + GATHERS), packets[..2]);
+    // Nothing of it waits after that, but where it was silent for long.
+    end.heard(&data(ME, &packets[2]), 20_000, true, None);
+    assert_eq!(given(&mut end, 20_000), packets[2..3]);
+    end.heard(&peer_says(Slots::ALL, 0, 3), 30_000 + KNOWN_FOR, true, None);
+    end.heard(&data(ME, &packets[3]), 30_000 + KNOWN_FOR, true, None);
+    assert!(given(&mut end, 30_000 + KNOWN_FOR).is_empty());
+    assert_eq!(given(&mut end, 40_000 + KNOWN_FOR), packets[3..]);
+
+    // What is no first packet of a connection doesn't wait: one for a group, and one of none.
+    let mut end = known();
+    end.heard(&data(Address::ALL, &packets[0]), 1_000, true, None);
+    end.heard(
+        &data(ME, &packet_of(44, 5_000, 1_200, 0)),
+        1_000,
+        true,
+        None,
+    );
+    assert_eq!(given(&mut end, 1_000).len(), 2);
+
+    // The radio moves, or the link goes: it waits no longer.
+    for moves in [true, false] {
+        let mut end = known();
+        end.heard(&data(ME, &packets[0]), 1_000, true, None);
+        assert!(given(&mut end, 1_000).is_empty());
+        if moves {
+            let channel = 149;
+            end.serve(Served { channel, ..ALL });
+        } else {
+            end.gathers_no_more();
+        }
+        assert_eq!(given(&mut end, 1_100), packets[..1]);
+    }
+
+    // New connections without end fill no memory.
+    let mut end = known();
+    for port in 0..1_000 {
+        end.heard(&data(ME, &packet_of(TCP, port, 100, 0)), 1_000, true, None);
+    }
+    assert_eq!(end.known.len(), MOST_KNOWN);
+}
