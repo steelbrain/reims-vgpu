@@ -61,6 +61,8 @@ const EARLY: u64 = 20_000_000;
 /// A node the card knows for the guest.
 struct Known {
     address: Address,
+    /// A number that no other had while the radio is there, nor it itself before the card forgot it.
+    number: u64,
     place: u16,
     used: u64,
     /// How many frames in a row it didn't acknowledge.
@@ -69,19 +71,23 @@ struct Known {
     late: bool,
     /// When it last got one although it didn't.
     asked: u64,
+    /// Whether the card is to forget it, and didn't when it was told to.
+    leaves: bool,
 }
 
 impl Known {
     /// One the card is just told of. Until it acknowledges a frame it counts as nearly not there:
     /// anyone near can say that there are many.
-    fn new(address: Address, place: u16, now: u64) -> Known {
+    fn new(address: Address, number: u64, place: u16, now: u64) -> Known {
         Known {
             address,
+            number,
             place,
             used: now,
             misses: MISSES.saturating_sub(1),
             late: true,
             asked: now,
+            leaves: false,
         }
     }
 
@@ -116,6 +122,39 @@ impl Known {
 fn takes(flights: &Flights, known: &[Known], to: Address) -> bool {
     let late = known.iter().any(|k| k.address == to && k.late);
     flights.room() && flights.of(to) < if late { FEW } else { MANY }
+}
+
+/// What became of `flight` at `now`, whether its node `heard` it or not. It says nothing of a node
+/// that the card was told of since, though it may have the same address.
+fn came(known: &mut [Known], flight: &Flight, heard: bool, now: u64) {
+    if let Some(known) = known.iter_mut().find(|k| k.number == flight.node) {
+        known.outcome(heard);
+        known.late = now.saturating_sub(flight.since) >= LATE;
+    }
+}
+
+/// Has the card `forget` the node numbered `number`, where it still knows it. One that it doesn't
+/// forget gets nothing more, and stays here until it does: the kernel takes no other at its address.
+///
+/// # Errors
+/// The kernel's, for one that the card still knows.
+fn leave(
+    known: &mut Vec<Known>,
+    number: u64,
+    forget: impl FnOnce(Address) -> io::Result<()>,
+) -> io::Result<()> {
+    let Some(at) = known.iter().position(|k| k.number == number) else {
+        return Ok(());
+    };
+    if let Some(node) = known.get_mut(at) {
+        node.leaves = true;
+        match forget(node.address) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+            forgotten => forgotten?,
+        }
+    }
+    known.swap_remove(at);
+    Ok(())
 }
 
 /// Has a group owner that is stopped `begin` in the first of `ways` that the card takes, and says
@@ -200,6 +239,8 @@ pub struct Radio {
     /// The guest's address, which both have.
     pub address: Address,
     known: Vec<Known>,
+    /// How many nodes the card was told of.
+    told: u64,
     new: Often,
     /// Its answers to nodes that ask for block acknowledgement.
     pub declines: Often,
@@ -265,6 +306,7 @@ impl Radio {
             listener,
             address,
             known: Vec::new(),
+            told: 0,
             new: Often::new(NEW, NEW_AT_ONCE),
             declines: Often::new(DECLINES, DECLINES_AT_ONCE),
             sessions: session::Counts::default(),
@@ -315,11 +357,19 @@ impl Radio {
     /// # Errors
     /// That, or the kernel's ([`Packets::send`]).
     pub fn send(&self, packets: &Packets, frame: &[u8], whole: &[u8]) -> io::Result<()> {
-        let known = |to: Address| self.known.iter().any(|k| k.address == to);
+        let known = |to: Address| self.known.iter().any(|k| k.address == to && !k.leaves);
         match gate::unfit(frame, known) {
             Some(why) => Err(io::Error::other(why)),
             None => packets.send(whole),
         }
+    }
+
+    /// The card has `frame`, which the guest calls `number`, for a node it knows.
+    pub fn has(&mut self, number: Option<u64>, frame: Vec<u8>, now: u64) {
+        let to = frame.get(4..10);
+        let node = self.known.iter().find(|k| Some(&k.address.0[..]) == to);
+        let node = node.map_or(0, |k| k.number);
+        self.flights.add(number, frame, now, node);
     }
 
     /// Sends a frame for a node that isn't there, where it is not known whether any goes out: a card
@@ -341,7 +391,7 @@ impl Radio {
         let frame = write_data(nobody, self.address, 0, &[0x60; 40]);
         let whole = radiotap::for_one(&frame);
         if self.send(packets, &frame, &whole).is_ok() {
-            self.flights.add(None, frame, now);
+            self.has(None, frame, now);
             self.asks = Some(nobody);
         }
     }
@@ -356,7 +406,6 @@ impl Radio {
     pub fn go(&mut self, to: (u8, u32), now: u64) -> io::Result<(bool, Vec<Flight>)> {
         // The nodes first, and with them what waits for them, as in [`Radio::end`].
         while let Ok(true) = self.forget_one() {}
-        self.known.clear();
         let lost = self.flights.all();
         for flight in &lost {
             // It is paid for as sent once.
@@ -367,6 +416,7 @@ impl Radio {
             log::warn!("the direct link doesn't leave its channel: {e}");
             return Ok((false, lost));
         }
+        self.known.clear();
         (self.said, self.asks, self.mute) = (now, None, None);
         // Some cards start their clock again.
         self.stamp = Stamp::default();
@@ -395,12 +445,19 @@ impl Radio {
     /// # Errors
     /// The kernel's.
     pub fn know(&mut self, to: Address, now: u64) -> io::Result<()> {
+        let mut leaves = None;
         if let Some(known) = self.known.iter_mut().find(|k| k.address == to) {
             known.used = now;
-            return Ok(());
+            if !known.leaves {
+                return Ok(());
+            }
+            leaves = Some(known.number);
         }
         if !self.new.may(now) {
             return Err(io::Error::other("they are too many in too short a time"));
+        }
+        if let Some(number) = leaves {
+            self.forget(number)?;
         }
         if self.known.len() >= MOST_KNOWN {
             self.forget_one()?;
@@ -414,7 +471,8 @@ impl Radio {
             place = self.free();
             self.wifi.know(self.owner, to, place)?;
         }
-        self.known.push(Known::new(to, place, now));
+        self.told = self.told.saturating_add(1);
+        self.known.push(Known::new(to, self.told, place, now));
         Ok(())
     }
 
@@ -439,7 +497,7 @@ impl Radio {
         self.said = now;
         if self.asks == Some(flight.to()) {
             self.asks = None;
-            self.forget(flight.to());
+            self.drop_node_of(&flight);
             return None;
         }
         Some(flight)
@@ -489,31 +547,30 @@ impl Radio {
             } else if quiet {
                 self.doubts = true;
             }
-            self.forget(flight.to());
+            self.drop_node_of(&flight);
         }
     }
 
-    /// Has the card forget the node at `to`, where it knows it.
-    fn forget(&mut self, to: Address) {
-        if let Some(at) = self.known.iter().position(|k| k.address == to) {
-            self.known.swap_remove(at);
-            if let Err(e) = self.wifi.forget(self.owner, to) {
-                log::warn!("a node is not forgotten: {e}");
-            }
+    /// Has the card forget the node that `flight` was for, unless it did before.
+    fn drop_node_of(&mut self, flight: &Flight) {
+        if let Err(e) = self.forget(flight.node) {
+            log::warn!("a node is not forgotten: {e}");
         }
+    }
+
+    /// Has the card forget the node numbered `number`, where it knows it.
+    fn forget(&mut self, number: u64) -> io::Result<()> {
+        let (wifi, owner) = (&mut self.wifi, self.owner);
+        leave(&mut self.known, number, |to| wifi.forget(owner, to))
     }
 
     fn settle(&mut self, flight: &Flight, got: Option<&Got<'_>>, now: u64) {
-        let (len, to) = (flight.frame.len(), flight.to());
+        let len = flight.frame.len();
         let heard = got.and_then(|g| g.sent) == Some(true);
         let (rate, retries) = got.map_or((None, None), |g| (g.rate, g.retries));
         let kept = gate::kept(len, rate, retries, heard);
         self.pace.share.settle(gate::airtime(len), kept, now);
-        let known = self.known.iter_mut().find(|k| k.address == to);
-        known.into_iter().for_each(|k| {
-            k.outcome(heard);
-            k.late = now.saturating_sub(flight.since) >= LATE;
-        });
+        came(&mut self.known, flight, heard, now);
     }
 
     /// Finds out whose addresses are no node's.
@@ -535,15 +592,18 @@ impl Radio {
         free.unwrap_or(1)
     }
 
-    /// Has the card forget the node not used for the longest, and says whether there was one.
+    /// Has the card forget the node not used for the longest, one it has no frame for before the
+    /// others, and says whether there was one.
     fn forget_one(&mut self) -> io::Result<bool> {
-        let nodes = self.known.iter().enumerate();
-        let Some((n, _)) = nodes.min_by_key(|(_, k)| k.used) else {
+        let busy = |k: &Known| self.flights.of(k.address) > 0;
+        let oldest = self
+            .known
+            .iter()
+            .min_by_key(|k| (k.leaves, busy(k), k.used));
+        let Some(number) = oldest.map(|k| k.number) else {
             return Ok(false);
         };
-        let oldest = self.known.swap_remove(n);
-        self.wifi.forget(self.owner, oldest.address)?;
-        Ok(true)
+        self.forget(number).map(|()| true)
     }
 
     /// Whether both interfaces are there and the group owner is on its channel, which the host's
@@ -647,19 +707,13 @@ mod tests {
     #[test]
     fn the_card_has_few_frames_for_a_node_and_fewer_for_a_slow_one() {
         let (one, two) = (Address([2, 0, 0, 0, 0, 1]), Address([2, 0, 0, 0, 0, 2]));
-        let mut known = vec![Known {
-            address: one,
-            place: 1,
-            used: 0,
-            misses: 0,
-            late: false,
-            asked: 0,
-        }];
+        let mut known = vec![Known::new(one, 1, 1, 0)];
+        (known[0].misses, known[0].late) = (0, false);
         let mut flights = Flights::default();
         let frame = |to: Address| [&[0x08, 0, 0, 0][..], &to.0, &[0; 30]].concat();
         for n in 0..MANY {
             assert!(takes(&flights, &known, one), "{n}");
-            flights.add(None, frame(one), 0);
+            flights.add(None, frame(one), 0, 1);
         }
         assert!(!takes(&flights, &known, one));
         assert!(takes(&flights, &known, two));
@@ -729,12 +783,12 @@ mod tests {
     #[test]
     fn a_new_node_gets_one_frame_and_then_few_until_it_acknowledges_one() {
         let (address, now) = (Address([2, 0, 0, 0, 0, 1]), 5_000_000);
-        let mut node = Known::new(address, 1, now);
+        let mut node = Known::new(address, 1, 1, now);
         let mut flights = Flights::default();
         let frame = [&[0x08, 0, 0, 0][..], &address.0, &[0; 30]].concat();
         for _ in 0..FEW {
             assert!(takes(&flights, std::slice::from_ref(&node), address));
-            flights.add(None, frame.clone(), now);
+            flights.add(None, frame.clone(), now, 1);
         }
         assert!(!takes(&flights, std::slice::from_ref(&node), address));
         assert!(node.answers(now));
@@ -746,15 +800,48 @@ mod tests {
     }
 
     #[test]
+    fn a_late_word_says_nothing_of_a_node_that_the_card_was_told_of_since() {
+        let address = Address([2, 0, 0, 0, 0, 1]);
+        let mut known = vec![Known::new(address, 1, 1, 0)];
+        let mut flights = Flights::default();
+        for n in 0..3 {
+            let frame = [&[0x08, 0, 0, 0][..], &address.0, &[n; 30]].concat();
+            flights.add(None, frame, 0, 1);
+        }
+        let now = 5_000_000;
+        let first = flights.lost(now).unwrap();
+        came(&mut known, &first, false, now);
+        assert_eq!(known[0].misses, MISSES);
+        // The kernel doesn't delete it: it is kept, as one that gets nothing.
+        let failed = leave(&mut known, first.node, |_| {
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        });
+        assert_eq!(failed.unwrap_err().raw_os_error(), Some(libc::EIO));
+        assert!(known.len() == 1 && known[0].leaves);
+        // Then it says that there is none.
+        let none = |_| Err(io::Error::from_raw_os_error(libc::ENOENT));
+        leave(&mut known, first.node, none).unwrap();
+        assert!(known.is_empty());
+        // The same node once more, while the card still has two of the old frames.
+        known.push(Known::new(address, 2, 1, now));
+        known[0].outcome(true);
+        known[0].late = false;
+        let answered = flights.all();
+        assert_eq!(answered.len(), 2);
+        for flight in answered {
+            came(&mut known, &flight, false, now);
+            leave(&mut known, flight.node, |_| {
+                panic!("the new one is told to go")
+            })
+            .unwrap();
+        }
+        assert!(known.len() == 1 && known[0].misses == 0 && !known[0].late);
+    }
+
+    #[test]
     fn a_node_that_is_not_there_gets_few_frames() {
-        let mut node = Known {
-            address: Address([0; 6]),
-            place: 1,
-            used: 0,
-            misses: 0,
-            late: false,
-            asked: 0,
-        };
+        let mut node = Known::new(Address([0; 6]), 1, 1, 0);
+        (node.misses, node.late) = (0, false);
         let mut go = |from: u64, heard: bool| {
             let mut sent = 0;
             for now in (from..from + 10_000_000).step_by(1_000) {

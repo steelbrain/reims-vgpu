@@ -1626,7 +1626,7 @@ impl Service {
                     untaken(&mut self.counts, whole.len(), &e);
                     continue;
                 }
-                radio.flights.add(None, copy, now);
+                radio.has(None, copy, now);
                 radio.near.copied(node, now);
                 copies = copies.saturating_add(1);
             }
@@ -1663,7 +1663,7 @@ impl Service {
             return Some(false);
         }
         if one {
-            radio.flights.add(Some(number), bytes, now);
+            radio.has(Some(number), bytes, now);
             return None;
         }
         Some(true)
@@ -1785,7 +1785,7 @@ impl Service {
             untaken(&mut self.counts, whole.len(), &e);
             return;
         }
-        radio.flights.add(None, frame.bytes, now);
+        radio.has(None, frame.bytes, now);
         radio.sessions.declined = radio.sessions.declined.saturating_add(1);
     }
 

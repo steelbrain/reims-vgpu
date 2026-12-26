@@ -148,7 +148,7 @@ fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
         let whole = radiotap::for_one(&one);
         taken &= radio.send(packets, &all, &group).is_ok();
         taken &= radio.send(packets, &one, &whole).is_ok();
-        radio.flights.add(Some(number.into()), one, 0);
+        radio.has(Some(number.into()), one, 0);
     }
     let end = serve::after(FRAMES);
     let mut buffer = [0; LONGEST];

@@ -20,6 +20,9 @@ pub struct Flight {
     pub frame: Vec<u8>,
     /// When the card got it.
     pub since: u64,
+    /// The number that its node had with the card then, 0 for none: one that the card forgot and
+    /// knows again has another.
+    pub node: u64,
 }
 
 impl Flight {
@@ -66,12 +69,13 @@ impl Flights {
         self.0.drain(..).collect()
     }
 
-    /// The card has `frame`, which the guest calls `number`.
-    pub fn add(&mut self, number: Option<u64>, frame: Vec<u8>, now: u64) {
+    /// The card has `frame`, which the guest calls `number`, for the node numbered `node`.
+    pub fn add(&mut self, number: Option<u64>, frame: Vec<u8>, now: u64, node: u64) {
         self.0.push_back(Flight {
             number,
             frame,
             since: now,
+            node,
         });
     }
 
@@ -96,7 +100,7 @@ mod tests {
     fn a_frame_is_known_again_whatever_the_kernel_wrote_into_it() {
         let mut flights = Flights::default();
         for n in 1..=3 {
-            flights.add(Some(n.into()), frame(n), 0);
+            flights.add(Some(n.into()), frame(n), 0, 1);
         }
         let mut number = |frame: &[u8]| flights.back(frame).and_then(|f| f.number);
         let mut back = frame(2);
@@ -113,7 +117,7 @@ mod tests {
         let mut flights = Flights::default();
         for n in 0..MOST as u64 {
             assert!(flights.room());
-            flights.add(Some(n), frame(0), n);
+            flights.add(Some(n), frame(0), n, 1);
         }
         assert_eq!(flights.lost(LOST - 1), None);
         assert!(!flights.room());
