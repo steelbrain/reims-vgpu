@@ -20,6 +20,7 @@ use super::calls::{Calls, Late};
 use super::caps::Answers;
 #[cfg(windows)]
 use super::caps::{ContextShape, KeptContext};
+use super::encoder::PictureQp;
 use super::ffi;
 #[cfg(windows)]
 use super::held::{Asked, Kept};
@@ -195,6 +196,9 @@ struct DisplayInner {
     /// What the driver's video processing writes into imported memory, as
     /// the check at the opening found it (`super::import_check`).
     import_writes: OnceLock<ImportWrites>,
+    /// Whose QP the driver codes an HEVC P picture at, once the check of its first HEVC encoder
+    /// found it (`super::encoder`'s `picture_qp`).
+    picture_qp: Mutex<Option<PictureQp>>,
     /// On Windows, the LUID of the DXGI adapter the display was opened on
     /// (`None`: the adapter the driver picked), and the Direct3D 12 device
     /// on it that the display's pools make their textures with
@@ -411,6 +415,7 @@ impl Display {
                 node,
                 runtime,
                 import_writes: OnceLock::new(),
+                picture_qp: Mutex::new(None),
                 #[cfg(windows)]
                 adapter,
                 #[cfg(windows)]
@@ -469,6 +474,11 @@ impl Display {
             Some(writes) => writes.of(format),
             None => Err("the display's import check has not run".to_owned()),
         }
+    }
+
+    /// Whose QP the driver codes an HEVC P picture at, once known.
+    pub(crate) fn picture_qp(&self) -> &Mutex<Option<PictureQp>> {
+        &self.inner.picture_qp
     }
 
     /// The VA-API version libva reports, major and minor.

@@ -47,6 +47,7 @@ use super::super::target::Target;
 use super::super::wait::{self, Work};
 use super::kept::Kept;
 use super::params;
+use super::picture_qp::{self, PictureQp};
 use super::surfaces::{Lent, Pool, Uploader};
 use crate::codec::encode::encoder::{
     Accelerator, Headers, PackedKind, PictureParams, StreamParams,
@@ -197,6 +198,8 @@ pub(crate) struct VaAccelerator {
     packed_headers: u32,
     /// `VAConfigAttribEncQualityRange`: the quality levels the config lists, `1..=range`.
     quality_range: Option<u32>,
+    /// Whose QP the driver codes an HEVC P picture at ([`picture_qp`]).
+    picture_qp: PictureQp,
     session: Option<Session>,
     /// The picture the GPU did not finish by its deadline, once it has not
     /// (module docs), and whether it was since found done with it.
@@ -210,6 +213,7 @@ impl VaAccelerator {
         entrypoint: Entrypoint,
         packed_headers: u32,
         quality_range: Option<u32>,
+        picture_qp: PictureQp,
     ) -> Self {
         Self {
             display: display.clone_ref(),
@@ -217,6 +221,7 @@ impl VaAccelerator {
             entrypoint,
             packed_headers,
             quality_range,
+            picture_qp,
             session: None,
             stalled: None,
         }
@@ -435,7 +440,7 @@ impl Accelerator for VaAccelerator {
             let coded = code_picture(
                 &self.display,
                 session,
-                (self.packed_headers, self.quality_range),
+                (self.packed_headers, self.quality_range, self.picture_qp),
                 input,
                 p,
                 &reconstructed,
@@ -476,16 +481,16 @@ impl Accelerator for VaAccelerator {
 /// parameter buffers, its quality level first and alone where it sends one
 /// (module docs), its submission, and its coded buffer's bytes, waited for
 /// by the frame's deadline (`super::super::wait`). `config` is the config's
-/// packed header bits and quality range.
+/// packed header bits and quality range, and whose QP the driver codes an HEVC P picture at.
 fn code_picture(
     display: &Display,
     session: &mut Session,
-    config: (u32, Option<u32>),
+    config: (u32, Option<u32>, PictureQp),
     input: &Input,
     p: &PictureParams<'_>,
     reconstructed: &Lent,
 ) -> Result<Vec<u8>, Error> {
-    let (packed_headers, quality_range) = config;
+    let (packed_headers, quality_range, whose_qp) = config;
     let context = session.context_id();
     // The quality level's choices, where the picture sends its misc buffers (module docs): the
     // level the driver took for the same ask alone, else the ask's choices in turn.
@@ -570,9 +575,13 @@ fn code_picture(
                 session.coded_buffer,
                 &surface_of,
             );
+            let slice = params::hevc_slice(p, sps, slice, &surface_of);
+            if let Some((pic, slice)) = picture_qp::ahead(whose_qp, &pic, &slice) {
+                out.push(enc::VAEncPictureParameterBufferType, &pic)?;
+                out.push(enc::VAEncSliceParameterBufferType, &slice)?;
+            }
             out.push(enc::VAEncPictureParameterBufferType, &pic)?;
             out.push_packed(packed_headers, p)?;
-            let slice = params::hevc_slice(p, sps, slice, &surface_of);
             out.push(enc::VAEncSliceParameterBufferType, &slice)?;
         }
     }

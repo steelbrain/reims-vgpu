@@ -1514,6 +1514,7 @@ is the `vaapi` module's.
 | libva's encode binding, checked against the headers | `src/vaapi/va/ffi/encode.rs` |
 | The driver's encoder attributes | `src/vaapi/va/encoder/caps.rs` |
 | The VA accelerator: config, context, surfaces, buffers, coded buffer | `src/vaapi/va/encoder/accelerator.rs`, `params.rs`, `surfaces.rs` |
+| Whose QP the driver codes an HEVC P picture at, checked on it | `src/vaapi/va/encoder/picture_qp.rs` |
 | `VideoEncoder` | `src/vaapi/va/encoder.rs` |
 | The checks' tool | `examples/vaapi-encode/` |
 
@@ -1613,6 +1614,11 @@ picture: the first sample carries the record it belongs with, and
   buffer of one second at the peak. The bitrate, the frame rate and the
   key-frame interval change mid-stream from the next picture; the mode
   does not.
+- **An HEVC P picture's own QP** reaches radeonsi's encoder on UVD, which codes
+  each picture at the last key frame's, only where the picture is rendered as
+  an I picture first (bugs.md, U43). Whether a driver needs that is checked on
+  it, once a display, as its first HEVC encoder is made
+  (`src/vaapi/va/encoder/picture_qp.rs`).
 - **The quality level**, 1 the best of the range `VAConfigAttribEncQualityRange`
   lists where that is VA's scale of up to 7, as iHD's is (**measured**, Iris Xe,
   iHD 26.3.5, 2026-12-24), and one of radeonsi's 32, which are in no order
