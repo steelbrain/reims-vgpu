@@ -901,8 +901,9 @@ mod tests {
         let slots = |channel| Sequence::over(MAC).on(channel);
         let (one, mut two) = meets(&hub, 149, slots(149));
         drop(one);
-        // On channel 6 again, by a stream of its own, while the Mac's place is on 149.
-        while hub.0.lock().streams.len() > 1 {
+        // On channel 6 again, by a stream of its own, while the Mac's place is on 149. Its address
+        // goes last: a frame for the guest that went lets go of its stream before that.
+        while hub.0.lock().addresses.len() > 1 {
             std::thread::sleep(Duration::from_millis(1));
         }
         let mut again = Guest::new(&hub, 4);
@@ -929,7 +930,7 @@ mod tests {
         hub.0.lock().follows.get_mut(&4).unwrap().moved(149, 0);
         hub.0.lock().air.join(4, 149, node(1));
         drop(two);
-        while hub.0.lock().streams.len() > 1 {
+        while hub.0.lock().addresses.len() > 1 {
             std::thread::sleep(Duration::from_millis(1));
         }
         let mut two = Guest::in_the_macs_place(&hub, 3);
