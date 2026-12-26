@@ -2727,12 +2727,23 @@ mod tests {
             ),
             "{left}"
         );
+        // The settle says how many are left as soon as it has counted them, before any is let go.
+        let (counted, count) = std::sync::mpsc::channel::<usize>();
         let settling = {
             let device = device.clone_ref();
+            let bounds = SettleBounds {
+                notice: Duration::ZERO,
+                ..within(Duration::from_secs(10))
+            };
             std::thread::Builder::new()
-                .spawn(move || device.settle(within(Duration::from_secs(10)), &mut |_| {}))
+                .spawn(move || {
+                    device.settle(bounds, &mut |left| {
+                        let _ = counted.send(left);
+                    })
+                })
                 .expect("a thread")
         };
+        assert_eq!(count.recv(), Ok(1));
         shared.set_signaled_value(1);
         // Complete, its handler holding: not settled. (Its wait would wait for the handler.)
         let until = Instant::now() + Duration::from_secs(10);
