@@ -649,7 +649,7 @@ mod tests {
         ComputePassDesc, FullComputePipelineDesc, HeapDesc, OptionSet, SamplerDesc, TextureDesc,
     };
     use crate::rt_platform::unbuilt::RtRefusal;
-    use crate::rt_platform::{RtBuffer, RtComputePipeline, RtQueue};
+    use crate::rt_platform::{RtBuffer, RtCommandBuffer, RtComputePipeline, RtQueue};
 
     const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
     const TGMEM: &[u8] = include_bytes!("../../../../tests/shaders/compute_tgmem.metallib");
@@ -1017,6 +1017,133 @@ mod tests {
             assert_eq!(words(&out, 4), [9, 6, 3, 0], "command {command}");
         }
         assert_eq!((counted(metal), counted(gap)), before);
+    }
+
+    /// An execution over commands that hold no dispatch yet is recorded at the commit with what they
+    /// hold then. One rt refuses there runs nothing and is counted once; the executions before and
+    /// after it run, and so does the command buffer committed next, whose handler runs after. The
+    /// command buffer's own handler learns what it would have of a refusal at the call: nothing of
+    /// Metal's, a threadgroup of more threads than its kernel takes, and Metal's internal error
+    /// where rt lacks what Metal runs, a kernel with a texture. Where rt makes no indirect command
+    /// buffer on the device, the test prints so and stops.
+    #[test]
+    fn a_refused_execution_recorded_at_the_commit_costs_itself_alone_on_vulkan() {
+        use crate::core::platform::icb::{
+            IcbComputeCmd as Icb, IndirectCommandBuffer as _, IndirectComputeCommand as _,
+        };
+        use crate::core::platform::values::IcbDesc;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let desc = IcbDesc {
+            command_types: 1 << 5, // MTLIndirectCommandTypeConcurrentDispatch
+            max_kernel_buffer_bind_count: 2,
+            ..IcbDesc::default()
+        };
+        let state = |metallib: &[u8], name: &str| {
+            let library = device.new_library(metallib).expect("a metallib");
+            let kernel = (library.expect("a library").new_function(name)).expect("its kernel");
+            let mut of = FullComputePipelineDesc::new(&kernel);
+            of.fields.support_indirect_command_buffers = true;
+            let state = device.new_compute_pipeline_state_full(&of);
+            state.expect("a compute state").expect("a compute state")
+        };
+        let (add, sample) = (state(ADD, "add_one"), state(SAMPLE, "sample_k"));
+        let zeroed = |len: u64| {
+            let made = device.new_buffer_of_length(len, 0).expect("a buffer");
+            // SAFETY: the Shared buffer's contents are mapped, `len` bytes long.
+            unsafe { made.contents().as_ptr::<u8>().write_bytes(0, len as usize) };
+            made
+        };
+        let input = zeroed(256);
+        let ended = |status, error: Option<i64>| (status, error);
+        // The second execution's kernel and threads, how rt's refusal is counted, and what the
+        // command buffer ends with.
+        for (second, threads, refusal, ends) in [
+            (
+                &add,
+                1 << 20,
+                RtRefusal::Refused,
+                ended(CommandBufferStatus::COMPLETED, None),
+            ),
+            (
+                &sample,
+                4,
+                RtRefusal::Gap,
+                ended(CommandBufferStatus::ERROR, Some(1)),
+            ),
+        ] {
+            let Some(icb) = device.new_indirect_command_buffer(&desc, 3, 0) else {
+                println!("rt makes no indirect command buffer on this device");
+                return;
+            };
+            let out = zeroed(3 * 256);
+            let learnt = Arc::new(Mutex::new(Vec::new()));
+            let learns = |made: &RtObj<RtCommandBuffer>, which: &'static str| {
+                let learnt = Arc::clone(&learnt);
+                made.add_completed_handler(Box::new(move |info| {
+                    let error = info.error.map(|error| error.code);
+                    learnt.lock().push((which, (info.status, error)));
+                }));
+            };
+
+            let made = queue.command_buffer().expect("a command buffer");
+            learns(&made, "first");
+            let encoder = made.compute_encoder().expect("a compute encoder");
+            let used = [
+                Some(ResourceRef::Buffer(&out)),
+                Some(ResourceRef::Buffer(&input)),
+            ];
+            let uses = ComputeCmd::UseResources {
+                resources: &used,
+                usage: 3,
+            };
+            encoder.encode(uses).go_on();
+            for at in 0..3 {
+                let execution = ComputeCmd::ExecuteCommandsInBuffer {
+                    indirect_command_buffer: &icb,
+                    execution_range: NsRange::new(at, 1),
+                };
+                assert_eq!(encoder.encode(execution), Encoded::RECORDED);
+            }
+            assert_eq!(encoder.encode(ComputeCmd::EndEncoding), Encoded::RECORDED);
+            for (at, state, threads) in [(0, &add, 4), (1, second, threads), (2, &add, 4)] {
+                let command = icb.compute_command(at).expect("a command");
+                command.encode(Icb::SetComputePipelineState {
+                    pipeline_state: Some(state),
+                });
+                for (buffer, offset, index) in [(&out, 256 * at, 0), (&input, 0, 1)] {
+                    command.encode(Icb::SetKernelBuffer {
+                        buffer: Some(buffer),
+                        offset,
+                        index,
+                    });
+                }
+                command.encode(Icb::ConcurrentDispatchThreadgroups {
+                    threadgroups_per_grid: MtlSize::new(1, 1, 1),
+                    threads_per_threadgroup: MtlSize::new(threads, 1, 1),
+                });
+            }
+            let code = refusal.code();
+            let before = counted(code);
+            assert_eq!(made.commit(), Ok(()));
+            let next = queue.command_buffer().expect("a command buffer");
+            learns(&next, "next");
+            assert_eq!(next.commit(), Ok(()));
+            next.wait_until_completed();
+            let of_next = ended(CommandBufferStatus::COMPLETED, None);
+            assert_eq!(
+                *learnt.lock(),
+                [("first", ends), ("next", of_next)],
+                "{code}"
+            );
+            assert_eq!(made.status(), ends.0, "{code}");
+            let all = words(&out, 3 * 64);
+            let first = |n: usize| [all[64 * n], all[64 * n + 3]];
+            let ran = [first(0), first(1), first(2)];
+            assert_eq!(ran, [[1, 1], [0, 0], [1, 1]], "{code}");
+            assert_eq!(counted(code), before + 1);
+        }
     }
 
     /// A save reads what the CPU gave a buffer's dispatches that their bytes don't hold, and a load

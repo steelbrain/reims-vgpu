@@ -110,8 +110,10 @@
 //!   `OutOfMemory` (8) where rt gave it no error of its own: its status, once rt's is completed,
 //!   is an error, and its error, then, that one. One its caller failed for a blit or compute
 //!   command answered as dropped (`super::blit`, [`Stop::answer`]), or for a command it added for
-//!   itself that rt refused (`CommandBuffer::fail_internal`), ends so with `Internal` (1). The
-//!   first set is the one it ends with.
+//!   itself that rt refused (`CommandBuffer::fail_internal`), ends so with `Internal` (1), and so
+//!   does one with an execution of dispatches rt refused as it recorded it at the commit
+//!   (`super::icb`), where its refusal at the call would have been answered as dropped. The first
+//!   set is the one it ends with.
 //! - **Encoders**: blit encoders ([`super::blit`]), compute encoders ([`super::compute`]), of
 //!   the serial dispatch type or the descriptor's (another value is Metal's refusal, nil), and
 //!   render encoders ([`super::render`]) of the pass the descriptor keeps
@@ -1401,6 +1403,20 @@ fn refused_error(code: i64) -> NsErrorText {
     }
 }
 
+/// Reports `errors`, why rt refused executions of dispatches it recorded at the commit
+/// (`super::icb`), and fails the command buffer with `Internal` (1), by `failed`, where it would
+/// have failed for one refused at its call ([`Stop::answer`]). Run before core's handlers, so the
+/// guest learns of the error with the completion.
+fn refused_at_commit(errors: Vec<rt::Error>, failed: &Failed) {
+    for error in errors {
+        let stop = Stop::Rt(error);
+        if stop.answer().dropped() {
+            failed.fail(ERROR_INTERNAL);
+        }
+        super::blit::report("executeCommandsInBuffer: at the commit", stop);
+    }
+}
+
 /// `made`'s status as Metal's, an error once completed where `failed` holds (the module's docs,
 /// "What a completed handler learns").
 fn status_of(made: &rt::CommandBuffer, failed: &Failed) -> CommandBufferStatus {
@@ -1566,6 +1582,7 @@ impl RtObj<RtCommandBuffer> {
             // device's hang is the first it ends in flight (the module's docs). Its GPU times join
             // the pacing line's GPU time (`crate::pacing`).
             let failure = Arc::clone(&self.failure);
+            let failed = self.kept.3.clone();
             let left = Arc::clone(&self.handed);
             #[cfg(test)]
             let unrun = self.unrun.load(Ordering::SeqCst);
@@ -1577,6 +1594,7 @@ impl RtObj<RtCommandBuffer> {
                     #[cfg(test)]
                     let error = error.or(unrun.then_some(rt::CommandBufferError::OutOfMemory));
                     failure.completed(error);
+                    refused_at_commit(made.take_refused_executions(), &failed);
                     let signals = std::mem::take(&mut left.left.lock().signals);
                     if error == Some(rt::CommandBufferError::OutOfMemory) {
                         signal_unrun(

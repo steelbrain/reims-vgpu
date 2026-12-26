@@ -447,10 +447,16 @@ too the platform answers the encode as one it refuses.
 Work of a command buffer that rt refuses for want of the device's or the host's memory (an encoder,
 a draw, a dispatch, a copy) is dropped, the rest of the command buffer runs, and it ends with
 `MTLCommandBufferErrorOutOfMemory` (8), as Metal ends one it has no memory for
-(`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`, `Kept::refused`); work refused for anything
-else is dropped and counted alone. A command buffer whose commit rt refuses, which is where a driver
-reports a recording that ran out of memory, runs none of its work: a stand-in signals its events,
-and it ends with 8 where the refusal was for want of memory, as Metal's, else with
+(`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`, `Kept::refused`). A blit or compute command
+refused for a reason that is not Metal's is dropped too, and the command buffer ends with
+`MTLCommandBufferErrorInternal` (1) once the rest ran (`rt_platform/blit.rs`, `Stop::answer`), and
+so does one with an execution of an indirect command buffer's dispatches refused so as it is
+recorded at the commit (`command.rs`, `refused_at_commit`). That is not Metal's answer, which runs
+the command and completes: the guest is told because an app that waits for the command buffer would
+take what the command was to write for written. Work refused for anything else is dropped and
+counted alone, Metal's own refusals among it. A command buffer whose commit rt refuses, which is
+where a driver reports a recording that ran out of memory, runs none of its work: a stand-in signals
+its events, and it ends with 8 where the refusal was for want of memory, as Metal's, else with
 `MTLCommandBufferErrorInternal` (1).
 
 A create the guest's bundle answers before the host makes it (a buffer, heap, texture, view,
