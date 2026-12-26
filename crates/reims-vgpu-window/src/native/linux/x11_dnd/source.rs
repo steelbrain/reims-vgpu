@@ -280,10 +280,11 @@ unsafe fn run_drag(
     OUR_SOURCE.with(|source_running| source_running.set(source));
     let uri_list = drag_uri::encode_paths(files);
     let mut dropped = false;
+    let mut grabbed = false;
     // SAFETY: every Xlib call below is on the live connection `display` this function owns.
     unsafe {
         if (xlib.set_selection_owner)(display, atoms.dnd_selection, source, CURRENT_TIME) == 0 {
-            cleanup_drag(xlib, display, atoms, source);
+            cleanup_drag(xlib, display, atoms, source, grabbed);
             OUR_SOURCE.with(|source_running| source_running.set(0));
             return false;
         }
@@ -291,8 +292,14 @@ unsafe fn run_drag(
         // The root window is viewable where an unmapped source window is not: an active pointer
         // grab needs a viewable grab window. Its events are reported to this connection as if
         // on root; the loop drains them, and polls the pointer and the keyboard itself.
+        //
+        // The button press that started the drag may have left another connection of this
+        // process (SDL's, for the guest window) holding the server's automatic pointer grab;
+        // asking for it here then answers AlreadyGrabbed. The drag does not need a grab of its
+        // own: the pointer is polled below, and the button press's implicit grab already keeps
+        // the host's motion and release out of other windows until the button goes up.
         let event_mask = c_uint_mask(BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK);
-        if (xlib.grab_pointer)(
+        grabbed = (xlib.grab_pointer)(
             display,
             root,
             0,
@@ -302,12 +309,7 @@ unsafe fn run_drag(
             0,
             0,
             CURRENT_TIME,
-        ) != 0
-        {
-            cleanup_drag(xlib, display, atoms, source);
-            OUR_SOURCE.with(|source_running| source_running.set(0));
-            return false;
-        }
+        ) == 0;
         let escape = (xlib.keysym_to_keycode)(display, super::XK_ESCAPE);
         let mut target: Option<c_ulong> = None;
         let mut accepted = false;
@@ -414,7 +416,7 @@ unsafe fn run_drag(
         if dropping {
             dropped = finished.unwrap_or(accepted);
         }
-        cleanup_drag(xlib, display, atoms, source);
+        cleanup_drag(xlib, display, atoms, source, grabbed);
     }
     OUR_SOURCE.with(|source_running| source_running.set(0));
     dropped
@@ -430,11 +432,19 @@ fn c_uint_mask(mask: c_long) -> c_uint {
 /// # Safety
 ///
 /// `display` is a live Xlib display on this thread.
-unsafe fn cleanup_drag(xlib: &Xlib, display: *mut c_void, atoms: &Atoms, source: c_ulong) {
+unsafe fn cleanup_drag(
+    xlib: &Xlib,
+    display: *mut c_void,
+    atoms: &Atoms,
+    source: c_ulong,
+    grabbed: bool,
+) {
     // SAFETY: live display and the source window this drag made.
     unsafe {
         quietly(xlib, display, || {
-            (xlib.ungrab_pointer)(display, CURRENT_TIME);
+            if grabbed {
+                (xlib.ungrab_pointer)(display, CURRENT_TIME);
+            }
             (xlib.set_selection_owner)(display, atoms.dnd_selection, 0, CURRENT_TIME);
             (xlib.destroy_window)(display, source);
             (xlib.flush)(display);
