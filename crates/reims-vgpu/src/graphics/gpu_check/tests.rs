@@ -1,7 +1,7 @@
 //! The GPU check's own tests: what a line says of right, wrong and missing words, and every check
 //! on the test host's device, right as it is, and wrong by its line with any one word altered.
 
-use super::{Check, NoWords, Read, checks, run_on, verdict};
+use super::{Check, Expected, Near, NoWords, Read, checks, run_on, verdict};
 use crate::graphics::gpu_check::gpu::Gpu;
 
 fn read(way: &str, expected: &[u32], got: &[u32]) -> Read {
@@ -23,6 +23,39 @@ fn a_line_says_where_the_first_wrong_word_is_and_which_ways_are_right() {
         verdict(&[read("", &[1, 2], &[1])]),
         "wrong: 1 of 2 words, first at 1: expected 0x00000002, got nothing"
     );
+}
+
+/// A half is right a few units in the last place off, and wrong further off, and as a NaN or an
+/// infinity, which no distance from a number is near.
+#[test]
+fn a_half_is_right_near_its_number_and_wrong_far_from_it() {
+    let one = |got: u16| Read::halves("glow", vec![Near::new(1.0, 4.0, 1.0)], vec![got]);
+    // 1 itself, 1 plus and minus four of a half's units there, and the first past them.
+    for (right, half) in [
+        (true, 0x3c00),
+        (true, 0x3c04),
+        (false, 0x3c05),
+        (true, 0x3bf8),
+        (false, 0x3bf7),
+        // The infinities, a NaN, -1 and 0.
+        (false, 0x7c00),
+        (false, 0xfc00),
+        (false, 0x7e00),
+        (false, 0xbc00),
+        (false, 0x0000),
+    ] {
+        assert_eq!(one(half).right(), Some(right), "{half:#06x}");
+    }
+    assert_eq!(
+        verdict(&[one(0x7e00), one(0x3c00)]),
+        "wrong: glow: 1 of 1 halves, first at 0: expected 1.000000 within 0.003967, \
+         got NaN (0x7e00); right: glow"
+    );
+    // A product of nearly nothing may be 0, and one worked out from large numbers is as far off
+    // as they are.
+    assert!(Near::new(0.000_05, 4.0, 0.000_05).holds(0));
+    assert!(Near::new(0.0, 4.0, 8.0).holds(0x2800));
+    assert!(!Near::new(0.0, 4.0, 1.0).holds(0x3400));
 }
 
 #[test]
@@ -55,7 +88,8 @@ fn a_line_tells_what_did_not_run_from_what_failed() {
 }
 
 /// Every check on the host's device: it is right or says why it did not run, and one altered word
-/// of any of its answers turns its line to `wrong`, naming the word. A `driver-` check may be
+/// of any of its answers turns its line to `wrong`, naming the word: of its halves, one that is a
+/// NaN, or twice or half of its number. A `driver-` check may be
 /// wrong: it shows the driver as it is, which the library's own shaders are kept from.
 #[test]
 fn on_rt_every_check_is_right_and_one_altered_word_shows() {
@@ -82,20 +116,40 @@ fn on_rt_every_check_is_right_and_one_altered_word_shows() {
                 continue;
             };
             assert!(!words.got.is_empty(), "{name}: {} read nothing", read.way);
-            // A word past the first, so that its place is the line's own.
-            let at = words.got.len() * 2 / 3;
-            let was = words.got[at];
-            words.got[at] ^= 1;
+            // A word past the first, so that its place is the line's own; and a half's number
+            // large enough that twice it is not near it.
             let total = words.got.len();
-            let line = verdict(std::slice::from_ref(&read));
-            let expected = format!(
-                "1 of {total} words, first at {at}: expected {was:#010x}, got {:#010x}",
-                was ^ 1
-            );
-            assert!(
-                line.starts_with("wrong") && line.contains(&expected),
-                "{name}: {line}"
-            );
+            let at = (total * 2 / 3..total)
+                .find(|&at| match &words.expected {
+                    Expected::Exactly(_) => true,
+                    Expected::Halves(halves) => halves[at].number.abs() > 0.25,
+                })
+                .expect("an answer that a fault shows in");
+            let was = words.got[at];
+            let faults: Vec<(u32, String)> = match &words.expected {
+                Expected::Exactly(_) => {
+                    let got = was ^ 1;
+                    vec![(got, format!("expected {was:#010x}, got {got:#010x}"))]
+                }
+                Expected::Halves(halves) => {
+                    let number = format!("expected {:.6} within", halves[at].number);
+                    // The exponent's lowest bit doubles a number or halves it.
+                    [0x7e00, was ^ 0x400]
+                        .map(|got| (got, number.clone()))
+                        .into()
+                }
+            };
+            for (got, says) in faults {
+                read.words.as_mut().expect("read above").got[at] = got;
+                let line = verdict(std::slice::from_ref(&read));
+                let expected = format!("1 of {total} ");
+                assert!(
+                    line.starts_with("wrong")
+                        && line.contains(&expected)
+                        && line.contains(&format!("first at {at}: {says}")),
+                    "{name}: {line}"
+                );
+            }
         }
     }
     assert!(wrong.is_empty(), "wrong on this GPU: {wrong:?}");

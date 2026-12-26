@@ -7472,7 +7472,7 @@ fn write_lane(
 }
 
 /// The `float` an IEEE 754 binary16 `half` of bits `h` reads as, exactly.
-fn half_to_f32(h: u16) -> f32 {
+pub(super) fn half_to_f32(h: u16) -> f32 {
     let sign = u32::from(h & 0x8000) << 16;
     let exponent = u32::from((h >> 10) & 0x1f);
     let fraction = u32::from(h & 0x3ff);

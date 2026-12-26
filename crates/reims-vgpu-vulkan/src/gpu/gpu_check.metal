@@ -189,3 +189,93 @@ fragment float4 quad_fragment(QuadVertex in [[stage_in]]) {
 fragment float4 quad_on_own_color(QuadVertex in [[stage_in]], float4 old [[color(0)]]) {
     return old + in.color;
 }
+
+// MARK: Half precision
+
+// The least divisor and root, 2^-10.
+constant half HALF_FLOOR = 0.0009765625h;
+
+struct HalfInputs {
+    half4 a;
+    half4 b;
+    half4 c;
+};
+
+// The operation `which`: gpu_check's halves.rs names them in this order and says what each answers.
+static half4 half_operation(uint which, half4 a, half4 b, half4 c) {
+    switch (which) {
+    case 0:
+        return a + b;
+    case 1:
+        return a * b;
+    case 2:
+        return a * b + c;
+    case 3:
+        return fma(a, b, c);
+    case 4:
+        return a / max(abs(b), HALF_FLOOR);
+    case 5:
+        return sqrt(abs(a));
+    case 6:
+        return rsqrt(max(abs(a), HALF_FLOOR));
+    case 7:
+        return saturate(a * b);
+    case 8:
+        return clamp(a, min(b, c), max(b, c));
+    case 9:
+        return mix(a, b, saturate(c));
+    case 10: {
+        half4 t = saturate(c);
+        return a * (t * t * (3.0h - 2.0h * t));
+    }
+    case 11:
+        return half4(dot(a.xy, b.zw), dot(a.zw, b.xy), dot(a.yx, c.xy), dot(b.wz, c.zw));
+    case 12:
+        return half4(float4(a) * float4(b));
+    default: {
+        half alpha = clamp(abs(b.w), HALF_FLOOR, 1.0h);
+        return half4(a.xyz / alpha, alpha);
+    }
+    }
+}
+
+// A row of `out` an operation, a column an input.
+kernel void half_operations(const device HalfInputs *inputs [[buffer(0)]],
+                            device half4 *out [[buffer(1)]], constant uint &width [[buffer(2)]],
+                            uint2 at [[thread_position_in_grid]]) {
+    HalfInputs in = inputs[at.x];
+    out[at.y * width + at.x] = half_operation(at.y, in.a, in.b, in.c);
+}
+
+fragment half4 half_operations_drawn(Whole whole [[stage_in]],
+                                     const device HalfInputs *inputs [[buffer(0)]]) {
+    uint2 at = uint2(whole.position.xy);
+    HalfInputs in = inputs[at.x];
+    return half_operation(at.y, in.a, in.b, in.c);
+}
+
+struct HalfLight {
+    float edge;
+    float slope;
+    float gain;
+    float4 color;
+};
+
+// A light that grows from the middle of a picture of 128 by 128 pixels to its corners, over 1
+// there, on one side of an edge as soft as a pixel, premultiplied: as an app icon's are drawn.
+fragment half4 half_light(Whole whole [[stage_in]], constant HalfLight &of [[buffer(0)]]) {
+    half far = half((whole.position.x - of.edge) * of.slope);
+    half cover = saturate(far / clamp(fwidth(far), HALF_FLOOR, 2.0h) + 0.5h);
+    half2 across = half2(whole.position.xy / 64.0f) - 1.0h;
+    half light = max(dot(across, across) * 0.5h, HALF_FLOOR);
+    half shade = light * light * (3.0h - 2.0h * light);
+    half bright = mix(0.25h, half(of.gain), shade) / sqrt(light);
+    half4 color = half4(of.color);
+    return half4(color.rgb * bright * color.a, color.a) * cover;
+}
+
+kernel void half_texels(texture2d<half> image [[texture(0)]], device half4 *out [[buffer(0)]],
+                        constant uint &width [[buffer(1)]],
+                        uint2 at [[thread_position_in_grid]]) {
+    out[at.y * width + at.x] = image.read(at);
+}

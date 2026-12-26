@@ -253,9 +253,10 @@ threads' CPU time; `reims-ctl report` calls it twice, 10 s apart.
 of work whose every answer is known, on the platform a device runs on and the GPU the library picks
 for the process. SPIR-V of our own that loops over a load after its own store, kernels with atomics,
 threadgroup memory and two dispatches in order, a noisy and a flat picture in each kind of texture,
-draws with depth, blending and a resolve, H.264 and HEVC streams of ours through the video decoder a
-VM takes, each picture read back in every way a guest reads one, and a surface through the display's
-own draw. It writes the library's build, the GPU and its driver, then a line a check, on stdout:
+draws with depth, blending and a resolve, half-precision arithmetic of the kinds an app icon's
+drawing is made of, H.264 and HEVC streams of ours through the video decoder a VM takes, each
+picture read back in every way a guest reads one, and a surface through the display's own draw. It
+writes the library's build, the GPU and its driver, then a line a check, on stdout:
 
 ```
 compute-atomics: right (2 ms)

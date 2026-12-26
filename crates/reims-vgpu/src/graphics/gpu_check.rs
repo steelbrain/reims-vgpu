@@ -28,6 +28,8 @@
 //!   metal2vulkan's care, so it shows a fault of the driver that our own shaders are kept from;
 //!   and `driver-video-landing`, a fault that a VM's pictures are kept from ([`video`]).
 //! - `compute-...` ([`compute`]), `texture-...` ([`textures`]), `draw-...` ([`draws`]).
+//! - `half-...` ([`halves`]): half precision, whose answers are right within a few units in the
+//!   last place, as GPUs round them each in its own way.
 //! - `video-...` ([`video`]): streams of our own, whose every sample is known, decoded on the arm
 //!   a VM's video runs on.
 //! - `display` ([`display`]): a surface through the display's own draw.
@@ -36,6 +38,7 @@ mod compute;
 mod display;
 mod draws;
 mod gpu;
+mod halves;
 mod raw;
 mod textures;
 mod video;
@@ -50,6 +53,7 @@ use reims_vgpu_vulkan::core::platform::Platform as _;
 use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
 
 use self::gpu::Gpu;
+use super::decode::half_to_f32;
 
 /// No check starts once the ones before it took this long: the rest are written as not run.
 const LONGEST: Duration = Duration::from_secs(20);
@@ -111,8 +115,52 @@ impl From<&str> for NoWords {
 /// The words of one answer.
 #[derive(Debug, Default)]
 struct Words {
-    expected: Vec<u32>,
+    expected: Expected,
+    /// What was read; of halves, each half's bits.
     got: Vec<u32>,
+}
+
+/// What an answer must be.
+#[derive(Debug)]
+enum Expected {
+    /// These words.
+    Exactly(Vec<u32>),
+    /// Halves near these numbers.
+    Halves(Vec<Near>),
+}
+
+/// A number that a half must be near.
+#[derive(Clone, Copy, Debug)]
+struct Near {
+    number: f64,
+    /// How far from it the half may be.
+    within: f64,
+}
+
+impl Near {
+    /// `number`, and `units` of a half's units in the last place, at a value of the size `of`,
+    /// around it: what it was worked out from may be larger than it is. And a half's least normal
+    /// value, as a GPU may take a smaller one as 0.
+    fn new(number: f64, units: f64, of: f64) -> Near {
+        Near {
+            number,
+            within: units * of.abs() * HALF_UNIT + HALF_LEAST_NORMAL,
+        }
+    }
+
+    /// Whether the half of bits `half` is as near as it must be, as no NaN is.
+    fn holds(self, half: u32) -> bool {
+        (value_of(half) - self.number).abs() <= self.within
+    }
+}
+
+/// The unit in the last place of a half 1, 2^-10, and a half's least normal value, 2^-14.
+const HALF_UNIT: f64 = 1.0 / 1024.0;
+const HALF_LEAST_NORMAL: f64 = 1.0 / 16384.0;
+
+/// The value of the half whose bits `half` holds.
+fn value_of(half: u32) -> f64 {
+    u16::try_from(half).map_or(f64::NAN, |half| f64::from(half_to_f32(half)))
 }
 
 impl Read {
@@ -120,7 +168,21 @@ impl Read {
     fn new(way: impl Into<String>, expected: Vec<u32>, got: Vec<u32>) -> Read {
         Read {
             way: way.into(),
-            words: Ok(Words { expected, got }),
+            words: Ok(Words {
+                expected: Expected::Exactly(expected),
+                got,
+            }),
+        }
+    }
+
+    /// The halves of bits `got`, read by `way`, where numbers near `expected` must be.
+    fn halves(way: impl Into<String>, expected: Vec<Near>, got: Vec<u16>) -> Read {
+        Read {
+            way: way.into(),
+            words: Ok(Words {
+                expected: Expected::Halves(expected),
+                got: got.into_iter().map(u32::from).collect(),
+            }),
         }
     }
 
@@ -145,18 +207,64 @@ impl Read {
 impl Words {
     /// How many words are wrong, and the first one's place, where any is.
     fn wrong(&self) -> Option<(usize, usize)> {
-        let short = self.expected.len().abs_diff(self.got.len());
-        let mut wrong = (self.expected.iter().zip(&self.got).enumerate())
-            .filter(|(_, (expected, got))| expected != got)
-            .map(|(at, _)| at);
-        let first = wrong.next();
-        let count = wrong.count() + usize::from(first.is_some()) + short;
-        (count > 0).then(|| {
-            (
-                count,
-                first.unwrap_or(self.expected.len().min(self.got.len())),
-            )
-        })
+        let all = self.expected.len().max(self.got.len());
+        let mut wrong = (0..all).filter(|&at| !self.is_right(at));
+        let first = wrong.next()?;
+        Some((wrong.count() + 1, first))
+    }
+
+    /// Whether the word at `at` was expected, was read, and is what it must be.
+    fn is_right(&self, at: usize) -> bool {
+        let Some(&got) = self.got.get(at) else {
+            return false;
+        };
+        match &self.expected {
+            Expected::Exactly(words) => words.get(at) == Some(&got),
+            Expected::Halves(halves) => halves.get(at).is_some_and(|near| near.holds(got)),
+        }
+    }
+
+    /// The word expected at `at`, and the one read there, as a line says them.
+    fn at(&self, at: usize) -> (String, String) {
+        let nothing = || "nothing".to_owned();
+        let got = self.got.get(at);
+        match &self.expected {
+            Expected::Exactly(words) => {
+                let word = |word: Option<&u32>| word.map_or_else(nothing, |w| format!("{w:#010x}"));
+                (word(words.get(at)), word(got))
+            }
+            Expected::Halves(halves) => (
+                (halves.get(at)).map_or_else(nothing, |Near { number, within }| {
+                    format!("{number:.6} within {within:.6}")
+                }),
+                got.map_or_else(nothing, |&half| {
+                    format!("{:.6} ({half:#06x})", value_of(half))
+                }),
+            ),
+        }
+    }
+}
+
+impl Default for Expected {
+    fn default() -> Expected {
+        Expected::Exactly(Vec::new())
+    }
+}
+
+impl Expected {
+    fn len(&self) -> usize {
+        match self {
+            Expected::Exactly(words) => words.len(),
+            Expected::Halves(halves) => halves.len(),
+        }
+    }
+
+    /// What a line calls them.
+    fn kind(&self) -> &'static str {
+        match self {
+            Expected::Exactly(_) => "words",
+            Expected::Halves(_) => "halves",
+        }
     }
 }
 
@@ -177,15 +285,11 @@ fn verdict(reads: &[Read]) -> String {
             Ok(words) => match words.wrong() {
                 None => right.push(way.as_str()),
                 Some((count, at)) => {
-                    let word = |of: &[u32]| match of.get(at) {
-                        Some(word) => format!("{word:#010x}"),
-                        None => "nothing".to_owned(),
-                    };
+                    let (expected, got) = words.at(at);
                     wrong.push(format!(
-                        "{of}{count} of {} words, first at {at}: expected {}, got {}",
+                        "{of}{count} of {} {}, first at {at}: expected {expected}, got {got}",
                         words.expected.len(),
-                        word(&words.expected),
-                        word(&words.got)
+                        words.expected.kind(),
                     ));
                 }
             },
@@ -229,6 +333,7 @@ fn checks() -> Vec<Check> {
     checks.extend(compute::checks());
     checks.extend(textures::checks());
     checks.extend(draws::checks());
+    checks.extend(halves::checks());
     checks.extend(display::checks());
     checks.extend(video::checks());
     checks
