@@ -592,6 +592,30 @@ fn a_quiesce_with_completions_waiting_for_room_is_refused_and_none_is_lost() {
     rig.device.unquiesce();
 }
 
+/// A quiesce waits for a post under way on each ring, the control ring's and a queue's: an event
+/// whose thread looked at the quiesce before it began is whole on its ring before a save reads
+/// the ring's page and its count
+#[test]
+fn a_quiesce_waits_for_a_post_under_way_on_each_ring() {
+    let host = PostingHost::default();
+    let rig = queue_rig(&host);
+    let shared = &rig.device.shared;
+    let queue = Arc::clone(&shared.queues.lock().by_obj[&QUEUE]);
+    for (ring, posting) in [("control", &shared.completion), ("queue", &queue.complete)] {
+        std::thread::scope(|scope| {
+            let held = posting.lock();
+            let quiesce = scope.spawn(|| rig.device.quiesce());
+            assert!(eventually(|| rig.device.is_quiesced()), "{ring}");
+            std::thread::sleep(Duration::from_millis(50));
+            let waited = !quiesce.is_finished();
+            drop(held);
+            assert_eq!(quiesce.join().unwrap(), Ok(()), "{ring}");
+            assert!(waited, "ended beside a post on the {ring} ring");
+        });
+        rig.device.unquiesce();
+    }
+}
+
 /// Whether `name` is the tests' queue's service thread's.
 fn on_service_thread(name: &Option<String>) -> bool {
     name.as_deref() == Some(&*format!("reims-vgpu.graphics-queue-{QUEUE:#x}"))
