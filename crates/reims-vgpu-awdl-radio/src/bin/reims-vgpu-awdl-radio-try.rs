@@ -1891,6 +1891,157 @@ mod unix {
         said.red
     }
 
+    /// One of the two in [`asks`].
+    struct Asker {
+        guest: Guest,
+        node: Station,
+        /// The channel its radio is on, and what came to it: each packet's kind and number.
+        channel: u8,
+        came: Vec<(u8, u16)>,
+        unheard: u32,
+        gone: bool,
+    }
+
+    /// The kinds of packets in [`asks`], in their second byte.
+    const OFFERS: u8 = 1;
+    const ASKED: u8 = 2;
+    const ANSWERED: u8 = 3;
+
+    impl Asker {
+        fn turn(&mut self, now: &impl Fn() -> u64) {
+            while let Ok(report) = self.guest.hear(Duration::from_micros(200)) {
+                match report {
+                    Some(Report::Heard {
+                        ago,
+                        exact,
+                        signal,
+                        bytes,
+                    }) => {
+                        let at = now().saturating_sub(ago.into());
+                        self.node.end.heard(&bytes, at, exact, signal);
+                    }
+                    Some(Report::Sent { number, heard }) => {
+                        self.unheard += u32::from(!heard);
+                        self.node.end.sent(number, heard, now());
+                    }
+                    Some(Report::Moved(served)) => {
+                        self.channel = served.channel;
+                        self.node.end.serve(served);
+                    }
+                    Some(_) => self.gone = true,
+                    None => break,
+                }
+            }
+            for (_, packet) in self.node.turn(now()) {
+                self.came
+                    .push((packet[1], u16::from_le_bytes([packet[2], packet[3]])));
+            }
+            while let Some(send) = self.node.end.next_frame(now()) {
+                self.guest.say(&Order::Send {
+                    number: send.number,
+                    one: send.one.is_some(),
+                    bytes: send.bytes,
+                });
+            }
+        }
+    }
+
+    /// Two guests whose macOS offers a file, thinks for a while, and answers: an offer of 40 packets each
+    /// way in half a second, nothing for each of the waits, and then one packet that is sent again as
+    /// QUIC does, after 0.8 s and twice as long each time, until its answer is there. Every other round the
+    /// question begins as the offer does, with nothing before it for the wait.
+    #[cfg(target_os = "linux")]
+    fn asks(sockets: [&str; 2], seconds: u64, waits: &[u64]) -> u32 {
+        let start = Instant::now();
+        let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
+        let wall = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let mut both = [(ONE, 500, sockets[0]), (TWO, 600, sockets[1])].map(|(a, metric, at)| {
+            let mut guest = Guest::at(at);
+            let joined = guest.join_and_move(a);
+            println!("TRY joined: {joined:?}");
+            let Some(Report::Joined(served)) = joined else {
+                panic!("no radio")
+            };
+            Asker {
+                guest,
+                node: Station::new(a, "node", metric, served, now()),
+                channel: served.channel,
+                came: Vec::new(),
+                unheard: 0,
+                gone: false,
+            }
+        });
+        let to = [TWO, ONE];
+        let turn = |both: &mut [Asker; 2], until: u64| {
+            while now() < until {
+                both.iter_mut().for_each(|b| b.turn(&now));
+            }
+        };
+        turn(&mut both, Station::AGREED + 2_000_000);
+        let (mut slow, mut number) = (0, 0_u16);
+        for (round, wait) in waits.iter().cycle().enumerate() {
+            if now() > seconds * 1_000_000 || both.iter().any(|b| b.gone) {
+                break;
+            }
+            let asks = round / waits.len() % 2;
+            let began = wall().as_secs_f64();
+            for k in 0..20 {
+                for n in 0..2 {
+                    let took = both[n]
+                        .node
+                        .end
+                        .packet(to[n], &numbered(OFFERS, k, 300), now());
+                    assert!(took.is_ok());
+                }
+                let until = now() + 25_000;
+                turn(&mut both, until);
+            }
+            both.iter_mut().for_each(|b| b.came.clear());
+            let until = now() + wait * 1_000_000;
+            turn(&mut both, until);
+            let before = both.each_ref().map(|b| (b.channel, b.unheard));
+            number += 1;
+            let (asked, mut tries, mut next, mut got) = (now(), 0, 0, None);
+            let at = wall().as_secs_f64();
+            let mut answered = 0;
+            while now() < asked + 30_000_000 && got.is_none() {
+                if now() >= asked + next {
+                    let _ = both[asks].node.end.packet(
+                        to[asks],
+                        &numbered(ASKED, number, 600),
+                        now(),
+                    );
+                    tries += 1;
+                    next = next * 2 + 800_000;
+                }
+                both.iter_mut().for_each(|b| b.turn(&now));
+                let questions = both[1 - asks].came.iter().filter(|c| **c == (ASKED, number));
+                while answered < questions.clone().count() {
+                    answered += 1;
+                    let _ = both[1 - asks].node.end.packet(
+                        to[1 - asks],
+                        &numbered(ANSWERED, number, 600),
+                        now(),
+                    );
+                }
+                if both[asks].came.contains(&(ANSWERED, number)) {
+                    got = Some((now() - asked) / 1000);
+                }
+            }
+            let after = both.each_ref().map(|b| (b.channel, b.unheard));
+            slow += u32::from(got.is_none_or(|ms| ms > 1500));
+            println!(
+                "TRY round {round}: offer at {began:.3}, {wait} s of nothing, {} asks at {at:.3}: answered after \
+                 {got:?} ms, {tries} times asked, {answered} came; channels and frames not heard before \
+                 {before:?} and after {after:?}; left out {:?}",
+                ["one", "two"][asks],
+                both.each_ref().map(|b| (b.node.end.counts().late, b.node.end.counts().unheard, b.node.end.counts().strangers, b.node.end.counts().time)),
+            );
+        }
+        println!("TRY slower than 1.5 s: {slow}");
+        slow
+    }
+
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let red = match args.first().map(String::as_str) {
@@ -1929,6 +2080,11 @@ mod unix {
                 args[3].parse().expect("an address"),
                 args[4].parse().expect("an address"),
             ),
+            #[cfg(target_os = "linux")]
+            Some("asks") if args.len() >= 5 => {
+                let waits: Vec<u64> = args[4..].iter().map(|w| w.parse().unwrap()).collect();
+                asks([&args[1], &args[2]], args[3].parse().unwrap(), &waits)
+            }
             Some("hold") => {
                 let mut guest = Guest::at(&args[1]);
                 let mut ask = || match args.get(2).map(String::as_str) {
