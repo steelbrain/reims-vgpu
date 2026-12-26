@@ -1,4 +1,4 @@
-//! Where a decoded picture lands by each answer of the open's check
+//! Where a decoded picture lands by each answer of the check
 //! ([`super::super::landing_check`]), on the NVIDIA host: a session's pictures read, through the
 //! platform, as NVDEC's own read back of them, whichever way they land, the answer forced; the
 //! check's own answer there; and what a picture's landing costs each way.
@@ -292,10 +292,8 @@ fn play(
 /// The arm on the tested GPU, whatever its check answered, landing pictures as `lands` says.
 fn landing_in(device: &RtDevice, runtime: &Arc<dyn Runtime>, lands: CacheImports) -> Shared<Rt> {
     let gpu = super::super::super::video_choice::rt_nvidia_gpu(device);
-    let mut video = NvidiaVideo::<Rt>::new(device, gpu, runtime).expect("NVDEC on the GPU");
-    let imports = || Arc::new(DeviceImports::new(runtime, "a test's caches", MOST_IMPORTS));
-    video.imports = (lands != CacheImports::None).then(imports);
-    video.lands = lands;
+    let video = NvidiaVideo::<Rt>::new(device, gpu, runtime).expect("NVDEC on the GPU");
+    video.lands.set(lands).expect("nothing asked yet");
     Shared(Arc::new(video))
 }
 
@@ -359,8 +357,8 @@ fn each_way_a_picture_lands_reads_as_nvdecs_read_back() {
 }
 
 /// On the tested GPU, whose driver reads right what CUDA writes, the check says so, pictures land in
-/// the caches' surfaces as they did before it, and it takes a few milliseconds; and again and again,
-/// it leaves nothing allocated.
+/// the caches' surfaces as they did before it; a video's open does not run it, but its first ask of
+/// the caches does; and it runs again and again.
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn the_check_finds_the_tested_drivers_reads_right() {
@@ -385,7 +383,8 @@ fn the_check_finds_the_tested_drivers_reads_right() {
             );
         }
         let video = NvidiaVideo::<Rt>::new(&device, facts, &runtime).expect("NVDEC");
-        assert_eq!(video.lands, CacheImports::Surfaces);
+        assert_eq!(video.lands.get(), None, "the open takes no GPU memory");
+        assert_eq!(video.lands(), CacheImports::Surfaces);
     });
 }
 

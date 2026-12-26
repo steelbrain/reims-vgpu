@@ -327,7 +327,10 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
         let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
         let video = NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime);
         let video = Arc::new(video.expect("NVENC on the GPU"));
-        assert!(video.imports.is_some(), "CUDA imports no exportable buffer");
+        assert!(
+            video.imports().is_some(),
+            "CUDA imports no exportable buffer"
+        );
         let encoders = Shared(Arc::clone(&video)).guest_encoders();
         assert!(
             encoders.iter().any(|e| e.codec == Codec::H264),

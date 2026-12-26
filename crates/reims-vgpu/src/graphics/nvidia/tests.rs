@@ -215,7 +215,9 @@ fn lands_in_an_imported_device_cache<P: Platform>(
     video: &NvidiaVideo<P>,
     runtime: &Arc<dyn Runtime>,
 ) {
-    let imports = (video.imports.as_ref()).expect("CUDA's imports of exportable buffers");
+    let imports = video
+        .imports()
+        .expect("CUDA's imports of exportable buffers");
     let (width, height, pitch) = (1920u32, 1088u32, 2048usize);
     let rows = usize::try_from(height).expect("rows");
     let luma_at = 0x20;
@@ -1087,7 +1089,10 @@ fn with_a_4_4_4_decoder(
         let gpu = super::super::video_choice::rt_nvidia_gpu(&device);
         let video = NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime);
         let video = Arc::new(video.expect("NVDEC on the device's GPU"));
-        assert!(video.imports.is_some(), "CUDA imports the device's buffers");
+        assert!(
+            video.imports().is_some(),
+            "CUDA imports the device's buffers"
+        );
         let (width, height) = (640, 360);
         let format = PixelFormat::of(Chroma::Yuv444, 8, false).expect("a guest format");
         let layout = pool_layout(format, (width, height), 0x400);

@@ -936,7 +936,7 @@ fn each_frame_filled_by_the_gpu_encodes_as_uploaded_on_rt() {
         let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
         let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
             .expect("NVENC on the GPU");
-        assert!(video.imports.is_some(), "CUDA imports no rt export");
+        assert!(video.imports().is_some(), "CUDA imports no rt export");
         frames_filled_by_the_gpu_encode_as_uploaded(&device, &video);
     });
 }
@@ -1126,7 +1126,7 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on_rt() {
         let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
         let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
             .expect("NVENC on the GPU");
-        assert!(video.imports.is_some(), "CUDA imports no rt export");
+        assert!(video.imports().is_some(), "CUDA imports no rt export");
         a_frame_refused_in_place_leaves_the_gpu_fill_on(&device, &video);
     });
 }
@@ -1268,7 +1268,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done_on_rt() {
         let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
         let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
             .expect("NVENC on the GPU");
-        assert!(video.imports.is_some(), "CUDA imports no rt export");
+        assert!(video.imports().is_some(), "CUDA imports no rt export");
         for (codec, profile) in [
             (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH),
             (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN),
@@ -1585,7 +1585,7 @@ fn a_frame_whose_copy_or_registration_is_refused_is_uploaded_on_rt() {
         let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
         let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
             .expect("NVENC on the GPU");
-        assert!(video.imports.is_some(), "CUDA imports no rt export");
+        assert!(video.imports().is_some(), "CUDA imports no rt export");
         a_frame_the_gpu_does_not_hand_nvenc_is_uploaded(&device, &video, Ok(3));
         // NVENC's own refusal of the copy's memory as its input, of whatever kind it is: the
         // frame it came with is uploaded too, and so are the session's later ones.
@@ -1711,7 +1711,7 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded_on_rt() {
         let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
         let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
             .expect("NVENC on the GPU");
-        assert!(video.imports.is_some(), "CUDA imports no rt export");
+        assert!(video.imports().is_some(), "CUDA imports no rt export");
         a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded(&device, &video);
     });
 }

@@ -8434,7 +8434,7 @@ const LOAD_THREAD: &str = "reims-vgpu.graphics-load";
 
 /// Chooses, once, how `decoder`'s caches of two planes are made for the host's `video`, from its
 /// arm's answers: exportable where it imports them (NVIDIA's, where the device read right what CUDA
-/// wrote into the memory its open's check exported, on Linux and Windows hosts alike; with no
+/// wrote into the memory its check exported, on Linux and Windows hosts alike; with no
 /// surfaces where only their images read wrong), dma-bufs where it writes into them
 /// (VA-API's on Linux), and on Windows, drawn over Direct3D 11 textures where it draws its
 /// pictures (VA-API's there, which answers neither of the others, so a Windows cache off an NVIDIA

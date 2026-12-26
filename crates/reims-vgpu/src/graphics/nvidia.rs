@@ -39,8 +39,8 @@
 //!   `cuMemcpy2D` a plane from NVDEC's mapped picture, waited for before the session signals. So
 //!   no layout is asked of the guest.
 //!   - **In the output's device caches**, where the device reads right what CUDA writes into the
-//!     memory it exports: checked once as the video opens ([`landing_check`]), as a driver may
-//!     keep that memory compressed. The video then has the device's laid-out caches of two
+//!     memory it exports: checked once, before the first such cache ([`landing_check`]), as a
+//!     driver may keep that memory compressed. The video then has the device's laid-out caches of two
 //!     planes, the outputs' NV12 and P010, made exportable as they are made, with their planes in
 //!     a surface or, where the device misreads the surface's images alone, with none
 //!     ([`CacheImports`]), and a picture is copied within the GPU into the cache's memory,
@@ -112,8 +112,8 @@
 //!   from the IOSurface its kext lent: copied by the GPU into memory NVENC reads, as an x86
 //!   guest's frame is, else read by the CPU.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
@@ -159,7 +159,7 @@ mod encode;
 mod landing_check;
 
 pub(crate) use landing_check::LandingCheck;
-use landing_check::{BUFFER_MISREAD_CODE, IMAGE_MISREAD_CODE, Read, Reads};
+use landing_check::landing_of;
 
 /// The PCI vendor ID of NVIDIA's GPUs.
 const NVIDIA_VENDOR: u32 = 0x10de;
@@ -200,6 +200,8 @@ pub(crate) struct NvidiaGpu {
     pub(crate) pci: Option<(u32, u32, u32, u32)>,
     /// The GPU's Windows LUID, where the platform device answers one.
     pub(crate) luid: Option<[u8; 8]>,
+    /// Its driver's version, as Vulkan's driver names it for its user.
+    pub(crate) driver: String,
 }
 
 /// NVDEC's video for `device`'s sessions, whose GPU is `gpu`: the one they share, made on first
@@ -243,12 +245,14 @@ struct NvidiaVideo<P: Platform> {
     encode: Vec<RgfxVideoCodecCaps>,
     /// The video crates' runtime: the threads and the clock of the NVIDIA crate's waits.
     runtime: Arc<dyn Runtime>,
-    /// The device caches pictures land in, as the open's check of the device's reads of them has
-    /// it ([`landing_check`]).
-    lands: CacheImports,
-    /// CUDA's imports of those device caches, by each cache's identity; `None` where pictures land
-    /// in none, and CUDA is given no memory of the device's.
-    imports: Option<Arc<DeviceImports<ImportedBuffer>>>,
+    /// The device caches pictures land in, as the check of the device's reads of them has it
+    /// ([`landing_check`]): made at its first ask ([`Self::lands`]), as it takes GPU memory, which
+    /// a graphics device made to load a snapshot does only after the load took its guest's.
+    lands: OnceLock<CacheImports>,
+    /// The driver's version, for the check's line ([`NvidiaGpu::driver`]).
+    driver: String,
+    /// CUDA's imports of those device caches, by each cache's identity ([`Self::imports`]).
+    imports: Arc<DeviceImports<ImportedBuffer>>,
     /// The kernel that writes VideoToolbox's 4:4:4 pictures into their surfaces' two planes, for
     /// the device's decoders (module doc).
     gathers: Arc<Pipeline<P>>,
@@ -346,21 +350,13 @@ impl<P: Platform> NvidiaVideo<P> {
             encodes(RGFX_VIDEO_CODEC_HEVC),
         );
         super::av1::said(NAME, &address, av1);
-        let lands = landing_of(&landing_check::check::<P>(device, &gpu, runtime));
-        let imports = (lands != CacheImports::None).then(|| {
-            Arc::new(DeviceImports::new(
-                runtime,
-                "NVDEC's device caches",
-                MOST_IMPORTS,
-            ))
-        });
+        let imports = DeviceImports::new(runtime, "NVDEC's device caches", MOST_IMPORTS);
+        let imports = Arc::new(imports);
         let address = gpu.info().pci_bus_id.clone();
-        let kept = imports.clone();
+        let kept = Arc::clone(&imports);
         let gpu = OnDemand::new(gpu, runtime, move |gpu| {
             ask_ahead(gpu);
-            if let Some(kept) = &kept {
-                kept.drop_where(|_| true);
-            }
+            kept.drop_where(|_| true);
         });
         Some(Self {
             gpu,
@@ -373,7 +369,8 @@ impl<P: Platform> NvidiaVideo<P> {
             encoders,
             encode,
             runtime: Arc::clone(runtime),
-            lands,
+            driver: facts.driver,
+            lands: OnceLock::new(),
             imports,
             gathers: gather_pipeline(device),
         })
@@ -393,10 +390,26 @@ impl<P: Platform> NvidiaVideo<P> {
         self.lease().gpu().expect("the GPU's context")
     }
 
+    /// The device caches pictures land in: checked now where nothing asked yet.
+    fn lands(&self) -> CacheImports {
+        *self.lands.get_or_init(|| {
+            let gpu = self.lease().gpu().map_err(|error| error.to_string());
+            let checked =
+                gpu.and_then(|gpu| landing_check::check::<P>(&self.device, &gpu, &self.runtime));
+            landing_of(&self.driver, &checked)
+        })
+    }
+
+    /// CUDA's imports of the device caches; `None` where pictures land in none, and CUDA is given
+    /// no memory of the device's.
+    fn imports(&self) -> Option<&Arc<DeviceImports<ImportedBuffer>>> {
+        (self.lands() != CacheImports::None).then_some(&self.imports)
+    }
+
     /// The filler of a new encode session on `gpu`, its lease, where CUDA imports the device's
     /// exportable buffers (`encode`'s module doc), or why it has none.
     fn filler(&self, gpu: &GpuSource) -> Result<encode::Filler<P>, String> {
-        match self.imports {
+        match self.imports() {
             Some(_) => Ok(encode::Filler::new(&self.device, gpu, &self.runtime)),
             None => Err(NO_IMPORTS.to_owned()),
         }
@@ -455,7 +468,7 @@ fn open_gpu(facts: &NvidiaGpu, runtime: &Arc<dyn Runtime>) -> Result<(String, Ar
 
 /// The check of what `device`'s GPU, of `facts`, reads of CUDA's writes into the memory it exports
 /// ([`landing_check`]), run now on the GPU's CUDA context, opened for it: for a bug report, beside
-/// the one each video's open makes. `Err` says why it did not run.
+/// the one each device's video makes. `Err` says why it did not run.
 pub(crate) fn check_landing<P: Platform>(
     device: &P::Device,
     facts: &NvidiaGpu,
@@ -469,34 +482,6 @@ pub(crate) fn check_landing<P: Platform>(
     }
     let (_, gpu) = open_gpu(facts, runtime)?;
     landing_check::check::<P>(device, &gpu, runtime)
-}
-
-/// Where the check's answer has pictures land, logged once a device's video: at info where every
-/// read was right or the check did not run, and at warn, counted, where one was wrong.
-fn landing_of(checked: &Result<LandingCheck, String>) -> CacheImports {
-    let check = match checked {
-        Ok(check) => check,
-        Err(why) => {
-            log::info!(
-                "hardware video: {NAME}: pictures land in host memory, not in device caches: {why}"
-            );
-            return CacheImports::None;
-        }
-    };
-    let Reads {
-        image,
-        buffer,
-        cuda,
-    } = &check.reads;
-    let wrong = |read: &Read| matches!(read, Read::Wrong(_));
-    if wrong(buffer) || wrong(cuda) {
-        reims_vgpu_vulkan::counted_warn!(BUFFER_MISREAD_CODE, "hardware video: {NAME}: {check}");
-    } else if wrong(image) {
-        reims_vgpu_vulkan::counted_warn!(IMAGE_MISREAD_CODE, "hardware video: {NAME}: {check}");
-    } else {
-        log::info!("hardware video: {NAME}: {check}");
-    }
-    check.reads.imports()
 }
 
 /// `buffer`'s memory imported on `gpu`; `Err` says why not.
@@ -797,7 +782,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
     }
 
     fn imports_device_caches(&self) -> CacheImports {
-        self.0.lands
+        self.0.lands()
     }
 
     /// NVDEC's decoders land in any memory: by the GPU, into its view registered with CUDA, or
@@ -840,7 +825,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         let gpu = video.lease();
         let mut decoder = AnnexBDecoder::new(&gpu, annex_b, &video.runtime);
         decoder.lands_range_extensions();
-        let gathers = match &video.imports {
+        let gathers = match video.imports() {
             Some(_) => Ok(Gathers {
                 gpu,
                 gatherer: Gatherer::new(Arc::clone(&video.gathers)),
@@ -1021,7 +1006,7 @@ impl<P: Platform> NvdecPicture<P> {
         to: &Landing<'_, P>,
     ) -> Result<bool, BackendError> {
         let (luma, chroma) = (to.luma, to.chroma);
-        let Some(imports) = &self.video.imports else {
+        let Some(imports) = self.video.imports() else {
             return Ok(false);
         };
         let (Some(luma_cache), Some(chroma_cache)) = (&luma.cache, &chroma.cache) else {

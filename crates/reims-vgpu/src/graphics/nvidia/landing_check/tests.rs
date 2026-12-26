@@ -1,5 +1,4 @@
 use super::*;
-use crate::graphics::nvidia::landing_of;
 use crate::platform::counted;
 
 fn wrong() -> Read {
@@ -72,25 +71,25 @@ fn a_wrong_read_has_pictures_land_where_none_was_wrong() {
     let before = counts();
     let right = || Read::Right;
     assert_eq!(
-        landing_of(&checked(right(), right(), right())),
+        landing_of("580.0", &checked(right(), right(), right())),
         CacheImports::Surfaces
     );
     assert_eq!(
-        landing_of(&checked(Read::NotMade, right(), right())),
+        landing_of("580.0", &checked(Read::NotMade, right(), right())),
         CacheImports::Buffers
     );
     let not_run = Err("the check did not run".to_owned());
-    assert_eq!(landing_of(&not_run), CacheImports::None);
+    assert_eq!(landing_of("580.0", &not_run), CacheImports::None);
     assert_eq!(counts(), before, "nothing wrong, nothing counted");
     let image = checked(wrong(), right(), right());
-    assert_eq!(landing_of(&image), CacheImports::Buffers);
+    assert_eq!(landing_of("580.0", &image), CacheImports::Buffers);
     assert_eq!(counts(), (before.0 + 1, before.1));
     for checked in [
         checked(wrong(), wrong(), right()),
         checked(right(), wrong(), right()),
         checked(right(), right(), wrong()),
     ] {
-        assert_eq!(landing_of(&checked), CacheImports::None);
+        assert_eq!(landing_of("580.0", &checked), CacheImports::None);
     }
     assert_eq!(counts(), (before.0 + 1, before.1 + 3));
     let said = image.expect("a check").to_string();

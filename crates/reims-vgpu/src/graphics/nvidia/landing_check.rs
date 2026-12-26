@@ -1,5 +1,5 @@
 //! Whether the platform's device reads right what CUDA writes into the memory it exports
-//! ([`check`]), asked once as the video opens, before any cache is made, and by a bug report.
+//! ([`check`]), asked once, before the first cache the video may write, and by a bug report.
 //!
 //! **What it is for.** On NVIDIA's Linux driver 580.196.07 it does not: the exported memory is
 //! compressed, a block that compresses is stored so by CUDA's copy, and a linear image over the
@@ -36,7 +36,7 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, ExportedSurface, SurfaceHandle};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 
-use super::{import, import_exported};
+use super::{NAME, import, import_exported};
 use crate::graphics::decode::{CacheImports, video_planes, video_surface};
 use crate::graphics::video_blit::blits;
 use crate::graphics::video_host::queue_in;
@@ -44,11 +44,16 @@ use crate::graphics::video_pass::exportable;
 
 /// The code of a check that found the platform's images over exported memory to read other bytes
 /// than CUDA wrote (the module docs): counted once a device's video.
-pub(crate) const IMAGE_MISREAD_CODE: &str = "video-export-image-misread";
+const IMAGE_MISREAD_CODE: &str = "video-export-image-misread";
 
 /// The code of a check that found the platform's buffer over exported memory, or CUDA itself, to
 /// read other bytes than CUDA wrote: counted once a device's video.
-pub(crate) const BUFFER_MISREAD_CODE: &str = "video-export-buffer-misread";
+const BUFFER_MISREAD_CODE: &str = "video-export-buffer-misread";
+
+/// The target of the check's line, which reims-ctl has logged with a VM's logs off too
+/// (`LOGS_OFF` in its `qemu.rs`): with it, a log says of any NVIDIA host whether its pictures are
+/// read right.
+const LOG_TARGET: &str = "reims_vgpu::graphics::nvidia::landing_check";
 
 /// A surface the check writes: a 4:2:0 picture's two planes.
 struct Shape {
@@ -455,6 +460,38 @@ pub(crate) fn check<P: Platform>(
         in_place,
         took: runtime.elapsed_since(start),
     })
+}
+
+/// Where the check's answer has pictures land, logged once a device's video, with the version of
+/// the `driver` it ran on: at info ([`LOG_TARGET`]) where every read was right or the check did not
+/// run, and at warn, counted, where one was wrong.
+pub(super) fn landing_of(driver: &str, checked: &Result<LandingCheck, String>) -> CacheImports {
+    let check = match checked {
+        Ok(check) => check,
+        Err(why) => {
+            log::info!(
+                target: LOG_TARGET,
+                "hardware video: {NAME} on driver {driver}: pictures land in host memory, not in \
+                 device caches: {why}"
+            );
+            return CacheImports::None;
+        }
+    };
+    let Reads {
+        image,
+        buffer,
+        cuda,
+    } = &check.reads;
+    let wrong = |read: &Read| matches!(read, Read::Wrong(_));
+    let line = format_args!("hardware video: {NAME} on driver {driver}: {check}");
+    if wrong(buffer) || wrong(cuda) {
+        reims_vgpu_vulkan::counted_warn!(BUFFER_MISREAD_CODE, "{line}");
+    } else if wrong(image) {
+        reims_vgpu_vulkan::counted_warn!(IMAGE_MISREAD_CODE, "{line}");
+    } else {
+        log::info!(target: LOG_TARGET, "{line}");
+    }
+    check.reads.imports()
 }
 
 /// The first of `reads` that is not right.

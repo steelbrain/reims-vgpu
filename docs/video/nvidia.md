@@ -208,7 +208,7 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   device asks no layout of the guest.
   - **Into the output's device caches**, where the runtime's device reads
     right what CUDA writes into the memory it exports, which the arm checks
-    once as the video opens ("What the exporter reads"). The device makes each
+    once, before the first one ("What the exporter reads"). The device makes each
     cache of a surface of two planes (NV12, P010) exportable as it makes its
     memory (at the memory's first use), the others as any buffer, and
     the picture is copied within the GPU into the cache's
@@ -550,8 +550,9 @@ inferred. The drivers tried here read every byte right (**measured** on an RTX
 2080 at 620.85.02 and an RTX 5080 Laptop GPU).
 
 Nothing CUDA or Vulkan answers says whether a driver does this, so the arm asks
-the memory, once a device, as the video opens and before any cache is made
-(`reims-vgpu`'s `graphics::nvidia::landing_check`). Of a 512x512 NV12 picture, a
+the memory, once a device, before the first cache the video may write is made
+(`reims-vgpu`'s `graphics::nvidia::landing_check`): as the device is made, or, on
+one made to load a snapshot, once the load has the guest's memory. Of a 512x512 NV12 picture, a
 HEIC image's tile, and the first rows of a 4K P010 one, it makes a surface and
 an exportable buffer as the caches make theirs, has CUDA write known bytes into
 both by the copy a picture lands by, from CUDA's own device memory
@@ -565,9 +566,11 @@ of one value, a slow gradient, and noise.
 | the images alone, or the device makes no surface | in the caches' buffers, which the runtime copies into the guest's textures; no cache takes a surface |
 | the buffer or CUDA's own read, or the check did not run | in pages of the session's own, and from there into the caches; CUDA is given no memory of the device's, so NVENC's frames and the 4:4:4 pictures of an arm64 guest go through the CPU |
 
-The answer is one line in the log, a warning where a read was wrong, with the
-first wrong word, what was expected and got there, and how many were wrong, and
-counted (`video-export-image-misread`, `video-export-buffer-misread`).
+The answer is one line in the log, with the driver's version, which a VM's log
+has with its logs off too (reims-ctl's `LOGS_OFF`). Where a read was wrong it is
+a warning, with the first wrong word, what was expected and got there, and how
+many were wrong, and counted (`video-export-image-misread`,
+`video-export-buffer-misread`).
 
 ## Waiting for the GPU
 

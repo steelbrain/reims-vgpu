@@ -105,5 +105,6 @@ pub(crate) fn rt_nvidia_gpu(device: &RtDevice) -> super::nvidia::NvidiaGpu {
         vendor_id: facts.vendor_id,
         pci: host_gpu.pci,
         luid: host_gpu.luid,
+        driver: facts.driver.clone(),
     }
 }
