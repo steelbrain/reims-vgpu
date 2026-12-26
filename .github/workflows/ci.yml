@@ -466,12 +466,15 @@ jobs:
 
   # What a Mac alone can say beside the tests: clippy and rustdoc of the code built for macOS. The
   # check's other lints read the same on Linux, where they run, clippy for Linux and Windows on
-  # those systems' own jobs. The two in one job, as rustdoc reads the metadata clippy made.
+  # those systems' own jobs. The two in one job, as rustdoc reads the metadata clippy made. It has
+  # Apple's Command Line Tools and no Xcode, as most people's Macs do: the library's build script,
+  # which clippy runs, is to need no more there (crates/reims-vgpu-vulkan/build.rs).
   macos-check:
     name: macOS, clippy and rustdoc
     runs-on: macos-26
     timeout-minutes: 15
     env:
+      DEVELOPER_DIR: /Library/Developer/CommandLineTools
       RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
