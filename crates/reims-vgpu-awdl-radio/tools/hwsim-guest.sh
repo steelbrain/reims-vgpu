@@ -16,6 +16,7 @@ cards() { # cards CHANNELS [CARDS]: made-up cards that can be on this many chann
   N0=${P0#phy} N1=${P1#phy} N2=${P2#phy} W0=$(ls /sys/class/ieee80211/"$P0"/device/net | head -1) W1=$(ls /sys/class/ieee80211/"$P1"/device/net | head -1)
   sleep 4; rh "cards $P0 $W0, $P1 $W1, on $1 channel(s) at once"
 }
+TRACE=/sys/kernel/tracing
 SHUTS='sch_ingress|cls_matchall|act_gact' # what the kernel loads to shut the group owner, and keeps: the one thing that stays
 look() { # what an administrator, and NetworkManager, has of the machine's network. Which card wpa_supplicant puts its own P2P device on as Wi-Fi is switched on again is chance.
   iw dev | grep -vE 'txpower|multicast|qsz|ifindex|wdev|^[[:space:]]+[0-9]' | awk '/^phy/{p = $0; next} /nterface/{if (l) print l; l = p} {l = l $0} END{print l}' | sed '/P2P-device/s/^phy#[0-9]*//; /P2P-device/s/addr [0-9a-f:]*//' | sort; ip -o link | sed 's/ qlen [0-9]*//'; ip address | grep inet; ip route show table all; ip rule
@@ -138,6 +139,8 @@ guard() {
 with_joins() { # with_joins [DRIVER]: the service with a card of that driver's name, and what the cases below are made of
   cards 2; KEPT=/var/lib/private/awdl$N0/cards; service "$N0" ${1:-}; is "the card can" asks
   iw event -t > seen.txt & E=$!; ms() { date +%s%3N; }
+  # The kernel tells no program that a group owner stopped, as the one that asked knows it. Its trace has that, on a clock of its own: the mark gives the time in ns since 1970 there.
+  mountpoint -q "$TRACE" || mount -t tracefs none "$TRACE"; echo > "$TRACE/trace"; echo "mark $(date +%s%N)" > "$TRACE/trace_marker"; for k in rdev_stop_ap rdev_return_int; do echo 1 > "$TRACE/events/cfg80211/$k/enable"; done
   stays() { : > stay.txt; setpriv --reuid nobody --regid nobody --clear-groups /rvg/reims-vgpu-awdl-radio-try stay "/run/awdl/$N0" 900 > stay.txt 2>&1 & S=$!; back 100 "$1"; } # a guest that asks again as macOS does
   parts() { kill "$S" 2> /dev/null; wait "$S" 2> /dev/null; }
   has() { [ "$(grep -oE '^TRY (on|off)' stay.txt | tail -1)" = "TRY on" ]; }
@@ -145,12 +148,15 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
   back() { local k; for k in $(seq 1 "$1"); do has && break; sleep 0.1; done; is "$2: the VM has the link, after about $((k * 100 - 100)) ms" has; } # back TENTHS WHAT
   first() { awk -v t="$2" -v w="$W0 " -v what="$1" 'index($0, w) && $0 ~ what && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; } # first WHAT SINCE: when the kernel told of it, in ms since 1970
   left() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '/alone again: the host joins/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }'; }
-  # stopped SINCE: when the kernel told that the group owner stopped on the computer's card. The card is the join's from there on, and the link's interfaces send nothing more.
-  stopped() { awk -v t="$1" -v w="$W0 " -v p="(phy #$(cat "/sys/class/net/$W0/phy80211/index"))" 'index($0, p) && !index($0, w) && /: stop ap/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; }
-  # joined WHAT COMMAND...: the computer joins with the link on the card. That has to be off before the join's first step where a search or an end came before it, and else soon after, and back within seconds.
+  # stopped SINCE: when a group owner had stopped on the computer's card. The card is the join's from there on, and the link's interfaces send nothing more.
+  stopped() {
+    awk -v t="$1" -v p="$P0" 'match($0, / [0-9]+\.[0-9]+: /) { at = substr($0, RSTART + 1, RLENGTH - 3) * 1000 } / mark [0-9]+$/ { zero = $NF / 1e6 - at; next }
+      index($0, " " p ",") && / rdev_stop_ap: / { stops = 1; next } stops && index($0, " " p ",") && / rdev_return_int: / { stops = 0; if (zero + at >= t) { printf "%d", zero + at; exit } }' "$TRACE/trace"; }
+  # joined WHAT COMMAND...: the computer joins with the link on the card. The times are of the first leave alone. After a sleep that is the sleep's, and the case doesn't show how soon the link is off for the join of the wake: only that it leaves for each try, by hwsim-leaves.awk.
+  # That has to be off before the join's first step where a search or an end came before it, and else soon after, and back within seconds.
   joined() {
     local what=$1 t u v a b g h k s; shift; rm -f up.txt; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; v=$(cat up.txt 2> /dev/null || echo "$t"); is "$what: the computer joins its network" on "$W0"; u=$(ms); [ "$1" != fresh ] || listed "$what"; sleep 0.5
-    a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t") h=$(stopped "$t"); rh "$what: the join took $((u - t)) ms; since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the group owner stopped after $((${h:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
+    a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t") h=$(stopped "$t"); rh "$what: the join took $((u - t)) ms"; rh "since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the group owner stopped after ${h:+$((h - t))}, the link gone after ${g:+$((g - t))}"; s=$(($(offs) - s))
     is "$what: the link left for the join" [ -n "$g" ]
     if [ -z "${SLEPT:-}" ]; then is "$what: $s time(s)" [ "$s" = 1 ]; else # as often as there is a reason, each in its own place
       for k in "nm NetworkManager" "link awdl$N0"; do journalctl -u "${k#* }" -o short-unix | awk -v t="$t" -v k="${k% *}" '$1 * 1000 >= t { at = $1 * 1000 - t; $1 = ""; printf "%d %s%s\n", at, k, $0 }'; done | sort -n > why.txt
