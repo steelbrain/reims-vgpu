@@ -3886,23 +3886,33 @@ pub(crate) mod tests {
             return;
         }
         let _env = crate::testenv::Env::new("registry-lock-held-a-moment");
-        let wait = Duration::from_secs(3);
-        let began = Instant::now();
-        let other = changing_by_another();
-        let theirs = std::thread::spawn(move || {
-            let until = |t: Duration| std::thread::sleep(t.saturating_sub(began.elapsed()));
-            let lock = paths::registry_file().with_extension("lock");
-            let mode = |m| std::fs::set_permissions(&lock, PermissionsExt::from_mode(m)).unwrap();
-            until(wait * 2 / 3);
-            mode(0o000);
-            until(wait * 4 / 3);
-            drop(other);
-            mode(0o644);
-        });
-        let ours = |reg: &mut Registry| reg.add("ours", Path::new("/vms/ours"));
-        let changed = Registry::change_within(Some(wait), &mut |_| (), ours);
-        theirs.join().unwrap();
-        changed.unwrap();
+        // Where the host was so busy that the lock closed only after the wait's end, or stayed
+        // closed for as long as one, the round says nothing: a longer one follows.
+        for wait in [3, 12, 48].map(Duration::from_secs) {
+            let other = changing_by_another();
+            let began = Instant::now();
+            let theirs = std::thread::spawn(move || {
+                let until = |t: Duration| std::thread::sleep(t.saturating_sub(began.elapsed()));
+                let lock = paths::registry_file().with_extension("lock");
+                let mode =
+                    |m| std::fs::set_permissions(&lock, PermissionsExt::from_mode(m)).unwrap();
+                until(wait * 2 / 3);
+                let closes = began.elapsed();
+                mode(0o000);
+                let closed = began.elapsed();
+                until(wait * 4 / 3);
+                drop(other);
+                mode(0o644);
+                closed < wait && began.elapsed() - closes < wait
+            });
+            let ours = |reg: &mut Registry| reg.add("ours", Path::new("/vms/ours"));
+            let changed = Registry::change_within(Some(wait), &mut |_| (), ours);
+            if theirs.join().unwrap() {
+                return changed.unwrap();
+            }
+            let _ = std::fs::remove_file(paths::registry_file());
+        }
+        panic!("this host never closed and opened a file within a minute's wait");
     }
 
     /// A change waits for another's however long they take together, as long as it gets them done;
