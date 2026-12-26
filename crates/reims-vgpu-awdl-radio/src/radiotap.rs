@@ -95,6 +95,8 @@ pub struct Got<'a> {
     pub rate: Option<u8>,
     /// How it came or was sent, where the header says.
     pub how: Option<How>,
+    /// How wide its channel was, in MHz, where that is no older rate.
+    pub wide: Option<u32>,
     /// How fast that is, in kbit/s.
     pub speed: Option<u32>,
     /// Of a frame that was sent here, how many more times it was.
@@ -124,34 +126,49 @@ fn speed(mcs: u8, streams: u8, wide: usize, short: bool) -> Option<u32> {
     })
 }
 
-/// That of 802.11n by the three bytes of its field. One that doesn't say how wide it is is taken for
-/// 20 MHz, as the link is, and for one with the long pause where it doesn't say that.
+/// How wide the channel of one by 802.11n was, as a place in [`CARRIERS`], by the three bytes of its field.
+/// One that doesn't say it is taken for 20 MHz, as the link is.
+fn width_of_ht(field: &[u8]) -> usize {
+    let is = matches!(*field, [known, flags, _] if known & 1 != 0 && flags & 3 == 1);
+    is.into()
+}
+
+/// And of one by 802.11ac by its twelve. Others are a part of a wider channel, and 20 MHz of it.
+fn width_of_vht(field: &[u8]) -> usize {
+    match *field {
+        [known, _, _, width, ..] if known & 0x40 != 0 => match width {
+            1 | 5 | 6 | 14..=17 => 1,
+            4 | 12 | 13 => 2,
+            11 => 3,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// The speed of one by 802.11n. One that doesn't say how long its pause is is taken for one with the long.
 fn speed_of_ht(field: &[u8]) -> Option<u32> {
     let [known, flags, mcs] = *field else {
         return None;
     };
-    let wide = known & 1 != 0 && flags & 3 == 1;
     let short = known & 4 != 0 && flags & 4 != 0;
     // Those from 32 on are odd ones, which no card uses by itself.
     let mcs = Some(mcs).filter(|mcs| *mcs < 32)?;
-    speed(mcs % 8, (mcs / 8).saturating_add(1), wide.into(), short)
+    speed(
+        mcs % 8,
+        (mcs / 8).saturating_add(1),
+        width_of_ht(field),
+        short,
+    )
 }
 
 /// And of 802.11ac by its twelve, by the first of the four it may be for.
 fn speed_of_vht(field: &[u8]) -> Option<u32> {
-    let [known, more, flags, width, user, ..] = *field else {
+    let [known, _, flags, _, user, ..] = *field else {
         return None;
     };
-    let known = u16::from_le_bytes([known, more]);
-    // Others are a part of a wider channel, and 20 MHz of it.
-    let wide = match width {
-        1 | 5 | 6 | 14..=17 => 1,
-        4 | 12 | 13 => 2,
-        11 => 3,
-        _ => 0,
-    };
-    let wide = if known & 0x40 != 0 { wide } else { 0 };
-    speed(user >> 4, user & 15, wide, known & 4 != 0 && flags & 4 != 0)
+    let short = known & 4 != 0 && flags & 4 != 0;
+    speed(user >> 4, user & 15, width_of_vht(field), short)
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
@@ -214,6 +231,12 @@ pub fn read(bytes: &[u8]) -> Option<Got<'_>> {
             .map(|flags| u16::from_le_bytes(flags) & FAILED == 0),
         rate: first(RATE),
         how,
+        wide: match how {
+            Some(How::Ht(_)) => whole(HT).map(width_of_ht),
+            Some(How::Vht(..)) => whole(VHT).map(width_of_vht),
+            Some(How::Older(_)) | None => None,
+        }
+        .map(|place| 20 << place),
         speed: match how {
             Some(How::Older(halves)) => Some(u32::from(halves).saturating_mul(500)),
             Some(How::Ht(_)) => whole(HT).and_then(speed_of_ht),
@@ -307,15 +330,18 @@ mod tests {
         b.extend([8, 0]);
         let got = read(&b).unwrap();
         assert_eq!((got.how, got.frame), (Some(How::Ht(15)), &[8, 0][..]));
+        assert_eq!(got.wide, Some(20));
         // An aggregate's eight bytes from the next multiple of four, and 802.11ac's twelve.
         let fields = [&[0; 8][..], &[0x44, 0, 4, 4, 0x92, 0, 0, 0, 0, 0, 0, 0]].concat();
         let mut b = header(&[1 << 20 | 1 << 21], &fields);
         b.extend([8, 0]);
         let got = read(&b).unwrap();
         assert_eq!((got.how, got.frame), (Some(How::Vht(9, 2)), &[8, 0][..]));
+        assert_eq!(got.wide, Some(80));
         let b = header(&[1 << 2], &[108]);
         let got = read(&b).unwrap();
         assert_eq!((got.how, got.rate), (Some(How::Older(108)), Some(108)));
+        assert_eq!(got.wide, None);
         assert_eq!(How::Older(108).to_string(), "older rate 54");
     }
 

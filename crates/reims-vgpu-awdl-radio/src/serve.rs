@@ -297,17 +297,19 @@ fn tell(transfers: &mut Transfers, now: u64, ends: bool) {
 }
 
 /// What became of the frames for one node, for the log: how fast the link was, and why.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Sent {
     frames: u64,
     heard: u64,
     /// How many more times they were sent.
     retries: u64,
-    /// Those with a rate, and the sum of the rates in halves of a Mbit/s.
+    /// Those with a rate, and the sum of the rates in kbit/s.
     rated: u64,
-    rates: u64,
+    speeds: u64,
     /// The sum of the times until their outcomes, in microseconds.
     took: u64,
+    /// The rates themselves, by the last try of each.
+    rates: Rates,
 }
 
 impl Sent {
@@ -316,8 +318,9 @@ impl Sent {
         more(&mut self.frames, 1);
         more(&mut self.heard, u64::from(got.sent == Some(true)));
         more(&mut self.retries, got.retries.unwrap_or(0).into());
-        more(&mut self.rated, u64::from(got.rate.is_some()));
-        more(&mut self.rates, got.rate.unwrap_or(0).into());
+        more(&mut self.rated, u64::from(got.speed.is_some()));
+        more(&mut self.speeds, got.speed.unwrap_or(0).into());
+        self.rates.add(got);
         more(&mut self.took, took);
     }
 }
@@ -327,24 +330,25 @@ impl std::fmt::Display for Sent {
         let mean = |sum: u64, of: u64| sum.checked_div(of).unwrap_or(0);
         write!(
             f,
-            "{} frames for one node, {} acknowledged, {} sent again, {} Mbit/s and {} us each",
+            "{} frames for one node, {} acknowledged, {} sent again, {} Mbit/s and {} us each{}",
             self.frames,
             self.heard,
             self.retries,
-            mean(self.rates, self.rated) / 2,
-            mean(self.took, self.frames)
+            mean(self.speeds, self.rated) / 1000,
+            mean(self.took, self.frames),
+            self.rates
         )
     }
 }
 
-/// How many frames came or went at each rate.
+/// How many frames came or went at each rate, and on a channel of which width.
 #[derive(Clone, Debug, Default)]
-struct Rates(BTreeMap<How, u64>);
+struct Rates(BTreeMap<(How, Option<u32>), u64>);
 
 impl Rates {
-    fn add(&mut self, how: Option<How>) {
-        if let Some(how) = how {
-            let of = self.0.entry(how).or_default();
+    fn add(&mut self, got: &radiotap::Got<'_>) {
+        if let Some(how) = got.how {
+            let of = self.0.entry((how, got.wide)).or_default();
             *of = of.saturating_add(1);
         }
     }
@@ -356,7 +360,10 @@ impl std::fmt::Display for Rates {
         let mut all: Vec<_> = self.0.iter().collect();
         all.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
         let mut all = all.into_iter().take(4);
-        all.try_for_each(|(how, count)| write!(f, ", {count} by {how}"))
+        all.try_for_each(|((how, wide), count)| {
+            write!(f, ", {count} by {how}")?;
+            wide.map_or(Ok(()), |mhz| write!(f, " at {mhz} MHz"))
+        })
     }
 }
 
@@ -375,7 +382,7 @@ impl Came {
         self.frames = self.frames.saturating_add(1);
         let again = got.frame.get(1).is_some_and(|flags| flags & AGAIN != 0);
         self.again = self.again.saturating_add(u64::from(again));
-        self.rates.add(got.how);
+        self.rates.add(got);
     }
 }
 
@@ -2886,6 +2893,32 @@ mod tests {
         let mut buffer = [0; 512];
         let went = (0..6).map_while(|_| card.recv(&mut buffer).ok()).count();
         assert_eq!((went, service.counts.crowded), (5, 0));
+    }
+
+    #[test]
+    fn the_log_says_how_fast_the_link_was_and_by_what() {
+        let got = |how, wide, speed, retries| radiotap::Got {
+            time: None,
+            signal: None,
+            sent: Some(true),
+            rate: None,
+            how: Some(how),
+            wide,
+            speed: Some(speed),
+            retries: Some(retries),
+            frame: &[],
+        };
+        let mut sent = Sent::default();
+        for _ in 0..3 {
+            sent.add(&got(How::Vht(9, 2), Some(80), 780_000, 0), 100);
+        }
+        sent.add(&got(How::Vht(9, 2), Some(40), 360_000, 2), 100);
+        sent.add(&got(How::Older(108), None, 54_000, 0), 200);
+        assert_eq!(
+            sent.to_string(),
+            "5 frames for one node, 5 acknowledged, 2 sent again, 550 Mbit/s and 120 us each, \
+             3 by 802.11ac MCS 9 x2 at 80 MHz, 1 by older rate 54, 1 by 802.11ac MCS 9 x2 at 40 MHz"
+        );
     }
 
     /// The made-up link's two interfaces, and a station of the host's with no connection.

@@ -219,8 +219,10 @@ mod tests {
             "the direct link goes to channel 157, where its node is in 15 of 16 slots, from channel \
              6, where it is in 1",
             "data heard for the VM: 900 frames, 12 sent again, 880 by older rate 54",
-            "data heard for the VM: 900 frames, 12 sent again, 880 by 802.11ac MCS 7 x2, 20 by \
-             older rate 6",
+            "data heard for the VM: 900 frames, 12 sent again, 880 by 802.11ac MCS 7 x2 at 80 \
+             MHz, 20 by older rate 6",
+            "sent: 900 frames for one node, 899 acknowledged, 3 sent again, 390 Mbit/s and 92 us \
+             each, 880 by 802.11n MCS 15 at 40 MHz, 20 by older rate 54",
             "data heard for the VM: 900 frames, 12 sent again",
             "what nodes near said of themselves: 40 frames, 0 sent again, 39 by older rate 6, 1 by \
              older rate 24",

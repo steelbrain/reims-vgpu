@@ -257,6 +257,7 @@ mod tests {
         sent: None,
         rate: None,
         how: None,
+        wide: None,
         speed: None,
         retries: None,
         frame: &[],

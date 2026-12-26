@@ -224,6 +224,7 @@ left out: frames for a node the card doesn't take: {error}
 left out: frames longer than the link has
 left out: {n} refused, {n} past the share, {n} longer than the kernel takes, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
 left out: {n} refused, {n} past the share, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
+sent: {n} frames for one node, {n} acknowledged, {n} sent again, {n} Mbit/s and {n} us each, {rates}
 sent: {n} frames for one node, {n} acknowledged, {n} sent again, {n} Mbit/s and {n} us each
 data heard for the VM: {n} frames, {n} sent again, {rates}
 data heard for the VM: {n} frames, {n} sent again
@@ -331,8 +332,8 @@ lost, reason {n} from this computer
 
 [rate]
 older rate {n}
-802.11n MCS {n}
-802.11ac MCS {n} x{n}
+802.11n MCS {n} at {n} MHz
+802.11ac MCS {n} x{n} at {n} MHz
 
 [off]
 It stays off channel {n}, where the computer is connected: the connection takes neighbouring channels in, and the rules for this place let the card only listen on one of them.
