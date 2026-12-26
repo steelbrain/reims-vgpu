@@ -14,9 +14,12 @@
 //! guest to decode in its own software.
 //!
 //! **The check** decodes the first two pictures of a stream of ours whose samples are known
-//! ([`super::target_check::streams`]), 240x136, 15 by 9 blocks of 16: a key picture and one
-//! predicted from it. It runs once for a display ([`super::learned::Learned`]), and goes by what
-//! the driver decodes, not by its name.
+//! ([`crate::known_streams`]), 240x136, 15 by 9 blocks of 16: a key picture and one predicted from
+//! it. It runs once for a display ([`super::learned::Learned`]), and goes by what the driver
+//! decodes, not by its name. A check that saw fewer than both pictures answers nothing.
+//!
+//! The device asks as it is made, for the video caps the guest reads: on QEMU's main thread, after
+//! the display's import check and before the guest starts, so only the VM's start waits for it.
 
 use super::HevcDecoder;
 use super::display::{Display, Error};
@@ -24,10 +27,14 @@ use super::frame::{Frame, PlaneRows};
 use super::learned::Learned;
 use super::surface::to_usize;
 use super::target::TargetFormat;
-use super::target_check::{streams, write_samples};
+use super::target_check::write_samples;
+use crate::known_streams as streams;
 
 /// The check's picture: both sides odd multiples of 16, the height rounded up to one.
 const SIZE: (u32, u32) = (240, 136);
+
+/// How many pictures the check compares: the key picture, and the one predicted from it.
+const PICTURES: usize = 2;
 
 /// What the driver decodes of HEVC Main 10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,19 +108,34 @@ fn learn(display: &Display) -> Option<Main10> {
     }
 }
 
-/// The first sample of the check's two pictures that `display`'s driver decodes wrong, with its
+/// The first sample of the check's pictures that `display`'s driver decodes wrong, with its
 /// picture; `None` where all are right.
 fn check(display: &Display) -> Result<Option<String>, Error> {
     let stream = streams::hevc(SIZE.0, SIZE.1, 10);
     let mut decoder = HevcDecoder::unchecked(display);
-    for (id, unit) in (0u64..2).zip(&stream.units) {
-        for frame in decoder.decode(unit, id)? {
-            if let Some(wrong) = first_wrong(&frame, &stream)? {
-                return Ok(Some(format!("picture {id}, {wrong}")));
-            }
-        }
+    let mut frames = Vec::new();
+    for (id, unit) in (0..).zip(stream.units.iter().take(PICTURES)) {
+        frames.extend(decoder.decode(unit, id)?);
     }
-    Ok(None)
+    frames.extend(decoder.flush()?);
+    let found = (frames.iter())
+        .map(|frame| Ok((frame.id(), first_wrong(frame, &stream)?)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    judge(&found)
+}
+
+/// The check's answer, from the pictures that came out, each with its first wrong sample: an error
+/// where none is wrong and not every one of [`PICTURES`] came out, as that shows nothing.
+fn judge(found: &[(u64, Option<String>)]) -> Result<Option<String>, Error> {
+    let wrong =
+        (found.iter()).find_map(|(id, wrong)| Some(format!("picture {id}, {}", wrong.as_ref()?)));
+    if wrong.is_none() && found.len() != PICTURES {
+        return Err(Error::Unsupported(format!(
+            "{} of its {PICTURES} pictures came out",
+            found.len()
+        )));
+    }
+    Ok(wrong)
 }
 
 /// The first sample of `frame`, read back by the CPU's copy, that is not `stream`'s.
@@ -208,6 +230,24 @@ mod tests {
         }
     }
 
+    /// Every picture of the check compared right is right, one wrong is wrong, and fewer pictures
+    /// than it decodes are no answer.
+    #[test]
+    fn a_check_answers_only_where_every_picture_came_out() {
+        let right = |id: u64| (id, None);
+        let wrong = (1, Some("chroma row 0".to_owned()));
+        assert_eq!(judge(&[right(0), right(1)]).unwrap(), None);
+        for found in [vec![right(0), wrong.clone()], vec![wrong]] {
+            assert_eq!(
+                judge(&found).unwrap().as_deref(),
+                Some("picture 1, chroma row 0")
+            );
+        }
+        for found in [vec![], vec![right(0)]] {
+            assert!(judge(&found).is_err(), "{} pictures", found.len());
+        }
+    }
+
     /// On the driver, each stream of the check's, at 8 and 10 bits and of sizes of every parity,
     /// decodes to its samples or is refused; and it is refused at 10 bits alone, at a size
     /// [`WRONG`] names, where the check found the driver to decode those wrong.
@@ -215,6 +255,13 @@ mod tests {
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn hevc_pictures_of_every_parity_of_blocks_decode_right_or_are_refused() {
         let display = display();
+        let clock = display.runtime();
+        let from = clock.now();
+        let every = display.main10().or_check(|| learn(&display));
+        let took = clock.elapsed_since(from).as_secs_f64() * 1e3;
+        eprintln!("{}: {every:?}, checked in {took:.1} ms", display.path());
+        let listed = display.supports(Profile::HEVC_MAIN10, Entrypoint::VLD);
+        assert_eq!(every.is_some(), listed, "a check that ran to its end");
         let mut wrong = Vec::new();
         for (depth, profile) in [(8, Profile::HEVC_MAIN), (10, Profile::HEVC_MAIN10)] {
             if !display.supports(profile, Entrypoint::VLD) {
