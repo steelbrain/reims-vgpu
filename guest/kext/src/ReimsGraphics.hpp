@@ -112,6 +112,7 @@ class ReimsGraphics : public IOMobileFramebufferLegacy {
 public:
 	// IOService
 	bool start(IOService *provider) override;
+	bool willTerminate(IOService *provider, IOOptionBits options) override;
 	void stop(IOService *provider) override;
 	void free() override;
 #if defined(__arm64e__)
@@ -574,8 +575,10 @@ private:
 	void answer(UInt64 seqno, UInt32 status);
 	bool answerLifecycle(UInt32 type, UInt64 seqno, const volatile UInt8 *payload, UInt32 size);
 
-	// Ending: no more work loop actions, then the device is reset; its mappings go only at the
-	// free (releaseMappings), once nothing holds the framebuffer.
+	// Ending: the device stops answering (endAnswers, from willTerminate too), no more work loop
+	// actions, then the device is reset; its mappings go only at the free (releaseMappings), once
+	// nothing holds the framebuffer.
+	void endAnswers();
 	void quiesce();
 	void teardown();
 	void releaseMappings();
@@ -638,6 +641,11 @@ private:
 	IOWorkLoop *workLoop;
 	IOInterruptEventSource *msix;
 	IOInterruptEventSource *kick;
+	// Whether kickWorkLoop may signal `kick`: from its add to the work loop until quiesce, which
+	// waits out the kicks in flight (kicksInFlight) before it takes `kick` off the work loop, whose
+	// signal a kick after that would follow through a null pointer.
+	bool kickable;
+	UInt32 kicksInFlight;
 	// The work loop's gate as a waiter takes it, never waiting for it (lookForAnswer); none where
 	// it was not made, and waiters then only sleep.
 	IOCommandGate *lookGate;

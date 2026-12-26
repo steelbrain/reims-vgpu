@@ -23,6 +23,14 @@
  * ordinary one: letting it go at the close (closeWindow) frees the whole range, every span in it
  * with it, before the context's blocks are freed.
  *
+ * Where the device goes while the process holds its connection (its PCI function pulled out), the
+ * release hands the window to the process as it is (leaveMappings), every span still mapped in,
+ * with the pool blocks and the doorbell page: a send right of the task's holds each mapping until
+ * the process exits. IOKit lets go of a terminated client while its process runs on, and the
+ * process goes on reading and writing its blocks and surfaces' shared blocks, as at a commit or a
+ * texture's release WindowServer makes before it learns the device is gone: a range let go of
+ * under it would fault it. The device is spent for the boot, so no span goes to anyone else.
+ *
  * The context's doorbell page (openDoorbellPage) lies apart from the window, mapped anywhere in
  * the process, uncached: one page of BAR 4, not of the region, which holds nothing but the
  * context's own doorbell (RgfxDoorbellPages.hpp). It goes at the release with the window, and is
@@ -34,6 +42,7 @@
  */
 
 #include "RgfxAcceleratorUserClient.hpp"
+#include "RgfxPoolBlocks.hpp"
 #include "RgfxWindowSpans.hpp"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -109,6 +118,50 @@ void RgfxAcceleratorUserClient::closeWindow()
 		IOLog("RgfxAccelerator: context %u's window: %llu spans mapped in (%llu us, max %llu us a "
 		      "span), %llu taken back (%llu us, max %llu us a span)\n",
 		      context, n, ns / 1000, most / 1000, r, rns / 1000, rmost / 1000);
+}
+
+void RgfxAcceleratorUserClient::leaveMappings()
+{
+	if (!windowLock || !listLock)
+		return;
+	IOLockLock(windowLock);
+	IOMemoryMap *window = windowMap;
+	IOBufferMemoryDescriptor *memory = windowMemory;
+	windowMap = nullptr;
+	windowMemory = nullptr;
+	windowBase = 0;
+	windowSize = 0;
+	IOLockUnlock(windowLock);
+	IOLockLock(listLock);
+	IOMemoryMap *doorbell = doorbellMap;
+	doorbellPage = kRgfxNoDoorbellPage;
+	doorbellMap = nullptr;
+	doorbellAddress = 0;
+	IOLockUnlock(listLock);
+	// A send right of the task's to each mapping holds it, and the mapping its memory; each
+	// export consumes the client's reference. A task already past its exit takes none, and the
+	// mapping then goes with the reference.
+	io_object_t name = 0;
+	OSSafeReleaseNULL(memory);
+	if (window)
+		exportObjectToClient(task, window, &name);
+	if (doorbell)
+		exportObjectToClient(task, doorbell, &name);
+	UInt32 blocks = 0;
+	for (;;) {
+		RgfxHeldPoolBlock block = {};
+		IOLockLock(listLock);
+		const bool any = rgfxPoolBlocksTakeAny(poolBlocks, &block);
+		IOLockUnlock(listLock);
+		if (!any)
+			break;
+		exportObjectToClient(task, static_cast<IOMemoryMap *>(block.map), &name);
+		blocks++;
+	}
+	if (window || doorbell || blocks)
+		IOLog("RgfxAccelerator: context %u: the device went: its window (%s), its doorbell page "
+		      "(%s) and %u pool blocks stay mapped in the process until it exits\n",
+		      context, window ? "mapped" : "none", doorbell ? "mapped" : "none", blocks);
 }
 
 void RgfxAcceleratorUserClient::openDoorbellPage()

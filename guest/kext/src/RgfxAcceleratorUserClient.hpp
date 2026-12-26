@@ -38,6 +38,10 @@ public:
 	bool initWithTask(task_t owningTask, void *securityID, UInt32 type,
 	                  OSDictionary *properties) override;
 	bool start(IOService *provider) override;
+	// The device is going (its PCI function pulled out): the completion waiters return now. IOKit
+	// stops a client only once its calls in flight have returned, and the bundle's completion
+	// thread sleeps in one (kRgfxAccelMethodWaitCompletions) until stop's releaseContext.
+	bool willTerminate(IOService *provider, IOOptionBits options) override;
 	void stop(IOService *provider) override;
 	IOReturn clientClose() override;
 	IOReturn clientDied() override;
@@ -58,11 +62,12 @@ public:
 	// (RgfxWindowSpans.hpp), before the process learns of it; unmapSpan maps the window's own
 	// bytes back over the span, read-only, before the span can be anyone else's. Any thread; the
 	// window's lock alone, which a caller may take under the accelerator's context or surface
-	// lock. mapSpan fails, the op it serves with it, where the window is closed or the span is not
-	// one; an unmapSpan that cannot map the window back closes the window. The span is mapped
-	// write-back, or write-combined where `writeCombined` (the bytes the process only writes,
-	// allocBlock's), from the region's descriptor for those spans
-	// (RgfxAccelerator::copyWriteCombinedRegion), and write-back where that is missing.
+	// lock. mapSpan fails, the op it serves with it, where the window is closed, or left to the
+	// process (leaveMappings), or the span is not one; an unmapSpan that cannot map the window back
+	// closes the window, and one with no window maps nothing back. The span is mapped write-back,
+	// or write-combined where `writeCombined` (the bytes the process only writes, allocBlock's),
+	// from the region's descriptor for those spans (RgfxAccelerator::copyWriteCombinedRegion), and
+	// write-back where that is missing.
 	IOReturn mapSpan(UInt64 offset, UInt64 length, bool writeCombined = false);
 	void unmapSpan(UInt64 offset, UInt64 length);
 
@@ -119,7 +124,12 @@ private:
 	// lock held: to the client's total, published as AppUsage at most once a second, and to the
 	// device's busy time.
 	void chargeGpu(uint64_t ns);
-	void releaseContext();
+	// The completion waiters return, and no ring of the client's wakes it any more.
+	void closeCompletions();
+	// Lets go of the context. Where the device went (`deviceGone`: stop, with the accelerator
+	// terminated under the client, its PCI function pulled out), every mapping the process has of
+	// the device goes to the process as it is (leaveMappings), and not out of it.
+	void releaseContext(bool deviceGone = false);
 	// An ask the close must not overtake begins (RgfxAskGate.hpp): false where the context is not
 	// open or its close has begun, else `*ctx` is the context it asks for. endAsk ends one begun,
 	// waking the close where it was the last. Under no lock; each takes listLock.
@@ -139,6 +149,16 @@ private:
 	// at the release, before the context's blocks go.
 	IOReturn openWindow();
 	void closeWindow();
+	// Where the device went (releaseContext): the window with every span in it, the pool blocks
+	// and the doorbell page go to the process itself, each mapping a send right of the task's
+	// (exportObjectToClient), and stay mapped until the process exits. IOKit lets go of a
+	// terminated client while its process still runs (seen at a withdrawal: the client's free
+	// came at once, and WindowServer then faulted reading a surface's header in its window), and
+	// the process goes on reading and writing there (a commit, a texture's release, a Shared
+	// buffer's contents). The device is spent for the boot, so nothing in them goes to another
+	// process. The client holds none of them from here: mapSpan finds no window, and unmapSpan,
+	// closeWindow, closeDoorbellPage and closePoolBlocks find nothing to take out.
+	void leaveMappings();
 	// Binds a doorbell page of BAR 4 to the context and maps it into the task at the context's
 	// open, where the bundle asks for it (kRgfxAccelMethodOpenContext's seventh output);
 	// closeDoorbellPage unmaps it at the release, with the window, and then has it unbound and
@@ -240,8 +260,8 @@ private:
 	UInt64 gpuLastPublishNs;
 
 	// Under windowLock: the window's memory and its mapping in the task, its base there and its
-	// size, null and 0 while closed; how many spans were mapped in and taken back, and the time
-	// it took, logged at the close.
+	// size, null and 0 while closed or left to the process (leaveMappings); how many spans were
+	// mapped in and taken back, and the time it took, logged at the close.
 	IOLock *windowLock;
 	IOBufferMemoryDescriptor *windowMemory;
 	IOMemoryMap *windowMap;
@@ -254,6 +274,8 @@ private:
 	UInt64 revokeNs;
 	UInt64 revokeMaxNs;
 
+	// The client's task, a reference of its own from initWithTask to free: leaveMappings may hand
+	// the task its mappings from the termination's thread, as the process exits.
 	task_t task;
 	// Whether the task is WindowServer (initWithTask), whose blocks may take the reserve the
 	// others are never given (RgfxBlockTable).
