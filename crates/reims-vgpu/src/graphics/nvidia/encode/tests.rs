@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use reims_vgpu_graphics::ops::video::{
     RGFX_VIDEO_ENCODE_OK, RGFX_VIDEO_ENCODE_OVERFLOW, RGFX_VIDEO_ENCODED_KEYFRAME,
     RGFX_VIDEO_ENCODED_PARAMETER_SETS, RgfxVideoEncodeResult,
@@ -1567,12 +1569,12 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
     }
 }
 
-/// [`a_frame_whose_copy_the_platform_refuses_is_uploaded`] on the rt platform, whose exported
+/// [`a_frame_the_gpu_does_not_hand_nvenc_is_uploaded`] on the rt platform, whose exported
 /// buffers CUDA imports (`fill`'s module doc). The rt device must be of a GPU the arm runs on
 /// (`video_choice::tested_gpu::check_rt`).
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
-fn a_frame_whose_copy_the_platform_refuses_is_uploaded_on_rt() {
+fn a_frame_whose_copy_or_registration_is_refused_is_uploaded_on_rt() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
@@ -1584,16 +1586,25 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded_on_rt() {
         let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
             .expect("NVENC on the GPU");
         assert!(video.imports.is_some(), "CUDA imports no rt export");
-        a_frame_whose_copy_the_platform_refuses_is_uploaded(&device, &video);
+        a_frame_the_gpu_does_not_hand_nvenc_is_uploaded(&device, &video, Ok(3));
+        // NVENC's own refusal of the copy's memory as its input, of whatever kind it is: the
+        // frame it came with is uploaded too, and so are the session's later ones.
+        reims_vgpu_video::nvidia::REFUSE_REGISTRATIONS.store(true, Ordering::SeqCst);
+        let refused = Err("NVENC's read of the GPU's copy");
+        a_frame_the_gpu_does_not_hand_nvenc_is_uploaded(&device, &video, refused);
+        reims_vgpu_video::nvidia::REFUSE_REGISTRATIONS.store(false, Ordering::SeqCst);
     });
 }
 
 /// A frame whose copy into NVENC's input the platform refuses (here the test, in its stead:
 /// `Filler::refuse_copies`), which submits nothing, is uploaded by the CPU and encoded, its
-/// result OK as any frame's, and the session's next frames are copied by the GPU as before.
-fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
+/// result OK as any frame's, and the session's next frames are copied by the GPU as before, `want`
+/// of them; or, where NVENC then refuses the input the copies go to, they are uploaded too, each
+/// result OK, and `want` begins the reason the session keeps for it.
+fn a_frame_the_gpu_does_not_hand_nvenc_is_uploaded<P: Platform>(
     device: &P::Device,
     video: &super::super::NvidiaVideo<P>,
+    want: Result<u64, &str>,
 ) {
     let (codec, profile) = (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH);
     let (width, height) = (1280u32, 720u32);
@@ -1678,11 +1689,11 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
     drop(session);
     let fills = &encoder.lock().fills;
     let filled = fills.filler.as_ref().map(Filler::filled);
-    assert_eq!(
-        filled,
-        Ok(3),
-        "the frames after the refused one, copied by the GPU"
-    );
+    match (filled, want) {
+        (Ok(filled), Ok(want)) => assert_eq!(filled, want, "copied by the GPU after it"),
+        (Err(why), Err(want)) => assert!(why.starts_with(want), "{why}"),
+        (filled, want) => panic!("{filled:?}, not {want:?}"),
+    }
 }
 
 /// On rt: [`a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded`]. The rt device must be of a

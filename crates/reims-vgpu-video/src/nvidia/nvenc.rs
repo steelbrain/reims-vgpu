@@ -24,6 +24,11 @@ use crate::nvidia::wait;
 use ffi::{GUID, NV_ENCODE_API_FUNCTION_LIST, NVENCSTATUS, NvencEntryPoints, Zeroed};
 use locks::{Finishing, Lock, LockCall, Locking, Locks};
 
+/// Set, a test's registrations of device memory as input name no memory, which NVENC refuses.
+#[cfg(any(test, feature = "testkit"))]
+pub static REFUSE_REGISTRATIONS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// libnvidia-encode and its entry points, loaded once per process.
 pub(crate) struct Nvenc {
     pub(crate) api: NV_ENCODE_API_FUNCTION_LIST,
@@ -465,6 +470,10 @@ impl Session {
         resource.pitch = pitch;
         // The header: the device pointer itself, as the resource's handle.
         resource.resourceToRegister = std::ptr::with_exposed_provenance_mut(address);
+        #[cfg(any(test, feature = "testkit"))]
+        if REFUSE_REGISTRATIONS.load(std::sync::atomic::Ordering::SeqCst) {
+            resource.resourceToRegister = std::ptr::null_mut();
+        }
         resource.bufferFormat = format;
         resource.bufferUsage = ffi::NV_ENC_INPUT_IMAGE;
         {

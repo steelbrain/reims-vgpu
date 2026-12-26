@@ -60,6 +60,8 @@ pub use nvdec::{
     ChromaFormat, DecodeCapabilities, NvdecCodec, SurfaceFormat, decode_capabilities,
     kept_capabilities,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use nvenc::REFUSE_REGISTRATIONS;
 pub use nvenc::encoder::{
     Bitstream, DeviceFrame, EncodeParams, EncodeProfileSupport, NvencEncoder, Packet, PictureType,
     RawFrame, Tuning, codes_in_place, encode_profiles,
