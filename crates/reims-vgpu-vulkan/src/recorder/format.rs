@@ -38,7 +38,9 @@
 //! 8): the command's index, and a list of the commands sent to it, in order, each a map of one
 //! pair whose name is the command's selector (`MTLIndirectRenderCommand`'s) and whose value is
 //! the list of its arguments, as an encoder's command of that selector carries them: objects by
-//! their ids (nil for none), a command of no arguments an empty list.
+//! their ids (nil for none), a command of no arguments an empty list. Those of a buffer of
+//! dispatches are `indirectComputeCommandAtIndex:`, of the same form, whose selectors are
+//! `MTLIndirectComputeCommand`'s.
 //!
 //! A texture of the recording platform's own (the window's cursor glyph), which takes no
 //! resource ID and no range of Metal's space, is a `newTextureWithDescriptor:` on the device as

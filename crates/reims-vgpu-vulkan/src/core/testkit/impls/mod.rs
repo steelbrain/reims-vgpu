@@ -612,11 +612,11 @@ mod tests {
     }
 
     /// An indirect command buffer the Vulkan platform refuses is nil, its call still sent: one of a
-    /// resource index, of command types other than one draw kind alone (every draw kind, plain and
-    /// indexed draws together, a compute one), of commands that set their own pipeline state or
-    /// draw with the encoder's buffers, or of 32 vertex or fragment buffers. One in the platform's
-    /// form, of 31 of each, is made, of each draw kind alone and of no commands, and so is a
-    /// refused one where the script answers a value for it
+    /// resource index, of command types other than one draw kind alone or dispatches alone (every
+    /// draw kind, plain and indexed draws together, draws and dispatches), of draws with the
+    /// encoder's buffers, or of 32 vertex, fragment or kernel buffers. One in the platform's form,
+    /// of 31 of each, is made, of each draw kind alone, of dispatches and of no commands, and so is
+    /// a refused one where the script answers a value for it
     #[test]
     fn an_icb_the_platform_refuses_is_nil_unless_scripted() {
         use super::icb::{DRAW_INDEXED, made_desc};
@@ -635,10 +635,11 @@ mod tests {
             (with(|d| d.resource_index = Some(3)), 4),
             (with(|d| d.command_types = 0xf), 4),
             (with(|d| d.command_types = 3), 4),
-            (with(|d| d.command_types = 0x20), 4),
+            (with(|d| d.command_types = 0x21), 4),
             (with(|d| d.inherit_buffers = true), 4),
             (with(|d| d.max_vertex_buffer_bind_count = 32), 4),
             (with(|d| d.max_fragment_buffer_bind_count = 32), 4),
+            (with(|d| d.max_kernel_buffer_bind_count = 32), 4),
         ];
         for (desc, count) in refused {
             let made = d.new_indirect_command_buffer(&desc, count, 0);
@@ -652,7 +653,7 @@ mod tests {
         let own_states = with(|d| d.inherit_pipeline_state = false);
         let made = d.new_indirect_command_buffer(&own_states, 4, 0);
         assert!(made.is_some(), "commands of their own states");
-        for command_types in [1, 4, 8] {
+        for command_types in [1, 4, 8, 0x20, 0x40, 0x60] {
             let desc = IcbDesc {
                 command_types,
                 ..form
@@ -661,18 +662,18 @@ mod tests {
             assert!(made.is_some(), "{command_types}");
         }
         p.script().push(SEL, Step::value(()));
-        let (compute, count) = refused[3];
-        let made = d.new_indirect_command_buffer(&compute, count, 0).unwrap();
+        let (both, count) = refused[3];
+        let made = d.new_indirect_command_buffer(&both, count, 0).unwrap();
         assert_eq!(made.size(), 4);
-        assert!(d.new_indirect_command_buffer(&compute, count, 0).is_none());
+        assert!(d.new_indirect_command_buffer(&both, count, 0).is_none());
     }
 
     /// The CPU's take of an indirect command buffer's render command answers the same command for
     /// its index, and nil past the buffer's commands; its take of a compute command answers nil,
     /// as the Vulkan platform answers one of its buffers of draws, unless the script answers a
-    /// value for it. A reset of a range resets the commands inside it alone
+    /// value for it, and one of a buffer of dispatches answers compute commands alone. A reset of a range resets the commands inside it alone
     #[test]
-    fn an_icbs_render_commands_are_answered_and_its_compute_commands_nil_unless_scripted() {
+    fn an_icb_answers_the_commands_of_its_kind_alone_unless_scripted() {
         use crate::core::platform::icb::{
             IcbRenderCmd, IndirectCommandBuffer, IndirectRenderCommand,
         };
@@ -705,6 +706,13 @@ mod tests {
         assert!(icb.render_command(0).is_none(), "as scripted");
         p.script().push(COMPUTE, Step::value(()));
         assert!(icb.compute_command(1).is_some(), "as scripted");
+
+        let mut desc = super::icb::made_desc(0, 0);
+        desc.command_types = 0x60;
+        let icb = p.device().new_indirect_command_buffer(&desc, 4, 0).unwrap();
+        assert!(icb.render_command(0).is_none());
+        assert!(icb.compute_command(0).is_some());
+        assert!(icb.compute_command(4).is_none(), "past the size");
     }
 
     /// The Vulkan platform makes no encoder of a command buffer, and records no signal or wait

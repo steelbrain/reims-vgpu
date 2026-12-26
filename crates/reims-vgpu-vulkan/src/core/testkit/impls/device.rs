@@ -818,6 +818,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                     common,
                     size: max_count,
                     options,
+                    command_types: desc.command_types,
                 })))
             },
         )

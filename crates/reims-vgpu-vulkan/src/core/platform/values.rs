@@ -248,6 +248,7 @@ pub struct IcbDesc {
     pub max_vertex_buffer_bind_count: u64,
     pub max_fragment_buffer_bind_count: u64,
     pub max_kernel_buffer_bind_count: u64,
+    pub max_kernel_threadgroup_memory_bind_count: u64,
     pub inherit_pipeline_state: bool,
     pub inherit_buffers: bool,
     pub support_dynamic_attribute_stride: bool,

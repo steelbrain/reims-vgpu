@@ -149,14 +149,14 @@ fn note_pipeline((mask, pipeline): (u64, u64), pending: &mut HashSet<u64>, named
 }
 
 /// The platform's descriptor of an `ICB_CREATE`, of the fields the platform makes a buffer from.
-/// The rest (the object, mesh, threadgroup memory, scissor and viewport counts, the other inherits
-/// and supports) is of commands and states no buffer of the platform's holds.
+/// The rest (the object, mesh, scissor and viewport counts, the other inherits and supports) is of commands and states no buffer of the platform's holds.
 pub(super) fn icb_desc(m: &RgfxIcbCreate) -> IcbDesc {
     IcbDesc {
         command_types: m.command_types.into(),
         max_vertex_buffer_bind_count: m.max_vertex_buffer_bind_count.into(),
         max_fragment_buffer_bind_count: m.max_fragment_buffer_bind_count.into(),
         max_kernel_buffer_bind_count: m.max_kernel_buffer_bind_count.into(),
+        max_kernel_threadgroup_memory_bind_count: m.max_kernel_threadgroup_memory_bind_count.into(),
         inherit_pipeline_state: m.flags & RGFX_ICB_INHERIT_PIPELINE_STATE != 0,
         inherit_buffers: m.flags & RGFX_ICB_INHERIT_BUFFERS != 0,
         support_dynamic_attribute_stride: m.flags & RGFX_ICB_SUPPORT_DYNAMIC_ATTRIBUTE_STRIDE != 0,
@@ -1847,36 +1847,17 @@ mod tests {
     type Dec = GraphicsDecoder<FakePlatform>;
     type Device = <FakePlatform as Platform>::Device;
 
-    /// `MTLIndirectCommandTypeDrawIndexed`, the one type the Vulkan platform's buffers hold.
+    /// `MTLIndirectCommandTypeDrawIndexed`.
     const RENDER_TYPES: u32 = 2;
-    /// `MTLIndirectCommandTypeConcurrentDispatch | ConcurrentDispatchThreads`, which the Vulkan
-    /// platform refuses: a buffer of them is made where the script answers its make
-    /// ([`made_anyway`]).
+    /// `MTLIndirectCommandTypeConcurrentDispatch | ConcurrentDispatchThreads`.
     const COMPUTE_TYPES: u32 = 0x60;
-    /// The platform's indirect command buffer creator.
-    const MAKE: &str = "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:";
-
-    /// Scripts the next indirect command buffer's make to be made, though the Vulkan platform
-    /// refuses it, a compute one, so the decoder's handling of what follows stays covered.
-    fn made_anyway(p: &FakePlatform) {
-        p.script().push(MAKE, Step::value(()));
-    }
-
     /// What a command's `map` holds at `index`: 0 for nothing.
     fn held_at(map: &BTreeMap<u64, u64>, index: u64) -> u64 {
         map.get(&index).copied().unwrap_or(0)
     }
 
-    /// The CPU's takes of a render and a compute command.
+    /// The CPU's take of a render command.
     const RENDER_AT: &str = "indirectRenderCommandAtIndex:";
-    const COMPUTE_AT: &str = "indirectComputeCommandAtIndex:";
-
-    /// Scripts every CPU take of a compute command to be answered, though the Vulkan platform
-    /// answers each nil, its buffers holding draws alone, so the decoder's records and slots of
-    /// one stay covered.
-    fn compute_commands(p: &FakePlatform) {
-        p.script().always(COMPUTE_AT, Step::value(()));
-    }
 
     const RENDER_PIPELINE: u64 = 100;
     const COMPUTE_PIPELINE: u64 = 101;
@@ -1967,14 +1948,10 @@ mod tests {
             assert_eq!(dec.decode(&device, b.as_bytes()).unwrap(), Ok(()));
         }
         for (id, types) in [(RENDER_ICB, RENDER_TYPES), (COMPUTE_ICB, COMPUTE_TYPES)] {
-            if types == COMPUTE_TYPES {
-                made_anyway(&p);
-            }
             let m = create(id, 1, types, 8);
             assert_eq!(dec.decode(&device, m.as_bytes()).unwrap(), Ok(()));
         }
         dec.end_message();
-        compute_commands(&p);
         (p, dec)
     }
 
@@ -2010,6 +1987,7 @@ mod tests {
             max_vertex_buffer_bind_count: 2,
             max_fragment_buffer_bind_count: 1,
             max_kernel_buffer_bind_count: 3,
+            max_kernel_threadgroup_memory_bind_count: 31,
             inherit_pipeline_state: true,
             ..IcbDesc::default()
         };
@@ -2035,7 +2013,6 @@ mod tests {
         assert_eq!(stored.gpu_resource_id(), answer.gpu_resource_id);
         assert_eq!(stored.size(), 16);
         dec.end_message();
-        made_anyway(&p);
         let second = dec
             .icb_state(&device, create(22, 5, COMPUTE_TYPES, 4).as_bytes())
             .unwrap()
@@ -3235,9 +3212,6 @@ mod tests {
         let (p, mut dec) = setup_over(Arc::clone(&region));
         let device = p.device();
         for (id, types) in [(RENDER_ICB_2, RENDER_TYPES), (COMPUTE_ICB_2, COMPUTE_TYPES)] {
-            if types == COMPUTE_TYPES {
-                made_anyway(&p);
-            }
             let m = create(id, 1, types, 8);
             assert_eq!(dec.decode(&device, m.as_bytes()).unwrap(), Ok(()));
         }

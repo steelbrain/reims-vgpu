@@ -24,7 +24,8 @@
 //!   lies in the runtime's records, which no memory write carries, so each command sent to one is
 //!   a call record on the buffer, `indirectRenderCommandAtIndex:`, `[index, commands]`, the
 //!   commands a list of the one, a map of one pair: `MTLIndirectRenderCommand`'s selector and the
-//!   list of its arguments ([`typed::icb_command`]). Its `resetWithRange:` is one of the range.
+//!   list of its arguments ([`typed::icb_command`]); and one to a command that dispatches is
+//!   `indirectComputeCommandAtIndex:` alike, with `MTLIndirectComputeCommand`'s. Its `resetWithRange:` is one of the range.
 //! - **The device's identity.** Right after the record that made a device, an
 //!   [`IDENTITY`] record on it answers what decides how a player makes its resources: the
 //!   device's `name`, which the guest's device info gives, and `hasUnifiedMemory`, by which a

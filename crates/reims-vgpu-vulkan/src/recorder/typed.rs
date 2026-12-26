@@ -20,7 +20,7 @@
 use super::format::Value;
 use crate::core::platform::blit::BlitCmd;
 use crate::core::platform::compute::ComputeCmd;
-use crate::core::platform::icb::IcbRenderCmd;
+use crate::core::platform::icb::{IcbComputeCmd, IcbRenderCmd};
 use crate::core::platform::render::{Instances, RenderCmd, RenderStage, Vertices};
 use crate::core::platform::types::{
     ClearColor, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
@@ -445,6 +445,42 @@ impl<P: Platform> Command for IcbRenderCmd<'_, P> {
                 stride,
                 index,
             } => vec![cx.opt(*buffer), uint(*offset), uint(*stride), uint(*index)],
+        })
+    }
+}
+
+impl<P: Platform> Command for IcbComputeCmd<'_, P> {
+    fn sel(&self) -> &'static str {
+        self.selector()
+    }
+
+    fn typed(&self, cx: &mut Cx<'_>) -> Option<Vec<Value>> {
+        use IcbComputeCmd as C;
+        Some(match self {
+            C::ClearBarrier | C::Reset | C::SetBarrier => vec![],
+            C::ConcurrentDispatchThreadgroups {
+                threadgroups_per_grid,
+                threads_per_threadgroup,
+            } => vec![size(*threadgroups_per_grid), size(*threads_per_threadgroup)],
+            C::ConcurrentDispatchThreads {
+                threads_per_grid,
+                threads_per_threadgroup,
+            } => vec![size(*threads_per_grid), size(*threads_per_threadgroup)],
+            C::SetComputePipelineState { pipeline_state } => vec![cx.opt(*pipeline_state)],
+            C::SetImageblockWidth { width, height } => vec![uint(*width), uint(*height)],
+            C::SetKernelBuffer {
+                buffer,
+                offset,
+                index,
+            } => vec![cx.opt(*buffer), uint(*offset), uint(*index)],
+            C::SetKernelBufferAttributeStride {
+                buffer,
+                offset,
+                stride,
+                index,
+            } => vec![cx.opt(*buffer), uint(*offset), uint(*stride), uint(*index)],
+            C::SetStageInRegion { region: r } => vec![region(*r)],
+            C::SetThreadgroupMemoryLength { length, index } => vec![uint(*length), uint(*index)],
         })
     }
 }

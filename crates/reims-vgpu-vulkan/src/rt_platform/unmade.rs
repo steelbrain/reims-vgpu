@@ -7,12 +7,11 @@
 use std::marker::PhantomData;
 
 use crate::core::host::HostPtr;
-use crate::core::platform::icb::IcbComputeCmd;
+use crate::core::platform::rate_map;
 use crate::core::platform::types::MtlCoordinate2D;
 use crate::core::platform::types::MtlSize;
 use crate::core::platform::types::SizeAndAlign;
 use crate::core::platform::{Handle, ObjId, Platform};
-use crate::core::platform::{icb, rate_map};
 
 /// No value: the field that makes [`Unmade`] a type without values.
 enum Never {}
@@ -52,16 +51,8 @@ pub mod kinds {
     pub enum DynamicLibrary {}
     /// `id<MTLRasterizationRateMap>`.
     pub enum RateMap {}
-    /// `id<MTLIndirectComputeCommand>`.
-    pub enum IndirectComputeCommand {}
     /// `MTLRasterizationRateLayerDescriptor *`.
     pub enum RateMapLayerDescriptor {}
-}
-
-impl<P: Platform> icb::IndirectComputeCommand<P> for Unmade<kinds::IndirectComputeCommand> {
-    fn encode(&self, _cmd: IcbComputeCmd<'_, P>) {
-        self.unreachable()
-    }
 }
 
 impl<P: Platform> rate_map::RateMap<P> for Unmade<kinds::RateMap> {

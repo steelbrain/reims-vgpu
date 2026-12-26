@@ -5881,8 +5881,8 @@ mod tests {
         assert!(other.unique_identifier() > icb.unique_identifier());
 
         // Plain draws alone are made, and so are plain and indexed draws together, and commands
-        // that set their own pipeline state. Dispatches, of either kind, both, or beside plain
-        // draws, and 32 vertex buffers: gaps, nil. A resource index: unbuilt.
+        // that set their own pipeline state. Dispatches beside plain draws and 32 vertex buffers:
+        // rt's gaps, nil. A resource index: unbuilt.
         let plain = IcbDesc {
             command_types: 1,
             ..icb_desc(1)
@@ -5908,14 +5908,9 @@ mod tests {
             ..icb_desc(1)
         };
         assert_eq!(make(&own_states, 2).expect("their own states").size(), 2);
-        const THREADS: u64 = 1 << 6;
-        for desc in [
-            dispatching(CONCURRENT_DISPATCH),
-            dispatching(THREADS),
-            dispatching(CONCURRENT_DISPATCH | THREADS),
-            dispatching(1 | CONCURRENT_DISPATCH),
-            icb_desc(32),
-        ] {
+        let dispatches = make(&dispatching(CONCURRENT_DISPATCH), 2);
+        let dispatches = dispatches.expect("a buffer of dispatches");
+        for desc in [dispatching(1 | CONCURRENT_DISPATCH), icb_desc(32)] {
             assert!(make(&desc, 2).is_none(), "{desc:?}");
             assert_eq!(
                 super::super::icb::length(&device, &desc, 2),
@@ -5924,7 +5919,7 @@ mod tests {
             );
         }
         assert!(make(&indexed, 2).is_none());
-        assert_eq!(counted(gap), before.1 + 5);
+        assert_eq!(counted(gap), before.1 + 2);
         assert_eq!(counted(unbuilt), before.2 + 1);
 
         let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
@@ -5972,7 +5967,7 @@ mod tests {
         assert_eq!(drawn(ranged(4)), every(green));
         assert_eq!(drawn(ranged(12)), every(blue));
         assert_eq!(counted(metal), before.0);
-        assert_eq!(counted(gap), before.1 + 5);
+        assert_eq!(counted(gap), before.1 + 2);
 
         // Metal's refusals: a range past the commands and one past 32 bits, a range buffer's
         // offset off a multiple of 4 and one 4 bytes before its end, no pipeline state set.
@@ -5986,7 +5981,7 @@ mod tests {
         // rt's gap: a state made without `supportIndirectCommandBuffers`.
         let unflagged = &icb_state(&device, "icb_vertex", false);
         assert_eq!(drawn(executed(unflagged, &icb, (0, 2))), every(red));
-        assert_eq!(counted(gap), before.1 + 6);
+        assert_eq!(counted(gap), before.1 + 3);
 
         // A blit's reset of command 1, an optimize and a synchronize: command 0 draws alone.
         let blit = |cmds: Vec<BlitCmd<'_, RtPlatform>>| {
@@ -6042,7 +6037,10 @@ mod tests {
         scene.encode((&device, &made()), &kernel, &icb, 2);
         assert_eq!(drawn(executed(state, &icb, (0, 2))), every(blue));
 
-        // An execution in a compute encoder: Metal's refusal.
+        // An execution of draws in a compute encoder, and of dispatches in this one: Metal's
+        // refusals.
+        assert_eq!(drawn(executed(state, &dispatches, (0, 1))), every(red));
+        assert_eq!(counted(metal), before.0 + 7);
         let commands = made();
         let encoder = commands.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
@@ -6061,8 +6059,8 @@ mod tests {
         assert_eq!(commands.commit(), Ok(()));
         commands.wait_until_completed();
         assert_eq!(commands.status(), done);
-        assert_eq!(counted(metal), before.0 + 7);
-        assert_eq!(counted(gap), before.1 + 6);
+        assert_eq!(counted(metal), before.0 + 8);
+        assert_eq!(counted(gap), before.1 + 3);
     }
 
     /// A blit's copy of commands from one indirect command buffer to another is rt's

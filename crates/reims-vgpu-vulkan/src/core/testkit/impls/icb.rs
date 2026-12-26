@@ -1,8 +1,9 @@
 //! Fake: the `platform/icb.rs` traits over the fake models (architecture 13.2).
 //!
 //! An ICB's make is nil where the Vulkan platform refuses it ([`the_platform_refuses`]), and so
-//! is the CPU's take of a compute command, the platform's buffers holding draws alone, each unless
-//! the script answers a value for it, and the CPU's take of a command past the buffer's. Its
+//! is the CPU's take of a compute command of a buffer of draws and of a render command of one of
+//! dispatches, each unless the script answers a value for it, and the CPU's take of a command past
+//! the buffer's. Its
 //! commands are per-index child objects, made at their first `…CommandAtIndex:`. Each logs its
 //! encoded commands, which are ordered, and records what they set in its [`IcbCommandModel`],
 //! which a test reads (`recorded`).
@@ -25,20 +26,31 @@ pub const DRAW_INDEXED: u64 = 2;
 /// `MTLIndirectCommandTypeDraw`, `DrawIndexed`, `DrawPatches` and `DrawIndexedPatches`.
 const DRAW_KINDS: [u64; 4] = [1, DRAW_INDEXED, 4, 8];
 
-/// The most vertex, and the most fragment, buffers a command of the Vulkan platform's binds.
+/// `MTLIndirectCommandTypeConcurrentDispatch` and `ConcurrentDispatchThreads`, which the Vulkan
+/// platform's indirect command buffers hold alone or together.
+const DISPATCHES: u64 = 1 << 5 | 1 << 6;
+
+/// Whether a buffer of `types` holds dispatches alone.
+fn dispatches(types: u64) -> bool {
+    types != 0 && types & !DISPATCHES == 0
+}
+
+/// The most vertex, fragment or kernel buffers a command of the Vulkan platform's binds.
 const MOST_BINDS: u64 = 31;
 
 /// Whether the Vulkan platform refuses an indirect command buffer of `desc`, its make answering nil (`rt_platform/icb.rs`): one of a resource index, of command
-/// types other than one draw kind alone (plain, indexed, patch or indexed patch draws), of
-/// commands that draw with the encoder's buffers, or of more than 31 vertex or fragment buffers.
+/// types other than one draw kind alone (plain, indexed, patch or indexed patch draws) or
+/// dispatches alone, of draws with the encoder's buffers, or of more than 31 vertex, fragment or
+/// kernel buffers.
 /// The fake answers as a device whose executions run the tessellation stages, which makes the
 /// patch kinds; the device's bound on the count of commands is not modelled.
 pub fn the_platform_refuses(desc: &IcbDesc) -> bool {
     desc.resource_index.is_some()
-        || !DRAW_KINDS.contains(&desc.command_types)
-        || desc.inherit_buffers
+        || !(DRAW_KINDS.contains(&desc.command_types) || dispatches(desc.command_types))
+        || (desc.inherit_buffers && !dispatches(desc.command_types))
         || desc.max_vertex_buffer_bind_count > MOST_BINDS
         || desc.max_fragment_buffer_bind_count > MOST_BINDS
+        || desc.max_kernel_buffer_bind_count > MOST_BINDS
 }
 
 /// The descriptor of an indirect command buffer the Vulkan platform makes, for a test that is
@@ -63,6 +75,8 @@ pub struct IcbModel {
     pub size: u64,
     /// The resource options it was made with.
     pub options: u64,
+    /// The command types it was made of.
+    pub command_types: u64,
 }
 
 impl Fk<kind::Icb> {
@@ -142,9 +156,10 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
         &self,
         command_index: u64,
     ) -> Option<<FakePlatform as Platform>::IndirectComputeCommand<'_>> {
+        let of = self.with_model(|m: &IcbModel| dispatches(m.command_types));
         self.cpu_command(
             "indirectComputeCommandAtIndex:",
-            ("compute", true),
+            ("compute", !of),
             command_index,
         )
     }
@@ -153,9 +168,10 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
         &self,
         command_index: u64,
     ) -> Option<<FakePlatform as Platform>::IndirectRenderCommand<'_>> {
+        let of = self.with_model(|m: &IcbModel| dispatches(m.command_types));
         self.cpu_command(
             "indirectRenderCommandAtIndex:",
-            ("render", false),
+            ("render", of),
             command_index,
         )
     }
