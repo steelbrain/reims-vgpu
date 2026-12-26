@@ -214,6 +214,7 @@ impl<P: Platform> Backend for VtBackend<P> {
             clock: Arc::clone(&self.clock),
             kept: VecDeque::new(),
             tiles,
+            told_slow: false,
         }))
     }
 }
@@ -229,7 +230,13 @@ struct VtDecoder<P: Platform> {
     kept: Kept<OnceCell<Result<P::Buffer, String>>>,
     /// The tiles it decodes into regions of an output, where the arm lands parts of pictures.
     tiles: Option<TileLimits>,
+    /// Whether a decode of [`SLOW_DECODE`] was logged: a session's first one is.
+    told_slow: bool,
 }
+
+/// How long a decode takes, from the surface's mapping to its picture landed, to be logged with
+/// the steps it stood in: a person sees such a picture come late.
+const SLOW_DECODE: Duration = Duration::from_secs(1);
 
 /// The views (`V`) a decoder or encoder keeps, by their runs and bytes, the newest last, each
 /// with what it made of the view (`T`: an encoder's buffer over it).
@@ -352,6 +359,7 @@ impl<P: Platform> VtDecoder<P> {
             Some(Ok(layout)) => layout,
             Some(Err(why)) => return Err(decode_failed(status::PARAMETER, &why)),
         };
+        let began = self.clock.now();
         let (view, buffer) = match view_of(
             &mut self.kept,
             &self.views,
@@ -394,8 +402,27 @@ impl<P: Platform> VtDecoder<P> {
         };
         let since = KeptMark::here();
         let region = region.map(|r| [r.source_x, r.source_y, r.width, r.height]);
+        let mapped = self.clock.now();
         let decoded = (self.decoder).decode(parameter_sets, access_unit, &output, region);
+        let answered = self.clock.now();
         let decoded = answered_once_written(&*self.clock, since, STALL_HOLD, decoded);
+        let took = self.clock.elapsed_since(began);
+        if took >= SLOW_DECODE && !self.told_slow {
+            self.told_slow = true;
+            let (mapping, decode) = (
+                mapped.saturating_duration_since(began),
+                answered.saturating_duration_since(mapped),
+            );
+            log::info!(
+                "hardware video: a VideoToolbox picture took {:.0} ms: {:.0} ms to map its \
+                 surface, {:.0} ms to decode, {:.0} ms held for a late write (a session's first \
+                 of over a second)",
+                took.as_secs_f64() * 1e3,
+                mapping.as_secs_f64() * 1e3,
+                decode.as_secs_f64() * 1e3,
+                took.saturating_sub(mapping + decode).as_secs_f64() * 1e3
+            );
+        }
         match decoded {
             Ok(decoded) => Ok(decoded),
             Err(VideoError::SkippedLeadingPicture(_)) => Ok(Decoded::Skipped),
@@ -1045,6 +1072,7 @@ mod tests {
             clock,
             kept: VecDeque::new(),
             tiles: None,
+            told_slow: false,
         };
         let record = nv12();
         let surface = GuestSurface::new(VtSurface {
@@ -1091,6 +1119,48 @@ mod tests {
         assert_eq!(answer, Ok(Err(status::VIDEO_DECODER_MALFUNCTION)));
         assert_eq!(counted(VT_DECODE_STALL_HELD), held + 1);
         // The session lets go of it with its `rels`, which this test stands in for.
+        surface.letting_go();
+    }
+
+    /// An arm whose every decode takes over [`SLOW_DECODE`].
+    struct SlowArm;
+
+    impl GuestDecoder<FakePlatform> for SlowArm {
+        fn decode(
+            &mut self,
+            _parameter_sets: &[u8],
+            _au: &[u8],
+            _output: &GuestOutput<'_, FakePlatform>,
+            _region: Option<[u32; 4]>,
+        ) -> Result<Decoded, VideoError> {
+            std::thread::sleep(SLOW_DECODE);
+            Ok(Decoded::Skipped)
+        }
+    }
+
+    /// A session's first decode of over a second is logged with the step it stood in, and no
+    /// later one.
+    #[test]
+    fn a_session_s_first_slow_decode_is_logged_with_its_step() {
+        let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Info);
+        let Lent {
+            mut decoder,
+            surface,
+            ..
+        } = lent(Box::new(SlowArm), StdRuntime::shared());
+        for _ in 0..2 {
+            let answer = decoder.decode(&[], &[0, 0, 0, 1, 0x41, 0x9a], &surface);
+            assert_eq!(answer, Ok(Decoded::Skipped));
+        }
+        let lines = lines.end();
+        let said: Vec<&String> = (lines.iter())
+            .filter(|line| line.contains("a VideoToolbox picture took"))
+            .collect();
+        let decode = (said.first())
+            .and_then(|line| line.split("surface, ").nth(1)?.split(" ms").next())
+            .and_then(|ms| ms.parse::<u64>().ok());
+        assert_eq!(said.len(), 1, "{lines:?}");
+        assert!(decode >= Some(1000), "{said:?}");
         surface.letting_go();
     }
 
