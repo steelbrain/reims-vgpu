@@ -274,7 +274,7 @@ fn usual(p: &str) -> Option<String> {
 }
 
 /// `p` with the home shown as `~`, for display, in the host's own form ([`native`]): `~/a/b`, and
-/// on Windows `~\a\b`, without the `\\?\` of a path it resolved ([`usual`]).
+/// on Windows `~\a\b`, without the `\\?\` of a path it resolved (`usual`).
 pub fn tilde(p: &Path) -> String {
     let h = home();
     #[cfg(windows)]
