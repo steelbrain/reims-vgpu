@@ -94,6 +94,12 @@ impl Packets {
         Ok(packets)
     }
 
+    /// For tests: one whose card is the other end of `fd`.
+    #[cfg(test)]
+    pub fn made_up(fd: impl Into<OwnedFd>) -> Packets {
+        Packets(fd.into())
+    }
+
     fn set<T>(&self, level: libc::c_int, option: libc::c_int, value: &T) -> io::Result<()> {
         let len = u32::try_from(size_of::<T>()).unwrap_or(0);
         // SAFETY: the value is live and of the length given, and a program's instructions, which
@@ -212,6 +218,19 @@ pub fn give_up_the_right() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 802.11ac's, with its radiotap header: nodes join packets up to that.
+    #[test]
+    fn the_longest_frame_of_a_node_is_read_whole() {
+        let (packets, card) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let frame = vec![7; 64 + 11_454];
+        card.send(&frame).unwrap();
+        let mut buffer = [0; LONGEST];
+        assert_eq!(
+            Packets::made_up(packets).next(&mut buffer),
+            Some(&frame[..])
+        );
+    }
 
     /// Runs the filter as the kernel does, over the kinds of instruction it has.
     fn run(packet: &[u8]) -> u32 {
