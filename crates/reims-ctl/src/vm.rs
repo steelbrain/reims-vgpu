@@ -1445,6 +1445,14 @@ impl VmConfig {
             }
             _ => {}
         }
+        if self.q35.as_ref().is_some_and(|q| q.installer.is_some())
+            && let Err(e) = check_installer_memory(self.memory_mib)
+        {
+            bail!(
+                "{}: {e}: give it more, or eject the installer if macOS is installed",
+                self.name
+            );
+        }
         if let Some(s) = self.vmapple.as_ref().and_then(|v| v.serial.as_ref()) {
             check_serial(s).with_context(|| self.name.clone())?;
         }
@@ -1624,6 +1632,29 @@ pub fn stop_timeout(secs: u64) -> Option<std::time::Duration> {
 
 /// The least memory a VM has.
 pub const LEAST_MEMORY_MIB: u64 = 2048;
+
+/// The least memory of a VM with a macOS installer attached: what every installer reims-ctl
+/// downloads starts with. macOS 26's keeps what it writes in a file system in memory whose size,
+/// 2.5 GB, is its own and not the VM's: where the kernel can't give that, the mount fails, launchd
+/// panics with `boot task failure: restore-datapartition`, and the VM restarts without end.
+/// **Measured** with the recovery images Apple offered in December 2026: macOS 26's panics so at
+/// each boot in 2.5 GB, and starts in 3 GB; macOS 14's starts in 2.5 GB. Which macOS an installer
+/// holds is not known of an image the user gives, so the least is one for all.
+pub const INSTALLER_LEAST_MEMORY_MIB: u64 = 3072;
+
+/// Refuses less memory than a VM with a macOS installer has at least
+/// ([`INSTALLER_LEAST_MEMORY_MIB`]).
+pub fn check_installer_memory(memory_mib: u64) -> Result<()> {
+    if memory_mib < INSTALLER_LEAST_MEMORY_MIB {
+        bail!(
+            "a VM with a macOS installer needs at least {} of memory, not {}, as macOS 26's \
+             doesn't start with less",
+            format_mib(INSTALLER_LEAST_MEMORY_MIB),
+            format_mib(memory_mib)
+        );
+    }
+    Ok(())
+}
 
 /// What [`check_name`] takes.
 pub const NAME_IS: &str = "1 to 64 letters, digits, '-', '_' or '.', not starting with '-' or '.'";
@@ -3083,6 +3114,24 @@ pub(crate) mod tests {
         let past = runtime.join(format!("{tag}{}.qmp", "x".repeat(pad + 1)));
         assert!(crate::os::UnixListener::bind(&past).is_err());
         let _ = std::fs::remove_file(&past);
+    }
+
+    /// A VM with a macOS installer attached has at least the memory the installer starts with, and
+    /// one without can have less.
+    #[test]
+    fn a_vm_with_an_installer_has_the_memory_it_starts_with() {
+        let mut c = x86_64_config();
+        c.memory_mib = INSTALLER_LEAST_MEMORY_MIB;
+        c.check().unwrap();
+        c.memory_mib = 2560;
+        assert_eq!(
+            c.check().unwrap_err().to_string(),
+            "t: a VM with a macOS installer needs at least 3 GB of memory, not 2560 MB, as macOS \
+             26's doesn't start with less: give it more, or eject the installer if macOS is \
+             installed"
+        );
+        c.q35.as_mut().unwrap().installer = None;
+        c.check().unwrap();
     }
 
     /// A core's threads are 1 or 2, two of an even count alone, and an arm64 VM's settings name

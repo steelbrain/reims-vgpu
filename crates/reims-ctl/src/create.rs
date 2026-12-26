@@ -779,7 +779,11 @@ fn create_until(
     }
     // Before the download, the restore and the disk's copy: the VM's save, which refuses them too,
     // is after all three.
-    base_config(&spec, profile, PathBuf::new(), ImageFormat::Raw).check_settings()?;
+    let config = base_config(&spec, profile, PathBuf::new(), ImageFormat::Raw);
+    config.check_settings()?;
+    if spec.macos.is_some() || spec.installer.is_some() {
+        crate::vm::check_installer_memory(config.memory_mib)?;
+    }
     if spec.wireless {
         crate::wireless::check(profile, graphics, spec.network, host)?;
     }
@@ -5527,6 +5531,43 @@ esac
             )
             .unwrap_err();
             assert!(format!("{e:#}").contains(refused), "{e:#}");
+            assert_eq!(steps, Vec::<String>::new());
+            assert!(!env.root.join("vms/t").exists());
+        }
+    }
+
+    /// A create with less memory than the macOS installer starts with is refused before the
+    /// installer's download, whether reims-ctl downloads it or is given it.
+    #[test]
+    fn a_create_refuses_too_little_memory_for_the_installer_before_its_download() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("create-installer-memory");
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let download = Download {
+            version: "tahoe".into(),
+            offline: false,
+        };
+        let given = env.root.join("BaseSystem.img");
+        for (macos, installer) in [(Some(download), None), (None, Some(given))] {
+            let spec = Spec {
+                dir: Some(env.root.join("vms/t")),
+                profile: Some(Profile::Q35X86_64),
+                disk: Some(DiskSource::New { size_mib: 64 << 10 }),
+                memory_mib: Some(2560),
+                macos,
+                installer,
+                ..Spec::new("t")
+            };
+            let mut steps = Vec::new();
+            let e = create(spec, host, &mut |p| steps.push(p.to_string())).unwrap_err();
+            assert_eq!(
+                format!("{e:#}"),
+                "a VM with a macOS installer needs at least 3 GB of memory, not 2560 MB, as macOS \
+                 26's doesn't start with less"
+            );
             assert_eq!(steps, Vec::<String>::new());
             assert!(!env.root.join("vms/t").exists());
         }

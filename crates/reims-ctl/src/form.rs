@@ -574,8 +574,14 @@ impl Form {
                 unless(right, &format!("Give a number of cores, from 1 to {most}."))
             }
             "memory" => {
-                let right = vm::parse_size_mib(text).is_ok_and(|m| m >= vm::LEAST_MEMORY_MIB);
-                unless(right, "Give a size, such as 8 GB, and no less than 2 GB.")
+                let least = match self.has_installer() {
+                    true => vm::INSTALLER_LEAST_MEMORY_MIB,
+                    false => vm::LEAST_MEMORY_MIB,
+                };
+                let right = vm::parse_size_mib(text).is_ok_and(|m| m >= least);
+                let least = vm::format_mib(least);
+                let why = format!("Give a size, such as 8 GB, and no less than {least}.");
+                unless(right, &why)
             }
             "disk_size" => unless(
                 vm::parse_size_mib(text).is_ok(),
@@ -608,6 +614,16 @@ impl Form {
                 unless(right, &why)
             }
             _ => None,
+        }
+    }
+
+    /// Whether the VM of this form boots a macOS installer: one a new VM downloads or is given, or
+    /// one attached to a VM there is.
+    fn has_installer(&self) -> bool {
+        match self.choice("source").as_str() {
+            "download" => true,
+            "" | "installer" => !self.text("installer").is_empty(),
+            _ => false,
         }
     }
 
@@ -1356,6 +1372,26 @@ mod tests {
             for n in not {
                 assert!(wrong(key, n), "{key}: {n}");
             }
+        }
+
+        let from = opts(&[("download", ""), ("installer", ""), ("disk", "")]);
+        let mut f = Form::new(
+            "t",
+            "create",
+            vec![
+                Field::choice("source", "", from, "disk", ""),
+                Field::path("installer", "", "/i.img", "").show_if("source", &["installer"]),
+                Field::text("memory", "", "2560M", ""),
+            ],
+        );
+        assert_eq!(f.wrong("memory"), None);
+        for source in ["download", "installer"] {
+            f.choose("source", source);
+            assert_eq!(
+                f.wrong("memory").as_deref(),
+                Some("Give a size, such as 8 GB, and no less than 3 GB."),
+                "{source}"
+            );
         }
 
         let kinds = opts(&[("new", "New"), ("old", "Old"), ("none", "None")]);
