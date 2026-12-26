@@ -166,7 +166,8 @@ impl Socket {
             if let Some(found) = messages(bytes).find_map(|(_, _, body)| wanted(body)) {
                 return Some(found);
             }
-            if left == 0 {
+            // Of those that came in time each is looked at, however late this is.
+            if left == 0 && got == 0 {
                 return None;
             }
         }
@@ -246,6 +247,23 @@ mod tests {
         b[0] = 200;
         assert_eq!(messages(&b).count(), 0);
         assert_eq!(messages(&[0; 16]).count(), 0, "a length of nothing");
+    }
+
+    /// A program that was held up finds more than one.
+    #[test]
+    fn an_event_that_came_in_time_is_found_behind_others_however_late_it_is_looked_for() {
+        let (ours, kernel) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        for command in [33_u8, 34] {
+            let head = [20_u32, 16, 0, 0, u32::from_ne_bytes([command, 1, 0, 0])];
+            kernel
+                .send(head.map(u32::to_ne_bytes).as_flattened())
+                .unwrap();
+        }
+        let events = Socket::made_up(ours.into());
+        let wanted =
+            |command: u8| move |body: &[u8]| (body.first() == Some(&command)).then_some(());
+        assert_eq!(events.event(Duration::ZERO, wanted(34)), Some(()));
+        assert_eq!(events.event(Duration::ZERO, wanted(34)), None);
     }
 
     #[test]

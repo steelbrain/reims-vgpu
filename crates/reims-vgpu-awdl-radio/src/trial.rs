@@ -25,6 +25,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,7 @@ use crate::joins;
 use crate::kernel::{self, Wifi};
 use crate::memory::Found;
 use crate::netlink::Socket;
+use crate::own_time::OwnTime;
 use crate::packet::{LONGEST, Packets};
 use crate::radio::{Fell, Place, Radio, connected, random};
 use crate::radiotap;
@@ -94,6 +96,8 @@ pub struct Watch {
     chosen: bool,
     /// The interfaces as the try began.
     there: Vec<Interface>,
+    /// The time that the try had, by which it waits for the card and is held against it.
+    time: Arc<OwnTime>,
 }
 
 impl Watch {
@@ -102,10 +106,15 @@ impl Watch {
     /// # Errors
     /// The kernel's: with nothing heard of a join there is no try.
     pub fn new(card: u32) -> io::Result<Watch> {
-        Ok(Watch::over(kernel::events()?, card))
+        Ok(Watch::over(kernel::events()?, card, OwnTime::begin()?))
     }
 
-    fn over(events: Socket, card: u32) -> Watch {
+    /// The time that the try had, for whoever waits for it.
+    pub fn time(&self) -> Arc<OwnTime> {
+        Arc::clone(&self.time)
+    }
+
+    fn over(events: Socket, card: u32, time: Arc<OwnTime>) -> Watch {
         Watch {
             events,
             card,
@@ -114,6 +123,7 @@ impl Watch {
             touched: false,
             chosen: false,
             there: Vec::new(),
+            time,
         }
     }
 
@@ -166,10 +176,10 @@ fn after(
     mhz: u32,
     watch: &mut Watch,
 ) -> After {
-    let end = serve::after(RECOVERS);
+    let end = watch.time.had().saturating_add(RECOVERS);
     loop {
         let after = look(seat, card, station, mhz, watch);
-        if !matches!(after, After::Down | After::Hung | After::Unknown) || now() >= end {
+        if !matches!(after, After::Down | After::Hung | After::Unknown) || watch.time.had() >= end {
             return after;
         }
         sleep(Duration::from_millis(300));
@@ -296,10 +306,11 @@ fn frames(place: Place, packets: &Packets, watch: &mut Watch) -> Result<Found, F
         taken &= radio.send(packets, &one, &whole).is_ok();
         radio.has(Some(number.into()), one, 0, 0);
     }
-    let end = serve::after(FRAMES);
+    // The outcomes wait for a try that the computer held up.
+    let end = watch.time.had().saturating_add(FRAMES);
     let mut buffer = [0; LONGEST];
     let mut came = false;
-    while taken && !came && now() < end && !watch.joins() {
+    while taken && !came && watch.time.had() < end && !watch.joins() {
         if let Some(got) = packets.next(&mut buffer) {
             let got = radiotap::read(got).filter(|g| g.sent.is_some());
             came = got.and_then(|g| radio.flights.back(g.frame)).is_some();
@@ -433,19 +444,20 @@ pub fn run(
     dumps: &BTreeSet<OsString>,
     watch: Watch,
 ) -> Result<Found, Nothing> {
-    timed(now, || tried(seat, place, packets, dumps, watch))
+    let time = watch.time();
+    timed(|| time.had(), || tried(seat, place, packets, dumps, watch))
 }
 
-/// What a try finds, by the `clock` too. Its own waits are over well before [`ANSWERS`], so that a command
-/// was held up in one that took longer: where it then came to nothing, and nothing that the host did says
+/// What a try finds, by the time it `had` too, without what the computer kept from it ([`OwnTime`]). Its own
+/// waits are over well before [`ANSWERS`], so that the card held a command up in one that took longer: where it then came to nothing, and nothing that the host did says
 /// why ([`Saw::is_the_host_s`]), that is held against the card.
 fn timed(
-    clock: impl Fn() -> Instant,
+    had: impl Fn() -> Duration,
     tries: impl FnOnce() -> (Result<Found, Nothing>, bool),
 ) -> Result<Found, Nothing> {
-    let begins = clock();
+    let begins = had();
     let (found, is_the_host_s) = tries();
-    let took = clock().saturating_duration_since(begins);
+    let took = had().saturating_sub(begins);
     match found {
         Err(Nothing::Now(why)) if took >= Duration::from_micros(ANSWERS) && !is_the_host_s => {
             let seconds = took.as_secs();
@@ -517,7 +529,8 @@ mod tests {
 
     fn watch(card: u32) -> (Watch, UnixDatagram) {
         let (ours, kernel) = UnixDatagram::pair().unwrap();
-        let mut watch = Watch::over(Socket::made_up(ours.into()), card);
+        let time = OwnTime::begin().unwrap();
+        let mut watch = Watch::over(Socket::made_up(ours.into()), card, time);
         watch.own = vec![1, 2];
         (watch, kernel)
     }
@@ -618,7 +631,7 @@ mod tests {
         let long = Duration::from_micros(ANSWERS);
         let short = long - Duration::from_millis(1);
         let of = |found: Result<Found, Nothing>, took, is_the_host_s| {
-            let clock = Cell::new(now());
+            let clock = Cell::new(Duration::ZERO);
             timed(
                 || clock.get(),
                 || {
@@ -636,6 +649,24 @@ mod tests {
         }
         // Its own waits leave it a while for the commands.
         assert!(FRAMES + STANDS + RECOVERS + SCAN < short);
+    }
+
+    /// Both take 20 seconds, 6 of them in a command. A thread beside it woke in time all along where the card
+    /// held that, and was held up as well where the computer did.
+    #[test]
+    fn a_try_that_the_computer_held_up_is_not_held_against_the_card() {
+        for (held, is_the_card_s) in [(0, true), (6000, false)] {
+            let nothing = || Err(Nothing::Now("the card couldn't be asked".into()));
+            let time = Cell::new(Duration::ZERO);
+            let tries = || {
+                let (of, end) = crate::own_time::tests::held_up(20_000, held);
+                time.set(of.until(end));
+                (nothing(), false)
+            };
+            let found = timed(|| time.get(), tries);
+            assert_eq!(matches!(found, Err(Nothing::Held(_))), is_the_card_s);
+            assert!(is_the_card_s || found == nothing());
+        }
     }
 
     #[test]

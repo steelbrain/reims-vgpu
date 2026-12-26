@@ -56,6 +56,7 @@ use crate::kernel::{self, Wifi, names};
 use crate::memory::{Found, Memory};
 use crate::near;
 use crate::netlink::Socket;
+use crate::own_time::OwnTime;
 use crate::pace::{Frame, Turn};
 use crate::packet::{self, Packets};
 use crate::radio::{Fell, Place, Radio};
@@ -504,15 +505,14 @@ fn passing(what: &str) -> impl Fn(io::Error) -> Why {
     move |e| Why::Now(format!("{what}: {e}"))
 }
 
-/// What there is to `take` of a try that began at `since`, and whether that still goes on for longer than
-/// one does. The time is asked for `now`, before the look: a try may end just after that, and the service
-/// may be held up between the two.
+/// What there is to `take` of a try, and whether that still goes on for longer than one does. The time that it
+/// `had` is asked for before the look: a try may end just after that, and the service may be held up between
+/// the two.
 fn taken<T>(
-    since: u64,
-    now: impl FnOnce() -> u64,
+    had: impl FnOnce() -> Duration,
     take: impl FnOnce() -> Result<T, TryRecvError>,
 ) -> (Result<T, TryRecvError>, bool) {
-    let late = now().saturating_sub(since) >= ANSWERS;
+    let late = had() >= Duration::from_micros(ANSWERS);
     let found = take();
     let hangs = late && matches!(found, Err(TryRecvError::Empty));
     (found, hangs)
@@ -521,9 +521,9 @@ fn taken<T>(
 /// What the second thread is at.
 struct Work {
     seat: Seat,
-    /// Where it tries the card, and since when.
+    /// Where it tries the card, and the time it had for that.
     at: Spot,
-    since: u64,
+    time: Arc<OwnTime>,
     /// Its stream's other end goes with the thread.
     ends: UnixStream,
     done: Receiver<Result<Found, Nothing>>,
@@ -1140,7 +1140,7 @@ impl Service {
         self.keep();
         let left = self.evidence(&seat);
         let (dumps, packets) = (left.dumps.clone(), Arc::clone(&self.given.packets));
-        let of = seat.clone();
+        let (of, time) = (seat.clone(), watch.time());
         let (tell, done) = sync_channel(1);
         let begun = UnixStream::pair().and_then(|(ends, its)| {
             #[allow(
@@ -1163,7 +1163,7 @@ impl Service {
         self.work = Some(Work {
             seat,
             at,
-            since: self.now(),
+            time,
             ends,
             done,
             left,
@@ -1270,7 +1270,7 @@ impl Service {
     fn leave_the_try(&mut self) {
         let Some(work) = self.work.take() else { return };
         // It may be over, and nobody took what it found yet.
-        let (found, hangs) = taken(work.since, || self.now(), || work.done.try_recv());
+        let (found, hangs) = taken(|| work.time.had(), || work.done.try_recv());
         match found.map(|found| self.weighs(&work.seat, found)) {
             Ok(Ok(found)) if found != Found::Silent || !work.at.may_be_silent() => {
                 self.note(&work.seat, found);
@@ -2820,7 +2820,7 @@ mod tests {
                 mhz,
                 connections: Vec::new(),
             },
-            since: 0,
+            time: OwnTime::that_had(Duration::ZERO),
             ends,
             done,
             left: Left::default(),
@@ -3491,7 +3491,7 @@ mod tests {
                 clock.set(before + 1_000_000);
                 Err::<(), _>(TryRecvError::Empty)
             };
-            let found = taken(0, || clock.get(), look);
+            let found = taken(|| Duration::from_micros(clock.get()), look);
             assert_eq!(found, (Err(TryRecvError::Empty), hangs));
         }
     }
@@ -3529,7 +3529,8 @@ mod tests {
                     tell = None;
                 }
                 if late {
-                    service.start = now().checked_sub(Duration::from_secs(18)).unwrap();
+                    let had = OwnTime::that_had(Duration::from_secs(18));
+                    service.work.as_mut().unwrap().time = had;
                 }
                 service.leave_the_try();
                 let kept = std::fs::read_to_string(state.join(CARDS)).unwrap();
