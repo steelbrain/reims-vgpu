@@ -2353,7 +2353,8 @@ fn a_session_s_end_waits_for_the_copies_still_held() {
 fn the_pictures_held_unlanded_are_bounded_by_the_spares_and_their_bytes() {
     let nv12 = |width: u64, height: u64| width * height * 3 / 2;
     assert_eq!(unlanded_of(30, nv12(1920, 1088)), 30);
-    assert_eq!(unlanded_of(30, nv12(3840, 2160)), 30);
+    assert_eq!(unlanded_of(96, nv12(3840, 2160)), 32);
+    assert_eq!(unlanded_of(96, nv12(2880, 1632)), 57);
     assert_eq!(unlanded_of(30, 2 * nv12(3840, 2160)), 16);
     assert_eq!(unlanded_of(30, 2 * nv12(16384, 16384)), 2);
     assert_eq!(unlanded_of(1, nv12(1920, 1088)), 1);

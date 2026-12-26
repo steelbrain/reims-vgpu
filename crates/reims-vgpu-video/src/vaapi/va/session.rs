@@ -17,12 +17,14 @@ use crate::codec::PictureRole;
 /// (`Error::OutOfSurfaces`, `super::surface`'s `MAX_SURFACES`), which these, 16 references and
 /// the picture being decoded stay under.
 ///
-/// 30 pictures: 500 ms of a stream of 60 a second, the time after which a guest's player whose
-/// decodes are held up decodes fewer pictures (docs/lessons.md, "A decode that waits for the
-/// GPU"). A caller that copies them on the GPU may hold as many while another program keeps the
-/// GPU busy, the decodes going on meanwhile. At 2, one such piece of work of 50 ms held up every
-/// decode behind it.
-pub const SPARE_FRAMES: usize = 30;
+/// 96 pictures: 1.6 s of a stream of 60 a second. A caller that copies them on the GPU may hold as
+/// many while another program keeps the GPU busy, the decodes going on meanwhile; a guest's player
+/// whose decodes are then held up for half a second more decodes fewer pictures (docs/lessons.md,
+/// "A decode that waits for the GPU"). At 2, one such piece of work of 50 ms held up every decode
+/// behind it. It bounds a stream of small pictures: of large ones the caller holds fewer, by their
+/// bytes. With the rest of a pool it stays under the surfaces iHD tells apart in one decoder
+/// (`super::surface`'s `MAX_SURFACES`).
+pub const SPARE_FRAMES: usize = 96;
 
 /// What one parameter set's (or, for VP9, one format's) pictures are decoded
 /// with.

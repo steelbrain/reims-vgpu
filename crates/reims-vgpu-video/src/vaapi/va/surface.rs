@@ -60,11 +60,20 @@ mod stall;
 /// so the rest are the current picture and frames the caller holds; past
 /// this many, a caller that never drops its frames gets an error rather
 /// than exhausting video memory.
-const MAX_SURFACES: usize = 48;
+const MAX_SURFACES: usize = 114;
 
 /// A caller that holds the frames a decoder spares it never runs its pool out: 16 references, the
-/// picture being decoded and those.
-const _: () = assert!(16 + 1 + super::session::SPARE_FRAMES <= MAX_SURFACES);
+/// picture being decoded and those. iHD's decoder keeps a table of 127 surfaces it decoded into,
+/// past which it forgets one (**read** in intel-media-driver 26.3.5, `media_ddi_base.cpp`,
+/// `RegisterRTSurfaces`).
+const _: () = assert!(16 + 1 + super::session::SPARE_FRAMES <= MAX_SURFACES && MAX_SURFACES < 127);
+
+/// The free surfaces a pool keeps. Past them it lets one go at each picture it lends a surface
+/// for, so that what a caller held behind a busy GPU goes back to the system while the stream
+/// plays on. A few stay free: the surfaces in use at once go up and down by that many from picture
+/// to picture.
+#[cfg(unix)]
+const KEPT_FREE: usize = 8;
 
 /// What a pool's surfaces hold: 4:2:0 in two planes, luma then
 /// interleaved Cb/Cr, or 4:2:2 or 4:4:4 packed in one (va_fourcc.h's layouts).
@@ -247,7 +256,7 @@ struct PoolState {
 
 impl PoolState {
     /// A surface to lend: the one freed last, where one is free; else one `make` makes, given
-    /// how many the pool made before it, where that is fewer than [`MAX_SURFACES`]; else
+    /// how many the pool holds, where that is fewer than [`MAX_SURFACES`]; else
     /// [`Error::OutOfSurfaces`]. A surface made is the pool's from then on; a make that fails
     /// leaves the pool as it was.
     fn take_or_make(
@@ -263,6 +272,17 @@ impl PoolState {
         let id = make(self.all.len())?;
         self.all.push(id);
         Ok(id)
+    }
+
+    /// The surface free the longest, no longer the pool's, where more than [`KEPT_FREE`] are.
+    #[cfg(unix)]
+    fn take_surplus(&mut self) -> Option<ffi::VASurfaceID> {
+        if self.free.len() <= KEPT_FREE {
+            return None;
+        }
+        let id = self.free.remove(0);
+        self.all.retain(|&other| other != id);
+        Some(id)
     }
 }
 
@@ -365,7 +385,8 @@ impl SurfacePool {
     }
 
     /// A free surface, making one more when none is free (`PoolState::take_or_make`); none from
-    /// a stalled pool.
+    /// a stalled pool. A surface past those the pool keeps free is destroyed ([`KEPT_FREE`]): the
+    /// one free the longest, so that no work of the GPU's still reads it.
     pub(crate) fn get(&self) -> Result<Surface, Error> {
         self.inner.stalled()?;
         let inner = &self.inner;
@@ -384,6 +405,16 @@ impl SurfacePool {
             };
             Ok(made[0])
         })?;
+        #[cfg(unix)]
+        let surplus = inner.state.lock().take_surplus();
+        #[cfg(unix)]
+        if let Some(mut surplus) = surplus {
+            // SAFETY: vaCreateSurfaces made it on this display; it was free, so nothing holds it,
+            // and out of the pool, so nothing else destroys it.
+            (inner.display).release_teardown(Teardown::Surfaces, move |raw| unsafe {
+                ffi::vaDestroySurfaces(raw, &raw mut surplus, 1);
+            });
+        }
         Ok(Surface {
             id,
             pool: self.inner.clone(),

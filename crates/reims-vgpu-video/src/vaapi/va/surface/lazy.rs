@@ -2,8 +2,8 @@
 //! itself, off the GPU, and decoders' pools on it.
 //!
 //! Off the GPU, `PoolState::take_or_make`: a pool makes a surface only when one is asked of it
-//! and none is free, lends the one freed last first, and makes no more than `MAX_SURFACES`; a
-//! decoder's pool makes none with its context.
+//! and none is free, lends the one freed last first, holds no more than `MAX_SURFACES`, and lets
+//! those past `KEPT_FREE` that stay free go; a decoder's pool makes none with its context.
 //!
 //! On the GPU, run on a VA-API host holding its GPU: on Windows on the adapter libva-win32 opens
 //! first, elsewhere on the render node `RVG_VAAPI_NODE` names (`crate::vaapi::tested_node`).
@@ -92,6 +92,28 @@ fn a_pool_makes_no_more_than_max_surfaces() {
     state.free.push(7);
     let freed = state.take_or_make(|_| panic!("a surface made while one is free"));
     assert_eq!(freed.expect("the one freed"), 7);
+}
+
+/// What a caller held behind a busy GPU goes back once it lets go of it, one surface at each the
+/// pool lends, the one free the longest first, down to those it keeps.
+#[cfg(unix)]
+#[test]
+fn a_pool_lets_the_surfaces_past_those_it_keeps_free_go_one_at_a_time() {
+    let mut state = PoolState::default();
+    for id in 0..20 {
+        state.take_or_make(|_| Ok(id)).expect("a surface");
+    }
+    assert_eq!(state.take_surplus(), None, "none is free");
+    state.free.extend(0..20);
+    let mut gone = Vec::new();
+    for _ in 0..20 {
+        let lent = state.take_or_make(|_| panic!("a surface made while one is free"));
+        gone.extend(state.take_surplus());
+        state.free.push(lent.expect("a surface"));
+    }
+    let left = u32::try_from(super::KEPT_FREE).expect("a few") + 1;
+    assert_eq!(gone, (0..20 - left).collect::<Vec<_>>());
+    assert_eq!(state.all, (20 - left..20).collect::<Vec<_>>());
 }
 
 #[test]

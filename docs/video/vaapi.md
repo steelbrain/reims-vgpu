@@ -618,8 +618,8 @@ answers for the device (`rt_platform::HostGpu`). The arm
   ([bugs.md](bugs.md), D38).
 - **Surfaces.** A picture holds its decode surface until it lands, and
   the session holds no more pictures unlanded than the decoder's spare
-  frames (`SPARE_FRAMES`, 30: half a second at 60 a second), nor than
-  384 MiB of them past two. The pictures past the first wait so only while
+  frames (`SPARE_FRAMES`, 96: 1.6 s at 60 a second), nor than 384 MiB of
+  them past two (32 of 4K at 8 bits). The pictures past the first wait so only while
   the GPU is busy with other work, as their copies into their caches are
   the GPU's. The decoder's pool makes a surface only for
   a picture decoded into one of its own ("Surfaces and readback"): a
@@ -1066,10 +1066,12 @@ by radeonsi; a driver that reads them is their hardware test.
   to be decoded into one of its own and none is free, and lends the one
   freed last first. So it holds as many surfaces as were in use at once:
   the DPB's references, the picture being decoded and the frames the
-  caller holds. A session whose every picture is decoded into a target
+  caller holds. Off Windows, where more than 8 are free it lets one go at each
+  picture (`KEPT_FREE`), so those a busy GPU held are given back while the
+  stream plays on. A session whose every picture is decoded into a target
   makes none.
 - A `Frame` holds its surface until it is dropped. A caller that holds
-  frames makes the pool grow, up to 48 surfaces, then `OutOfSurfaces`.
+  frames makes the pool grow, up to 114 surfaces, then `OutOfSurfaces`.
 - Surfaces made after the context are decoded into fine: main-720p
   matched with the caller holding 24 frames. **Read from code** (Mesa
   26.2.4, `frontends/va/context.c`): `vlVaCreateContext` reads no render

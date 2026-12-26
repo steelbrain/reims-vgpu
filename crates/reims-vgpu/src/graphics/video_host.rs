@@ -220,9 +220,10 @@ use super::video_blit::{Blits, Unblitted, encode_blits, finish};
 pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(15);
 
 /// The most bytes of pictures a session holds unlanded past two, whatever more of them its
-/// decoder spares ([`HostDecoder::most_unlanded`]): 30 pictures of 3840x2160 at 8 bits, half a
-/// second of 60 a second, and 16 at 10 bits. Each is a surface of the hardware's, made as the GPU
-/// falls behind and kept by the decoder's pool from then on. Ours.
+/// decoder spares ([`HostDecoder::most_unlanded`]): 32 pictures of 3840x2160 at 8 bits, half a
+/// second of 60 a second, and 16 at 10 bits; 57 of 2880x1620. Each is a surface of the
+/// hardware's, made as the GPU falls behind, which VA-API's pool lets go again once the GPU caught
+/// up (`reims_vgpu_video::vaapi`'s surfaces, `KEPT_FREE`). Ours.
 const UNLANDED_BYTES: u64 = 384 << 20;
 
 /// How long a picture's landing that failed in device caches when the hardware's work ran past
@@ -2304,6 +2305,18 @@ impl<P: Platform> Drop for HostVideoSession<P> {
         } else {
             String::new()
         };
+        let unlanded_said = {
+            let order = self.lander.order.lock();
+            let mut said = format!("; {} at most held unlanded", order.unlanded_most);
+            if order.waited > 0 {
+                said += &format!(
+                    ", for which {} decodes waited, {:.3} ms at most",
+                    order.waited,
+                    order.waited_most.as_secs_f64() * 1e3
+                );
+            }
+            said
+        };
         let cpu_said = if counts.cpu_copies > 0 {
             let ms = |d: Duration| d.as_secs_f64() * 1e3;
             let mean = counts.cpu_total / u32::try_from(counts.cpu_copies).unwrap_or(u32::MAX);
@@ -2320,7 +2333,7 @@ impl<P: Platform> Drop for HostVideoSession<P> {
             "hardware video: {name}: a session ended after {last} decodes: landed {}; {} skipped \
              ({} of them pictures of the stream that do not decode), {} failed ({} of them a copy \
              into the caches not made), {} refused at their take, {} landed as the hardware \
-             failed them{outputs_said}{cpu_said}{to_land_said}{after_uses_said}",
+             failed them{outputs_said}{cpu_said}{to_land_said}{after_uses_said}{unlanded_said}",
             if landed.is_empty() {
                 "none".to_owned()
             } else {
@@ -2391,6 +2404,11 @@ struct Order {
     threads: Vec<std::thread::JoinHandle<()>>,
     /// The threads that wait for a turn, or are about to.
     idle: usize,
+    /// The most pictures unlanded at once, and the decodes that waited for one to land as the
+    /// session held as many as it may, with the longest such wait.
+    unlanded_most: u64,
+    waited: u64,
+    waited_most: Duration,
 }
 
 impl Order {
@@ -2464,9 +2482,15 @@ impl<P: Platform> Lander<P> {
     /// them.
     fn wait_for_room(&self, value: u64, most: u64) {
         let mut order = self.order.lock();
-        while value.saturating_sub(order.signalled) > most {
-            self.signalled.wait(&mut order);
+        if value.saturating_sub(order.signalled) > most {
+            let from = self.clock.now();
+            while value.saturating_sub(order.signalled) > most {
+                self.signalled.wait(&mut order);
+            }
+            order.waited += 1;
+            order.waited_most = order.waited_most.max(self.clock.elapsed_since(from));
         }
+        order.unlanded_most = (order.unlanded_most).max(value.saturating_sub(order.signalled));
     }
 
     /// Notes the landing of `value` in the output `key` begun, by the thread that holds the turn,
