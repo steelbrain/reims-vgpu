@@ -31,6 +31,8 @@ mod film;
 mod firmware_vars;
 mod first_boot;
 mod form;
+#[cfg(all(test, unix))]
+mod get_sh;
 mod gpu;
 mod hands;
 mod hold;
