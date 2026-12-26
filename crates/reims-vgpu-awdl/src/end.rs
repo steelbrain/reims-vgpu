@@ -51,11 +51,16 @@ pub const MOST_EVENTS: usize = 512;
 /// How long the second packet of a connection waits for the guest's answer to the first, in
 /// microseconds. macOS has a race in how it takes a connection's first two packets: one that comes
 /// while it still makes the connection for the one before is lost ("File exists", by its log), and
-/// its sender repeats it seconds later. QUIC's first message is two packets. Of 297 connections
-/// between two macOS 26.7.2 guests 17 lost the second, which came 30 us to 1 ms after the first in
-/// the guest's own log of packets. To give it both at once changed neither. It answered the first
-/// within 15 ms each time, as it did nearly always (measured), and has the connection by then.
-const ANSWERS: u64 = 30_000;
+/// its sender repeats it a second later or more. QUIC's first message is two packets. Of 496
+/// connections between two macOS 26.7.2 guests 53 lost the second, up to 3.2 ms after the first and
+/// always before the guest's answer to that, and to give it both at once changed nothing, as it
+/// takes each by itself. The answer came within 4.2 ms for half of them, within 28 for 99 of 100, and
+/// after 77 once: the latest are to a program's first connection. A sender without an answer
+/// repeated its packets after 0.35 s or more, but for 1 of 36 (all measured).
+const ANSWERS: u64 = 200_000;
+/// How many packets of a connection wait at most: more is no first message, and its guest may have
+/// nothing to answer.
+const MOST_BEHIND: usize = 16;
 /// How many connections are known to be no new ones, and for how long after a packet of one, in
 /// microseconds.
 const MOST_KNOWN: usize = 64;
@@ -671,20 +676,19 @@ impl End {
             return self.event(event);
         }
         let first = self.is_new(connection, at);
-        let behind: usize = self.new.iter().map(|n| n.behind.len()).sum();
         if let Some(new) = self.new.iter_mut().find(|n| n.connection == connection) {
-            if self.events.len().saturating_add(behind) < MOST_EVENTS {
-                new.behind.push(event);
-            } else {
-                self.counts.events = self.counts.events.saturating_add(1);
+            new.behind.push(event);
+            if new.behind.len() >= MOST_BEHIND {
+                self.over(|n| n.connection == connection);
             }
             return;
         }
         self.event(event);
         if first {
             if self.new.len() >= MOST_KNOWN {
-                let oldest = self.new.remove(0);
-                self.events.extend(oldest.behind);
+                for event in self.new.remove(0).behind {
+                    self.event(event);
+                }
             }
             self.new.push(New {
                 connection,
@@ -713,8 +717,9 @@ impl End {
 
     /// The guest gets the packets behind the first of each connection for which `over` says so.
     fn over(&mut self, over: impl Fn(&New) -> bool) {
-        for new in self.new.extract_if(.., |n| over(n)) {
-            self.events.extend(new.behind);
+        let over: Vec<New> = self.new.extract_if(.., |n| over(n)).collect();
+        for event in over.into_iter().flat_map(|n| n.behind) {
+            self.event(event);
         }
     }
 

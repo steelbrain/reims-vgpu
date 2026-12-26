@@ -1182,17 +1182,25 @@ fn the_second_packet_of_a_connection_waits_for_the_answer_to_the_first() {
         assert_eq!(given(&mut end, 1_100), packets);
     }
 
-    // New connections without end fill no memory, nor do packets behind the first of one.
+    // Nor where they are more than a first message.
+    let mut end = known();
+    let many: Vec<_> = (0..20).map(|n| packet_of(UDP, 5_000, 100, n)).collect();
+    for (at, packet) in many.iter().enumerate() {
+        end.heard(&data(ME, packet), 1_000, true, None);
+        let all = if at < MOST_BEHIND { 1 } else { at + 1 };
+        assert_eq!(end.events.len(), all, "{at}");
+    }
+    assert_eq!(given(&mut end, 1_000), many);
+
+    // New connections without end fill no memory.
     let mut end = known();
     for port in 0..1_000 {
-        end.heard(&data(ME, &packet_of(TCP, port, 100, 0)), 1_000, true, None);
+        for n in 0..3 {
+            let packet = packet_of(TCP, port, 100, n);
+            end.heard(&data(ME, &packet), 1_000, true, None);
+        }
     }
     assert_eq!((end.known.len(), end.new.len()), (MOST_KNOWN, MOST_KNOWN));
-    let mut end = known();
-    for n in 0..2_000 {
-        end.heard(&data(ME, &packet_of(TCP, 1, 100, n)), 1_000, true, None);
-    }
-    assert!(end.counts().events > 0);
     end.waits_no_more();
-    assert!(end.events.len() <= MOST_EVENTS);
+    assert_eq!(end.events.len(), MOST_EVENTS);
 }
