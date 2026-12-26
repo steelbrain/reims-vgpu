@@ -31,6 +31,15 @@ impl Connection {
     /// don't start with IPv6's plain header and TCP's or UDP's are of one, a fragment among them, as
     /// only the first of a packet's has the ports.
     pub fn of(packet: &[u8]) -> Connection {
+        Connection::by(packet, false)
+    }
+
+    /// The one that `packet` answers: the packets that come are of it where it is of those that go.
+    pub fn back(packet: &[u8]) -> Connection {
+        Connection::by(packet, true)
+    }
+
+    fn by(packet: &[u8], back: bool) -> Connection {
         let Some((head, rest)) = packet.split_first_chunk::<40>() else {
             return Connection(0);
         };
@@ -51,8 +60,14 @@ impl Connection {
         let Some(ports) = rest.first_chunk::<4>().filter(|_| first >> 4 == 6) else {
             return Connection(0);
         };
+        let (from, to) = addresses.split_at(16);
+        let (sends, takes) = ports.split_at(2);
         let mut hash = DefaultHasher::new();
-        (carries, addresses, ports).hash(&mut hash);
+        if back {
+            (carries, to, from, takes, sends).hash(&mut hash);
+        } else {
+            (carries, from, to, sends, takes).hash(&mut hash);
+        }
         Connection(hash.finish())
     }
 

@@ -577,7 +577,7 @@ impl State {
     /// Ends the link, and says nothing of it to the guest.
     fn off(&mut self) {
         if let Power::On { end, .. } = &mut self.power {
-            end.gathers_no_more();
+            end.waits_no_more();
         }
         self.ready();
         self.log_counts();
