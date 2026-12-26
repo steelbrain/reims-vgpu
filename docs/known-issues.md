@@ -733,6 +733,30 @@ it's still slow or wrong with such a build, please tell us, with the log.
 A game that uses a tessellation shader and a geometry shader together still has its shapes worked
 out on the processor. macOS does that on a real Mac too.
 
+## Xonotic waits for your GPU at High effects and above
+
+At its High, Ultra and Ultimate effects, Xonotic runs slower in a VM than on your computer itself,
+most of all in crowded scenes. The game fades the glow around a light by how much of the light you
+can see, and it asks your GPU that for each light. On Linux the GPU can use the answer itself, and the
+game goes on. macOS's OpenGL has no way to do that, so the game stops in the middle of each frame
+until the GPU has finished drawing what came before. It would do the same on a real Mac.
+
+To turn it off, open Settings in the game, then Effects, and clear "Fade coronas according to
+visibility". That works at once. At the Low, Medium and Normal effects it's already off.
+
+The lights still glow. The game then works out by itself whether something solid in the map is
+between you and the light, and shows the whole glow or none of it. So the glow doesn't shine through
+walls, but it appears and disappears at once instead of fading at an edge, and a player who walks in
+front of a light doesn't hide its glow.
+
+We played the game's own timed demo in a VM on Linux with a Radeon RX 7900 XTX, at 1920x1080 and
+Ultra effects:
+
+| | with the fading | without it |
+|---|---|---|
+| the whole demo | 4.9 ms a frame | 4.0 ms a frame |
+| its eight slowest scenes | 10.9 ms a frame | 6.4 ms a frame |
+
 ## In OpenGL, the corners of shapes drawn as points are one pixel wide
 
 Builds from December 25 on draw OpenGL apps in an Intel Mac guest with less work for your processor,
