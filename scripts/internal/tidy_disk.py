@@ -19,8 +19,10 @@ Then it prints what is ours, in GiB: the main checkout's target/, the other work
 cargo's checkouts of metal2vulkan with its database, our workspaces, kache's store, and the lanes' folders in
 the scratch directory, which git's configuration names (`git config land.scratch DIRECTORY`). The line starts
 with "DISK" where the sum without kache and the scratch directory passes 60 GiB, where less than 150 GiB is
-free, or where kache has a second store. What was not measured in time is given as "?". Clones share their
-blocks on some file systems, so the figures are the most that the folders can hold.
+free, or where kache has a second store. kache's own limit, which its configuration sets, is for the files of
+its store, and it lets them pass it by a tenth, and by what build folders still hold, before it removes any.
+What was not measured in time is given as "?". Clones share their blocks on some file systems, so the figures
+are the most that the folders can hold.
 
   --dry-run     say what it would remove, and remove nothing
 """
@@ -286,6 +288,17 @@ def indexed(store):
         return None
 
 
+def kache_limit():
+    """The bytes that the machine's configuration has kache keep its files to, None where it sets no such size."""
+    with contextlib.suppress(OSError):
+        text = (Path.home() / ".config/kache/config.toml").read_text(errors="replace")
+        found = re.search(r'^\s*local_max_size\s*=\s*"\s*([\d.]+)\s*([KMGT])(i?)B?\s*"', text, re.M | re.I)
+        if found:
+            number, unit, binary = found.groups()
+            return int(float(number) * (1024 if binary else 1000) ** ("KMGT".index(unit.upper()) + 1))
+    return None
+
+
 def kache_sizes(store, left):
     """The bytes of the parts of kache's STORE, None for one that takes longer than the LEFT() seconds. Its files,
     most of it, are too many to walk each time, and its index has their sum."""
@@ -331,6 +344,9 @@ def measure(main, trees, ours):
         scratches = ask(lanes)
         parts = {name: [f.result() for f in asked] for name, asked in parts.items()}
         stores, scratches = [n for f in stores for n in f.result()], [f.result() for f in scratches]
+    # The limit is for the files alone, not for the index and the directories beside them.
+    limit, files = kache_limit(), indexed(own)
+    files = "" if files is None else f" (files {gib(files)} of {gib(limit) if limit else 'no set limit'})"
     parts["workspaces"] = [w.get("size_bytes") for w in ours]
     total = sum(n or 0 for sizes in parts.values() for n in sizes)
     free = shutil.disk_usage(main).free
@@ -342,7 +358,7 @@ def measure(main, trees, ours):
 
     text = (f"{shown([n for sizes in parts.values() for n in sizes])} GiB of ours ("
             + ", ".join(f"{name} {shown(sizes)}" for name, sizes in parts.items())
-            + f"), kache {shown(stores)}, {gib(free)} free")
+            + f"), kache {shown(stores)}{files}, {gib(free)} free")
     if lanes:
         known = sorted(((n, p.name) for n, p in zip(scratches, lanes) if n is not None), reverse=True)
         big = [f"{name} {gib(n)}" for n, name in known if n >= GIB]

@@ -328,8 +328,18 @@ class Said(Disk):
             return {"incremental-seeds": 8 << 30, "probes": None}.get(Path(path).name, 0)
 
         with mock.patch.object(tidy_disk, "size", size):
-            self.assertIn(", kache 93.0+?, ", self.last())
+            self.assertIn(", kache 93.0+? (files 85.0 of no set limit), ", self.last())
         self.assertEqual([p.name for p in walked if own in (p, *p.parents)], ["incremental-seeds", "probes"])
+
+    def test_the_limit_of_kaches_files_is_beside_them(self):
+        self.index([85 << 30])
+        config = self.home / ".config/kache/config.toml"
+        config.parent.mkdir(parents=True)
+        for line, limit in (('local_max_size = "80GiB"', "80.0"), ('  local_max_size="1.5 TiB" # x', "1536.0"),
+                            ('local_max_size = "100GB"', "93.1"), ('# local_max_size = "80GiB"', "no set limit"),
+                            ('event_log_max_size = "1GiB"', "no set limit")):
+            config.write_text(f"[cache]\n{line}\n")
+            self.assertIn(f" (files 85.0 of {limit}), ", self.last())
 
     def test_the_index_is_left_as_it_is(self):
         own, db = self.index([3 << 30])
