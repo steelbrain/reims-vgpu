@@ -6706,6 +6706,28 @@ void test_memory_shadow()
 	CHECK(back.commits[w] == synced.commits[w] && back.bytes[rd] == synced.bytes[rd]);
 	rgfxShadowsWriteBack(written);
 	CHECK(rgfxShadowCounts().writeBacks == back.writeBacks);
+
+	// A command buffer that waited for one in flight writes back what that one wrote, counted,
+	// while any that may write the shadow is in flight, and touches nothing once each has let go
+	// of it, as its block and its memory may be gone then.
+	CHECK(!RgfxShadowsInFlight::all().any);
+	std::vector<std::shared_ptr<RgfxMemoryShadow>> first = rgfxShadowsSyncIn(uses);
+	std::vector<std::shared_ptr<RgfxMemoryShadow>> second = rgfxShadowsSyncIn(uses);
+	CHECK(RgfxShadowsInFlight::all().any);
+	bBlock[2] = 9; // read alone: no write of it is due
+	for (uint8_t value : {21, 22}) {
+		aBlock[2] = value;
+		const uint64_t was = rgfxShadowCounts().writeBacks;
+		rgfxShadowsWriteBackInFlight();
+		CHECK(a2[2] == value && b2[2] == 2 && rgfxShadowCounts().writeBacks == was + 1);
+		if (value == 21)
+			rgfxShadowsLetGo(first);
+	}
+	rgfxShadowsWriteBack(second);
+	CHECK(first.empty() && second.empty() && !RgfxShadowsInFlight::all().any);
+	aBlock[2] = 23;
+	rgfxShadowsWriteBackInFlight();
+	CHECK(a2[2] == 22 && !a->writeBackInFlight());
 }
 
 // What a fake device answers an argument layout query, and what it was asked.
