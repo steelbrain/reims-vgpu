@@ -56,8 +56,8 @@ told() { # told CASE: the guest that held it is told that it is over
 KEY=(wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word)
 network() { # network CARD-INTERFACE NAME CHANNEL BAND [WIDTH]: an access point on a made-up card, NetworkManager's
   nmcli --wait 20 connection add save no type wifi con-name "$2" ifname "$1" autoconnect no ssid rvg-made-up wifi.mode ap wifi.band "$4" wifi.channel "$3" ${5:+wifi.channel-width "$5"} \
-    "${KEY[@]}" ipv4.method manual ipv4.addresses 192.0.2.1/29 ipv4.never-default yes ipv6.method disabled > /dev/null &&
-    nmcli --wait 20 connection up id "$2" > /dev/null || bad "no made-up network on channel $3"
+    "${KEY[@]}" ipv4.method manual ipv4.addresses 192.0.2.1/29 ipv4.never-default yes ipv6.method disabled > network.txt 2>&1 &&
+    nmcli --wait 20 connection up id "$2" > network.txt 2>&1 || bad "no made-up network on channel $3: $(cat network.txt)"
 }
 join() { # join INTERFACE
   local k; for k in 1 2 3 4 5 6; do nmcli --wait 15 connection up id mine ifname "$1" > join.txt 2>&1 && return 0; sleep 1; done; cat join.txt; return 1
@@ -332,7 +332,10 @@ ends() { # case 29: a VM leaves the link as a search of the computer's ends, bes
     hold "$N0"; iw dev "$W0" scan trigger freq 2412 2> /dev/null; sleep "$(awk "BEGIN{print 0.06 * $k / $n}")"; kill -9 "$H"; wait "$H" 2> /dev/null
     for _ in $(seq 1 100); do ip -o link | grep -q "rvg-awdlmon$N0" || break; sleep 0.05; done; dmesg | grep -q 'WARNING.*teardown_sdata' && all=$((all + 1)) && dmesg -C
   done
-  kill "$L"; wait "$L" 2> /dev/null; is "case 29: the kernel had nothing to warn of as the interfaces went ($all times of $n)" [ "$all" = 0 ]; journalctl -u "awdl$N0" -o cat | grep -c 'alone again' | sed 's/^/RH   links that ended: /'
+  kill "$L"; wait "$L" 2> /dev/null; ip link del x0 2> /dev/null
+  # NetworkManager looks at each of the thousands that came and went, and knows no card of the next case until it is through.
+  ip link add last type dummy; for k in $(seq 1 1200); do nmcli -t -f DEVICE device | grep -qx last && break; sleep 0.5; done; ip link del last; rh "case 29: NetworkManager was $((k / 2)) s behind"
+  is "case 29: the kernel had nothing to warn of as the interfaces went ($all times of $n)" [ "$all" = 0 ]; journalctl -u "awdl$N0" -o cat | grep -c 'alone again' | sed 's/^/RH   links that ended: /'
 }
 
 downs() { # case 31: another program takes the group owner down while the VM sends, beside the computer's connection. The kernel gives each frame that comes after that to the driver with no interface, and iwlmvm crashes at one, as read (src/owner.rs)
