@@ -173,6 +173,66 @@ fn makes_room(known: &mut [Known], flights: &Flights) -> Option<u64> {
     next
 }
 
+/// The first number that none of the `known` has.
+fn free(known: &[Known]) -> u16 {
+    let free = (1..).find(|place| known.iter().all(|k| k.place != *place));
+    free.unwrap_or(1)
+}
+
+/// Whether the kernel may know a node though it said `e` to being told of it: the answer got lost, as
+/// nothing came in time or the socket had no room for it, or one is there at that address. Some drivers
+/// say the same where they have no room for a node.
+fn may_know(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        None | Some(libc::ENOBUFS | libc::ENOMEM | libc::EEXIST)
+    )
+}
+
+/// Has the card know `node`, by `tell`. Each driver has its own error for a card that knows as many as it
+/// can: one of the `known` makes room then, and it is told once more. Where the card may know the node all
+/// the same, it is to `forget` it first, as it takes no second one at an address. If it did know it, no
+/// other makes room. If nobody can say, it is kept as one that is to be forgotten.
+///
+/// # Errors
+/// The kernel's.
+fn enter<T>(
+    wifi: &mut T,
+    known: &mut Vec<Known>,
+    flights: &Flights,
+    mut node: Known,
+    tell: impl Fn(&mut T, Address, u16) -> io::Result<()>,
+    forget: impl Fn(&mut T, Address) -> io::Result<()>,
+) -> io::Result<()> {
+    let (mut again, mut room) = (true, true);
+    loop {
+        node.place = free(known);
+        let Err(e) = tell(wifi, node.address, node.place) else {
+            known.push(node);
+            return Ok(());
+        };
+        if may_know(&e) {
+            match forget(wifi, node.address) {
+                Ok(()) if std::mem::take(&mut again) => continue,
+                Ok(()) => return Err(e),
+                Err(none) if none.raw_os_error() == Some(libc::ENOENT) => {}
+                Err(_) => {
+                    (node.leaves, node.just) = (true, true);
+                    known.push(node);
+                    return Err(e);
+                }
+            }
+        }
+        if !std::mem::take(&mut room) {
+            return Err(e);
+        }
+        let Some(number) = makes_room(known, flights) else {
+            return Err(e);
+        };
+        leave(known, number, |to| forget(wifi, to))?;
+    }
+}
+
 /// Whether a group owner that didn't stop for the reason `e` goes on as it was, as the kernel refused.
 /// Else there is none, or no interface for one, or the answer got lost, and it may have stopped:
 /// nothing came in time, or the socket had no room for it.
@@ -525,18 +585,16 @@ impl Radio {
         if self.known.len() >= MOST_KNOWN {
             self.forget_one()?;
         }
-        let mut place = self.free();
-        // Each driver has its own error for a card that knows as many as it can.
-        if let Err(e) = self.wifi.know(self.owner, to, place) {
-            if !self.forget_one()? {
-                return Err(e);
-            }
-            place = self.free();
-            self.wifi.know(self.owner, to, place)?;
-        }
         self.told = self.told.saturating_add(1);
-        self.known.push(Known::new(to, self.told, place, now));
-        Ok(())
+        let owner = self.owner;
+        enter(
+            &mut self.wifi,
+            &mut self.known,
+            &self.flights,
+            Known::new(to, self.told, 0, now),
+            |wifi, to, place| wifi.know(owner, to, place),
+            |wifi, to| wifi.forget(owner, to),
+        )
     }
 
     /// Whether a frame for the node at `to` may go at `now`: not where it left the last ones
@@ -647,12 +705,6 @@ impl Radio {
     /// Whether an address may be a node's of the link's.
     pub fn is_node(&self, address: Address) -> bool {
         !self.others.contains(&address)
-    }
-
-    /// The first number no node has.
-    fn free(&self) -> u16 {
-        let free = (1..).find(|place| self.known.iter().all(|k| k.place != *place));
-        free.unwrap_or(1)
     }
 
     /// Has the card forget the node that is to make room, and says whether there was one.
@@ -988,6 +1040,95 @@ mod tests {
         known.retain(|k| k.number == 1);
         leave(&mut known, 1, fails).unwrap_err();
         assert_eq!(makes_room(&mut known, &flights), Some(1));
+    }
+
+    /// What becomes of node 9 where the card knows 1 to 3, the first of them not used for the longest, and
+    /// each thing it is told `fails` as said there: with that error, 0 for a lost answer, and done all the
+    /// same or not. Whether it worked, what is known here, the ones to be forgotten below 0, and what the
+    /// card knows.
+    fn enters(fails: &[(&'static str, i32, bool)]) -> (bool, Vec<i16>, Vec<u8>) {
+        type Card = (Vec<(&'static str, i32, bool)>, Vec<u8>);
+        fn does(card: &mut Card, what: &str) -> (io::Result<()>, bool) {
+            let next = card.0.first().copied().filter(|(turn, ..)| *turn == what);
+            let Some((_, error, done)) = next else {
+                return (Ok(()), true);
+            };
+            card.0.remove(0);
+            let e = match error {
+                0 => io::ErrorKind::TimedOut.into(),
+                error => io::Error::from_raw_os_error(error),
+            };
+            (Err(e), done)
+        }
+        let node = |n: u8| Address([2, 0, 0, 0, 0, n]);
+        let known = |n: u8| Known::new(node(n), n.into(), n.into(), n.into());
+        let mut all: Vec<_> = (1..=3).map(known).collect();
+        let mut card: Card = (fails.to_vec(), vec![1, 2, 3]);
+        let tell = |card: &mut Card, to: Address, place: u16| {
+            assert!(place > 0);
+            if card.1.contains(&to.0[5]) {
+                return Err(io::Error::from_raw_os_error(libc::EEXIST));
+            }
+            let (answer, done) = does(card, "tell");
+            card.1.extend(done.then_some(to.0[5]));
+            answer
+        };
+        let forget = |card: &mut Card, to: Address| {
+            if !card.1.contains(&to.0[5]) {
+                return Err(io::Error::from_raw_os_error(libc::ENOENT));
+            }
+            let (answer, done) = does(card, "forget");
+            card.1.retain(|n| !done || *n != to.0[5]);
+            answer
+        };
+        let went = enter(
+            &mut card,
+            &mut all,
+            &Flights::default(),
+            known(9),
+            tell,
+            forget,
+        );
+        assert!(card.0.is_empty(), "each had its turn");
+        let mut places: Vec<_> = all.iter().map(|k| k.place).collect();
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), all.len(), "each has its own number");
+        let known = |k: &Known| i16::from(k.address.0[5]) * if k.leaves { -1 } else { 1 };
+        (went.is_ok(), all.iter().map(known).collect(), card.1)
+    }
+
+    #[test]
+    fn a_node_whose_answer_got_lost_costs_no_other_its_place() {
+        assert_eq!(enters(&[]), (true, vec![1, 2, 3, 9], vec![1, 2, 3, 9]));
+        // The card knew it: it is told anew.
+        for lost in [0, libc::ENOBUFS, libc::ENOMEM] {
+            let went = enters(&[("tell", lost, true)]);
+            assert_eq!(went, (true, vec![1, 2, 3, 9], vec![1, 2, 3, 9]), "{lost}");
+        }
+        // The answer gets lost each time: the card knows it no more, and the others still.
+        let went = enters(&[("tell", 0, true), ("tell", 0, true)]);
+        assert_eq!(went, (false, vec![1, 2, 3], vec![1, 2, 3]));
+        // Nor is it known whether the card forgot it: it is told so again before the node is used.
+        let went = enters(&[("tell", 0, true), ("forget", 0, false)]);
+        assert_eq!(went, (false, vec![1, 2, 3, -9], vec![1, 2, 3, 9]));
+    }
+
+    #[test]
+    fn a_card_that_has_no_room_for_a_node_gets_it_by_one_that_goes() {
+        // Drivers say so by different errors, two of which could be a lost answer.
+        for full in [libc::ENOSPC, libc::EINVAL, libc::ENOBUFS, libc::ENOMEM] {
+            let (went, known, card) = enters(&[("tell", full, false)]);
+            assert!(
+                went && known.len() == 3 && !known.contains(&1),
+                "{full}: {known:?}"
+            );
+            assert_eq!(card, [2, 3, 9]);
+        }
+        // One goes and no more.
+        let twice = [("tell", libc::ENOSPC, false), ("tell", libc::ENOSPC, false)];
+        let (went, _, card) = enters(&twice);
+        assert_eq!((went, card), (false, vec![2, 3]));
     }
 
     #[test]
