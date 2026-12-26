@@ -122,7 +122,8 @@ guard() {
   if [ -d /sys/class/devcoredump ]; then # what a driver leaves of a crash it mended, which the kernel has no made-up one of
     mount -t tmpfs none /sys/class/devcoredump; mkdir /sys/class/devcoredump/devcd1; ln -s "$D" /sys/class/devcoredump/devcd1/failing_device; told "case 17, a crash under the link"
     is "case 17: the log says so" logged "crashed with a VM's direct link"; is "case 17: the card is off after one" eval '! asks > /dev/null'; is "case 17: the connection stays" on "$W0"
-    again; is "case 17: a crash of before the try counts for nothing" asks; again; asks > /dev/null & A=$!; sleep 1.5; mkdir /sys/class/devcoredump/devcd2; ln -s "$D" /sys/class/devcoredump/devcd2/failing_device
+    again; n=$(tries); is "case 17: beside the connection the card waits while a crash of before lies there, as the next one would not be seen" eval '! asks > no.txt && grep -q "Wait five minutes" no.txt && [ "$(tries)" = "$n" ]'
+    rm /sys/class/devcoredump/devcd1/failing_device; rmdir /sys/class/devcoredump/devcd1; is "case 17: once the kernel has let go of that, the card can" asks; again; asks > /dev/null & A=$!; sleep 1.5; mkdir /sys/class/devcoredump/devcd2; ln -s "$D" /sys/class/devcoredump/devcd2/failing_device
     is "case 17: one under the try is no yes" eval '! wait $A'; is "case 17: and the last" grep -q "${TAB}lost${TAB}1${TAB}" "$KEPT"; umount /sys/class/devcoredump
   else rh "case 17: this kernel keeps no crashes"; fi
   for k in try link; do # the driver takes the card's interfaces out and makes the card anew, with another number
@@ -207,7 +208,7 @@ joins() {
   rh "case 20: searches by name that no join follows"
   if iw dev "$W0" info | grep -q ssid; then n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
   else rh "case 20: this kernel doesn't say which network the computer is on, so each search by a name counts"; fi
-  named rvg-made-up; sleep 1; is "case 20: but for one for the network it is on, with which it may go to another access point" eval '[ "$(offs)" = $((n + 1)) ] && ! has'; back 300 "case 20, after that search"
+  n=$(offs); named rvg-made-up; for k in $(seq 1 200); do [ "$(offs)" -gt "$n" ] && break; sleep 0.1; done; is "case 20: but for one for the network it is on, after which it may go to another access point" [ "$(offs)" = $((n + 1)) ]; back 10 "case 20, right after that search"
   leaves; back 400 "case 20, on no network again"; n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; back 400 "case 20: after those of a computer on no network"; is "case 20: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
   rh "case 21: how long a join takes with a VM that wants the link, and with none"; on "$W0" || join "$W0"
   takes() { # takes COMMAND: how long the computer takes to join, 20 s after it left, when the VM has the link again
@@ -250,10 +251,10 @@ roams() {
   moved() {
     was=$1 m=$2; shift 2; n=$(over) t=$(ms); "$@" > /dev/null; for k in $(seq 1 400); do [ "$(at)" = "$m" ] && [ -n "$(after "rdev_auth: $P0," "$t")" ] && break; sleep 0.1; done; is "$was: the computer goes there" [ "$(at)" = "$m" ]; sleep 2
     a=$(after "rdev_auth: $P0," "$t"); e=$(before cfg80211_scan_done "${a:-0}") b=$(before "rdev_scan: $P0" "${e:-0}"); under "$t" "${b:-0}" || b= e=
-    h=$(gone "${b:-$t}"); rh "$was: a search after ${b:+$(less "$b" "$t")} ms, over after ${e:+$(less "$e" "$t")}, the first step after ${a:+$(less "$a" "$t")}, the group owner's end after ${h:+$(less "$h" "$t")}; the VM: $(words "$t")"
+    h=$(gone "${e:-$t}"); rh "$was: a search after ${b:+$(less "$b" "$t")} ms, over after ${e:+$(less "$e" "$t")}, the first step after ${a:+$(less "$a" "$t")}, the group owner's end after ${h:+$(less "$h" "$t")}; the VM: $(words "$t")"
     [ -n "$a" ] && [ -n "$h" ] || { bad "$was: no time of it"; return; }
-    if [ -n "$e" ]; then echo "$(less "$a" "$h")" >> ahead.txt; rh "$was: the group owner's end came $(less "$h" "$b") ms after the search began, $(less "$a" "$h") before the first step, which came $(less "$a" "$e") after the search"
-    else rh "$was: with no search before it, the group owner's end came $(less "$h" "$a") ms after the first step"; fi; is "$was: at most 100 ms after the first sign" under "$(less "$h" "${b:-$a}")" 100
+    if [ -n "$e" ]; then echo "$(less "$a" "$h")" >> ahead.txt; rh "$was: the group owner's end came $(less "$h" "$e") ms after the search was over, $(less "$a" "$h") before the first step, which came $(less "$a" "$e") after the search"
+    else rh "$was: with no search before it, the group owner's end came $(less "$h" "$a") ms after the first step"; fi; is "$was: at most 100 ms after the first sign" under "$(less "$h" "${e:-$a}")" 100
     for k in $(seq 1 60); do has && break; sleep 0.1; done; is "$was: the VM's link is back, and it was never told that it ended" eval '[ "$(over)" = "$n" ] && grep -E "^TRY (away|back)" stay.txt | tail -1 | grep -q back'
     is "$was: the connection stays" [ "$(at)" = "$m" ]; sleep 4; is "$was: and both stay" eval '[ "$(over)" = "$n" ] && [ "$(at)" = "$m" ]'; }
   rh "case 24: a computer that goes to another access point of its network"; hears "$P1" -60; hears "$P2" -98
@@ -267,15 +268,16 @@ roams() {
   moved "case 24, to the one it is on" "$(mac "$W1")" ctl "$W0" roam "$(mac "$W1")"; is "case 24: and nothing is held against the card" eval '! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'
   rh "case 25: a computer that hears its access point badly, and no better one"; hears "$P2" -99; ip link set "$W2" down; t=$(ms) n=$(over) m=$(at); hears "$P1" -98; sleep 40; hears "$P1" -60; sleep 6
   rh "case 25: the VM: $(words "$t")"; k=$(awk -v t="$t" '/^TRY away/ && $3 >= t' stay.txt | wc -l); is "case 25: the link left for $k searches in 40 s" [ "$k" -ge 3 ]; is "case 25: the VM was never told that it ended" [ "$(over)" = "$n" ]
-  awk -v t="$t" '/^TRY away/ && $3 >= t { a = $3 } /^TRY back/ && a { print $3 - a; a = 0 }' stay.txt | sort -n | tr '\n' ' ' | sed 's/^/RH   ms without the link for each: /'; echo
+  awk -v t="$t" '/^TRY away/ && $3 >= t { a = $3 } /^TRY back/ && a { print $3 - a; a = 0 }' stay.txt | sort -n > without.txt; tr '\n' ' ' < without.txt | sed 's/^/RH   ms without the link for each: /'; echo; is "case 25: at most a second each time" eval '[ -s without.txt ] && [ "$(tail -1 without.txt)" -le 1000 ]'
   awk -v w=" $W0[ :]" -v t="$t" '$0 ~ w && $1 * 1000 >= t { if (/scan started/) a = $1; if (/scan (finished|aborted)/ && a) { printf "%d ", ($1 - a) * 1000; a = 0 } }' seen.txt | sed 's/^/RH   ms for each search: /'; echo
   is "case 25: and the connection stays" [ "$(at)" = "$m" ]; tells "$t"
   rh "case 27: the same while a file goes"; parts; leaves27() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '$1 * 1000 >= t && /alone again/' | wc -l; }
   ip link set "$W2" up; hears "$P2" -99; try file "/run/awdl/$N0" "$N3" 36 100 > file.txt 2>&1 & F=$!; for k in $(seq 1 100); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; is "case 27: a file goes on the connection's channel" grep -q 'moved: Some(36)' file.txt; sleep 2
-  t=$(ms); hears "$P1" -98; sleep 20; is "case 27: the link stays for a search of the computer's, which nobody ends" eval '[ "$(leaves27 "$t")" = 0 ] && [ -n "$(told_next "scan finished" "$t")" ] && [ -z "$(told_next "scan aborted" "$t")" ]'
+  t=$(ms); hears "$P1" -98; sleep 30; k=$(leaves27 "$t"); c=$(awk -v t="$t" -v w=" $W0[ :]" '$0 ~ w && /scan finished/ && $1 * 1000 >= t' seen.txt | wc -l)
+  is "case 27: the link leaves for a moment after each search of the computer's, $k times after $c, and nobody ends one" eval '[ "$k" -ge 2 ] && [ "$k" -le "$c" ] && [ -z "$(told_next "scan aborted" "$t")" ]'; is "case 27: the file goes on" kill -0 $F
   t=$(ms) m=$(mac "$W2"); hears "$P2" -60; for k in $(seq 1 400); do [ "$(at)" = "$m" ] && break; sleep 0.1; done; is "case 27: the computer goes to a better access point" [ "$(at)" = "$m" ]; sleep 2
-  a=$(after "rdev_auth: $P0," "$t") h=$(gone "$t"); rh "case 27: the group owner's end came ${a:+${h:+$(less "$h" "$a")}} ms after the first step"; is "case 27: at most 100 ms" eval '[ -n "$a" ] && [ -n "$h" ] && under "$(less "$h" "$a")" 100'
-  is "case 27: the link left once for that, and is back" eval '[ "$(leaves27 "$t")" = 1 ] && ip link show "rvg-awdlmon$N0" > /dev/null 2>&1'; is "case 27: the file still goes" kill -0 $F; tells "$t" > tells.txt; [ $red = 0 ] || cat tells.txt; kill $F; wait $F 2> /dev/null; sed 's/^/RH   /' file.txt
+  a=$(after "rdev_auth: $P0," "$t"); e=$(before cfg80211_scan_done "${a:-0}"); h=$(gone "${e:-$t}"); rh "case 27: the group owner's end came ${a:+${h:+$(less "$a" "$h")}} ms before the first step, and ${e:+${h:+$(less "$h" "$e")}} after the search"; is "case 27: before the first step" eval '[ -n "$a" ] && [ -n "$h" ] && under "$h" "$a"'
+  is "case 27: the link is back" eval 'ip link show "rvg-awdlmon$N0" > /dev/null 2>&1'; is "case 27: the file still goes" kill -0 $F; tells "$t" > tells.txt; [ $red = 0 ] || cat tells.txt; kill $F; wait $F 2> /dev/null; sed 's/^/RH   /' file.txt
   hears "$P1" -60; hears "$P2" -99; ip link set "$W2" down; for k in $(seq 1 300); do [ "$(at)" = "$(mac "$W1")" ] && break; sleep 0.2; done; stays "case 27, back at the first"; sleep 3
   rh "case 26: the access point goes to another channel"
   for c in "5220 10" "5745 5" "5180 1"; do

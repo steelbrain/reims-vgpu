@@ -90,6 +90,7 @@ pub fn driver_s(
     let said: Vec<_> = (cards.iter().zip(about))
         .map(|(card, stands)| Said {
             channels: card.channels,
+            bands: card.bands.clone(),
             place: place(card, &there, Channels::ALL),
             uses: uses(card, &there),
             stands,
@@ -130,11 +131,6 @@ impl Stands {
         shown::keeps(&self.driver, uses)
     }
 
-    /// Whether it stands a connection on any band.
-    fn every(&self) -> bool {
-        shown::on_every_band(&self.driver)
-    }
-
     /// Whether the link stays off it altogether.
     fn stops(&self) -> bool {
         shown::stops(&self.driver)
@@ -154,6 +150,8 @@ pub fn named(driver: &str) -> String {
 struct Said {
     /// How many channels it has.
     channels: u32,
+    /// The bands it has.
+    bands: Vec<Band>,
     /// Its place for the link, or why it has none.
     place: Result<(u8, u32), No>,
     /// How the computer uses the card itself, and what is known of it beside that.
@@ -167,9 +165,9 @@ impl Said {
         !self.stands.stops() && self.place.is_ok() && self.stands.all(&self.uses)
     }
 
-    /// Whether it carries the link beside a connection on every band.
+    /// Whether it carries the link beside a connection on every band it has.
     fn keeps(&self) -> bool {
-        self.stands.every() && self.stands.all(&self.uses)
+        shown::on_each_of(&self.stands.driver, &self.bands) && self.stands.all(&self.uses)
     }
 }
 
@@ -289,6 +287,7 @@ mod tests {
         };
         Said {
             channels,
+            bands: shown::EVERY.into(),
             place,
             uses: if used { vec![six] } else { Vec::new() },
             stands: Stands {
@@ -392,6 +391,18 @@ mod tests {
             };
             assert_eq!((did, says.contains(part)), (can, true), "{mhz:?}: {says}");
         }
+    }
+
+    #[test]
+    fn a_card_that_was_shown_on_every_band_it_has_is_told_as_one_that_can() {
+        let mut its = card(2, PLACE, false, false);
+        its.stands.driver = shown::tests::SOME.into();
+        its.bands = vec![Band::Two, Band::Five];
+        let (says, can) = told(&[its]);
+        assert!(
+            can && says.ends_with("beside its own connection."),
+            "{says}"
+        );
     }
 
     #[test]

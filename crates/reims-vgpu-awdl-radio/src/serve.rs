@@ -62,7 +62,7 @@ use crate::radio::{Fell, Place, Radio};
 use crate::radiotap::{self, How};
 use crate::searches::{self, Searches};
 use crate::session::{self, Asked};
-use crate::shown::{self, Use};
+use crate::shown::{self, Band, Use};
 use crate::transfer::Transfers;
 use crate::trial::{self, Watch};
 
@@ -82,8 +82,9 @@ const LOOKS: u64 = 2_000_000;
 const QUESTIONS: u32 = 2;
 const QUICK: u64 = 500_000;
 
-/// How long a card whose driver was not shown to keep a connection is left alone, in microseconds,
-/// after the computer was last seen to use it: a network that comes back finds the card free.
+/// How long a card whose driver was not shown to keep a connection on each band it has is left alone,
+/// in microseconds, after the computer was last seen to use it: a network that comes back finds the card
+/// free.
 const QUIET: u64 = 60_000_000;
 /// How long a card is left alone, in microseconds, after a try that came to nothing.
 const AGAIN: u64 = 30_000_000;
@@ -211,16 +212,31 @@ struct InUse {
     presence: Came,
 }
 
-/// Why a card gets no link because of what the computer does with it, by its `driver` and what is
-/// `known` of it: `uses` are the computer's now, and `lately` says that it had one a moment ago
-/// that the driver was not shown to stand. A verdict that is against the card is another reason.
-fn kept_off(driver: &str, known: Option<Found>, uses: &[Use], lately: bool) -> Option<Why> {
+/// Why a card gets no link because of what the computer does with it, by its `driver`, the `bands` it
+/// has and what is `known` of it: `uses` are the computer's now, and `lately` says that it had one a
+/// moment ago, which may come back on a band that the driver was not shown for. Where it `dumped` what
+/// a crash left, some minutes ago, the kernel keeps no other until that is gone, and one beside the
+/// computer's connection has to be seen. A verdict that is against the card is another reason.
+fn kept_off(
+    driver: &str,
+    bands: &[Band],
+    known: Option<Found>,
+    uses: &[Use],
+    lately: bool,
+    dumped: bool,
+) -> Option<Why> {
     let bad = known.is_some_and(|found| found != Found::Can);
     if bad {
         None
     } else if !uses.is_empty() {
-        (!shown::keeps(driver, uses)).then(|| Why::InUse(driver.into()))
-    } else if lately && !shown::on_every_band(driver) {
+        let says = "its driver reported a fault some minutes ago. Wait five minutes, and start the VM \
+                    again";
+        if shown::keeps(driver, uses) {
+            dumped.then(|| Why::Now(says.into()))
+        } else {
+            Some(Why::InUse(driver.into()))
+        }
+    } else if lately && !shown::on_each_of(driver, bands) {
         let says = "the computer used it a moment ago. Wait a minute, and start the VM again";
         Some(Why::Now(says.into()))
     } else {
@@ -965,7 +981,10 @@ impl Service {
             let uses = card::uses(&here.card, &here.there);
             let lately =
                 (self.seen.get(&seat_card)).is_some_and(|at| now.saturating_sub(*at) < QUIET);
-            if let Some(off) = kept_off(&seat.driver, known, &uses, lately) {
+            let dumped = !uses.is_empty() && !seat.dumps().is_empty();
+            if let Some(off) =
+                kept_off(&seat.driver, &here.card.bands, known, &uses, lately, dumped)
+            {
                 if !uses.is_empty() {
                     self.seen.insert(seat_card, now);
                 }
@@ -1316,7 +1335,8 @@ impl Service {
         let (now, stations) = (self.now(), self.stations());
         for (card, interface, sign) in std::mem::take(&mut self.signs) {
             let is_a_station = stations.iter().any(|(i, _)| i.index == Some(interface));
-            let counts = sign.is_a_join_s() || is_a_station && (listed || sign == Sign::Enters);
+            let at_once = listed || matches!(sign, Sign::Enters | Sign::Searched);
+            let counts = sign.is_a_join_s() || is_a_station && at_once;
             if !counts {
                 if !listed {
                     self.signs.push((card, interface, sign));
@@ -1327,13 +1347,6 @@ impl Service {
             let stands =
                 |(i, stands): &(Interface, Option<bool>)| i.card == card && *stands == Some(true);
             let stands = stations.iter().any(stands);
-            // A search takes seconds, in which a file would stand still. It goes on, and where the host
-            // finds a better access point the link leaves at the step to it, as for any join that no
-            // search came before.
-            let goes = |used: &InUse| used.card.number == card && used.flow.goes(now);
-            if sign == Sign::Roams && stands && self.radio.as_ref().is_some_and(goes) {
-                continue;
-            }
             if sign == Sign::Ended {
                 self.seen.insert(card, now);
             }
@@ -3196,7 +3209,8 @@ mod tests {
             mhz: 5220,
         }];
         let of = |driver, known, used: bool, lately| {
-            kept_off(driver, known, if used { &five } else { &[] }, lately)
+            let uses: &[Use] = if used { &five } else { &[] };
+            kept_off(driver, shown::EVERY, known, uses, lately, false)
         };
         let shown = "mac80211_hwsim";
         for driver in ["iwlmld", ""] {
@@ -3223,6 +3237,13 @@ mod tests {
                 assert!(of("iwlmld", Some(bad), used, true).is_none());
             }
         }
+        // One that was shown on some bands may come back on another, where the card has one.
+        let of = |bands| kept_off(shown::tests::SOME, bands, None, &[], true, false);
+        assert!(matches!(of(shown::EVERY), Some(Why::Now(_))));
+        assert!(of(&[Band::Two, Band::Five]).is_none());
+        // The next crash beside a connection wouldn't be seen.
+        let of = |uses: &[Use]| kept_off(shown, shown::EVERY, None, uses, false, true);
+        assert!(matches!(of(&five), Some(Why::Now(_))) && of(&[]).is_none());
         let says = |driver: &str| Why::InUse(driver.into()).to_string();
         assert!(says("iwlmld").contains("its driver iwlmld wasn't shown"));
         assert!(says("").contains("its driver wasn't shown"));

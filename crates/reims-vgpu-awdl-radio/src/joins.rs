@@ -9,13 +9,14 @@
 //!   computer has those too, to go to a better access point, and one with a hidden network in its
 //!   settings has them again and again with no join after them. So one counts only while there is no
 //!   connection, and after one that nothing came of none counts until something is joined or lost;
-//! - a search for the network the computer is on, by that name: with one a connected computer looks for
-//!   a better access point, to which it goes some 12 ms after the search is over (wpa_supplicant's
-//!   `bgscan` and iwd's `station_roam_scan`; NetworkManager's own searches have the supplicant stay).
-//!   This one counts though the connection stands, until a moment after its end. It does not while a
-//!   file goes over the link, which would stand still for the whole search. The search's end would be
-//!   no better sign than the step itself: the computer's program, which hears of it as soon as the
-//!   service, was the first to have the kernel's ear in 6 of 6 tries on simulated cards;
+//! - the end of a search for the network the computer is on, by that name: with one a connected
+//!   computer looks for a better access point, to which it goes some 10 ms after the search is over
+//!   (wpa_supplicant's `bgscan` and iwd's `station_roam_scan`; NetworkManager's own searches have the
+//!   supplicant stay). This one counts though the connection stands, for a moment. The search itself,
+//!   which takes seconds, is no reason to leave. On simulated cards the link's group owner was told to
+//!   stop less than 9 ms after the search, and 15 to 38 ms before the join's first step, 18 times of 18
+//!   (measured with tools/hwsim-guest.sh, case 24). A computer that is told to go to another access
+//!   point, or finds one by a search for any network, goes with no such word before it;
 //! - the access point's word that it goes to another channel, which counts until it is there;
 //! - a step of the join itself, of which the first the kernel tells is the access point's entry. The
 //!   link is beside the beginning of the join then, until its group owner stopped: less than 1 ms with
@@ -48,8 +49,8 @@ const ENDED: u64 = 15_000_000;
 const STEP: u64 = 8_000_000;
 const SEARCH: u64 = 30_000_000;
 const SEARCHED: u64 = 2_000_000;
-/// And one for the network the computer is on, once it is over: a program that goes to an access point
-/// it found does that some milliseconds later.
+/// And one for the network the computer is on, from its end: a program that goes to an access point it
+/// found does that some milliseconds later.
 const ROAMS: u64 = 250_000;
 /// How long an access point's move to another channel may take past the beacons it says, and how far
 /// apart those are at the most common pace, in microseconds.
@@ -158,6 +159,8 @@ pub struct Joins {
     /// its access point to another channel.
     roams: Holds,
     moves: Holds,
+    /// Whether a search for a better access point is under way.
+    looks: bool,
     /// Whether nothing came of a search by name since the host last joined or lost a network.
     idle: bool,
 }
@@ -181,11 +184,13 @@ impl Joins {
                     ..Joins::default()
                 }
             }
-            Sign::Roams if stands => self.roams = holds(SEARCH),
+            Sign::Roams if stands => self.looks = true,
             Sign::Searches | Sign::Roams if !stands && !self.idle => self.searches = holds(SEARCH),
             Sign::Searched => {
                 self.searches = self.searches.and(holds(SEARCHED));
-                self.roams = self.roams.and(holds(ROAMS));
+                if std::mem::take(&mut self.looks) {
+                    self.roams = holds(ROAMS);
+                }
             }
             Sign::Searches | Sign::Roams => {}
             Sign::WillMove(beacons) => {
@@ -334,13 +339,17 @@ mod tests {
     #[test]
     fn a_connected_computer_that_looks_for_a_better_access_point_may_go_there() {
         let mut joins = Joins::default();
-        // Each time, whatever came of the last ones, and until right after the search.
+        // Each time, whatever came of the last ones, and for a moment from the search's end.
         for at in (1..100).step_by(10).map(|s| s * S) {
             joins.heard(Sign::Roams, true, at);
-            assert!(joins.go_on(true, at) && joins.go_on(true, at + 9 * S));
-            assert!(joins.what().contains("better access point"));
+            assert!(!joins.go_on(true, at) && !joins.go_on(true, at + 9 * S));
             joins.heard(Sign::Searched, true, at + 9 * S);
+            assert!(joins.go_on(true, at + 9 * S));
+            assert!(joins.what().contains("better access point"));
             assert!(joins.go_on(true, at + 9 * S + ROAMS - 1));
+            assert!(!joins.go_on(true, at + 9 * S + ROAMS));
+            // Another search's end says nothing.
+            joins.heard(Sign::Searched, true, at + 9 * S + ROAMS);
             assert!(!joins.go_on(true, at + 9 * S + ROAMS));
         }
         // And where it goes, until it is there.

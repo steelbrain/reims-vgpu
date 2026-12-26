@@ -6,7 +6,7 @@ use std::fmt;
 use reims_vgpu_awdl::service::{Channels, Plan};
 
 use crate::attributes::{number, read};
-use crate::shown::Use;
+use crate::shown::{Band, Use};
 
 /// Attributes of a card's description and of an interface's.
 pub mod attribute {
@@ -53,6 +53,8 @@ pub struct Card {
     pub channels: u32,
     /// The antennas it sends by, a bit each. None where its driver names none.
     pub antennas: u32,
+    /// The bands it has channels in, of those a network may be on.
+    pub bands: Vec<Band>,
     /// The frequencies it may start a group owner on, in MHz.
     free: Vec<u32>,
     /// What it hears of 802.11n and 802.11ac, in the 2.4 GHz band and in the 5 GHz one.
@@ -243,6 +245,15 @@ impl Card {
                 attribute::WIPHY_BANDS => {
                     card.free.extend(free(value));
                     for (band, value) in read(value) {
+                        // Those of `enum nl80211_band`. A card comes in several messages.
+                        let its = match band {
+                            0 => Some(Band::Two),
+                            1 => Some(Band::Five),
+                            3 => Some(Band::Six),
+                            _ => None,
+                        };
+                        card.bands
+                            .extend(its.filter(|its| !card.bands.contains(its)));
                         if let Some(hears) = card.hears.get_mut(usize::from(band)) {
                             read(value).for_each(|(kind, value)| hears.take(kind, value));
                         }
@@ -1052,6 +1063,13 @@ mod tests {
         let message = Attributes::default().number(1, 3).nest(22, &bands);
         let mut cards = vec![two_channels()];
         Card::take(&mut cards, message.bytes());
+        let six = Attributes::default().nest(2, &band(0)).nest(3, &band(0));
+        let bands = |cards: &[Card]| cards[0].bands.clone();
+        assert_eq!(bands(&cards), [Band::Two, Band::Five]);
+        let mut wider = cards.clone();
+        let message = Attributes::default().number(1, 3).nest(22, &six);
+        Card::take(&mut wider, message.bytes());
+        assert_eq!(bands(&wider), [Band::Two, Band::Five, Band::Six]);
         let card = cards.remove(0);
         let on = |mhz| plan(&card, &[interface(STATION, &[mhz])]);
         // On both in turn, what it hears on either.

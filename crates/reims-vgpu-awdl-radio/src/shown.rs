@@ -59,7 +59,8 @@ pub enum Band {
     Six,
 }
 
-const EVERY: &[Band] = &[Band::Two, Band::Five, Band::Six];
+/// All of them.
+pub const EVERY: &[Band] = &[Band::Two, Band::Five, Band::Six];
 
 /// The drivers that kept a connection beside the link, on which bands, and what showed it. A driver
 /// comes in with a run on a real card that was connected all the while, and in which the computer
@@ -139,9 +140,9 @@ pub fn bands(driver: &str) -> &'static [Band] {
     its.map_or(&[], |(_, bands, _)| bands)
 }
 
-/// Whether `driver` was shown to keep one on any band there is.
-pub fn on_every_band(driver: &str) -> bool {
-    EVERY.iter().all(|band| bands(driver).contains(band))
+/// Whether `driver` was shown to keep one on each of the bands a card `has`.
+pub fn on_each_of(driver: &str, has: &[Band]) -> bool {
+    !has.is_empty() && has.iter().all(|band| bands(driver).contains(band))
 }
 
 /// Whether `driver` was shown to stand all these uses of its card.
@@ -177,15 +178,17 @@ pub(crate) mod tests {
 
     #[test]
     fn the_drivers_shown_are_those_of_a_run_on_the_bands_of_its_connections() {
-        assert!(on_every_band("mac80211_hwsim"));
+        assert!(on_each_of("mac80211_hwsim", EVERY));
         assert_eq!(bands(SOME), [Band::Two, Band::Five]);
-        assert!(!on_every_band(SOME));
+        // A card that has no 6 GHz can be on no other band.
+        assert!(!on_each_of(SOME, EVERY) && on_each_of(SOME, &EVERY[..2]));
+        assert!(!on_each_of(SOME, &[]), "one of which nothing is known");
         // No real card's: none was shown to stand a join beside the link. The one that is to be shown
         // is in a run's build alone.
         let run = cfg!(feature = "testkit");
         assert_eq!(SHOWN.len(), if run { 3 } else { 2 });
         assert_eq!(!bands("iwlmvm").is_empty(), run);
-        assert!(!on_every_band("iwlmvm"));
+        assert!(!on_each_of("iwlmvm", EVERY));
         for driver in ["iwlmld", "iwldvm", "iwlwifi", "ath11k_pci", ""] {
             assert!(bands(driver).is_empty(), "{driver}");
         }

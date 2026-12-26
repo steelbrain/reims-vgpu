@@ -284,6 +284,7 @@ the host uses the Wi-Fi card itself, and its driver wasn't shown to stand both
 a Wi-Fi card with the driver {driver} may stop for good with it
 the kernel doesn't name the Wi-Fi card's driver
 the computer used it a moment ago. Wait a minute, and start the VM again
+its driver reported a fault some minutes ago. Wait five minutes, and start the VM again
 the Wi-Fi card's driver refuses it
 the Wi-Fi card is being tried
 the host joins a network, or is about to
