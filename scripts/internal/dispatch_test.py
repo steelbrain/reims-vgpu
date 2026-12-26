@@ -4,6 +4,7 @@ potluck notes what it was given. xtask's tests run it."""
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -93,26 +94,66 @@ class Dispatch(unittest.TestCase):
                 self.assertIn("land.never-gpu", self.refused("--on", "node=both", *form, "--", "true"))
         self.assertIn("after --", self.refused("--on", "node=both", "--gpu", "big", "recipe"))
 
-    def test_the_other_card_there_shows_no_driver_of_it(self):
-        for name in ("etc", "usr", "egl"):
-            (self.root / name).mkdir()
+    def covered(self, mount, *more):
+        """What a job with the other card there does on a machine made up in files, where MOUNT stands in for
+        mount, and unshare for one that only runs its command."""
+        for name in ("etc", "usr", "egl", "dev/dri", "dev/nvidia-caps", "sys", "bin"):
+            (self.root / name).mkdir(parents=True)
         for name in ("etc/nvidia_icd.json", "usr/nouveau_icd.x86_64.json", "usr/radeon_icd.x86_64.json",
-                     "usr/lvp_icd.json", "egl/10_nvidia.json", "egl/50_mesa.json"):
+                     "usr/lvp_icd.json", "usr/intel_icd.x86_64.json", "usr/intel_hasvk_icd.x86_64.json",
+                     "egl/10_nvidia.json", "egl/50_mesa.json", "dev/nvidia0", "dev/nvidiactl",
+                     "dev/nvidia-caps/nvidia-cap1", "dev/dri/card0"):
             (self.root / name).touch()
-        for asked in (["--gpu", "big"], ["--gpu", "1002:744c"], ["--exclusive"]):
-            sent = self.sent("--on", "node=both", *asked, "--", "sh", "-c", 'env; echo "of=$1"', "sh", "two words")
-            command = sent[sent.index("--") + 1:]
-            for there, here in (("/etc/vulkan/icd.d", "etc"), ("/usr/share/vulkan/icd.d", "usr"),
-                                ("/usr/share/glvnd/egl_vendor.d", "egl"), ("/usr/local/share/vulkan/icd.d", "none"),
-                                ("/etc/glvnd/egl_vendor.d", "none")):
-                self.assertIn(f" {there}/", command[2].replace("$(shown ", "$(shown  "))
-                command[2] = command[2].replace(f" {there}/", f" {self.root}/{here}/")
-            env = dict(line.split("=", 1) for line in
-                       subprocess.run(command, capture_output=True, text=True, check=True).stdout.splitlines() if "=" in line)
-            drivers = f"{self.root}/usr/lvp_icd.json:{self.root}/usr/radeon_icd.x86_64.json"
-            self.assertEqual((env["VK_DRIVER_FILES"], env["VK_ICD_FILENAMES"]), (drivers, drivers))
-            self.assertEqual(env["__EGL_VENDOR_LIBRARY_FILENAMES"], f"{self.root}/egl/50_mesa.json")
-            self.assertEqual((env["CUDA_VISIBLE_DEVICES"], env["of"]), ("-1", "two words"))
+        for node, vendor in (("card1", "10de"), ("renderD128", "10de"), ("card2", "1002"), ("renderD129", "1002")):
+            (self.root / f"dev/dri/{node}").write_text("a card")
+            (self.root / f"sys/{node}/device").mkdir(parents=True)
+            (self.root / f"sys/{node}/device/vendor").write_text(f"0x{vendor}\n")
+        (self.root / "sys/card0/device").mkdir(parents=True)  # the firmware's framebuffer
+        (self.root / "sys/card1-DP-1").mkdir()
+        for name, text in (("mount", mount), ("unshare", 'while [ "${1#--}" != "$1" ]; do shift; done; exec "$@"')):
+            (self.root / f"bin/{name}").write_text(f"#!/bin/sh\n{text}\n")
+            (self.root / f"bin/{name}").chmod(0o755)
+        sent = self.sent("--on", "node=both", *more, "--", "sh", "-c", 'env; echo "of=$1"', "sh", "two words")
+        command = sent[sent.index("--") + 1:]
+        for there, here in (("/sys/class/drm", "sys"), ("/dev/dri", "dev/dri"), ("/dev/nvidia", "dev/nvidia"),
+                            ("/etc/vulkan/icd.d", "etc"), ("/usr/share/vulkan/icd.d", "usr"),
+                            ("/usr/local/share/vulkan/icd.d", "none"), ("/usr/share/glvnd/egl_vendor.d", "egl"),
+                            ("/etc/glvnd/egl_vendor.d", "none")):
+            self.assertRegex(command[2], f"[ (=]{there}")
+            command[2] = re.sub(f"([ (=]){there}", rf"\1{self.root}/{here}", command[2])
+        ran = subprocess.run(command, capture_output=True, text=True,
+                             env={**self.env, "PATH": f"{self.root}/bin:{self.env['PATH']}"})
+        return ran, dict(line.split("=", 1) for line in ran.stdout.splitlines() if "=" in line)
+
+    MOUNT = 'if [ "$1" = -t ]; then rm "$4"/*; else rm "$3" && ln -s "$2" "$3"; fi'
+
+    def test_no_process_of_a_job_there_can_open_the_barred_card(self):
+        ran, env = self.covered(self.MOUNT, "--gpu", "big")
+        self.assertEqual((ran.returncode, ran.stderr, env["of"]), (0, "", "two words"))
+        dev = self.root / "dev"
+        for node in ("dri/card1", "dri/renderD128", "nvidia0", "nvidiactl"):
+            self.assertTrue((dev / node).samefile("/dev/null"), node)
+        self.assertEqual(list((dev / "nvidia-caps").iterdir()), [])
+        for node in ("dri/card2", "dri/renderD129"):
+            self.assertEqual((dev / node).read_text(), "a card")
+        # Intel's Vulkan driver opens cards that are not Intel's.
+        driver = f"{self.root}/usr/radeon_icd.x86_64.json"
+        self.assertEqual((env["VK_DRIVER_FILES"], env["VK_ICD_FILENAMES"]), (driver, driver))
+        self.assertEqual(env["__EGL_VENDOR_LIBRARY_FILENAMES"], f"{self.root}/egl/50_mesa.json")
+        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "-1")
+
+    def test_a_job_with_the_machine_to_itself_is_covered_too(self):
+        ran, _ = self.covered(self.MOUNT, "--exclusive")
+        self.assertEqual(ran.returncode, 0)
+        self.assertTrue((self.root / "dev/dri/renderD128").samefile("/dev/null"))
+
+    def test_a_job_runs_nothing_where_the_card_stays_open(self):
+        for mount in ("exit 1", "exit 0"):  # refused, or said to be done
+            with self.subTest(mount):
+                ran, env = self.covered(mount, "--gpu", "big")
+                self.assertEqual((ran.returncode, env), (64, {}))
+                self.assertIn("is not covered", ran.stderr)
+            self.setUp()
 
 
 if __name__ == "__main__":

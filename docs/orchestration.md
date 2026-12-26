@@ -59,7 +59,9 @@ starts none.
   it. Where two jobs must not meet, the dispatch says so.
 - A job that asks for no `--gpu` finds no Vulkan driver and no CUDA card, as
   `dispatch.sh` starts it, so a test in it that needs a card fails at once. A
-  card that no job may touch is one value of git's `land.never-gpu`.
+  card that no job may touch is one value of git's `land.never-gpu`: a job with
+  another card of that machine runs where the barred one cannot be opened
+  (`scripts/internal/without-card.sh`).
 - Never let an agent block on a command that returns only when a queued job
   starts: submit and poll, or time out near the expected wait. Every 15
   minutes, check each agent and remote job, and act on any with no new

@@ -24,10 +24,10 @@
 #
 #   git config --add land.never-gpu "NAME VENDOR"
 #
-# There --gpu is refused where it can mean a card of that vendor, and a job with another card is shown
-# the other vendors' drivers alone, for Vulkan and for EGL, by a few lines ahead of its command: they
-# look on the machine for what is there. A job that asks for a card elsewhere sees what a user's
-# programs see.
+# There --gpu is refused where it can mean a card of that vendor, and the command of a job with another
+# card is run by without-card.sh beside this, whose text goes along: no process of the job can open the
+# barred card, and it is shown the drivers of the other cards alone. A job that asks for a card elsewhere
+# sees what a user's programs see.
 set -uo pipefail
 
 refuse() { echo "dispatch: refused: $*" >&2; exit 64; }
@@ -129,32 +129,5 @@ fi
 [ "${1:-}" = -- ] && [ $# -gt 1 ] ||
   refuse "${nodes[0]} has a card that no job of ours may touch (land.never-gpu): give the job's command after --"
 shift
-# Drivers are told apart by their manifests' names.
-hidden=$(for vendor in $barred; do
-  case $vendor in
-    (10de) echo '*nvidia*|*nouveau*' ;;
-    (1002) echo '*radeon*|*amd*' ;;
-    (8086) echo '*intel*' ;;
-    (*) exit 1 ;;
-  esac
-done) || refuse "land.never-gpu names a vendor whose drivers this script does not know: 10de, 1002 or 8086"
-hidden=$(paste -sd '|' - <<< "$hidden")
-# shellcheck disable=SC2016 # the job's shell expands it
-shown='shown() {
-  local file list=
-  for file in "$@"; do
-    [ -e "$file" ] || continue
-    case ${file##*/} in HIDDEN) ;; *) list=$list:$file ;; esac
-  done
-  echo "${list:-:NONE}" | cut -c2-
-}
-export VK_DRIVER_FILES=$(shown /etc/vulkan/icd.d/*.json /usr/local/share/vulkan/icd.d/*.json /usr/share/vulkan/icd.d/*.json)
-export VK_ICD_FILENAMES=$VK_DRIVER_FILES
-export __EGL_VENDOR_LIBRARY_FILENAMES=$(shown /etc/glvnd/egl_vendor.d/*.json /usr/share/glvnd/egl_vendor.d/*.json)
-BARRED_CUDAexec "$@"'
-cuda=
-grep -qx 10de <<< "$barred" && cuda='export CUDA_VISIBLE_DEVICES=-1; '
-shown=${shown/HIDDEN/$hidden}
-shown=${shown/NONE/$none}
-shown=${shown/BARRED_CUDA/$cuda}
-exec potluck dispatch "${options[@]}" -- bash -c "$shown" dispatch.sh "$@"
+cover=$(< "$(dirname "${BASH_SOURCE[0]}")/without-card.sh") || refuse "without-card.sh cannot be read"
+exec potluck dispatch "${options[@]}" -- bash -c "$cover" without-card.sh "$(paste -sd ' ' - <<< "$barred")" "$@"
