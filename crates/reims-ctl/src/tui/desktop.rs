@@ -1540,7 +1540,9 @@ impl Desk {
             }
             None => {
                 let (state, heed) = state_in_words(&state, r.paused.is_some());
-                if let Some(heed) = heed {
+                // How the last run ended, and to start it again, is no word for one that starts.
+                let starts = r.pid.is_none() && self.app.starting.contains_key(&r.name);
+                if let Some(heed) = heed.filter(|_| !starts) {
                     problems.insert(0, heed.as_str().into());
                 }
                 state

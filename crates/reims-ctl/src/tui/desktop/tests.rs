@@ -704,7 +704,8 @@ fn a_vm_shutting_down_says_how_long_there_is_to_save() {
     assert!(desk.stopping.is_empty());
 }
 
-/// A VM's start under way is told from other work of it, until it ends.
+/// A VM's start under way is told from other work of it, until it ends, and has no word of how its
+/// last run ended.
 #[test]
 fn a_vm_that_starts_says_so() {
     let env = Env::new("desktop-starting");
@@ -713,6 +714,10 @@ fn a_vm_that_starts_says_so() {
     let mut vm = super::super::tests::vm_row("tahoe").vm.unwrap();
     vm.dir = dir.clone();
     vm.save().unwrap();
+    std::fs::create_dir_all(vm.qemu_log().parent().unwrap()).unwrap();
+    let killed = "reims-ctl 0.1.0 started tahoe at now\nexec qemu \\\n  -trace \
+                  qemu_system_shutdown_request\n----\n";
+    std::fs::write(vm.qemu_log(), killed).unwrap();
     let mut reg = Registry::default();
     reg.add("tahoe", &dir).unwrap();
     reg.save().unwrap();
@@ -722,15 +727,22 @@ fn a_vm_that_starts_says_so() {
         let card = &desk.board().vms[0];
         (card.look, card.starting)
     };
+    let again = |desk: &Desk| {
+        let problems = desk.board().vms.remove(0).more.unwrap().problems;
+        (problems.iter()).any(|p| p.said.contains("Start it again"))
+    };
     (desk.app.activity).insert("tahoe".into(), "taking a snapshot".into());
     told(&mut desk, start());
     assert_eq!(card(&desk), (Look::Busy, false), "it has other work");
+    assert!(again(&desk), "its last run was killed");
     desk.app.activity.clear();
     told(&mut desk, start());
     assert_eq!(card(&desk), (Look::Busy, true));
+    assert!(!again(&desk), "it starts again");
     let ended = Msg::Done("tahoe".into(), 1, Err("no disk".into()));
     told(&mut desk, Event::Msg(ended));
     assert_eq!(card(&desk), (Look::Stopped, false));
+    assert!(again(&desk));
 }
 
 /// A device goes by what it is, not by its place in a list that is read again meanwhile.
