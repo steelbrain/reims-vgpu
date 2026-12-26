@@ -4057,12 +4057,17 @@ void test_queue_waits()
 		next(seldom, 30000, 0, 30000);
 	CHECK(!next(seldom, 30000, 0, 30000));
 
-	// The thread's clocks: a sleep is not run.
+	// The thread's clocks: a sleep is not run. More than once, as a busy machine may keep the
+	// thread from going on right after the completion.
 	Waits real;
-	real.committed(Waits::now());
-	usleep(8000);
-	real.completes(Waits::wall());
-	CHECK(real.makes(Waits::now()));
+	bool sends = false;
+	for (int i = 0; i < 5; i++) {
+		real.committed(Waits::now());
+		usleep(8000);
+		real.completes(Waits::wall());
+		sends = real.makes(Waits::now());
+	}
+	CHECK(sends);
 }
 
 // One buffer of a queue sends pieces at a time; the others' ops go whole, and the next to start

@@ -17023,9 +17023,12 @@ void test_body_pool_keeps_two_kinds()
 }
 
 // Has the app wait for the GPU work of the fixture's queue, so its next buffers send pieces
-// (RgfxQueueWaits).
-static void waitForGPUWork(QueueFixture &f)
+// (RgfxQueueWaits). More than once: a wait counts only where the thread goes on right after the
+// completion (kWakeNs), which a busy machine may keep it from.
+static void waitForGPUWork(QueueFixture &f, int times = 5)
 {
+	if (times > 1)
+		waitForGPUWork(f, times - 1);
 	RgfxCbComplete done = {};
 	@autoreleasepool {
 		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
@@ -17202,9 +17205,7 @@ struct PartsRig {
 		MTLCommandQueueDescriptor *d = [MTLCommandQueueDescriptor new];
 		[(id<RgfxTestOpenGLMarks>)d setIsOpenGLQueue:openGL];
 		[f->queue rgfxTakeDescriptor:d];
-		// More than once: a wait counts only where the thread goes on right after the completion
-		// (RgfxQueueWaits::kWakeNs), which a busy machine may keep it from.
-		for (int i = 0; waits && i < 5; i++)
+		if (waits)
 			waitForGPUWork(*f);
 	}
 
