@@ -548,6 +548,13 @@ void ReimsGraphics::noteWindowServer()
 	lateDisplays = RgfxLateDisplays();
 	if (!mobileNodes || __atomic_load_n(&gWindowServerEnded, __ATOMIC_ACQUIRE))
 		return;
+	// A kext the firmware has the kernel register with its own starts beside BSD's own start, whose
+	// process table proc_name reads: before IOBSD there is no process to note.
+	IOService *resources = IOService::getResourceService();
+	OSObject *bsd = resources ? resources->copyProperty("IOBSD") : nullptr;
+	if (!bsd)
+		return;
+	bsd->release();
 	for (int pid = 1; pid <= kPidMax; pid++) {
 		if (rgfxNamedWindowServer(pid)) {
 			lateDisplays.noted = pid;
