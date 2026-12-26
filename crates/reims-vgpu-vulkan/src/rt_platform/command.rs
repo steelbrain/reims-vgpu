@@ -1380,6 +1380,7 @@ fn completed_info(made: &rt::CommandBuffer, failure: &Failure, failed: &Failed) 
             status: CommandBufferStatus::ERROR,
             error: failed.code().map(refused_error),
             gpu_times_ns: None,
+            submitted_ns: None,
         };
     }
     let (start, end) = (made.gpu_start_time(), made.gpu_end_time());
@@ -1387,6 +1388,7 @@ fn completed_info(made: &rt::CommandBuffer, failure: &Failure, failed: &Failed) 
         status: status_of(made, failed),
         error: error_of(made, failure, failed),
         gpu_times_ns: (start != 0 && end >= start).then_some((start, end)),
+        submitted_ns: Some(made.kernel_end_time()).filter(|&at| at != 0),
     }
 }
 

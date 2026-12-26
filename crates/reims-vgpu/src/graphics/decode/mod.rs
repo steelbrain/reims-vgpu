@@ -975,7 +975,8 @@ fn slow_cache(split: &surface_cache::CopySplit) -> String {
 
 /// What a slow answer's line says of its copy phase ([`surface_cache::CopySplit`]): the copy it
 /// came with, its own or one in flight, how it reaches the pages, and the phase split into the
-/// time before the GPU had run it, the GPU's run of it, and a staging buffer's copy after it.
+/// time before the GPU had run it, with its part before the copy went to the GPU where the
+/// platform tells it, the GPU's run of it, and a staging buffer's copy after it.
 fn slow_copy(split: &surface_cache::CopySplit) -> String {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
     let which = match (split.copies, split.users) {
@@ -987,12 +988,21 @@ fn slow_copy(split: &surface_cache::CopySplit) -> String {
         (copies, None) => format!("{copies} copies already in flight, by {}", split.into),
     };
     let times = match (split.wait, split.transfer) {
-        (Some(wait), Some(transfer)) => format!(
-            "{:.1} ms before the GPU had run it (the GPU's wait for those command buffers, and the \
-             transfer queue's work before it), {:.1} ms on the GPU",
-            ms(wait),
-            ms(transfer)
-        ),
+        (Some(wait), Some(transfer)) => {
+            let first = split.on_gpu_queue.map_or_else(String::new, |on_gpu| {
+                format!(
+                    "{:.1} ms until it went to the GPU, which it does after those command \
+                     buffers, then ",
+                    ms(wait.saturating_sub(on_gpu))
+                )
+            });
+            format!(
+                "{:.1} ms before the GPU had run it ({first}the GPU's wait for those command \
+                 buffers, and the transfer queue's work before it), {:.1} ms on the GPU",
+                ms(wait),
+                ms(transfer)
+            )
+        }
         _ => "the platform gave no GPU times".to_owned(),
     };
     format!(
@@ -9058,6 +9068,7 @@ mod tests {
             users: Some(2),
             copies: 1,
             wait: Some(ms(560)),
+            on_gpu_queue: Some(ms(150)),
             transfer: Some(ms(33)),
             staged: ms(0),
         };
@@ -9068,8 +9079,9 @@ mod tests {
         assert_eq!(
             super::slow_copy(&own),
             " (its own copy, by runs, after the command buffers of 2 queues that used the cache: \
-             560.0 ms before the GPU had run it (the GPU's wait for those command buffers, and \
-             the transfer queue's work before it), 33.0 ms on the GPU, 0.0 ms copying a staging \
+             560.0 ms before the GPU had run it (410.0 ms until it went to the GPU, which it does \
+             after those command buffers, then the GPU's wait for those command buffers, and the \
+             transfer queue's work before it), 33.0 ms on the GPU, 0.0 ms copying a staging \
              buffer into the pages)"
         );
         let behind = CopySplit {
@@ -9078,6 +9090,7 @@ mod tests {
             users: None,
             copies: 2,
             wait: None,
+            on_gpu_queue: None,
             transfer: None,
             staged: ms(4),
         };

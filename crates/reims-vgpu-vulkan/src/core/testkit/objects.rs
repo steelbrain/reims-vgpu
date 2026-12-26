@@ -389,6 +389,9 @@ pub struct CommandBufferModel {
     /// `GPUStartTime` and `GPUEndTime` in nanoseconds, which its completed handlers learn
     /// ([`World::set_gpu_times`]); `None`, the default, for none.
     pub gpu_times_ns: Option<(u64, u64)>,
+    /// When it went to the GPU, which its completed handlers learn ([`World::set_submitted`]);
+    /// `None`, the default, for none.
+    pub submitted_ns: Option<u64>,
     /// The guest's names for its work (`CommandBuffer::names_work`), as its caller named them or
     /// the command buffer it was cut from held them; read by [`World::work_names`].
     pub work_names: Option<Arc<WorkNames>>,
@@ -2038,6 +2041,18 @@ impl World {
         true
     }
 
+    /// Sets when the command buffer `id` went to the GPU, as its completed handlers learn it when
+    /// it completes ([`CompletedInfo::submitted_ns`]). `false` if no such live buffer.
+    pub fn set_submitted(&self, id: ObjId, at_ns: u64) -> bool {
+        let Some(h) = self.find(id) else {
+            return false;
+        };
+        if let Model::CommandBuffer(m) = &mut h.obj().state.lock().model {
+            m.submitted_ns = Some(at_ns);
+        }
+        true
+    }
+
     /// The guest's names for the work of command buffer `id` ([`CommandBufferModel::work_names`]);
     /// `None` where it holds none, or for no such live buffer.
     pub fn work_names(&self, id: ObjId) -> Option<Arc<WorkNames>> {
@@ -2198,7 +2213,7 @@ pub fn complete_obj(
             pending.run();
         }
     }
-    let (handlers, signals, read_dies, gpu_times_ns, status, error) = {
+    let (handlers, signals, read_dies, gpu_times_ns, submitted_ns, status, error) = {
         let mut s = cb.state.lock();
         let Model::CommandBuffer(m) = &mut s.model else {
             return;
@@ -2225,6 +2240,7 @@ pub fn complete_obj(
             std::mem::take(&mut m.signal_on_complete),
             m.read_dies.take(),
             m.gpu_times_ns,
+            m.submitted_ns,
             status,
             error,
         )
@@ -2238,6 +2254,7 @@ pub fn complete_obj(
         status,
         error,
         gpu_times_ns,
+        submitted_ns,
     };
     let (world, id) = (Arc::clone(&cb.world), cb.id);
     let run = move || {

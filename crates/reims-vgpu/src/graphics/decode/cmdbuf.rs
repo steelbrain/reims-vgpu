@@ -11049,6 +11049,7 @@ pub(super) mod tests {
                 status: CommandBufferStatus::ERROR,
                 error: None,
                 gpu_times_ns: None,
+                submitted_ns: None,
             });
             assert_eq!(
                 *posted.lock(),

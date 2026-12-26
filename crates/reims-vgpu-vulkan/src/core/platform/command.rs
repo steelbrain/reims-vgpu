@@ -144,6 +144,10 @@ pub struct CompletedInfo {
     /// of the platform's host clock ([`CompletedInfo::gpu_times`]); `None` where the platform
     /// answers none. Only the graphics lane reads them, into its guest's `CB_COMPLETE`.
     pub gpu_times_ns: Option<(u64, u64)>,
+    /// When it went to the GPU, on the clock of [`gpu_times_ns`](Self::gpu_times_ns): its
+    /// `kernelEndTime`. One that waits for an event on the GPU goes there once the command buffer
+    /// that signals it has. `None` where the platform tells none. For the log alone.
+    pub submitted_ns: Option<u64>,
 }
 
 /// Why an open render pass may not be cut ([`CommandBuffer::pass_kept_whole`]).
@@ -217,6 +221,7 @@ impl CompletedInfo {
                 description: refusal.to_string(),
             }),
             gpu_times_ns: None,
+            submitted_ns: None,
         }
     }
 

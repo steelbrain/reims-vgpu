@@ -1618,6 +1618,9 @@ pub(crate) struct CopyTimes {
     /// Its command buffer's `GPUStartTime` and `GPUEndTime` ([`CompletedInfo::gpu_times_ns`]),
     /// in nanoseconds of the platform's host clock: `None` where the platform gave none.
     pub(crate) gpu: Option<(u64, u64)>,
+    /// When it went to the GPU, on the same clock ([`CompletedInfo::submitted_ns`]); `None` where
+    /// the platform told none, or it went in rounds ([`Circulation`]).
+    pub(crate) submitted: Option<u64>,
     /// How long the host's CPU took to copy a staging buffer's bytes into the pages after it
     /// ([`CopiedPages`]); zero where it moved none.
     pub(crate) staged: std::time::Duration,
@@ -1672,6 +1675,9 @@ pub(crate) struct CopySplit {
     /// sight of its end), the GPU's run of it, and the CPU's copy of a staging buffer after it.
     /// `wait` and `transfer` are `None` where the platform gave no GPU times.
     pub(crate) wait: Option<std::time::Duration>,
+    /// The part of `wait` after the copy went to the GPU, which it does once the command buffers
+    /// it follows have; `None` where the platform did not tell when that was.
+    pub(crate) on_gpu_queue: Option<std::time::Duration>,
     pub(crate) transfer: Option<std::time::Duration>,
     pub(crate) staged: std::time::Duration,
 }
@@ -1722,12 +1728,17 @@ impl CopyTrace {
             .map(|(start, end)| std::time::Duration::from_nanos(end.saturating_sub(start)));
         let wait =
             transfer.map(|transfer| copy.saturating_sub(transfer).saturating_sub(times.staged));
+        let on_gpu_queue =
+            (times.gpu.zip(times.submitted).zip(wait)).map(|(((start, _), at), wait)| {
+                std::time::Duration::from_nanos(start.saturating_sub(at)).min(wait)
+            });
         CopySplit {
             cache: traced.cache,
             into: traced.into,
             users: traced.users,
             copies: traced.landings.len(),
             wait,
+            on_gpu_queue,
             transfer,
             staged: times.staged,
         }
@@ -1799,9 +1810,8 @@ struct Lands {
 }
 
 impl Lands {
-    /// The copy's own part ended, `whole` where it moved all it was to, with `gpu`, its GPU times,
-    /// and `staged`, its bytes' time into the pages.
-    fn land(self, gpu: Option<(u64, u64)>, staged: std::time::Duration, whole: bool) {
+    /// The copy's own part ended, `whole` where it moved all it was to, in `times`.
+    fn land(self, times: CopyTimes, whole: bool) {
         let Lands {
             landing,
             before,
@@ -1812,7 +1822,7 @@ impl Lands {
             if !whole {
                 landing.refuse();
             }
-            landing.land_timed(gpu, staged);
+            landing.land_timed(times);
             answers.landed(whole);
         };
         match before {
@@ -1841,10 +1851,9 @@ impl Landing {
             .collect()
     }
 
-    /// [`Self::land`], its copy's command buffer having completed with `gpu`, its GPU times, and
-    /// its staging buffer copied into the pages in `staged`.
-    fn land_timed(&self, gpu: Option<(u64, u64)>, staged: std::time::Duration) {
-        *self.times.lock() = CopyTimes { gpu, staged };
+    /// [`Self::land`], its copy having taken `times`.
+    fn land_timed(&self, times: CopyTimes) {
+        *self.times.lock() = times;
         self.land();
     }
 
@@ -8496,7 +8505,12 @@ impl<P: Platform> SurfaceCaches<P> {
             (Some(staged), Some(second)) => {
                 let end: CopyEnd = Box::new(move |gpu_times, took, all| {
                     drop(held);
-                    lands.land(gpu_times, took, all);
+                    let times = CopyTimes {
+                        gpu: gpu_times,
+                        submitted: None,
+                        staged: took,
+                    };
+                    lands.land(times, all);
                 });
                 let circulation = Arc::new(Circulation {
                     block,
@@ -8543,7 +8557,12 @@ impl<P: Platform> SurfaceCaches<P> {
                             staged.failed();
                         }
                         drop(held);
-                        lands.land(gpu_times, took, whole && !failed);
+                        let times = CopyTimes {
+                            gpu: gpu_times,
+                            submitted: info.submitted_ns,
+                            staged: took,
+                        };
+                        lands.land(times, whole && !failed);
                     };
                     lands_out.submit_waitless(block, Box::new(lands_now));
                 }));
@@ -8554,7 +8573,12 @@ impl<P: Platform> SurfaceCaches<P> {
                 cb.add_completion_seen_handler(Box::new(move |info: CompletedInfo| {
                     CopyGpu::add(&gpu.out, &shapes_of, info.gpu_times_ns);
                     let whole = whole && !out_failed(&info, block);
-                    lands.land(info.gpu_times_ns, std::time::Duration::ZERO, whole);
+                    let times = CopyTimes {
+                        gpu: info.gpu_times_ns,
+                        submitted: info.submitted_ns,
+                        staged: std::time::Duration::ZERO,
+                    };
+                    lands.land(times, whole);
                 }));
                 cb.add_completed_handler(Box::new(move |_: CompletedInfo| drop(held)));
             }
@@ -17252,12 +17276,13 @@ pub(super) mod tests {
     /// A slow answer's copy phase is split by its copy's GPU times: the GPU's run of the copy,
     /// and the rest before it (the GPU's wait for the command buffers that used the cache, and the
     /// transfer queue's work before it), with the cache's planes and bytes, how the copy reaches
-    /// the pages, and the queues it waited for; with no GPU times from the platform, the phase
-    /// stays whole
+    /// the pages, and the queues it waited for; the wait has its part after the copy went to the
+    /// GPU, where the platform tells when; with no GPU times from it, the phase stays whole
     #[test]
     fn a_slow_answer_s_copy_phase_is_split_by_its_copy_s_gpu_times() {
         let late = super::super::SLOW_ANSWER;
         let transfer = std::time::Duration::from_millis(30);
+        let behind = std::time::Duration::from_millis(170);
         for timed in [true, false] {
             let mut r = cached();
             let length = r.dec.caches().length(BLOCK).unwrap();
@@ -17271,6 +17296,8 @@ pub(super) mod tests {
                 let start = 7_000_000_000;
                 let end = start + transfer.as_nanos() as u64;
                 assert!(r.p.world().set_gpu_times(commits[0].obj, start, end));
+                let submitted = start - behind.as_nanos() as u64;
+                assert!(r.p.world().set_submitted(commits[0].obj, submitted));
             }
             r.p.virtual_clock().advance(late);
             complete_staged(&r);
@@ -17287,8 +17314,12 @@ pub(super) mod tests {
                 true => {
                     assert_eq!(split.transfer, Some(transfer));
                     assert_eq!(split.wait, Some(late - transfer));
+                    assert_eq!(split.on_gpu_queue, Some(behind));
                 }
-                false => assert_eq!((split.transfer, split.wait), (None, None)),
+                false => assert_eq!(
+                    (split.transfer, split.wait, split.on_gpu_queue),
+                    (None, None, None)
+                ),
             }
         }
     }

@@ -1353,11 +1353,13 @@ mod tests {
             status: CommandBufferStatus::COMPLETED,
             error: None,
             gpu_times_ns: Some((start, end)),
+            submitted_ns: None,
         };
         let failed = |start, end, code| CompletedInfo {
             status: CommandBufferStatus::ERROR,
             error: Some(error(code)),
             gpu_times_ns: Some((start, end)),
+            submitted_ns: None,
         };
         assert_eq!(
             outcome([ok(10, 20), ok(25, 40), ok(45, 60)]),
@@ -1382,6 +1384,7 @@ mod tests {
             status: CommandBufferStatus::COMPLETED,
             error: None,
             gpu_times_ns: None,
+            submitted_ns: None,
         };
         assert_eq!(
             outcome([untimed.clone(), ok(30, 40), ok(50, 60)]),
@@ -1400,6 +1403,7 @@ mod tests {
                 status: CommandBufferStatus::COMPLETED,
                 error: None,
                 gpu_times_ns: Some((10, 20)),
+                submitted_ns: None,
             };
             p.part_handler((), None)(first);
             let got = Arc::new(Mutex::new(None));
@@ -1411,6 +1415,7 @@ mod tests {
             status: CommandBufferStatus::COMPLETED,
             error: None,
             gpu_times_ns,
+            submitted_ns: None,
         };
         assert_eq!(read(last(Some((45, 60)))), Some(60));
         assert_eq!(read(last(None)), Some(0));
@@ -1490,6 +1495,7 @@ mod tests {
             status: CommandBufferStatus::COMPLETED,
             error: None,
             gpu_times_ns,
+            submitted_ns: None,
         };
         let parts = Arc::new(Parts::on(Arc::clone(&rate)));
         assert_eq!(parts.pace().walk, Estimate::Unknown);
@@ -1722,6 +1728,7 @@ mod tests {
                 status: CommandBufferStatus::COMPLETED,
                 error: None,
                 gpu_times_ns: Some((0, 100_000)),
+                submitted_ns: None,
             });
         });
         assert!(went.load(Ordering::Acquire));
@@ -1757,6 +1764,7 @@ mod tests {
                 status: CommandBufferStatus::COMPLETED,
                 error: None,
                 gpu_times_ns: Some((0, 10_000_000)),
+                submitted_ns: None,
             });
         });
         assert!(went.load(Ordering::Acquire));
@@ -1770,6 +1778,7 @@ mod tests {
             status: CommandBufferStatus::ERROR,
             error: Some(error(3)),
             gpu_times_ns: None,
+            submitted_ns: None,
         });
         assert!(!parts.wait_ahead(|| AT, |_| false), "a part failed");
     }
