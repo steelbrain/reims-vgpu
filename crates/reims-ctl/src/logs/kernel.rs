@@ -26,6 +26,10 @@ const LOOKED: usize = 20_000;
 /// How many lines the file holds at most: the first ones, which have the cause, and the newest.
 const KEPT: [usize; 2] = [100, 100];
 
+/// How often a line goes in that differs from another by its numbers alone: the NVIDIA driver writes
+/// some of its own checks' failures hundreds of times a day, around the one line of a lost GPU.
+const REPEATS: usize = 3;
+
 /// Microseconds in a second.
 const MICROS: i64 = super::resets::MICROS;
 
@@ -148,6 +152,15 @@ fn ring(text: &str) -> Vec<(i64, String)> {
 fn told(mut lines: Vec<(i64, String)>, w: &Window) -> String {
     lines.retain(|(at, line)| (w.from..=w.to).contains(at) && of_a_gpu(line));
     lines.sort_by_key(|(at, _)| *at);
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    let all = lines.len();
+    lines.retain(|(_, line)| {
+        let same = line.chars().filter(|c| !c.is_ascii_digit()).collect();
+        let times = seen.entry(same).or_default();
+        *times += 1;
+        *times <= REPEATS
+    });
+    let again = all - lines.len();
     let mut said: Vec<String> = (lines.iter())
         .map(|(at, line)| format!("{} {}", utc(*at), without_programs(line.trim())))
         .collect();
@@ -159,6 +172,11 @@ fn told(mut lines: Vec<(i64, String)>, w: &Window) -> String {
     }
     if said.is_empty() {
         return "none".to_owned();
+    }
+    if again > 0 {
+        said.push(format!(
+            "({again} more differ from a line above by their numbers alone)"
+        ));
     }
     said.join("\n")
 }
@@ -316,7 +334,12 @@ mod tests {
 
     #[test]
     fn a_long_record_keeps_its_first_and_its_newest_lines() {
-        let line = |n: i64| (AT + n, format!("amdgpu: ring gfx timeout {n}"));
+        // Told apart by a letter each, as numbers alone make a line another's repeat.
+        let word = |n: i64| {
+            let letter = |of: i64| char::from(b'a' + u8::try_from(of % 26).unwrap());
+            String::from_iter([letter(n / 676), letter(n / 26), letter(n)])
+        };
+        let line = |n: i64| (AT + n, format!("amdgpu: ring {} timeout {n}", word(n)));
         let said = told((0..1000).map(line).collect(), &window());
         let lines: Vec<&str> = said.lines().collect();
         assert_eq!(lines.len(), 201);
@@ -325,6 +348,16 @@ mod tests {
             "{said}"
         );
         assert_eq!(lines[100], "… 800 more …");
+        let same = |n: i64| (AT + n, format!("NVRM: GPU0 Check failed: at {n}"));
+        let xid = (AT + 500, "NVRM: Xid 109".to_owned());
+        let said = told((0..999).map(same).chain([xid]).collect(), &window());
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 5, "{said}");
+        assert!(lines[3].ends_with("NVRM: Xid 109"), "{said}");
+        assert_eq!(
+            lines[4],
+            "(996 more differ from a line above by their numbers alone)"
+        );
     }
 
     #[test]
