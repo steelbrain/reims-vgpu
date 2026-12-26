@@ -891,6 +891,48 @@ mod tests {
     }
 
     #[test]
+    fn two_on_one_channel_each_that_go_home_as_a_question_comes_are_not_parted() {
+        // They hear each other on one channel alone, and were on 149 for what is over now: the last
+        // frame of it was the second's, 10 ms after the first's.
+        let whole = |c: u8| Sequence::one(c, Slots::ALL);
+        let mut both = [Follow::new(6), Follow::new(6)];
+        for (f, (me, last)) in both.iter_mut().zip([(1, 0), (2, 10_000)]) {
+            let other = node(3 - me);
+            f.is(node(me));
+            f.heard(other, whole(149), 0);
+            (0..MANY).for_each(|_| f.data(other, last));
+            f.moved(149, last);
+        }
+        // The first asks as it is home, and again after 0.8 s and twice as long each time.
+        let (mut asked, mut answered) = (Vec::new(), None);
+        for now in (BUSY - S..BUSY + 40 * S).step_by(5_000) {
+            for n in 0..2 {
+                let other = node(2 - u8::try_from(n).unwrap());
+                let on = both[1 - n].channel();
+                if both[n].channel() == on {
+                    both[n].heard(other, whole(on), now);
+                }
+                if let Some(channel) = both[n].next(&ALL, now) {
+                    both[n].moved(channel, now);
+                }
+            }
+            let since = now.saturating_sub(BUSY + 5_000);
+            let next = 800_000 * ((1 << asked.len()) - 1);
+            if now > BUSY && answered.is_none() && since >= next {
+                asked.push(since);
+                both[0].met(node(2), now);
+                both[0].data(node(2), now);
+                let together = both[0].channel() == both[1].channel();
+                answered = together.then_some(since);
+            }
+        }
+        assert!(
+            answered.is_some_and(|at| at <= S),
+            "{answered:?}, asked at {asked:?}"
+        );
+    }
+
+    #[test]
     fn strangers_fill_no_memory_and_push_no_busy_node_out() {
         let mut f = Follow::new(6);
         f.heard(node(1), mac(), 0);
