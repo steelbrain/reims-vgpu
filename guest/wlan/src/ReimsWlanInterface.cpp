@@ -369,7 +369,7 @@ bool ReimsWlanInterface::startDevice()
 	scanId = joinId = 0;
 	secretKept = false;
 	hostLink.up = taking = taken = false;
-	readyDue = true;
+	readiness.again();
 	if (const char *what = device->start()) {
 		IOLog("ReimsWlan: the device did not start: %s\n", what);
 		return false;
@@ -685,10 +685,8 @@ void ReimsWlanInterface::service()
 		return;
 	}
 	clearSecret();
-	if (readyDue && enabled && powered) {
-		readyDue = false;
+	if (readiness.says(enabled, powered))
 		onReady();
-	}
 	const bool events = takeEvents();
 	if (taken) {
 		taken = false;
@@ -925,8 +923,7 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 	} else {
 		counters.unasked++;
 	}
-	const bool elsewhere = memcmp(now.bssid, hostAt, 6) != 0;
-	memcpy(hostAt, now.bssid, 6);
+	const bool elsewhere = hostLink.movesTo(now.bssid);
 	// Another network, or the answer to a join of the same one: macOS waits for a join's messages.
 	if (hostLink.stays(answers, rwlnSameName(now.ssid, now.ssid_length, network.ssid,
 	                                         network.ssid_length))) {
@@ -1325,7 +1322,7 @@ void ReimsWlanInterface::setPower(bool on)
 		else
 			postPower();
 		if (came) {
-			readyDue = true;
+			readiness.again();
 			serviceSoon();
 		}
 		return kIOReturnSuccess;

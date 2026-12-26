@@ -18,6 +18,7 @@
 
 #include "RwlnDevice.hpp"
 #include "RwlnOne.hpp"
+#include "RwlnReady.hpp"
 #include "abi/Release.h"
 #if RWLN_SKYWALK
 #include "abi/CoreCapture.h"
@@ -216,7 +217,7 @@ public:
 	// ("RefusedCommands"), where that changed.
 	void reportRefused();
 	uint32_t reporterAsked; // nobody asks for a fault reporter here
-	bool powerWasSet() const { return powerSet; }
+	bool powerWasSet() const { return power.wasSet; }
 
 #if RWLN_AWDL
 	// The family's calls for an interface beside the station's, which is awdl0 alone.
@@ -249,8 +250,7 @@ private:
 	RwlnDevice device;
 	IOWorkLoop *loop;
 	ReimsWlanInterface *interface;
-	uint32_t power;     // as macOS last set it
-	bool powerSet;      // macOS has set it, to on or to off
+	RwlnPower power;
 	uint8_t country[3]; // as macOS last set it
 	static constexpr uint32_t kCommands = 0x240;
 	uint16_t refused[2][kCommands]; // of a get and of a set

@@ -40,6 +40,7 @@
 #include "RwlnHeard.hpp"
 #endif
 #include "RwlnLink.hpp"
+#include "RwlnReady.hpp"
 #if RWLN_MACOS >= 15
 #include "RwlnScan.hpp"
 #endif
@@ -253,7 +254,7 @@ private:
 	bool ended;     // unpublished
 	bool enabled;   // the data path is up
 	bool powered;   // as macOS last asked
-	bool readyDue;  // macOS is still to hear that the adapter is up
+	RwlnReady readiness;
 	uint8_t station[6];
 	uint32_t lastId, scanId, joinId; // 0: none runs
 	uint8_t joinAt[6];               // the access point the join asked for
@@ -266,7 +267,6 @@ private:
 
 	// The host's link, and what macOS knows of it.
 	RwlnLink hostLink;
-	uint8_t hostAt[6]; // the access point the host was on last, where macOS has the one it joined
 	// The last changes of the console and leaves of macOS's, for the registry.
 	static constexpr uint32_t kTimes = 16;
 	struct {
@@ -299,7 +299,6 @@ private:
 	bool partDue;             // a scan that the last one answers is owed its end
 #if !RWLN_SKYWALK
 	void tellUntilPower();
-	uint32_t tellings; // how often
 	alignas(8) uint8_t heardResult[kRwlnScanResultSize]; // the one of them given last
 #endif
 	uint32_t joinStatus;      // how the last join ended, 0 where it worked

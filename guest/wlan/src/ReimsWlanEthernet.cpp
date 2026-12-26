@@ -274,7 +274,7 @@ IOReturn ReimsWlan::apple80211Request(uint32_t command, int number, IO80211Inter
 	const IOReturn result = rwlnInBlock(data, size, in, room, [this, number, set](void *own) {
 		return take(number, set, own);
 	});
-	if (!powerSet && interface && result != EOPNOTSUPP) // which refuse() lists
+	if (!power.wasSet && interface && result != EOPNOTSUPP) // which refuse() lists
 		interface->askedBeforePower(number, set, result);
 	rwlnClear(room, kRwlnBlockMax); // a request to join has the network's key
 	IOFree(room, kRwlnBlockMax);
@@ -310,12 +310,10 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 	case kPower:
 		if (!set) {
 			rwlnPut<uint32_t>(data, 4, 1);
-			rwlnPut<uint32_t>(data, 8, power);
+			rwlnPut<uint32_t>(data, 8, power.now);
 		} else {
 			const uint32_t want = rwlnGet<uint32_t>(data, 8);
-			powerSet = true;
-			if (want != power) {
-				power = want;
+			if (power.set(want)) {
 				if (interface)
 					interface->setPower(want != 0);
 #if RWLN_AWDL
@@ -341,7 +339,7 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 
 void ReimsWlan::refuse(int number, bool set)
 {
-	if (!powerSet && interface)
+	if (!power.wasSet && interface)
 		interface->askedBeforePower(number, set, EOPNOTSUPP);
 	if (number < 0 || number >= static_cast<int>(kCommands))
 		return;
@@ -559,16 +557,12 @@ void ReimsWlanInterface::askedBeforePower(int number, bool set, IOReturn result)
 	reportSoon();
 }
 
-// macOS sets the power of an adapter it has taken in, on or off as it was left, and again where it
-// hears that the adapter is there. Until it has, it is told so once a second, for a minute at most: it
-// starts to listen some time after the adapter is there.
+// Each second, for as long as it is due (RwlnReady.hpp).
 void ReimsWlanInterface::tellUntilPower()
 {
-	constexpr uint32_t kTellings = 60;
-	if (!published || controller->powerWasSet() || tellings >= kTellings ||
-	    __atomic_load_n(&orderCount, __ATOMIC_RELAXED) == 0) // macOS has not asked anything yet
+	if (!readiness.saysAgain(published, controller->powerWasSet(),
+	                         __atomic_load_n(&orderCount, __ATOMIC_RELAXED) != 0))
 		return;
-	tellings++;
 	uint8_t available[kRwlnAvailableSize];
 	rwlnPutAvailable(available);
 	tell(kRwlnDriverAvailable, available, sizeof(available));

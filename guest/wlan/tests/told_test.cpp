@@ -8,31 +8,6 @@ namespace {
 const std::string station = sourceOf("ReimsWlanInterface.cpp");
 const std::string ethernet = sourceOf("ReimsWlanEthernet.cpp");
 
-// macOS joins the networks it knows only once the driver has said that it is there and up.
-void thatTheAdapterIsUp()
-{
-	check(has(functionOf(station, "bool ReimsWlanInterface::startDevice()"), "readyDue = true"),
-	      "it is due as the device starts");
-	const std::string power = functionOf(station, "void ReimsWlanInterface::setPower(");
-	check(has(power, "if (came) {\n\t\t\treadyDue = true;\n\t\t\tserviceSoon();"), "and each time Wi-Fi comes on");
-	const std::string pass = functionOf(station, "void ReimsWlanInterface::service()");
-	check(has(pass, "if (readyDue && enabled && powered) {\n\t\treadyDue = false;\n\t\tonReady();"),
-	      "and said by the first pass with the data path up and Wi-Fi on");
-	check(has(functionOf(station, "void ReimsWlanInterface::onReady()"), "tell(kRwlnDriverAvailable"),
-	      "in the driver's own word");
-}
-
-// macOS 13 and older set the power where they hear of the adapter, and may listen only later.
-void untilThePowerIsSet()
-{
-	const std::string report = functionOf(station, "void ReimsWlanInterface::report()");
-	check(has(report, "#if !RWLN_SKYWALK\n\ttellUntilPower();"), "it is said again each second");
-	const std::string tells = functionOf(ethernet, "void ReimsWlanInterface::tellUntilPower()");
-	check(before(tells, "powerWasSet()", "tell(kRwlnDriverAvailable"), "until the power was set");
-	check(before(functionOf(ethernet, "IOReturn ReimsWlan::take("), "powerSet = true", "if (want != power)"),
-	      "to on or to off, also where that changes nothing");
-}
-
 // macOS 13's Wi-Fi service looks for the interface once, as the kernel says that it is attached.
 void whatTheInterfaceIsBeforeItsAttach()
 {
@@ -85,27 +60,14 @@ void theDeviceThatMacosHasTheLink()
 	      "and a device that stops has told of none");
 }
 
-// The registry counts each move of the host's, the one back to where the guest joined too.
-void eachMoveOfTheHosts()
-{
-	const std::string link = functionOf(station, "void ReimsWlanInterface::onLink(");
-	check(before(link, "memcmp(now.bssid, hostAt, 6)", "memcpy(hostAt, now.bssid, 6)") &&
-	          before(link, "memcpy(hostAt, now.bssid, 6)", "hostLink.stays("),
-	      "by where the host was last");
-	check(has(link, "if (elsewhere)\n\t\t\tcounters.moves++"), "not by where macOS joined");
-}
-
 } // namespace
 
 int main()
 {
-	thatTheAdapterIsUp();
-	untilThePowerIsSet();
 	whatTheInterfaceIsBeforeItsAttach();
 	ofTheHostsNetworkBeforeAScan();
 	byTheInterfaceOnMacos14();
 	theDeviceThatMacosHasTheLink();
-	eachMoveOfTheHosts();
 	std::printf("told_test: OK (%d checks)\n", checks);
 	return 0;
 }

@@ -1,6 +1,6 @@
 // What macOS is told of the host's link (RwlnLink.hpp).
 #include "RwlnLink.hpp"
-#include "check.hpp"
+#include "source.hpp"
 
 #include <initializer_list>
 
@@ -338,6 +338,24 @@ void macos_knows_the_end_of_what_it_left()
 }
 #endif
 
+// The registry counts each move of the host's, the one back to where the guest joined too.
+void each_move_of_the_hosts_counts()
+{
+	const uint8_t one[6] = {2, 0, 0, 0, 0, 1}, other[6] = {2, 0, 0, 0, 0, 2};
+	RwlnLink link = {};
+	link.movesTo(one);
+	link.came(true);
+	link.tells(1000);
+	check(!link.movesTo(one), "the same place told again is no move");
+	check(link.movesTo(other), "another access point is one");
+	check(!link.movesTo(other), "which counts once");
+	check(link.movesTo(one), "and so is the way back to where the guest joined");
+	const std::string on = functionOf(sourceOf("ReimsWlanInterface.cpp"), "void ReimsWlanInterface::onLink(");
+	check(before(on, "elsewhere = hostLink.movesTo(now.bssid)", "hostLink.stays(") &&
+	          has(on, "if (elsewhere)\n\t\t\tcounters.moves++"),
+	      "which a link that macOS keeps goes by");
+}
+
 #if RWLN_SAYS_CHANNEL
 // AWDL is told the channel once for each link and each move, and 0 between two links.
 void awdl_is_told_the_channel_of_each_link()
@@ -385,6 +403,7 @@ int main()
 	another_network_that_is_picked_is_the_guests();
 	a_leave_of_a_network_the_guest_joined_is_obeyed();
 	the_host_moves_between_access_points();
+	each_move_of_the_hosts_counts();
 #if RWLN_MACOS < 15
 	macos_knows_the_end_of_what_it_left();
 #endif

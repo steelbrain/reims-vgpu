@@ -46,6 +46,7 @@ struct RwlnLink {
 	uint32_t inARow; // how many leaves in a row were answered with the link
 	uint32_t spared; // and how many in all
 	uint64_t since;  // when macOS was told of the link
+	uint8_t host[6]; // the access point the host was on last, where macOS has the one it joined
 #if RWLN_MACOS < 15
 	// macOS left the link it was last told of, for whatever cause, so its end is no surprise to it.
 	bool parted;
@@ -72,6 +73,17 @@ struct RwlnLink {
 	bool stays(bool joined, bool sameNetwork) const
 	{
 		return told && !leaving && !joined && sameNetwork;
+	}
+	// The device tells where the host is: whether that is not where it was last. A way back to where
+	// the guest joined is a move too.
+	bool movesTo(const uint8_t bssid[6])
+	{
+		bool moves = false;
+		for (int i = 0; i < 6; i++) {
+			moves |= host[i] != bssid[i];
+			host[i] = bssid[i];
+		}
+		return moves;
 	}
 	// Whether macOS is to be told of it.
 	bool due() const { return up && !told; }
