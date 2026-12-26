@@ -38,7 +38,7 @@ use crate::near;
 use crate::netlink::Socket;
 use crate::pace::{Frame, Turn};
 use crate::packet::{self, Packets};
-use crate::radio::{Place, Radio};
+use crate::radio::{Fell, Place, Radio};
 use crate::radiotap::{self, How};
 use crate::searches::{self, Searches};
 use crate::session::{self, Asked};
@@ -472,6 +472,32 @@ struct Guest {
     /// Since when it waits to be told whether the card can, None where it doesn't.
     asks: Option<u64>,
     gone: bool,
+}
+
+/// What becomes of the link once it was looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// It goes on, if the host leaves it the card.
+    GoesOn,
+    /// It ends for this, and the card is asked how it is.
+    Ends(Fell),
+    /// It ends as the host joins a network, or is about to.
+    Joins,
+    /// It ends, and there is none on this card any more.
+    LeavesTheCard,
+}
+
+impl Next {
+    /// By whether the card `crashed`, how the radio `stands`, and, where it does, whether the host
+    /// `joins` a network.
+    fn of(crashed: bool, stands: Result<(), Fell>, joins: impl FnOnce() -> bool) -> Next {
+        match stands {
+            _ if crashed => Next::LeavesTheCard,
+            Err(why) => Next::Ends(why),
+            Ok(()) if joins() => Next::Joins,
+            Ok(()) => Next::GoesOn,
+        }
+    }
 }
 
 struct Service {
@@ -1895,19 +1921,20 @@ impl Service {
             *around = now;
             radio.look_around();
         }
-        let stands = radio.stands(now);
-        if used.crashed() {
+        let (stands, crashed) = (radio.stands(now), used.crashed());
+        let number = used.card.number;
+        let next = Next::of(crashed, stands, || self.joins_on(number));
+        if next == Next::LeavesTheCard {
             log::warn!("the Wi-Fi card crashed with a VM's direct link: it gets none any more");
             self.leave_the_card("the card stopped it");
             return;
         }
-        let number = used.card.number;
-        if stands.is_ok() && self.joins_on(number) {
+        if next == Next::Joins {
             self.leave_for_a_join();
             return;
         }
         let Some(used) = &mut self.radio else { return };
-        let Err(why) = stands else {
+        let Next::Ends(why) = next else {
             let there = used.radio.there().unwrap_or_default();
             if !used.stays(&card::uses(&used.card, &there)) {
                 self.seen.insert(number, now);
@@ -2032,6 +2059,21 @@ impl Guest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_that_failed_to_go_to_a_channel_ends_and_the_card_is_asked() {
+        let next = |crashed, stands| Next::of(crashed, stands, || false);
+        assert_eq!(next(false, Ok(())), Next::GoesOn);
+        for why in [Fell::Nowhere, Fell::Stopped, Fell::Unknown] {
+            assert_eq!(next(false, Err(why)), Next::Ends(why));
+            assert_eq!(next(true, Err(why)), Next::LeavesTheCard);
+            // The host's joins are not asked for then: the link ends for what is wrong with it.
+            let asked = || panic!("{why} comes first");
+            assert_eq!(Next::of(false, Err(why), asked), Next::Ends(why));
+        }
+        assert_eq!(next(true, Ok(())), Next::LeavesTheCard);
+        assert_eq!(Next::of(false, Ok(()), || true), Next::Joins);
+    }
 
     #[test]
     fn a_card_that_the_computer_uses_is_kept_off_unless_its_driver_was_shown() {
