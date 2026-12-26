@@ -102,6 +102,15 @@ impl Moment {
         SLOT.saturating_sub(self.into_slot())
     }
 
+    /// How long it is until a slot is `into` microseconds old, this one where it still gets there
+    /// and else the next.
+    pub fn until(self, into: u64) -> u64 {
+        match into.checked_sub(self.into_slot()) {
+            Some(left) if left > 0 => left,
+            _ => self.to_next().saturating_add(into),
+        }
+    }
+
     /// The stay on one channel it is in, for a node that is there in `slots`: a node changes
     /// nothing between two slots in a row. None where it is in none of them.
     pub fn stay(self, slots: Slots) -> Option<Stay> {

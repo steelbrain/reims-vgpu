@@ -468,6 +468,68 @@ fn a_caller_that_sleeps_until_told_sends_as_much_as_one_that_asks_all_the_time()
     assert!(turns < 300, "{turns}");
 }
 
+/// When a packet that waits since 30 TU goes to the peer, there in `slots` of a round that began
+/// `off` after ours, for a caller that comes back when it is told or, if it doesn't sleep, all the
+/// time. `says` is when the peer is heard once more, with a round that began `then` after ours.
+fn goes_at(slots: Slots, off: i64, says: Option<(u64, i64)>, sleeps: bool) -> Option<u64> {
+    let zero = |off: i64| (ROUND * 100).checked_add_signed(off).unwrap();
+    let start = zero(0);
+    let mut end = End::new(ME, ALL, start);
+    let mut now = start + 30 * TU;
+    end.heard(&peer_says(slots, zero(off), now), now, true, None);
+    end.packet(PEER, &[0x60; 90], now).unwrap();
+    let mut says = says.map(|(at, then)| (start + at, zero(then)));
+    while now < start + 2 * ROUND {
+        if let Some((at, zero)) = says
+            && now >= at
+        {
+            // A node that is far from where it was is believed the second time.
+            for _ in 0..2 {
+                end.heard(&peer_says(slots, zero, now), now, true, None);
+            }
+            says = None;
+        }
+        while end.next_event(now).is_some() {}
+        if end.next_frame(now).is_some() {
+            return Some(now - start);
+        }
+        let next = if sleeps {
+            let next = end.wakes_at(now);
+            assert!(next > now, "it would not sleep at {now}");
+            next
+        } else {
+            now + 16
+        };
+        now = says.map_or(next, |(at, _)| next.min(at));
+    }
+    None
+}
+
+#[test]
+fn a_caller_that_sleeps_until_told_meets_a_node_by_that_node_s_own_time() {
+    const OFF: i64 = 2 * TU as i64;
+    let eight = 8 * SLOT + GUARD;
+    // Two TU after ours: at our own guard the node is not yet past its own, and it is gone by the
+    // time our next slot is.
+    let at = goes_at(Slots(1 << 8), OFF, None, true);
+    assert_eq!(at, Some(eight + 2 * TU));
+    for slots in [1 << 8, 0b11 << 8, 1 << 15 | 1, 0b101 << 6] {
+        for off in [-30_000, -OFF, -1, 0, 1, 1000, OFF, 30_000, 60_000] {
+            let slots = Slots(slots);
+            let (asleep, awake) = [true, false].map(|s| goes_at(slots, off, None, s)).into();
+            let (asleep, awake) = (asleep.unwrap(), awake.unwrap());
+            assert!(
+                (awake - 16..=awake).contains(&asleep),
+                "{slots:?} {off}: {asleep}, not {awake}"
+            );
+        }
+    }
+    // The node's time is another while the packet waits.
+    let says = Some((200 * TU, OFF));
+    let at = goes_at(Slots(1 << 8), 20_000, says, true);
+    assert_eq!(at, Some(eight + 2 * TU));
+}
+
 #[test]
 fn a_caller_with_nothing_to_do_now_sleeps() {
     // A radio that is elsewhere in the first slots, and a caller that takes no events.

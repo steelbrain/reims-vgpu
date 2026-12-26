@@ -174,6 +174,17 @@ impl Peers {
         known.then(|| peer.clock.at(now).stay(peer.here)).flatten()
     }
 
+    /// How long it is until a slot of `to`'s own time is `into` microseconds old, where that is
+    /// known. Of any node's, the first, where `to` is a group.
+    pub fn until(&self, to: Address, into: u64, now: u64) -> Option<u64> {
+        let known = |p: &&Peer| now.saturating_sub(p.heard) < SILENT;
+        let of = |p: &Peer| p.clock.at(now).until(into);
+        if to.is_group() {
+            return self.peers.values().filter(known).map(of).min();
+        }
+        self.peers.get(&to).filter(known).map(of)
+    }
+
     /// As [`Peers::here`], of the node that is here longest from now on.
     pub fn any_here(&self, now: u64) -> Option<Stay> {
         let here = self.peers.keys().filter_map(|to| self.here(*to, now));

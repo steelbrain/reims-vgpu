@@ -902,6 +902,7 @@ impl End {
     pub fn wakes_at(&self, now: u64) -> u64 {
         let m = self.clock.at(now);
         let next_slot = now.saturating_add(m.to_next()).saturating_add(GUARD);
+        let open = now.saturating_add(m.until(GUARD));
         let start = now.saturating_sub(m.into_slot());
         let or_next = |due: u64| if due > now { due } else { next_slot };
         let told = self.told.map_or(now, |t| t.saturating_add(CLOCK_EVERY));
@@ -916,10 +917,13 @@ impl End {
         for w in &self.waiting {
             let can_go = match w.due {
                 Due::From(time) if time > now => time,
-                Due::From(_) | Due::WithPeer if m.into_slot() < GUARD => {
-                    start.saturating_add(GUARD)
+                Due::From(_) => open,
+                // A node comes by its own time: what waits for it can go once both are past the
+                // guard, and that is after a slot of the one's began or of the other's.
+                Due::WithPeer => {
+                    let its = self.peers.until(w.to, GUARD, now);
+                    its.map_or(open, |its| open.min(now.saturating_add(its)))
                 }
-                Due::From(_) | Due::WithPeer => next_slot,
             };
             at = at.min(can_go).min(w.until);
         }
