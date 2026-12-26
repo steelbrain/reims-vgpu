@@ -78,6 +78,10 @@ pub const QUICK_POLLS_FOR: Duration = Duration::from_millis(50);
 /// The pause between two of a poll's questions after [`QUICK_POLLS_FOR`].
 pub const SLOW_POLL: Duration = Duration::from_millis(1);
 
+/// How long the drop of what a kept work kept takes to be logged: it frees device memory and
+/// destroys handles, which can hold up the driver's calls on other threads.
+const SLOW_LET_GO: Duration = Duration::from_millis(100);
+
 /// How often [`Lingering`]'s thread asks whether kept work is done.
 pub const LINGER_POLL: Duration = Duration::from_millis(100);
 
@@ -422,7 +426,15 @@ fn sweep(shared: &Mutex<LingeringState>, runtime: &dyn Runtime) -> bool {
                     state.unheld = state.unheld.saturating_sub(1);
                 }
             }
+            let (what, from) = (kept.what.clone(), runtime.now());
             drop(kept);
+            let took = runtime.elapsed_since(from);
+            if took >= SLOW_LET_GO {
+                log::info!(
+                    "{what}: letting go of what it kept took {:.0} ms",
+                    took.as_secs_f64() * 1e3
+                );
+            }
         } else {
             still.push(kept);
         }

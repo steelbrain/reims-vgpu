@@ -2344,14 +2344,17 @@ fn a_slow_picture_s_line_says_its_failure_s_steps_and_its_polls() {
     let of = Duration::from_millis;
     let unlanded = Unlanded {
         held: of(200),
-        encoded: of(1200),
+        steps: ClearSteps {
+            made: of(200),
+            recorded: of(1000),
+        },
         cleared: of(1300),
     };
     assert_eq!(
         unlanded.says(of(1504)),
         ", and after its landing failed 200 ms until the hardware could no longer write its \
-         output, 1300 ms to clear it (1200 ms of them before the GPU was handed the clear) and 4 ms \
-         to tell the guest"
+         output, 1300 ms to clear it (200 ms to make the clear's command buffer, 1000 ms to record \
+         it, the rest on the GPU) and 4 ms to tell the guest"
     );
     let polled = Polled {
         asked: 4800,

@@ -943,7 +943,7 @@ impl<P: Platform> Landing<'_, P> {
         if clears.is_empty() {
             return Ok(());
         }
-        self.stage.clear_planes(&clears, &|| {})
+        self.stage.clear_planes(&clears, &|_| {})
     }
 
     /// Zeros past `only` each plane staged at `staged` ([`Self::writes_only`]).
@@ -1269,17 +1269,18 @@ impl<P: Platform> Stage<P> {
     /// cache's surface by a render pass that clears its image (`SurfaceTarget::clear`), else
     /// by a fill of its bytes in the cache's buffer, from its first row's first byte to its last
     /// row's last. A plane drawn over Direct3D 11 textures takes no clear here: its draw clears
-    /// the textures where the picture is short (`super::drawn`). `encoded` is called as the clear is
-    /// about to be committed.
+    /// the textures where the picture is short (`super::drawn`). `step` is told each step
+    /// before its commit as it ends.
     fn clear_planes(
         &mut self,
         planes: &[&OutputPlane<P>],
-        encoded: &dyn Fn(),
+        step: &dyn Fn(ClearStep),
     ) -> Result<(), BackendError> {
         const WHAT: &str = "a plane's clear";
         let cb = (self.queue())
             .and_then(begin::<P>)
             .map_err(|why| format!("{WHAT}: {why}"))?;
+        step(ClearStep::Made);
         let mut fills = Vec::new();
         for plane in planes {
             if let Some(target) = &plane.surface {
@@ -1310,7 +1311,7 @@ impl<P: Platform> Stage<P> {
                 Ok(())
             })?;
         }
-        encoded();
+        step(ClearStep::Recorded);
         Ok(finish::<P>(&cb, WHAT)?)
     }
 
@@ -1862,14 +1863,31 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
+/// How long a clear of planes took before the GPU was handed it: to make its command buffer, and
+/// then to record it. Both can wait on the driver, which allocates the memory the commands lie in.
+#[derive(Clone, Copy, Debug, Default)]
+struct ClearSteps {
+    made: Duration,
+    recorded: Duration,
+}
+
+/// A step of a clear of planes before the GPU is handed it, as it ends.
+#[derive(Clone, Copy, Debug)]
+enum ClearStep {
+    /// Its command buffer is made.
+    Made,
+    /// Its commands are recorded.
+    Recorded,
+}
+
 /// The steps a picture that did not land took after its landing failed, before the guest was told.
 struct Unlanded {
     /// The wait for the hardware's work that could still write its output
     /// ([`hold_stalled_landing`]).
     held: Duration,
-    /// The clear of its planes ([`clear_unlanded`]), of which `encoded` went before its commit.
+    /// The clear of its planes ([`clear_unlanded`]), and its steps before the GPU was handed it.
     cleared: Duration,
-    encoded: Duration,
+    steps: ClearSteps,
 }
 
 impl Unlanded {
@@ -1877,11 +1895,13 @@ impl Unlanded {
     fn says(&self, after: Duration) -> String {
         format!(
             ", and after its landing failed {:.0} ms until the hardware could no longer write its \
-             output, {:.0} ms to clear it ({:.0} ms of them before the GPU was handed the clear) \
+             output, {:.0} ms to clear it ({:.0} ms to make the clear's command buffer, {:.0} ms \
+             to record it, the rest on the GPU) \
              and {:.0} ms to tell the guest",
             ms(self.held),
             ms(self.cleared),
-            ms(self.encoded),
+            ms(self.steps.made),
+            ms(self.steps.recorded),
             ms(after.saturating_sub(self.held + self.cleared))
         )
     }
@@ -2900,10 +2920,10 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
                 hold_stalled_landing(clock, since, &error, name);
                 let held_at = clock.now();
                 let unmade = stage.take_unmade();
-                let encoded = clear_unlanded(&output, &mut stage, clock, name);
+                let steps = clear_unlanded(&output, &mut stage, clock, name);
                 unlanded = Some(Unlanded {
                     held: held_at.saturating_duration_since(earlier_at),
-                    encoded,
+                    steps,
                     cleared: clock.elapsed_since(held_at),
                 });
                 // Before the signal: the command buffer waiting for it completes failed, or,
@@ -2977,30 +2997,38 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
 /// The planes of `output` whose fill the decode took as met (`SurfaceTarget::zeros`), as its
 /// picture failed to land: cleared to zeros whole on the session's queue, as the fill would
 /// have left them (the module docs, "A short picture"); a clear that fails is logged. Answers how
-/// long the clear took on `clock` until the GPU was handed it.
+/// long its steps took on `clock` until the GPU was handed it.
 fn clear_unlanded<P: Platform>(
     output: &DecodeOutput<P>,
     stage: &mut Stage<P>,
     clock: &dyn Runtime,
     name: &str,
-) -> Duration {
+) -> ClearSteps {
     let planes: Vec<&OutputPlane<P>> = [&output.luma, &output.chroma]
         .into_iter()
         .filter(|plane| (plane.surface.as_ref()).is_some_and(|target| target.zeros))
         .collect();
     if planes.is_empty() {
-        return Duration::ZERO;
+        return ClearSteps::default();
     }
     let from = clock.now();
-    let encoded = Cell::new(Duration::ZERO);
-    if let Err(error) = stage.clear_planes(&planes, &|| encoded.set(clock.elapsed_since(from))) {
+    let steps = Cell::new(ClearSteps::default());
+    let step = |step| {
+        let (mut now, took) = (steps.get(), clock.elapsed_since(from));
+        match step {
+            ClearStep::Made => now.made = took,
+            ClearStep::Recorded => now.recorded = took.saturating_sub(now.made),
+        }
+        steps.set(now);
+    };
+    if let Err(error) = stage.clear_planes(&planes, &step) {
         log::error!(
             kind:% = error;
             "hardware video: {name}: a new output's planes a picture did not land in were not \
              cleared: {error}"
         );
     }
-    encoded.get()
+    steps.get()
 }
 
 /// What a landing waits for before it writes anything of its output.
