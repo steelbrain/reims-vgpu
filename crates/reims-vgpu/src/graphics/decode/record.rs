@@ -485,7 +485,9 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
         | ObjHandle::ComputePipeline(_)
         | ObjHandle::RateMap(_)
         | ObjHandle::FunctionHandle(_)
-        | ObjHandle::DynamicLibrary(_) => true,
+        | ObjHandle::DynamicLibrary(_)
+        // Not made yet: its create's replay makes it, at an address nothing holds.
+        | ObjHandle::Late(_) => true,
         ObjHandle::Buffer(_) if entry.over_view => {
             entry.over_cache && over_saved_cache(entry, imports)
         }

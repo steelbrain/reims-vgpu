@@ -450,6 +450,19 @@ impl<P: Platform> GraphicsDecoder<P> {
         else {
             return Err(DecodeError::Malformed);
         };
+        if let Some(Entry {
+            handle: ObjHandle::Late(late),
+            record,
+            ..
+        }) = self.entry_unforced(m.obj_id)
+            && late.escaped(act)
+        {
+            // The object made again after a load is as escaped as this one (`super::record`).
+            if let Some(record) = record {
+                record.change(message);
+            }
+            return Ok(());
+        }
         match self.entry(m.obj_id) {
             Some(Entry {
                 handle: ObjHandle::Refused(refused),
@@ -458,28 +471,39 @@ impl<P: Platform> GraphicsDecoder<P> {
                 refused.used(m.obj_id);
                 Ok(())
             }
-            Some(Entry {
-                handle: ObjHandle::Buffer(buffer),
-                escape: Some(escape),
-                record,
-                ..
-            }) => {
+            Some(
+                entry @ Entry {
+                    handle: ObjHandle::Buffer(_),
+                    escape: Some(escape),
+                    record,
+                    ..
+                },
+            ) => {
                 // The object made again after a load is as escaped as this one (`super::record`).
                 if let Some(record) = record
                     && !escape.escaped()
                 {
                     record.change(message);
                 }
-                let copies = self.escaped_copies(context_of(m.obj_id), Arc::clone);
-                let listed = buffer.escaped_copy().and_then(|copy| {
-                    let context = self.context_state(context_of(m.obj_id))?;
-                    Some((context.escapes.clone(), copy))
-                });
-                escape.note(act, m.obj_id, copies, listed);
+                self.note_escaped(act, m.obj_id, entry);
                 Ok(())
             }
             _ => Err(DecodeError::BadReference),
         }
+    }
+
+    /// Notes that the identity of the no-copy buffer of `entry`, which `obj_id` names, escaped by
+    /// the act at `act` of [`ESCAPED_BY`] ([`Escape::note`]); nothing for any other entry.
+    pub(super) fn note_escaped(&self, act: usize, obj_id: u64, entry: &Entry<P>) {
+        let (ObjHandle::Buffer(buffer), Some(escape)) = (&entry.handle, &entry.escape) else {
+            return;
+        };
+        let copies = self.escaped_copies(context_of(obj_id), Arc::clone);
+        let listed = buffer.escaped_copy().and_then(|copy| {
+            let context = self.context_state(context_of(obj_id))?;
+            Some((context.escapes.clone(), copy))
+        });
+        escape.note(act, obj_id, copies, listed);
     }
 
     /// What `f` answers of context `context`'s count of its live escaped copies ([`Escape`]),

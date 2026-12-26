@@ -894,6 +894,8 @@ pub struct RtDevice {
     memory_limit: Option<u64>,
     /// The merges its command buffers owe the guest's pages (`super::owed_merges`).
     owed_merges: Arc<OwedMerges>,
+    /// Held while a commit takes the bytes of its tiled textures (`super::tiled`'s `Takes::take`).
+    tiled_takes: crate::core::sync::Mutex<()>,
     /// Its heaps' budgets looked at while it lives (`super::heaps`).
     _heaps: Option<super::heaps::Watch>,
 }
@@ -918,6 +920,11 @@ impl RtDevice {
     /// The merges its command buffers owe the guest's pages (`super::owed_merges`).
     pub(super) fn owed_merges(&self) -> &Arc<OwedMerges> {
         &self.owed_merges
+    }
+
+    /// Held while a commit takes the bytes of its tiled textures (`super::tiled`).
+    pub(super) fn tiled_takes(&self) -> &crate::core::sync::Mutex<()> {
+        &self.tiled_takes
     }
 
     /// rt's device.
@@ -1419,6 +1426,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         guessed: Guessed::default(),
         memory_limit,
         owed_merges: Arc::default(),
+        tiled_takes: crate::core::sync::Mutex::new(()),
         _heaps: heaps,
     }))
 }
@@ -1985,6 +1993,23 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 buffer::of_length(self, sel, length, options)
             }
         )
+    }
+
+    /// The platform's own tiled texture over the pages (`super::tiled`, "Over a guest's pages with
+    /// no buffer over them"). A recording writes none: `None` while one runs.
+    fn new_tiled_texture_over_pages(
+        &self,
+        descriptor: &<RtPlatform as Platform>::TextureDescriptor,
+        pages: &Arc<crate::core::platform::resource::HostPages>,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<<RtPlatform as Platform>::Texture> {
+        super::tiled::over_pages(self, descriptor, pages, offset, bytes_per_row)
+    }
+
+    /// Any but while a recording runs, which names a texture's buffer.
+    fn tiles_over_pages(&self) -> bool {
+        !crate::recorder::on()
     }
 
     /// [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s, a Shared one not zeroed

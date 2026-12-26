@@ -5748,6 +5748,21 @@ device took the feature.
   call returns, so the answer, and the call, wait for the import. The host
   counts those waits, their time and the longest (`rt-pages-import-waits`,
   `rt-pages-import-wait-ns`, `rt-pages-import-wait-max-ns`).
+- **Small buffers that only textures read.** The guest's compositor makes a
+  no-copy buffer of a page or two for each icon and line of a menu, 36 to 81
+  of them, lays one tiled texture over each and uses the buffer for nothing
+  else (measured 2026-12-26, a macOS 26.7.2 guest). So where the host answers
+  a pages block of 64 KiB or less with no address, it makes the block no view:
+  the block's `BUFFER_OVER_PAGES` stands for a buffer not made yet, and a tiled
+  texture over it for one filled from the pages. The commit that first uses
+  such textures maps the pages of all of them side by side and imports that
+  once, the GPU copies each texture from there, and the import goes as that
+  work retires. Whatever else names the buffer makes it and its block's view
+  there and then: its `PAGES_BUFFER_ADDRESS`, a binding, a copy, another
+  texture. A guest sees no difference. A block made again over pages that were
+  left so lately has its view at once, and keeps it in the views' cache
+  (`crates/reims-vgpu/src/graphics/decode/late_pages.rs`). A host that does not
+  offer `IMPORT_ADDRESSES_LATER` makes every view before its answer.
 
 **Every surface cached.** Where the guest took `SURFACE_CACHE_EVERY` (feature
 bit 62), the host's GPU form of every IOSurface is its device cache: it keeps
@@ -5923,7 +5938,8 @@ them as reads, and a pass that may write through one syncs them both ways.
 view once, as a buffer over the whole view that the block's `BUFFER_OVER_PAGES`
 buffers lie in. On metal2vulkan-runtime's device, where the guest took
 `IMPORT_ADDRESSES`, that import is made at the block's `SURFACE_PAGES`, before
-its answer ("Import addresses"); else at the block's first message that needs
+its answer or right after it, but a small block's at its first use as a buffer
+("Import addresses"); else at the block's first message that needs
 it. On RADV the import is one dma-buf a view, or several where its pages pass
 udmabuf's limits (the Vulkan crate's `rt_platform/buffer.rs`, "Dma-bufs of the
 pages"), and the driver lists every import in every submission, so each live

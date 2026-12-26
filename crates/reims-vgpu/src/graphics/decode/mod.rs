@@ -236,6 +236,7 @@ mod helpers;
 mod icb;
 mod imports;
 mod lane;
+mod late_pages;
 mod library;
 mod managed;
 mod names;
@@ -650,6 +651,9 @@ enum ObjHandle<P: Platform> {
     Sampler(P::SamplerState),
     DepthStencil(P::DepthStencilState),
     Buffer(P::Buffer),
+    /// A small no-copy buffer over a guest's pages, not made until something names it as a buffer
+    /// ([`late_pages`]): [`GraphicsDecoder::entry`] answers what it was made as.
+    Late(Box<late_pages::Late<P>>),
     Texture(P::Texture),
     Heap(P::Heap),
     RenderPipeline(P::RenderPipeline),
@@ -732,6 +736,7 @@ impl<P: Platform> ObjHandle<P> {
             ObjHandle::Sampler(_) => "Sampler",
             ObjHandle::DepthStencil(_) => "DepthStencil",
             ObjHandle::Buffer(_) => "Buffer",
+            ObjHandle::Late(_) => "Late",
             ObjHandle::Texture(_) => "Texture",
             ObjHandle::Heap(_) => "Heap",
             ObjHandle::RenderPipeline(_) => "RenderPipeline",
@@ -3919,8 +3924,18 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// The entry of `obj_id` the message sees (its view of the object's context's table, taken
     /// at its first naming of an object there where not before; [`tables`]), where it is the
     /// current context's to name: a process names only its own objects, and an id of another's
-    /// resolves to nothing (a bad reference where it is named).
+    /// resolves to nothing (a bad reference where it is named). A no-copy buffer not made yet
+    /// ([`late_pages`]) is made, and its entry as a buffer answered.
     fn entry(&self, obj_id: u64) -> Option<&Entry<P>> {
+        let entry = self.entry_unforced(obj_id)?;
+        Some(match &entry.handle {
+            ObjHandle::Late(late) => self.late_made(obj_id, entry, late),
+            _ => entry,
+        })
+    }
+
+    /// [`Self::entry`], a no-copy buffer not made yet left so.
+    fn entry_unforced(&self, obj_id: u64) -> Option<&Entry<P>> {
         if let Some(at) = self.recent.get(obj_id) {
             // SAFETY: an entry a view of `views` found below, which the view lends for its own
             // life; the view stays there until the message ends, which empties the cache first.
@@ -4460,6 +4475,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .saturating_duration_since(settle.begun)
                 .as_micros()
         );
+    }
+
+    /// Leaves the pages block at `block`, whose `SURFACE_PAGES` was answered with no address,
+    /// without a view until a buffer over it is used as one, where that pays on `device`
+    /// ([`late_pages`]): whether it did.
+    pub(crate) fn leave_late(&self, device: &P::Device, block: u64) -> bool {
+        device.tiles_over_pages() && self.shared.surface_views.lock().leave_late(block)
     }
 
     /// The surface worker (for the tests).
@@ -5744,6 +5766,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                 };
                 let desc = self.texture_asked(device, m.obj_id, m.resource_id, &m.desc)?;
                 let descriptor = self.platform.texture_descriptor(&desc);
+                let bytes = texture_bytes(&m.desc, m.bytes_per_row, bytes_per_image);
+                // A tiled one over a small no-copy buffer nothing used yet lies over its pages.
+                let rows = (m.offset, m.bytes_per_row, bytes);
+                if tiled
+                    && let Some(entry) = self.tiled_over_late(&descriptor, m.buffer_obj_id, rows)
+                {
+                    self.store(m.obj_id, entry);
+                    return Ok(());
+                }
                 self.texture_over_cache(device, m.buffer_obj_id)?;
                 // The texture reads the guest's named buffer; a buffer the host
                 // does not hold is a guest protocol error, not a refusal.
@@ -5775,7 +5806,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     made
                 };
-                let bytes = texture_bytes(&m.desc, m.bytes_per_row, bytes_per_image);
                 let range = (m.offset, bytes);
                 Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range)?)
             }

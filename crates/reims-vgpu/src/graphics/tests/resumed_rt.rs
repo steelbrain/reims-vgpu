@@ -273,8 +273,10 @@ impl Vm {
         self.read(RESOLVED, TEXELS)
     }
 
-    /// The live buffer `obj_id`.
+    /// The live buffer `obj_id`, named as a guest's command names it, which makes a no-copy one
+    /// nothing used yet (`crate::graphics::decode::late_pages`).
     fn buffer(&self, obj_id: u64) -> <RtPlatform as Platform>::Buffer {
+        let _ = self.device.decoder_gpu_address(obj_id);
         let decoder = self.device.control.decoder();
         decoder.buffer_made_again(obj_id).unwrap()
     }

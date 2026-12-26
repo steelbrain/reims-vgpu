@@ -3412,7 +3412,7 @@ fn tiled_levels_gap_kind(format: rt::PixelFormat) -> &'static str {
 /// format of a block extent [`TILED_REFUSED_COMPRESSED_CODE`]; else of one with a depth aspect,
 /// one with a stencil aspect too among them, [`TILED_REFUSED_DEPTH_CODE`]; else of one with a
 /// stencil aspect [`TILED_REFUSED_STENCIL_CODE`]. `None` for any other format.
-fn tiled_refused_code(format: rt::PixelFormat) -> Option<&'static str> {
+pub(super) fn tiled_refused_code(format: rt::PixelFormat) -> Option<&'static str> {
     use metal2vulkan::metal::format;
     use metal2vulkan::vk::ImageAspectFlags;
     let aspects = format::aspects(format);

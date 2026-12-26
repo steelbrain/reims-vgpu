@@ -327,6 +327,11 @@
 //! cached apart: a read-only block takes only a cached view whose import drops the GPU's writes,
 //! and any other block only one whose import keeps them. The refusals above stay.
 //!
+//! A small block of pages its process may write, answered with no address
+//! (`IMPORT_ADDRESSES_LATER`), gets its view and its address at the first use of a buffer over it
+//! as a buffer, not after its answer ([`SurfaceViews::leave_late`], [`super::late_pages`]): a tiled
+//! texture over such a buffer reads the pages with neither.
+//!
 //! **Unchanging pages** (`RGFX_SURFACE_PAGES_UNCHANGING`, `RGFX_FEATURE_UNCHANGING_PAGES`). A
 //! read-only block the guest marks unchanging holds pages its process can never write and no one
 //! else writes, a file's on a read-only volume, anonymous memory with a copy pending, or anonymous
@@ -502,6 +507,10 @@ pub(super) const AGED: u64 = u64::MAX - 1;
 
 /// The target of the views' debug lines (the module doc, "The cache's debug lines").
 const VIEWS_TARGET: &str = "reims_vgpu::graphics::surface_pages";
+
+/// How many blocks last left without a view the views keep the runs of
+/// ([`SurfaceViews::leave_late`]): several menus' worth.
+const LATE_LATELY: usize = 512;
 
 /// The code of a host's view of a surface's memory for a video device that pins its pages
 /// (`ViewMemory`'s `host_view`, for a CUDA registration) whose pages lie in a view mapped through
@@ -1126,6 +1135,9 @@ pub(crate) struct Private<P: Platform> {
     address: Option<ViewAddress>,
     /// Whether the guest was told that address ([`SurfaceViews::told`]).
     told: bool,
+    /// Whether its view is made at the first use of a buffer over it as a buffer, not before
+    /// ([`super::late_pages`], [`SurfaceViews::leave_late`]).
+    late: bool,
     /// Its view's import is a block the platform knows, at the import buffer's address
     /// ([`ViewImports`]): every buffer over the block at the view's address is pinned there.
     known: bool,
@@ -1300,6 +1312,9 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// such block's view is made at its `SURFACE_PAGES`, and its address is its import's
     /// ([`Self::pages_address`]).
     known_imports: Option<ViewImports<P>>,
+    /// The runs of the blocks last left without a view, by [`runs_hash`], the latest at the back:
+    /// [`LATE_LATELY`] at most ([`Self::leave_late`]).
+    left_late: std::collections::VecDeque<u64>,
     /// The age's timer, told as a view is cached ([`Self::set_age`]).
     age: Option<Arc<AgeTimer>>,
     /// The platform's clock, which times a known import's switch ([`Self::switched`]).
@@ -1347,6 +1362,7 @@ impl<P: Platform> SurfaceViews<P> {
             resets,
             view_addresses: Arc::new(Mutex::new(HostAddresses::imports())),
             known_imports: None,
+            left_late: std::collections::VecDeque::new(),
             age: None,
             now,
         }
@@ -1647,6 +1663,7 @@ impl<P: Platform> SurfaceViews<P> {
                         context: pages.context,
                         since: 0,
                         told: false,
+                        late: false,
                         view: None,
                         ram,
                         access,
@@ -2470,10 +2487,63 @@ impl<P: Platform> SurfaceViews<P> {
         contexts
     }
 
-    /// Whether the block at `block` is a pages block whose view is not made yet: its first
-    /// `BUFFER_OVER_PAGES` makes it ([`Self::private_view`]).
+    /// Whether the block at `block` is a pages block whose view is not made yet and that its first
+    /// `BUFFER_OVER_PAGES` makes ([`Self::private_view`]): not one left late
+    /// ([`Self::leave_late`]).
     pub(crate) fn private_unmade(&self, block: u64) -> bool {
-        self.private.get(&block).is_some_and(|p| p.view.is_none())
+        (self.private.get(&block)).is_some_and(|p| p.view.is_none() && !p.late)
+    }
+
+    /// Leaves the pages block at `block` without a view until a buffer over it is used as one
+    /// ([`super::late_pages`]), where it is a small one of pages its process may write, whose view
+    /// is not made: whether it did. Not one whose view the cache keeps with its import, which its
+    /// first buffer takes, nor one whose pages were left so before among the last
+    /// [`LATE_LATELY`]: an app that makes such buffers over the same pages again and again has
+    /// them keep one import.
+    pub(crate) fn leave_late(&mut self, block: u64) -> bool {
+        let Some(p) = self.private.get(&block).filter(|p| {
+            p.view.is_none()
+                && p.access == PagesAccess::Writable
+                && p.length <= super::late_pages::LATE_BYTES
+        }) else {
+            return false;
+        };
+        let hash = runs_hash(&p.runs);
+        let kept = self.cache.find(&p.runs, hash, |c| {
+            c.import.is_some() && c.access == PagesAccess::Writable
+        });
+        if kept.is_some() || self.left_late.contains(&hash) {
+            return false;
+        }
+        if self.left_late.len() >= LATE_LATELY {
+            self.left_late.pop_front();
+        }
+        self.left_late.push_back(hash);
+        if let Some(p) = self.private.get_mut(&block) {
+            p.late = true;
+        }
+        true
+    }
+
+    /// The pages of the pages block at `block`, left without a view ([`Self::leave_late`]) and
+    /// with none made since, where it was made for `context` (any where `None`) and holds the
+    /// `block_size` bytes a message names: its runs and their bytes.
+    fn left_pages(
+        &self,
+        block: u64,
+        block_size: u64,
+        context: Option<u32>,
+    ) -> Option<(Vec<(u64, u64)>, u64)> {
+        (self.private.get(&block))
+            .filter(|p| p.late && p.view.is_none())
+            .filter(|p| block_size <= p.block_size && context.is_none_or(|c| c == p.context))
+            .map(|p| (p.runs.clone(), p.length))
+    }
+
+    /// Whether the block at `block` is a pages block with a view (for the tests).
+    #[cfg(test)]
+    pub(crate) fn has_view(&self, block: u64) -> bool {
+        self.private.get(&block).is_some_and(|p| p.view.is_some())
     }
 
     /// Whether the block at `block` is a pages block of pages its process maps read-only
@@ -3143,6 +3213,70 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         if !self.read_only_pages_admit("BUFFER_OVER_PAGES", m.block_offset, Some(m.options)) {
             return Err(super::DecodeError::Refused.into());
         }
+        let entry = match self.left_late(&m) {
+            Some(pages) => {
+                let span = Some((m.block_offset, m.block_size));
+                let late = super::late_pages::Late::new(device, m, pages);
+                super::tables::Entry::of(super::ObjHandle::Late(Box::new(late))).over(span)
+            }
+            None => self.pages_buffer(device, &m)?,
+        };
+        self.store(m.obj_id, entry);
+        Ok(())
+    }
+
+    /// The pages of the block the `BUFFER_OVER_PAGES` `m` names, where its buffer is made at its
+    /// first use as one ([`super::late_pages`]): the block was left without a view and has none
+    /// yet, the guest gives the buffer no address, and the buffer lies in the block. Any other is
+    /// made now, or refused.
+    fn left_late(
+        &self,
+        m: &RgfxBufferOverPages,
+    ) -> Option<Arc<reims_vgpu_vulkan::core::platform::resource::HostPages>> {
+        use reims_vgpu_vulkan::core::platform::resource::{HostPages, MapPages, MappedPages};
+        let (runs, length) = (self.shared.surface_views.lock()).left_pages(
+            m.block_offset,
+            m.block_size,
+            self.context,
+        )?;
+        let end = m.offset.checked_add(m.length)?;
+        if m.gpu_address != 0 || m.length == 0 || end > length {
+            return None;
+        }
+        // Weak: the pages are held by the entries of the tables the decoder's state holds.
+        let shared = Arc::downgrade(&self.shared);
+        let map: MapPages = Arc::new(move |runs| {
+            let shared = shared.upgrade()?;
+            let length = runs.iter().map(|&(_, length)| length).sum();
+            let (views, platform) = (&shared.surface_views, &*shared.platform);
+            SurfaceViews::make_room_for(views, platform, runs.len(), length);
+            match SurfaceViews::map_runs(views, runs, length) {
+                Ok(view) => Some(MappedPages {
+                    first: view.base(),
+                    length: view.length(),
+                    hold: Box::new(view),
+                }),
+                Err(why) => {
+                    views.lock().refused(why);
+                    None
+                }
+            }
+        });
+        Some(Arc::new(HostPages { runs, length, map }))
+    }
+
+    /// The entry of the buffer the `BUFFER_OVER_PAGES` `m` asks for ([`Self::buffer_over_pages`]),
+    /// its block's view made where it is not yet.
+    pub(super) fn pages_buffer(
+        &self,
+        device: &P::Device,
+        m: &RgfxBufferOverPages,
+    ) -> Result<super::tables::Entry<P>, super::Stop> {
+        let left = (self.shared.surface_views.lock()).left_pages(m.block_offset, 0, None);
+        if left.is_some() {
+            // One left late takes its address now, as one whose view is made after its answer.
+            self.pages_address(device, m.block_offset);
+        }
         let view = SurfaceViews::private_view(
             &self.shared.surface_views,
             &*self.platform,
@@ -3214,16 +3348,15 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         if m.gpu_address != 0 {
             escape.hand(super::escape::HandedTo::Guest);
         }
+        if read_only {
+            count_read_only_pages_buffer(m.length);
+        }
         let entry = super::tables::Entry::of(super::ObjHandle::Buffer(buffer))
             .over(Some((m.block_offset, m.block_size)))
             .with_bytes(Some(bytes))
             .escapes(escape)
             .counted(live);
-        self.store(m.obj_id, entry);
-        if read_only {
-            count_read_only_pages_buffer(m.length);
-        }
-        Ok(())
+        Ok(entry)
     }
 
     /// A `PAGES_BUFFER_ADDRESS`' answer: [`RGFX_STATUS_OK`] and the GPU address the buffer or heap
@@ -3290,10 +3423,12 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             }
             _ => None,
         };
-        let Some(entry) = buffer.and_then(|id| self.entry(id)) else {
+        let Some(entry) = buffer.and_then(|id| self.entry_unforced(id)) else {
             return false;
         };
+        let entry = entry.now();
         match (&entry.handle, entry.escape.as_ref().map(|e| e.over())) {
+            (super::ObjHandle::Late(_), _) => true,
             (super::ObjHandle::Refused(refused), _) => refused.kind == RGFX_CMD_BUFFER_OVER_PAGES,
             (
                 super::ObjHandle::Buffer(_),
@@ -3494,7 +3629,7 @@ pub(super) mod tests {
         r
     }
 
-    fn header(r#type: u32) -> RgfxMsgHeader {
+    pub(crate) fn header(r#type: u32) -> RgfxMsgHeader {
         RgfxMsgHeader::of(r#type, 0, 0)
     }
 

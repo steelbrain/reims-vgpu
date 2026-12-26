@@ -328,9 +328,15 @@ impl RenderPassDesc<'_, RtPlatform> {
         self.attached().map(one).collect()
     }
 
-    /// The tiled textures the pass's attachments render, each attachment's (`super::tiled`).
+    /// The tiled textures the pass's attachments render and resolve into (`super::tiled`).
     pub fn tiled(&self) -> Vec<std::sync::Arc<Tiled>> {
-        (self.attached().filter_map(|a| a.texture.tiled().cloned())).collect()
+        let textures = self.attached().flat_map(|a| {
+            let resolve = a.resolve.map(|resolve| resolve.0);
+            std::iter::once(a.texture).chain(resolve)
+        });
+        textures
+            .filter_map(|texture| texture.tiled().cloned())
+            .collect()
     }
 
     /// Notes in `used` the copies the pass's attachments, their resolves and its visibility

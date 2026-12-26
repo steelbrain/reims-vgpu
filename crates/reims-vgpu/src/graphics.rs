@@ -4940,8 +4940,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     answer.answer_at(status, at);
                 }
                 // Answered above: the view is made after it, on the views worker, holding the
-                // settle until it is.
-                (Some(RGFX_STATUS_OK), None) if wants_address => {
+                // settle until it is, but where it is left to a buffer's first use
+                // (`decode::late_pages`).
+                (Some(RGFX_STATUS_OK), None)
+                    if wants_address
+                        && (me.imports_write || !me.decoder().leave_late(&me.device, block)) =>
+                {
                     return Some(Box::new(move || {
                         {
                             let _carried = me.reset_gate.read_recursive();

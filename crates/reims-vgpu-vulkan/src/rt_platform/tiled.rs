@@ -39,17 +39,33 @@
 //!   within the buffer. Any other is Metal's validation's stop as the texture is made, here nil,
 //!   counted (`rt-refused-metal`).
 //!
-//! What differs from the Macs, and from rt's tiled form, which takes the bytes as the using command
-//! runs: a CPU write after the commit and before the command, and a GPU write of the bytes by an
+//! **Over a guest's pages with no buffer over them** ([`over_pages`],
+//! `GpuDevice::new_tiled_texture_over_pages`). The guest's compositor makes a small no-copy buffer
+//! for each icon and line of a menu it shows, lays one tiled texture over it and uses it for
+//! nothing else, 36 to 81 of them a menu (**measured** 2026-12-26, a macOS 26.7.2 guest's Safari),
+//! most over one or two pages, those of two apart in the guest's RAM. Each buffer's import is a
+//! call of the driver's, and so is its free. So the texture is made with no buffer, and the commit
+//! that first uses any such textures maps the pages of all of them side by side, imports that
+//! mapping once ([`Batch`]), and names each texture its rows there (rt's `set_tiled_source`). rt
+//! fills it from them as the command buffer runs, after its waits for events, as it does one over a
+//! buffer: no byte is copied on the way, and no page of another's lies in the import. The import
+//! goes as rt says the work that filled them has retired, and the mapping with it. A texture that
+//! takes them again, after a `didModifyData`, is one its app writes and shows again and again: from
+//! its second take on it keeps an import of its own, as one over a buffer has its buffer's.
+//!
+//! What differs in the platform's own take from the Macs', and from rt's tiled form, which takes
+//! the bytes as the using command runs: a CPU write after the commit and before the command, and a GPU write of the bytes by an
 //! earlier command buffer the device still holds (at an event wait, or in a queue's group), are in
 //! no level; and the later levels are not made. Each texture's take is counted ([`TAKES_CODE`]).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Handle as _;
+use crate::core::platform::host_range::HostRange;
+use crate::core::platform::resource::HostPages;
 use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::sync::Mutex;
 
@@ -65,6 +81,22 @@ const SEL: &str = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
 /// The code of a tiled texture's take by the platform's own take, counted per texture taken.
 pub const TAKES_CODE: &str = "rt-tiled-takes";
 
+/// The code of a tiled texture's take of a guest's pages with no buffer over them ([`over_pages`]),
+/// counted per texture taken.
+pub const PAGES_TAKES_CODE: &str = "rt-tiled-pages-takes";
+
+/// The imports of the pages such takes read, one a [`Batch`], under the makes' own codes
+/// (`crate::answer::making_as`).
+pub const PAGES_IMPORTS: crate::answer::MadeCodes = crate::answer::MadeCodes {
+    made: "rt-imports-tiled-pages",
+    live_most: "rt-imports-tiled-pages-live-most",
+    addressed: false,
+};
+
+/// The most runs of pages one [`Batch`] maps: as many as one dma-buf holds at udmabuf's stock
+/// `list_limit`. A menu's textures lie in about 110 pages (the module's docs).
+const BATCH_RUNS: usize = 1024;
+
 /// Metal's flag of a format of blocks (`MTLPixelFormatGetInfoForDevice`'s flags bit 10).
 const BLOCKS: u64 = 0x400;
 
@@ -72,14 +104,25 @@ const BLOCKS: u64 = 0x400;
 pub struct Tiled {
     /// rt's texture, whose level 0 the take fills.
     texture: rt::Texture,
-    /// The buffer whose bytes it takes, held as Metal's texture holds its buffer.
-    buffer: RtObj<RtBuffer>,
-    /// Where level 0's first row lies in the buffer.
+    /// The bytes it takes.
+    from: From,
+    /// Where level 0's first row lies in them.
     offset: u64,
     /// From one row's first byte to the next's.
     bytes_per_row: u64,
+    /// Whether it took them once, those of a guest's pages.
+    taken: AtomicBool,
     /// Its next use takes the bytes: from its making, and again from a `didModifyData`.
     stale: AtomicBool,
+}
+
+/// What a tiled texture takes its bytes from.
+enum From {
+    /// A buffer, held as Metal's texture holds its buffer.
+    Buffer(RtObj<RtBuffer>),
+    /// A guest's pages, with no buffer over them, and the import of them alone that the texture
+    /// keeps from its second take on.
+    Pages(Arc<HostPages>, OnceLock<RtObj<RtBuffer>>),
 }
 
 impl Tiled {
@@ -91,11 +134,21 @@ impl Tiled {
         offset: u64,
         bytes_per_row: u64,
     ) -> Arc<Tiled> {
-        Arc::new(Tiled {
-            texture: texture.clone(),
-            buffer: buffer.clone_ref(),
+        Tiled::from(
+            texture,
+            From::Buffer(buffer.clone_ref()),
             offset,
             bytes_per_row,
+        )
+    }
+
+    fn from(texture: &rt::Texture, from: From, offset: u64, bytes_per_row: u64) -> Arc<Tiled> {
+        Arc::new(Tiled {
+            texture: texture.clone(),
+            from,
+            offset,
+            bytes_per_row,
+            taken: AtomicBool::new(false),
             stale: AtomicBool::new(true),
         })
     }
@@ -191,18 +244,217 @@ impl Takes {
     }
 
     /// The commit, on `device`: takes the bytes of each texture noted whose bytes are still to
-    /// take, ahead of the command buffer (the module's docs). None is noted since. `Err` with
-    /// rt's first refusal, each counted: the command buffer reads a level 0 not taken.
-    pub fn take(&self, device: &RtDevice) -> Result<(), rt::Error> {
+    /// take, ahead of the command buffer, or, of one over a guest's pages, names them to rt, which
+    /// takes them as the command buffer runs (the module's docs). None is noted since. `Err` with
+    /// why the first refused was, each counted: the command buffer reads a level 0 not taken, or
+    /// rt refuses its commit where it was never named any.
+    pub fn take(&self, device: &RtObj<RtDevice>) -> Result<(), NilCause> {
         let noted = std::mem::take(&mut *self.0.lock());
-        let stale: Vec<Arc<Tiled>> = (noted.into_iter())
-            .filter(|t| t.stale.swap(false, Ordering::AcqRel))
-            .collect();
-        match stale.is_empty() {
-            true => Ok(()),
-            false => take(device.rt(), &stale),
+        if noted.is_empty() {
+            return Ok(());
+        }
+        // Another commit that names one of them waits, and finds it named.
+        let _naming = device.tiled_takes().lock();
+        let (mut taken, mut named) = (Vec::new(), Vec::new());
+        for tiled in noted {
+            if tiled.stale.swap(false, Ordering::AcqRel) {
+                match &tiled.from {
+                    From::Buffer(..) => taken.push(tiled),
+                    From::Pages(..) => named.push(tiled),
+                }
+            }
+        }
+        let names = name(device, named);
+        match taken.is_empty() {
+            true => names,
+            false => (take(device.rt(), &taken).map_err(|error| nil_cause(&error))).and(names),
         }
     }
+}
+
+/// Names to rt the bytes each of `named` takes, those of its guest's pages: of all that take them
+/// the first time in one import of all their pages ([`Batch`]), which is rt's alone from then on;
+/// of any other in an import of its own, which it keeps. `Err` with why the last refused was, each
+/// named again at its next use.
+fn name(device: &RtObj<RtDevice>, named: Vec<Arc<Tiled>>) -> Result<(), NilCause> {
+    let (mut first, mut again) = (Vec::new(), Vec::new());
+    for tiled in named {
+        if let From::Pages(pages, _) = &tiled.from {
+            let pages = Arc::clone(pages);
+            match tiled.taken.swap(true, Ordering::AcqRel) {
+                false => first.push((tiled, pages)),
+                true => again.push((tiled, pages)),
+            }
+        }
+    }
+    let first = Batch::of(first).into_iter().map(|batch| (batch, false));
+    let again = (again.into_iter()).flat_map(|one| Batch::of(vec![one]));
+    let (mut answer, mut count) = (Ok(()), 0);
+    for (batch, keeps) in first.chain(again.map(|batch| (batch, true))) {
+        let buffer = match keeps {
+            true => batch.kept(device),
+            false => batch.imported(device),
+        };
+        let Some(buffer) = buffer else {
+            answer = Err(NilCause::Memory);
+            batch.takes.iter().for_each(|(tiled, _)| tiled.modified());
+            continue;
+        };
+        for (tiled, at) in &batch.takes {
+            let from = at + tiled.offset;
+            match (tiled.texture).set_tiled_source(buffer.rt(), from, tiled.bytes_per_row) {
+                Ok(()) => count += 1,
+                Err(error) => {
+                    rt_refused(SEL, &error);
+                    answer = Err(nil_cause(&error));
+                    tiled.modified();
+                }
+            }
+        }
+    }
+    crate::answer::count_measure_by(PAGES_TAKES_CODE, count);
+    answer
+}
+
+/// Pages one import holds side by side for the takes of the textures over them.
+struct Batch {
+    /// The runs of the guest's RAM, in order.
+    runs: Vec<(u64, u64)>,
+    /// Their bytes.
+    length: u64,
+    /// What maps them.
+    map: crate::core::platform::resource::MapPages,
+    /// The textures, each with where its pages begin in the import.
+    takes: Vec<(Arc<Tiled>, u64)>,
+}
+
+impl Batch {
+    /// The batches of `takes`, each a texture and its pages: pages several textures take lie in one
+    /// once, and each holds [`BATCH_RUNS`] runs at most, or one texture's. Pages that follow each
+    /// other in the guest's RAM lie so in a batch, as one run, which one call maps.
+    fn of(mut takes: Vec<(Arc<Tiled>, Arc<HostPages>)>) -> Vec<Batch> {
+        takes.sort_by_key(|(_, pages)| pages.runs.first().copied());
+        let mut batches: Vec<Batch> = Vec::new();
+        let mut placed: Vec<(*const HostPages, u64)> = Vec::new();
+        for (tiled, pages) in takes {
+            if let Some(&(_, at)) = placed.iter().find(|(p, _)| std::ptr::eq(*p, &*pages))
+                && let Some(batch) = batches.last_mut()
+            {
+                batch.takes.push((tiled, at));
+                continue;
+            }
+            let fits = |b: &Batch| b.runs.len() + pages.runs.len() <= BATCH_RUNS;
+            if !batches.last().is_some_and(fits) {
+                placed.clear();
+                batches.push(Batch {
+                    runs: Vec::new(),
+                    length: 0,
+                    map: Arc::clone(&pages.map),
+                    takes: Vec::new(),
+                });
+            }
+            let Some(batch) = batches.last_mut() else {
+                continue;
+            };
+            placed.push((Arc::as_ptr(&pages), batch.length));
+            batch.takes.push((tiled, batch.length));
+            for &(address, length) in &pages.runs {
+                match batch.runs.last_mut() {
+                    Some((last, bytes)) if last.checked_add(*bytes) == Some(address) => {
+                        *bytes += length;
+                    }
+                    _ => batch.runs.push((address, length)),
+                }
+            }
+            batch.length += pages.length;
+        }
+        batches
+    }
+
+    /// [`Self::imported`]'s buffer of the pages of one texture that took them before, which it
+    /// keeps, made here the first time.
+    fn kept(&self, device: &RtObj<RtDevice>) -> Option<RtObj<RtBuffer>> {
+        let (tiled, _) = self.takes.first()?;
+        let From::Pages(_, kept) = &tiled.from else {
+            return None;
+        };
+        if kept.get().is_none() {
+            let _ = kept.set(self.imported(device)?);
+        }
+        kept.get().map(RtObj::clone_ref)
+    }
+
+    /// The Shared buffer over the pages mapped side by side, their one import, which holds the
+    /// mapping until rt frees it; `None`, counted, where they are not mapped or not imported.
+    fn imported(&self, device: &RtObj<RtDevice>) -> Option<RtObj<RtBuffer>> {
+        let mapped = (self.map)(&self.runs)?;
+        let hold = mapped.hold;
+        // SAFETY: `hold` keeps the pages mapped, and the buffer's deallocator holds it until rt
+        // freed the import.
+        let bytes = unsafe { HostRange::new(mapped.first, mapped.length) };
+        crate::answer::making_as(PAGES_IMPORTS, || {
+            let gone: crate::core::platform::device::NoCopyDeallocator =
+                Box::new(move || drop(hold));
+            super::buffer::over_host_memory(
+                device,
+                SEL,
+                bytes,
+                self.length,
+                0,
+                None,
+                None,
+                Some(gone),
+            )
+        })
+        .ok()
+    }
+}
+
+/// Whether a tiled texture of `desc`, rows `bytes_per_row` apart from `offset` in `length` bytes,
+/// is one [`over_pages`] makes: 2D, of one level, slice and sample, of a format rt makes a tiled
+/// texture of, the layout one Metal takes. Any other is made over its buffer, which answers it.
+fn takes_pages(
+    device: &rt::Device,
+    desc: &TextureDesc,
+    length: u64,
+    (offset, bytes_per_row): (u64, u64),
+) -> bool {
+    /// `MTLTextureType2D`.
+    const TYPE_2D: u64 = 2;
+    desc.texture_type == TYPE_2D
+        && desc.mipmap_level_count <= 1
+        && desc.array_length <= 1
+        && desc.sample_count <= 1
+        && desc.depth <= 1
+        && block(device, desc.pixel_format).0 != 0
+        && crate::gpu::runtime_pixel_format(desc.pixel_format)
+            .is_some_and(|format| super::buffer::tiled_refused_code(format).is_none())
+        && bad_layout(device, desc, length, offset, bytes_per_row).is_none()
+}
+
+/// The tiled texture of `descriptor` over the guest's pages `pages`, from `offset` in them, rows
+/// `bytes_per_row` apart, with no buffer over them (the module's docs): Shared, as one over a
+/// Shared buffer is. `None`, nothing counted, for one [`takes_pages`] says it makes none of, while
+/// a recording runs, which names a texture's buffer, and where rt makes none.
+pub(super) fn over_pages(
+    device: &RtObj<RtDevice>,
+    descriptor: &RtObj<super::descriptor::TextureFields>,
+    pages: &Arc<HostPages>,
+    offset: u64,
+    bytes_per_row: u64,
+) -> Option<RtObj<RtTexture>> {
+    let desc = descriptor.desc();
+    let rows = (offset, bytes_per_row);
+    if crate::recorder::on() || !takes_pages(device.rt(), &desc, pages.length, rows) {
+        return None;
+    }
+    let make = |d: &rt::TextureDescriptor, at: Option<u32>| device.rt().new_tiled_texture(d, at);
+    let held = (0, super::texture::STORAGE_BITS);
+    let diag = |_: &super::diag::Shape| super::diag::Made::new(super::diag::Call::Tiled);
+    let texture = super::texture::make_over(device, SEL, &desc, held, make, diag, None)?;
+    let from = From::Pages(Arc::clone(pages), OnceLock::new());
+    texture.set_tiled(Tiled::from(texture.rt(), from, offset, bytes_per_row));
+    Some(texture)
 }
 
 /// Takes the bytes of each of `tiled` on `device`: one command buffer of a new queue, which holds
@@ -218,6 +470,9 @@ fn take(device: &rt::Device, tiled: &[Arc<Tiled>]) -> Result<(), rt::Error> {
         let command_buffer = device.new_command_queue(1)?.command_buffer()?;
         let mut encoder = command_buffer.blit_command_encoder()?;
         for t in tiled {
+            let From::Buffer(buffer) = &t.from else {
+                continue;
+            };
             let d = t.texture.descriptor();
             let layout = rt::BufferLayout {
                 offset: t.offset,
@@ -226,7 +481,7 @@ fn take(device: &rt::Device, tiled: &[Arc<Tiled>]) -> Result<(), rt::Error> {
             };
             let level_0 = rt::TexturePlace::default();
             let size = [d.width, d.height, 1];
-            match encoder.copy_from_buffer(t.buffer.rt(), layout, size, &t.texture, level_0) {
+            match encoder.copy_from_buffer(buffer.rt(), layout, size, &t.texture, level_0) {
                 Ok(()) => taken += 1,
                 Err(error) => {
                     rt_refused(SEL, &error);

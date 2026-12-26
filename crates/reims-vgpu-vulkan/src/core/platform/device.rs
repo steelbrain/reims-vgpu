@@ -99,6 +99,29 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// of the platform's reads them: the graphics lane's device caches take them as made
     /// (`decode::surface_cache`, "Fill").
     fn new_buffer_of_length(&self, length: u64, options: u64) -> Option<P::Buffer>;
+    /// No Metal counterpart: the texture
+    /// [`new_tiled_texture`](super::resource::Buffer::new_tiled_texture) makes over a Shared buffer
+    /// over `pages`, with no such buffer: the pages are mapped and read as each take of their bytes
+    /// runs, and let go of after it. `None` where the platform makes none of the descriptor or
+    /// layout so (the default), nothing made or counted: the caller makes the buffer, whose texture
+    /// answers as it does.
+    fn new_tiled_texture_over_pages(
+        &self,
+        descriptor: &P::TextureDescriptor,
+        pages: &Arc<super::resource::HostPages>,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<P::Texture> {
+        let _ = (descriptor, pages, offset, bytes_per_row);
+        None
+    }
+    /// No Metal counterpart: whether
+    /// [`new_tiled_texture_over_pages`](GpuDevice::new_tiled_texture_over_pages) makes any now.
+    /// Where not, the default, nothing is gained by leaving a small no-copy buffer unmade until it
+    /// is used.
+    fn tiles_over_pages(&self) -> bool {
+        false
+    }
     /// No Metal counterpart: a buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
     /// the host's own, whose bytes its maker writes before anything reads them: the platform need
     /// not zero them. The graphics lane's staged copies of the IOSurface device caches stage

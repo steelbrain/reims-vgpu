@@ -268,6 +268,15 @@ impl<P: Platform> Entry<P> {
         matches!(self.handle, ObjHandle::Texture(_)) && (self.over_cache || self.shape.is_some())
     }
 
+    /// The entry as its object is now: a no-copy buffer's made late, once it is made
+    /// ([`super::late_pages`]), else itself.
+    pub(crate) fn now(&self) -> &Entry<P> {
+        match &self.handle {
+            ObjHandle::Late(late) => late.made().unwrap_or(self),
+            _ => self,
+        }
+    }
+
     /// An entry of `handle` alone.
     pub(crate) fn of(handle: ObjHandle<P>) -> Self {
         Entry {
@@ -753,7 +762,7 @@ pub(crate) struct Context<P: Platform> {
 /// rt's record of the command buffers that set it names it by, a downcast and an atomic store
 /// on the rt platform (`super::super::fault_walk::name_pipeline`); nothing on another platform or
 /// for another object.
-fn name_for_loss<P: Platform>(id: u64, entry: &Entry<P>) {
+pub(super) fn name_for_loss<P: Platform>(id: u64, entry: &Entry<P>) {
     use super::super::fault_walk::{PipelineObject, name_pipeline};
     let object = match &entry.handle {
         ObjHandle::Buffer(buffer) => TableObject::<P>::Buffer(buffer),
@@ -786,11 +795,11 @@ impl<P: Platform> Context<P> {
             (entry.managed.as_ref()).and_then(|copy| copy.cpu.as_ref())
         }
         for (&id, owned) in &tables.live {
-            let entry = owned.entry();
+            let entry = owned.entry().now();
             f(id, false, &entry.handle, cpu(entry));
         }
         for g in &tables.gone {
-            let entry = g.removed.entry();
+            let entry = g.removed.entry().now();
             f(g.removed.id(), true, &entry.handle, cpu(entry));
         }
         true
@@ -801,8 +810,11 @@ impl<P: Platform> Context<P> {
     pub(crate) fn counts(&self, bound: std::time::Duration) -> Option<TableCounts> {
         let tables = self.tables.try_read_for(bound)?;
         let mut counts = TableCounts::default();
-        let live = tables.live.values().map(|owned| (owned.entry(), false));
-        let gone = tables.gone.iter().map(|g| (g.removed.entry(), true));
+        let live = tables
+            .live
+            .values()
+            .map(|owned| (owned.entry().now(), false));
+        let gone = tables.gone.iter().map(|g| (g.removed.entry().now(), true));
         for (entry, gone) in live.chain(gone) {
             counts.add(entry, gone);
         }
@@ -954,7 +966,7 @@ impl<P: Platform> Context<P> {
         pending: Vec<Pending>,
     ) -> Option<(Retired, Option<Removed<P>>)> {
         let mut t = self.tables.write();
-        let entry = t.live.get(&id)?.entry();
+        let entry = t.live.get(&id)?.entry().now();
         let retired = Retired {
             texture: matches!(entry.handle, ObjHandle::Texture(_)),
             in_flight: entry.live.as_ref().and_then(|l| l.destroyed_in_flight()),
@@ -1029,20 +1041,24 @@ impl<P: Platform> Context<P> {
             },
         };
         for (&id, owned) in &t.live {
-            f(id, owned.entry());
+            f(id, owned.entry().now());
         }
         true
     }
 
     /// What `f` makes of `id`'s entry as the table holds it now, under its read lock.
     pub(crate) fn with_live<R>(&self, id: u64, f: impl FnOnce(&Entry<P>) -> R) -> Option<R> {
-        self.tables.read().live.get(&id).map(|o| f(o.entry()))
+        self.tables.read().live.get(&id).map(|o| f(o.entry().now()))
     }
 
     /// [`Self::with_live`], waiting for nothing and allocating nothing (a doorbell's thread): no
     /// view is taken. `None` where the table is busy or holds no entry of `id`.
     pub(crate) fn try_with_live<R>(&self, id: u64, f: impl FnOnce(&Entry<P>) -> R) -> Option<R> {
-        self.tables.try_read()?.live.get(&id).map(|o| f(o.entry()))
+        self.tables
+            .try_read()?
+            .live
+            .get(&id)
+            .map(|o| f(o.entry().now()))
     }
 
     /// Whether each compute state of `states` in the table now is one a command buffer ran with

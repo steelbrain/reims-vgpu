@@ -1708,8 +1708,8 @@ impl RtObj<RtCommandBuffer> {
                 ))?;
                 super::copied::declare(&self.rt, &escaped, writes_unbound)?;
                 super::copied::copy_in(&copies);
-                if let Err(error) = self.kept.takes().take(&self.device) {
-                    self.kept.refused(&error);
+                if let Err(NilCause::Memory) = self.kept.takes().take(&self.device) {
+                    self.kept.3.fail(ERROR_OUT_OF_MEMORY);
                 }
                 // Not complete until its first completed handler runs, which a refusal never runs.
                 let loss = &self.failure.loss;

@@ -217,6 +217,7 @@ pub(super) fn kind<P: Platform>(entry: &Entry<P>) -> &'static str {
             Some(Kind::PagesView | Kind::Scanout) => "buffer over a surface",
             Some(Kind::Pool | Kind::Heap | Kind::Buffer) | None => "buffer",
         },
+        ObjHandle::Late(_) => "buffer over pages, not made yet",
         ObjHandle::Heap(_) => match entry.made_as() {
             Some(Kind::Pool) => "heap over the pool",
             Some(Kind::Region) => "heap over the region",

@@ -23,6 +23,34 @@ use crate::core::host::HostPtr;
 /// Architecture 4.1's name for the sampler state's bound (`type SamplerState: StateObject`).
 pub use self::SamplerState as StateObject;
 
+/// Pages of a guest's memory a texture is to read later
+/// ([`new_tiled_texture_over_pages`](super::device::GpuDevice::new_tiled_texture_over_pages)):
+/// nothing of them is mapped or imported until then.
+pub struct HostPages {
+    /// The runs of the guest's RAM that hold them, each its guest address and its length, whole
+    /// pages, in the order the pages' bytes run.
+    pub runs: Vec<(u64, u64)>,
+    /// Their bytes.
+    pub length: u64,
+    /// What maps the pages of runs like these, of any number of `HostPages` it was given to, side
+    /// by side.
+    pub map: MapPages,
+}
+
+/// Maps the pages of the runs it is given, in their order, side by side; `None` where they cannot be
+/// mapped. The same for every [`HostPages`] of a device.
+pub type MapPages = Arc<dyn Fn(&[(u64, u64)]) -> Option<MappedPages> + Send + Sync>;
+
+/// Pages of the guest's memory mapped side by side ([`MapPages`]).
+pub struct MappedPages {
+    /// Their first byte.
+    pub first: HostPtr,
+    /// Their bytes.
+    pub length: u64,
+    /// What keeps them mapped until it drops.
+    pub hold: Box<dyn Any + Send>,
+}
+
 /// `MTLResource`: the selectors core sends to buffers and textures through the protocol they share.
 pub trait GpuResource<P: Platform>: Handle {
     /// sel: device
