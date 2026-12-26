@@ -11,6 +11,11 @@
 //! name, as most programs that join do first, or while the host joins a network. A host whose program
 //! joins from a search for any network still gets one every two minutes, and is left alone from its
 //! first step of the join on.
+//!
+//! The kernel takes no search's number with the word to give one up: it cancels what the card has when
+//! that word comes. Where the search that was meant is over by then, and one by a network's name took its
+//! place since the last look at the events, that one is cut. The program that wanted it has to search
+//! again.
 
 use crate::attributes::{number, read};
 
