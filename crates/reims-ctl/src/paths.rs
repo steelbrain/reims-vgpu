@@ -239,6 +239,15 @@ pub fn expand(p: &str) -> PathBuf {
     })
 }
 
+/// `p`, a path of the command line's, expanded where it starts at the home ([`expand`]), and
+/// exactly as given where it does not.
+pub fn from_home(p: PathBuf) -> PathBuf {
+    match p.to_str() {
+        Some(s) if p.starts_with("~") => expand(s),
+        _ => p,
+    }
+}
+
 /// `p` made absolute against the current directory, `~` expanded, without resolving links.
 pub fn absolute(p: &str) -> PathBuf {
     let e = expand(p);
@@ -300,6 +309,16 @@ pub fn tilde(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_home_changes_no_other_path() {
+        assert_eq!(from_home("~/vms/a".into()), home().join("vms/a"));
+        assert_eq!(from_home("~".into()), home());
+        for other in ["a", " a ", "./~/a", "/a/~/b", "~user/x", "C:/vms/a"] {
+            let same = from_home(other.into());
+            assert_eq!(same.as_os_str(), other);
+        }
+    }
 
     #[test]
     fn expand_takes_the_tilde_only_at_the_start() {

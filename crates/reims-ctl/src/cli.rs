@@ -16,8 +16,11 @@ use crate::{
     update, view,
 };
 use anyhow::{Context, Result, anyhow, bail};
+use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::error::ErrorKind;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use std::any::TypeId;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,7 +55,7 @@ fn help_text(help: &clap::Error) -> String {
 /// The command line, or, where it asks for the help or is wrong, what clap says of it and the
 /// end of the process, as [`Parser::parse`] ends it.
 pub fn parse() -> Cli {
-    Cli::try_parse().unwrap_or_else(|e| {
+    read(std::env::args_os()).unwrap_or_else(|e| {
         if e.kind() != ErrorKind::DisplayHelp {
             e.exit();
         }
@@ -60,6 +63,37 @@ pub fn parse() -> Cli {
         let _ = write!(anstream::stdout(), "{}", help_text(&e));
         std::process::exit(e.exit_code());
     })
+}
+
+/// The command line `args`, the program's name first, or what clap says of it. A shell leaves the
+/// `~` of `--output=~/x.png` as it is, so each path is taken from the home here ([`with_home`]).
+fn read<A>(args: impl IntoIterator<Item = A>) -> Result<Cli, clap::Error>
+where
+    A: Into<OsString> + Clone,
+{
+    let mut parser = with_home(Cli::command());
+    let mut matches = parser.try_get_matches_from_mut(args)?;
+    Cli::from_arg_matches_mut(&mut matches).map_err(|e| e.format(&mut parser))
+}
+
+/// `command` with every argument that is a path, a `PathBuf`, its subcommands' among them, taken
+/// from the home where it starts with `~` ([`paths::from_home`]). An option whose value may also be
+/// something else (`--ipsw`, `--gpu`) is a string, and expands the path where it finds one.
+fn with_home(command: clap::Command) -> clap::Command {
+    command
+        .mut_args(|arg| {
+            if is_path(&arg) {
+                arg.value_parser(PathBufValueParser::new().map(paths::from_home))
+            } else {
+                arg
+            }
+        })
+        .mut_subcommands(with_home)
+}
+
+/// Whether `arg` gives a `PathBuf`.
+fn is_path(arg: &clap::Arg) -> bool {
+    arg.get_value_parser().type_id() == TypeId::of::<PathBuf>()
 }
 
 /// What `reims-ctl --version` says: the build's version, its commit's date and short hash, and
@@ -2520,9 +2554,13 @@ pub fn resolve_gpu(arg: &str) -> Result<vm::Gpu> {
     if a.is_empty() || a == "auto" || a == "default" {
         return Ok(vm::Gpu::default());
     }
-    if a.ends_with(".json") && std::path::Path::new(a).is_file() {
+    if a.ends_with(".json") {
+        let file = paths::absolute(a);
+        if !file.is_file() {
+            bail!("the GPU's driver file {} does not exist", file.display());
+        }
         return Ok(vm::Gpu {
-            driver_file: Some(paths::absolute(a)),
+            driver_file: Some(file),
             device_id: None,
             select: None,
             pci: None,
@@ -5553,6 +5591,78 @@ mod tests {
         assert!(!apply(&["reims-ctl", "set", "t", "--audio", "false"]).enabled);
     }
 
+    /// Every argument of the parser's that is a path takes `~/x` from the home, whichever command
+    /// has it and however it is given, and leaves any other path as it is.
+    #[test]
+    fn every_path_of_the_command_line_may_start_at_the_home() {
+        fn each(command: &clap::Command, of: &str, found: &mut Vec<String>) {
+            for sub in command.get_subcommands() {
+                each(sub, &format!("{of}{} ", sub.get_name()), found);
+            }
+            for arg in command.get_arguments().filter(|a| is_path(a)) {
+                let id = arg.get_id().as_str();
+                for (given, taken) in [
+                    ("~/a b/x", paths::home().join("a b").join("x")),
+                    ("./~/x", PathBuf::from("./~/x")),
+                ] {
+                    // Alone, or after the positional arguments before it.
+                    let line = match (arg.get_long(), arg.get_index()) {
+                        (Some(long), _) => vec!["t".into(), format!("--{long}={given}")],
+                        (_, index) => {
+                            let place = index.unwrap_or_else(|| {
+                                let places = command.get_positionals().map(|a| a.get_id());
+                                1 + places.take_while(|i| *i != id).count()
+                            });
+                            let mut line = vec!["t".to_owned(); place];
+                            line.push(given.to_owned());
+                            line
+                        }
+                    };
+                    let alone = command.clone().mut_args(|a| a.required(false));
+                    let matches = alone.try_get_matches_from(&line).unwrap();
+                    let got: Vec<&PathBuf> = matches.get_many(id).unwrap().collect();
+                    assert_eq!(got, [&taken], "{of}{id}, given {given}");
+                }
+                found.push(format!("{of}{id}"));
+            }
+        }
+        let mut found = Vec::new();
+        each(&with_home(Cli::command()), "", &mut found);
+        for known in [
+            "create dir",
+            "create disk",
+            "create installer",
+            "create opencore",
+            "screenshot output",
+            "record output",
+            "command output",
+            "find piece",
+            "send files",
+            "receive to",
+            "insert path",
+        ] {
+            assert!(found.iter().any(|f| f == known), "{known} not in {found:?}");
+        }
+        // As the command line is read.
+        let cli = read(["reims-ctl", "screenshot", "t", "--output=~/x.png"]).unwrap();
+        let Some(Cmd::Screenshot { output, .. }) = cli.command else {
+            unreachable!()
+        };
+        assert_eq!(output, Some(paths::home().join("x.png")));
+    }
+
+    /// A GPU's driver file is looked for from the home too, which its own parse sees to: the
+    /// option may name a GPU instead
+    #[test]
+    fn a_gpu_s_driver_file_may_start_at_the_home() {
+        let e = resolve_gpu("~/no-such-driver.json")
+            .unwrap_err()
+            .to_string();
+        let file = paths::home().join("no-such-driver.json");
+        let said = format!("the GPU's driver file {} does not exist", file.display());
+        assert_eq!(e, said);
+    }
+
     /// `start --headless` is the start's alone, off unless given; its help names the viewer, the
     /// 60 Hz each display offers and why, and that nothing is saved.
     #[test]
@@ -5569,7 +5679,7 @@ mod tests {
             headless(&["reims-ctl", "start", "t"]),
             ("t".to_string(), false)
         );
-        let mut cli = <Cli as clap::CommandFactory>::command();
+        let mut cli = Cli::command();
         let start = cli.find_subcommand_mut("start").unwrap();
         let help = start.render_long_help().to_string();
         let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -5588,7 +5698,7 @@ mod tests {
     /// theirs, not what the options they share are documented with.
     #[test]
     fn each_option_of_create_and_set_has_its_help() {
-        let cli = <Cli as clap::CommandFactory>::command();
+        let cli = Cli::command();
         for (command, about) in [("create", "Create"), ("set", "Change")] {
             let command = cli.find_subcommand(command).unwrap();
             let bare = command.get_arguments().filter(|a| a.get_help().is_none());
@@ -5604,7 +5714,7 @@ mod tests {
     #[test]
     fn a_line_to_copy_out_of_the_help_is_whole() {
         for width in [40, 80, 100, 200] {
-            let error = <Cli as clap::CommandFactory>::command()
+            let error = Cli::command()
                 .mut_subcommand("usb", |usb| usb.term_width(width))
                 .try_get_matches_from(["reims-ctl", "usb", "--help"])
                 .unwrap_err();
