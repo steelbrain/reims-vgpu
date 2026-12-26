@@ -28,3 +28,10 @@ inline bool has(const std::string &text, const std::string &part)
 {
 	return text.find(part) != std::string::npos;
 }
+
+// Whether both are there, and the first of the one before the first of the other.
+inline bool before(const std::string &text, const std::string &one, const std::string &other)
+{
+	const size_t at = text.find(other);
+	return at != std::string::npos && text.find(one) < at;
+}

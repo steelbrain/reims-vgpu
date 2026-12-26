@@ -1,11 +1,8 @@
 // The network controller's gate goes to the Wi-Fi queue and back (RwlnGate.hpp).
 #include "RwlnGate.hpp"
-#include "check.hpp"
+#include "source.hpp"
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
-#include <string>
 #include <vector>
 
 namespace {
@@ -48,17 +45,33 @@ struct Loop {
 
 // The adapter is freed as the network controller, which takes the gate off the loop it started with,
 // still has it: the gate has to be back there before the queue goes.
-void freedInOrder(const char *path)
+void freedInOrder(const std::string &text)
 {
-	std::ifstream file(path);
-	check(file.good(), "ReimsWlan.cpp is there to be read");
-	const std::string text{std::istreambuf_iterator<char>(file), {}};
 	const size_t from = text.find("void ReimsWlan::free()");
 	const size_t back = text.find("rwlnMoveGate(getCommandGate(), startLoop)", from);
 	const size_t queue = text.find("OSSafeReleaseNULL(workQueue)", from);
 	const size_t loop = text.find("OSSafeReleaseNULL(startLoop)", from);
 	check(from != std::string::npos && back < queue && queue < loop && loop != std::string::npos,
 	      "the adapter gives the gate back before it lets go of either loop");
+}
+
+// The network controller asks its loop for a thread as it starts, and panics on the queue, which has
+// none. Once an interface is there the gate has to be the queue's: with one of its own, a request that
+// slept with the gate closed and one that waited for it kept each other until the next boot.
+void sharedOnceStarted(const std::string &text)
+{
+	check(has(text, "IOWorkLoop *ReimsWlan::getWorkLoop() const { return gateShared ? workQueue : startLoop; }"),
+	      "the adapter's loop is the one it started with, and the queue once the gate is shared");
+	const std::string start = functionOf(text, "bool ReimsWlan::start(");
+	check(before(start, "startLoop = provider->getWorkLoop()", "super::start(provider)") &&
+	          before(start, "super::start(provider)", "shareGate()"),
+	      "which is after the network controller started");
+	check(before(start, "shareGate()", "makeInterface()"),
+	      "and before macOS has an interface to ask anything of");
+	const std::string share = functionOf(text, "void ReimsWlan::shareGate()");
+	check(before(share, "gateShared = true",
+	             "rwlnMoveGate(getCommandGate(), static_cast<IOWorkLoop *>(workQueue))"),
+	      "and moves the gate to the queue");
 }
 
 } // namespace
@@ -89,7 +102,9 @@ int main()
 	check(!rwlnMoveGate(&none, &start), "a gate on no loop is not put on one");
 	check(!rwlnMoveGate(static_cast<Gate *>(nullptr), &start), "nor is one that is not there");
 
-	freedInOrder(RWLN_SRC "/ReimsWlan.cpp");
+	const std::string text = sourceOf("ReimsWlan.cpp");
+	sharedOnceStarted(text);
+	freedInOrder(text);
 	std::printf("gate_test: OK (%d checks)\n", checks);
 	return 0;
 }
