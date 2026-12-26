@@ -11,9 +11,10 @@
 //!   of this library's runs on the PC. Never beside a start.
 //! - **Its verdict counts from the next start** ([`Kept::state`]), as a guest's kext reads the
 //!   video caps once, as its kernel starts. It is kept for the driver, Mesa's version and the
-//!   library's build together, and any other has it tried again.
+//!   trial's own number together, and any other has it tried again; an update of the library that
+//!   leaves the trial as it was does not.
 //! - **A try that never finished is never repeated for that driver** ([`State::Unfinished`]),
-//!   whatever Mesa's version or the build: a marker is on the disk before the trial's process
+//!   whatever Mesa's version or the trial: a marker is on the disk before the trial's process
 //!   starts, and goes only once the trial has said its verdict. It stays where that process crashed
 //!   or ran out of time, where the VM's process or the PC went down meanwhile, and where the VM's
 //!   GPU device was lost during the try or within [`AFTER`] of it.
@@ -52,7 +53,7 @@ const HEADER: &str = "reims-vgpu trial 1";
 /// What is kept of a trial.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum State {
-    /// Nothing for this driver, Mesa's version and build: it may be tried.
+    /// Nothing for this driver, Mesa's version and trial: it may be tried.
     New,
     /// A try was begun on this driver and never finished.
     Unfinished,
@@ -74,15 +75,15 @@ pub(super) struct Kept {
 
 impl Kept {
     /// The trial `what` of `driver`, a name that changes with the driver's version and the GPU, for
-    /// `build`, all else its verdict is kept by, in `dir`.
-    pub(super) fn new(dir: &Path, what: &str, driver: &str, build: &str) -> Self {
+    /// `trial`, all else its verdict is kept by, in `dir`.
+    pub(super) fn new(dir: &Path, what: &str, driver: &str, trial: &str) -> Self {
         let line = |s: &str| s.replace(['\n', '\r'], " ");
-        let (driver, build) = (line(driver), line(build));
+        let (driver, trial) = (line(driver), line(trial));
         let file = |kind: &str| dir.join(format!("{what}-{:016x}.{kind}", fnv(&driver)));
         Self {
             marker: file("trying"),
             verdict: file("verdict"),
-            of: format!("{HEADER}\ndriver {driver}\nbuild {build}\n"),
+            of: format!("{HEADER}\ndriver {driver}\nwith {trial}\n"),
         }
     }
 

@@ -4,6 +4,9 @@
 //! the last column and row. A 4:2:2 frame is not uploaded: its Y210 input
 //! is one plane, and its samples reach it repacked by another device
 //! alone (`VideoEncoder::encode_target`), never by the CPU.
+//!
+//! A change of how an NV12 frame is uploaded raises
+//! [`super::trial::HEVC_TRIAL`], as a trial's verdict is on its uploads too.
 
 use std::sync::Arc;
 

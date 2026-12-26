@@ -113,7 +113,7 @@ impl Dir {
     }
 
     fn kept(&self) -> Kept {
-        Kept::new(&self.0, "test", "1002:7550 32.0.1", "Mesa 26.3.2, build a")
+        Kept::new(&self.0, "test", "1002:7550 32.0.1", "Mesa 26.3.2, trial 1")
     }
 }
 
@@ -262,7 +262,7 @@ fn a_try_waits_for_the_pcs_other_vms() {
 
 /// A process that crashed, ran out of time or said nothing, and one the VM or the PC went down
 /// beside, leave a try that never finished: not repeated for that driver, whatever Mesa's version
-/// and the build.
+/// and the trial.
 #[test]
 fn a_try_that_never_finished_is_never_repeated_for_its_driver() {
     let ends: [Option<Result<&str, &str>>; 4] = [
@@ -280,37 +280,37 @@ fn a_try_that_never_finished_is_never_repeated_for_its_driver() {
             None => assert_eq!(run.started(), 1),
         }
         assert_eq!(run.kept.state(), State::Unfinished, "{end:?}");
-        let newer = Kept::new(&dir.0, "test", "1002:7550 32.0.1", "Mesa 27, build b");
+        let newer = Kept::new(&dir.0, "test", "1002:7550 32.0.1", "Mesa 27, trial 2");
         assert_eq!(newer.state(), State::Unfinished, "{end:?}");
         assert!(!newer.begin().unwrap(), "{end:?}");
-        let driver = Kept::new(&dir.0, "test", "1002:7550 32.0.2", "Mesa 27, build b");
+        let driver = Kept::new(&dir.0, "test", "1002:7550 32.0.2", "Mesa 27, trial 2");
         assert_eq!(driver.state(), State::New, "{end:?}");
     }
 }
 
-/// A verdict is its driver's, Mesa's version's and its build's: any other is tried anew, one that
+/// A verdict is its driver's, Mesa's version's and its trial's: any other is tried anew, one that
 /// failed too.
 #[test]
-fn a_verdict_is_kept_by_driver_mesa_and_build() {
+fn a_verdict_is_kept_by_driver_mesa_and_trial() {
     let dir = Dir::new("verdict");
-    let of = |driver, build| Kept::new(&dir.0, "test", driver, build);
-    let first = of("a 1", "Mesa 1, build 1");
+    let of = |driver, trial| Kept::new(&dir.0, "test", driver, trial);
+    let first = of("a 1", "Mesa 1, trial 1");
     for verdict in [Ok("4 ms".to_owned()), Err("wrong\npicture".to_owned())] {
         assert!(first.begin().unwrap());
         first.end(&verdict).unwrap();
         assert_eq!(
-            of("a 1", "Mesa 1, build 1").state(),
+            of("a 1", "Mesa 1, trial 1").state(),
             match verdict {
                 Ok(said) => State::Passed(said),
                 Err(_) => State::Failed("wrong picture".into()),
             }
         );
-        for (driver, build) in [
-            ("a 2", "Mesa 1, build 1"),
-            ("a 1", "Mesa 2, build 1"),
-            ("a 1", "Mesa 1, build 2"),
+        for (driver, trial) in [
+            ("a 2", "Mesa 1, trial 1"),
+            ("a 1", "Mesa 2, trial 1"),
+            ("a 1", "Mesa 1, trial 2"),
         ] {
-            assert_eq!(of(driver, build).state(), State::New, "{driver}, {build}");
+            assert_eq!(of(driver, trial).state(), State::New, "{driver}, {trial}");
         }
     }
 }

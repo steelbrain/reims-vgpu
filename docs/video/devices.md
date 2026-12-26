@@ -737,10 +737,13 @@ for ([formats.md](formats.md), N1).
   next minute (**measured** on an RX 550, one boot, 6 minutes asleep, 2026-12-25). An app that goes on
   drawing more than 10 times a second, a command buffer each, holds it off. A guest whose displays
   never sleep has it never tried. The verdict counts from the next start, as the guest's kext reads
-  the video caps once, as its kernel starts. It is kept in the library's cache directory, under `device-checks`, for the GPU and its driver's version,
-  Mesa's version and the library's build; another of any of them has it tried again.
+  the video caps once, as its kernel starts. It is kept in the library's cache directory, under
+  `device-checks`, for the GPU and its driver's version, Mesa's version and the trial's own number,
+  `HEVC_TRIAL`; another of any of them has it tried again. The number is raised where what the
+  encoder sends a driver or what the trial asks changes, so an update of the library that changes
+  neither keeps the verdict.
 - **A try that never finished is never repeated for that driver**, whatever Mesa's version or the
-  build. A driver asked for what it cannot do may stop the GPU, and Windows then resets it for every
+  trial. A driver asked for what it cannot do may stop the GPU, and Windows then resets it for every
   process. So a marker is on the disk before the trial's process starts, and goes once there is a
   verdict. It stays where that process crashed or was not done within a minute, where the VM's
   process or the PC went down meanwhile, and where the VM's own GPU device was lost during the try or

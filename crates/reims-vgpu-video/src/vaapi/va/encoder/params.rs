@@ -1,7 +1,8 @@
 //! libva's encode buffers, filled from the encoder core's stream and
 //! picture parameters: the same values the packed headers carry, so that a
 //! driver reading either sees one stream (va_enc_h264.h, va_enc_hevc.h,
-//! va.h's misc parameters).
+//! va.h's misc parameters). `super::trial` digests what they hold for its
+//! pictures, and its number, [`super::trial::HEVC_TRIAL`], goes with it.
 
 use super::super::ffi::{
     self, VAPictureH264,

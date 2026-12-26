@@ -61,6 +61,6 @@ pub use va::TargetMemory;
 pub(crate) use va::gated;
 
 pub use va::{
-    EncoderCapabilities, EncoderSupport, Feature, HevcBlockSizes, HevcFeatures, InputLayout,
-    QualityLevel, VideoEncoder, encoder_support, hevc_to_try, hevc_trial,
+    EncoderCapabilities, EncoderSupport, Feature, HEVC_TRIAL, HevcBlockSizes, HevcFeatures,
+    InputLayout, QualityLevel, VideoEncoder, encoder_support, hevc_to_try, hevc_trial,
 };

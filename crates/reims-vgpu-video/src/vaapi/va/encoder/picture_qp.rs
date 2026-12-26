@@ -32,6 +32,9 @@
 //! own parameters, as if the first pair had not been there (**read**, as above), and an I picture
 //! is rendered once and gives its own. `a_p_pictures_bytes_follow_its_own_qp_on_the_driver` holds
 //! each driver it runs on to that.
+//!
+//! A change of the check, or of what follows from its answer, raises
+//! [`super::trial::HEVC_TRIAL`], as an HEVC encoder's trial codes at the QPs it leads to.
 
 use super::super::display::{Display, Error};
 use super::super::ffi::encode::{

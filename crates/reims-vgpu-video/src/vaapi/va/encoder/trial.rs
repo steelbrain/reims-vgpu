@@ -18,6 +18,10 @@
 //! Each picture must decode back, at its place, as the image it was made of, and half of those of
 //! 1920x1080 or more must be coded in the time a frame of 1280x720 at 30 a second leaves them
 //! ([`quick`]). No image is a guest's, and nothing is kept.
+//!
+//! What a trial proves is the driver's answer to what the encoder sends it, whatever build of the
+//! library sends it, so its verdict is kept by the trial's own number, [`HEVC_TRIAL`], beside the
+//! driver's and Mesa's versions.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +34,15 @@ use crate::codec::encode::{
     ColourDescription, EncodedSample, EncoderSettings, InputFormat, InputFrame, Plane, Profile,
     RateControl,
 };
+
+/// The trial's number, which a verdict is kept by: another number has every driver tried again.
+/// **Raise it** with a change of what the encoder sends a driver for a trial's pictures, or of what
+/// a trial asks or holds them to. `the_trials_number_goes_with_what_it_sends` digests the frames,
+/// the parameter buffers' values and the packed headers, and fails until both are changed. It does
+/// not see the calls round them (`super::accelerator`: the config's attributes, the surfaces, the
+/// buffers' order), the upload (`super::surfaces`), the check of whose QP a P picture is coded at
+/// (`super::picture_qp`), or how the pictures are judged, so a change there raises it by hand.
+pub const HEVC_TRIAL: u32 = 1;
 
 /// The profile tried.
 const PROFILE: Profile = Profile::HevcMain;
@@ -59,6 +72,13 @@ enum Order {
     Coding,
 }
 
+/// The streams of a trial: each one's size and order.
+const STREAMS: [((u32, u32), Order); 3] = [
+    ((1920, 1080), Order::Display),
+    ((1366, 766), Order::Display),
+    ((1366, 766), Order::Coding),
+];
+
 /// The driver's encoder of HEVC Main at a constant QP, where it lists one: what [`hevc_trial`]
 /// tries, and what encoders are made of once that has passed.
 pub fn hevc_to_try(display: &Display) -> Option<EncoderSupport> {
@@ -73,12 +93,7 @@ pub fn hevc_trial(display: &Display) -> Result<Duration, String> {
     let support =
         hevc_to_try(display).ok_or("the driver lists no HEVC Main encoder at a constant QP")?;
     let mut large = Vec::new();
-    let runs = [
-        (1920, 1080, Order::Display),
-        (1366, 766, Order::Display),
-        (1366, 766, Order::Coding),
-    ];
-    for (width, height, order) in runs {
+    for ((width, height), order) in STREAMS {
         let took = tried(display, &support, (width, height), order)
             .map_err(|why| format!("{:?} at {width}x{height}: {why}", support.profile))?;
         if width == 1920 {
@@ -111,10 +126,35 @@ fn quick(mut took: Vec<Duration>) -> Result<Duration, String> {
 fn tried(
     display: &Display,
     support: &EncoderSupport,
-    (width, height): (u32, u32),
+    size: (u32, u32),
     order: Order,
 ) -> Result<Vec<Duration>, String> {
-    let mut settings = EncoderSettings::new(support.profile, width, height);
+    let settings = settings_of(support.capabilities.quality_range, size, order);
+    let format = settings.input_format();
+    let encoder = VideoEncoder::new(display, settings).map_err(|e| format!("no encoder: {e}"))?;
+    let mut stream = Stream {
+        coder: OnDriver {
+            encoder,
+            display,
+            took: Vec::new(),
+        },
+        size,
+        format,
+        samples: Vec::new(),
+        images: Vec::new(),
+    };
+    stream.run(order)?;
+    Ok(stream.coder.took)
+}
+
+/// The settings of a stream of `size` in `order`, on a driver that lists quality levels up to
+/// `quality_range`, where it lists some.
+fn settings_of(
+    quality_range: Option<u32>,
+    (width, height): (u32, u32),
+    order: Order,
+) -> EncoderSettings {
+    let mut settings = EncoderSettings::new(PROFILE, width, height);
     settings.rate_control = constant(QP);
     settings.key_frame_interval = None;
     settings.allow_frame_reordering = false;
@@ -126,22 +166,8 @@ fn tried(
         matrix: 1,
     });
     // A guest's quality is a level where the driver lists some.
-    settings.quality_level = support.capabilities.quality_range.map(|r| r.div_ceil(2));
-    let format = settings.input_format();
-    let encoder = VideoEncoder::new(display, settings).map_err(|e| format!("no encoder: {e}"))?;
-    let mut stream = Stream {
-        coder: OnDriver {
-            encoder,
-            display,
-            took: Vec::new(),
-        },
-        size: (width, height),
-        format,
-        samples: Vec::new(),
-        images: Vec::new(),
-    };
-    stream.run(order)?;
-    Ok(stream.coder.took)
+    settings.quality_level = quality_range.map(|range| range.div_ceil(2));
+    settings
 }
 
 /// A constant QP of `qp` for every picture.
@@ -463,8 +489,15 @@ fn to(v: u32) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Debug;
+
+    use super::super::{params, picture_qp};
     use super::*;
-    use crate::codec::encode::FrameType;
+    use crate::codec::encode::encoder::tests::limits;
+    use crate::codec::encode::encoder::{
+        Accelerator, Encoder, Headers, PackedUnit, PictureParams, StreamParams,
+    };
+    use crate::codec::encode::{FrameType, Unsupported};
 
     /// Any two of the images a trial codes, the dropped try's (9) among them, are less like each
     /// other than either bound, in the luma, so a picture decoded from the wrong reference, or
@@ -679,6 +712,145 @@ mod tests {
                 assert!(why.contains(said), "{flaw:?} {format:?}: {why}");
             }
         }
+    }
+
+    /// A driver that only digests what it is sent, by FNV-1a, its surfaces and coded buffer named
+    /// by the encoder's own numbers.
+    struct Recorder(u64);
+
+    impl Recorder {
+        fn bytes(&mut self, bytes: impl IntoIterator<Item = u8>) {
+            for byte in bytes {
+                self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+
+        fn value(&mut self, value: &impl Debug) {
+            self.bytes(format!("{value:?}\n").into_bytes());
+        }
+
+        fn packed(&mut self, unit: &PackedUnit) {
+            self.value(&(unit.kind, unit.bits));
+            self.bytes(unit.data.iter().copied());
+        }
+    }
+
+    impl Accelerator for Recorder {
+        type Input = ();
+        type Error = Unsupported;
+
+        fn configure(&mut self, stream: &StreamParams<'_>) -> Result<(), Unsupported> {
+            self.value(&(
+                (stream.coded_width, stream.coded_height),
+                (stream.b_frames, stream.max_references),
+                (stream.intra_period, stream.picture_qp),
+                stream.settings.input_format(),
+            ));
+            Ok(())
+        }
+
+        fn upload(&mut self, frame: &InputFrame<'_>) -> Result<(), Unsupported> {
+            // One byte of each 61: every row's, at another column.
+            for plane in frame.planes {
+                self.value(&(plane.data.len(), plane.bytes_per_row));
+                self.bytes(plane.data.iter().step_by(61).copied());
+            }
+            Ok(())
+        }
+
+        fn encode(&mut self, (): &(), p: &PictureParams<'_>) -> Result<Vec<u8>, Unsupported> {
+            let (Headers::Hevc { sps, pps }, Some(slice)) = (p.headers, p.hevc_slice) else {
+                return Err(Unsupported("no HEVC picture".into()));
+            };
+            let surface = |number: u64| u32::try_from(number).ok();
+            let stream = StreamParams {
+                settings: p.settings,
+                coded_width: 0,
+                coded_height: 0,
+                b_frames: 0,
+                max_references: 0,
+                intra_period: 0,
+                picture_qp: false,
+            };
+            if p.frame_type == FrameType::Idr || p.rate_control_changed {
+                self.value(&p.settings.quality_level.map(params::quality_level));
+                self.value(&params::rate_control(p.settings, p.rate_control_changed));
+                self.value(&params::hrd(p.settings));
+                self.value(&params::frame_rate(p.settings));
+            }
+            self.value(&params::hevc_sequence(&stream, p.settings, sps));
+            let pic = params::hevc_picture(p, pps, slice, 1000, 2000, &surface);
+            let header = params::hevc_slice(p, sps, slice, &surface);
+            // Both ways: the driver's own answer picks one.
+            let last_intra = picture_qp::PictureQp::LastIntra;
+            self.value(&picture_qp::ahead(last_intra, &pic, &header));
+            self.value(&(pic, header));
+            let mut out = Vec::new();
+            for unit in p.parameter_sets.iter().chain([p.slice_header]) {
+                self.packed(unit);
+                out.extend_from_slice(&unit.data[..unit.bits.div_ceil(8)]);
+            }
+            // Fewer bytes at a higher QP.
+            let qp = i32::from(pps.init_qp) + slice.slice_qp_delta;
+            out.resize(out.len() + 1000 - 10 * to(qp.unsigned_abs()), 0x55);
+            Ok(out)
+        }
+
+        fn keep(&mut self, p: &PictureParams<'_>) {
+            self.value(&(p.reference, p.retained));
+        }
+    }
+
+    impl Coder for Encoder<Recorder> {
+        fn code(
+            &mut self,
+            frame: &InputFrame<'_>,
+            qp: u8,
+            again: bool,
+        ) -> Result<EncodedSample, String> {
+            self.set_rate_control(constant(qp)).unwrap();
+            let coded = if again {
+                self.encode_in_place(frame)
+            } else {
+                self.encode(frame)
+            };
+            Ok(coded.unwrap().pop().unwrap().unwrap())
+        }
+
+        fn decode(&self, samples: &[EncodedSample]) -> Result<Vec<Decoded>, String> {
+            Err(format!("{} pictures sent", samples.len()))
+        }
+    }
+
+    /// A verdict is kept by [`HEVC_TRIAL`], so the number changes with what a trial sends a driver
+    /// and with the bounds it holds it to. Where this fails, raise the number and give the new
+    /// digest beside it: a digest changed under the old number would leave each PC its verdict of
+    /// other requests.
+    #[test]
+    fn the_trials_number_goes_with_what_it_sends() {
+        let mut digest = Recorder(0xcbf2_9ce4_8422_2325);
+        digest.value(&(LIKE, LIKE_AGAIN, SLOWEST, QP, QP_AGAIN));
+        for (size, order) in STREAMS {
+            digest.value(&order);
+            let settings = settings_of(Some(7), size, order);
+            let format = settings.input_format();
+            let recorder = Recorder(digest.0);
+            let mut stream = Stream {
+                coder: Encoder::new(recorder, settings, &limits()).unwrap(),
+                size,
+                format,
+                samples: Vec::new(),
+                images: Vec::new(),
+            };
+            // All of it is sent, and nothing decodes it.
+            assert_eq!(stream.run(order), Err("6 pictures sent".to_owned()));
+            digest.0 = stream.coder.accelerator().0;
+        }
+        assert_eq!(
+            (HEVC_TRIAL, format!("{:016x}", digest.0).as_str()),
+            (1, "05ab9581f45aa6ff"),
+            "the trial's number and the digest of what it sends"
+        );
     }
 
     /// The middle picture's time is held to the slowest an encoder may be, whatever a few took.

@@ -33,6 +33,11 @@
 //! the level the driver took ([`QualityLevel`]) and sends it alone from
 //! then on. iHD 26.3.5's HEVC encoder refuses levels 2, 3, 5 and 6 of the
 //! 7 its config lists, where its H.264 encoder and radeonsi take them.
+//!
+//! **A change of what an HEVC stream asks of the driver** here (the config's
+//! attributes, the surfaces, the buffers and their order) raises
+//! [`super::trial::HEVC_TRIAL`]: a verdict on the driver's encoder is kept
+//! for the requests its trial made.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

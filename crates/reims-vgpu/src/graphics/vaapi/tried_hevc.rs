@@ -30,7 +30,7 @@ use std::time::Duration;
 use reims_vgpu_graphics::wire::RgfxVideoCodecCaps;
 use reims_vgpu_video::core::runtime::{Runtime, StdRuntime};
 use reims_vgpu_video::vaapi::{
-    Capabilities, Display, EncoderSupport, adapter_driver, hevc_to_try, hevc_trial,
+    Capabilities, Display, EncoderSupport, HEVC_TRIAL, adapter_driver, hevc_to_try, hevc_trial,
 };
 use reims_vgpu_vulkan::os::ask_helper;
 
@@ -54,7 +54,7 @@ const FILE: &str = "hevc-encode";
 pub(super) struct TriedHevc {
     /// The encoder, where it has passed before.
     found: Option<(EncoderSupport, RgfxVideoCodecCaps)>,
-    /// Its trial, where none was run yet for this driver, Mesa's version and build.
+    /// Its trial, where none was run yet for this driver, Mesa's version and trial.
     rest: Option<Arc<Rest>>,
 }
 
@@ -90,7 +90,7 @@ impl TriedHevc {
             Ok(driver) => driver,
             Err(why) => return none(&format!("it is not tried: its driver's version: {why}")),
         };
-        let kept = Kept::new(&dir, FILE, &driver, &build_of(display));
+        let kept = Kept::new(&dir, FILE, &driver, &trial_of(display));
         match kept.state() {
             State::Passed(said) => {
                 log::info!(
@@ -163,10 +163,10 @@ pub(crate) fn losses() -> &'static Arc<Losses> {
 }
 
 /// What a verdict is kept by beside its driver: Mesa's version, which its VA-API driver's name
-/// says, and the library's build.
-fn build_of(display: &Display) -> String {
-    let build = reims_vgpu_vulkan::stamp::commit();
-    format!("{}, reims-vgpu {build}", display.vendor())
+/// says, and the trial's number ([`HEVC_TRIAL`]). Not the library's build: a verdict says what a
+/// driver answers to the trial's requests, which most builds leave as they were.
+fn trial_of(display: &Display) -> String {
+    format!("{}, trial {HEVC_TRIAL}", display.vendor())
 }
 
 /// Starts the trial's process on the adapter of `luid`.
@@ -237,7 +237,7 @@ mod tests {
             let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
             let display = Display::open_adapter(Some(luid), Arc::clone(&runtime)).unwrap();
             let driver = adapter_driver(luid).expect("the driver's version");
-            eprintln!("the driver: {driver}; {}", build_of(&display));
+            eprintln!("the driver: {driver}; {}", trial_of(&display));
             if hevc_to_try(&display).is_some() {
                 eprintln!("not run: the driver lists an HEVC Main encoder");
                 return;
