@@ -323,6 +323,20 @@ pub const IMPORTS_CODE: &str = "rt-imports";
 /// The code whose count is the most imports of the host's memory live at once.
 pub const IMPORTS_LIVE_MOST_CODE: &str = "rt-imports-live-most";
 
+/// The code whose count is the KiB of the host's pages imported as they are, by their pointer or as
+/// dma-bufs: every import of [`IMPORTS_CODE`] but the copies ([`IMPORTS_COPIED`]).
+pub const IMPORTS_KIB: &str = "rt-imports-kib";
+
+/// The code whose count is the KiB of the longest import counted in [`IMPORTS_KIB`].
+pub const IMPORTS_MOST_KIB: &str = "rt-imports-most-kib";
+
+/// The code of an import counted in [`IMPORTS_KIB`] that rt freed, counted per import. A driver may
+/// hold a submit for the whole of a free, longer the longer the import.
+pub const IMPORTS_FREED: &str = "rt-imports-freed";
+
+/// The code whose count is the KiB of the imports counted as [`IMPORTS_FREED`].
+pub const IMPORTS_FREED_KIB: &str = "rt-imports-freed-kib";
+
 /// The codes of the imports of the host's memory made where no make named its kind
 /// (`crate::answer::making_as`), counted per import, and the most live at once.
 pub const IMPORTS_UNNAMED: crate::answer::MadeCodes = crate::answer::MadeCodes {
@@ -1913,7 +1927,7 @@ pub(super) fn import_pages(
     if codes.addressed
         && let Some(granule) = device.rt().dma_buf_replay_granule()
     {
-        let release = released_into(codes, &then);
+        let release = released_into(codes, &then, len);
         match dma_bufs_bound(device, sel, (at, len), release, granule, None) {
             Ok(made) => {
                 dma_buf_made(sel, codes.made, len, &TO_TAKE_AGAIN);
@@ -1990,7 +2004,7 @@ fn taken_again(
     }
     #[cfg(target_os = "linux")]
     if let Some(granule) = device.rt().dma_buf_replay_granule() {
-        let release = released_into(codes, then);
+        let release = released_into(codes, then, len);
         let made = dma_bufs_bound(device, sel, (at, len), release, granule, Some(again));
         return match made {
             Ok(made) => {
@@ -2070,7 +2084,7 @@ fn by_pointer(
     then: &Then,
     held: Held,
 ) -> Option<(rt::Block, u64)> {
-    let release = holding(released(codes, then, None, LivePath::Pointer), held);
+    let release = holding(released(codes, then, None, (LivePath::Pointer, len)), held);
     let imported = match pointer_refused() {
         Some(error) => Err(error),
         // SAFETY: the creators' `HostRange` contracts keep the bytes mapped and readable until
@@ -2084,6 +2098,7 @@ fn by_pointer(
     match imported {
         Ok((block, _)) => {
             crate::answer::count_measure(IMPORTS_POINTER);
+            imported_in_place(len);
             super::diag::import_path(codes.made, ImportPath::Pointer, len);
             Some((block, 0))
         }
@@ -2108,7 +2123,7 @@ fn unpinnable(
     held: Held,
 ) -> Option<(rt::Block, u64)> {
     let kind = codes.made;
-    let no = match dma_buf(device, sel, (at, len), released_into(codes, then)) {
+    let no = match dma_buf(device, sel, (at, len), released_into(codes, then, len)) {
         Ok(made) => {
             dma_buf_made(sel, kind, len, &UNPINNABLE);
             return Some(made);
@@ -2132,7 +2147,7 @@ fn unpinnable(
     if crate::os::through_dma_bufs(at, len) {
         return refused(device, sel, codes, (at, len), then, &no, None);
     }
-    let release = holding(released(codes, then, None, LivePath::Pointer), held);
+    let release = holding(released(codes, then, None, (LivePath::Pointer, len)), held);
     let imported = match pointer_refused() {
         Some(error) => Err(error),
         // SAFETY: as `by_pointer`'s: the pages are the same, mapped from their files now.
@@ -2141,6 +2156,7 @@ fn unpinnable(
     match imported {
         Ok((block, _)) => {
             crate::answer::count_measure(IMPORTS_POINTER);
+            imported_in_place(len);
             crate::answer::count_measure(IMPORTS_FROM_FILES);
             let (path, code, said) = match &no {
                 DmaBufNo::TooLarge { path, .. } => {
@@ -2203,17 +2219,22 @@ type Then = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 /// import live, and, for a dma-buf's or a copy's, whose block `forget` names once it is made, the
 /// host's mapping of it, or the pages it copies, forgotten first ([`HostMappings`]). It makes no
 /// call into rt and drops no handle of rt's. While it lives, the import counts in
-/// [`live_imports`].
+/// [`live_imports`]; as it runs, the `len` bytes of one that is no copy count as freed
+/// ([`IMPORTS_FREED`], [`IMPORTS_FREED_KIB`]).
 fn released(
     codes: crate::answer::MadeCodes,
     then: &Then,
     forget: Option<(HostMappings, Arc<OnceLock<rt::BlockId>>)>,
-    path: LivePath,
+    (path, len): (LivePath, u64),
 ) -> NoCopyDeallocator {
     let then = Arc::clone(then);
     let live = Live::of(path);
     Box::new(move || {
         let _live = live;
+        if !matches!(path, LivePath::Copy) {
+            crate::answer::count_measure(IMPORTS_FREED);
+            crate::answer::count_measure_by(IMPORTS_FREED_KIB, len >> 10);
+        }
         LIVE_IMPORTS.fetch_sub(1, Ordering::Relaxed);
         crate::answer::count_gone(codes);
         if let Some((mapped, id)) = forget
@@ -2235,9 +2256,9 @@ type Released = Box<dyn FnOnce(HostMappings, Arc<OnceLock<rt::BlockId>>) -> NoCo
 
 /// The release of a dma-buf's import for a make of `codes` that runs `then` ([`released`]).
 #[cfg(target_os = "linux")]
-fn released_into(codes: crate::answer::MadeCodes, then: &Then) -> Released {
+fn released_into(codes: crate::answer::MadeCodes, then: &Then, len: u64) -> Released {
     let then = Arc::clone(then);
-    Box::new(move |mapped, id| released(codes, &then, Some((mapped, id)), LivePath::DmaBuf))
+    Box::new(move |mapped, id| released(codes, &then, Some((mapped, id)), (LivePath::DmaBuf, len)))
 }
 
 /// How a live import of the host's memory was made ([`live_imports`]).
@@ -2306,7 +2327,7 @@ fn by_dma_buf(
     if matches!(error, rt::Error::Quiesced) {
         return import_refused(sel, kind, len, error);
     }
-    match dma_buf(device, sel, (at, len), released_into(codes, then)) {
+    match dma_buf(device, sel, (at, len), released_into(codes, then, len)) {
         Ok(made) => {
             dma_buf_made(sel, kind, len, error);
             Some(made)
@@ -2641,6 +2662,7 @@ static DMA_BUFS_REFUSED_SAID: [AtomicBool; 3] = [const { AtomicBool::new(false) 
 #[cfg(target_os = "linux")]
 fn dma_buf_made(sel: &'static str, kind: &'static str, len: u64, why: &dyn std::fmt::Display) {
     crate::answer::count_measure(IMPORTS_DMA_BUF);
+    imported_in_place(len);
     super::diag::import_path(kind, ImportPath::DmaBuf, len);
     if first_time!() {
         log::info!(
@@ -2745,7 +2767,7 @@ fn copied(
         codes,
         then,
         Some((homes.clone(), Arc::clone(&id))),
-        LivePath::Copy,
+        (LivePath::Copy, len),
     );
     // SAFETY: the creators' `HostRange` contracts keep the bytes mapped until their deallocator
     // runs, which runs only from `then`, from the copy's release, as the copy goes, once nothing
@@ -2877,6 +2899,16 @@ static LIVE_IMPORTS: AtomicU64 = AtomicU64::new(0);
 
 /// The most imports of the host's memory live at once.
 static MOST_IMPORTS: Most = Most::new(IMPORTS_LIVE_MOST_CODE);
+
+/// The longest import of the host's pages as they are, in KiB.
+static MOST_KIB: Most = Most::new(IMPORTS_MOST_KIB);
+
+/// Counts the `len` bytes of whole pages of an import made that is no copy ([`IMPORTS_KIB`],
+/// [`IMPORTS_MOST_KIB`]); its release counts them freed ([`released`]).
+fn imported_in_place(len: u64) {
+    crate::answer::count_measure_by(IMPORTS_KIB, len >> 10);
+    MOST_KIB.told(len >> 10);
+}
 
 /// Counts an import made ([`IMPORTS_CODE`]), one more live, and a new most as
 /// [`IMPORTS_LIVE_MOST_CODE`]'s rise to it.
@@ -3888,17 +3920,19 @@ mod tests {
     #[test]
     fn an_import_counts_live_by_its_path_while_its_release_lives() {
         let before = live_imports();
+        let freed = || (counted(IMPORTS_FREED), counted(IMPORTS_FREED_KIB));
+        let freed_before = freed();
         let release = released(
             IMPORTS_UNNAMED,
             &Arc::new(Mutex::new(None)),
             None,
-            LivePath::Copy,
+            (LivePath::Copy, 1 << 20),
         );
         let dropped = released(
             IMPORTS_UNNAMED,
             &Arc::new(Mutex::new(None)),
             None,
-            LivePath::Pointer,
+            (LivePath::Pointer, 1 << 20),
         );
         let live = live_imports();
         assert_eq!((live[0], live[2]), (before[0] + 1, before[2] + 1));
@@ -3907,6 +3941,17 @@ mod tests {
         LIVE_IMPORTS.fetch_add(1, Ordering::Relaxed);
         release();
         assert_eq!(live_imports(), before);
+        // A copy's release frees no pages of the host's, nor does a release that never runs.
+        assert_eq!(freed(), freed_before);
+        let pages = released(
+            IMPORTS_UNNAMED,
+            &Arc::new(Mutex::new(None)),
+            None,
+            (LivePath::Pointer, 3 << 20),
+        );
+        LIVE_IMPORTS.fetch_add(1, Ordering::Relaxed);
+        pages();
+        assert_eq!(freed(), (freed_before.0 + 1, freed_before.1 + 3072));
     }
 
     /// A buffer's options: Shared, Private and Managed, Metal's default hazard tracking answered
@@ -4024,6 +4069,9 @@ mod tests {
         let at = HostPtr::from_ptr(memory.wrapping_add(16));
         let imports = (counted(IMPORTS_CODE), counted(IMPORTS_LIVE_MOST_CODE));
         let unnamed = counted(IMPORTS_UNNAMED.made);
+        // The pages imported as they are, and those freed, in KiB; a copy counts in neither.
+        let pages = || (counted(IMPORTS_KIB), counted(IMPORTS_FREED_KIB));
+        let (pages_before, copied) = (pages(), counted(IMPORTS_COPIED));
         let freed = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&freed);
         let deallocator: NoCopyDeallocator = Box::new(move || done.store(true, Ordering::Release));
@@ -4041,6 +4089,14 @@ mod tests {
         let ran = || freed.load(Ordering::Acquire);
         assert!(waits_for(ran), "the deallocator ran");
         assert_eq!(crate::answer::live_now(IMPORTS_UNNAMED), 0);
+        let made = pages().0 - pages_before.0;
+        assert_eq!(made > 0, counted(IMPORTS_COPIED) == copied, "{made} KiB");
+        assert_eq!(
+            pages().1 - pages_before.1,
+            made,
+            "as many freed as imported"
+        );
+        assert!(counted(IMPORTS_MOST_KIB) >= made);
 
         // Through a descriptor, read-only, with no pin: over a copy of its own whose GPU writes are
         // dropped, which no in-place count counts; the deallocator takes the bytes and the length.
