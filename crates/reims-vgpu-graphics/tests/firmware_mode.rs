@@ -2,8 +2,12 @@
 //! host's C compiler and run here: a display's own size, but never one smaller than the text
 //! console of EDK2's firmware needs, which faults on it.
 
+// A failure is the assertion (architecture 17.4).
+#![allow(clippy::unwrap_used, clippy::panic)]
+
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Prints the mode chosen for each `width height room` of its arguments: `width height stride`,
 /// or `none`.
@@ -27,17 +31,22 @@ int main(int argc, char **argv) {
 /// The modes offered for `asked`, each a display's preferred size and the region's room for its
 /// framebuffer: `[width, height, stride]`.
 fn offered(asked: &[(u32, u32, u64)]) -> Vec<Option<[u64; 3]>> {
-    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
-    let tmp = std::env::temp_dir().join(format!("rgfx-firmware-mode-{}", std::process::id()));
+    // `cargo test` runs the file's tests in one process, at once.
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+
+    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let name = format!("rgfx-firmware-mode-{}-{call}", std::process::id());
+    let tmp = std::env::temp_dir().join(name);
     std::fs::create_dir_all(&tmp).unwrap();
     let (source, program) = (tmp.join("mode.c"), tmp.join("mode.exe"));
     std::fs::write(&source, PROGRAM).unwrap();
     let built = Command::new("cc")
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
         .arg("-I")
-        .arg(root.join("firmware/src"))
+        .arg(dir.join("../../firmware/src"))
         .arg("-I")
-        .arg(root.join("crates/reims-vgpu-graphics/include"))
+        .arg(dir.join("include"))
         .arg(&source)
         .arg("-o")
         .arg(&program)
