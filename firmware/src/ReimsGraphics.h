@@ -11,6 +11,7 @@
 #ifndef __ASSEMBLER__
 
 #include "reims_graphics_wire.h"
+#include "ReimsGraphicsMode.h"
 #include "Uefi.h"
 
 #define EFI_DEVICE_ERROR  EFIERR (7)
@@ -21,19 +22,6 @@ VOID
 (EFIAPI *EFI_STALL)(
   IN UINTN  Microseconds
   );
-
-//
-// The mode used when the device names no connected display with a mode.
-//
-#define REIMS_GRAPHICS_FALLBACK_WIDTH   1920
-#define REIMS_GRAPHICS_FALLBACK_HEIGHT  1080
-
-//
-// A scanout row's bytes are a multiple of this, as the guest's display kext
-// lays them out, so the boot frame keeps its layout when the kext takes the
-// display over.
-//
-#define REIMS_GRAPHICS_STRIDE_ALIGN  256
 
 //
 // How long a command waits for its answer, in polls of the completion ring

@@ -4,7 +4,8 @@
 
   Start resets the device, adopts the control rings' counters, asks the
   device for its displays and offers one mode: the preferred mode of the
-  first connected display, or 1920x1080 when there is none. The framebuffer
+  first connected display, or 1920x1080 when there is none, and no mode too
+  small for the firmware's console (ReimsGraphicsMode.h). The framebuffer
   is the region's memory from RGFX_ALLOCATIONS_OFFSET, and SetMode points the
   display at it with SET_SCANOUT. Firmware takes no interrupts: a command
   polls the completion ring for its answer.
@@ -349,7 +350,7 @@ ReimsGraphicsSetScanout (
 **/
 STATIC
 VOID
-ChooseMode (
+ReadPreferredMode (
   IN REIMS_GRAPHICS_PRIVATE_DATA  *Private
   )
 {
@@ -456,34 +457,6 @@ FindRegion (
                         (Private->RegionSize > RGFX_ALLOCATIONS_OFFSET);
   gBS->FreePool (Bar);
   return Usable ? EFI_SUCCESS : EFI_UNSUPPORTED;
-}
-
-/**
-  The mode's row bytes, and whether its framebuffer fits display 0's scanout
-  room: the region from RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_SPAN of it at
-  most, past which the host refuses a SET_SCANOUT.
-**/
-STATIC
-BOOLEAN
-ModeFits (
-  IN REIMS_GRAPHICS_PRIVATE_DATA  *Private
-  )
-{
-  UINT64  Stride;
-  UINT64  Room;
-
-  Stride = ((UINT64)Private->Width * 4 + REIMS_GRAPHICS_STRIDE_ALIGN - 1) &
-           ~(UINT64)(REIMS_GRAPHICS_STRIDE_ALIGN - 1);
-  Room = Private->RegionSize - RGFX_ALLOCATIONS_OFFSET;
-  Room = (Room < RGFX_SCANOUT_SPAN) ? Room : RGFX_SCANOUT_SPAN;
-  if ((Private->Width == 0) || (Private->Height == 0) || (Stride > MAX_UINT32) ||
-      (Stride * Private->Height > Room))
-  {
-    return FALSE;
-  }
-
-  Private->Stride = (UINT32)Stride;
-  return TRUE;
 }
 
 STATIC
@@ -655,6 +628,7 @@ ReimsGraphicsDriverBindingStart (
   EFI_DEVICE_PATH_PROTOCOL     *ParentDevicePath;
   ACPI_ADR_DEVICE_PATH         AcpiDeviceNode;
   EFI_PCI_IO_PROTOCOL          *ChildPciIo;
+  REIMS_GRAPHICS_MODE          Mode;
 
   Private = AllocateZeroPool (sizeof (*Private));
   if (Private == NULL) {
@@ -709,13 +683,19 @@ ReimsGraphicsDriverBindingStart (
 
   if (!EFI_ERROR (Status)) {
     OpenRings (Private);
-    ChooseMode (Private);
-    if (!ModeFits (Private)) {
-      Private->Width  = REIMS_GRAPHICS_FALLBACK_WIDTH;
-      Private->Height = REIMS_GRAPHICS_FALLBACK_HEIGHT;
-      if (!ModeFits (Private)) {
-        Status = EFI_UNSUPPORTED;
-      }
+    ReadPreferredMode (Private);
+    if (ReimsGraphicsChooseMode (
+          Private->Width,
+          Private->Height,
+          Private->RegionSize - RGFX_ALLOCATIONS_OFFSET,
+          &Mode
+          ))
+    {
+      Private->Width  = Mode.Width;
+      Private->Height = Mode.Height;
+      Private->Stride = Mode.Stride;
+    } else {
+      Status = EFI_UNSUPPORTED;
     }
   }
 

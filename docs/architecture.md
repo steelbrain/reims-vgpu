@@ -820,6 +820,7 @@ prebuilt/                    ReimsGraphics.rom and its record
 src/ReimsGraphics.c          the entry point, the driver binding and the control ring
 src/ReimsGraphicsOutput.c    the Graphics Output Protocol
 src/ReimsGraphicsName.c      the driver's and the controller's names
+src/ReimsGraphicsMode.h      the size of the one mode it offers, which a test runs on the host
 src/ReimsGraphics.h          the driver's private data, over the wire's header
 src/Uefi.h                   the part of the UEFI specification the driver uses
 src/ReimsGraphicsRom.S, src/OptionRom.S   the ROM around the image: the 0x55AA header and the PCIR structure
@@ -827,7 +828,11 @@ src/ReimsGraphicsRom.S, src/OptionRom.S   the ROM around the image: the 0x55AA h
 
 **What the driver does.** `Start` resets the device, adopts the control rings' counters, asks the
 device for its displays and offers one mode: the preferred mode of the first connected display, or
-1920 × 1080 when there is none. The framebuffer is the region's memory from
+1920 × 1080 when there is none. A display smaller than 640 × 480 either way, such as a window tiled
+464 × 1054, gets the smallest mode of its shape that is not, 640 × 1454, which the window shows
+scaled down (`ReimsGraphicsMode.h`): EDK2's text console centres 80 columns by 25 rows on any mode,
+and drawing a line on a smaller one stops the firmware with a fault. The guest's kext offers the
+window's own size again once it starts. The framebuffer is the region's memory from
 `RGFX_ALLOCATIONS_OFFSET`, and `SetMode` points the display at it with `SET_SCANOUT`. Firmware
 takes no interrupts: a command polls the completion ring for its answer. The registers, rings and
 commands are the wire's, from `crates/reims-vgpu-graphics/include/reims_graphics_wire.h`.
@@ -886,10 +891,11 @@ check-boot.sh            boots an arm64 guest with a bundle and checks the boot 
 PCIe window Ambrosia names and BAR 2 the first address after it aligned to its size, where the
 guest's kernel keeps them, and turns memory decoding on. Then it does what the option ROM's `Start`
 and `SetMode` do: it resets the device, adopts the control rings' counters, asks for the displays,
-takes the preferred mode of the first connected display, or 1920 × 1080, with rows a multiple of
-256 bytes, and points the display at the region's memory from `RGFX_ALLOCATIONS_OFFSET` with
-`SET_SCANOUT`, polling the completion ring for each answer. That memory is the framebuffer it
-returns. It turns on neither bus mastering nor MSI-X, and leaves the scanout set, for the kernel.
+takes the preferred mode of the first connected display, or 1920 × 1080, with rows a multiple of 256
+bytes (a small display's as it is, since Ambrosia's console draws at any size), and points the
+display at the region's memory from `RGFX_ALLOCATIONS_OFFSET` with `SET_SCANOUT`, polling the
+completion ring for each answer. That memory is the framebuffer it returns. It turns on neither bus
+mastering nor MSI-X, and leaves the scanout set, for the kernel.
 It returns 1 where bus 0 has no device, and 2, saying why in Ambrosia's log, where the device can't
 be driven; Ambrosia then boots with no console but the UART.
 
