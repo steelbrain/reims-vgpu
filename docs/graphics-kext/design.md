@@ -6208,8 +6208,11 @@ that encodes, and posts the creates it holds first, as a commit does. A buffer
 of fewer ops sends none, and its message is what it is without the bit. One
 buffer a queue sends pieces at a time, at most 8 MiB of them. The buffer's rest
 goes whole at its commit from the first op that is not a render encoder's, or
-is an indirect command buffer's draw, from a parallel pass's sub-encoder, and
-from a piece that would have to wait: the ring full, or no block to be had. The
+is an indirect command buffer's draw, from a parallel pass's sub-encoder, from
+the first naming of a buffer that the commit may draw from its copy in the
+card's memory ("ANGLE's Shared buffers are drawn from a Managed copy", above,
+whose id a piece already sent could not take), and from a piece that would have
+to wait: the ring full, or no block to be had. The
 pieces of a buffer lie one after another in blocks of its queue's pool. Those
 of a buffer let go of go back once a later buffer of the queue has completed,
 as the host may still have to read them. How: the bundle's `RgfxPieces`.

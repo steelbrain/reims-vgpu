@@ -3261,6 +3261,60 @@ void test_an_id_written_over_an_op_s_past_pieces()
 	}
 }
 
+// A command buffer that draws from a buffer whose copy its commit may name (noteDrawn) sends no
+// piece from there on, so the commit finds every such op. One that is only counted sends on.
+void test_a_naming_the_commit_may_change_ends_the_pieces()
+{
+	constexpr RgfxObjId kOver = 1000000;
+	constexpr size_t kCounted = 2000, kBinds = 8000;
+	const int buffer = 0;
+	PieceRig rig;
+	RgfxEncoder enc(rig.writer, 1, 2, 0x1000);
+	enc.setKeeper([](void *, const void *, bool) {}, nullptr);
+	enc.setMessageBlocks(rig.blocks, 0x1000);
+	enc.setPieces(&rig.pieces);
+	beginTestPass(enc);
+	uint64_t pieced = 0;
+	for (size_t i = 0; i < kBinds; i++) {
+		if (i == kCounted)
+			pieced = enc.piecedBytes();
+		enc.noteDrawn(&buffer, i < kCounted ? RgfxEncoder::kNoNaming
+		                                    : enc.streamBytes() + RGFX_OP_BODY_OFFSET +
+		                                          offsetof(RgfxOpSetBuffer, buffer_obj_id));
+		enc.put(RGFX_OP_RENDER_SET_VERTEX_BUFFER,
+		        RgfxOpSetBuffer{.buffer_obj_id = i, .offset = 0, .index = 0});
+	}
+	enc.endEncoder();
+	CHECK(pieced != 0 && enc.piecedBytes() == pieced);
+	for (const RgfxEncoder::Drawn &d : enc.takeDrawn())
+		if (d.at != RgfxEncoder::kNoNaming)
+			enc.renameAt(d.at, kOver);
+	std::vector<RgfxMessageBlock> blocks;
+	enc.takePieceBlocks(blocks);
+	RgfxMessageBlock held = {};
+	CHECK(enc.finish(nullptr, {}, {}, &held));
+	rig.take();
+	CHECK(rig.sent.size() == pieced);
+	std::vector<uint8_t> rest = rig.rest();
+	takePiecesBefore(rest, pieced);
+	std::vector<uint8_t> all = rig.sent;
+	all.insert(all.end(), rest.begin(), rest.end());
+	OpWalk walk(all.data(), all.size());
+	uint16_t tag = 0, flags = 0;
+	uint32_t len = 0;
+	const uint8_t *body = nullptr;
+	size_t bodyLen = 0, i = 0;
+	while (walk.next(&tag, &flags, &len, &body, &bodyLen)) {
+		if (tag != RGFX_OP_RENDER_SET_VERTEX_BUFFER)
+			continue;
+		RgfxOpSetBuffer op = {};
+		std::memcpy(&op, body, sizeof(op));
+		CHECK(op.buffer_obj_id == (i < kCounted ? i : kOver));
+		i++;
+	}
+	CHECK(walk.done() && i == kBinds);
+}
+
 // A buffer let go of with pieces sent is told abandoned, its blocks kept for the queue's next
 // buffer posted, which gives them back as it completes; where the ring is full, the host is told
 // before the queue sends pieces again.
@@ -7434,6 +7488,7 @@ int main(int argc, char **argv)
 	test_a_pass_ends_at_a_piece_s_end();
 	test_pieces_and_the_times_and_a_long_op();
 	test_an_id_written_over_an_op_s_past_pieces();
+	test_a_naming_the_commit_may_change_ends_the_pieces();
 	test_abandoned_pieces();
 	test_queue_waits();
 	test_pieces_end_where_they_must();

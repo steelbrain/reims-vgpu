@@ -562,11 +562,16 @@ public:
 		return m_pieced + (m_inBlock ? m_sent : 0) + static_cast<uint64_t>(m_cur - m_ops);
 	}
 	/// Records a Drawn. Nothing in a segment, whose ops move as it is joined, nor where nothing is
-	/// kept (no keeper): every naming stays the buffer's own.
+	/// kept (no keeper): every naming stays the buffer's own. From a naming the commit may change,
+	/// no more ops go in pieces (setPieces): one a piece took would be drawn from the buffer
+	/// itself, which on a GPU with memory of its own costs far more than its later start.
 	void noteDrawn(const void *buffer, uint64_t at)
 	{
-		if (m_ring != nullptr && m_keep != nullptr)
-			m_drawn.push_back({buffer, at});
+		if (m_ring == nullptr || m_keep == nullptr)
+			return;
+		m_drawn.push_back({buffer, at});
+		if (at != kNoNaming)
+			endPieces();
 	}
 	/// The namings recorded so far, which the caller now holds.
 	std::vector<Drawn> takeDrawn() { return std::move(m_drawn); }
