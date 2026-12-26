@@ -2031,6 +2031,129 @@ fn an_address_a_function_may_have_kept_refuses_the_save() {
     }
 }
 
+/// The commands of an indirect command buffer may keep the address of a buffer bound to a slot of
+/// the encoder that runs them, whatever its own pipelines keep: the save is refused then, for
+/// either encoder and either way to run them, with the slot in its line. A buffer bound to the
+/// encoder before has not been given to them, and holds no save
+#[test]
+fn an_address_indirect_commands_may_have_kept_refuses_the_save() {
+    use reims_vgpu_graphics::ops::compute::{
+        RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT,
+        RGFX_OP_COMPUTE_SET_BUFFERS, RgfxComputeOpExecuteCommandsInBuffer,
+        RgfxComputeOpExecuteCommandsIndirect,
+    };
+    use reims_vgpu_graphics::ops::render::{
+        RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
+        RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxBufferBinding, RgfxOpBindRange,
+        RgfxOpExecuteCommandsInBuffer, RgfxOpExecuteCommandsIndirect, RgfxOpSetBuffer,
+    };
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
+        RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_RT_SIZE, RgfxComputePassDesc,
+        RgfxRenderPassDesc,
+    };
+    let [pages, ..] = REGION_BLOCKS;
+    let [icb, buffer] = [12, 13].map(|n| obj(1, n));
+    let pass = RgfxRenderPassDesc {
+        flags: RGFX_PASS_FLAG_RT_SIZE | RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
+        render_target_width: 64,
+        render_target_height: 64,
+        default_raster_sample_count: 1,
+        ..RgfxRenderPassDesc::default()
+    };
+    let begin = (RGFX_OP_ENCODER_BEGIN_RENDER, pass.as_bytes());
+    let compute = RgfxComputePassDesc::default();
+    let begin_compute = (RGFX_OP_ENCODER_BEGIN_COMPUTE, compute.as_bytes());
+    let end = (RGFX_OP_ENCODER_END, [].as_slice());
+    let vertices = RgfxOpSetBuffer {
+        buffer_obj_id: buffer,
+        offset: 0,
+        index: 2,
+    };
+    let vertices = (RGFX_OP_RENDER_SET_VERTEX_BUFFER, vertices.as_bytes());
+    let range = RgfxOpBindRange {
+        location: 2,
+        length: 1,
+    };
+    let binding = RgfxBufferBinding {
+        buffer_obj_id: buffer,
+        offset: 0,
+    };
+    let bindings = [range.as_bytes(), binding.as_bytes()].concat();
+    let kernel_buffer = (RGFX_OP_COMPUTE_SET_BUFFERS, bindings.as_slice());
+    let drawn = RgfxOpExecuteCommandsInBuffer {
+        indirect_command_buffer_obj_id: icb,
+        range_location: 0,
+        range_length: 1,
+    };
+    let drawn_indirect = RgfxOpExecuteCommandsIndirect {
+        indirect_command_buffer_obj_id: icb,
+        indirect_range_buffer_obj_id: buffer,
+        indirect_buffer_offset: 0,
+    };
+    let dispatched = RgfxComputeOpExecuteCommandsInBuffer {
+        indirect_command_buffer_obj_id: icb,
+        location: 0,
+        length: 1,
+    };
+    let dispatched_indirect = RgfxComputeOpExecuteCommandsIndirect {
+        indirect_commandbuffer_obj_id: icb,
+        indirect_range_buffer_obj_id: buffer,
+        indirect_buffer_offset: 0,
+    };
+    for (begin, bind, run) in [
+        (
+            begin,
+            vertices,
+            (RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, drawn.as_bytes()),
+        ),
+        (
+            begin,
+            vertices,
+            (
+                RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
+                drawn_indirect.as_bytes(),
+            ),
+        ),
+        (
+            begin_compute,
+            kernel_buffer,
+            (
+                RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER,
+                dispatched.as_bytes(),
+            ),
+        ),
+        (
+            begin_compute,
+            kernel_buffer,
+            (
+                RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT,
+                dispatched_indirect.as_bytes(),
+            ),
+        ),
+    ] {
+        let ran = |ops: &[(u16, &[u8])]| {
+            let mut vm = Machine::booted_elsewhere();
+            vm.platform.script().always(KEPT_ADDRESSES, Step::value(0));
+            let mut ring = vm.queue(1, 1, 0);
+            vm.asked(icb_create(icb), RGFX_EVT_ICB_STATE);
+            vm.pages_block(1, pages, &[(7, 2)], 0);
+            vm.send(buffer_over_block(&vm, buffer, pages, 0));
+            vm.settled(1);
+            ring.send(&vm.device, command_buffer_of(obj(1, 1), 100, ops));
+            let done = [(RGFX_EVT_CB_COMPLETE, 100, u64::from(RGFX_CB_OK))];
+            assert_eq!(ring_events(&vm.platform, &mut ring, 1), done);
+            vm.send(object_destroy(icb));
+            vm.settled(1);
+            vm
+        };
+        let why = ran(&[begin, bind, run, end]).refused();
+        assert!(why.contains("1 GPU object(s) (1 "), "{:#x}: {why}", run.0);
+        assert!(why.contains("slot 2"), "{:#x}: {why}", run.0);
+        ran(&[begin, bind, end, begin, run, end]).resumed();
+    }
+}
+
 /// A save is refused where the id of a heap over the region the guest destroyed, with a buffer
 /// still in it, names another object: a load makes the imports ahead of the rest, where both would
 /// take the id
