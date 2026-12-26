@@ -437,6 +437,9 @@ fn boxed<'a>(title: &'a str, more: &str, body: Option<E<'a>>, buttons: E<'a>) ->
 
 // ---------------------------------------------------------------- the parts the pages share
 
+/// The space before the "?" of [`explained`].
+const TO_MARK: f32 = 5.0;
+
 /// `label`, with a "?" beside it that says `more`, where there is more to say.
 fn explained<'a>(label: impl Into<E<'a>>, more: &str) -> E<'a> {
     if more.is_empty() {
@@ -444,7 +447,7 @@ fn explained<'a>(label: impl Into<E<'a>>, more: &str) -> E<'a> {
     }
     // Where the label takes the whole width, the mark is below it.
     row![label.into(), tip::more(more)]
-        .spacing(5)
+        .spacing(TO_MARK)
         .align_y(Center)
         .wrap()
         .into()

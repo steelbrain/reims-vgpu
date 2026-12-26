@@ -1,11 +1,12 @@
 //! Making a VM, in three steps: which macOS, its name and size, and a last look before it is made.
 //! Each has the answers most people keep already filled in; every other option of the step is one
-//! switch away.
+//! switch away, and can stay as it is. What a step can't go on without is never behind the switch.
 
 use super::{E, body, button, card, error, explained, fact, fields, progress, title};
 use crate::app::{App, Filling, Message, Step, shown_value};
 use crate::icon;
 use crate::theme::{STRONG, tones};
+use crate::tip;
 use crate::widget::{Look, press};
 use iced::widget::{column, container, row, space, text};
 use iced::{Center, Fill, Theme};
@@ -14,17 +15,12 @@ use reims_ctl::desktop::{Ask, Board, Kind};
 /// The kind of VM this program walks through as a download from Apple by version.
 const X86_64: &str = "q35-x86_64";
 
-/// The first step's other options.
-const SOURCE: &[&str] = &[
-    "source",
-    "ipsw",
-    "installer_kind",
-    "release",
-    "installer",
-    "disk_path",
-    "disk_mode",
-    "opencore",
-];
+/// What the first step asks beside the version: where macOS comes from, and the file that it does.
+const SOURCE: &[&str] = &["source", "installer", "disk_path", "disk_mode"];
+/// The file that an arm64 VM's list of versions asks for.
+const FILE: &[&str] = &["ipsw"];
+/// The step's other options.
+const WAYS: &[&str] = &["installer_kind", "release"];
 
 /// The second step's, and its others; one of the form's that no list names comes after them.
 const SIZE: &[&str] = &["name", "cpus", "memory", "disk_size"];
@@ -39,7 +35,11 @@ const MORE: &[&str] = &[
     "wireless",
     "audio",
     "logs",
+    "opencore",
 ];
+
+/// What opens a step's other options.
+const OTHERS: &str = "More options (all optional)";
 
 /// The field that lists the versions of macOS: an x86-64 VM's `macos`, and an arm64 VM's `source`.
 fn versions(kind: &str) -> &'static str {
@@ -48,8 +48,12 @@ fn versions(kind: &str) -> &'static str {
 
 /// The fields no step names.
 fn other(f: &Filling) -> Vec<&'static str> {
-    let named =
-        |k: &str| k == "macos" || SOURCE.contains(&k) || SIZE.contains(&k) || MORE.contains(&k);
+    let named = |k: &str| {
+        k == "macos"
+            || [SOURCE, FILE, WAYS, SIZE, MORE]
+                .iter()
+                .any(|l| l.contains(&k))
+    };
     (f.form.fields.iter())
         .map(|f| f.key)
         .filter(|k| !named(k))
@@ -77,16 +81,22 @@ pub fn page<'a>(
         Step::Size => button(Look::Plain, None, "Back").on(Message::Step(Step::Macos)),
         Step::Check => button(Look::Plain, None, "Back").on(Message::Step(Step::Size)),
     };
-    let next = match f.step {
-        Step::Macos => {
-            let of_it = SOURCE.iter().copied().chain([versions(kind)]);
-            fields::go(f, of_it, "Next", Message::Step(Step::Size))
-        }
-        Step::Size => fields::go(f, fields::all(f), "Next", Message::Step(Step::Check)),
-        Step::Check => button(Look::Main, None, "Create")
-            .on(Message::Submit)
-            .into(),
+    let (keys, label, does): (Vec<_>, _, _) = match f.step {
+        Step::Macos => (
+            [&[versions(kind)], SOURCE, FILE, WAYS].concat(),
+            "Next",
+            Message::Step(Step::Size),
+        ),
+        // In the order they stand in, for the first that is missing to be the first one seen.
+        Step::Size => (
+            [SIZE, MORE, &fields::all(f).collect::<Vec<_>>()].concat(),
+            "Next",
+            Message::Step(Step::Check),
+        ),
+        Step::Check => (fields::all(f).collect(), "Create", Message::Submit),
     };
+    let missing = fields::missing(f, keys.iter().copied());
+    let next = fields::go(f, keys.into_iter(), label, does);
     // What the list of the first step is of is behind the step's own name.
     let about = match f.step {
         Step::Macos => fields::shown(f, versions(kind)).and_then(|f| f.told()),
@@ -98,7 +108,14 @@ pub fn page<'a>(
             .padding(iced::padding::bottom(8))
             .into(),
         shown,
-        Some(row![back, space().width(Fill), next].into()),
+        Some(
+            row![back, space().width(Fill)]
+                .push(missing)
+                .push(next)
+                .spacing(14)
+                .align_y(Center)
+                .into(),
+        ),
     )
 }
 
@@ -117,7 +134,14 @@ fn steps<'a>(at: Step, about: Option<&str>) -> E<'a> {
             });
         let label = if on { label.font(STRONG) } else { label };
         let step = press(Look::Bare, label).on_maybe((*step < at).then_some(Message::Step(*step)));
-        explained(step, about.filter(|_| on).unwrap_or_default())
+        match about.filter(|_| on) {
+            Some(about) => explained(step, about),
+            // The first step has a "?" while it lists versions, and its place while it doesn't.
+            None if on && at == Step::Macos => container(step)
+                .padding(iced::padding::right(super::TO_MARK + tip::MARK))
+                .into(),
+            None => step.into(),
+        }
     });
     // As high with a "?" as without.
     container(row(names).spacing(24).align_y(Center))
@@ -127,23 +151,29 @@ fn steps<'a>(at: Step, about: Option<&str>) -> E<'a> {
 
 fn macos<'a>(app: &'a App, board: &'a Board, f: &'a Filling, kind: &'static str) -> E<'a> {
     let key = versions(kind);
-    let mut all = column![].spacing(14);
+    // Where macOS comes from stands in its place whichever is picked, over what that needs.
+    let from: Vec<&str> = SOURCE.iter().copied().filter(|k| *k != key).collect();
+    let mut all = column![].spacing(14).push(fields::group(app, f, &from));
     if let Some(field) = fields::shown(f, key)
         && let reims_ctl::desktop::Value::Choice { options, index } = &field.value
     {
         all = all.push(fields::radios(key, options, *index, &field.refused));
     }
-    // An arm64 VM's list has "An IPSW of my own", which asks for its file at once.
-    if !app.every && fields::shown(f, "ipsw").is_some() {
-        all = all.push(fields::group(app, f, &["ipsw"]));
-    }
-    let does = Message::Every(!app.every);
-    all = all.push(fields::more(app.every, "More ways to start", does));
-    if app.every {
-        let keys: Vec<&str> = SOURCE.iter().copied().filter(|k| *k != key).collect();
-        let mut rows: Vec<E> = kinds(app, &board.kinds, kind).into_iter().collect();
-        rows.extend(fields::lines(app, f, &keys));
-        all = all.push((!rows.is_empty()).then(|| super::rows(rows)));
+    all = all.push(fields::group(app, f, FILE));
+    let mut rows: Vec<E> = kinds(app, &board.kinds, kind).into_iter().collect();
+    rows.extend(fields::lines(app, f, WAYS));
+    if !rows.is_empty() {
+        let does = Message::Every(!app.every);
+        all = all.push(fields::more(app.every, OTHERS, does));
+        if app.every {
+            all = all.push(super::rows(rows));
+        } else {
+            all = all.push(fields::group(
+                app,
+                f,
+                &fields::wrong(f, WAYS.iter().copied()),
+            ));
+        }
     }
     all.into()
 }
@@ -171,11 +201,7 @@ fn size<'a>(app: &'a App, f: &'a Filling) -> E<'a> {
     let mut all = column![]
         .spacing(14)
         .push(fields::group(app, f, SIZE))
-        .push(fields::more(
-            app.every,
-            "More options",
-            Message::Every(!app.every),
-        ));
+        .push(fields::more(app.every, OTHERS, Message::Every(!app.every)));
     let more = MORE.iter().copied().chain(other(f));
     let keys: Vec<&str> = match app.every {
         true => more.collect(),
@@ -202,7 +228,7 @@ fn check<'a>(f: &'a Filling, kind: &str, wrong: Option<&str>) -> E<'a> {
         if value.is_empty() {
             value = match field.key {
                 "name" => f.form.name_if_empty(),
-                _ => "automatic".into(),
+                _ => f.form.stands_for(field).unwrap_or("automatic".into()),
             };
         }
         facts = facts.push(fact(field.label.as_str(), value));

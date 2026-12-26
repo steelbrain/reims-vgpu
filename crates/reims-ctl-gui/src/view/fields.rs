@@ -8,7 +8,7 @@ use crate::theme::{self, MONO, STRONG, tones};
 use crate::widget::{Look, Press, keyed, press};
 use iced::widget::{column, container, pick_list, row, space, stack, text, text_input};
 use iced::{Center, Fill, Theme, border};
-use reims_ctl::desktop::{Field, Form, Value, words};
+use reims_ctl::desktop::{Field, Form, OPTIONAL, REQUIRED, Value, words};
 
 /// The numbers with buttons to step them, and by how much.
 const STEPPED: &[(&str, i64)] = &[
@@ -18,11 +18,33 @@ const STEPPED: &[(&str, i64)] = &[
     ("stop_timeout", 10),
 ];
 
+/// The least width of such a number, and the space at its sides: "Required" fits between them.
+const STEPPED_LEAST: f32 = 76.0;
+const STEPPED_SIDES: f32 = 7.0;
+
 /// The fields whose text is for a program: in the font commands have.
 const CODE: &[&str] = &["extra_args", "extra_env", "log_level", "forwards"];
 
-/// The width of the button that asks the system for a path, and the space before it.
-const CHOOSE: f32 = 96.0;
+/// The button that asks the system for a path.
+const CHOOSE: &str = "Choose…";
+
+/// Its width.
+fn choose_width(app: &App) -> f32 {
+    if narrow(app) { 84.0 } else { 96.0 }
+}
+
+/// The space before it.
+const TO_CHOOSE: f32 = 8.0;
+
+/// The space at each side of what is typed there.
+fn path_sides(app: &App) -> f32 {
+    if narrow(app) { 8.0 } else { 12.0 }
+}
+
+/// The room for what is typed in a path's field, its edge's and the cursor's apart.
+fn path_room(app: &App) -> f32 {
+    control_width(app) - choose_width(app) - TO_CHOOSE - 2.0 * path_sides(app) - 2.0
+}
 
 /// An option of a choice.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,9 +92,21 @@ pub fn wrong(f: &Filling, keys: impl Iterator<Item = &'static str>) -> Vec<&'sta
         .collect()
 }
 
-/// The form's fields.
+/// The form's fields, in its own order.
 pub fn all(f: &Filling) -> impl Iterator<Item = &'static str> {
     f.form.fields.iter().map(|x| x.key)
+}
+
+/// The first of `keys` that is missing, by its label, for beside the button that waits for it.
+pub fn missing<'a>(f: &Filling, keys: impl Iterator<Item = &'static str>) -> Option<E<'a>> {
+    let first = keys
+        .filter_map(|k| shown(f, k))
+        .find(|x| f.form.is_missing(x))?;
+    let said = small(format!("{REQUIRED}: {}", first.label));
+    let color = |theme: &Theme| text::Style {
+        color: Some(tones(theme).bad),
+    };
+    Some(said.style(color).into())
 }
 
 /// The button `label` that goes on with the form by `does`; grey while one of `keys` holds what the
@@ -100,15 +134,17 @@ pub fn group<'a>(app: &'a App, f: &'a Filling, keys: &[&'a str]) -> Option<E<'a>
 /// The rows of a [`group`].
 pub fn lines<'a>(app: &'a App, f: &'a Filling, keys: &[&'a str]) -> Vec<E<'a>> {
     (keys.iter().filter_map(|k| shown(f, k)))
-        .map(|field| line(app, &f.form, field, f.form.wrong(field.key)))
+        .map(|field| line(app, &f.form, field))
         .collect()
 }
 
-/// A field in a row: what it is at the left, and what sets it at the right; `wrong` is why what is
-/// typed there is not taken.
-fn line<'a>(app: &App, form: &Form, f: &'a Field, wrong: Option<String>) -> E<'a> {
-    let bad = wrong.is_some();
-    let note = wrong.or_else(|| f.fixed.as_deref().or(f.note()).map(String::from));
+/// A field in a row: what it is at the left, with why what is typed there is not taken below it, and
+/// what sets it at the right.
+fn line<'a>(app: &App, form: &Form, f: &'a Field) -> E<'a> {
+    let bad = form.wrong(f.key).is_some();
+    let note = form
+        .said_of(f.key)
+        .or_else(|| f.fixed.as_deref().or(f.note()).map(String::from));
     let set = match f.fixed {
         Some(_) => small(crate::app::shown_value(&f.value)).into(),
         None => control(app, form, f, bad),
@@ -219,27 +255,26 @@ fn control<'a>(app: &App, form: &Form, f: &'a Field, bad: bool) -> E<'a> {
                 .collect();
             dropdown(width, picks, *index)
         }
-        Value::Text {
-            text: t,
-            placeholder,
-            path,
-            ..
-        } => {
+        Value::Text { text: t, path, .. } => {
             let key = f.key;
-            // What an empty one stands for, in full where it has the room.
-            let name = || form.name_if_empty();
-            let stands = match key {
-                "name" => name(),
-                "dir" => {
-                    let dir = placeholder.replace("<name>", &name());
-                    end_of(&dir, width - CHOOSE - 26.0)
+            // What an empty one stands for: of a path its end, where it has no room for all.
+            let empty = match form.stands_for(f).filter(|_| key == "dir") {
+                Some(dir) => {
+                    let room = path_room(app) - wide(OPTIONAL, 14, theme::SANS);
+                    format!("{OPTIONAL}{}", end_of(&dir, room))
                 }
-                _ => placeholder.clone(),
+                None => form.while_empty(f),
             };
-            let input = text_input(&stands, t)
+            let stepped = STEPPED.iter().find(|s| s.0 == key);
+            let sides = match stepped {
+                Some(_) => STEPPED_SIDES,
+                None if *path => path_sides(app),
+                None => 12.0,
+            };
+            let input = text_input(&empty, t)
                 .on_input(move |s| Message::Text(key, s))
                 .size(14)
-                .padding([9, 12])
+                .padding(iced::padding::vertical(9).horizontal(sides))
                 .style(theme::input(bad));
             let input = if CODE.contains(&key) {
                 input.font(MONO)
@@ -247,20 +282,22 @@ fn control<'a>(app: &App, form: &Form, f: &'a Field, bad: bool) -> E<'a> {
                 input
             };
             if *path {
-                let choose =
-                    super::button_of(CHOOSE, Look::Plain, None, "Choose…").on(Message::Browse(key));
+                // Its width puts the space at its label's sides.
+                let choose = super::button_of(choose_width(app), Look::Plain, None, CHOOSE)
+                    .padding([9, 0])
+                    .on(Message::Browse(key));
                 return row![input.width(Fill), choose]
-                    .spacing(8)
+                    .spacing(TO_CHOOSE)
                     .align_y(Center)
                     .into();
             }
-            if let Some((_, by)) = STEPPED.iter().find(|s| s.0 == key) {
+            if let Some((_, by)) = stepped {
                 let step = |i, by| {
                     press(Look::Plain, icon::small(i, 16.0, |t| t.text))
                         .padding(10)
                         .on(Message::Nudge(key, by))
                 };
-                let field = input.width(if narrow(app) { 76 } else { 110 });
+                let field = input.width(if narrow(app) { STEPPED_LEAST } else { 110.0 });
                 return row![
                     small(f.unit.as_str()).wrapping(text::Wrapping::None),
                     space().width(6),
@@ -360,4 +397,46 @@ pub fn more<'a>(on: bool, label: &'a str, does: Message) -> E<'a> {
     .spacing(6)
     .align_y(Center);
     press(Look::Quiet, line).padding([7, 12]).on(does).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages;
+
+    /// What an empty path's field says is in it whole, in the smallest window too; of a directory,
+    /// its end.
+    #[test]
+    fn a_paths_field_has_room_for_what_an_empty_one_says() {
+        for width in [780.0, 1120.0] {
+            let mut app = App::default();
+            app.size.width = width;
+            for f in [pages::create(), pages::create_arm64()] {
+                for x in f.form.fields.iter().filter(|x| x.key != "dir") {
+                    if matches!(x.value, Value::Text { path: true, .. }) {
+                        let says = f.form.while_empty(x);
+                        let took = wide(&says, 14, theme::SANS);
+                        assert!(took <= path_room(&app), "{says}: {took} at {width}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The button beside it has space at both sides of its label.
+    #[test]
+    fn choose_has_space_around_it() {
+        for width in [780.0, 1120.0] {
+            let mut app = App::default();
+            app.size.width = width;
+            let apart = choose_width(&app) - wide(CHOOSE, 14, STRONG);
+            assert!(apart >= 20.0, "{apart} at {width}");
+        }
+    }
+
+    /// A number's field has the room for what an empty one says, in the smallest window too.
+    #[test]
+    fn a_stepped_field_has_room_for_required() {
+        assert!(wide(REQUIRED, 14, theme::SANS) <= STEPPED_LEAST - 2.0 * STEPPED_SIDES);
+    }
 }

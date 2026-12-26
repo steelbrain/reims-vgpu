@@ -10,6 +10,7 @@
 //! form shows its step and takes only Esc, which closes it.
 
 use crate::cells;
+use crate::create::NAME_PLACEHOLDER;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -48,14 +49,30 @@ pub struct Field {
     pub over: Option<(u32, String)>,
     /// What the field names anew, where it does, and the names that can't have ([`Form::wrong`]).
     pub names: Option<(Names, Vec<Taken>)>,
-    /// What to say while it is empty, where it has to be filled in.
-    pub needed: Option<String>,
+    /// What becomes of it left empty, where its form says so.
+    pub empty: Option<Empty>,
     /// The options of a choice that are listed and can't be had here, or "yes" of a toggle's, each
     /// with why.
     pub refused: Vec<(String, String)>,
     /// Why it can't be changed now.
     pub fixed: Option<String>,
 }
+
+/// What becomes of a text field that is left empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Empty {
+    /// The form is refused.
+    Required,
+    /// It is taken, and this is what the field stands for then, in a few words. In it,
+    /// [`NAME_PLACEHOLDER`] is the name that the VM gets.
+    Optional(String),
+}
+
+/// What a field that is empty and has to be filled in says.
+pub const REQUIRED: &str = "Required";
+
+/// What one that can stay empty says before what it stands for.
+pub const OPTIONAL: &str = "Optional: ";
 
 /// What a name is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +140,7 @@ impl Field {
             show_if: None,
             over: None,
             names: None,
-            needed: None,
+            empty: None,
             refused: Vec::new(),
             fixed: None,
         }
@@ -158,7 +175,7 @@ impl Field {
             show_if: None,
             over: None,
             names: None,
-            needed: None,
+            empty: None,
             refused: Vec::new(),
             fixed: None,
         }
@@ -175,7 +192,7 @@ impl Field {
             show_if: None,
             over: None,
             names: None,
-            needed: None,
+            empty: None,
             refused: Vec::new(),
             fixed: None,
         }
@@ -219,9 +236,15 @@ impl Field {
         self
     }
 
-    /// Has the field say `why` while it is empty, and its form wait until it is filled in.
-    pub fn needed(mut self, why: &str) -> Field {
-        self.needed = Some(why.into());
+    /// Has the field say that it is required while it is empty, and its form wait until it is not.
+    pub fn required(mut self) -> Field {
+        self.empty = Some(Empty::Required);
+        self
+    }
+
+    /// Has the field say while it is empty that it can stay so, and that it stands for `what` then.
+    pub fn optional(mut self, what: &str) -> Field {
+        self.empty = Some(Empty::Optional(what.into()));
         self
     }
 
@@ -376,12 +399,59 @@ impl Form {
             return f.refusal(&self.choice(key)).map(String::from);
         }
         let text = self.text(key);
-        if let Some(why) = f.needed.as_ref().filter(|_| text.is_empty()) {
-            return Some(why.clone());
-        }
-        match &f.names {
+        let why = match &f.names {
             Some((of, taken)) => self.wrong_name(&text, *of, taken),
             None => self.wrong_text(key, &text),
+        };
+        why.or_else(|| self.is_missing(f).then(|| format!("{REQUIRED}.")))
+    }
+
+    /// Whether `f` shows, is empty and has to be filled in.
+    pub fn is_missing(&self, f: &Field) -> bool {
+        f.empty == Some(Empty::Required) && self.is_shown(f.key) && self.text(f.key).is_empty()
+    }
+
+    /// What to say below the field `key` of what is wrong in it: nothing of one that is missing,
+    /// which says so itself, but where there is more to say than that.
+    pub fn said_of(&self, key: &str) -> Option<String> {
+        (self.wrong(key)).filter(|why| why.trim_end_matches('.') != REQUIRED)
+    }
+
+    /// The first field that is missing, by its label; None where none is.
+    pub fn lacks(&self) -> Option<String> {
+        let first = self.fields.iter().find(|f| self.is_missing(f))?;
+        Some(format!("{REQUIRED}: {}", first.label))
+    }
+
+    /// Goes to the first field that is missing, and says which it is.
+    pub fn go_to_missing(&mut self) -> Option<String> {
+        let at = (0..self.fields.len()).find(|&i| self.is_missing(&self.fields[i]))?;
+        self.focus = at;
+        self.lacks()
+    }
+
+    /// What the field `f` stands for while it is empty; None where its form does not say.
+    pub fn stands_for(&self, f: &Field) -> Option<String> {
+        let Some(Empty::Optional(what)) = &f.empty else {
+            return None;
+        };
+        let typed = self.text("name");
+        let name = match typed.is_empty() || self.wrong("name").is_some() {
+            true => self.name_if_empty(),
+            false => typed,
+        };
+        Some(what.replace(NAME_PLACEHOLDER, &name))
+    }
+
+    /// What the text field `f` shows while it is empty.
+    pub fn while_empty(&self, f: &Field) -> String {
+        match (&f.empty, &f.value) {
+            (Some(Empty::Required), _) => REQUIRED.into(),
+            (Some(Empty::Optional(_)), _) => {
+                format!("{OPTIONAL}{}", self.stands_for(f).unwrap_or_default())
+            }
+            (None, Value::Text { placeholder, .. }) => placeholder.clone(),
+            _ => String::new(),
         }
     }
 
@@ -743,7 +813,7 @@ impl Form {
         let help_lines = wrap_count(help, width.saturating_sub(4)) as u16;
         // The running work's step, the error, what Tab found, or what is wrong in the field, above
         // the help, and a blank line.
-        let wrong = self.wrong(focused.key);
+        let wrong = self.said_of(focused.key);
         let red = Style::new().fg(Color::Red).bold();
         let note = match (&self.busy, &self.error, &self.hint) {
             (Some((_, step)), ..) => Some((step, Style::new().fg(Color::Yellow))),
@@ -816,12 +886,7 @@ impl Form {
                 height: 1,
             };
             match &fld.value {
-                Value::Text {
-                    text,
-                    cursor,
-                    placeholder,
-                    ..
-                } => {
+                Value::Text { text, cursor, .. } => {
                     let w = vw.saturating_sub(1) as usize;
                     let at = text
                         .char_indices()
@@ -833,10 +898,11 @@ impl Form {
                         .unwrap_or(at);
                     let shown = cells::start(&text[from..], w).to_string();
                     let line = if text.is_empty() {
-                        Line::from(Span::styled(
-                            placeholder.clone(),
-                            Style::new().dim().italic(),
-                        ))
+                        let how = match self.is_missing(fld) {
+                            true => Style::new(),
+                            false => Style::new().dim().italic(),
+                        };
+                        Line::from(Span::styled(self.while_empty(fld), how))
                     } else {
                         Line::from(shown)
                     };
@@ -1260,15 +1326,73 @@ mod tests {
                 Field::choice("kind", "Disk", kinds, "old", "")
                     .refused(vec![("new".into(), "There is no room.".into())]),
                 Field::path("path", "Path", "", "")
-                    .needed("Choose it first.")
+                    .required()
                     .show_if("kind", &["old"]),
             ],
         );
-        assert_eq!(f.wrong("path").as_deref(), Some("Choose it first."));
+        assert_eq!(f.wrong("path").as_deref(), Some("Required."));
+        assert_eq!(f.said_of("path"), None);
+        assert_eq!(f.lacks().as_deref(), Some("Required: Path"));
         f.choose("kind", "none");
         assert!(!f.any_wrong());
         f.choose("kind", "new");
         assert_eq!(f.wrong("kind").as_deref(), Some("There is no room."));
+    }
+
+    /// An empty field says that it is required, or that it can stay empty and what it stands for
+    /// then, by the name that the VM gets, in the window's words and here.
+    #[test]
+    fn an_empty_field_says_what_becomes_of_it() {
+        let taken = Taken {
+            name: "macos".into(),
+            why: "There is one.".into(),
+            folder: false,
+        };
+        let mut f = Form::new(
+            "t",
+            "create",
+            vec![
+                Field::text("name", "Name", "", "")
+                    .names(Names::Vm, vec![taken])
+                    .optional("named <name>"),
+                Field::path("dir", "Directory", "", "").optional("/vms/<name>"),
+                Field::path("disk_path", "Disk image", "", "").required(),
+                Field::text("cpus", "CPU cores", "4", "").required(),
+            ],
+        );
+        let shown = |f: &Form| {
+            let backend = ratatui::backend::TestBackend::new(70, 14);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|t| f.render(t, t.area())).unwrap();
+            terminal.backend().to_string()
+        };
+        let has = |f: &Form, all: &[&str]| {
+            let shown = shown(f);
+            all.iter()
+                .for_each(|s| assert!(shown.contains(s), "{s}: {shown}"));
+        };
+        has(
+            &f,
+            &[
+                "Optional: named macos-2",
+                "Optional: /vms/macos-2",
+                "Required",
+            ],
+        );
+        f.set_text("name", "work");
+        has(&f, &["Optional: /vms/work"]);
+        assert_eq!(f.go_to_missing().as_deref(), Some("Required: Disk image"));
+        assert_eq!(f.focused_key(), "disk_path");
+        // The field says it, and nothing below says it again.
+        assert_eq!(shown(&f).matches("Required").count(), 1);
+        f.set_text("disk_path", "/mac.qcow2");
+        assert_eq!(f.go_to_missing(), None);
+        assert!(!shown(&f).contains("Required"));
+        // Of a number there is more to say than that it is missing.
+        f.set_text("cpus", "");
+        assert_eq!(f.lacks().as_deref(), Some("Required: CPU cores"));
+        assert_eq!(f.said_of("cpus"), f.wrong("cpus"));
+        assert!(f.said_of("cpus").unwrap().contains("from 1 to 256"));
     }
 
     /// A field that can't be changed now takes no key but those that move on, and says why.

@@ -27,7 +27,7 @@ pub const VERSION: &str = crate::release::VERSION;
 pub use super::LOGS_TIP;
 pub use super::VmCommand;
 pub use crate::commands::{of as commands, sentence};
-pub use crate::form::{Field, Form, Taken, Value};
+pub use crate::form::{Field, Form, OPTIONAL, REQUIRED, Taken, Value};
 pub use crate::host::Os;
 pub use crate::words::{MOST, Words, first as words};
 

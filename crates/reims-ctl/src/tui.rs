@@ -1090,7 +1090,7 @@ impl App {
                 if let Some(s) = selected {
                     let field = Field::text("name", "Name", &s.name, "The snapshot's new name.")
                         .tip("")
-                        .needed("Give it a name.")
+                        .required()
                         .names(Names::Snapshot, taken_by(&items, Some(&s.name)));
                     let form = Form::new(&format!("Rename {:?}", s.name), "Rename it", vec![field]);
                     self.overlay = Some(Overlay::Form(
@@ -2949,7 +2949,8 @@ impl App {
             let mut fields = vec![
                 Field::text("name", "Name", "", NAME_HELP)
                     .tip("")
-                    .names(Names::Vm, self.taken()),
+                    .names(Names::Vm, self.taken())
+                    .optional(&format!("named {}", create::NAME_PLACEHOLDER)),
                 Field::choice(
                     "source",
                     "macOS from",
@@ -2972,14 +2973,15 @@ impl App {
                     "A Mac's IPSW (Tab completes), such as \
                      UniversalMac_14.6.1_23G93_Restore.ipsw, read where it is.",
                 )
-                .needed("Choose the IPSW first.")
+                .required()
                 .show_if("source", &["path"]),
                 Field::text(
                     "disk_size",
                     "Disk size",
                     &format_mib(create::DEFAULT_DISK_MIB),
                     DISK_SIZE_HELP,
-                ),
+                )
+                .required(),
             ];
             fields.extend(place_fields());
             let form = Form::new("New arm64 VM", "create", fields);
@@ -2989,7 +2991,8 @@ impl App {
         let mut fields = vec![
             Field::text("name", "Name", "", NAME_HELP)
                 .tip("")
-                .names(Names::Vm, self.taken()),
+                .names(Names::Vm, self.taken())
+                .optional(&format!("named {}", create::NAME_PLACEHOLDER)),
         ];
         if !matches!(self.macos_versions, Some(Ok(_))) {
             self.macos_versions = Some(reims_util::versions().map_err(|e| format!("{e:#}")));
@@ -3031,15 +3034,12 @@ impl App {
             Field::choice("source", "macOS from", opts(&[("download", "Download it from Apple"), ("installer", "An installer image of my own"), ("disk", "A disk that has macOS already")]), "download", "reims-ctl downloads the installer, makes the VM's OpenCore image and a new disk, and the VM boots into the installer.").tip(""),
             Field::choice("macos", "macOS version", options, &first, &version_help).refused(refused).show_if("source", &["download"]),
             Field::choice("installer_kind", "Installer", opts(&[("online", "Online, about 1 GB"), ("offline", "Offline, 13 to 20 GB")]), "online", "Online is Apple's recovery image: macOS downloads the newest release as it installs. Offline holds one release whole, and installs with no network. Either is kept for the next VM, and a stopped download picks up where it stopped.").show_if("source", &["download"]),
-            Field::text("release", "Release", "", "Optional: an exact release of that macOS, such as 26.6.2; empty for the newest. reims-util offline-installer list lists them.").placeholder("the newest").show_if("installer_kind", &["offline"]),
-            Field::path("installer", "Installer image", "", "An installer to boot (Tab completes): a raw image, such as a recovery image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory. Once macOS is installed, eject it in the edit form (e), with the VM running or not: it goes at the VM's next start.").needed("Choose the installer image first.").tip(INSTALLER_TIP).show_if("source", &["installer"]),
-            Field::text("disk_size", "Disk size", &format_mib(create::DEFAULT_DISK_MIB), DISK_SIZE_HELP).show_if("source", &["download", "installer"]),
-            Field::path("disk_path", "Disk image", "", "A disk image (Tab completes): qcow2 or raw, or another qemu-img reads, such as a VDI or VMDK, converted to qcow2 in the VM's directory.").needed("Choose the disk image first.").show_if("source", &["disk"]),
+            Field::text("release", "Release", "", "Optional: an exact release of that macOS, such as 26.6.2; empty for the newest. reims-util offline-installer list lists them.").optional("newest").show_if("installer_kind", &["offline"]),
+            Field::path("installer", "Installer image", "", "An installer to boot (Tab completes): a raw image, such as a recovery image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory. Once macOS is installed, eject it in the edit form (e), with the VM running or not: it goes at the VM's next start.").required().tip(INSTALLER_TIP).show_if("source", &["installer"]),
+            Field::text("disk_size", "Disk size", &format_mib(create::DEFAULT_DISK_MIB), DISK_SIZE_HELP).required().show_if("source", &["download", "installer"]),
+            Field::path("disk_path", "Disk image", "", "A disk image (Tab completes): qcow2 or raw, or another qemu-img reads, such as a VDI or VMDK, converted to qcow2 in the VM's directory.").required().show_if("source", &["disk"]),
             Field::choice("disk_mode", "Use the disk by", opts(&[("copy", "Copying it (instant where the file system reflinks)"), ("in-place", "Using it in place")]), "copy", "A copy leaves the image as it was; in place, the VM writes the image itself. A copy is instant where the image and the VM's directory are on one file system that makes reflinks, such as btrfs or XFS; else it is a full copy, which says so, with its size, before it starts. An image neither qcow2 nor raw is converted, in either case, and left as it was.")
                 .show_if("source", &["disk"]),
-            Field::path("opencore", "OpenCore image", "", "Empty makes one for this VM, with OVMF, presenting the Mac of the image beside an existing disk (opencore.qcow2, as a VM's directory holds them), unless the disk is copied from a VM reims-ctl has, else a Mac identity of its own. Or an OpenCore image of yours to copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it, such as the one a disk of macOS booted from, which keeps its Mac's identity.")
-                .tip("Left empty, reims-ctl makes one for this VM. Or give one of yours, with OVMF_CODE.fd and OVMF_VARS.fd beside it: the one that a disk of macOS booted from keeps its Mac's identity.")
-                .placeholder("made for this VM"),
         ]);
         fields.extend(place_fields());
         fields.push(graphics_field(Graphics::default()));
@@ -3052,9 +3052,11 @@ impl App {
         fields.extend([
             Field::text("resolution", "Resolution", "1920x1080", RESOLUTION_HELP)
                 .tip(RESOLUTION_TIP)
+                .required()
                 .show_if("graphics", LIBRARY),
             Field::text("refresh_rate", "Refresh rate", "auto", REFRESH_RATE_HELP)
                 .tip(REFRESH_RATE_TIP)
+                .required()
                 .show_if("graphics", LIBRARY),
             Field::toggle(
                 "logs",
@@ -3078,13 +3080,32 @@ impl App {
                 "",
                 "Optional: a port on 127.0.0.1 forwarded to the guest's SSH (Remote Login).",
             )
-            .placeholder("none")
+            .optional("none")
             .tip(SSH_PORT_TIP)
             .show_if("network", &["yes"]),
         ]);
         if crate::wireless::gives_wireless(profile, self.host.os) {
             fields.push(wireless_field(false, self.host.os));
         }
+        // Last, as hardly anyone gives one.
+        fields.push(
+            Field::path(
+                "opencore",
+                "OpenCore image",
+                "",
+                "Empty makes one for this VM, with OVMF, presenting the Mac of the image beside \
+                 an existing disk (opencore.qcow2, as a VM's directory holds them), unless the \
+                 disk is copied from a VM reims-ctl has, else a Mac identity of its own. Or an \
+                 OpenCore image of yours to copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it, \
+                 such as the one a disk of macOS booted from, which keeps its Mac's identity.",
+            )
+            .tip(
+                "Left empty, reims-ctl makes one for this VM. Or give one of yours, with \
+                 OVMF_CODE.fd and OVMF_VARS.fd beside it: the one that a disk of macOS booted \
+                 from keeps its Mac's identity.",
+            )
+            .optional("made for you"),
+        );
         let form = Form::new("New VM", "create", fields);
         self.overlay = Some(Overlay::Form(FormKind::Create(profile), form));
     }
@@ -3437,6 +3458,9 @@ impl App {
                 Ok(())
             }
             FormKind::Create(profile) => {
+                if let Some(first) = f.go_to_missing() {
+                    bail!("{first}");
+                }
                 let spec = self.spec_from(*profile, f)?;
                 let host = self.host;
                 let name = spec.name.clone();
@@ -4554,7 +4578,7 @@ fn place_fields() -> Vec<Field> {
                 "Where its disks and settings go (Tab completes). Empty for the default, {of_name}."
             ),
         )
-        .placeholder(&of_name)
+        .optional(&of_name)
         .tip(""),
         Field::text(
             "cpus",
@@ -4564,7 +4588,8 @@ fn place_fields() -> Vec<Field> {
         )
         .tip("")
         .unit(&create::cpus_unit())
-        .over(create::cpus_over()),
+        .over(create::cpus_over())
+        .required(),
         Field::text(
             "memory",
             "Memory",
@@ -4575,7 +4600,8 @@ fn place_fields() -> Vec<Field> {
             ),
         )
         .tip("")
-        .unit(&memory_unit()),
+        .unit(&memory_unit())
+        .required(),
     ]
 }
 
@@ -6360,8 +6386,87 @@ mod tests {
         );
     }
 
-    /// The create form's storage directory typed in as its placeholder shows it, `<name>` and
-    /// all, is refused in the form, which says to name the folder or leave the field empty
+    /// What a create is refused without, and nothing else, says that it is required: on each host,
+    /// for each kind of VM and wherever its macOS comes from. Every other field that can be empty
+    /// says what it stands for then. A form as it opens lacks nothing.
+    #[test]
+    fn a_create_form_says_what_it_needs() {
+        let _env = crate::testenv::Env::new("tui-required");
+        let mut asked = std::collections::BTreeSet::new();
+        for (os, arch) in [
+            (Os::Linux, Arch::X86_64),
+            (Os::Linux, Arch::Aarch64),
+            (Os::Windows, Arch::X86_64),
+            (Os::Mac, Arch::Aarch64),
+        ] {
+            let host = Host { os, arch };
+            for &profile in Profile::supported_on(host) {
+                let mut app = App::with(host);
+                app.gpus = Some(Vec::new());
+                app.ipsw_catalog = Some(Ok(Vec::new()));
+                app.macos_versions = Some(Ok(vec![reims_util::Version {
+                    name: "macOS Tahoe 26".into(),
+                    slug: "tahoe".into(),
+                }]));
+                app.open_create_form(profile);
+                let opened = form(&app).clone();
+                assert_eq!(opened.lacks(), None);
+                for (source, kind) in [
+                    ("download", "online"),
+                    ("download", "offline"),
+                    ("installer", ""),
+                    ("disk", ""),
+                    ("path", ""),
+                ] {
+                    let mut f = opened.clone();
+                    f.choose("source", source);
+                    f.choose("installer_kind", kind);
+                    let missing: Vec<_> = (f.fields.iter())
+                        .filter(|x| f.is_missing(x))
+                        .map(|x| (x.key, x.label.clone()))
+                        .collect();
+                    for (key, label) in missing {
+                        assert!(app.spec_from(profile, &f).is_err(), "{key}");
+                        f.set_text(key, "/files/macos");
+                        asked.insert(label);
+                    }
+                    if let Err(e) = app.spec_from(profile, &f) {
+                        panic!("{host:?} {profile:?} {source}: {e:#}");
+                    }
+                    for field in f.fields.iter().filter(|x| f.is_shown(x.key)) {
+                        if !matches!(field.value, crate::form::Value::Text { .. }) {
+                            assert_eq!(field.empty, None, "{}", field.key);
+                            continue;
+                        }
+                        let mut without = f.clone();
+                        without.set_text(field.key, "");
+                        let refused = app.spec_from(profile, &without).is_err();
+                        let shown = without.while_empty(field);
+                        if !refused {
+                            let what = shown.strip_prefix(form::OPTIONAL);
+                            assert!(what.is_some_and(|w| !w.is_empty()), "{}", field.key);
+                            assert_eq!(without.wrong(field.key), None);
+                            continue;
+                        }
+                        assert_eq!(shown, form::REQUIRED, "{}", field.key);
+                        let said = app.submit(&FormKind::Create(profile), &mut without);
+                        let said = said.unwrap_err().to_string();
+                        assert_eq!(said, format!("Required: {}", field.label));
+                        assert_eq!(without.focused_key(), field.key);
+                        assert_eq!(without.busy, None);
+                    }
+                }
+            }
+        }
+        // What is asked for, by the choice that asks for it.
+        assert!(
+            asked.iter().eq(["Disk image", "IPSW", "Installer image"]),
+            "{asked:?}"
+        );
+    }
+
+    /// The create form's storage directory typed in as its help shows it, `<name>` and all, is
+    /// refused in the form, which says to name the folder or leave the field empty
     #[test]
     fn a_storage_directory_that_still_says_name_is_refused_in_the_form() {
         let _env = crate::testenv::Env::new("tui-placeholder");
@@ -6380,12 +6485,10 @@ mod tests {
         }
         assert_eq!(form(&app).focused_key(), "dir");
         let dir = form(&app).fields.iter().find(|f| f.key == "dir").unwrap();
-        let crate::form::Value::Text { placeholder, .. } = &dir.value else {
-            panic!("no text");
-        };
         // In the host's own form.
-        let end = format!("{}<name>", std::path::MAIN_SEPARATOR);
-        assert!(placeholder.ends_with(&end), "{placeholder}");
+        let end = format!("{}mac", std::path::MAIN_SEPARATOR);
+        let shown = form(&app).while_empty(dir);
+        assert!(shown.ends_with(&end), "{shown}");
         press(&mut app, "~/vms/<name>".chars().map(KeyCode::Char));
         app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
         let f = form(&app);

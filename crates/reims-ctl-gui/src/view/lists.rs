@@ -260,12 +260,7 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
 pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option<E<'a>> {
     let f = app.filling.as_ref()?;
     let field = f.form.fields.first()?;
-    let Value::Text {
-        text: name,
-        placeholder,
-        ..
-    } = &field.value
-    else {
+    let Value::Text { text: name, .. } = &field.value else {
         return None;
     };
     let wrong = match &board.dialog {
@@ -273,7 +268,7 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
         _ => None,
     };
     let key = field.key;
-    let input = text_input(placeholder, name)
+    let input = text_input(&f.form.while_empty(field), name)
         .id(SNAPSHOT_NAME)
         .on_input(move |s| Message::Text(key, s))
         .on_submit_maybe(f.form.wrong(key).is_none().then_some(Message::Submit))
@@ -282,7 +277,7 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
         .style(theme::input(f.form.wrong(key).is_some()));
     let mut inner = column![asked(input, Message::Ask(Ask::Close))].spacing(10);
     let not_yet = f.form.wrong(key);
-    inner = inner.push(not_yet.as_deref().map(why_not));
+    inner = inner.push(f.form.said_of(key).as_deref().map(why_not));
     if let Some(e) = wrong {
         inner = inner.push(error(e));
     }

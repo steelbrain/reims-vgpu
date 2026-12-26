@@ -181,7 +181,7 @@ pub fn input(wrong: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::
             background: t.raised.into(),
             border: if wrong { border.color(t.bad) } else { border },
             icon: t.quiet,
-            placeholder: t.quiet,
+            placeholder: if wrong { t.bad } else { t.quiet },
             value: t.text,
             selection: t.accent.scale_alpha(0.4),
         }

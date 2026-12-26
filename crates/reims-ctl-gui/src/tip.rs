@@ -29,7 +29,7 @@ const PAD: f32 = 12.0;
 const GAP: f32 = 6.0;
 const EDGE: f32 = 8.0;
 /// The mark's width, and that of the circle in it.
-const MARK: f32 = 22.0;
+pub const MARK: f32 = 22.0;
 const CIRCLE: f32 = 16.0;
 
 /// `content`, and words about it that open over the page.

@@ -179,6 +179,37 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     }
     add("16-create-making", making, &same);
     add("17-create-arm64", samples::create("vmapple-arm64"), &same);
+    // What a source of one's own needs, and what an emptied field says.
+    let small = |a: &mut App| a.size = Size::new(780.0, 540.0);
+    let from = |source: &'static str| {
+        move |a: &mut App| {
+            let _ = a.update(Message::Choose("source", source.into()));
+        }
+    };
+    let new = samples::create;
+    add("18-create-own-installer", new(X86_64), &from("installer"));
+    add("18-create-own-disk", new(X86_64), &from("disk"));
+    add("18-create-own-disk-narrow", new(X86_64), &|a| {
+        small(a);
+        from("disk")(a);
+    });
+    add("18-create-own-ipsw", new("vmapple-arm64"), &from("path"));
+    let emptied = |a: &mut App| {
+        step(Step::Size)(a);
+        for key in ["cpus", "disk_size"] {
+            let _ = a.update(Message::Text(key, String::new()));
+        }
+    };
+    add("19-create-size-emptied", new(X86_64), &emptied);
+    add("19-create-size-emptied-narrow", new(X86_64), &|a| {
+        small(a);
+        emptied(a);
+    });
+    add("19-create-size-narrow-more", new(X86_64), &|a| {
+        every(a);
+        a.size.width = 780.0;
+        step(Step::Size)(a);
+    });
 
     let (w, h, rgba) = desktop.unwrap_or_else(|| (640, 400, screen(640, 400)));
     let pictured = move |a: &mut App| {
@@ -813,9 +844,10 @@ mod tests {
         };
         let new = || samples::create(X86_64);
         let macos = [
+            "macOS from",
             "macOS Tahoe 26",
             "macOS Big Sur 11",
-            "More ways to start",
+            "More options (all optional)",
             "Next",
         ];
         let (a, b) = (&[][..], &[][..]);
@@ -830,7 +862,7 @@ mod tests {
             "CPU cores",
             "Memory",
             "Disk size",
-            "More options",
+            "More options (all optional)",
             "Next",
         ];
         let more = ["Graphics", "Resolution", "Wireless", "SSH port"];
@@ -1213,14 +1245,75 @@ mod tests {
         assert!(seen.contains(&grey.to_string()), "{seen:?}");
     }
 
-    /// The advanced options are out of sight until they are asked for.
+    /// The options that hardly anyone sets are out of sight until they are asked for, under a
+    /// heading that says they are optional.
     #[test]
     fn every_option_is_one_switch_away() {
         let mut app = app(samples::create(X86_64), Mode::Dark);
-        assert!(window(&app).find("OpenCore image").is_err());
-        app.every = true;
-        assert!(window(&app).find("OpenCore image").is_ok());
-        assert!(window(&app).find("Kind of Mac").is_ok());
+        let has = |app: &App, said: &str| window(app).find(said).is_ok();
+        assert!(!has(&app, "Kind of Mac"));
+        assert_eq!(click(&mut app, "More options (all optional)").len(), 1);
+        assert!(has(&app, "Kind of Mac"));
+        // The OpenCore image is with the second step's, and no step's own question.
+        assert!(!has(&app, "OpenCore image"));
+        let _ = app.update(Message::Step(Step::Size));
+        app.size.height = 1900.0;
+        assert!(has(&app, "OpenCore image"));
+        assert_eq!(click(&mut app, "More options (all optional)").len(), 1);
+        assert!(!has(&app, "OpenCore image"));
+    }
+
+    /// What a create can't go on without is on the page as soon as it is, the other options open
+    /// or not, and is named beside the button that waits for it; giving it moves nothing.
+    #[test]
+    fn a_new_vm_says_what_it_needs() {
+        let has = |app: &App, said: &str| window(app).find(said).is_ok();
+        let of = |kind: &'static str, source: &str, every: bool| {
+            let mut app = app(samples::create(kind), Mode::Dark);
+            app.every = every;
+            let _ = app.update(Message::Choose("source", source.into()));
+            app
+        };
+        for kind in [X86_64, "vmapple-arm64"] {
+            let mut app = app(samples::create(kind), Mode::Dark);
+            for next in ["Next", "Next", "Create"] {
+                assert!(app.filling.as_ref().unwrap().form.lacks().is_none());
+                assert!(!click(&mut app, next).is_empty(), "{next}");
+            }
+        }
+        for (kind, source, key, label) in [
+            (X86_64, "installer", "installer", "Installer image"),
+            (X86_64, "disk", "disk_path", "Disk image"),
+            ("vmapple-arm64", "path", "ipsw", "IPSW"),
+        ] {
+            for every in [false, true] {
+                let mut lacks = of(kind, source, every);
+                let missing = format!("Required: {label}");
+                assert!(has(&lacks, label) && has(&lacks, &missing), "{label}");
+                assert!(click(&mut lacks, "Next").is_empty(), "{label}");
+                let mut given = of(kind, source, every);
+                let _ = given.update(Message::Text(key, "/files/macos".into()));
+                assert!(!has(&given, &missing), "{label}");
+                stays(label, &mut lacks, &mut given, &[label, "Cancel", "Next"]);
+                assert!(!click(&mut given, "Next").is_empty(), "{label}");
+            }
+        }
+        // Of several, the first on the page is named.
+        let mut emptied = of(X86_64, "download", false);
+        let _ = emptied.update(Message::Step(Step::Size));
+        for key in ["disk_size", "cpus"] {
+            let _ = emptied.update(Message::Text(key, String::new()));
+        }
+        assert!(has(&emptied, "Required: CPU cores"));
+        // Where macOS comes from is picked in one place, whatever stands below it then.
+        let (was, is) = (of(X86_64, "download", false), of(X86_64, "disk", false));
+        let place = |app: &App, said: &str| {
+            let found = texts(app).shown.into_iter().find(|t| t.1 == said);
+            found.unwrap_or_else(|| panic!("no {said}")).0
+        };
+        for said in ["macOS from", "2. Name and size", "Cancel", "Next"] {
+            assert_eq!(place(&was, said), place(&is, said), "{said}");
+        }
     }
 
     /// An offline installer installs with the network off, and back on where it is not offline.

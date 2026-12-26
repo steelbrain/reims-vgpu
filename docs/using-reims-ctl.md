@@ -11,7 +11,14 @@ Apple and sets the VM up for you, or uses a disk that already has macOS on it.
 Open `reims-ctl` from your apps, or run `reims-ctl-gui`: press **New VM**, pick a macOS, go through
 the steps and press **Create**. It downloads the installer from Apple and makes the VM's OpenCore
 image and disk; then press **Start VM**. In a terminal, `reims-ctl` does the same: press `n`, pick a
-macOS version and press Ctrl-S, then `s` to start it. Or from a shell:
+macOS version and press Ctrl-S, then `s` to start it.
+
+Everything a new VM needs is filled in already. Only a file you bring yourself is asked for: an
+installer, a disk or an IPSW of your own says **Required** until you choose it. A field that says
+**Optional** can stay empty, and what hardly anyone changes is under **More options (all optional)**.
+You don't need an OpenCore image: reims-ctl makes one for each VM.
+
+Or from a shell:
 
 ```sh
 # About 1 GB; installs the newest Tahoe
