@@ -403,7 +403,8 @@ void sandboxedStore(const std::string &dir)
 	CHECK(kept.get(keyOf(7), got));
 	kept.drain();
 	CHECK(RgfxFileClockNow() - mtimeOf(kept.pathOf(keyOf(7))) < 60);
-	// A bad entry is removed.
+	// An entry gone bad is removed.
+	CHECK(store.put(keyOf(5), value));
 	CHECK(RgfxWriteFileWhole(store.pathOf(keyOf(5)), "not an entry", 12) == 0);
 	CHECK(!store.get(keyOf(5), got));
 	store.drain();

@@ -600,6 +600,9 @@ void test_names_are_read_once()
 	std::string why, failure;
 	bool hit = true;
 	RgfxGLStore ours(dir, 1 << 20), theirs(dir, 1 << 20);
+	std::vector<uint8_t> got;
+	// Each has listed its names once a read asked for behind that is answered.
+	CHECK(!ours.get(keyOf(3), got) && !theirs.get(keyOf(3), got));
 	CHECK(lowerKeptDone(&ours, keyOf(1), f.fn(), first, why, &hit) && !hit);
 	CHECK(lowerKeptDone(&theirs, keyOf(1), f.fn(), out, why, &hit) && !hit && f.calls == 2);
 	CHECK(sameLowered(first, out));

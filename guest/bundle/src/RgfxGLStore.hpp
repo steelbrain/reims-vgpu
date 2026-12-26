@@ -32,10 +32,10 @@
  * these wait at once and one past them is dropped, as are those a process ends before: the entry
  * then keeps its old time, or is removed at a later read.
  *
- * No thread of the app's reads the directory or a file: a disk that is busy, as a macOS that just
- * booted keeps it, may answer an open after seconds, that of a file that is not there too
- * (measured: macOS 26.7.2, a game's first run after a boot stood still for 0.3 to 4 s in opens of
- * entries the directory did not have). So the store lists its names once, as it is made, on a
+ * No thread of the app's reads the directory or a file: an open may take seconds, that of a file
+ * that is not there too (measured: macOS 26.7.2, a game's first run after a boot stood still for
+ * 0.3 to 4 s in opens of entries the directory did not have; what they waited for is not known, and
+ * the host's disk was idle in the one looked at). So the store lists its names once, as it is made, on a
  * serial queue of its own (the reads'). A key whose name is not among them is a miss at once; what
  * this process keeps later is added to them, and what another process keeps later is missed, which
  * costs a lowering. An entry that is there is read on that queue, and the caller waits for it for
