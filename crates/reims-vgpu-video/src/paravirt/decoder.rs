@@ -133,8 +133,12 @@ use crate::paravirt::session::{
 use crate::paravirt::status::{self, OsStatus};
 use crate::video_delay::{self, Point};
 
-/// How long a `Dbuf` waits for the guest's buffer.
-pub const BUFFER_REPLY_WAIT: Duration = Duration::from_millis(1100);
+/// How long a `Dbuf` waits for the guest's buffer: as long as a `Demt` for its answer. A frame
+/// whose buffer does not come in time is lost, and an arm64 guest under TCG was measured to take
+/// more than 1.1 s over the buffer of a 3840x2160 10-bit frame. Only the session's own thread
+/// stands in the wait, and the guest's close of the session, which its kext sends for a process
+/// that died too, ends it at once.
+pub const BUFFER_REPLY_WAIT: Duration = Duration::from_secs(10);
 /// How long a `Demt` waits for the guest's answer.
 pub const EMIT_REPLY_WAIT: Duration = Duration::from_secs(10);
 
