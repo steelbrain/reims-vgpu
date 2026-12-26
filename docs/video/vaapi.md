@@ -1616,7 +1616,7 @@ picture: the first sample carries the record it belongs with, and
   does not.
 - **An HEVC P picture's own QP** reaches radeonsi's encoder on UVD, which codes
   each picture at the last key frame's, only where the picture is rendered as
-  an I picture first (bugs.md, U43). Whether a driver needs that is checked on
+  an I picture first (bugs.md, U44). Whether a driver needs that is checked on
   it, once a display, as its first HEVC encoder is made
   (`src/vaapi/va/encoder/picture_qp.rs`).
 - **The quality level**, 1 the best of the range `VAConfigAttribEncQualityRange`

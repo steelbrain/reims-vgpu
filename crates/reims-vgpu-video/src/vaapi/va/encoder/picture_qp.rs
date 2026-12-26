@@ -8,7 +8,7 @@
 //! a B picture's QP apart (**read** in Mesa 26.3.2, `src/gallium/frontends/va/picture_hevc_enc.c`,
 //! `vlVaHandleVAEncSliceParameterBufferTypeHEVC`), and that encoder reads the I picture's alone,
 //! whatever the picture is (`src/gallium/drivers/radeonsi/mm/radeon_uvd_enc.c`,
-//! `radeon_uvd_enc_get_param` and `radeon_uvd_enc_begin_frame`; docs/video/bugs.md, U43). A P
+//! `radeon_uvd_enc_get_param` and `radeon_uvd_enc_begin_frame`; docs/video/bugs.md, U44). A P
 //! picture coded again at a higher QP then takes as many bytes as before, so a stream whose rate
 //! is held by its pictures' QPs, as each HEVC stream of a guest's is, keeps to no rate between two
 //! key frames.
