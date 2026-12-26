@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use super::caps::{DeviceCaps, IdentityCaps};
 use super::host_range::HostRange;
-use super::icb::KeptCommands;
+use super::icb::{KeptCommands, LiveStates};
 use super::types::{ArgumentLayout, NsErrorText, PixelFormatInfo, SizeAndAlign};
 use super::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
@@ -382,13 +382,13 @@ pub trait GpuDevice<P: Platform>: Handle {
     }
     /// No Metal counterpart: what the CPU set of `icb`'s commands that the bytes of its block
     /// don't hold, in runs of commands alike, in their order, those it set nothing of left out: for
-    /// a save of a device whose GPU work is done. `pipeline` answers the guest's live render
-    /// pipeline state of an id. Err, in words for the VM's user: why it can't be saved, a command
-    /// that sets a state the guest let go of among the reasons.
+    /// a save of a device whose GPU work is done. `live` answers the guest's live pipeline states.
+    /// Err, in words for the VM's user: why it can't be saved, a command that sets a state the
+    /// guest let go of among the reasons.
     fn kept_commands(
         &self,
         _icb: &P::Icb,
-        _pipeline: &dyn Fn(u64) -> Option<P::RenderPipeline>,
+        _live: &LiveStates<'_, P>,
     ) -> Result<Vec<KeptCommands>, String> {
         Ok(Vec::new())
     }
@@ -400,7 +400,7 @@ pub trait GpuDevice<P: Platform>: Handle {
         &self,
         _icb: &P::Icb,
         _kept: &[KeptCommands],
-        _pipeline: &dyn Fn(u64) -> Option<P::RenderPipeline>,
+        _live: &LiveStates<'_, P>,
     ) -> Result<(), String> {
         Ok(())
     }

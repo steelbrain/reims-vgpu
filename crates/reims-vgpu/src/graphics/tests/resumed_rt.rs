@@ -5,13 +5,14 @@
 
 use reims_vgpu_graphics::icb::*;
 use reims_vgpu_vulkan::RtPlatform;
-use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
+use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, ResourceRef};
+use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{
-    AttachmentDesc, RenderPassDesc, ResolveDesc, TextureDesc,
+    AttachmentDesc, ComputePassDesc, RenderPassDesc, ResolveDesc, TextureDesc,
 };
 
 use super::records::managed_buffer;
@@ -66,6 +67,12 @@ const ICB: u64 = PRIVATE + 14;
 /// buffer 1, and `render_color`, which returns that colour.
 const VBUF: &[u8] = include_bytes!("../../../../../tests/shaders/render_vbuf.metallib");
 const COLOR: &[u8] = include_bytes!("../../../../../tests/shaders/render_color.metallib");
+
+/// `add_one`, which writes each word of buffer 1 plus one to buffer 0, and `tg_reverse`, whose
+/// threads write three times the place of the thread opposite them in their threadgroup to buffer
+/// 0, through threadgroup memory 0.
+const ADD: &[u8] = include_bytes!("../../../../../tests/shaders/compute_add.metallib");
+const TGMEM: &[u8] = include_bytes!("../../../../../tests/shaders/compute_tgmem.metallib");
 
 /// What the indirect commands read of the Private buffer: a line through the second of a target's
 /// four rows of texels, one through its third, a triangle over all of it, and the colours green and
@@ -421,14 +428,7 @@ impl Vm {
         (op, draw): (u16, &[u8]),
         barrier: bool,
     ) {
-        let record = |op, body: &[u8]| {
-            let head = RgfxIcbRecord {
-                op,
-                size: (size_of::<RgfxIcbRecord>() + body.len()) as u16,
-                command_index: index,
-            };
-            [head.as_bytes(), body].concat()
-        };
+        let record = |op, body: &[u8]| icb_record(index, op, body);
         let bound = |index, at: usize| {
             let buffer = RgfxIcbBuffer {
                 obj_id: PRIVATE,
@@ -446,12 +446,134 @@ impl Vm {
         if barrier {
             records.push(record(RGFX_ICB_OP_RENDER_SET_BARRIER, &[]));
         }
+        self.icb_write(&records.concat());
+    }
+
+    /// Sends `records`, the CPU's encodes into [`ICB`]'s commands.
+    fn icb_write(&mut self, records: &[u8]) {
         let write = RgfxIcbWrite {
             header: RgfxMsgHeader::of(RGFX_CMD_ICB_WRITE, 0, 0),
             obj_id: ICB,
         };
-        self.send([write.as_bytes(), &records.concat()].concat());
+        self.send([write.as_bytes(), records].concat());
         self.settled();
+    }
+
+    /// Makes what the tests' indirect dispatches run: the words 7 to 10 in the Private buffer at
+    /// [`INDICES`], the pipelines [`EVERY`] of `add_one` and [`BLUES`] of `tg_reverse`, and the
+    /// indirect command buffer [`ICB`] of four dispatches that set their own. False, saying so,
+    /// where the GPU makes none.
+    fn dispatches_indirectly(&mut self) -> bool {
+        self.send(resource_id_chunk(1, 0));
+        self.send(private_take(1, 0x1_0000));
+        let (status, block, _) = private_block(&mut self.guest);
+        assert_eq!(status, RGFX_STATUS_OK);
+        self.send(private_buffer_at(PRIVATE, block, LENGTH));
+        self.settled();
+        self.write(PRIVATE, INDICES, [7u32, 8, 9, 10].as_bytes());
+        let kernels = [(EVERY, ADD, "add_one"), (BLUES, TGMEM, "tg_reverse")];
+        for (library, (pipeline, bytes, name)) in LIBRARIES.into_iter().zip(kernels) {
+            let create = keyed_library_create(library, bytes, None);
+            let status = answered(&self.device, &mut self.guest, create);
+            assert_eq!(status, RGFX_STATUS_OK);
+            let create = RgfxComputePipelineCreate {
+                header: RgfxMsgHeader::of(RGFX_CMD_COMPUTE_PIPELINE_CREATE, 0, 0),
+                obj_id: pipeline,
+                function_library_obj_id: library,
+                name_offset: size_of::<RgfxComputePipelineCreate>() as u32,
+                name_len: name.len() as u32,
+                flags: RGFX_COMPUTE_PIPELINE_SUPPORT_ICB,
+                ..RgfxComputePipelineCreate::default()
+            };
+            let mut create = [create.as_bytes(), name.as_bytes()].concat();
+            create.resize(create.len().next_multiple_of(8), 0);
+            self.send(create);
+            expect_reflection(&mut self.guest, pipeline, RGFX_PIPELINE_OK);
+        }
+        let create = RgfxIcbCreate {
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_CREATE, 0, 0),
+            obj_id: ICB,
+            max_command_count: 4,
+            command_types: 1 << 5 | 1 << 6,
+            max_kernel_buffer_bind_count: 2,
+            max_kernel_threadgroup_memory_bind_count: 1,
+            ..RgfxIcbCreate::default()
+        };
+        self.send(create.as_bytes().to_vec());
+        let made = next_event(&mut self.guest, RGFX_EVT_ICB_STATE);
+        let made = RgfxIcbState::read_from_bytes(&made).unwrap();
+        if made.status != RGFX_STATUS_OK {
+            println!("the device makes no indirect command buffer; unchecked");
+        }
+        made.status == RGFX_STATUS_OK
+    }
+
+    /// Encodes command `index` of [`ICB`] by the CPU, a dispatch of pipeline `pipeline`: its
+    /// buffers at the offsets `buffers` of the Private one, the first the output, `more`'s records,
+    /// and `dispatch`, a dispatch's op, its grid and its threadgroup's threads in one dimension.
+    fn encodes_dispatch(
+        &mut self,
+        index: u32,
+        pipeline: u64,
+        buffers: &[u64],
+        more: &[(u16, &[u8])],
+        (op, grid, threadgroup): (u16, u32, u32),
+    ) {
+        let record = |op, body: &[u8]| icb_record(index, op, body);
+        let of = RgfxIcbObject { obj_id: pipeline };
+        let mut records = vec![record(RGFX_ICB_OP_COMPUTE_PIPELINE, of.as_bytes())];
+        for (slot, &offset) in (0..).zip(buffers) {
+            let buffer = RgfxIcbBuffer {
+                obj_id: PRIVATE,
+                offset,
+                index: slot,
+                reserved_14: 0,
+            };
+            records.push(record(RGFX_ICB_OP_KERNEL_BUFFER, buffer.as_bytes()));
+        }
+        records.extend(more.iter().map(|&(op, body)| record(op, body)));
+        let dispatch = RgfxIcbDispatch {
+            grid: [grid, 1, 1],
+            threadgroup: [threadgroup, 1, 1],
+        };
+        records.push(record(op, dispatch.as_bytes()));
+        self.icb_write(&records.concat());
+    }
+
+    /// The first four words at each of `at` of the Private buffer, all zeros before, once a
+    /// compute encoder of concurrent dispatches executed the commands of [`ICB`].
+    fn dispatched<const N: usize>(&self, at: [u64; N]) -> [[u32; 4]; N] {
+        for at in at {
+            self.fill(PRIVATE, at..at + 16, 0);
+        }
+        let gpu = self.platform.metal_device(None).unwrap();
+        let icb = self.device.control.decoder().live_icb(ICB).unwrap();
+        let queue = gpu.new_command_queue().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let pass = ComputePassDesc {
+            dispatch_type: Some(1),
+        };
+        let pass = cb.compute_encoder_for_pass(&pass).unwrap();
+        let buffer = self.buffer(PRIVATE);
+        let uses = ComputeCmd::UseResources {
+            resources: &[Some(ResourceRef::Buffer(&buffer))],
+            usage: 3,
+        };
+        pass.encode(uses).go_on();
+        let execute = ComputeCmd::ExecuteCommandsInBuffer {
+            indirect_command_buffer: &icb,
+            execution_range: NsRange::new(0, 4),
+        };
+        pass.encode(execute).go_on();
+        pass.encode(ComputeCmd::EndEncoding).go_on();
+        cb.commit().unwrap();
+        cb.wait_until_completed();
+        assert_eq!(cb.error(), None);
+        let bytes = self.read(PRIVATE, LENGTH);
+        at.map(|at| {
+            let words = &bytes[at as usize..][..16];
+            <[u32; 4]>::read_from_bytes(words).unwrap()
+        })
     }
 
     /// The rows of a target of 4 by 4 texels, cleared to opaque red, once a render pass executed
@@ -766,6 +888,16 @@ fn on_vulkan_the_buffers_in_a_stretch_of_the_region_share_its_import_across_a_re
     }
 }
 
+/// A record of an `ICB_WRITE`: `op`, of body `body`, on command `index`.
+fn icb_record(index: u32, op: u16, body: &[u8]) -> Vec<u8> {
+    let head = RgfxIcbRecord {
+        op,
+        size: (size_of::<RgfxIcbRecord>() + body.len()) as u16,
+        command_index: index,
+    };
+    [head.as_bytes(), body].concat()
+}
+
 /// The body of a plain draw of `count` vertices as `MTLPrimitiveType` `primitive_type`.
 fn plain_draw(primitive_type: u32, count: u32) -> RgfxIcbDraw {
     RgfxIcbDraw {
@@ -864,6 +996,55 @@ fn on_vulkan_a_resumed_guest_s_indirect_commands_draw_with_their_own_states() {
     refused(&vm);
     vm.pipeline(BLUES, 2);
     refused(&vm);
+    vm.send(object_destroy(ICB));
+    vm.settled();
+    vm.resumed(&ram);
+}
+
+/// On the Vulkan platform, the dispatches of an indirect command buffer run after a VM's resume as
+/// before it, and so again after the resumed VM is suspended: one by threadgroups, one by threads
+/// that leave its last threadgroup partly filled, behind the barrier that makes it read what the
+/// first wrote, and one with threadgroup memory, each with its own pipeline state; the command
+/// between them never encoded runs nothing. One that holds a state its guest let go of refuses the
+/// save, and with the buffer gone the VM is suspended again. Nothing is checked on a device that
+/// gives no address again, or that makes no such buffer.
+#[test]
+fn on_vulkan_a_resumed_guest_s_indirect_dispatches_run_again() {
+    const OUT: [u64; 3] = [0x400, 0x500, 0x600];
+    let ram = unused_ram();
+    let Some((mut vm, ..)) = Vm::begun(&ram) else {
+        return;
+    };
+    if !vm.dispatches_indirectly() {
+        return;
+    }
+    let groups = (RGFX_ICB_OP_DISPATCH_THREADGROUPS, 2, 2);
+    vm.encodes_dispatch(0, EVERY, &[OUT[0], INDICES], &[], groups);
+    let threads = (RGFX_ICB_OP_DISPATCH_THREADS, 4, 3);
+    let barrier: (u16, &[u8]) = (RGFX_ICB_OP_COMPUTE_SET_BARRIER, &[]);
+    vm.encodes_dispatch(1, EVERY, &[OUT[1], OUT[0]], &[barrier], threads);
+    let memory = RgfxIcbThreadgroupMemory {
+        length: 16,
+        index: 0,
+    };
+    let memory = (RGFX_ICB_OP_THREADGROUP_MEMORY, memory.as_bytes());
+    let group = (RGFX_ICB_OP_DISPATCH_THREADGROUPS, 1, 4);
+    vm.encodes_dispatch(3, BLUES, &[OUT[2]], &[memory], group);
+
+    let ran = [[8, 9, 10, 11], [9, 10, 11, 12], [9, 6, 3, 0]];
+    assert_eq!(vm.dispatched(OUT), ran);
+    let kept = |vm: &Vm| header_of(&saved(&vm.device).unwrap()).kept_commands;
+    let before = kept(&vm);
+    for _ in 0..2 {
+        vm = vm.resumed(&ram);
+        assert_eq!(vm.dispatched(OUT), ran);
+        assert_eq!(kept(&vm), before);
+    }
+
+    vm.send(object_destroy(BLUES));
+    vm.settled();
+    let refused = saved(&vm.device).unwrap_err();
+    assert!(refused.why().contains("let go of"), "{}", refused.why());
     vm.send(object_destroy(ICB));
     vm.settled();
     vm.resumed(&ram);

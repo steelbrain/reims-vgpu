@@ -1684,6 +1684,7 @@ mod tests {
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::icb::{
         IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _, KeptCommands,
+        LiveStates,
     };
     use crate::core::platform::resource::{
         Buffer as _, Heap as _, Library as _, RenderPipeline as _, Texture as _,
@@ -1700,6 +1701,7 @@ mod tests {
         TessellationDesc, TextureDesc, VertexDesc,
     };
     use crate::rt_platform::blit::REPORTED;
+    use crate::rt_platform::icb::NO_STATES;
     use crate::rt_platform::unbuilt::RtRefusal;
     use crate::rt_platform::{
         RtCommandBuffer, RtComputePipeline, RtDevice, RtFunction, RtIcb, RtTexture,
@@ -6756,13 +6758,14 @@ mod tests {
             draw: None,
             strides: vec![12],
             barrier: false,
+            compute: None,
         }];
-        let read = |icb| device.kept_commands(icb, &|_| None).expect("read");
+        let read = |icb| device.kept_commands(icb, &NO_STATES).expect("read");
         assert_eq!(read(icb), kept);
         let again = device.new_indirect_command_buffer(&desc, 1, 0);
         let again = &again.expect("a buffer of strides");
         assert!(read(again).is_empty());
-        let set = device.keep_commands_again(again, &kept, &|_| None);
+        let set = device.keep_commands_again(again, &kept, &NO_STATES);
         assert_eq!(set, Ok(()));
         assert_eq!(read(again), kept);
         assert_eq!(refusals(), before, "nothing refused");
@@ -6815,9 +6818,9 @@ mod tests {
             let mut texels = [0u8; 64];
             target.read_pixels(&mut texels, 16);
             assert!(texels.chunks(4).all(|texel| texel == [255, 0, 0, 255]));
-            let kept = device.kept_commands(&icb, &|_| None).expect("read");
+            let kept = device.kept_commands(&icb, &NO_STATES).expect("read");
             assert!(kept.is_empty());
-            assert_eq!(device.keep_commands_again(&icb, &kept, &|_| None), Ok(()));
+            assert_eq!(device.keep_commands_again(&icb, &kept, &NO_STATES), Ok(()));
         }
         assert_eq!(refusals(), before, "nothing refused");
     }
@@ -7090,10 +7093,15 @@ mod tests {
             for &(id, state) in states {
                 crate::rt_platform::fault::name_render_pipeline(state, id);
             }
-            device.kept_commands(icb, &|id| {
+            let render = |id| {
                 let state = states.iter().find(|&&(live, _)| live == id);
                 state.map(|(_, state)| state.clone_ref())
-            })
+            };
+            let live = LiveStates {
+                render: &render,
+                ..NO_STATES
+            };
+            device.kept_commands(icb, &live)
         };
         let of_state = |first, pipeline| KeptCommands {
             first,
@@ -7102,6 +7110,7 @@ mod tests {
             draw: None,
             strides: Vec::new(),
             barrier: false,
+            compute: None,
         };
         let both = live(&[(7, every), (8, blues)]);
         assert_eq!(both, Ok(vec![of_state(0, 8), of_state(1, 7)]));
@@ -7121,7 +7130,11 @@ mod tests {
                 crate::rt_platform::fault::name_render_pipeline(state, 9);
             }
             let holding = |held: &RtObj<RtRenderPipeline>| {
-                device.kept_commands(one, &|id| (id == 9).then(|| held.clone_ref()))
+                let live = LiveStates {
+                    render: &|id| (id == 9).then(|| held.clone_ref()),
+                    ..NO_STATES
+                };
+                device.kept_commands(one, &live)
             };
             assert_eq!(holding(drawn_with), Ok(vec![of_state(0, 9)]));
             assert!(holding(other).is_err(), "the other state of the id");

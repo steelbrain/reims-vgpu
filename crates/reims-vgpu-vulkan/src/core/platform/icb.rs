@@ -20,14 +20,51 @@ pub struct KeptCommands {
     pub first: u32,
     /// The commands.
     pub count: u32,
-    /// The guest's id of the render pipeline state each sets; 0 where it sets none.
+    /// The guest's id of the pipeline state each sets, a compute one of a buffer of dispatches; 0
+    /// where it sets none.
     pub pipeline: u64,
     /// What each one's draw assembles, where that is no list of triangles.
     pub draw: Option<KeptDraw>,
-    /// The strides its vertex buffers were bound with, by index; empty where each is 0.
+    /// The strides its vertex buffers, or a dispatch's kernel buffers, were bound with, by index;
+    /// empty where each is 0.
     pub strides: Vec<u32>,
     /// Whether each has a barrier.
     pub barrier: bool,
+    /// What else a command of a buffer of dispatches was given; `None` of one given nothing, and of
+    /// a draw.
+    pub compute: Option<KeptCompute>,
+}
+
+/// What a command of a buffer of dispatches was given that its bytes don't hold
+/// ([`KeptCommands::compute`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptCompute {
+    /// Its dispatch; `None` where it has none.
+    pub dispatch: Option<KeptDispatch>,
+    /// Its threadgroup memory lengths, by index; empty where each is 0.
+    pub threadgroup_memory: Vec<u32>,
+    /// Its imageblock's width and height.
+    pub imageblock: [u32; 2],
+}
+
+/// A command's dispatch ([`KeptCompute::dispatch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptDispatch {
+    /// Whether `grid` counts threads, and not threadgroups.
+    pub threads: bool,
+    /// The grid.
+    pub grid: [u32; 3],
+    /// The threads of a threadgroup.
+    pub threadgroup: [u32; 3],
+}
+
+/// The guest's live pipeline states by their ids, which a save finds a command's state among and a
+/// load gives it again from.
+pub struct LiveStates<'a, P: Platform> {
+    /// The render pipeline state of an id.
+    pub render: &'a dyn Fn(u64) -> Option<P::RenderPipeline>,
+    /// The compute pipeline state of an id.
+    pub compute: &'a dyn Fn(u64) -> Option<P::ComputePipeline>,
 }
 
 /// What a command's draw assembles ([`KeptCommands::draw`]).

@@ -751,9 +751,8 @@ mod tests {
     /// whose dispatch was refused run nothing; a blit's copy runs as its source, at its threadgroup
     /// memory's length. The buffer's render command, a compute command of a buffer of draws, an
     /// execution of either kind in the other's encoder, and one with no pipeline state set where
-    /// the commands inherit it are Metal's refusals. Draws and dispatches in one buffer make none,
-    /// and a save is refused while a buffer of dispatches lives. Where rt makes no indirect
-    /// command buffer on the device, the test prints so and stops.
+    /// the commands inherit it are Metal's refusals. Draws and dispatches in one buffer make none.
+    /// Where rt makes no indirect command buffer on the device, the test prints so and stops.
     #[test]
     fn the_cpu_encodes_indirect_dispatches_on_vulkan() {
         use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -974,8 +973,6 @@ mod tests {
                 assert_eq!(run(&queue, None, vec![over(&icb, (4, 1))]), done);
                 assert_eq!(counted(metal), before.0 + 7);
             }
-            let kept = device.kept_commands(&icb, &|_| None);
-            assert!(kept.is_err_and(|why| why.contains("suspend the VM again")));
             assert_eq!(counted(gap), before.1);
         }
 
@@ -1020,6 +1017,143 @@ mod tests {
             assert_eq!(words(&out, 4), [9, 6, 3, 0], "command {command}");
         }
         assert_eq!((counted(metal), counted(gap)), before);
+    }
+
+    /// A save reads what the CPU gave a buffer's dispatches that their bytes don't hold, and a load
+    /// gives it to a new buffer's, whose save reads the same: the pipeline state, by the id the
+    /// guest holds it under, the buffers' strides, the threadgroup memory lengths, the imageblock's
+    /// size, the barrier and the dispatch, by threads where they leave a threadgroup partly filled.
+    /// A command given a state and no dispatch keeps the state, and one given nothing isn't kept. A
+    /// state the guest let go of refuses the save, and one that wasn't made again the load. Where
+    /// rt makes no indirect command buffer on the device, the test prints so and stops.
+    #[test]
+    fn a_save_keeps_what_indirect_dispatches_were_given_on_vulkan() {
+        use crate::core::platform::icb::{
+            IcbComputeCmd as Icb, IndirectCommandBuffer as _, IndirectComputeCommand as _,
+            KeptCommands, KeptCompute, KeptDispatch, LiveStates,
+        };
+        use crate::core::platform::values::IcbDesc;
+        use crate::rt_platform::icb::NO_STATES;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let desc = IcbDesc {
+            command_types: 1 << 5 | 1 << 6,
+            max_kernel_buffer_bind_count: 2,
+            max_kernel_threadgroup_memory_bind_count: 2,
+            support_dynamic_attribute_stride: true,
+            ..IcbDesc::default()
+        };
+        let make = || device.new_indirect_command_buffer(&desc, 6, 0);
+        let Some(icb) = make() else {
+            println!("rt makes no indirect command buffer on this device");
+            return;
+        };
+        let library = device.new_library(ADD);
+        let library = library.expect("a metallib").expect("a library");
+        let kernel = library.new_function("add_one").expect("the kernel");
+        let mut of = FullComputePipelineDesc::new(&kernel);
+        of.fields.support_indirect_command_buffers = true;
+        let state = device.new_compute_pipeline_state_full(&of);
+        let state = state.expect("a compute state").expect("a compute state");
+        crate::rt_platform::fault::name_compute_pipeline(&state, 7);
+        let buffer = device.new_buffer_of_length(64, 0).expect("a buffer");
+
+        let before = [RtRefusal::Refused, RtRefusal::Gap].map(|of| counted(of.code()));
+        let groups = |n, size| Icb::ConcurrentDispatchThreadgroups {
+            threadgroups_per_grid: MtlSize::new(n, 1, 1),
+            threads_per_threadgroup: MtlSize::new(size, 1, 1),
+        };
+        let threads = |n, size| Icb::ConcurrentDispatchThreads {
+            threads_per_grid: MtlSize::new(n, 2, 1),
+            threads_per_threadgroup: MtlSize::new(size, 1, 1),
+        };
+        let states = || Icb::SetComputePipelineState {
+            pipeline_state: Some(&state),
+        };
+        let given: Vec<(u64, Vec<Icb<'_, RtPlatform>>)> = vec![
+            (0, vec![states(), groups(3, 2)]),
+            (1, vec![states(), groups(3, 2)]),
+            (
+                2,
+                vec![
+                    states(),
+                    Icb::SetKernelBufferAttributeStride {
+                        buffer: Some(&buffer),
+                        offset: 0,
+                        stride: 12,
+                        index: 1,
+                    },
+                    Icb::SetThreadgroupMemoryLength {
+                        length: 48,
+                        index: 1,
+                    },
+                    Icb::SetImageblockWidth {
+                        width: 16,
+                        height: 8,
+                    },
+                    Icb::SetBarrier,
+                    threads(5, 4),
+                ],
+            ),
+            (4, vec![states()]),
+            (5, vec![states(), threads(8, 4)]),
+        ];
+        for (index, cmds) in given {
+            let command = icb.compute_command(index).expect("a command");
+            cmds.into_iter().for_each(|cmd| command.encode(cmd));
+        }
+        let run = |first, count, compute| KeptCommands {
+            first,
+            count,
+            pipeline: 7,
+            draw: None,
+            strides: Vec::new(),
+            barrier: false,
+            compute,
+        };
+        let dispatched = |threads, grid, size| KeptCompute {
+            dispatch: Some(KeptDispatch {
+                threads,
+                grid,
+                threadgroup: [size, 1, 1],
+            }),
+            threadgroup_memory: Vec::new(),
+            imageblock: [1; 2],
+        };
+        let kept = vec![
+            run(0, 2, Some(dispatched(false, [3, 1, 1], 2))),
+            KeptCommands {
+                strides: vec![0, 12],
+                barrier: true,
+                ..run(
+                    2,
+                    1,
+                    Some(KeptCompute {
+                        threadgroup_memory: vec![0, 48],
+                        imageblock: [16, 8],
+                        ..dispatched(true, [5, 2, 1], 4)
+                    }),
+                )
+            },
+            run(4, 1, None),
+            run(5, 1, Some(dispatched(false, [2, 2, 1], 4))),
+        ];
+        let live = LiveStates {
+            compute: &|id| (id == 7).then(|| state.clone_ref()),
+            ..NO_STATES
+        };
+        assert_eq!(device.kept_commands(&icb, &live), Ok(kept.clone()));
+        let again = make().expect("another such buffer");
+        assert_eq!(device.kept_commands(&again, &live), Ok(Vec::new()));
+        assert_eq!(device.keep_commands_again(&again, &kept, &live), Ok(()));
+        assert_eq!(device.kept_commands(&again, &live), Ok(kept.clone()));
+        let refused = device.kept_commands(&icb, &NO_STATES);
+        assert!(refused.is_err_and(|why| why.contains("let go of")));
+        let refused = device.keep_commands_again(&again, &kept, &NO_STATES);
+        assert!(refused.is_err_and(|why| why.contains("missing")));
+        let after = [RtRefusal::Refused, RtRefusal::Gap].map(|of| counted(of.code()));
+        assert_eq!(after, before, "rt refused nothing");
     }
 
     /// A pipeline state of OpenCL mode binds a kernel's buffers three past their own indices, past

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::icb::KeptCommands;
+use reims_vgpu_vulkan::core::platform::icb::{KeptCommands, LiveStates};
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 
@@ -124,6 +124,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         })?
     }
 
+    /// The live compute pipeline state `obj_id`.
+    pub(crate) fn live_compute_pipeline(&self, obj_id: u64) -> Option<P::ComputePipeline> {
+        let context = self.context_state(context_of(obj_id))?;
+        context.with_live(obj_id, |entry| match &entry.handle {
+            ObjHandle::ComputePipeline(state) => Some(state.clone_ref()),
+            _ => None,
+        })?
+    }
+
     /// The live indirect command buffer `obj_id`.
     pub(crate) fn live_icb(&self, obj_id: u64) -> Option<P::Icb> {
         let context = self.context_state(context_of(obj_id))?;
@@ -146,9 +155,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             });
         }
         icbs.sort_unstable_by_key(|&(obj_id, _)| obj_id);
+        let live = LiveStates {
+            render: &|id| self.live_render_pipeline(id),
+            compute: &|id| self.live_compute_pipeline(id),
+        };
         let mut saved = Vec::new();
         for (obj_id, icb) in icbs {
-            let kept = device.kept_commands(&icb, &|id| self.live_render_pipeline(id))?;
+            let kept = device.kept_commands(&icb, &live)?;
             if !kept.is_empty() {
                 saved.push(SavedKept { obj_id, kept });
             }
@@ -163,6 +176,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         device: &P::Device,
         saved: &[SavedKept],
     ) -> Result<(), Refused> {
+        let live = LiveStates {
+            render: &|id| self.live_render_pipeline(id),
+            compute: &|id| self.live_compute_pipeline(id),
+        };
         for one in saved {
             let refused = |why| Refused::load(crate::Error::HostResources, why);
             let icb = self.live_icb(one.obj_id).ok_or_else(|| {
@@ -171,8 +188,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     one.obj_id
                 ))
             })?;
-            (device.keep_commands_again(&icb, &one.kept, &|id| self.live_render_pipeline(id)))
-                .map_err(refused)?;
+            (device.keep_commands_again(&icb, &one.kept, &live)).map_err(refused)?;
         }
         Ok(())
     }

@@ -38,9 +38,11 @@
 //!   it is tagged with (`super::fault`), and a load sets them again ([`keep_again`]) ahead of the
 //!   records' bytes, whose copy is of a command buffer committed after those calls and so replaces
 //!   what they wrote of the records. A command may hold a state its guest let go of, which nothing
-//!   makes again: that save is refused. So is one while a buffer of dispatches lives: what rt keeps
-//!   of a dispatch (its pipeline state, threadgroup size, threadgroup memory, imageblock size and
-//!   barrier) it reads back to no one.
+//!   makes again: that save is refused. Of a dispatch it is the pipeline state, the buffers'
+//!   strides, the threadgroup memory lengths, the imageblock's size, the barrier and the dispatch
+//!   itself, of which rt keeps the threadgroup's size and whether its grid ends in a partial one. A
+//!   save is refused too where a kernel gave a command a threadgroup memory length it found as it
+//!   ran, which rt can't read back (`IndirectCommandBuffers-EncodedSizes`).
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
@@ -135,7 +137,7 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::Platform;
 use crate::core::platform::icb::{
     IcbComputeCmd, IcbRenderCmd, IndirectCommandBuffer, IndirectComputeCommand,
-    IndirectRenderCommand, KeptCommands, KeptDraw,
+    IndirectRenderCommand, KeptCommands, KeptCompute, KeptDispatch, KeptDraw, LiveStates,
 };
 use crate::core::platform::made_again::take_place;
 use crate::core::platform::resource::Buffer as _;
@@ -148,7 +150,7 @@ use super::compute::{size, small};
 use super::pipeline::next_identifier;
 use super::render::{indices, primitive};
 use super::unbuilt::{Unbuilt, refuse, rt_refused};
-use super::{RtBuffer, RtDevice, RtObj, RtPlatform, RtRenderPipeline};
+use super::{RtBuffer, RtDevice, RtObj, RtPlatform};
 
 /// The creator's selector.
 const MAKE: &str = "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:";
@@ -358,12 +360,28 @@ pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<
     }
 }
 
+/// No live states, for the tests of commands that set none.
+#[cfg(test)]
+pub(super) const NO_STATES: LiveStates<'static, RtPlatform> = LiveStates {
+    render: &|_| None,
+    compute: &|_| None,
+};
+
 /// The commands whose records one copy of a save's reads ([`kept`]): at most 2.7 MiB of them.
 const READ_AT_ONCE: u32 = 4096;
 
 /// What a refusal of rt's in [`kept`] is counted and told as.
 fn unread(error: rt::Error) -> String {
     rt_refused("copy_indirect_commands_to_buffer", &error);
+    if let rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
+        kind: rt::IndirectCommandsKind::EncodedSizes,
+    }) = error
+    {
+        return "An app holds compute work whose memory its GPU code sized as it ran, which can't \
+                be read back to be saved. Quit the app that does so, such as a game, and suspend \
+                the VM again"
+            .to_owned();
+    }
     format!("an app's recorded GPU commands could not be read: {error}")
 }
 
@@ -375,24 +393,16 @@ fn unkept(error: rt::Error) -> String {
 
 /// What the CPU set of `icb`'s commands that their records don't hold (the module's docs, "What no
 /// record holds"), in runs, for a save: read by copies of the records of [`READ_AT_ONCE`] commands
-/// each, waited for. `pipeline` answers the guest's live state of an id. Err: why it can't be
-/// saved.
+/// each, waited for. `live` answers the guest's live states. Err: why it can't be saved.
 pub(super) fn kept(
     device: &RtObj<RtDevice>,
     icb: &RtObj<RtIcb>,
-    pipeline: &dyn Fn(u64) -> Option<RtObj<RtRenderPipeline>>,
+    live: &LiveStates<'_, RtPlatform>,
 ) -> Result<Vec<KeptCommands>, String> {
     let size = icb.rt.size();
     // A buffer of no commands has no records, and no buffer is of their zero bytes.
     if size == 0 {
         return Ok(Vec::new());
-    }
-    if icb.dispatches {
-        return Err(
-            "An app holds compute work it recorded for the GPU to run later, which can't be read \
-             back to be saved. Quit the app that does so, such as a game, and suspend the VM again"
-                .to_owned(),
-        );
     }
     let length = icb.rt.records_length(size.min(READ_AT_ONCE));
     let bytes = super::buffer::scratch_of_length(device, "newBufferWithLength:options:", length, 0)
@@ -419,8 +429,19 @@ pub(super) fn kept(
         let length = usize::try_from(records.length()).map_err(|e| e.to_string())?;
         // SAFETY: a Shared buffer at least as long, whose one writer completed.
         let read = unsafe { std::slice::from_raw_parts(bytes.contents().as_ptr::<u8>(), length) };
-        for (command, record) in (first..end).zip(records.commands(read).map_err(unread)?) {
-            let one = kept_of(command, &record, pipeline)?;
+        let read: Vec<KeptCommands> = if icb.dispatches {
+            (first..end)
+                .zip(records.dispatches(read).map_err(unread)?)
+                .map(|(command, record)| kept_of_dispatch(command, &record, live))
+                .collect::<Result<_, _>>()?
+        } else {
+            (first..end)
+                .zip(records.commands(read).map_err(unread)?)
+                .map(|(command, record)| kept_of(command, &record, live))
+                .collect::<Result<_, _>>()?
+        };
+        for one in read {
+            let command = one.first;
             match kept.last_mut() {
                 Some(run) if run.first.saturating_add(run.count) == command && alike(run, &one) => {
                     run.count = run.count.saturating_add(1);
@@ -437,36 +458,54 @@ pub(super) fn kept(
 /// Whether the commands of `run` and `one` are set alike.
 fn alike(run: &KeptCommands, one: &KeptCommands) -> bool {
     (run.pipeline, run.draw, run.barrier) == (one.pipeline, one.draw, one.barrier)
-        && run.strides == one.strides
+        && (&run.strides, &run.compute) == (&one.strides, &one.compute)
 }
 
 /// Whether `one` says nothing of its command that a new buffer's doesn't.
 fn sets_nothing(one: &KeptCommands) -> bool {
-    one.pipeline == 0 && one.draw.is_none() && one.strides.is_empty() && !one.barrier
+    one.pipeline == 0
+        && one.draw.is_none()
+        && one.strides.is_empty()
+        && !one.barrier
+        && one.compute.is_none()
+}
+
+/// The id of a command's pipeline state, whose tag is `id` where it has one, 0 where it has none:
+/// another state may have had the id before the one the guest holds under it, which `lives` tells.
+/// Err: the guest let go of the state.
+fn state_id(id: Option<u64>, lives: impl FnOnce(u64) -> bool) -> Result<u64, String> {
+    let Some(id) = id else {
+        return Ok(0);
+    };
+    if !lives(id) {
+        return Err(
+            "An app holds recorded GPU commands that run with a pipeline it has let go of, which \
+             a resumed VM could not make again. Quit the app that runs them, such as a game, and \
+             suspend the VM again"
+                .to_owned(),
+        );
+    }
+    Ok(id)
+}
+
+/// `values`, or none where each is 0.
+fn given(values: &[u32]) -> Vec<u32> {
+    match values.iter().any(|&value| value != 0) {
+        true => values.to_vec(),
+        false => Vec::new(),
+    }
 }
 
 /// [`kept`]'s of command `command`, which `record` reads.
 fn kept_of(
     command: u32,
     record: &rt::CommandRecord,
-    pipeline: &dyn Fn(u64) -> Option<RtObj<RtRenderPipeline>>,
+    live: &LiveStates<'_, RtPlatform>,
 ) -> Result<KeptCommands, String> {
-    let id = match &record.render_pipeline_state {
-        None => 0,
-        Some(state) => {
-            let id = state.tag();
-            // Another state may have had the id before the one the guest holds under it.
-            if !pipeline(id).is_some_and(|live| live.rt().is(state)) {
-                return Err(
-                    "An app holds recorded GPU commands that draw with a render pipeline it has \
-                     let go of, which a resumed VM could not make again. Quit the app that draws \
-                     with them, such as a game, and suspend the VM again"
-                        .to_owned(),
-                );
-            }
-            id
-        }
-    };
+    let state = record.render_pipeline_state.as_ref();
+    let id = state_id(state.map(rt::RenderPipelineState::tag), |id| {
+        (live.render)(id).is_some_and(|live| state.is_some_and(|state| live.rt().is(state)))
+    })?;
     let draw = match record.draw {
         Some(rt::RecordedDraw::Primitives { primitive_type, .. }) => Some((primitive_type, None)),
         Some(rt::RecordedDraw::IndexedPrimitives {
@@ -477,7 +516,6 @@ fn kept_of(
         _ => None,
     };
     let draw = draw.filter(|&(primitive_type, _)| primitive_type != PrimitiveType::Triangle);
-    let strided = record.vertex_strides.iter().any(|&stride| stride != 0);
     Ok(KeptCommands {
         first: command,
         count: 1,
@@ -486,23 +524,81 @@ fn kept_of(
             primitive_type: primitive_type.as_raw(),
             index_type,
         }),
-        strides: if strided {
-            record.vertex_strides.clone()
-        } else {
-            Vec::new()
-        },
+        strides: given(&record.vertex_strides),
         barrier: record.barrier,
+        compute: None,
+    })
+}
+
+/// The dispatch `recorded` as a save holds it. Err: one of a kind it has no form of.
+fn kept_grid(recorded: rt::RecordedDispatch) -> Result<KeptDispatch, String> {
+    let (threads, grid, threadgroup) = match recorded {
+        rt::RecordedDispatch::Threadgroups {
+            threadgroups_per_grid,
+            threads_per_threadgroup,
+        } => (false, threadgroups_per_grid, threads_per_threadgroup),
+        rt::RecordedDispatch::Threads {
+            threads_per_grid,
+            threads_per_threadgroup,
+        } => (true, threads_per_grid, threads_per_threadgroup),
+        other => {
+            return Err(format!(
+                "an app's recorded GPU command dispatches {other:?}, which a save has no form of"
+            ));
+        }
+    };
+    Ok(KeptDispatch {
+        threads,
+        grid,
+        threadgroup,
+    })
+}
+
+/// [`kept`]'s of command `command` of a buffer of dispatches, which `record` reads.
+fn kept_of_dispatch(
+    command: u32,
+    record: &rt::DispatchRecord,
+    live: &LiveStates<'_, RtPlatform>,
+) -> Result<KeptCommands, String> {
+    let state = record.compute_pipeline_state.as_ref();
+    let id = state_id(state.map(rt::ComputePipelineState::tag), |id| {
+        (live.compute)(id).is_some_and(|live| state.is_some_and(|state| live.rt().is(state)))
+    })?;
+    let compute = KeptCompute {
+        dispatch: record.dispatch.map(kept_grid).transpose()?,
+        threadgroup_memory: given(&record.threadgroup_memory_lengths),
+        imageblock: record.imageblock_size,
+    };
+    let nothing = KeptCompute {
+        dispatch: None,
+        threadgroup_memory: Vec::new(),
+        imageblock: [1; 2],
+    };
+    Ok(KeptCommands {
+        first: command,
+        count: 1,
+        pipeline: id,
+        draw: None,
+        strides: given(&record.kernel_strides),
+        barrier: record.barrier,
+        compute: (compute != nothing).then_some(compute),
     })
 }
 
 /// Sets `kept` of `icb`'s commands again (the module's docs, "What no record holds"). A primitive
-/// type is set by a draw of nothing, which the records' bytes replace. Err: what is refused.
+/// type is set by a draw of nothing, which the records' bytes replace; a dispatch is its own, as
+/// what rt keeps of it depends on its grid. Err: what is refused.
 pub(super) fn keep_again(
     device: &RtObj<RtDevice>,
     icb: &RtObj<RtIcb>,
     kept: &[KeptCommands],
-    pipeline: &dyn Fn(u64) -> Option<RtObj<RtRenderPipeline>>,
+    live: &LiveStates<'_, RtPlatform>,
 ) -> Result<(), String> {
+    if icb.dispatches {
+        return kept
+            .iter()
+            .try_for_each(|run| dispatch_again(icb, run, live));
+    }
     let refused = |stopped: Stop| match stopped {
         Stop::Rt(error) => unkept(error),
         Stop::Metal(what) => format!("an app's recorded GPU commands name {what}"),
@@ -521,9 +617,7 @@ pub(super) fn keep_again(
     for run in kept {
         let state = match run.pipeline {
             0 => None,
-            id => Some(pipeline(id).ok_or_else(|| {
-                format!("render pipeline {id:#x} of an app's recorded GPU commands is missing")
-            })?),
+            id => Some((live.render)(id).ok_or_else(|| missing(id))?),
         };
         let draw = match run.draw {
             None => None,
@@ -555,6 +649,64 @@ pub(super) fn keep_again(
             if run.barrier {
                 command.set_barrier().map_err(unkept)?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// What a load ends with where the pipeline state `id` a command sets was not made again.
+fn missing(id: u64) -> String {
+    format!("pipeline {id:#x} of an app's recorded GPU commands is missing")
+}
+
+/// [`keep_again`]'s of the commands of `run`, of `icb`, a buffer of dispatches.
+fn dispatch_again(
+    icb: &RtObj<RtIcb>,
+    run: &KeptCommands,
+    live: &LiveStates<'_, RtPlatform>,
+) -> Result<(), String> {
+    let state = match run.pipeline {
+        0 => None,
+        id => Some((live.compute)(id).ok_or_else(|| missing(id))?),
+    };
+    for index in run.first..run.first.saturating_add(run.count) {
+        let command = icb.rt.indirect_compute_command(index).map_err(unkept)?;
+        if let Some(state) = &state {
+            (command.set_compute_pipeline_state(state.rt())).map_err(unkept)?;
+        }
+        for (slot, &stride) in (0..).zip(&run.strides) {
+            if stride != 0 {
+                let stride = u64::from(stride);
+                (command.set_kernel_buffer_with_attribute_stride(None, 0, stride, slot))
+                    .map_err(unkept)?;
+            }
+        }
+        if let Some(compute) = &run.compute {
+            for (slot, &length) in (0..).zip(&compute.threadgroup_memory) {
+                if length != 0 {
+                    (command.set_threadgroup_memory_length(length, slot)).map_err(unkept)?;
+                }
+            }
+            let [width, height] = compute.imageblock;
+            if compute.imageblock != [1; 2] {
+                command.set_imageblock_size(width, height).map_err(unkept)?;
+            }
+            match compute.dispatch {
+                None => {}
+                Some(KeptDispatch {
+                    threads,
+                    grid,
+                    threadgroup,
+                }) => if threads {
+                    command.concurrent_dispatch_threads(grid, threadgroup)
+                } else {
+                    command.concurrent_dispatch_threadgroups(grid, threadgroup)
+                }
+                .map_err(unkept)?,
+            }
+        }
+        if run.barrier {
+            command.set_barrier().map_err(unkept)?;
         }
     }
     Ok(())

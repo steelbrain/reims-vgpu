@@ -62,7 +62,7 @@ use crate::core::platform::device::{
     GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator, SettleBounds, Settled,
 };
 use crate::core::platform::host_range::HostRange;
-use crate::core::platform::icb::KeptCommands;
+use crate::core::platform::icb::{KeptCommands, LiveStates};
 use crate::core::platform::stage::StageFills;
 use crate::core::platform::types::{ArgumentLayout, NsErrorText, PixelFormatInfo, SizeAndAlign};
 use crate::core::platform::values::{
@@ -2508,9 +2508,9 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn kept_commands(
         &self,
         icb: &<RtPlatform as Platform>::Icb,
-        pipeline: &dyn Fn(u64) -> Option<<RtPlatform as Platform>::RenderPipeline>,
+        live: &LiveStates<'_, RtPlatform>,
     ) -> Result<Vec<KeptCommands>, String> {
-        super::icb::kept(self, icb, pipeline)
+        super::icb::kept(self, icb, live)
     }
 
     /// By rt's setters of a command (`super::icb`).
@@ -2518,9 +2518,9 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         icb: &<RtPlatform as Platform>::Icb,
         kept: &[KeptCommands],
-        pipeline: &dyn Fn(u64) -> Option<<RtPlatform as Platform>::RenderPipeline>,
+        live: &LiveStates<'_, RtPlatform>,
     ) -> Result<(), String> {
-        super::icb::keep_again(self, icb, kept, pipeline)
+        super::icb::keep_again(self, icb, kept, live)
     }
 
     /// rt's buffer (`super::icb`); nil where rt refuses it, counted.

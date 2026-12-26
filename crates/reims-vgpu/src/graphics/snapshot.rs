@@ -23,7 +23,7 @@ use reims_vgpu_graphics::wire::{
     RgfxSurfacePagesLayout, RgfxTextureDescriptor,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::icb::{KeptCommands, KeptDraw};
+use reims_vgpu_vulkan::core::platform::icb::{KeptCommands, KeptCompute, KeptDispatch, KeptDraw};
 use reims_vgpu_vulkan::core::platform::made_again::{ImportCapture, Number};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::texture_contents::ContentsInfo;
@@ -49,7 +49,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 15;
+pub(crate) const SNAPSHOT_VERSION: u32 = 16;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -402,6 +402,21 @@ impl<'a> Dec<'a> {
             },
             strides: self.read_vec(4, Dec::u32)?,
             barrier: self.flag()?,
+            compute: match self.flag()? {
+                false => None,
+                true => Some(KeptCompute {
+                    dispatch: match self.flag()? {
+                        false => None,
+                        true => Some(KeptDispatch {
+                            threads: self.flag()?,
+                            grid: [self.u32()?, self.u32()?, self.u32()?],
+                            threadgroup: [self.u32()?, self.u32()?, self.u32()?],
+                        }),
+                    },
+                    threadgroup_memory: self.read_vec(4, Dec::u32)?,
+                    imageblock: [self.u32()?, self.u32()?],
+                }),
+            },
         })
     }
     fn entries(&mut self) -> Option<Vec<[f32; 4]>> {
@@ -753,6 +768,17 @@ impl VgpuSnapshot {
                 }
                 e.list(&kept.strides, |e, &stride| e.u32(stride));
                 e.u8(u8::from(kept.barrier));
+                e.u8(u8::from(kept.compute.is_some()));
+                if let Some(compute) = &kept.compute {
+                    e.u8(u8::from(compute.dispatch.is_some()));
+                    if let Some(dispatch) = compute.dispatch {
+                        e.u8(u8::from(dispatch.threads));
+                        let sizes = [dispatch.grid, dispatch.threadgroup];
+                        sizes.as_flattened().iter().for_each(|&axis| e.u32(axis));
+                    }
+                    e.list(&compute.threadgroup_memory, |e, &length| e.u32(length));
+                    compute.imageblock.iter().for_each(|&side| e.u32(side));
+                }
             });
         });
         e.u64(self.next_identifier);
@@ -986,7 +1012,7 @@ impl VgpuSnapshot {
         let kept_commands = d.read_vec(12, |d| {
             Some(SavedKept {
                 obj_id: d.u64()?,
-                kept: d.read_vec(22, Dec::kept)?,
+                kept: d.read_vec(23, Dec::kept)?,
             })
         })?;
         let next_identifier = d.u64()?;
@@ -1339,6 +1365,7 @@ mod tests {
                 draw: None,
                 strides: Vec::new(),
                 barrier: true,
+                compute: None,
             };
             SavedKept {
                 obj_id,
@@ -1421,6 +1448,20 @@ mod tests {
             draw: None,
             strides: Vec::new(),
             barrier: true,
+            compute: None,
+        };
+        let dispatched = |dispatch| KeptCommands {
+            compute: Some(KeptCompute {
+                dispatch,
+                threadgroup_memory: vec![0, 48],
+                imageblock: [32, 16],
+            }),
+            ..plain.clone()
+        };
+        let threads = |threads| KeptDispatch {
+            threads,
+            grid: [7, 6, 5],
+            threadgroup: [4, 3, 2],
         };
         let lines = |index_type| KeptCommands {
             pipeline: 8,
@@ -1434,7 +1475,15 @@ mod tests {
         };
         snap.kept_commands = vec![SavedKept {
             obj_id: 9,
-            kept: vec![plain.clone(), lines(None), lines(Some(0)), lines(Some(1))],
+            kept: vec![
+                plain.clone(),
+                lines(None),
+                lines(Some(0)),
+                lines(Some(1)),
+                dispatched(None),
+                dispatched(Some(threads(false))),
+                dispatched(Some(threads(true))),
+            ],
         }];
         snap.next_identifier = 77;
         snap.libraries = vec![SavedLibrary(vec![1, 2, 3])];
