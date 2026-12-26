@@ -9,6 +9,11 @@
 //! as it lasts, so a node that is on channel 6 alone finds it after the transfer, and after an offer
 //! that nobody answers a minute later.
 //!
+//! All this is for a radio that has other channels to go to. Beside a connection of the host's on a
+//! channel where nodes meet, the link starts on that one and has no other (`others` in
+//! reims-vgpu-awdl-radio's `card.rs`), so the card serves one channel and a file takes as long as
+//! the node's slots there have it take.
+//!
 //! Best of all is the channel of the host's own connection ([`Follow::own`]), where a node names
 //! it, as it does where both use one access point: the card has no other channel to serve then, so
 //! a slot there is worth two elsewhere, and a phone that sends or takes a file goes to its access

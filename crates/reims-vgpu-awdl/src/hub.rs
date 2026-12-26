@@ -37,6 +37,8 @@ const MAC: [u8; 16] = [
     149, 149, 149, 149, 149, 149, 149, 157, 6, 6, 6, 6, 6, 157, 157, 157,
 ];
 const HOME: u8 = 157;
+/// The channels where nodes meet.
+const MEETING: [u8; 3] = [6, 44, 149];
 
 /// The networks that the two computers are on, by their channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,7 +223,7 @@ impl Hub {
         let mut state = self.0.lock();
         state.networks = Some(networks);
         let meets = match networks.ours {
-            Some(channel @ (6 | 44 | 149)) => Channels::of(channel),
+            Some(channel) if MEETING.contains(&channel) => Channels::of(channel),
             _ => Channels::ALL,
         };
         let solo = state.plan.channels.0 & Channels::SOLO.0;
@@ -373,8 +375,12 @@ impl State {
             return;
         };
         let own = self.networks.and_then(|n| n.ours);
+        // As the service of a host's own card, which leaves a connection's meeting channel for none.
+        if own.is_some_and(|own| MEETING.contains(&own) && own == follow.channel()) {
+            return;
+        }
         let planned = follow.session().into_iter().flatten().filter(|c| *c != 0);
-        let may: Vec<u8> = (own.into_iter().chain([6, 44, 149]))
+        let may: Vec<u8> = (own.into_iter().chain(MEETING))
             .chain(planned)
             .collect();
         let Some(channel) = follow.next(&may, time) else {
@@ -739,6 +745,31 @@ mod tests {
         hub.no_sessions();
         assert_eq!(hub.0.lock().plan.channels, Channels::ALL);
         meets(&hub, HOME, Slots(!(1 << 8)));
+    }
+
+    #[test]
+    fn a_radio_stays_on_a_meeting_channel_that_its_own_connection_is_on() {
+        // A session, in which no frame comes on channel 6, moves a radio at once where it may go.
+        let plan = std::array::from_fn(|slot| if slot % 4 == 0 { 149 } else { 157 });
+        for (ours, goes) in [(Some(6), false), (Some(36), true), (None, true)] {
+            let hub = Hub::new(6, 0);
+            hub.moves();
+            hub.on(Networks { ours, theirs: 157 });
+            let mut one = Guest::new(&hub, 2);
+            one.say(&Order::Join(node(1), Channels::ALL.and_moves()));
+            assert!(matches!(one.hear(), Some(Report::Joined(_))));
+            one.say(&Order::Plans(plan));
+            one.say(&Order::Which);
+            let there = Served {
+                channel: 157,
+                slots: Slots::ALL,
+            };
+            match one.hear() {
+                Some(Report::Moved(served)) if goes => assert_eq!(served, there),
+                Some(Report::May(_)) if !goes => {}
+                other => panic!("beside {ours:?}: {other:?}"),
+            }
+        }
     }
 
     #[test]
