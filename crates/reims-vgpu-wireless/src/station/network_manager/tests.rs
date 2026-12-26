@@ -953,9 +953,12 @@ fn a_scan_by_iwd_ends_as_the_networks_come() {
     played.after(Duration::from_millis(300));
     assert_eq!(heard(&played), 1, "one network less");
 
-    // Where all is as it was, nothing is said.
+    // Where all is as it was, nothing is said. A scan of every band takes some 11 s, and one that is
+    // answered before its end has none of what it hears.
     scans(&mut played);
-    played.after(Duration::from_secs(12));
+    played.after(Duration::from_secs(11));
+    assert_eq!(heard(&played), 0, "it may still run");
+    played.after(Duration::from_secs(1));
     assert_eq!(heard(&played), 1, "nothing new");
 }
 
