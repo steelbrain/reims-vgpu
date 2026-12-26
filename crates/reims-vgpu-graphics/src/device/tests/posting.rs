@@ -14,7 +14,8 @@ use super::{
     object_message, present, send_queue_create, vblank,
 };
 use crate::device::{
-    CompletionPoster, Host, MIN_QUEUE_RING_DATA, PresentAnswer, RingDegradation, Then,
+    CompletionPoster, Host, MIN_QUEUE_RING_DATA, PresentAnswer, QUIESCE_WITHIN, RingDegradation,
+    Then,
 };
 use crate::wire::*;
 
