@@ -7,9 +7,9 @@
 //!   added. All run on the threads of rt's completion side, called its completion thread here: the
 //!   one that waits on the GPU, `m2v-complete`, `m2v-host` for what comes due while it waits, or an
 //!   `m2v-standby` while a handler keeps one of those. A queue's handlers run one at a time, in its
-//!   order. Those of two queues, and notifications, begin in the order they came due, one once the
-//!   one before it returned, has run for 10 ms or waits in a call of rt's: so two may overlap, and
-//!   nothing that one owes another queue is left to its handler (`super::owed_merges`). Core's
+//!   order. Between those of two queues, and notifications, no order is kept, as Metal keeps none,
+//!   not even where one's work waited on the GPU for the other's: so nothing that a handler owes
+//!   another queue is left to it (`super::owed_merges`). Core's
 //!   submission handlers run before its scheduled handlers, and its completion-seen handlers before
 //!   its completed handlers, whatever the order they were added in: so the command buffer holds
 //!   each kind until its commit, which hands rt one scheduled handler that runs the submission

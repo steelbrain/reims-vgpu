@@ -5,9 +5,8 @@
 //! into the pages as it completes (`super::copied`), first of its completed handlers. A command
 //! buffer of another queue that waited on the GPU for it, by an event, has run once the GPU reached
 //! its end, and the guest may take its completion as word that the first one's writes are in the
-//! pages. rt begins the two's handlers in that order but does not wait for the first: one that has
-//! run for a while (10 ms) lets the next queue's begin, and so does one that holds back the first's
-//! behind it in its queue. So what the first owes is known from its commit, not from its handler:
+//! pages. rt keeps no order between the two's handlers, as Metal keeps none: the second's may run
+//! before the first's. So what the first owes is known from its commit, not from its handler:
 //! it is listed here before rt has it, with rt's command buffer. A command buffer that completes
 //! finds each merge listed that has not run and whose command buffer the GPU is past the end of, by
 //! rt's `reached_end` ([`OwedMerges::due`]), and its handlers run behind them (`super::command`'s

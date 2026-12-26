@@ -5703,12 +5703,6 @@ mod tests {
         device.facts().indirect_tokens
     }
 
-    /// Whether `device` runs an indirect command buffer's commands as indirect draws over their
-    /// records, which bound no tokens, and not as commands the device generates.
-    fn over_records(device: &RtObj<RtDevice>) -> bool {
-        tokens(device) == Some(u32::MAX)
-    }
-
     /// Whether rt makes an indirect command buffer on `device`; a line printed where it does not,
     /// for a test that then stops.
     fn makes_commands(device: &RtObj<RtDevice>) -> bool {
@@ -5887,8 +5881,8 @@ mod tests {
         assert!(other.unique_identifier() > icb.unique_identifier());
 
         // Plain draws alone are made, and so are plain and indexed draws together, and commands
-        // that set their own pipeline state. Plain draws and dispatches together and 32 vertex
-        // buffers: rt's gaps. A resource index: unbuilt.
+        // that set their own pipeline state. Dispatches, of either kind, both, or beside plain
+        // draws, and 32 vertex buffers: gaps, nil. A resource index: unbuilt.
         let plain = IcbDesc {
             command_types: 1,
             ..icb_desc(1)
@@ -5900,8 +5894,9 @@ mod tests {
         };
         let both = make(&both, 2).expect("a buffer of plain and indexed draws");
         assert_eq!(both.size(), 2);
-        let drawing = IcbDesc {
-            command_types: 1 | CONCURRENT_DISPATCH,
+        let dispatching = |command_types| IcbDesc {
+            command_types,
+            max_kernel_buffer_bind_count: 1,
             ..icb_desc(1)
         };
         let own_states = IcbDesc {
@@ -5913,11 +5908,23 @@ mod tests {
             ..icb_desc(1)
         };
         assert_eq!(make(&own_states, 2).expect("their own states").size(), 2);
-        for (desc, count) in [(&drawing, 2), (&icb_desc(32), 2)] {
-            assert!(make(desc, count).is_none());
+        const THREADS: u64 = 1 << 6;
+        for desc in [
+            dispatching(CONCURRENT_DISPATCH),
+            dispatching(THREADS),
+            dispatching(CONCURRENT_DISPATCH | THREADS),
+            dispatching(1 | CONCURRENT_DISPATCH),
+            icb_desc(32),
+        ] {
+            assert!(make(&desc, 2).is_none(), "{desc:?}");
+            assert_eq!(
+                super::super::icb::length(&device, &desc, 2),
+                None,
+                "{desc:?}"
+            );
         }
         assert!(make(&indexed, 2).is_none());
-        assert_eq!(counted(gap), before.1 + 2);
+        assert_eq!(counted(gap), before.1 + 5);
         assert_eq!(counted(unbuilt), before.2 + 1);
 
         let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
@@ -5965,7 +5972,7 @@ mod tests {
         assert_eq!(drawn(ranged(4)), every(green));
         assert_eq!(drawn(ranged(12)), every(blue));
         assert_eq!(counted(metal), before.0);
-        assert_eq!(counted(gap), before.1 + 2);
+        assert_eq!(counted(gap), before.1 + 5);
 
         // Metal's refusals: a range past the commands and one past 32 bits, a range buffer's
         // offset off a multiple of 4 and one 4 bytes before its end, no pipeline state set.
@@ -5979,7 +5986,7 @@ mod tests {
         // rt's gap: a state made without `supportIndirectCommandBuffers`.
         let unflagged = &icb_state(&device, "icb_vertex", false);
         assert_eq!(drawn(executed(unflagged, &icb, (0, 2))), every(red));
-        assert_eq!(counted(gap), before.1 + 3);
+        assert_eq!(counted(gap), before.1 + 6);
 
         // A blit's reset of command 1, an optimize and a synchronize: command 0 draws alone.
         let blit = |cmds: Vec<BlitCmd<'_, RtPlatform>>| {
@@ -6055,7 +6062,7 @@ mod tests {
         commands.wait_until_completed();
         assert_eq!(commands.status(), done);
         assert_eq!(counted(metal), before.0 + 7);
-        assert_eq!(counted(gap), before.1 + 3);
+        assert_eq!(counted(gap), before.1 + 6);
     }
 
     /// A blit's copy of commands from one indirect command buffer to another is rt's
@@ -6285,25 +6292,19 @@ mod tests {
         assert_eq!([0, 149, 298].map(|at| draws(&into, at)), [green; 3]);
     }
 
-    /// The most vertex buffer slots of a command that rt's push range holds: a 25th vertex slot
-    /// falls past the state's 256 push bytes into its parameter block. The bound is on the vertex
-    /// slots, not on a total: measured on an RTX 3090 and a Radeon RX 7900 XTX with a fragment
-    /// function reading one slot more, and on the 3090 a state reading 25 vertex slots below the
-    /// buffer's bind count is refused with a fragment bind count of 0 as of 1.
+    /// The most slot words of a vertex function of many slots that rt's push range holds: it reads
+    /// the slots past them from its command's record.
     const PUSHED_VERTEX_SLOTS: u32 = 24;
 
-    /// An execution carries each buffer slot its state's functions read below the buffer's bind
-    /// counts as a slot word of rt's push range, and takes a token of the device's for each and
-    /// three more: one of a state of more slots than the push range holds is rt's gap
-    /// (`IndirectCommandBuffers` of `DrawInput`), and one of more than the device's
-    /// `maxIndirectCommandsTokenCount` leaves is too (of `Tokens`); each draws nothing and is
-    /// counted. Commands of 24 to 30 slots (`icb_vertex_23` to `icb_vertex_29`, and the fragment
-    /// function's one), each executed on its own: those whose vertex function reads at most
-    /// [`PUSHED_VERTEX_SLOTS`] draw where the device's tokens take them. A device that runs the
-    /// commands as indirect draws over their records ([`over_records`]) reads the slots from the
-    /// records, so it has neither bound and all of them draw.
+    /// Commands of 24 to 30 buffer slots (`icb_vertex_23` to `icb_vertex_29`, and the fragment
+    /// function's one), each executed on its own, draw, those of more slots than rt's push range
+    /// holds ([`PUSHED_VERTEX_SLOTS`]) too. A slot word the range holds takes a token of the
+    /// device's, and an execution three more: where they pass the device's
+    /// `maxIndirectCommandsTokenCount` it is rt's gap (`IndirectCommandBuffers` of `Tokens`),
+    /// which draws nothing and is counted. A device that runs the commands as indirect draws over
+    /// their records takes no tokens, and all of them draw.
     #[test]
-    fn an_execution_of_more_slots_than_rt_carries_draws_nothing_on_vulkan() {
+    fn an_execution_of_every_slot_draws_where_the_device_has_the_tokens_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
@@ -6346,11 +6347,9 @@ mod tests {
             let red = texels.chunks(4).all(|texel| texel == [255, 0, 0, 255]);
             let kinds = [after[0] - before.1[0], after[1] - before.1[1]];
             seen.push((slots, drawn, red, counted(gap) - before.0, kinds));
-            let pushed = vertex <= PUSHED_VERTEX_SLOTS || over_records(&device);
-            let taken = slots + 3 <= tokens;
-            let kinds = [u64::from(!pushed), u64::from(pushed && !taken)];
-            let fits = pushed && taken;
-            wanted.push((slots, fits, !fits, u64::from(!fits), kinds));
+            let words = vertex.min(PUSHED_VERTEX_SLOTS) + 1;
+            let fits = words + 3 <= tokens;
+            wanted.push((slots, fits, !fits, u64::from(!fits), [0, u64::from(!fits)]));
         }
         // Each: slots, drawn, nothing drawn, gaps, and gaps of DrawInput and of Tokens.
         println!("{tokens} tokens: {seen:?}");
@@ -6678,8 +6677,8 @@ mod tests {
     /// A command of a buffer made with `supportDynamicAttributeStride` draws a state whose vertex
     /// layout's stride is set per bind (`MTLBufferLayoutStrideDynamic`) at the stride the CPU binds
     /// its vertex buffer with, and at a stride of 0 after a plain bind, where the triangle covers
-    /// no pixel. No record holds a stride: a save reads it of the command, and it is set again on a
-    /// buffer made again. Where rt makes no indirect command buffer on the device, the test prints
+    /// no pixel. A save reads the stride of the command, and a load sets it again on a buffer
+    /// made again. Where rt makes no indirect command buffer on the device, the test prints
     /// so and stops.
     #[test]
     fn an_indirect_draw_fetches_at_the_stride_of_its_bind_on_vulkan() {

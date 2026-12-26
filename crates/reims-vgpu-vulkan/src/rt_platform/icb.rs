@@ -15,7 +15,8 @@
 //!   answers nil, counted under its kind (`rt-refused-gap` for `Gap::IndirectCommandBuffers`, its
 //!   kind named in the boot diagnostics, `IndirectCommandBuffers-<kind>`, and in the first line of
 //!   each kind): `Extension` where rt runs no commands on the device at all, `CommandTypes` for no
-//!   type or a type past the four draws' (mesh draws, dispatches), its lines naming the
+//!   type or a type past the four draws' (mesh draws, and dispatches, which rt makes and this
+//!   platform refuses, having no commands or executions of them), its lines naming the
 //!   descriptor's types in hex (`command types 0x80`; `super::diag::TypedCause`),
 //!   `TessellationStages` for patch draws alone on a device whose executions do not run the
 //!   tessellation stages (a buffer of other draws too is refused at an execution of patches there),
@@ -27,9 +28,10 @@
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
 //!   the address of the device's zeros, which the host has rt take again too.
-//! - **What no record holds** of a command rt keeps on the CPU: its own pipeline state, the
-//!   primitive type its draw names (with a strip's index type), its vertex buffers' strides and its
-//!   barrier. A save reads them with a copy of the records ([`kept`]), each state by the guest's id
+//! - **What no record holds** of a command rt keeps on the CPU: its own pipeline state, its
+//!   barrier and, beside the record's own word of it, the primitive type its draw names (with a
+//!   strip's index type). A save reads them, and its vertex buffers' strides, with a copy of the
+//!   records ([`kept`]), each state by the guest's id
 //!   it is tagged with (`super::fault`), and a load sets them again ([`keep_again`]) ahead of the
 //!   records' bytes, whose copy is of a command buffer committed after those calls and so replaces
 //!   what they wrote of the records. A command may hold a state its guest let go of, which nothing
@@ -43,9 +45,9 @@
 //!   leaves unset stays as the other set it. The CPU's encodes (`indirectRenderCommandAtIndex:`,
 //!   its commands' setters, draws and `reset`) and its reset of a range (`resetWithRange:`) are
 //!   rt's, which the next commit writes into the records ahead of every command buffer committed
-//!   after the call. A draw draws the primitive type its call names. A function encodes triangles
-//!   alone, so one that may write a buffer holding a command of another type is rt's gap
-//!   (`IndirectCommandBuffers-WrittenByFunction`). A draw that is refused leaves its command
+//!   after the call. A draw draws the primitive type its call names, the CPU's as a function's, but
+//!   a function's indexed draw of a strip, or of a type it finds as it runs, is the translator's
+//!   refusal of the function's state. A draw that is refused leaves its command
 //!   drawing nothing, not what it drew before. The rest of what is refused leaves the command as it
 //!   was: a buffer index past the descriptor's bind count, a value past 32 bits, a nil pipeline
 //!   state and one set on a command that inherits the encoder's are Metal's refusals; a pipeline
@@ -66,27 +68,38 @@
 //! - **Barriers and strides.** A command's barrier (`setBarrier`, `clearBarrier`) and the attribute
 //!   stride it binds a vertex buffer with (`setVertexBuffer:offset:attributeStride:atIndex:`) are
 //!   rt's: a command of a barrier draws after what the commands before it wrote, and a layout of
-//!   `MTLBufferLayoutStrideDynamic` fetches at the stride. rt runs the commands from a barrier on,
-//!   and neighbouring ones of other strides, as executions of their own. A stride other than
+//!   `MTLBufferLayoutStrideDynamic` fetches at the stride. rt runs the commands from a barrier on as
+//!   an execution of their own; a stride lies in the command's record. A stride other than
 //!   Metal's static one on a buffer made without `supportDynamicAttributeStride` is Metal's
 //!   refusal, the slot as it was. While a command buffer that executes or copies the command isn't
-//!   committed yet, another barrier or stride of it is rt's gap
+//!   committed yet, another barrier or primitive type of it is rt's gap
 //!   (`IndirectCommandBuffers-StateAfterExecution`), and it draws with what it had.
+//! - **What functions encode** of a command that rt must know as it encodes an execution: the
+//!   primitive types a function's draws name, and the threadgroup sizes of its dispatches. rt gives
+//!   them to every buffer the function's encoder declares written (`useResource:usage:`), and runs
+//!   the commands once under each it was given, where Metal runs one execution. A function that
+//!   encodes dispatches, or draws of another type than triangles, runs in no encoder that declares
+//!   no such buffer (`IndirectCommandBuffers-UndeclaredCommands`), so not where a residency set
+//!   alone holds the buffer, as the guest tells the host of no member of a set but a surface's
+//!   texture. It is refused too where it brings a type or a size the buffer was never given while an
+//!   execution without it may still run (`IndirectCommandBuffers-StateAfterExecution`), and a
+//!   threadgroup size a kernel finds as it runs is refused at the execution, for a kernel that
+//!   observes its threadgroups (`IndirectCommandBuffers-EncodedSizes`).
 //! - **Its commands' own pipeline states.** An execution of a buffer made without
 //!   `inheritPipelineState` needs no state of the encoder's and leaves it the one it has. rt runs
 //!   it as one execution for each run of neighbouring commands of one state, where Metal runs one.
 //!   A function that copies render commands (`copy_command`) runs in no draw or dispatch while such
-//!   a buffer lives on the device, as rt can't know which command's state it copies: rt's gap
+//!   a buffer, or one that ever held a barrier or a draw of another type than triangles, lives on
+//!   the device, as rt can't know which command's state it copies: rt's gap
 //!   (`IndirectCommandBuffers-CommandCopies`), nothing encoded.
 //! - **The commands' slots.** Where the device generates the commands
 //!   (`VK_EXT_device_generated_commands`), an execution of a pipeline state carries each buffer
 //!   slot its vertex and fragment functions read below the buffer's bind counts as a slot word of
-//!   rt's push range, which the two functions share, 256 bytes on every device: a command of more
-//!   slots than it holds is rt's refusal (`IndirectCommandBuffers-DrawInput`, `rt-refused-gap`). It
-//!   holds 25 of a state whose vertex function reads all but one of them and whose fragment
-//!   function reads one, of which a vertex function of 28 slots keeps its first 24 (measured on an
-//!   RTX 3090 and a Radeon RX 7900 XTX). Each slot word also takes a token of the device's, and
-//!   three more (the sequence, the index buffer and the draw), at most its
+//!   rt's push range, which the two functions share, 256 bytes on every device. A vertex function
+//!   reads the slots the range doesn't hold from its command's record, but a fragment function
+//!   doesn't know its command: a state with a fragment slot past the range is rt's refusal
+//!   (`IndirectCommandBuffers-DrawInput`, `rt-refused-gap`). Each slot word also takes a token of
+//!   the device's, and three more (the sequence, the index buffer and the draw), at most its
 //!   `maxIndirectCommandsTokenCount`: 16 on lavapipe, 32 on NVIDIA's driver and 128 on RADV, so the
 //!   push range binds first but on lavapipe, which refuses a command of more than 13 slots
 //!   (`IndirectCommandBuffers-Tokens`). Metal has no query of either, and the guest is told nothing
@@ -268,14 +281,32 @@ fn described(desc: &IcbDesc) -> rt::IndirectCommandBufferDescriptor {
     d
 }
 
+/// The gap of a descriptor that names dispatches (`MTLIndirectCommandTypeConcurrentDispatch`,
+/// `MTLIndirectCommandTypeConcurrentDispatchThreads`), which rt makes a buffer of and this
+/// platform has no commands or executions for: a guest told nil encodes its dispatches itself,
+/// where one given the buffer would run none of them.
+fn dispatches(d: &rt::IndirectCommandBufferDescriptor) -> Option<rt::Error> {
+    let of = rt::IndirectCommandType::CONCURRENT_DISPATCH
+        | rt::IndirectCommandType::CONCURRENT_DISPATCH_THREADS;
+    let types = d.command_types;
+    (types.bits() & of.bits() != 0).then_some(rt::Error::Unsupported(
+        rt::Gap::IndirectCommandBuffers {
+            kind: rt::IndirectCommandsKind::CommandTypes { types },
+        },
+    ))
+}
+
 /// The bytes the records of `max_count` commands of `desc` take in a block of the host's (rt's
-/// `indirect_command_buffer_size_and_align`); `None` where rt makes no such buffer.
+/// `indirect_command_buffer_size_and_align`); `None` where [`make`] makes no such buffer.
 pub(super) fn length(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<u64> {
     if desc.resource_index.is_some() {
         return None;
     }
-    let taken =
-        (device.rt()).indirect_command_buffer_size_and_align(&described(desc), count(max_count));
+    let d = described(desc);
+    if dispatches(&d).is_some() {
+        return None;
+    }
+    let taken = (device.rt()).indirect_command_buffer_size_and_align(&d, count(max_count));
     taken.ok().map(|taken| taken.size)
 }
 
@@ -289,6 +320,10 @@ pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<
         return None;
     }
     let d = described(desc);
+    if let Some(error) = dispatches(&d) {
+        rt_refused(MAKE, &error);
+        return None;
+    }
     let detail = ExecutionDetail {
         binds: (
             d.max_vertex_buffer_bind_count,
@@ -318,7 +353,7 @@ pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<
     }
 }
 
-/// The commands whose records one copy of a save's reads ([`kept`]): at most 2.3 MiB of them.
+/// The commands whose records one copy of a save's reads ([`kept`]): at most 2.7 MiB of them.
 const READ_AT_ONCE: u32 = 4096;
 
 /// What a refusal of rt's in [`kept`] is counted and told as.
