@@ -624,10 +624,17 @@ pub fn suspend_while(
     }
     crate::usb::put_back(vm, &mut q);
     let _ = std::fs::remove_dir_all(vm.dir.join(USED));
-    if !standing.runs_on_kept {
+    let_go_of_kept(vm, standing.runs_on_kept);
+    Ok(true)
+}
+
+/// Removes the QEMU that a suspend of `vm` kept, once the VM runs on without its state: not where
+/// it runs on that copy, having been brought back before (`runs_on_kept`), as its next suspend
+/// names the files in it.
+fn let_go_of_kept(vm: &Vm, runs_on_kept: bool) {
+    if !runs_on_kept {
         let _ = std::fs::remove_dir_all(vm.dir.join(QEMU));
     }
-    Ok(true)
 }
 
 /// Lets the guest of `vm` run in the QEMU at `q`, which stands still at the state in `dir`: from
@@ -727,10 +734,7 @@ fn stand(
         } else if runtime::running(vm) {
             crate::usb::put_back(vm, &mut q);
         }
-        // The one it runs on, where it was brought back before, stays.
-        if !runs_on_kept {
-            let _ = std::fs::remove_dir_all(vm.dir.join(QEMU));
-        }
+        let_go_of_kept(vm, runs_on_kept);
         return Err(e);
     }
     Ok(Standing {

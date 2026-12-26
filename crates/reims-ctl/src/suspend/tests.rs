@@ -1334,7 +1334,29 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
             ..record(&vm)
         };
         assert!(lost.names_what_is_there().is_ok());
+        // A suspend that fails, or whose VM runs on, leaves what the VM runs on.
+        let_go_of_kept(&vm, runs_on(&dir.join(QEMU), &lost.program, &lost.args));
+        assert!(kept.is_file(), "{}", kept.display());
+        // The state is whole, and a start refuses it once a file it names is gone.
+        let fake = Fake::new("sus-again-whole", |command, _| match command {
+            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+            _ => None,
+        });
+        save(
+            &mut fake.connect(),
+            &vm,
+            lost.clone(),
+            &mut |_| {},
+            &AtomicBool::new(false),
+            &|| false,
+        )
+        .unwrap();
+        assert!(open(&vm).is_ok());
         std::fs::remove_file(&kept).unwrap();
+        let e = format!("{:#}", open(&vm).err().unwrap());
+        assert!(e.contains(": a file it ran on, "), "{e}");
+        assert!(saved(&vm), "a refused state is kept");
+        std::fs::remove_dir_all(dir.join(DIR)).unwrap();
         let fake = Fake::new("sus-again-lost", |command, _| match command {
             "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
             _ => None,
@@ -1353,6 +1375,8 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
             "{e:#}"
         );
         assert!(!saved(&vm));
+        let_go_of_kept(&vm, false);
+        assert!(!dir.join(QEMU).exists());
     }
 }
 
