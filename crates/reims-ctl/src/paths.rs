@@ -91,6 +91,10 @@ pub fn apps_dir() -> PathBuf {
     if cfg!(target_os = "macos") {
         return home().join("Applications");
     }
+    #[cfg(windows)]
+    if let Some(dir) = crate::os::programs_dir() {
+        return dir;
+    }
     let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
     let roaming = roaming.unwrap_or_else(|| home().join(r"AppData\Roaming"));
     roaming.join(r"Microsoft\Windows\Start Menu\Programs")

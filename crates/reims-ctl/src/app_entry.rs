@@ -319,48 +319,38 @@ fn write_app(app: &Path, gui: &Path, vm: Option<&str>, take: bool) -> std::io::R
     Ok(true)
 }
 
-/// Makes `link`, a shortcut to the program at `gui`, through Windows' own maker of them, and says
-/// whether it is there now. One made for that program stays, by the note of it in `made`: a
-/// shortcut's own file is not for another program to read.
+/// Makes `link`, a shortcut to the program at `gui`, and the folder it goes in. One made for that
+/// program stays, by the note of it in `made`, so that a run opens no shortcut.
 #[cfg(windows)]
 fn write_shortcut(link: &Path, gui: &Path, made: &Path) -> std::io::Result<bool> {
     let target = gui.to_string_lossy();
     if link.is_file() && std::fs::read(made).is_ok_and(|m| m == target.as_bytes()) {
         return Ok(true);
     }
-    let done = save_shortcut(link, gui, "", "Create and start macOS VMs")?;
-    if done {
-        put(made, target.as_bytes())?;
+    if let Some(dir) = link.parent() {
+        std::fs::create_dir_all(dir)?;
     }
-    Ok(done)
+    crate::os::write_shortcut(link, gui, "", "Create and start macOS VMs")?;
+    put(made, target.as_bytes())?;
+    Ok(true)
 }
 
-/// Has Windows make `link`, a shortcut that runs the program at `gui` with `args`, and says whether
-/// it is there now. One with `args` leaves a shortcut to any other program as it is.
+/// Makes `link`, a shortcut that has the program at `gui` start the VM `name`, and says whether it
+/// is there now: a shortcut to any other program, and a file that is none, stay as they are.
 #[cfg(windows)]
-fn save_shortcut(link: &Path, gui: &Path, args: &str, about: &str) -> std::io::Result<bool> {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let shell = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    // The paths by the environment, where no character of theirs is PowerShell's to read.
-    let run = std::process::Command::new(shell)
-        .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(
-            "$ErrorActionPreference = 'Stop'; \
-             $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:REIMS_CTL_LINK); \
-             if ($env:REIMS_CTL_LINK_ARGS) { \
-             if ($s.TargetPath -and (Split-Path -Leaf $s.TargetPath) -ne 'reims-ctl-gui.exe') \
-             { exit 3 }; \
-             $s.Arguments = $env:REIMS_CTL_LINK_ARGS }; \
-             $s.TargetPath = $env:REIMS_CTL_LINK_TO; \
-             $s.Description = $env:REIMS_CTL_LINK_ABOUT; $s.Save()",
-        )
-        .env("REIMS_CTL_LINK", link)
-        .env("REIMS_CTL_LINK_TO", gui)
-        .env("REIMS_CTL_LINK_ARGS", args)
-        .env("REIMS_CTL_LINK_ABOUT", about)
-        .stdin(std::process::Stdio::null())
-        .output()?;
-    Ok(run.status.success() && link.is_file())
+fn write_vm_shortcut(link: &Path, gui: &Path, name: &str) -> std::io::Result<bool> {
+    if link.exists() {
+        let ours = crate::os::shortcut_target(link).is_ok_and(|t| {
+            t.file_name()
+                .is_none_or(|n| n.eq_ignore_ascii_case("reims-ctl-gui.exe"))
+        });
+        if !ours {
+            return Ok(false);
+        }
+    }
+    let about = format!("Start the macOS VM {name}");
+    crate::os::write_shortcut(link, gui, &format!("--start {name}"), &about)?;
+    Ok(true)
 }
 
 /// Puts a shortcut on the person's desktop that starts the VM `name`, and gives its file. One that
@@ -402,8 +392,7 @@ fn write_vm_file(file: &Path, name: &str, gui: &Path) -> std::io::Result<bool> {
     }
     #[cfg(windows)]
     {
-        let args = format!("--start {name}");
-        save_shortcut(file, gui, &args, &format!("Start the macOS VM {name}"))
+        write_vm_shortcut(file, gui, name)
     }
     #[cfg(target_os = "linux")]
     {
@@ -519,14 +508,22 @@ pub fn install() {
     }
 }
 
-/// The app's file in `dir`, and what the person calls that place.
+/// The app's file in `dir`, and what the person calls that place, which XDG_DATA_HOME moves
+/// ([`crate::paths::apps_dir`]).
 #[cfg(not(target_os = "linux"))]
 fn app(dir: &Path) -> (PathBuf, &'static str) {
-    if cfg!(windows) {
-        (dir.join("reims-ctl.lnk"), "your Start menu")
+    let (name, place) = if cfg!(windows) {
+        ("reims-ctl.lnk", "your Start menu")
     } else {
-        (dir.join("reims-ctl.app"), "your Applications folder")
-    }
+        ("reims-ctl.app", "your Applications folder")
+    };
+    let moved = std::env::var_os("XDG_DATA_HOME").is_some();
+    let place = if moved {
+        "the applications folder of XDG_DATA_HOME"
+    } else {
+        place
+    };
+    (dir.join(name), place)
 }
 
 /// Writes the app's file: the bundle on macOS, the shortcut on Windows.
@@ -747,12 +744,41 @@ mod tests {
             }
 
             let link = dir.join("other.lnk");
-            assert!(save_shortcut(&link, &env.root.join("theirs.exe"), "", "").unwrap());
+            crate::os::write_shortcut(&link, &env.root.join("theirs.exe"), "", "").unwrap();
             let before = std::fs::read(&link).unwrap();
             let refused = write_vm(&dir, "other", &gui).unwrap_err().to_string();
             assert!(refused.contains("reims-ctl did not make it"), "{refused}");
             assert_eq!(std::fs::read(&link).unwrap(), before);
+            std::fs::write(&link, "no shortcut").unwrap();
+            assert!(write_vm(&dir, "other", &gui).is_err());
+            assert_eq!(std::fs::read(&link).unwrap(), b"no shortcut");
         }
+    }
+
+    /// The Start menu's shortcut is made where its folder is not there yet, as in a new install
+    /// that XDG_DATA_HOME moves, and for a program whose path has letters that no code page of
+    /// Windows holds together; it follows the install to another folder; and where it can't be
+    /// made, the error says why.
+    #[cfg(windows)]
+    #[test]
+    fn the_start_menu_has_reims_ctl_wherever_it_is() {
+        let env = crate::testenv::Env::new("start-menu");
+        let made = env.root.join("data/shortcut.txt");
+        for name in ["José's größte", "新しい フォルダー", "Иван 🙂"] {
+            let gui = env.root.join(name).join("bin").join("reims-ctl-gui.exe");
+            std::fs::create_dir_all(gui.parent().unwrap()).unwrap();
+            std::fs::write(&gui, "").unwrap();
+            for menu in ["menu".to_owned(), format!("menu of {name}")] {
+                let link = app(&env.root.join(menu)).0;
+                assert!(write_shortcut(&link, &gui, &made).unwrap(), "{name}");
+                assert_eq!(crate::os::shortcut_target(&link).unwrap(), gui);
+            }
+        }
+        let gui = env.root.join("reims-ctl-gui.exe");
+        let link = env.root.join("a folder.lnk");
+        std::fs::create_dir(&link).unwrap();
+        let e = write_shortcut(&link, &gui, &made).unwrap_err().to_string();
+        assert!(e.contains("(os error ") || e.contains("0x8"), "{e}");
     }
 
     /// A path with characters the specification reserves is quoted in `Exec`, and only escaped in

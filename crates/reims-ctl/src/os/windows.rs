@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 
+mod link;
 mod socket;
+pub use link::{shortcut_target, write_shortcut};
 pub use reims_apfs::file_at::FileAt as FileExt;
 pub use socket::UnixListener;
 pub use socket::UnixStream;
@@ -21,14 +23,24 @@ pub fn set_mode(_p: &Path, _mode: u32) -> io::Result<()> {
 
 /// The person's desktop, as the shell names it: a person, or OneDrive, can have moved it.
 pub fn desktop_dir() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop)
+}
+
+/// The Start menu's Programs, the person's own, as the shell names it: an administrator can have
+/// moved it. None where it is not there.
+pub fn programs_dir() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Programs)
+}
+
+/// The folder that the shell knows as `id`.
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::Foundation::S_OK;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
     // SAFETY: the folder of the process's own user (no token, no flags), into a live out-parameter
     // the call sets to a string it allocates, freed below whatever the call returned.
-    let result =
-        unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, 0, std::ptr::null_mut(), &mut path) };
+    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut path) };
     let folder = (result == S_OK && !path.is_null()).then(|| {
         // SAFETY: a NUL-terminated wide string the call allocated.
         let len = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();

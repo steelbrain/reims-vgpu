@@ -9,8 +9,9 @@
 #       scripts/install-ctl.sh --yes, as a user installs reims-vgpu, into the directories the
 #       environment names, with a stand-in for sudo first on the PATH that tells what it is asked:
 #       the install may have sudo install its packages, which it says first, and nothing else. On
-#       Windows then scripts/install.ps1's dry run, where symbolic links can be made and where
-#       they cannot (Developer Mode off).
+#       Windows it must have made the shortcut that a user finds in the Start menu; then
+#       scripts/install.ps1's dry run, where symbolic links can be made and where they cannot
+#       (Developer Mode off).
 #   .github/release.sh package PLATFORM VERSION STAGE OUT
 #       The archive of what scripts/install-ctl.sh installed into STAGE (its XDG_DATA_HOME is
 #       STAGE/data, its CARGO_INSTALL_ROOT STAGE/cargo), written into OUT as
@@ -944,6 +945,9 @@ user_install() {
   sudo_only "$log" 'sh -c apt-get update && apt-get install -y "\$@" sh .+'
   echo "install: sudo ran $(wc -l <"$log" | tr -d ' ') times, for the packages alone"
   [[ $(uname -s) == MINGW* || $(uname -s) == MSYS* ]] || return 0
+  # The installer ends well without its shortcut, which is a warning to a user.
+  [[ -f $(unix "$XDG_DATA_HOME")/applications/reims-ctl.lnk ]] ||
+    die "the install made no shortcut to reims-ctl's window: its warning above says why"
   # The runner's account may make symbolic links, so the second run is told that it may not.
   for missing in '' devmode; do
     out=$(REIMS_INSTALL_PRETEND_MISSING=$missing powershell.exe -NoProfile -ExecutionPolicy Bypass \
