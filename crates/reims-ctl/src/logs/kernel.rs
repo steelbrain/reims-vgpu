@@ -103,6 +103,11 @@ fn without_programs(line: &str) -> String {
         let mut from = 0;
         while let Some(at) = line[from..].to_ascii_lowercase().find(before) {
             let start = from + at + before.len();
+            // amdgpu's `Process information: process NAME pid 12`.
+            if line[start..].starts_with("information: process ") {
+                from = start;
+                continue;
+            }
             // A line that ends in the name has it all the same.
             let end = line[start..].find(after).map(|len| start + len);
             let Some(end) = end.or((before == "name=").then_some(line.len())) else {
