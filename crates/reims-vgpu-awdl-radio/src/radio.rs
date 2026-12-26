@@ -14,6 +14,7 @@ use crate::gate::{self, Often};
 use crate::host;
 use crate::kernel::{self, Wifi};
 use crate::near::Near;
+use crate::owner::Owner;
 use crate::pace::{Frame, Pace};
 use crate::packet::Packets;
 use crate::radiotap::{self, Got};
@@ -364,6 +365,8 @@ pub struct Radio {
     at: (u8, u32),
     owner: u32,
     listener: u32,
+    /// Whether the group owner takes a frame.
+    up: Owner,
     /// The guest's address, which both have.
     pub address: Address,
     known: Vec<Known>,
@@ -428,7 +431,8 @@ impl Radio {
         let Some(owner) = owner else { return Ok(None) };
         let listener = wifi.listener(card, address)?;
         packets.bind(listener)?;
-        let radio = Radio::over(place, address, [owner, listener], now);
+        let [name, _] = kernel::names(card);
+        let radio = Radio::over(place, address, [owner, listener], Owner::new(&name)?, now);
         if joins() {
             radio.end();
             return Ok(None);
@@ -437,7 +441,13 @@ impl Radio {
     }
 
     /// The radio over the two interfaces with the numbers given, which are there.
-    fn over(place: Place, address: Address, [owner, listener]: [u32; 2], now: u64) -> Radio {
+    fn over(
+        place: Place,
+        address: Address,
+        [owner, listener]: [u32; 2],
+        up: Owner,
+        now: u64,
+    ) -> Radio {
         let Place {
             wifi,
             card,
@@ -454,6 +464,7 @@ impl Radio {
             at: (channel, mhz),
             owner,
             listener,
+            up,
             address,
             known: Vec::new(),
             told: 0,
@@ -487,7 +498,7 @@ impl Radio {
             channel: 6,
             mhz: 2437,
         };
-        let mut radio = Radio::over(place, address, [1, 2], 0);
+        let mut radio = Radio::over(place, address, [1, 2], Owner::made_up(), 0);
         radio.known.push(Known::new(node, 1, 1, 0));
         radio
     }
@@ -552,7 +563,8 @@ impl Radio {
     }
 
     /// Gives the card `frame`, `whole` with its radiotap header, unless its driver is not made for it
-    /// ([`gate::unfit`]). All that goes out by the radio goes through here.
+    /// ([`gate::unfit`]), or the group owner is down ([`crate::owner`]). All that goes out by the radio goes
+    /// through here.
     ///
     /// # Errors
     /// That, or the kernel's ([`Packets::send`]).
@@ -560,7 +572,10 @@ impl Radio {
         let known = |to: Address| self.known.iter().any(|k| k.address == to && !k.leaves);
         match gate::unfit(frame, known) {
             Some(why) => Err(io::Error::other(why)),
-            None => packets.send(whole),
+            None => {
+                self.up.takes()?;
+                packets.send(whole)
+            }
         }
     }
 
@@ -648,6 +663,7 @@ impl Radio {
             Err(e) => return (Err(e), lost),
         };
         self.at = at;
+        self.up.begins();
         self.known.clear();
         (self.said, self.asks, self.mute) = (now, None, None);
         // Some cards start their clock again.
@@ -991,6 +1007,33 @@ mod tests {
         }
     }
 
+    /// Another program can take the group owner down at any time, and iwlmvm crashes the computer's kernel at
+    /// a frame of the link's then ([`crate::owner`]).
+    #[test]
+    fn nothing_goes_out_once_the_group_owner_is_down() {
+        let (own, node) = (Address([2, 0, 0, 0, 0, 1]), Address([2, 0, 0, 0, 0, 2]));
+        let (up, carries) = (libc::IFF_UP, libc::IFF_UP | libc::IFF_RUNNING);
+        let radio = Radio::made_up(own, node);
+        let (ours, card) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        card.set_nonblocking(true).unwrap();
+        let packets = Packets::made_up(ours);
+        let frame = write_data(node, own, 0, &[0x60; 40]);
+        let whole = radiotap::for_one(&frame);
+        for (flags, goes) in [
+            (up, true),
+            (carries, true),
+            (up, false),
+            (0, false),
+            (carries, true),
+        ] {
+            radio.up.flags.set(Some(flags));
+            let sent = radio.send(&packets, &frame, &whole);
+            let why = sent.err().and_then(|e| e.raw_os_error());
+            assert_eq!(why, (!goes).then_some(libc::ENETDOWN), "{flags}");
+            assert_eq!(card.recv(&mut [0; 512]).is_ok(), goes, "{flags}");
+        }
+    }
+
     #[test]
     fn the_card_has_few_frames_for_a_node_and_fewer_for_a_slow_one() {
         let (one, two) = (Address([2, 0, 0, 0, 0, 1]), Address([2, 0, 0, 0, 0, 2]));
@@ -1123,7 +1166,8 @@ mod tests {
             channel: 6,
             mhz: 2437,
         };
-        let mut radio = Radio::over(place, Address([2, 0, 0, 0, 0, 1]), [1, 2], 0);
+        let address = Address([2, 0, 0, 0, 0, 1]);
+        let mut radio = Radio::over(place, address, [1, 2], Owner::made_up(), 0);
         assert_eq!(radio.stands(0), Err(Fell::Unknown), "it is asked for");
         radio.go((149, 5745), 0, || false).0.unwrap_err();
         assert_eq!(radio.stands(0), Err(Fell::Nowhere));

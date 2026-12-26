@@ -71,6 +71,8 @@ pub mod near;
 pub mod netlink;
 #[cfg(target_os = "linux")]
 pub mod own_time;
+#[cfg(target_os = "linux")]
+pub mod owner;
 pub mod pace;
 #[cfg(target_os = "linux")]
 pub mod packet;

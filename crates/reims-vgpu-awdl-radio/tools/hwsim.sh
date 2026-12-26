@@ -6,7 +6,7 @@
 # BIN has reims-vgpu-awdl-radio and reims-vgpu-awdl-radio-try (cargo build -p reims-vgpu-awdl-radio --features testkit). TESTS, where given,
 # is reims-vgpu-wireless's test program (cargo test -p reims-vgpu-wireless --lib --no-run), whose two guests then meet over the cards too.
 # JUST=guard runs the cases of which cards are tried and which never again (15 to 17 and 22) and no others, and JUST=joins those of a network that is
-# joined beside the link (18 to 21), JUST=joined 18 and 19 alone, JUST=ends a link that ends as a search of the computer's does (29), JUST=unshown the same with a driver that was not shown to keep both (23), and JUST=roams
+# joined beside the link (18 to 21), JUST=joined 18 and 19 alone, JUST=ends a link that ends as a search of the computer's does (29) and one whose group owner another program takes down (31), JUST=downs 31 alone, JUST=unshown the same with a driver that was not shown to keep both (23), and JUST=roams
 # a connected computer that goes to another access point, and an access point that goes to another channel (24 to 27). A run without it leaves them out.
 # Last line: RH_OK, RH_NOT_RUN: why, RH_FAILED: why.
 set -uo pipefail
