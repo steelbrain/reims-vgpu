@@ -668,9 +668,8 @@ fn airdrop_lacks(vm: &Vm, halves: Halves, host: Host) -> Option<airdrop::No> {
     airdrop::lacks_the_service(profile, host, &qemu, halves)
 }
 
-/// Whether `vm`, with wireless on, has AirDrop on `host`, and why not, and the same of AirPlay where
-/// the macOS on its disk can have that ([`AirDrop::airplay_says`]); None where nothing is to be said
-/// of either.
+/// Whether `vm`, with wireless on, has AirDrop on `host`, and why not, and the same of AirPlay but
+/// for an arm64 VM ([`AirDrop::airplay_says`]); None where nothing is to be said of either.
 pub fn airdrop_says(vm: &Vm, host: Host) -> Option<(String, Option<String>)> {
     let halves = as_it_runs(of(vm, host)?.ok()?, || runs_with_the_card(vm));
     let airdrop = airdrop_with(vm.config.profile, halves, host)?;

@@ -174,8 +174,9 @@ impl AirDrop {
     }
 
     /// Whether the VM can be had for AirPlay, and why not, as `reims-ctl show` says it beneath what
-    /// [`says`](Self::says) has of AirDrop, whose link AirPlay goes over. None for an arm64 VM, and
-    /// for one whose disk is known to hold no macOS but others than [`AIRPLAY_MACOS`], by `held`.
+    /// [`says`](Self::says) has of AirDrop, whose link AirPlay goes over. None for an arm64 VM. That
+    /// its disk is known, by `held`, to hold only other macOS releases than [`AIRPLAY_MACOS`] comes
+    /// before what else is missing, which would not help there.
     ///
     /// Without Bluetooth a VM of macOS 26.7.2 was not in another's AirPlay list, three times out of
     /// three, and was listed once it had an adapter (**measured**, between two VMs over simulated
@@ -185,8 +186,13 @@ impl AirDrop {
             let has = |m: &Macos| crate::macos::are_only(std::slice::from_ref(m), &[AIRPLAY_MACOS]);
             !held.is_empty() && !held.iter().any(has)
         };
-        if self.arm64 || held.is_some_and(other) {
+        if self.arm64 {
             return None;
+        }
+        if held.is_some_and(other) {
+            return Some(format!(
+                "It can't: it needs macOS {AIRPLAY_MACOS} in the VM."
+            ));
         }
         let no = match self.given {
             Ok(()) => {

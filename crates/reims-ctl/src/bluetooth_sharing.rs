@@ -271,18 +271,24 @@ fn chosen(there: &[(u16, Option<Address>)], recorded: Option<Address>) -> Option
 impl Files {
     /// The host's.
     pub fn host() -> Files {
+        #[cfg(not(test))]
+        let root = Path::new("/");
+        #[cfg(test)]
+        let root = &crate::testenv::services_root();
+        Files::under(root)
+    }
+
+    /// Those of a host whose files are in `root`.
+    fn under(root: &Path) -> Files {
+        let at = |path: &str| root.join(path.trim_start_matches('/'));
+        let service = |name, socket| Service::new(name, &at(PROGRAMS), &at(UNITS), at(socket));
         Files {
-            bluetooth: Service::new(NAME, PROGRAMS.as_ref(), UNITS.as_ref(), SOCKET.into()),
-            airdrop: Service::new(
-                airdrop::NAME,
-                PROGRAMS.as_ref(),
-                UNITS.as_ref(),
-                AIRDROP_SOCKET.into(),
-            ),
-            airdrop_kept: AIRDROP_KEPT.map(PathBuf::from),
-            listeners: LISTENERS.into(),
-            state: STATE.into(),
-            controllers: CONTROLLERS.into(),
+            bluetooth: service(NAME, SOCKET),
+            airdrop: service(airdrop::NAME, AIRDROP_SOCKET),
+            airdrop_kept: AIRDROP_KEPT.map(at),
+            listeners: at(LISTENERS),
+            state: at(STATE),
+            controllers: at(CONTROLLERS),
         }
     }
 

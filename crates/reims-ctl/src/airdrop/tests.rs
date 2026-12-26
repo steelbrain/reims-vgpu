@@ -272,10 +272,11 @@ fn airplay_is_spoken_of_with_what_is_in_its_way() {
     }
 }
 
-/// Nothing is said of AirPlay to an arm64 VM, nor to one whose disk holds only other macOS releases
-/// than AirPlay is for. One whose disk holds more than one, or can't be read, is told.
+/// A VM whose disk holds only other macOS releases than AirPlay is for is told that, whatever else
+/// is missing. One whose disk holds macOS 26 beside another, or doesn't tell, is not, and an arm64
+/// VM is told nothing.
 #[test]
-fn a_vm_without_a_macos_for_airplay_is_told_nothing_of_it() {
+fn a_vm_without_a_macos_for_airplay_is_told_that_first() {
     let held = |versions: &[&str]| -> Vec<Macos> {
         let macos = |v: &&str| Macos {
             version: v.to_string(),
@@ -291,13 +292,20 @@ fn a_vm_without_a_macos_for_airplay_is_told_nothing_of_it() {
         let of = |profile, held: Option<&[Macos]>| {
             let served = || served(State::Ready, false);
             let airdrop = AirDrop::with(profile, halves, card(true), &served);
-            airdrop.airplay_says(held).is_some()
+            airdrop.airplay_says(held)
         };
-        let x86 = |held| of(Profile::Q35X86_64, held);
-        assert!(x86(None) && x86(Some(&[])));
-        assert!(x86(Some(&held(&["26.7.2"]))) && x86(Some(&held(&["15.8.5", "26.0"]))));
-        assert!(!x86(Some(&held(&["15.8.5"]))) && !x86(Some(&held(&["11.7.11", "14.8.10"]))));
-        assert!(!of(Profile::VmappleArm64, Some(&held(&["26.7.2"]))));
+        let x86 = |versions: &[&str]| of(Profile::Q35X86_64, Some(&held(versions)));
+        let other = Some("It can't: it needs macOS 26 in the VM.".to_string());
+        let unknown = of(Profile::Q35X86_64, None);
+        assert_ne!(unknown, other);
+        for not_told in [&[][..], &["26.7.2"], &["15.8.5", "26.0"]] {
+            assert_eq!(x86(not_told), unknown);
+        }
+        assert_eq!(x86(&["15.8.5"]), other);
+        assert_eq!(x86(&["11.7.11", "14.8.10"]), other);
+        for version in ["26.7.2", "15.8.5"] {
+            assert_eq!(of(Profile::VmappleArm64, Some(&held(&[version]))), None);
+        }
     }
 }
 

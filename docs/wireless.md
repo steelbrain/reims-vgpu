@@ -274,9 +274,9 @@ Your computer's Wi-Fi card has to be free for this, and not one of MediaTek's ([
 your computer must not be connected to Wi-Fi, nor have a hotspot. The VM looks once, as it starts.
 If the card isn't free, the VM doesn't appear in the other device's Screen Mirroring list, and
 nothing in the VM says why. `reims-ctl show mac` says in its AirPlay line whether a VM that starts
-now can have it, and why not, for example that the VM has no Bluetooth. A VM with another macOS than
-26 has no such line. If your computer joins a network later, AirPlay to the VM ends until you leave
-that network, shut the VM down and start it again.
+now can have it, and why not, for example that the VM needs macOS 26 or has no Bluetooth. If your
+computer joins a network later, AirPlay to the VM ends until you leave that network, shut the VM
+down and start it again.
 
 ## Send us a report
 

@@ -6,6 +6,7 @@
 //! one it names itself, has a tag no other test's has: the tests are threads of one process, and
 //! each removes its directory as it starts or ends (`no_two_tests_name_one_temporary_directory`).
 
+use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -104,12 +105,32 @@ pub fn no_host_tools(env: &Env) {
     env.set("PATH", std::env::join_paths(dirs).unwrap());
 }
 
+thread_local! {
+    /// The folder that holds the Bluetooth sharing and AirDrop services of the test on this thread,
+    /// and its Bluetooth adapters, where it has made up a host's ([`wifi_alone`]).
+    static SERVICES: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Where the services and the adapters are that reims-ctl takes for the host's
+/// ([`crate::bluetooth_sharing::Files::host`]): the host's own, but in a test that made some up.
+pub fn services_root() -> PathBuf {
+    SERVICES.with_borrow(|root| root.clone().unwrap_or_else(|| "/".into()))
+}
+
 /// A host, until `env` drops, whose NetworkManager gives a VM Wi-Fi, whose Wi-Fi card can carry
-/// AirDrop's link, and whose QEMU has the Wi-Fi card and no Bluetooth adapter for a VM, so that one
-/// gets no Bluetooth on any host. The rest of the hardware is asked nothing ([`no_host_tools`]).
+/// AirDrop's link, and which has no Bluetooth adapter and neither sharing service. The real host's
+/// hardware, services and systemd are asked nothing ([`no_host_tools`]), and its services' files and
+/// sockets are not looked at.
 #[cfg(unix)]
 pub fn wifi_alone(env: &Env) {
     no_host_tools(env);
+    SERVICES.set(Some(env.root.join("host")));
+    for tool in ["systemd-run", "loginctl"] {
+        program(
+            &env.root.join("stand-ins").join(tool),
+            "#!/bin/sh\nexit 1\n",
+        );
+    }
     program(
         &env.root.join("stand-ins/nmcli"),
         "#!/bin/sh\ncase \"$*\" in\n\
@@ -124,7 +145,7 @@ pub fn wifi_alone(env: &Env) {
         &qemu,
         "#!/bin/sh\ncase \"$*\" in\n\
          *reims-wlan*) printf '  %s=<str>\\n' awdl wired;;\n\
-         *) echo '  port=<str>';; esac\n",
+         *) echo '  address=<str>';; esac\n",
     );
     program(
         &qemu.with_file_name(crate::airdrop::NAME),
@@ -143,6 +164,7 @@ pub fn stand_in_line(tool: &str) -> String {
 
 impl Drop for Env {
     fn drop(&mut self) {
+        SERVICES.set(None);
         for (var, old) in &self.saved {
             // SAFETY: as in set.
             unsafe {

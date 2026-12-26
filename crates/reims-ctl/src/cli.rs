@@ -6567,8 +6567,8 @@ mod tests {
         assert!(crate::wireless::left_out(&vm, mac).is_empty());
     }
 
-    /// The summary of a VM with wireless on that gets no Bluetooth says that AirPlay needs it, and
-    /// has no AirPlay line for a macOS without AirPlay's part, nor with wireless off.
+    /// The summary of a VM with wireless on that gets no Bluetooth says that AirPlay needs it, or of
+    /// one with an older macOS that it needs macOS 26. With wireless off it has no AirPlay line.
     #[test]
     #[cfg(unix)]
     fn a_vms_summary_says_that_airplay_needs_bluetooth() {
@@ -6594,7 +6594,10 @@ mod tests {
             line("t26", "wireless = true", "26.7.2").as_deref(),
             Some("It can't: it needs a Bluetooth adapter that this computer shares with the VM.")
         );
-        assert_eq!(line("t15", "wireless = true", "15.8.5"), None);
+        assert_eq!(
+            line("t15", "wireless = true", "15.8.5").as_deref(),
+            Some("It can't: it needs macOS 26 in the VM.")
+        );
         assert_eq!(line("off", "", "26.7.2"), None);
     }
 
