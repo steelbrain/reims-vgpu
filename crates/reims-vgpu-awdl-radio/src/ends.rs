@@ -17,6 +17,11 @@ const CHOSEN: [u16; 3] = [3, 8, 12];
 /// "Unspecified", which Linux gives the old access point as the computer goes to another one
 /// (net/mac80211/mlme.c, `ieee80211_mgd_auth` and `ieee80211_mgd_assoc`).
 const UNSPECIFIED: u16 = 1;
+/// "The authentication before isn't valid any more", which a program gives where the computer joins the
+/// access point again that it is on: the kernel takes no other authentication there until the
+/// connection ended (wpa_supplicant's src/drivers/driver_nl80211.c). The kernel gives it to none of its
+/// own ends.
+const AGAIN: u16 = 2;
 
 /// The end of a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +63,9 @@ pub fn end(body: &[u8]) -> Option<End> {
     Some(End {
         card: of(CARD).and_then(number)?,
         // One with no reason says nothing against anyone.
-        chosen: reason.is_none_or(|r| CHOSEN.contains(&r) || r == UNSPECIFIED && !by_network),
+        chosen: reason.is_none_or(|r| {
+            CHOSEN.contains(&r) || [UNSPECIFIED, AGAIN].contains(&r) && !by_network
+        }),
         reason,
         by_network,
     })
@@ -85,6 +92,7 @@ mod tests {
         for (reason, by_network) in [
             (Some(3), false), // the user leaves, or switches it off
             (Some(1), false), // the computer goes to another access point
+            (Some(2), false), // it joins the same one again
             (Some(3), true),  // the access point is switched off
             (Some(12), true), // the network hands the computer on
             (None, false),

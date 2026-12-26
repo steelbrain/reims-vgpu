@@ -103,6 +103,8 @@ const JOINS_AT_ONCE: u64 = 6;
 /// answer, in microseconds: less than its process waits (`JOINS` in crates/reims-vgpu-wireless/src/
 /// awdl.rs), and a guest told "busy" is back only after five seconds or more.
 const WAITS: u64 = 12_000_000;
+/// And one that had it before, whose process waits for no answer: longer than any sign of a join holds.
+const PAUSED: u64 = 35_000_000;
 /// How long after a card gave the link up it is looked at whether it crashed, in microseconds: a driver
 /// may take a moment to leave what tells of that. A try that begins meanwhile goes on with that.
 const LOOKS_BACK: u64 = 5_000_000;
@@ -503,6 +505,14 @@ struct Waits {
     /// Where its link was, for one that had it until the host began to join a network. It is told that
     /// its radio is on no slot meanwhile, and nothing of the join.
     before: Option<Follow>,
+}
+
+impl Waits {
+    /// Whether it may go on to wait at `now`.
+    fn may_wait(&self, now: u64) -> bool {
+        let most = if self.before.is_some() { PAUSED } else { WAITS };
+        now.saturating_sub(self.since) < most
+    }
 }
 
 struct Guest {
@@ -1317,6 +1327,13 @@ impl Service {
             let stands =
                 |(i, stands): &(Interface, Option<bool>)| i.card == card && *stands == Some(true);
             let stands = stations.iter().any(stands);
+            // A search takes seconds, in which a file would stand still. It goes on, and where the host
+            // finds a better access point the link leaves at the step to it, as for any join that no
+            // search came before.
+            let goes = |used: &InUse| used.card.number == card && used.flow.goes(now);
+            if sign == Sign::Roams && stands && self.radio.as_ref().is_some_and(goes) {
+                continue;
+            }
             if sign == Sign::Ended {
                 self.seen.insert(card, now);
             }
@@ -1366,7 +1383,7 @@ impl Service {
     /// Whether a sign of a join on the card numbered `card` waits for the next list. The end of a search
     /// alone is none.
     fn has_signs(&self, card: u32) -> bool {
-        let is = |(of, _, sign): &(u32, u32, Sign)| *of == card && *sign != Sign::Searched;
+        let is = |(of, _, sign): &(u32, u32, Sign)| *of == card && !sign.is_an_end();
         self.signs.iter().any(is)
     }
 
@@ -1515,7 +1532,7 @@ impl Service {
                     slots: Slots::ALL,
                 }))
             }
-            Err(Why::Joins) if self.now().saturating_sub(waits.since) < WAITS => {
+            Err(Why::Joins) if waits.may_wait(self.now()) => {
                 if let Some(guest) = self.guests.get_mut(n) {
                     guest.waits = Some(waits);
                 }
@@ -1974,7 +1991,7 @@ impl Service {
         radio.sessions.declined = radio.sessions.declined.saturating_add(1);
     }
 
-    /// Has the card give up the host's own searches for networks while a file goes.
+    /// Has the card give up the searches for networks of a host that is on none, while a file goes.
     fn stop_searches(&mut self) {
         let now = self.now();
         let Some(used) = &mut self.radio else { return };
@@ -1988,9 +2005,9 @@ impl Service {
                 used.searches.heard(word, now);
             }
         });
-        let (goes, lost) = (used.flow.goes(now), used.radio.lost_the_connection());
+        let goes = used.flow.goes(now) && !used.radio.is_beside_a_connection();
         let (_, mhz) = used.radio.at();
-        let Some(search) = used.searches.stops(goes, lost, mhz, now) else {
+        let Some(search) = used.searches.stops(goes, mhz, now) else {
             return;
         };
         if let Err(e) = used.radio.stop_search(search) {
@@ -2033,8 +2050,10 @@ impl Service {
         };
         let card = self.radio.as_ref().map(|used| used.card.number);
         let (mut lost, mut signs, mut others) = (false, Vec::new(), false);
+        let mut gap = false;
         events.take(|event| {
-            let sign = joins::sign(event);
+            gap |= event.is_empty();
+            let sign = joins::sign(event, &self.there);
             signs.extend(sign);
             if !searches::is_one(event) || matches!(sign, Some((_, _, Sign::Searches))) {
                 others = true;
@@ -2045,6 +2064,12 @@ impl Service {
             lost |= !end.chosen;
         });
         let now = self.now();
+        if let Some(card) = card.filter(|_| gap) {
+            log::warn!("the kernel lost some of what it said of the host's Wi-Fi");
+            // Any of that may have been a join's first step.
+            (self.hosts.entry(card).or_default()).heard(Sign::Steps, false, now);
+            others = true;
+        }
         let radio = self.radio.as_ref().map(|used| &used.radio);
         signs.retain(|(_, interface, _)| {
             !radio.is_some_and(|radio| radio.its_own().contains(interface))
@@ -2170,9 +2195,10 @@ impl Service {
     /// back. macOS asks for a link that ended again only after some ten seconds, and a computer that
     /// goes from one access point to another would end each transfer.
     fn leave_for_a_join(&mut self) {
-        let why = "the host joins a network, or is about to";
         let since = self.now();
         let Some(used) = &mut self.radio else { return };
+        let host = self.hosts.get(&used.card.number).copied();
+        let why = host.unwrap_or_default().what();
         let shown = |seat: &Seat| !shown::bands(&seat.driver).is_empty();
         if used.lost || !used.channels.moves() || !used.seat.as_ref().is_some_and(shown) {
             self.let_go(why);
@@ -2464,6 +2490,7 @@ mod tests {
             card: 7,
             on: on.to_vec(),
             parts: Vec::new(),
+            network: card::Name(b"home".into()),
         };
         let all: [(u32, u32, &[u32]); 3] = [
             (1, card::GROUP_OWNER, &[2437]),
@@ -2580,6 +2607,19 @@ mod tests {
             let stays = (asked == 1).then_some(1);
             assert_eq!(left(&mut service), stays, "{what}");
         }
+    }
+
+    /// The kernel says that it lost some of its events with one that has no body here.
+    #[test]
+    fn events_that_the_kernel_lost_count_as_a_join() {
+        let (mut service, _ends, kernel) = beside_the_link([lists(there()), lists(there())]);
+        service.look(true);
+        assert!(service.radio.is_some());
+        let head = [16_u32, 16, 0, 0].map(u32::to_ne_bytes);
+        kernel.send(head.as_flattened()).unwrap();
+        let changed = service.events();
+        service.look(changed);
+        assert!(service.radio.is_none());
     }
 
     /// The carrier of the connection that was there before is no word against it.

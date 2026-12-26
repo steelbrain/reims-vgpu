@@ -1014,10 +1014,24 @@ mod unix {
                 Some(Report::Joined(served)) => {
                     println!("TRY on {} on channel {}", at().as_millis(), served.channel);
                     noes = 0;
-                    while let Ok(Some(
-                        Report::Heard { .. } | Report::Moved(_) | Report::Sent { .. },
-                    )) = guest.hear(left())
-                    {}
+                    let mut away = false;
+                    while let Ok(Some(report)) = guest.hear(left()) {
+                        match report {
+                            Report::Heard { .. } | Report::Sent { .. } => {}
+                            // On no slot, as the host joins a network.
+                            Report::Moved(served) if served.slots.none() => {
+                                println!("TRY away {}", at().as_millis());
+                                away = true;
+                            }
+                            Report::Moved(served) => {
+                                let what = if away { "back" } else { "moved" };
+                                let channel = served.channel;
+                                println!("TRY {what} {} on channel {channel}", at().as_millis());
+                                away = false;
+                            }
+                            _ => break,
+                        }
+                    }
                     println!("TRY off {}", at().as_millis());
                 }
                 other => println!("TRY no {} {other:?}", at().as_millis()),

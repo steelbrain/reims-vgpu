@@ -1,6 +1,8 @@
 //! What a Wi-Fi card can do, as its driver says (include/uapi/linux/nl80211.h), and where on it
 //! the link has a place beside the host's own connection.
 
+use std::fmt;
+
 use reims_vgpu_awdl::service::{Channels, Plan};
 
 use crate::attributes::{number, read};
@@ -19,6 +21,7 @@ pub mod attribute {
     pub const WIPHY_FREQ: u16 = 38;
     pub const WIPHY_ANTENNA_AVAIL_TX: u16 = 113;
     pub const INTERFACE_COMBINATIONS: u16 = 120;
+    pub const SSID: u16 = 52;
     pub const CHANNEL_WIDTH: u16 = 159;
     pub const CENTER_FREQ1: u16 = 160;
     pub const CENTER_FREQ2: u16 = 161;
@@ -271,6 +274,16 @@ impl Card {
     }
 }
 
+/// The name of a network. No log and no file gets it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Name(pub Vec<u8>);
+
+impl fmt::Debug for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_empty() { "none" } else { "one" })
+    }
+}
+
 /// An interface of a card's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Interface {
@@ -286,6 +299,8 @@ pub struct Interface {
     pub on: Vec<u32>,
     /// The 20 MHz channels those are made of, each with the one it is a part of before it.
     pub parts: Vec<(u32, u32)>,
+    /// The network it is on, or that it makes.
+    pub network: Name,
 }
 
 impl Interface {
@@ -298,6 +313,7 @@ impl Interface {
             card: u32::MAX,
             on: Vec::new(),
             parts: Vec::new(),
+            network: Name::default(),
         };
         // A connection over several links has a channel for each.
         let links = read(message).filter(|(kind, _)| *kind == attribute::MLO_LINKS);
@@ -315,6 +331,7 @@ impl Interface {
                     i.name = String::from_utf8_lossy(name).into_owned();
                 }
                 attribute::IFTYPE => i.kind = number(value)?,
+                attribute::SSID => i.network = Name(value.into()),
                 _ => {}
             }
         }
@@ -680,6 +697,7 @@ mod tests {
             card: of,
             on: on.to_vec(),
             parts: Vec::new(),
+            network: Name::default(),
         };
         let own = card.number;
         for on in [&[2437][..], &[5220], &[6295], &[5180, 6295]] {
@@ -730,6 +748,7 @@ mod tests {
             card: 3,
             on: on.into(),
             parts: on.iter().map(|mhz| (*mhz, *mhz)).collect(),
+            network: Name::default(),
         }
     }
 

@@ -139,14 +139,14 @@ guard() {
 
 # The link was shown beside connections that were there before it, so it is off the card while the computer joins a network (src/joins.rs).
 with_joins() { # with_joins [DRIVER]: the service with a card of that driver's name, and what the cases below are made of
-  cards 2; KEPT=/var/lib/private/awdl$N0/cards; service "$N0" ${1:-}; is "the card can" asks
+  cards 2 "${CARDS:-2}"; KEPT=/var/lib/private/awdl$N0/cards; service "$N0" ${1:-}; is "the card can" asks
   iw event -t > seen.txt & E=$!; ms() { date +%s%3N; }
   # The kernel tells no program that a group owner stopped, as the one that asked knows it. Its trace has that, on a clock of its own: the mark gives the time in ns since 1970 there.
   mountpoint -q "$TRACE" || mount -t tracefs none "$TRACE"; echo > "$TRACE/trace"; echo "mark $(date +%s%N)" > "$TRACE/trace_marker"; for k in rdev_stop_ap rdev_return_int; do echo 1 > "$TRACE/events/cfg80211/$k/enable"; done
   stays() { : > stay.txt; setpriv --reuid nobody --regid nobody --clear-groups /rvg/reims-vgpu-awdl-radio-try stay "/run/awdl/$N0" 900 > stay.txt 2>&1 & S=$!; back 100 "$1"; } # a guest that asks again as macOS does
   parts() { kill "$S" 2> /dev/null; wait "$S" 2> /dev/null; }
-  has() { [ "$(grep -oE '^TRY (on|off)' stay.txt | tail -1)" = "TRY on" ]; }
-  offs() { grep -c '^TRY off' stay.txt; }
+  has() { grep -oE '^TRY (on|off|away|back)' stay.txt | tail -1 | grep -qE 'on|back'; }
+  offs() { awk '/^TRY (on|back)/ { on = 1 } /^TRY (off|away)/ { n += on; on = 0 } END { print n + 0 }' stay.txt; } # how often the VM's link left the card. A VM is told of that as a pause where the driver keeps both
   back() { local k; for k in $(seq 1 "$1"); do has && break; sleep 0.1; done; is "$2: the VM has the link, after about $((k * 100 - 100)) ms" has; } # back TENTHS WHAT
   first() { awk -v t="$2" -v w="$W0 " -v what="$1" 'index($0, w) && $0 ~ what && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; } # first WHAT SINCE: when the kernel told of it, in ms since 1970
   left() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '/alone again: the host joins/ && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }'; }
@@ -172,7 +172,7 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
       is "$what: at most $EARLY ms after the first sign, by $k ms" [ "$k" -le "$EARLY" ]; is "$what: and gone at most $GONE ms after it" [ $((g - ${b:-$a})) -le "$GONE" ]
     fi
     [ -z "${OFF:-}" ] || { sleep 12; is "$what: the VM hasn't it beside the connection, which stays" eval '! has && on "$W0"'; return; }
-    for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -n 's/^TRY on \([0-9]*\) .*/\1/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
+    for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -nE 's/^TRY (on|back) ([0-9]*) .*/\2/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
     n=$(offs); sleep 4; is "$what: and both stay" eval 'has && on "$W0" && [ "$(offs)" = "$n" ]'
   }
   up() { ms > up.txt; nmcli --wait 25 connection up id mine ifname "$W0"; }
@@ -205,7 +205,9 @@ joins() {
   nmcli connection modify --temporary id mine connection.autoconnect no
   [ ! -e just-joined ] || { parts; kill "$E"; return; }
   rh "case 20: searches by name that no join follows"
-  n=$(offs); for k in 1 2 3; do named rvg-made-up; sleep 2; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
+  if iw dev "$W0" info | grep -q ssid; then n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
+  else rh "case 20: this kernel doesn't say which network the computer is on, so each search by a name counts"; fi
+  named rvg-made-up; sleep 1; is "case 20: but for one for the network it is on, with which it may go to another access point" eval '[ "$(offs)" = $((n + 1)) ] && ! has'; back 300 "case 20, after that search"
   leaves; back 400 "case 20, on no network again"; n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; back 400 "case 20: after those of a computer on no network"; is "case 20: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
   rh "case 21: how long a join takes with a VM that wants the link, and with none"; on "$W0" || join "$W0"
   takes() { # takes COMMAND: how long the computer takes to join, 20 s after it left, when the VM has the link again
@@ -218,6 +220,75 @@ joins() {
   parts; kill "$E"; nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
 }
 
+# What a computer does while it is connected: it looks for a better access point of its network and goes there, and its access point goes to another channel. The computer's own wpa_supplicant decides here, by how it hears each access point, as NetworkManager's does.
+roams() {
+  local a b c e g h k m n t was w away CARDS=4 CTL=/run/rvg-sup; with_joins; W2=$(ls /sys/class/ieee80211/"$P2"/device/net | head -1); c=$(ls /sys/class/ieee80211 | sort -V | sed -n 4p) N3=${c#phy} W3=$(ls /sys/class/ieee80211/"$c"/device/net | head -1)
+  for k in "$W0" "$W1" "$W2" "$W3"; do nmcli device set "$k" managed no; done; sleep 1; mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+  mac() { cat /sys/class/net/"$1"/address; }
+  hears() { printf '%u' "$2" > "/sys/kernel/debug/ieee80211/$1/hwsim/rx_rssi" || bad "no signal set for $1"; } # hears CARD DBM: how strong that card's frames come, less the 20 dBm it sends with
+  sup() { # sup INTERFACE LINES: a wpa_supplicant of its own
+    printf 'ctrl_interface=%s\np2p_disabled=1\nnetwork={\nssid="rvg-made-up"\nkey_mgmt=WPA-PSK\nproto=RSN\npairwise=CCMP\npsk="made-up-word"\n%s\n}\n' "$CTL" "$2" > "/run/$1.conf"
+    ip link set "$1" up; wpa_supplicant -B -i "$1" -D nl80211 -c "/run/$1.conf" > "/run/$1.log" 2>&1 || { bad "no wpa_supplicant on $1"; tail -3 "/run/$1.log"; }; }
+  ctl() { wpa_cli -p "$CTL" -i "$1" "${@:2}" 2> /dev/null; }
+  at() { iw dev "$W0" link | sed -n 's/^Connected to \([0-9a-f:]*\).*/\1/p'; }
+  # What the kernel's trace has of the computer's card, in ms since 1970: iw prints an event some ms after it, and the two are to be told apart here.
+  for k in rdev_auth rdev_scan cfg80211_scan_done cfg80211_ch_switch_started_notify cfg80211_ch_switch_notify; do echo 1 > "$TRACE/events/cfg80211/$k/enable"; done
+  over() { grep -c '^TRY off' stay.txt; } # how often the VM was told that its link ended
+  told_next() { awk -v t="$2" -v w=" $W0[ :]" -v what="$1" '$0 ~ w && $0 ~ what && $1 * 1000 >= t { printf "%d", $1 * 1000; exit }' seen.txt; }
+  after() { awk -v T="$2" -v WHAT="$1" -f /rvg/hwsim-traced.awk "$TRACE/trace"; }
+  before() { awk -v T="$2" -v WHAT="$1" -v LAST=1 -f /rvg/hwsim-traced.awk "$TRACE/trace"; }
+  less() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", a - b }'; } # less A B: how much later A is than B
+  tells() { # tells SINCE: all there is about a case that isn't as it should be
+    iw dev "$W0" info | grep -E 'channel|type' | sed 's/^/RH   now: /'; iw dev "$W0" link | grep -E 'freq|^Not' | sed 's/^/RH   now: /'
+    awk -v t="$1" -v w=" $W0[ :]" '$1 * 1000 >= t && $0 ~ w { $1 = int($1 * 1000 - t) " ms"; print "RH   iw: " substr($0, 1, 110) }' seen.txt | sed -E 's/([0-9a-f]{2}:){5}[0-9a-f]{2}/-/g' | tail -40
+    journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '$1 * 1000 >= t { $1 = int($1 * 1000 - t) " ms"; $2 = $3 = ""; print "RH   service: " substr($0, 1, 200) }' | tail -20
+    journalctl -k -o short-unix | awk -v t="$1" -v w="$W0:" '$1 * 1000 >= t && index($0, w) { $1 = int($1 * 1000 - t) " ms"; print "RH   kernel: " substr($0, 1, 160) }' | sed -E 's/([0-9a-f]{2}:){5}[0-9a-f]{2}/-/g' | tail -20; }
+  under() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a <= b) }'; }
+  gone() { after "rdev_stop_ap: $P0, netdev:rvg-awdl$N0(" "$1"; } # when the service told the card to stop the group owner, by which time it holds the kernel's lock
+  words() { awk -v t="$1" '/^TRY (away|back|on|off) / && $3 >= t { printf "%s%s after %d ms", n++ ? ", " : "", $2, $3 - t }' stay.txt; } # what the VM was told since
+  # moved WHAT ADDRESS COMMAND...: the computer goes to the access point at ADDRESS with the link on the card
+  moved() {
+    was=$1 m=$2; shift 2; n=$(over) t=$(ms); "$@" > /dev/null; for k in $(seq 1 400); do [ "$(at)" = "$m" ] && [ -n "$(after "rdev_auth: $P0," "$t")" ] && break; sleep 0.1; done; is "$was: the computer goes there" [ "$(at)" = "$m" ]; sleep 2
+    a=$(after "rdev_auth: $P0," "$t"); e=$(before cfg80211_scan_done "${a:-0}") b=$(before "rdev_scan: $P0" "${e:-0}"); under "$t" "${b:-0}" || b= e=
+    h=$(gone "${b:-$t}"); rh "$was: a search after ${b:+$(less "$b" "$t")} ms, over after ${e:+$(less "$e" "$t")}, the first step after ${a:+$(less "$a" "$t")}, the group owner's end after ${h:+$(less "$h" "$t")}; the VM: $(words "$t")"
+    [ -n "$a" ] && [ -n "$h" ] || { bad "$was: no time of it"; return; }
+    if [ -n "$e" ]; then echo "$(less "$a" "$h")" >> ahead.txt; rh "$was: the group owner's end came $(less "$h" "$b") ms after the search began, $(less "$a" "$h") before the first step, which came $(less "$a" "$e") after the search"
+    else rh "$was: with no search before it, the group owner's end came $(less "$h" "$a") ms after the first step"; fi; is "$was: at most 100 ms after the first sign" under "$(less "$h" "${b:-$a}")" 100
+    for k in $(seq 1 60); do has && break; sleep 0.1; done; is "$was: the VM's link is back, and it was never told that it ended" eval '[ "$(over)" = "$n" ] && grep -E "^TRY (away|back)" stay.txt | tail -1 | grep -q back'
+    is "$was: the connection stays" [ "$(at)" = "$m" ]; sleep 4; is "$was: and both stay" eval '[ "$(over)" = "$n" ] && [ "$(at)" = "$m" ]'; }
+  rh "case 24: a computer that goes to another access point of its network"; hears "$P1" -60; hears "$P2" -98
+  sup "$W1" $'mode=2\nfrequency=5180\ndisable_ht=1\ndisable_vht=1\ndisable_he=1'; sup "$W2" $'mode=2\nfrequency=5220\ndisable_ht=1\ndisable_vht=1\ndisable_he=1'; sleep 3; sup "$W0" $'scan_ssid=1\nbgscan="simple:4:-60:3600"'
+  for k in $(seq 1 150); do on "$W0" && break; sleep 0.2; done; is "case 24: the computer is at the better one" [ "$(at)" = "$(mac "$W1")" ]; sleep 1; stays "case 24"; sleep 5
+  swaps() { hears "$P1" "$1"; hears "$P2" "$2"; }; : > ahead.txt; for c in 1 2 3; do
+    moved "case 24, to the one it hears better now, $c" "$(mac "$W2")" swaps -98 -60; moved "case 24, and back, $c" "$(mac "$W1")" swaps -60 -98
+  done
+  sort -n ahead.txt | tr '\n' ' ' | sed 's/^/RH   ms from the group owner'"'"'s end to the first step, after a search: /'; echo; n=$(awk '$1 > 0' ahead.txt | wc -l); is "case 24: the group owner was gone before the first step in $n of $(wc -l < ahead.txt)" [ "$n" = 6 ]
+  hears "$P2" -60; sleep 6; for c in 1 2 3; do moved "case 24, told to by hand, $c" "$(mac "$W2")" ctl "$W0" roam "$(mac "$W2")"; moved "case 24, and back by hand, $c" "$(mac "$W1")" ctl "$W0" roam "$(mac "$W1")"; done
+  moved "case 24, to the one it is on" "$(mac "$W1")" ctl "$W0" roam "$(mac "$W1")"; is "case 24: and nothing is held against the card" eval '! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'
+  rh "case 25: a computer that hears its access point badly, and no better one"; hears "$P2" -99; ip link set "$W2" down; t=$(ms) n=$(over) m=$(at); hears "$P1" -98; sleep 40; hears "$P1" -60; sleep 6
+  rh "case 25: the VM: $(words "$t")"; k=$(awk -v t="$t" '/^TRY away/ && $3 >= t' stay.txt | wc -l); is "case 25: the link left for $k searches in 40 s" [ "$k" -ge 3 ]; is "case 25: the VM was never told that it ended" [ "$(over)" = "$n" ]
+  awk -v t="$t" '/^TRY away/ && $3 >= t { a = $3 } /^TRY back/ && a { print $3 - a; a = 0 }' stay.txt | sort -n | tr '\n' ' ' | sed 's/^/RH   ms without the link for each: /'; echo
+  awk -v w=" $W0[ :]" -v t="$t" '$0 ~ w && $1 * 1000 >= t { if (/scan started/) a = $1; if (/scan (finished|aborted)/ && a) { printf "%d ", ($1 - a) * 1000; a = 0 } }' seen.txt | sed 's/^/RH   ms for each search: /'; echo
+  is "case 25: and the connection stays" [ "$(at)" = "$m" ]; tells "$t"
+  rh "case 27: the same while a file goes"; parts; leaves27() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '$1 * 1000 >= t && /alone again/' | wc -l; }
+  ip link set "$W2" up; hears "$P2" -99; try file "/run/awdl/$N0" "$N3" 36 100 > file.txt 2>&1 & F=$!; for k in $(seq 1 100); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; is "case 27: a file goes on the connection's channel" grep -q 'moved: Some(36)' file.txt; sleep 2
+  t=$(ms); hears "$P1" -98; sleep 20; is "case 27: the link stays for a search of the computer's, which nobody ends" eval '[ "$(leaves27 "$t")" = 0 ] && [ -n "$(told_next "scan finished" "$t")" ] && [ -z "$(told_next "scan aborted" "$t")" ]'
+  t=$(ms) m=$(mac "$W2"); hears "$P2" -60; for k in $(seq 1 400); do [ "$(at)" = "$m" ] && break; sleep 0.1; done; is "case 27: the computer goes to a better access point" [ "$(at)" = "$m" ]; sleep 2
+  a=$(after "rdev_auth: $P0," "$t") h=$(gone "$t"); rh "case 27: the group owner's end came ${a:+${h:+$(less "$h" "$a")}} ms after the first step"; is "case 27: at most 100 ms" eval '[ -n "$a" ] && [ -n "$h" ] && under "$(less "$h" "$a")" 100'
+  is "case 27: the link left once for that, and is back" eval '[ "$(leaves27 "$t")" = 1 ] && ip link show "rvg-awdlmon$N0" > /dev/null 2>&1'; is "case 27: the file still goes" kill -0 $F; tells "$t" > tells.txt; [ $red = 0 ] || cat tells.txt; kill $F; wait $F 2> /dev/null; sed 's/^/RH   /' file.txt
+  hears "$P1" -60; hears "$P2" -99; ip link set "$W2" down; for k in $(seq 1 300); do [ "$(at)" = "$(mac "$W1")" ] && break; sleep 0.2; done; stays "case 27, back at the first"; sleep 3
+  rh "case 26: the access point goes to another channel"
+  for c in "5220 10" "5745 5" "5180 1"; do
+    w=${c% *} was="case 26, to $w MHz after ${c#* } beacons"; n=$(over) t=$(ms); ctl "$W1" chan_switch "${c#* }" "$w" > /dev/null; for k in $(seq 1 100); do iw dev "$W0" info | grep -q "($w MHz)" && break; sleep 0.1; done; sleep 2
+    is "$was: the computer goes with it" eval 'iw dev "$W0" info | grep -q "($w MHz)" && on "$W0"'; a=$(after "cfg80211_ch_switch_started_notify: netdev:$W0(" "$t") b=$(after "cfg80211_ch_switch_notify: netdev:$W0(" "$t") h=$(gone "$t")
+    rh "$was: told after ${a:+$(less "$a" "$t")} ms, there after ${b:+$(less "$b" "$t")}, the group owner's end after ${h:+$(less "$h" "$t")}; the VM: $(words "$t")"
+    is "$was: the group owner's end came at most 100 ms after the word" eval '[ -n "$a" ] && [ -n "$h" ] && under "$(less "$h" "$a")" 100'
+    for k in $(seq 1 60); do grep -E '^TRY (away|back)' stay.txt | tail -1 | grep -q back && break; sleep 0.1; done; is "$was: the VM's link is back, and it was never told that it ended" eval '[ "$(over)" = "$n" ] && grep -E "^TRY (away|back)" stay.txt | tail -1 | grep -q back'; sleep 4; is "$was: both stay" eval '[ "$(over)" = "$n" ] && on "$W0"'; tells "$t"
+  done
+  parts; kill "$E"; journalctl -u "awdl$N0" -o cat | grep 'alone again' | sort | uniq -c | sed 's/^/RH   /'; for k in "$W0" "$W1" "$W2"; do ctl "$k" terminate > /dev/null; done
+  systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/* "$KEPT"
+}
+
 rh "guest up: $(uname -r), $(systemctl --version | head -1), NetworkManager $(systemctl is-active NetworkManager)"
 ip link add cable type dummy && ip link set cable up && ip address add 198.51.100.2/24 dev cable && ip route add default via 198.51.100.1
 mkdir -p /var/lib/private; mount -t tmpfs -o mode=700 tmpfs /var/lib/private # the machine's own is root's, which the guest's root can't read
@@ -227,6 +298,7 @@ nmcli --wait 5 connection add save no type wifi con-name mine autoconnect no ssi
 if [ -e just-guard ]; then guard; finish; exit; fi
 if [ -e just-joins ] || [ -e just-joined ]; then joins; finish; exit; fi
 if [ -e just-unshown ]; then unshown; finish; exit; fi
+if [ -e just-roams ]; then roams; finish; exit; fi
 cards 2
 nobody /rvg/reims-vgpu-awdl-radio --check; is "a plain user is told that the card can" [ $? = 0 ]
 sysctl -qw net.ipv4.conf.all.rp_filter=0 # the least any interface has: the node that means harm is to find that it isn't this which stops it
@@ -313,12 +385,16 @@ search() {
   done; echo "$e"
 }
 /rvg/reims-vgpu-awdl-radio-try file "/run/awdl/$N0" "$N2" 36 70 > file.txt 2>&1 & F=$!; for k in $(seq 1 100); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; sleep 1
-is "case 14: the first goes through" [ "$(search)" = finished ]; is "case 14: the next is stopped" [ "$(search)" = aborted ]; is "case 14: and the one after it" [ "$(search)" = aborted ]
+for k in 1 2 3; do is "case 14: a connected computer's search $k goes through" [ "$(search)" = finished ]; done
 is "case 14: one that looks for a network by name goes through" [ "$(search ssid rvg-made-up)" = finished ]; is "case 14: the connection stays" on "$W0"
 is "case 14: the file still goes" kill -0 $F
 wait $F; r=$?; sed 's/^/RH   /' file.txt; is "case 14: the file went" [ $r = 0 ]; is "case 14: after the file the host searches as ever" [ "$(search)" = finished ]; rh "the searches: $(ends)"
 hold "$N0"; nmcli --wait 10 connection down id mine > /dev/null; told "case 14, the host leaves its network, where a file would break off"; is "case 14: and is back on it at the first try" nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null
-kill $E; is "case 14: that is in the log" logged "the host's searches stopped: [2-9]"; same "case 14"
+is "case 14: none was ended" eval '! logged "the host.s searches stopped"'
+nmcli --wait 10 connection down id mine > /dev/null; sleep 16; try file "/run/awdl/$N0" "$N2" 36 60 > file.txt 2>&1 & F=$!; sleep 17; for k in $(seq 1 200); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; sleep 1
+search > none.txt; is "case 14, on no network: one that begins right after another is stopped" [ "$(search)" = aborted ]; is "case 14, on no network: and the one after it" [ "$(search)" = aborted ]
+is "case 14, on no network: one that looks for a network by name goes through" [ "$(search ssid rvg-not-there)" = finished ]; wait $F; sed 's/^/RH   /' file.txt; rh "the searches: $(ends)"
+nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null; kill $E; is "case 14: that is in the log" logged "the host's searches stopped: [2-9]"; same "case 14"
 nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/*
 
 rh "case 10: a card with one channel"; cards 1; nobody /rvg/reims-vgpu-awdl-radio --check --card "$N0"

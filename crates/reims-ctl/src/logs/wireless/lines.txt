@@ -235,6 +235,7 @@ a transfer over the direct link: {n} ms, {n} KB came in {n} frames, {n} of them 
 block acknowledgement was asked for {n} times, {n} of them by another network's address, {n} declined
 the host's Wi-Fi is not watched: {error}
 the host's searches are not watched: {error}
+the kernel lost some of what it said of the host's Wi-Fi
 the Wi-Fi card doesn't stop the host's search for networks: {error}
 the host's searches for networks wait while a file goes over the link
 the host's searches stopped: {n}

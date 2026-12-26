@@ -28,7 +28,7 @@ use reims_vgpu_awdl::frame::{begin_body, write_action, write_data};
 use crate::card::{Card, Interface, STATION};
 use crate::ends::end;
 use crate::host::{self, Seat};
-use crate::joins::{self, Sign};
+use crate::joins;
 use crate::kernel::{self, Wifi};
 use crate::memory::Found;
 use crate::netlink::Socket;
@@ -84,6 +84,8 @@ pub struct Watch {
     touched: bool,
     /// Whether one side chose the last end of the host's connection.
     chosen: bool,
+    /// The interfaces as the try began.
+    there: Vec<Interface>,
 }
 
 impl Watch {
@@ -103,6 +105,7 @@ impl Watch {
             joins: false,
             touched: false,
             chosen: false,
+            there: Vec::new(),
         }
     }
 
@@ -111,8 +114,8 @@ impl Watch {
     fn joins(&mut self) -> bool {
         self.events.take(|event| {
             let its = |card: u32| card == self.card;
-            let sign = joins::sign(event).is_some_and(|(card, interface, sign)| {
-                its(card) && sign != Sign::Searched && !self.own.contains(&interface)
+            let sign = joins::sign(event, &self.there).is_some_and(|(card, interface, sign)| {
+                its(card) && !sign.is_an_end() && !self.own.contains(&interface)
             });
             self.joins |= event.is_empty() || sign;
             if let Some(end) = end(event).filter(|end| its(end.card)) {
@@ -369,6 +372,7 @@ pub fn run(
 ) -> Result<Found, String> {
     let (card, there, mhz) = (place.card.clone(), place.there.clone(), place.mhz);
     let own = station(&card, &there);
+    watch.there.clone_from(&there);
     let sent = frames(place, packets, &mut watch);
     let after = after(seat, &card, own.as_ref(), mhz, &mut watch);
     let there_now = Wifi::new().and_then(|mut wifi| wifi.interfaces());

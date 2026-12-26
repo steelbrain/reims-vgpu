@@ -6,7 +6,8 @@
 # BIN has reims-vgpu-awdl-radio and reims-vgpu-awdl-radio-try (cargo build -p reims-vgpu-awdl-radio --features testkit). TESTS, where given,
 # is reims-vgpu-wireless's test program (cargo test -p reims-vgpu-wireless --lib --no-run), whose two guests then meet over the cards too.
 # JUST=guard runs the cases of which cards are tried and which never again (15 to 17 and 22) and no others, and JUST=joins those of a network that is
-# joined beside the link (18 to 21), JUST=joined 18 and 19 alone, JUST=unshown the same with a driver that was not shown to keep both (23). A run without it leaves them out.
+# joined beside the link (18 to 21), JUST=joined 18 and 19 alone, JUST=unshown the same with a driver that was not shown to keep both (23), and JUST=roams
+# a connected computer that goes to another access point, and an access point that goes to another channel (24 to 27). A run without it leaves them out.
 # Last line: RH_OK, RH_NOT_RUN: why, RH_FAILED: why.
 set -uo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin LC_ALL=C
@@ -19,7 +20,7 @@ echo "RH kernel $(uname -r), $(. /etc/os-release; echo "$ID")"
 [ -r "$K/vmlinuz" ] || no "no readable kernel"; [ -w /dev/kvm ] || no "no /dev/kvm"
 "$Q" --version | head -1 || no "QEMU does not start"
 mkdir -p "$O/share"
-cp "$HERE/hwsim-guest.sh" "$HERE/hwsim-leaves.awk" "$HERE/hwsim-stopped.awk" "$BIN/reims-vgpu-awdl-radio" "$BIN/reims-vgpu-awdl-radio-try" "$O/share/" || no "the programs"
+cp "$HERE/hwsim-guest.sh" "$HERE/hwsim-leaves.awk" "$HERE/hwsim-stopped.awk" "$HERE/hwsim-traced.awk" "$BIN/reims-vgpu-awdl-radio" "$BIN/reims-vgpu-awdl-radio-try" "$O/share/" || no "the programs"
 [ -z "${TESTS:-}" ] || cp "$TESTS" "$O/share/wireless-tests" || no "the wireless tests"
 strip "$O"/share/reims-vgpu-awdl-radio* "$O/share/wireless-tests" 2> /dev/null
 [ -z "${JUST:-}" ] || : > "$O/share/just-$JUST"

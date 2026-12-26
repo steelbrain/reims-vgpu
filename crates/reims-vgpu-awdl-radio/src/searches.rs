@@ -1,13 +1,16 @@
-//! The host's own searches for networks while a file goes over the link. A host that is on no network
+//! The searches for networks of a host that is on none, while a file goes over the link. Such a host
 //! looks for one again and again, and some cards then leave the link's channel for most of the time: a
 //! file that an Intel card received at 21 Mbit/s came at 5 to 7 beside them, each time (measured). So
 //! the card gives up a search that begins while a file goes, and the next one is as good.
 //!
+//! None is stopped of a host that has a connection, or lost it since: it searches to go to a better
+//! access point or a network it prefers, and that comes before a file.
+//!
 //! One is let through where the last that ended by itself is two minutes ago, so the host knows the
 //! networks near from no longer ago than that. Nor is one stopped that looks for a network by its
-//! name, as most programs that join do first, or while the host joins a network or has lost its own.
-//! A host whose program joins from a search for any network still gets one every two minutes, and is
-//! left alone from its first step of the join on.
+//! name, as most programs that join do first, or while the host joins a network. A host whose program
+//! joins from a search for any network still gets one every two minutes, and is left alone from its
+//! first step of the join on.
 
 use crate::attributes::{number, read};
 
@@ -109,12 +112,12 @@ impl Searches {
         }
     }
 
-    /// The search to stop at `now`, once, where the link is on the channel at `mhz`, a file `goes`
-    /// over it and the host has not `lost` its connection.
-    pub fn stops(&mut self, goes: bool, lost: bool, mhz: u32, now: u64) -> Option<Search> {
+    /// The search to stop at `now`, once, where the link is on the channel at `mhz`, and a file `goes`
+    /// over it beside no connection of the host's.
+    pub fn stops(&mut self, goes: bool, mhz: u32, now: u64) -> Option<Search> {
         let since = |at: Option<u64>| at.map_or(u64::MAX, |at| now.saturating_sub(at));
         let search = self.runs?;
-        let may = goes && !lost && since(self.ended) < OLD && since(self.joined) >= JOINS;
+        let may = goes && since(self.ended) < OLD && since(self.joined) >= JOINS;
         if !may || search.named || search.only == Some(mhz) {
             return None;
         }
@@ -186,33 +189,32 @@ mod tests {
         let mut searches = Searches::default();
         // None is known to have ended: the first goes through.
         searches.heard(any, S);
-        assert_eq!(searches.stops(true, false, 5745, S), None);
+        assert_eq!(searches.stops(true, 5745, S), None);
         searches.heard(Word::Ends, 5 * S);
         searches.heard(any, 6 * S);
-        assert_eq!(searches.stops(false, false, 5745, 6 * S), None, "no file");
+        assert_eq!(searches.stops(false, 5745, 6 * S), None, "no file");
         // A file that begins meanwhile stops it too, once.
-        assert!(searches.stops(true, false, 5745, 7 * S).is_some());
-        assert_eq!(searches.stops(true, false, 5745, 7 * S), None);
+        assert!(searches.stops(true, 5745, 7 * S).is_some());
+        assert_eq!(searches.stops(true, 5745, 7 * S), None);
         searches.heard(Word::GivenUp, 7 * S);
         searches.heard(any, 124 * S);
-        assert!(searches.stops(true, false, 5745, 124 * S).is_some());
+        assert!(searches.stops(true, 5745, 124 * S).is_some());
         searches.heard(any, 125 * S);
-        assert_eq!(searches.stops(true, false, 5745, 125 * S), None);
+        assert_eq!(searches.stops(true, 5745, 125 * S), None);
     }
 
     #[test]
-    fn a_host_that_joins_a_network_or_lost_its_own_searches() {
+    fn a_host_that_joins_a_network_searches() {
         let any = begins(&[], &[2412, 5180]);
         let mut searches = Searches::default();
         searches.heard(Word::Ends, S);
         for spared in [begins(&[b"home"], &[2412, 5180]), begins(&[], &[5745])] {
             searches.heard(spared, 2 * S);
-            assert_eq!(searches.stops(true, false, 5745, 2 * S), None);
+            assert_eq!(searches.stops(true, 5745, 2 * S), None);
         }
         searches.heard(any, 2 * S);
-        assert_eq!(searches.stops(true, true, 5745, 2 * S), None, "lost");
         searches.heard(Word::Joins, 3 * S);
-        assert_eq!(searches.stops(true, false, 5745, 32 * S), None);
-        assert!(searches.stops(true, false, 5745, 33 * S).is_some());
+        assert_eq!(searches.stops(true, 5745, 32 * S), None);
+        assert!(searches.stops(true, 5745, 33 * S).is_some());
     }
 }

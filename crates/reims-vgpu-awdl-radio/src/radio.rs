@@ -836,9 +836,9 @@ impl Radio {
         Ok(())
     }
 
-    /// Whether the host's connection is gone since the radio was made.
-    pub fn lost_the_connection(&self) -> bool {
-        self.away.is_some()
+    /// Whether the host has a connection on the card, or had one that is gone since the radio was made.
+    pub fn is_beside_a_connection(&self) -> bool {
+        !self.own.is_empty() || self.away.is_some()
     }
 
     /// What an event says of the host's searches and joins on this card.
@@ -1357,6 +1357,7 @@ mod tests {
             card: radio.card.number,
             on: vec![5220],
             parts: parts.iter().map(|part| (5220, *part)).collect(),
+            network: crate::card::Name::default(),
         };
         let links = [1, 2].map(|index| one(index, LISTENER, &[5220]));
         let narrow = [&links[..], &[one(3, STATION, &[5220])]].concat();
