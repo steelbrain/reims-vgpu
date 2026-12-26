@@ -223,8 +223,9 @@ struct RgfxGLStore::Reads {
 		readAhead(reads, std::make_shared<const std::vector<std::string>>(std::move(entries)), 0);
 	}
 
-	// The entry `i` of `entries`, and then the next, behind what was asked for meanwhile.
-	static void readAhead(const std::shared_ptr<Reads> &reads, const std::shared_ptr<const std::vector<std::string>> &entries,
+	// The entry `i` of `entries`, and then the next, behind what was asked for meanwhile. Both are
+	// taken by value: a block keeps a reference as one, and outlives what it refers to.
+	static void readAhead(std::shared_ptr<Reads> reads, std::shared_ptr<const std::vector<std::string>> entries,
 	                      size_t i)
 	{
 		if (i == entries->size())
