@@ -61,6 +61,24 @@ pub fn install_process_services() {}
 /// differs, and is out of its scope.
 pub fn make_ended(_took: std::time::Duration) {}
 
+/// The host's system as a lost device's lines name it: Windows with its version and build,
+/// `Windows 10.0.26200`, which Windows 11's is too, from the kernel's own answer: `GetVersionEx`
+/// tells a program with no manifest an older one (Microsoft's documentation of both).
+pub fn host_version() -> String {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: u32::try_from(size_of::<OSVERSIONINFOW>()).unwrap_or_default(),
+        ..OSVERSIONINFOW::default()
+    };
+    // SAFETY: a live out-parameter whose size it names.
+    unsafe { RtlGetVersion(&raw mut version) };
+    format!(
+        "Windows {}.{}.{}",
+        version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber
+    )
+}
+
 /// The registry ID the platform answers for the runtime's default device in place of its own:
 /// none, as there is no Metal here to ask, so the runtime's own stands.
 pub fn default_registry_id() -> Option<u64> {

@@ -146,7 +146,7 @@ pub(crate) use host_os::views_past_one_dma_buf;
 pub(crate) use host_os::{FreshImports, imports_need_files, several_dma_bufs_refused};
 pub use host_os::{
     GuestMemoryLease, OsClock, OsThreads, OsVm, default_driver_sizes, default_registry_id,
-    install_process_services, lease_guest_memory,
+    host_version, install_process_services, lease_guest_memory,
 };
 /// Dma-bufs of host memory lent to a device outside the runtime, and that memory mapped from its
 /// files for one that pins a pointer's pages, held so while it does, on Linux

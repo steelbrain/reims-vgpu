@@ -69,6 +69,28 @@ pub(crate) const SHORT_WAITS: bool = false;
 /// and is out of its scope.
 pub fn make_ended(_took: std::time::Duration) {}
 
+/// The host's system as a lost device's lines name it: `macOS 26.1`, and `macOS` alone where the
+/// kernel tells no version (`kern.osproductversion`).
+pub fn host_version() -> String {
+    let mut text = [0u8; 32];
+    let mut len = text.len();
+    // SAFETY: `len` is the buffer's own length, and nothing is set.
+    let told = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            text.as_mut_ptr().cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let version = match CStr::from_bytes_until_nul(&text) {
+        Ok(version) if told == 0 => version.to_string_lossy().into_owned(),
+        _ => String::new(),
+    };
+    format!("macOS {version}").trim_end().to_owned()
+}
+
 /// `registryID` of the system default `MTLDevice` (`MTLCreateSystemDefaultDevice()`), asked
 /// of Metal once, on the first call that finds a device: `None` where Metal has none. It is
 /// the registry ID of the device KosmicKrisp runs the runtime's default device on where the Mac

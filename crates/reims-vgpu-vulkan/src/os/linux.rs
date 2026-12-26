@@ -98,6 +98,13 @@ pub fn install_process_services() {
     });
 }
 
+/// The host's system as a lost device's lines name it: Linux with its kernel's release, `Linux
+/// 7.3.8-1-cachyos`, and `Linux` alone where /proc tells none. Not the host's name.
+pub fn host_version() -> String {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    format!("Linux {}", release.trim()).trim_end().to_owned()
+}
+
 /// The registry ID the platform answers for the runtime's default device in place of its own:
 /// none, as there is no Metal here to ask, so the runtime's own stands.
 pub fn default_registry_id() -> Option<u64> {

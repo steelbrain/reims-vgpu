@@ -70,7 +70,9 @@
 //!   fault report names them; and the command buffers in flight, the oldest first, each with how
 //!   far the GPU came in it (rt's `GpuProgress`: not begun, begun and not ended, ended, or that the
 //!   driver gave no timestamps) and the pipelines it holds (or that rt gave no time of the loss,
-//!   which it gives for every loss it knows). Where rt named the call, the fault's lines follow
+//!   which it gives for every loss it knows). The next names the device's driver with its version
+//!   and the host's system with its own ([`DeviceLoss::driven_by`]), as a report made later may
+//!   come from a host updated since. Where rt named the call, the fault's lines follow
 //!   (`super::fault`): the driver's report of the fault (rt's `DeviceLoss::fault`, or that rt read
 //!   none, then rt's record of the last command buffers, read from the device), and each address it
 //!   names placed among the decoders' live objects, with the nearest below and above where none
@@ -763,6 +765,8 @@ pub struct DeviceLoss {
     /// Its GPU's DXGI adapter's LUID (`HostGpu::luid`), which [`at_loss`]'s line is given; `None`
     /// where the device names none.
     luid: Option<[u8; 8]>,
+    /// The device's driver with its version, as the driver names both; empty where nothing told it.
+    driver: String,
 }
 
 impl DeviceLoss {
@@ -783,7 +787,13 @@ impl DeviceLoss {
             watch,
             flights: Arc::default(),
             luid: None,
+            driver: String::new(),
         }
+    }
+
+    /// The loss of a device whose driver is `driver`, its name and version.
+    pub fn driven_by(self, driver: String) -> DeviceLoss {
+        DeviceLoss { driver, ..self }
     }
 
     /// The loss of a device on the DXGI adapter of `luid` (`HostGpu::luid`), which [`at_loss`]'s
@@ -908,6 +918,14 @@ impl DeviceLoss {
             "reims-vgpu: the rt platform's device on {} at its loss: {timing}\n",
             self.gpu
         ));
+        if !self.driver.is_empty() {
+            say_lost(&format!(
+                "reims-vgpu: the rt platform's device on {} at its loss: its driver is {}, on {}\n",
+                self.gpu,
+                self.driver,
+                crate::os::host_version()
+            ));
+        }
         // The driver's report of the fault, its addresses placed (`super::fault`).
         if let Some(loss) = &loss {
             for line in self.watch.lines(&self.gpu, loss.fault.as_deref(), when) {
@@ -2510,6 +2528,15 @@ mod tests {
             next.contains("; the consumer reported the loss; "),
             "{next:?}"
         );
+        // Then its driver and the host's system, each with its version.
+        let gpu = next.split(" at its loss: ").next().expect("a first part");
+        let named = format!("{gpu} at its loss: its driver is ");
+        let named: Vec<&String> = (said.iter()).filter(|l| l.starts_with(&named)).collect();
+        let on = format!(", on {}\n", crate::os::host_version());
+        assert_eq!(named.len(), 1, "{said:?}");
+        assert!(named[0].ends_with(&on), "{named:?}");
+        assert!(named[0].contains(&device.facts().driver), "{named:?}");
+        assert!(on.bytes().any(|b| b.is_ascii_digit()), "a version: {on:?}");
     }
 
     /// On the GPU the test holds, the decoders are asked for the pipeline states created near the
