@@ -664,6 +664,33 @@ mod tests {
         }
     }
 
+    /// The Mac's app and a VM's shortcut say why a VM asks for the microphone, the camera and a
+    /// folder. macOS asks in the name of the app a VM was started from, and ends a program that
+    /// records with no such text in its app, which is the VM.
+    #[cfg(unix)]
+    #[test]
+    fn the_app_says_why_a_vm_asks_for_the_microphone_and_the_camera() {
+        let env = crate::testenv::Env::new("app-usage");
+        let gui = env.root.join("gui");
+        std::fs::write(&gui, "").unwrap();
+        for (app, vm) in [("reims-ctl.app", None), ("mac.app", Some("mac"))] {
+            let app = env.root.join(app);
+            assert!(write_app(&app, &gui, vm, false).unwrap());
+            let info = std::fs::read(app.join("Contents/Info.plist")).unwrap();
+            let info: plist::Dictionary = plist::from_bytes(&info).unwrap();
+            for key in [
+                "NSMicrophoneUsageDescription",
+                "NSCameraUsageDescription",
+                "NSLocalNetworkUsageDescription",
+                "NSDownloadsFolderUsageDescription",
+                "NSRemovableVolumesUsageDescription",
+            ] {
+                let text = info.get(key).and_then(|v| v.as_string());
+                assert!(text.is_some_and(|t| !t.is_empty()), "{key} in {app:?}");
+            }
+        }
+    }
+
     /// A VM's entry on the desktop starts it with no terminal.
     #[test]
     fn a_vms_entry_starts_it() {

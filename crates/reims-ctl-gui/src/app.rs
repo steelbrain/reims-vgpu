@@ -841,6 +841,21 @@ mod tests {
     use super::*;
     use reims_ctl::desktop::samples;
 
+    /// A window that has no room on its screen fills it: on one 1024 pixels wide and on a laptop's
+    /// of 1366 by 768 the buttons at its bottom were off the edge.
+    #[test]
+    fn the_window_opens_at_its_size_only_where_the_screen_has_room() {
+        for (width, height, room) in [
+            (1024.0, 768.0, false),
+            (1366.0, 768.0, false),
+            (1080.0, 1920.0, false),
+            (1280.0, 832.0, true),
+            (1920.0, 1080.0, true),
+        ] {
+            assert_eq!(fits(Size::new(width, height)), room, "{width} x {height}");
+        }
+    }
+
     /// The board of the sample VM, `look`, up in its own window or not, with `said` last said.
     fn board(look: Look, shown: bool, said: Option<Tone>) -> Board {
         let mut board = samples::vm();

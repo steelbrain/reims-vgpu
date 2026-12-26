@@ -108,6 +108,22 @@ mod tests {
         );
     }
 
+    /// An answer past the 64 MiB a report keeps of a log is whole, as `qemu-img map`'s of a large and
+    /// scattered disk is: cut, it is no JSON.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_answer_is_whole() {
+        const LONG: usize = (64 << 20) + 5;
+        let mut program = Command::new("/bin/sh");
+        program.args([
+            "-c",
+            &format!("head -c {} /dev/zero && printf end", LONG - 3),
+        ]);
+        let out = ask(&mut program).unwrap();
+        assert_eq!(out.stdout.len(), LONG);
+        assert!(out.stdout.ends_with(b"end"));
+    }
+
     /// A program that is not there is no hang: it is asked once, and the error is the start's.
     #[test]
     fn a_program_that_is_not_there_is_not_asked_again() {

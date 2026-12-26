@@ -1475,6 +1475,37 @@ mod tests {
         );
     }
 
+    /// The library's own thread writes an ask's lines, so they can reach the log a moment after QMP
+    /// answered: the report waits for them, and does not say that they are not there.
+    #[test]
+    fn an_asks_lines_are_read_where_they_come_after_its_answer() {
+        let env = crate::testenv::Env::new("report-late-lines");
+        let dir = crate::testenv::SocketDir::new("report-late-lines");
+        let socket = dir.0.join("qmp");
+        let log = env.root.join("qemu.log");
+        std::fs::write(&log, "a start's head\n").unwrap();
+        let asked = fake_qmp(&socket, "{\"return\": {}}", Instant::now()).asked;
+        let theirs = log.clone();
+        let writer = std::thread::spawn(move || {
+            while asked.lock().unwrap().is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(theirs)
+                .unwrap();
+            f.write_all(ASKED.as_bytes()).unwrap();
+        });
+        let said = ask_counts(&socket, &log, log_len(&log), ANSWERED);
+        writer.join().unwrap();
+        assert_eq!(
+            said,
+            "degradation counts: the library wrote them into logs/qemu.log for this report, where \
+             it had counted any"
+        );
+    }
+
     /// A running VM is asked twice, the span apart, so its library writes its pacing line over
     /// the span at the second ask, which state.txt says where the line is in its log; a library
     /// that writes no pacing line, of an older build, is said to write none; a VM whose first ask

@@ -3866,6 +3866,38 @@ pub(crate) mod tests {
         }
     }
 
+    /// A lock that can't be opened for a moment, as where a virus scanner holds it on Windows, ends
+    /// no change, also at the end of a wait for another reims-ctl: its time runs from the first open
+    /// that failed, not from the wait's start. Here its mode keeps the file from the test's user,
+    /// from before the wait's end to after it.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_does_not_open_for_a_moment_ends_no_long_wait() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::os::uid() == 0 {
+            eprintln!("skipped: no mode keeps a file from root");
+            return;
+        }
+        let _env = crate::testenv::Env::new("registry-lock-held-a-moment");
+        let wait = Duration::from_secs(3);
+        let began = Instant::now();
+        let other = changing_by_another();
+        let theirs = std::thread::spawn(move || {
+            let until = |t: Duration| std::thread::sleep(t.saturating_sub(began.elapsed()));
+            let lock = paths::registry_file().with_extension("lock");
+            let mode = |m| std::fs::set_permissions(&lock, PermissionsExt::from_mode(m)).unwrap();
+            until(wait * 2 / 3);
+            mode(0o000);
+            until(wait * 4 / 3);
+            drop(other);
+            mode(0o644);
+        });
+        let ours = |reg: &mut Registry| reg.add("ours", Path::new("/vms/ours"));
+        let changed = Registry::change_within(Some(wait), &mut |_| (), ours);
+        theirs.join().unwrap();
+        changed.unwrap();
+    }
+
     /// A change waits for another's however long they take together, as long as it gets them done;
     /// and a VM just made waits past any bound, saying once for whom.
     #[test]
