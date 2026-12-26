@@ -124,26 +124,19 @@ const STOPS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
 
 /// The span a report reads Windows' record over ([`window`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Window {
+pub(super) struct Window {
     /// Its first microsecond since 1970, UTC.
-    from: i64,
+    pub from: i64,
     /// Its last.
-    to: i64,
+    pub to: i64,
     /// How it was chosen, for the file's head.
-    rule: String,
+    pub rule: String,
 }
 
 /// `display-resets.txt` for `vm`, running where `running`: Windows' record of display driver
 /// resets over the window around its last run ([`window`]).
 pub fn report(vm: &Vm, running: bool) -> String {
-    let log = vm.qemu_log();
-    let (head, tail) = ends(&log);
-    let written = std::fs::metadata(&log)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(micros);
-    let now = micros(SystemTime::now()).unwrap_or(0);
-    let w = window(&head, &tail, running, written, now);
+    let w = around(vm, running);
     let root =
         std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let dumps = root.join(r"LiveKernelReports\WATCHDOG");
@@ -156,9 +149,51 @@ pub fn report(vm: &Vm, running: bool) -> String {
     )
 }
 
+/// The window around the last run of `vm`, running where `running` ([`window`]), from an earlier
+/// run on where its GPU was lost ([`from_a_loss`]).
+pub(super) fn around(vm: &Vm, running: bool) -> Window {
+    let log = vm.qemu_log();
+    let (head, tail) = ends(&log);
+    let written = std::fs::metadata(&log)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(micros);
+    let now = micros(SystemTime::now()).unwrap_or(0);
+    let w = window(&head, &tail, running, written, now);
+    from_a_loss(w, &vm.logs_dir())
+}
+
+/// How a line goes that counts or tells a lost device: the library's degradation code.
+const LOST: &str = "rt-device-lost";
+
+/// `w`, open since the start of the oldest run in `logs`, the VM's kept logs, whose log's end tells
+/// of a lost GPU: someone who starts the VM again after a loss and then makes the report has the
+/// loss in an earlier log. The very first start's log, which is kept longest, is left out: what
+/// the system wrote then is past looking through.
+fn from_a_loss(w: Window, logs: &Path) -> Window {
+    let lost = (1..=4).rev().find_map(|n| {
+        let name = format!("qemu.{n}.log");
+        let (head, tail) = ends(&logs.join(&name));
+        let at = head_time(head.lines().next()?).or_else(|| head.lines().find_map(line_time))?;
+        (tail.contains(LOST) && at - BEFORE < w.from).then_some((name, at))
+    });
+    match lost {
+        Some((name, at)) => Window {
+            from: at - BEFORE,
+            rule: format!(
+                "from a minute before the start of logs/{name}, whose run lost its GPU; the last \
+                 run's own is {}",
+                w.rule
+            ),
+            ..w
+        },
+        None => w,
+    }
+}
+
 /// The first and the last [`END_BYTES`] of the file at `path` (all of it twice where it is no
 /// longer), each as text; empty where it cannot be read.
-fn ends(path: &Path) -> (String, String) {
+pub(super) fn ends(path: &Path) -> (String, String) {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(path) else {
         return (String::new(), String::new());
@@ -247,7 +282,7 @@ pub(super) fn head_time(line: &str) -> Option<i64> {
 /// The time a log line starts with, as QEMU's `-msg timestamp=on` and the library write it
 /// before the line's text and a space: UTC, `2026-12-12T07:31:34.026882Z`, the fraction left
 /// out where GLib, which writes QEMU's, has none. In microseconds since 1970.
-fn line_time(line: &str) -> Option<i64> {
+pub(super) fn line_time(line: &str) -> Option<i64> {
     let (stamp, _) = line.split_once(' ')?;
     let (date, time) = stamp.strip_suffix('Z')?.split_once('T')?;
     let (time, fraction) = time.split_once('.').unwrap_or((time, ""));
@@ -292,7 +327,7 @@ pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// `t`, microseconds since 1970, in UTC as the lines' times are written:
 /// `2026-12-12T07:31:34.026882Z`.
-fn utc(t: i64) -> String {
+pub(super) fn utc(t: i64) -> String {
     let (secs, us) = (t.div_euclid(MICROS), t.rem_euclid(MICROS));
     let (days, s) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let (y, m, d) = civil_date(days);
@@ -514,6 +549,35 @@ mod tests {
         assert_eq!(
             w.rule,
             "the hour before this report: logs/qemu.log names no time"
+        );
+    }
+
+    #[test]
+    fn the_window_reaches_back_to_an_earlier_run_that_lost_its_gpu() {
+        let env = crate::testenv::Env::new("resets-back");
+        let write = |name: &str, day: u32, end: &str| {
+            let text = format!("reims-ctl 1 started mac at 2026-12-{day} 15:31:33 +0800\n{end}\n");
+            std::fs::write(env.root.join(name), text).unwrap();
+        };
+        let last = Window {
+            from: AT,
+            to: AT + 600 * MICROS,
+            rule: "from a, to b".into(),
+        };
+        write(
+            "qemu.1.log",
+            11,
+            "reims-vgpu: degradation counts: rt-device-lost 3",
+        );
+        write("qemu.2.log", 10, "it ended well");
+        assert_eq!(from_a_loss(last.clone(), &env.root.join("none")), last);
+        let w = from_a_loss(last.clone(), &env.root);
+        assert_eq!(utc(w.from), "2026-12-11T07:30:33.000000Z");
+        assert_eq!(w.to, last.to);
+        assert_eq!(
+            w.rule,
+            "from a minute before the start of logs/qemu.1.log, whose run lost its GPU; the last \
+             run's own is from a, to b"
         );
     }
 

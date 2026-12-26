@@ -16,7 +16,10 @@
 //! ([`guest_macos`]). On a Linux host, system.txt sets a running VM's QEMU command line against
 //! what reims-ctl start would run now, flag by flag ([`command_section`]). On a Windows host,
 //! display-resets.txt holds Windows' own record of display driver resets and GPU engine hangs
-//! around the VM's last run, and of its own stops since ([`resets`]). gpu-check.txt says whether the
+//! around the VM's last run, and of its own stops since ([`resets`]); on a Linux host, what its
+//! kernel said of GPU faults then, as far as the user may read it ([`kernel`]). system.txt says
+//! too which firmware the VM boots, what kind of address the host's name servers have, and what
+//! the PCI devices are that the VM is given ([`facts`]). gpu-check.txt says whether the
 //! host's GPU and driver answer right, checked by the VM's own QEMU ([`mod@gpu_check`]). wireless.txt says how the
 //! VM's Wi-Fi, Bluetooth and AirDrop stand, and holds no name or address ([`mod@wireless`]). Every
 //! file written into the zip
@@ -24,7 +27,9 @@
 //! OpenCore identity, USB and disk serials, and secret environment values) are replaced with
 //! stand-ins, and system.txt leaves out the host name, user id and display serial numbers.
 
+mod facts;
 mod gpu_check;
+mod kernel;
 mod private;
 mod resets;
 mod run;
@@ -60,6 +65,9 @@ pub fn shared_tail(vm: &Vm, file: &Path, lines: usize) -> String {
 /// their start.
 const LOG_CAP: u64 = 64 << 20;
 
+/// The most of the first start's log a report takes, of its start and of its end.
+const FIRST_CAPS: [u64; 2] = [1 << 20, 3 << 20];
+
 /// How long one run of vulkaninfo may take: a GPU driver that hangs can hold it forever, and
 /// the report goes on without the rest of its output.
 pub const VULKANINFO_LIMIT: Duration = Duration::from_secs(30);
@@ -70,7 +78,8 @@ const POWERSHELL_LIMIT: Duration = Duration::from_secs(30);
 
 /// What Windows PowerShell runs for system.txt's section on a Windows host's computer: Windows'
 /// name, version and build, each CPU's name with its cores and threads, and the memory Windows
-/// has. The names of the computer and its owner are not asked for.
+/// has; and last each connected network adapter's name servers, whose addresses never reach the
+/// report ([`facts::take_name_servers`]). The names of the computer and its owner are not asked for.
 const COMPUTER_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
     Get-CimInstance Win32_OperatingSystem | ForEach-Object { \
     '{0}  {1}' -f $_.Caption, $_.Version }; \
@@ -78,7 +87,9 @@ const COMPUTER_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
     'cpu: {0}, {1} cores, {2} threads' -f $_.Name.Trim(), $_.NumberOfCores, \
     $_.NumberOfLogicalProcessors }; \
     Get-CimInstance Win32_OperatingSystem | ForEach-Object { \
-    'memory: {0} KiB' -f $_.TotalVisibleMemorySize }";
+    'memory: {0} KiB' -f $_.TotalVisibleMemorySize }; \
+    Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=TRUE' | \
+    ForEach-Object { 'dns: ' + ($_.DNSServerSearchOrder -join ' ') }";
 
 /// What Windows PowerShell runs for system.txt's display adapters: a line an adapter, its name,
 /// its PnP device ID (`PCI\VEN_10DE&DEV_2204&...`, its vendor and device IDs among it) and its
@@ -139,6 +150,16 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
         &guest_macos(vm),
         command.as_deref(),
     );
+    let mut commands = vec![vm.config.extra_args.join(" ")];
+    commands.push(resets::ends(&vm.qemu_log()).0);
+    let system = system
+        + &facts_sections(&[
+            ("firmware", facts::firmware(vm)),
+            (
+                "passed-through PCI devices",
+                facts::passed_through(Path::new("/"), &commands).filter(|_| host.os == Os::Linux),
+            ),
+        ]);
     let mut state = run.state;
     state.extend(aes_in_log(&runtime::run_log(&vm.qemu_log())));
     zip.add(&format!("{prefix}/system.txt"), system.as_bytes())?;
@@ -167,6 +188,10 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
         let record = resets::report(vm, running.is_some());
         zip.add(&format!("{prefix}/display-resets.txt"), record.as_bytes())?;
     }
+    if host.os == Os::Linux {
+        let record = kernel::report(&resets::around(vm, running.is_some()));
+        zip.add(&format!("{prefix}/display-resets.txt"), record.as_bytes())?;
+    }
     if let Ok(rd) = std::fs::read_dir(vm.logs_dir()) {
         let mut files: Vec<PathBuf> = rd
             .flatten()
@@ -176,7 +201,11 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
         files.sort();
         for f in files {
             let name = f.file_name().unwrap().to_string_lossy();
-            let mut data = read_tail(&f, LOG_CAP)?;
+            let mut data = if name.contains(".first.") {
+                read_ends(&f, FIRST_CAPS)?
+            } else {
+                read_tail(&f, LOG_CAP)?
+            };
             if name.starts_with("qemu") {
                 data = wireless::without_private(&data);
             }
@@ -624,6 +653,30 @@ fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
     Ok(b)
 }
 
+/// The file at `p`, or its first and its last bytes, as many as `caps` says, where it is longer than
+/// both, with a line between them that says how many are left out.
+fn read_ends(p: &Path, caps: [u64; 2]) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    let [first, last] = caps;
+    let len = std::fs::metadata(p)?.len();
+    if len <= first + last {
+        return read_tail(p, len);
+    }
+    let mut b = Vec::new();
+    std::fs::File::open(p)?.take(first).read_to_end(&mut b)?;
+    let out = len - first - last;
+    b.extend_from_slice(format!("\n(a report leaves out {out} bytes here)\n").as_bytes());
+    b.extend(read_tail(p, last)?);
+    Ok(b)
+}
+
+/// The sections of system.txt that `sections` has a text for, each under its title.
+fn facts_sections(sections: &[(&str, Option<String>)]) -> String {
+    (sections.iter())
+        .filter_map(|(title, body)| Some(format!("== {title}\n{}\n\n", body.as_ref()?)))
+        .collect()
+}
+
 /// What the shell's `script` prints ([`run()`]).
 fn sh(script: &str) -> String {
     run("sh", &["-c", script])
@@ -932,6 +985,9 @@ fn system_info(
         section("the running QEMU's command", command.into());
     }
     section("uname", run("uname", &["-srvm"]));
+    if matches!(host.os, Os::Mac | Os::Linux) {
+        section("name servers", facts::name_servers(Path::new("/")));
+    }
     match host.os {
         Os::Mac => {
             section("sw_vers", run("sw_vers", &[]));
@@ -994,7 +1050,9 @@ fn system_info(
             );
         }
         Os::Windows => {
-            section("computer", powershell(COMPUTER_QUERY));
+            let (computer, servers) = facts::take_name_servers(&powershell(COMPUTER_QUERY));
+            section("computer", computer);
+            section("name servers", servers);
             section("display adapters", powershell(ADAPTERS_QUERY));
             section("vulkan gpus", vulkan_gpus(&gpus));
         }
@@ -1106,9 +1164,12 @@ impl Zip {
 
     fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
         let is = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
-        // state.txt quotes the log of a start that failed, and gpu-check.txt has a log. The settings and the commands made of
+        // state.txt quotes the log of a start that failed, gpu-check.txt has a log, and
+        // display-resets.txt a system's. The settings and the commands made of
         // them hold what the user gave QEMU, another card's address or a network's.
-        let data = if name.contains("/logs/") || is(&["/state.txt", "/gpu-check.txt"]) {
+        let data = if name.contains("/logs/")
+            || is(&["/state.txt", "/gpu-check.txt", "/display-resets.txt"])
+        {
             self.private.scrub_log(data)
         } else if is(&["/system.txt", "/vm.toml", "/launch.sh"]) {
             self.private.scrub_settings(data)
@@ -2050,6 +2111,19 @@ mod tests {
 
     /// Only the four device-access groups appear in the Linux kernel section, never the user's
     /// name, private group or uid.
+    #[test]
+    fn a_first_start_s_long_log_keeps_its_two_ends() {
+        let env = crate::testenv::Env::new("read-ends");
+        let file = env.root.join("qemu.first.log");
+        std::fs::write(&file, "the head, much, the tail").unwrap();
+        let read = |caps| String::from_utf8(read_ends(&file, caps).unwrap()).unwrap();
+        assert_eq!(read([8, 16]), "the head, much, the tail");
+        assert_eq!(
+            read([8, 8]),
+            "the head\n(a report leaves out 8 bytes here)\nthe tail"
+        );
+    }
+
     #[test]
     fn device_groups_keeps_only_kvm_render_video_input() {
         assert_eq!(

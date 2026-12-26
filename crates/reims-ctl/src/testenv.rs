@@ -76,7 +76,7 @@ impl Env {
 /// driver, `nmcli` and `iw` of its Wi-Fi, `bluetoothctl` and `busctl` of its Bluetooth, and
 /// `journalctl` and `systemctl` of the services that share the two.
 #[cfg(unix)]
-const HOST_TOOLS: [&str; 9] = [
+const HOST_TOOLS: [&str; 10] = [
     "nvidia-smi",
     "lspci",
     "system_profiler",
@@ -85,6 +85,7 @@ const HOST_TOOLS: [&str; 9] = [
     "bluetoothctl",
     "busctl",
     "journalctl",
+    "dmesg",
     "systemctl",
 ];
 

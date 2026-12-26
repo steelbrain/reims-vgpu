@@ -23,7 +23,7 @@
 //! ([`launched`]).
 //!
 //! QEMU's stdout and stderr go to `logs/qemu.log`, kept for the last five starts
-//! (`qemu.1.log`, ...), the serial console's likewise.
+//! (`qemu.1.log`, ..., and the first start's as `qemu.first.log`), the serial console's likewise.
 //!
 //! A start whose VM shows its screen in reims-vgpu's own window waits, once QMP answers, for the
 //! library's line saying whether the window shows ([`start_window`]): its first frame presented,
@@ -1808,11 +1808,17 @@ fn guest_drivers_advice(
     w
 }
 
-/// Keeps the last five of a log: `x.log` becomes `x.1.log`, and so on.
+/// Keeps the last five of a log: `x.log` becomes `x.1.log`, and so on; and the first of all,
+/// `x.first.log`, as a later start would else take what the VM's first boot said: people report a
+/// boot that went wrong after they have tried again.
 fn rotate(path: &Path) {
     let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
     let dir = path.parent().unwrap();
     let nth = |n: u32| dir.join(format!("{stem}.{n}.log"));
+    let first = dir.join(format!("{stem}.first.log"));
+    if !first.exists() {
+        let _ = std::fs::rename(nth(4), &first);
+    }
     let _ = std::fs::remove_file(nth(4));
     for n in (1..4).rev() {
         let _ = std::fs::rename(nth(n), nth(n + 1));
@@ -7815,6 +7821,23 @@ mod tests {
         std::fs::remove_file(f.vm.qemu_log()).unwrap();
         assert!(!started_headless(&f.vm));
         assert_eq!(state_line(&f.vm, None, None), "stopped");
+    }
+
+    #[test]
+    fn a_log_s_last_five_and_its_first_are_kept() {
+        let env = crate::testenv::Env::new("rotate");
+        let log = env.root.join("qemu.log");
+        for start in 1..=9 {
+            rotate(&log);
+            std::fs::write(&log, format!("start {start}")).unwrap();
+        }
+        let kept = |name: &str| std::fs::read_to_string(env.root.join(name)).unwrap();
+        let names = ["", ".1", ".2", ".3", ".4", ".first"].map(|n| format!("qemu{n}.log"));
+        assert_eq!(
+            names.each_ref().map(|n| kept(n)),
+            [9, 8, 7, 6, 5, 1].map(|n| format!("start {n}"))
+        );
+        assert_eq!(std::fs::read_dir(&env.root).unwrap().count(), 6);
     }
 
     /// A script of reims-ctl command begins the VM's QEMU log as a start does, the earlier run's

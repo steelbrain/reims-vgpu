@@ -191,11 +191,12 @@ fn earlier(dir: &Path) -> String {
     // With its driver, and what a VM with its logs off has instead.
     const DEVICE: [&str; 2] = ["the rt platform's device: ", "the library's GPU is "];
     let mut text = String::new();
-    let names =
-        std::iter::once("qemu.log".to_owned()).chain((1..).map(|n| format!("qemu.{n}.log")));
+    let names = (std::iter::once("qemu.log".to_owned()))
+        .chain((1..5).map(|n| format!("qemu.{n}.log")))
+        .chain(["qemu.first.log".to_owned()]);
     for name in names {
         let Ok(log) = std::fs::File::open(dir.join(&name)) else {
-            break;
+            continue;
         };
         // The library names it as the guest's first display comes up, near the log's start.
         let mut head = Vec::new();

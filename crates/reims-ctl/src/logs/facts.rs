@@ -1,0 +1,385 @@
+//! Sections of system.txt that each tell a fault apart that the VM's logs alone don't:
+//!
+//! - **the firmware** ([`firmware`]): which build of OVMF an x86-64 VM boots, by its checksum. A VM
+//!   moved here from another program keeps that program's, and reims-ctl keeps no record of it;
+//! - **name servers** ([`name_servers`]): what kind of address the host's are, as a guest on QEMU's
+//!   own network asks them, and an installer that "could not contact the recovery server" may have
+//!   asked a VPN's;
+//! - **passed-through PCI devices** ([`passed_through`]): what the devices are that the VM's extra
+//!   arguments give it, which their addresses there don't tell. QEMU maps the VM's whole memory for
+//!   them, the GPU's memory that reims-vgpu lends the guest among it, so what they are, their IOMMU
+//!   group and how much memory QEMU may lock decide whether it can.
+//!
+//! None holds an address of the host's network, nor a path: of a name server its kind alone, of a
+//! file where it lies in words.
+
+use crate::vm::Vm;
+use sha2::{Digest, Sha256};
+use std::net::IpAddr;
+use std::path::Path;
+
+/// `vm`'s OVMF: of its code and its variables where the file is, in words, and its size, and of the
+/// code, which nothing writes, its SHA-256 too. The variables change with every start, so theirs
+/// would say nothing. None for an arm64 VM: it boots the Ambrosia whose checksum reims-ctl holds.
+pub(super) fn firmware(vm: &Vm) -> Option<String> {
+    let q35 = vm.config.q35.as_ref()?;
+    let of = |name: &str, file: &Path, sum: bool| {
+        let path = vm.path(file);
+        let place = if path.starts_with(&vm.dir) {
+            "in the VM's folder"
+        } else if ["/usr", "/opt"].iter().any(|dir| path.starts_with(dir)) {
+            "among this computer's own programs"
+        } else {
+            "outside the VM's folder"
+        };
+        let what = if sum {
+            std::fs::read(&path).map(|b| {
+                let sum: String = (Sha256::digest(&b).iter())
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                format!("{} bytes, SHA-256 {sum}", b.len())
+            })
+        } else {
+            std::fs::metadata(&path).map(|m| format!("{} bytes", m.len()))
+        };
+        // The kind of the error alone, as its text may have the path.
+        let what = what.unwrap_or_else(|e| format!("not read: {}", e.kind()));
+        format!("{name}: {place}, {what}")
+    };
+    Some(format!(
+        "{}\n{}",
+        of("OVMF's code", &q35.firmware_code, true),
+        of("OVMF's variables", &q35.firmware_vars, false)
+    ))
+}
+
+/// What kind of address `of`, a name server's, is.
+fn kind(of: IpAddr) -> &'static str {
+    let of = of.to_canonical();
+    match of {
+        ip if ip.is_loopback() || ip.is_unspecified() => "a resolver on this computer",
+        IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => {
+            "a private address, as a router's"
+        }
+        // RFC 6598's range.
+        IpAddr::V4(ip) if ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64 => {
+            "a shared address (RFC 6598), as Tailscale's or a provider's"
+        }
+        IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unicast_link_local() => {
+            "a private IPv6 address, as a router's"
+        }
+        IpAddr::V4(_) => "a public address",
+        IpAddr::V6(_) => "a public IPv6 address",
+    }
+}
+
+/// The kinds of `servers`, addresses as a system writes them, in their order.
+fn kinds<'a>(servers: impl Iterator<Item = &'a str>) -> String {
+    let kinds: Vec<&str> = servers
+        .map(|server| {
+            // A link-local address names its interface after a `%`.
+            let address = server.split('%').next().unwrap_or(server);
+            (address.parse().map(kind)).unwrap_or("no IP address")
+        })
+        .collect();
+    match kinds.is_empty() {
+        true => "none".to_owned(),
+        false => kinds.join(", then "),
+    }
+}
+
+/// The kinds of the name servers a resolv.conf, `text`, names.
+fn in_resolv_conf(text: &str) -> String {
+    kinds(text.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next()? == "nameserver").then(|| words.next())?
+    }))
+}
+
+/// The kinds of the name servers a Linux host or a Mac asks, under `root`: those /etc/resolv.conf
+/// names, which QEMU's own network reads too, and on Linux those that systemd-resolved asks where
+/// it runs, as the first are then itself.
+pub(super) fn name_servers(root: &Path) -> String {
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).ok();
+    let mut said = match read("etc/resolv.conf") {
+        Some(text) => format!("/etc/resolv.conf: {}", in_resolv_conf(&text)),
+        None => "/etc/resolv.conf: not there".to_owned(),
+    };
+    if let Some(text) = read("run/systemd/resolve/resolv.conf") {
+        said += &format!("\nsystemd-resolved asks: {}", in_resolv_conf(&text));
+    }
+    said
+}
+
+/// How a line of what Windows PowerShell answers for the computer starts that has a network
+/// adapter's name servers, with spaces between them.
+pub(super) const ADAPTER: &str = "dns: ";
+
+/// `computer`, what Windows PowerShell answered of a Windows host, without its lines of name servers
+/// ([`ADAPTER`]), and the kinds of those, a line an adapter that is connected.
+pub(super) fn take_name_servers(computer: &str) -> (String, String) {
+    let (adapters, others): (Vec<&str>, Vec<&str>) =
+        (computer.lines()).partition(|line| line.starts_with(ADAPTER.trim_end()));
+    let adapters: Vec<String> = (adapters.iter())
+        .map(|line| {
+            let servers = line.trim_start_matches(ADAPTER.trim_end());
+            format!("a connected adapter: {}", kinds(servers.split_whitespace()))
+        })
+        .collect();
+    let adapters = match adapters.is_empty() {
+        true => "not known".to_owned(),
+        false => adapters.join("\n"),
+    };
+    (others.join("\n"), adapters)
+}
+
+/// The PCI addresses `command`, a QEMU command's text, passes devices through by (`vfio-pci`'s
+/// `host=`), each once.
+fn given(command: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for device in command.split("vfio-pci").skip(1) {
+        let options = device
+            .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
+            .next()
+            .unwrap_or_default();
+        let host = (options.split(',')).find_map(|option| option.strip_prefix("host="));
+        let Some(address) = host.filter(|host| {
+            let part = |c: char| c.is_ascii_hexdigit() || matches!(c, ':' | '.');
+            !host.is_empty() && host.chars().all(part)
+        }) else {
+            continue;
+        };
+        // The PCI domain may be left out.
+        let address = match address.matches(':').count() {
+            1 => format!("0000:{address}"),
+            _ => address.to_owned(),
+        };
+        if !found.contains(&address) {
+            found.push(address);
+        }
+    }
+    found
+}
+
+/// What the host, under `root`, has at the PCI address `at`: its class, vendor and device IDs and
+/// its driver.
+fn pci_device(root: &Path, at: &str) -> String {
+    let dir = root.join("sys/bus/pci/devices").join(at);
+    let word = |file: &str| {
+        let text = std::fs::read_to_string(dir.join(file)).ok()?;
+        Some(text.trim().trim_start_matches("0x").to_owned())
+    };
+    let (Some(vendor), Some(device)) = (word("vendor"), word("device")) else {
+        return format!("{at}: not there");
+    };
+    let class = word("class").unwrap_or_default();
+    let driver = std::fs::read_link(dir.join("driver")).ok();
+    let driver = driver.as_deref().and_then(Path::file_name);
+    let driver = driver.map_or("no driver".into(), |name| {
+        format!("driver {}", name.to_string_lossy())
+    });
+    format!("{at}: [{vendor}:{device}], class {class}, {driver}")
+}
+
+/// What the host's PCI devices are that `commands`, texts of the VM's QEMU command, pass through to
+/// the guest, under `root`, each with its IOMMU group and the group's other devices, and how much
+/// memory a process may lock, which the devices' maps of the VM's memory need; None where they pass
+/// none through.
+pub(super) fn passed_through(root: &Path, commands: &[String]) -> Option<String> {
+    let given = given(&commands.join("\n"));
+    if given.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for at in &given {
+        let group = root
+            .join("sys/bus/pci/devices")
+            .join(at)
+            .join("iommu_group");
+        let mut line = pci_device(root, at);
+        if let Ok(entries) = std::fs::read_dir(group.join("devices")) {
+            let mut others: Vec<String> = (entries.flatten())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|other| other != at)
+                .collect();
+            others.sort();
+            line += &format!("; {} more in its IOMMU group", others.len());
+            let others = others.iter().map(|other| pci_device(root, other));
+            line = std::iter::once(line)
+                .chain(others.map(|other| format!("  beside {other}")))
+                .collect::<Vec<_>>()
+                .join("\n");
+        } else {
+            line += "; in no IOMMU group";
+        }
+        lines.push(line);
+    }
+    let limits = std::fs::read_to_string(root.join("proc/self/limits")).unwrap_or_default();
+    let locked = (limits.lines())
+        .find_map(|line| line.strip_prefix("Max locked memory"))
+        .map(|rest| rest.split_whitespace().take(2).collect::<Vec<_>>());
+    if let Some([soft, hard]) = locked.as_deref() {
+        lines.push(format!(
+            "memory a process may lock: {soft} (at most {hard}), in bytes"
+        ));
+    }
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_server_is_told_by_its_kind_and_never_its_address() {
+        let text = "# by a program\nsearch home.example\nnameserver 127.0.0.53\n\
+            nameserver 192.168.7.1\nnameserver 100.100.100.100\nnameserver 9.9.9.9\n\
+            nameserver fe80::1%wlan0\nnameserver fd00::53\nnameserver 2620:fe::fe\n\
+            nameserver ::1\nnameserver 169.254.1.1\nnameserver ::ffff:10.1.2.3\n\
+            nameserver nowhere\noptions edns0\n";
+        let said = in_resolv_conf(text);
+        assert_eq!(
+            said.split(", then ").collect::<Vec<_>>(),
+            [
+                "a resolver on this computer",
+                "a private address, as a router's",
+                "a shared address (RFC 6598), as Tailscale's or a provider's",
+                "a public address",
+                "a private IPv6 address, as a router's",
+                "a private IPv6 address, as a router's",
+                "a public IPv6 address",
+                "a resolver on this computer",
+                "a private address, as a router's",
+                "a private address, as a router's",
+                "no IP address",
+            ]
+        );
+        for private in [
+            "127.0", "192.168", "100.100", "9.9", "fd00", "2620", "home", "wlan0",
+        ] {
+            assert!(!said.contains(private), "{private}: {said}");
+        }
+        assert_eq!(in_resolv_conf("search home.example\n"), "none");
+    }
+
+    #[test]
+    fn a_host_s_name_servers_are_its_files_and_systemd_resolved_s() {
+        let env = crate::testenv::Env::new("facts-dns");
+        assert_eq!(name_servers(&env.root), "/etc/resolv.conf: not there");
+        let write = |file: &str, text: &str| {
+            let file = env.root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        write("etc/resolv.conf", "nameserver 127.0.0.53\n");
+        write(
+            "run/systemd/resolve/resolv.conf",
+            "nameserver 192.168.7.1\n",
+        );
+        assert_eq!(
+            name_servers(&env.root),
+            "/etc/resolv.conf: a resolver on this computer\n\
+             systemd-resolved asks: a private address, as a router's"
+        );
+    }
+
+    #[test]
+    fn windows_answer_loses_its_name_servers_addresses() {
+        let answer = "Microsoft Windows 11 Pro  10.0.26200\r\ncpu: A CPU, 8 cores, 16 threads\r\n\
+            dns: 192.168.7.1 1.1.1.1\r\ndns: \r\nmemory: 33554432 KiB\r\n";
+        let (computer, servers) = take_name_servers(answer);
+        assert_eq!(
+            computer,
+            "Microsoft Windows 11 Pro  10.0.26200\ncpu: A CPU, 8 cores, 16 threads\n\
+             memory: 33554432 KiB"
+        );
+        assert_eq!(
+            servers,
+            "a connected adapter: a private address, as a router's, then a public address\n\
+             a connected adapter: none"
+        );
+        let (same, unknown) = take_name_servers("powershell is not installed on this host");
+        assert_eq!(same, "powershell is not installed on this host");
+        assert_eq!(unknown, "not known");
+    }
+
+    #[test]
+    fn the_firmware_is_told_by_its_place_and_checksum_and_never_its_path() {
+        let env = crate::testenv::Env::new("facts-firmware");
+        let mut vm = super::super::tests::vm_logging(&env, "");
+        let q35 = |code: &Path| {
+            let of = format!(
+                "opencore = \"opencore.img\"\nfirmware_code = \"{}\"\nfirmware_vars = \"OVMF_VARS.fd\"",
+                crate::testenv::toml_path(code)
+            );
+            Some(toml::from_str(&of).unwrap())
+        };
+        std::fs::write(vm.dir.join("OVMF_CODE.fd"), "abc").unwrap();
+        vm.config.q35 = q35(Path::new("OVMF_CODE.fd"));
+        assert_eq!(
+            firmware(&vm).unwrap(),
+            "OVMF's code: in the VM's folder, 3 bytes, SHA-256 \
+             ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n\
+             OVMF's variables: in the VM's folder, not read: entity not found"
+        );
+        let elsewhere = env.root.join("alices-files").join("CODE.fd");
+        vm.config.q35 = q35(&elsewhere);
+        let said = firmware(&vm).unwrap();
+        assert!(
+            said.starts_with("OVMF's code: outside the VM's folder, not read: "),
+            "{said}"
+        );
+        assert!(!said.contains("alice"), "{said}");
+        vm.config.q35 = None;
+        assert_eq!(firmware(&vm), None);
+    }
+
+    #[test]
+    fn a_command_s_passed_through_devices_are_found_once() {
+        let command = "qemu-system-x86_64 -device vfio-pci,host=0000:0b:00.3 \\\n  \
+            -device 'vfio-pci,id=a,host=0b:00.3,x=1' -device vfio-pci,sysfsdev=/sys/x \
+            -device vfio-pci,host=../../etc -device vfio-pci,host=01:00.0";
+        assert_eq!(given(command), ["0000:0b:00.3", "0000:01:00.0"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_passed_through_device_is_told_with_its_group_and_the_locked_memory() {
+        let env = crate::testenv::Env::new("facts-vfio");
+        let devices = env.root.join("sys/bus/pci/devices");
+        let group = env.root.join("sys/kernel/iommu_groups/22/devices");
+        std::fs::create_dir_all(&group).unwrap();
+        for (at, [vendor, device, class], driver) in [
+            ("0000:0b:00.3", ["0x1022", "0x149c", "0x0c0330"], "vfio-pci"),
+            ("0000:0b:00.0", ["0x1022", "0x1485", "0x130000"], ""),
+        ] {
+            let dir = devices.join(at);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (file, word) in [("vendor", vendor), ("device", device), ("class", class)] {
+                std::fs::write(dir.join(file), format!("{word}\n")).unwrap();
+            }
+            if !driver.is_empty() {
+                let driver = env.root.join("sys/bus/pci/drivers").join(driver);
+                std::os::unix::fs::symlink(driver, dir.join("driver")).unwrap();
+            }
+            std::os::unix::fs::symlink(group.parent().unwrap(), dir.join("iommu_group")).unwrap();
+            std::fs::write(group.join(at), "").unwrap();
+        }
+        std::fs::create_dir_all(env.root.join("proc/self")).unwrap();
+        std::fs::write(
+            env.root.join("proc/self/limits"),
+            "Limit                     Soft Limit           Hard Limit           Units     \n\
+             Max locked memory         8388608              unlimited            bytes     \n",
+        )
+        .unwrap();
+        let commands = ["-device vfio-pci,host=0b:00.3 -device vfio-pci,host=0000:44:00.0".into()];
+        assert_eq!(
+            passed_through(&env.root, &commands).unwrap(),
+            "0000:0b:00.3: [1022:149c], class 0c0330, driver vfio-pci; 1 more in its IOMMU group\n  \
+             beside 0000:0b:00.0: [1022:1485], class 130000, no driver\n\
+             0000:44:00.0: not there; in no IOMMU group\n\
+             memory a process may lock: 8388608 (at most unlimited), in bytes"
+        );
+        assert_eq!(passed_through(&env.root, &["-device nvme".into()]), None);
+    }
+}

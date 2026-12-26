@@ -813,7 +813,9 @@ fn report_help() -> String {
          the commits reims-ctl, the VM's GPU library and the install were built from, and a line \
          saying so where they differ, then what reims-ctl doctor says, the guest's macOS version \
          as the VM's disk names it, and on Linux, for a running VM, the flags its QEMU runs with that reims-ctl start would \
-         not give it now and those start would add; \
+         not give it now and those start would add, the checksum of the VM's firmware, what the \
+         PCI devices are that you gave it, and whether this computer asks a public, a private or \
+         its own name server, without the address; \
          vulkaninfo.txt, all vulkaninfo says about this host's \
          Vulkan drivers and GPUs, below a line that says how it ended: its exit status, that it \
          was stopped after {} s, or that vulkaninfo isn't installed (on Linux and on a Mac, the \
@@ -830,8 +832,11 @@ fn report_help() -> String {
          into qemu.log for the report; on a Windows host, display-resets.txt, the display driver \
          resets and GPU hangs Windows logged and the live kernel dumps it wrote around the VM's \
          last run, and the first blue screens since that run began, with their times, to set \
-         beside qemu.log's; wireless.txt, why the VM has or \
-         lacks Wi-Fi, Bluetooth and AirDrop; and logs/, the end of each of its logs, where \
+         beside qemu.log's; on a Linux host, \
+         display-resets.txt has what the kernel said of GPU faults then, where you may read its \
+         lines, without the names of your other programs; wireless.txt, why the VM has or \
+         lacks Wi-Fi, Bluetooth and AirDrop; and logs/, the end of each of its logs, \
+         those of the last five starts and of the first, where \
          qemu.log says which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
          wireless.txt is there with wireless off too. Its first lines have what most often \
          decides: which macOS the VM has and whether we have a Wi-Fi driver for it, which system \
