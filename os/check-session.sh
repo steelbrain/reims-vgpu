@@ -285,6 +285,21 @@ for key in Windows+Enter Windows+D Windows+Shift+Q Windows+Shift+E; do
     check "the bar names $key" grep -qF "$key: " <<< "$line"
 done
 
+# On a screen narrower than its texts the hints give way, rather than run on over the clock and
+# past the screen's end. A battery and a network's long name make a laptop's screen as narrow.
+back=$(sed -n '/window#waybar {/,/}/s/^ *background: #\([0-9a-f]\{6\}\);$/\1/p' /usr/lib/reimsos/waybar.css)
+ends_clean() {
+    local w
+    for w in 800 790 780; do
+        as swaymsg output HEADLESS-1 resolution "${w}x600" > /dev/null
+        sleep 2
+        [[ $(as grim -t ppm -g "$((w - 4)),0 4x26" - | tail -c $((4 * 26 * 3)) |
+            od -An -v -tx1 -w3 | tr -d ' ' | sort -u) == "$back" ]] || return 1
+    done
+}
+check "the bar's texts end before a narrow screen does" ends_clean
+picture 9-narrow
+
 as swaymsg exit > /dev/null 2>&1 || true
 
 # The user the installer makes (os/profile's module reimsos-user), with its commands run in this
