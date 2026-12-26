@@ -495,6 +495,20 @@ fn passing(what: &str) -> impl Fn(io::Error) -> Why {
     move |e| Why::Now(format!("{what}: {e}"))
 }
 
+/// What there is to `take` of a try that began at `since`, and whether that still goes on for longer than
+/// one does. The time is asked for `now`, before the look: a try may end just after that, and the service
+/// may be held up between the two.
+fn taken<T>(
+    since: u64,
+    now: impl FnOnce() -> u64,
+    take: impl FnOnce() -> Result<T, TryRecvError>,
+) -> (Result<T, TryRecvError>, bool) {
+    let late = now().saturating_sub(since) >= ANSWERS;
+    let found = take();
+    let hangs = late && matches!(found, Err(TryRecvError::Empty));
+    (found, hangs)
+}
+
 /// What the second thread is at.
 struct Work {
     seat: Seat,
@@ -1244,12 +1258,12 @@ impl Service {
     fn leave_the_try(&mut self) {
         let Some(work) = self.work.take() else { return };
         // It may be over, and nobody took what it found yet.
-        let found = work.done.try_recv();
+        let (found, hangs) = taken(work.since, || self.now(), || work.done.try_recv());
         match found.map(|found| self.weighs(&work.seat, found)) {
             Ok(Ok(found)) if found != Found::Silent => {
                 self.note(&work.seat, found);
             }
-            Err(TryRecvError::Empty) if self.now().saturating_sub(work.since) >= ANSWERS => {}
+            Err(_) if hangs => {}
             _ => {
                 self.memory.let_be(&work.seat.name);
                 self.keep();
@@ -2681,6 +2695,7 @@ impl Guest {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::os::unix::net::UnixDatagram;
 
     use reims_vgpu_awdl::frame::{begin_body, write_action};
@@ -3451,6 +3466,20 @@ mod tests {
                 }
                 assert_eq!(service.beside(&seat).is_some(), known.is_none());
             }
+        }
+    }
+
+    /// A try goes on as the service looks, ends right after that, and only then is it late.
+    #[test]
+    fn a_try_that_was_in_time_as_it_was_looked_at_is_not_held_to_hang() {
+        for (before, hangs) in [(ANSWERS - 1, false), (ANSWERS, true)] {
+            let clock = Cell::new(before);
+            let look = || {
+                clock.set(before + 1_000_000);
+                Err::<(), _>(TryRecvError::Empty)
+            };
+            let found = taken(0, || clock.get(), look);
+            assert_eq!(found, (Err(TryRecvError::Empty), hangs));
         }
     }
 
