@@ -2014,16 +2014,19 @@ mod unix {
             let mut answered = 0;
             while now() < asked + 30_000_000 && got.is_none() {
                 if now() >= asked + next {
-                    let _ = both[asks].node.end.packet(
-                        to[asks],
-                        &numbered(ASKED, number, 600),
-                        now(),
-                    );
+                    let _ =
+                        both[asks]
+                            .node
+                            .end
+                            .packet(to[asks], &numbered(ASKED, number, 600), now());
                     tries += 1;
                     next = next * 2 + 800_000;
                 }
                 both.iter_mut().for_each(|b| b.turn(&now));
-                let questions = both[1 - asks].came.iter().filter(|c| **c == (ASKED, number));
+                let questions = both[1 - asks]
+                    .came
+                    .iter()
+                    .filter(|c| **c == (ASKED, number));
                 while answered < questions.clone().count() {
                     answered += 1;
                     let _ = both[1 - asks].node.end.packet(
@@ -2043,7 +2046,12 @@ mod unix {
                  {got:?} ms, {tries} times asked, {answered} came; channels and frames not heard before \
                  {before:?} and after {after:?}; left out {:?}",
                 ["one", "two"][asks],
-                both.each_ref().map(|b| (b.node.end.counts().late, b.node.end.counts().unheard, b.node.end.counts().strangers, b.node.end.counts().time)),
+                both.each_ref().map(|b| (
+                    b.node.end.counts().late,
+                    b.node.end.counts().unheard,
+                    b.node.end.counts().strangers,
+                    b.node.end.counts().time
+                )),
             );
         }
         println!("TRY slower than 1.5 s: {slow}");

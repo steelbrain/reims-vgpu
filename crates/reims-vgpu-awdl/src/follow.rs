@@ -858,7 +858,7 @@ mod tests {
         );
         // Two of them, whichever is where.
         for on in [[6, 149], [149, 6]] {
-            for moves in 0..4 {
+            for moves in 1..5 {
                 let together = two(on, moves);
                 let met = together.iter().position(|t| *t).unwrap();
                 assert!(met <= 25, "{on:?} after {moves} moves: {met} tenths");
