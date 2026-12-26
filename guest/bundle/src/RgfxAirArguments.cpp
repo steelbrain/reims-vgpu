@@ -1465,6 +1465,93 @@ std::string globalName(const Module &m, uint64_t v)
 	return {};
 }
 
+// What an argument's node says of the bindings an RgfxAirFunction lists.
+enum class ArgumentNode {
+	None,       // no binding: an output, a built-in, or a kind that binds no texture (bindsNoTexture)
+	Binding,    // a binding the list takes
+	Threadgroup, // threadgroup memory: a location of its own table, and no buffer
+	Unread,     // a binding the reader does not follow
+};
+
+// One argument's node, an entry point's or a program-scope binding's: its binding in `a`, where it
+// has one the list takes, and in `kindAt` the operand its kind is at (past the function constant it
+// is declared under, whatever that constant's value).
+ArgumentNode argumentNode(const Module &m, const Module::Md &arg, RgfxAirArgument &a, size_t &kindAt)
+{
+	kindAt = 1;
+	if (arg.ops.size() < 2)
+		return ArgumentNode::Unread;
+	const std::string *kind = mdString(m, arg.ops[1]);
+	// An argument declared under a function constant: the constant's node, then its kind.
+	if (kind != nullptr && *kind == "air.function_constant") {
+		kindAt = 3;
+		kind = arg.ops.size() > kindAt ? mdString(m, arg.ops[kindAt]) : nullptr;
+		if (kind == nullptr)
+			return ArgumentNode::Unread;
+	}
+	if (kind == nullptr)
+		return ArgumentNode::None; // an output or a built-in, of no binding
+	a = {};
+	a.access = RgfxAirAccess::Unknown;
+	// An OpenCL C kernel's argument passed by value is a buffer of the value at its index.
+	if (*kind == "air.buffer" || *kind == "air.constant")
+		a.kind = RgfxAirKind::Buffer;
+	else if (*kind == "air.indirect_buffer")
+		a.kind = RgfxAirKind::IndirectBuffer;
+	else if (*kind == "air.texture")
+		a.kind = RgfxAirKind::Texture;
+	else if (*kind == "air.sampler")
+		a.kind = RgfxAirKind::Sampler;
+	else if (!bindsNoTexture(*kind) && hasBinding(m, arg))
+		return ArgumentNode::Unread; // of a kind the reader does not know: it may be a texture
+	else
+		return ArgumentNode::None; // a built-in, a stage input or a kind that binds no texture
+	if (!binding(m, arg, kindAt + 1, a))
+		return ArgumentNode::Unread;
+	if (a.kind == RgfxAirKind::Buffer && threadgroupMemory(m, arg))
+		return ArgumentNode::Threadgroup;
+	// A texture of no access the reader knows is one it may write.
+	if (a.kind == RgfxAirKind::Texture && a.access == RgfxAirAccess::Unknown)
+		return ArgumentNode::Unread;
+	if (a.kind == RgfxAirKind::IndirectBuffer)
+		a.writesTextures = indirectWritesTextures(m, arg);
+	return ArgumentNode::Binding;
+}
+
+// The bindings the module's program names at its own scope (`air.global_bindings`: a node each, of
+// `air.global_binding`, the global that holds it and an argument's node, whose position is -1), in
+// the module's order. A function's module of a .metallib lists those the function reaches, itself or
+// through a function it calls, and no other (read: Apple's compiler of macOS 27's SDK,
+// tests/program_scope.metal). False where one does not read.
+bool programScopeOf(const Module &m, std::vector<RgfxAirArgument> &out)
+{
+	out.clear();
+	auto it = m.named.find("air.global_bindings");
+	if (it == m.named.end())
+		return true;
+	for (uint64_t id : it->second) {
+		const Module::Md *node = mdAt(m, id);
+		if (node == nullptr || node->kind != Module::Md::kNode || node->ops.size() < 3)
+			return false;
+		const Module::Md *arg = mdAt(m, node->ops[2]);
+		if (arg == nullptr || arg->kind != Module::Md::kNode)
+			return false;
+		RgfxAirArgument a;
+		size_t kindAt;
+		switch (argumentNode(m, *arg, a, kindAt)) {
+		case ArgumentNode::Unread:
+			return false;
+		case ArgumentNode::Binding:
+			out.push_back(a);
+			break;
+		case ArgumentNode::None:
+		case ArgumentNode::Threadgroup:
+			break;
+		}
+	}
+	return true;
+}
+
 // One entry point's node: the function, then two nodes, the second its arguments. False where its
 // arguments do not read; `out.name` is then the function's name, or empty where the node names no
 // function of the module.
@@ -1494,61 +1581,7 @@ bool entryPoint(const Module &m, uint64_t id, RgfxAirStage stage, RgfxAirFunctio
 	const Module::Md *args = mdAt(m, entry->ops[2]);
 	if (out.name.empty() || args == nullptr || args->kind != Module::Md::kNode)
 		return false;
-	for (uint64_t argId : args->ops) {
-		const Module::Md *arg = mdAt(m, argId);
-		if (arg == nullptr || arg->kind != Module::Md::kNode || arg->ops.size() < 2)
-			return false;
-		size_t kindAt = 1;
-		const std::string *kind = mdString(m, arg->ops[1]);
-		// An argument declared under a function constant: the constant's node, then its kind.
-		// It is the function's whatever the constant's value.
-		if (kind != nullptr && *kind == "air.function_constant") {
-			kindAt = 3;
-			kind = arg->ops.size() > kindAt ? mdString(m, arg->ops[kindAt]) : nullptr;
-			if (kind == nullptr)
-				return false;
-		}
-		if (kind == nullptr)
-			continue; // an output or a built-in, of no binding
-		RgfxAirArgument a = {};
-		a.access = RgfxAirAccess::Unknown;
-		// An OpenCL C kernel's argument passed by value is a buffer of the value at its index.
-		if (*kind == "air.buffer" || *kind == "air.constant")
-			a.kind = RgfxAirKind::Buffer;
-		else if (*kind == "air.indirect_buffer")
-			a.kind = RgfxAirKind::IndirectBuffer;
-		else if (*kind == "air.texture")
-			a.kind = RgfxAirKind::Texture;
-		else if (*kind == "air.sampler")
-			a.kind = RgfxAirKind::Sampler;
-		else if (bindsNoTexture(*kind)) {
-			// No argument the bindings list, but a function table's or an acceleration
-			// structure's location may overlap another of the buffers' table.
-			RgfxAirArgument t = {};
-			if (bindsAmongBuffers(*kind)) {
-				if (!binding(m, *arg, kindAt + 1, t) || t.anyIndex || t.anyCount) {
-					out.locationsMayOverlap = true;
-				} else {
-					const uint64_t from = t.index, to = static_cast<uint64_t>(t.index) + t.count;
-					for (const Location &l : locations)
-						if (l.table == 0 && l.from < to && from < l.to)
-							out.locationsMayOverlap = true;
-					locations.push_back({0, from, to});
-				}
-			}
-			continue;
-		}
-		else if (hasBinding(m, *arg))
-			return false; // a binding of a kind the reader does not know: it may be a texture
-		else
-			continue; // a built-in or a stage input, of no binding
-		if (!binding(m, *arg, kindAt + 1, a))
-			return false;
-		const bool threadgroup = a.kind == RgfxAirKind::Buffer && threadgroupMemory(m, *arg);
-		const int table = threadgroup                         ? 1
-		                  : a.kind == RgfxAirKind::Texture ? 2
-		                  : a.kind == RgfxAirKind::Sampler ? 3
-		                                                   : 0;
+	const auto located = [&](int table, const RgfxAirArgument &a) {
 		if (a.anyIndex || a.anyCount)
 			out.locationsMayOverlap = true;
 		const uint64_t from = a.index, to = static_cast<uint64_t>(a.index) + a.count;
@@ -1556,14 +1589,36 @@ bool entryPoint(const Module &m, uint64_t id, RgfxAirStage stage, RgfxAirFunctio
 			if (l.table == table && l.from < to && from < l.to)
 				out.locationsMayOverlap = true;
 		locations.push_back({table, from, to});
-		if (threadgroup)
-			continue; // threadgroup memory: no buffer at its index
-		// A texture of no access the reader knows is one it may write.
-		if (a.kind == RgfxAirKind::Texture && a.access == RgfxAirAccess::Unknown)
+	};
+	for (uint64_t argId : args->ops) {
+		const Module::Md *arg = mdAt(m, argId);
+		if (arg == nullptr || arg->kind != Module::Md::kNode)
 			return false;
-		if (a.kind == RgfxAirKind::IndirectBuffer)
-			a.writesTextures = indirectWritesTextures(m, *arg);
-		out.arguments.push_back(a);
+		RgfxAirArgument a;
+		size_t kindAt;
+		const ArgumentNode is = argumentNode(m, *arg, a, kindAt);
+		if (is == ArgumentNode::Unread)
+			return false;
+		if (is == ArgumentNode::None) {
+			// No argument the bindings list, but a function table's or an acceleration
+			// structure's location may overlap another of the buffers' table.
+			const std::string *kind = mdString(m, arg->ops[kindAt]);
+			RgfxAirArgument t = {};
+			if (kind == nullptr || !bindsAmongBuffers(*kind))
+				continue;
+			if (!binding(m, *arg, kindAt + 1, t) || t.anyIndex || t.anyCount)
+				out.locationsMayOverlap = true;
+			else
+				located(0, t);
+			continue;
+		}
+		located(is == ArgumentNode::Threadgroup     ? 1
+		        : a.kind == RgfxAirKind::Texture ? 2
+		        : a.kind == RgfxAirKind::Sampler ? 3
+		                                         : 0,
+		        a);
+		if (is == ArgumentNode::Binding)
+			out.arguments.push_back(a);
 	}
 	return true;
 }
@@ -3094,18 +3149,22 @@ bool functionsOf(const Module &m, std::vector<RgfxAirFunction> &out)
 	               {"air.fragment", RgfxAirStage::Fragment}};
 	std::vector<RgfxAirConstant> constants;
 	const bool constantsRead = readConstants(m, constants);
+	std::vector<RgfxAirArgument> programScope;
+	const bool programScopeRead = programScopeOf(m, programScope);
 	for (const auto &s : kStages) {
 		auto it = m.named.find(s.name);
 		if (it == m.named.end())
 			continue;
 		for (uint64_t id : it->second) {
 			RgfxAirFunction f;
-			if (!entryPoint(m, id, s.stage, f)) {
-				if (f.name.empty())
-					continue;
-				f.argumentsRead = false;
+			const bool read = entryPoint(m, id, s.stage, f);
+			if (!read && f.name.empty())
+				continue;
+			f.argumentsRead = read && programScopeRead;
+			if (f.argumentsRead)
+				f.arguments.insert(f.arguments.end(), programScope.begin(), programScope.end());
+			else
 				f.arguments.clear();
-			}
 			if (s.stage == RgfxAirStage::Kernel)
 				f.maxTotalThreads = maxWorkGroupSize(m, id);
 			f.constants = constants;

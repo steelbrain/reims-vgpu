@@ -103,7 +103,9 @@ struct RgfxAirConstant {
 	bool required = false;
 };
 
-// One entry point: its name, stage and binding arguments, in the module's order, and the function
+// One entry point: its name, stage and binding arguments, in the module's order, then the bindings
+// its module's program names at its own scope (`device uint *constant words [[buffer(2)]];`, Metal
+// 3.2), which the function reaches with no argument and may write; and the function
 // constants its module declares (`constantsRead` false where they did not read). `argumentsRead`
 // is false where an argument's node is not one the reader follows (a binding of a kind it does
 // not know, a texture of no access it knows, a binding it cannot read): which bindings the

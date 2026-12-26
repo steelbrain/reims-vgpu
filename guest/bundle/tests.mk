@@ -5,7 +5,8 @@
 #   make test       build + run the checks: the serialiser check (x86_64, under
 #                   Rosetta), the AIR argument reader's check (x86_64, under Rosetta,
 #                   over .metallibs built from tests/air_arguments.metal,
-#                   tests/air_arguments_old.metal and tests/air_arguments_11.metal, the module
+#                   tests/air_arguments_old.metal, tests/air_arguments_11.metal and
+#                   tests/program_scope.metal, the module
 #                   of every function of the first, and the repo's committed metallibs), the
 #                   Metal-shell wrapper/routing check (x86_64, under Rosetta; the
 #                   device shell is not in its binary), and the device's base-class
@@ -231,6 +232,10 @@ $(eval $(call METALLIB,air_arguments_old,tests,macos-metal1.2,10.12))
 # air.address_space on a buffer argument (tests/air_arguments_11.metal).
 $(eval $(call METALLIB,air_arguments_11,tests,macos-metal2.3,11.0))
 
+# The same reader over functions that reach bindings their program names at its own scope, which
+# Metal takes from 3.2 on (tests/program_scope.metal), and the shell tests' writes of a surface so.
+$(eval $(call METALLIB,program_scope,tests,metal3.2,15.0))
+
 # The repo's committed metallibs, which Apple's compiler built from our own sources: the reader
 # finds every function of them (tests/air_arguments_test.cpp).
 COMMITTED_METALLIBS = ../../tests/suite/fixtures/shaders:../../crates/reims-vgpu-vulkan/metallibs
@@ -306,7 +311,7 @@ $(VIDEO_DRIVER_TESTBIN): $(VIDEO_DRIVER_TESTOBJS) tests/video_driver_tests.cpp $
 TEST_LIBS = $(CI_KERNEL) $(AIR_REFLECTED) $(patsubst %,$(BUILD)/%.metallib,air_arguments \
 	air_arguments_old air_arguments_11 oracle_reflection oracle_overlap oracle_fnreflect \
 	stage_attributes predicated_arguments undecided_locations stitchable stitch_constants patch \
-	stage_in_oracle oracle_bundle_ds)
+	stage_in_oracle oracle_bundle_ds program_scope)
 
 test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TESTBIN) \
 	$(MEMBERS_TESTBIN) $(TOOLS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) \
@@ -316,12 +321,14 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 	RGFX_AIR_ARGUMENTS=$(BUILD)/air_arguments.metallib RGFX_AIR_MODULE=$(AIR_MODULE) \
 		RGFX_AIR_ARGUMENTS_OLD=$(BUILD)/air_arguments_old.metallib \
 		RGFX_AIR_ARGUMENTS_11=$(BUILD)/air_arguments_11.metallib \
+		RGFX_PROGRAM_SCOPE=$(BUILD)/program_scope.metallib \
 		RGFX_ORACLE_REFLECTION=$(BUILD)/oracle_reflection.metallib \
 		RGFX_COMMITTED_METALLIBS=$(COMMITTED_METALLIBS) arch -$(ARCH) $(AIR_TESTBIN)
 	RGFX_CI_KERNEL=$(CI_KERNEL) RGFX_STITCHABLE=$(BUILD)/stitchable.metallib \
 		RGFX_STITCH_CONSTANTS=$(BUILD)/stitch_constants.metallib \
 		RGFX_AIR_ARGUMENTS=$(BUILD)/air_arguments.metallib \
 		RGFX_AIR_ARGUMENTS_11=$(BUILD)/air_arguments_11.metallib \
+		RGFX_PROGRAM_SCOPE=$(BUILD)/program_scope.metallib \
 		RGFX_LIBRARY_FILE=$(LIBRARY_FILE) RGFX_AIR_REFLECTED=$(AIR_REFLECTED) \
 		RGFX_ORACLE_REFLECTION=$(BUILD)/oracle_reflection.metallib \
 		RGFX_PATCH=$(BUILD)/patch.metallib RGFX_ORACLE_OVERLAP=$(BUILD)/oracle_overlap.metallib \

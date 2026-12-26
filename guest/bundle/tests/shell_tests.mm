@@ -26046,6 +26046,54 @@ void test_iosurface_writes_by_function()
 			CHECK(named(cb) == want);
 		}
 
+		// A kernel that writes the texture its program names at its own scope, itself or through a
+		// function it calls (tests/program_scope.metal): named, so that a CPU's lock waits for the
+		// write and no process reads the surface as it was. One that only reads the program's: not
+		// named. Used to read, one whose program names the argument buffer that writes it: named.
+		{
+			const char *path = getenv("RGFX_PROGRAM_SCOPE");
+			CHECK(path != nullptr);
+			NSData *bytes = path != nullptr ? [NSData dataWithContentsOfFile:@(path)] : nil;
+			CHECK(bytes.length > 0);
+			Fixture made(0x20000); // the library's bytes fit
+			uint32_t status = 0;
+			RgfxLibrary *lib = [RgfxLibrary libraryWithData:bytes.bytes
+			                                         length:bytes.length
+			                                            key:nullptr
+			                                         device:nil
+			                                     serializer:&made.ser
+			                                         status:&status];
+			CHECK(lib != nil);
+			[lib rgfxSetSource:dispatch_data_create(bytes.bytes, bytes.length, nil, ^{
+				     (void)bytes;
+			     })
+			       shadowMaker:^id<MTLLibrary>(dispatch_data_t) {
+				       return nil;
+			       }];
+			for (const auto &[name, index, used, want] :
+			     {std::tuple<NSString *, NSUInteger, bool, int>{@"writes_texture", 3, false, 1},
+			      {@"writes_texture", 1, false, 0},
+			      {@"writes_through_a_call", 3, false, 1},
+			      {@"reads_only", 1, false, 0},
+			      {@"none_of_them", 3, false, 0},
+			      {@"writes_held", 0, true, 1},
+			      {@"reads_only", 0, true, 0}}) {
+				RgfxComputePipelineState *ps =
+				    compute((RgfxFunction *)[lib newFunctionWithName:name]);
+				drainRing(control);
+				cb = [queue commandBuffer];
+				ce = [cb computeCommandEncoder];
+				[ce setComputePipelineState:ps];
+				if (used)
+					[ce useResource:t usage:MTLResourceUsageRead];
+				else
+					[ce setTexture:t atIndex:index];
+				[ce dispatchThreads:one threadsPerThreadgroup:one];
+				[ce endEncoding];
+				CHECK(named(cb) == want);
+			}
+		}
+
 		// Used to read, then a kernel whose argument buffer may write a texture: named, as a
 		// discrete Mac's driver lands the write whatever usage was given; one whose argument
 		// buffer writes none: not named; one whose arguments are unknown: named.

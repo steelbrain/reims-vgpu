@@ -12,7 +12,8 @@
 // function constants, as its function's CNST tag lists them; the same over the .metallib built
 // from tests/air_arguments_old.metal for macOS 10.12 (RGFX_AIR_ARGUMENTS_OLD); each buffer's
 // address space where a module built for macOS 11 names none (RGFX_AIR_ARGUMENTS_11, from
-// tests/air_arguments_11.metal); every node of an
+// tests/air_arguments_11.metal); the bindings a program names at its own scope, among those of each
+// function that reaches one (RGFX_PROGRAM_SCOPE, from tests/program_scope.metal); every node of an
 // entry point whole (rgfxReadAirEntries), over the oracle probe's library (RGFX_ORACLE_REFLECTION,
 // built from tools/oracle/oracle_reflection.metal); no answer, nor a crash, for bytes that are
 // not such a module; one read of each module answering what the three readers answer, and the
@@ -1725,6 +1726,43 @@ int main()
 		check(oldCompared.first == 3 && oldCompared.second == 1,
 		      "the older functions' constants compared (" + std::to_string(oldCompared.first) +
 		          ", " + std::to_string(oldCompared.second) + " with constants)");
+	}
+
+	// Bindings a program names at its own scope (tests/program_scope.metal): each function's, behind
+	// its arguments, those it reaches itself, through a function it calls or where a function
+	// constant says, and none it does not. A texture or a buffer it writes there is one it writes.
+	{
+		const char *scopePath = std::getenv("RGFX_PROGRAM_SCOPE");
+		check(scopePath != nullptr, "RGFX_PROGRAM_SCOPE names the program scope's test library");
+		const std::vector<uint8_t> scope = readFile(scopePath);
+		for (const char *name : {"writes_texture", "writes_through_a_call"}) {
+			const RgfxAirFunction fn = entry(scope, name);
+			check(fn.arguments.size() == 1, std::string(name) + ": the program's texture alone");
+			expect(fn, RgfxAirKind::Texture, 3, 1, RgfxAirAccess::Write, "the program's texture at 3");
+			check(rgfxAirWritesTexture(fn, 3) && !rgfxAirWritesTexture(fn, 1) && rgfxBuffersMayWrite(&fn) == 0,
+			      std::string(name) + " writes texture 3 alone");
+		}
+		const RgfxAirFunction gated = entry(scope, "writes_behind_a_constant");
+		check(gated.arguments.size() == 2 && rgfxAirWritesTexture(gated, 3) && rgfxBuffersMayWrite(&gated) == 1u << 0,
+		      "writes_behind_a_constant: its own buffer and the program's texture, written whatever the constant");
+		const RgfxAirFunction words = entry(scope, "writes_words");
+		check(words.arguments.size() == 2 && rgfxBuffersMayWrite(&words) == 1u << 2,
+		      "writes_words may write the program's buffer at 2, and not the constant at 4");
+		expect(words, RgfxAirKind::Buffer, 4, 1, RgfxAirAccess::Read, "the program's constant at 4");
+		const RgfxAirFunction inVertex = entry(scope, "writes_in_vertex");
+		check(inVertex.stage == RgfxAirStage::Vertex && rgfxBuffersMayWrite(&inVertex) == 1u << 2,
+		      "writes_in_vertex may write the program's buffer at 2 alone");
+		const RgfxAirFunction held = entry(scope, "writes_held");
+		const RgfxAirArgument *holder = ::at(held, RgfxAirKind::IndirectBuffer, 5);
+		check(held.arguments.size() == 1 && holder != nullptr && holder->writesTextures,
+		      "writes_held: the program's argument buffer at 5 writes a member texture");
+		const RgfxAirFunction reads = entry(scope, "reads_only");
+		expect(reads, RgfxAirKind::Texture, 1, 1, RgfxAirAccess::Sample, "the program's sampled texture at 1");
+		check(reads.arguments.size() == 3 && !rgfxAirWritesTexture(reads, 1) && rgfxBuffersMayWrite(&reads) == 1u << 0,
+		      "reads_only: its own buffer written, the program's texture and constant read");
+		const RgfxAirFunction own = entry(scope, "none_of_them");
+		check(own.arguments.size() == 1 && rgfxBuffersMayWrite(&own) == 1u << 0,
+		      "none_of_them: its own buffer alone");
 	}
 
 	// A module built for macOS 11 (tests/air_arguments_11.metal, RGFX_AIR_ARGUMENTS_11) names no
