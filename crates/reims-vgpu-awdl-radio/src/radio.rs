@@ -50,8 +50,8 @@ const DECLINES_AT_ONCE: u64 = 16;
 /// not told by its own.
 const QUIET: u64 = 10_000_000;
 const SLOW: u32 = 5_000;
-/// How long the host's connection may be away, in microseconds, before the card is asked whether
-/// it still works. One that moves to another access point is back before.
+/// How long the host's connection may be away, in microseconds, before the link ends for
+/// that. One that moves to another access point is back before.
 const AWAY: u64 = 5_000_000;
 
 /// How soon after the interfaces were made, or went to another channel, in microseconds, a
@@ -453,6 +453,12 @@ impl Radio {
         &mut self.wifi.lists
     }
 
+    /// For tests: its card.
+    #[cfg(test)]
+    pub fn card(&mut self) -> &mut Card {
+        &mut self.card
+    }
+
     /// For tests: the commands that it gives the kernel from now on.
     #[cfg(test)]
     pub fn given(&mut self) -> std::sync::mpsc::Receiver<u8> {
@@ -481,9 +487,9 @@ impl Radio {
         Ok(there)
     }
 
-    /// Whether the interface numbered `index` is one of its own two.
-    pub fn is_its_own(&self, index: u32) -> bool {
-        [self.owner, self.listener].contains(&index)
+    /// The numbers of its own two interfaces.
+    pub fn its_own(&self) -> [u32; 2] {
+        [self.owner, self.listener]
     }
 
     /// Takes its own two out of the interfaces `there`: they are no part of what the host does.

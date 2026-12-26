@@ -462,15 +462,34 @@ impl Wifi {
     }
 
     /// Has the host's interface numbered `index` listen on the channel at `mhz` for a moment, and
-    /// waits for the end of it.
+    /// waits for the end of it. Whether it did, and not where the host `joins` a network: that is asked
+    /// right before the card is, with nothing left to wait for in between.
     ///
     /// # Errors
     /// The kernel's, that the card gave the scan up, or that it didn't end within `wait`.
-    pub fn scan(&mut self, index: u32, mhz: u32, wait: Duration) -> io::Result<()> {
+    pub fn scan(
+        &mut self,
+        index: u32,
+        mhz: u32,
+        wait: Duration,
+        joins: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
         let mut events = Socket::new(libc::NETLINK_GENERIC)?;
         let (_, groups) = family(&mut events)?;
         let group = groups.iter().find(|(name, _)| name == "scan");
         events.join(group.ok_or(ErrorKind::NotFound)?.1)?;
+        self.scan_heard(&events, index, mhz, wait, joins)
+    }
+
+    /// [`Wifi::scan`] once `events` tells of its end.
+    fn scan_heard(
+        &mut self,
+        events: &Socket,
+        index: u32,
+        mhz: u32,
+        wait: Duration,
+        joins: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
         // With no names to ask for, it sends nothing.
         let a = Attributes::default()
             .number(attribute::IFINDEX, index)
@@ -478,6 +497,9 @@ impl Wifi {
                 given::SCAN_FREQUENCIES,
                 &Attributes::default().number(1, mhz),
             );
+        if joins() {
+            return Ok(false);
+        }
         self.ask(command::TRIGGER_SCAN, 0, &a)?;
         let ended = events.event(wait, |body| {
             let (head, attributes) = body.split_at_checked(4)?;
@@ -490,7 +512,7 @@ impl Wifi {
             }
         });
         match ended {
-            Some(true) => Ok(()),
+            Some(true) => Ok(true),
             Some(false) => Err(ErrorKind::Interrupted.into()),
             None => Err(ErrorKind::TimedOut.into()),
         }
@@ -608,6 +630,23 @@ pub fn addresses(ours: bool) -> Vec<Address> {
 mod tests {
     use super::*;
     use reims_vgpu_awdl::frame::{LONGEST_PACKET, write_data};
+
+    /// A join may begin while the kernel is asked how to hear of the end.
+    #[test]
+    fn a_card_that_the_host_joins_a_network_with_is_not_asked_for_a_scan() {
+        for joins in [true, false] {
+            let (ours, _kernel) = std::os::unix::net::UnixDatagram::pair().unwrap();
+            let events = Socket::made_up(ours.into());
+            let (tells, given) = std::sync::mpsc::channel();
+            let mut wifi = Wifi::of_none();
+            wifi.given = Some(tells);
+            let scanned = wifi.scan_heard(&events, 3, 2437, Duration::ZERO, || joins);
+            assert_eq!(scanned.ok(), joins.then_some(false));
+            let given: Vec<_> = given.try_iter().collect();
+            let asked = [command::TRIGGER_SCAN];
+            assert_eq!(given, if joins { &[][..] } else { &asked });
+        }
+    }
 
     #[test]
     fn a_scan_s_answer_has_an_access_point() {

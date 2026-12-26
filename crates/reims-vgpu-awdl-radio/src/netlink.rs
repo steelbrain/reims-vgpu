@@ -110,7 +110,7 @@ impl Socket {
     }
 
     /// Gives each event that waits to `each`, by its body, and says whether there were any. Some may
-    /// have been lost, which the kernel tells as an error: that is one too.
+    /// have been lost, which the kernel tells as an error: that is one with an empty body.
     pub fn take(&self, mut each: impl FnMut(&[u8])) -> bool {
         let mut buffer = vec![0_u8; DATAGRAM];
         let mut any = false;
@@ -128,6 +128,7 @@ impl Socket {
             if got <= 0 {
                 if io::Error::last_os_error().raw_os_error() == Some(libc::ENOBUFS) {
                     any = true;
+                    each(&[]);
                     continue;
                 }
                 return any;

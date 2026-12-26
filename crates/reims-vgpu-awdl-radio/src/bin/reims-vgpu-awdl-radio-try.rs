@@ -1727,10 +1727,10 @@ mod unix {
                     Some("moves") => guest.join_on(ONE, Channels::ALL.and_moves()),
                     Some(_) => guest.join_on(ONE, Channels::C44),
                 };
-                // The card may just be asked whether it still works.
+                // The card may just be tried, which it is again after a fault.
                 let start = Instant::now();
                 let mut answer = ask();
-                while answer == Some(Report::Busy) && start.elapsed() < Duration::from_secs(8) {
+                while answer == Some(Report::Busy) && start.elapsed() < Duration::from_secs(12) {
                     std::thread::sleep(Duration::from_millis(200));
                     answer = ask();
                 }

@@ -9,12 +9,16 @@
 //! stood still over 40 such frames that were all heard). So a card is refused for what its driver
 //! refuses, and for good for the connection it costs, for its stops, and for nothing else.
 //!
+//! A good card is tried again before it gets the link once more, where that ended by a fault. Nothing
+//! is asked of the card as it does: the computer may be joining a network with it. Where that begins
+//! during a try, the try ends at once and has found nothing.
+//!
 //! A card whose driver was not shown to keep a connection beside the link ([`crate::shown`]) is tried
 //! only while the computer uses it for nothing.
 
 use std::io;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::frame::{begin_body, write_action, write_data};
@@ -39,6 +43,8 @@ const STANDS: Duration = Duration::from_secs(3);
 /// How long a card that doesn't answer may take to come back to itself: a driver starts one that
 /// stopped again.
 const RECOVERS: Duration = Duration::from_secs(5);
+/// Why a try that a join ended came to nothing.
+const JOINS: &str = "the computer joins a network";
 /// The longest a scan of one channel is waited for.
 const SCAN: Duration = Duration::from_secs(3);
 
@@ -63,25 +69,85 @@ pub enum After {
     Gone,
 }
 
+/// What the kernel tells of the host's Wi-Fi during a try.
+pub struct Watch {
+    events: Socket,
+    card: u32,
+    /// The try's own interfaces.
+    own: Vec<u32>,
+    /// Whether the host joins a network with the card, or is about to.
+    joins: bool,
+    /// Whether one side chose the last end of the host's connection.
+    chosen: bool,
+}
+
+impl Watch {
+    /// From now on, of the card with this number.
+    ///
+    /// # Errors
+    /// The kernel's: with nothing heard of a join there is no try.
+    pub fn new(card: u32) -> io::Result<Watch> {
+        Ok(Watch::over(kernel::events()?, card))
+    }
+
+    fn over(events: Socket, card: u32) -> Watch {
+        Watch {
+            events,
+            card,
+            own: Vec::new(),
+            joins: false,
+            chosen: false,
+        }
+    }
+
+    /// Whether the host joins a network with the card, or is about to, as far as was told until now. It
+    /// may where some of that was lost.
+    fn joins(&mut self) -> bool {
+        self.events.take(|event| {
+            let its = |card: u32| card == self.card;
+            let sign = joins::sign(event).is_some_and(|(card, interface, sign)| {
+                its(card) && sign != Sign::Searched && !self.own.contains(&interface)
+            });
+            self.joins |= event.is_empty() || sign;
+            if let Some(end) = end(event).filter(|end| its(end.card)) {
+                self.chosen = end.chosen;
+            }
+        });
+        self.joins
+    }
+
+    /// Waits until `end`, or for a join. Whether none came.
+    fn rests(&mut self, end: Instant) -> bool {
+        while !self.joins() {
+            let left = end.saturating_duration_since(now());
+            if left.is_zero() {
+                return true;
+            }
+            sleep(left.min(Duration::from_millis(5)));
+        }
+        false
+    }
+}
+
 /// The host's own interface on `card`, where it is up.
-pub fn station(card: &Card, there: &[Interface]) -> Option<Interface> {
+fn station(card: &Card, there: &[Interface]) -> Option<Interface> {
     let mut of = there.iter().filter(|i| i.card == card.number);
     of.find(|i| i.kind == STATION && host::up(&i.name)).cloned()
 }
 
 /// Asks the card at `seat` whether it still works, by a scan of the channel at `mhz` on the host's
-/// `station`, whose results no one reads. It waits for a card that is starting again. A join that
-/// `events` tell of comes first.
-pub fn after(
+/// `station`, whose results no one reads. It waits for a card that is starting again. A join comes
+/// first.
+fn after(
     seat: &Seat,
     card: &Card,
     station: Option<&Interface>,
     mhz: u32,
-    events: Option<&Socket>,
+    watch: &mut Watch,
 ) -> After {
     let end = serve::after(RECOVERS);
     loop {
-        let after = look(seat, card, station, mhz, events);
+        let after = look(seat, card, station, mhz, watch);
         if !matches!(after, After::Down | After::Hung | After::Unknown) || now() >= end {
             return after;
         }
@@ -89,23 +155,12 @@ pub fn after(
     }
 }
 
-/// Whether the `events` that wait tell that the interface numbered `station` joins a network, or is
-/// about to.
-pub fn joins(events: &Socket, station: u32) -> bool {
-    let mut joins = false;
-    events.take(|event| {
-        let sign = joins::sign(event).filter(|(_, interface, _)| *interface == station);
-        joins |= sign.is_some_and(|(_, _, sign)| sign != Sign::Searched);
-    });
-    joins
-}
-
 fn look(
     seat: &Seat,
     card: &Card,
     station: Option<&Interface>,
     mhz: u32,
-    events: Option<&Socket>,
+    watch: &mut Watch,
 ) -> After {
     if !seat.there() {
         return After::Gone;
@@ -130,11 +185,9 @@ fn look(
     if !host::up(name) {
         return After::Down;
     }
-    if events.is_some_and(|events| joins(events, index)) {
-        return After::Joins;
-    }
-    match wifi.scan(index, mhz, SCAN) {
-        Ok(()) => After::Works,
+    match wifi.scan(index, mhz, SCAN, || watch.joins()) {
+        Ok(true) => After::Works,
+        Ok(false) => After::Joins,
         // It is busy with another scan, or with joining a network.
         Err(e) if e.raw_os_error() == Some(libc::EBUSY) => After::Works,
         // It took the question, and didn't end what it was asked for.
@@ -164,10 +217,14 @@ impl From<io::Error> for Failed {
 
 /// Sends frames for all and for a node that isn't there beside the connection, and waits for the
 /// outcome of one for the node, as not every driver tells that of a group's.
-fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
+fn frames(place: Place, packets: &Packets, watch: &mut Watch) -> Result<Found, Failed> {
     let (own, nobody) = (random()?, random()?);
     let (antennas, mhz) = (place.card.antennas, place.mhz);
+    if watch.joins() {
+        return Err(Failed::Passing(JOINS.into()));
+    }
     let mut radio = Radio::make(place, own, packets, 0)?;
+    watch.own = radio.its_own().to_vec();
     radio.know(nobody, 0)?;
     // The version of the link's and the kind of a node, which every node's frame has.
     let body = [begin_body(0), vec![0x15, 2, 0, 0x34, 1]].concat();
@@ -184,7 +241,7 @@ fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
     let end = serve::after(FRAMES);
     let mut buffer = [0; LONGEST];
     let mut came = false;
-    while taken && !came && now() < end {
+    while taken && !came && now() < end && !watch.joins() {
         if let Some(got) = packets.next(&mut buffer) {
             let got = radiotap::read(got).filter(|g| g.sent.is_some());
             came = got.and_then(|g| radio.flights.back(g.frame)).is_some();
@@ -193,8 +250,15 @@ fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
         }
     }
     let stood = serve::after(STANDS);
-    if came {
-        sleep(stood.saturating_duration_since(now()));
+    let joins = if came {
+        !watch.rests(stood)
+    } else {
+        watch.joins()
+    };
+    if joins {
+        // The host waits for the card.
+        radio.end();
+        return Err(Failed::Passing(JOINS.into()));
     }
     let stands = radio.stands(0);
     radio.end();
@@ -268,34 +332,32 @@ fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
         After::Down => Ok(Found::Lost),
         After::Unknown => Err("the card couldn't be asked whether it still works".into()),
         After::Works | After::Joins if saw.lost => Ok(Found::Lost),
-        After::Joins => Err("the computer joins a network".into()),
+        After::Joins => Err(JOINS.into()),
         After::Works => return None,
     })
 }
 
-/// Tries the card at `seat` in the place given. The error is why it couldn't be tried now, in words.
-pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String> {
+/// Tries the card at `seat` in the place given, as `watch` hears the host. The error is why it couldn't
+/// be tried now, in words.
+pub fn run(
+    seat: &Seat,
+    place: Place,
+    packets: &Packets,
+    mut watch: Watch,
+) -> Result<Found, String> {
     let (card, there, mhz) = (place.card.clone(), place.there.clone(), place.mhz);
     let own = station(&card, &there);
-    let (dumps, events) = (seat.dumps(), kernel::events().ok());
-    let joins = kernel::events().ok();
-    let sent = frames(place, packets);
-    let after = after(seat, &card, own.as_ref(), mhz, joins.as_ref());
+    let dumps = seat.dumps();
+    let sent = frames(place, packets, &mut watch);
+    let after = after(seat, &card, own.as_ref(), mhz, &mut watch);
     let there_now = Wifi::new().and_then(|mut wifi| wifi.interfaces());
     let gone = connected(&card, &there) && there_now.is_ok_and(|now| !connected(&card, &now));
-    let mut chosen = false;
-    if let Some(events) = events {
-        events.take(|event| {
-            chosen = end(event)
-                .filter(|e| e.card == card.number)
-                .map_or(chosen, |e| e.chosen);
-        });
-    }
+    watch.joins();
     let saw = Saw {
         after,
         crashed: !seat.dumps().is_subset(&dumps),
         lost: gone || matches!(sent, Ok(Found::Lost)),
-        chosen,
+        chosen: watch.chosen,
     };
     if let Some(verdict) = verdict(&saw) {
         return verdict;
@@ -312,7 +374,60 @@ pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixDatagram;
+
     use super::*;
+    use crate::attributes::Attributes;
+
+    /// The kernel's word `command` of the interface numbered `interface` of a card.
+    fn event(command: u8, card: u32, interface: u32) -> Vec<u8> {
+        let of = Attributes::default().number(1, card).number(3, interface);
+        let len = u32::try_from(20 + of.bytes().len()).unwrap();
+        // Its length, a kind, no flags, two numbers, and the command.
+        let head = [len, 16, 0, 0, u32::from_ne_bytes([command, 1, 0, 0])];
+        [head.map(u32::to_ne_bytes).as_flattened(), of.bytes()].concat()
+    }
+
+    fn watch(card: u32) -> (Watch, UnixDatagram) {
+        let (ours, kernel) = UnixDatagram::pair().unwrap();
+        let mut watch = Watch::over(Socket::made_up(ours.into()), card);
+        watch.own = vec![1, 2];
+        (watch, kernel)
+    }
+
+    /// A card is one, whichever of its interfaces joins.
+    #[test]
+    fn a_join_on_any_of_the_host_s_interfaces_of_the_card_ends_a_try() {
+        // An access point enters, a step, the end of a search and of a connection.
+        for (command, card, interface, joins) in [
+            (19, 7, 3, true),
+            (37, 7, 3, true),
+            (37, 7, 4, true),
+            (48, 7, 3, true),
+            (34, 7, 3, false),
+            (37, 8, 3, false),
+            (19, 7, 1, false),
+            (19, 7, 2, false),
+        ] {
+            let (mut watch, kernel) = watch(7);
+            assert!(!watch.joins());
+            kernel.send(&event(command, card, interface)).unwrap();
+            let what = format!("{command} of {card}, {interface}");
+            assert_eq!(watch.joins(), joins, "{what}");
+            assert_eq!(watch.joins(), joins, "{what}: it stays so");
+            let begins = now();
+            assert_eq!(
+                watch.rests(begins + Duration::from_millis(50)),
+                !joins,
+                "{what}"
+            );
+            assert_eq!(
+                begins.elapsed() < Duration::from_millis(50),
+                joins,
+                "{what}"
+            );
+        }
+    }
 
     #[test]
     fn a_card_that_stops_or_costs_the_connection_is_told_from_a_user_who_leaves() {

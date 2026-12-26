@@ -48,8 +48,9 @@ const WORDS: [(&str, Option<Found>); 7] = [
     ("mute", Some(Found::Silent)),
     ("hung", Some(Found::Hung)),
 ];
-/// The word where a try is going on, and where none is.
-const TRYING: [&str; 2] = ["trying", "-"];
+/// The word where a try is going on, where one is due before the card gets the link again, and where
+/// neither is so.
+const TRYING: [&str; 3] = ["trying", "due", "-"];
 
 #[derive(Clone)]
 struct Line {
@@ -60,6 +61,9 @@ struct Line {
     bad: u8,
     /// Whether a try is going on. It is still there where the whole computer stopped during it.
     trying: bool,
+    /// Whether a good card is to be tried again before it gets the link: that ended by a fault, and
+    /// nobody knows whose. A computer that starts again meanwhile says nothing about the card.
+    due: bool,
     /// The kernel's release all this holds for.
     release: String,
     /// The computer's start it was found in, or in which the try began.
@@ -92,6 +96,8 @@ impl Memory {
                 found: *found,
                 bad: bad.parse().ok()?,
                 trying: trying == TRYING[0],
+                // A try of a good card was due, and is until it comes to something.
+                due: TRYING[..2].contains(&trying),
                 release: release.into(),
                 start: began.into(),
             };
@@ -111,7 +117,11 @@ impl Memory {
         let line = |l: &Line| {
             let word = WORDS.iter().find(|(_, found)| *found == l.found);
             let word = word.map_or("", |(word, _)| word);
-            let trying = if l.trying { TRYING[0] } else { TRYING[1] };
+            let trying = match l.trying {
+                true => TRYING[0],
+                false if l.due => TRYING[1],
+                false => TRYING[2],
+            };
             let (bad, release, start) = (l.bad, &l.release, &l.start);
             format!("{}\t{word}\t{bad}\t{trying}\t{release}\t{start}\n", l.card)
         };
@@ -130,6 +140,7 @@ impl Memory {
                 found: None,
                 bad: 0,
                 trying: false,
+                due: false,
                 release,
                 start: String::new(),
             })
@@ -151,6 +162,15 @@ impl Memory {
             start: clean(start),
             ..line
         });
+    }
+
+    /// Notes whether a try of `card` is due before it gets the link again, where it was found good.
+    /// Whether that is news.
+    pub fn is_due(&mut self, card: &str, due: bool) -> bool {
+        let card = clean(card);
+        let good = |l: &&mut Line| l.card == card && l.found == Some(Found::Can) && l.due != due;
+        let line = self.0.iter_mut().find(good);
+        line.map(|line| line.due = due).is_some()
     }
 
     /// Notes that the try of `card` came to nothing, neither good nor bad.
@@ -176,6 +196,7 @@ impl Memory {
             found: Some(found),
             bad,
             trying: false,
+            due: false,
             release,
             start: clean(start),
             ..line
@@ -189,7 +210,7 @@ impl Memory {
         let found = line.found?;
         let holds = match found {
             Found::Lost | Found::Hung => true,
-            Found::Can => same,
+            Found::Can => same && !line.due,
             Found::Silent => same && line.start == start && line.bad >= VERDICT,
             Found::Cannot => same && line.bad >= VERDICT,
         };
@@ -222,6 +243,7 @@ mod tests {
         Begins,
         LetBe,
         Finds(Found),
+        Due(bool),
     }
     use Then::*;
 
@@ -235,6 +257,7 @@ mod tests {
                 Begins => m.begins("a card", release, start),
                 LetBe => m.let_be("a card"),
                 Finds(found) => m.note("a card", *found, release, start),
+                Due(due) => drop(m.is_due("a card", *due)),
             }
             text = m.text();
         }
@@ -246,6 +269,39 @@ mod tests {
         assert_eq!(after(&[]), None);
         assert_eq!(after(&[(Finds(Can), "7.3", "before")]), Some(Can));
         assert_eq!(after(&[(Finds(Can), "7.2", "today")]), None);
+    }
+
+    /// The mark is kept as the service ends, or the computer. That is no finding.
+    #[test]
+    fn a_good_card_that_a_try_is_due_for_gets_no_link_before_that() {
+        let due = || vec![(Finds(Can), "7.3", "before"), (Due(true), "7.3", "before")];
+        let then = |more: Vec<(Then, &'static str, &'static str)>| {
+            let mut all = due();
+            all.extend(more);
+            after(&all)
+        };
+        assert_eq!(then(vec![]), None);
+        // One that came to nothing, or that the service's end cut off, leaves it due.
+        let begins = || (Begins, "7.3", "today");
+        assert_eq!(then(vec![begins(), (LetBe, "7.3", "today")]), None);
+        assert_eq!(then(vec![begins()]), None);
+        assert_eq!(then(vec![(Begins, "7.3", "before")]), Some(Hung));
+        for found in [Can, Lost, Hung] {
+            assert_eq!(
+                then(vec![begins(), (Finds(found), "7.3", "today")]),
+                Some(found)
+            );
+        }
+        // The computer had a connection with it since.
+        assert_eq!(then(vec![(Due(false), "7.3", "today")]), Some(Can));
+        for bad in [Lost, Hung] {
+            let of = [(Finds(bad), "7.3", "today"), (Due(true), "7.3", "today")];
+            assert_eq!(after(&of), Some(bad), "that holds");
+        }
+        let mut m = Memory::default();
+        assert!(!m.is_due("a card", true), "it is to be tried anyway");
+        m.note("a card", Can, "7.3", "today");
+        assert!(m.is_due("a card", true) && !m.is_due("a card", true));
     }
 
     #[test]

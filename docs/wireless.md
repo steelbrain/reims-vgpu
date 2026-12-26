@@ -206,8 +206,9 @@ the Bluetooth one, with one question and one password. If you have the Bluetooth
 from an earlier nightly can cut your computer off its Wi-Fi, so VMs you start no longer use it until
 you've renewed it.
 
-- The service tries your card once, for some seconds, while your computer doesn't use it. It never
-  tries a MediaTek card. If the card can't do it, the VM has Wi-Fi and Bluetooth without AirDrop.
+- The service tries your card once, for some seconds, while your computer doesn't use it, and once
+  more after AirDrop's link broke off. It never tries a MediaTek card. If the card can't do it, the
+  VM has Wi-Fi and Bluetooth without AirDrop.
 - If your card stops, or your computer loses its connection, right as AirDrop begins, the service
   turns AirDrop off for that card for good, also after a restart or a new kernel. Leaving a network
   yourself doesn't count. To try the card again, remove the services and install them again.
