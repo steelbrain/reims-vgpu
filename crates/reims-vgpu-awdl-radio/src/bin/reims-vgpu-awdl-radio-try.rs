@@ -287,21 +287,24 @@ mod moves {
         others: u64,
         moved: Option<u8>,
         after: Duration,
+        /// How long the guest heard nothing of the node's at most, to the end too.
+        still: Duration,
     }
 
     /// Both are there for `lasts`, or until the guest's radio moves where `until_moved`, and
     /// exchange data where they `talk`, each frame with the next `number`. `presence` is as the
-    /// listener takes it.
+    /// listener takes it. The node `follows` the guest's radio where that goes.
     fn go(
         guest: &mut Guest,
         packets: &Packets,
         presence: &[u8],
         number: &mut u64,
         talk: bool,
-        lasts: Duration,
-        until_moved: bool,
+        (lasts, until_moved): (Duration, bool),
+        mut follows: impl FnMut(u8),
     ) -> Came {
         let (start, mut came) = (Instant::now(), Came::default());
+        let mut last = start;
         for turn in 0.. {
             if start.elapsed() >= lasts {
                 break;
@@ -323,8 +326,17 @@ mod moves {
             for report in all(guest, Duration::from_millis(10)) {
                 match report {
                     Report::Sent { heard: true, .. } => came.heard += 1,
-                    Report::Heard { bytes, .. } if bytes[4..10] == ONE.0 => came.others += 1,
-                    Report::Moved(served) => came.moved = Some(served.channel),
+                    Report::Heard { bytes, .. } if bytes[4..10] == ONE.0 => {
+                        (came.others, came.still) =
+                            (came.others + 1, came.still.max(last.elapsed()));
+                        last = Instant::now();
+                    }
+                    // On no slot it is off the card for a moment.
+                    Report::Moved(served) if served.slots == Slots::default() => {}
+                    Report::Moved(served) => {
+                        came.moved = Some(served.channel);
+                        follows(served.channel);
+                    }
                     _ => {}
                 }
             }
@@ -332,7 +344,7 @@ mod moves {
                 break;
             }
         }
-        came.after = start.elapsed();
+        (came.after, came.still) = (start.elapsed(), came.still.max(last.elapsed()));
         came
     }
 
@@ -362,8 +374,8 @@ mod moves {
                 &presence,
                 &mut number,
                 talk,
-                lasts,
-                until_moved,
+                (lasts, until_moved),
+                |_| (),
             )
         };
         let came = lasts(false, 3, false);
@@ -422,6 +434,7 @@ mod moves {
         let packets = Packets::new().unwrap();
         packets.bind(listener).unwrap();
         let mut number = 0;
+        let mut at = 6;
         for (lasts, until_moved) in [(10, true), (seconds, false)] {
             let lasts = Duration::from_secs(lasts);
             let came = go(
@@ -430,17 +443,28 @@ mod moves {
                 &presence,
                 &mut number,
                 true,
-                lasts,
-                until_moved,
+                (lasts, until_moved),
+                // A node that listens on several channels in turn is soon on the guest's.
+                |to| {
+                    if to != at {
+                        let mhz = if to == 6 {
+                            2437
+                        } else {
+                            5000 + 5 * u32::from(to)
+                        };
+                        wifi.stop(owner).unwrap();
+                        wifi.begin(owner, TWO, to, mhz).unwrap();
+                        at = to;
+                    }
+                },
             );
             said.is(
                 came.others > 0 && (!until_moved || came.moved == Some(home)),
-                &format!("a file goes: {came:?}"),
+                &format!(
+                    "a file goes: {came:?}, still: {} ms",
+                    came.still.as_millis()
+                ),
             );
-            if until_moved {
-                wifi.stop(owner).unwrap();
-                wifi.begin(owner, TWO, home, mhz).unwrap();
-            }
         }
         said.red
     }
