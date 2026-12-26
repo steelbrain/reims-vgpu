@@ -1158,4 +1158,23 @@ mod tests {
         assert_eq!(i.on, [2437, 5220]);
         assert_eq!(Interface::read(link(1).bytes()), None);
     }
+
+    /// The kernel lists devices that no program sees as an interface too, by their card, their kind and a
+    /// number of their own (net/wireless/nl80211.c, `nl80211_send_iface`). NetworkManager has one made on
+    /// most cards, and a list with one of them is no broken one.
+    #[test]
+    fn a_device_that_is_no_interface_reads_with_none_of_its_numbers() {
+        // For Wi-Fi Direct, and for the neighbours' own networks.
+        for kind in [10, 12] {
+            let device = 3_u64 << 32 | 2;
+            let message = Attributes::default()
+                .number(1, 3)
+                .number(5, kind)
+                .with(153, &device.to_ne_bytes())
+                .with(6, &[2; 6]);
+            let i = Interface::read(message.bytes()).unwrap();
+            assert_eq!((i.index, i.card, i.kind), (None, 3, kind));
+            assert!(i.name.is_empty() && i.on.is_empty());
+        }
+    }
 }
