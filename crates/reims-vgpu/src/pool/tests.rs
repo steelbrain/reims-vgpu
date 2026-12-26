@@ -1063,6 +1063,7 @@ fn a_take_over_a_given_back_carve_and_past_it_zeroes_all_of_it() {
 fn a_freed_blocks_bytes_are_zeroed_ahead_and_a_take_over_them_leaves_them() {
     let host = Arc::new(Host::default());
     let (pool, _blocks, ledger) = live_pool(&host, LONG);
+    let takes = counted(TAKE_WAITS_CODE);
     assert_eq!(answer(&take(&ledger, 1, TAKE_ALIGN)), Some((0, TAKE_ALIGN)));
     assert_eq!(
         answer(&take(&ledger, 1, TAKE_ALIGN)),
@@ -1100,6 +1101,15 @@ fn a_freed_blocks_bytes_are_zeroed_ahead_and_a_take_over_them_leaves_them() {
         "the zeroer's hold counted"
     );
     assert!(all(&pool, TAKE_ALIGN, TAKE_ALIGN, 0x5a));
+    // The first two takes, which waited for zeroing, are counted on their workers just after their
+    // answers too: in before the last take's counts are told from theirs.
+    while counted(TAKE_WAITS_CODE) < takes + 2 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the first takes are counted"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     // A byte the pool's record says reads zero, made 0x77 here: the take leaves it.
     fill(&pool, 0, 1, 0x77);
     let prezeroed = counted(TAKE_ZERO_PREZEROED_BYTES_CODE);
