@@ -3483,7 +3483,7 @@ describes the machine and how to run it on Ambrosia.
 `reims-ctl start` runs an arm64 VM on that machine as `check-boot.sh` boots
 one ("arm64 guests: the boot check of our configuration", below), with:
 - the image of Ambrosia's release that `crates/reims-ctl/src/ambrosia.rs`
-  pins, 0.1.5, by its zip's and its image's SHA-256. The installer's
+  pins, 0.1.6, by its zip's and its image's SHA-256. The installer's
   `reims-ctl __record-install` downloads it into the data directory, as an
   update of a prebuilt release does where there is an arm64 VM, and a start
   downloads it where it is missing;
