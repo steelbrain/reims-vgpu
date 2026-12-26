@@ -270,15 +270,19 @@ is its transport:
   that never runs, with vCPU 0's CPUID and TSC frequency, its id one past
   every APIC id the machine can give (`KVM_CAP_MAX_VCPU_ID` is one higher
   for it, fw_cfg's CPU count unchanged; an id past 254 makes none). A call
-  holds KVM's SRCU, which a slot change waits for, so each run of pool adds
-  or removals, and each removal's slot delete, pauses the populate first,
-  signalling the call in flight to end it, and a 20 ms timer ends a call
-  that a slot change from elsewhere left retrying on an obsolete root. A
-  removal deletes the piece's KVM slots on the library's thread before it
-  is queued (`kvm_unmap_before_del`), as WHPX unmaps it there: the delete
-  zaps what the populate mapped, 3-8 ms for a 256 MiB piece on the 780M and
-  the 3090, which the BQL would otherwise hold for, and the removal's
-  transaction then finds no slot. The vCPU's TSC is
+  holds KVM's SRCU, which a slot change waits for, so each change of a
+  piece's slot pauses the populate first, signalling the call in flight, and
+  a 20 ms timer signals a call that a slot change from elsewhere left
+  retrying on an obsolete root. A signal ends a call once the page fault it
+  is in ends, which can take long: a fault on the GPU's memory waits while
+  the GPU's driver allocates, 119 ms where the host compacted its memory
+  (12-25). So the slots change on the library's thread, before the ask is
+  queued and with no lock held: a piece's slots are made there
+  (`kvm_map_ahead`) and deleted there (`kvm_unmap_before_del`), as WHPX maps
+  and unmaps it there, and the memory transaction under the BQL then changes
+  nothing in KVM and pauses nothing (`hw/display/reims-pool-asks.h`, and its
+  `test-reims-pool-asks`). The delete also zaps what the populate mapped,
+  3-8 ms for a 256 MiB piece on the 780M and the 3090. The vCPU's TSC is
   written to 0 after each reset-level put of a guest vCPU's, so it stays in
   their TSC generation and KVM's master clock stays on across a guest
   reboot. Under WHPX the call is `WHvAdviseGpaRange`'s populate, a
