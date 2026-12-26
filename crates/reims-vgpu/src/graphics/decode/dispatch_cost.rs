@@ -327,9 +327,7 @@ fn step_op(step: Step) -> Vec<u8> {
 /// The `COMMAND_BUFFER` message of command buffer `cb` of a repetition of `shape`, as the bundle
 /// sends its ops ([`steps`]).
 fn command_buffer(shape: Shape, cb: usize, cb_obj_id: u64) -> Vec<u8> {
-    let ops: Vec<u8> = (steps(shape, cb).into_iter())
-        .flat_map(|step| step_op(step))
-        .collect();
+    let ops: Vec<u8> = (steps(shape, cb).into_iter()).flat_map(step_op).collect();
     let m = RgfxCommandBuffer {
         header: RgfxMsgHeader::of(
             RGFX_CMD_COMMAND_BUFFER,
