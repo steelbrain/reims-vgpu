@@ -2003,6 +2003,7 @@ mod unix {
                 let until = now() + 25_000;
                 turn(&mut both, until);
             }
+            let offers = both.each_ref().map(|b| b.came.len());
             both.iter_mut().for_each(|b| b.came.clear());
             let until = now() + wait * 1_000_000;
             turn(&mut both, until);
@@ -2038,7 +2039,7 @@ mod unix {
             let after = both.each_ref().map(|b| (b.channel, b.unheard));
             slow += u32::from(got.is_none_or(|ms| ms > 1500));
             println!(
-                "TRY round {round}: offer at {began:.3}, {wait} s of nothing, {} asks at {at:.3}: answered after \
+                "TRY round {round}: offer at {began:.3}, of 20 came {offers:?}, {wait} s of nothing, {} asks at {at:.3}: answered after \
                  {got:?} ms, {tries} times asked, {answered} came; channels and frames not heard before \
                  {before:?} and after {after:?}; left out {:?}",
                 ["one", "two"][asks],
