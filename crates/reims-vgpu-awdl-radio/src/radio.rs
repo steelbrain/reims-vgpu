@@ -370,6 +370,22 @@ impl Radio {
         }
     }
 
+    /// For tests: the group of `address` on channel 6, whose card was told of `node`, over a kernel
+    /// that has none of it.
+    #[cfg(test)]
+    pub fn made_up(address: Address, node: Address) -> Radio {
+        let place = Place {
+            wifi: Wifi::of_none(),
+            card: Card::default(),
+            there: Vec::new(),
+            channel: 6,
+            mhz: 2437,
+        };
+        let mut radio = Radio::over(place, address, [1, 2], 0);
+        radio.known.push(Known::new(node, 1, 1, 0));
+        radio
+    }
+
     /// Where it is, by the channel's number and frequency.
     pub fn at(&self) -> (u8, u32) {
         self.at
@@ -1010,5 +1026,68 @@ mod tests {
         let (a, b) = (random().unwrap(), random().unwrap());
         assert_ne!(a, b);
         assert!(crate::gate::is_guests(a, &[]) && crate::gate::is_guests(b, &[]));
+    }
+
+    #[test]
+    fn what_a_driver_is_not_made_for_never_reaches_the_card() {
+        let [own, node, other] = [1, 2, 3].map(|last| Address([2, 0, 0, 0, 0, last]));
+        let (packets, card) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        card.set_nonblocking(true).unwrap();
+        let (radio, packets) = (Radio::made_up(own, node), Packets::made_up(packets));
+        for (to, goes) in [(node, true), (other, false)] {
+            let frame = write_data(to, own, 0, &[0x60; 40]);
+            let sent = radio.send(&packets, &frame, &radiotap::for_one(&frame));
+            let came = card.recv(&mut [0; 256]).is_ok();
+            assert_eq!((sent.is_ok(), came), (goes, goes), "{to:?}");
+        }
+    }
+
+    /// Off channel 6 the rules of the place may keep the card from sending there.
+    #[test]
+    fn a_card_with_no_word_of_a_question_is_silent_there_but_not_on_channel_6() {
+        let [own, nobody] = [1, 2].map(|last| Address([2, 0, 0, 0, 0, last]));
+        for (at, mute) in [((44, 5220), Some(LeftOut::Silent)), ((6, 2437), None)] {
+            let mut radio = Radio::made_up(own, nobody);
+            radio.at = at;
+            radio.asks = Some(nobody);
+            radio.has(None, write_data(nobody, own, 0, &[0x60; 40]), 0);
+            radio.count_the_lost(1_000_000);
+            assert_eq!(radio.mute(), None, "it may still come");
+            radio.count_the_lost(2_000_000);
+            assert_eq!((radio.mute(), radio.asks), (mute, None), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn the_host_comes_first_as_long_as_its_connection_has_no_count() {
+        let [own, node] = [1, 2].map(|last| Address([2, 0, 0, 0, 0, last]));
+        let mut radio = Radio::made_up(own, node);
+        // As one that has just gone, or has another name now.
+        radio.own = vec!["rvg-not-there".into()];
+        for now in (0..2_000_000).step_by(20_000) {
+            radio.shares(now);
+            assert!(radio.busy.is(now), "at {now}");
+        }
+    }
+
+    /// One that comes back is told to the card anew, and gets one frame until it acknowledges it.
+    #[test]
+    fn a_node_whose_frame_the_card_never_spoke_of_is_forgotten() {
+        let [own, node] = [1, 2].map(|last| Address([2, 0, 0, 0, 0, last]));
+        let mut radio = Radio::made_up(own, node);
+        radio.has(None, write_data(node, own, 0, &[0x60; 40]), 0);
+        radio.count_the_lost(1_000_000);
+        assert_eq!(radio.known.len(), 1);
+        radio.count_the_lost(2_000_000);
+        assert_eq!(radio.known.len(), 0);
+    }
+
+    /// A card may know fewer nodes than a guest's end keeps, and refuses the next one.
+    #[test]
+    fn a_card_that_refuses_a_node_forgets_the_oldest_for_it() {
+        let [own, node, other] = [1, 2, 3].map(|last| Address([2, 0, 0, 0, 0, last]));
+        let mut radio = Radio::made_up(own, node);
+        assert!(radio.know(other, 0).is_err(), "this one refuses all");
+        assert_eq!(radio.known.len(), 0);
     }
 }
