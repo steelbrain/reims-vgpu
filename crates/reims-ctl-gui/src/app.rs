@@ -114,6 +114,8 @@ pub enum Message {
     Browsed(&'static str, Option<PathBuf>),
     /// Shows every option, or the ones most people need.
     Every(bool),
+    /// Says no more that the VM's audio is off, until it was on.
+    Silent(String),
     /// Opens or closes the VM's advanced part.
     Advanced,
     /// Goes on with what would lose what was filled in, or not ([`App::leaving`]).
@@ -194,6 +196,8 @@ pub struct App {
     /// The open log or command, whose text can be selected.
     pub log: Option<(String, text_editor::Content)>,
     pub every: bool,
+    /// The VMs whose audio is off and which it is no longer to say so of.
+    pub silent: Vec<String>,
     pub advanced: bool,
     /// What the person did that would lose what they filled in, while they are asked whether to.
     pub leaving: Option<Box<Message>>,
@@ -218,8 +222,10 @@ pub struct App {
 impl App {
     /// With its window open, or, with `vm`, for the start of that VM by its shortcut.
     pub fn new(vm: Option<String>) -> (App, Task<Message>) {
+        let choices = desktop::choices();
         let app = App {
-            every: desktop::every_option(),
+            every: choices.every_option,
+            silent: choices.silent,
             size: WINDOW,
             scale: 1.0,
             focused: true,
@@ -416,7 +422,11 @@ impl App {
             Message::Browsed(_, None) => {}
             Message::Every(on) => {
                 self.every = on;
-                desktop::remember_every_option(on);
+                self.remember();
+            }
+            Message::Silent(vm) => {
+                self.silent.push(vm);
+                self.remember();
             }
             Message::Advanced => self.advanced = !self.advanced,
             Message::Leave(on) => {
@@ -586,8 +596,29 @@ impl App {
         Task::none()
     }
 
+    /// Keeps the person's choices, where a session runs: a page of a test's has none to keep.
+    fn remember(&self) {
+        if self.session.is_some() {
+            desktop::remember(desktop::Choices {
+                every_option: self.every,
+                silent: self.silent.clone(),
+            });
+        }
+    }
+
     /// Takes the board the session told.
     pub fn told(&mut self, board: Board) {
+        // Once a VM's audio is on, or the VM is gone, that it is off is news again.
+        let had = self.silent.len();
+        self.silent.retain(|vm| {
+            let card = board.vms.iter().find(|c| c.name == *vm);
+            let mends = |m: &desktop::More| m.looked && !m.problems.iter().any(|p| p.no_sound);
+            let on = |c: &desktop::Card| c.more.as_ref().is_some_and(mends);
+            board.vms.is_empty() || card.is_some_and(|c| !on(c))
+        });
+        if self.silent.len() != had {
+            self.remember();
+        }
         match &board.dialog {
             Some(Dialog::Form {
                 id,

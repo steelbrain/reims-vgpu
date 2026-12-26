@@ -98,7 +98,7 @@ pub fn before_an_update(vm: &Vm) -> String {
 /// [`before_an_update`] in a line.
 pub fn before_an_update_in_short(vm: &Vm) -> String {
     format!(
-        "Start it before you update this computer's {}, or its unsaved work is lost.",
+        "Resume it before you update this computer's {}, or its unsaved work is lost.",
         what_loses(vm)
     )
 }

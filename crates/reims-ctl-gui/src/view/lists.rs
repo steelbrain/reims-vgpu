@@ -2,8 +2,8 @@
 //! to give it, and downloads; and the pages of text, its logs and its QEMU command.
 
 use super::{
-    E, body, boxed, button, card, error, explained, grey, notice, problem, quiet, small, title,
-    why_not,
+    E, boxed, button, button_of, capital, card, error, explained, fields, grey, problem, quiet,
+    rows, small, title, title_of, why_not,
 };
 use crate::app::{App, Message};
 use crate::icon;
@@ -14,9 +14,9 @@ use iced::{Center, Fill};
 use reims_ctl::desktop::{Ask, Board, Device, Dialog, Download, Shot, TextOf, Value};
 
 /// A page's title, with what it is about behind its "?", and the way back.
-fn head<'a>(name: String, about: &str) -> E<'a> {
+fn head<'a>(name: impl Into<E<'a>>, about: &str) -> E<'a> {
     row![
-        container(explained(title(name), about)).width(Fill),
+        container(explained(name, about)).width(Fill),
         button(Look::Plain, None, "Done").on(Message::Ask(Ask::Close)),
     ]
     .spacing(20)
@@ -37,19 +37,24 @@ fn trash<'a>(does: Option<Message>, why: Option<&str>) -> E<'a> {
     )
 }
 
-/// The rows of a list, in a card, with a line between two.
-fn rows<'a>(all: Vec<E<'a>>) -> E<'a> {
-    let mut list = column![];
-    for (i, r) in all.into_iter().enumerate() {
-        if i > 0 {
-            list = list.push(container(space()).width(Fill).height(1).style(theme::line));
-        }
-        list = list.push(container(r).padding([13, 18]).width(Fill));
-    }
-    container(list).width(Fill).style(theme::card).into()
+/// A row of a list: its name, `about` in the line below, and what can be done with it. All rows
+/// have the height of a form's.
+fn line<'a>(name: &'a str, about: E<'a>, does: iced::widget::Row<'a, Message>) -> E<'a> {
+    // As high with a "?" as without.
+    let about = container(about).center_y(22);
+    let what = column![text(name).font(STRONG).size(14), about].width(Fill);
+    container(row![what, does.align_y(Center)].spacing(12).align_y(Center))
+        .padding([0.0, fields::SIDES])
+        .width(Fill)
+        .center_y(fields::ROW)
+        .into()
 }
 
+/// The room beside a page's title that the way back takes, and the title's "?".
+const DONE: f32 = 130.0;
+
 pub fn snapshots<'a>(
+    app: &App,
     vm: &'a str,
     wait: Option<&'a str>,
     shots: &'a [Shot],
@@ -57,15 +62,18 @@ pub fn snapshots<'a>(
 ) -> E<'a> {
     let mut all = column![].spacing(16);
     let now = |m: Message| wait.is_none().then_some(m);
-    all = all.push(wait.map(|why| {
-        let why = body(why);
-        notice(icon::ALERT, |t| t.warn, why)
-    }));
-    all = all.push(grey(
-        button(Look::Main, Some(icon::PLUS), "Take a snapshot"),
-        now(Message::Ask(Ask::TakeSnapshot)),
-        wait,
-    ));
+    // Why not now stands beside the button, so the list stays where it is.
+    all = all.push(
+        row![grey(
+            button(Look::Main, Some(icon::PLUS), "Take a snapshot"),
+            now(Message::Ask(Ask::TakeSnapshot)),
+            wait,
+        )]
+        .push(wait.map(why_not))
+        .spacing(16)
+        .height(40)
+        .align_y(Center),
+    );
     all = all.push(if shots.is_empty() {
         E::from(card(quiet("No snapshots yet.")))
     } else {
@@ -73,13 +81,7 @@ pub fn snapshots<'a>(
             (shots.iter())
                 .map(|s| {
                     let named = |ask: fn(String) -> Ask| Message::Ask(ask(s.name.clone()));
-                    row![
-                        column![
-                            text(s.name.as_str()).font(STRONG).size(14),
-                            small(format!("{} · {}", s.taken, s.space)),
-                        ]
-                        .spacing(2)
-                        .width(Fill),
+                    let does = row![
                         grey(
                             button(Look::Plain, None, "Go back to it"),
                             now(named(Ask::RestoreSnapshot)),
@@ -88,9 +90,9 @@ pub fn snapshots<'a>(
                         button(Look::Quiet, None, "Rename").on(named(Ask::RenameSnapshot)),
                         trash(now(named(Ask::DeleteSnapshot)), wait),
                     ]
-                    .spacing(8)
-                    .align_y(Center)
-                    .into()
+                    .spacing(8);
+                    let about = small(format!("{} · {}", s.taken, s.space));
+                    line(&s.name, about.into(), does)
                 })
                 .collect(),
         )
@@ -100,7 +102,7 @@ pub fn snapshots<'a>(
     }
     super::page(
         head(
-            format!("{vm}: snapshots"),
+            title_of(app, vm, "snapshots", DONE),
             "A snapshot keeps the VM's disks and settings as they are now, to go back to later.",
         ),
         all.into(),
@@ -108,7 +110,11 @@ pub fn snapshots<'a>(
     )
 }
 
+/// The width of the button that gives a device or takes it back.
+const GIVE: f32 = 142.0;
+
 pub fn given<'a>(
+    app: &App,
     vm: &'a str,
     disks: bool,
     intro: &'a str,
@@ -141,20 +147,20 @@ pub fn given<'a>(
                     let give = why
                         .is_none()
                         .then(|| Message::Ask(Ask::Give(d.key.clone())));
-                    row![
-                        column![text(d.name.as_str()).font(STRONG).size(14), small(about)]
-                            .push(why.map(|w| explained(why_not(&w.said), &w.more)))
-                            .spacing(2)
-                            .width(Fill),
-                        grey(
-                            button(Look::Plain, None, label),
-                            give,
-                            why.map(|w| w.said.as_str()),
-                        ),
-                    ]
-                    .spacing(12)
-                    .align_y(Center)
-                    .into()
+                    // What is in the way has the line of what it is, which goes behind its "?".
+                    let said = match why {
+                        Some(w) => {
+                            let more = format!("{} {}.", w.more, capital(&about));
+                            explained(why_not(&w.said), more.trim())
+                        }
+                        None => small(about).into(),
+                    };
+                    let does = row![grey(
+                        button_of(GIVE, Look::Plain, None, label),
+                        give,
+                        why.map(|w| w.said.as_str()),
+                    )];
+                    line(&d.name, said, does)
                 })
                 .collect(),
         ));
@@ -167,7 +173,7 @@ pub fn given<'a>(
     } else {
         "USB devices"
     };
-    super::page(head(format!("{vm}: {what}"), intro), all.into(), None)
+    super::page(head(title_of(app, vm, what, DONE), intro), all.into(), None)
 }
 
 pub fn downloads<'a>(files: &'a [Download], total: &'a str) -> E<'a> {
@@ -178,23 +184,18 @@ pub fn downloads<'a>(files: &'a [Download], total: &'a str) -> E<'a> {
         all.push(rows(
             (files.iter())
                 .map(|d| {
-                    row![
-                        column![text(d.what.as_str()).font(STRONG).size(14)]
-                            // One that reims-ctl knows is told from the others by what it is.
-                            .push((!d.known).then(|| small(d.name.as_str())))
-                            .push(d.in_use.as_deref().map(why_not))
-                            .spacing(2)
-                            .width(Fill),
-                        text(d.size.as_str()).size(14),
-                        trash(
-                            (d.in_use.is_none())
-                                .then(|| Message::Ask(Ask::DeleteDownload(d.name.clone()))),
-                            d.in_use.as_deref(),
-                        ),
-                    ]
-                    .spacing(12)
-                    .align_y(Center)
-                    .into()
+                    // One that reims-ctl knows is told from the others by what it is.
+                    let about = match &d.in_use {
+                        Some(why) => why_not(&format!("{} · {why}", d.size)),
+                        None if d.known => small(d.size.as_str()),
+                        None => small(format!("{} · {}", d.size, d.name)),
+                    };
+                    let does = row![trash(
+                        (d.in_use.is_none())
+                            .then(|| Message::Ask(Ask::DeleteDownload(d.name.clone()))),
+                        d.in_use.as_deref(),
+                    ),];
+                    line(&d.what, about.into(), does)
                 })
                 .collect(),
         ))
@@ -202,7 +203,7 @@ pub fn downloads<'a>(files: &'a [Download], total: &'a str) -> E<'a> {
     };
     super::page(
         head(
-            "Downloads".into(),
+            title("Downloads"),
             "What reims-ctl got from Apple and keeps for your next VM. One you delete is \
              downloaded again when a VM needs it.",
         ),
@@ -239,7 +240,7 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
         _ => "What reims-ctl starts this VM with. Saved, it is launch.sh in the VM's folder.",
     };
     column![
-        head(name.into(), about),
+        head(title(name), about),
         tools,
         text_editor(content)
             .font(MONO)
@@ -277,7 +278,7 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
         .on_submit_maybe(f.form.wrong(key).is_none().then_some(Message::Submit))
         .size(14)
         .padding([10, 12])
-        .style(theme::input);
+        .style(theme::input(f.form.wrong(key).is_some()));
     let mut inner = column![input].spacing(10);
     let not_yet = f.form.wrong(key);
     inner = inner.push(not_yet.as_deref().map(why_not));

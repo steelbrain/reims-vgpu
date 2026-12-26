@@ -1,14 +1,14 @@
 //! A form's fields: each drawn by what it takes, with its label, and what explains it behind the
 //! label's "?". reims-ctl's forms say what there is to set, so an option added there shows here.
 
-use super::{E, explained, small, why_not};
-use crate::app::{Filling, Message};
+use super::{E, cut, cut_inside, end_of, explained, small, why_not, wide};
+use crate::app::{App, Filling, Message};
 use crate::icon;
 use crate::theme::{self, MONO, STRONG, tones};
-use crate::widget::{Look, press};
-use iced::widget::{column, container, pick_list, row, space, text, text_input};
-use iced::{Center, Fill, Length, Theme, border};
-use reims_ctl::desktop::{Field, Value};
+use crate::widget::{Look, Press, keyed, press};
+use iced::widget::{column, container, pick_list, row, space, stack, text, text_input};
+use iced::{Center, Fill, Theme, border};
+use reims_ctl::desktop::{Field, Form, Value, words};
 
 /// The numbers with buttons to step them, and by how much.
 const STEPPED: &[(&str, i64)] = &[
@@ -21,13 +21,13 @@ const STEPPED: &[(&str, i64)] = &[
 /// The fields whose text is for a program: in the font commands have.
 const CODE: &[&str] = &["extra_args", "extra_env", "log_level", "forwards"];
 
-/// The room for what a number is of.
-const UNIT: f32 = 76.0;
+/// The width of the button that asks the system for a path, and the space before it.
+const CHOOSE: f32 = 96.0;
 
 /// An option of a choice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pick {
-    id: String,
+    at: usize,
     label: String,
 }
 
@@ -37,23 +37,23 @@ impl std::fmt::Display for Pick {
     }
 }
 
-/// Whether the control of `v` needs the whole width, under its label.
-fn wide(f: &Field) -> bool {
-    match &f.value {
-        Value::Text { path, .. } => *path || CODE.contains(&f.key),
-        Value::Choice { options, .. } => !segmented(options) && !dropped(options),
-        Value::Toggle(_) => false,
-    }
+/// The height of every row, whatever it holds and whatever is wrong with that: below the label,
+/// which stands in the row's middle, there is room for a line of what is said of it.
+pub const ROW: f32 = 76.0;
+
+/// The width of what sets a field, which stands at the right of each row.
+pub fn control_width(app: &App) -> f32 {
+    if narrow(app) { 256.0 } else { 320.0 }
+}
+
+/// Whether the window is one of the smallest.
+fn narrow(app: &App) -> bool {
+    app.size.width < 960.0
 }
 
 /// Few short options: side by side.
 fn segmented(options: &[(String, String)]) -> bool {
     options.len() <= 4 && options.iter().map(|o| o.1.chars().count()).sum::<usize>() <= 24
-}
-
-/// Many: in a list that opens.
-fn dropped(options: &[(String, String)]) -> bool {
-    options.len() > 4
 }
 
 /// The field `key` of the form, where it shows.
@@ -92,36 +92,52 @@ pub fn go<'a>(
 }
 
 /// The fields of `keys` that show, each in a row of a card; None where none does.
-pub fn group<'a>(f: &'a Filling, keys: &[&'a str]) -> Option<E<'a>> {
-    let mut rows: Vec<E> = Vec::new();
-    for field in keys.iter().filter_map(|k| shown(f, k)) {
-        if !rows.is_empty() {
-            rows.push(
-                container(space())
-                    .width(Fill)
-                    .height(1)
-                    .style(theme::line)
-                    .into(),
-            );
-        }
-        let wrong = f.form.wrong(field.key);
-        rows.push(line(field, wrong));
-    }
-    (!rows.is_empty()).then(|| {
-        container(column(rows))
-            .width(Fill)
-            .style(theme::card)
-            .into()
-    })
+pub fn group<'a>(app: &'a App, f: &'a Filling, keys: &[&'a str]) -> Option<E<'a>> {
+    let rows = lines(app, f, keys);
+    (!rows.is_empty()).then(|| super::rows(rows))
 }
 
-/// A field in a row: what it is at the left, and what sets it at the right, or below where that is
-/// wide; `wrong` is why what is typed there is not taken.
-fn line(f: &Field, wrong: Option<String>) -> E<'_> {
+/// The rows of a [`group`].
+pub fn lines<'a>(app: &'a App, f: &'a Filling, keys: &[&'a str]) -> Vec<E<'a>> {
+    (keys.iter().filter_map(|k| shown(f, k)))
+        .map(|field| line(app, &f.form, field, f.form.wrong(field.key)))
+        .collect()
+}
+
+/// A field in a row: what it is at the left, and what sets it at the right; `wrong` is why what is
+/// typed there is not taken.
+fn line<'a>(app: &App, form: &Form, f: &'a Field, wrong: Option<String>) -> E<'a> {
     let bad = wrong.is_some();
-    let fixed = f.fixed.as_deref();
-    let note = (wrong.or_else(|| fixed.or(f.note()).map(String::from))).map(|said| {
-        small(said).style(move |theme: &Theme| text::Style {
+    let note = wrong.or_else(|| f.fixed.as_deref().or(f.note()).map(String::from));
+    let set = match f.fixed {
+        Some(_) => small(crate::app::shown_value(&f.value)).into(),
+        None => control(app, form, f, bad),
+    };
+    // What needs no explaining has the rule it breaks explained.
+    let rule = if bad { words(&f.help) } else { "" };
+    setting(app, &f.label, f.told().unwrap_or(rule), note, bad, set)
+}
+
+/// A row with `label`, what explains it behind its "?", `set` at the right, and `note` in the line
+/// below the label: what is wrong there where it is `bad`, or what to heed.
+pub fn setting<'a>(
+    app: &App,
+    label: &str,
+    told: &str,
+    note: Option<String>,
+    bad: bool,
+    set: E<'a>,
+) -> E<'a> {
+    let width = control_width(app);
+    let page = (app.size.width - super::SIDE - 2.0 * super::EDGE).min(super::PAGE);
+    let room = page - 2.0 * SIDES - GAP - width;
+    let mut told = told.to_string();
+    let note = note.map(|said| {
+        let fits = cut(&said, room, 13, theme::SANS);
+        if fits != said {
+            told = said;
+        }
+        small(fits).style(move |theme: &Theme| text::Style {
             color: Some(if bad {
                 tones(theme).bad
             } else {
@@ -129,35 +145,65 @@ fn line(f: &Field, wrong: Option<String>) -> E<'_> {
             }),
         })
     });
-    let label = text(f.label.as_str()).font(STRONG).size(14);
-    let what = column![explained(label, f.told().unwrap_or_default())]
-        .push(note)
-        .spacing(4)
-        .width(Length::FillPortion(3));
-    let set = match f.fixed {
-        Some(_) => small(crate::app::shown_value(&f.value)).into(),
-        None => control(f),
-    };
-    let all: E = if wide(f) {
-        column![what.width(Fill), set].spacing(12).into()
-    } else {
-        row![
-            what,
-            container(set)
-                .width(Length::FillPortion(2))
-                .align_x(iced::Right)
-        ]
-        .spacing(24)
-        .align_y(Center)
-        .into()
-    };
-    container(all).padding([15, 18]).width(Fill).into()
+    let label = text(label.to_string()).font(STRONG).size(14);
+    let what = container(explained(label, &told)).width(Fill);
+    let line = row![what, container(set).width(width).align_x(iced::Right)]
+        .spacing(GAP)
+        .align_y(Center);
+    let line = container(line)
+        .padding([0.0, SIDES])
+        .width(Fill)
+        .center_y(ROW);
+    // The label is where it is with nothing said below it.
+    let note = note.map(|n| container(n).padding(iced::padding::left(SIDES).top(ROW / 2.0 + 10.0)));
+    stack![line].push(note).into()
 }
 
-/// What sets the field.
-pub fn control(f: &Field) -> E<'_> {
+/// The space at each side of a row, and between what it is and what sets it.
+pub const SIDES: f32 = 18.0;
+const GAP: f32 = 16.0;
+
+/// The most width of an open list, which the smallest window has.
+const LONGEST: f32 = 640.0;
+
+/// A list that opens over the page, of `options`, each with what picking it says.
+pub fn dropdown<'a>(width: f32, options: Vec<(String, Message)>, index: usize) -> E<'a> {
+    let label = options.get(index).map(|o| o.0.clone()).unwrap_or_default();
+    let of = |i: usize| options.get(i).map(|o| o.1.clone());
+    let (up, down) = (index.checked_sub(1).and_then(of), of(index + 1));
+    // The field's padding and arrow take some of its width, and as much the list's scroller.
+    let took = 40.0;
+    let picks: Vec<Pick> = (options.iter().enumerate())
+        .map(|(at, o)| Pick {
+            at,
+            label: cut_inside(&o.0, LONGEST - took),
+        })
+        .collect();
+    let widths = picks.iter().map(|p| wide(&p.label, 14, theme::SANS));
+    let list_width = widths.fold(0.0, f32::max).ceil() + took;
+    let shown = cut_inside(&label, width - took);
+    let now = options.get(index).map(|_| Pick {
+        at: index,
+        label: shown.clone(),
+    });
+    let list = pick_list(picks, now, move |p: Pick| options[p.at].1.clone())
+        .text_size(14)
+        .width(width)
+        .padding([9, 12])
+        .style(theme::pick)
+        .menu_style(theme::menu);
+    let list = keyed(list, list_width, shown.clone(), up, down);
+    super::whole(list, &shown, &label)
+}
+
+/// What sets the field `f` of `form`, edged as wrong where it is `bad`.
+fn control<'a>(app: &App, form: &Form, f: &'a Field, bad: bool) -> E<'a> {
+    let width = control_width(app);
     match &f.value {
-        Value::Toggle(on) => switch(f.key, *on),
+        Value::Toggle(on) => {
+            let id = if *on { "no" } else { "yes" };
+            switch(*on).on(Message::Choose(f.key, id.into())).into()
+        }
         Value::Choice { options, index } if segmented(options) => {
             let parts = options.iter().enumerate().map(|(i, (id, label))| {
                 press(Look::Row(i == *index), text(label.as_str()).size(14))
@@ -167,24 +213,12 @@ pub fn control(f: &Field) -> E<'_> {
             });
             row(parts).spacing(6).into()
         }
-        Value::Choice { options, index } if dropped(options) => {
-            let picks: Vec<Pick> = (options.iter())
-                .map(|(id, label)| Pick {
-                    id: id.clone(),
-                    label: label.clone(),
-                })
+        Value::Choice { options, index } => {
+            let picks = (options.iter())
+                .map(|(id, label)| (label.clone(), Message::Choose(f.key, id.clone())))
                 .collect();
-            let key = f.key;
-            pick_list(picks.clone(), picks.get(*index).cloned(), move |p: Pick| {
-                Message::Choose(key, p.id)
-            })
-            .text_size(14)
-            .padding([9, 12])
-            .style(theme::pick)
-            .menu_style(theme::menu)
-            .into()
+            dropdown(width, picks, *index)
         }
-        Value::Choice { options, index } => radios(f.key, options, *index, &f.refused),
         Value::Text {
             text: t,
             placeholder,
@@ -192,18 +226,29 @@ pub fn control(f: &Field) -> E<'_> {
             ..
         } => {
             let key = f.key;
-            let input = text_input(placeholder, t)
+            // What an empty one stands for, in full where it has the room.
+            let name = || form.name_if_empty();
+            let stands = match key {
+                "name" => name(),
+                "dir" => {
+                    let dir = placeholder.replace("<name>", &name());
+                    end_of(&dir, width - CHOOSE - 26.0)
+                }
+                _ => placeholder.clone(),
+            };
+            let input = text_input(&stands, t)
                 .on_input(move |s| Message::Text(key, s))
                 .size(14)
                 .padding([9, 12])
-                .style(theme::input);
+                .style(theme::input(bad));
             let input = if CODE.contains(&key) {
                 input.font(MONO)
             } else {
                 input
             };
             if *path {
-                let choose = super::button(Look::Plain, None, "Choose…").on(Message::Browse(key));
+                let choose =
+                    super::button_of(CHOOSE, Look::Plain, None, "Choose…").on(Message::Browse(key));
                 return row![input.width(Fill), choose]
                     .spacing(8)
                     .align_y(Center)
@@ -215,25 +260,24 @@ pub fn control(f: &Field) -> E<'_> {
                         .padding(10)
                         .on(Message::Nudge(key, by))
                 };
+                let field = input.width(if narrow(app) { 76 } else { 110 });
                 return row![
+                    small(f.unit.as_str()).wrapping(text::Wrapping::None),
+                    space().width(6),
                     step(icon::MINUS, -by),
-                    input.width(110).align_x(Center),
+                    field.align_x(Center),
                     step(icon::PLUS, *by),
-                    // Of one width, by which the buttons of all rows stand below each other.
-                    container(small(f.unit.as_str())).width(UNIT),
                 ]
                 .spacing(6)
                 .align_y(Center)
                 .into();
             }
-            input
-                .width(if wide(f) { Fill } else { Length::Fixed(270.0) })
-                .into()
+            input.width(width).into()
         }
     }
 }
 
-/// Each option in a row of its own, the picked one marked, and grey with why below it one of
+/// Each option in a row of its own, the picked one marked, and grey with why beside it one of
 /// `refused`.
 pub fn radios<'a>(
     key: &'static str,
@@ -244,10 +288,13 @@ pub fn radios<'a>(
     let rows = options.iter().enumerate().map(|(i, (id, label))| {
         let on = i == index;
         let why = refused.iter().find(|r| r.0 == *id).map(|r| r.1.as_str());
-        let said = column![text(label.as_str()).size(14)]
-            .push(why.map(why_not))
-            .width(Fill);
-        let line = row![mark(on), said].spacing(12).align_y(Center);
+        let label = text(label.as_str()).size(14);
+        // Why not stands in the row's own line, whose height it keeps.
+        let why_not = why.map(|w| container(why_not(w)).width(Fill).align_x(iced::Right));
+        let line = row![mark(on), label]
+            .push(why_not)
+            .spacing(12)
+            .align_y(Center);
         press(Look::Row(on), line)
             .width(Fill)
             .on_maybe(why.is_none().then(|| Message::Choose(key, id.clone())))
@@ -272,7 +319,8 @@ fn mark<'a>(on: bool) -> E<'a> {
         .into()
 }
 
-fn switch<'a>(key: &'static str, on: bool) -> E<'a> {
+/// A switch, `on` or off, which does nothing until it is told what.
+pub fn switch<'a>(on: bool) -> Press<'a, Message> {
     let knob = container(space())
         .width(18)
         .height(18)
@@ -299,14 +347,11 @@ fn switch<'a>(key: &'static str, on: bool) -> E<'a> {
                 ..container::Style::default()
             }
         });
-    let id = if on { "no" } else { "yes" };
     press(Look::Bare, track)
-        .on(Message::Choose(key, id.into()))
-        .into()
 }
 
-/// The switch between the options most people need and every one.
-pub fn every<'a>(on: bool, label: &'a str) -> E<'a> {
+/// What opens the rest of a page, below it, and closes it again.
+pub fn more<'a>(on: bool, label: &'a str, does: Message) -> E<'a> {
     let i = if on { icon::DOWN } else { icon::RIGHT };
     let line = row![
         icon::small(i, 18.0, |t| t.quiet),
@@ -314,8 +359,5 @@ pub fn every<'a>(on: bool, label: &'a str) -> E<'a> {
     ]
     .spacing(6)
     .align_y(Center);
-    press(Look::Quiet, line)
-        .padding([7, 12])
-        .on(Message::Every(!on))
-        .into()
+    press(Look::Quiet, line).padding([7, 12]).on(does).into()
 }

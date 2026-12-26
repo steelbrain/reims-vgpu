@@ -3023,7 +3023,7 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     match graphics {
         vm::Graphics::VmwareSvga => add(
             "graphics",
-            "VMware SVGA, no GPU acceleration, in QEMU's window".into(),
+            "VMware SVGA, no acceleration, in QEMU's window".into(),
         ),
         g => add("graphics", g.describe().into()),
     }

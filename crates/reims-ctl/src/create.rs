@@ -275,8 +275,8 @@ pub fn cpus_help() -> String {
 /// cores aren't known.
 pub fn cpus_unit() -> String {
     match shown_cores() {
-        Some(c) => format!("of {}", c.performance + c.efficiency),
-        None => format!("of {}", count_of(host_cpus(), "thread")),
+        Some(c) => format!("up to {}", c.performance + c.efficiency),
+        None => format!("up to {}", count_of(host_cpus(), "thread")),
     }
 }
 
@@ -454,7 +454,7 @@ pub fn held_names() -> Vec<String> {
 }
 
 /// What the create form's empty storage directory shows in place of the VM's name: its
-/// placeholder is the default, `default: <default vms dir>/<name>` (tui.rs, `place_fields`).
+/// placeholder is the default, `<default vms dir>/<name>` (tui.rs, `place_fields`).
 pub const NAME_PLACEHOLDER: &str = "<name>";
 
 /// Refuses a storage directory that still says [`NAME_PLACEHOLDER`]: the placeholder typed in as

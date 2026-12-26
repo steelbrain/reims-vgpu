@@ -31,10 +31,7 @@ pub fn window(app: &App) -> E<'_> {
     let Some(board) = &app.board else {
         return container(icon::project(72.0)).center(Fill).into();
     };
-    let page = row![
-        sidebar(app, board),
-        column![main(app, board), status(board)]
-    ];
+    let page = row![sidebar(app, board), stack![main(app, board), status(board)]];
     let over = match &board.dialog {
         _ if app.leaving.is_some() => Some(leaving()),
         Some(Dialog::Question {
@@ -94,15 +91,15 @@ fn main<'a>(app: &'a App, board: &'a Board) -> E<'a> {
             none,
             rows,
             hints,
-        }) => lists::given(vm, *disks, intro, none.as_deref(), rows, hints),
+        }) => lists::given(app, vm, *disks, intro, none.as_deref(), rows, hints),
         Some(Dialog::Snapshots {
             vm,
             wait,
             rows,
             left_out,
-        }) => lists::snapshots(vm, wait.as_deref(), rows, left_out),
+        }) => lists::snapshots(app, vm, wait.as_deref(), rows, left_out),
         Some(Dialog::Downloads { rows, total }) => lists::downloads(rows, total),
-        _ if app.page == Page::Host => host::page(board),
+        _ if app.page == Page::Host => host::page(app, board),
         _ => match selected(board) {
             Some(card) => vm::page(app, board, card),
             None => host::welcome(board),
@@ -117,8 +114,10 @@ pub fn selected(board: &Board) -> Option<&Card> {
         .or_else(|| board.vms.first())
 }
 
-/// The width of what is at the left, of a page's words, and of the space at each side of them.
+/// The width of what is at the left, of a VM's name there, of a page's words, and of the space at
+/// each side of them.
 const SIDE: f32 = 236.0;
+const NAME: f32 = SIDE - 2.0 * 14.0 - 2.0 * 12.0 - 21.0;
 const PAGE: f32 = 860.0;
 const EDGE: f32 = 32.0;
 
@@ -137,14 +136,20 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     let shown = selected(board).map(|c| &c.name).filter(|_| !elsewhere);
     let vms = board.vms.iter().map(|v| {
         let on = app.page == Page::Vm && Some(&v.name) == shown;
+        let word = short(&v.word);
+        // What the sidebar has room for beside the dot.
+        let name = cut(&v.name, NAME, 14, STRONG);
+        let state = cut(word, NAME, 13, theme::SANS);
+        let said = [name.as_str(), &state].join(", ");
+        let all = [v.name.as_str(), word].join(", ");
         let line = row![
             dot(v.look),
             column![
-                text(v.name.as_str())
+                text(name)
                     .font(STRONG)
                     .size(14)
                     .wrapping(text::Wrapping::None),
-                small(short(&v.word)).wrapping(text::Wrapping::None),
+                small(state).wrapping(text::Wrapping::None),
             ]
             .spacing(1)
             .width(Fill)
@@ -156,11 +161,12 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
             .on(Message::Select(v.name.clone()))
             .padding([8, 12])
             .width(Fill);
-        match v.making {
+        let line = match v.making {
             // It is no VM yet: there is nothing to do with it but look at its work.
-            true => line.into(),
-            false => line.on_right(Message::Menu(v.name.clone())).into(),
-        }
+            true => line,
+            false => line.on_right(Message::Menu(v.name.clone())),
+        };
+        whole(line, &said, &all)
     });
     let mut list = column![].spacing(2);
     list = list.extend(vms);
@@ -240,11 +246,15 @@ pub fn entries(card: &Card) -> Vec<Option<Entry>> {
         })
     };
     let first = if now(VmCommand::Resume).is_some() {
-        entry("Resume", now(VmCommand::Resume))
+        entry(vm::RESUME, now(VmCommand::Resume))
     } else if card.running || card.starting {
         entry("Stop VM", now(VmCommand::Stop))
     } else {
-        entry("Start VM", now(VmCommand::Start))
+        let label = match card.look {
+            Look::Suspended => vm::RESUME,
+            _ => "Start VM",
+        };
+        entry(label, now(VmCommand::Start))
     };
     let delete = card.menu.iter().find(|(c, _)| *c == VmCommand::Delete);
     let edit = Does::Command(VmCommand::Edit);
@@ -254,7 +264,7 @@ pub fn entries(card: &Card) -> Vec<Option<Entry>> {
         None,
         before(
             entry("Settings", can_edit(card).then_some(edit)),
-            "Start it first",
+            "Resume it first",
             card.look == Look::Suspended,
         ),
         before(
@@ -314,7 +324,8 @@ fn in_a_line(said: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// The strip at the bottom that says what was done, until it is closed.
+/// What was done, said over the page's lower edge until it is closed: above the buttons a form has
+/// there.
 fn status(board: &Board) -> E<'_> {
     let Some((said, tone)) = &board.status else {
         return space().into();
@@ -332,18 +343,30 @@ fn status(board: &Board) -> E<'_> {
     let line = row![
         icon::small(i, 18.0, color),
         text(said).size(13).width(Fill),
-        press(Button::Quiet, icon::small(icon::CLOSE, 16.0, |t| t.quiet))
-            .padding(5)
-            .on(Message::Ask(Ask::Hush)),
+        close(Message::Ask(Ask::Hush)),
     ]
     .spacing(10)
     .align_y(Center);
-    column![
-        container(space()).width(Fill).height(1).style(theme::line),
-        container(line).padding([7, 28]).width(Fill)
-    ]
+    let foot = match &board.dialog {
+        Some(Dialog::Form { purpose, .. }) if !matches!(purpose, Purpose::Snapshot { .. }) => FOOT,
+        _ => 0.0,
+    };
+    container(
+        container(line)
+            .padding([7, 14])
+            .max_width(PAGE)
+            .style(theme::card),
+    )
+    .padding(iced::padding::horizontal(EDGE).bottom(foot + 12.0))
+    .width(Fill)
+    .height(Fill)
+    .align_y(iced::Bottom)
     .into()
 }
+
+/// The height of a form's foot, and the space a page leaves below it for its [`status`].
+const FOOT: f32 = 67.0;
+const BELOW: f32 = 68.0;
 
 fn question<'a>(title: &'a str, body: &'a str, more: &'a str, answers: &'a [Answer]) -> E<'a> {
     // The way out at the left, and the first thing that does something as the one to press.
@@ -429,6 +452,15 @@ fn explained<'a>(label: impl Into<E<'a>>, more: &str) -> E<'a> {
         .into()
 }
 
+/// `content`, which shows `shown` of the words `all`: where that is not all, all of them come up
+/// where the pointer rests on it.
+fn whole<'a>(content: impl Into<E<'a>>, shown: &str, all: &str) -> E<'a> {
+    match shown == all {
+        true => content.into(),
+        false => tip::whole(content, all),
+    }
+}
+
 /// `button`, which does `does`; else it is grey, and says `why`.
 fn grey<'a>(button: Press<'a, Message>, does: Option<Message>, why: Option<&str>) -> E<'a> {
     match (&does, why) {
@@ -461,17 +493,24 @@ fn button<'a>(look: Button, i: Option<Icon>, label: &'a str) -> Press<'a, Messag
     press(look, line)
 }
 
+/// A [`button`] of that width, with its label in the middle.
+fn button_of<'a>(width: f32, look: Button, i: Option<Icon>, label: &'a str) -> Press<'a, Message> {
+    button(look, i, label).centered().width(width)
+}
+
 /// A page: its title and what stands beside it, what scrolls, and what stays below that.
 fn page<'a>(title: E<'a>, body: E<'a>, foot: Option<E<'a>>) -> E<'a> {
     page_of(PAGE, title, body, foot)
 }
 
-/// A [`page`] whose body is `width` wide at the most.
+/// A [`page`] that is `width` wide at the most.
 fn page_of<'a>(width: f32, title: E<'a>, body: E<'a>, foot: Option<E<'a>>) -> E<'a> {
-    let head = container(title).padding(iced::padding::top(24).horizontal(EDGE).bottom(14));
+    // The buttons above and below end where what they are about ends, in a wide window too.
+    let head = container(container(title).max_width(width))
+        .padding(iced::padding::top(24).horizontal(EDGE).bottom(14));
     let body = scrollable(
         container(container(body).max_width(width))
-            .padding(iced::padding::top(4).horizontal(EDGE).bottom(28))
+            .padding(iced::padding::top(4).horizontal(EDGE).bottom(BELOW))
             .width(Fill),
     )
     .height(Fill)
@@ -480,13 +519,115 @@ fn page_of<'a>(width: f32, title: E<'a>, body: E<'a>, foot: Option<E<'a>>) -> E<
     if let Some(foot) = foot {
         all = all
             .push(container(space()).width(Fill).height(1).style(theme::line))
-            .push(container(foot).padding([14, 32]).width(Fill));
+            .push(
+                container(container(foot).max_width(width))
+                    .padding([14.0, EDGE])
+                    .width(Fill),
+            );
     }
     all.width(Fill).height(Fill).into()
 }
 
+/// The size of a page's title.
+const TITLE: u32 = 25;
+
 fn title<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    text(s).font(STRONG).size(25)
+    text(s).font(STRONG).size(TITLE)
+}
+
+/// A [`title`] in one line of the width `room`: a VM's name can be longer.
+fn one_line<'a>(s: &str, room: f32) -> E<'a> {
+    let short = cut(s, room, TITLE, STRONG);
+    let line = title(short.clone()).wrapping(text::Wrapping::None);
+    whole(line, &short, s)
+}
+
+/// The title of a page about `what` of the VM `vm`, beside `button` pixels of buttons: the name
+/// gives way where both don't fit a line.
+fn title_of<'a>(app: &App, vm: &str, what: &str, button: f32) -> E<'a> {
+    let what = format!(": {what}");
+    let room = app.size.width - SIDE - 2.0 * EDGE - button - wide(&what, TITLE, STRONG);
+    let short = cut(vm, room, TITLE, STRONG) + &what;
+    let line = title(short.clone()).wrapping(text::Wrapping::None);
+    whole(line, &short, &format!("{vm}{what}"))
+}
+
+/// How wide `s` is in one line, in text of that size.
+fn wide(s: &str, size: u32, font: iced::Font) -> f32 {
+    use iced::advanced::text::Paragraph as _;
+    type Paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph;
+    Paragraph::with_text(iced::advanced::Text {
+        content: s,
+        bounds: iced::Size::INFINITE,
+        size: size.into(),
+        line_height: text::LineHeight::default(),
+        font,
+        align_x: text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::None,
+    })
+    .min_width()
+}
+
+/// `s`, or as much of its start as the width `room` has room for, at the end of a word where it
+/// has some.
+fn cut(s: &str, room: f32, size: u32, font: iced::Font) -> String {
+    if wide(s, size, font) <= room {
+        return s.to_string();
+    }
+    let ends = |(i, c): (usize, char)| (i, c == ' ');
+    let mut best = String::new();
+    let mut words = String::new();
+    for (i, word) in s.char_indices().skip(1).map(ends) {
+        let short = format!(
+            "{}…",
+            s[..i].trim_end_matches([' ', ',', ';', ':', '.', '·'])
+        );
+        if wide(&short, size, font) > room {
+            break;
+        }
+        if word {
+            words.clone_from(&short);
+        }
+        best = short;
+    }
+    if words.is_empty() { best } else { words }
+}
+
+/// `s`, or as much of its start and its last characters as the width `room` has room for: two of a
+/// list can differ at their ends alone.
+fn cut_inside(s: &str, room: f32) -> String {
+    let font = theme::SANS;
+    if wide(s, 14, font) <= room {
+        return s.to_string();
+    }
+    let end = s.char_indices().rev().nth(7).map_or(0, |(i, _)| i);
+    let head = cut(&s[..end], room - wide(&s[end..], 14, font), 14, font);
+    let dots = if head.ends_with('…') { "" } else { "…" };
+    format!("{head}{dots}{}", &s[end..])
+}
+
+/// The end of the path `s` that the width `room` has room for, whole where that is all of it.
+fn end_of(s: &str, room: f32) -> String {
+    let wide = |s: &str| wide(s, 14, theme::SANS);
+    if wide(s) <= room {
+        return s.to_string();
+    }
+    let parts = s.char_indices().filter(|(_, c)| matches!(c, '/' | '\\'));
+    let ends = parts.map(|(i, _)| format!("…{}", &s[i..]));
+    let last = ends.clone().next_back();
+    (ends.into_iter().find(|e| wide(e) <= room))
+        .or(last)
+        .unwrap_or_else(|| s.to_string())
+}
+
+/// A group of rows under a heading, apart from what is above it.
+fn group<'a>(label: &'a str, inner: E<'a>) -> E<'a> {
+    column![heading(label), inner]
+        .spacing(10)
+        .padding(iced::padding::top(12))
+        .into()
 }
 
 fn heading<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
@@ -528,6 +669,18 @@ fn card<'a>(inner: impl Into<E<'a>>) -> container::Container<'a, Message> {
     container(inner).padding(20).width(Fill).style(theme::card)
 }
 
+/// The rows of a list in a card, with a line between two.
+fn rows<'a>(all: Vec<E<'a>>) -> E<'a> {
+    let mut list = column![];
+    for (i, r) in all.into_iter().enumerate() {
+        if i > 0 {
+            list = list.push(container(space()).width(Fill).height(1).style(theme::line));
+        }
+        list = list.push(r);
+    }
+    container(list).width(Fill).style(theme::card).into()
+}
+
 /// A card for what needs a look: `icon` in its colour before `inner`.
 fn notice<'a>(i: Icon, color: fn(&Tones) -> Color, inner: impl Into<E<'a>>) -> E<'a> {
     let line = row![
@@ -554,6 +707,22 @@ fn problem_with<'a>(s: &str, more: &str, mend: Option<E<'a>>) -> E<'a> {
         .push(commands(s))
         .push(mend);
     notice(icon::ALERT, |t| t.warn, said)
+}
+
+/// What is good to know, with what mends it, and a button by which it goes away.
+fn advice<'a>(s: &str, mend: E<'a>, away: Message) -> E<'a> {
+    let said = column![body(capital(&sentence(s))), mend]
+        .width(Fill)
+        .spacing(10);
+    notice(icon::ALERT, |t| t.warn, row![said, close(away)])
+}
+
+/// The button that takes a notice away.
+fn close<'a>(does: Message) -> E<'a> {
+    press(Button::Quiet, icon::small(icon::CLOSE, 16.0, |t| t.quiet))
+        .padding(5)
+        .on(does)
+        .into()
 }
 
 fn error<'a>(s: &str) -> E<'a> {
@@ -622,14 +791,16 @@ fn percent(step: &str) -> Option<f32> {
 /// Work under way: its step, and a bar where the step says how far it is.
 fn progress<'a>(step: &str) -> E<'a> {
     let mut all = column![body(step.to_string())].spacing(12);
-    if let Some(p) = percent(step) {
-        all = all.push(
-            iced::widget::progress_bar(0.0..=100.0, p)
-                .girth(8)
-                .style(theme::progress),
-        );
-    }
+    all = all.push(percent(step).map(bar));
     all.into()
+}
+
+/// The bar of work that is `percent` done.
+fn bar<'a>(percent: f32) -> E<'a> {
+    iced::widget::progress_bar(0.0..=100.0, percent)
+        .girth(8)
+        .style(theme::progress)
+        .into()
 }
 
 /// `label` and `value`, each in its column.

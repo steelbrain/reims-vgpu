@@ -1,5 +1,6 @@
-//! The widgets iced has not: a button the keyboard reaches ([`Press`]), and a page that takes
-//! nothing while a question lies over it ([`Inert`]). [`crate::popup`] is a third.
+//! The widgets iced has not: a button the keyboard reaches ([`Press`]), a list to pick from that it
+//! reaches too ([`Keyed`]), and a page that takes nothing while a question lies over it
+//! ([`Inert`]). [`crate::popup`] is a fourth.
 
 use crate::theme::{Tones, tones};
 use iced::advanced::layout::{self, Layout};
@@ -60,7 +61,7 @@ pub fn press<'a, Message>(
     }
 }
 
-impl<Message> Press<'_, Message> {
+impl<'a, Message> Press<'a, Message> {
     pub fn on(mut self, message: Message) -> Self {
         self.on_press = Some(message);
         self
@@ -79,6 +80,17 @@ impl<Message> Press<'_, Message> {
 
     pub fn width(mut self, width: impl Into<Length>) -> Self {
         self.width = width.into();
+        self
+    }
+
+    /// Has its content in the middle of it.
+    pub fn centered(mut self) -> Self
+    where
+        Message: 'a,
+    {
+        self.content = iced::widget::container(self.content)
+            .center_x(Length::Fill)
+            .into();
         self
     }
 
@@ -426,5 +438,305 @@ impl<Message> Widget<Message, Theme, Renderer> for Inert<'_, Message> {
 impl<'a, Message: 'a> From<Inert<'a, Message>> for Element<'a, Message> {
     fn from(i: Inert<'a, Message>) -> Self {
         Element::new(i)
+    }
+}
+
+/// `content`, iced's list to pick from, for the keyboard too: Tab brings it the focus, which a ring
+/// shows, and Up and Down pick what is before and after the one picked. The open list is as wide as
+/// its longest option asks for, to the left, and stays off the window's edges.
+pub struct Keyed<'a, Message> {
+    content: Element<'a, Message>,
+    /// The width the list asks for.
+    wide: f32,
+    said: String,
+    up: Option<Message>,
+    down: Option<Message>,
+}
+
+/// [`Keyed`] of `content`, which shows `said`, and whose list asks for the width `wide`; `up` and `down` are what picks its neighbours.
+pub fn keyed<'a, Message>(
+    content: impl Into<Element<'a, Message>>,
+    wide: f32,
+    said: impl Into<String>,
+    up: Option<Message>,
+    down: Option<Message>,
+) -> Keyed<'a, Message> {
+    Keyed {
+        content: content.into(),
+        wide,
+        said: said.into(),
+        up,
+        down,
+    }
+}
+
+/// Where a [`Keyed`] stands.
+#[derive(Default)]
+struct Listed {
+    state: State,
+    /// Where its list opens at, as wide as that.
+    at: layout::Node,
+}
+
+/// The least space between an open list and the window's edges.
+const APART: f32 = 8.0;
+
+/// An open list, [`APART`] from the window's upper and lower edge: `list` was told that it is that
+/// much higher than it is, and is given a window without both.
+struct Apart<'a, Message> {
+    list: overlay::Element<'a, Message, Theme, Renderer>,
+}
+
+impl<Message> overlay::Overlay<Message, Theme, Renderer> for Apart<'_, Message> {
+    fn layout(&mut self, renderer: &Renderer, room: Size) -> layout::Node {
+        let room = Size::new(room.width, (room.height - 2.0 * APART).max(0.0));
+        let list = self.list.as_overlay_mut().layout(renderer, room);
+        list.translate(Vector::new(0.0, APART))
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let list = self.list.as_overlay_mut();
+        list.update(event, layout, cursor, renderer, clipboard, shell);
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let list = self.list.as_overlay();
+        list.mouse_interaction(layout, cursor, renderer)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        let list = self.list.as_overlay();
+        list.draw(renderer, theme, style, layout, cursor);
+    }
+}
+
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Keyed<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Listed>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Listed::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let inner = (self.content.as_widget_mut()).layout(&mut tree.children[0], renderer, limits);
+        layout::Node::with_children(inner.size(), vec![inner])
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let state = &mut tree.state.downcast_mut::<Listed>().state;
+        operation.focusable(None, layout.bounds(), state);
+        operation.text(None, layout.bounds(), &self.said);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let inner = &mut tree.children[0];
+        (self.content.as_widget_mut()).update(
+            inner,
+            event,
+            layout.child(0),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let state = &mut tree.state.downcast_mut::<Listed>().state;
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => state.unfocus(),
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(way @ (key::Named::ArrowUp | key::Named::ArrowDown)),
+                ..
+            }) if state.focused && !shell.is_event_captured() => {
+                let to = match way {
+                    key::Named::ArrowUp => &self.up,
+                    _ => &self.down,
+                };
+                if let Some(message) = to {
+                    shell.publish(message.clone());
+                }
+                shell.capture_event();
+            }
+            _ => {}
+        }
+        let now = (false, false, state.ring);
+        if matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+            state.drawn = now;
+        } else if state.drawn != now {
+            shell.request_redraw();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let (inner, at) = (&tree.children[0], layout.child(0));
+        (self.content.as_widget()).draw(inner, renderer, theme, style, at, cursor, viewport);
+        if tree.state.downcast_ref::<Listed>().state.drawn.2 {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: layout.bounds(),
+                    border: border::rounded(8).width(2).color(tones(theme).accent_text),
+                    shadow: Shadow::default(),
+                    snap: true,
+                },
+                Color::TRANSPARENT,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let (inner, at) = (&tree.children[0], layout.child(0));
+        (self.content.as_widget()).mouse_interaction(inner, at, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let at = &mut tree.state.downcast_mut::<Listed>().at;
+        let of = layout.bounds();
+        let right = of.x + of.width;
+        let wide = self.wide.min(right - APART).max(of.width);
+        *at = layout::Node::new(Size::new(wide, of.height)).move_to((right - wide, of.y));
+        let list = (self.content.as_widget_mut()).overlay(
+            &mut tree.children[0],
+            Layout::new(at),
+            renderer,
+            viewport,
+            translation - Vector::new(0.0, APART),
+        )?;
+        Some(overlay::Element::new(Box::new(Apart { list })))
+    }
+}
+
+impl<'a, Message: Clone + 'a> From<Keyed<'a, Message>> for Element<'a, Message> {
+    fn from(k: Keyed<'a, Message>) -> Self {
+        Element::new(k)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::Point;
+    use iced::advanced::clipboard;
+
+    /// An open list is as wide as its options ask for and the window has room for, and as high as
+    /// leaves some space to its edges, above what it opens from and below it.
+    #[test]
+    fn an_open_list_stays_inside_the_window() {
+        let renderer = Renderer::new(crate::theme::SANS, 14.0.into());
+        let room = Size::new(780.0, 540.0);
+        for (y, options, wide, lists) in [
+            (60.0, 3, 0.0, 256.0),
+            (60.0, 40, 400.0, 400.0),
+            (440.0, 40, 400.0, 400.0),
+            (440.0, 40, 2000.0, 700.0),
+        ] {
+            let options: Vec<String> = (0..options).map(|i| format!("GPU {i}")).collect();
+            let now = options.first().cloned();
+            let list = iced::widget::pick_list(options, now, |_| ()).width(256);
+            let mut list: Element<'_, ()> = keyed(list, wide, "", None, None).into();
+            let mut tree = Tree::new(&list);
+            let limits = layout::Limits::new(Size::ZERO, room);
+            let node = (list.as_widget_mut()).layout(&mut tree, &renderer, &limits);
+            let node = node.move_to(Point::new(708.0 - 256.0, y));
+            let (at, all) = (Layout::new(&node), Rectangle::with_size(room));
+            let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+            let cursor = mouse::Cursor::Available(at.bounds().center());
+            list.as_widget_mut().update(
+                &mut tree,
+                &press,
+                at,
+                cursor,
+                &renderer,
+                &mut clipboard::Null,
+                &mut Shell::new(&mut Vec::new()),
+                &all,
+            );
+            let mut open = (list.as_widget_mut())
+                .overlay(&mut tree, at, &renderer, &all, Vector::ZERO)
+                .expect("it opened");
+            let open = open.as_overlay_mut().layout(&renderer, room).bounds();
+            assert_eq!((open.width, open.x + open.width), (lists, 708.0));
+            assert!(open.y >= APART && open.y + open.height <= room.height - APART);
+            let of = at.bounds();
+            let beside = open.y == of.y + of.height || open.y + open.height == of.y;
+            assert!(beside, "{open:?} {of:?}");
+        }
     }
 }

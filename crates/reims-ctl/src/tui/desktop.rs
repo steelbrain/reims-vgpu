@@ -24,11 +24,12 @@ pub use runtime::InstallGuide;
 /// reims-ctl's version, as `reims-ctl --version` gives it.
 pub const VERSION: &str = crate::release::VERSION;
 
+pub use super::LOGS_TIP;
 pub use super::VmCommand;
 pub use crate::commands::{of as commands, sentence};
 pub use crate::form::{Field, Form, Taken, Value};
 pub use crate::host::Os;
-pub use crate::words::{MOST, Words};
+pub use crate::words::{MOST, Words, first as words};
 
 /// What the person did in the window.
 #[derive(Clone, Debug)]
@@ -159,6 +160,8 @@ pub struct Board {
     pub dialog: Option<Dialog>,
     /// What reims-ctl doctor finds, once it has looked.
     pub checks: Option<Vec<Check>>,
+    /// This computer is being checked, for the first time or again.
+    pub checking: bool,
     /// Windows is asked to turn its Hypervisor Platform on, or does.
     pub turning_on: bool,
     /// The services installed on this computer that are from an earlier reims-ctl.
@@ -288,6 +291,8 @@ pub struct More {
     /// What is known to be wrong with it here, and what its start said that asks something of the
     /// person.
     pub problems: Vec<Problem>,
+    /// Those were looked for.
+    pub looked: bool,
     /// What else its start said, while it runs.
     pub started: Vec<String>,
     /// How to install macOS in it, while it has an installer.
@@ -550,6 +555,7 @@ struct Desk {
     /// but told to.
     stopping: BTreeMap<String, (Instant, Duration)>,
     checks: Option<Vec<Check>>,
+    checking: bool,
     turning_on: bool,
     /// Windows turned its Hypervisor Platform on, which works after a restart.
     turned_on: bool,
@@ -657,6 +663,7 @@ impl Desk {
             seen: BTreeMap::new(),
             stopping: BTreeMap::new(),
             checks: None,
+            checking: false,
             turning_on: false,
             turned_on: false,
             mending: false,
@@ -742,6 +749,7 @@ impl Desk {
                     self.app.status = None;
                 }
                 self.checks = Some(c);
+                self.checking = false;
             }
             Event::TurnedOn(r) => {
                 self.turning_on = false;
@@ -1218,7 +1226,7 @@ impl Desk {
 
     /// Has a thread look at this computer as reims-ctl doctor does.
     fn check_host(&mut self) {
-        self.checks = None;
+        self.checking = true;
         let (host, tx) = (self.app.host, self.tx.clone());
         std::thread::spawn(move || {
             let gpus = match host.os {
@@ -1418,6 +1426,7 @@ impl Desk {
                 .map(|(s, level)| (plain(app.brief.as_ref().unwrap_or(s)), tone(*level))),
             dialog: self.dialog(),
             checks: self.checks.clone(),
+            checking: self.checking,
             turning_on: self.turning_on,
             services: self.services.clone(),
             no_update: self.no_update.as_deref().map(plain),
@@ -1449,12 +1458,16 @@ impl Desk {
             }
         };
         let config = r.vm.as_ref().ok().map(|vm| &vm.config);
-        let menu = app.menu_of(r, false);
+        let mut menu = app.menu_of(r, false);
         // The menu of one in the list alone needs Delete's; the page of the selected one the rest.
-        let blocked = (menu.iter())
+        let mut blocked: Vec<(VmCommand, String)> = (menu.iter())
             .filter(|(c, _)| selected || *c != VmCommand::Suspend)
             .filter_map(|(c, _)| Some((*c, plain(&app.blocked(r, *c)?))))
             .collect();
+        for (c, label, why) in app.at_another_time(r) {
+            menu.push((c, label));
+            blocked.push((c, why));
+        }
         Card {
             name: r.name.clone(),
             look,
@@ -1521,7 +1534,7 @@ impl Desk {
                 let since = when(since, &crate::os::now_stamp("%Y-%m-%d"));
                 Words::new(
                     format!("suspended since {since}"),
-                    "Start VM brings it back where it was.",
+                    "Resume VM brings it back where it was.",
                 )
             }
             None => {
@@ -1538,6 +1551,7 @@ impl Desk {
             warn: saved.map(|_| crate::suspend::before_an_update_in_short(vm)),
             facts: facts.collect(),
             problems,
+            looked: r.problems.is_some(),
             started: (began.iter())
                 .flat_map(|b| b.done.iter().chain(&b.cut))
                 .map(|s| plain(s))
@@ -1813,11 +1827,21 @@ fn fact(vm: &Vm, k: String, v: String) -> Option<(String, String)> {
 /// for.
 fn out_of_date(said: &str) -> String {
     let what = said.split_once(": ").map_or(said, |(what, _)| what);
-    plain(what).replace("from an earlier version of reims-vgpu", "out of date")
+    let said = plain(what).replace("from an earlier version of reims-vgpu", "out of date");
+    said.trim_start_matches("this computer's ").to_string()
 }
 
 /// What the terminal interface's texts say of its keys, and what a window says in its place.
 const KEYED: &[(&str, &str)] = &[
+    // The window has a button of its own for a suspended VM: Resume VM.
+    (
+        "until it is back. Start it first",
+        "until it is back. Resume it first",
+    ),
+    (
+        "is suspended. Start it, then",
+        "is suspended. Resume it, then",
+    ),
     (runtime::KEYS_SENT, "asked macOS to shut down"),
     (runtime::ENDING, "macOS is off; the VM is still closing"),
     (" (Ctrl-C starts the VM now)", ""),
@@ -1884,16 +1908,16 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "press U in reims-ctl or run reims-ctl update-opencore {}.",
-        "choose Make a new OpenCore image, under Advanced.",
+        "make a New OpenCore image, under Advanced.",
     ),
     (
         "reims-ctl update-opencore {} makes it",
-        "Make a new OpenCore image, under Advanced, makes it",
+        "New OpenCore image, under Advanced, makes it",
     ),
     (" (reims-ctl eject {})", ""),
     (
         "reims-ctl start {} brings it back",
-        "Start VM brings it back",
+        "Resume VM brings it back",
     ),
     ("reims-ctl start {} finishes it", "Start VM finishes it"),
     (
@@ -1902,7 +1926,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "reims-ctl report {} zips what a bug report needs",
-        "Write a bug report, under Advanced, zips what one needs",
+        "Bug report, under Advanced, zips what one needs",
     ),
     (" (reims-ctl resume {}, or R in the interface)", ""),
     (" (reims-ctl stop {} --force)", ""),
@@ -1986,31 +2010,40 @@ fn choices_file() -> PathBuf {
     paths::config_dir().join("gui.toml")
 }
 
-/// Whether the window shows every option, as the person last chose ([`remember_every_option`]).
-pub fn every_option() -> bool {
-    std::fs::read_to_string(choices_file())
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .and_then(|t| t.get("every_option")?.as_bool())
-        .unwrap_or(false)
+/// What the person chose of the window itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct Choices {
+    /// It shows every option of a form.
+    pub every_option: bool,
+    /// The VMs whose audio is off and which it is no longer to say so of.
+    pub silent: Vec<String>,
 }
 
-/// Keeps whether the window shows every option, from a thread of its own, as a write to a disk
-/// can take its time; one that can't be written is not kept. The threads of two choices made
-/// quickly write one after the other, each the choice as it is then, so the file ends with the
-/// last one, whichever thread ran first.
-pub fn remember_every_option(on: bool) -> std::thread::JoinHandle<()> {
-    static LAST: AtomicBool = AtomicBool::new(false);
+/// The [`Choices`], as they were last made ([`remember`]).
+pub fn choices() -> Choices {
+    (std::fs::read_to_string(choices_file()).ok())
+        .and_then(|t| toml::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps `choices`, from a thread of its own, as a write to a disk can take its time; what can't be
+/// written is not kept. The threads of two choices made quickly write one after the other, each the
+/// choices as they are then, so the file ends with the last ones, whichever thread ran first.
+pub fn remember(choices: Choices) -> std::thread::JoinHandle<()> {
+    static LAST: Mutex<Option<Choices>> = Mutex::new(None);
     static WRITING: Mutex<()> = Mutex::new(());
-    LAST.store(on, Ordering::SeqCst);
+    *lock(&LAST) = Some(choices);
     let file = choices_file();
     std::thread::spawn(move || {
-        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock(&WRITING);
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let on = LAST.load(Ordering::SeqCst);
-        let _ = crate::record::replace(&file, format!("every_option = {on}\n").as_bytes());
+        let last = lock(&LAST).clone().unwrap_or_default();
+        if let Ok(text) = toml::to_string(&last) {
+            let _ = crate::record::replace(&file, text.as_bytes());
+        }
     })
 }
 

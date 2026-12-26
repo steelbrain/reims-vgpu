@@ -230,8 +230,8 @@ impl Graphics {
     /// Its name for the interface's choice and `show`.
     pub fn describe(self) -> &'static str {
         match self {
-            Graphics::ReimsVgpu => "reims-vgpu, its own GPU device and macOS drivers",
-            Graphics::VmwareSvga => "VMware SVGA, no GPU acceleration",
+            Graphics::ReimsVgpu => "reims-vgpu, with macOS drivers",
+            Graphics::VmwareSvga => "VMware SVGA, no acceleration",
         }
     }
 

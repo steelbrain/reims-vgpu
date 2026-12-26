@@ -40,7 +40,7 @@ pub struct Field {
     pub help: String,
     /// What the window says of it behind a "?", where that is not the help ([`Field::tip`]).
     pub tip: Option<String>,
-    /// What its number is of, as "of 16".
+    /// What bounds its number, as "up to 16", or what it counts.
     pub unit: String,
     pub value: Value,
     pub show_if: Option<(&'static str, Vec<&'static str>)>,
@@ -71,6 +71,15 @@ pub struct Taken {
     pub why: String,
     /// Only the folder that a VM of it gets is taken: one put elsewhere can have the name.
     pub folder: bool,
+}
+
+/// `base`, or the first of `base-2`, `base-3`… that is not `taken`.
+pub fn free(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let named = |i: u32| match i {
+        1 => base.to_string(),
+        _ => format!("{base}-{i}"),
+    };
+    (1..).map(named).find(|n| !taken(n)).unwrap_or_default()
 }
 
 impl Taken {
@@ -382,7 +391,7 @@ impl Form {
         }
         match of {
             Names::Vm if crate::vm::check_name(name).is_err() => {
-                return Some(format!("A name is {}.", crate::vm::NAME_IS));
+                return Some(self.wrong_in(name));
             }
             Names::Snapshot if crate::snapshot::check_name(name).is_err() => {
                 return Some("A name is 1 to 64 letters.".into());
@@ -392,7 +401,64 @@ impl Form {
         let elsewhere = !self.text("dir").is_empty();
         (taken.iter())
             .find(|t| t.is(name) && !(t.folder && elsewhere))
-            .map(|t| t.why.clone())
+            .map(|t| match of {
+                Names::Vm => {
+                    // After tahoe and tahoe-2 comes tahoe-3.
+                    let first = (name.rsplit_once('-'))
+                        .filter(|(_, n)| n.parse::<u32>().is_ok())
+                        .map(|(first, _)| first)
+                        .filter(|first| taken.iter().any(|t| t.is(first)));
+                    let free = self.free_name(first.unwrap_or(name));
+                    format!("{} Try {free}.", t.why)
+                }
+                Names::Snapshot => t.why.clone(),
+            })
+    }
+
+    /// What is wrong in `name`, which no VM can have, and one like it that this one can.
+    fn wrong_in(&self, name: &str) -> String {
+        let odd = |c: &char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        let why = match name.chars().find(odd) {
+            Some(c) if c.is_whitespace() => "No spaces.".to_string(),
+            Some(c) => format!("No {c}."),
+            None if name.len() > 64 => "No more than 64 characters.".into(),
+            None => format!("Not with {} at its start.", &name[..1]),
+        };
+        let mut like = String::new();
+        for c in name.chars().map(|c| if odd(&c) { '-' } else { c }) {
+            if c != '-' || !like.ends_with('-') {
+                like.push(c);
+            }
+        }
+        like.truncate(60);
+        let like = like.trim_start_matches(['-', '.']).trim_end_matches('-');
+        match like {
+            "" => why,
+            _ => format!("{why} Try {}.", self.free_name(like)),
+        }
+    }
+
+    /// The name that a new VM gets where none is filled in: its macOS's, where that is chosen here.
+    pub fn name_if_empty(&self) -> String {
+        self.free_name(&self.base_name())
+    }
+
+    /// [`Form::name_if_empty`], where no VM has it.
+    pub fn base_name(&self) -> String {
+        let of = match self.is_shown("macos") {
+            true => self.choice("macos"),
+            false => String::new(),
+        };
+        if of.is_empty() { "macos".into() } else { of }
+    }
+
+    /// `base`, or `base-2`, `base-3`… where the form knows that this is taken.
+    fn free_name(&self, base: &str) -> String {
+        let taken = (self.field("name")).and_then(|f| f.names.as_ref());
+        let elsewhere = !self.text("dir").is_empty();
+        free(base, |n| {
+            taken.is_some_and(|(_, t)| t.iter().any(|t| t.is(n) && !(t.folder && elsewhere)))
+        })
     }
 
     /// [`Form::wrong`] of a field that takes a number, a size or a list.

@@ -50,7 +50,7 @@ fn a_window_names_no_key_of_the_terminal() {
         ),
         (
             "suspended since noon: reims-ctl start my.mac brings it back where it was. Do",
-            "suspended since noon: Start VM brings it back where it was. Do",
+            "suspended since noon: Resume VM brings it back where it was. Do",
         ),
         (
             "stopped, its first boot unfinished: reims-ctl start my.mac finishes it",
@@ -58,7 +58,7 @@ fn a_window_names_no_key_of_the_terminal() {
         ),
         (
             "if it happens again, reims-ctl report mac zips what a bug report needs",
-            "if it happens again, Write a bug report, under Advanced, zips what one needs",
+            "if it happens again, Bug report, under Advanced, zips what one needs",
         ),
         (
             "resume the VM (reims-ctl resume mac, or R in the interface): its guest carries on",
@@ -85,7 +85,7 @@ fn the_details_of_a_suspended_vm_say_suspended() {
     assert_eq!((card.look, &*card.word), (Look::Suspended, "suspended"));
     let more = card.more.unwrap();
     assert!(more.state.starts_with("suspended since"), "{}", more.state);
-    assert_eq!(more.about, "Start VM brings it back where it was.");
+    assert_eq!(more.about, "Resume VM brings it back where it was.");
     let warn = more.warn.unwrap();
     assert!(warn.ends_with("or its unsaved work is lost."), "{warn}");
 }
@@ -162,6 +162,7 @@ fn what_a_field_explains_is_short() {
         samples::settings_audio(),
     ];
     let mut seen = 0;
+    let mut labels = BTreeMap::new();
     for board in boards {
         let Some(Dialog::Form { form, .. }) = board.dialog else {
             panic!("no form");
@@ -172,6 +173,15 @@ fn what_a_field_explains_is_short() {
             assert!(!keyed(told), "{}: {told}", f.key);
             assert!(told.is_empty() || told.ends_with('.'), "{}: {told}", f.key);
             seen += usize::from(!told.is_empty());
+            // One label is explained the same way on every form; an arm64 VM's source is the list of
+            // its versions.
+            if f.key == "source" {
+                continue;
+            }
+            let first = labels
+                .entry(f.label.clone())
+                .or_insert_with(|| told.to_string());
+            assert_eq!(first, told, "{}", f.label);
         }
         // The label and the value say it all.
         for key in ["name", "cpus", "memory", "dir"] {
@@ -831,7 +841,7 @@ fn a_macs_missing_packages_are_installed_from_the_window() {
     told(&mut desk, Event::Checks(checks::checks_of(mac(), &here)));
     told(&mut desk, Event::Ask(Ask::Focus(false)));
     told(&mut desk, Event::Ask(Ask::Focus(true)));
-    assert!(desk.checks.is_some(), "nothing was begun");
+    assert!(!desk.checking, "nothing was begun");
     told(&mut desk, Event::Ask(Ask::Mend));
     let said = desk.board().status.unwrap().0;
     assert!(
@@ -841,12 +851,13 @@ fn a_macs_missing_packages_are_installed_from_the_window() {
     for lines in [&here[..], &["ok   qemu: 11.1".to_string()]] {
         told(&mut desk, Event::Ask(Ask::Focus(false)));
         told(&mut desk, Event::Ask(Ask::Focus(true)));
-        assert!(desk.checks.is_none(), "it is checked again");
+        assert!(desk.checking, "it is checked again");
+        assert!(desk.checks.is_some(), "what was found stands meanwhile");
         told(&mut desk, Event::Checks(checks::checks_of(mac(), lines)));
     }
     told(&mut desk, Event::Ask(Ask::Focus(false)));
     told(&mut desk, Event::Ask(Ask::Focus(true)));
-    assert!(desk.checks.is_some(), "nothing is missing any more");
+    assert!(!desk.checking, "nothing is missing any more");
     assert_eq!(desk.board().status, None, "no command runs any more");
 }
 
@@ -864,10 +875,7 @@ fn old_services_are_updated_from_the_window() {
         put_off: false,
         busy: false,
     };
-    assert_eq!(
-        old.said,
-        "this computer's Bluetooth sharing service is out of date"
-    );
+    assert_eq!(old.said, "Bluetooth sharing service is out of date");
     let found = || Event::Services(Some(old.clone()));
     assert_eq!(desk.board().services, None);
     told(&mut desk, found());
@@ -1042,17 +1050,19 @@ fn the_window_turns_audio_on() {
     }
 }
 
-/// The window's choice to show every option, changed over and over faster than a disk takes it,
-/// is kept as it was last made.
+/// The window's choices, changed over and over faster than a disk takes them, are kept as they were
+/// last made.
 #[test]
-fn the_last_choice_of_every_option_is_kept() {
-    let _env = Env::new("desktop-every-option");
-    assert!(!every_option());
+fn the_last_choices_are_kept() {
+    let _env = Env::new("desktop-choices");
+    assert_eq!(choices(), Choices::default());
     for last in [true, false, true] {
-        let writes: Vec<_> = (0..20)
-            .map(|n| remember_every_option(last ^ (n % 2 == 0)))
-            .collect();
+        let of = |every_option| Choices {
+            every_option,
+            silent: vec!["tahoe".into()],
+        };
+        let writes: Vec<_> = (0..20).map(|n| remember(of(last ^ (n % 2 == 0)))).collect();
         writes.into_iter().for_each(|w| w.join().unwrap());
-        assert_eq!(every_option(), last);
+        assert_eq!(choices(), of(last));
     }
 }

@@ -171,16 +171,20 @@ fn field_border(t: &Tones, focused: bool, hovered: bool) -> Border {
     border::rounded(8).width(width).color(color)
 }
 
-pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
-    let t = tones(theme);
-    let focused = matches!(status, text_input::Status::Focused { .. });
-    text_input::Style {
-        background: t.raised.into(),
-        border: field_border(t, focused, status == text_input::Status::Hovered),
-        icon: t.quiet,
-        placeholder: t.quiet,
-        value: t.text,
-        selection: t.accent.scale_alpha(0.4),
+/// A field to type in; one that holds something `wrong` is edged so.
+pub fn input(wrong: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |theme, status| {
+        let t = tones(theme);
+        let focused = matches!(status, text_input::Status::Focused { .. });
+        let border = field_border(t, focused, status == text_input::Status::Hovered);
+        text_input::Style {
+            background: t.raised.into(),
+            border: if wrong { border.color(t.bad) } else { border },
+            icon: t.quiet,
+            placeholder: t.quiet,
+            value: t.text,
+            selection: t.accent.scale_alpha(0.4),
+        }
     }
 }
 

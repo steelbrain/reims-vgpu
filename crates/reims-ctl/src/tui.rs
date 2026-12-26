@@ -1911,6 +1911,31 @@ impl App {
         }
     }
 
+    /// What the menu of the VM of `row` has in another state than it is in now, each with why not
+    /// in this one: the desktop interface shows it grey, so nothing comes and goes there.
+    fn at_another_time(&self, row: &VmRow) -> Vec<(VmCommand, &'static str, String)> {
+        use VmCommand as C;
+        let Ok(vm) = &row.vm else { return Vec::new() };
+        let name = &row.name;
+        let now = self.menu_of(row, false);
+        let why = match (row.pid.is_some(), crate::suspend::saved(vm)) {
+            (true, _) => format!("{name} is running. Stop it first."),
+            (false, true) => format!("{name} is suspended."),
+            (false, false) => format!("{name} is not running."),
+        };
+        let x86_64 = vm.config.q35.is_some();
+        (vm_menu(row, true, self.host).into_iter())
+            .filter(|(c, _)| match c {
+                C::Suspend => x86_64 && self.host.os == Os::Linux,
+                C::UpdateOpencore => x86_64,
+                C::PowerOff | C::Delete => true,
+                _ => false,
+            })
+            .filter(|(c, _)| !now.iter().any(|n| n.0 == *c))
+            .map(|(c, label)| (c, label, why.clone()))
+            .collect()
+    }
+
     /// Why the VM named `vm` can't be given a new snapshot now, or go back to one, or lose one.
     fn snapshots_wait(&self, vm: &str) -> Option<String> {
         let row = self.rows.iter().find(|r| r.name == vm)?;
@@ -2890,7 +2915,7 @@ impl App {
             let options = ipsw_options(self.ipsw_catalog.as_ref());
             let first = options[0].0.clone();
             let mut fields = vec![
-                Field::text("name", "Name", "", "Letters, digits, '-', '_' and '.'.")
+                Field::text("name", "Name", "", NAME_HELP)
                     .tip("")
                     .names(Names::Vm, self.taken()),
                 Field::choice(
@@ -2903,6 +2928,10 @@ impl App {
                      choose from Apple once and keeps it for the next VM (D lists what's kept); \
                      a stopped download continues. For a macOS not listed, give an IPSW of your \
                      own.",
+                )
+                .tip(
+                    "reims-ctl downloads it from Apple once, as an IPSW, and keeps that for the next \
+                     VM. For a macOS not listed, give an IPSW of your own.",
                 ),
                 Field::path(
                     "ipsw",
@@ -2926,15 +2955,9 @@ impl App {
             return;
         }
         let mut fields = vec![
-            Field::text(
-                "name",
-                "Name",
-                "",
-                "Letters, digits, '-', '_' and '.'. Empty names a VM of downloaded macOS after it.",
-            )
-            .placeholder("the macOS version's, such as tahoe")
-            .tip("")
-            .names(Names::Vm, self.taken()),
+            Field::text("name", "Name", "", NAME_HELP)
+                .tip("")
+                .names(Names::Vm, self.taken()),
         ];
         if !matches!(self.macos_versions, Some(Ok(_))) {
             self.macos_versions = Some(reims_util::versions().map_err(|e| format!("{e:#}")));
@@ -2977,7 +3000,7 @@ impl App {
             Field::choice("macos", "macOS version", options, &first, &version_help).refused(refused).show_if("source", &["download"]),
             Field::choice("installer_kind", "Installer", opts(&[("online", "Online, about 1 GB"), ("offline", "Offline, 13 to 20 GB")]), "online", "Online is Apple's recovery image: macOS downloads the newest release as it installs. Offline holds one release whole, and installs with no network. Either is kept for the next VM, and a stopped download picks up where it stopped.").show_if("source", &["download"]),
             Field::text("release", "Release", "", "Optional: an exact release of that macOS, such as 26.6.2; empty for the newest. reims-util offline-installer list lists them.").placeholder("the newest").show_if("installer_kind", &["offline"]),
-            Field::path("installer", "Installer image", "", "An installer to boot (Tab completes): a raw image, such as a recovery image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory. Once macOS is installed, eject it in the edit form (e), with the VM running or not: it goes at the VM's next start.").needed("Choose the installer image first.").show_if("source", &["installer"]),
+            Field::path("installer", "Installer image", "", "An installer to boot (Tab completes): a raw image, such as a recovery image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory. Once macOS is installed, eject it in the edit form (e), with the VM running or not: it goes at the VM's next start.").needed("Choose the installer image first.").tip(INSTALLER_TIP).show_if("source", &["installer"]),
             Field::text("disk_size", "Disk size", &format_mib(create::DEFAULT_DISK_MIB), DISK_SIZE_HELP).show_if("source", &["download", "installer"]),
             Field::path("disk_path", "Disk image", "", "A disk image (Tab completes): qcow2 or raw, or another qemu-img reads, such as a VDI or VMDK, converted to qcow2 in the VM's directory.").needed("Choose the disk image first.").show_if("source", &["disk"]),
             Field::choice("disk_mode", "Use the disk by", opts(&[("copy", "Copying it (instant where the file system reflinks)"), ("in-place", "Using it in place")]), "copy", "A copy leaves the image as it was; in place, the VM writes the image itself. A copy is instant where the image and the VM's directory are on one file system that makes reflinks, such as btrfs or XFS; else it is a full copy, which says so, with its size, before it starts. An image neither qcow2 nor raw is converted, in either case, and left as it was.")
@@ -3007,7 +3030,7 @@ impl App {
                 false,
                 "Keep the library's log and the serial console, for bug reports.",
             )
-            .tip(""),
+            .tip(LOGS_TIP),
             Field::toggle(
                 "network",
                 "Network",
@@ -3016,17 +3039,15 @@ impl App {
                  with a network, its installer can download an update as it installs, a second \
                  download of the release. Turn it on in the VM's edit form once macOS is set up.",
             )
-            .tip(
-                "Off, an offline installer installs its own release. With a network, it can download \
-                 an update as well.",
-            ),
+            .tip(NETWORK_TIP),
             Field::text(
                 "ssh_port",
                 "SSH port",
                 "",
                 "Optional: a port on 127.0.0.1 forwarded to the guest's SSH (Remote Login).",
             )
-            .placeholder("optional")
+            .placeholder("none")
+            .tip(SSH_PORT_TIP)
             .show_if("network", &["yes"]),
         ]);
         if crate::wireless::gives_wireless(profile, self.host.os) {
@@ -3203,7 +3224,7 @@ impl App {
                 "The library's full log and the serial console, in the VM's logs/. Off, QEMU's \
                  log still keeps the library's warnings.",
             )
-            .tip(""),
+            .tip(LOGS_TIP),
             Field::text(
                 "log_level",
                 "Log level",
@@ -3217,7 +3238,7 @@ impl App {
                 c.network.enabled,
                 "User-mode networking (NAT).",
             )
-            .tip(""),
+            .tip(NETWORK_TIP),
             Field::text(
                 "ssh_port",
                 "SSH port",
@@ -3227,6 +3248,7 @@ impl App {
                     .unwrap_or_default(),
                 "A port on 127.0.0.1 forwarded to the guest's SSH; empty or 0 for none.",
             )
+            .tip(SSH_PORT_TIP)
             .placeholder("none")
             .show_if("network", &["yes"]),
             Field::text(
@@ -3298,6 +3320,7 @@ impl App {
                     &installer_shown(&vm),
                     "A raw image, or a DMG, converted to a raw image in the VM's directory (Tab completes). Empty to eject, with the VM running or not: the installer goes at its next start.",
                 )
+                .tip(INSTALLER_TIP)
                 .placeholder("none (ejected)"),
             );
         }
@@ -3557,10 +3580,12 @@ impl App {
 
     fn spec_from(&self, profile: Profile, f: &Form) -> Result<Spec> {
         let mut name = f.text("name");
-        if name.is_empty() && f.is_shown("macos") && f.choice("source") == "download" {
-            // Its error first: a version that cannot be had names nothing.
-            self.download_from(f)?;
-            name = self.free_name(&f.choice("macos"));
+        if name.is_empty() {
+            if f.is_shown("macos") {
+                // Its error first: a version that cannot be had names nothing.
+                self.download_from(f)?;
+            }
+            name = self.free_name(&f.base_name());
         }
         crate::vm::check_name(&name)?;
         if self.rows.iter().any(|r| r.name == name) {
@@ -3660,19 +3685,16 @@ impl App {
             folder,
         };
         let vms = self.rows.iter().map(|r| {
-            let why = format!(
-                "There is a VM named {} already. Choose another name.",
-                r.name
-            );
+            let why = format!("There is a VM named {} already.", r.name);
             taken(&r.name, false, why)
         });
         let made = self.activity.keys().map(|n| {
-            let why = format!("A VM named {n} is being made. Choose another name.");
+            let why = format!("A VM named {n} is being made.");
             taken(n, false, why)
         });
         let held = create::held_names().into_iter().map(|n| {
             let why = format!(
-                "The folder for a VM of this name, {}, has files in it. Choose another name.",
+                "The folder for a VM of this name, {}, has files in it.",
                 paths::tilde(&create::default_dir(&n))
             );
             taken(&n, true, why)
@@ -3683,21 +3705,11 @@ impl App {
     /// `base`, or `base-2`, `base-3`… where a VM has the name, or its default directory holds
     /// files (a VM deleted with its files kept, or one whose create stopped).
     fn free_name(&self, base: &str) -> String {
-        let taken = |n: &str| {
+        form::free(base, |n| {
             self.rows.iter().any(|r| r.name == n)
                 || self.activity.contains_key(n)
                 || std::fs::read_dir(create::default_dir(n)).is_ok_and(|mut d| d.next().is_some())
-        };
-        (1..)
-            .map(|i| {
-                if i == 1 {
-                    base.to_string()
-                } else {
-                    format!("{base}-{i}")
-                }
-            })
-            .find(|n| !taken(n))
-            .unwrap_or_default()
+        })
     }
 
     /// The download the form asks for: its version, and an offline installer's release.
@@ -4505,10 +4517,14 @@ fn place_fields() -> Vec<Field> {
             "dir",
             "Storage directory",
             "",
-            "Where its disks and settings go (Tab completes). Empty for the default.",
+            &format!(
+                "Where its disks and settings go (Tab completes). Empty for the default, {}/{}.",
+                paths::tilde(&paths::default_vms_dir()),
+                create::NAME_PLACEHOLDER
+            ),
         )
         .placeholder(&format!(
-            "default: {}/{}",
+            "{}/{}",
             paths::tilde(&paths::default_vms_dir()),
             create::NAME_PLACEHOLDER
         ))
@@ -4538,8 +4554,27 @@ fn place_fields() -> Vec<Field> {
 
 /// The host's memory, as what a VM's is of.
 fn memory_unit() -> String {
-    format!("of {}", format_mib(create::host_memory_mib() / 1024 * 1024))
+    format!(
+        "up to {}",
+        format_mib(create::host_memory_mib() / 1024 * 1024)
+    )
 }
+
+/// The rule of a VM's name ([`crate::vm::NAME_IS`]), and what an empty one does.
+const NAME_HELP: &str = "1 to 64 letters, digits, '-', '_' and '.', not starting with '-' or '.'. Empty \
+                         names it after its macOS.";
+
+/// What the forms and the window say of a VM's logs.
+pub const LOGS_TIP: &str = "All that the graphics library and macOS's serial console say, for a \
+                                   bug report. Off, QEMU's own log still has the library's warnings.";
+
+/// What the forms say of the network, and of the port to it.
+const NETWORK_TIP: &str = "Off, an offline installer installs its own release. With a network, it can \
+                           download an update as well.";
+const SSH_PORT_TIP: &str = "A port on 127.0.0.1 forwarded to the guest's SSH (Remote Login).";
+
+const INSTALLER_TIP: &str = "A raw image, or a DMG, converted to a raw image in the VM's directory. Once \
+                             macOS is installed, empty this to eject it.";
 
 const DISK_SIZE_HELP: &str = "The most the new disk can grow to, which can't be changed later. It takes \
                               only what macOS writes.";
@@ -6249,12 +6284,27 @@ mod tests {
         };
         assert_eq!(
             wrong(&mut app, " tahoe "),
-            "There is a VM named tahoe already. Choose another name."
+            "There is a VM named tahoe already. Try tahoe-2."
         );
         assert!(wrong(&mut app, "made").contains("is being made"));
         let kept = wrong(&mut app, "kept");
-        assert!(kept.contains("kept, has files in it"), "{kept}");
-        assert!(wrong(&mut app, "my vm").starts_with("A name is 1 to 64 letters"));
+        assert!(
+            kept.contains("kept, has files in it. Try kept-2."),
+            "{kept}"
+        );
+        let long = "v".repeat(65);
+        let short = format!("No more than 64 characters. Try {}.", "v".repeat(60));
+        for (name, said) in [
+            ("my vm", "No spaces. Try my-vm."),
+            ("a / b", "No spaces. Try a-b."),
+            ("tahoe!", "No !. Try tahoe-2."),
+            ("-x", "Not with - at its start. Try x."),
+            ("été", "No é. Try t."),
+            ("-", "Not with - at its start."),
+            (&*long, &*short),
+        ] {
+            assert_eq!(wrong(&mut app, name), said);
+        }
         for free in ["", "empty", "work", "tahoe-2"] {
             assert_eq!(wrong(&mut app, free), "", "{free}");
         }
@@ -6265,8 +6315,12 @@ mod tests {
         assert_ne!(wrong(&mut app, "tahoe"), "");
 
         register("work");
+        register("work-2");
         app.reload().unwrap();
-        assert_ne!(wrong(&mut app, "work"), "");
+        for name in ["work-2", "work"] {
+            let said = wrong(&mut app, name);
+            assert!(said.ends_with(" already. Try work-3."), "{said}");
+        }
 
         // The terminal says it below the fields.
         let mut terminal =

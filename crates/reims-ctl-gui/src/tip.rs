@@ -1,6 +1,6 @@
 //! What a page does not say, a rest of the pointer away ([`Tip`]): what a label means behind the
-//! small "?" beside it ([`more`]), and why a grey button can't be pressed on the button itself
-//! ([`why`]).
+//! small "?" beside it ([`more`]), why a grey button can't be pressed on the button itself
+//! ([`why`]), and the whole of what is cut off for want of room on what is left ([`whole`]).
 //!
 //! It opens where the pointer rests on it for a moment, at a click, which keeps it open until the
 //! next one, and with the keyboard's focus. Escape closes it before it closes the page. One is open
@@ -37,14 +37,24 @@ pub struct Tip<'a, Message> {
     content: Element<'a, Message>,
     said: String,
     words: Element<'a, Message>,
-    /// It is the "?", not a button.
-    mark: bool,
+    of: Of,
+}
+
+/// What it is about, and so what of its own it draws and takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Of {
+    /// The "?".
+    Mark,
+    /// A grey button.
+    Grey,
+    /// A line that is cut off: it opens to the pointer alone, and its content takes the rest.
+    Cut,
 }
 
 /// A small "?" that says `said`.
 pub fn more<'a, Message: 'a>(said: impl Into<String>) -> Element<'a, Message> {
     let mark = text("?").font(STRONG).size(11).line_height(1.0);
-    tip(container(mark).center(MARK), said.into(), true)
+    tip(container(mark).center(MARK), said.into(), Of::Mark)
 }
 
 /// `content`, a grey button, which says `said`, why it is grey.
@@ -52,13 +62,21 @@ pub fn why<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     said: impl Into<String>,
 ) -> Element<'a, Message> {
-    tip(content, said.into(), false)
+    tip(content, said.into(), Of::Grey)
+}
+
+/// `content`, whose words are cut off, which says all of them, `said`.
+pub fn whole<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    said: impl Into<String>,
+) -> Element<'a, Message> {
+    tip(content, said.into(), Of::Cut)
 }
 
 fn tip<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     said: String,
-    mark: bool,
+    of: Of,
 ) -> Element<'a, Message> {
     let words = text(said.clone())
         .size(13)
@@ -68,7 +86,7 @@ fn tip<'a, Message: 'a>(
         content: content.into(),
         said,
         words: words.into(),
-        mark,
+        of,
     })
 }
 
@@ -184,7 +202,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         operation: &mut dyn Operation,
     ) {
         let state = tree.state.downcast_mut::<State>();
-        operation.focusable(None, layout.bounds(), state);
+        if self.of != Of::Cut {
+            operation.focusable(None, layout.bounds(), state);
+        }
         operation.custom(None, layout.bounds(), state);
         let content = self.content.as_widget_mut();
         content.operate(&mut tree.children[0], layout, renderer, operation);
@@ -215,20 +235,22 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         let state = tree.state.downcast_mut::<State>();
         let shown = layout.bounds().intersection(viewport);
         let over = shown.is_some_and(|b| cursor.is_over(b));
+        let taken = self.of == Of::Cut;
         let was = state.is_open();
         if std::mem::take(&mut state.called) {
             state.open(By::Focus);
         }
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(button)) => {
-                let on = over && *button == mouse::Button::Left && !shell.is_event_captured();
+                let on =
+                    over && !taken && *button == mouse::Button::Left && !shell.is_event_captured();
                 state.pressed(on);
                 if on {
                     shell.capture_event();
                 }
             }
             Event::Touch(touch::Event::FingerPressed { .. }) => {
-                let on = over && !shell.is_event_captured();
+                let on = over && !taken && !shell.is_event_captured();
                 state.pressed(on);
                 if on {
                     shell.capture_event();
@@ -300,7 +322,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         let (_, over, _) = state.drawn;
         let bounds = layout.bounds();
         let mut style = *style;
-        if self.mark {
+        if self.of == Of::Mark {
             let lit = over || state.is_open();
             let color = if lit { t.text } else { t.quiet };
             style.text_color = color;
@@ -320,7 +342,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
             viewport,
         );
         if state.focused {
-            let round = if self.mark { MARK / 2.0 } else { 8.0 };
+            let round = if self.of == Of::Mark { MARK / 2.0 } else { 8.0 };
             let ring = border::rounded(round).width(2).color(t.accent_text);
             renderer.fill_quad(quad(bounds, ring), Color::TRANSPARENT);
         }
@@ -335,7 +357,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         renderer: &Renderer,
     ) -> mouse::Interaction {
         let shown = layout.bounds().intersection(viewport);
-        if self.mark && shown.is_some_and(|b| cursor.is_over(b)) {
+        if self.of == Of::Mark && shown.is_some_and(|b| cursor.is_over(b)) {
             return mouse::Interaction::Pointer;
         }
         let content = self.content.as_widget();
@@ -351,19 +373,21 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
         let of = layout.bounds() + translation;
-        let open = tree.state.downcast_ref::<State>().is_open() && of.intersects(viewport);
+        let is_open = tree.state.downcast_ref::<State>().is_open() && of.intersects(viewport);
         let [content, words] = &mut tree.children[..] else {
             return None;
         };
-        if open {
+        let within = self.content.as_widget_mut();
+        // What its content opens, as a list, comes before the words.
+        let opened = within.overlay(content, layout, renderer, viewport, translation);
+        if opened.is_none() && is_open {
             return Some(overlay::Element::new(Box::new(Open {
                 words: &mut self.words,
                 tree: words,
                 of,
             })));
         }
-        let within = self.content.as_widget_mut();
-        within.overlay(content, layout, renderer, viewport, translation)
+        opened
     }
 }
 
