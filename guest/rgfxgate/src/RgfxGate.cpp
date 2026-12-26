@@ -169,6 +169,8 @@ void graft_client_initialize() {
     if (!rgfxgate::installHooks())
         return;
 #if !defined(__arm64e__)
+    // First of what can fail by itself: until it has run, the scheduler can panic on such a host.
+    rgfxgate::installClock();
     rgfxgate::installXstate();
     // Each its own request, keeping the client's published state (RgfxGateFreeOrder.cpp,
     // RgfxGateVmPresent.cpp).

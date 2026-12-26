@@ -58,6 +58,7 @@ CXXFLAGS = $(FLAGS) -MMD -MP -std=c++17 -fapple-kext -fno-rtti -fno-exceptions \
 OBJS = $(BUILD)/obj/RgfxGate.o $(BUILD)/obj/RgfxGateHooks.o \
 	$(BUILD)/obj/RgfxGateInstall.o $(BUILD)/obj/RgfxGatePrefs.o $(BUILD)/obj/RgfxGateStop.o \
 	$(BUILD)/obj/RgfxGateXstate.o $(BUILD)/obj/RgfxGateFreeOrder.o $(BUILD)/obj/RgfxGateVmPresent.o \
+	$(BUILD)/obj/RgfxGateClock.o \
 	$(BUILD)/obj/GraftStart.o
 
 .PHONY: all clean FORCE

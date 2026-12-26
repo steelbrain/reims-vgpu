@@ -7392,6 +7392,41 @@ How a Metal bundle plugs into macOS, in Apple's own terms:
     installs before BSD starts; the gap is not closed, and no boot has shown it.
     No branch inside the function lands in those bytes on 26.7.2 (read from the
     26.7.2 kernelcache).
+  - *One time for all CPUs (x86-64).* XNU takes the TSCs of all CPUs for one
+    clock: its scheduler panics ("Non-monotonic time") where a thread starts to
+    run before the time another CPU made it runnable. Where the host's Linux has
+    marked its TSC unstable, KVM sets each vCPU's TSC anew, by itself, whenever
+    the vCPU's thread is scheduled in, and they part by microseconds
+    (**measured** nested, on a host started with `tsc=unstable`: 0.8 and 9 us at
+    two panics of macOS 26.6.2's installer; **read** in Linux's
+    `kvm_arch_vcpu_load`, which no setting of QEMU's changes). RgfxGate gives KVM
+    a page for its clock (`MSR_KVM_SYSTEM_TIME_NEW`), whose
+    `PVCLOCK_TSC_STABLE_BIT` says whether the TSCs run as one, and looks at it
+    once a second. While it says yes the kernel stays as it is. Where it says no,
+    `_rtc_nanotime_read`, the one function every reader of the time in the
+    kernel calls, is replaced by one that raises what it read to the last time
+    any CPU was given (`RgfxGateClock.cpp`, `rgfx_clock.h`). It computes the time
+    itself from the kernel's `pal_rtc_nanotime_info`, and is checked against the
+    kernel's function first. It is no route of Graft's, which refuses the
+    function's `LFENCE` and routes only before BSD starts: a 5-byte jump goes
+    into the padding after the function and a 2-byte jump to it takes the place
+    of the first two bytes, in one aligned store, with every other CPU held in
+    `mp_rendezvous_no_intrs`. The first instruction is 3 bytes long, so no CPU
+    can be stopped between the two bytes and the third.
+    - The function is known by its first instruction, its end and its padding.
+      It is known in 11.7.11, 12.7.6, 13.7.8, 14.8.10, 15.8.5, 26.6.2 (the
+      installer's), 26.7.2 and 26.7.5 (**measured**). A kernel with another one stays as
+      it is, and Graft's log says so ("clock: "): on such a host it can still
+      panic.
+    - A read costs 35 to 37 ns in place of 31 to 33 on one CPU. Where 8 or 16
+      CPUs each read every 2 us, it is about 72 ns, and 150 (8) and 250 (16)
+      where they read back to back (**measured**, the two functions in a
+      program on an 8-core host).
+    - Known gaps: the kernel's time before RgfxGate starts, and programs, which
+      read the TSC themselves. Where a program's four threads each read the
+      time in turn, 4 in 100 readings were before the last one, by 0.13 us and
+      5 us on average on two hosts and by 1.2 ms at most (**measured** in macOS
+      26.7.2 on nested hosts started with `tsc=unstable`).
   - *Free-page order and the clump size.* Every OpenCore image reims-ctl makes
     boots with `clump_size=16`; an image made before keeps its boot-args until
     it is made again. The two are independent: the route sets the order in which
