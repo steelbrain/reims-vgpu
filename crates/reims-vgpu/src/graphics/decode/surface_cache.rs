@@ -13819,6 +13819,25 @@ struct Rounds<P: Platform> {
     /// ([`Staging::past_reset`]): no round from it on moves its bytes into the pages (the module
     /// doc, "Refused copies").
     failed: bool,
+    /// How many rounds have landed: the number of the one that lands next.
+    landed: usize,
+    /// The rounds that completed and have not landed, each at its piece, which one round at a time
+    /// holds: the platform may run the handlers of a round before those of the round ahead of it,
+    /// the second being on the transfer queue and the later ones on their own.
+    ended: [Option<RoundEnd>; ROUND_PIECES],
+}
+
+/// How a round's command buffer ended ([`Rounds::ended`]): its GPU times, and whether in error.
+type RoundEnd = (Option<(u64, u64)>, bool);
+
+impl<P: Platform> Rounds<P> {
+    /// The round that lands next, off [`Self::ended`], with its number; `None` until it completes.
+    fn next_ended(&mut self) -> Option<(usize, RoundEnd)> {
+        let round = self.landed;
+        let end = self.ended[round % ROUND_PIECES].take()?;
+        self.landed += 1;
+        Some((round, end))
+    }
 }
 
 /// What a circulating copy's later rounds copy out of ([`Rounds`]): the cache's buffer, or, where
@@ -13934,73 +13953,29 @@ fn round_ended<P: Platform>(
 }
 
 impl<P: Platform> Circulation<P> {
-    /// Round `round` has completed on the GPU, with `gpu_times`: its bytes move into the pages
-    /// ([`Staging::drain`]), then the round after it in its piece, where there is one, is
-    /// committed. After the last round the host sets the copy's own event to
-    /// [`ROUNDS_DRAINED`], gives the pieces back and lands the copy. Where the platform makes a
-    /// round not, or refuses a command of it, counted and logged ([`COPY_REFUSED`]), the copy
-    /// ends with the round before it, short (the module doc, "Refused copies"), and the
-    /// deferred copy's number that round would have signalled is set on the CPU. Where the
-    /// round's command buffer ended in error (`failed`), counted and logged the same, neither its
-    /// bytes nor a later round's move into the pages, no later round is committed, and the copy
-    /// ends short once the rounds in flight have completed, the deferred copy's number set on
-    /// the CPU. So it does where the device was reset since the copy was encoded
-    /// ([`Staging::past_reset`]).
+    /// Round `round` has completed on the GPU, with `gpu_times`, or ended in error (`failed`): it
+    /// lands ([`Self::land_round`]) once the rounds before it have, whichever's handlers the
+    /// platform ran first, as the last round ends the copy, whose bytes are all in the pages then.
+    /// After it the host sets the copy's own event to [`ROUNDS_DRAINED`], gives the pieces back
+    /// and lands the copy.
     fn round_done(self: &Arc<Self>, round: usize, gpu_times: Option<(u64, u64)>, failed: bool) {
-        let at = self.now.as_ref().map(|now| now());
         let mut staged = self.staged.lock();
-        let Some(staging) = staged.as_mut() else {
-            return;
-        };
-        if failed {
-            copy_refused(
-                Some(self.block),
-                format_args!(
-                    "its staged copy out, its command buffer having ended in error at round \
-                     {round}, the copy ending with the rounds in flight"
-                ),
-            );
+        if let Some(rounds) = staged.as_mut().and_then(|staging| staging.rounds.as_mut()) {
+            rounds.ended[round % ROUND_PIECES] = Some((gpu_times, failed));
         }
-        if (failed || staging.past_reset())
-            && let Some(rounds) = staging.rounds.as_mut()
-        {
-            rounds.failed = true;
-        }
-        if !(staging.rounds.as_ref()).is_some_and(|rounds| rounds.failed) {
-            staging.drain(round);
-        }
-        let Some(rounds) = staging.rounds.as_ref() else {
-            return;
-        };
-        let next = round + ROUND_PIECES;
-        let mut cut = false;
-        if next < rounds.count && rounds.failed {
-            cut = true;
-        } else if next < rounds.count {
-            let made = refusing(|| self.commit_round(&staging.pieces, rounds, next));
-            if !matches!(made, Ok(true)) {
-                copy_refused(
-                    Some(self.block),
-                    format_args!(
-                        "its staged copy out, refused at round {next} ({made:?}), the copy \
-                         ending with the rounds before it"
-                    ),
-                );
-                cut = true;
+        let (gpu_times, at) = loop {
+            let Some(staging) = staged.as_mut() else {
+                return;
+            };
+            let next = staging.rounds.as_mut().and_then(Rounds::next_ended);
+            let Some((round, (gpu_times, failed))) = next else {
+                return;
+            };
+            let at = self.now.as_ref().map(|now| now());
+            if self.land_round(staging, round, failed) {
+                break (gpu_times, at);
             }
-        }
-        if let Some(rounds) = staging.rounds.as_mut()
-            && cut
-        {
-            rounds.count = next;
-        }
-        if staging
-            .rounds
-            .as_ref()
-            .is_some_and(|rounds| round + 1 < rounds.count)
-        {
-            return;
-        }
+        };
         let Some(staging) = staged.take() else {
             return;
         };
@@ -14024,6 +13999,62 @@ impl<P: Platform> Circulation<P> {
         if let Some(end) = self.end.lock().take() {
             end(gpu_times, took, all);
         }
+    }
+
+    /// Lands round `round`, those before it having landed; whether it was the last. Its bytes move
+    /// into the pages ([`Staging::drain`]), then the round after it in its piece, where there is
+    /// one, is committed. Where the platform makes a round not, or refuses a command of it, counted
+    /// and logged ([`COPY_REFUSED`]), the copy ends with the round before it, short (the module
+    /// doc, "Refused copies"), and the deferred copy's number that round would have signalled is
+    /// set on the CPU. Where the round's command buffer ended in error (`failed`), counted and
+    /// logged the same, neither its bytes nor a later round's move into the pages, no later round
+    /// is committed, and the copy ends short once the rounds in flight have completed, the
+    /// deferred copy's number set on the CPU. So it does where the device was reset since the copy
+    /// was encoded ([`Staging::past_reset`]).
+    fn land_round(self: &Arc<Self>, staging: &mut Staging<P>, round: usize, failed: bool) -> bool {
+        if failed {
+            copy_refused(
+                Some(self.block),
+                format_args!(
+                    "its staged copy out, its command buffer having ended in error at round \
+                     {round}, the copy ending with the rounds in flight"
+                ),
+            );
+        }
+        if (failed || staging.past_reset())
+            && let Some(rounds) = staging.rounds.as_mut()
+        {
+            rounds.failed = true;
+        }
+        if !(staging.rounds.as_ref()).is_some_and(|rounds| rounds.failed) {
+            staging.drain(round);
+        }
+        let Some(rounds) = staging.rounds.as_ref() else {
+            return true;
+        };
+        let next = round + ROUND_PIECES;
+        let mut cut = false;
+        if next < rounds.count && rounds.failed {
+            cut = true;
+        } else if next < rounds.count {
+            let made = refusing(|| self.commit_round(&staging.pieces, rounds, next));
+            if !matches!(made, Ok(true)) {
+                copy_refused(
+                    Some(self.block),
+                    format_args!(
+                        "its staged copy out, refused at round {next} ({made:?}), the copy \
+                         ending with the rounds before it"
+                    ),
+                );
+                cut = true;
+            }
+        }
+        if let Some(rounds) = staging.rounds.as_mut()
+            && cut
+        {
+            rounds.count = next;
+        }
+        (staging.rounds.as_ref()).is_none_or(|rounds| round + 1 >= rounds.count)
     }
 
     /// Commits round `round` on the rounds' queue: a copy of its parts ([`RoundsFrom`]) into its
@@ -14817,6 +14848,8 @@ fn copy_on<P: Platform>(
                     from,
                     signal: None,
                     failed: false,
+                    landed: 0,
+                    ended: [None; ROUND_PIECES],
                 })
             }
             None => None,
@@ -23071,17 +23104,23 @@ pub(super) mod tests {
     /// fill's first two pieces kept; and a block of one page at page 12, `BLOCK + 0x10000`, its
     /// cache filled alike.
     fn circulating() -> Rig {
-        let mut r = rig(16);
+        circulating_pages(9)
+    }
+
+    /// [`circulating`]'s rig with `pages` pages of a surface, the other block's page three past
+    /// them.
+    fn circulating_pages(pages: u64) -> Rig {
+        let mut r = rig(pages + 7);
         let page = r.page;
         r.dec.surface_caches.set_staging_piece(2 * page);
         queues(&mut r);
-        ram_pattern(&r, 1, 9 * page);
+        ram_pattern(&r, 1, pages * page);
         assert_eq!(
-            r.pages_cached(BLOCK, &[(1, 9)], 9 * page, true),
+            r.pages_cached(BLOCK, &[(1, pages)], pages * page, true),
             RGFX_STATUS_OK
         );
         assert_eq!(
-            r.pages_cached(BLOCK + 0x10000, &[(12, 1)], page, true),
+            r.pages_cached(BLOCK + 0x10000, &[(pages + 3, 1)], page, true),
             RGFX_STATUS_OK
         );
         use_surfaces(
@@ -23380,6 +23419,133 @@ pub(super) mod tests {
         );
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// The rounds of a circulating download land in their order whichever's handlers the platform
+    /// runs first, as the second is on the transfer queue and the later ones on their own: with
+    /// the handlers of the two rounds in flight given the later one's first, each time or for the
+    /// second and third alone, a download of 3, 5 or 7 rounds makes each round once, is answered
+    /// done once, after the last, and leaves the pages the cache's bytes, each in its place, its
+    /// own event at [`ROUNDS_DRAINED`] and both kept pieces idle
+    #[test]
+    fn a_circulating_download_s_rounds_land_in_order_whichever_ends_first() {
+        for (rounds, each) in [3, 5, 7].into_iter().flat_map(|n| [(n, true), (n, false)]) {
+            let what = format!("{rounds} rounds, {each}");
+            let r = circulating_pages(2 * rounds - 1);
+            let (page, length) = (r.page, (2 * rounds - 1) * r.page);
+            let cached: Vec<u8> = (0..length).map(|at| (at * 7 % 253) as u8 ^ 0x5a).collect();
+            let ends = Arc::new(AtomicU64::new(0));
+            let end = Arc::clone(&ends);
+            let mark = r.p.call_log().mark();
+            r.dec.surface_download(
+                &r.device,
+                BLOCK,
+                Box::new(move || drop(end.fetch_add(1, Ordering::SeqCst))),
+                no_raise(),
+            );
+            let own = signals_of(&r.p.call_log().since(mark), r.p.world().committed()[1])[0].0;
+            let held = r.p.world().find(own).expect("the copy's event");
+            let (mut copied, mut ended) = (0, 0);
+            while ended < rounds {
+                // The GPU's copies of the rounds committed since, each into its piece.
+                let made = copies_at(&r.p.call_log().since(mark));
+                for &(_, from, id, at, size) in &made[copied..] {
+                    let bytes = &cached[from.to_usize()..(from + size).to_usize()];
+                    write_buffer(&r, id, at, bytes);
+                }
+                copied = made.len();
+                assert_eq!(
+                    ends.load(Ordering::SeqCst),
+                    0,
+                    "{what}: {ended} rounds ended"
+                );
+                let flight = r.p.world().committed();
+                let later = each || ended == 1;
+                complete_round(&r, flight[usize::from(later && flight.len() > 1)]);
+                ended += 1;
+            }
+            assert_eq!(copied.to_u64(), rounds, "{what}: each round made once");
+            assert!(r.p.world().committed().is_empty(), "{what}: none past them");
+            assert_eq!(ends.load(Ordering::SeqCst), 1, "{what}: answered once");
+            assert!(
+                ram_bytes(&r, 1, length, None) == cached,
+                "{what}: the pages hold the cache's bytes, each in its place"
+            );
+            let value = reims_vgpu_vulkan::core::testkit::objects::event_value(held.obj());
+            assert_eq!(value, ROUNDS_DRAINED, "{what}: the uses after it go on");
+            let idle = r.dec.caches().spares.held();
+            assert_eq!(idle, (vec![2 * page, 2 * page], 2), "{what}: pieces idle");
+        }
+    }
+
+    /// A circulating download whose third round completed ahead of its second ends once, short,
+    /// where the second's command buffer then ends in error or the device is reset before its
+    /// bytes move: neither round's bytes, nor a later one's, go into the pages, no later round is
+    /// committed, it is answered once, never done where the round failed, its own event is at
+    /// [`ROUNDS_DRAINED`], and both kept pieces are idle
+    #[test]
+    fn a_circulating_download_cut_with_a_later_round_ended_first_ends_once() {
+        for reset in [false, true] {
+            let r = circulating();
+            let (page, length) = (r.page, 9 * r.page);
+            let lands_out = r.dec.caches().lands_out();
+            let mark = r.p.call_log().mark();
+            let (done, refused) = download_answered(&r, BLOCK);
+            let own = signals_of(&r.p.call_log().since(mark), r.p.world().committed()[1])[0].0;
+            let held = r.p.world().find(own).expect("the copy's event");
+            complete_round(&r, r.p.world().committed()[0]);
+            for (_, piece) in copies(&r.p.call_log().since(mark)) {
+                buffer_bytes(&r, piece, Some(0xc3));
+            }
+            let pages = ram_bytes(&r, 1, length, None);
+            let flight = r.p.world().committed();
+            assert_eq!(flight.len(), 2, "reset {reset}: the second and third");
+            complete_round(&r, flight[1]);
+            let answered = || {
+                let answers = [&done, &refused];
+                (answers.iter().filter(|a| a.load(Ordering::SeqCst))).count()
+            };
+            assert_eq!(0, answered(), "reset {reset}: the second is in flight");
+            let decoders = r.dec.decoders();
+            match reset {
+                false => fail_one(&r, flight[0], 1),
+                true => {
+                    lands_out.hold();
+                    complete_one(&r, flight[0]);
+                    decoders.resetting();
+                    lands_out.release();
+                    assert!(
+                        r.dec
+                            .copies_landed_for_reset(&|| std::time::Duration::from_secs(60))
+                    );
+                    decoders.reset_done();
+                }
+            }
+            lands_out.flush();
+            assert_eq!(1, answered(), "reset {reset}: answered once");
+            assert!(reset || refused.load(Ordering::SeqCst), "never done");
+            assert!(r.p.world().committed().is_empty(), "reset {reset}");
+            assert_eq!(
+                copies(&r.p.call_log().since(mark)).len(),
+                3,
+                "reset {reset}: no round past the third"
+            );
+            assert!(
+                ram_bytes(&r, 1, length, None) == pages,
+                "reset {reset}: the pages as the first round left them"
+            );
+            let value = reims_vgpu_vulkan::core::testkit::objects::event_value(held.obj());
+            assert_eq!(
+                value, ROUNDS_DRAINED,
+                "reset {reset}: the uses after it go on"
+            );
+            let idle = r.dec.caches().spares.held();
+            assert_eq!(
+                idle,
+                (vec![2 * page, 2 * page], 2),
+                "reset {reset}: pieces idle"
+            );
+        }
     }
 
     /// A circulating download the device's reset finds with its first rounds done on the GPU and
