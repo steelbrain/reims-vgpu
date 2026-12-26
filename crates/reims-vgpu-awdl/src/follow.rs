@@ -217,6 +217,13 @@ impl Follow {
         }
     }
 
+    /// The channels, by slot, of the node that exchanges data and is on `channel` least.
+    pub fn plan(&self, channel: u8, now: u64) -> Option<[u8; SLOTS]> {
+        let busy = self.nodes.values().filter(|n| n.counts(now));
+        let least = busy.min_by_key(|n| n.on(channel))?;
+        Some(least.sequence.channels())
+    }
+
     /// In how many slots of a round the node that exchanges data and is on `channel` least is
     /// there. None where no node does. In a session those are the guest's own, as both sides plan it
     /// alike.
@@ -560,6 +567,22 @@ mod tests {
         let other = sequence(&[(6, 5), (149, 2)]);
         let moves = goes(&mut f, 1, other, true, &mut now, 5_000_000);
         assert!(matches!(moves[..], [(_, 6)]), "{moves:?}");
+    }
+
+    #[test]
+    fn a_plan_is_that_of_the_node_that_is_here_least_while_a_file_goes() {
+        let mut follow = Follow::new(149);
+        for (n, plan) in [(1, mac()), (2, sequence(&[(149, 3), (6, 1)]))] {
+            follow.heard(node(n), plan, 0);
+        }
+        assert_eq!(follow.plan(149, 0), None);
+        for n in 1..=2 {
+            (0..MANY).for_each(|_| follow.data(node(n), 0));
+        }
+        let mut plan = [0; SLOTS];
+        plan[..4].copy_from_slice(&[149, 149, 149, 6]);
+        assert_eq!(follow.plan(149, 1), Some(plan));
+        assert_eq!(follow.plan(149, BUSY), None);
     }
 
     #[test]

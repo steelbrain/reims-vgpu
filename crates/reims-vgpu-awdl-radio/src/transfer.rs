@@ -3,6 +3,8 @@
 //! block acknowledgement. One that is slow is told from another by these, as nothing else of it is
 //! kept. They are numbers alone.
 
+use std::collections::BTreeMap;
+
 use reims_vgpu_awdl::sequence::SLOTS;
 
 use crate::radiotap::Got;
@@ -17,6 +19,8 @@ const WHILE: u64 = 1_000_000;
 const OVER: u64 = 5_000_000;
 /// The classes of traffic a frame's four bits name.
 const CLASSES: usize = 16;
+/// The most plans of the other node's that are counted apart: anyone near can say many.
+const PLANS: usize = 64;
 
 /// Frames of data one way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,8 +43,9 @@ impl Data {
     }
 }
 
-/// The slots of a round that the other node is on the link's channel in, by each word of its on that.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The slots of a round that the other node is on the link's channel in, by each word of its on that,
+/// and how often it said each plan, which has a channel or 0 for every slot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Here {
     words: u64,
     sum: u64,
@@ -48,10 +53,17 @@ struct Here {
     most: u32,
     last: u32,
     changes: u64,
+    plans: BTreeMap<[u8; SLOTS], u64>,
 }
 
 impl Here {
-    fn add(&mut self, slots: u32) {
+    fn add(&mut self, channel: u8, plan: [u8; SLOTS]) {
+        if self.plans.len() < PLANS || self.plans.contains_key(&plan) {
+            let times = self.plans.entry(plan).or_default();
+            *times = times.saturating_add(1);
+        }
+        let slots = plan.iter().filter(|c| **c == channel).count();
+        let slots = u32::try_from(slots).unwrap_or(u32::MAX);
         if self.words == 0 {
             (self.least, self.most) = (slots, slots);
         } else if self.last != slots {
@@ -79,7 +91,7 @@ struct Requests {
 }
 
 /// A transfer, or the few frames that may become one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
     first: u64,
     last: u64,
@@ -176,10 +188,10 @@ impl Transfers {
         }
     }
 
-    /// The other node says that it is on the link's channel in so many slots.
-    pub fn here(&mut self, slots: u32) {
+    /// The other node says its `plan` for the slots, while the link is on `channel`.
+    pub fn here(&mut self, channel: u8, plan: [u8; SLOTS]) {
         if let Some(transfer) = &mut self.0 {
-            transfer.here.add(slots);
+            transfer.here.add(channel, plan);
         }
     }
 
@@ -215,6 +227,12 @@ impl std::fmt::Display for Transfer {
              changes; ",
             here.least, here.most, here.changes
         )?;
+        if let Some((plan, times)) = here.plans.iter().max_by_key(|(_, times)| **times) {
+            write!(f, "its plan by slot was")?;
+            plan.iter()
+                .try_for_each(|channel| write!(f, " {channel}"))?;
+            write!(f, " in {times} of {} words; ", here.words)?;
+        }
         let asks = &self.requests;
         write!(
             f,
@@ -248,6 +266,26 @@ mod tests {
         let mut frame = vec![0; 1000];
         (frame[0], frame[1], frame[24]) = (0x88, u8::from(again) << 3, class);
         frame
+    }
+
+    /// A plan with so many slots on 149, and then one on 6.
+    fn plan(slots: usize) -> [u8; SLOTS] {
+        std::array::from_fn(|slot| match slot.cmp(&slots) {
+            std::cmp::Ordering::Less => 149,
+            std::cmp::Ordering::Equal => 6,
+            std::cmp::Ordering::Greater => 0,
+        })
+    }
+
+    #[test]
+    fn many_plans_fill_no_memory() {
+        let mut here = Here::default();
+        for n in 0..=255 {
+            here.add(149, [n; SLOTS]);
+        }
+        here.add(149, [0; SLOTS]);
+        assert_eq!((here.words, here.plans.len()), (257, PLANS));
+        assert_eq!(here.plans.get(&[0; SLOTS]), Some(&2));
     }
 
     fn asked(class: u8, number: u8) -> Asked {
@@ -284,7 +322,7 @@ mod tests {
                 ..FROM_IT
             };
             transfers.got(&sent, now);
-            transfers.here(if n < 60 { 4 } else { 11 });
+            transfers.here(149, plan(if n < 60 { 4 } else { 11 }));
         }
         assert_eq!(transfers.over(15 * S, false), None);
         let over = transfers.over(17 * S, false).unwrap();
@@ -292,8 +330,9 @@ mod tests {
             over.to_string(),
             "1020 ms, 100 KB came in 100 frames, 1 of them sent again, 10 KB went in 100 frames, 200 \
              times again, 1 of them not acknowledged; the other device was there in 4 to 11 of 16 \
-             slots, 6 in the mean, with 1 changes; it asked for block acknowledgement 2 times, 1 of \
-             them again, took 1 answers, and waited 30 ms at most with its data"
+             slots, 6 in the mean, with 1 changes; its plan by slot was 149 149 149 149 6 0 0 0 0 0 \
+             0 0 0 0 0 0 in 60 of 100 words; it asked for block acknowledgement 2 times, 1 of them \
+             again, took 1 answers, and waited 30 ms at most with its data"
         );
         assert_eq!(transfers.over(30 * S, true), None, "once");
     }
@@ -320,7 +359,7 @@ mod tests {
         let frame = &data(0, false);
         for n in 0..100 {
             transfers.got(&Got { frame, ..FROM_IT }, n * 100_000);
-            transfers.here(5);
+            transfers.here(149, plan(5));
         }
         assert_eq!(transfers.over(20 * S, false), None);
         assert!(transfers.0.is_none(), "nor is any of it the next one's");

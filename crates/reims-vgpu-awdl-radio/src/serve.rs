@@ -1854,8 +1854,9 @@ impl Service {
                             let said = element::first(&a.elements, element::SEQUENCE);
                             if let Some(said) = said.and_then(|e| Sequence::read(e.value)) {
                                 follow.heard(from, said, now);
-                                if let Some(slots) = follow.slots(follow.channel(), now) {
-                                    transfers.here(slots);
+                                let here = follow.channel();
+                                if let Some(plan) = follow.plan(here, now) {
+                                    transfers.here(here, plan);
                                 }
                             }
                         }

@@ -230,6 +230,7 @@ data heard for the VM: {n} frames, {n} sent again
 what nodes near said of themselves: {n} frames, {n} sent again, {rates}
 what nodes near said of themselves: {n} frames, {n} sent again
 a node asks for block acknowledgement, which the direct link has none of
+a transfer over the direct link: {n} ms, {n} KB came in {n} frames, {n} of them sent again, {n} KB went in {n} frames, {n} times again, {n} of them not acknowledged; the other device was there in {n} to {n} of {n} slots, {n} in the mean, with {n} changes; its plan by slot was {n} {n} {n} {n} {n} {n} {n} {n} {n} {n} {n} {n} {n} {n} {n} {n} in {n} of {n} words; it asked for block acknowledgement {n} times, {n} of them again, took {n} answers, and waited {n} ms at most with its data
 a transfer over the direct link: {n} ms, {n} KB came in {n} frames, {n} of them sent again, {n} KB went in {n} frames, {n} times again, {n} of them not acknowledged; the other device was there in {n} to {n} of {n} slots, {n} in the mean, with {n} changes; it asked for block acknowledgement {n} times, {n} of them again, took {n} answers, and waited {n} ms at most with its data
 block acknowledgement was asked for {n} times, {n} of them by another network's address, {n} declined
 the host's Wi-Fi is not watched: {error}
