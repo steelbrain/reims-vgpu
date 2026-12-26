@@ -2312,6 +2312,19 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 						             "RGFX: video: an %s decode of %ux%u refused at its create: "
 						             "the host decodes no picture of its coded size",
 						             hevc ? "HEVC" : "H.264", fi->width, fi->height);
+				} else if (codec == RGFX_VIDEO_CODEC_HEVC &&
+				           rgfx::video::main10Output(fi->output.fourcc) &&
+				           !rgfx::video::main10SizeTaken(rgfx::video::decodeCaps(codec), fi->width,
+				                                         fi->height)) {
+					// A stream that changes to such a size comes here too: VideoToolbox makes a
+					// session anew for its new format.
+					static std::atomic<bool> said;
+					if (!said.exchange(true))
+						os_log_error(rgfxLog(),
+						             "RGFX: video: a 10-bit HEVC decode of %ux%u refused at its "
+						             "create: the host's driver decodes pictures of its size with "
+						             "wrong colours",
+						             fi->width, fi->height);
 				} else {
 					context->session = rgfx::video::openSession(codec, RGFX_VIDEO_DECODE);
 				}

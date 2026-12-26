@@ -563,9 +563,10 @@ FunctionInfo decodeH264()
 }
 
 // Makes the contexts of `n` decodes of `codec` (H.264's unless named), of `width` x `height`
-// coded samples (1280x720 unless named): CreateContexts' answer, the contexts in `contexts`.
+// coded samples (1280x720 unless named), into frames of `output`: CreateContexts' answer, the
+// contexts in `contexts`.
 uint64_t makeContexts(uint32_t n, std::vector<void *> &contexts, uint64_t codec = kCodecH264,
-                      uint32_t width = 1280, uint32_t height = 720)
+                      uint32_t width = 1280, uint32_t height = 720, uint32_t output = 'NV12')
 {
 	static std::vector<FunctionInfo> infos;
 	static std::vector<const FunctionInfo *> list;
@@ -573,6 +574,7 @@ uint64_t makeContexts(uint32_t n, std::vector<void *> &contexts, uint64_t codec 
 	f.sub_id = codec;
 	f.width = width;
 	f.height = height;
+	f.output.fourcc = output;
 	infos.assign(n, f);
 	list.clear();
 	for (const FunctionInfo &f : infos)
@@ -652,6 +654,36 @@ void checkDecodeSizeAtCreate()
 		CHECK(contexts[0] == nullptr && contexts[1] == nullptr, "an %s context handed back",
 		      codec.name);
 	}
+}
+
+// An HEVC decode into 10-bit frames is refused at its create where the host's decode caps leave its
+// size out, both sides odd multiples of 16 once rounded up: VideoToolbox then decodes the stream in
+// software, where a picture refused at its schedule would end it in black. One into 8-bit frames,
+// one of another size, and any on a host that flags nothing, as an older one, is made.
+void checkMain10SizeAtCreate()
+{
+	const struct {
+		uint32_t width, height;
+		bool even;
+	} sizes[] = {{720, 400, false}, {432, 240, false}, {426, 240, false}, {1296, 720, false},
+	             {720, 480, true},  {1280, 720, true}, {1920, 1080, true}};
+	for (const uint32_t flags : {0u, (uint32_t)RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE})
+		for (const uint32_t output : {(uint32_t)'x420', (uint32_t)'xf20', (uint32_t)'NV12'})
+			for (const auto &z : sizes) {
+				g_decodeCaps.flags = flags;
+				const bool taken = !flags || output == 'NV12' || z.even;
+				g_opened.clear();
+				std::vector<void *> contexts;
+				CHECK(makeContexts(1, contexts, kCodecHevc, z.width, z.height, output) ==
+				          (taken ? kOk : kUnsupported),
+				      "an HEVC create of %ux%u into %x, flags %u", z.width, z.height, output, flags);
+				CHECK(g_opened.size() == (taken ? 1u : 0u), "%zu sessions opened", g_opened.size());
+				if (contexts[0]) {
+					ContextDelete del = {1, 0, &contexts[0]};
+					CHECK(call(kDeleteContexts, &del) == kOk, "DeleteContexts");
+				}
+			}
+	g_decodeCaps = {};
 }
 
 // DeleteContexts closes each context's session, which a later FreePixelBufferPool no longer
@@ -3101,6 +3133,7 @@ int main(int argc, char **argv)
 	RUN(checkPoolsPerDriver);
 	RUN(checkFailedCreate);
 	RUN(checkDecodeSizeAtCreate);
+	RUN(checkMain10SizeAtCreate);
 	RUN(checkDelete);
 	RUN(checkUnsentDecode);
 	RUN(checkCommandNotCarriedOut);

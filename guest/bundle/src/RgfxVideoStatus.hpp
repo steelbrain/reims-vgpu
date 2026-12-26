@@ -26,7 +26,8 @@
  * decoded, as AppleGVA leaves no way to say otherwise.
  *
  * What the driver can tell before the first picture, a coded size the host does not decode
- * (sizeTaken), it refuses at the context's create, for both codecs: that fails the client's
+ * (sizeTaken), or one it does not decode at 10 bits (main10SizeTaken), it refuses at the context's
+ * create, for both codecs: that fails the client's
  * session create, so VideoToolbox decodes the stream in software for a client that allows it,
  * where an HEVC picture refused at its schedule would end the session's frames in -12911.
  *
@@ -93,6 +94,15 @@ inline bool main10SizeTaken(const RgfxVideoDecodeCaps &caps, uint32_t width, uin
 {
 	const auto odd = [](uint32_t side) { return (side + 15) / 16 % 2 == 1; };
 	return !(caps.flags & RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE) || !odd(width) || !odd(height);
+}
+
+// Whether an HEVC decode whose frames come out as `output`, a create's output format, is of a
+// 10-bit stream: AppleGVA asks for 'x420' (or 'xf20', full range) for one and 'NV12' for one of 8
+// bits, whatever format the client takes its frames in (measured on macOS 26.7.2: 420v, x420, BGRA
+// and none named, of both depths).
+inline bool main10Output(uint32_t output)
+{
+	return output == 'x420' || output == 'xf20';
 }
 
 // The settings an encode session last sent the host, which keeps them for the encodes that carry

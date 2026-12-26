@@ -417,17 +417,20 @@ below):
   older guest reads nothing there, so either beside a newer one decodes as before, but that the
   newer host's decoder refuses such a stream, and its frames then fail.
 
-The guest's video driver checks an HEVC picture against these before it schedules it
-(`hevcTaken`, `guest/bundle/src/RgfxVideoDriver.cpp`): a picture whose coded size is outside its
-entry's, whose PPS has a tile column narrower than `decode`'s, or whose first slice segment's
-header names more current references than `max_references`, or that is Main 10 of a size `decode`'s flags
-leave out, fails its schedule, and VideoToolbox
-reports `kVTVideoDecoderMalfunctionErr` for it and every picture after it. Sent, the host would
-refuse it after it took it, and the schedule would fail only once the host's verdict came back.
-AppleGVA's H.264 decoder delivers a picture whose schedule failed, so an H.264 decode is checked
-at its context's create (`sizeTaken`, `CreateContexts`): a coded size outside its entry's fails
-the create, and VideoToolbox decodes the stream in software. What the host refuses only from a
-picture's parameter sets or slices still reaches the guest undecoded ([bugs.md](bugs.md), D25).
+The guest's video driver checks a stream against these at its context's create, where a refusal has
+VideoToolbox decode it in software (`CreateContexts`, `guest/bundle/src/RgfxVideoDriver.cpp`): a
+coded size outside its entry's (`sizeTaken`), and an HEVC stream whose frames come out at 10 bits, of
+a size `decode`'s flags leave out (`main10SizeTaken`). It checks each HEVC picture again before it
+schedules it (`hevcTaken`): a picture whose coded size is outside its entry's, whose PPS has a tile
+column narrower than `decode`'s, whose first slice segment's header names more current references
+than `max_references`, or that is Main 10 of a size `decode`'s flags leave out, fails its schedule,
+and VideoToolbox reports `kVTVideoDecoderMalfunctionErr` for it and every picture after it. It
+never turns to software then (**measured**, macOS 26.7.2: every frame lost whichever status the
+first picture's schedule failed with, and black in Safari). Sent, the host would refuse it after it
+took it, and the schedule would fail only once the host's verdict came back. AppleGVA's H.264
+decoder delivers a picture whose schedule failed, so an H.264 decode is checked at its create alone.
+What the host refuses only from a picture's parameter sets or slices still reaches the guest
+undecoded ([bugs.md](bugs.md), D25).
 
 ## Sessions
 

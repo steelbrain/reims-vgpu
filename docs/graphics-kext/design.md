@@ -1596,7 +1596,13 @@ It was built in stages, which the sections are named after:
       context it asks for, it checks at the create: a size outside the
       host's H.264 decode entry fails `CreateContexts` with kUnsupported,
       AppleGVA fails the session's create, and VideoToolbox decodes in
-      software (`sizeTaken`, `guest/bundle/src/RgfxVideoStatus.hpp`). The host
+      software (`sizeTaken`, `guest/bundle/src/RgfxVideoStatus.hpp`). An HEVC
+      decode is checked there the same way, and one of a 10-bit stream also
+      against the sizes the host's driver decodes wrong (`main10SizeTaken`):
+      the create's output format is 'x420' for a 10-bit stream and 'NV12' for
+      an 8-bit one, whatever format the client asks its frames in, and
+      VideoToolbox makes a session anew for a stream that changes size
+      (measured, macOS 26.7.2, 2026-12-25). The host
       reports a failure as the
       picture's command buffer failing: an op it cannot carry out faults the
       buffer, and a picture it took but could not land (its planes refused,
