@@ -41,7 +41,8 @@
 //!
 //! Mesa's drivers do neither: RADV, ANV and lavapipe import none, and RADV's and ANV's source has
 //! no other way to their code (read of Mesa 26.3.2). A library whose code is written for the first
-//! time during those milliseconds, by another one, is not seen.
+//! time while it is copied, by another one, is not seen. The copy took 0.3 s and 1.5 s in two boots
+//! beside other work, most of it the disk's (**measured**, RADV).
 //!
 //! The library is held loaded while it is copied. A later unload unmaps the copy, which lies at its
 //! addresses. Where a layer between the program and the driver has that function of the device's to
