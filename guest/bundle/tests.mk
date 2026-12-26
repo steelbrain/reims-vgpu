@@ -50,6 +50,9 @@
 #                   what a command buffer that names a buffer the host refused answers, and its
 #                   event's waiter (tools/refused_probe.mm), build/refused_probe-x86_64; ARCH=arm64
 #                   likewise.
+#   make encoder-list
+#                   whether every session that asks for no GPU gets our hardware HEVC encoder
+#                   (tools/encoder_list.m), build/encoder_list-x86_64.
 #   make shtex-probe
 #                   a texture shared across processes, drawn in one and read in another
 #                   (tools/shtex_probe.m), build/shtex_probe-x86_64; ARCH=arm64 likewise.
@@ -393,6 +396,7 @@ $(eval $(call TOOL,icb-probe,tools/icb_probe.m,Foundation Metal IOSurface))
 $(eval $(call TOOL,encode-probe,tools/encode_probe.m,Foundation Metal))
 # Built for macOS 11, the oldest guest's.
 $(eval $(call TOOL,refused-probe,tools/refused_probe.mm,Foundation Metal,11.0))
+$(eval $(call TOOL,encoder-list,tools/encoder_list.m,Foundation CoreMedia CoreVideo VideoToolbox,11.0))
 
 # --- the shader and pipeline costs (tools/pipelines; pipelines.m says what each case measures) --
 # One binary for ARCH (x86_64, a guest's or an Intel Mac's; ARCH=arm64 for an Apple-silicon Mac),

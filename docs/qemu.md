@@ -3353,6 +3353,17 @@ that what it shows is the change's:
   `test-pwaudio` holds what QEMU asks of PipeWire, and not that WirePlumber
   then links the stream. The recording is silent while the microphone is
   away, and has its sound again about a second after it is back.
+- **The encoder list, in every boot whose result is kept** of an x86-64
+  guest: `encoder_list-x86_64` runs in it once the desktop is up (`make -C
+  guest/bundle encoder-list`), with `-n` where the host encodes no HEVC. A
+  FAIL is a finding, whatever the change was. It says that a hardware HEVC
+  encoder VideoToolbox lists names a GPU: macOS took such an entry in some
+  boots and encoded in software in others, about one in seven, so a boot
+  that merely encodes can pass by chance. Measured on macOS 26.7.2 with an
+  AMD Radeon 780M, five runs in one boot of each: the kext set with the fix
+  (5011ded897) was OK in all five, and the set before it failed in four. In
+  its first run, right after the login, that one gave no answer within a
+  minute; a run without an answer is made again.
 - **An app that shows no window**: capture its own log and a `sample` of
   it in the guest before the VM goes down, and before blaming the host.
 - **The host is set up as users' are** (AGENTS.md, "Measure what users
