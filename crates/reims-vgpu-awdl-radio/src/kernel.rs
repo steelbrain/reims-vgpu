@@ -139,10 +139,15 @@ fn resized(index: u32, mtu: u32) -> Vec<u8> {
 pub struct Wifi {
     socket: Socket,
     family: u16,
-    /// For tests: what the next questions for the interfaces get, before the kernel is asked.
+    /// For tests: what gives the next questions for the interfaces their answers, before the kernel is
+    /// asked.
     #[cfg(test)]
-    pub lists: std::collections::VecDeque<io::Result<Vec<Interface>>>,
+    pub lists: std::collections::VecDeque<Answers>,
 }
+
+/// For tests: what is done as the kernel is asked for the interfaces, and its answer.
+#[cfg(test)]
+pub type Answers = Box<dyn FnOnce() -> io::Result<Vec<Interface>> + Send>;
 
 /// The number of generic netlink's family nl80211, and of its groups by their names.
 fn family(socket: &mut Socket) -> io::Result<(u16, Vec<(String, u32)>)> {
@@ -260,8 +265,8 @@ impl Wifi {
     /// The kernel's.
     pub fn interfaces(&mut self) -> io::Result<Vec<Interface>> {
         #[cfg(test)]
-        if let Some(list) = self.lists.pop_front() {
-            return list;
+        if let Some(answers) = self.lists.pop_front() {
+            return answers();
         }
         let answers = self.ask(command::GET_INTERFACE, LIST, &Attributes::default())?;
         Ok(answers.iter().filter_map(|m| Interface::read(m)).collect())

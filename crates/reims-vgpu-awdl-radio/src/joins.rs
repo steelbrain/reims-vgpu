@@ -47,8 +47,18 @@ pub enum Sign {
     Searches,
     /// A search is over.
     Searched,
+    /// Something enters an interface: the access point of a join, whose first step that is, or a node of
+    /// a hotspot of the host's.
+    Enters,
     /// The host takes a step of a join.
     Steps,
+}
+
+impl Sign {
+    /// Whether the kernel tells it of nothing but an interface that joins networks.
+    pub fn is_a_join_s(self) -> bool {
+        matches!(self, Sign::Ended | Sign::Steps)
+    }
 }
 
 /// What the event in `body` says, and the numbers of the card and of the interface it is of. Whether
@@ -64,7 +74,8 @@ pub fn sign(body: &[u8]) -> Option<(u32, u32, Sign)> {
         _ if ends::end(body).is_some() => Sign::Ended,
         BEGINS if named() => Sign::Searches,
         command if OVER.contains(&command) => Sign::Searched,
-        command if command == ENTRY || STEPS.contains(&command) => Sign::Steps,
+        ENTRY => Sign::Enters,
+        command if STEPS.contains(&command) => Sign::Steps,
         _ => return None,
     };
     // An entry names the card by its device's number alone, whose upper half is the card's
@@ -99,7 +110,7 @@ impl Joins {
         let holds = |lasts: u64| Some((now, now.saturating_add(lasts)));
         match sign {
             Sign::Ended => (self.ended, self.idle) = (holds(ENDED), false),
-            Sign::Steps => {
+            Sign::Enters | Sign::Steps => {
                 *self = Joins {
                     steps: holds(STEP),
                     ..Joins::default()
@@ -166,7 +177,7 @@ mod tests {
             (33, &[], None),
             (34, &[], Some(Sign::Searched)),
             (35, &[], Some(Sign::Searched)),
-            (19, &[], Some(Sign::Steps)),
+            (19, &[], Some(Sign::Enters)),
             (37, &[], Some(Sign::Steps)),
             (38, &[], Some(Sign::Steps)),
             (46, &[], Some(Sign::Steps)),

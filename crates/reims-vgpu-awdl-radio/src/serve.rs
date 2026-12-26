@@ -56,6 +56,10 @@ const MOST_TAKEN: usize = 64;
 const IDLE: u64 = 30_000_000;
 /// How often the radio is looked after with no event about it, in microseconds.
 const LOOKS: u64 = 2_000_000;
+/// How often it asks the kernel for the interfaces in one look, and how fast a question has to fail to
+/// be asked again, in microseconds: the service does nothing else meanwhile.
+const QUESTIONS: u32 = 2;
+const QUICK: u64 = 500_000;
 
 /// How long a card whose driver was not shown to keep a connection is left alone, in microseconds,
 /// after the computer was last seen to use it: a network that comes back finds the card free.
@@ -216,13 +220,18 @@ impl InUse {
 
     /// Takes the channels of the session that the guest plans now, where there is one.
     fn takes_the_plan(&mut self) {
-        let Some(plan) = self.follow.session() else {
+        if self.follow.session().is_none() {
             self.planned.clear();
-            return;
-        };
-        if let Ok(there) = self.radio.there() {
-            self.planned = planned(&self.card, &there, &plan, self.first);
+        } else if let Ok(there) = self.radio.there() {
+            self.takes_the_plan_beside(&there);
         }
+    }
+
+    /// The same where the host's own interfaces are `there`.
+    fn takes_the_plan_beside(&mut self, there: &[Interface]) {
+        let plan = self.follow.session();
+        let plan = plan.map(|plan| planned(&self.card, there, &plan, self.first));
+        self.planned = plan.unwrap_or_default();
     }
 }
 
@@ -540,8 +549,10 @@ struct Service {
     doubt: Option<Doubt>,
     /// When the computer was last seen to use each card, by its number.
     seen: BTreeMap<u32, u64>,
-    /// The host's own stations, as the kernel last listed them.
-    stations: Vec<Interface>,
+    /// The host's own interfaces, as the kernel last listed them.
+    there: Vec<Interface>,
+    /// The signs of joins that nobody has judged yet, by the numbers of a card and its interface.
+    signs: Vec<(u32, u32, Sign)>,
     /// Why there was no radio for a guest, as the log last said so: a guest asks every few seconds.
     no: String,
 }
@@ -619,7 +630,8 @@ pub fn run(given: Given) -> io::Result<()> {
         hosts: BTreeMap::new(),
         doubt: None,
         seen: BTreeMap::new(),
-        stations: Vec::new(),
+        there: Vec::new(),
+        signs: Vec::new(),
         no: String::new(),
     };
     let result = service.serve();
@@ -1176,61 +1188,89 @@ impl Service {
         }
     }
 
-    /// The host's own stations now, and whether the connection of each stands: None where it has none.
-    /// Where the kernel doesn't list them now, those of its last list: a sign of a join would be
-    /// taken for another's else, and the link stay beside the join.
-    fn stations(&mut self) -> Vec<(Interface, Option<bool>)> {
+    /// Asks the kernel for the host's own interfaces, and judges the signs by them. Where it doesn't
+    /// say, those it listed last stand. Whether it did.
+    fn lists(&mut self) -> bool {
         let there = match &mut self.radio {
             Some(used) => used.radio.there(),
             None => Wifi::new().and_then(|mut wifi| wifi.interfaces()),
         };
+        let listed = there.is_ok();
         if let Ok(there) = there {
-            let its = there.into_iter().filter(|i| i.kind == card::STATION);
-            self.stations = its.collect();
+            self.there = there;
         }
+        self.take_the_signs(listed);
+        listed
+    }
+
+    /// The host's own stations, and whether the connection of each stands: None where it has none.
+    fn stations(&self) -> Vec<(Interface, Option<bool>)> {
         let stands = |i: &Interface| (!i.on.is_empty()).then(|| host::carries(&i.name));
-        let its = self.stations.iter();
+        let its = self.there.iter().filter(|i| i.kind == card::STATION);
         its.map(|i| (i.clone(), stands(i))).collect()
     }
 
-    /// Takes in what events said of the host's joins, by the numbers of a card and its interface.
-    fn take_the_signs(&mut self, signs: &[(u32, u32, Sign)]) {
-        if signs.is_empty() {
+    /// Judges what events said of the host's joins: all of it where the interfaces were just `listed`,
+    /// and else what needs no list. The rest waits for the next one. The kernel may take seconds for a
+    /// list, so a sign counts from now on: one as old as that would be over by the carrier of a
+    /// connection that was there before it.
+    fn take_the_signs(&mut self, listed: bool) {
+        if self.signs.is_empty() {
             return;
         }
         let (now, stations) = (self.now(), self.stations());
-        for (card, interface, sign) in signs {
-            if !stations.iter().any(|(i, _)| i.index == Some(*interface)) {
+        for (card, interface, sign) in std::mem::take(&mut self.signs) {
+            let is_a_station = stations.iter().any(|(i, _)| i.index == Some(interface));
+            let counts = sign.is_a_join_s() || is_a_station && (listed || sign == Sign::Enters);
+            if !counts {
+                if !listed {
+                    self.signs.push((card, interface, sign));
+                }
                 continue;
             }
             let stands =
-                |(i, stands): &(Interface, Option<bool>)| i.card == *card && *stands == Some(true);
+                |(i, stands): &(Interface, Option<bool>)| i.card == card && *stands == Some(true);
             let stands = stations.iter().any(stands);
-            if *sign == Sign::Ended {
-                self.seen.insert(*card, now);
+            if sign == Sign::Ended {
+                self.seen.insert(card, now);
             }
-            (self.hosts.entry(*card).or_default()).heard(*sign, stands, now);
+            (self.hosts.entry(card).or_default()).heard(sign, stands, now);
         }
     }
 
     /// Whether the host joins a network on the card numbered `card`, or is about to.
     fn joins_on(&mut self, card: u32) -> bool {
+        let asked = self.now();
+        let listed = self.lists();
+        self.joins_as_listed(card, listed, asked)
+    }
+
+    /// [`Service::joins_on`] by the interfaces as they were last listed, for which the kernel was `asked`
+    /// at that time: no sign is over by the wait for its answer. Only where they were `listed` just then
+    /// does a station with a channel and no connection make one. The host may join where a sign waits
+    /// for the next list.
+    fn joins_as_listed(&mut self, card: u32, listed: bool, asked: u64) -> bool {
         let (now, stations) = (self.now(), self.stations());
         let its = |is: bool| {
             let its =
                 |(i, stands): &(Interface, Option<bool>)| i.card == card && *stands == Some(is);
             stations.iter().any(its)
         };
-        let (stands, made) = (its(true), its(false));
-        if stands || made {
+        let (stands, made) = (its(true), listed && its(false));
+        if listed && stands || made {
             self.seen.insert(card, now);
         }
         let host = self.hosts.entry(card).or_default();
         // One that is being made, which no event told of: the service was not there yet.
-        if made && !stands && !host.go_on(false, now) {
+        if made && !stands && !host.go_on(false, asked) {
             host.heard(Sign::Steps, false, now);
         }
-        host.go_on(stands, now)
+        host.go_on(stands, asked) || self.has_signs(card)
+    }
+
+    /// Whether a sign of a join on the card numbered `card` waits for the next list.
+    fn has_signs(&self, card: u32) -> bool {
+        self.signs.iter().any(|(of, _, _)| *of == card)
     }
 
     /// Settles whether a card that gave the link up for a join still works. One that crashed gets the
@@ -1874,7 +1914,8 @@ impl Service {
     /// Reads what the kernel says of the host's Wi-Fi, and says whether it said anything but that a
     /// search comes or goes. A connection
     /// that nobody ended, and that is lost right after the link came to the card or to its channel,
-    /// is the link's doing: the card gets none any more.
+    /// is the link's doing: the card gets none any more. Signs of a join are kept for the look that
+    /// follows.
     fn events(&mut self) -> bool {
         let Some(events) = &self.events else {
             return false;
@@ -1894,7 +1935,17 @@ impl Service {
             lost |= !end.chosen;
         });
         let now = self.now();
-        self.take_the_signs(&signs);
+        let radio = self.radio.as_ref().map(|used| &used.radio);
+        signs.retain(|(_, interface, _)| !radio.is_some_and(|radio| radio.is_its_own(*interface)));
+        for sign in signs {
+            // The last of each is enough.
+            self.signs.retain(|earlier| *earlier != sign);
+            self.signs.push(sign);
+        }
+        // Beside the link they are judged as that is looked after.
+        if self.radio.is_none() && !self.signs.is_empty() {
+            self.lists();
+        }
         if let Some(used) = self.radio.as_mut().filter(|_| lost) {
             used.lost = true;
         }
@@ -1911,7 +1962,7 @@ impl Service {
             self.leave_the_card("the host's own connection is gone");
         }
         // Where there were too many to keep, the kernel says that alone.
-        any && (heard == 0 || others > 0)
+        any && (heard == 0 || others > 0) || !self.signs.is_empty()
     }
 
     /// Gives the card back for good, as it stopped or lost the host's connection with the link on it.
@@ -1922,25 +1973,60 @@ impl Service {
         self.let_go(why);
     }
 
-    /// Whether the radio is still what it was, on an event of the host's Wi-Fi's and now and then.
+    /// Whether the radio is still what it was, on an event of the host's Wi-Fi's and now and then. The
+    /// kernel lists the interfaces once for all of it, and once more where that fails at once. A join
+    /// waits for none of that: what needs no list is judged first.
     fn look(&mut self, changed: bool) {
         let now = self.now();
         let Some(used) = &mut self.radio else {
             return;
         };
-        let InUse { radio, around, .. } = &mut *used;
+        let radio = &mut used.radio;
         if !changed && now.saturating_sub(radio.looked) < LOOKS {
             return;
         }
         radio.looked = now;
         radio.count_the_lost(now);
-        if now.saturating_sub(*around) >= LOOKS_AROUND {
-            *around = now;
-            radio.look_around();
-        }
-        let (stands, crashed) = (radio.stands(now), used.crashed());
         let number = used.card.number;
-        let next = Next::of(crashed, stands, || self.joins_on(number));
+        let mut questions = 0;
+        let (crashed, there, asked) = loop {
+            self.take_the_signs(false);
+            let now = self.now();
+            // Nothing says that the rest are of no join.
+            let unjudged = questions == QUESTIONS && self.has_signs(number);
+            let Some(used) = &mut self.radio else { return };
+            if used.crashed() {
+                break (true, None, now);
+            }
+            let host = self.hosts.get_mut(&number);
+            if host.is_some_and(|host| host.go_on(false, now)) || unjudged {
+                self.leave_for_a_join();
+                return;
+            }
+            if questions == QUESTIONS {
+                break (false, None, now);
+            }
+            if let Ok(there) = used.radio.interfaces() {
+                break (false, Some(there), now);
+            }
+            // One failed question says nothing of the link. A join may have begun meanwhile.
+            questions = match self.now().saturating_sub(now) {
+                QUICK.. => QUESTIONS,
+                _ => questions.saturating_add(1),
+            };
+            self.events();
+        };
+        let now = self.now();
+        let Some(used) = &mut self.radio else { return };
+        let stands = used.radio.stands_by(there.as_deref(), now);
+        if let Some(mut there) = there {
+            used.radio.leave_its_own_out(&mut there);
+            self.there = there;
+            self.take_the_signs(true);
+        }
+        let next = Next::of(crashed, stands, || {
+            self.joins_as_listed(number, true, asked)
+        });
         if next == Next::LeavesTheCard {
             log::warn!("the Wi-Fi card crashed with a VM's direct link: it gets none any more");
             self.leave_the_card("the card stopped it");
@@ -1952,13 +2038,13 @@ impl Service {
         }
         let Some(used) = &mut self.radio else { return };
         let Next::Ends(why) = next else {
-            let there = used.radio.there().unwrap_or_default();
-            if !used.stays(&card::uses(&used.card, &there)) {
+            if !used.stays(&card::uses(&used.card, &self.there)) {
                 self.seen.insert(number, now);
                 self.let_go("the host uses the card itself");
                 return;
             }
             self.look_beside();
+            self.look_around(now);
             return;
         };
         let dumps = std::mem::take(&mut used.dumps);
@@ -2001,24 +2087,32 @@ impl Service {
         });
     }
 
+    /// Has the radio find out who is around, now and then.
+    fn look_around(&mut self, now: u64) {
+        if let Some(used) = &mut self.radio
+            && now.saturating_sub(used.around) >= LOOKS_AROUND
+        {
+            used.around = now;
+            used.radio.look_around();
+        }
+    }
+
     /// Has the radio go by where the host's own connection is now.
     fn look_beside(&mut self) {
         let Some(used) = &mut self.radio else { return };
         if !used.channels.moves() {
             return;
         }
-        let Ok(there) = used.radio.there() else {
-            return;
-        };
-        let its = own(&used.card, &there).map(|(channel, _)| channel);
+        let there = &self.there;
+        let its = own(&used.card, there).map(|(channel, _)| channel);
         used.follow.own(its);
-        let may = others(&used.card, &there, used.channels, used.first);
+        let may = others(&used.card, there, used.channels, used.first);
         // A connection that came to the link's first channel leaves it none to choose from. A link
         // that is on another then has its way back still.
         if !may.is_empty() || used.follow.channel() == used.follow.home() {
             used.may = may;
         }
-        used.takes_the_plan();
+        used.takes_the_plan_beside(there);
     }
 
     /// Gives the card back, and says what to ask it by.
@@ -2080,6 +2174,8 @@ mod tests {
     use reims_vgpu_awdl::frame::{begin_body, write_action};
 
     use super::*;
+    use crate::attributes::Attributes;
+    use crate::kernel::Answers;
 
     const OWN: Address = Address([2, 0, 0, 0, 0, 1]);
     const NODE: Address = Address([2, 0, 0, 0, 0, 2]);
@@ -2125,7 +2221,8 @@ mod tests {
             hosts: BTreeMap::new(),
             doubt: None,
             seen: BTreeMap::new(),
-            stations: Vec::new(),
+            there: Vec::new(),
+            signs: Vec::new(),
             no: String::new(),
         };
         (service, guest, card)
@@ -2133,9 +2230,11 @@ mod tests {
 
     /// A card with the link of [`Radio::made_up`].
     fn in_use() -> InUse {
+        let mut card = Card::made_up(2, &[2437]);
+        card.number = 7;
         InUse {
             radio: Radio::made_up(OWN, NODE),
-            card: Card::default(),
+            card,
             seat: None,
             station: None,
             mhz: 2437,
@@ -2230,7 +2329,7 @@ mod tests {
             index: Some(index),
             name: format!("made-up{index}"),
             kind,
-            card: 0,
+            card: 7,
             on: on.to_vec(),
             parts: Vec::new(),
         };
@@ -2242,51 +2341,195 @@ mod tests {
         all.map(of).to_vec()
     }
 
+    /// The service beside the made-up link, whose first questions for the interfaces get these answers.
+    /// What comes back with its ends gives it the kernel's events.
+    fn beside_the_link(
+        answers: impl IntoIterator<Item = Answers>,
+    ) -> (Service, (UnixStream, UnixDatagram), UnixDatagram) {
+        let (mut service, guest, card) = service();
+        let (ours, kernel) = UnixDatagram::pair().unwrap();
+        service.events = Some(Socket::made_up(ours.into()));
+        let mut used = in_use();
+        used.radio.lists().extend(answers);
+        service.radio = Some(used);
+        (service, (guest, card), kernel)
+    }
+
+    fn fails(kind: ErrorKind) -> Answers {
+        Box::new(move || Err(kind.into()))
+    }
+
+    fn lists(there: Vec<Interface>) -> Answers {
+        Box::new(move || Ok(there))
+    }
+
+    /// How many of the answers are left.
+    fn left(service: &mut Service) -> Option<usize> {
+        let used = service.radio.as_mut();
+        used.map(|used| used.radio.lists().len())
+    }
+
+    /// The kernel's word `command` of the card and its interface numbered `interface`.
+    fn event(command: u8, interface: u32) -> Vec<u8> {
+        let of = Attributes::default();
+        let of = match command {
+            // It names the card by its device's number alone, beside the access point and a count.
+            ENTERS => {
+                let device = 7_u64 << 32 | u64::from(interface);
+                let of = of.number(3, interface).with(153, &device.to_ne_bytes());
+                of.with(6, &NODE.0).number(46, 1).with(21, &[])
+            }
+            BEGINS => {
+                let names = Attributes::default().with(0, b"home");
+                of.number(1, 7).number(3, interface).nest(45, &names)
+            }
+            _ => of.number(1, 7).number(3, interface),
+        };
+        let len = u32::try_from(20 + of.bytes().len()).unwrap();
+        // Its length, a kind, no flags, two numbers, and the command.
+        let head = [len, 16, 0, 0, u32::from_ne_bytes([command, 1, 0, 0])];
+        [head.map(u32::to_ne_bytes).as_flattened(), of.bytes()].concat()
+    }
+
+    /// What the kernel says as an access point enters an interface, as a join begins, and as a search
+    /// for a network by its name does and is over.
+    const ENTERS: u8 = 19;
+    const AUTHENTICATES: u8 = 37;
+    const BEGINS: u8 = 33;
+    const OVER: u8 = 34;
+
+    /// An answer that comes after so many ms.
+    fn late(ms: u64, answers: Answers) -> Answers {
+        Box::new(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            answers()
+        })
+    }
+
     /// The end is a message to the VM that it has no radio, and AirDrop breaks off.
     #[test]
     fn one_question_that_fails_ends_no_link_and_one_that_gets_no_answer_does() {
-        let fails = || Err(ErrorKind::Other.into());
-        let late = || Err(ErrorKind::TimedOut.into());
-        for (lists, joins, stays) in [
-            (vec![fails(), Ok(there())], false, true),
-            (vec![fails(), fails(), Ok(there())], false, false),
+        let fast = || fails(ErrorKind::Other);
+        let slow = || late(600, fast());
+        for (n, (answers, stays)) in (0..).zip([
+            (vec![fast(), lists(there())], true),
+            (vec![fast(), fast(), lists(there())], false),
             // It is not waited for again.
-            (vec![late(), Ok(there())], false, false),
-            (vec![fails(), late(), Ok(there())], false, false),
-            // The card is free at once for a join that came meanwhile.
-            (vec![fails(), Ok(there()), Ok(there())], true, false),
-        ] {
-            let what = format!("{lists:?}, joins: {joins}");
-            let (mut service, _guest, _card) = service();
-            let mut used = in_use();
-            used.radio.lists(lists);
-            service.radio = Some(used);
-            if joins {
-                let now = service.now();
-                let host = service.hosts.entry(0).or_default();
-                host.heard(Sign::Steps, false, now);
-            }
+            (vec![slow(), lists(there())], false),
+            (vec![fast(), slow(), lists(there())], false),
+        ]) {
+            let (mut service, _ends, _kernel) = beside_the_link(answers);
             service.look(true);
-            assert_eq!(service.radio.is_some(), stays, "{what}");
+            assert_eq!(service.radio.is_some(), stays, "the {n}th");
         }
     }
 
-    /// The card is the host's within 0.1 s of a join's first sign, and no other sign may come for long.
+    /// The kernel's answer may take seconds, and the host doesn't wait for that.
     #[test]
-    fn a_join_s_sign_counts_though_the_kernel_doesn_t_list_the_stations_as_it_comes() {
-        // The link's own interfaces join nothing.
-        for (interface, joins) in [(3, true), (1, false)] {
-            let (mut service, _guest, _card) = service();
-            let mut used = in_use();
-            let fails = Err(ErrorKind::TimedOut.into());
-            let lists = [Ok(there()), fails, Ok(there()), Ok(there())];
-            used.radio.lists(lists);
-            service.radio = Some(used);
-            assert!(!service.joins_on(0));
-            service.take_the_signs(&[(0, interface, Sign::Steps)]);
+    fn a_step_of_a_join_frees_the_card_before_the_kernel_is_asked_anything() {
+        // The station is known, but not where it came or became one since the last list. A node that
+        // enters the link itself, or a hotspot, is none.
+        for (command, interface, asked) in [
+            (AUTHENTICATES, 3, 0),
+            (ENTERS, 3, 0),
+            (AUTHENTICATES, 9, 0),
+            (ENTERS, 1, 1),
+            (ENTERS, 9, 1),
+        ] {
+            let what = format!("{command} of {interface}");
+            let (mut service, _ends, kernel) =
+                beside_the_link([lists(there()), lists(there()), lists(there())]);
             service.look(true);
-            assert_eq!(service.radio.is_none(), joins, "{interface}");
+            assert_eq!(left(&mut service), Some(2), "{what}: one list is for all");
+            kernel.send(&event(command, interface)).unwrap();
+            let changed = service.events();
+            assert_eq!(left(&mut service), Some(2), "{what}");
+            service.look(changed);
+            let stays = (asked == 1).then_some(1);
+            assert_eq!(left(&mut service), stays, "{what}");
         }
+    }
+
+    /// The carrier of the connection that was there before is no word against it.
+    #[test]
+    fn a_sign_is_no_older_than_the_list_that_it_waited_for() {
+        // The interface's name is that of one that every Linux has, which carries.
+        let connected = || {
+            let mut there = there();
+            (there[2].name, there[2].on) = ("lo".into(), vec![2437]);
+            there
+        };
+        // The station is one that no list had before.
+        let (mut service, _ends, kernel) =
+            beside_the_link([late(400, lists(connected())), lists(connected())]);
+        // Its driver was shown to keep the link beside a connection.
+        service.radio.as_mut().unwrap().seat = Some(Seat::made_up("mac80211_hwsim"));
+        kernel.send(&event(ENTERS, 3)).unwrap();
+        let changed = service.events();
+        service.look(changed);
+        assert!(service.radio.is_none());
+    }
+
+    /// Nor is the card asked how it is then, as where the link ends for another reason: that would search
+    /// with the station that joins.
+    #[test]
+    fn a_join_that_begins_during_a_question_that_fails_frees_the_card() {
+        for takes in [0, 600] {
+            let (mut service, _ends, kernel) = beside_the_link([]);
+            let begins: Answers = Box::new(move || {
+                kernel.send(&event(AUTHENTICATES, 3)).unwrap();
+                Err(ErrorKind::Other.into())
+            });
+            let used = service.radio.as_mut().unwrap();
+            used.seat = Some(Seat::made_up("mac80211_hwsim"));
+            let answers = [late(takes, begins), lists(there()), lists(there())];
+            used.radio.lists().extend(answers);
+            service.look(true);
+            assert!(service.radio.is_none() && service.work.is_none(), "{takes}");
+        }
+    }
+
+    /// The hold of a search that is over is 2 s, and the kernel's answer may take longer.
+    #[test]
+    fn a_sign_is_not_over_by_the_wait_for_the_list_that_it_is_judged_by() {
+        let answers = [2100, 2100].map(|ms| late(ms, lists(there())));
+        let (mut service, _ends, kernel) = beside_the_link(answers);
+        for command in [BEGINS, OVER] {
+            kernel.send(&event(command, 3)).unwrap();
+        }
+        service.events();
+        assert!(service.joins_on(7));
+        assert!(service.joins_on(7), "nor by the wait for the next");
+    }
+
+    /// Its interface may be gone by then, or down.
+    #[test]
+    fn a_station_that_had_a_channel_makes_no_connection_while_the_kernel_lists_none() {
+        let mut there = there();
+        there[2].on = vec![2437];
+        let (mut service, _ends, _kernel) = beside_the_link([lists(there)]);
+        assert!(service.joins_on(7), "the list says that it makes one");
+        for s in [9, 18, 27] {
+            service.start = now().checked_sub(Duration::from_secs(s)).unwrap();
+            assert!(!service.joins_on(7), "{s} s later");
+        }
+    }
+
+    /// The card is asked how it is where the link ends for another reason, and that holds a join up.
+    #[test]
+    fn a_sign_that_no_list_judges_counts_until_one_does() {
+        let (mut service, _ends, kernel) = beside_the_link([fails(ErrorKind::TimedOut)]);
+        service.radio.as_mut().unwrap().seat = Some(Seat::made_up("mac80211_hwsim"));
+        kernel.send(&event(ENTERS, 9)).unwrap();
+        let changed = service.events();
+        service.look(changed);
+        assert!(service.radio.is_none() && service.work.is_none());
+        let now = service.now();
+        assert!(service.joins_as_listed(7, false, now));
+        // None of the host's stations is it.
+        service.there = there();
+        service.take_the_signs(true);
+        assert!(!service.joins_as_listed(7, true, now));
     }
 
     #[test]

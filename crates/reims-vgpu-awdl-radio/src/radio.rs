@@ -282,15 +282,6 @@ fn names_of(card: &Card, there: &[Interface]) -> Vec<String> {
     all.map(|i| i.name).collect()
 }
 
-/// Asks for something, and once more at once where that fails, but where no answer came in time: the
-/// service would do nothing else for as long again, and a host that joins a network waits for it.
-fn twice<T>(mut asks: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    match asks() {
-        Err(e) if e.kind() != io::ErrorKind::TimedOut => asks(),
-        got => got,
-    }
-}
-
 /// Why a radio doesn't stand any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fell {
@@ -455,10 +446,11 @@ impl Radio {
         radio
     }
 
-    /// For tests: what its next questions for the interfaces get.
+    /// For tests: what gives its next questions for the interfaces their answers, by what is left of
+    /// that.
     #[cfg(test)]
-    pub fn lists(&mut self, lists: impl IntoIterator<Item = io::Result<Vec<Interface>>>) {
-        self.wifi.lists = lists.into_iter().collect();
+    pub fn lists(&mut self) -> &mut std::collections::VecDeque<kernel::Answers> {
+        &mut self.wifi.lists
     }
 
     /// Where it is, by the channel's number and frequency.
@@ -479,6 +471,11 @@ impl Radio {
         let mut there = self.wifi.interfaces()?;
         self.leave_its_own_out(&mut there);
         Ok(there)
+    }
+
+    /// Whether the interface numbered `index` is one of its own two.
+    pub fn is_its_own(&self, index: u32) -> bool {
+        [self.owner, self.listener].contains(&index)
     }
 
     /// Takes its own two out of the interfaces `there`: they are no part of what the host does.
@@ -731,22 +728,37 @@ impl Radio {
     }
 
     /// Whether both interfaces are there and the group owner is on its channel, which the host's
-    /// connection leaves it. One failed question says nothing of that.
+    /// connection leaves it.
     ///
     /// # Errors
     /// What is not so.
     pub fn stands(&mut self, now: u64) -> Result<(), Fell> {
+        let there = self.interfaces().ok();
+        self.stands_by(there.as_deref(), now)
+    }
+
+    /// Every interface there is, its own two among them. One that is nowhere has no use for them.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn interfaces(&mut self) -> io::Result<Vec<Interface>> {
+        if self.nowhere {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        self.wifi.interfaces()
+    }
+
+    /// [`Radio::stands`] where the computer's interfaces are `there`, None where the kernel doesn't say.
+    ///
+    /// # Errors
+    /// What is not so.
+    pub fn stands_by(&mut self, there: Option<&[Interface]>, now: u64) -> Result<(), Fell> {
         if self.nowhere {
             return Err(Fell::Nowhere);
         }
-        let Ok(there) = twice(|| self.wifi.interfaces()) else {
+        let Some(there) = there else {
             return Err(Fell::Unknown);
         };
-        self.stands_by(&there, now)
-    }
-
-    /// [`Radio::stands`] where the computer's interfaces are `there`.
-    fn stands_by(&mut self, there: &[Interface], now: u64) -> Result<(), Fell> {
         let is = |index: u32| there.iter().find(|i| i.index == Some(index));
         let (_, mhz) = self.at;
         if is(self.listener).is_none() || is(self.owner).is_none_or(|i| !i.on.contains(&mhz)) {
@@ -1290,7 +1302,7 @@ mod tests {
         let narrow = [&links[..], &[one(3, STATION, &[5220])]].concat();
         let wide = [&links[..], &[one(3, STATION, &[5180, 5200, 5220, 5240])]].concat();
         for (there, mute) in [(narrow, None), (wide, Some(LeftOut::Wide))] {
-            assert_eq!(radio.stands_by(&there, 0), Ok(()));
+            assert_eq!(radio.stands_by(Some(&there), 0), Ok(()));
             assert_eq!(radio.mute(), mute);
         }
     }

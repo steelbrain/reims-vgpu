@@ -80,6 +80,12 @@ impl Socket {
         Ok(Socket { fd, number: 0 })
     }
 
+    /// For tests: one over a descriptor whose other end is the kernel.
+    #[cfg(test)]
+    pub fn made_up(fd: OwnedFd) -> Socket {
+        Socket { fd, number: 0 }
+    }
+
     /// Its descriptor, readable once events wait.
     pub fn fd(&self) -> RawFd {
         self.fd.as_raw_fd()
