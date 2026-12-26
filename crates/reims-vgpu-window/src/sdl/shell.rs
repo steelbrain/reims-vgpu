@@ -380,6 +380,7 @@ pub(crate) fn batch_over() {
                 told = true;
                 if shown {
                     shell.window.surface().exposed();
+                    shell.shown_again();
                 } else {
                     shell.window.surface().set_visible(false);
                 }
@@ -426,6 +427,13 @@ pub(crate) fn event(event: &SDL_Event) {
 }
 
 impl Shell {
+    /// Tells the display's sink that the window is shown again, or got the keyboard.
+    fn shown_again(&self) {
+        if let Some(sink) = self.window.sink() {
+            sink.shown_again();
+        }
+    }
+
     /// Handles `event`, of type `kind`, for this window; a gain or loss of the keyboard is logged
     /// once the grab and the title have followed it ([`Shell::log_focus`]).
     fn event(&mut self, kind: u32, event: &SDL_Event) {
@@ -478,6 +486,7 @@ impl Shell {
                 false
             }
             k if k == SDL_EVENT_WINDOW_FOCUS_GAINED.0 => {
+                self.shown_again();
                 let held_changed = self.input.focus_gained().held_changed;
                 self.input.host_caps_lock(os::caps_lock());
                 held_changed

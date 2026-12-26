@@ -1080,8 +1080,12 @@ runtime's own device. The switches above apply, and `resolution=` too.
   driver is asked once a process, as the first window opens, by two windows
   of 64 pixels left of every screen, which take no focus and no place in
   the taskbar; the window shows through Vulkan until the answer, and where
-  Direct3D fails, at its start or at any frame, from then on. The log says
-  which way the frames go. `manual`,
+  Direct3D fails, at its start or at any frame, from then on. Where the
+  answer cannot be read, as with the screen asleep, the driver is asked
+  again as the screen wakes and each time the window is shown again, gets
+  the keyboard or changes its size. The log says which way the frames go.
+  `manual`,
+  `test: reims-vgpu-vulkan::rt_platform::direct_window::asks::a_driver_that_could_not_be_read_is_asked_again_as_the_screen_wakes_on_vulkan`,
   `test: reims-vgpu-vulkan::rt_platform::direct_window::a_window_s_frames_go_through_direct3d_on_vulkan`,
   `test: reims-vgpu-vulkan::rt_platform::direct_window::a_failed_present_sends_the_windows_back_to_the_swapchain_on_vulkan`,
   `test: reims-vgpu-vulkan::rt_platform::direct_window::asks::the_driver_is_asked_beside_the_screens_with_no_focus_taken_on_vulkan`

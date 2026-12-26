@@ -124,6 +124,9 @@ pub enum Route {
     Vulkan = 2,
     /// Direct3D's ([`DirectWindow`]).
     Direct = 3,
+    /// The driver was asked, and what it did could not be read ([`asks`], "Asked again"): Vulkan's
+    /// swapchain meanwhile.
+    Unread = 4,
 }
 
 /// The process's [`Route`].
@@ -135,6 +138,7 @@ pub fn route() -> Route {
         1 => Route::Asking,
         2 => Route::Vulkan,
         3 => Route::Direct,
+        4 => Route::Unread,
         _ => Route::Unasked,
     }
 }
@@ -142,6 +146,11 @@ pub fn route() -> Route {
 /// Sets the process's route.
 fn set_route(route: Route) {
     ROUTE.store(route as u8, Ordering::Release);
+}
+
+/// Sets the process's route to `to` where it is `from`, and says whether it was.
+fn change_route(from: Route, to: Route) -> bool {
+    (ROUTE.compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Acquire)).is_ok()
 }
 
 /// The process's windows show through Vulkan's swapchain from now on, for `why`, which the log
@@ -158,6 +167,13 @@ pub fn give_up(why: &Refused) {
 #[cfg(any(test, feature = "testkit"))]
 pub fn fail_next_present() {
     FAIL_NEXT.store(true, Ordering::Release);
+}
+
+/// The process's windows show through Direct3D from now on, whatever the driver answered, for a
+/// test of a window whose way changes while it is open.
+#[cfg(any(test, feature = "testkit"))]
+pub fn go_direct() {
+    set_route(Route::Direct);
 }
 
 /// [`fail_next_present`] was called, and no present has failed for it yet.

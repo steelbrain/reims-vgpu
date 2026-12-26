@@ -184,6 +184,11 @@ pub trait FrameSink: Send + Sync {
         let _ = system;
         None
     }
+
+    /// The window is shown again (shown, exposed or restored) or got the keyboard, on the UI
+    /// thread, which must not wait here. A sink that chose how the window shows by what it could
+    /// ask of the desktop then may ask again.
+    fn shown_again(&self) {}
 }
 
 /// What makes a window's Vulkan surface, on its render thread: on Linux SDL's window, on macOS

@@ -24,16 +24,23 @@
 //! [`MORE`], the driver copies.
 //!
 //! **It delays nothing.** It runs on a thread of its own from the first display's sink on, and
-//! until it is answered the windows show through Vulkan's swapchain. Past [`BOUND`], at any
-//! refusal, or where the first window's picture stays without the colour, the answer is Vulkan's
-//! swapchain. The answer holds for the process and is logged once.
+//! until it is answered the windows show through Vulkan's swapchain. Where Direct3D refuses its
+//! part, the answer is Vulkan's swapchain. The answer holds for the process and is logged once.
+//!
+//! **Asked again.** Where the pictures could not be read (no screen is on, the session is locked or
+//! on another machine's screen) or [`BOUND`] passed, there is no answer ([`Route::Unread`]), and
+//! the windows show through Vulkan's swapchain. The question is then asked again, once each time,
+//! as the screen wakes ([`look`], at a window's next draw), and as a window is shown again, gets
+//! the keyboard or changes its size ([`again`]).
 
 use std::ffi::c_void;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ash::{khr, vk};
 use metal2vulkan_runtime as rt;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -41,13 +48,16 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PW_CLIENTONLY, PrintWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetSystemMetrics, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+use windows::Win32::System::Power::{
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, PowerSettingRegisterNotification,
 };
-use windows::core::{PCWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DEVICE_NOTIFY_CALLBACK, DestroyWindow, GetSystemMetrics, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::{GUID, PCWSTR, w};
 
-use super::{DirectWindow, Route, TARGET, route, set_route};
+use super::{DirectWindow, Route, TARGET, change_route, route, set_route};
 use crate::core::platform::Handle as _;
 use crate::core::platform::command::CommandBuffer as _;
 use crate::core::platform::command::CommandQueue as _;
@@ -88,13 +98,50 @@ const FRAMES: u32 = 30;
 /// to come: a flip that comes late on a busy host is no copy.
 const MORE: u32 = 10;
 
+/// Windows' setting that tells whether the machine's screen is on
+/// (`GUID_CONSOLE_DISPLAY_STATE`, `winnt.h`).
+static SCREEN: GUID = GUID::from_u128(0x6fe6_9556_704a_47a0_8f24_c28d_936f_da47);
+
+/// What [`SCREEN`] says of a screen that is on; one that is off is 0, a dimmed one 2.
+const ON: u32 = 1;
+
+/// The screen came on, and no draw has asked again for it yet.
+static WOKE: AtomicBool = AtomicBool::new(false);
+
+/// Why the driver gave no answer.
+enum Unanswered {
+    /// Direct3D's way does not work here, whatever the driver does.
+    Refused(Refused),
+    /// What it did could not be read now (the module doc, "Asked again").
+    Unread(Refused),
+}
+
 /// Asks the driver, on a thread of its own, the first time a process calls it (the module doc);
 /// the answer is [`route`]'s.
 pub fn ask(device: &RtObj<RtDevice>) {
-    if route() != Route::Unasked {
-        return;
+    if change_route(Route::Unasked, Route::Asking) {
+        start(device);
     }
-    set_route(Route::Asking);
+}
+
+/// Asks again where the last answer could not be read (the module doc, "Asked again"): a window
+/// was shown again, got the keyboard or changed its size.
+pub fn again(device: &RtObj<RtDevice>) {
+    if change_route(Route::Unread, Route::Asking) {
+        start(device);
+    }
+}
+
+/// Asks again, at a window's draw, where the screen woke since the last answer that could not be
+/// read (the module doc, "Asked again").
+pub fn look(device: &RtObj<RtDevice>) {
+    if route() == Route::Unread && WOKE.swap(false, Ordering::AcqRel) {
+        again(device);
+    }
+}
+
+/// The question's thread.
+fn start(device: &RtObj<RtDevice>) {
     let device = device.clone_ref();
     spawn_named(
         &crate::os::OsThreads::new(),
@@ -109,8 +156,10 @@ pub fn ask(device: &RtObj<RtDevice>) {
     );
 }
 
-/// Asks, sets the process's route by the answer and logs it.
+/// Asks, sets the process's route by the answer and logs it; an answer that could not be read is
+/// logged the first time.
 fn answer(device: &RtObj<RtDevice>) {
+    static UNREAD: Once = Once::new();
     let began = trace::now();
     let answered = asked(device, began);
     let took = Duration::from_nanos(trace::now().saturating_sub(began)).as_millis();
@@ -123,7 +172,22 @@ fn answer(device: &RtObj<RtDevice>) {
             Route::Vulkan,
             "through Vulkan's swapchain: the GPU's driver flips it".to_owned(),
         ),
-        Err(why) => (Route::Vulkan, format!("through Vulkan's swapchain: {why}")),
+        Err(Unanswered::Refused(why)) => {
+            (Route::Vulkan, format!("through Vulkan's swapchain: {why}"))
+        }
+        Err(Unanswered::Unread(why)) => {
+            UNREAD.call_once(|| {
+                watch_screen();
+                log::info!(
+                    target: TARGET,
+                    "a window's frames go to the screen through Vulkan's swapchain for now, and \
+                     the driver is asked again as the screen wakes or the window changes: {why} \
+                     (asked for {took} ms)"
+                );
+            });
+            set_route(Route::Unread);
+            return;
+        }
     };
     set_route(route);
     log::info!(
@@ -132,8 +196,87 @@ fn answer(device: &RtObj<RtDevice>) {
     );
 }
 
+/// Has Windows tell the process each time the screen comes on or goes off, for its life. Windows
+/// tells the state it is in at once too, so a screen that woke before this is not missed.
+fn watch_screen() {
+    let told = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(screen_told),
+        Context: std::ptr::null_mut(),
+    };
+    let mut registration = std::ptr::null_mut();
+    // SAFETY: the setting's name, a callback that lives as long as the process, whose parameters
+    // the call copies, and a live place for the registration, which is never ended.
+    let made = unsafe {
+        PowerSettingRegisterNotification(
+            &raw const SCREEN,
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE((&raw const told).cast_mut().cast()),
+            &raw mut registration,
+        )
+    };
+    if made.is_err() {
+        log::info!(target: TARGET, "Windows does not tell when the screen wakes: {made:?}");
+    }
+}
+
+/// Windows' call of [`watch_screen`]'s, on a thread of its own.
+unsafe extern "system" fn screen_told(
+    _context: *const c_void,
+    _kind: u32,
+    setting: *const c_void,
+) -> u32 {
+    if !setting.is_null() {
+        // SAFETY: Windows gives a `POWERBROADCAST_SETTING` of the setting asked for, whose data is
+        // a 32-bit word at a multiple of 4.
+        let state = unsafe {
+            (&raw const (*setting.cast::<POWERBROADCAST_SETTING>()).Data)
+                .cast::<u32>()
+                .read_unaligned()
+        };
+        if state == ON {
+            WOKE.store(true, Ordering::Release);
+        }
+    }
+    0
+}
+
 /// Whether the driver copies (the module doc); why it is not known where a step failed.
-fn asked(device: &RtObj<RtDevice>, began: u64) -> Result<bool, Refused> {
+fn asked(device: &RtObj<RtDevice>, began: u64) -> Result<bool, Unanswered> {
+    let picture = Picture::new().map_err(Unanswered::Unread)?;
+    let ours = Aside::new().map_err(Unanswered::Unread)?;
+    // SAFETY: the window outlives the value, declared after it, and nothing else is over it.
+    let mut direct = unsafe { DirectWindow::new(device, ours.0.0) }.map_err(Unanswered::Refused)?;
+    let first = first_direct(device, &mut direct).map_err(Unanswered::Refused)?;
+    drop(first);
+    read(device, &picture, &ours, began).map_err(Unanswered::Unread)
+}
+
+/// The first frame of `direct`, of [`COLOUR`], presented.
+fn first_direct(
+    device: &RtObj<RtDevice>,
+    direct: &mut DirectWindow,
+) -> Result<RtObj<RtCommandBuffer>, Refused> {
+    match direct.acquire_deferred(SIZE) {
+        Acquired::Image(_) => {}
+        other => return Err(Refused(format!("Direct3D's first frame: {other:?}"))),
+    }
+    let drawn = (direct.texture()).ok_or_else(|| Refused("Direct3D's first frame".to_owned()))?;
+    let drawn = cleared(device, drawn, |_| true)?;
+    if direct.present(&drawn) == Present::Taken {
+        Ok(drawn)
+    } else {
+        Err(Refused("Direct3D's first present".to_owned()))
+    }
+}
+
+/// Reads the pictures: that of `ours`, whose first frame Direct3D has presented, and then that of a
+/// window whose frame goes through Vulkan's swapchain. Whether the driver copies.
+fn read(
+    device: &RtObj<RtDevice>,
+    picture: &Picture,
+    ours: &Aside,
+    began: u64,
+) -> Result<bool, Refused> {
     let in_time = |step: &str| {
         let spent = trace::now().saturating_sub(began);
         if spent < BOUND {
@@ -143,20 +286,6 @@ fn asked(device: &RtObj<RtDevice>, began: u64) -> Result<bool, Refused> {
             Err(Refused(format!("{step} took until {ms} ms")))
         }
     };
-    let picture = Picture::new()?;
-    let ours = Aside::new()?;
-    // SAFETY: the window outlives the value, declared after it, and nothing else is over it.
-    let mut direct = unsafe { DirectWindow::new(device, ours.0.0) }?;
-    in_time("Direct3D's device")?;
-    match direct.acquire_deferred(SIZE) {
-        Acquired::Image(_) => {}
-        other => return Err(Refused(format!("Direct3D's first frame: {other:?}"))),
-    }
-    let drawn = (direct.texture()).ok_or_else(|| Refused("Direct3D's first frame".to_owned()))?;
-    let drawn = cleared(device, drawn, |_| true)?;
-    if direct.present(&drawn) != Present::Taken {
-        return Err(Refused("Direct3D's first present".to_owned()));
-    }
     let mut frames = 0;
     while !picture.has_colour(ours.0, FULL) {
         frames += 1;
@@ -423,7 +552,10 @@ mod tests {
         let answers: Vec<Result<bool, String>> = (0..3)
             .map(|_| {
                 let began = trace::now();
-                let answered = asked(&device, began).map_err(|why| why.to_string());
+                let answered = asked(&device, began).map_err(|why| match why {
+                    Unanswered::Refused(why) => panic!("Direct3D's way is refused: {why}"),
+                    Unanswered::Unread(why) => why.to_string(),
+                });
                 let took = Duration::from_nanos(trace::now().saturating_sub(began));
                 println!("the driver copies: {answered:?}, asked for {took:?}");
                 answered
@@ -435,5 +567,55 @@ mod tests {
             .collect();
         assert!(known.windows(2).all(|two| two[0] == two[1]), "{answers:?}");
         assert_eq!(front(), before, "the focus moved");
+    }
+
+    /// Windows tells that the screen's state is `state`.
+    fn told(state: u32) {
+        let setting = [0, 0, 0, 0, 4, state];
+        // SAFETY: a `POWERBROADCAST_SETTING`'s 24 bytes: the setting, its data's length and it.
+        unsafe { screen_told(std::ptr::null(), 0, setting.as_ptr().cast()) };
+    }
+
+    /// The driver is asked again, where its last answer could not be read, once for each time the
+    /// screen comes on and each time a window is shown or sized, and not as the screen dims or
+    /// goes off, nor while it is being asked, nor once it answered.
+    #[test]
+    fn a_driver_that_could_not_be_read_is_asked_again_as_the_screen_wakes_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let answered = || {
+            for _ in 0..1000 {
+                if route() != Route::Asking {
+                    return route();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no answer in 10 s");
+        };
+        for known in [Route::Vulkan, Route::Direct, Route::Asking] {
+            set_route(known);
+            told(ON);
+            look(&device);
+            again(&device);
+            assert_eq!(route(), known);
+        }
+        WOKE.store(false, Ordering::Release);
+        set_route(Route::Unread);
+        for state in [0, 2] {
+            told(state);
+            look(&device);
+            assert_eq!(route(), Route::Unread);
+        }
+        told(ON);
+        look(&device);
+        assert_ne!(answered(), Route::Unasked);
+        set_route(Route::Unread);
+        look(&device);
+        assert_eq!(route(), Route::Unread, "once for one wake");
+        again(&device);
+        let last = answered();
+        println!("asked again, the answer is {last:?}");
+        drop(device);
+        drop(platform);
     }
 }

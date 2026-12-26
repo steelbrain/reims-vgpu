@@ -33,9 +33,11 @@
 //! **Windows.** Where the GPU's Vulkan driver shows a swapchain by a copy into the window, a
 //! window's frames go through Direct3D instead (`reims_vgpu_vulkan::rt_platform::direct_window`):
 //! the sink has the driver asked as it is made, before any window draws, and a presenter over a
-//! swapchain ends once the answer says so, the next made over Direct3D. Where that one fails, at
-//! its make or at any frame, it ends too, and the next is over the swapchain again. The window
-//! stays through each change, and shows its last frame until the next presenter's first.
+//! swapchain ends once the answer says so, the next made over Direct3D. Where the answer could not
+//! be read, as with the screen asleep, the driver is asked again as the screen wakes and as the
+//! window is shown again, gets the keyboard or changes its size. Where that one fails, at its make
+//! or at any frame, it ends too, and the next is over the swapchain again. The window stays through
+//! each change, and shows its last frame until the next presenter's first.
 //!
 //! **The wait for the image, then the encode**, so that a frame shows what the guest last presented
 //! once its image is there. Only where the window is behind the screen, held by the window system
@@ -161,6 +163,13 @@ impl RtScanoutSink {
 }
 
 impl FrameSink for RtScanoutSink {
+    /// On Windows the GPU's driver is asked again how it shows a window, where its last answer
+    /// could not be read (the module doc, "Windows").
+    fn shown_again(&self) {
+        #[cfg(windows)]
+        reims_vgpu_vulkan::rt_platform::direct_window::asks::again(&self.draw.device);
+    }
+
     /// The window's surface on rt's instance and a swapchain over it on rt's device; none where
     /// either is refused, which is logged. Where rt's device is known lost, [`Lost`] (the module
     /// doc, "A lost device").
@@ -180,6 +189,8 @@ impl FrameSink for RtScanoutSink {
                 last_present: None,
                 encode_time: 0,
                 showed: None,
+                #[cfg(windows)]
+                asked_at: None,
                 #[cfg(target_os = "linux")]
                 direct: target.direct_plane().map(super::direct::DirectRoute::new),
                 #[cfg(target_os = "linux")]
@@ -278,6 +289,10 @@ struct RtPresenter {
     encode_time: u64,
     /// What the display showed in the last frame presented.
     showed: Option<Showing>,
+    /// The drawable's size at the last draw: another has the GPU's driver asked again how it shows
+    /// a window, where its last answer could not be read (the module doc, "Windows").
+    #[cfg(windows)]
+    asked_at: Option<(u64, u64)>,
     /// The window's direct route, over its plane, where the window system gives one: dropped
     /// with the presenter, before the window goes, as the swapchain is.
     #[cfg(target_os = "linux")]
@@ -337,6 +352,14 @@ impl Presenter for RtPresenter {
                 };
                 if self.draw.on_plane(route, &frame) == super::direct::Took::Plane {
                     return Drawn::Presented;
+                }
+            }
+            #[cfg(windows)]
+            {
+                use reims_vgpu_vulkan::rt_platform::direct_window::asks;
+                asks::look(&self.draw.device);
+                if (self.asked_at.replace(drawable)).is_some_and(|before| before != drawable) {
+                    asks::again(&self.draw.device);
                 }
             }
             if self.frames.outdated() {
@@ -585,9 +608,9 @@ mod tests {
     /// at most: a harness handles it meanwhile (resizes it, takes it in and out of full screen,
     /// puts it in front, lets the screen sleep) and looks at what the desktop shows. The picture is
     /// 1280 x 720 of one colour, red 20, green 200 and blue 100, under a white bar of 64 columns
-    /// that goes right by 8 a frame. It prints `WINDOW SHOWN` once it shows. On Windows an `f` on its
-    /// standard input has the next present through Direct3D fail. Ignored, as it opens a window on
-    /// the desktop.
+    /// that goes right by 8 a frame. It prints `WINDOW SHOWN` once it shows. On Windows an `f` on
+    /// its standard input has the next present through Direct3D fail, and a `d` has the window go
+    /// to Direct3D. Ignored, as it opens a window on the desktop.
     #[test]
     #[ignore = "opens a window on the host's desktop"]
     fn on_vulkan_a_window_stays_up_with_a_moving_picture() {
@@ -608,10 +631,14 @@ mod tests {
                     .name("picture-stdin".into())
                     .spawn(move || {
                         for byte in std::io::stdin().lock().bytes().map_while(Result::ok) {
-                            if cfg!(windows) && byte == b'f' {
-                                #[cfg(windows)]
-                                direct_window::fail_next_present();
+                            #[cfg(windows)]
+                            match byte {
+                                b'f' => direct_window::fail_next_present(),
+                                b'd' => direct_window::go_direct(),
+                                _ => {}
                             }
+                            #[cfg(not(windows))]
+                            let _ = byte;
                         }
                         let _ = closed.send(());
                     })
