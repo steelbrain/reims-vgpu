@@ -28,8 +28,8 @@ pub(super) use feedback::main_device_of as compositor_device;
 pub(super) use fingers::listen as listen_to_fingers;
 pub(super) use plane::plane_of as direct_plane;
 pub(super) use wayland_dnd::{
-    install as wayland_dnd_install, pass as wayland_dnd_pass, remove as wayland_dnd_remove,
-    wait as wayland_dnd_wait,
+    event as wayland_dnd_event, install as wayland_dnd_install, pass as wayland_dnd_pass,
+    remove as wayland_dnd_remove, wait as wayland_dnd_wait,
 };
 pub(super) use winsys::window_system;
 pub(super) use x11_dnd::{

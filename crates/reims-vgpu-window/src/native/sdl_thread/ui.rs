@@ -498,9 +498,9 @@ fn wait_in_sdl() {
             let now = unsafe { SDL_GetTicksNS() };
             crate::sdl::shell::swipe_wait(now).unwrap_or(WAIT_MS)
         };
-        let sim = super::super::x11_dnd_wait();
+        let x11 = super::super::x11_dnd_wait();
         let wayland = super::super::wayland_dnd_wait();
-        sim.into_iter()
+        x11.into_iter()
             .chain(wayland)
             .min()
             .map_or(base, |drag| base.min(drag))
@@ -635,15 +635,7 @@ fn dispatch(event: &SDL_Event) {
         return;
     }
     #[cfg(target_os = "linux")]
-    if [
-        SDL_EVENT_DROP_BEGIN.0,
-        SDL_EVENT_DROP_COMPLETE.0,
-        SDL_EVENT_DROP_FILE.0,
-        SDL_EVENT_DROP_POSITION.0,
-        SDL_EVENT_DROP_TEXT.0,
-    ]
-    .contains(&kind)
-    {
+    if super::super::wayland_dnd_event(event) {
         return;
     }
     #[cfg(target_os = "linux")]

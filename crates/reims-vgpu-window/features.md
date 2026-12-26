@@ -1285,12 +1285,15 @@ runtime's own device. The switches above apply, and `resolution=` too.
   files taken and they do not arrive, and the log says so. Telling them is
   the launcher's part. The log never has the token or a path. SDL's own drop
   events stay off on X11 and Windows, so SDL's drop target does not replace
-  the window's; on Wayland they are enabled so SDL accepts the same
-  `text/uri-list` (and finishes the source on compositors with one data
-  device per client), while the UI loop ignores SDL's drop events and the
-  window's own data device reads the list at enter. With no endpoint, and on
-  any other host, a window takes no files. A source that never gives its files
-  is waited for for 5 s after the drop.
+  the window's; on Wayland they are on while a window takes files, as SDL has a
+  data device of its own there. A compositor that gives a drag to both has the
+  window's answer, and SDL's events of it are passed over. One that gives it to
+  SDL's alone (KWin before Plasma 6.7, and Mutter where one of the VM's windows
+  had the keyboard as the first of them opened) has SDL's: the launcher hears of
+  such a drag only as it drops, an enter and the drop at once, and the person
+  sees it accepted wherever it is over the window. A source that never gives its
+  files is waited for for 5 s after the drop. With no endpoint, and on any other
+  host, a window takes no files.
   Whatever listens on that port of the host gets the files' full paths and
   the token: a loopback address does not prove who is listening, and any
   program that takes the port before the launcher, another user's among
@@ -1315,6 +1318,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::linux::wayland_dnd::a_pending_drop_finishes_after_leave_and_a_leave_before_drop_does_not`,
   `test: native::linux::wayland_dnd::a_drag_is_offered_a_copy_over_the_image_alone`,
   `test: native::linux::wayland_dnd::a_drop_whose_list_never_comes_is_given_up`,
+  `test: native::linux::wayland_dnd::sdls::a_drop_that_sdl_alone_has_reaches_the_launcher`,
   `test: native::windows::drop::a_source_is_told_of_a_copy_or_nothing`,
   `test: env::the_host_drag_url_is_the_loopback_url_or_off`,
   `test: env::the_host_drag_token_is_the_trimmed_value_or_none`,

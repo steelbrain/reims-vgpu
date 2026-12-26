@@ -190,7 +190,7 @@ pub(crate) fn try_each_open_mut(mut f: impl FnMut(&mut Shell)) {
 }
 
 /// The id of the window SDL calls `sdl_id`.
-fn window_of(sdl_id: u32) -> Option<u64> {
+pub(crate) fn window_of(sdl_id: u32) -> Option<u64> {
     each_open(|s| (s.sdl_id == sdl_id).then(|| s.window.id()))
         .first()
         .copied()

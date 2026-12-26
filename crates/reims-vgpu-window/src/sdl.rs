@@ -35,10 +35,10 @@ pub(crate) fn sdl_error() -> String {
         .into_owned()
 }
 
-/// Turns SDL's own file-drop events on or off on Linux: the Wayland drag target lets SDL accept
-/// the drag (and, on compositors with one data device per client, lets it finish the drag source),
-/// while its own drop events are ignored in the UI loop; during a Wayland drag out they are off
-/// so a drop back onto the VM's own window is refused.
+/// Turns SDL's own file-drop events on or off on Linux. They are on while a window on Wayland takes
+/// host files: SDL's data device then accepts and finishes a drag the compositor gives it too, or
+/// gives it alone (`crate::native`'s `wayland_dnd`, which its events go to). During a Wayland drag
+/// out they are off, so a drop back onto the VM's own window is refused.
 #[cfg(target_os = "linux")]
 pub(crate) fn set_drop_events(enabled: bool) {
     use sdl3_sys::everything::{

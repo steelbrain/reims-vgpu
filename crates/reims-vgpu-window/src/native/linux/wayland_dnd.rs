@@ -11,12 +11,17 @@
 //! and this module dispatches its queue without waiting in each UI pass (`pass`), so SDL's own
 //! queue sees none of its events. A data device per seat is created by SDL too (to accept its own
 //! drops when its drop events are enabled); the compositor gives each client's data devices their
-//! own offers. On a compositor that keeps one data device per client and seat (Mutter), the one
-//! made here replaces SDL's; on one that sends to every data device (wlroots), both see the drag
-//! and SDL's own drop events are kept enabled and ignored in the UI loop, so SDL accepts the same
-//! `text/uri-list` and finishes the source cleanly when the launcher takes the files. While a
-//! drag-out of the guest runs, SDL's drop events are turned off so a drop back onto the VM's own
-//! window is refused rather than looped back in.
+//! own offers. Which of the two a drag comes to is the compositor's choice (read from their code):
+//! - every data device of the client: wlroots, and KWin since Plasma 6.7. What the client says last
+//!   counts there, and that is this module, as SDL answers a drag's enter alone. SDL's own drop
+//!   events are on, as SDL would otherwise end the source as cancelled when it lets its offer of a
+//!   drop go;
+//! - one of them: on Mutter the one made here, but SDL's where a window of the client had the
+//!   keyboard as this one was made, and on KWin before Plasma 6.7 the client's first, SDL's. A drag
+//!   that comes to SDL's alone is told to the launcher as it drops (`sdls`).
+//!
+//! While a drag-out of the guest runs, SDL's drop events are turned off so a drop back onto the
+//! VM's own window is refused rather than looped back in.
 //!
 //! Like X11's XDND target, the drop target reads `text/uri-list` at enter (Wayland lets an offer
 //! be received before the drop) over a pipe, without blocking the UI thread, and reports live
@@ -25,6 +30,7 @@
 //! captured from the seat's pointer; its events drive the launcher's exchange
 //! (`crate::drag_out`) asynchronously across UI passes.
 
+mod sdls;
 mod source;
 
 use std::cell::RefCell;
@@ -48,6 +54,8 @@ use crate::host_drag::{
     DragPhase, DropSessions, HostDragEvent, HostDragUrl, offered, parse_host_drag_url, post,
 };
 use crate::sdl::shell;
+
+pub(crate) use sdls::event;
 
 /// The MIME type file managers offer dragged files in.
 const URI_LIST: &CStr = c"text/uri-list";
@@ -229,6 +237,7 @@ struct WaylandDnd {
     pointer_down: bool,
     press: Option<PointerPress>,
     outgoing: Option<source::Outgoing>,
+    sdls: Option<sdls::SdlsDrag>,
 }
 
 thread_local! {
@@ -781,6 +790,7 @@ fn ensure_context(display: *mut c_void) -> bool {
             pointer_down: false,
             press: None,
             outgoing: None,
+            sdls: None,
         });
     });
     // SAFETY: the live display; the requests that made the proxies above are sent now.
@@ -885,6 +895,7 @@ pub(crate) fn pass() {
         };
         dnd.sync_pointer();
         dnd.pump_incoming();
+        dnd.take_sdls_drop();
         source::pass(dnd);
     });
     // SAFETY: the live display; requests made above are sent.
@@ -1107,6 +1118,9 @@ impl WaylandDnd {
     fn enter(&mut self, serial: u32, surface: *mut c_void, x: c_int, y: c_int, offer: *mut c_void) {
         self.leave_now();
         self.drag_offer = (!offer.is_null()).then_some(offer);
+        if let Some(drag) = self.sdls.as_mut() {
+            drag.ours = true;
+        }
         let Some(entry) = self.windows.get(&surface) else {
             self.decline(offer, serial);
             return;
@@ -1586,6 +1600,7 @@ mod tests {
                 pointer_down: false,
                 press: None,
                 outgoing: None,
+                sdls: None,
             },
             surface,
             offer,
