@@ -1866,7 +1866,7 @@ entries that name them still match.
 
 On EHCI the guest's input freezes under heavy guest GPU and WindowServer
 work (app launches, Geekbench: about one freeze a minute), the keyboard
-first, which macOS has report every 25 ms with no key pressed. After a
+first, which then sent a report every 25 ms with no key pressed. After a
 completed interrupt transfer the guest never activates the next transfer
 descriptor of that device's queue: the queue head's overlay is done with its
 interrupt-on-complete bit set, and the next descriptor is an inactive dummy,
@@ -1886,14 +1886,32 @@ not looked for on guests before macOS 26.
 
 **The controller's interrupters** stay at QEMU's 16, on Linux and Windows
 hosts alike. **Measured** with a macOS 26.7.2 guest (KVM, a Ryzen 7 8745H
-host): the guest uses 8 MSI-X vectors, and completes 41.5 interrupt
-transfers a second at the idle desktop, nearly all of them the keyboard's,
-each with 26.4 MMIO exits under QEMU's big lock, 557 us in all, most of them
-reads and writes of the 8 interrupters' registers. With `msix=off` it makes
-37.4 exits a transfer, 753 us. With QEMU changed to show 1 or 2 interrupters
-the guest leaves the controller undriven, with no USB input or storage; why
-is not known. Not measured: guests on a Windows host, and arm64 guests, whose
-xHCI controller is the `vmapple` machine's own.
+host): the guest uses 8 MSI-X vectors, and completed 41.5 interrupt
+transfers a second at the idle desktop, all of them the keyboard's empty
+reports, which it no longer sends (below), each with 26.4 MMIO exits under
+QEMU's big lock, 557 us in all, most of them reads and writes of the 8
+interrupters' registers. With `msix=off` it makes 37.4 exits a transfer,
+753 us. With QEMU changed to show 1 or 2 interrupters the guest leaves the
+controller undriven, with no USB input or storage; why is not known. Not
+measured: guests on a Windows host, and arm64 guests, whose xHCI controller
+is the `vmapple` machine's own.
+
+**A keyboard left alone is silent.** macOS sets an idle rate on a USB keyboard,
+24 ms here, and the USB HID specification has the keyboard send its report
+again at that rate though nothing changed. vendor/qemu's `usb-kbd` does so only
+while a key or a modifier is down (`hid_idle_timer`, `hw/input/hid.c`). With
+none down it says so once more after the last change, after a reset and after a
+load, and then sends nothing until a key changes. The tablet repeats nothing:
+with the keyboard silent the controller made no transfer in 10 s, where it had
+made 415. **Measured** with a macOS 26.7.2 guest left alone (KVM, 4 vCPUs, a
+Ryzen 7 7840HS host, the old and the new in turn in one running VM, six minutes
+of each, medians): the vCPUs' MMIO exits fell from 1,106 to 27 a second, all
+their exits from 5,400 to 2,400, and the interrupts the guest took from 630 to
+330.
+
+An arm64 guest under TCG pays for each report in macOS's user-space keyboard
+driver, which had used 7 of its first 10 minutes on them (macOS 26.6.2, a busy
+host).
 
 ### x86-64 macOS guests: USB passthrough
 
