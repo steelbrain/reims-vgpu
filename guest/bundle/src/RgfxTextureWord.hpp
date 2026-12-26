@@ -72,7 +72,7 @@ inline uint32_t rgfxFormatBorders(uint32_t format)
 	    {522, 522, kRGB}, {523, 523, kRGB | kMapped}, {525, 525, kRGB | kMapped}, {526, 530, kRGB},
 	    {540, 540, kRGB | kMapped}, {541, 541, kRGB}, {542, 543, kRGB | kMapped}, {544, 545, kRGB},
 	    {550, 550, kRGBA | kMapped}, {551, 551, kRGBA},
-	    {552, 552, kRGBA | kMapped}, {553, 553, kRGBA}, {554, 555, kRGB | kMapped},
+	    {552, 553, kRGBA | kMapped}, {554, 555, kRGB | kMapped},
 	    {576, 576, kR | kMapped}, {577, 577, kR}, {578, 578, kRG | kMapped}, {579, 579, kRG},
 	    {586, 586, kRGBA},
 	};

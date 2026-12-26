@@ -366,11 +366,12 @@ mod tests {
         /// The formats a shader maps by the word that a texture over no surface may have, and
         /// whether its reads without the word are told apart here: a 10-bit plane's image is of
         /// integers, whose reads as `float` Vulkan leaves undefined.
-        const MAPPED: [(u64, bool); 8] = [
+        const MAPPED: [(u64, bool); 9] = [
             (240, true),
             (241, true),
             (550, true),
             (552, true),
+            (553, true),
             (554, true),
             (555, true),
             (576, false),
