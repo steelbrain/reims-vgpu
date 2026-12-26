@@ -657,7 +657,11 @@ mod tests {
     /// A link that started on 149 beside a connection there, for two minutes, with what each node says
     /// of itself that it hears: a node's plan, and from when on it is there. Its moves, and where it
     /// ends.
-    fn beside_149(mut f: Follow, nodes: &[(Sequence, u64)], data: bool) -> (Vec<(u8, u64)>, Follow) {
+    fn beside_149(
+        mut f: Follow,
+        nodes: &[(Sequence, u64)],
+        data: bool,
+    ) -> (Vec<(u8, u64)>, Follow) {
         f.own(Some(149));
         let mut moves = Vec::new();
         for now in (0..120 * S).step_by(100_000) {
