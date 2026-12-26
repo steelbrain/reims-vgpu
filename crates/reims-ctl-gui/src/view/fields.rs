@@ -404,10 +404,22 @@ mod tests {
     use super::*;
     use crate::pages;
 
+    /// Has texts measured in the window's own fonts, not in what the system has in their place.
+    fn load_fonts() {
+        let settings = iced::Settings {
+            fonts: theme::FONTS.map(Into::into).to_vec(),
+            ..iced::Settings::default()
+        };
+        let none = iced::widget::Space::new();
+        let _: iced_test::Simulator<'_, ()> =
+            iced_test::Simulator::with_size(settings, iced::Size::new(1.0, 1.0), none);
+    }
+
     /// What an empty path's field says is in it whole, in the smallest window too; of a directory,
     /// its end.
     #[test]
     fn a_paths_field_has_room_for_what_an_empty_one_says() {
+        load_fonts();
         for width in [780.0, 1120.0] {
             let mut app = App::default();
             app.size.width = width;
@@ -426,6 +438,7 @@ mod tests {
     /// The button beside it has space at both sides of its label.
     #[test]
     fn choose_has_space_around_it() {
+        load_fonts();
         for width in [780.0, 1120.0] {
             let mut app = App::default();
             app.size.width = width;
@@ -437,6 +450,7 @@ mod tests {
     /// A number's field has the room for what an empty one says, in the smallest window too.
     #[test]
     fn a_stepped_field_has_room_for_required() {
+        load_fonts();
         assert!(wide(REQUIRED, 14, theme::SANS) <= STEPPED_LEAST - 2.0 * STEPPED_SIDES);
     }
 }
