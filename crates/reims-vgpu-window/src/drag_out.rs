@@ -1,6 +1,7 @@
-//! Files dragged out of a guest's window on a Windows host: what a launcher and the window tell
-//! each other through the directory `REIMS_VGPU_WINDOW_DRAG_OUT_DIR` names (`crate::env`), and
-//! when the window looks there. The host's own drag of the files is `native/windows/drag.rs`.
+//! Files dragged out of a guest's window on a Windows host, or on an X server: what a launcher and
+//! the window tell each other through the directory `REIMS_VGPU_WINDOW_DRAG_OUT_DIR` names
+//! (`crate::env`), and when the window looks there. The host's own drag of the files is
+//! `native/windows/drag.rs`, and on an X server `native/linux/x11_dnd/source.rs`.
 //! Nothing in this repository writes a request: a launcher that learns of a drag in its guest
 //! and copies the files out does.
 //!
@@ -24,10 +25,11 @@
 //! What goes out is the guest's, which the host trusts less than itself, so the window refuses a
 //! request whole where it names anything but regular files and folders that lie in the directory,
 //! through no link, or more than [`FILES_MAX`] top-level items, [`ENTRIES_MAX`] entries or
-//! [`BYTES_MAX`] bytes together, and marks each regular file as from the internet before a target
-//! gets it. A folder goes out whole with its tree. Thousands of files on a slow disk take seconds to
-//! look through and mark, so a thread of the request's own does it ([`Taken`]), while the drag stays
-//! the guest's and the window goes on; where the person lets go meanwhile, nothing goes out.
+//! [`BYTES_MAX`] bytes together, and marks each regular file as from the internet, on Windows, before
+//! a target gets it. A folder goes out whole with its tree. Thousands of files on a slow disk take
+//! seconds to look through and mark, so a thread of the request's own does it ([`Taken`]), while the
+//! drag stays the guest's and the window goes on; where the person lets go meanwhile, nothing goes
+//! out.
 
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
@@ -56,8 +58,8 @@ const STACK: usize = 1024 * 1024;
 /// How often the window looks for a request while a drag is at the edge, in ms.
 pub(crate) const LOOK_MS: u64 = 50;
 
-/// What a drag source answers the host at each query of its drag
-/// (`IDropSource::QueryContinueDrag`).
+/// What a drag source answers the host at each query of its drag (OLE's
+/// `IDropSource::QueryContinueDrag`), and does at each look at an X server's pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Continue {
     /// The drag goes on.
@@ -379,7 +381,7 @@ fn checked(
     Ok(files)
 }
 
-/// `path` is inside `dir` as a plain relative path (no root, no `..`, no colon).
+/// `path` is inside `dir` as a plain relative path (no root, no `..`, on Windows no colon).
 fn check_plain_path(dir: &Path, path: &Path) -> Result<(), &'static str> {
     let inside = path
         .strip_prefix(dir)
@@ -387,8 +389,11 @@ fn check_plain_path(dir: &Path, path: &Path) -> Result<(), &'static str> {
     if inside.as_os_str().is_empty() {
         return Err("a file's path is not a plain one");
     }
-    // A colon names a stream of a file on Windows.
-    let plain = |part: Component<'_>| matches!(part, Component::Normal(name) if !name.to_string_lossy().contains(':'));
+    // A colon names a stream of a file on Windows; elsewhere it is a name's as any other.
+    let stream = |name: &std::ffi::OsStr| {
+        cfg!(target_os = "windows") && name.to_string_lossy().contains(':')
+    };
+    let plain = |part: Component<'_>| matches!(part, Component::Normal(name) if !stream(name));
     if !inside.components().all(plain) {
         return Err("a file's path is not a plain one");
     }
@@ -514,6 +519,11 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         let two = dir.put("sub/two", "12345");
         let secret = other.put("secret", "1");
+        #[cfg(unix)]
+        {
+            let colon = dir.put("a: b", "1");
+            assert_eq!(checked(&dir.0, vec![colon.clone()], 1), Ok(vec![colon]));
+        }
         let good = vec![file.clone(), sub.clone()];
         assert_eq!(
             checked(&dir.0, good, 10),

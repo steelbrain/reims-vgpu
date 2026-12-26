@@ -1,11 +1,31 @@
-//! X11 drag-out: the guest's drag leaves through the window as the host's own XDND drag.
+//! The host's own drag of files dragged out of a guest's window, on an X server: XDND's, whose drop
+//! targets read the files as any others of the host's (`crate::drag_out` says which files, and
+//! when).
 //!
-//! The launcher stages the guest-drag files in the exchange directory (`crate::drag_out`) and the
-//! window takes them while the guest's drag is at an edge of its desktop. The actual drag runs on a
-//! small X11 connection of its own on this (the UI) thread: one hidden 1x1 source window, a pointer
-//! grab for the life of the drag, and the XDND client messages exchanged with whichever window is
-//! under the pointer. While it runs SDL's event loop is held in [`pass`], as Windows' OLE drag holds
-//! the UI thread in its modal loop.
+//! [`Drag`] is the source, on a connection of its own to the X server. The UI thread makes a step of
+//! it at each pass ([`pass`]), at most [`STEP_MS`] apart: where the pointer and the button are, which
+//! window is under them, and what the target says. No step waits for a target, so the guest runs,
+//! its windows draw and the UI thread does its other work meanwhile.
+//!
+//! **The pointer.** The button that began the guest's drag was pressed in SDL's window, so the X
+//! server holds the pointer for SDL's connection until it goes up: no other window is told of its
+//! moves or of the button, and it is refused to any other connection. The drag takes it only where
+//! SDL's has let it go, and else asks where it is. The X server lets go of it by itself where the
+//! process ends in a drag.
+//!
+//! **The guest's drag** ends with nothing dropped: the window presses Escape in the guest as the
+//! host's drag starts, and lets the guest's button go once the host's is up, and at the earliest
+//! [`ESCAPE_MS`] after, since the keys and the pointer reach the guest through two devices. Nothing
+//! the person does reaches it meanwhile (`Input::drag_out_starts`): Escape cancels the host's drag,
+//! read from the keyboard's state, which SDL's hold of the keyboard leaves readable.
+//!
+//! **The target** is the innermost window under the pointer that takes drags, or the one it names
+//! for its messages, as a desktop does (`XdndProxy`). It is told of one place at a time, the next
+//! once it has answered the last. Where the button goes up before its answer, the drop waits for
+//! it; a target that gives none, or never says how the drop went, is waited for for
+//! [`ANSWER_WAIT`]. The VM's own windows take no drop: where a launcher takes files dropped on them
+//! ([`super::target`]), each is a target, which would take the files back into the VM and have
+//! them told as dropped.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
@@ -18,22 +38,92 @@ use reims_vgpu_vulkan::os::OsClock;
 use sdl3_sys::everything::SDL_GetTicks;
 
 use super::{
-    Atoms, BUTTON_PRESS_MASK, BUTTON_RELEASE_MASK, BUTTON1_MASK, CURRENT_TIME, GRAB_MODE_ASYNC,
-    POINTER_MOTION_MASK, PROP_MODE_REPLACE, SELECTION_NOTIFY, SELECTION_REQUEST, XA_ATOM,
-    XClientMessageEvent, XDND_VERSION, XEvent, XSelectionEvent, XSelectionRequestEvent, Xlib,
-    atoms, property_long, quietly, send_client_message, word, xlib,
+    Atoms, CLIENT_MESSAGE, ClientMessage, PROP_MODE_REPLACE, SELECTION_NOTIFY, SelectionNotify,
+    VERSION, VERSION_MIN, XA_ATOM, pair, send, word_of,
 };
 use crate::drag_out::{Continue, Exchange, LOOK_MS, Pass, Step, Taken, Watch, continue_drag};
 use crate::drag_uri;
 use crate::env::settings;
+use crate::handle::Window;
+use crate::native::linux::xlib::{XEvent, Xlib, quietly, x11_window, xlib};
+use crate::native::sdl_thread::sdl::{left_button_held, on_x11};
 use crate::sdl::shell::{each_open, with_shell};
 
 /// How long after Escape the guest's button goes up at the earliest, in ms.
 const ESCAPE_MS: u64 = 100;
-/// How long a target has to answer `XdndDrop` with `XdndFinished`.
-const FINISH_WAIT: Duration = Duration::from_secs(3);
-/// How often the drag source looks at the pointer and serves X events.
-const POLL: Duration = Duration::from_millis(5);
+/// How often a drag looks at the pointer, in ms.
+const STEP_MS: i32 = 10;
+/// How long a target has to answer once the button is up, and then to take the drop.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+/// How often the window under a still pointer is looked for again, as one can come up there.
+const FIND_EVERY: Duration = Duration::from_millis(100);
+
+/// The events' types and masks (`X11/X.h`).
+const BUTTON_PRESS: c_int = 4;
+const BUTTON_RELEASE: c_int = 5;
+const MOTION_NOTIFY: c_int = 6;
+const PROPERTY_NOTIFY: c_int = 28;
+const SELECTION_REQUEST: c_int = 30;
+const BUTTON_PRESS_MASK: c_uint = 1 << 2;
+const BUTTON_RELEASE_MASK: c_uint = 1 << 3;
+const POINTER_MOTION_MASK: c_uint = 1 << 6;
+const PROPERTY_CHANGE_MASK: c_long = 1 << 22;
+/// `Button1Mask`: the person's left button, where they swapped the two too.
+const BUTTON_1_MASK: c_uint = 1 << 8;
+/// `GrabModeAsync`.
+const GRAB_MODE_ASYNC: c_int = 1;
+/// `CurrentTime`.
+const CURRENT_TIME: c_ulong = 0;
+/// `XK_Escape` (`X11/keysymdef.h`).
+const XK_ESCAPE: c_ulong = 0xff1b;
+
+/// Xlib's `XButtonEvent`, whose members a motion's event has too, up to its state.
+#[repr(C)]
+struct ButtonEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut c_void,
+    window: c_ulong,
+    root: c_ulong,
+    child: c_ulong,
+    time: c_ulong,
+    x: c_int,
+    y: c_int,
+    x_root: c_int,
+    y_root: c_int,
+    state: c_uint,
+    button: c_uint,
+    same_screen: c_int,
+}
+
+/// Xlib's `XPropertyEvent`.
+#[repr(C)]
+struct PropertyNotify {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut c_void,
+    window: c_ulong,
+    atom: c_ulong,
+    time: c_ulong,
+    state: c_int,
+}
+
+/// Xlib's `XSelectionRequestEvent`.
+#[repr(C)]
+struct SelectionRequest {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut c_void,
+    owner: c_ulong,
+    requestor: c_ulong,
+    selection: c_ulong,
+    target: c_ulong,
+    property: c_ulong,
+    time: c_ulong,
+}
 
 thread_local! {
     /// The window whose drag the host's took over and whose button is still down in the guest,
@@ -43,8 +133,22 @@ thread_local! {
     static WATCH: RefCell<Watch> = RefCell::new(Watch::default());
     /// The request taken and not answered yet, on the UI thread.
     static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) };
-    /// The source window of the running host drag, for the drop target to ignore its own drag.
-    static OUR_SOURCE: Cell<c_ulong> = const { Cell::new(0) };
+    /// The host's drag, while one runs.
+    static OUT: RefCell<Option<Out>> = const { RefCell::new(None) };
+}
+
+/// The host's drag of a request's files.
+struct Out {
+    /// The window they left, and its id.
+    window: Arc<Window>,
+    id: u64,
+    /// The request's generation.
+    generation: u64,
+    /// When the guest was sent Escape, in SDL's ms.
+    started: u64,
+    /// Whether the button is up, or the drag was cancelled.
+    let_go: bool,
+    drag: Drag,
 }
 
 /// Now, on the monotonic clock the library's platform reads.
@@ -52,10 +156,9 @@ fn now() -> MonoTime {
     OsClock::new().now_mono()
 }
 
-/// Whether `xid` is the source window of the host drag running now, whose own drag must not be
-/// dropped back into the VM's windows.
-pub(super) fn is_our_source(xid: c_ulong) -> bool {
-    xid != 0 && OUR_SOURCE.with(Cell::get) == xid
+/// Whether the host's drag runs, or the guest's button is still to go up after it.
+fn is_under_way() -> bool {
+    LIFT.get().is_some() || OUT.with_borrow(Option::is_some)
 }
 
 /// The window a drag that may leave the guest is under way in, and whether it is at an edge of
@@ -66,53 +169,46 @@ fn dragging() -> Option<(u64, bool)> {
             .window
             .mode()
             .filter(|&(width, height)| width > 0 && height > 0)?;
-        (!shell.closed && shell.input.drags() && crate::native::sdl_thread::sdl::on_x11(shell))
-            .then(|| {
-                let leaving = shell.input.at_outer_edge(shell.layout.image, mode);
-                (shell.window.id(), leaving)
-            })
+        (!shell.closed && shell.input.drags() && on_x11(shell)).then(|| {
+            let leaving = shell.input.at_outer_edge(shell.layout.image, mode);
+            (shell.window.id(), leaving)
+        })
     });
     found.first().copied()
 }
 
-/// How long the UI thread may wait in SDL, in ms, while a drag that may leave the guest is under
-/// way, as a request may come with the pointer still; `None` in every other case, and always with
-/// no exchange named.
-#[cfg(target_os = "linux")]
+/// How long the UI thread may wait in SDL, in ms, while the host drags files out of a window, and
+/// while a drag that may leave the guest is under way, as a request may come with the pointer
+/// still; `None` in every other case, and always with no exchange named.
 pub(crate) fn wait() -> Option<i32> {
     settings().drag_out_dir.as_ref()?;
+    if is_under_way() {
+        return Some(STEP_MS);
+    }
     dragging().map(|_| i32::try_from(LOOK_MS).unwrap_or(i32::MAX))
 }
 
-/// One pass of the UI thread, between its events, over the drag-out's exchange (`crate::drag_out`):
-/// it takes a request whose files are ready while the guest's drag is at an edge of its desktop,
-/// has a thread look them through and mark them, and once that thread is done and the button still
-/// down, with the drag at the edge, runs the host's XDND drag of them. Nothing with no exchange
-/// named.
+/// One pass of the UI thread, between its events, over the drag-out's exchange
+/// (`crate::drag_out`): it takes a request whose files are ready while the guest's drag is at an
+/// edge of its desktop, has a thread look them through, and once that thread is done and the button
+/// still down, with the drag at the edge, starts the host's drag of them, of which each later pass
+/// makes a step until it is over. A request made in a Wayland session, where there is no such drag,
+/// is answered `cancelled`. Nothing with no exchange named.
 pub(crate) fn pass() {
     let Some(dir) = settings().drag_out_dir.as_deref() else {
         return;
     };
-    // A Wayland session has no host drag to start here; a request is told it did not go out.
-    let on_x11 = each_open(|shell| Some(crate::native::sdl_thread::sdl::on_x11(shell)))
-        .into_iter()
-        .any(|on| on);
-    if !on_x11 {
-        Exchange::new(dir).cancel();
+    // SAFETY: SDL's clock.
+    let now = unsafe { SDL_GetTicks() };
+    let exchange = Exchange::new(dir);
+    let runs = step(exchange, now);
+    if !lift(now) || runs {
         return;
     }
-    let now = unsafe { SDL_GetTicks() };
-    if let Some((id, at)) = LIFT.with(Cell::get) {
-        if now < at {
-            return;
-        }
-        LIFT.with(|lift| lift.set(None));
-        with_shell(id, |shell| {
-            shell.input.drag_out_ended();
-            shell.flush();
-        });
+    if each_open(|shell| on_x11(shell).then_some(())).is_empty() {
+        exchange.cancel();
+        return;
     }
-    let exchange = Exchange::new(dir);
     let drag = dragging();
     let (held, leaving) = (drag.is_some(), drag.is_some_and(|(_, leaving)| leaving));
     let look = match WATCH.with_borrow_mut(|watch| watch.pass(held, leaving, now)) {
@@ -124,579 +220,616 @@ pub(crate) fn pass() {
         }
         Pass::Look => true,
     };
+    // One request at a time: the next waits until the one taken is answered.
     let step = TAKEN.with_borrow(|taken| {
         let taken = taken.as_ref()?;
-        Some((taken.generation, taken.step(leaving && button_down())))
+        Some((taken.generation, taken.step(leaving && left_button_held())))
     });
     match step {
         Some((_, Step::Wait)) => {}
         Some((generation, step)) => {
-            TAKEN.with_borrow_mut(|taken| *taken = None);
-            let dropped = match (step, drag) {
-                (Step::Drag(files), Some((id, _))) => drag_out(id, &files),
+            TAKEN.set(None);
+            let started = match (step, drag) {
+                (Step::Drag(files), Some((id, _))) => start(id, generation, &files, now),
                 _ => false,
             };
-            exchange.answer(generation, dropped);
+            if !started {
+                exchange.answer(generation, false);
+            }
         }
-        None if look && button_down() => {
+        None if look && left_button_held() => {
             if let Some((generation, paths)) = exchange.take() {
-                let done = make_a_pass;
+                let done = crate::native::sdl_thread::make_a_pass;
                 let taken = Taken::start(generation, dir.to_path_buf(), paths, mark, done);
-                TAKEN.with_borrow_mut(|slot| *slot = Some(taken));
+                TAKEN.set(Some(taken));
             }
         }
         None => {}
     }
 }
 
-/// Has the UI thread make another pass after the exchange worker marks the files.
-fn make_a_pass() {
-    crate::native::sdl_thread::make_a_pass();
-}
-
-/// Whether a pointer button the guest saw down is still down on the host; on X11 the server's
-/// button mask is asked directly.
-fn button_down() -> bool {
-    let Some(xlib) = xlib() else {
-        return false;
-    };
-    let Some(display) = open_default() else {
-        return false;
-    };
-    let root = unsafe { (xlib.default_root_window)(display) };
-    let mut root_ret = 0;
-    let mut child = 0;
-    let mut rx = 0;
-    let mut ry = 0;
-    let mut wx = 0;
-    let mut wy = 0;
-    let mut mask = 0;
-    // SAFETY: our own display connection, root window and local out parameters.
-    let ok = unsafe {
-        (xlib.query_pointer)(
-            display,
-            root,
-            &mut root_ret,
-            &mut child,
-            &mut rx,
-            &mut ry,
-            &mut wx,
-            &mut wy,
-            &mut mask,
-        )
-    };
-    // SAFETY: our own display connection.
-    unsafe {
-        (xlib.close_display)(display);
-    }
-    ok != 0 && mask & BUTTON1_MASK != 0
-}
-
-/// Marks `file` as from the internet: Linux file managers keep no per-file zone, so there is
-/// nothing to mark; the signature matches the Windows host drag's `mark`.
+/// Marks nothing: a file has no mark on Linux, as Windows' Mark of the Web, that its programs ask
+/// the person by.
 fn mark(_file: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Opens the display the session names (`$DISPLAY`), if there is one.
-fn open_default() -> Option<*mut c_void> {
-    let xlib = xlib()?;
-    // SAFETY: XOpenDisplay with a null name reads $DISPLAY; the returned handle is closed by the
-    // caller.
-    let display = unsafe { (xlib.open_display)(std::ptr::null()) };
-    (!display.is_null()).then_some(display)
-}
-
-/// Has the host drag `files` out of window `id` in the place of the guest's drag, which it ends,
-/// the button to go up at a pass after; whether they were dropped on a target that took them.
-fn drag_out(id: u64, files: &[PathBuf]) -> bool {
+/// Has the host drag `files` out of window `id` in the place of the guest's drag, which it ends
+/// (the module doc), at `now`: whether it started.
+fn start(id: u64, generation: u64, files: &[PathBuf], now: u64) -> bool {
     let Some(window) = with_shell(id, |shell| {
         shell.input.drag_out_starts();
         shell.flush();
-        Arc::clone(&shell.window)
+        // SAFETY: the window is SDL's, on this thread.
+        let of = unsafe { x11_window(shell.sdl) };
+        (Arc::clone(&shell.window), of)
     }) else {
         return false;
     };
-    let started = unsafe { SDL_GetTicks() };
+    let (window, of) = window;
+    let drag = xlib().zip(of).and_then(|(xlib, (display, _))| {
+        // SAFETY: SDL's connection, on its thread, whose server's name is a string of its own.
+        unsafe { Drag::start(xlib, (xlib.display_string)(display), files) }
+    });
+    let Some(drag) = drag else {
+        log::warn!("a drag out of the guest does not start: the X server refuses it");
+        LIFT.set(Some((id, now + ESCAPE_MS)));
+        return false;
+    };
     log::info!(
         "window {:?}: a drag leaves the guest with {} files",
         window.title(),
         files.len()
     );
-    let dropped = x11_drag_files(&window, files);
-    log::info!(
-        "window {:?}: the drag out of the guest ended: {}",
-        window.title(),
-        if dropped { "dropped" } else { "cancelled" }
-    );
-    LIFT.with(|lift| lift.set(Some((id, started.saturating_add(ESCAPE_MS)))));
-    dropped
+    OUT.set(Some(Out {
+        window,
+        id,
+        generation,
+        started: now,
+        let_go: false,
+        drag,
+    }));
+    true
 }
 
-/// Runs one XDND drag of `files` on a display connection of its own; whether a target accepted the
-/// drop, unless `window` ended first.
-fn x11_drag_files(window: &crate::handle::Window, files: &[PathBuf]) -> bool {
-    let Some(xlib) = xlib() else {
-        return false;
-    };
-    let Some(display) = open_default() else {
-        return false;
-    };
-    let Some(atoms) = atoms(display) else {
-        // SAFETY: our own display connection.
-        unsafe {
-            (xlib.close_display)(display);
-        }
-        return false;
-    };
-    // SAFETY: our own live display connection, closed below after the drag.
-    let dropped = unsafe { run_drag(xlib, display, atoms, window, files) };
-    // SAFETY: the display connection this function opened.
-    unsafe {
-        (xlib.close_display)(display);
-    }
-    dropped
-}
-
-/// The XDND drag on `display`, which this function owns until it returns.
-///
-/// # Safety
-///
-/// `display` is a live Xlib display on this thread and is not used after this call.
-unsafe fn run_drag(
-    xlib: &Xlib,
-    display: *mut c_void,
-    atoms: &Atoms,
-    window: &crate::handle::Window,
-    files: &[PathBuf],
-) -> bool {
-    // SAFETY: a live display; the root window belongs to the server.
-    let root = unsafe { (xlib.default_root_window)(display) };
-    // SAFETY: a live display; the simple window is destroyed before return.
-    let source = unsafe { (xlib.create_simple_window)(display, root, -1, -1, 1, 1, 0, 0, 0) };
-    if source == 0 {
-        return false;
-    }
-    OUR_SOURCE.with(|source_running| source_running.set(source));
-    let uri_list = drag_uri::encode_paths(files);
-    let mut dropped = false;
-    let mut grabbed = false;
-    // SAFETY: every Xlib call below is on the live connection `display` this function owns.
-    unsafe {
-        if (xlib.set_selection_owner)(display, atoms.dnd_selection, source, CURRENT_TIME) == 0 {
-            cleanup_drag(xlib, display, atoms, source, grabbed);
-            OUR_SOURCE.with(|source_running| source_running.set(0));
+/// Makes a step of the host's drag at `now`, and answers its request once it is over: whether it
+/// goes on.
+fn step(exchange: Exchange<'_>, now: u64) -> bool {
+    OUT.with_borrow_mut(|running| {
+        let Some(out) = running else {
             return false;
-        }
-        (xlib.flush)(display);
-        // The root window is viewable where an unmapped source window is not: an active pointer
-        // grab needs a viewable grab window. Its events are reported to this connection as if
-        // on root; the loop drains them, and polls the pointer and the keyboard itself.
-        //
-        // The button press that started the drag may have left another connection of this
-        // process (SDL's, for the guest window) holding the server's automatic pointer grab;
-        // asking for it here then answers AlreadyGrabbed. The drag does not need a grab of its
-        // own: the pointer is polled below, and the button press's implicit grab already keeps
-        // the host's motion and release out of other windows until the button goes up.
-        let event_mask = c_uint_mask(BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK);
-        grabbed = (xlib.grab_pointer)(
-            display,
-            root,
-            0,
-            event_mask,
-            GRAB_MODE_ASYNC,
-            GRAB_MODE_ASYNC,
-            0,
-            0,
-            CURRENT_TIME,
-        ) == 0;
-        let escape = (xlib.keysym_to_keycode)(display, super::XK_ESCAPE);
-        let mut target: Option<c_ulong> = None;
-        let mut accepted = false;
-        let mut dropping = false;
-        let mut finished: Option<bool> = None;
-        let mut drop_deadline = now();
-        let mut last_sent: Option<(c_int, c_int)> = None;
-        let mut last_time: Option<MonoTime> = None;
-        loop {
-            while (xlib.pending)(display) > 0 {
-                let mut event = XEvent::zeroed();
-                (xlib.next_event)(display, &mut event);
-                let kind = *(&event as *const XEvent).cast::<c_int>();
-                if kind == SELECTION_REQUEST {
-                    let request = &*(&event as *const XEvent).cast::<XSelectionRequestEvent>();
-                    serve_selection(xlib, display, atoms, request, uri_list.as_bytes());
-                } else if kind == super::CLIENT_MESSAGE {
-                    let message = &*(&event as *const XEvent).cast::<XClientMessageEvent>();
-                    if message.window != source || message.format != 32 {
-                        continue;
-                    }
-                    if message.message_type == atoms.dnd_status {
-                        if target.is_some_and(|target| {
-                            c_ulong::try_from(word(message.data[0])).ok() == Some(target)
-                        }) {
-                            accepted = message.data[1] & 1 != 0;
-                        }
-                    } else if message.message_type == atoms.dnd_finished {
-                        finished = Some(message.data[1] & 1 != 0);
-                    }
-                }
-            }
-            if dropping {
-                if finished.is_some() || drop_deadline.saturating_duration_since(now()).is_zero() {
-                    break;
-                }
-                std::thread::sleep(POLL);
-                continue;
-            }
-            let mut keys = [0 as c_char; 32];
-            (xlib.query_keymap)(display, &mut keys);
-            let escape_down =
-                escape != 0 && (keys[usize::from(escape) / 8] as u8 & (1u8 << (escape % 8))) != 0;
-            let mut root_ret = 0;
-            let mut child = 0;
-            let mut rx = 0;
-            let mut ry = 0;
-            let mut wx = 0;
-            let mut wy = 0;
-            let mut mask = 0;
-            let queried = (xlib.query_pointer)(
-                display,
-                root,
-                &mut root_ret,
-                &mut child,
-                &mut rx,
-                &mut ry,
-                &mut wx,
-                &mut wy,
-                &mut mask,
-            );
-            let button_held = queried != 0 && mask & BUTTON1_MASK != 0;
-            let action = continue_drag(escape_down, window.is_closed(), button_held);
-            if action != Continue::Drag {
-                if let Some(active_target) = target {
-                    if action == Continue::Cancel || !accepted {
-                        send_leave(xlib, display, atoms, source, active_target);
-                    } else {
-                        send_drop(xlib, display, atoms, source, active_target);
-                        dropping = true;
-                        drop_deadline = now().saturating_add(FINISH_WAIT);
-                        continue;
-                    }
-                }
-                dropped = finished.unwrap_or(accepted);
-                break;
-            }
-            let under = find_target(xlib, display, atoms, child, source);
-            if under != target {
-                if let Some(old) = target {
-                    send_leave(xlib, display, atoms, source, old);
-                }
-                accepted = false;
-                last_sent = None;
-                target = under;
-                if let Some(new_target) = target {
-                    send_enter(xlib, display, atoms, source, new_target);
-                }
-            }
-            if let Some(active_target) = target {
-                let at = now();
-                let due = last_time.is_none_or(|then| {
-                    at.saturating_duration_since(then) >= Duration::from_millis(40)
-                });
-                let moved = last_sent != Some((rx, ry));
-                if due || moved {
-                    send_position(xlib, display, atoms, source, active_target, rx, ry);
-                    last_sent = Some((rx, ry));
-                    last_time = Some(at);
-                }
-            }
-            std::thread::sleep(POLL);
-        }
-        if dropping {
-            dropped = finished.unwrap_or(accepted);
-        }
-        cleanup_drag(xlib, display, atoms, source, grabbed);
-    }
-    OUR_SOURCE.with(|source_running| source_running.set(0));
-    dropped
-}
-
-/// The X11 event mask bits as `XGrabPointer` takes them.
-fn c_uint_mask(mask: c_long) -> c_uint {
-    c_uint::try_from(mask).unwrap_or(c_uint::MAX)
-}
-
-/// Ends the source's selection ownership, pointer grab and source window.
-///
-/// # Safety
-///
-/// `display` is a live Xlib display on this thread.
-unsafe fn cleanup_drag(
-    xlib: &Xlib,
-    display: *mut c_void,
-    atoms: &Atoms,
-    source: c_ulong,
-    grabbed: bool,
-) {
-    // SAFETY: live display and the source window this drag made.
-    unsafe {
-        quietly(xlib, display, || {
-            if grabbed {
-                (xlib.ungrab_pointer)(display, CURRENT_TIME);
-            }
-            (xlib.set_selection_owner)(display, atoms.dnd_selection, 0, CURRENT_TIME);
-            (xlib.destroy_window)(display, source);
-            (xlib.flush)(display);
+        };
+        let own = each_open(|shell| {
+            // SAFETY: the window is SDL's, on this thread.
+            unsafe { x11_window(shell.sdl) }.map(|(_, window)| window)
         });
-    }
+        let going = out.drag.step(out.window.is_closed(), &own);
+        if going != Going::Held && !out.let_go {
+            out.let_go = true;
+            LIFT.set(Some((out.id, now.max(out.started + ESCAPE_MS))));
+        }
+        let Going::Over(dropped) = going else {
+            return true;
+        };
+        log::info!(
+            "window {:?}: the drag out of the guest ended: {}",
+            out.window.title(),
+            if dropped { "dropped" } else { "cancelled" }
+        );
+        exchange.answer(out.generation, dropped);
+        *running = None;
+        false
+    })
 }
 
-/// The window under the pointer (the immediate root child `child` or one of its descendants) that
-/// is XDND-aware, not this drag's source and not one of this process's own windows.
-///
-/// # Safety
-///
-/// `display` is a live Xlib display on this thread.
-unsafe fn find_target(
-    xlib: &Xlib,
-    display: *mut c_void,
-    atoms: &Atoms,
-    child: c_ulong,
-    source: c_ulong,
-) -> Option<c_ulong> {
-    if child == 0 || child == source {
-        return None;
+/// Lets go of the guest's button that a drag taken over left down, once it is time (the module
+/// doc): whether none is left down.
+fn lift(now: u64) -> bool {
+    let Some((id, at)) = LIFT.get() else {
+        return true;
+    };
+    if now < at {
+        return false;
     }
-    let own_pid = c_long::from(std::process::id());
-    let mut current = child;
-    for _ in 0..16 {
-        if current == 0 || current == source {
+    LIFT.set(None);
+    with_shell(id, |shell| {
+        shell.input.drag_out_ended();
+        shell.flush();
+    });
+    true
+}
+
+/// Where a drag is ([`Drag::step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Going {
+    /// The person holds it.
+    Held,
+    /// They let it go or cancelled it, and it waits for its target or for Escape's release.
+    LetGo,
+    /// It is over: whether its target took the files.
+    Over(bool),
+}
+
+/// What a drag does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// It follows the pointer.
+    Held,
+    /// The button is up: it drops where the target takes it, which has until then to say so.
+    LetGo(MonoTime),
+    /// It is dropped: the target has until then to say how it went.
+    Dropped(MonoTime),
+    /// Escape cancelled it: it ends as the key goes up, so that no press of it, held down, reaches
+    /// the guest, or then.
+    Cancelled(MonoTime),
+}
+
+/// The window a drag is over.
+#[derive(Clone, Copy, Debug)]
+struct Over {
+    /// The window, and the one that takes its messages.
+    window: c_ulong,
+    to: c_ulong,
+    /// The version the two speak.
+    version: u8,
+    /// Whether it would take the files.
+    takes: bool,
+    /// Whether it has yet to answer the last place it was told.
+    asked: bool,
+    /// The last place it was told.
+    told: Option<(c_int, c_int)>,
+    /// The part of the screen it wants to hear of no place in: its corner and size.
+    quiet: Option<((c_int, c_int), (c_int, c_int))>,
+}
+
+/// A drag of files, their source, which owns XDND's selection.
+pub(super) struct Drag {
+    xlib: &'static Xlib,
+    /// Its own connection to the X server.
+    display: *mut c_void,
+    atoms: Atoms,
+    root: c_ulong,
+    /// Its window, which is never shown.
+    window: c_ulong,
+    /// The files, as a target gets them.
+    files: String,
+    /// Escape's key, 0 where the keyboard has none.
+    escape: u8,
+    /// The last time it had of the X server.
+    time: c_ulong,
+    phase: Phase,
+    /// Whether it took the pointer, which SDL's connection held no more.
+    grabbed: bool,
+    /// Where the pointer is.
+    at: (c_int, c_int),
+    /// When the window under it was last looked for.
+    found: Option<MonoTime>,
+    over: Option<Over>,
+    /// Whether a target read the files.
+    read: bool,
+    /// Whether the target said how the drop went.
+    finished: Option<bool>,
+}
+
+impl Drag {
+    /// A drag of `files` on the X server named `server`, the left button being down: `None` where
+    /// the X server gives it no connection, or XDND's selection.
+    ///
+    /// # Safety
+    ///
+    /// `server` is null or a string for the call.
+    pub(super) unsafe fn start(
+        xlib: &'static Xlib,
+        server: *const c_char,
+        files: &[PathBuf],
+    ) -> Option<Drag> {
+        // SAFETY: the caller's string.
+        let display = unsafe { (xlib.open_display)(server) };
+        if display.is_null() {
             return None;
         }
-        // SAFETY: a live display and a window id the server gave.
-        let version = unsafe { property_long(xlib, display, current, atoms.dnd_aware) };
-        if version.is_some_and(|version| version >= 1) {
+        quietly(xlib, display, || {
+            // SAFETY: the connection just opened, this thread's alone.
+            let (atoms, root, window, escape) = unsafe {
+                let root = (xlib.default_root_window)(display);
+                (
+                    Atoms::of(xlib, display),
+                    root,
+                    (xlib.create_simple_window)(display, root, -1, -1, 1, 1, 0, 0, 0),
+                    (xlib.keysym_to_keycode)(display, XK_ESCAPE),
+                )
+            };
+            // From here its drop closes the connection.
+            let mut drag = Drag {
+                xlib,
+                display,
+                atoms,
+                root,
+                window,
+                files: drag_uri::encode_paths(files),
+                escape,
+                time: CURRENT_TIME,
+                phase: Phase::Held,
+                grabbed: false,
+                at: (0, 0),
+                found: None,
+                over: None,
+                read: false,
+                finished: None,
+            };
+            drag.take().then_some(drag)
+        })
+    }
+
+    /// Takes XDND's selection, and the pointer where no other connection holds it, at the X server's
+    /// own time, which it tells of a change of a window's property: whether it has the selection.
+    fn take(&mut self) -> bool {
+        let (xlib, display, window) = (self.xlib, self.display, self.window);
+        let mut event = XEvent::zeroed();
+        let mask = BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK;
+        // SAFETY: the drag's connection and window; the event waited for is that of the property
+        // changed just before.
+        unsafe {
+            (xlib.select_input)(display, window, PROPERTY_CHANGE_MASK);
+            (xlib.change_property)(
+                display,
+                window,
+                self.atoms.data,
+                XA_ATOM,
+                32,
+                PROP_MODE_REPLACE,
+                std::ptr::null(),
+                0,
+            );
+            (xlib.window_event)(display, window, PROPERTY_CHANGE_MASK, &mut event);
+            self.time = (*(&raw const event).cast::<PropertyNotify>()).time;
+            let selection = self.atoms.selection;
+            (xlib.set_selection_owner)(display, selection, window, self.time);
+            // The whole screen holds the pointer: a window that is not shown cannot.
+            self.grabbed = (xlib.grab_pointer)(
+                display,
+                self.root,
+                0,
+                mask,
+                GRAB_MODE_ASYNC,
+                GRAB_MODE_ASYNC,
+                0,
+                0,
+                self.time,
+            ) == 0;
+            (xlib.get_selection_owner)(display, selection) == window
+        }
+    }
+
+    /// Makes a step: reads what the X server and the target sent, follows the pointer over any
+    /// window but the VM's `own`, and drops or ends. The window the files left is `closed`, or not.
+    pub(super) fn step(&mut self, closed: bool, own: &[c_ulong]) -> Going {
+        quietly(self.xlib, self.display, || {
+            self.read_events();
+            let going = self.go_on(closed, own);
+            // SAFETY: the drag's connection.
+            unsafe { (self.xlib.flush)(self.display) };
+            going
+        })
+    }
+
+    /// The step, its events read.
+    fn go_on(&mut self, closed: bool, own: &[c_ulong]) -> Going {
+        let now = now();
+        let late = |until: MonoTime| until.saturating_duration_since(now).is_zero();
+        let until = now.saturating_add(ANSWER_WAIT);
+        match self.phase {
+            Phase::Held => {
+                let (held, child) = self.look_at_pointer();
+                let action = continue_drag(self.escape_down(), closed, held);
+                if action == Continue::Cancel {
+                    self.leave();
+                    self.let_pointer_go();
+                    self.phase = Phase::Cancelled(until);
+                    return if closed {
+                        Going::Over(false)
+                    } else {
+                        Going::LetGo
+                    };
+                }
+                self.follow(now, child, own);
+                if action == Continue::Drag {
+                    self.tell_place(false);
+                    return Going::Held;
+                }
+                self.let_pointer_go();
+                self.phase = Phase::LetGo(until);
+                self.drop_there()
+            }
+            Phase::LetGo(until) if late(until) => {
+                self.leave();
+                Going::Over(false)
+            }
+            Phase::LetGo(_) => self.drop_there(),
+            Phase::Dropped(until) => match self.finished {
+                Some(taken) => Going::Over(taken),
+                // One that read the files and says no more has them.
+                None if late(until) => Going::Over(self.read),
+                None => Going::LetGo,
+            },
+            Phase::Cancelled(until) if late(until) || !self.escape_down() => Going::Over(false),
+            Phase::Cancelled(_) => Going::LetGo,
+        }
+    }
+
+    /// Reads the connection's events.
+    fn read_events(&mut self) {
+        // SAFETY: the drag's connection; each event is read as its type's own.
+        while unsafe { (self.xlib.pending)(self.display) } > 0 {
+            let mut event = XEvent::zeroed();
+            let at = &raw const event;
             // SAFETY: as above.
-            if unsafe { property_long(xlib, display, current, atoms.net_wm_pid) } == Some(own_pid) {
+            unsafe {
+                (self.xlib.next_event)(self.display, &mut event);
+                match *at.cast::<c_int>() {
+                    BUTTON_PRESS | BUTTON_RELEASE | MOTION_NOTIFY => {
+                        self.time = (*at.cast::<ButtonEvent>()).time;
+                    }
+                    PROPERTY_NOTIFY => self.time = (*at.cast::<PropertyNotify>()).time,
+                    SELECTION_REQUEST => self.give(&*at.cast::<SelectionRequest>()),
+                    CLIENT_MESSAGE => self.message(&*at.cast::<ClientMessage>()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Takes a message of the target's.
+    fn message(&mut self, message: &ClientMessage) {
+        let Some(over) = &mut self.over else {
+            return;
+        };
+        if message.format != 32 || message.word(0) != over.window {
+            return;
+        }
+        let flags = message.word(1);
+        if message.message == self.atoms.status {
+            over.asked = false;
+            over.takes = flags & 1 != 0;
+            let size = pair(message.word(3));
+            let quiet = flags & 2 == 0 && size.0 > 0 && size.1 > 0;
+            over.quiet = quiet.then(|| (pair(message.word(2)), size));
+        } else if message.message == self.atoms.finished {
+            // Before version 5 a target does not say whether it took them.
+            self.finished = Some(over.version < 5 || flags & 1 != 0);
+        }
+    }
+
+    /// Gives a target the files it asks for, or what it can ask for.
+    fn give(&mut self, request: &SelectionRequest) {
+        let (xlib, display, atoms) = (self.xlib, self.display, self.atoms);
+        let property = match request.property {
+            0 => request.target,
+            property => property,
+        };
+        let types = [atoms.targets, atoms.uri_list];
+        let (kind, format, data, items) = if request.target == atoms.uri_list {
+            (atoms.uri_list, 8, self.files.as_ptr(), self.files.len())
+        } else {
+            (XA_ATOM, 32, types.as_ptr().cast(), types.len())
+        };
+        let known = request.selection == atoms.selection && types.contains(&request.target);
+        self.read |= known && request.target == atoms.uri_list;
+        let mut event = XEvent::zeroed();
+        // SAFETY: the drag's connection; the property's data is as long as said, and copied, and a
+        // selection's event is a member of the union.
+        unsafe {
+            if known {
+                (xlib.change_property)(
+                    display,
+                    request.requestor,
+                    property,
+                    kind,
+                    format,
+                    PROP_MODE_REPLACE,
+                    data,
+                    c_int::try_from(items).unwrap_or(0),
+                );
+            }
+            (&raw mut event)
+                .cast::<SelectionNotify>()
+                .write(SelectionNotify {
+                    kind: SELECTION_NOTIFY,
+                    serial: 0,
+                    send_event: 1,
+                    display,
+                    requestor: request.requestor,
+                    selection: request.selection,
+                    target: request.target,
+                    property: if known { property } else { 0 },
+                    time: request.time,
+                });
+            (xlib.send_event)(display, request.requestor, 0, 0, &mut event);
+        }
+    }
+
+    /// Whether Escape is down.
+    fn escape_down(&self) -> bool {
+        let mut keys: [c_char; 32] = [0; 32];
+        // SAFETY: the drag's connection, and 32 bytes to write, a bit a key.
+        unsafe { (self.xlib.query_keymap)(self.display, &mut keys) };
+        let bits = keys[usize::from(self.escape / 8)].cast_unsigned();
+        self.escape != 0 && bits & (1 << (self.escape % 8)) != 0
+    }
+
+    /// Looks where the pointer is: whether the left button is down, and the child of the screen's
+    /// whole window under it, 0 where none is.
+    fn look_at_pointer(&mut self) -> (bool, c_ulong) {
+        let (child, at, mask) = self.pointer_in(self.root);
+        self.at = at;
+        (mask & BUTTON_1_MASK != 0, child)
+    }
+
+    /// The child of `window` under the pointer, 0 where none is, the pointer's place on the whole
+    /// screen, and the buttons down.
+    fn pointer_in(&self, window: c_ulong) -> (c_ulong, (c_int, c_int), c_uint) {
+        let (mut root, mut child, mut mask) = (0, 0, 0);
+        let (mut at, mut inside) = ((0, 0), (0, 0));
+        // SAFETY: the drag's connection, and integers to write.
+        unsafe {
+            (self.xlib.query_pointer)(
+                self.display,
+                window,
+                &mut root,
+                &mut child,
+                &mut at.0,
+                &mut at.1,
+                &mut inside.0,
+                &mut inside.1,
+                &mut mask,
+            );
+        }
+        (child, at, mask)
+    }
+
+    /// Enters the window that takes drags under the pointer, in `child` of the whole screen's, and
+    /// leaves the one before.
+    fn follow(&mut self, now: MonoTime, child: c_ulong, own: &[c_ulong]) {
+        let still = self.over.is_some_and(|over| over.told == Some(self.at));
+        let lately = self
+            .found
+            .is_some_and(|then| now.saturating_duration_since(then) < FIND_EVERY);
+        if still && lately {
+            return;
+        }
+        self.found = Some(now);
+        let found = self.target(child, own);
+        let window = |over: Option<Over>| over.map(|over| over.window);
+        if window(found) == window(self.over) {
+            return;
+        }
+        self.leave();
+        self.over = found;
+        if let Some(over) = found {
+            // One type, and no more in a property.
+            let version = c_ulong::from(over.version) << 24;
+            let words = [self.window, version, self.atoms.uri_list, 0, 0];
+            self.tell(over, self.atoms.enter, words);
+        }
+    }
+
+    /// The window that takes drags under the pointer: the outermost that says so, from `child` of
+    /// the whole screen's in, or the whole screen's where it has none there; `None` over a window
+    /// of the VM's `own`.
+    fn target(&self, child: c_ulong, own: &[c_ulong]) -> Option<Over> {
+        let mut window = if child == 0 { self.root } else { child };
+        // Deeper than any window manager's frames and toolkit's windows go.
+        for _ in 0..32 {
+            if own.contains(&window) {
                 return None;
             }
-            return Some(current);
-        }
-        let mut root_ret = 0;
-        let mut next_child = 0;
-        let mut rx = 0;
-        let mut ry = 0;
-        let mut wx = 0;
-        let mut wy = 0;
-        let mut mask = 0;
-        // SAFETY: live display and a live window id; all outputs are locals.
-        let ok = unsafe {
-            (xlib.query_pointer)(
-                display,
-                current,
-                &mut root_ret,
-                &mut next_child,
-                &mut rx,
-                &mut ry,
-                &mut wx,
-                &mut wy,
-                &mut mask,
-            )
-        };
-        if ok == 0 || next_child == 0 {
-            return None;
-        }
-        current = next_child;
-    }
-    None
-}
-
-/// Sends `XdndEnter` to `target` offering only `text/uri-list`.
-///
-/// # Safety
-///
-/// `display` is a live Xlib display on this thread.
-unsafe fn send_enter(
-    xlib: &Xlib,
-    display: *mut c_void,
-    atoms: &Atoms,
-    source: c_ulong,
-    target: c_ulong,
-) {
-    let version = i64::try_from(XDND_VERSION << 24).unwrap_or(5 << 24);
-    let mut message = XClientMessageEvent::new(
-        target,
-        atoms.dnd_enter,
-        display,
-        [
-            c_long::try_from(source).unwrap_or(0),
-            c_long::try_from(version).unwrap_or(5 << 24),
-            c_long::try_from(atoms.uri_list).unwrap_or(0),
-            0,
-            0,
-        ],
-    );
-    // SAFETY: live display and target window; client message is valid for the call.
-    unsafe { send_client_message(xlib, display, target, &mut message) };
-}
-
-/// Sends `XdndPosition` for root coordinates `(x, y)` to `target`.
-///
-/// # Safety
-///
-/// `display` is a live Xlib display on this thread.
-unsafe fn send_position(
-    xlib: &Xlib,
-    display: *mut c_void,
-    atoms: &Atoms,
-    source: c_ulong,
-    target: c_ulong,
-    x: c_int,
-    y: c_int,
-) {
-    let packed = (c_long::from(x & 0xffff) << 16) | c_long::from(y & 0xffff);
-    let mut message = XClientMessageEvent::new(
-        target,
-        atoms.dnd_position,
-        display,
-        [
-            c_long::try_from(source).unwrap_or(0),
-            0,
-            packed,
-            c_long::try_from(CURRENT_TIME).unwrap_or(0),
-            c_long::try_from(atoms.dnd_action_copy).unwrap_or(0),
-        ],
-    );
-    // SAFETY: live display and target window; client message is valid for the call.
-    unsafe { send_client_message(xlib, display, target, &mut message) };
-}
-
-/// Sends `XdndLeave` to `target`.
-///
-/// # Safety
-///
-/// `display` is a live Xlib display on this thread.
-unsafe fn send_leave(
-    xlib: &Xlib,
-    display: *mut c_void,
-    atoms: &Atoms,
-    source: c_ulong,
-    target: c_ulong,
-) {
-    let mut message = XClientMessageEvent::new(
-        target,
-        atoms.dnd_leave,
-        display,
-        [c_long::try_from(source).unwrap_or(0), 0, 0, 0, 0],
-    );
-    // SAFETY: live display and target window; client message is valid for the call.
-    unsafe { send_client_message(xlib, display, target, &mut message) };
-}
-
-/// Sends `XdndDrop` to `target`.
-///
-/// # Safety
-///
-/// `display` is a live Xlib display on this thread.
-unsafe fn send_drop(
-    xlib: &Xlib,
-    display: *mut c_void,
-    atoms: &Atoms,
-    source: c_ulong,
-    target: c_ulong,
-) {
-    let mut message = XClientMessageEvent::new(
-        target,
-        atoms.dnd_drop,
-        display,
-        [
-            c_long::try_from(source).unwrap_or(0),
-            0,
-            c_long::try_from(CURRENT_TIME).unwrap_or(0),
-            0,
-            0,
-        ],
-    );
-    // SAFETY: live display and target window; client message is valid for the call.
-    unsafe { send_client_message(xlib, display, target, &mut message) };
-}
-
-/// Serves one target's `SelectionRequest` for the dragged files.
-///
-/// # Safety
-///
-/// `display` is a live Xlib display on this thread; `request` is a live SelectionRequest event.
-unsafe fn serve_selection(
-    xlib: &Xlib,
-    display: *mut c_void,
-    atoms: &Atoms,
-    request: &XSelectionRequestEvent,
-    uri_list: &[u8],
-) {
-    let property = if request.property == 0 {
-        request.target
-    } else {
-        request.property
-    };
-    let mut served = false;
-    // SAFETY: live display and the requestor window the source event named; XChangeProperty copies
-    // the bytes during the call.
-    unsafe {
-        quietly(xlib, display, || {
-            if request.selection == atoms.dnd_selection && request.target == atoms.uri_list {
-                (xlib.change_property)(
-                    display,
-                    request.requestor,
-                    property,
-                    atoms.uri_list,
-                    8,
-                    PROP_MODE_REPLACE,
-                    uri_list.as_ptr(),
-                    c_int::try_from(uri_list.len()).unwrap_or(c_int::MAX),
-                );
-                served = true;
-            } else if request.selection == atoms.dnd_selection && request.target == atoms.targets {
-                let targets = [
-                    c_long::try_from(atoms.targets).unwrap_or(0),
-                    c_long::try_from(atoms.uri_list).unwrap_or(0),
-                ];
-                (xlib.change_property)(
-                    display,
-                    request.requestor,
-                    property,
-                    XA_ATOM,
-                    32,
-                    PROP_MODE_REPLACE,
-                    targets.as_ptr().cast::<u8>(),
-                    2,
-                );
-                served = true;
+            if let Some(over) = self.takes_drags(window) {
+                return Some(over);
             }
-        });
+            if window == self.root {
+                return None;
+            }
+            window = self.pointer_in(window).0;
+            if window == 0 {
+                return None;
+            }
+        }
+        None
     }
-    let mut notify = XSelectionEvent {
-        kind: SELECTION_NOTIFY,
-        serial: 0,
-        send_event: 1,
-        display,
-        requestor: request.requestor,
-        selection: request.selection,
-        target: request.target,
-        property: if served { property } else { 0 },
-        time: request.time,
-    };
-    // SAFETY: live display and requestor window; SelectionNotify is valid for the call.
-    unsafe {
-        quietly(xlib, display, || {
-            (xlib.send_event)(
-                display,
-                request.requestor,
-                0,
-                0,
-                (&mut notify as *mut XSelectionEvent).cast::<XEvent>(),
-            );
-            (xlib.flush)(display);
+
+    /// `window` as a target, where it takes drags itself or has another window take them, which
+    /// names itself too, so that none left by a program that is gone counts.
+    fn takes_drags(&self, window: c_ulong) -> Option<Over> {
+        // SAFETY: the drag's connection, whose errors are no one's.
+        let word = |of, name| unsafe { word_of(self.xlib, self.display, of, name) };
+        let proxy = self.atoms.proxy;
+        let to = word(window, proxy)
+            .filter(|&to| word(to, proxy) == Some(to))
+            .unwrap_or(window);
+        let version = u8::try_from(word(to, self.atoms.aware)?).unwrap_or(u8::MAX);
+        (version >= VERSION_MIN).then_some(Over {
+            window,
+            to,
+            version: version.min(VERSION),
+            takes: false,
+            asked: false,
+            told: None,
+            quiet: None,
+        })
+    }
+
+    /// Tells the target where the pointer is, unless it knows, has yet to answer, or wants to hear
+    /// of no place there. The drag's `last` place is told in any case: the files drop there.
+    fn tell_place(&mut self, last: bool) {
+        let at = self.at;
+        let Some(over) = &mut self.over else {
+            return;
+        };
+        let quiet = over.quiet.is_some_and(|(corner, size)| {
+            (corner.0..corner.0 + size.0).contains(&at.0)
+                && (corner.1..corner.1 + size.1).contains(&at.1)
+        });
+        if over.asked || over.told == Some(at) || quiet && !last {
+            return;
+        }
+        over.told = Some(at);
+        over.asked = true;
+        let over = *over;
+        let place = c_ulong::from(at.0 as u16) << 16 | c_ulong::from(at.1 as u16);
+        let words = [self.window, 0, place, self.time, self.atoms.copy];
+        self.tell(over, self.atoms.position, words);
+    }
+
+    /// The button is up: drops the files once the target has answered for the last place, where it
+    /// takes them.
+    fn drop_there(&mut self) -> Going {
+        self.tell_place(true);
+        match self.over {
+            Some(over) if over.asked => Going::LetGo,
+            Some(over) if over.takes => {
+                let words = [self.window, 0, self.time, 0, 0];
+                self.tell(over, self.atoms.drop, words);
+                self.phase = Phase::Dropped(now().saturating_add(ANSWER_WAIT));
+                Going::LetGo
+            }
+            _ => {
+                self.leave();
+                Going::Over(false)
+            }
+        }
+    }
+
+    /// Leaves the target, where the drag is over one.
+    fn leave(&mut self) {
+        if let Some(over) = self.over.take() {
+            self.tell(over, self.atoms.leave, [self.window, 0, 0, 0, 0]);
+        }
+    }
+
+    /// Sends the target `over` the message `message` of `words`.
+    fn tell(&self, over: Over, message: c_ulong, words: [c_ulong; 5]) {
+        let to = (over.to, over.window);
+        // SAFETY: the drag's connection.
+        unsafe { send(self.xlib, self.display, to, message, words) };
+    }
+
+    /// Lets the pointer go, where the drag took it: the person has it back before the target has the
+    /// files.
+    fn let_pointer_go(&mut self) {
+        if std::mem::take(&mut self.grabbed) {
+            // SAFETY: the drag's connection.
+            unsafe { (self.xlib.ungrab_pointer)(self.display, CURRENT_TIME) };
+        }
+    }
+}
+
+impl Drop for Drag {
+    /// Closes the connection, with which the X server ends all that is the drag's: its window, its
+    /// selection and its hold of the pointer.
+    fn drop(&mut self) {
+        quietly(self.xlib, self.display, || {
+            // SAFETY: the drag's connection, used no more.
+            unsafe { (self.xlib.close_display)(self.display) };
         });
     }
 }

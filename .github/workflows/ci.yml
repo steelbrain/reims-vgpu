@@ -42,11 +42,12 @@ env:
   CBINDGEN_VERSION: 0.29.4
   # Ubuntu's packages a build of the library on Linux needs beyond the image's: SDL3's video, which
   # the window crate builds from its source (CMake, and the X11, Wayland, libdecor,
-  # xkbcommon and EGL headers), as scripts/install-ctl.sh installs them.
+  # xkbcommon and EGL headers), as scripts/install-ctl.sh installs them; and Xvfb, an X server with
+  # no screen, for the window's tests of drags (crates/reims-vgpu-window's x11_dnd).
   LIBRARY_APT: >-
     cmake clang libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev
     libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin libdecor-0-dev libegl-dev
-    libgl-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev
+    libgl-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev xvfb
   # The cache's bound: rust-cache saves on master alone, the default branch, whose caches every
   # run may read, a pull request's among them; and a job whose target directories hold more than
   # this saves cargo's home alone (the last step of each job).

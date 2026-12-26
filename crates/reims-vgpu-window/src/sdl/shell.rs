@@ -141,7 +141,7 @@ pub(crate) fn with_shell<R>(id: u64, f: impl FnOnce(&mut Shell) -> R) -> Option<
     not(any(target_os = "windows", target_os = "linux")),
     allow(
         dead_code,
-        reason = "Windows' OLE and Linux X11 drop targets report live drag points"
+        reason = "only the drop targets of Windows and of an X server's windows read it"
     )
 )]
 pub(crate) fn try_with_shell<R>(id: u64, f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
@@ -157,7 +157,7 @@ pub(crate) fn try_with_shell<R>(id: u64, f: impl FnOnce(&mut Shell) -> R) -> Opt
     not(any(target_os = "windows", target_os = "linux")),
     allow(
         dead_code,
-        reason = "Windows' OLE and Linux X11 drop targets report live drag points"
+        reason = "only the drop targets of Windows and of an X server's windows read it"
     )
 )]
 pub(crate) fn drag_point(id: u64, client: (f64, f64)) -> Option<(u32, f64, f64, bool)> {

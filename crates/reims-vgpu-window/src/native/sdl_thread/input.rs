@@ -227,6 +227,8 @@ pub(crate) struct Input {
     /// ([`Self::program_key`]).
     #[cfg(any(target_os = "windows", test))]
     program_keys: Vec<ProgramKey>,
+    /// The host's own drag took the guest's over, and has the input ([`Self::drag_out_starts`]).
+    dragged_out: bool,
 }
 
 impl std::fmt::Debug for Input {
@@ -289,16 +291,25 @@ impl Input {
         self.guest.at_outer_edge(image, mode)
     }
 
-    /// The host's own drag takes the guest's over ([`Guest::drag_out_starts`]).
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    /// The host's own drag takes the guest's over ([`Guest::drag_out_starts`]): nothing the person
+    /// does reaches the guest until it ended, so that the pointer stays where the drag left it, and
+    /// the button down until the guest has ended its own by Escape.
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn drag_out_starts(&mut self) {
         self.guest.drag_out_starts();
+        self.dragged_out = true;
     }
 
     /// The host's own drag took the guest's over and ended ([`Guest::drag_out_ended`]).
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn drag_out_ended(&mut self) {
+        self.dragged_out = false;
         self.guest.drag_out_ended();
+    }
+
+    /// Whether the input is not the guest's: a close's question's, or the host's own drag's.
+    fn is_elsewhere(&self) -> bool {
+        self.question || self.dragged_out
     }
 
     /// Whether the locked pointer drives the guest's own mouse.
@@ -345,7 +356,7 @@ impl Input {
     /// The pointer moved ([`Guest::moved`]). A place SDL reports while the pointer is locked is
     /// SDL's own (the lock's warp): the pointer's moves are [`Self::moved_by`]'s.
     pub(crate) fn moved(&mut self, at: &At) {
-        if !self.question {
+        if !self.is_elsewhere() {
             self.guest.moved(at, self.focused);
         }
     }
@@ -355,7 +366,7 @@ impl Input {
     /// points, on, coming back where it lands on the window's display, away from the edge, or
     /// driving the guest's mouse from where it is once the guest hides its cursor.
     pub(crate) fn moved_by(&mut self, by: (f64, f64), at: &At) {
-        if self.question {
+        if self.is_elsewhere() {
             return;
         }
         if self.guest.game.is_on() {
@@ -367,7 +378,7 @@ impl Input {
 
     /// Button `bit` went down ([`Guest::button_down`]).
     pub(crate) fn button_down(&mut self, bit: u32, at: &At) {
-        if self.question {
+        if self.is_elsewhere() {
             return;
         }
         self.end_glide();
@@ -376,7 +387,7 @@ impl Input {
 
     /// Button `bit` went up ([`Guest::button_up`]).
     pub(crate) fn button_up(&mut self, bit: u32, at: &At) {
-        if !self.question {
+        if !self.is_elsewhere() {
             self.guest.button_up(bit, at);
         }
     }
@@ -400,7 +411,7 @@ impl Input {
 
     /// The wheel turned (the module doc).
     pub(crate) fn wheel(&mut self, mut wheel: Wheel, at: &At) {
-        if self.question {
+        if self.is_elsewhere() {
             return;
         }
         let (Some(point), Some(_)) = (at.point, at.mode()) else {
@@ -529,7 +540,7 @@ impl Input {
 
     /// A key, `usage`, went down (`down`) or up; `repeat` for the host's repeat of a held key.
     pub(crate) fn key(&mut self, usage: u16, down: bool, repeat: bool) -> Reaction {
-        if !self.focused || self.question {
+        if !self.focused || self.is_elsewhere() {
             return Reaction::default();
         }
         if !down {
@@ -572,7 +583,7 @@ impl Input {
     /// the guest's follows ([`CAPS_LOCK`]). Not while the guest has it held, as the host's changes
     /// at its press or at its up.
     pub(crate) fn host_caps_lock(&mut self, on: bool) {
-        if !self.focused || self.question || self.guest.keys.is_held(USAGE_CAPS_LOCK) {
+        if !self.focused || self.is_elsewhere() || self.guest.keys.is_held(USAGE_CAPS_LOCK) {
             return;
         }
         if CAPS_LOCK.follows(on) {
@@ -1111,6 +1122,28 @@ mod tests {
         );
         input.button_down(BUTTON_LEFT, &at((50.0, 25.0)));
         assert_eq!(input.take(), vec![pointer(100, 50, BUTTON_LEFT)]);
+    }
+
+    /// While the host drags files out of the guest nothing the person does reaches it: the pointer
+    /// stays where the drag left it, and the button goes up once, as the host's drag ended. The next
+    /// press reaches it
+    #[test]
+    fn a_drag_out_has_the_input_until_it_ended() {
+        let mut input = focused();
+        input.button_down(BUTTON_LEFT, &at((10.0, 10.0)));
+        input.take();
+        input.drag_out_starts();
+        let escape = [KeyEvent::down(0x29), KeyEvent::up(0x29)];
+        assert_eq!(input.take(), escape.map(ToHost::Key));
+        input.moved(&at((-30.0, 30.0)));
+        input.button_up(BUTTON_LEFT, &at((-30.0, 30.0)));
+        input.key(0x29, true, false);
+        input.key(0x29, false, false);
+        assert_eq!(input.take(), vec![]);
+        input.drag_out_ended();
+        assert_eq!(input.take(), vec![pointer(20, 20, 0)]);
+        input.button_down(BUTTON_LEFT, &at((30.0, 30.0)));
+        assert_eq!(input.take(), vec![pointer(60, 60, BUTTON_LEFT)]);
     }
 
     /// While a close's question is open nothing reaches the guest, and no key is held there during

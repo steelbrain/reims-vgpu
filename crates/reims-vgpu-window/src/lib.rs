@@ -76,10 +76,8 @@ pub(crate) mod host_drag;
 // every host.
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub(crate) mod drag_out;
-#[cfg_attr(
-    not(target_os = "linux"),
-    allow(dead_code, reason = "the X11 drag target and source tell the URI list")
-)]
+// The files of an X server's drags, tested on every host.
+#[cfg(any(target_os = "linux", test))]
 mod drag_uri;
 mod icon;
 mod input;

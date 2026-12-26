@@ -156,7 +156,7 @@ impl DragPhase {
 
 /// The drop target's drag sessions: which host drag is over the window. Pure so
 /// the enter/over/leave/drop rules are tested on every host; Windows' OLE target
-/// only maps its callbacks to these calls and to [`offered`].
+/// and the X server's only map what they are told to these calls and to [`offered`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DropSessions {
     /// The session currently over the window, if any.
@@ -181,13 +181,6 @@ impl DropSessions {
     }
 
     /// The drag currently over the window, if any.
-    #[cfg_attr(
-        not(target_os = "windows"),
-        allow(
-            dead_code,
-            reason = "Windows' OLE drag-over callback asks which session is active"
-        )
-    )]
     pub(crate) fn current(&self) -> Option<u64> {
         self.active
     }
@@ -271,7 +264,7 @@ impl Queue {
 }
 
 /// Has the worker post `event` to `url` with `token`, after those posted before it, without waiting:
-/// the window's thread, which OLE calls, neither connects nor writes.
+/// the window's thread, which OLE calls on Windows, neither connects nor writes.
 pub(crate) fn post(url: HostDragUrl, token: Option<HostDragToken>, event: HostDragEvent) {
     static WORKER: Once = Once::new();
     static WAITING: Mutex<Queue> = Mutex::new(Queue(VecDeque::new()));

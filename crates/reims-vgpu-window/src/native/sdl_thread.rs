@@ -17,7 +17,7 @@ mod keymap;
 mod question;
 mod render;
 pub(crate) mod sdl;
-mod ui;
+pub(in crate::native) mod ui;
 
 use std::sync::Arc;
 

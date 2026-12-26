@@ -9,19 +9,16 @@
 //! clearing only `PMinSize`, `PMaxSize` and `PAspect` (`X11_SetWindowMinMax`, read from SDL
 //! 3.4.22's code), so the increments and base size set here stay.
 //!
-//! Xlib is the library SDL opened (`libX11.so.6`, opened again by its name, which answers the
-//! same library), its calls looked up by name; nothing of Xlib is linked. Where the library or a
-//! call is missing, or SDL's window is not X11's, nothing is set, and the window manager sizes the
-//! window by the aspect ratio alone: the window then takes the most whole steps inside the size
-//! a drag leaves once the drag ends (`super::super::sdl_thread::sdl::settle`).
+//! Where Xlib or a call of it is missing (`super::xlib`), or SDL's window is not X11's, nothing is
+//! set, and the window manager sizes the window by the aspect ratio alone: the window then takes
+//! the most whole steps inside the size a drag leaves once the drag ends
+//! (`super::super::sdl_thread::sdl::settle`).
 
-use std::ffi::{CStr, c_int, c_long, c_ulong, c_void};
-use std::sync::OnceLock;
+use std::ffi::{c_int, c_long};
 
-use sdl3_sys::everything::{
-    SDL_GetNumberProperty, SDL_GetPointerProperty, SDL_GetWindowProperties,
-    SDL_PROP_WINDOW_X11_DISPLAY_POINTER, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, SDL_Window,
-};
+use sdl3_sys::everything::SDL_Window;
+
+use super::xlib::{x11_window, xlib};
 
 /// `PResizeInc` (`X11/Xutil.h`).
 const P_RESIZE_INC: c_long = 1 << 6;
@@ -38,7 +35,7 @@ struct Aspect {
 
 /// Xlib's `XSizeHints` (`X11/Xutil.h`).
 #[repr(C)]
-struct SizeHints {
+pub(super) struct SizeHints {
     flags: c_long,
     x: c_int,
     y: c_int,
@@ -57,57 +54,6 @@ struct SizeHints {
     win_gravity: c_int,
 }
 
-/// `XAllocSizeHints`.
-type AllocSizeHints = unsafe extern "C" fn() -> *mut SizeHints;
-/// `XGetWMNormalHints`.
-type GetHints = unsafe extern "C" fn(*mut c_void, c_ulong, *mut SizeHints, *mut c_long) -> c_int;
-/// `XSetWMNormalHints`.
-type SetHints = unsafe extern "C" fn(*mut c_void, c_ulong, *mut SizeHints);
-/// `XFree`.
-type Free = unsafe extern "C" fn(*mut c_void) -> c_int;
-/// `XFlush`.
-type Flush = unsafe extern "C" fn(*mut c_void) -> c_int;
-
-/// Xlib's calls this module makes.
-struct Xlib {
-    alloc: AllocSizeHints,
-    get: GetHints,
-    set: SetHints,
-    free: Free,
-    flush: Flush,
-}
-
-/// Xlib's calls, looked up once: `None` where the library or any call is missing.
-fn xlib() -> Option<&'static Xlib> {
-    static XLIB: OnceLock<Option<Xlib>> = OnceLock::new();
-    XLIB.get_or_init(|| {
-        // SAFETY: the library SDL opened for X11, opened again by its name; it stays loaded for
-        // the process, as SDL's own opening keeps it.
-        let lib =
-            unsafe { libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        if lib.is_null() {
-            return None;
-        }
-        let sym = |name: &CStr| {
-            // SAFETY: a live handle and a symbol name.
-            let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
-            (!p.is_null()).then_some(p)
-        };
-        // SAFETY: each symbol is Xlib's call of that name, of the C type it is read as here
-        // (`X11/Xlib.h`, `X11/Xutil.h`).
-        unsafe {
-            Some(Xlib {
-                alloc: std::mem::transmute::<*mut c_void, AllocSizeHints>(sym(c"XAllocSizeHints")?),
-                get: std::mem::transmute::<*mut c_void, GetHints>(sym(c"XGetWMNormalHints")?),
-                set: std::mem::transmute::<*mut c_void, SetHints>(sym(c"XSetWMNormalHints")?),
-                free: std::mem::transmute::<*mut c_void, Free>(sym(c"XFree")?),
-                flush: std::mem::transmute::<*mut c_void, Flush>(sym(c"XFlush")?),
-            })
-        }
-    })
-    .as_ref()
-}
-
 /// The increments and base size a window of a shape of `step` pixels asks for, over the hints
 /// `hints` it had: the step each way, and a base of none, so its sizes are whole steps.
 fn with_steps(hints: &mut SizeHints, step: (u64, u64)) {
@@ -122,39 +68,21 @@ fn with_steps(hints: &mut SizeHints, step: (u64, u64)) {
 /// Asks the window manager to size SDL's window `sdl`, on X11, in steps of `step` pixels (the
 /// module doc). Whether it was asked: not where SDL's window is not X11's or Xlib is missing.
 pub(crate) fn ask_steps(sdl: *mut SDL_Window, step: (u64, u64)) -> bool {
-    let Some(xlib) = xlib() else {
+    // SAFETY: SDL's window, on the UI thread.
+    let (Some(xlib), Some((display, window))) = (xlib(), unsafe { x11_window(sdl) }) else {
         return false;
     };
-    // SAFETY: SDL's window, on the UI thread; the properties are SDL's X11 display and window,
-    // which live while SDL's window does.
-    let (display, window) = unsafe {
-        let properties = SDL_GetWindowProperties(sdl);
-        (
-            SDL_GetPointerProperty(
-                properties,
-                SDL_PROP_WINDOW_X11_DISPLAY_POINTER,
-                std::ptr::null_mut(),
-            ),
-            SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0),
-        )
-    };
-    let Ok(window) = c_ulong::try_from(window) else {
-        return false;
-    };
-    if display.is_null() || window == 0 {
-        return false;
-    }
     // SAFETY: Xlib's calls over SDL's display and window, on the thread SDL uses them on; the
     // hints are Xlib's, written by `XGetWMNormalHints` and freed here.
     unsafe {
-        let hints = (xlib.alloc)();
+        let hints = (xlib.alloc_size_hints)();
         let Some(hints_ref) = hints.as_mut() else {
             return false;
         };
         let mut supplied: c_long = 0;
-        (xlib.get)(display, window, hints, &mut supplied);
+        (xlib.get_normal_hints)(display, window, hints, &mut supplied);
         with_steps(hints_ref, step);
-        (xlib.set)(display, window, hints);
+        (xlib.set_normal_hints)(display, window, hints);
         (xlib.free)(hints.cast());
         (xlib.flush)(display);
     }

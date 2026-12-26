@@ -5,7 +5,8 @@
 //! [`encode_paths`] percent-encodes every byte outside the URI path set and
 //! [`parse_paths`] decodes them back without trusting the source: only a local
 //! `file://` URI (an empty host or `localhost`), an absolute path, at most `max_paths`
-//! entries, and no NUL byte are accepted.
+//! entries, and no NUL byte are accepted. A path that is not UTF-8 is skipped as well: a
+//! launcher hears of the files in JSON, which cannot name it.
 
 use std::path::Path;
 
@@ -43,7 +44,9 @@ pub(crate) fn parse_paths(bytes: &[u8], max_paths: usize) -> Vec<String> {
         if decoded.first() != Some(&b'/') || decoded.contains(&0) {
             continue;
         }
-        let path = String::from_utf8_lossy(&decoded).into_owned();
+        let Ok(path) = String::from_utf8(decoded) else {
+            continue;
+        };
         if !paths.contains(&path) {
             paths.push(path);
             if paths.len() > max_paths {
@@ -86,7 +89,7 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     }
 }
 
-/// A byte's lowercase hex digits are not used: URI encodings are conventionally uppercase.
+/// A hex digit, in upper case, as URIs are written.
 fn hex_digit(nibble: u8) -> char {
     char::from(b"0123456789ABCDEF"[usize::from(nibble & 0x0f)])
 }
@@ -158,7 +161,7 @@ mod tests {
 
     #[test]
     fn remote_malformed_relative_and_non_file_lines_are_skipped() {
-        let payload = b"https://example.test/x\nfile://other/tmp/x\nfile:///tmp/%zz\nfile://relative\nfile:///tmp/ok\nfile:///tmp/bad%00\nfile://\n";
+        let payload = b"https://example.test/x\nfile://other/tmp/x\nfile:///tmp/%zz\nfile://relative\nfile:///tmp/ok\nfile:///tmp/bad%00\nfile:///tmp/%ff\nfile://\n";
         assert_eq!(parse_paths(payload, 64), [String::from("/tmp/ok")]);
     }
 

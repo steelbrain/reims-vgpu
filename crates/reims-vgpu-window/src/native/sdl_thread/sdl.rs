@@ -240,7 +240,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, taken: &[Frame]) -> O
 
 /// [`open`], the window made for what `surface` says its surface is: Vulkan's, or in a test that
 /// draws nothing none.
-pub(super) fn open_for(
+pub(in crate::native) fn open_for(
     window: &Arc<Window>,
     borderless: bool,
     taken: &[Frame],
@@ -548,6 +548,15 @@ fn buttons_held() -> bool {
     unsafe { SDL_GetGlobalMouseState(std::ptr::null_mut(), std::ptr::null_mut()) }.0 != 0
 }
 
+/// Whether the person's left button is held, as the X server has it: its own buttons, which a drag
+/// of the host's leaves readable, and not the presses SDL saw.
+#[cfg(target_os = "linux")]
+pub(crate) fn left_button_held() -> bool {
+    // SAFETY: SDL's video runs on this thread; the position is not asked for.
+    let held = unsafe { SDL_GetGlobalMouseState(std::ptr::null_mut(), std::ptr::null_mut()) };
+    (held & SDL_BUTTON_LMASK).0 != 0
+}
+
 /// Whether a window waits for the person's drag to end before it takes whole steps ([`settle`]).
 #[cfg(target_os = "linux")]
 pub(crate) fn settling(shell: &Shell) -> bool {
@@ -790,7 +799,7 @@ pub(crate) fn on_x11(shell: &Shell) -> bool {
     not(any(target_os = "windows", target_os = "linux")),
     allow(
         dead_code,
-        reason = "Windows' OLE and Linux X11 drop targets report live drag points"
+        reason = "only the drop targets of Windows and of an X server's windows read it"
     )
 )]
 pub(crate) fn drag_point(shell: &Shell, client: (f64, f64)) -> (f64, f64, bool) {

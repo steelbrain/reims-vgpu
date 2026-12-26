@@ -586,6 +586,7 @@ static KEYBOARD_TAKEN: AtomicBool = AtomicBool::new(false);
 unsafe extern "C" fn x11_event(_userdata: *mut std::ffi::c_void, event: *mut XEvent) -> bool {
     // SAFETY: SDL's event, with a generic one's data fetched, on the thread SDL runs on.
     unsafe { super::super::x11_fingers_event(event.cast()) };
+    // SAFETY: as above.
     if unsafe { super::super::x11_dnd_event(event.cast()) } {
         return false;
     }
@@ -838,7 +839,7 @@ fn mode_pixels(points: i32, density: f64) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::native) mod tests {
     use super::*;
 
     /// A screen whose current mode has a rate, at a pixel a point, answers without SDL's list of
@@ -1053,7 +1054,7 @@ mod tests {
 
     unsafe extern "C" {
         /// The C library's `exit`, which runs the exit handlers, as QEMU's exit does.
-        fn exit(status: i32) -> !;
+        pub(in crate::native) fn exit(status: i32) -> !;
     }
 
     /// Writes `line` to standard error at once.
@@ -1147,7 +1148,7 @@ mod tests {
     /// Starts the UI thread of a test's child on SDL's offscreen driver, which the parent names
     /// ([`offscreen_child`]), or on SDL's own where it names none ([`sdl_child`]), as [`run`] does
     /// but for the choice, and waits for SDL's video to run.
-    fn serve_offscreen() {
+    pub(in crate::native) fn serve_offscreen() {
         QUEUE.lock().phase = Phase::Starting;
         std::thread::Builder::new()
             .name(OFFSCREEN_UI.into())
@@ -1187,7 +1188,7 @@ mod tests {
 
     /// Runs `test` again in a child, with `var` set to its name and SDL's settings `sdl` in its
     /// environment: the child's standard error, once it exited with 0.
-    fn sdl_child(test: &str, var: &str, sdl: &[(&str, &str)]) -> String {
+    pub(in crate::native) fn sdl_child(test: &str, var: &str, sdl: &[(&str, &str)]) -> String {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(var, test)
@@ -1610,7 +1611,9 @@ mod tests {
     }
 
     /// Runs `job` on the UI thread and answers what it answered, within 5 s.
-    fn on_ui<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> R {
+    pub(in crate::native) fn on_ui<R: Send + 'static>(
+        job: impl FnOnce() -> R + Send + 'static,
+    ) -> R {
         on_ui_within(Duration::from_secs(5), job)
     }
 
@@ -1627,7 +1630,7 @@ mod tests {
     }
 
     /// Waits for `so`, up to 5 s; `what` names it where it does not come.
-    fn until(what: &str, so: impl Fn() -> bool) {
+    pub(in crate::native) fn until(what: &str, so: impl Fn() -> bool) {
         for _ in 0..5000 {
             if so() {
                 return;
