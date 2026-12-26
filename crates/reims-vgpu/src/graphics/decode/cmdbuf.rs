@@ -235,7 +235,7 @@ use super::own_copy::Place;
 use super::prepass::{Ahead, state_named, states_named};
 use super::sequencer::Ticket;
 use super::shares::FanOut;
-use super::split::{PACE_WAIT_MOST, Part, Parts, Progress, QueueRate, SplitHold, Work};
+use super::split::{PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold, Work};
 use super::surface_cache::shapes::ShapeRef;
 use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, SyncsBefore, Uses};
 use super::surface_order::{AheadEntry, Marks, Signalled};
@@ -3762,14 +3762,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(s) = split.as_mut().filter(|s| !s.whole) else {
             return Ok(());
         };
+        s.work.encoder_end();
         let clock = self.shared.platform.clock();
         let walk = clock.now_mono().saturating_duration_since(s.since);
         let cuts = if self.behind_work(&s.out) {
-            let pace = (s.parts.as_ref()).map_or_else(|| s.rate.pace(), |parts| parts.pace());
-            pace.cuts(Part {
-                walk,
-                threads: s.work.threads(),
-            })
+            let mut pace = (s.parts.as_ref()).map_or_else(|| s.rate.pace(), |parts| parts.pace());
+            // Unpaced, a long buffer's short parts would fill its queue, and the rest go as one.
+            pace.long = pace.long.filter(|_| s.paced && self.paces_here());
+            pace.cuts(s.work.part(walk))
         } else {
             walk >= self.split_after()
         };
@@ -3816,8 +3816,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // The part's own place among its queue's command buffers, until its completion; the
         // buffer's goes on to its last part.
         let place = InFlight::new(&s.in_flight, &s.out, &s.stands).commits();
-        let threads = std::mem::take(&mut s.work).threads();
-        let part = (Part { walk, threads }, clock.now_mono());
+        let part = (std::mem::take(&mut s.work).part(walk), clock.now_mono());
         cb.add_completion_seen_handler(parts.part_handler(place, Some(part)));
         self.name_firsts();
         match cut(&*cb)? {
@@ -17368,6 +17367,73 @@ pub(super) mod tests {
             assert_eq!(walk.join().unwrap(), Ok(()));
         });
         p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// The parts a buffer of an encoder of many threads and 40 of few is cut into behind an earlier
+    /// buffer of its queue, its first part, that one encoder, having run for `first` on the GPU
+    /// before the second encoder is walked. Where the walk is `paced`, each part is seen complete
+    /// once the walk waits, with two of them out at the most.
+    fn parts_behind(paced: bool, first: Duration) -> u64 {
+        use super::super::split::PART_WALK_MOST;
+        let Split { p, mut dec, .. } = if paced { pacing() } else { splitting() };
+        dec.set_cut_behind_work(false);
+        let device = p.device();
+        let earlier = command_buffer_message(417, 147, &blit_ops());
+        assert_eq!(dec.decode(&device, &earlier).unwrap(), Ok(()));
+        let earlier = p.world().committed()[0];
+        let done = |p: &FakePlatform, part, ran: Duration| {
+            let end = 1_000 + u64::try_from(ran.as_nanos()).unwrap();
+            assert!(p.world().set_gpu_times(part, 1_000, end));
+            let status = CommandBufferStatus::COMPLETED;
+            assert!((p.world()).complete(part, status, None, CompleteOn::Caller));
+        };
+        let world = Arc::clone(&p);
+        dec.set_walk_hook(Some(Arc::new(move |index| {
+            if index == 3 {
+                done(&world, world.world().committed()[1], first);
+            }
+            let walk = if index < 2 {
+                PART_WALK_MOST
+            } else {
+                Duration::from_micros(10)
+            };
+            world.virtual_clock().advance(walk);
+        })));
+        let decoders = dec.decoders();
+        let cut = dec.parts_cut();
+        let ops = [dispatches(1, 100_000), dispatches(40, 1)].concat();
+        let message = command_buffer_message(418, 148, &ops);
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| dec.decode(&device, &message).unwrap());
+            while !walk.is_finished() {
+                let looks = decoders.pace_waits();
+                let waits = || walk.is_finished() || decoders.pace_waits() > looks + 1;
+                assert!(crate::graphics::tests::eventually(waits), "stands");
+                if !walk.is_finished() {
+                    let out = p.world().committed();
+                    assert_eq!(out.len(), 3, "the earlier buffer and two parts");
+                    assert_eq!(out[0], earlier);
+                    done(&p, out[1], Duration::from_millis(1));
+                }
+            }
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        p.world().complete_all(CompleteOn::Caller);
+        dec.parts_cut() - cut + 1
+    }
+
+    /// Once a part of dispatches ran for [`PART_LONG`], a paced walk cuts the rest of its buffer
+    /// after [`LONG_ENCODERS`](super::super::split::LONG_ENCODERS) encoders and waits with two
+    /// parts out, though its threads and its walk say that nothing of it is long
+    /// ([`super::super::split`], "Long buffers"): 1, 12, 12, 12 and 4 encoders. The rest is one
+    /// part where the first ran a nanosecond less, and where the walk isn't paced, whose short
+    /// parts nothing would hold back from filling its queue.
+    #[test]
+    fn a_paced_walk_cuts_the_rest_of_a_long_buffer_short() {
+        use super::super::split::PART_LONG;
+        assert_eq!(parts_behind(true, PART_LONG), 5);
+        assert_eq!(parts_behind(true, PART_LONG - Duration::from_nanos(1)), 2);
+        assert_eq!(parts_behind(false, PART_LONG), 2);
     }
 
     /// A paced walk whose parts' estimated GPU time stays low waits after a cut while the oldest
