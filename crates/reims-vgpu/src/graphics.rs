@@ -172,11 +172,11 @@ use crate::graphics::decode::shares::ListenSink;
 use crate::graphics::decode::surface_pages::PagesOf;
 use crate::graphics::decode::worker::{Job, Settle, Unsettled, Worker};
 use crate::graphics::decode::{
-    AheadSinks, Begun, CompiledPipeline, CompletionSink, DecodeError, Decoders, DrainAnswer,
-    FinishedSink, GraphicsDecoder, IMPORT_WAIT, LetGoAfter, LibraryJob, LibraryStart, MadeLibrary,
-    PipelineJob, PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks, SubmittedSink,
-    SurfacePresent, Then, WantedSink, compile_refusing, complete, make_library, refused_reply,
-    refusing,
+    AheadSinks, Begun, CacheImports, CompiledPipeline, CompletionSink, DecodeError, Decoders,
+    DrainAnswer, FinishedSink, GraphicsDecoder, IMPORT_WAIT, LetGoAfter, LibraryJob, LibraryStart,
+    MadeLibrary, PipelineJob, PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks,
+    SubmittedSink, SurfacePresent, Then, WantedSink, compile_refusing, complete, make_library,
+    refused_reply, refusing,
 };
 use crate::graphics::device_info::device_info;
 use crate::graphics::fault_walk::HostObject;
@@ -250,6 +250,8 @@ mod vt_encode;
 mod walks;
 
 pub(crate) use video_choice::rt_graphics_video;
+#[cfg(any(target_os = "linux", windows))]
+pub use video_choice::{VideoLanding, video_landing_check};
 
 pub use decode::{GraphicsVideo, GraphicsVideoSession, PlanePages, VideoDecode, VideoPlane};
 
@@ -8431,8 +8433,9 @@ fn on_driver_stack<T: Send>(body: impl FnOnce() -> T + Send) -> Result<T, Refuse
 const LOAD_THREAD: &str = "reims-vgpu.graphics-load";
 
 /// Chooses, once, how `decoder`'s caches of two planes are made for the host's `video`, from its
-/// arm's answers: exportable where it imports them (NVIDIA's, where CUDA imported the exportable
-/// buffer its open made, on Linux and Windows hosts alike), dma-bufs where it writes into them
+/// arm's answers: exportable where it imports them (NVIDIA's, where the device read right what CUDA
+/// wrote into the memory its open's check exported, on Linux and Windows hosts alike; with no
+/// surfaces where only their images read wrong), dma-bufs where it writes into them
 /// (VA-API's on Linux), and on Windows, drawn over Direct3D 11 textures where it draws its
 /// pictures (VA-API's there, which answers neither of the others, so a Windows cache off an NVIDIA
 /// GPU never asks for an exported surface).
@@ -8441,8 +8444,9 @@ fn choose_video_caches<P: Platform>(
     video: &dyn crate::GraphicsVideo<P>,
     reset_gate: &Arc<RwLock<()>>,
 ) {
-    if video.imports_device_caches() {
-        decoder.set_exportable_caches();
+    let imports = video.imports_device_caches();
+    if imports != CacheImports::None {
+        decoder.set_exportable_caches(imports);
     } else if video.writes_into_device_caches() {
         decoder.set_dma_buf_caches();
     }

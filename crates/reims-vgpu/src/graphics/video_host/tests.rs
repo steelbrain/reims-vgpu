@@ -3,12 +3,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::wire::RGFX_VIDEO_CODEC_H264;
-use reims_vgpu_video::core::device_memory::MemoryLife;
+use reims_vgpu_video::core::device_memory::{DeviceMemory as _, MemoryLife};
 use reims_vgpu_video::core::device_wait::Unfinished;
 use reims_vgpu_video::core::runtime::{Counted, StdRuntime};
 use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
-use reims_vgpu_vulkan::core::testkit::calllog::Arg;
+use reims_vgpu_vulkan::core::testkit::calllog::{Arg, Call};
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 
 use super::*;
@@ -93,6 +93,11 @@ enum Picture {
     Cpu(u8, Log),
     /// As `Fill`, once its gate opens, said as it reaches the gate.
     Gated(u8, Log, Gate),
+    /// `fill` in `rows` rows of the luma and half as many of the chroma, written into the staging
+    /// buffer's pages by the hardware (`Landing::staged_for_hardware`), which covers `only`.
+    Dma(u8, u64, [Extent; 2]),
+    /// As `Dma`, its write past its deadline, which keeps the pages.
+    StallDma,
     /// A failure to land.
     Fail,
     /// A failure to land once `go` is sent, after its decode was said done.
@@ -244,6 +249,32 @@ impl HostPicture<P> for Picture {
                     chroma: to.chroma.cached,
                 });
                 Ok(())
+            }
+            Picture::Dma(n, rows, only) => {
+                to.writes_only(only)?;
+                let staged = to.staged_for_hardware()?.ok_or("no staging pages")?;
+                let view = staged.memory.host_view()?;
+                let planes = [(to.luma, rows), (to.chroma, rows.div_ceil(2))];
+                for ((plane, rows), (at, only)) in
+                    planes.into_iter().zip(staged.at.iter().zip(only))
+                {
+                    for row in 0..rows {
+                        let at = view.offset + (at + row * plane.bytes_per_row) as usize;
+                        assert!(at + (only.row_bytes as usize) <= staged.memory.length());
+                        // SAFETY: the row lies in the view's pages, which it holds mapped.
+                        unsafe {
+                            let at = view.first.as_ptr().add(at);
+                            std::ptr::write_bytes(at, n, only.row_bytes as usize);
+                        }
+                    }
+                }
+                to.wrote_rows([rows, rows.div_ceil(2)]);
+                Ok(())
+            }
+            Picture::StallDma => {
+                to.staged_for_hardware()?.ok_or("no staging pages")?;
+                to.let_go_of_staging();
+                Err("the hardware's write ran past its deadline".into())
             }
             Picture::Fail => Err("the hardware failed".into()),
             Picture::FailDone(go) => {
@@ -1061,6 +1092,84 @@ fn a_picture_the_gpu_copied_from_a_scratch_counts_as_staged_by_the_hardware() {
     );
 }
 
+/// The call that makes a buffer over host memory.
+const OVER_PAGES: &str = "newBufferWithBytesNoCopy:length:options:deallocator:";
+
+/// A picture the hardware wrote into the staging buffer's pages, as NVDEC does where its writes into
+/// the caches' own memory read wrong, is copied from them into its output's device caches by the
+/// session, its coded rows below the crop with it, over zeros where it is short of its planes, and
+/// lands as staged by the hardware. The next picture takes the same pages, and one after a write
+/// past its deadline, which may still write them, takes others.
+#[test]
+fn a_picture_the_hardware_wrote_into_the_staging_pages_is_copied_into_its_caches() {
+    let whole = Extent::of_420(96, 64, 1);
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let mut stage = Stage::new(p.device());
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let cache = buffer(&p, 16384, PRIVATE);
+    let mut from = Vec::new();
+    // Each picture, the rows the output holds, and what a row of the staged luma then holds.
+    for (picture, output_rows) in [
+        (Picture::Dma(7, 64, whole), 0),
+        (Picture::Dma(8, 40, SHORT), 0),
+        (Picture::StallDma, 0),
+        (Picture::Dma(9, 72, whole), 72),
+    ] {
+        let stalls = matches!(picture, Picture::StallDma);
+        let mut d = decode(&bitstream, planes(&cache, &cache, 96));
+        d.output_rows = output_rows;
+        let output = DecodeOutput::of(&d).unwrap();
+        let mark = p.call_log().mark();
+        let landed = land_in(picture, &output, &mut stage);
+        let copies: Vec<Call> = (p.call_log().since(mark).into_iter())
+            .filter(|c| c.sel == COPY)
+            .collect();
+        if stalls {
+            assert!(landed.is_err() && copies.is_empty(), "nothing copied");
+            assert!(stage.buffer.is_none() && stage.pages.is_none(), "let go of");
+            continue;
+        }
+        assert_eq!(landed.unwrap(), Way::Staged);
+        // One copy a row, as the rows are short of their pitch.
+        let rows = output_rows.max(64);
+        assert_eq!(copies.len(), usize::try_from(rows + rows / 2).unwrap());
+        let staging = stage.buffer.as_ref().unwrap();
+        assert!(copies.iter().all(|c| c.args[0] == Arg::obj(staging)));
+        from.push((copies[0].args[0].clone(), bytes(staging)));
+    }
+    let row = |picture: usize, row: usize| &from[picture].1[row * 128..][..96];
+    let all = |bytes: &[u8], byte: u8| bytes.iter().all(|&b| b == byte);
+    assert!(all(row(0, 0), 7) && all(row(0, 63), 7));
+    assert!(all(&row(1, 39)[..64], 8), "the short picture's rows");
+    assert!(
+        all(&row(1, 39)[64..], 0) && all(row(1, 40), 0),
+        "zeros past"
+    );
+    assert!(all(row(2, 71), 9), "the coded rows below the crop");
+    assert_eq!(from[0].0, from[1].0, "the same pages");
+    assert_ne!(from[2].0, from[1].0, "others after a stalled write");
+    assert_eq!(p.call_log().calls_to(OVER_PAGES).len(), 2);
+}
+
+/// Each way a picture lands is counted under a code of its own, a surface's planes in place apart
+/// from those the platform copies, and a cache's buffer apart from both.
+#[test]
+fn each_way_a_picture_lands_has_a_code_of_its_own() {
+    let codes = [
+        Way::Pages.code(None),
+        Way::Cache.code(Some(true)),
+        Way::Cache.code(Some(false)),
+        Way::Cache.code(None),
+        Way::Decoded.code(Some(true)),
+        Way::Staged.code(Some(true)),
+        Way::StagedByCpu.code(None),
+    ];
+    let apart: std::collections::BTreeSet<_> = codes.iter().collect();
+    assert_eq!(apart.len(), codes.len(), "{codes:?}");
+    assert_eq!(Way::PagesByCpu.code(None), Way::StagedByCpu.code(None));
+}
+
 /// A cache's surface memory that keeps the session's signalled value at each acquire said of it.
 struct Acquires {
     event: <P as Platform>::SharedEvent,
@@ -1480,12 +1589,7 @@ fn a_staging_copy_into_caches_the_platform_refuses_fails_the_landing() {
 fn staging_rig(auto: Option<CompleteOn>) -> (FakePlatform, Stage<P>, DecodeOutput<P>, Log) {
     let p = FakePlatform::new();
     p.world().set_auto_complete(auto);
-    let stage = Stage {
-        device: p.device(),
-        queue: None,
-        buffer: None,
-        unmade: false,
-    };
+    let stage = Stage::new(p.device());
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     let output = DecodeOutput::of(&decode(&bitstream, planes(&cache, &cache, 128))).unwrap();
@@ -2602,12 +2706,7 @@ fn a_pictures_coded_rows_below_its_crop_land_in_the_rows_its_planes_hold() {
 fn a_pictures_coded_rows_below_its_crop_are_staged_for_its_caches() {
     let p = FakePlatform::new();
     p.world().set_auto_complete(Some(CompleteOn::Caller));
-    let mut stage = Stage {
-        device: p.device(),
-        queue: None,
-        buffer: None,
-        unmade: false,
-    };
+    let mut stage = Stage::new(p.device());
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let (luma, chroma) = (buffer(&p, 16384, PRIVATE), buffer(&p, 16384, PRIVATE));
     let mut d = decode(&bitstream, planes(&luma, &chroma, 128));
@@ -2722,12 +2821,7 @@ fn a_short_picture_lands_over_zeros_in_the_pages() {
 fn a_short_picture_staged_for_a_cache_lands_over_zeros() {
     let p = FakePlatform::new();
     p.world().set_auto_complete(Some(CompleteOn::Caller));
-    let mut stage = Stage {
-        device: p.device(),
-        queue: None,
-        buffer: None,
-        unmade: false,
-    };
+    let mut stage = Stage::new(p.device());
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     let output = DecodeOutput::of(&decode(&bitstream, planes(&cache, &cache, 128))).unwrap();
@@ -2803,12 +2897,7 @@ fn a_short_picture_staged_for_a_cache_lands_over_zeros() {
 fn a_short_picture_the_hardware_writes_in_a_cache_has_the_plane_cleared_first() {
     let p = FakePlatform::new();
     p.world().set_auto_complete(Some(CompleteOn::Caller));
-    let mut stage = Stage {
-        device: p.device(),
-        queue: None,
-        buffer: None,
-        unmade: false,
-    };
+    let mut stage = Stage::new(p.device());
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     let output = DecodeOutput::of(&decode(&bitstream, planes(&cache, &cache, 96))).unwrap();
@@ -2885,12 +2974,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         rows: descs[n].height,
         zeros: false,
     };
-    let mut stage = Stage {
-        device: p.device(),
-        queue: None,
-        buffer: None,
-        unmade: false,
-    };
+    let mut stage = Stage::new(p.device());
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     let (luma, chroma) = planes(&cache, &cache, 96);

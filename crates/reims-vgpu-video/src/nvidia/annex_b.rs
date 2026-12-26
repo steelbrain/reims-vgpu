@@ -599,6 +599,14 @@ impl AnnexBPicture {
         }
     }
 
+    /// The luma rows a write or a read back of `size` takes of the picture,
+    /// from its crop's first ([`Self::crop_at`]): as many as the picture has.
+    pub fn rows_at(&self, size: (u32, u32)) -> u32 {
+        let crop = self.crop_at(size);
+        let (_, height) = self.picture.size();
+        crop.height.min(height.saturating_sub(crop.y))
+    }
+
     /// Waits for the picture's decode and writes `size` of its crop (and of
     /// the coded rows below it, [`Self::take_rows`]) into `luma` and
     /// `chroma` by the GPU's copies, each plane's rows alone, as much as

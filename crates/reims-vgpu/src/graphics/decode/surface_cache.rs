@@ -572,11 +572,12 @@ use super::age_timer::{AgeStop, AgeTimer};
 use super::commit_order::Cancel;
 use super::refusing;
 use super::surface_pages::{NamedByRuns, PagesOf, Unmade};
+use super::video::CacheImports;
 use super::worker::{Job, Worker};
 use crate::platform::InPlaceRefused;
 use crate::runs;
 
-mod exported;
+pub(super) mod exported;
 pub(crate) mod saved;
 pub(crate) mod shapes;
 #[cfg(any(windows, test))]
@@ -3645,8 +3646,8 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// landed let go of as each is added.
     into_pages: Vec<IntoPages>,
     /// Whether caches of surfaces of two planes are made exportable, for the host's video to
-    /// import ([`Caches::set_exportable`]).
-    exportable: bool,
+    /// import, and with a surface or without ([`Caches::set_exportable`]).
+    exportable: CacheImports,
     /// The blocks whose caches owe their first fill ([`SurfaceCache::first_fill`]).
     owed: Owed,
     /// The blocks of the begins answered before the fills they make ([`Caches::before_answering`]),
@@ -4133,7 +4134,7 @@ impl<P: Platform> SurfaceCaches<P> {
             cache_bytes_most: 0,
             deferred_carries: false,
             into_pages: Vec::new(),
-            exportable: false,
+            exportable: CacheImports::None,
             owed: Owed {
                 blocks: HashSet::default(),
                 unlocked: Arc::clone(&unlocked),
@@ -9403,9 +9404,9 @@ pub(crate) struct InPlaceAsk {
 /// took 2 ms or more for its caches (**measured** 2026-11-09, the same guest and host).
 #[derive(Clone, Copy, Debug)]
 struct CacheMaker {
-    /// Caches of surfaces of two planes are made exportable, for the host's video to import
-    /// ([`Caches::set_exportable`]).
-    exportable: bool,
+    /// Whether caches of surfaces of two planes are made exportable, for the host's video to
+    /// import, and with a surface or without ([`Caches::set_exportable`]).
+    exportable: CacheImports,
     /// Laid-out caches of two planes are made with their memory a dma-buf
     /// ([`Caches::set_dma_buf`]).
     dma_buf: bool,
@@ -9441,8 +9442,9 @@ impl CacheMaker {
         let drawn = self.drawn;
         #[cfg(not(windows))]
         let drawn = false;
+        let exportable = self.exportable != CacheImports::None;
         let length = match layout {
-            Some(planes) if two_planes && (self.exportable || self.dma_buf || drawn) => {
+            Some(planes) if two_planes && (exportable || self.dma_buf || drawn) => {
                 video_cache_length(length, planes)
             }
             _ => length,
@@ -9462,10 +9464,10 @@ impl CacheMaker {
                 deferred,
             ))
         };
-        if self.exportable && two_planes {
+        if exportable && two_planes {
             let made = video_made(SurfaceHandle::Opaque)?;
             if let Some(cache) = made {
-                counts.exportable = true;
+                counts.exportable = self.exportable;
                 counts.aligned = aligned.is_some();
                 return Ok(NewCache::new(Some((cache, life())), counts));
             }
@@ -9533,7 +9535,8 @@ const VIDEO_CACHE_NO_DMA_BUF_CODE: &str = "surface-video-cache-no-dma-buf";
 /// `no_dma_buf` and `aligned`), added as the cache is taken ([`NewCache::take`]).
 #[derive(Clone, Copy, Debug, Default)]
 struct MakerCounts {
-    exportable: bool,
+    /// Made exportable, and with a surface or without.
+    exportable: CacheImports,
     unexportable: bool,
     dma_buf: bool,
     no_dma_buf: bool,
@@ -9577,7 +9580,7 @@ impl<P: Platform> NewCache<P> {
     /// counted into `counts`.
     fn take(self, counts: &mut CacheCounts) -> Option<TakenCache<P>> {
         let made = self.counts;
-        counts.exportable += u64::from(made.exportable);
+        counts.exportable += u64::from(made.exportable != CacheImports::None);
         counts.unexportable += u64::from(made.unexportable);
         counts.dma_buf += u64::from(made.dma_buf);
         counts.no_dma_buf += u64::from(made.no_dma_buf);
@@ -11377,9 +11380,10 @@ impl<P: Platform> Caches<P> {
     /// platform makes one, for the host's video to import and write its pictures into on its own
     /// GPU work (`graphics::nvidia`): set once, at the device's make, before any cache, where the
     /// device's video imports caches. The video writes only two-plane surfaces (NV12, P010), so
-    /// a cache of one plane, or of a surface no layout gave, is made as any other cache.
-    pub(crate) fn set_exportable(&self) {
-        self.lock().exportable = true;
+    /// a cache of one plane, or of a surface no layout gave, is made as any other cache. Where
+    /// `imports` is the caches' buffers alone, no cache takes a surface (`exported`).
+    pub(crate) fn set_exportable(&self, imports: CacheImports) {
+        self.lock().exportable = imports;
     }
 
     /// Makes each laid-out cache of two planes from now on with its memory a dma-buf where the
@@ -15452,7 +15456,7 @@ pub(super) mod tests {
         let device = platform.metal_device(None).unwrap();
         let queue = device.new_command_queue().unwrap();
         let maker = CacheMaker {
-            exportable: false,
+            exportable: CacheImports::None,
             dma_buf: false,
             #[cfg(windows)]
             drawn: false,
@@ -18854,7 +18858,7 @@ pub(super) mod tests {
             // NVDEC's, on a GPU of its own memory.
             let mut r = rig(16);
             let page = r.page;
-            r.dec.set_exportable_caches();
+            r.dec.set_exportable_caches(CacheImports::Surfaces);
             let mark = r.p.call_log().mark();
             let flags = RGFX_SURFACE_PAGES_CACHED;
             assert_eq!(
@@ -19006,7 +19010,7 @@ pub(super) mod tests {
         let made = |layout: Option<RgfxSurfacePagesLayout>| {
             let mut r = rig(16);
             let page = r.page;
-            r.dec.set_exportable_caches();
+            r.dec.set_exportable_caches(CacheImports::Surfaces);
             let mark = r.p.call_log().mark();
             let flags = RGFX_SURFACE_PAGES_CACHED;
             assert_eq!(

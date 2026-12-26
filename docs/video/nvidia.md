@@ -24,6 +24,7 @@ driver 13.4, on CachyOS) unless they say otherwise.
 | The failures NVDEC reports, which fail the pictures after them | `src/nvidia/decode.rs` |
 | Zero copy: guest memory registered with CUDA ("Zero copy") | `src/nvidia/zero_copy.rs` |
 | Another API's memory imported into CUDA, for a copy within the GPU | `src/nvidia/external.rs` |
+| Known bytes written there as a picture is, for the memory's exporter to check ("What the exporter reads") | `src/nvidia/copy_check.rs` |
 | The waits on the GPU, each bounded ("Waiting for the GPU") | `src/nvidia/wait.rs`, `src/nvidia/nvenc/locks.rs` |
 | NVENC's binding, and an encoder of raw frames | `src/nvidia/nvenc.rs`, `src/nvidia/nvenc/ffi.rs`, `src/nvidia/nvenc/encoder.rs` |
 | What the GPU answers, as `vainfo` would | `src/nvidia/probe.rs`, `examples/nvidia-probe.rs` |
@@ -205,13 +206,11 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   surface into the plane at its pitch, its crop's rows alone, waited for
   before the session signals the decode's value. Any pitch is taken, so the
   device asks no layout of the guest.
-  - **Into the output's device caches**, where CUDA imports the runtime
-    device's exportable buffers, which the arm learns once as the video opens
-    (a buffer of a 4K picture's bytes made exportable and imported, logged
-    with the make's time). The caps then ask the guest for cached outputs
-    (`RGFX_VIDEO_CAPS_OUTPUT_CACHED`), the device makes each cache of a surface
-    of two planes (NV12, P010) exportable as it makes its memory (at the
-    memory's first use), the others as any buffer, and
+  - **Into the output's device caches**, where the runtime's device reads
+    right what CUDA writes into the memory it exports, which the arm checks
+    once as the video opens ("What the exporter reads"). The device makes each
+    cache of a surface of two planes (NV12, P010) exportable as it makes its
+    memory (at the memory's first use), the others as any buffer, and
     the picture is copied within the GPU into the cache's
     memory, imported once a cache (`src/nvidia/external.rs`) and let go of as the
     cache goes. On a Windows host too, that import is what makes the caches
@@ -224,8 +223,19 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
     reaches in place (the surface's view of the guest's RAM, or a copy block
     of the device's region): their view is registered with CUDA once a
     mapping, as "Zero copy" registers a guest buffer's, and written by DMA.
+  - **Into pages of the session's own**, where the check found the device to
+    misread its exported memory, or CUDA does not import it: the session's
+    staging buffer lies over whole pages of the host's, registered with CUDA
+    as a surface's are, which the GPU writes by DMA; the runtime then copies
+    the picture from them into the output's caches, as it does a picture the
+    CPU staged, and the CPU copies nothing
+    (`video_host`'s `Landing::staged_for_hardware`).
 
-  Elsewhere the picture is read back and copied by the CPU.
+  Elsewhere the picture is read back and copied by the CPU. The library counts
+  the pictures that landed each way (`video-pictures-landed-surface`,
+  `-surface-copied`, `-cache-buffer`, `-pages`, `-staged`, `-by-cpu`), and those
+  NVDEC failed (`video-pictures-hardware-failed`), in the counts a report
+  carries.
 - **A picture that does not land is a decode error.** A picture whose planes
   the session refuses still signals the decode's value, so its command
   buffer completes, failed with Metal's internal error. Where its write into
@@ -524,6 +534,41 @@ RTX 3090, the module's docs), so a buffer at any offset of any allocation
 maps. The import is freed as the `ImportedBuffer` drops, and the exporter's
 buffer must outlive it.
 
+### What the exporter reads
+
+On NVIDIA's Linux driver 580 the memory a Vulkan device exports as an opaque
+file descriptor is compressed: CUDA's copy from other device memory stores each
+256-byte block that compresses compressed, and a linear image over the memory
+reads the stored bytes as texels. CUDA reads its own bytes back, and a copy
+from host memory reads right through Vulkan too (**measured** at 580.196.07 on
+an RTX 4060 Laptop GPU by a user, metal2vulkan's pull request 127). A decoded
+picture then shows runs of 256 bytes of green or black wherever it is smooth.
+Pictures in a bug report from an RTX 5060 Laptop GPU at 580.178.04 are damaged
+so (**measured** in its screenshots: the damage repeats every 256 bytes of a
+tile's rows, and lies in the smooth parts); that the cause there is the same is
+inferred. The drivers tried here read every byte right (**measured** on an RTX
+2080 at 620.85.02 and an RTX 5080 Laptop GPU).
+
+Nothing CUDA or Vulkan answers says whether a driver does this, so the arm asks
+the memory, once a device, as the video opens and before any cache is made
+(`reims-vgpu`'s `graphics::nvidia::landing_check`). Of a 512x512 NV12 picture, a
+HEIC image's tile, and the first rows of a 4K P010 one, it makes a surface and
+an exportable buffer as the caches make theirs, has CUDA write known bytes into
+both by the copy a picture lands by, from CUDA's own device memory
+(`copy_and_read_back`), and reads them by a copy out of the surface's images, a
+copy out of the buffer, and CUDA. The bytes are of four kinds: one value, blocks
+of one value, a slow gradient, and noise.
+
+| what read wrong | where pictures land |
+|---|---|
+| nothing | in the caches' surfaces |
+| the images alone, or the device makes no surface | in the caches' buffers, which the runtime copies into the guest's textures; no cache takes a surface |
+| the buffer or CUDA's own read, or the check did not run | in pages of the session's own, and from there into the caches; CUDA is given no memory of the device's, so NVENC's frames and the 4:4:4 pictures of an arm64 guest go through the CPU |
+
+The answer is one line in the log, a warning where a read was wrong, with the
+first wrong word, what was expected and got there, and how many were wrong, and
+counted (`video-export-image-misread`, `video-export-buffer-misread`).
+
 ## Waiting for the GPU
 
 Every wait of the module's on the GPU is bounded by core's `DEVICE_WAIT`,
@@ -598,7 +643,11 @@ its place at the next frame, which is an IDR picture
   (`crates/reims-vgpu/src/graphics/nvidia/tests.rs`, ignored):
   `a_picture_lands_in_an_imported_rt_cache_as_it_reads_back`, a picture
   copied within the GPU into a device cache CUDA imported, read through the
-  runtime as NVDEC's own read back of it; and
+  runtime as NVDEC's own read back of it;
+  `each_way_a_picture_lands_reads_as_nvdecs_read_back` (`tests/landing.rs`),
+  the pictures of a session, H.264, HEVC at 8 and 10 bits, a HEIC tile's size
+  and 4K, landed each way "What the exporter reads" has, the answer forced;
+  `the_check_finds_the_tested_drivers_reads_right`; and
   `an_encode_first_processs_waits_run_on_the_arms_runtime`, an encode made
   before any decode waiting on the runtime the arm opened with, which the open
   hands the module (`use_runtime`).

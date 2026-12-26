@@ -271,8 +271,8 @@ pub(crate) use video::LaterCodec;
 pub use video::SurfaceTarget;
 pub(crate) use video::running_takes;
 pub use video::{
-    Decoded, GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput,
-    GuestSource, Landed, PlanePages, VideoDecode, VideoEncode, VideoPlane,
+    CacheImports, Decoded, GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder,
+    GuestOutput, GuestSource, Landed, PlanePages, VideoDecode, VideoEncode, VideoPlane,
 };
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use video::{rate_past_first_frame, same_rate_mode};
@@ -302,6 +302,8 @@ use sequencer::Sequencer;
 pub(crate) use sequencer::Ticket;
 #[cfg(test)]
 pub(crate) use surface_cache::LARGEST as surface_cache_largest;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use surface_cache::exported::{video_planes, video_surface};
 pub(crate) use surface_cache::shapes::ShapesLive;
 pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
 // The VA-API arm's test of a tile in a video cache makes the cache as long as the caches do.

@@ -854,12 +854,7 @@ impl<P: Platform> HostEncodeSession<P> {
         let checks = encoder.checks();
         let (jobs, taken) = mpsc::sync_channel(QUEUED);
         let counts = Arc::new(Mutex::new(Counts::default()));
-        let stage = Stage {
-            device: device.clone_ref(),
-            queue: None,
-            buffer: None,
-            unmade: false,
-        };
+        let stage = Stage::new(device.clone_ref());
         let thread = {
             let (event, counts, clock) =
                 (event.clone_ref(), Arc::clone(&counts), Arc::clone(&clock));

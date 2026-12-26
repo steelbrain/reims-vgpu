@@ -52,6 +52,8 @@ pub use graphics::{
     GraphicsRouteDoorbellFn, GraphicsVideo, GraphicsVideoSession, GuestArch, LET_GO_BOUND,
     PlanePages, ScanoutWrittenFn, VideoDecode, VideoPlane,
 };
+#[cfg(any(target_os = "linux", windows))]
+pub use graphics::{VideoLanding, video_landing_check};
 pub use memory::{HostFile, MemoryFile, MemoryMap};
 pub use platform::ApiPlatform;
 pub use pool::{BLOCK_LEN, PIECE_ALIGN, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY};

@@ -73,7 +73,8 @@
 //!   (NVDEC's, `super::nvidia`, and VA-API's, `super::vaapi`), as a Mac's decoder writes its
 //!   coded picture into its surface, and keep what they held otherwise. A plane in a device
 //!   cache that the CPU's copy lands in is staged with them, and its copy into the cache takes
-//!   the rows the CPU wrote ([`Landing::wrote_rows`]). A picture that
+//!   the rows the CPU wrote ([`Landing::wrote_rows`]), or those the hardware wrote there by DMA,
+//!   where it writes no cache itself ([`Landing::staged_for_hardware`]). A picture that
 //!   fails to land in a new output's planes, whose fill its decode took as met
 //!   (`SurfaceTarget::zeros`), has them cleared whole the same way, so they read the zeros the
 //!   fill would have left ([`land_pictures`]).
@@ -146,7 +147,8 @@
 //!   decode ran for (the decode answered no picture), the output holding its earlier bytes (a
 //!   new output's zeros). Each is counted per session, on its end line, and per process
 //!   ([`HANDED_LANDED_CODE`], [`HANDED_FAILED_CODE`], [`HANDED_UNDECODED_CODE`]), in the
-//!   counts a report at the default level holds.
+//!   counts a report at the default level holds, where those that landed are counted by how
+//!   too ([`Way::code`]), and those the hardware failed ([`HARDWARE_FAILED_CODE`]).
 //! - **The event** is a shared event, as the host signals it: the runtime holds a command
 //!   buffer's wait for it on the host until the value is reached.
 //! - **An end** ([`Drop`]) closes the landing threads' queue and waits up to [`TEARDOWN_WAIT`]
@@ -212,6 +214,10 @@ use super::decode::{
 #[cfg(windows)]
 use super::drawn::DrawnTarget;
 use super::video_blit::{Blits, Unblitted, encode_blits, finish};
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+pub(crate) use stage_pages::REFUSE_PAGES;
+pub(crate) use stage_pages::StagePages;
 
 /// How long a session's end waits for its last picture to land: 15 s, the hardware's own
 /// deadline (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`, 5 s) and [`STALL_HOLD`] after
@@ -319,6 +325,10 @@ pub(crate) fn plane_texel_bytes(pixel_format: u64) -> Option<u64> {
 /// The code of a decode's picture handed to the guest that landed in its output (the module
 /// docs, "What each decode hands the guest"), counted per process.
 pub(crate) const HANDED_LANDED_CODE: &str = "video-pictures-handed-landed";
+
+/// The code of a picture the hardware answered its decode failed, which landed all the same as the
+/// hardware left it ([`Landing::hardware_failed`]), counted per process.
+pub(crate) const HARDWARE_FAILED_CODE: &str = "video-pictures-hardware-failed";
 
 /// The code of a decode's picture handed to the guest that failed to land, or whose decode was
 /// refused at its take (the module docs, "What each decode hands the guest"), counted per
@@ -644,6 +654,16 @@ pub(crate) struct Landing<'a, P: Platform> {
     landed: &'a Arc<Landed>,
 }
 
+/// Where the hardware writes a picture's planes in the staging buffer's pages
+/// ([`Landing::staged_for_hardware`]).
+pub(crate) struct StagedPages {
+    /// The pages, the hardware's to register.
+    pub(crate) memory: Arc<StagePages>,
+    /// Each plane's first byte in them, the luma's then the chroma's: its rows lie at the plane's
+    /// own pitch.
+    pub(crate) at: [u64; 2],
+}
+
 /// Where the planes in a device cache are staged in the staging buffer: each one's first byte;
 /// and the rows the CPU wrote of each from its first where it wrote more than the crop's
 /// ([`Landing::wrote_rows`]), which the copy into its cache takes too, as many as the plane holds
@@ -705,29 +725,13 @@ impl<P: Platform> Landing<'_, P> {
     /// session copies into the cache once the landing returns: its crop's rows, and those below it
     /// the CPU wrote too ([`Self::wrote_rows`]).
     pub(crate) fn host(&mut self) -> Result<HostPlanes<P>, BackendError> {
-        let luma_stage = self.luma.cached.then(|| staged_len(self.luma));
-        let chroma_stage = self.chroma.cached.then(|| staged_len(self.chroma));
         let staged = match self.staged {
             Some(staged) => staged,
             None => {
-                let luma = luma_stage.map(|_| 0);
-                let chroma_at = luma_stage
-                    .unwrap_or(0)
-                    .checked_next_multiple_of(STAGING_ALIGNMENT)
-                    .ok_or("a staged plane past 2^64 bytes")?;
-                let chroma = chroma_stage.map(|_| chroma_at);
-                let total = match chroma_stage {
-                    Some(len) => chroma_at.checked_add(len),
-                    None => luma_stage,
-                };
+                let (staged, total) = self.places()?;
                 if let Some(total) = total {
                     self.stage.buffer_of(total)?;
                 }
-                let staged = Staged {
-                    luma,
-                    chroma,
-                    rows: [0; 2],
-                };
                 self.staged = Some(staged);
                 if let Some(only) = self.only {
                     self.zero_staged(staged, only)?;
@@ -765,6 +769,58 @@ impl<P: Platform> Landing<'_, P> {
             luma: plane(self.luma, staged.luma)?,
             chroma: plane(self.chroma, staged.chroma)?,
         })
+    }
+
+    /// Where the planes in device caches are staged, and the bytes that takes; `None` for none.
+    fn places(&self) -> Result<(Staged, Option<u64>), BackendError> {
+        let luma_stage = self.luma.cached.then(|| staged_len(self.luma));
+        let chroma_stage = self.chroma.cached.then(|| staged_len(self.chroma));
+        let chroma_at = luma_stage
+            .unwrap_or(0)
+            .checked_next_multiple_of(STAGING_ALIGNMENT)
+            .ok_or("a staged plane past 2^64 bytes")?;
+        let total = match chroma_stage {
+            Some(len) => chroma_at.checked_add(len),
+            None => luma_stage,
+        };
+        let staged = Staged {
+            luma: luma_stage.map(|_| 0),
+            chroma: chroma_stage.map(|_| chroma_at),
+            rows: [0; 2],
+        };
+        Ok((staged, total))
+    }
+
+    /// The staging buffer's pages for hardware that writes the host's memory itself, by DMA,
+    /// where both planes lie in device caches: each plane at the place and the pitch
+    /// [`Self::host`] stages it at, zeroed past what the write covers ([`Self::writes_only`]),
+    /// for the session to copy into the caches once the landing returns. The hardware says the
+    /// rows it wrote ([`Self::wrote_rows`]). `None` where a plane lies elsewhere, or the platform
+    /// makes no buffer over pages; a landing whose write then fails lands by the CPU's copy in
+    /// the same buffer.
+    pub(crate) fn staged_for_hardware(&mut self) -> Result<Option<StagedPages>, BackendError> {
+        if !(self.luma.cached && self.chroma.cached) || self.staged.is_some() {
+            return Ok(None);
+        }
+        let (Staged { luma, chroma, .. }, total) = self.places()?;
+        let (Some(luma), Some(chroma), Some(total)) = (luma, chroma, total) else {
+            return Ok(None);
+        };
+        let Some(memory) = self.stage.pages_of(total) else {
+            return Ok(None);
+        };
+        self.host()?;
+        Ok(Some(StagedPages {
+            memory,
+            at: [luma, chroma],
+        }))
+    }
+
+    /// Lets the staging buffer go, which the hardware's work past its deadline may still write
+    /// ([`Self::staged_for_hardware`]).
+    pub(crate) fn let_go_of_staging(&mut self) {
+        self.staged = None;
+        self.stage.let_go_of_buffer();
     }
 
     /// [`Self::host`], for a backend whose CPU copies the picture into them itself: the landing is
@@ -835,8 +891,8 @@ impl<P: Platform> Landing<'_, P> {
         Ok(())
     }
 
-    /// Says that the CPU wrote `rows` rows of each plane's host bytes ([`Self::host`]) from its
-    /// first, the luma's then the chroma's: where they run past a staged plane's crop, the coded
+    /// Says that the CPU, or the hardware, wrote `rows` rows of each plane's host bytes
+    /// ([`Self::host`]) from its first, the luma's then the chroma's: where they run past a staged plane's crop, the coded
     /// rows below it, its copy into its device cache takes them too, as many as the plane holds
     /// ([`OutputPlane::rows_held`]). A plane in pages has them where the CPU wrote them.
     pub(crate) fn wrote_rows(&mut self, rows: [u64; 2]) {
@@ -1144,6 +1200,11 @@ struct Stage<P: Platform> {
     device: P::Device,
     queue: Option<P::CommandQueue>,
     buffer: Option<P::Buffer>,
+    /// The pages `buffer` lies over, where it was made for the hardware to write
+    /// ([`Self::pages_of`]).
+    pages: Option<Arc<StagePages>>,
+    /// The platform made no buffer over pages: none is asked again.
+    pageless: bool,
     /// A copy of a picture into its output's caches was not made since the landing last took it
     /// ([`Self::take_unmade`]): the platform made no blit encoder for it, or refused a staging
     /// copy ([`Self::copy_with_caches`]).
@@ -1151,6 +1212,46 @@ struct Stage<P: Platform> {
 }
 
 impl<P: Platform> Stage<P> {
+    /// A stage on `device`, with nothing made.
+    fn new(device: P::Device) -> Self {
+        Self {
+            device,
+            queue: None,
+            buffer: None,
+            pages: None,
+            pageless: false,
+            unmade: false,
+        }
+    }
+
+    /// The staging buffer's pages, of at least `len` bytes, for the hardware to write by its own
+    /// registration of them: the last ones where the buffer lies over some and is that long, else
+    /// new ones, the buffer made over them. `None` where the platform makes no such buffer, which
+    /// is asked once.
+    fn pages_of(&mut self, len: u64) -> Option<Arc<StagePages>> {
+        let long = (self.buffer.as_ref()).is_some_and(|buffer| buffer.length() >= len);
+        if let Some(pages) = self.pages.as_ref().filter(|_| long) {
+            return Some(Arc::clone(pages));
+        }
+        if self.pageless {
+            return None;
+        }
+        let Some((buffer, pages)) = stage_pages::over_pages::<P>(&self.device, len) else {
+            self.pageless = true;
+            return None;
+        };
+        self.buffer = Some(buffer);
+        self.pages = Some(Arc::clone(&pages));
+        Some(pages)
+    }
+
+    /// Lets the staging buffer go: the hardware may still write it, by work past its deadline
+    /// that keeps its pages, and the next picture takes another.
+    fn let_go_of_buffer(&mut self) {
+        self.buffer = None;
+        self.pages = None;
+    }
+
     /// Whether a copy of a picture into its output's caches was not made since the last take: the
     /// class of a landing's failure the session counts apart ([`Counts::unmade`]).
     fn take_unmade(&mut self) -> bool {
@@ -1213,10 +1314,13 @@ impl<P: Platform> Stage<P> {
         let kept = self.buffer.take().filter(|b| b.length() >= len);
         let buffer = match kept {
             Some(buffer) => buffer,
-            None => (self.device)
-                .new_buffer_of_length(len, STORAGE_SHARED)
-                .filter(|b| !b.contents().is_null())
-                .ok_or_else(|| format!("no staging buffer of {len} bytes"))?,
+            None => {
+                self.pages = None;
+                (self.device)
+                    .new_buffer_of_length(len, STORAGE_SHARED)
+                    .filter(|b| !b.contents().is_null())
+                    .ok_or_else(|| format!("no staging buffer of {len} bytes"))?
+            }
         };
         Ok(self.buffer.insert(buffer))
     }
@@ -1664,6 +1768,21 @@ impl Way {
             (false, true, _) => Way::Cache,
             (false, false, false) => Way::Pages,
             (false, false, true) => Way::PagesByCpu,
+        }
+    }
+
+    /// The code a picture landed so is counted under, per process: `surface` is whether its
+    /// planes' surface lies in place, or the platform copies it into images of its own
+    /// (`SurfaceMemory::in_place`); `None` where they lie in none.
+    fn code(self, surface: Option<bool>) -> &'static str {
+        match (self, surface) {
+            (Way::Pages, _) => "video-pictures-landed-pages",
+            (Way::Cache, Some(true)) => "video-pictures-landed-surface",
+            (Way::Cache, Some(false)) => "video-pictures-landed-surface-copied",
+            (Way::Cache, None) => "video-pictures-landed-cache-buffer",
+            (Way::Decoded, _) => "video-pictures-landed-decoded-there",
+            (Way::Staged, _) => "video-pictures-landed-staged",
+            (Way::PagesByCpu | Way::StagedByCpu, _) => "video-pictures-landed-by-cpu",
         }
     }
 
@@ -2568,12 +2687,7 @@ impl<P: Platform> Lander<P> {
 /// decodes were taken, and signals each one's value after the ones before it.
 fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
     let (name, clock) = (lander.name, &*lander.clock);
-    let mut stage = Stage {
-        device: lander.device.clone_ref(),
-        queue: None,
-        buffer: None,
-        unmade: false,
-    };
+    let mut stage = Stage::new(lander.device.clone_ref());
     loop {
         let turn = lander.turn.lock();
         lander.order.lock().idle -= 1;
@@ -2662,6 +2776,8 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             }
             Some(Ok((way, hardware_failed, cpu))) => {
                 reims_vgpu_vulkan::answer::count_measure(HANDED_LANDED_CODE);
+                let surface = output.luma.surface.as_ref().map(|s| s.memory.in_place());
+                reims_vgpu_vulkan::answer::count_measure(way.code(surface));
                 let mut counts = lander.counts.lock();
                 if let Some(took) = cpu {
                     counts.cpu_copies += 1;
@@ -2669,6 +2785,7 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
                     counts.cpu_most = counts.cpu_most.max(took);
                 }
                 if let Some(why) = hardware_failed {
+                    reims_vgpu_vulkan::answer::count_kind(HARDWARE_FAILED_CODE);
                     counts.landed_failed += 1;
                     if counts.landed_failed <= FAILURES_LOGGED {
                         log::warn!(
@@ -2958,6 +3075,7 @@ pub(super) fn hold_while_kept(
 }
 
 mod encode;
+mod stage_pages;
 
 // The arms' side of an encode session, which the VA-API and NVENC arms drive.
 #[cfg(any(target_os = "linux", windows))]

@@ -153,6 +153,32 @@ const LANDING_BUFFER_CODE: &str = "video-landing-buffer";
 /// Who is told of a codec found later ([`GraphicsVideo::on_later_codec`]).
 pub type LaterCodec = Box<dyn FnOnce(&RgfxVideoCodecCaps, &RgfxVideoEncodeCaps) + Send>;
 
+/// The device caches the host's video writes by its own GPU work through an import
+/// ([`GraphicsVideo::imports_device_caches`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheImports {
+    /// None: they are made as any other cache.
+    #[default]
+    None,
+    /// Their buffers alone: each is made exportable and takes no surface, so a picture lands in
+    /// the buffer, which the platform copies into the guest's textures. For a device whose images
+    /// read other bytes than the video wrote into exported memory (`graphics::nvidia`'s check).
+    Buffers,
+    /// Their buffers, and the surfaces their planes are images of
+    /// ([`VideoPlane::surface`]).
+    Surfaces,
+}
+
+impl std::fmt::Display for CacheImports {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "in host memory",
+            Self::Buffers => "in the caches' buffers",
+            Self::Surfaces => "in the caches' surfaces",
+        })
+    }
+}
+
 /// The host's hardware video for a graphics device: the codecs it takes, which the device's video
 /// caps answer, and its sessions.
 pub trait GraphicsVideo<P: Platform>: Send + Sync {
@@ -252,11 +278,12 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
             "the arm encodes no guest's frames".to_owned(),
         ))
     }
-    /// Whether it writes a picture into a device cache by its own GPU work, through an import of
-    /// the cache's memory, where the cache was made exportable: the device's laid-out caches of
-    /// two planes, the decodes' output, are then made so ([`VideoPlane::cache`]).
-    fn imports_device_caches(&self) -> bool {
-        false
+    /// Whether, and in which form, it writes a picture into a device cache by its own GPU work,
+    /// through an import of the cache's memory, where the cache was made exportable: the device's
+    /// laid-out caches of two planes, the decodes' output, are then made so
+    /// ([`VideoPlane::cache`]).
+    fn imports_device_caches(&self) -> CacheImports {
+        CacheImports::None
     }
     /// Whether its hardware writes a picture into a device cache, by its decode or by its video
     /// processing, through an import of the cache's memory as a dma-buf, where the cache was made
@@ -1398,8 +1425,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Makes the device's laid-out caches of two planes exportable from now on, for the host's
     /// video to import ([`GraphicsVideo::imports_device_caches`]): once, at the device's make,
     /// before any cache.
-    pub(crate) fn set_exportable_caches(&self) {
-        self.shared.surface_caches.set_exportable();
+    pub(crate) fn set_exportable_caches(&self, imports: CacheImports) {
+        self.shared.surface_caches.set_exportable(imports);
     }
 
     /// Makes the device's laid-out caches of two planes dma-bufs from now on, for the host's video

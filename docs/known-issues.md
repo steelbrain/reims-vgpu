@@ -280,6 +280,17 @@ limit. The AMD path plans each frame against the limit and doesn't code frames o
 on the Intel path went 2.3% over the limit in its busiest second in the same test. We haven't
 measured a real Mac with only an AMD GPU, so we don't know yet whether one holds the limit.
 
+## Photos and videos could show green blocks with NVIDIA's 580 driver
+
+On Linux with version 580 of NVIDIA's driver, photos, app artwork and videos in a guest could show
+short green or black bars and blocks where the picture is smooth. The driver compressed the memory
+your GPU's decoder writes pictures into, and the guest's drawing read it as if it weren't. The VM
+now checks this as it starts and, where it finds it, passes the pictures through your computer's
+memory instead. We don't have that driver here, so we haven't seen the check work on it yet.
+
+An app may have saved a damaged picture before you updated, and then it can keep showing it until it
+loads the picture again.
+
 ## A decoded video picture can mix with the next one in a rare case
 
 When a guest decodes video on your GPU, the decoder writes each new picture off the guest's own

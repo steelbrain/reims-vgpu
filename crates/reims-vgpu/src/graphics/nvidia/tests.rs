@@ -34,6 +34,7 @@ use crate::graphics::video_pass::STORAGE_PRIVATE;
 use crate::graphics::vt::region_layout;
 
 mod context;
+mod landing;
 
 /// What the GPU's copies must leave as it was: the bytes past each row.
 const UNTOUCHED: u8 = 0xee;
@@ -177,7 +178,11 @@ fn the_rt_platforms_caps_name_what_nvdec_decodes_and_nvenc_encodes() {
             .expect("the rt platform's video on the NVIDIA GPU");
         let caps = super::super::video_caps(&*video);
         assert_ne!(caps.flags & RGFX_VIDEO_CAPS_OUTPUT_CACHED, 0);
-        assert!(video.imports_device_caches(), "CUDA imports no rt export");
+        assert_ne!(
+            video.imports_device_caches(),
+            CacheImports::None,
+            "CUDA imports no rt export"
+        );
         let named = &caps.codecs[..usize::try_from(caps.codec_count).expect("a count")];
         assert_eq!(named.len(), expected.len() + encodes.len(), "{named:?}");
         let (decodes, encoded) = named.split_at(expected.len());

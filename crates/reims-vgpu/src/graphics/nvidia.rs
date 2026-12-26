@@ -13,7 +13,7 @@
 //!   clock: an RTX 2080's at 6,800 of 7,000 MHz, by which a load that fills the GPU took 3.2 %
 //!   longer. A light load has the clocks a native host gives it without the context, and its
 //!   command buffers take longer than beside it (docs/video/nvidia.md has both figures). The video
-//!   opens it for the caps and the trial import below, and lets it go ten
+//!   opens it for the caps and the check of the caches below, and lets it go ten
 //!   seconds after its last session, an encoder's or a decoder's, or after the open where none
 //!   came. A session's start has it opened on a thread, and its first picture waits for that on a
 //!   thread of the session's, never on one that takes the guest's command buffers
@@ -38,12 +38,12 @@
 //! - **A picture lands by one GPU copy**, the crop's rows alone at the plane's pitch, one
 //!   `cuMemcpy2D` a plane from NVDEC's mapped picture, waited for before the session signals. So
 //!   no layout is asked of the guest.
-//!   - **In the output's device caches**, where CUDA imports the device's exportable buffers:
-//!     learned once as the video opens, by a buffer of a 4K picture's bytes made exportable and
-//!     imported, logged at info with the make's time ([`imports_caches`]). The video then lands
-//!     in device caches (`RGFX_VIDEO_CAPS_OUTPUT_CACHED`) and has the device's laid-out caches of
-//!     two planes, the outputs' NV12 and P010, made exportable as they are made, so the guest
-//!     asks its outputs cached, and a picture is copied within the GPU into the cache's memory,
+//!   - **In the output's device caches**, where the device reads right what CUDA writes into the
+//!     memory it exports: checked once as the video opens ([`landing_check`]), as a driver may
+//!     keep that memory compressed. The video then has the device's laid-out caches of two
+//!     planes, the outputs' NV12 and P010, made exportable as they are made, with their planes in
+//!     a surface or, where the device misreads the surface's images alone, with none
+//!     ([`CacheImports`]), and a picture is copied within the GPU into the cache's memory,
 //!     imported once a cache and let go of as the cache goes
 //!     ([`VideoPlane::cache`](super::decode::VideoPlane::cache)). Once the copy is done, each
 //!     cache it wrote is said written by another API (`Buffer::external_write_done`), for the
@@ -51,11 +51,14 @@
 //!   - **In the output's pages**, where both planes lie in pages a device reaches in place
 //!     ([`PlanePages`]): their view registered with CUDA, once a mapping, and
 //!     written by DMA.
+//!   - **In pages of the session's own**, its staging buffer's, registered with CUDA too and
+//!     written by DMA, where the output lies in device caches CUDA is not to write: the session
+//!     then copies the picture into them on the device's GPU ([`Landing::staged_for_hardware`]).
 //!
 //!   Elsewhere, and where CUDA refuses the import or the view (logged once a process with why),
 //!   the picture is read back into the decoder's staging memory and copied by the CPU.
 //! - **An encode's frame** is copied by the GPU into an exportable buffer CUDA imported, which
-//!   NVENC reads, where CUDA imports the device's exportable buffers (`encode`'s module doc).
+//!   NVENC reads, where CUDA imports the device's memory (`encode`'s module doc).
 //! - **A picture the GPU does not finish** by its deadline fails its landing, and every later
 //!   picture of the decoder; its copy keeps the planes' mappings and CUDA's registrations of them
 //!   until the GPU is done, but not the guest's buffers, so a copy that ends that late may write
@@ -138,7 +141,8 @@ use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, ExportedMemory, S
 
 use super::av1::{GuestAv1, HOST_VIDEO_CODEC_AV1};
 use super::decode::{
-    GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput, PlanePages,
+    CacheImports, GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput,
+    PlanePages,
 };
 use super::decode_sizes::DecodeSizes;
 use super::gather::{Gatherer, Planar, Ungathered, gather_pipeline, gathers};
@@ -152,6 +156,10 @@ use super::video_pass::{Pipeline, exportable};
 use super::vt::surface_view;
 
 mod encode;
+mod landing_check;
+
+pub(crate) use landing_check::LandingCheck;
+use landing_check::{BUFFER_MISREAD_CODE, IMAGE_MISREAD_CODE, Read, Reads};
 
 /// The PCI vendor ID of NVIDIA's GPUs.
 const NVIDIA_VENDOR: u32 = 0x10de;
@@ -162,9 +170,9 @@ const NAME: &str = "NVDEC";
 /// What the log calls its encode.
 const ENCODE_NAME: &str = "NVENC";
 
-/// The bytes of the buffer the open makes exportable and imports, to learn whether caches can
-/// be so: a 4K NV12 picture's, 3840 by 2160 luma samples and half as many chroma.
-const PROBE_BYTES: u64 = 3840 * 2160 * 3 / 2;
+/// Why an encoder's frames and a decoder's 4:4:4 pictures take no buffer the device exports: CUDA
+/// is given none of the device's memory ([`landing_check`]).
+const NO_IMPORTS: &str = "CUDA imports no memory of the device's";
 
 /// The most imports of device caches kept at once: a few decoders' output pools.
 const MOST_IMPORTS: usize = 64;
@@ -235,9 +243,11 @@ struct NvidiaVideo<P: Platform> {
     encode: Vec<RgfxVideoCodecCaps>,
     /// The video crates' runtime: the threads and the clock of the NVIDIA crate's waits.
     runtime: Arc<dyn Runtime>,
-    /// CUDA's imports of the device caches pictures land in, by each cache's identity; `None`
-    /// where CUDA imports no exportable buffer of the device ([`imports_caches`]), and pictures
-    /// land in the surfaces' pages.
+    /// The device caches pictures land in, as the open's check of the device's reads of them has
+    /// it ([`landing_check`]).
+    lands: CacheImports,
+    /// CUDA's imports of those device caches, by each cache's identity; `None` where pictures land
+    /// in none, and CUDA is given no memory of the device's.
     imports: Option<Arc<DeviceImports<ImportedBuffer>>>,
     /// The kernel that writes VideoToolbox's 4:4:4 pictures into their surfaces' two planes, for
     /// the device's decoders (module doc).
@@ -253,51 +263,10 @@ impl<P: Platform> NvidiaVideo<P> {
             );
             return None;
         }
-        // Every session kind's threads and waits in the NVIDIA crate run on `runtime`, an
-        // encoder's made before any decoder's too, and the crate arms the runtime's exit gate as
-        // CUDA loads, as a VA display takes its runtime as it opens.
-        let (address, gpu) = match (facts.pci, facts.luid) {
-            (Some((domain, bus, slot, function)), luid) => {
-                let pci = format!("{domain:04x}:{bus:02x}:{slot:02x}.{function:x}");
-                reims_vgpu_video::nvidia::use_runtime(runtime);
-                match Gpu::open(&GpuSelector::PciBusId(pci.clone())) {
-                    Ok(gpu) => (pci, Arc::new(gpu)),
-                    Err(pci_err) => match luid {
-                        Some(luid) => match Gpu::open(&GpuSelector::Luid(luid)) {
-                            Ok(gpu) => (gpu.info().pci_bus_id.clone(), Arc::new(gpu)),
-                            Err(luid_err) => {
-                                log::info!(
-                                    "hardware video: not on {NAME}: CUDA opens no GPU at {pci} \
-                                     ({pci_err}) or LUID {luid:02x?} ({luid_err})"
-                                );
-                                return None;
-                            }
-                        },
-                        None => {
-                            log::info!(
-                                "hardware video: not on {NAME}: CUDA opens no GPU at {pci} \
-                                 ({pci_err})"
-                            );
-                            return None;
-                        }
-                    },
-                }
-            }
-            (None, Some(luid)) => {
-                reims_vgpu_video::nvidia::use_runtime(runtime);
-                match Gpu::open(&GpuSelector::Luid(luid)) {
-                    Ok(gpu) => (gpu.info().pci_bus_id.clone(), Arc::new(gpu)),
-                    Err(error) => {
-                        log::info!(
-                            "hardware video: not on {NAME}: CUDA opens no GPU for LUID \
-                             {luid:02x?} ({error})"
-                        );
-                        return None;
-                    }
-                }
-            }
-            (None, None) => {
-                log::info!("hardware video: not on {NAME}: the GPU lists no PCI address or LUID");
+        let (address, gpu) = match open_gpu(&facts, runtime) {
+            Ok(opened) => opened,
+            Err(why) => {
+                log::info!("hardware video: not on {NAME}: {why}");
                 return None;
             }
         };
@@ -377,7 +346,14 @@ impl<P: Platform> NvidiaVideo<P> {
             encodes(RGFX_VIDEO_CODEC_HEVC),
         );
         super::av1::said(NAME, &address, av1);
-        let imports = imports_caches::<P>(device, &gpu, runtime).map(Arc::new);
+        let lands = landing_of(&landing_check::check::<P>(device, &gpu, runtime));
+        let imports = (lands != CacheImports::None).then(|| {
+            Arc::new(DeviceImports::new(
+                runtime,
+                "NVDEC's device caches",
+                MOST_IMPORTS,
+            ))
+        });
         let address = gpu.info().pci_bus_id.clone();
         let kept = imports.clone();
         let gpu = OnDemand::new(gpu, runtime, move |gpu| {
@@ -397,6 +373,7 @@ impl<P: Platform> NvidiaVideo<P> {
             encoders,
             encode,
             runtime: Arc::clone(runtime),
+            lands,
             imports,
             gathers: gather_pipeline(device),
         })
@@ -421,7 +398,7 @@ impl<P: Platform> NvidiaVideo<P> {
     fn filler(&self, gpu: &GpuSource) -> Result<encode::Filler<P>, String> {
         match self.imports {
             Some(_) => Ok(encode::Filler::new(&self.device, gpu, &self.runtime)),
-            None => Err("CUDA imports no exportable buffer of the device".to_owned()),
+            None => Err(NO_IMPORTS.to_owned()),
         }
     }
 
@@ -443,46 +420,83 @@ impl<P: Platform> NvidiaVideo<P> {
     }
 }
 
-/// CUDA's imports of `device`'s device caches, where it imports one: a buffer of a 4K picture's
-/// bytes made exportable, its memory exported and imported on `gpu`, once, as the video opens.
-/// The line at info says which way pictures land, with the make's and the import's times; `None`
-/// where any step is refused.
-fn imports_caches<P: Platform>(
-    device: &P::Device,
-    gpu: &Arc<Gpu>,
-    runtime: &Arc<dyn Runtime>,
-) -> Option<DeviceImports<ImportedBuffer>> {
-    let declined = |why: &str| {
-        log::info!(
-            "hardware video: {NAME}: pictures land in surfaces' pages, not in device caches: {why}"
-        );
-        None
+/// The GPU of `facts` opened on CUDA, by its PCI address, else its LUID, with the address CUDA
+/// gives it; `Err` says why it opens none. Every session kind's threads and waits in the NVIDIA
+/// crate run on `runtime`, an encoder's made before any decoder's too, and the crate arms the
+/// runtime's exit gate as CUDA loads, as a VA display takes its runtime as it opens.
+fn open_gpu(facts: &NvidiaGpu, runtime: &Arc<dyn Runtime>) -> Result<(String, Arc<Gpu>), String> {
+    let by_luid = |luid| {
+        Gpu::open(&GpuSelector::Luid(luid))
+            .map(|gpu| (gpu.info().pci_bus_id.clone(), Arc::new(gpu)))
     };
-    let start = runtime.now();
-    let made = exportable::<P>(device, PROBE_BYTES, None, SurfaceHandle::Opaque);
-    let make = runtime.elapsed_since(start);
-    let buffer = match made {
-        Ok(buffer) => buffer,
-        Err(why) => return declined(&why),
-    };
-    let start = runtime.now();
-    let imported = import::<P>(&buffer, gpu);
-    let import_time = runtime.elapsed_since(start);
-    if let Err(why) = imported {
-        return declined(&why);
+    match (facts.pci, facts.luid) {
+        (Some((domain, bus, slot, function)), luid) => {
+            let pci = format!("{domain:04x}:{bus:02x}:{slot:02x}.{function:x}");
+            reims_vgpu_video::nvidia::use_runtime(runtime);
+            let pci_err = match Gpu::open(&GpuSelector::PciBusId(pci.clone())) {
+                Ok(gpu) => return Ok((pci, Arc::new(gpu))),
+                Err(error) => error,
+            };
+            let Some(luid) = luid else {
+                return Err(format!("CUDA opens no GPU at {pci} ({pci_err})"));
+            };
+            by_luid(luid).map_err(|luid_err| {
+                format!("CUDA opens no GPU at {pci} ({pci_err}) or LUID {luid:02x?} ({luid_err})")
+            })
+        }
+        (None, Some(luid)) => {
+            reims_vgpu_video::nvidia::use_runtime(runtime);
+            by_luid(luid)
+                .map_err(|error| format!("CUDA opens no GPU for LUID {luid:02x?} ({error})"))
+        }
+        (None, None) => Err("the GPU lists no PCI address or LUID".to_owned()),
     }
-    log::info!(
-        "hardware video: {NAME}: pictures land in device caches, by a copy within the GPU: an \
-         exportable cache of {} MiB made in {} µs, imported in {} µs",
-        PROBE_BYTES >> 20,
-        make.as_micros(),
-        import_time.as_micros()
-    );
-    Some(DeviceImports::new(
-        runtime,
-        "NVDEC's device caches",
-        MOST_IMPORTS,
-    ))
+}
+
+/// The check of what `device`'s GPU, of `facts`, reads of CUDA's writes into the memory it exports
+/// ([`landing_check`]), run now on the GPU's CUDA context, opened for it: for a bug report, beside
+/// the one each video's open makes. `Err` says why it did not run.
+pub(crate) fn check_landing<P: Platform>(
+    device: &P::Device,
+    facts: &NvidiaGpu,
+    runtime: &Arc<dyn Runtime>,
+) -> Result<LandingCheck, String> {
+    if facts.vendor_id != NVIDIA_VENDOR {
+        return Err(format!(
+            "the GPU ({:#06x}) is not NVIDIA's",
+            facts.vendor_id
+        ));
+    }
+    let (_, gpu) = open_gpu(facts, runtime)?;
+    landing_check::check::<P>(device, &gpu, runtime)
+}
+
+/// Where the check's answer has pictures land, logged once a device's video: at info where every
+/// read was right or the check did not run, and at warn, counted, where one was wrong.
+fn landing_of(checked: &Result<LandingCheck, String>) -> CacheImports {
+    let check = match checked {
+        Ok(check) => check,
+        Err(why) => {
+            log::info!(
+                "hardware video: {NAME}: pictures land in host memory, not in device caches: {why}"
+            );
+            return CacheImports::None;
+        }
+    };
+    let Reads {
+        image,
+        buffer,
+        cuda,
+    } = &check.reads;
+    let wrong = |read: &Read| matches!(read, Read::Wrong(_));
+    if wrong(buffer) || wrong(cuda) {
+        reims_vgpu_vulkan::counted_warn!(BUFFER_MISREAD_CODE, "hardware video: {NAME}: {check}");
+    } else if wrong(image) {
+        reims_vgpu_vulkan::counted_warn!(IMAGE_MISREAD_CODE, "hardware video: {NAME}: {check}");
+    } else {
+        log::info!("hardware video: {NAME}: {check}");
+    }
+    check.reads.imports()
 }
 
 /// `buffer`'s memory imported on `gpu`; `Err` says why not.
@@ -782,8 +796,8 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         Some(Arc::new(session))
     }
 
-    fn imports_device_caches(&self) -> bool {
-        self.0.imports.is_some()
+    fn imports_device_caches(&self) -> CacheImports {
+        self.0.lands
     }
 
     /// NVDEC's decoders land in any memory: by the GPU, into its view registered with CUDA, or
@@ -833,7 +847,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
                 scratch: None,
                 ended: None,
             }),
-            None => Err("CUDA imports no exportable buffer of the device".to_owned()),
+            None => Err(NO_IMPORTS.to_owned()),
         };
         Some(Box::new(NvGuestDecoder {
             decoder,
@@ -941,8 +955,8 @@ impl<P: Platform> NvdecPicture<P> {
     }
 
     /// Writes the picture into the output's planes: in their device caches, in their pages by
-    /// the GPU, or read back and copied by the CPU. Where the planes' crop is no taller than the
-    /// picture's, the rows each plane holds below it for a coded picture
+    /// the GPU, in the session's staging buffer by the GPU, or read back and copied by the CPU.
+    /// Where the planes' crop is no taller than the picture's, the rows each plane holds below it for a coded picture
     /// ([`super::video_host::OutputPlane::rows_held`]) take the picture's coded rows there, as
     /// many as it has (H.264's 1088 of a 1080-row crop), as a Mac's decoder writes them into its
     /// surface; a plane taller than the picture keeps the zeros past it ("A short picture").
@@ -979,7 +993,7 @@ impl<P: Platform> NvdecPicture<P> {
         if self.write_in_cache(size, rows, to)? {
             return Ok(());
         }
-        if self.write_in_place(size, rows, luma, chroma)? {
+        if self.write_in_place(size, rows, luma, chroma)? || self.write_staged(size, rows, to)? {
             return Ok(());
         }
         let read = self.picture.read_back(size)?;
@@ -1086,6 +1100,56 @@ impl<P: Platform> NvdecPicture<P> {
             Err(why) => {
                 self.decline(&why);
                 Ok(false)
+            }
+        }
+    }
+
+    /// Writes the picture by the GPU into the session's staging buffer, `rows` of each plane,
+    /// which lies in pages of the host's registered with CUDA, for the session to copy into the
+    /// planes' device caches: `Ok(true)` once there, `Ok(false)` where a plane lies in no cache,
+    /// or CUDA or the platform does not take the pages.
+    fn write_staged(
+        &self,
+        size: (u32, u32),
+        rows: (u64, u64),
+        to: &mut Landing<'_, P>,
+    ) -> Result<bool, BackendError> {
+        let Some(staged) = to.staged_for_hardware()? else {
+            return Ok(false);
+        };
+        let plane = |plane: &OutputPlane<P>, at: u64, rows: u64| {
+            Some(MemoryPlane {
+                memory: &*staged.memory,
+                offset: usize::try_from(at).ok()?,
+                bytes_per_row: usize::try_from(plane.bytes_per_row).ok()?,
+                row_bytes: usize::try_from(plane.row_bytes).ok()?,
+                rows: u32::try_from(rows).ok()?,
+            })
+        };
+        let (Some(luma), Some(chroma)) = (
+            plane(to.luma, staged.at[0], rows.0),
+            plane(to.chroma, staged.at[1], rows.1),
+        ) else {
+            return Err("a plane past the host's address space".into());
+        };
+        let hold = Box::new(Arc::clone(&staged.memory));
+        // SAFETY: the planes lie apart in the staging buffer (`Landing::staged_for_hardware`),
+        // which the landing thread alone uses, and which it lets go of where the copy is not done
+        // by its deadline; the pages stay mapped while `hold` lives.
+        let written = unsafe { (self.picture).write_into(size, luma, chroma, hold) };
+        match written {
+            Ok(Ok(())) => {
+                let luma = u64::from(self.picture.rows_at(size));
+                to.wrote_rows([luma.min(rows.0), luma.div_ceil(2).min(rows.1)]);
+                Ok(true)
+            }
+            Ok(Err(unwritten)) => {
+                self.decline(&unwritten_why(unwritten));
+                Ok(false)
+            }
+            Err(error) => {
+                to.let_go_of_staging();
+                Err(error.into())
             }
         }
     }

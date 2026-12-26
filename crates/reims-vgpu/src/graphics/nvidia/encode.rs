@@ -40,8 +40,8 @@
 //!   change NVENC refuses fails its frame too, and the next frame makes a new encoder of the new
 //!   settings.
 //! - **A frame** ([`NvencHostEncoder::encode_into`]) reaches NVENC on the session's encode thread
-//!   one of two ways. By the runtime device's GPU, where CUDA imports the device's exportable
-//!   buffers (`super::imports_caches`): a copy of the source's planes, where they lie, in the
+//!   one of two ways. By the runtime device's GPU, where CUDA imports the device's memory
+//!   (`super::landing_check`): a copy of the source's planes, where they lie, in the
 //!   surface's pages or its device caches, into memory NVENC registers as input ([`fill`]), so that
 //!   no CPU copies the frame. Else, and where the copy or NVENC's read of it is declined, or the
 //!   platform refuses a command of the copy (said once a process, with why, at info), from the

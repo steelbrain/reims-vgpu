@@ -524,7 +524,7 @@ mod tests {
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, rig};
     #[cfg(unix)]
-    use super::super::video::VideoAccess;
+    use super::super::video::{CacheImports, VideoAccess};
     use super::*;
     use crate::platform::ApiPlatform as _;
     use crate::platform::InPlaceRefused;
@@ -4302,7 +4302,7 @@ mod tests {
         let pages = (3648_u64 * (2048 + 1024)).div_ceil(page);
         let mut r = rig(pages + 1);
         let made = take_shapes(&r);
-        r.dec.set_exportable_caches();
+        r.dec.set_exportable_caches(CacheImports::Surfaces);
         r.p.world().give_exported_surfaces(true);
         r.dec.hold_resource_ids(0, 1);
         let flags = RGFX_SURFACE_PAGES_CACHED;
@@ -5119,6 +5119,50 @@ mod tests {
         }
     }
 
+    /// A cache whose surface's images would read other bytes than the host's video wrote
+    /// ([`CacheImports::Buffers`]) asks the platform for no surface at the guest's textures over
+    /// its planes whole, though the platform makes them, and a decode is given the cache's buffer,
+    /// which a fill then copies into the guest's textures; one whose surface reads right asks one
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_for_its_buffer_alone_asks_no_surface() {
+        use reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_CACHED;
+        for (imports, in_surface) in [
+            (CacheImports::Surfaces, true),
+            (CacheImports::Buffers, false),
+        ] {
+            let mut r = rig(16);
+            let page = r.page;
+            let _made = take_shapes(&r);
+            r.dec.set_exportable_caches(imports);
+            r.p.world().give_exported_surfaces(true);
+            r.dec.hold_resource_ids(0, 1);
+            let layout = Some(nv12_layout());
+            let flags = RGFX_SURFACE_PAGES_CACHED;
+            let answer = r.pages_laid_out(BLOCK, 0, &[(1, 4)], 4 * page, flags, layout);
+            assert_eq!(answer, RGFX_STATUS_OK);
+            queues(&mut r);
+            assert_eq!(r.buffer(10, BLOCK, 4 * page), Ok(()));
+            plane_texture_with(&mut r, 21, 10, 0, true);
+            plane_texture_with(&mut r, 22, 10, 1, true);
+            complete_staged(&r);
+            r.p.world().set_auto_complete(Some(CompleteOn::Thread));
+            let (luma, chroma) = r
+                .dec
+                .video_planes(0, 21, 22, VideoAccess::Decode { after_uses: false })
+                .unwrap();
+            assert_eq!(
+                (luma.surface.is_some(), chroma.surface.is_some()),
+                (in_surface, in_surface),
+                "{imports:?}"
+            );
+            assert!(
+                luma.cache.is_some() && chroma.cache.is_some(),
+                "{imports:?}: the memory CUDA imports"
+            );
+        }
+    }
+
     /// The fills of the block's video cache's buffer with zeros in `calls`: its cache is `cache`.
     #[cfg(unix)]
     fn zeros_into(calls: &[Call], cache: u64) -> usize {
@@ -5144,7 +5188,7 @@ mod tests {
             let page = r.page;
             let _made = take_shapes(&r);
             if exportable {
-                r.dec.set_exportable_caches();
+                r.dec.set_exportable_caches(CacheImports::Surfaces);
             } else {
                 r.dec.set_dma_buf_caches();
             }

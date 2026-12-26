@@ -65,6 +65,36 @@ pub(crate) fn rt_graphics_video(
     None
 }
 
+/// What [`video_landing_check`] found.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Clone, Debug)]
+pub struct VideoLanding {
+    /// Whether no read was wrong.
+    pub right: bool,
+    /// The check's line.
+    pub line: String,
+}
+
+/// What `device`, `platform`'s, reads of a decoded picture's bytes as NVIDIA's hardware writes them
+/// into the memory it exports, checked now, with a line for a bug report: each way it read them, right
+/// or with the first wrong word, what was expected and got there and how many were wrong, and where
+/// pictures land for it (`super::nvidia`'s `landing_check`). `Err` says why the check did not run,
+/// as on another vendor's GPU.
+#[cfg(any(target_os = "linux", windows))]
+pub fn video_landing_check(
+    platform: &Arc<reims_vgpu_vulkan::RtPlatform>,
+    device: &RtDevice,
+) -> Result<VideoLanding, String> {
+    let runtime = crate::video::runtime::PlatformRuntime::of(platform);
+    let gpu = rt_nvidia_gpu(device);
+    super::nvidia::check_landing::<reims_vgpu_vulkan::RtPlatform>(device, &gpu, &runtime).map(
+        |check| VideoLanding {
+            right: !check.reads.any_wrong(),
+            line: check.to_string(),
+        },
+    )
+}
+
 /// What the NVIDIA arm reads of the rt platform's `device`'s GPU.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn rt_nvidia_gpu(device: &RtDevice) -> super::nvidia::NvidiaGpu {

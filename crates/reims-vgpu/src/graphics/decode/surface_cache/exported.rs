@@ -75,6 +75,10 @@
 //! the picture from them (rule 3); a command buffer of decodes alone into the surface writes
 //! nothing back first, as it writes the planes whole.
 //!
+//! A cache whose memory CUDA writes and the platform's images would read wrong
+//! ([`CacheImports::Buffers`], `graphics::nvidia`'s check at its open) asks for no surface: its
+//! pictures land in its buffer, and a fill copies each into its shapes, as below.
+//!
 //! A platform that makes no such surface (the default, and one that exports no such memory)
 //! answers `None`, counted, and the cache's shapes are made as any other's. A surface it makes in
 //! its copy form (`SurfaceMemory::in_place` false), each plane its copy over a buffer of an
@@ -165,7 +169,7 @@ use parking_lot::RwLock;
 #[cfg(windows)]
 use super::super::super::drawn::{DrawnPlanes, DrawnTarget};
 use super::super::TEXTURE_USAGE_WRITES;
-use super::super::video::SurfaceTarget;
+use super::super::video::{CacheImports, SurfaceTarget};
 #[cfg(windows)]
 use super::Now;
 use super::shapes::{Again, Held, ShapeCounts, ShapeKey, ShapeRef, ShapeTable};
@@ -211,6 +215,8 @@ const CODED_ROWS: [u64; 2] = [64, 32];
 pub(super) enum VideoMemory {
     /// Exportable, for CUDA to import (NVDEC's landing).
     Opaque,
+    /// Exportable, for CUDA to import, and with no surface ([`CacheImports::Buffers`]).
+    OpaqueBuffer,
     /// A dma-buf, for VA-API to decode into.
     DmaBuf,
     /// A buffer as any other's, whose surface's planes lie over Direct3D 11 textures that VA-API's
@@ -221,11 +227,12 @@ pub(super) enum VideoMemory {
 
 impl VideoMemory {
     /// The kind a make answered: exportable, else a dma-buf; `None` for neither.
-    pub(super) fn of(exportable: bool, dma_buf: bool) -> Option<Self> {
+    pub(super) fn of(exportable: CacheImports, dma_buf: bool) -> Option<Self> {
         match (exportable, dma_buf) {
-            (true, _) => Some(Self::Opaque),
-            (false, true) => Some(Self::DmaBuf),
-            (false, false) => None,
+            (CacheImports::Surfaces, _) => Some(Self::Opaque),
+            (CacheImports::Buffers, _) => Some(Self::OpaqueBuffer),
+            (CacheImports::None, true) => Some(Self::DmaBuf),
+            (CacheImports::None, false) => None,
         }
     }
 
@@ -235,7 +242,7 @@ impl VideoMemory {
     /// alone, the video's draws writing the Direct3D 11 textures under its planes.
     pub(super) fn written_outside(self) -> bool {
         match self {
-            Self::Opaque | Self::DmaBuf => true,
+            Self::Opaque | Self::OpaqueBuffer | Self::DmaBuf => true,
             #[cfg(windows)]
             Self::Drawn => false,
         }
@@ -320,6 +327,9 @@ impl<P: Platform> CacheSurface<P> {
             return None;
         }
         let (memory, layout) = self.video?;
+        if memory == VideoMemory::OpaqueBuffer {
+            return None;
+        }
         let luma_texel = match key.plane {
             0 => key.texel_bytes,
             1 if key.texel_bytes.is_multiple_of(2) => key.texel_bytes / 2,
@@ -386,19 +396,48 @@ pub(super) struct SurfaceAsk {
 }
 
 impl SurfaceAsk {
-    /// The description the platform makes the surface of: a dma-buf's pitch on
-    /// [`PLANE_ALIGNMENT`], an exportable surface's on its texels alone.
+    /// The description the platform makes the surface of ([`video_surface`]).
     fn desc(&self) -> SurfaceDesc<'_> {
-        SurfaceDesc {
-            handle: self.handle,
-            pitch_multiple: match self.handle {
-                SurfaceHandle::DmaBuf => PLANE_ALIGNMENT,
-                SurfaceHandle::Opaque => 1,
-            },
-            start_multiple: PLANE_ALIGNMENT,
-            planes: &self.planes,
-        }
+        video_surface(self.handle, &self.planes)
     }
+}
+
+/// The description of a surface of the picture's planes `planes`, exported as `handle`: a
+/// dma-buf's pitch on [`PLANE_ALIGNMENT`], an exportable surface's on its texels alone.
+pub(crate) fn video_surface(
+    handle: SurfaceHandle,
+    planes: &[SurfacePlaneDesc; 2],
+) -> SurfaceDesc<'_> {
+    SurfaceDesc {
+        handle,
+        pitch_multiple: match handle {
+            SurfaceHandle::DmaBuf => PLANE_ALIGNMENT,
+            SurfaceHandle::Opaque => 1,
+        },
+        start_multiple: PLANE_ALIGNMENT,
+        planes,
+    }
+}
+
+/// The planes of a surface for 4:2:0 pictures whose luma and chroma planes have `sizes` in texels,
+/// of `luma_texel`-byte luma samples: their images' formats and uses, and the rows of room below
+/// each; `None` for samples of another size.
+pub(crate) fn video_planes(
+    luma_texel: u64,
+    sizes: [(u64, u64); 2],
+) -> Option<[SurfacePlaneDesc; 2]> {
+    let (_, formats) = PLANE_FORMATS.iter().find(|(t, _)| *t == luma_texel)?;
+    Some([0, 1].map(|n| {
+        let (width, height) = sizes[n];
+        let rows = height.next_multiple_of(CODED_ROWS[n]);
+        SurfacePlaneDesc {
+            pixel_format: formats[n],
+            width,
+            height,
+            usage: PLANE_USAGE,
+            rows_below: u32::try_from(rows - height).unwrap_or(0),
+        }
+    }))
 }
 
 impl<P: Platform> CacheSurface<P> {
@@ -409,6 +448,8 @@ impl<P: Platform> CacheSurface<P> {
         let (memory, keys, luma_texel, formats) = self.plane_keys_to_ask(key, shapes)?;
         let handle = match memory {
             VideoMemory::Opaque => SurfaceHandle::Opaque,
+            // Asked no surface (`plane_keys_to_ask`).
+            VideoMemory::OpaqueBuffer => return None,
             VideoMemory::DmaBuf => SurfaceHandle::DmaBuf,
             #[cfg(windows)]
             VideoMemory::Drawn => {
@@ -421,21 +462,12 @@ impl<P: Platform> CacheSurface<P> {
                 }));
             }
         };
-        let _ = luma_texel;
-        let plane = |n: usize| {
-            let key = keys[n];
-            let rows = key.height.next_multiple_of(CODED_ROWS[n]);
-            SurfacePlaneDesc {
-                pixel_format: formats[n],
-                width: key.width,
-                height: key.height,
-                usage: PLANE_USAGE,
-                rows_below: u32::try_from(rows - key.height).unwrap_or(0),
-            }
-        };
+        #[cfg(not(windows))]
+        let _ = formats;
+        let sizes = keys.map(|key| (key.width, key.height));
         Some(PlaneAsk::Exported(SurfaceAsk {
             handle,
-            planes: [plane(0), plane(1)],
+            planes: video_planes(luma_texel, sizes)?,
             keys,
         }))
     }
