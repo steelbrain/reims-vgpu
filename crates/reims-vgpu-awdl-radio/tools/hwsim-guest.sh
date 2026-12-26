@@ -334,8 +334,6 @@ ends() { # case 29: a VM leaves the link as a search of the computer's ends, bes
     for _ in $(seq 1 100); do ip -o link | grep -q "rvg-awdlmon$N0" || break; sleep 0.05; done; dmesg | grep -q 'WARNING.*teardown_sdata' && all=$((all + 1)) && dmesg -C
   done
   kill "$L"; wait "$L" 2> /dev/null; ip link del x0 2> /dev/null
-  # NetworkManager looks at each of the thousands that came and went, and knows no card of the next case until it is through.
-  ip link add last type dummy; for k in $(seq 1 1200); do nmcli -t -f DEVICE device | grep -qx last && break; sleep 0.5; done; ip link del last; rh "case 29: NetworkManager was $((k / 2)) s behind"
   is "case 29: the kernel had nothing to warn of as the interfaces went ($all times of $n)" [ "$all" = 0 ]; journalctl -u "awdl$N0" -o cat | grep -c 'alone again' | sed 's/^/RH   links that ended: /'
 }
 
@@ -363,7 +361,7 @@ iw reg set US; mkdir -p /run/awdl; chmod 755 /run/awdl /rvg; chmod 755 /rvg/reim
 nmcli --wait 5 connection add save no type wifi con-name mine autoconnect no ssid rvg-made-up wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word \
   ipv4.method manual ipv4.addresses 192.0.2.2/29 ipv4.never-default yes ipv6.method disabled > /dev/null
 if [ -e just-guard ]; then guard; finish; exit; fi
-if [ -e just-ends ]; then ends; downs; finish; exit; fi
+if [ -e just-ends ]; then downs; ends; finish; exit; fi # not the other way round: NetworkManager had no card for the case behind the thousands of interfaces that case 29's other program makes
 if [ -e just-downs ]; then downs; finish; exit; fi
 if [ -e just-joins ] || [ -e just-joined ]; then joins; finish; exit; fi
 if [ -e just-unshown ]; then unshown; finish; exit; fi
