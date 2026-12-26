@@ -20,7 +20,8 @@
 //! proves both that this route works here, the import of the window's texture among it, and that
 //! the pictures can be read: with no screen on they cannot. The second shows it through
 //! [`RtSwapchain`], as a display's window does. Where the first's picture has the colour and the
-//! second's has not, some of the compositor's frames later than the first's had, the driver copies.
+//! second's has not, after twice as many of the compositor's frames as the first's took and
+//! [`MORE`], the driver copies.
 //!
 //! **It delays nothing.** It runs on a thread of its own from the first display's sink on, and
 //! until it is answered the windows show through Vulkan's swapchain. Past [`BOUND`], at any
@@ -74,11 +75,18 @@ const NEAR: u8 = 6;
 /// compositor has of the window.
 const FULL: u32 = 2;
 
-/// How long the question takes at most, in nanoseconds of the monotonic clock.
-const BOUND: u64 = Duration::from_millis(500).as_nanos() as u64;
+/// How long the question takes at most, in nanoseconds of the monotonic clock. It delays nothing,
+/// so the bound is far above what it takes: 0.2 s on an idle host of 6 cores, and 0.9 to 2.6 s with
+/// a build on each core (**measured**, Windows 11 26100, UHD 630), where a tight bound had the
+/// windows of a process stay on the slower way for good.
+const BOUND: u64 = Duration::from_secs(5).as_nanos() as u64;
 
 /// How many of the compositor's frames the first window's picture may take to have the colour.
-const FRAMES: u32 = 6;
+const FRAMES: u32 = 30;
+
+/// How many of the compositor's frames more than twice the first's the second window's picture has
+/// to come: a flip that comes late on a busy host is no copy.
+const MORE: u32 = 10;
 
 /// Asks the driver, on a thread of its own, the first time a process calls it (the module doc);
 /// the answer is [`route`]'s.
@@ -171,8 +179,9 @@ fn asked(device: &RtObj<RtDevice>, began: u64) -> Result<bool, Refused> {
     }
     drawn.wait_until_completed();
     in_time("Vulkan's window")?;
-    for _ in 0..frames + 3 {
+    for _ in 0..2 * frames + MORE {
         composed()?;
+        in_time("Vulkan's window's picture")?;
         if picture.has_colour(theirs.0, 0) {
             // In the window's own GDI surface: copied there.
             return Ok(true);
@@ -181,7 +190,6 @@ fn asked(device: &RtObj<RtDevice>, began: u64) -> Result<bool, Refused> {
             return Ok(false);
         }
     }
-    in_time("Vulkan's window's picture")?;
     Ok(true)
 }
 
