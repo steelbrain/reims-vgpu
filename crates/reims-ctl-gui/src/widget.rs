@@ -1,6 +1,6 @@
 //! The widgets iced has not: a button the keyboard reaches ([`Press`]), a list to pick from that it
-//! reaches too ([`Keyed`]), and a page that takes nothing while a question lies over it
-//! ([`Inert`]). [`crate::popup`] is a fourth.
+//! reaches too ([`Keyed`]), a question's text field that Escape cancels ([`Asked`]), and a page that
+//! takes nothing while a question lies over it ([`Inert`]). [`crate::popup`] is a fifth.
 
 use crate::theme::{Tones, tones};
 use iced::advanced::layout::{self, Layout};
@@ -438,6 +438,120 @@ impl<Message> Widget<Message, Theme, Renderer> for Inert<'_, Message> {
 impl<'a, Message: 'a> From<Inert<'a, Message>> for Element<'a, Message> {
     fn from(i: Inert<'a, Message>) -> Self {
         Element::new(i)
+    }
+}
+
+/// `content`, the text field of a question. iced's takes Escape, and only gives the keyboard up with
+/// it: this says `cancel` then too.
+pub struct Asked<'a, Message> {
+    content: Element<'a, Message>,
+    cancel: Message,
+}
+
+/// [`Asked`] of `content`.
+pub fn asked<'a, Message>(
+    content: impl Into<Element<'a, Message>>,
+    cancel: Message,
+) -> Asked<'a, Message> {
+    let content = content.into();
+    Asked { content, cancel }
+}
+
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Asked<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        (self.content.as_widget_mut()).layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        (self.content.as_widget_mut()).operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let escape = matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(key::Named::Escape),
+                ..
+            })
+        );
+        let free = !shell.is_event_captured();
+        (self.content.as_widget_mut()).update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+        if escape && free && shell.is_event_captured() {
+            shell.publish(self.cancel.clone());
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        (self.content.as_widget()).draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        (self.content.as_widget()).mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+}
+
+impl<'a, Message: Clone + 'a> From<Asked<'a, Message>> for Element<'a, Message> {
+    fn from(a: Asked<'a, Message>) -> Self {
+        Element::new(a)
     }
 }
 

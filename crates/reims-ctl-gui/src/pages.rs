@@ -1097,7 +1097,7 @@ mod tests {
     }
 
     /// The list of snapshots stays in its place under the question of a new one's name, which has
-    /// the keyboard as it opens: a name is typed and Enter takes the snapshot.
+    /// the keyboard as it opens: a name is typed, Enter takes the snapshot, and one Escape cancels.
     #[test]
     fn a_snapshots_name_is_asked_over_the_list() {
         use iced::advanced::widget::operation::focusable;
@@ -1140,6 +1140,7 @@ mod tests {
             &[
                 press(Key::Character("a".into()), Some("a")),
                 press(Key::Named(key::Named::Enter), None),
+                press(Key::Named(key::Named::Escape), None),
             ],
             iced::mouse::Cursor::Unavailable,
             &mut renderer,
@@ -1147,7 +1148,10 @@ mod tests {
             &mut said,
         );
         assert!(
-            matches!(&said[..], [Message::Text("name", a), Message::Submit] if a == "a"),
+            matches!(
+                &said[..],
+                [Message::Text("name", a), Message::Submit, Message::Ask(Ask::Close)] if a == "a"
+            ),
             "{said:?}"
         );
         drop(ui);

@@ -8,7 +8,7 @@ use super::{
 use crate::app::{App, Message, SNAPSHOT_NAME};
 use crate::icon;
 use crate::theme::{self, MONO, STRONG, Tones};
-use crate::widget::{Look, press};
+use crate::widget::{Look, asked, press};
 use iced::widget::{column, container, row, space, text, text_editor, text_input};
 use iced::{Center, Fill};
 use reims_ctl::desktop::{Ask, Board, Device, Dialog, Download, Shot, TextOf, Value};
@@ -280,7 +280,7 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
         .size(14)
         .padding([10, 12])
         .style(theme::input(f.form.wrong(key).is_some()));
-    let mut inner = column![input].spacing(10);
+    let mut inner = column![asked(input, Message::Ask(Ask::Close))].spacing(10);
     let not_yet = f.form.wrong(key);
     inner = inner.push(not_yet.as_deref().map(why_not));
     if let Some(e) = wrong {
