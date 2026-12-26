@@ -24,9 +24,9 @@
 //! the suffix [`RENAMED`] (`SDL_Init.rvg`), in each object that defines or uses it, and its
 //! `__imp_` name with it: no name of the host's own (a C name, or another Rust library's) is one
 //! of them, while each of the archive's references binds where it bound before. Of the archive's
-//! 2561 members, 729 are objects (67176 globals, 3203 of them SDL's); the other 1832 are
-//! rustc's raw-dylib imports, short import members named after their DLL, which stay as they
-//! were. `dist` checks that the objects define no other global but the C API's functions.
+//! 7536 members, 767 are objects; the other 6769 are rustc's raw-dylib imports, short import
+//! members named after their DLL, which stay as they were: one for each function the crates of
+//! Windows' bindings declare, of which a host's link takes those the objects call. `dist` checks that the objects define no other global but the C API's functions.
 
 use std::path::{Path, PathBuf};
 
@@ -61,9 +61,10 @@ pub fn build_dir(target_dir: &Path) -> PathBuf {
 }
 
 /// Whether an archive's member is one of rustc's raw-dylib import members, which it names after
-/// their DLL.
+/// their DLL: `kernel32.dll`, and `winspool.drv`, a DLL by another ending.
 fn is_import(member: &str) -> bool {
-    member.to_ascii_lowercase().ends_with(".dll")
+    let member = member.to_ascii_lowercase();
+    member.ends_with(".dll") || member.ends_with(".drv")
 }
 
 /// Writes `archive`, the archive installed, from `built`, Cargo's, in `work` (module doc): its
@@ -397,6 +398,7 @@ pub mod tests {
     fn is_import_takes_dll_names() {
         assert!(is_import("bcryptprimitives.dll"));
         assert!(is_import("KERNEL32.DLL"));
+        assert!(is_import("winspool.drv"));
         assert!(!is_import("std-0a.std.0b-cgu.0.rcgu.o"));
         assert!(!is_import("dll.o"));
     }
