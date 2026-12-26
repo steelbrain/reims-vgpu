@@ -1907,11 +1907,12 @@ made 415. **Measured** with a macOS 26.7.2 guest left alone (KVM, 4 vCPUs, a
 Ryzen 7 7840HS host, the old and the new in turn in one running VM, six minutes
 of each, medians): the vCPUs' MMIO exits fell from 1,106 to 27 a second, all
 their exits from 5,400 to 2,400, and the interrupts the guest took from 630 to
-330.
+330. In a second run, on another host with that CPU (seven pairs, medians),
+QEMU's CPU use fell from 0.128 to 0.049 of a core.
 
 An arm64 guest under TCG pays for each report in macOS's user-space keyboard
 driver, which had used 7 of its first 10 minutes on them (macOS 26.6.2, a busy
-host).
+host). With the keyboard silent it had used 2 s after 6 minutes.
 
 ### x86-64 macOS guests: USB passthrough
 
