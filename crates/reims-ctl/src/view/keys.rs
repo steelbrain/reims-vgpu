@@ -9,7 +9,7 @@
 //!
 //! Most terminals cannot send Command, so the terminal's Alt (and Super, where the terminal
 //! reports it) is the guest's Command; the viewer's toolbar holds Option, Control, Command or
-//! Shift for the next key or click.
+//! Shift for the next key or click. On Windows, Alt with Control is AltGr's too ([`altgr`]).
 
 use super::encode::Place;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
@@ -296,9 +296,31 @@ pub enum Key {
     Ignored,
 }
 
+/// Whether `k` is a character that AltGr made on a Windows host. Windows gives AltGr as the left
+/// Control and the right Alt, and crossterm says neither side, so what tells it from a shortcut
+/// with both is the character: AltGr makes the `\`, `@`, `]` and `{` of many layouts, a `€`, a
+/// `ą`, and no ASCII letter, digit or space, with which most of macOS's shortcuts with Control and
+/// Command are.
+fn altgr(k: &KeyEvent) -> bool {
+    let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    k.modifiers.contains(both)
+        && matches!(k.code, KeyCode::Char(c) if !c.is_ascii_alphanumeric() && c != ' ')
+}
+
 /// The tap a terminal key press is, with `extra` held besides its own modifiers.
 pub fn key(k: &KeyEvent, extra: Mods) -> Key {
-    let mut mods = Mods::from_terminal(k.modifiers) | extra;
+    key_on(k, extra, cfg!(windows))
+}
+
+/// [`key`] on a host that is Windows or not.
+fn key_on(k: &KeyEvent, extra: Mods, windows: bool) -> Key {
+    // The character has AltGr and its Shift in it.
+    let own = if windows && altgr(k) {
+        Mods::NONE
+    } else {
+        Mods::from_terminal(k.modifiers)
+    };
+    let mut mods = own | extra;
     let q = match k.code {
         KeyCode::Char(c) => match char_key(c) {
             Some((q, shift)) => {
@@ -456,6 +478,66 @@ mod tests {
                 Mods::NONE
             ),
             Key::Tap(tap(Mods::CTRL, "c"))
+        );
+    }
+
+    /// Windows reports AltGr as Control and Alt held: the character it makes is typed as without
+    /// them, on that host alone, and with a modifier of the toolbar's it is that shortcut.
+    #[test]
+    fn altgr_s_characters_are_typed_on_windows() {
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let on = |c, held, windows| key_on(&press(KeyCode::Char(c), held), Mods::NONE, windows);
+        for (c, tapped) in [
+            ('\\', tap(Mods::NONE, "backslash")),
+            (']', tap(Mods::NONE, "bracket_right")),
+            ('@', tap(Mods::SHIFT, "2")),
+            ('{', tap(Mods::SHIFT, "bracket_left")),
+            ('€', tap(Mods::OPT | Mods::SHIFT, "2")),
+            ('µ', tap(Mods::OPT, "m")),
+            // Polish letters: ó has a dead key.
+            ('ó', typed('ó').unwrap()),
+        ] {
+            // A layout that makes it with Shift too, or a terminal that says so.
+            for held in [altgr, altgr | KeyModifiers::SHIFT] {
+                assert_eq!(on(c, held, true), Key::Tap(tapped.clone()), "{c}");
+            }
+        }
+        // No US key types these, with Option or without.
+        for c in ['ą', 'ś'] {
+            assert_eq!(on(c, altgr, true), Key::Untypable(c));
+        }
+        // Another host's Control and Alt are the two keys.
+        let both = Mods::CTRL | Mods::CMD;
+        assert_eq!(on('\\', altgr, false), Key::Tap(tap(both, "backslash")));
+        assert_eq!(on('€', altgr, false), Key::Untypable('€'));
+        assert_eq!(
+            key_on(&press(KeyCode::Char('['), altgr), Mods::CMD, true),
+            Key::Tap(tap(Mods::CMD, "bracket_left"))
+        );
+    }
+
+    /// On Windows too, Control and Alt with a letter, a digit, a space or a key that types nothing
+    /// are Control and Command, and one of the two alone is itself
+    #[test]
+    fn control_and_alt_shortcuts_stay_on_windows() {
+        let (ctrl, alt) = (KeyModifiers::CONTROL, KeyModifiers::ALT);
+        let both = Mods::CTRL | Mods::CMD;
+        for (code, held, mods, q) in [
+            (KeyCode::Char('f'), ctrl | alt, both, "f"),
+            (KeyCode::Char('q'), ctrl | alt, both, "q"),
+            (KeyCode::Char('5'), ctrl | alt, both, "5"),
+            (KeyCode::Char(' '), ctrl | alt, both, "spc"),
+            (KeyCode::Left, ctrl | alt, both, "left"),
+            (KeyCode::Char('['), alt, Mods::CMD, "bracket_left"),
+            (KeyCode::Char('\\'), ctrl, Mods::CTRL, "backslash"),
+        ] {
+            let tapped = key_on(&press(code, held), Mods::NONE, true);
+            assert_eq!(tapped, Key::Tap(tap(mods, q)), "{code:?}");
+        }
+        let shifted = press(KeyCode::Char('Z'), ctrl | alt | KeyModifiers::SHIFT);
+        assert_eq!(
+            key_on(&shifted, Mods::NONE, true),
+            Key::Tap(tap(both | Mods::SHIFT, "z"))
         );
     }
 
