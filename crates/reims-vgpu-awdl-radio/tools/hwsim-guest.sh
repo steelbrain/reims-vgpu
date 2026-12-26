@@ -4,6 +4,7 @@
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin LC_ALL=C
 cd /rvg || exit 1
 red=0 none=0
+export SYSTEMD_PAGER= # its console is a terminal, on which journalctl would wait for a key
 rh() { echo "RH $(cut -d' ' -f1 /proc/uptime) $*"; }
 ok() { rh "ok: $*"; }
 bad() { rh "RED: $*"; red=$((red + 1)); }
@@ -325,7 +326,8 @@ roams() {
 ends() { # case 29: a VM leaves the link as a search of the computer's ends, beside a program that keeps the card's lock busy, a little earlier or later each time
   rh "case 29: the link ends as a search does"; cards 2 1; nmcli device set "$W0" managed no; ip link set "$W0" up; service "$N0"; asks > /dev/null; dmesg -C
   local n=${ROUNDS:-150} k all=0
-  while :; do iw phy "$P0" interface add x0 type managed && iw dev x0 del; sleep 0.002; done 2> /dev/null & local L=$!
+  # Not by an interface of the card's: the service leaves the card to another program's.
+  while :; do iw dev "$W0" set power_save on; ip link add x0 type dummy && ip link del x0; iw dev "$W0" set power_save off; done > /dev/null 2>&1 & local L=$!
   for k in $(seq 1 "$n"); do
     hold "$N0"; iw dev "$W0" scan trigger freq 2412 2> /dev/null; sleep "$(awk "BEGIN{print 0.06 * $k / $n}")"; kill -9 "$H"; wait "$H" 2> /dev/null
     for _ in $(seq 1 100); do ip -o link | grep -q "rvg-awdlmon$N0" || break; sleep 0.05; done; dmesg | grep -q 'WARNING.*teardown_sdata' && all=$((all + 1)) && dmesg -C
