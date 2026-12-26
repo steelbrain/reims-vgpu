@@ -3,11 +3,12 @@
 //! (`crate::trial`) and goes by what it finds. A good try says nothing of the link beside a connection
 //! of the computer's: for that its driver has to be a shown one ([`crate::shown`]).
 //!
-//! A card that cost the computer its connection, or stopped, or with which the whole computer went
-//! down, is left alone from then on: after one time, on every kernel, and for as long as the file is
-//! there, which goes with the service. To find out whether another kernel does better would cost the
-//! connection again. An earlier version tried such a card once more, and again on every new kernel,
-//! and its file is read the same way: one "lost" in it is enough.
+//! A card that stopped, or with which the whole computer went down, is left alone from then on: after
+//! one time, on every kernel, and for as long as the file is there, which goes with the service. So is
+//! one that cost the computer its connection, but where its driver was shown to keep that: then the
+//! lost connections count for an hour ([`Memory::breaks`]). To find out whether another kernel does
+//! better would cost the connection again. An earlier version tried such a card once more, and again on
+//! every new kernel, and its file is read the same way: one "lost" in it is enough.
 //!
 //! What cost nothing takes two tries in a row to be a verdict. A driver's refusal holds for the
 //! kernel's release it was found on, and a card that doesn't say what became of its frames, or was

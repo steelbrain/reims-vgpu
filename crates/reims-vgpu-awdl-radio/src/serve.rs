@@ -64,7 +64,7 @@ use crate::searches::{self, Searches};
 use crate::session::{self, Asked};
 use crate::shown::{self, Band, Use};
 use crate::transfer::Transfers;
-use crate::trial::{self, Watch};
+use crate::trial::{self, Nothing, Watch};
 
 /// The most guests' processes at once. One has the radio, and the others are told so.
 const MOST_GUESTS: usize = 4;
@@ -503,7 +503,7 @@ struct Work {
     since: u64,
     /// Its stream's other end goes with the thread.
     ends: UnixStream,
-    done: Receiver<Result<Found, String>>,
+    done: Receiver<Result<Found, Nothing>>,
     /// What the card is looked at by once the try is over.
     left: Left,
 }
@@ -1195,7 +1195,7 @@ impl Service {
         // Off channel 6 it may be the rules that keep the card from sending, which says nothing about
         // the card: it is tried on another channel before anything is held against it.
         let card = work.at.card;
-        match work.done.recv() {
+        match work.done.recv().map(|found| self.weighs(&seat, found)) {
             Ok(Ok(Found::Silent)) if work.at.mhz != MEETING[0].1 => {
                 self.is_silent(work.at);
                 self.memory.let_be(&seat.name);
@@ -1219,7 +1219,10 @@ impl Service {
                     );
                 }
             }
-            Ok(Err(why)) => nothing = Some(why),
+            Ok(Err(Nothing::Now(why))) => nothing = Some(why),
+            Ok(Err(Nothing::Lost)) => {
+                nothing = Some("the computer's connection ended meanwhile".into());
+            }
             // It ended with no word, as it broke.
             Err(_) => nothing = Some("the try broke off".into()),
         }
@@ -1240,7 +1243,8 @@ impl Service {
     fn leave_the_try(&mut self) {
         let Some(work) = self.work.take() else { return };
         // It may be over, and nobody took what it found yet.
-        match work.done.try_recv() {
+        let found = work.done.try_recv();
+        match found.map(|found| self.weighs(&work.seat, found)) {
             Ok(Ok(found)) if found != Found::Silent => {
                 self.note(&work.seat, found);
             }
@@ -1251,6 +1255,32 @@ impl Service {
             _ => {}
         }
         self.leaves(work.seat, work.left.dumps);
+    }
+
+    /// What a try of the card at `seat` `found`, once a connection that the host lost meanwhile is
+    /// counted.
+    fn weighs(&mut self, seat: &Seat, found: Result<Found, Nothing>) -> Result<Found, Nothing> {
+        if found == Err(Nothing::Lost) && !self.is_counted(seat) {
+            return Ok(Found::Lost);
+        }
+        found
+    }
+
+    /// Counts a connection that the host lost right after a link came beside it on the card at `seat`,
+    /// where its driver was shown to keep both. Whether it was: another card is not to cost the host a
+    /// second one.
+    fn is_counted(&mut self, seat: &Seat) -> bool {
+        let shown = !shown::bands(&seat.driver).is_empty();
+        if shown {
+            let (release, start) = (host::release(), host::start());
+            let up = host::runs() / 1_000_000;
+            let all = self.memory.breaks(&seat.name, &release, &start, up);
+            log::warn!(
+                "the host's own connection was lost soon after the Wi-Fi card took a VM's direct link, \
+                 {all} times in an hour"
+            );
+        }
+        shown
     }
 
     /// Answers those that asked too long ago whether the card can.
@@ -2402,15 +2432,8 @@ impl Service {
         }
         let its = self.radio.as_ref();
         if let Some(used) = its.filter(|used| used.radio.is_new(now)) {
-            let shown = |seat: &&Seat| !shown::bands(&seat.driver).is_empty();
-            if let Some(seat) = used.seat.as_ref().filter(shown) {
-                let (release, start) = (host::release(), host::start());
-                let up = host::runs() / 1_000_000;
-                let all = self.memory.breaks(&seat.name, &release, &start, up);
-                log::warn!(
-                    "the host's own connection was lost soon after the Wi-Fi card took a VM's direct \
-                     link, {all} times in an hour"
-                );
+            let seat = used.seat.clone();
+            if seat.is_some_and(|seat| self.is_counted(&seat)) {
                 self.let_go("the host's own connection is gone");
                 self.keep();
             } else {
@@ -2757,7 +2780,7 @@ mod tests {
     fn tries(
         service: &mut Service,
         mhz: u32,
-    ) -> std::sync::mpsc::SyncSender<Result<Found, String>> {
+    ) -> std::sync::mpsc::SyncSender<Result<Found, Nothing>> {
         let (tell, done) = sync_channel(1);
         let (ends, _) = UnixStream::pair().unwrap();
         service.work = Some(Work {
@@ -3351,7 +3374,10 @@ mod tests {
         let device = Device::new("again");
         let seat = device.seat();
         let (mut service, _ends) = after_a_fault(&seat);
-        let found = [Err("the card was taken out".into()), Ok(Found::Can)];
+        let found = [
+            Err(Nothing::Now("the card was taken out".into())),
+            Ok(Found::Can),
+        ];
         for (n, found) in (8..).zip(found) {
             let good = found.is_ok();
             let tell = tries(&mut service, 2437);
@@ -3397,6 +3423,36 @@ mod tests {
         }
     }
 
+    /// A network that comes and goes may go just then. A card whose driver was not shown to keep both is
+    /// not tried beside a connection, and one that came meanwhile and was lost is held against it.
+    #[test]
+    fn connections_that_are_lost_during_tries_count_as_those_lost_with_the_link() {
+        for ends in [false, true] {
+            for (driver, known) in [("mac80211_hwsim", None), ("other", Some(Found::Lost))] {
+                let (mut service, _guest, _card) = service();
+                let seat = Seat::made_up(driver);
+                for all in 1..=EARLY_ENOUGH {
+                    assert_eq!(service.beside(&seat), None);
+                    let (release, start) = (host::release(), host::start());
+                    service.memory.begins(&seat.name, &release, &start);
+                    let tell = tries(&mut service, 2437);
+                    service.work.as_mut().unwrap().seat = seat.clone();
+                    tell.send(Err(Nothing::Lost)).unwrap();
+                    if ends {
+                        service.leave_the_try();
+                    } else {
+                        service.finish();
+                    }
+                    assert_eq!(service.known(&seat), known, "{driver}, {ends}");
+                    let counts = if known.is_none() { all } else { 0 };
+                    let up = host::runs() / 1_000_000;
+                    assert_eq!(service.memory.broke(&seat.name, up), counts);
+                }
+                assert_eq!(service.beside(&seat).is_some(), known.is_none());
+            }
+        }
+    }
+
     /// Another try 30 s later would keep the link from the VM for all of that.
     #[test]
     fn a_try_that_a_join_ended_waits_for_the_join_alone() {
@@ -3408,7 +3464,7 @@ mod tests {
             if joins {
                 kernel.send(&event(AUTHENTICATES, 3)).unwrap();
             }
-            tell.send(Err("a reason".into())).unwrap();
+            tell.send(Err(Nothing::Now("a reason".into()))).unwrap();
             service.finish();
             assert_eq!(service.tries == 0, joins);
             assert!(is_due(&service));

@@ -11,7 +11,9 @@
 //! other nodes hear the frames it can't show, with none there: a card may drop frames for all and
 //! call them sent, and the time a driver says it has spent sending tells nothing either (one card's
 //! stood still over 40 such frames that were all heard). So a card is refused for what its driver
-//! refuses, and for good for the connection it costs, for its stops, and for nothing else.
+//! refuses, for good for its stops, and for nothing else. A connection that is lost meanwhile counts
+//! as one that is lost right after the link came beside it does ([`Nothing::Lost`]): the network may
+//! have gone by itself.
 //!
 //! A good card is tried again before it gets the link once more, where that ended by a fault. Nothing
 //! is asked of the card as it does: the computer may be joining a network with it. Where that begins
@@ -371,44 +373,56 @@ struct Saw {
     touched: bool,
 }
 
+/// Why a try has found nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nothing {
+    /// The card couldn't be tried now, for this reason.
+    Now(String),
+    /// The host lost its connection meanwhile by nobody's choice, and nothing says that the card
+    /// stopped: it may be the link's doing, or the network's.
+    Lost,
+}
+
 /// What `saw` says against the card, or why it says nothing. None where the frames have the word. A try
 /// that a join ended finds nothing but a stop, or a connection that was lost with the link on the card.
-fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
-    let left = || Err("the computer's connection ended meanwhile".into());
+fn verdict(saw: &Saw) -> Option<Result<Found, Nothing>> {
+    let now = |why: &str| Err(Nothing::Now(why.into()));
+    let left = || now("the computer's connection ended meanwhile");
     let lost = saw.lost && !saw.chosen;
     Some(match saw.after {
-        After::Off => Err("Wi-Fi was switched off".into()),
-        After::Gone => Err("the card was taken out".into()),
+        After::Off => now("Wi-Fi was switched off"),
+        After::Gone => now("the card was taken out"),
         _ if saw.crashed => Ok(Found::Lost),
         _ if !saw.touched => return None,
         After::Hung => Ok(Found::Hung),
-        _ if saw.joins && !lost => Err(JOINS.into()),
+        _ if saw.joins && !lost => now(JOINS),
         After::Down | After::Works | After::Apart
             if saw.chosen && (saw.lost || saw.after == After::Down) =>
         {
             left()
         }
         After::Down => Ok(Found::Lost),
-        _ if lost => Ok(Found::Lost),
-        After::Unknown => Err("the card couldn't be asked whether it still works".into()),
+        // Its driver's fault, or its user's who plugged it in again.
+        After::Again if lost => Ok(Found::Lost),
+        _ if lost => Err(Nothing::Lost),
+        After::Unknown => now("the card couldn't be asked whether it still works"),
         // Whose doing that was nobody knows.
         After::Again => Ok(Found::Anew),
-        After::Joins => Err(JOINS.into()),
+        After::Joins => now(JOINS),
         After::Apart => left(),
         After::Works => return None,
     })
 }
 
 /// Tries the card at `seat` in the place given, as `watch` hears the host. The card's crashes had left
-/// `dumps` before the try, and before a link that just ended. The error is why it couldn't be tried now,
-/// in words.
+/// `dumps` before the try, and before a link that just ended.
 pub fn run(
     seat: &Seat,
     place: Place,
     packets: &Packets,
     dumps: &BTreeSet<OsString>,
     mut watch: Watch,
-) -> Result<Found, String> {
+) -> Result<Found, Nothing> {
     let (card, there, mhz) = (place.card.clone(), place.there.clone(), place.mhz);
     let own = station(&card, &there);
     watch.there.clone_from(&there);
@@ -435,7 +449,7 @@ pub fn run(
             Ok(Found::Beside)
         }
         Ok(found) => Ok(found),
-        Err(Failed::Passing(why)) => Err(why),
+        Err(Failed::Passing(why)) => Err(Nothing::Now(why)),
         Err(Failed::Card(e)) => {
             log::warn!("the Wi-Fi card doesn't take the direct link: {e}");
             Ok(Found::Cannot)
@@ -502,17 +516,18 @@ mod tests {
 
     #[test]
     fn a_card_that_stops_or_costs_the_connection_is_told_from_a_user_who_leaves() {
-        let of = |after, crashed, lost, chosen| {
-            let saw = Saw {
-                after,
-                crashed,
-                lost,
-                chosen,
-                joins: after == After::Joins,
-                touched: true,
-            };
-            verdict(&saw).map(Result::ok)
+        let saw = |after, crashed, lost, chosen| Saw {
+            after,
+            crashed,
+            lost,
+            chosen,
+            joins: after == After::Joins,
+            touched: true,
         };
+        let of = |after, crashed, lost, chosen| {
+            verdict(&saw(after, crashed, lost, chosen)).map(Result::ok)
+        };
+        let loses = |after| verdict(&saw(after, false, true, false)) == Some(Err(Nothing::Lost));
         // The driver starts the card again, which ends the connection as a user who leaves does. Or
         // the user plugged it in again.
         for (crashed, lost, chosen, found) in [
@@ -530,12 +545,10 @@ mod tests {
         }
         assert_eq!(of(After::Hung, false, true, true), Some(Some(Found::Hung)));
         // Nobody chose the end.
-        assert_eq!(
-            of(After::Works, false, true, false),
-            Some(Some(Found::Lost))
-        );
-        for after in [After::Down, After::Apart, After::Unknown] {
-            assert_eq!(of(after, false, true, false), Some(Some(Found::Lost)));
+        assert_eq!(of(After::Down, false, true, false), Some(Some(Found::Lost)));
+        for after in [After::Works, After::Apart, After::Unknown] {
+            assert!(loses(after), "{after:?}");
+            assert_eq!(of(after, true, true, false), Some(Some(Found::Lost)));
         }
         for after in [After::Apart, After::Unknown] {
             assert_eq!(of(after, false, true, true), Some(None));
@@ -550,10 +563,7 @@ mod tests {
         assert_eq!(of(After::Works, false, false, true), None);
         assert_eq!(of(After::Works, false, false, false), None);
         // The computer joins again, or for the first time.
-        assert_eq!(
-            of(After::Joins, false, true, false),
-            Some(Some(Found::Lost))
-        );
+        assert!(loses(After::Joins));
         for (lost, chosen) in [(true, true), (false, true), (false, false)] {
             assert_eq!(of(After::Joins, false, lost, chosen), Some(None));
         }
@@ -592,8 +602,9 @@ mod tests {
         }
         assert_eq!(of(After::Hung, false, false, true), Some(Some(Found::Hung)));
         for after in [After::Works, After::Unknown] {
-            assert_eq!(of(after, false, true, true), Some(Some(Found::Lost)));
+            assert_eq!(of(after, false, true, true), Some(None));
         }
+        assert_eq!(of(After::Down, false, true, true), Some(Some(Found::Lost)));
     }
 
     /// Each command waits for the kernel, and a join may begin in any of them.
