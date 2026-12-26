@@ -136,6 +136,7 @@
 //! Linux the arm64 VM has the machine's own controller alone, with the same seven ports, the
 //! keyboard, the tablet and up to four host devices ([`crate::usb::devices_max`]).
 
+use crate::create::CpuLayout;
 use crate::host::{Host, Os, Profile};
 use crate::vm::{DISPLAYS_MAX, DiskController, Graphics, UsbDevice, Vm};
 use anyhow::{Context, Result, bail};
@@ -195,6 +196,9 @@ pub struct Ctx {
     /// preallocate a Linux VM's RAM as QEMU starts, and the VM gets at most as many vCPUs
     /// ([`crate::create::vm_cpus`]).
     pub host_cpus: u32,
+    /// The host's cores, where they are known, by which an x86-64 VM's vCPUs are laid out
+    /// ([`crate::create::cpu_layout`]).
+    pub host_cores: Option<crate::create::HostCores>,
     pub qemu: PathBuf,
     /// The audio backend for a VM that names none, decided at the start from what answers on the
     /// host then ([`crate::install::default_audio_backend`]); `none`, never read, for a VM that
@@ -580,9 +584,11 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         cpu.push_str(flag);
     }
     push(&["-cpu", &cpu]);
-    // The vCPUs the VM gets on this host, each a core of one socket.
+    // The vCPUs the VM gets on this host, laid out as its cores are.
     let cpus = crate::create::vm_cpus(c.cpus, ctx.host_cpus);
-    let smp = format!("{cpus},sockets=1,cores={cpus},threads=1");
+    let CpuLayout { cores, threads } =
+        crate::create::cpu_layout(cpus, ctx.host_cpus, ctx.host_cores);
+    let smp = format!("{cpus},sockets=1,cores={cores},threads={threads}");
     push(&["-smp", &smp]);
     push(&[
         "-global",
@@ -1826,6 +1832,7 @@ pub(crate) mod tests {
         Ctx {
             host,
             host_cpus: 16,
+            host_cores: None,
             qemu: "/q/bin/qemu".into(),
             audio_backend: "pipewire".into(),
             sound: crate::os::SoundDevices {
@@ -2631,6 +2638,29 @@ pub(crate) mod tests {
         };
         let a = invocation(&arm64_vm(), &c).unwrap().args;
         assert!(has(&a, &["-smp", "3"]), "{a:?}");
+    }
+
+    /// An x86-64 VM's vCPUs are laid out for the host at each start: 16 are 8 cores of two threads
+    /// on a host of 8 such cores, and 8 there are 8 cores, as they were.
+    #[test]
+    fn a_vm_with_more_vcpus_than_the_hosts_cores_gets_two_threads_on_each() {
+        let mut vm = q35_vm();
+        let cores = crate::create::HostCores {
+            performance: 8,
+            efficiency: 0,
+        };
+        let ctx = Ctx {
+            host_cores: Some(cores),
+            ..ctx(linux())
+        };
+        for (cpus, smp) in [
+            (16, "16,sockets=1,cores=8,threads=2"),
+            (8, "8,sockets=1,cores=8,threads=1"),
+        ] {
+            vm.config.cpus = cpus;
+            let a = invocation(&vm, &ctx).unwrap().args;
+            assert!(has(&a, &["-smp", smp]), "{a:?}");
+        }
     }
 
     /// The webcam a start gives a VM is one more of its USB devices, after those it is given by name,

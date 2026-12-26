@@ -689,7 +689,9 @@ OpenCore's own pick. About This Mac counts the VM's CPUs rounded up to a power o
 show as 8 cores and 10 as 16, and says Unknown where Apple has no name for that many in the \
 family: Core i5 and i7 are named at 2 to 8 CPUs, Core i9 at 5 to 8, Core i3 at 2 to 4, and a Xeon \
 at 1 to 8. A VM of 9 to 16 CPUs shows as a 16-Core Intel Xeon W on every host, the one family \
-Apple named with 16 cores, and one of more says Unknown.";
+Apple named with 16 cores, and one of more says Unknown. Where a VM has more CPUs than this host \
+has cores, and each core runs two threads, two of its CPUs count as one core: 16 CPUs on 8 such \
+cores show as 8.";
 
 /// The status `reims-ctl stop` exits with where it powered the VM off though no `--force` asked for
 /// that: a script tells it from macOS's own shutdown, 0, and from a stop that failed, 1 (clap's
@@ -1486,7 +1488,7 @@ fn delete_downloads(names: &[String], yes: bool) -> Result<()> {
 // What create and set both take. No doc comment: clap would give it to both as their own help.
 #[derive(Args)]
 pub struct Settings {
-    /// vCPUs: count the host's cores, not its threads
+    /// vCPUs: at most one for each of the host's threads
     #[arg(long)]
     pub cpus: Option<u32>,
     /// RAM, such as 8G

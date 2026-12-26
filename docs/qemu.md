@@ -2710,7 +2710,8 @@ A VM that `reims-ctl create` (or the create form) gets no count for has
 as given.
 
 - **A host whose cores are of one kind**: one for each core, at least 2 and
-  at most 8. With SMT that is half the logical CPUs.
+  at most 8. Where each core runs two threads and reims-ctl may run on them
+  all, one for each thread of at most 8 cores, so 16 on 8 cores.
 - **An x86-64 host that lists efficiency cores beside others**, a hybrid
   Intel CPU: its performance cores plus half its efficiency cores, at least 2
   and at most 16. Linux and Windows both list them; the count was measured on
@@ -2725,6 +2726,37 @@ fewer; on Windows those of its process's affinity mask; on a Mac the online
 CPUs. The start prints one line, `mac: the VM asks for 16 vCPUs; this host
 gives reims-ctl 7 threads, so it gets 7`, and the VM's `vm.toml` keeps the
 count it asks for.
+
+**The layout** is worked out at each start (`cpu_layout`): an even count
+above the cores of a host that runs two threads on each is
+`-smp 16,sockets=1,cores=8,threads=2`, and any other count has a core for
+each vCPU, `-smp 8,sockets=1,cores=8,threads=1`. A VM made before, or given
+a count, keeps that count. No vCPU is tied to a thread of the host.
+
+Measured 2026-12-26 on a Ryzen 7 7840HS (8 cores, 16 threads) under its
+Radeon 780M, macOS 26.7.2, 8 GiB, the host otherwise idle and its threads all
+open to QEMU, two boots at 8 vCPUs and two at 16 as 8 cores of two threads,
+alternated. Work is in units a second; the late frames are the host's gaps
+over 25 ms in a scene of 10 s beside the integers on every guest CPU:
+
+| | 8 vCPUs | 16 vCPUs |
+|---|---|---|
+| integers on every CPU | 1,974, 1,950 | 2,278, 2,286 |
+| `bzip2` on every CPU | 135, 130 | 182, 181 |
+| integers beside a scrolling page | 1,879, 1,792 | 2,257, 2,223 |
+| integers beside a 1080p60 movie | 1,915, 1,581 | 2,273, 2,286 |
+| integers beside a WebGL scene | 1,910, 1,774 | 2,245, 2,260 |
+| integers on one CPU | 273, 270 | 268, 269 |
+| Dock, s | 16.5, 20.2 | 19.2, 20.9 |
+| late frames: scroll, movie, WebGL | 12, 0, 9; 7, 0, 2 | 2, 0, 1; 5, 0, 1 |
+
+The scenes alone ran at 60 a second with no late frame at either count. Beside
+the WebGL scene the slowest 1 % of frames took 6.8 ms from ready to shown at
+16 and 1.9 at 8, and beside the movie one frame of 710 was dropped in one boot
+at 16. As 16 cores of one thread the guest did the same work as with 8 of two,
+in two boots (2,283 and 2,257, `bzip2` 183 and 181). Not measured: other
+counts of cores with two threads, a hybrid Intel CPU's second threads, and
+vCPUs tied to the host's threads.
 
 Measured 2026-12-23 on a Ryzen 9 7940HS (8 cores) under its Radeon 780M,
 macOS 26.7.2, three boots at each count, the first of them cold, with QEMU
@@ -2761,12 +2793,14 @@ guest's processor family and memory from the SMBIOS tables OpenCore makes
 - **The processor's name** is macOS's own, made from two values: SMBIOS type
   131, Apple's processor-type code, whose high byte is the family, and the
   core count `machdep.cpu.core_count` reads, which with QEMU's CPU and
-  `-smp N,sockets=1,cores=N,threads=1` is N rounded up to a power of two.
+  `-smp N,sockets=1,cores=N,threads=1` is N rounded up to a power of two;
+  with two threads a core it is the cores that are rounded, so 16 vCPUs on 8
+  cores of two threads are 8 cores.
   The name is the count before the family, "Quad-Core Intel Core i7", where
   Apple's table of names (AppleSystemInfo's `Processors.loctable`) has that
   pair, and "Unknown" where it has not:
 
-  | family, type 131's high byte | cores Apple names | vCPUs of a guest with a name |
+  | family, type 131's high byte | cores Apple names | cores of a guest with a name |
   |---|---|---|
   | Core i3, 0x09 | 2, 4 | 2 to 4 |
   | Core i5, 0x06; Core i7, 0x07 | 2, 4, 6, 8 | 2 to 8 |
@@ -2782,7 +2816,7 @@ guest's processor family and memory from the SMBIOS tables OpenCore makes
   leaves that at 0, automatic, which with QEMU's
   Skylake-Client-noTSX-IBRS comes out as 0x0905, Core i3, on every host.
   So `reims-ctl` writes the host's own family into the image at each start,
-  and Xeon W for a VM of 9 to 16 vCPUs, the one family the table names at 16
+  and Xeon W for a VM of 9 to 16 cores, the one family the table names at 16
   cores (`crates/reims-ctl/src/processor.rs`). It also gives the guest's CPU
   the host's brand string, `-cpu ...,model-id=`, which
   `machdep.cpu.brand_string` reads and nothing in these panes; the CPU's

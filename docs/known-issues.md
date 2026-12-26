@@ -54,7 +54,8 @@ processors of Intel Macs: its family, with the number of cores in front, such as
 Core i7". It counts your VM's CPUs rounded up to a power of two, so a VM with 3 CPUs shows
 "Quad-Core", one with 5, 6 or 7 shows "8-Core", and one with 10 or 12 shows "16-Core". System
 Information's "Total Number of Cores" and `sysctl hw.ncpu` in the guest still show how many CPUs
-the VM has. macOS only has names for the core counts Apple's Macs had, so where none of them had
+the VM has. Where a VM has more CPUs than your computer has cores, and each core runs two threads,
+two of its CPUs count as one core: 16 CPUs on 8 such cores show as "8-Core". macOS only has names for the core counts Apple's Macs had, so where none of them had
 that many cores in your processor's family, About This Mac says "Unknown" instead. It shows a name
 for:
 
@@ -67,11 +68,11 @@ for:
 Apple named only its Xeon W processors with 16 cores, so a VM with 9 to 16 CPUs shows an Intel
 Xeon W whatever your processor is. With more than 16 CPUs, About This Mac says "Unknown". So does a
 VM with 4 CPUs on a Core i9 host, or 6 on a Core i3 host. To see your processor's own family, give
-the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half your host's
-CPUs, at least 2 and at most 8. On a Linux host with an Intel processor that has performance and
-efficiency cores, a new VM gets all the performance cores and half the efficiency cores instead,
-at most 16: 16 on a Core Ultra 9 275HX, for example, which About This Mac shows as "16-Core Intel
-Xeon W".
+the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets a CPU for each
+of your host's cores, at most 8, or for each thread of them where a core runs two, at most 16. On
+an Intel processor that has performance and efficiency cores, a new VM gets all the performance
+cores and half the efficiency cores instead, at most 16: 16 on a Core Ultra 9 275HX, for example,
+which About This Mac shows as "16-Core Intel Xeon W".
 
 macOS has names for Intel processors only. On an AMD host, About This Mac shows the Intel family
 of the same rank: a Ryzen 7 shows as a Core i7, and a Threadripper or an EPYC as a Xeon. A newer

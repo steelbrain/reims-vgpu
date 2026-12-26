@@ -1962,6 +1962,7 @@ fn context_of(
     Ctx {
         host,
         host_cpus: crate::create::host_cpus(),
+        host_cores: crate::create::host_cores(),
         audio_backend: default_audio_backend(vm, backends),
         sound: crate::os::sound_devices(),
         // The host's pinnable devices on the backend this VM's streams will use, so a start sees a
@@ -2527,16 +2528,18 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         }
     }
     w.extend(left_installer(vm));
-    // The processor About This Mac names, from this host's CPU (processor.rs) and the vCPUs the
-    // VM gets on this host (crate::create::vm_cpus): after any new image, which reims-util makes
+    // The processor About This Mac names, from this host's CPU (processor.rs) and the cores the
+    // VM gets on this host (crate::create::cpu_layout): after any new image, which reims-util makes
     // with OpenCore's own pick.
     if vm.config.profile == Profile::Q35X86_64 {
         let brand = crate::host::cpu_brand();
-        let cpus = crate::create::vm_cpus(vm.config.cpus, crate::create::host_cpus());
-        let value = crate::processor::processor_type(brand.as_deref(), cpus);
+        let logical = crate::create::host_cpus();
+        let cpus = crate::create::vm_cpus(vm.config.cpus, logical);
+        let cores = crate::create::cpu_layout(cpus, logical, crate::create::host_cores()).cores;
+        let value = crate::processor::processor_type(brand.as_deref(), cores);
         match crate::opencore::match_processor_type(vm, value) {
             Ok(crate::opencore::ProcessorTypeChange::Written { .. }) => {
-                let own = crate::processor::names_the_hosts_family(brand.as_deref(), cpus);
+                let own = crate::processor::names_the_hosts_family(brand.as_deref(), cores);
                 progress(&match crate::processor::family_name(value) {
                     Some(family) if own => format!(
                         "its OpenCore image now names the processor {family}, this host's \
@@ -2544,7 +2547,7 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
                     ),
                     Some(family) => format!(
                         "its OpenCore image now names the processor {family} in About This \
-                         Mac, the one family Apple names at {cpus} vCPUs"
+                         Mac, the one family Apple names at {cores} cores"
                     ),
                     None => "its OpenCore image now leaves the processor's name in About This \
                              Mac to OpenCore, as this host's CPU states no family Apple names"

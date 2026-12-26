@@ -169,7 +169,7 @@ fn another_host() -> Option<(u32, u64)> {
 }
 
 /// The host's cores by their kinds, where they are known.
-fn host_cores() -> Option<HostCores> {
+pub fn host_cores() -> Option<HostCores> {
     match another_host() {
         Some((performance, _)) => Some(HostCores {
             performance,
@@ -201,6 +201,31 @@ pub fn host_cpus() -> u32 {
 /// host with as many CPUs gives it all of them again.
 pub fn vm_cpus(asked: u32, present: u32) -> u32 {
     asked.min(present.max(1))
+}
+
+/// An x86-64 VM's vCPUs as its guest sees them: `cores` of one socket, each of `threads`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuLayout {
+    pub cores: u32,
+    pub threads: u32,
+}
+
+/// The layout of the `cpus` vCPUs a VM gets ([`vm_cpus`]) on a host whose process may run on
+/// `logical` CPUs and whose `cores` are known, or not. An even count above the cores of a host
+/// that runs two threads on each is half as many cores of two threads, as the host's own are;
+/// any other is a core for each vCPU. So a VM's settings hold its count alone, and each start lays
+/// it out for the host it starts on.
+pub fn cpu_layout(cpus: u32, logical: u32, cores: Option<HostCores>) -> CpuLayout {
+    match cores.and_then(|c| c.with_two_threads(logical)) {
+        Some(n) if cpus > n && cpus <= 2 * n && cpus.is_multiple_of(2) => CpuLayout {
+            cores: cpus / 2,
+            threads: 2,
+        },
+        _ => CpuLayout {
+            cores: cpus,
+            threads: 1,
+        },
+    }
 }
 
 /// `n` of what `one` names one of.
@@ -253,8 +278,9 @@ pub fn host_memory_mib() -> u64 {
 }
 
 /// A new VM's vCPUs, where its create names none ([`cpus_for`], of [`crate::os::host_cores`]):
-/// - on a CPU whose cores are of one kind, one for each core, whatever its threads, at least 2 and
-///   at most 8;
+/// - on a CPU whose cores are of one kind, one for each core, of at most 8, and where each core
+///   runs two threads and this process may run on them all, one for each thread, so 16 of 8 cores;
+///   at least 2;
 /// - on an x86-64 host that lists efficiency cores beside others (a hybrid Intel CPU), its
 ///   performance cores and half its efficiency cores, at least 2 and at most 16;
 /// - on any other host, half its logical CPUs, at least 2 and at most 8: a Mac, an arm64 Linux
@@ -264,8 +290,14 @@ pub fn host_memory_mib() -> u64 {
 /// under its Radeon 780M, macOS 26.7.2, three boots at each count, the host's compositor on the
 /// same cores: the guest did 1.96 and 1.90 times the work on all its CPUs that it did at half the
 /// count, the same on one, and a page scrolled at 60 a second as before, alone or beside that
-/// work. A CPU of 8 cores without SMT is extrapolated, and one with SMT gets the count its half
-/// of the logical CPUs gave.
+/// work. A CPU of 8 cores without SMT is extrapolated.
+///
+/// One for each thread was measured on the 8 cores of a Ryzen 7 7840HS under its Radeon 780M, macOS
+/// 26.7.2, two boots at each count (docs/qemu.md, "x86-64 macOS guests: the default vCPU count"):
+/// at 16 the guest did 1.16 to 1.37 times the work on all its CPUs that it did at 8, 0.99 on one,
+/// and a scroll, a movie and a WebGL scene beside that work showed no later. Every other count of
+/// cores with two threads is extrapolated, and so is Windows. A hybrid Intel CPU's second threads
+/// are unmeasured and not counted, and no vCPU was tied to a thread of the host.
 ///
 /// The hybrid count was measured on a Core Ultra 9 275HX (8 performance and 16 efficiency cores,
 /// no SMT) under an RTX 5080 Laptop GPU, macOS 26.7.2, two cold boots at each count (docs/qemu.md,
@@ -276,7 +308,7 @@ pub fn host_memory_mib() -> u64 {
 /// cores; 12 missed only by 1 ms of Heaven's p99 interval, the log's resolution. The half weight
 /// comes from that one host's shape: another hybrid shape's count is extrapolated (6 performance
 /// and 8 efficiency cores give 10, 2 and 8 give 6), and so is Windows, as that host ran Linux; a
-/// host of one kind above 8 cores keeps 8, unmeasured.
+/// host of one kind above 8 cores counts 8 of them, unmeasured.
 pub fn default_cpus() -> u32 {
     cpus_for(host_cpus(), host_cores())
 }
@@ -292,7 +324,10 @@ pub fn cpus_for(logical: u32, cores: Option<HostCores>) -> u32 {
         | Some(HostCores {
             performance: 0,
             efficiency: n,
-        }) => n.min(logical).clamp(2, 8),
+        }) => match cores.and_then(|c| c.with_two_threads(logical)) {
+            Some(n) => 2 * n.min(8),
+            None => n.min(logical).clamp(2, 8),
+        },
         Some(c) => {
             let n = c.performance + c.efficiency / 2;
             n.min(logical).clamp(2, 16)
@@ -301,24 +336,32 @@ pub fn cpus_for(logical: u32, cores: Option<HostCores>) -> u32 {
     }
 }
 
-/// What a form says of a VM's CPU cores: the host's cores, and its threads named as such, as a
-/// thread is no core to give away, and the count to give a VM ([`default_cpus`]).
+/// What a form says of a VM's CPUs: the host's cores, and its threads named as such, and the count
+/// to give a VM ([`default_cpus`]).
 pub fn cpus_help() -> String {
     cpus_help_for(default_cpus(), host_cpus(), shown_cores())
 }
 
-/// What a VM's CPU cores are of, beside their number in a form: the host's, or its threads where its
-/// cores aren't known.
+/// What a VM's CPUs are of, beside their number in a form: the host's cores, or its threads where
+/// a VM gets one for each ([`HostCores::with_two_threads`]) or the cores aren't known.
 pub fn cpus_unit() -> String {
-    match shown_cores() {
-        Some(c) => format!("up to {}", c.performance + c.efficiency),
-        None => format!("up to {}", count_of(host_cpus(), "thread")),
+    cpus_unit_for(host_cpus(), shown_cores())
+}
+
+/// [`cpus_unit`] of a host of `logical` CPUs and `cores`.
+fn cpus_unit_for(logical: u32, cores: Option<HostCores>) -> String {
+    match cores {
+        Some(c) if c.with_two_threads(logical).is_none() => {
+            format!("up to {}", c.performance + c.efficiency)
+        }
+        _ => format!("up to {}", count_of(logical, "thread")),
     }
 }
 
-/// The count past which a form's CPU cores are more than the host has, and what it says then; None
-/// where the cores aren't known, or run one thread each, as a VM gets no more than those anyway
-/// ([`vm_cpus`]).
+/// The count past which a form's CPUs are more than the host has cores for, and what it says then;
+/// None where the cores aren't known, where a new VM gets a CPU for each thread
+/// ([`HostCores::with_two_threads`]), and where they run one thread each, as a VM gets no more than
+/// those anyway ([`vm_cpus`]).
 pub fn cpus_over() -> Option<(u32, String)> {
     cpus_over_for(host_cpus(), shown_cores()?)
 }
@@ -371,7 +414,7 @@ fn cpus_help_for(count: u32, logical: u32, cores: Option<HostCores>) -> String {
 fn cpus_over_for(logical: u32, cores: HostCores) -> Option<(u32, String)> {
     let n = cores.performance + cores.efficiency;
     let said = format!("That is more than this host's {n} cores, which the VM's CPUs then share.");
-    (logical > n).then_some((n, said))
+    (logical > n && cores.with_two_threads(logical).is_none()).then_some((n, said))
 }
 
 /// The host's physical cores by kind, each core once however many threads it runs. A CPU of one
@@ -383,6 +426,15 @@ pub struct HostCores {
 }
 
 impl HostCores {
+    /// How many cores there are where they are of one kind and each runs two threads, all of them
+    /// among the `logical` CPUs this process may run on; None on any other host, a hybrid CPU's
+    /// among them, whose performance cores alone may run two.
+    fn with_two_threads(self, logical: u32) -> Option<u32> {
+        let one_kind = self.performance == 0 || self.efficiency == 0;
+        let n = self.performance + self.efficiency;
+        (one_kind && n > 0 && logical >= 2 * n).then_some(n)
+    }
+
     /// The cores Linux's sysfs states, from its text: `online`, the online CPUs'
     /// list (`/sys/devices/system/cpu/online`); `atom`, the efficiency cores' CPUs
     /// (`/sys/devices/cpu_atom/cpus`, the hybrid PMU's list, which only a hybrid Intel CPU has);
@@ -2508,9 +2560,10 @@ mod tests {
     }
 
     /// A CPU of one kind has no cpu_atom list, or an empty one, and gets a vCPU for each core: 4 and
-    /// 6 cores without SMT all of them, an 8-core SMT one (CPUs n and n + 8 one core) 8 of its 16
-    /// logical CPUs, and one of 16 cores 8 too. A process that may run on fewer CPUs than there are
-    /// cores counts those. Cores that all are efficiency ones are of one kind.
+    /// 6 cores without SMT all of them, an 8-core SMT one (CPUs n and n + 8 one core) 8 where this
+    /// process may run on fewer than all its threads, and one of 16 cores 8 too. A process that may
+    /// run on fewer CPUs than there are cores counts those. Cores that all are efficiency ones are of
+    /// one kind.
     #[test]
     fn default_cpus_of_one_kind_of_core_is_one_for_each_up_to_8() {
         let read = |online, atom, cores| HostCores::of_sysfs(online, atom, topology(cores));
@@ -2528,16 +2581,69 @@ mod tests {
         assert_eq!(cpus_for(6, six), 6);
         let smt = read("0-15", None, (0..16).map(|c| c % 8).collect());
         assert_eq!(smt, one_kind(8));
-        assert_eq!(cpus_for(16, smt), 8);
+        assert_eq!(cpus_for(8, smt), 8);
+        assert_eq!(cpus_for(12, smt), 8);
         let sixteen = read("0-31", None, (0..32).map(|c| c % 16).collect());
-        assert_eq!(cpus_for(32, sixteen), 8);
+        assert_eq!(cpus_for(16, sixteen), 8);
         let small = read("0-3", Some("0-3"), (0..4).collect());
         assert_eq!(cpus_for(4, small), 4);
         assert_eq!(cpus_for(1, one_kind(1)), 2);
     }
 
+    /// A CPU whose cores are of one kind and run two threads each gives a vCPU for each thread of at
+    /// most 8 cores, where this process may run on them all: 12 of 6 cores, 16 of 8 and of 16. A
+    /// hybrid CPU's count stays the one of its cores, whatever its performance cores run.
+    #[test]
+    fn default_cpus_of_cores_of_two_threads_is_one_for_each_thread() {
+        let cores = |performance, efficiency| {
+            Some(HostCores {
+                performance,
+                efficiency,
+            })
+        };
+        let counts = [1, 2, 4, 6, 8, 12, 16].map(|n| (n, cpus_for(2 * n, cores(n, 0))));
+        let want = [(1, 2), (2, 4), (4, 8), (6, 12), (8, 16), (12, 16), (16, 16)];
+        assert_eq!(counts, want);
+        assert_eq!(cpus_for(8, cores(0, 4)), 8);
+        assert_eq!(cpus_for(20, cores(6, 8)), 10);
+    }
+
+    /// A VM's vCPUs are laid out as cores of two threads only where they are more than the cores of
+    /// a host that runs two on each and gives this process all of them, and an even count; and as
+    /// a core each everywhere else, a count no more than the host's cores among them.
+    #[test]
+    fn vcpus_past_the_cores_of_an_smt_host_are_two_threads_of_a_core() {
+        let of = |cpus, logical, performance, efficiency| {
+            let cores = HostCores {
+                performance,
+                efficiency,
+            };
+            let l = cpu_layout(cpus, logical, Some(cores));
+            (l.cores, l.threads)
+        };
+        assert_eq!(of(16, 16, 8, 0), (8, 2));
+        assert_eq!(of(12, 12, 6, 0), (6, 2));
+        assert_eq!(of(16, 24, 12, 0), (8, 2));
+        assert_eq!(of(10, 16, 8, 0), (5, 2));
+        for (cpus, logical, performance, efficiency) in [
+            (8, 16, 8, 0),
+            (2, 16, 8, 0),
+            (11, 16, 8, 0),
+            (16, 32, 16, 0),
+            (12, 12, 8, 0),
+            (8, 8, 8, 0),
+            (20, 20, 6, 8),
+        ] {
+            let got = of(cpus, logical, performance, efficiency);
+            assert_eq!(got, (cpus, 1), "{cpus} on {logical}");
+        }
+        let unknown = cpu_layout(16, 16, None);
+        assert_eq!((unknown.cores, unknown.threads), (16, 1));
+    }
+
     /// The forms name cores as cores and threads as threads: 8 cores of 16 threads are not 16. More
-    /// than the cores is noted, where the threads would let a VM have them.
+    /// than the cores is noted, where the threads would let a VM have them and are not what a new
+    /// VM gets.
     #[test]
     fn a_form_names_the_host_s_cores_and_not_its_threads_as_cores() {
         let cores = |performance, efficiency| HostCores {
@@ -2548,8 +2654,8 @@ mod tests {
             (
                 16,
                 cores(8, 0),
-                "This host has 8 cores (16 threads): we recommend 8.",
-                Some(8),
+                "This host has 8 cores (16 threads): we recommend 16.",
+                None,
             ),
             (
                 20,
@@ -2588,6 +2694,11 @@ mod tests {
             cpus_help_for(cpus_for(8, None), 8, None),
             "This host runs 8 threads: we recommend 4."
         );
+        let one_kind = |n| Some(cores(n, 0));
+        assert_eq!(cpus_unit_for(16, one_kind(8)), "up to 16 threads");
+        assert_eq!(cpus_unit_for(8, one_kind(8)), "up to 8");
+        assert_eq!(cpus_unit_for(20, Some(cores(6, 8))), "up to 14");
+        assert_eq!(cpus_unit_for(8, None), "up to 8 threads");
         assert!(cpus_help().ends_with(&format!("we recommend {}.", default_cpus())));
     }
 
