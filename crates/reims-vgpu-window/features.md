@@ -1111,8 +1111,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   told of a first frame shown, the window waits for none, and on macOS it
   never does. Through Direct3D, on Windows, one frame at most waits, and
   where a frame's draw takes more than half a refresh, as on a GPU the
-  guest keeps full, the next one is drawn meanwhile, so that the window
-  does not miss every other refresh.
+  guest keeps full, the ones after it are drawn meanwhile and shown in
+  turn, so that the window shows every frame the guest makes there.
   `manual`,
   `test: reims-vgpu-vulkan::rt_platform::direct_window::a_frame_drawn_ahead_of_its_turn_has_the_other_texture_on_vulkan`,
   `test: reims-vgpu-vulkan::swapchain::a_window_s_draws_take_turns_with_fifo_and_not_on_macos`,

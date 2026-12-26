@@ -39,13 +39,20 @@
 //!
 //! **A draw ahead of its turn.** Where the guest keeps the GPU full, a window's draw waits behind
 //! the guest's own work for most of a refresh, and a frame drawn only once the last one shows
-//! misses every other refresh: a guest that drew 51 frames a second at 3840x2160 showed 30
-//! (**measured** on the same host). So where the last draw took more than half a refresh from its
+//! misses every other refresh. So where the last draw took more than half a refresh from its
 //! start to its end ([`behind`]), the next is drawn into another texture at once, and a thread of
 //! the window's own ([`Ahead`]) shows it once it is drawn and its turn has come: the render thread
 //! draws the one after meanwhile, so that each frame of the guest's is drawn right behind the
-//! guest's own work for it. Still one frame waits at a time. A draw that is quicker waits first,
-//! on the render thread, so that a frame shows what the guest last presented.
+//! guest's own work for it. Still one frame waits at a time, and no line of them forms
+//! (`screen::Line`). A draw that is quicker waits first, on the render thread, so that a frame
+//! shows what the guest last presented. **Measured** on the same host with a macOS guest at
+//! 3840x2160, frames a second that the guest's app made and that the screen showed:
+//!
+//! | the guest's app | Vulkan's swapchain | each draw at its turn | this |
+//! |---|---|---|---|
+//! | full screen, the GPU full | 38 and 35 | 53 and 30 | 50 and 50 |
+//! | a window of 2560x1440 at 60 a second | 37 and 31 | not measured | 55 and 55 |
+//! | a window of 640x360 at 60 a second | 59 and 56 | not measured | 60 and 60 |
 //!
 //! **The wait for the draw's end** is on the window's render thread ([`DirectWindow::present`]), or
 //! for a frame drawn ahead of its turn on the thread that shows it:
