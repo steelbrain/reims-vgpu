@@ -205,8 +205,8 @@ by_name() {
       fi
       ;;
   esac
-  rc=.profile
-  case ${SHELL##*/} in
+  rc=.profile shell=${SHELL:-}
+  case ${shell##*/} in
     zsh) rc=.zshrc ;;
     # A Mac's terminals are login shells, for which bash reads .profile only without .bash_profile.
     bash) if [ "$platform" != macos-arm64 ]; then rc=.bashrc; elif [ -e "$HOME/.bash_profile" ]; then rc=.bash_profile; fi ;;
