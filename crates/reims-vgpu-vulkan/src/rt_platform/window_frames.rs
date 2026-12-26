@@ -1,0 +1,125 @@
+//! What a display window's frames go to the screen through ([`WindowFrames`]): the swapchain of the
+//! window's Vulkan surface (`super::swapchain`), or on Windows, where the GPU's driver copies that
+//! swapchain's presents, Direct3D's (`super::direct_window`). A presenter draws through either
+//! alike: it takes a texture, records into it, waits until it may be drawn into, commits, and
+//! presents.
+
+use super::RtObj;
+use super::command::RtCommandBuffer;
+#[cfg(windows)]
+use super::direct_window::DirectWindow;
+use super::swapchain::RtSwapchain;
+use super::texture::RtTexture;
+use crate::swapchain::{Acquired, Early, Frame, Present};
+
+/// A window's frames (the module doc), on the window's render thread.
+#[derive(Debug)]
+pub enum WindowFrames {
+    /// Through the swapchain of the window's Vulkan surface.
+    Swapchain(Box<RtSwapchain>),
+    /// Through Direct3D's.
+    #[cfg(windows)]
+    Direct(Box<DirectWindow>),
+}
+
+impl WindowFrames {
+    /// Whether the process's windows show through another route by now than this one: the presenter
+    /// ends, and the next is made over that one. True of Vulkan's swapchain once the driver was
+    /// asked and copies (`super::direct_window::asks`), never elsewhere.
+    pub fn outdated(&self) -> bool {
+        #[cfg(windows)]
+        {
+            use super::direct_window::{Route, route};
+            matches!(self, WindowFrames::Swapchain(_)) && route() == Route::Direct
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// The window's screen refreshes every `refresh` nanoseconds ([`RtSwapchain::set_refresh`]);
+    /// Direct3D's frames wait for no count of refreshes.
+    pub fn set_refresh(&mut self, refresh: u64) {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.set_refresh(refresh),
+            #[cfg(windows)]
+            WindowFrames::Direct(_) => {}
+        }
+    }
+
+    /// A texture for the next frame of `size` pixels ([`RtSwapchain::acquire_deferred`],
+    /// `DirectWindow::acquire_deferred`).
+    pub fn acquire_deferred(&mut self, size: (u64, u64)) -> Acquired<Early> {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.acquire_deferred(size),
+            #[cfg(windows)]
+            WindowFrames::Direct(frames) => frames.acquire_deferred(size),
+        }
+    }
+
+    /// Whether an encode of `encode` nanoseconds begun during the wait for `early`'s texture ends
+    /// the frame sooner ([`RtSwapchain::behind`]): never through Direct3D, whose texture is there
+    /// once taken.
+    pub fn behind(&self, early: &Early, encode: u64) -> bool {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.behind(early, encode),
+            #[cfg(windows)]
+            WindowFrames::Direct(_) => false,
+        }
+    }
+
+    /// Waits a little for `early`'s texture ([`RtSwapchain::there_soon`]).
+    pub fn there_soon(&mut self, early: &Early) -> bool {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.there_soon(early),
+            #[cfg(windows)]
+            WindowFrames::Direct(_) => true,
+        }
+    }
+
+    /// Waits until `early`'s texture may be drawn into ([`RtSwapchain::wait_ready`]).
+    pub fn wait_ready(&mut self, early: Early) -> Acquired {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.wait_ready(early),
+            #[cfg(windows)]
+            WindowFrames::Direct(frames) => frames.wait_ready(&early),
+        }
+    }
+
+    /// `early`'s texture, to record into alone ([`RtSwapchain::early_texture`]).
+    pub fn early_texture(&self, early: &Early) -> Option<&RtObj<RtTexture>> {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.early_texture(early),
+            #[cfg(windows)]
+            WindowFrames::Direct(frames) => frames.texture(),
+        }
+    }
+
+    /// `frame`'s texture ([`RtSwapchain::texture`]).
+    pub fn texture(&self, frame: Frame) -> Option<&RtObj<RtTexture>> {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.texture(frame),
+            #[cfg(windows)]
+            WindowFrames::Direct(frames) => frames.texture(),
+        }
+    }
+
+    /// Has `command_buffer` hand `frame` over once it has run ([`RtSwapchain::encode_ready`]);
+    /// through Direct3D it has nothing to encode, as the present waits for its end.
+    pub fn encode_ready(&self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.encode_ready(frame, command_buffer),
+            #[cfg(windows)]
+            WindowFrames::Direct(_) => true,
+        }
+    }
+
+    /// Presents `frame`, which `command_buffer` drew ([`RtSwapchain::present`],
+    /// `DirectWindow::present`).
+    pub fn present(&mut self, frame: Frame, command_buffer: &RtCommandBuffer) -> Present {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.present(frame, command_buffer),
+            #[cfg(windows)]
+            WindowFrames::Direct(frames) => frames.present(command_buffer),
+        }
+    }
+}

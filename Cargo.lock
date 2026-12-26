@@ -474,6 +474,7 @@ dependencies = [
  "parking_lot",
  "reims-vgpu-vulkan",
  "sha2",
+ "windows",
  "windows-sys",
  "zerocopy",
 ]

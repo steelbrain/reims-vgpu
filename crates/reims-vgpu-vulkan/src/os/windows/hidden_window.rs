@@ -1,5 +1,5 @@
-//! A window that is never shown, for the tests of a window's swapchain, on the thread that makes
-//! it: Windows' drivers offer no headless surface.
+//! A window that is never shown, for the tests of what a window's frames go through, on the thread
+//! that makes it: Windows' drivers offer no headless surface.
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -46,6 +46,11 @@ impl HiddenWindow {
         // SAFETY: the window is live and this thread's.
         let sized = unsafe { SetWindowPos(self.0, null_mut(), 0, 0, size.0, size.1, flags) };
         assert_ne!(sized, 0, "{}", std::io::Error::last_os_error());
+    }
+
+    /// Its handle.
+    pub(crate) fn handle(&self) -> *mut c_void {
+        self.0
     }
 
     /// What a Vulkan surface over it is made from.

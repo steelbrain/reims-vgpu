@@ -52,6 +52,8 @@ pub(crate) mod d3d11_surface;
 pub(crate) mod descriptor;
 pub mod device;
 pub mod diag;
+#[cfg(windows)]
+pub mod direct_window;
 pub(crate) mod event;
 pub(crate) mod export;
 pub mod fault;
@@ -83,6 +85,7 @@ pub mod tiled;
 pub mod trip;
 pub mod unbuilt;
 pub(crate) mod unmade;
+pub mod window_frames;
 pub mod window_times;
 
 use std::mem::ManuallyDrop;
