@@ -116,7 +116,7 @@ GUEST_FILES=(guest/prebuilt guest/prebuilt-arm64e firmware/prebuilt/ReimsGraphic
   firmware/prebuilt/ReimsGraphics.toml)
 # The program at the top of the Windows archive, which opens bin/reims-ctl-gui.exe
 # (crates/reims-ctl-gui/open).
-OPENER="Open reims-ctl.exe"
+OPENER="Open Reims vGPU.exe"
 
 die() {
   echo "release.sh: $*" >&2

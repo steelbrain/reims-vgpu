@@ -1,7 +1,9 @@
-//! `Open reims-ctl.exe`, at the top of the Windows archive, where someone who has just unpacked it
+//! `Open Reims vGPU.exe`, at the top of the Windows archive, where someone who has just unpacked it
 //! looks: it starts reims-ctl's window, `bin\reims-ctl-gui.exe` beside it, and ends. That program
 //! stays in `bin`, where the shortcuts lead and where an update replaces it as it runs; this one
 //! has ended by then, so an update puts a new one in its place as it does any other file.
+//!
+//! The person may not know reims-ctl by its name, so what they see here says Reims vGPU.
 //!
 //! A person who opens it inside the zip has it alone, in a temporary folder, as Explorer unpacks
 //! one file: it says to extract the whole zip.
@@ -30,10 +32,10 @@ fn main() -> ExitCode {
 /// Explorer starts it.
 fn open() -> Result<(), String> {
     let here = std::env::current_exe()
-        .map_err(|e| format!("reims-ctl can't tell which folder it is in: {e}"))?;
+        .map_err(|e| format!("Reims vGPU can't tell which folder it is in: {e}"))?;
     let (bin, window) = window_of(&here).ok_or(ALONE)?;
     let started = Command::new(&window).current_dir(bin).spawn();
-    let child = started.map_err(|e| format!("{} did not start: {e}", window.display()))?;
+    let child = started.map_err(|e| format!("Reims vGPU did not start: {e}"))?;
     in_front(child.id());
     Ok(())
 }
@@ -70,7 +72,7 @@ fn say(why: &str) {
     /// `MB_ICONINFORMATION | MB_SETFOREGROUND`, with OK alone.
     const KIND: u32 = 0x40 | 0x1_0000;
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
-    let (text, title) = (wide(why), wide("reims-ctl"));
+    let (text, title) = (wide(why), wide("Reims vGPU"));
     // SAFETY: both texts end with a zero and live until the call returns; no window owns the box.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), KIND) };
 }
@@ -96,7 +98,7 @@ mod tests {
             "新しい フォルダー 🙂",
         ] {
             let root = top.join(folder);
-            let here = root.join("Open reims-ctl.exe");
+            let here = root.join("Open Reims vGPU.exe");
             std::fs::create_dir_all(&root).unwrap();
             assert_eq!(window_of(&here), None, "alone in {folder}");
             let bin = root.join("bin");

@@ -6,13 +6,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// It starts the window's program in its own folder, and says what to do where that is missing.
+/// It starts the window's program in its own folder, and says what to do where that is missing, or
+/// that it did not start, without the program's own name.
 #[test]
 fn it_opens_the_window_or_says_to_extract_the_zip() {
     let top = std::env::temp_dir().join(format!("reims-ctl-opens-{}", std::process::id()));
     let root = top.join("José's größte Dateien");
     std::fs::create_dir_all(root.join("bin")).unwrap();
-    let program = root.join("Open reims-ctl");
+    let program = root.join("Open Reims vGPU");
     std::fs::copy(env!("CARGO_BIN_EXE_reims-ctl-open"), &program).unwrap();
 
     let alone = Command::new(&program).output().unwrap();
@@ -22,6 +23,13 @@ fn it_opens_the_window_or_says_to_extract_the_zip() {
 
     let window = root.join("bin/reims-ctl-gui");
     std::fs::write(&window, "#!/bin/sh\npwd -P > part && mv part ran\n").unwrap();
+    std::fs::set_permissions(&window, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = Command::new(&program).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.starts_with("Reims vGPU did not start: "), "{said}");
+    assert!(!said.contains("reims-ctl"), "{said}");
+
     std::fs::set_permissions(&window, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(Command::new(&program).status().unwrap().success());
     let ran = root.join("bin/ran");

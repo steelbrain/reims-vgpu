@@ -95,7 +95,7 @@ another folder: `... | sh -s -- --channel nightly --dir ~/apps/reims-ctl`.
 You can also download the archive for your computer from the
 [releases page](https://github.com/steelbrain/reims-vgpu/releases):
 
-- **Windows:** right-click the zip, choose **Extract All**, then double-click **Open reims-ctl** in
+- **Windows:** right-click the zip, choose **Extract All**, then double-click **Open Reims vGPU** in
   the folder that makes. It can't start from inside the zip.
 - **Linux and a Mac:** unpack it into a folder of yours, and open `bin/reims-ctl-gui` in it.
 

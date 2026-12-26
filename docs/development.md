@@ -343,7 +343,7 @@ nightly:
   reims-util where x86-64 VMs run) and `qemu/`, the QEMU build with reims-vgpu's device, without the headers,
   static libraries and pkg-config files its install holds for builds, which reims-ctl runs from
   beside its `bin/` (`crates/reims-ctl/src/install.rs`, `packed_qemu`). The Windows one has
-  `Open reims-ctl.exe` at its top (`crates/reims-ctl-gui/open`), for the person who unpacks it: it
+  `Open Reims vGPU.exe` at its top (`crates/reims-ctl-gui/open`), for the person who unpacks it: it
   starts `bin/reims-ctl-gui.exe`, or says to extract the whole zip where that isn't beside it. Beside
   these, at their paths in the checkout, is the guest's side that reims-ctl embeds, as files: the kext sets
   `guest/prebuilt/` and `guest/prebuilt-arm64e/`, and the option ROM

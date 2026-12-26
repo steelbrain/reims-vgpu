@@ -1,4 +1,4 @@
-# The program at the top of the Windows archive, `Open reims-ctl.exe` there (.github/release.sh,
+# The program at the top of the Windows archive, `Open Reims vGPU.exe` there (.github/release.sh,
 # `opener`): it starts bin/reims-ctl-gui.exe and ends. The standard library alone, so it is small.
 [package]
 name = "reims-ctl-open"
