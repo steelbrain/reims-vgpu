@@ -5,7 +5,8 @@
 //! tells the two apart: it needs no card, so what it wakes too late by was the computer's doing.
 
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use crate::serve::now;
@@ -19,8 +20,15 @@ const LATE: Duration = Duration::from_millis(10);
 #[derive(Debug)]
 pub struct OwnTime {
     begins: Instant,
-    /// When the second thread last woke, and what was lost until then.
-    woke: Mutex<(Instant, Duration)>,
+    /// When the second thread last woke, and what was lost until then, in milliseconds: the first in the lower
+    /// half of the bits. Both are one word, as they are nothing without each other.
+    woke: AtomicU64,
+}
+
+/// The two halves of [`OwnTime`]'s word.
+fn halves(woke: u64) -> (Duration, Duration) {
+    let of = |ms: u64| Duration::from_millis(ms & u64::from(u32::MAX));
+    (of(woke), of(woke >> 32))
 }
 
 impl OwnTime {
@@ -49,32 +57,31 @@ impl OwnTime {
     fn at(begins: Instant) -> OwnTime {
         OwnTime {
             begins,
-            woke: Mutex::new((begins, Duration::ZERO)),
+            woke: AtomicU64::new(0),
         }
     }
 
-    /// What was lost until `now`. The second thread may just be held up too.
-    fn lost(woke: (Instant, Duration), now: Instant) -> Duration {
-        let (last, lost) = woke;
-        let late = now.saturating_duration_since(last).saturating_sub(SLEEPS);
-        if late > LATE {
-            lost.saturating_add(late)
-        } else {
-            lost
-        }
+    /// The time since it began until `now`, and what of it was lost. The second thread may just be held up too.
+    fn lost(&self, now: Instant) -> (Duration, Duration) {
+        let all = now.saturating_duration_since(self.begins);
+        let (last, lost) = halves(self.woke.load(Ordering::Relaxed));
+        let late = all.saturating_sub(last).saturating_sub(SLEEPS);
+        let more = if late > LATE { late } else { Duration::ZERO };
+        (all, lost.saturating_add(more))
     }
 
     /// The second thread is awake at `now`.
     fn wakes(&self, now: Instant) {
-        let mut woke = self.woke.lock().unwrap_or_else(PoisonError::into_inner);
-        *woke = (now, OwnTime::lost(*woke, now));
+        let (last, lost) = self.lost(now);
+        let half = |of: Duration| u64::from(u32::try_from(of.as_millis()).unwrap_or(u32::MAX));
+        let woke = half(lost) << 32 | half(last);
+        self.woke.store(woke, Ordering::Relaxed);
     }
 
     /// How much of it there was until `now`.
     pub fn until(&self, now: Instant) -> Duration {
-        let woke = *self.woke.lock().unwrap_or_else(PoisonError::into_inner);
-        let all = now.saturating_duration_since(self.begins);
-        all.saturating_sub(OwnTime::lost(woke, now))
+        let (all, lost) = self.lost(now);
+        all.saturating_sub(lost)
     }
 
     /// How much of it there was until now.
@@ -88,7 +95,7 @@ impl OwnTime {
         let now = now();
         Arc::new(OwnTime {
             begins: now.checked_sub(all).unwrap(),
-            woke: Mutex::new((now, Duration::ZERO)),
+            woke: AtomicU64::new(u64::try_from(all.as_millis()).unwrap()),
         })
     }
 }
