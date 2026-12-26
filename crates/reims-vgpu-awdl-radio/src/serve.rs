@@ -30,7 +30,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
 use reims_vgpu_awdl::Address;
@@ -1238,8 +1238,9 @@ impl Service {
         self.say_can(nothing.map(Why::Now));
     }
 
-    /// Says of a try that the service's end cuts off that it was none, but where it takes longer
-    /// than one does: the card may be what holds it up.
+    /// Says of a try that the service's end cuts off that it was none, but where it goes on for longer
+    /// than one does: the card may be what holds it up. One that is over holds nothing up, however long
+    /// nobody took what it found.
     fn leave_the_try(&mut self) {
         let Some(work) = self.work.take() else { return };
         // It may be over, and nobody took what it found yet.
@@ -1248,11 +1249,11 @@ impl Service {
             Ok(Ok(found)) if found != Found::Silent => {
                 self.note(&work.seat, found);
             }
-            _ if self.now().saturating_sub(work.since) < ANSWERS => {
+            Err(TryRecvError::Empty) if self.now().saturating_sub(work.since) >= ANSWERS => {}
+            _ => {
                 self.memory.let_be(&work.seat.name);
                 self.keep();
             }
-            _ => {}
         }
         self.leaves(work.seat, work.left.dumps);
     }
@@ -3449,6 +3450,55 @@ mod tests {
                     assert_eq!(service.memory.broke(&seat.name, up), counts);
                 }
                 assert_eq!(service.beside(&seat).is_some(), known.is_none());
+            }
+        }
+    }
+
+    /// The next start of the computer takes a card that is still being tried for one that stopped it.
+    #[test]
+    fn a_try_that_is_over_as_the_service_ends_leaves_the_card_to_be_tried_again() {
+        let seat = Seat::made_up("mac80211_hwsim");
+        let now_not = || Nothing::Now("the computer joins a network".into());
+        // What it came to, or that it broke off or goes on, and what the next start takes the card for.
+        let nothing: [(_, _, _); 5] = [
+            ("nothing", Some(Err(now_not())), None),
+            ("a loss", Some(Err(Nothing::Lost)), None),
+            ("silent", Some(Ok(Found::Silent)), None),
+            ("broke", None, None),
+            ("goes on", None, Some(Found::Hung)),
+        ];
+        for (what, found, next) in nothing {
+            for late in [false, true] {
+                let (mut service, _guest, _card) = service();
+                let name = what.replace(' ', "-");
+                let state = format!("rvg-over-{name}-{late}-{}", std::process::id());
+                let state = std::env::temp_dir().join(state);
+                std::fs::create_dir_all(&state).unwrap();
+                service.given.state = Some(state.clone());
+                let (release, start) = (host::release(), host::start());
+                service.memory.begins(&seat.name, &release, &start);
+                service.keep();
+                let mut tell = Some(tries(&mut service, 2437));
+                service.work.as_mut().unwrap().seat = seat.clone();
+                if let Some(found) = found.clone() {
+                    tell.as_ref().unwrap().send(found).unwrap();
+                }
+                if what != "goes on" {
+                    tell = None;
+                }
+                if late {
+                    service.start = now().checked_sub(Duration::from_secs(18)).unwrap();
+                }
+                service.leave_the_try();
+                let kept = std::fs::read_to_string(state.join(CARDS)).unwrap();
+                let known = Memory::read(&kept, "another").of(&seat.name, &release, "another");
+                assert_eq!(known, next.filter(|_| late), "{what}, {late}");
+                let counts = Memory::read(&kept, &start);
+                let up = host::runs() / 1_000_000;
+                let lost = usize::from(what == "a loss");
+                assert_eq!(counts.broke(&seat.name, up), lost, "{what}, {late}");
+                drop(tell);
+                std::fs::remove_dir_all(&state).unwrap();
             }
         }
     }
