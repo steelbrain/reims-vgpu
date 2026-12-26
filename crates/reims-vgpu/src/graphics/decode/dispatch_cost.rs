@@ -25,7 +25,8 @@
 //! The environment picks what runs: `DISPATCH_COST_SHAPE` the shape (`fluid`, the default; `one`,
 //! the same dispatches in one encoder, each after its bindings, whose gap to `fluid` is what an
 //! encoder a dispatch costs; `small`, 64 command buffers of 5 encoders, the median of the pass's
-//! other command buffers; or `heavy`, `fluid` with dispatches whose GPU work outlasts their walk),
+//! other command buffers; `heavy`, `fluid` with dispatches whose GPU work outlasts their walk; or
+//! `long`, `heavy` with a first dispatch of `DISPATCH_COST_FIRST` times (64) the others' threads),
 //! `DISPATCH_COST_RUNS` the runs (5), `DISPATCH_COST_ONLY` one path, for a profile of it
 //! (`decoder` or `platform`), `DISPATCH_COST_SECONDS` a time to keep running that path
 //! for, so a sampling profiler can attach, and `DISPATCH_COST_SPLIT_US` how long a part of a
@@ -67,13 +68,14 @@ use crate::platform::ApiPlatform;
 
 /// How a repetition's work is cut: `cbs` command buffers, committed back to back and then waited
 /// for, each of `dispatches` dispatches in `encoders` compute encoders of as many each, each
-/// dispatch of `groups` threadgroups.
+/// dispatch of `groups` threadgroups, a command buffer's first of `first` rows of as many.
 #[derive(Debug, Clone, Copy)]
 struct Shape {
     cbs: usize,
     dispatches: usize,
     encoders: usize,
     groups: u64,
+    first: u64,
 }
 
 impl Shape {
@@ -83,6 +85,7 @@ impl Shape {
         dispatches: 2600,
         encoders: 2600,
         groups: 1,
+        first: 1,
     };
     /// Fluid's command buffer whose GPU work outlasts its walk, as Fluid Simulation's does on a
     /// Radeon 780M (perfscout4's gbr-780m: about 200 µs of the GPU's a dispatch against a walk of
@@ -102,14 +105,27 @@ impl Shape {
         dispatches: 5,
         encoders: 5,
         groups: 1,
+        first: 1,
     };
 
-    /// The shape `DISPATCH_COST_SHAPE` names: `one`, `small`, `heavy` or, by default, `fluid`.
+    /// The heavy one with a first dispatch that alone runs long on the GPU.
+    const LONG: Shape = Shape {
+        first: 64,
+        ..Shape::HEAVY
+    };
+
+    /// The shape `DISPATCH_COST_SHAPE` names: `one`, `small`, `heavy`, `long` or, by default,
+    /// `fluid`.
     fn chosen() -> Shape {
+        let first = (std::env::var("DISPATCH_COST_FIRST").ok()).and_then(|v| v.parse().ok());
         match std::env::var("DISPATCH_COST_SHAPE").as_deref() {
             Ok("one") => Shape::ONE,
             Ok("small") => Shape::SMALL,
             Ok("heavy") => Shape::HEAVY,
+            Ok("long") => Shape {
+                first: first.unwrap_or(Shape::LONG.first),
+                ..Shape::LONG
+            },
             _ => Shape::FLUID,
         }
     }
@@ -189,8 +205,8 @@ enum Step {
     /// `setBuffer:offset:atIndex:` (or `setBytes:length:atIndex:`, an upload chunk at its offset),
     /// which the bundle sends as a `setBuffers:` of one.
     Buffer(u64, u64, u64),
-    /// `dispatchThreadgroups:threadsPerThreadgroup:` of the shape's threadgroups.
-    Dispatch,
+    /// `dispatchThreadgroups:threadsPerThreadgroup:` of so many rows of the shape's threadgroups.
+    Dispatch(u64),
     /// The encoder's end.
     End,
 }
@@ -213,7 +229,7 @@ fn steps(shape: Shape, cb: usize) -> Vec<Step> {
             Step::Sampler,
             Step::Buffer(OUTPUT_ID, 0, 0),
             Step::Buffer(chunk, offset, 1),
-            Step::Dispatch,
+            Step::Dispatch(if dispatch == 0 { shape.first } else { 1 }),
         ]);
         if (dispatch + 1).is_multiple_of(a_encoder) {
             steps.push(Step::End);
@@ -222,7 +238,7 @@ fn steps(shape: Shape, cb: usize) -> Vec<Step> {
     steps
 }
 
-/// The op the bundle sends for `step`, a dispatch of `groups` threadgroups.
+/// The op the bundle sends for `step`, a dispatch of `groups` threadgroups a row.
 fn step_op(step: Step, groups: u64) -> Vec<u8> {
     match step {
         Step::Begin => op(RGFX_OP_ENCODER_BEGIN_COMPUTE, &[]),
@@ -273,11 +289,11 @@ fn step_op(step: Step, groups: u64) -> Vec<u8> {
             );
             op(RGFX_OP_COMPUTE_SET_BUFFERS, &body)
         }
-        Step::Dispatch => op(
+        Step::Dispatch(rows) => op(
             RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS,
             RgfxComputeOpDispatchThreadgroups {
                 threadgroups_width: groups,
-                threadgroups_height: 1,
+                threadgroups_height: rows,
                 threadgroups_depth: 1,
                 threads_width: THREADS,
                 threads_height: 1,
@@ -419,12 +435,12 @@ impl<P: ApiPlatform> Bench<P> {
                 Step::Pipeline => PIPELINE_ID,
                 Step::Texture(id, _) | Step::Buffer(id, _, _) => id,
                 Step::Sampler => SAMPLER_ID,
-                Step::Begin | Step::Dispatch | Step::End => 0,
+                Step::Begin | Step::Dispatch(_) | Step::End => 0,
             }),
         ) {
             (Step::Begin, _) => Bound::Begin,
             (Step::End, _) => Bound::End,
-            (Step::Dispatch, _) => Bound::Dispatch,
+            (Step::Dispatch(rows), _) => Bound::Dispatch(rows),
             (Step::Pipeline, Some(ObjHandle::ComputePipeline(p))) => Bound::Pipeline(p),
             (Step::Texture(_, index), Some(ObjHandle::Texture(t))) => Bound::Texture(t, index),
             (Step::Sampler, Some(ObjHandle::Sampler(s))) => Bound::Sampler(s),
@@ -503,9 +519,9 @@ impl<P: ApiPlatform> Bench<P> {
                             range: NsRange::new(index, 1),
                         })
                         .go_on(),
-                    Bound::Dispatch => e
+                    Bound::Dispatch(rows) => e
                         .encode(ComputeCmd::DispatchThreadgroups {
-                            threadgroups_per_grid: MtlSize::new(self.shape.groups, 1, 1),
+                            threadgroups_per_grid: MtlSize::new(self.shape.groups, rows, 1),
                             threads_per_threadgroup: MtlSize::new(THREADS, 1, 1),
                         })
                         .go_on(),
@@ -532,7 +548,7 @@ enum Bound<'a, P: Platform> {
     Texture(&'a P::Texture, u64),
     Sampler(&'a P::SamplerState),
     Buffer(&'a P::Buffer, u64, u64),
-    Dispatch,
+    Dispatch(u64),
     End,
 }
 
@@ -666,9 +682,10 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
     println!(
         "  a repetition's latency, its first command buffer's begin to its last one's \
          completion, ms (the decoder's walk commits parts after {} us; {:.1} parts a command \
-         buffer):",
+         buffer; {} long buffers in all, warm ones too):",
         bench.decoder.split_after().as_micros(),
-        1.0 + cut as f64 / (runs * REPS * shape.cbs) as f64
+        1.0 + cut as f64 / (runs * REPS * shape.cbs) as f64,
+        reims_vgpu_vulkan::answer::counted("long-buffers"),
     );
     for (path, late) in paths.iter().zip(&mut late) {
         if late.is_empty() {
@@ -684,17 +701,18 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
 
 /// The fluid shape holds an encoder a dispatch, each dispatch after its pipeline and its five
 /// bindings, its bytes at its own 64-byte offset; the one shape holds the same ops in one encoder,
-/// and the heavy shape the same ops as fluid, each dispatch of [`HEAVY_GROUPS`] threadgroups.
+/// the heavy shape the same ops as fluid, each dispatch of [`HEAVY_GROUPS`] threadgroups, and the
+/// long shape the heavy one's but for its first dispatch, of 64 rows of them.
 #[test]
 fn the_fluid_shape_holds_an_encoder_a_dispatch() {
     let fluid = steps(Shape::FLUID, 0);
     let count = |steps: &[Step], want: Step| steps.iter().filter(|s| **s == want).count();
     assert_eq!(count(&fluid, Step::Begin), 2600);
     assert_eq!(count(&fluid, Step::End), 2600);
-    assert_eq!(count(&fluid, Step::Dispatch), 2600);
+    assert_eq!(count(&fluid, Step::Dispatch(1)), 2600);
     assert_eq!(fluid.len(), 2600 * 9);
     assert_eq!(fluid[..9][0], Step::Begin);
-    assert_eq!(fluid[..9][7], Step::Dispatch);
+    assert_eq!(fluid[..9][7], Step::Dispatch(1));
     assert_eq!(fluid[..9][6], Step::Buffer(CHUNK_ID, 0, 1));
     assert_eq!(fluid[9 * 1022 + 6], Step::Buffer(CHUNK_ID + 1, ALIGN, 1));
     let one = steps(Shape::ONE, 0);
@@ -702,7 +720,10 @@ fn the_fluid_shape_holds_an_encoder_a_dispatch() {
     assert_eq!(one.len(), 2600 * 7 + 2);
     assert_eq!(Shape::SMALL.chunks(), 64);
     assert_eq!(steps(Shape::HEAVY, 0), fluid);
-    let width = |groups| step_op(Step::Dispatch, groups)[8..16].to_vec();
+    let long = steps(Shape::LONG, 0);
+    assert_eq!(long[7], Step::Dispatch(64));
+    assert_eq!((&long[..7], &long[8..]), (&fluid[..7], &fluid[8..]));
+    let width = |groups| step_op(Step::Dispatch(1), groups)[8..16].to_vec();
     assert_eq!(width(Shape::FLUID.groups), 1u64.to_le_bytes());
     assert_eq!(width(Shape::HEAVY.groups), HEAVY_GROUPS.to_le_bytes());
 }
