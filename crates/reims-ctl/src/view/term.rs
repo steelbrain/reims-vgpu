@@ -150,7 +150,8 @@ fn csi(c: &mut Caps, params: &str, fin: u8) {
             if let Some(rest) = params.strip_prefix("?1016;")
                 && let Some(v) = rest.strip_suffix('$')
             {
-                c.sgr_pixels = matches!(v, "1" | "2" | "3" | "4");
+                // 0 is a mode it does not know, and 4 one it knows and never sets.
+                c.sgr_pixels = matches!(v, "1" | "2" | "3");
             }
         }
         b'u' if params.starts_with('?') => c.kitty_keyboard = true,
@@ -249,6 +250,15 @@ mod tests {
         assert_eq!(choose(&c, |_| None), Protocol::Blocks);
         // Nothing back at all.
         assert!(!parse(b"").answered);
+    }
+
+    #[test]
+    fn a_pixel_mouse_the_terminal_holds_off_is_none() {
+        // VTE's answer (GNOME Terminal, Xfce's, Tilix): it knows the mode, and never sets it.
+        assert!(!parse(b"\x1b[?1016;4$y").sgr_pixels);
+        for can in ["1", "2", "3"] {
+            assert!(parse(format!("\x1b[?1016;{can}$y").as_bytes()).sgr_pixels);
+        }
     }
 
     #[test]
