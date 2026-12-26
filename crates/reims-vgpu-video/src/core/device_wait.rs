@@ -24,8 +24,9 @@
 //! [`Lingering`] with its question.
 //!
 //! [`Lingering`]'s thread asks each kept work's question every
-//! [`LINGER_POLL`], and drops it once the device is done: its memory is
-//! freed and its handle destroyed. Work a device never finishes is kept
+//! [`LINGER_POLL`], and drops it at the first of its rounds after the one
+//! that found the device done: its memory is freed and its handle
+//! destroyed. Work a device never finishes is kept
 //! until the process ends: that is what is leaked,
 //! on purpose, since freeing it would hand memory the device may still
 //! write to the host's allocator or back to the guest.
@@ -41,6 +42,13 @@
 //! whether a work that thread kept after it is still kept, its device not
 //! done with it, and may still write memory its keeper was lent
 //! ([`Unfinished::writes_lent`]).
+//!
+//! **The guest is answered first.** Freeing memory and destroying handles
+//! can hold up the driver's calls on other threads, and the caller that
+//! gave the work up may still have calls of its own to make before it
+//! answers the guest (the clear of a picture that did not land). It puts
+//! the drops off while it makes them ([`Lingering::put_off`]); the round
+//! between leaves it the time to say so.
 //!
 //! **Work that writes nothing lent** (a decode into the backend's own
 //! surface whose copy out was never made) is kept as any, and is not held:
@@ -247,8 +255,11 @@ pub struct Lingering {
 #[derive(Default)]
 struct LingeringState {
     work: Vec<Kept>,
-    /// How many works a sweep has taken out of `work` to ask after.
+    /// How many works a sweep has taken out of `work` to ask after, or to
+    /// drop.
     asking: usize,
+    /// How many callers put the drops off now ([`Lingering::put_off`]).
+    put_off: usize,
     /// The number and the keeping thread of each work kept whose device is
     /// not done with it and which may write what its keeper was lent, those
     /// a sweep is asking after among them.
@@ -270,7 +281,22 @@ struct Kept {
     /// Whether it is held ([`Lingering::holds_since`]): one of
     /// [`LingeringState::unheld`] where not.
     held: bool,
+    /// Whether its device was found done with it: its drop is all that is
+    /// left.
+    done: bool,
     work: Box<dyn Unfinished>,
+}
+
+/// The drops of kept work put off ([`Lingering::put_off`]), until its own
+/// drop.
+#[must_use = "the drops are put off for as long as it lives"]
+pub struct PutOff(Arc<Mutex<LingeringState>>);
+
+impl Drop for PutOff {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        state.put_off = state.put_off.saturating_sub(1);
+    }
 }
 
 impl Lingering {
@@ -341,6 +367,7 @@ impl Lingering {
                 since: self.runtime.now(),
                 number,
                 held,
+                done: false,
                 work,
             });
             !std::mem::replace(&mut state.running, true)
@@ -356,6 +383,8 @@ impl Lingering {
         );
         if let Err(error) = started {
             log::warn!("no thread asks after work a device did not finish: {error}");
+            // Twice: the second drops what the first found done.
+            sweep(&self.shared, &*self.runtime);
             sweep(&self.shared, &*self.runtime);
             self.shared.lock().running = false;
         }
@@ -366,6 +395,14 @@ impl Lingering {
     pub fn count(&self) -> usize {
         let state = self.shared.lock();
         state.work.len() + state.asking
+    }
+
+    /// Puts off the drop of every work found done, until what is answered is
+    /// dropped (module docs): for a caller with driver calls to make before
+    /// it answers the guest. A drop already begun goes on.
+    pub fn put_off(&self) -> PutOff {
+        self.shared.lock().put_off += 1;
+        PutOff(Arc::clone(&self.shared))
     }
 
     /// Whether a work that `mark`'s thread kept after the mark is still
@@ -398,45 +435,53 @@ fn run(shared: &Mutex<LingeringState>, runtime: &dyn Runtime) {
     }
 }
 
-/// Asks each kept work whether its device is done, and drops those that
-/// are, with no lock held, which lets go of all they kept. `true` where
-/// none is kept now, the thread marked as ended under the same lock, so
-/// that the next work kept starts another.
+/// Asks each kept work whether its device is done, then drops those an
+/// earlier sweep found done, unless a caller puts the drops off
+/// ([`Lingering::put_off`]), with no lock held, which lets go of all they
+/// kept. `true` where none is kept now, the thread marked as ended under
+/// the same lock, so that the next work kept starts another.
 fn sweep(shared: &Mutex<LingeringState>, runtime: &dyn Runtime) -> bool {
     let asked = {
         let mut state = shared.lock();
         state.asking = state.work.len();
         std::mem::take(&mut state.work)
     };
-    let mut still = Vec::with_capacity(asked.len());
-    for mut kept in asked {
-        if kept.work.finished() {
-            log::warn!(
-                "{}: the device is done with it after {:.1} s, and it is let go",
-                kept.what,
-                runtime.elapsed_since(kept.since).as_secs_f64()
-            );
-            // No longer counted from here: what is let go is being let go.
-            {
-                let mut state = shared.lock();
-                state.asking = state.asking.saturating_sub(1);
-                if kept.held {
-                    state.held.retain(|&(number, _)| number != kept.number);
-                } else {
-                    state.unheld = state.unheld.saturating_sub(1);
-                }
-            }
-            let (what, from) = (kept.what.clone(), runtime.now());
-            drop(kept);
-            let took = runtime.elapsed_since(from);
-            if took >= SLOW_LET_GO {
-                log::info!(
-                    "{what}: letting go of what it kept took {:.0} ms",
-                    took.as_secs_f64() * 1e3
-                );
-            }
+    let (gone, mut still): (Vec<Kept>, Vec<Kept>) = asked.into_iter().partition(|kept| kept.done);
+    for kept in &mut still {
+        if !kept.work.finished() {
+            continue;
+        }
+        kept.done = true;
+        log::warn!(
+            "{}: the device is done with it after {:.1} s, and it is let go",
+            kept.what,
+            runtime.elapsed_since(kept.since).as_secs_f64()
+        );
+        // No longer held from here: what is let go is being let go.
+        let mut state = shared.lock();
+        if kept.held {
+            state.held.retain(|&(number, _)| number != kept.number);
         } else {
-            still.push(kept);
+            state.unheld = state.unheld.saturating_sub(1);
+        }
+    }
+    for kept in gone {
+        {
+            let mut state = shared.lock();
+            if state.put_off > 0 {
+                still.push(kept);
+                continue;
+            }
+            state.asking = state.asking.saturating_sub(1);
+        }
+        let (what, from) = (kept.what.clone(), runtime.now());
+        drop(kept);
+        let took = runtime.elapsed_since(from);
+        if took >= SLOW_LET_GO {
+            log::info!(
+                "{what}: letting go of what it kept took {:.0} ms",
+                took.as_secs_f64() * 1e3
+            );
         }
     }
     let mut state = shared.lock();

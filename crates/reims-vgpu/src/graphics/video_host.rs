@@ -2874,6 +2874,9 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
         }
         let earlier_at = clock.now();
         let mut unlanded = None;
+        // The guest is told before what the hardware is done with is let go, which can hold up the
+        // driver's calls of the clear.
+        let mut _put_off = None;
         match answer {
             None => {
                 if late {
@@ -2917,6 +2920,7 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             Some(Err(error)) => {
                 // Before the clear of its planes and the signal: the hardware may still write
                 // the output.
+                _put_off = Lingering::made().map(Lingering::put_off);
                 hold_stalled_landing(clock, since, &error, name);
                 let held_at = clock.now();
                 let unmade = stage.take_unmade();

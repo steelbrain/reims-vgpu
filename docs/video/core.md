@@ -48,8 +48,10 @@ question until the work is done or `DEVICE_WAIT` (5 s) has passed (`poll_until`)
 work fails as the backend's malfunction, and the decoder or encoder fails each later call at
 once. What the device may still write is kept until it is done: the backend's memory and
 handle, an import of a guest buffer the device writes itself among them, go to `Lingering`,
-whose thread asks each kept work's question every `LINGER_POLL` (100 ms) and drops it once the
-device is done. Work a device never finishes is kept until the process ends, since freeing it
+whose thread asks each kept work's question every `LINGER_POLL` (100 ms) and drops it the round
+after the device is done, or later: a landing that failed puts the drops off until it has cleared
+its planes and told the guest (`Lingering::put_off`), as they can hold up the driver's calls on
+other threads. Work a device never finishes is kept until the process ends, since freeing it
 would hand memory the device may still write back to the allocator or to the guest. A caller
 whose landing waits for the work it kept (`KeptMark`, `Lingering::holds_since`) waits only for
 work that may write memory it was lent (`Unfinished::writes_lent`, `true` unless the work's doc

@@ -189,6 +189,28 @@ fn kept_work_is_let_go_once_its_device_is_done() {
     assert_eq!(second_dropped.load(Ordering::SeqCst), 0, "kept work let go");
 }
 
+/// Work found done is no longer held at once, so that its keeper goes on, and is dropped only once
+/// no caller puts the drops off ([`Lingering::put_off`]): what the keeper still asks of the driver
+/// before it answers the guest never stands behind them. Without one, it is dropped a round after.
+#[test]
+fn a_kept_work_s_drop_waits_for_the_callers_that_put_it_off() {
+    let runtime = StdRuntime::shared();
+    let lingering = Lingering::new(&runtime);
+    let mark = KeptMark::here();
+    let (kept, done, dropped) = work();
+    lingering.keep("a stalled copy", kept);
+    let (first, second) = (lingering.put_off(), lingering.put_off());
+    done.store(true, Ordering::SeqCst);
+    assert!(eventually(|| !lingering.holds_since(mark)));
+    drop(first);
+    std::thread::sleep(3 * LINGER_POLL);
+    assert_eq!(dropped.load(Ordering::SeqCst), 0, "dropped while put off");
+    assert_eq!(lingering.count(), 1, "still kept");
+    drop(second);
+    assert!(eventually(|| dropped.load(Ordering::SeqCst) == 1));
+    assert_eq!(lingering.count(), 0);
+}
+
 /// The thread ends once nothing is kept, and the next work kept starts
 /// another.
 #[test]

@@ -138,6 +138,8 @@ enum Picture {
     /// fail: the work it keeps on the landing's thread, which its device is done with once the
     /// flag is set ([`Stuck`]).
     StallInPages(Arc<AtomicBool>),
+    /// As `StallInPages`, once the work is sent, which is kept in its place.
+    StallKeeping(mpsc::Receiver<NotesTold>),
     /// A failure to land whose work ran past its deadline and writes nothing the landing lent
     /// ([`Unlent`]), as NVDEC's decode past its deadline before its copies were made: in the
     /// output's device caches ([`Landing::failed_in_caches`]) where the flag says so, else in its
@@ -185,6 +187,27 @@ struct Stuck(Arc<AtomicBool>);
 impl Unfinished for Stuck {
     fn finished(&mut self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// As [`Stuck`], which notes at its drop how far the session's event was signalled, what the
+/// guest was told by then.
+struct NotesTold {
+    done: Arc<AtomicBool>,
+    session: std::sync::Weak<HostVideoSession<P>>,
+    told: mpsc::Sender<u64>,
+}
+
+impl Unfinished for NotesTold {
+    fn finished(&mut self) -> bool {
+        self.done.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for NotesTold {
+    fn drop(&mut self) {
+        let told = (self.session.upgrade()).map_or(0, |s| event_of(&s).signaled_value());
+        let _ = self.told.send(told);
     }
 }
 
@@ -360,6 +383,11 @@ impl HostPicture<P> for Picture {
             Picture::StallInPages(done) => {
                 let runtime = StdRuntime::shared();
                 Lingering::process(&runtime).keep("a test's stalled write", Box::new(Stuck(done)));
+                Err("the hardware's write ran past its deadline".into())
+            }
+            Picture::StallKeeping(work) => {
+                let work = Box::new(work.recv().unwrap());
+                Lingering::process(&StdRuntime::shared()).keep("a test's stalled write", work);
                 Err("the hardware's write ran past its deadline".into())
             }
             Picture::StallUnlent(done, in_caches) => {
@@ -1526,6 +1554,32 @@ fn a_stalled_landing_in_its_pages_is_signalled_once_its_kept_work_is_let_go() {
     assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
     assert_eq!(s.counts.lock().failed, 1);
     assert_eq!(counted(STALL_HELD_CODE), held + 1);
+}
+
+/// The guest is told of a stalled picture's failure before what the hardware is done with is let
+/// go, whose memory and handles the driver may take long to free, its other calls waiting behind
+/// them: the session's value is signalled by the drop of the kept work (`Lingering::put_off`).
+#[test]
+fn a_stalled_landing_is_signalled_before_its_kept_work_is_dropped() {
+    let p = FakePlatform::new();
+    let (keep, kept) = mpsc::channel();
+    let answers = vec![Ok(Some(Picture::StallKeeping(kept)))];
+    let s = Arc::new(session(&p, answers, &Log::default()));
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    let stalled = (s.decode(&decode(&bitstream, planes(&pages, &pages, 96)))).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let (told, dropped) = mpsc::channel();
+    let work = NotesTold {
+        done: Arc::clone(&done),
+        session: Arc::downgrade(&s),
+        told,
+    };
+    assert!(keep.send(work).is_ok(), "the landing waits for its work");
+    done.store(true, Ordering::SeqCst);
+    let by_the_drop = dropped.recv_timeout(Duration::from_secs(10));
+    assert_eq!(by_the_drop, Ok(stalled.value), "dropped before the signal");
+    assert!(stalled.landed.as_deref().is_some_and(Landed::failed));
 }
 
 /// A copy into the output's caches that the platform makes no blit encoder for fails the
