@@ -19,7 +19,7 @@ echo "RH kernel $(uname -r), $(. /etc/os-release; echo "$ID")"
 [ -r "$K/vmlinuz" ] || no "no readable kernel"; [ -w /dev/kvm ] || no "no /dev/kvm"
 "$Q" --version | head -1 || no "QEMU does not start"
 mkdir -p "$O/share"
-cp "$HERE/hwsim-guest.sh" "$BIN/reims-vgpu-awdl-radio" "$BIN/reims-vgpu-awdl-radio-try" "$O/share/" || no "the programs"
+cp "$HERE/hwsim-guest.sh" "$HERE/hwsim-leaves.awk" "$BIN/reims-vgpu-awdl-radio" "$BIN/reims-vgpu-awdl-radio-try" "$O/share/" || no "the programs"
 [ -z "${TESTS:-}" ] || cp "$TESTS" "$O/share/wireless-tests" || no "the wireless tests"
 strip "$O"/share/reims-vgpu-awdl-radio* "$O/share/wireless-tests" 2> /dev/null
 [ -z "${JUST:-}" ] || : > "$O/share/just-$JUST"

@@ -149,7 +149,12 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
   joined() {
     local what=$1 t u v a b g k s; shift; rm -f up.txt; s=$(offs) t=$(ms); "$@" > join.txt 2>&1; v=$(cat up.txt 2> /dev/null || echo "$t"); is "$what: the computer joins its network" on "$W0"; u=$(ms); [ "$1" != fresh ] || listed "$what"; sleep 0.5
     a=$(first 'new station|: auth|: assoc' "$v") b=$(first 'connected to' "$t") g=$(left "$t"); rh "$what: the join took $((u - t)) ms; since its begin, told to join after $((v - t)) ms, a search after $(( $(first 'scan started' "$v" | grep . || echo "$t") - t)) ms, its first step after $((${a:-t} - t)), connected after $((${b:-t} - t)), the link gone after $((${g:-t} - t))"; s=$(($(offs) - s))
-    is "$what: the link left for the join" [ -n "$g" ]; is "$what: $s time(s)" [ "$s" -ge 1 -a "$s" -le "${TIMES:-1}" ]
+    is "$what: the link left for the join" [ -n "$g" ]
+    if [ -z "${SLEPT:-}" ]; then is "$what: $s time(s)" [ "$s" = 1 ]; else # as often as there is a reason, each in its own place
+      for k in "nm NetworkManager" "link awdl$N0"; do journalctl -u "${k#* }" -o short-unix | awk -v t="$t" -v k="${k% *}" '$1 * 1000 >= t { at = $1 * 1000 - t; $1 = ""; printf "%d %s%s\n", at, k, $0 }'; done | sort -n > why.txt
+      awk -v W="$W0" -v C=mine -f /rvg/hwsim-leaves.awk why.txt > leaves.txt; k=$?; sed 's/^/RH   /' leaves.txt; is "$what: each of $s leaves is the sleep's or one try's" [ "$k" = 0 -a "$(grep -c '^LEAVES at' leaves.txt)" = "$s" ]
+      [ "$k" = 0 ] || grep -E 'sleep:|starting connection|state change:|alone again|is shared with' why.txt | sed 's/^/RH   /' | cut -c1-230
+    fi
     # The link leaves at the first sign, a search or the join's first step. It has to be gone EARLY ms after that, and before the step where the search came that long before it. The longest seen is 77 ms. One that is gone before both left for a connection's end.
     b=$(first 'scan started' "$v") EARLY=100; [ -n "$a" ] || a=9999999999999; [ -n "$b" ] && [ "$b" -lt "$a" ] || b=
     if [ -z "$g" ] || [ "$a" = 9999999999999 ]; then bad "$what: no time from the join's signs to the link's end"; else
@@ -187,7 +192,7 @@ joins() {
   ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"; back 300 "case 19: after the lost connection came back"; is "case 19: the connection stays" on "$W0"
   is "case 19: the loss is held against nobody" eval '! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'; sleep 6; is "case 19: nor is it later" eval 'has && ! grep -qE "${TAB}(lost|hung)${TAB}" "$KEPT"'
   nmcli connection modify --temporary id mine connection.autoconnect yes; sleepy() { busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Sleep b "$1" > /dev/null; }
-  wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 40); do nmcli --wait 20 connection up id theirs > /dev/null 2>&1 && break; sleep 0.5; done; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; TIMES=2 joined "case 19, NetworkManager's sleep and wake" wakes # it tries the network once before that is back
+  wakes() { sleepy true; sleep 2; sleepy false; local k; for k in $(seq 1 40); do nmcli --wait 20 connection up id theirs > /dev/null 2>&1 && break; sleep 0.5; done; for k in $(seq 1 300); do on "$W0" && break; sleep 0.1; done; }; SLEPT=1 joined "case 19, NetworkManager's sleep and wake" wakes # it tries the network before that is back
   nmcli connection modify --temporary id mine connection.autoconnect no
   [ ! -e just-joined ] || { parts; kill "$E"; return; }
   rh "case 20: searches by name that no join follows"
