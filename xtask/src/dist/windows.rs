@@ -60,11 +60,30 @@ pub fn build_dir(target_dir: &Path) -> PathBuf {
     target_dir.join(TARGET)
 }
 
+/// What the archive's objects are named to end in.
+const OBJECT_ENDINGS: [&str; 2] = ["o", "obj"];
+
+/// What the images that Windows' bindings import from are named to end in: `kernel32.dll`, and
+/// `winspool.drv`, `ntoskrnl.exe` and `clfs.sys`, DLLs by other endings.
+const IMAGE_ENDINGS: [&str; 7] = ["dll", "drv", "exe", "sys", "cpl", "ocx", "ax"];
+
 /// Whether an archive's member is one of rustc's raw-dylib import members, which it names after
-/// their DLL: `kernel32.dll`, and `winspool.drv`, a DLL by another ending.
-fn is_import(member: &str) -> bool {
-    let member = member.to_ascii_lowercase();
-    member.ends_with(".dll") || member.ends_with(".drv")
+/// their DLL, and not an object. A member that is neither by its name is an error that names it:
+/// an import taken for an object fails `llvm-objcopy`, which says no name, and an object taken for
+/// an import would keep its globals' names unseen.
+fn is_import(member: &str) -> Res<bool> {
+    let ending = member.rsplit_once('.').map_or("", |(_, ending)| ending);
+    let one_of = |endings: &[&str]| endings.iter().any(|of| ending.eq_ignore_ascii_case(of));
+    if one_of(&OBJECT_ENDINGS) {
+        Ok(false)
+    } else if one_of(&IMAGE_ENDINGS) {
+        Ok(true)
+    } else {
+        Err(format!(
+            "the archive's member {member} is by its name neither an object nor an import of a \
+             DLL's: xtask/src/dist/windows.rs has the endings of each"
+        ))
+    }
 }
 
 /// Writes `archive`, the archive installed, from `built`, Cargo's, in `work` (module doc): its
@@ -81,7 +100,14 @@ pub fn localize(
     archive: &Path,
 ) -> Res<()> {
     let members = tools.output(AR, &strs_with(&["t"], built))?;
-    let (imports, objects): (Vec<&str>, Vec<&str>) = members.lines().partition(|m| is_import(m));
+    let (mut imports, mut objects) = (Vec::new(), Vec::new());
+    for member in members.lines() {
+        if is_import(member)? {
+            imports.push(member);
+        } else {
+            objects.push(member);
+        }
+    }
 
     let built_objects = work.join("objects.a");
     copy(built, &built_objects)?;
@@ -104,10 +130,12 @@ pub fn localize(
     tools.run(AR, &pack)?;
     install(&packed, archive, 0o644)?;
     let listing = tools.output(NM, &nm_args(archive))?;
-    let globals = member_globals(&listing)
-        .into_iter()
-        .filter(|(member, name)| !is_import(member) && !name.ends_with(RENAMED))
-        .map(|(_, name)| name);
+    let mut globals = Vec::new();
+    for (member, name) in member_globals(&listing) {
+        if !is_import(&member)? && !name.ends_with(RENAMED) {
+            globals.push(name);
+        }
+    }
     check_globals(archive, globals)
 }
 
@@ -439,14 +467,26 @@ pub mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Import members are the DLL-named ones, in any case
+    /// Red where a DLL by an ending other than `.dll` is taken for an object: `ntoskrnl.exe` and
+    /// `clfs.sys` came with a binding of the kernel's functions, and failed the dist
     #[test]
     fn is_import_takes_dll_names() {
-        assert!(is_import("bcryptprimitives.dll"));
-        assert!(is_import("KERNEL32.DLL"));
-        assert!(is_import("winspool.drv"));
-        assert!(!is_import("std-0a.std.0b-cgu.0.rcgu.o"));
-        assert!(!is_import("dll.o"));
+        for import in [
+            "bcryptprimitives.dll",
+            "KERNEL32.DLL",
+            "winspool.drv",
+            "ntoskrnl.exe",
+            "clfs.sys",
+        ] {
+            assert_eq!(is_import(import), Ok(true), "{import}");
+        }
+        for object in ["std-0a.std.0b-cgu.0.rcgu.o", "SDL.c.obj", "dll.o"] {
+            assert_eq!(is_import(object), Ok(false), "{object}");
+        }
+        for neither in ["lib.rmeta", "dll"] {
+            let e = is_import(neither).unwrap_err();
+            assert!(e.contains(&format!("member {neither} is")), "{e}");
+        }
     }
 
     /// Each global but the C API's is renamed once, with its `__imp_` name, in name order
