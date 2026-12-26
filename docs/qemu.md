@@ -3355,8 +3355,12 @@ that what it shows is the change's:
   QEMU runs with `-action reboot=shutdown`, which ends the VM at the guest's
   restart (a step that restarts it on purpose sets `reboot=reset` over QMP
   first, with `set-action`), and the reason of QEMU's `SHUTDOWN` event tells a
-  restart (`guest-reset`) from a power-off (`guest-shutdown`). The panic's text
-  is in the guest's NVRAM, the variables `AAPL,PanicInfo0000` on.
+  restart (`guest-reset`) from a power-off (`guest-shutdown`). QEMU's log has a
+  line for each reset asked for, `VM reset asked for: guest-reset`, or
+  `host-qmp-system-reset` for a QMP client's, and before it one for a vCPU that
+  KVM says shut down, as at a triple fault. The panic's text is in the guest's
+  NVRAM, the variables `AAPL,PanicInfo0000` on, and `reims-ctl report` puts the
+  last one's into its zip as guest-panic.txt.
 - **The guest is asked which kext set it runs.** `reims-ctl start` replaces
   the drivers of an OpenCore image that are other builds than its own, so a
   boot with another commit's `reims-ctl` ran the older set and passed. The
