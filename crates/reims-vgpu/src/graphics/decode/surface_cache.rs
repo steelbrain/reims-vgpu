@@ -578,9 +578,9 @@ use crate::platform::InPlaceRefused;
 use crate::runs;
 
 pub(super) mod exported;
+mod images_ahead;
 pub(crate) mod saved;
 pub(crate) mod shapes;
-#[cfg(any(windows, test))]
 mod spares;
 
 /// The caches' maps and sets by block, on the decoder's fixed hasher ([`KeyBuild`]): a begin
@@ -9110,6 +9110,8 @@ pub(crate) struct Caches<P: Platform> {
     /// The spare surfaces over Direct3D 11 textures made ahead ([`Self::set_drawn`], `exported`).
     #[cfg(windows)]
     drawn_spares: OnceLock<exported::DrawnSpares<P>>,
+    /// The large surfaces' images made ahead ([`Self::make_images_ahead`], `images_ahead`).
+    images_ahead: OnceLock<images_ahead::ImagesAhead<P>>,
 }
 
 /// The counts' code of a shape not made in place over its pages for `why`
@@ -10256,6 +10258,7 @@ impl<P: Platform> Caches<P> {
             syncs_landing: Arc::default(),
             #[cfg(windows)]
             drawn_spares: OnceLock::new(),
+            images_ahead: OnceLock::new(),
         }
     }
 
@@ -10420,6 +10423,52 @@ impl<P: Platform> Caches<P> {
         drop(was);
     }
 
+    /// Has the images of large surfaces' shapes made ahead of their asks from now on, each make
+    /// under the device's reset `gate` (`images_ahead`): set once, at the device's make, after
+    /// [`Self::set_shapes`] and before any cache.
+    pub(crate) fn make_images_ahead(&self, platform: Arc<P>, gate: Arc<parking_lot::RwLock<()>>) {
+        self.make_images_ahead_over(platform, gate, images_ahead::AHEAD_OVER);
+    }
+
+    /// [`Self::make_images_ahead`] for the images of more than `over` bytes.
+    pub(super) fn make_images_ahead_over(
+        &self,
+        platform: Arc<P>,
+        gate: Arc<parking_lot::RwLock<()>>,
+        over: u64,
+    ) {
+        let Some(now) = self.lock().shape_now.clone() else {
+            return;
+        };
+        if let Some(ahead) = images_ahead::ImagesAhead::new(platform, gate, now, over) {
+            drop(self.images_ahead.set(ahead));
+        }
+    }
+
+    /// How many images made ahead are kept, once none is being made.
+    #[cfg(test)]
+    pub(crate) fn images_ahead(&self) -> usize {
+        (self.images_ahead.get()).map_or(0, images_ahead::ImagesAhead::settled)
+    }
+
+    /// The platform's own image of `desc` for the shape `key`, cleared, at no index of the
+    /// guest's: one made ahead for it where it is large (`images_ahead`), else one `maker` makes
+    /// now; `None` where the platform makes none.
+    fn own_image(
+        &self,
+        maker: &ShapeMaker<P>,
+        device: &P::Device,
+        desc: &TextureDesc,
+        key: &ShapeKey,
+    ) -> Option<P::Texture> {
+        let ahead = (self.images_ahead.get())
+            .filter(|ahead| ahead.takes(key.bytes(), self.lock().cache_budget));
+        match ahead {
+            Some(ahead) => ahead.image(maker, device, desc),
+            None => maker(device, desc, false),
+        }
+    }
+
     /// Lays the staged copies' bytes in pieces of `piece` bytes from now on, in place of rt's
     /// unit ([`PIECE`]), as a test's surfaces are shorter than it, [`TEST_SPARE_PIECES`] of them
     /// kept spare.
@@ -10542,7 +10591,7 @@ impl<P: Platform> Caches<P> {
             note(&placed);
             return placed;
         }
-        let Some(image) = maker(device, desc, false) else {
+        let Some(image) = self.own_image(maker, device, desc, &key) else {
             self.lock().counts.shapes.images_refused += 1;
             reims_vgpu_vulkan::answer::count_kind(SHAPE_IMAGE_REFUSED_CODE);
             return None;

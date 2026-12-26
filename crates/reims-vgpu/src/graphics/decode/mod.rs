@@ -2675,6 +2675,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.make_pieces_ahead();
     }
 
+    /// Has the images of large IOSurfaces made ahead of the messages that name them, on a thread
+    /// of their own, each make under the device's reset `gate` (`surface_cache::images_ahead`):
+    /// set once, at the device's make, after [`Self::set_surface_shapes`] and before any surface is
+    /// named.
+    pub(crate) fn make_surface_images_ahead(&self, gate: Arc<parking_lot::RwLock<()>>) {
+        (self.surface_caches).make_images_ahead(Arc::clone(&self.platform), gate);
+    }
+
     /// The platform's clock as a `SURFACE_PAGES` begins on ring 0, which the time to its answer
     /// is counted from ([`Self::surface_pages_answered`]).
     pub(crate) fn surface_pages_begun(&self) -> MonoTime {

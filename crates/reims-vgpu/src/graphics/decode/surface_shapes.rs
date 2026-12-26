@@ -2183,6 +2183,138 @@ mod tests {
         assert_eq!((counts.found, counts.again), (1, 0), "the newest kept");
     }
 
+    /// How [`ahead`]'s images were made: on the thread that asked, or ahead of the ask; and what
+    /// each make ahead waits for first, where the test holds them.
+    #[derive(Default)]
+    struct MadeAhead {
+        asked: AtomicU64,
+        ahead: AtomicU64,
+        held: std::sync::RwLock<()>,
+    }
+
+    /// [`shaped`]'s rig, the images of shapes of more than 128 bytes made ahead, and how its
+    /// images were made.
+    fn ahead() -> (Rig, Arc<MadeAhead>) {
+        let mut r = rig(8);
+        let page = r.page;
+        let made = Arc::new(MadeAhead::default());
+        let (p, count) = (Arc::clone(&r.p), Arc::clone(&made));
+        let asker = std::thread::current().id();
+        r.over_buffers(false);
+        r.dec.set_surface_shapes(
+            Arc::new(
+                move |device: &<FakePlatform as Platform>::Device,
+                      desc: &TextureDesc,
+                      _placed: bool| {
+                    if std::thread::current().id() == asker {
+                        count.asked.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        drop(count.held.read());
+                        count.ahead.fetch_add(1, Ordering::SeqCst);
+                    }
+                    p.own_texture(device, desc)
+                },
+            ),
+            false,
+        );
+        (r.dec.surface_caches).make_images_ahead_over(Arc::clone(&r.p), Arc::default(), 128);
+        r.dec.hold_resource_ids(0, 1);
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true),
+            RGFX_STATUS_OK
+        );
+        queues(&mut r);
+        assert_eq!(r.buffer(10, BLOCK, 2 * page), Ok(()));
+        (r, made)
+    }
+
+    /// The message of a texture `obj_id` of 8 by 8 texels over the `nth` 1024 bytes of the block:
+    /// a shape of its own, of the same image as every other's.
+    fn nth_surface(obj_id: u64, nth: u64) -> Vec<u8> {
+        use zerocopy::FromBytes as _;
+        let mut message = surface_texture(obj_id, 10, 80, (8, 8));
+        reims_vgpu_graphics::wire::RgfxTextureFromIOSurface::mut_from_bytes(&mut message)
+            .unwrap()
+            .offset = nth * 1024;
+        message
+    }
+
+    /// An app's layer takes three surfaces: the first makes its image as it is asked for, the next
+    /// two take images made ahead on another thread, and no more are made than the three. A
+    /// fourth makes its own and has two more made, which go a second after, as no surface takes
+    /// them; small images are made as they are asked for alone.
+    #[test]
+    fn a_layers_surfaces_after_its_first_take_images_made_ahead() {
+        let (mut r, made) = ahead();
+        let ask = |r: &mut Rig, nth| {
+            let message = nth_surface(21 + nth, nth);
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        };
+        let counts = || {
+            (
+                made.asked.load(Ordering::SeqCst),
+                made.ahead.load(Ordering::SeqCst),
+            )
+        };
+        ask(&mut r, 0);
+        assert_eq!(r.dec.surface_caches.images_ahead(), 2);
+        ask(&mut r, 1);
+        ask(&mut r, 2);
+        assert_eq!(counts(), (1, 2), "three surfaces, three makes");
+        assert_eq!(r.dec.surface_caches.images_ahead(), 0);
+        assert_eq!(r.dec.caches().counts().shapes.made, 3);
+
+        ask(&mut r, 3);
+        assert_eq!(r.dec.surface_caches.images_ahead(), 2);
+        assert_eq!(counts(), (2, 4));
+        (r.p.virtual_clock()).advance(std::time::Duration::from_millis(1001));
+        let mut looks = 0;
+        while r.dec.surface_caches.images_ahead() > 0 {
+            looks += 1;
+            assert!(looks < 20_000, "none kept past a second");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        texture(&mut r, 30, 80, (4, 8));
+        assert_eq!(r.dec.surface_caches.images_ahead(), 0, "a small image");
+        assert_eq!(counts(), (3, 4));
+    }
+
+    /// While a large surface's image is made ahead, however long it takes, a surface of another
+    /// size is answered; one that takes that image waits for that make, and makes none beside it
+    #[test]
+    fn a_slow_make_ahead_holds_only_the_surfaces_that_take_it() {
+        let (mut r, made) = ahead();
+        let held = made.held.write().unwrap();
+        assert_eq!(
+            r.dec.decode(&r.device, &nth_surface(21, 0)).unwrap(),
+            Ok(())
+        );
+        texture(&mut r, 30, 80, (7, 8));
+        assert_eq!(made.ahead.load(Ordering::SeqCst), 0, "the make still held");
+        drop(held);
+        assert_eq!(
+            r.dec.decode(&r.device, &nth_surface(22, 1)).unwrap(),
+            Ok(())
+        );
+        assert_eq!(made.asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// No image is made ahead where the two would be over an eighth of the caches' budget: the
+    /// host has little memory to keep them in
+    #[test]
+    fn no_image_is_made_ahead_on_a_small_budget() {
+        let (mut r, made) = ahead();
+        // Two images of 8 by 8 texels of 4 bytes, eight times.
+        for (nth, budget, ahead) in [(0, 4095, 0), (1, 4096, 2)] {
+            r.dec.set_cache_budget(budget);
+            let message = nth_surface(21 + nth, nth);
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+            assert_eq!(r.dec.surface_caches.images_ahead(), ahead);
+        }
+        assert_eq!(made.asked.load(Ordering::SeqCst), 2);
+    }
+
     /// The caches' budget follows what the GPU has free: read again on the age rule's timer while a
     /// shape waits for it, 10 s after it was last read and no earlier, it trims no shape where it
     /// grew past what they hold, and trims them again where it shrank

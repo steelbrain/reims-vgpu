@@ -1173,10 +1173,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // Their age rule runs on a timer too, so the shapes no texture references go
             // while the guest uses no surface (`decode::surface_cache::shapes`, "The bound").
             decoder.start_shape_age_timer();
-            // The reset gate ([`GraphicsControl::reset_gate`]), which the video caches' spare
-            // surfaces' makes hold shared too.
+            // The reset gate ([`GraphicsControl::reset_gate`]), which the makes ahead of the
+            // video caches' surfaces and of large surfaces' images hold shared too.
             let reset_gate: Arc<RwLock<()>> = Arc::default();
             decoder.make_staging_pieces_ahead();
+            decoder.make_surface_images_ahead(Arc::clone(&reset_gate));
             // Every device cache fits one budget together, on any GPU (`decode::surface_cache`,
             // "Within a budget"): where the GPU shares the CPU's memory they are host RAM beside
             // the guest's pages, so the copies stay bounded on a small host; where it has memory

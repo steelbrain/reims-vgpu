@@ -455,7 +455,9 @@ section 5, "The locks around `raise_interrupt`", lists the locks of the library'
   (`reims-vgpu.graphics-let-go-<i>`), ICB creation (`reims-vgpu.icb-create-<i>`), a closed
   process's releases (`reims-vgpu.graphics-closes-<i>`), staged copies of surfaces' caches into
   their pages (`reims-vgpu.graphics-into-pages-<i>`), the pieces those copies keep, made ahead
-  (`reims-vgpu.graphics-staging-pieces-<i>`), the video caches' spare surfaces made ahead on
+  (`reims-vgpu.graphics-staging-pieces-<i>`), large surfaces' images made ahead
+  (`reims-vgpu.graphics-images-ahead-<i>`, let go of where no surface took them by
+  `reims-vgpu.graphics-images-ahead-age`), the video caches' spare surfaces made ahead on
   Windows (`reims-vgpu.graphics-drawn-spares-<i>`) and video
   (`reims-vgpu.graphics-video-<i>`), and
   the thread a decoder's state is let go of on where the walk of its tables at the device's loss
