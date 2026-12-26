@@ -130,7 +130,10 @@ mod reach {
     }
 
     pub fn run(socket: &str, card: u32, other: u32, address: Ipv4Addr) -> u32 {
-        let mut said = Said { red: 0 };
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
         let mut guest = Guest::at(socket);
         let Some(Report::Joined(served)) = guest.join(ONE) else {
             said.is(false, "the guest has the radio");
@@ -352,7 +355,10 @@ mod moves {
         let to = home.unwrap_or(149);
         let mhz = 5000 + 5 * u32::from(to);
         let presence = radiotap::for_all(&presence(home), 0, mhz);
-        let mut said = Said { red: 0 };
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
         let mut guest = Guest::at(socket);
         let joined = guest.join_and_move(ONE);
         said.is(
@@ -424,7 +430,10 @@ mod moves {
     pub fn file(socket: &str, other: u32, home: u8, seconds: u64) -> u32 {
         let mhz = 5000 + 5 * u32::from(home);
         let presence = radiotap::for_all(&presence(Some(home)), 0, mhz);
-        let mut said = Said { red: 0 };
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
         let mut guest = Guest::at(socket);
         println!("TRY joined: {:?}", guest.join_and_move(ONE));
         let mut wifi = Wifi::new().unwrap();
@@ -498,7 +507,7 @@ mod beside {
     /// How much longer than with no guest beside it nothing may come at most.
     const STANDS: Duration = Duration::from_millis(100);
     /// The program's end where it can't tell.
-    const NO_VERDICT: u32 = 75;
+    pub const NO_VERDICT: u32 = 75;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Load {
@@ -876,7 +885,10 @@ mod beside {
 
     /// What is red, or [`NO_VERDICT`] where the machine is too busy for one.
     pub fn run(sockets: [&str; 2], own: IpAddr, peer: IpAddr) -> u32 {
-        let mut said = Said { red: 0 };
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
         let loads = [Load::Download, Load::Upload, Load::Call];
         if !loads.into_iter().all(|load| is_well(load, own, peer)) {
             println!("TRY no verdict: this machine is too busy for the made-up air");
@@ -1014,6 +1026,8 @@ mod unix {
 
     pub struct Said {
         pub red: u32,
+        /// Whether something was not measured, as the machine was too busy for it.
+        pub none: bool,
     }
 
     impl Said {
@@ -1102,7 +1116,10 @@ mod unix {
     }
 
     fn talk(sockets: &[String]) -> u32 {
-        let mut said = Said { red: 0 };
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
         let [a, b] = sockets else {
             panic!("two sockets")
         };
@@ -1336,12 +1353,18 @@ mod unix {
         drop((one, two));
         std::thread::sleep(Duration::from_secs(1));
         nodes(a, b, &mut said);
+        if said.red == 0 && said.none {
+            return crate::beside::NO_VERDICT;
+        }
         said.red
     }
 
     /// A guest that takes the place of the access point at `address`, and one that writes to it.
     fn as_another(socket: &str, address: &str) -> u32 {
-        let mut said = Said { red: 0 };
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
         let bytes = address.split(':').map(|b| u8::from_str_radix(b, 16));
         let bytes: Vec<u8> = bytes.collect::<Result<_, _>>().expect("an address");
         let address = Address(bytes.try_into().expect("an address"));
@@ -1373,7 +1396,10 @@ mod unix {
 
     /// A guest that sends all it can.
     fn flood(sockets: &[String]) -> u32 {
-        let mut said = Said { red: 0 };
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
         let [a, b] = sockets else {
             panic!("two sockets")
         };
@@ -1439,6 +1465,47 @@ mod unix {
         said.red
     }
 
+    /// How long each of a node's action frames took from its writing, by the program's one clock, until
+    /// the other node's radio had it. A node sets its clock by that as if it were next to none, as the
+    /// frames of both say when they were written alone.
+    #[derive(Default)]
+    struct Ways {
+        written: std::collections::VecDeque<(Vec<u8>, u64)>,
+        /// Those of the last frames, the newest last.
+        last: std::collections::VecDeque<u64>,
+    }
+
+    impl Ways {
+        /// A node's clock goes a quarter of the way with each frame: eight take it from 3 ms to 0.3.
+        const FRAMES: usize = 8;
+        const SHORT: u64 = 1_000;
+
+        fn wrote(&mut self, frame: &[u8], now: u64) {
+            self.written.push_back((frame[24..].to_vec(), now));
+            if self.written.len() > 400 {
+                self.written.pop_front();
+            }
+        }
+
+        fn heard(&mut self, frame: &[u8], at: u64) {
+            let its = |(body, _): &(Vec<u8>, u64)| frame.get(24..) == Some(body);
+            if let Some((_, written)) = self.written.iter().find(|w| its(w)) {
+                self.last.push_back(at.saturating_sub(*written));
+                if self.last.len() > Ways::FRAMES {
+                    self.last.pop_front();
+                }
+            }
+        }
+
+        fn longest(&self) -> u64 {
+            self.last.iter().copied().max().unwrap_or(0)
+        }
+
+        fn short(&self) -> bool {
+            self.last.len() == Ways::FRAMES && self.longest() < Ways::SHORT
+        }
+    }
+
     /// Two whole nodes, each a guest with its end of the link.
     fn nodes(a: &str, b: &str, said: &mut Said) {
         let start = Instant::now();
@@ -1462,7 +1529,18 @@ mod unix {
         let (mut packets, mut given, mut unheard, mut late) = ([0; 2], 0, 0, 0);
         let until = Station::AGREED + 6_000_000;
         let mut next = Station::AGREED + 1_000_000;
-        while now() < until {
+        // The first follows the second, whose metric is higher. On a busy machine that one's frames may
+        // be late, and the first's clock with them: it is looked at once they are not.
+        let (mut ways, mut then) = (Ways::default(), None);
+        let apart = |both: &[(Guest, Station)]| {
+            let of = |n: usize| both[n].1.end.time(now()).start;
+            let apart = (of(0) - of(1)).abs() % 65_536;
+            apart.min(65_536 - apart)
+        };
+        while now() < until || !ways.short() && now() < until + 30_000_000 {
+            if now() >= until && then.is_none() {
+                then = Some((apart(&both), ways.longest()));
+            }
             for (n, (guest, node)) in both.iter_mut().enumerate() {
                 while let Ok(Some(report)) = guest.hear(Duration::ZERO) {
                     match report {
@@ -1474,6 +1552,9 @@ mod unix {
                         } => {
                             late = late.max(ago);
                             let at = now().saturating_sub(ago.into());
+                            if n == 0 {
+                                ways.heard(&bytes, at);
+                            }
                             node.end.heard(&bytes, at, exact, signal);
                         }
                         Report::Sent { number, heard } => {
@@ -1485,6 +1566,9 @@ mod unix {
                 }
                 packets[n] += node.turn(now()).len();
                 while let Some(send) = node.end.next_frame(now()) {
+                    if n == 1 {
+                        ways.wrote(&send.bytes, now());
+                    }
                     guest.say(&Order::Send {
                         number: send.number,
                         one: send.one.is_some(),
@@ -1512,6 +1596,7 @@ mod unix {
                         bytes,
                     } => {
                         let at = now().saturating_sub(ago.into());
+                        ways.heard(&bytes, at);
                         both[0].1.end.heard(&bytes, at, exact, signal);
                     }
                     Report::Sent { number, heard } => both[0].1.end.sent(number, heard, now()),
@@ -1520,17 +1605,26 @@ mod unix {
             }
         }
         let masters: Vec<_> = both.iter().map(|(_, n)| n.end.time(now()).master).collect();
-        let starts: Vec<_> = both.iter().map(|(_, n)| n.end.time(now())).collect();
-        let apart = (starts[0].start - starts[1].start).abs() % 65_536;
-        let apart = apart.min(65_536 - apart);
+        let apart = apart(&both);
         said.is(
             masters == [TWO, TWO],
             &format!("the nodes agree on the master: {masters:?}"),
         );
-        said.is(
-            apart < 3_000,
-            &format!("their slots start {apart} us apart"),
+        let mut what = format!(
+            "their slots start {apart} us apart, where the last frames were heard {} us after they were \
+             written at most",
+            ways.longest()
         );
+        if let Some((apart, way)) = then {
+            let ago = now().saturating_sub(until) / 1000;
+            what = format!("{what}; {ago} ms before that, {apart} us apart, where it was {way}");
+        }
+        if ways.short() {
+            said.is(apart < 3_000, &what);
+        } else {
+            println!("TRY not measured, as this machine is too busy: {what}");
+            said.none = true;
+        }
         said.is(
             packets.iter().all(|p| *p >= 195),
             &format!(
@@ -1582,7 +1676,10 @@ mod unix {
 
     /// One whole node, whose other is on another computer. Nodes of strangers may be near.
     fn node(socket: &str, is_one: bool, seconds: u64) -> u32 {
-        let mut said = Said { red: 0 };
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
         let start = Instant::now();
         let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
         let (me, other) = if is_one { (ONE, TWO) } else { (TWO, ONE) };

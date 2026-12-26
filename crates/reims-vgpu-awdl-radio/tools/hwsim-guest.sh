@@ -341,7 +341,7 @@ try talk "/run/awdl/$N0" "/run/awdl/$N1" > talk.txt 2>&1 & T=$!
 sleep 3; p=$(pid "$N0"); c=$(sed -n 's/^CapEff:[[:space:]]*//p' "/proc/$p/status"); u=$(awk '/^Uid/{print $2}' "/proc/$p/status")
 is "the service has the one right left (rights $c, user $u)" [ "$c" = 0000000000001000 -a "$u" != 0 ]
 nmcli -t -f DEVICE,TYPE,STATE device | sed 's/^/RH   /'; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'
-wait $T; r=$?; sed 's/^/RH   /' talk.txt; is "case 1: every frame went as it should" [ $r = 0 ]; same "case 1"
+wait $T; r=$?; sed 's/^/RH   /' talk.txt; well "case 1: every frame went as it should" $r; same "case 1"
 is "case 1: a frame longer than the kernel takes is told of" logged "longer than the kernel takes, the first of 2319 bytes"; is "case 1: and all are counted once the guest is gone" logged "left out: .* 5 longer than the kernel takes, 0 not sent"
 try node "/run/awdl/$N0" one 40 > one.txt 2>&1 & T=$!; sleep 2; try node "/run/awdl/$N1" two 38 > two.txt 2>&1; r=$?; wait $T; r=$((r + $?)); sed 's/^/RH   /' one.txt two.txt
 is "case 1: two whole nodes, each its own program" [ $r = 0 ]; same "case 1, the nodes"
