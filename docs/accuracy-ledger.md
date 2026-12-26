@@ -125,17 +125,17 @@ buffer's alignment, 256, or the texture-buffer alignment, the larger
 nothing encoded: a blit copy to or from a texture buffer (`Gap::TextureCopy`); on Windows, under
 Intel's driver from version 101.2140, a blit copy between two multisampled textures of which one
 is a view in another format than the other's (the same gap), as that driver loses the device at
-such a copy; and a copy
-between regions of two textures over one buffer whose bytes meet where rt cannot cut the copy
-into ordered slabs, or between two textures whose memory meets where one is placed in a heap
-(`Gap::OverlappingCopy`). So is a copy between two buffers over the same memory, or of an indirect
+such a copy. So is a copy between two buffers over the same memory, or of an indirect
 command buffer's commands onto its own, whose ranges lie so few bytes apart that rt would record
 more than 65,536 copies for it (`Limit::OverlappingCopy`, `rt-refused-limit`): a Mac makes it. A
 guest's blit or compute command refused so, for any reason that is not Metal's (`Error::basis`),
 fails its command buffer with `MTLCommandBufferErrorInternal`, but
 for one that names what is not there: a buffer offset set on an empty slot, a copy past a
 texture's levels, slices or bounds, an indirect dispatch whose arguments run past their buffer
-(`rt_platform/blit.rs`, `Stop::answer`). rt makes no texture over a buffer but a 2D texture of one
+(`rt_platform/blit.rs`, `Stop::answer`). A copy between regions of two textures over one buffer
+whose bytes meet where rt cannot cut the copy into ordered slabs, and one of whole levels between
+two textures of one heap whose memory meets, go through memory of rt's own, one copy more of their
+bytes than a Mac makes. rt makes no texture over a buffer but a 2D texture of one
 level, sample and slice, or a texture buffer (`Gap::TextureOverBuffer`), so a linear texture
 (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) of any other shape, a 2D
 array among them, answers nil without asking rt, counted nowhere (`rt_platform/buffer.rs`,
@@ -204,8 +204,8 @@ the call (measured by metal2vulkan on the M3 Max), and what Metal runs after one
 validation layer is not measured (`rt_platform/compute.rs`). A render pass that resolves into a texture made without
 `RenderTarget` usage that rt can resolve into neither in place nor through a resolve image is
 refused (`Gap::RenderPass`, `ResolveUsage`) and skipped whole (below), where Metal resolves into a
-texture of any usage: a colour texture of a type other than 2D, 2D
-array, cube and cube array or of a format the device's optimal image does not render, a texture
+texture of any usage: a colour texture of a format the device's optimal image does not render, a
+3D texture of `BGR10_XR_sRGB` or `BGRA10_XR_sRGB`, a texture
 in place over a dma-buf's import, and a view of another pixel format of a texture in place over a
 buffer whose linear image takes no attachment usage. A resolve into a texture in place over a
 buffer whose linear image takes no attachment usage (every format on the RTX 3090 and on the

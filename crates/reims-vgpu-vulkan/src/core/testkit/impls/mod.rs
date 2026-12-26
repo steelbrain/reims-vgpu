@@ -1052,10 +1052,9 @@ mod tests {
     /// recording nothing, as the Vulkan platform refuses it: a region of another texture placed
     /// over it, or of a texture in place over a buffer placed over it, and a buffer's bytes placed
     /// over it, either way, which Metal's validation stops (`Refusal::AliasingCopy`, counted as
-    /// `rt-refused-metal`); and a whole level into a whole level between two textures placed over
-    /// each other, which the platform builds no order for (`Gap::OverlappingCopy`, counted as
-    /// `rt-refused-gap`). The same copies of memory apart, or of another heap's, and a copy
-    /// between two textures in place over one buffer, are recorded
+    /// `rt-refused-metal`). A whole level into a whole level between two textures placed over each
+    /// other, the same copies of memory apart, or of another heap's, and a copy between two
+    /// textures in place over one buffer, are recorded.
     #[test]
     fn a_copy_between_a_heap_texture_and_memory_it_aliases_is_refused() {
         use crate::core::platform::Encoded;
@@ -1153,7 +1152,9 @@ mod tests {
         let recorded = [
             region(&a, &apart, 8),
             region(&a, &elsewhere, 64),
+            region(&a, &b, 64),
             slices(&a, &apart),
+            slices(&a, &b),
             region(&first, &second, 8),
             upload(&beside, &c),
             download(&c, &beside),
@@ -1163,9 +1164,9 @@ mod tests {
         }
         let refused = [
             region(&a, &b, 8),
-            region(&a, &b, 64),
-            slices(&a, &b),
             region(&first, &c, 8),
+            region(&first, &c, 64),
+            slices(&c, &first),
             upload(&under, &c),
             download(&c, &under),
         ];

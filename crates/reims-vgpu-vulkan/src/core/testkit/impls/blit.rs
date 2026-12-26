@@ -316,7 +316,18 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
                     destination_level,
                     destination_origin,
                 )
-                || aliasing(source_texture, destination_texture)
+                || {
+                    // The whole of both levels, which is a copy of entire texture surfaces.
+                    let is_whole = |t: &Fk<kind::Texture>, level: u64, origin: MtlOrigin| {
+                        (t.modelled_desc()).is_some_and(|d| {
+                            [origin.x, origin.y, origin.z] == [0; 3]
+                                && size == level_extent(&d, level)
+                        })
+                    };
+                    let whole = is_whole(source_texture, source_level, source_origin)
+                        && is_whole(destination_texture, destination_level, destination_origin);
+                    aliasing(source_texture, destination_texture, whole)
+                }
         }
         BlitCmd::CopyTextureSlices {
             source_texture,
@@ -358,7 +369,7 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
                 let off = |t: &TexDesc, slice, level| place(t, slice, level, [0; 3], size).is_err();
                 off(&s, source_slice, source_level + l)
                     || off(&d, destination_slice, destination_level + l)
-            }) || aliasing(source_texture, destination_texture)
+            }) || aliasing(source_texture, destination_texture, true)
         }
         _ => false,
     }
@@ -444,17 +455,19 @@ fn bytes_copy(
 /// Whether the Vulkan platform's runtime refuses a copy between the textures `source` and
 /// `destination` for memory they alias (metal2vulkan-runtime's `texture_copy`): two textures,
 /// not one texture or a texture and its view, whose memory meets ([`Bound`]) where either is
-/// placed in a heap. Of two textures placed in a heap, a whole level into a whole level is the
-/// runtime's gap (`Gap::OverlappingCopy`, counted as `rt-refused-gap`); any other such copy is
-/// Metal's refusal (`Refusal::AliasingCopy`, counted as `rt-refused-metal`). Two textures in
-/// place over one buffer copy in slabs.
-fn aliasing(source: &Fk<kind::Texture>, destination: &Fk<kind::Texture>) -> bool {
+/// placed in a heap, but `whole` levels between two placed in one. It is Metal's refusal
+/// (`Refusal::AliasingCopy`, counted as `rt-refused-metal`). Two textures in place over one
+/// buffer copy in slabs.
+fn aliasing(source: &Fk<kind::Texture>, destination: &Fk<kind::Texture>, whole: bool) -> bool {
     let (s, d) = (root(source), root(destination));
     if s.id() == d.id() {
         return false;
     }
     match (bound(&s), bound(&d)) {
-        (Some(a), Some(b)) => !(a.in_place && b.in_place) && a.meets(b),
+        (Some(a), Some(b)) => {
+            let copied = (a.in_place && b.in_place) || (whole && !a.in_place && !b.in_place);
+            !copied && a.meets(b)
+        }
         _ => false,
     }
 }
