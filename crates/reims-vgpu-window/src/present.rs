@@ -206,6 +206,14 @@ pub trait VulkanTarget {
         None
     }
 
+    /// The window's handle (`HWND`), which a composition of Direct3D's shows over
+    /// (`reims_vgpu_vulkan::rt_platform::direct_window`): what is made over it is dropped before
+    /// the window goes, as its Vulkan surface is. `None` where there is none.
+    #[cfg(target_os = "windows")]
+    fn native_window(&self) -> Option<*mut std::ffi::c_void> {
+        None
+    }
+
     /// A plane the compositor shows a buffer on over the window, with no draw of the window's own
     /// (`crate::direct`): on Linux under Wayland a subsurface of the window's surface, made at its
     /// first ready (`native/linux/plane.rs`), which the caller drops before the window goes, as it

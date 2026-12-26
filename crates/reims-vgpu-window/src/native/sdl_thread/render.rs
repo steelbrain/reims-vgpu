@@ -93,6 +93,16 @@ impl VulkanTarget for Target {
         unsafe { super::super::compositor_device(self.0) }
     }
 
+    /// The handle of SDL's window, none where SDL names none (`super::super::windows::handle_of`).
+    #[cfg(target_os = "windows")]
+    fn native_window(&self) -> Option<*mut std::ffi::c_void> {
+        // SAFETY: the window lives while the render thread holds the target (above). SDL reads a
+        // property of it that it sets before the target is given, as its making of the window's
+        // Vulkan surface on this thread does (`create_surface`).
+        let handle = unsafe { super::super::windows::handle_of(self.0) };
+        (!handle.is_null()).then_some(handle)
+    }
+
     /// The plane over SDL's window's Wayland surface (`super::super::direct_plane`), none on X11:
     /// the presenter that holds it is dropped on the render thread before the window's release is
     /// posted ([`run`]), as its Vulkan surface is.

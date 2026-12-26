@@ -1074,6 +1074,17 @@ runtime's own device. The switches above apply, and `resolution=` too.
   each image presented crosses to the compositor's GPU through the window
   system, once a present (an RTX 3090 on PCIe 3.0 x4 spends 16.4 ms of its
   link on a 3648 × 2039 present; reims-vgpu-vulkan's `swapchain`). `manual`
+- On a Windows host whose GPU driver copies a Vulkan window's frames into
+  the window (Intel's does), the frames go through Direct3D 11 instead: the
+  desktop then shows them with no draw of its own, a refresh sooner. The
+  driver is asked once a process, as the first window opens, by two windows
+  of 64 pixels left of every screen, which take no focus and no place in
+  the taskbar; the window shows through Vulkan until the answer, and where
+  Direct3D fails, at its start or at any frame, from then on. The log says
+  which way the frames go. `manual`,
+  `test: reims-vgpu-vulkan::rt_platform::direct_window::a_window_s_frames_go_through_direct3d_on_vulkan`,
+  `test: reims-vgpu-vulkan::rt_platform::direct_window::a_failed_present_sends_the_windows_back_to_the_swapchain_on_vulkan`,
+  `test: reims-vgpu-vulkan::rt_platform::direct_window::asks::the_driver_is_asked_beside_the_screens_with_no_focus_taken_on_vulkan`
 - Until the guest's desktop first shows through its GPU driver, and after it
   goes (the firmware's and the boot's screens, and an x86-64 guest's
   installer and Recovery, which macOS draws there without the GPU), the
@@ -1091,7 +1102,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   wait again. While the screen shows none of them, no more are presented,
   so none is held with the guest's work behind it. Until the driver has
   told of a first frame shown, the window waits for none, and on macOS it
-  never does. `manual`,
+  never does. Through Direct3D, on Windows, one frame at most waits.
+  `manual`,
   `test: reims-vgpu-vulkan::swapchain::a_window_s_draws_take_turns_with_fifo_and_not_on_macos`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_draws_its_next_frame_as_the_last_one_shows`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_one_shows_late`,

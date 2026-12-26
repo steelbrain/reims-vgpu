@@ -227,10 +227,11 @@ pub(super) unsafe fn is_arranged(window: *mut SDL_Window) -> bool {
 ///
 /// # Safety
 ///
-/// On the UI thread, which made `window`, a window SDL has open.
+/// `window` is a window SDL has open, for the call: on the UI thread, which made it, or on its
+/// render thread while it holds the window's target (`super::sdl_thread::render`).
 pub(super) unsafe fn handle_of(window: *mut SDL_Window) -> *mut c_void {
-    // SAFETY: SDL's window, on its thread (the caller's promise); the handle lives while SDL's
-    // window does.
+    // SAFETY: SDL's window, open for the call (the caller's promise); the handle lives while SDL's
+    // window does, and SDL locks a window's properties for each read.
     unsafe {
         SDL_GetPointerProperty(
             SDL_GetWindowProperties(window),

@@ -30,6 +30,13 @@
 //! swapchain and draws nothing. The plane shows frames only once the swapchain has presented one
 //! of the drawable's size, so the window's own surface has a buffer of its size under the plane.
 //!
+//! **Windows.** Where the GPU's Vulkan driver shows a swapchain by a copy into the window, a
+//! window's frames go through Direct3D instead (`reims_vgpu_vulkan::rt_platform::direct_window`):
+//! the sink has the driver asked as it is made, before any window draws, and a presenter over a
+//! swapchain ends once the answer says so, the next made over Direct3D. Where that one fails, at
+//! its make or at any frame, it ends too, and the next is over the swapchain again. The window
+//! stays through each change, and shows its last frame until the next presenter's first.
+//!
 //! **The wait for the image, then the encode**, so that a frame shows what the guest last presented
 //! once its image is there. Only where the window is behind the screen, held by the window system
 //! for less time than its last encode took (`reims_vgpu_vulkan::rt_platform::swapchain`'s module
@@ -82,6 +89,7 @@ use reims_vgpu_vulkan::core::platform::Handle;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
+use reims_vgpu_vulkan::rt_platform::window_frames::WindowFrames;
 use reims_vgpu_vulkan::rt_platform::window_times;
 use reims_vgpu_vulkan::swapchain::{Acquired, Present, Refused};
 use reims_vgpu_window::{
@@ -102,6 +110,8 @@ pub(super) fn sink(
     presented: &Arc<Presented<RtPlatform>>,
 ) -> Option<Arc<dyn FrameSink>> {
     let draw = ScanoutDraw::new(platform, region, shown, presented)?;
+    #[cfg(windows)]
+    reims_vgpu_vulkan::rt_platform::direct_window::asks::ask(&draw.device);
     Some(Arc::new(RtScanoutSink {
         draw: Arc::new(draw),
         routed: AtomicBool::new(false),
@@ -163,10 +173,10 @@ impl FrameSink for RtScanoutSink {
             return Some(Box::new(Lost));
         }
         self.log_route(target);
-        match swapchain_over(&self.draw, target) {
-            Ok(swapchain) => Some(Box::new(RtPresenter {
+        match frames_over(&self.draw, target) {
+            Ok(frames) => Some(Box::new(RtPresenter {
                 draw: Arc::clone(&self.draw),
-                swapchain,
+                frames,
                 last_present: None,
                 encode_time: 0,
                 showed: None,
@@ -196,6 +206,31 @@ impl FrameSink for RtScanoutSink {
         let answer = entry::run(|| unsafe { RtSwapchain::presents_to(&self.draw.device, system) });
         Some(answer.map_err(|refused| refused.to_string()))
     }
+}
+
+/// What the frames of the window `target` go to the screen through, on `draw`'s device: the
+/// swapchain of its Vulkan surface, or on Windows, once the GPU's driver is known to copy that
+/// one's presents, Direct3D's. Where Direct3D's is refused, every window of the process is over its
+/// swapchain from then on.
+fn frames_over(
+    draw: &ScanoutDraw<RtPlatform>,
+    target: &dyn VulkanTarget,
+) -> Result<WindowFrames, Refused> {
+    #[cfg(windows)]
+    {
+        use reims_vgpu_vulkan::rt_platform::direct_window::{DirectWindow, Route, give_up, route};
+        if route() == Route::Direct
+            && let Some(window) = target.native_window()
+        {
+            // SAFETY: the window lives until its render thread, which this is, has dropped the
+            // presenter that holds the frames, its only one.
+            match entry::run(|| unsafe { DirectWindow::new(&draw.device, window) }) {
+                Ok(frames) => return Ok(WindowFrames::Direct(Box::new(frames))),
+                Err(why) => give_up(&why),
+            }
+        }
+    }
+    swapchain_over(draw, target).map(|frames| WindowFrames::Swapchain(Box::new(frames)))
 }
 
 /// A swapchain over the window's surface `target` makes on the instance of `draw`'s device.
@@ -234,8 +269,8 @@ impl Presenter for Lost {
 struct RtPresenter {
     /// The scanout's buffer, the queue and the scanout.
     draw: Arc<ScanoutDraw<RtPlatform>>,
-    /// The swapchain.
-    swapchain: RtSwapchain,
+    /// What its frames go to the screen through.
+    frames: WindowFrames,
     /// The latest guest `PRESENT_SURFACE` number shown by the window's previous swapchain present,
     /// or `None` when the previous present showed a scanout or none has been presented yet.
     last_present: Option<u64>,
@@ -274,8 +309,9 @@ impl Presenter for RtPresenter {
     /// present once rt has scheduled the draw; nothing, the image kept for the next draw, where the
     /// display has nothing to draw. [`Drawn::Undrawn`], the image kept too, where the draw is
     /// refused (`sink`'s module doc, "A refused draw"), or rt refuses its present or its commit:
-    /// the window draws it again for a while. [`Drawn::Unshown`] where the window system did not take the frame, or it ended
-    /// without running: the window draws it again, over a swapchain made again.
+    /// the window draws it again for a while. [`Drawn::Unshown`] where the window system did not
+    /// take the frame, or it ended without running: the window draws it again, over a swapchain
+    /// made again.
     fn draw(
         &mut self,
         drawable: (u64, u64),
@@ -303,8 +339,12 @@ impl Presenter for RtPresenter {
                     return Drawn::Presented;
                 }
             }
-            self.swapchain.set_refresh(self.draw.refresh());
-            let early = match self.swapchain.acquire_deferred(drawable) {
+            if self.frames.outdated() {
+                // The next presenter's frames go another way (the module doc, "Windows").
+                return Drawn::Ended;
+            }
+            self.frames.set_refresh(self.draw.refresh());
+            let early = match self.frames.acquire_deferred(drawable) {
                 Acquired::Image(early) => early,
                 Acquired::Retry => return Drawn::Retry,
                 Acquired::Refused => return Drawn::Refused,
@@ -313,18 +353,18 @@ impl Presenter for RtPresenter {
                 Acquired::Lost => return Drawn::Lost,
             };
             let mut ahead = None;
-            if self.swapchain.behind(&early, self.encode_time) {
-                let texture = self.swapchain.early_texture(&early).map(Handle::clone_ref);
+            if self.frames.behind(&early, self.encode_time) {
+                let texture = self.frames.early_texture(&early).map(Handle::clone_ref);
                 ahead = texture.and_then(|texture| {
                     let encode = || self.draw.encode_ahead(&texture, place, cursor, overlay);
-                    let there = || self.swapchain.there_soon(&early);
+                    let there = || self.frames.there_soon(&early);
                     self.draw.encode_until(self.showed, encode, there)
                 });
                 if let Some(ahead) = &ahead {
                     self.encode_time = ahead.took();
                 }
             }
-            let frame = match self.swapchain.wait_ready(early) {
+            let frame = match self.frames.wait_ready(early) {
                 Acquired::Image(frame) => frame,
                 Acquired::Retry => return Drawn::Retry,
                 Acquired::Refused => return Drawn::Refused,
@@ -335,7 +375,7 @@ impl Presenter for RtPresenter {
             // drop takes time.
             let mut unshown = None;
             let mut showed = ahead.as_ref().map(Ahead::showed);
-            let (swapchain, encode_time) = (&self.swapchain, &mut self.encode_time);
+            let (frames, encode_time) = (&self.frames, &mut self.encode_time);
             let committed = self.draw.scoped(|| {
                 let ahead = ahead.map(|ahead| self.draw.still_shown(ahead, frame));
                 let (command_buffer, presents) = match ahead {
@@ -345,7 +385,7 @@ impl Presenter for RtPresenter {
                         unshown = none.and_then(Result::err);
                         let began = trace::now();
                         showed = Some(self.draw.showing());
-                        let texture = swapchain.texture(frame)?;
+                        let texture = frames.texture(frame)?;
                         let drawn = self.draw.encode(texture, place, cursor, overlay)?;
                         *encode_time = trace::now().saturating_sub(began);
                         drawn
@@ -353,7 +393,7 @@ impl Presenter for RtPresenter {
                 };
                 let latest = presents.latest().0;
                 // A draw dropped here answers its presents at the next refresh.
-                if !swapchain.encode_ready(frame, &command_buffer) {
+                if !frames.encode_ready(frame, &command_buffer) {
                     return None;
                 }
                 presents.after(&command_buffer);
@@ -374,7 +414,7 @@ impl Presenter for RtPresenter {
                     Drawn::Nothing
                 };
             };
-            let presented = self.swapchain.present(frame, &command_buffer);
+            let presented = self.frames.present(frame, &command_buffer);
             drop(unshown);
             match presented {
                 Present::Taken => {
@@ -540,10 +580,68 @@ mod tests {
         assert!(showed, "the window presented no frame in 20 s");
     }
 
+    /// On the host's desktop, a display's window shows a guest's picture that moves, a new frame
+    /// each 60th of a second, and stays up while the test's standard input stays open, ten minutes
+    /// at most: a harness handles it meanwhile (resizes it, takes it in and out of full screen,
+    /// puts it in front, lets the screen sleep) and looks at what the desktop shows. The picture is
+    /// 1280 x 720 of one colour, red 20, green 200 and blue 100, under a white bar of 64 columns
+    /// that goes right by 8 a frame. It prints `WINDOW SHOWN` once it shows. Ignored, as it opens a
+    /// window on the desktop
+    #[test]
+    #[ignore = "opens a window on the host's desktop"]
+    fn on_vulkan_a_window_stays_up_with_a_moving_picture() {
+        use std::io::Read as _;
+        use std::sync::mpsc;
+
+        const SIZE: (u32, u32) = (1280, 720);
+        let shown = on_the_desktop_with(
+            WindowConfig::default(),
+            (1280, 720),
+            Some(SIZE),
+            |window, pixels| {
+                println!("WINDOW SHOWN");
+                let (closed, input) = mpsc::channel();
+                std::thread::Builder::new()
+                    .name("picture-stdin".into())
+                    .spawn(move || {
+                        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+                        let _ = closed.send(());
+                    })
+                    .expect("the thread reading standard input");
+                for frame in 0..36_000_usize {
+                    if input.try_recv().is_ok() {
+                        break;
+                    }
+                    let at = frame * 8 % SIZE.0 as usize;
+                    for (n, pixel) in pixels.iter().enumerate() {
+                        let column = n % SIZE.0 as usize;
+                        let white = (at..at + 64).contains(&column);
+                        let colour = if white { 0x00ff_ffff } else { 0x0014_c864 };
+                        pixel.store(colour, Ordering::Relaxed);
+                    }
+                    window.new_frame();
+                    std::thread::sleep(Duration::from_micros(16_000));
+                }
+            },
+        );
+        assert!(shown, "the window presented no frame in 20 s");
+    }
+
+    /// [`on_the_desktop_with`] a display with no picture, which draws black.
+    fn on_the_desktop(config: WindowConfig, mode: (u16, u16), held: impl FnOnce(&Window)) -> bool {
+        on_the_desktop_with(config, mode, None, |window, _| held(window))
+    }
+
     /// Opens a display's window with `config` on rt's device, offering `mode`, and waits up to
     /// 20 s for it to show, a new frame each 50 ms; where it shows, `held` has it, and it then
-    /// closes. Whether it showed.
-    fn on_the_desktop(config: WindowConfig, mode: (u16, u16), held: impl FnOnce(&Window)) -> bool {
+    /// closes. Whether it showed. Where `picture` is a size, the display's scanout is of it, at the
+    /// region's start, whose pixels `held` has too (blue in the lowest byte, then green and red).
+    fn on_the_desktop_with(
+        config: WindowConfig,
+        mode: (u16, u16),
+        picture: Option<(u32, u32)>,
+        held: impl FnOnce(&Window, &[AtomicU32]),
+    ) -> bool {
         reims_vgpu_vulkan::core::logging::init();
         let platform = crate::rt_test_end::platform();
         let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
@@ -553,6 +651,21 @@ mod tests {
             black_undriven: true,
             ..Shown::default()
         });
+        let (width, height) = picture.unwrap_or((0, 0));
+        if picture.is_some() {
+            shown.set_scanout(Some(super::super::Scanout {
+                width,
+                height,
+                stride: width * 4,
+                offset: 0,
+            }));
+        }
+        // SAFETY: the region is the test's, longer than the picture and page-aligned, and the
+        // words are atomic: the GPU reads them as they change, as it reads a guest's scanout.
+        let pixels = unsafe {
+            let words = region.base().cast::<AtomicU32>();
+            std::slice::from_raw_parts(words, width as usize * height as usize)
+        };
         let presented = Arc::new(Presented::<RtPlatform>::default());
         let window = Window::new(config, 0, reims_vgpu_window::handle::title(0));
         window.offered_mode(mode.0, mode.1);
@@ -567,7 +680,7 @@ mod tests {
         }
         let showed = window.shown();
         if showed {
-            held(&window);
+            held(&window, pixels);
         }
         entry::run(|| window.close());
         showed
