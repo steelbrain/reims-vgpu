@@ -22,6 +22,7 @@
 
 use crate::bluetooth_sharing::{self, Files, State};
 use crate::host::{Host, Os, Profile};
+use crate::macos::Macos;
 use crate::wireless::{Halves, WIFI_DEVICE};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,9 @@ const WORKS_IN: &str = "With AirDrop set to Everyone, macOS 26.7.2, 26.6.2, 15.8
 const AIRPLAY_WORKS_IN: &str = "It needs macOS 26 in the VM, with AirPlay Receiver set to \
                                 Everyone. A VM looks once, as it starts: after a change, shut it \
                                 down and start it again.";
+
+/// The macOS whose AirPlay Receiver takes the link, as [`crate::macos::are_only`] has releases.
+const AIRPLAY_MACOS: &str = "26";
 
 /// What is said of an arm64 VM, whatever it is given.
 const ARM64: &str = "arm64 VMs don't have it yet";
@@ -120,6 +124,8 @@ impl std::fmt::Display for No {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AirDrop {
     card: Card,
+    /// What of the host's the VM gets.
+    halves: Halves,
     /// Whether the VM is an arm64 one.
     arm64: bool,
     /// Whether the VM is given it.
@@ -148,6 +154,7 @@ impl AirDrop {
         };
         AirDrop {
             card,
+            halves,
             arm64: profile == Profile::VmappleArm64,
             given,
         }
@@ -166,14 +173,61 @@ impl AirDrop {
         }
     }
 
-    /// Whether the VM can be had for AirPlay, and why not, as `reims-ctl show` says it. None for a VM
-    /// without AirDrop, whose own line says why.
-    pub fn airplay_says(&self) -> Option<String> {
-        if self.arm64 || self.given.is_err() {
+    /// Whether the VM can be had for AirPlay, and why not, as `reims-ctl show` says it beneath what
+    /// [`says`](Self::says) has of AirDrop, whose link AirPlay goes over. None for an arm64 VM, and
+    /// for one whose disk is known to hold no macOS but others than [`AIRPLAY_MACOS`], by `held`.
+    ///
+    /// Without Bluetooth a VM of macOS 26.7.2 was not in another's AirPlay list, three times out of
+    /// three, and was listed once it had an adapter (**measured**, between two VMs over simulated
+    /// radios).
+    pub fn airplay_says(&self, held: Option<&[Macos]>) -> Option<String> {
+        let other = |held: &[Macos]| {
+            let has = |m: &Macos| crate::macos::are_only(std::slice::from_ref(m), &[AIRPLAY_MACOS]);
+            !held.is_empty() && !held.iter().any(has)
+        };
+        if self.arm64 || held.is_some_and(other) {
             return None;
         }
-        let says = self.card.airplay.as_ref()?;
-        Some(format!("{says} {AIRPLAY_WORKS_IN}"))
+        let no = match self.given {
+            Ok(()) => {
+                let says = self.card.airplay.as_deref().unwrap_or(
+                    "This computer's AirDrop service doesn't say whether it can now. The AirDrop \
+                     line says when the Wi-Fi card can carry AirDrop, which AirPlay needs too.",
+                );
+                return Some(format!("{says} {AIRPLAY_WORKS_IN}"));
+            }
+            Err(No::NeedsBoth) => match (self.halves.wifi, self.halves.bluetooth) {
+                (Ok(()), _) => {
+                    "it needs a Bluetooth adapter that this computer shares with the VM."
+                }
+                (_, Ok(())) => "it needs this computer's Wi-Fi, which the VM doesn't get.",
+                _ => {
+                    "it needs this computer's Wi-Fi and a Bluetooth adapter that this computer \
+                     shares with the VM, and the VM gets neither."
+                }
+            },
+            Err(No::Card) => {
+                "it needs AirDrop's link on this computer's Wi-Fi card, which the VM doesn't get. \
+                 The AirDrop line says why."
+            }
+            Err(No::NotInstalled) => {
+                "it needs this computer's AirDrop service, which isn't installed. The AirDrop line \
+                 says what to do."
+            }
+            Err(No::AnotherUsers) => {
+                "it needs this computer's AirDrop service, which is another user's. The AirDrop line \
+                 says what to do."
+            }
+            Err(No::NotListening) => {
+                "it needs this computer's AirDrop service, which is stopped. The AirDrop line says \
+                 what to do."
+            }
+            Err(No::Older) => {
+                "it needs this computer's AirDrop service, which is from an earlier version of \
+                 reims-vgpu. The AirDrop line says what to do."
+            }
+        };
+        Some(format!("It can't: {no}"))
     }
 }
 

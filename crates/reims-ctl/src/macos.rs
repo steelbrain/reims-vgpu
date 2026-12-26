@@ -67,7 +67,7 @@ pub fn holds_only(vm: &Vm, releases: &[&str]) -> bool {
 }
 
 /// [`holds_only`] of the macOS releases `held`.
-fn are_only(held: &[Macos], releases: &[&str]) -> bool {
+pub fn are_only(held: &[Macos], releases: &[&str]) -> bool {
     let is_of = |m: &Macos| {
         releases.iter().any(|r| {
             let rest = m.version.strip_prefix(r);

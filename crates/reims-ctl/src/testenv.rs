@@ -104,6 +104,36 @@ pub fn no_host_tools(env: &Env) {
     env.set("PATH", std::env::join_paths(dirs).unwrap());
 }
 
+/// A host, until `env` drops, whose NetworkManager gives a VM Wi-Fi, whose Wi-Fi card can carry
+/// AirDrop's link, and whose QEMU has the Wi-Fi card and no Bluetooth adapter for a VM, so that one
+/// gets no Bluetooth on any host. The rest of the hardware is asked nothing ([`no_host_tools`]).
+#[cfg(unix)]
+pub fn wifi_alone(env: &Env) {
+    no_host_tools(env);
+    program(
+        &env.root.join("stand-ins/nmcli"),
+        "#!/bin/sh\ncase \"$*\" in\n\
+         *RUNNING*) echo running;;\n\
+         *TYPE,STATE*) echo wifi:disconnected;;\n\
+         *PERMISSION*) echo org.freedesktop.NetworkManager.network-control:yes;;\n\
+         *) exit 4;; esac\n",
+    );
+    let qemu = env.root.join("qemu/qemu-system-x86_64");
+    std::fs::create_dir_all(qemu.parent().unwrap()).unwrap();
+    program(
+        &qemu,
+        "#!/bin/sh\ncase \"$*\" in\n\
+         *reims-wlan*) printf '  %s=<str>\\n' awdl wired;;\n\
+         *) echo '  port=<str>';; esac\n",
+    );
+    program(
+        &qemu.with_file_name(crate::airdrop::NAME),
+        "#!/bin/sh\necho \"This computer's Wi-Fi card can carry AirDrop.\"\n\
+         echo \"This computer's Wi-Fi can carry AirPlay for a VM that starts now.\"\n",
+    );
+    env.set("REIMS_CTL_QEMU", &qemu);
+}
+
 /// What the stand-in for `tool` writes ([`no_host_tools`]): a line a report keeps of `lspci`'s, as
 /// it names a display.
 #[cfg(unix)]

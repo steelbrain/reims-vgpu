@@ -6567,6 +6567,37 @@ mod tests {
         assert!(crate::wireless::left_out(&vm, mac).is_empty());
     }
 
+    /// The summary of a VM with wireless on that gets no Bluetooth says that AirPlay needs it, and
+    /// has no AirPlay line for a macOS without AirPlay's part, nor with wireless off.
+    #[test]
+    #[cfg(unix)]
+    fn a_vms_summary_says_that_airplay_needs_bluetooth() {
+        use crate::host::{Arch, Os};
+        let env = Env::new("airplay-line");
+        crate::testenv::wifi_alone(&env);
+        let linux = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let line = |name: &str, wireless: &str, version: &str| {
+            let dir = env.root.join("vms").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = config(&format!("disk_format = \"raw\"\n{wireless}"));
+            std::fs::write(dir.join(vm::CONFIG_FILE), config).unwrap();
+            let vm = Vm::load(&dir).unwrap();
+            crate::macos::tests::macos_disk(&vm.disk(), version, "1A1");
+            let summary = describe(&vm, linux, None);
+            let line = summary.into_iter().find(|(k, _)| k == "AirPlay");
+            line.map(|(_, says)| says)
+        };
+        assert_eq!(
+            line("t26", "wireless = true", "26.7.2").as_deref(),
+            Some("It can't: it needs a Bluetooth adapter that this computer shares with the VM.")
+        );
+        assert_eq!(line("t15", "wireless = true", "15.8.5"), None);
+        assert_eq!(line("off", "", "26.7.2"), None);
+    }
+
     /// On Windows, `create` and `set` given a forward on every interface say, once, that other
     /// hosts reach it only once QEMU is allowed through Windows' firewall; forwards on 127.0.0.1
     /// alone, and every other host, get nothing.

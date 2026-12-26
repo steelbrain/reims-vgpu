@@ -585,6 +585,25 @@ fn no_name_or_address_is_in_any_file_of_the_zip() {
     }
 }
 
+/// The report of a VM that gets no Bluetooth says that AirPlay needs it, of one that has run as of
+/// one that hasn't.
+#[test]
+#[cfg(unix)]
+fn a_report_says_that_airplay_needs_bluetooth() {
+    let env = Env::new("report-airplay");
+    crate::testenv::wifi_alone(&env);
+    let ran = "reims-ctl 1 started t at 2026-12-24 10:11:00 +0000\n\
+               -device 'reims-wlan,id=wlan' \\\n";
+    for log in ["", ran] {
+        let mut vm = crate::logs::tests::vm_logging(&env, log);
+        vm.config.wireless = true;
+        let says = crate::airdrop::by_the_driver(|| the_vm(&vm, Os::Linux, None));
+        let line = "AirPlay, by the same: It can't: it needs a Bluetooth adapter that this computer \
+                    shares with the VM.";
+        assert!(says.lines().any(|l| l == line), "no {line:?} in\n{says}");
+    }
+}
+
 /// Where the user may not read the journal, the file names the command that shows it.
 #[test]
 #[cfg(unix)]

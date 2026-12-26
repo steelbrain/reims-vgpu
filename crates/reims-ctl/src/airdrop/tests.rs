@@ -160,7 +160,11 @@ fn a_service_that_is_not_to_be_used_is_told_first() {
             let airdrop = of(halves, can);
             assert_eq!(airdrop.given, Err(No::Older));
             assert_eq!(airdrop.says(), says);
-            assert_eq!(airdrop.airplay_says(), None);
+            assert_eq!(
+                airdrop.airplay_says(None).unwrap(),
+                "It can't: it needs this computer's AirDrop service, which is from an earlier \
+                 version of reims-vgpu. The AirDrop line says what to do."
+            );
         }
         let said = |can| says_of(&card(can), served(sharing, true), true);
         assert_eq!(said(true), format!("AirDrop: {older}."));
@@ -175,30 +179,125 @@ fn a_service_that_is_not_to_be_used_is_told_first() {
     assert_eq!(served(State::AnotherUsers, true), Err(No::AnotherUsers));
 }
 
-/// Of AirPlay a VM is told where it has AirDrop, and with what the service's program says of it.
+/// Of AirPlay a VM is told what the service's program says of it where it has AirDrop, and else
+/// what is in the way.
 #[test]
-fn airplay_is_spoken_of_where_the_vm_has_airdrop() {
-    let of = |profile, can, sharing, airplay: Option<&str>| {
+fn airplay_is_spoken_of_with_what_is_in_its_way() {
+    let of = |halves, can, sharing, airplay: Option<&str>| {
         let airplay = airplay.map(Into::into);
         let card = Card {
             airplay,
             ..card(can)
         };
-        AirDrop::with(profile, BOTH, card, &|| served(sharing, false)).airplay_says()
+        let served = || served(sharing, false);
+        AirDrop::with(Profile::Q35X86_64, halves, card, &served).airplay_says(None)
     };
-    let (x86, says) = (Profile::Q35X86_64, Some("It can't: a reason."));
+    let says = Some("It can't: a reason.");
+    let needs = "It needs macOS 26 in the VM, with AirPlay Receiver set to Everyone. A VM looks once, \
+                 as it starts: after a change, shut it down and start it again.";
     assert_eq!(
-        of(x86, true, State::Ready, says).unwrap(),
-        "It can't: a reason. It needs macOS 26 in the VM, with AirPlay Receiver set to Everyone. A \
-         VM looks once, as it starts: after a change, shut it down and start it again."
+        of(BOTH, true, State::Ready, says).unwrap(),
+        format!("It can't: a reason. {needs}")
     );
-    for none in [
-        of(x86, true, State::Ready, None),
-        of(x86, true, State::NotInstalled, says),
-        of(x86, false, State::Ready, says),
-        of(Profile::VmappleArm64, true, State::Ready, says),
+    assert_eq!(
+        of(BOTH, true, State::Ready, None).unwrap(),
+        format!(
+            "This computer's AirDrop service doesn't say whether it can now. The AirDrop line says \
+             when the Wi-Fi card can carry AirDrop, which AirPlay needs too. {needs}"
+        )
+    );
+    let no_wifi = Halves {
+        wifi: Err(NoWifi::NoRadio),
+        ..BOTH
+    };
+    let no_bluetooth = Halves {
+        bluetooth: Err(NoBluetooth::NoAdapter),
+        ..BOTH
+    };
+    let neither = Halves {
+        wifi: no_wifi.wifi,
+        ..no_bluetooth
+    };
+    for (halves, can, sharing, why) in [
+        (
+            no_bluetooth,
+            true,
+            State::Ready,
+            "it needs a Bluetooth adapter that this computer shares with the VM.",
+        ),
+        (
+            no_wifi,
+            true,
+            State::Ready,
+            "it needs this computer's Wi-Fi, which the VM doesn't get.",
+        ),
+        (
+            neither,
+            true,
+            State::Ready,
+            "it needs this computer's Wi-Fi and a Bluetooth adapter that this computer shares with \
+             the VM, and the VM gets neither.",
+        ),
+        (
+            BOTH,
+            false,
+            State::Ready,
+            "it needs AirDrop's link on this computer's Wi-Fi card, which the VM doesn't get. The \
+             AirDrop line says why.",
+        ),
+        (
+            BOTH,
+            true,
+            State::NotInstalled,
+            "it needs this computer's AirDrop service, which isn't installed. The AirDrop line says \
+             what to do.",
+        ),
+        (
+            BOTH,
+            true,
+            State::AnotherUsers,
+            "it needs this computer's AirDrop service, which is another user's. The AirDrop line \
+             says what to do.",
+        ),
+        (
+            BOTH,
+            true,
+            State::NotListening,
+            "it needs this computer's AirDrop service, which is stopped. The AirDrop line says what \
+             to do.",
+        ),
     ] {
-        assert_eq!(none, None);
+        let line = of(halves, can, sharing, says).unwrap();
+        assert_eq!(line, format!("It can't: {why}"));
+    }
+}
+
+/// Nothing is said of AirPlay to an arm64 VM, nor to one whose disk holds only other macOS releases
+/// than AirPlay is for. One whose disk holds more than one, or can't be read, is told.
+#[test]
+fn a_vm_without_a_macos_for_airplay_is_told_nothing_of_it() {
+    let held = |versions: &[&str]| -> Vec<Macos> {
+        let macos = |v: &&str| Macos {
+            version: v.to_string(),
+            build: None,
+        };
+        versions.iter().map(macos).collect()
+    };
+    let no_bluetooth = Halves {
+        bluetooth: Err(NoBluetooth::NoAdapter),
+        ..BOTH
+    };
+    for halves in [BOTH, no_bluetooth] {
+        let of = |profile, held: Option<&[Macos]>| {
+            let served = || served(State::Ready, false);
+            let airdrop = AirDrop::with(profile, halves, card(true), &served);
+            airdrop.airplay_says(held).is_some()
+        };
+        let x86 = |held| of(Profile::Q35X86_64, held);
+        assert!(x86(None) && x86(Some(&[])));
+        assert!(x86(Some(&held(&["26.7.2"]))) && x86(Some(&held(&["15.8.5", "26.0"]))));
+        assert!(!x86(Some(&held(&["15.8.5"]))) && !x86(Some(&held(&["11.7.11", "14.8.10"]))));
+        assert!(!of(Profile::VmappleArm64, Some(&held(&["26.7.2"]))));
     }
 }
 
