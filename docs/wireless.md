@@ -230,7 +230,11 @@ you've renewed it.
   at the second VM start after you install the Bluetooth service. In a VM you install one of these
   in, or upgrade to it, it begins once you shut the VM down and start it again: a restart inside
   macOS isn't enough.
-- We haven't tried a real iPhone or Mac with it.
+- The one real device we've tried AirDrop with is an iPhone. It sent a photo to a macOS 26.7.2 VM over
+  an Intel Wi-Fi card. We haven't sent anything from a VM to a real iPhone, nor used AirDrop with a
+  real Mac.
+- Open the other device's share screen once the VM is set to Everyone. The iPhone's didn't show the
+  VM when it had been open before, and did once it was opened again.
 - The service may change your computer's network settings, which it needs to share the card. It
   touches only the Wi-Fi card, and it can read AirDrop's own radio frames and no other traffic.
 
