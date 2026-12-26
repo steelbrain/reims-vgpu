@@ -21,6 +21,13 @@ SKYWALK = "__ZN23IO80211SkywalkInterface"
 VIRTUAL = "__ZN23IO80211VirtualInterface"
 NETWORK = "__ZN25IOSkywalkNetworkInterface"
 CONTROLLER = "__ZN17IO80211Controller"
+# Four slots of the network controller's that the SDK leaves unnamed. An arm64 kernel has methods there and
+# signs its call by a method's name, so a kext signed by the reserved one panics it at the first call.
+NAMED_ON_ARM64 = {325 + i: "__ZN19IONetworkController" + name for i, name in enumerate((
+    "11outputStartEP18IONetworkInterfacej",
+    "27setInputPacketPollingEnableEP18IONetworkInterfaceb",
+    "16pollInputPacketsEP18IONetworkInterfacejP11IOMbufQueuePv",
+    "28networkInterfaceNotificationEP18IONetworkInterfacejPv"))}
 # Of each class its size, its slot count and the slots where the releases part.
 EXPECTED = {
     "26": {
@@ -102,6 +109,7 @@ EXPECTED = {
     },
     "14": {
         "IO80211Controller": (0x128, 471, {
+            357: CONTROLLER + "18setHardwareAddressEPK17IOEthernetAddress",
             394: PURE,
             395: CONTROLLER + "15createWorkQueueEv",
             396: "__ZNK17IO80211Controller12getWorkQueueEv",
@@ -179,6 +187,13 @@ EXPECTED["13"] = EXPECTED["12"] = {
         346: "__ZN16IO80211Interface14handleDebugCmdEP24apple80211_debug_command",
     }),
 }
+# Two methods came to the network controller with macOS 13. Before it Graft finds others in their slots,
+# and passes over a reserved one's name alone.
+for release, sixth, seventh in (("13", "20allocatePacketNoWaitEj", "18setHardwareAssistsEjj"),
+                                ("12", "29_RESERVEDIONetworkController6Ej", "29_RESERVEDIONetworkController7Ejj")):
+    size, count, slots = EXPECTED[release]["IO80211Controller"]
+    EXPECTED[release] = {**EXPECTED[release], "IO80211Controller": (size, count, {
+        **slots, 329: "__ZN19IONetworkController" + sixth, 330: "__ZN19IONetworkController" + seventh})}
 # macOS 11's controller has 16 bytes more, and no other slots.
 EXPECTED["11"] = {**EXPECTED["12"], "IO80211Controller": (0x428, *EXPECTED["12"]["IO80211Controller"][1:])}
 # Of the kexts with AWDL alone, whose interface's class leaves nothing open. macOS 12's and 11's has
@@ -215,13 +230,26 @@ for older in ("12", "11"):
         **{slot + 3 if slot >= 278 else slot: name for slot, name in P2P_SLOTS.items()}, **MORE})}
 # Methods that a kext cannot leave to the family. On macOS 14 its own answers nothing where it needs
 # something, and the kernel panics. On 13 and older its own has it do the handshake of a network with
-# a password, which the host's station does, and every such join fails.
+# a password, which the host's station does, and every such join fails. Only the kext's attach has 13's
+# Wi-Fi service find the interface. macOS 14's six requests are pure, so Graft goes by their names in
+# Apple's own driver, the types of what they take included.
 SUPPLICANT = "__ZN9ReimsWlan21useAppleRSNSupplicantEP"
+STATION = "__ZN18ReimsWlanInterface"
 ANSWERED = {
-    "14": {"ReimsWlan": ["__ZN9ReimsWlan16getDriverTextLogEv"]},
+    "14": {"ReimsWlan": ["__ZN9ReimsWlan16getDriverTextLogEv"],
+           "ReimsWlanInterface": [STATION + method for method in (
+               "15getROAM_PROFILEEP33apple80211_roam_profile_band_data",
+               "15setROAM_PROFILEEP33apple80211_roam_profile_band_data",
+               "26getWCL_VALID_CHANNEL_COUNTEPm",
+               "26getWCL_P2P_STATUS_FOR_SCANEP16p2pStatusForScan",
+               "25setBTCOEX_DISABLE_ULOFDMAEPj",
+               "16setWCL_ASSOCIATEEP27apple80211_assoc_candidates")]},
     **{release: {"ReimsWlan": [SUPPLICANT + "16IO80211Interface", SUPPLICANT + "23IO80211VirtualInterface"]}
        for release in ("13", "12", "11")},
 }
+ANSWERED["13"] = {**ANSWERED["13"], "ReimsWlanInterface": [STATION + "21attachToDataLinkLayerEjPv"]}
+# The same of awdl0's class, whose method for a new address is pure too.
+AWDL_ANSWERED = {release: "__ZN13ReimsWlanAwdl13setMacAddressER10ether_addr" for release in ("26", "15")}
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
 AWDL_CLASSES = ("IO80211AWDLProtocol", "IO80211P2PInterface")
@@ -252,6 +280,8 @@ def main(argv):
 
     check(sorted(built) == sorted(expected), f"the classes are {sorted(built)}")
     for name, (size, count, slots) in expected.items():
+        if name == "IO80211Controller" and argv[2] == "arm64e":
+            slots = {**slots, **NAMED_ON_ARM64}
         count, slots = here(count), {here(slot): want for slot, want in slots.items()}
         layout = built.get(name, {"size": 0, "slots": []})
         check(layout["size"] == size, f"{name} has {layout['size']:#x} bytes, not {size:#x}")
@@ -269,7 +299,9 @@ def main(argv):
             methods = [m.replace(f"{len(name)}{name}", f"{len(direct)}{direct}") for m in methods]
             name = direct
         for method in methods:
-            check(method in consumers.get(name, []), f"{name} leaves {method} to macOS")
+            check(method in consumers.get(name, []), f"{name} has no {method}, and macOS's own or none is called")
+    if argv[4:] and release in AWDL_ANSWERED:
+        check(AWDL_ANSWERED[release] in consumers.get("ReimsWlanAwdl", []), "awdl0's address goes by another type")
     if AWDL in expected:
         requests = built.get(AWDL, {"slots": []})["slots"][here(AWDL_REQUESTS[release]):]
         check(requests and set(requests) == {PURE}, "a request of AWDL's is not pure")
