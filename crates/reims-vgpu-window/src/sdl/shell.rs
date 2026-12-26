@@ -138,10 +138,10 @@ pub(crate) fn with_shell<R>(id: u64, f: impl FnOnce(&mut Shell) -> R) -> Option<
 /// Runs `f` on window `id`'s shell when it is not borrowed (an OS drop-target callback can
 /// arrive while SDL's message pump is inside another shell call); `None` when it is or is gone.
 #[cfg_attr(
-    not(target_os = "windows"),
+    not(any(target_os = "windows", target_os = "linux")),
     allow(
         dead_code,
-        reason = "only Windows' own OLE drop target reports live drag points so far"
+        reason = "Windows' OLE and Linux X11 drop targets report live drag points"
     )
 )]
 pub(crate) fn try_with_shell<R>(id: u64, f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
@@ -154,10 +154,10 @@ pub(crate) fn try_with_shell<R>(id: u64, f: impl FnOnce(&mut Shell) -> R) -> Opt
 /// The pointer `client` (in the window's client pixels) over window `id`'s guest image, as the
 /// shell maps a client point: `(display_index, norm_x, norm_y, in_image)`.
 #[cfg_attr(
-    not(target_os = "windows"),
+    not(any(target_os = "windows", target_os = "linux")),
     allow(
         dead_code,
-        reason = "only Windows' own OLE drop target reports live drag points so far"
+        reason = "Windows' OLE and Linux X11 drop targets report live drag points"
     )
 )]
 pub(crate) fn drag_point(id: u64, client: (f64, f64)) -> Option<(u32, f64, f64, bool)> {

@@ -17,7 +17,7 @@ use crate::grab;
 use crate::keys::{KeyEvent, KeyState};
 
 /// Escape's USB usage.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 const USAGE_ESCAPE: u16 = 0x29;
 
 /// What the window knows when an event reaches it.
@@ -170,7 +170,7 @@ impl Guest {
 
     /// Whether a drag with the left button alone is under way over this window's display: not one
     /// gone past the image's edge, nor in a game.
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn drags(&self) -> bool {
         self.buttons == crate::config::BUTTON_LEFT && !self.is_locked()
     }
@@ -178,7 +178,7 @@ impl Guest {
     /// Whether the guest's pointer is at an edge of `image`, showing `mode`, that no other display
     /// of the guest's meets: within one of the window's points of it, where a pointer past the
     /// image is held too.
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn at_outer_edge(&self, image: Rect, mode: (u16, u16)) -> bool {
         let Some(at) = self.last.map(|last| last.at) else {
             return false;
@@ -199,7 +199,7 @@ impl Guest {
     /// The host's own drag takes the guest's over: every key held is lifted, as the host's drag
     /// takes the keys' ups, and Escape is pressed, which ends a drag in macOS with nothing dropped.
     /// The button stays down until [`Self::drag_out_ended`].
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn drag_out_starts(&mut self) {
         self.lift_keys();
         self.send_keys([KeyEvent::down(USAGE_ESCAPE), KeyEvent::up(USAGE_ESCAPE)]);
@@ -207,7 +207,7 @@ impl Guest {
 
     /// The host's own drag took the guest's over and ended: the button goes up where the guest
     /// last had it.
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn drag_out_ended(&mut self) {
         self.lift_buttons();
     }

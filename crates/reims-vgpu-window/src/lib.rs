@@ -61,19 +61,26 @@ pub mod game;
 pub mod geometry;
 pub mod grab;
 pub mod handle;
-// Live host-drag events: a Windows window's own OLE drop target reports enter/over/leave/drop
-// through this client; other platforms have no live target yet.
+// Live host-drag events: a window with its own OS drop target (Windows' OLE target, Linux's
+// X11 XDND target) reports enter/over/leave/drop through this client.
 #[cfg_attr(
-    not(target_os = "windows"),
+    not(any(target_os = "windows", target_os = "linux")),
     allow(
         dead_code,
-        reason = "only Windows has an OLE drop target of its own so far"
+        reason = "only Windows and Linux X11 have a live drop target of their own"
     )
 )]
 pub(crate) mod host_drag;
-// A Windows host's alone, whose OLE drag it hands files to; its decisions are tested on every host.
-#[cfg(any(target_os = "windows", test))]
+// The host's own drag of files dragged out of the guest: Windows runs OLE's, Linux X11 runs
+// XDND's (`native/windows/drag.rs`, `native/linux/x11_dnd/source.rs`). Its decisions are tested on
+// every host.
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub(crate) mod drag_out;
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "the X11 drag target and source tell the URI list")
+)]
+mod drag_uri;
 mod icon;
 mod input;
 pub mod keymap;
