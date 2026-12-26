@@ -531,6 +531,21 @@ exit code 0, the library's let-go of its one GPU device logged
 core. Realized paused (`-S`) and quit through QMP, QEMU exited 0 with the
 device kept to the exit.
 
+### The GPU check's object
+
+`-object reims-gpu-check,id=check` (`hw/display/reims-gpu-check.c`) has the
+library check that the host's GPU and its driver answer right
+([api.md](api.md), "The GPU check"), as QEMU makes its early objects: before
+the machine, the accelerator and the display. Then QEMU exits, with 0 where
+every check that ran was right, else with 1. So a check by hand is
+
+```sh
+build/qemu/qemu-system-x86_64 -M none -nodefaults -display none -object reims-gpu-check,id=check
+```
+
+with the variables that pick the GPU (`MESA_VK_DEVICE_SELECT`,
+`VK_DRIVER_FILES`) and `REIMS_VGPU_LOG=info` for what the video arms say.
+
 ### Measuring WindowServer's composites
 
 dtrace in an x86-64 guest adds to what it measures, so WindowServer's
