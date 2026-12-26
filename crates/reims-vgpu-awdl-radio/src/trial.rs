@@ -167,6 +167,11 @@ fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
     }
     let stands = radio.stands(0);
     radio.end();
+    judged(stands, came)
+}
+
+/// What a try found, whose link `stands` at its end or not, and of whose frames a word `came` or not.
+fn judged(stands: Result<(), Fell>, came: bool) -> Result<Found, Failed> {
     match stands {
         // The host's connection moved, or the kernel has no word: that is not the card's fault.
         Err(why @ (Fell::Channel | Fell::Unknown)) => Err(Failed::Passing(why.to_string())),
