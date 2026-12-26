@@ -48,6 +48,10 @@ fn a_line_tells_what_did_not_run_from_what_failed() {
         verdict(&[failed]),
         "wrong: failed: the GPU's work failed: lost"
     );
+    // The library's own check of where pictures land says its answer itself.
+    let landing = none("", NoWords::Wrong("a surface's images wrong".to_owned()));
+    assert_eq!(landing.right(), Some(false));
+    assert_eq!(verdict(&[landing]), "wrong: a surface's images wrong");
 }
 
 /// Every check on the host's device: it is right or says why it did not run, and one altered word

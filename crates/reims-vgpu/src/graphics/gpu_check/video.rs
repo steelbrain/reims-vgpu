@@ -10,6 +10,9 @@
 //! - **the pages**: a surface's pages in host memory, as the CPU reads them;
 //! - **a lent surface**: pages lent to VideoToolbox's paravirtual decoder, an arm64 guest's.
 //!
+//! Before them, on NVIDIA, comes the library's own check of the memory the hardware writes into
+//! (`landing`), whose answer decides which of these a picture lands in.
+//!
 //! Each stream comes twice, its pictures varied and flat, as a GPU's memory compression takes the
 //! flat ones alone.
 
@@ -37,7 +40,8 @@ use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::{HostRange, Platform as _};
 
 use super::super::decode::{
-    GraphicsVideo, GuestOutput, PlanePages, RegionMemory, SurfaceTarget, VideoDecode, VideoPlane,
+    CacheImports, GraphicsVideo, GuestOutput, PlanePages, RegionMemory, SurfaceTarget, VideoDecode,
+    VideoPlane,
 };
 use super::gpu::{Bound, Buffer, Gpu, PRIVATE, Texture, copy_out, words_of};
 use super::{Answer, Check, NoWords, Read};
@@ -77,9 +81,14 @@ pub(super) fn checks() -> Vec<Check> {
             ODD_SIZE,
         ),
     ];
-    (codecs.into_iter())
-        .map(|(name, codec, bits, size)| Check::new(name, move |gpu| check(gpu, codec, bits, size)))
-        .collect()
+    let landing: &[fn() -> Check] = &[
+        #[cfg(any(target_os = "linux", windows))]
+        || Check::new("driver-video-landing", landing),
+    ];
+    let decodes = (codecs.into_iter()).map(|(name, codec, bits, size)| {
+        Check::new(name, move |gpu| check(gpu, codec, bits, size))
+    });
+    landing.iter().map(|of| of()).chain(decodes).collect()
 }
 
 /// Decodes the streams of `codec` at `bits` bits and of `width` by `height` in every way (the
@@ -95,7 +104,7 @@ fn check(gpu: &Gpu, codec: u32, bits: u32, (width, height): (u32, u32)) -> Answe
     let session =
         video.caps().iter().any(decodes) && video.session(codec, RGFX_VIDEO_DECODE).is_some();
     let mut ways: Vec<(&str, Way)> = Vec::new();
-    if session && handle(&video).is_some() {
+    if session && lands_in_surfaces(&video) {
         ways.push(("the surface", surface));
     }
     if session {
@@ -329,13 +338,34 @@ fn decoded<'a>(
 
 /// The handle an output's memory is shared with `video`'s hardware through, where it takes one.
 fn handle(video: &Video) -> Option<SurfaceHandle> {
-    if video.imports_device_caches() {
+    if video.imports_device_caches() != CacheImports::None {
         Some(SurfaceHandle::Opaque)
     } else if video.writes_into_device_caches() {
         Some(SurfaceHandle::DmaBuf)
     } else {
         None
     }
+}
+
+/// Whether `video`'s pictures land in a cache's surface: not where the GPU reads one wrong that the
+/// hardware wrote (`video_landing_check`).
+fn lands_in_surfaces(video: &Video) -> bool {
+    handle(video).is_some() && video.imports_device_caches() != CacheImports::Buffers
+}
+
+/// What the GPU reads of the bytes NVIDIA's hardware writes into memory it shares: the check the
+/// library makes itself before a VM's first picture, which then lands clear of what is wrong.
+#[cfg(any(target_os = "linux", windows))]
+fn landing(gpu: &Gpu) -> Answer {
+    let found = crate::graphics::video_landing_check(&gpu.platform, &gpu.device)?;
+    let words = match found.right {
+        true => Ok(super::Words::default()),
+        false => Err(NoWords::Wrong(found.line)),
+    };
+    Ok(vec![Read {
+        way: String::new(),
+        words,
+    }])
 }
 
 /// Into an exported surface, whose planes are sampled and copied out.

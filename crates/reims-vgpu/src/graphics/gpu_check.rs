@@ -25,7 +25,8 @@
 //! those of the later ones.
 //!
 //! - `driver-...`: SPIR-V of our own handed to the driver as it is ([`raw`]), with none of
-//!   metal2vulkan's care, so it shows a fault of the driver that our own shaders are kept from.
+//!   metal2vulkan's care, so it shows a fault of the driver that our own shaders are kept from;
+//!   and `driver-video-landing`, a fault that a VM's pictures are kept from ([`video`]).
 //! - `compute-...` ([`compute`]), `texture-...` ([`textures`]), `draw-...` ([`draws`]).
 //! - `video-...` ([`video`]): streams of our own, whose every sample is known, decoded on the arm
 //!   a VM's video runs on.
@@ -76,6 +77,8 @@ enum NoWords {
     NotRun(String),
     /// The work started and failed, where it must not: the GPU's or its decoder's error.
     Failed(String),
+    /// What was read is wrong, in the words of the library's own check that read it.
+    Wrong(String),
 }
 
 impl std::fmt::Display for NoWords {
@@ -83,6 +86,7 @@ impl std::fmt::Display for NoWords {
         match self {
             NoWords::NotRun(why) => write!(f, "not run: {why}"),
             NoWords::Failed(why) => write!(f, "failed: {why}"),
+            NoWords::Wrong(how) => write!(f, "wrong: {how}"),
         }
     }
 }
@@ -100,7 +104,7 @@ impl From<&str> for NoWords {
 }
 
 /// The words of one answer.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Words {
     expected: Vec<u32>,
     got: Vec<u32>,
@@ -127,7 +131,7 @@ impl Read {
     fn right(&self) -> Option<bool> {
         match &self.words {
             Ok(words) => Some(words.wrong().is_none()),
-            Err(NoWords::Failed(_)) => Some(false),
+            Err(NoWords::Failed(_) | NoWords::Wrong(_)) => Some(false),
             Err(NoWords::NotRun(_)) => None,
         }
     }
@@ -164,6 +168,7 @@ fn verdict(reads: &[Read]) -> String {
         match words {
             Err(NoWords::NotRun(why)) => not_run.push(format!("{of}{why}")),
             Err(NoWords::Failed(why)) => wrong.push(format!("{of}failed: {why}")),
+            Err(NoWords::Wrong(how)) => wrong.push(format!("{of}{how}")),
             Ok(words) => match words.wrong() {
                 None => right.push(way.as_str()),
                 Some((count, at)) => {
