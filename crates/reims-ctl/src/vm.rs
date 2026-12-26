@@ -1427,7 +1427,27 @@ pub fn parse_usb_port(p: &str) -> Option<(u32, &str)> {
 }
 
 impl VmConfig {
+    /// Refuses settings no VM can have, and those that lack the ones of its machine.
     pub fn check(&self) -> Result<()> {
+        self.check_settings()?;
+        match self.profile {
+            Profile::Q35X86_64 if self.q35.is_none() => {
+                bail!("{}: no [q35] settings", self.name)
+            }
+            Profile::VmappleArm64 if self.vmapple.is_none() => {
+                bail!("{}: no [vmapple] settings", self.name)
+            }
+            _ => {}
+        }
+        if let Some(s) = self.vmapple.as_ref().and_then(|v| v.serial.as_ref()) {
+            check_serial(s).with_context(|| self.name.clone())?;
+        }
+        Ok(())
+    }
+
+    /// [`VmConfig::check`] but for the machine's own settings, which a create has only once the VM
+    /// is made.
+    pub fn check_settings(&self) -> Result<()> {
         check_name(&self.name)?;
         if self.cpus == 0 || self.cpus > 256 {
             bail!("cpus must be 1 to 256, not {}", self.cpus);
@@ -1444,20 +1464,7 @@ impl VmConfig {
         check_mac(&self.network.mac)?;
         self.network.check().with_context(|| self.name.clone())?;
         self.check_usb()?;
-        self.check_host_disks()?;
-        match self.profile {
-            Profile::Q35X86_64 if self.q35.is_none() => {
-                bail!("{}: no [q35] settings", self.name)
-            }
-            Profile::VmappleArm64 if self.vmapple.is_none() => {
-                bail!("{}: no [vmapple] settings", self.name)
-            }
-            _ => {}
-        }
-        if let Some(s) = self.vmapple.as_ref().and_then(|v| v.serial.as_ref()) {
-            check_serial(s).with_context(|| self.name.clone())?;
-        }
-        Ok(())
+        self.check_host_disks()
     }
 
     /// The serial number the VM's extra QEMU arguments give an arm64 VM, which goes before
