@@ -115,10 +115,10 @@
 //!   It lands after the bytes of a download of the surface that completed ahead of it, whichever's
 //!   handlers the platform runs first, as each owes its move into the pages to those that complete
 //!   behind it (the platform's `CommandBuffer::owes`), and it waits for no download the GPU has not
-//!   finished, whose copy then reads the cache after it. A download in rounds ([`Rounds`]) owes
-//!   nothing and is no exception: a write that follows it waits on the GPU until its last round's
-//!   bytes are in the pages ([`SurfaceCaches::follow`]), so neither that write's command buffer nor
-//!   a synchronize behind it completes before them. So once the command buffer has completed, a
+//!   finished: it copies what a download took that has not landed, with no write since, by itself.
+//!   A download in rounds ([`Rounds`]) owes nothing and is no exception: a write that follows it
+//!   waits on the GPU until its last round's bytes are in the pages ([`SurfaceCaches::follow`]), so
+//!   neither that write's command buffer nor a synchronize behind it completes before them. So once the command buffer has completed, a
 //!   read of the pages with no lock sees the GPU's write, as on a Mac (**measured** 2026-12-02 on
 //!   the 5300M, macOS 26.7.1, job 79926: after `synchronizeResource:` of a texture over an
 //!   IOSurface, in a command buffer of its own or in the encoder after the write, a read with no
@@ -1185,6 +1185,25 @@ impl<P: Platform> SurfaceCache<P> {
     /// The shapes the copies into the pages took that have not landed whole ([`Landing::took`]).
     fn landing_shapes(&self) -> Vec<shapes::ShapeRef> {
         (self.out.as_ref()).map_or_else(Vec::new, |out| out.landing.shapes())
+    }
+
+    /// What the cache's last copy into its pages takes there that they may lack yet, as it has not
+    /// landed whole: the shapes among it that hold their bytes out of the pages, and the bytes,
+    /// theirs among them. None where it landed, or there is none.
+    fn out_not_landed(&self) -> (Vec<u64>, Changed) {
+        let Some(out) = (self.out.as_ref()).filter(|out| !out.landing.landed_whole()) else {
+            return (Vec::new(), Changed::none());
+        };
+        let took = out.landing.shapes();
+        let mut moved = out.moved.clone();
+        let mut ids = Vec::new();
+        for shape in (self.shapes.iter()).filter(|s| !s.owed && s.in_place.is_none()) {
+            if took.iter().any(|t| t.id() == shape.id()) {
+                moved.add(shape.key.span());
+                ids.push(shape.id());
+            }
+        }
+        (ids, moved)
     }
 
     /// Whether a copy of the cache out to its pages moves none of its bytes, with no shape
@@ -8606,7 +8625,11 @@ impl<P: Platform> SurfaceCaches<P> {
     /// whose bytes the CPU moves into the pages once the command buffer completes, before its
     /// completion is posted (the stagings answered, [`SyncLanding`]). The cache's record of what
     /// it may hold that the pages lack is kept as it was, so the next download copies all of it
-    /// again. Nothing where the block's pages are not named, it has no cache, or the pages hold all
+    /// again. A write a download took and has not landed is copied here too
+    /// ([`SurfaceCache::out_not_landed`]): the command buffer may complete before that download
+    /// lands, and to wait for it there could last for good, as the download may wait on the GPU for
+    /// an event the guest signals once this command buffer has completed. Nothing where the block's
+    /// pages are not named, it has no cache, or the pages hold all
     /// the cache holds, as they do the writes through its shapes in place over them
     /// ([`shapes`]' "In place"). With the staging, how the command buffer fails ([`Failure`]):
     /// with Metal's out-of-memory error where the platform refused the buffer its memory, with
@@ -8630,13 +8653,19 @@ impl<P: Platform> SurfaceCaches<P> {
         if cache.unshaped_live() && cache.written {
             cache.changed = Changed::All;
         }
-        let pick = |s: &shapes::Shape<P::Texture>| s.dirty || written.contains(&s.id());
+        // What a copy into the pages before this one takes there and has not landed: this one takes
+        // it too, as its command buffer may complete before that copy lands.
+        let (again, landing) = cache.out_not_landed();
+        let newer = |s: &shapes::Shape<P::Texture>| s.dirty || written.contains(&s.id());
+        let pick = |s: &shapes::Shape<P::Texture>| newer(s) || again.contains(&s.id());
         // A write through a shape in place that is neither dirty nor owes a fill is in the pages
         // already, so it asks for no copy; beside one that does, it goes into the buffer with it,
         // over the pages' bytes the refill read before the guest's work wrote them.
         let shaped =
             (cache.shapes.iter()).any(|s| pick(s) && (s.dirty || s.owed || s.in_place.is_none()));
-        let holds = shaped || (cache.holds_write() && !cache.pages_hold_all());
+        let holds = shaped
+            || landing != Changed::none()
+            || (cache.holds_write() && !cache.pages_hold_all());
         if cache.pages.is_none() || !holds {
             return Ok((Failure::None, Vec::new()));
         }
@@ -8663,7 +8692,8 @@ impl<P: Platform> SurfaceCaches<P> {
         // ([`OwedRead`]).
         let mut read = None;
         let ahead = cache.shapes_ahead(&self.ends);
-        if cache.lacks {
+        let refills = cache.lacks;
+        if refills {
             // A fill leaves the record whole where it copies nothing, as [`copy`]'s does.
             cache.changed = Changed::All;
             let ways = (Way::In, None);
@@ -8692,13 +8722,20 @@ impl<P: Platform> SurfaceCaches<P> {
         // The shapes' writes into the buffer, which takes them on to the pages (rule 3); none
         // into a buffer whose refill was refused, nor a copy out of one that lacks the pages.
         if whole.recorded() {
+            // A refill took the shapes a copy in flight took already (`ahead`).
+            let pick = |s: &shapes::Shape<P::Texture>| if refills { newer(s) } else { pick(s) };
             let (back, wrote) =
                 shapes::write_back_on::<P>(blit, &cache.device, &cache.shapes, pick);
             fold(&mut whole, wrote);
-            cache.wrote_shapes(&back);
+            let newer: Vec<u64> = (cache.shapes.iter())
+                .filter(|s| newer(s) && back.contains(&s.id()))
+                .map(|s| s.id())
+                .collect();
+            cache.wrote_shapes(&newer);
         }
         if whole.recorded() {
             let changed = cache.changed.clone();
+            cache.changed.join(landing);
             let ways = (Way::Out, None);
             let staging = (timed, &self.spares, &mut reserve);
             let (mut staged, out) = copy_on::<P>(

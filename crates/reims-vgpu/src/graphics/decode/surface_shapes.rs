@@ -6865,6 +6865,72 @@ mod tests {
         }
     }
 
+    /// A synchronize with no write since a download took the surface's copies what the download
+    /// took by itself while that has not landed, so the write is in the pages as the synchronize's
+    /// completion is posted though the download is still on the GPU, which may wait there for an
+    /// event the guest signals only then; straight from the shape's image, with the buffer
+    /// refilled first, and through the buffer. One behind a download that failed copies it too.
+    /// Once the download landed, the pages hold the write and a synchronize copies nothing
+    #[test]
+    fn a_synchronize_behind_a_download_in_flight_copies_what_it_took() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Download {
+            Running,
+            Failed,
+            Landed,
+        }
+        for straight in [true, false] {
+            for ends in [Download::Running, Download::Failed, Download::Landed] {
+                let of = format!("straight {straight}, {ends:?}");
+                let mut r = shaped_staged();
+                if !straight {
+                    r.dec.caches().set_no_straight_downloads();
+                }
+                let cache = cache_id(&r);
+                let posted: Arc<Mutex<Vec<u64>>> = Arc::default();
+                let sink = Arc::clone(&posted);
+                r.dec
+                    .set_completion_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
+                texture_image(&mut r, 21, 80, (32, 8));
+                source(&mut r);
+                blits_with(&mut r, 0x100, true, &[write_op(21, (32, 8))]);
+                r.p.world().complete_all(CompleteOn::Caller);
+                let (done, _) = download_answered(&r, BLOCK);
+                let download = r.p.world().committed();
+                assert_eq!(download.len(), 1, "{of}");
+                let lands_out = r.dec.caches().lands_out();
+                match ends {
+                    Download::Running => {}
+                    Download::Failed => fail_one(&r, download[0], 1),
+                    Download::Landed => complete_one(&r, download[0]),
+                }
+                lands_out.flush();
+                let mark = r.p.call_log().mark();
+                blits_with(&mut r, 0x101, true, &[sync_op(21, false)]);
+                let calls = r.p.call_log().since(mark);
+                let (back, out) = (written_back(&calls), copies_out(&calls, cache));
+                if ends == Download::Landed {
+                    assert!(out.is_empty(), "{of}: the pages hold the write: {out:?}");
+                    assert!(done.load(Ordering::SeqCst), "{of}");
+                    continue;
+                }
+                assert_eq!(out.len(), 1, "{of}: the shape's KiB: {out:?}");
+                assert_eq!((back.len(), out[0].3), (1, 1024), "{of}: {back:?}");
+                buffer_bytes(&r, out[0].0, Some(0xc3));
+                for id in r.p.world().committed() {
+                    if id != download[0] {
+                        complete_one(&r, id);
+                    }
+                }
+                lands_out.flush();
+                assert_eq!(*posted.lock(), [0x100, 0x101], "{of}: posted");
+                let pages = ram_bytes(&r, 1, 1024, None);
+                assert!(pages.iter().all(|&b| b == 0xc3), "{of}: in the pages");
+                assert!(!done.load(Ordering::SeqCst), "{of}: not answered yet");
+            }
+        }
+    }
+
     /// A command buffer whose synchronize's staged copy is still to land has left its queue's
     /// count as its completion handler ended, its `CB_COMPLETE` unposted: a save's read of the
     /// command buffers in flight ([`GraphicsDecoder::buffers_in_flight`]) answers none only once
