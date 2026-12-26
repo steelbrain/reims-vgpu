@@ -149,7 +149,7 @@ their build (`cargo nextest run --workspace`, 2260 tests).
 | `guest/` (kext, bundle, rgfxgate, loader) | GitHub's CI, `make -C guest test` (7); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
 | `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (8) |
 | `firmware/ambrosia` | `make -C firmware/ambrosia bundle`; where what it does with the device changes, an arm64 guest's boot on Ambrosia with the device and the module ([docs/qemu.md](docs/qemu.md), "arm64 guests") |
-| `vendor/qemu` | GitHub's CI, which builds it and starts every command of reims-ctl's on it with the guest standing still; where `hw/display/reims-graphics-pci.c` or what QEMU calls changes, a VM boot ([docs/lessons.md](docs/lessons.md), [docs/qemu.md](docs/qemu.md)) |
+| `vendor/qemu` | GitHub's CI, which builds it and starts every command of reims-ctl's on it with the guest standing still; where `hw/display/reims-graphics-pci.c` or what QEMU calls changes, a VM boot, and with it `qtest/reims-graphics-load-test` where the interrupt, a load or the first run does ([docs/lessons.md](docs/lessons.md), [docs/qemu.md](docs/qemu.md)) |
 | `README.md` | the library's lints (its length, and its links) |
 | other docs | nothing |
 

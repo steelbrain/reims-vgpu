@@ -123,6 +123,26 @@ with our commits on top, on the branch `.gitmodules` names.
 says what it changes and why. What a VM's command line uses of them is told
 where this page tells of the device, the host or the guest it is for.
 
+Their tests are under its `tests/unit` and `tests/qtest`, and GitHub's CI runs
+those `FORK_TESTS` in `.github/workflows/ci.yml` names. The PipeWire and
+PulseAudio backends' own (`test-pwaudio`, `test-paaudio`) stand in for the
+sound server, so they need none. `qtest/reims-graphics-load-test` starts the
+device and skips where it does not start, as on a CI runner, which has no GPU
+for it. Whoever changes the device's interrupt, its save or load, or what it
+does as a VM first runs (`hw/display/reims-graphics-pci.c`) runs it before the
+change lands, in the job of the VM boot that change takes, which has this QEMU
+and holds a GPU:
+
+```sh
+ninja -C build/qemu tests/qtest/reims-graphics-load-test
+cd build/qemu
+QTEST_QEMU_BINARY=./qemu-system-x86_64 tests/qtest/reims-graphics-load-test
+```
+
+`qtest/save-shutdown-test` holds that a shutdown waits for a VM's save. That
+QEMU ignores the close of the device's window meanwhile has no test: the close
+comes from the library, which opens a window for it.
+
 ## The reims-graphics device
 
 `reims-graphics-pci` is the device of the library's own guest driver for
@@ -3274,6 +3294,19 @@ that what it shows is the change's:
   boots to the desktop and plays video in Safari; the window's walk
   (resize, zoom, full screen, minimise, close) runs once for a change to
   the window, not on every boot.
+- **A USB device over the host's sleep** has this step alone, where
+  `hw/usb/host-libusb.c` changes how QEMU keeps or takes back a device: no
+  test makes a host's kernel take one from QEMU. On a Linux host whose USB
+  ports lose their power in a sleep to RAM, a guest mounts a stick and leaves
+  it idle, and the host sleeps for a minute (`rtcwake -m mem -s 60`). After
+  the wake the guest reads a file of the stick it had not read before, the
+  stick's disk is not mounted on the host, and the host's kernel log has no
+  BUG in `usb_stor_pre_reset`.
+- **A pinned microphone unplugged and plugged in again** while a guest
+  records takes this step where `audio/pwaudio.c` changes the pin:
+  `test-pwaudio` holds what QEMU asks of PipeWire, and not that WirePlumber
+  then links the stream. The recording is silent while the microphone is
+  away, and has its sound again about a second after it is back.
 - **An app that shows no window**: capture its own log and a `sample` of
   it in the guest before the VM goes down, and before blaming the host.
 - **The host is set up as users' are** (AGENTS.md, "Measure what users
