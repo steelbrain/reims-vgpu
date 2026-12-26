@@ -17345,6 +17345,71 @@ void test_an_opengl_pass_in_parts_beside_its_index_work()
 	}
 }
 
+// The buffer beside the pass goes ahead first, and then the pass may turn out not to be cut, as one
+// that counts samples: the part that went is only the start of its buffer's work, sooner. The rest
+// of it and the whole pass come with their own commits, every op once, each dispatch before the
+// draws, and each buffer's app hears of it once, at its own completion.
+void test_a_pass_refused_behind_the_part_beside_it()
+{
+	@autoreleasepool {
+		PartsRig rig;
+		id<MTLCommandBuffer> cb = [rig.f->queue commandBuffer];
+		const uint64_t whole = ((RgfxResource *)cb).rgfxObjId;
+		id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, rig.texture());
+		id<MTLCommandBuffer> before = [rig.f->queue commandBuffer];
+		const uint64_t beside = ((RgfxResource *)before).rgfxObjId;
+		__block int drawn = 0, dispatched = 0;
+		[cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+			drawn++;
+		}];
+		[before addCompletedHandler:^(id<MTLCommandBuffer>) {
+			dispatched++;
+		}];
+		id<MTLComputeCommandEncoder> work = [before computeCommandEncoder];
+		const auto dispatch = [&](uint32_t i) {
+			[work setBytes:&i length:sizeof(i) atIndex:3];
+			[work dispatchThreads:MTLSizeMake(i, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+		};
+		dispatch(1);
+		[e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8];
+		constexpr int kDraws = 2 * PartsRig::kPart;
+		PartsRig::draws(e, kDraws);
+		std::vector<PartsRig::Sent> sent = rig.take();
+		CHECK(sent.size() == 1 && sent[0].cb != whole && sent[0].cb != beside);
+		CHECK(sent[0].count(RGFX_OP_COMPUTE_DISPATCH_THREADS) == 1 &&
+		      sent[0].count(RGFX_OP_ENCODER_BEGIN_RENDER) == 0 &&
+		      sent[0].count(RGFX_OP_ENCODER_END) == 1);
+		rig.complete(sent[0]);
+		CHECK(drawn == 0 && dispatched == 0);
+		CHECK(cb.status == MTLCommandBufferStatusNotEnqueued &&
+		      before.status == MTLCommandBufferStatusNotEnqueued);
+
+		// The encoder beside it goes on, and neither buffer has another part.
+		dispatch(2);
+		PartsRig::draws(e, kDraws);
+		CHECK(rig.take().empty());
+		[work endEncoding];
+		[before commit];
+		[e endEncoding];
+		[cb commit];
+		sent = rig.take();
+		CHECK(sent.size() == 2 && sent[0].cb == beside && sent[1].cb == whole);
+		CHECK(sent[0].seqno < sent[1].seqno);
+		CHECK(sent[0].count(RGFX_OP_COMPUTE_DISPATCH_THREADS) == 1);
+		RgfxComputeOpDispatchThreads second = {};
+		std::memcpy(&second, sent[0].first(RGFX_OP_COMPUTE_DISPATCH_THREADS).body.data(),
+		            sizeof(second));
+		CHECK(second.grid_width == 2);
+		rig.complete(sent[0]);
+		CHECK(dispatched == 1 && drawn == 0);
+		rig.complete(sent[1]);
+		[cb waitUntilCompleted];
+		CHECK(dispatched == 1 && drawn == 1);
+		CHECK(cb.status == MTLCommandBufferStatusCompleted &&
+		      before.status == MTLCommandBufferStatusCompleted);
+	}
+}
+
 // No pass goes in parts of a queue that is no OpenGL renderer's, or whose app waits for none of its
 // work; nor one that is not in OpenGL's mode; nor beside a buffer with a pass, or beside two; nor
 // of a buffer already in its queue's order, or beside one; nor one that draws to a surface in use,
@@ -28920,7 +28985,8 @@ int main(int argc, char **argv)
 		test_command_buffer_in_pieces();
 		test_an_opengl_pass_in_parts();
 		test_an_opengl_pass_in_parts_beside_its_index_work();
-	test_passes_not_in_parts();
+		test_a_pass_refused_behind_the_part_beside_it();
+		test_passes_not_in_parts();
 		test_a_part_that_fails();
 		test_what_a_part_holds();
 		test_body_pool_keeps_every_block();
