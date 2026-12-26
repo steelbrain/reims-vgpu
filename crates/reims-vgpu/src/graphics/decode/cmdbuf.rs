@@ -12697,6 +12697,204 @@ pub(super) mod tests {
         assert!(bytes.iter().all(|&b| b == 0x5a), "the copy read the fill");
     }
 
+    /// On rt, through the decoder: a draw whose vertex function writes a buffer that the draw
+    /// before it in the same render encoder reads, behind a `memoryBarrierWithScope:` of buffers
+    /// from vertex to vertex. The earlier draw reads each word late, after a loop, and still reads
+    /// it as it was before the later one wrote it: each pixel of its picture is its word's number,
+    /// in each of eight passes. The buffer then holds what the later draw wrote.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: real-time waits for the GPU's work
+    fn on_vulkan_a_memory_barrier_holds_a_draw_s_writes_behind_the_reads_of_the_draw_before_it() {
+        use std::time::{Duration, Instant};
+
+        use reims_vgpu_graphics::ops::blit::{
+            RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, RgfxBlitOpCopyTextureToBuffer,
+        };
+        use reims_vgpu_graphics::ops::render::{
+            RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE, RgfxOpMemoryBarrierWithScope,
+        };
+        use reims_vgpu_vulkan::RtPlatform;
+        use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
+        use reims_vgpu_vulkan::core::platform::values::{
+            ColorAttachmentDesc, FullRenderPipelineDesc, RenderFields, TextureDesc,
+        };
+
+        use crate::platform::ApiPlatform as _;
+
+        const LATE: &[u8] =
+            include_bytes!("../../../../../tests/shaders/render_late_read.metallib");
+        const SIDE: u64 = 8;
+        /// A pass's words and its picture: one of 4 bytes for each pixel.
+        const WORDS: u64 = SIDE * SIDE;
+        const PASS: u64 = WORDS * 4;
+        const PASSES: u64 = 8;
+        /// The reads' loop, and what the later draw's words count from.
+        const ROUNDS: u32 = 1 << 17;
+        const WRITTEN: u32 = 1 << 20;
+        const R32_UINT: u64 = 53;
+        const SCOPE_BUFFERS: u64 = 1;
+        const STAGE_VERTEX: u64 = 1;
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
+        let platform = RtPlatform::process();
+        let device = platform.metal_device(None).unwrap();
+        let mut dec = GraphicsDecoder::<RtPlatform>::new(
+            Arc::clone(&platform),
+            Arc::new(crate::platform::test_region(&*platform, 0x10000)),
+        );
+        let completed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&completed);
+        dec.set_completion_sink(Arc::new(move |m| sink.lock().push((m.cb_obj_id, m.status))));
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
+            obj_id: 1,
+            ..RgfxQueueCreate::default()
+        };
+        assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
+        // The words of every pass, the two draws' constants, 256 bytes apart, and the pictures.
+        for (obj_id, length) in [(10, PASSES * PASS), (11, 512), (12, PASSES * PASS)] {
+            let buffer = RgfxBufferCreate {
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
+                obj_id,
+                length,
+                ..RgfxBufferCreate::default()
+            };
+            assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
+        }
+        let address = |dec: &GraphicsDecoder<RtPlatform>, obj_id: u64| {
+            let Some(ObjHandle::Buffer(b)) = dec.object(obj_id) else {
+                panic!("no buffer {obj_id}");
+            };
+            b.contents().as_ptr::<u32>()
+        };
+        let numbers: Vec<u32> = (0u32..).take((PASSES * WORDS) as usize).collect();
+        // SAFETY: Shared buffers as long as what is written, which no command uses yet.
+        unsafe {
+            std::ptr::copy_nonoverlapping(numbers.as_ptr(), address(&dec, 10), numbers.len());
+            address(&dec, 11).write(ROUNDS);
+            address(&dec, 11).add(64).write(WRITTEN);
+        }
+        let target = platform.texture_descriptor(&TextureDesc {
+            pixel_format: R32_UINT,
+            width: SIDE,
+            height: SIDE,
+            usage: 4, // RenderTarget
+            ..TextureDesc::default()
+        });
+        let target = device.new_texture(&target).unwrap();
+        dec.insert(4, ObjHandle::Texture(target)).unwrap();
+        let library = device.new_library(LATE).unwrap().unwrap();
+        let function = |name: &str| library.new_function(name).unwrap();
+        let seen = function("seen_word");
+        for (obj_id, vertex, fragment) in [(5, "late_read", Some(&seen)), (6, "write_words", None)]
+        {
+            let vertex = function(vertex);
+            let color = ColorAttachmentDesc {
+                pixel_format: R32_UINT,
+                ..ColorAttachmentDesc::default()
+            };
+            let state = device.new_render_pipeline_state_full(&FullRenderPipelineDesc {
+                fields: RenderFields {
+                    colors: vec![(0, color)],
+                    rasterization_enabled: fragment.is_some(),
+                    ..RenderFields::default()
+                },
+                ..FullRenderPipelineDesc::new(&vertex, fragment)
+            });
+            let state = ObjHandle::RenderPipeline(state.unwrap().unwrap());
+            dec.insert(obj_id, state).unwrap();
+        }
+
+        let mut begin = RgfxRenderPassDesc {
+            color_count: 1,
+            ..RgfxRenderPassDesc::default()
+        }
+        .as_bytes()
+        .to_vec();
+        begin.extend_from_slice(
+            RgfxRenderPassColorAttachment {
+                texture_obj_id: 4,
+                load_action: 2,  // Clear
+                store_action: 1, // Store
+                ..RgfxRenderPassColorAttachment::default()
+            }
+            .as_bytes(),
+        );
+        let barrier = RgfxOpMemoryBarrierWithScope {
+            scope: SCOPE_BUFFERS,
+            after: STAGE_VERTEX,
+            before: STAGE_VERTEX,
+        };
+        let mut ops = Vec::new();
+        for pass in 0..PASSES {
+            // A draw of pipeline `pipeline_obj_id` with the constant at `constant`: one point for
+            // each word.
+            let draw = |pipeline_obj_id: u64, constant: u64| {
+                let state = RgfxOpSetPipelineState { pipeline_obj_id };
+                let mut ops = op(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, state.as_bytes());
+                for (buffer_obj_id, offset, index) in [(11, constant, 0), (10, pass * PASS, 1)] {
+                    let bind = RgfxOpSetBuffer {
+                        buffer_obj_id,
+                        offset,
+                        index,
+                    };
+                    ops.extend(op(RGFX_OP_RENDER_SET_VERTEX_BUFFER, bind.as_bytes()));
+                }
+                let points = RgfxOpDrawPrimitives {
+                    primitive_type: 0, // Point
+                    vertex_start: 0,
+                    vertex_count: WORDS,
+                };
+                ops.extend(op(RGFX_OP_RENDER_DRAW_PRIMITIVES, points.as_bytes()));
+                ops
+            };
+            let read = RgfxBlitOpCopyTextureToBuffer {
+                source_texture_obj_id: 4,
+                destination_buffer_obj_id: 12,
+                destination_offset: pass * PASS,
+                source_size_width: SIDE,
+                source_size_height: SIDE,
+                source_size_depth: 1,
+                destination_bytes_per_row: SIDE * 4,
+                destination_bytes_per_image: PASS,
+                ..RgfxBlitOpCopyTextureToBuffer::default()
+            };
+            ops.extend(op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin));
+            ops.extend(draw(5, 0));
+            ops.extend(op(
+                RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE,
+                barrier.as_bytes(),
+            ));
+            ops.extend(draw(6, 256));
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+            ops.extend(op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]));
+            ops.extend(op(RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, read.as_bytes()));
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        }
+        let message = command_buffer_on(1, 20, &ops);
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        let start = Instant::now();
+        while completed.lock().is_empty() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the buffer never completed"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*completed.lock(), [(20, RGFX_CB_OK)]);
+        // SAFETY: Shared buffers of as many words, read after the command buffer that wrote them
+        // completed.
+        let read = |obj_id| unsafe {
+            std::slice::from_raw_parts(address(&dec, obj_id), numbers.len()).to_vec()
+        };
+        let seen = read(12);
+        let late = (seen.iter().zip(&numbers)).filter(|(saw, number)| saw != number);
+        assert_eq!(late.count(), 0, "pixels that saw the later draw: {seen:?}");
+        let written: Vec<u32> = (numbers.iter())
+            .map(|number| WRITTEN + number % WORDS as u32)
+            .collect();
+        assert_eq!(read(10), written);
+    }
+
     /// A guest's queue whose create carries a count of 100 holds 100 command buffers begun and
     /// not completed, and none of their begins waits, as Metal's queue holds its
     /// `maxCommandBufferCount` and waits in `commandBuffer` alone, never in `commit`
