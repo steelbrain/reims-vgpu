@@ -24,6 +24,10 @@
 //! - **Redraws**: swapchain presents that redrew the same presented guest surface (`PRESENT_SURFACE`)
 //!   as the window's previous swapchain present (for example cursor moves, resizes, exposures, or
 //!   overlays with no new guest frame). Written only where any was counted.
+//! - **Frames drawn ahead**, on Windows through Direct3D (`super::direct_window`, "A draw ahead of
+//!   its turn"): each waited for its turn from its draw's end. Written only where any was. There
+//!   the take of an image is the wait for a frame's turn, and the present's call Direct3D's copy
+//!   and its present.
 //! - **The window's plane**, on Linux under Wayland (reims-vgpu's `graphics::direct`): the frames
 //!   shown on it, the frames it could have shown that the window drew itself, the releases that
 //!   came late, and each release's time after the show or detach that replaced it, as the route
@@ -81,6 +85,8 @@ struct Kinds {
     creates: Counter,
     /// Swapchain presents that redrew the same presented guest surface as the previous one.
     redraws: AtomicU64,
+    /// The frames drawn ahead of their turn, each its wait for the turn once it was drawn.
+    ahead: Counter,
     /// The frames shown on the window's plane.
     plane_shown: Counter,
     /// The frames the plane could have shown that the window drew itself.
@@ -107,6 +113,7 @@ impl Kinds {
             frames_on_gpu: Counter::new(),
             creates: Counter::new(),
             redraws: AtomicU64::new(0),
+            ahead: Counter::new(),
             plane_shown: Counter::new(),
             plane_today: Counter::new(),
             plane_late: Counter::new(),
@@ -126,6 +133,7 @@ impl Kinds {
             frames_on_gpu: self.frames_on_gpu.take(),
             creates: self.creates.take(),
             redraws: self.redraws.swap(0, Ordering::Relaxed),
+            ahead: self.ahead.take(),
             plane_shown: self.plane_shown.take(),
             plane_today: self.plane_today.take(),
             plane_late: self.plane_late.take(),
@@ -163,6 +171,8 @@ pub struct Period {
     pub creates: Spans,
     /// Swapchain presents that redrew the same presented guest surface as the previous one.
     pub redraws: u64,
+    /// The frames drawn ahead of their turn ([`drawn_ahead`]).
+    pub ahead: Spans,
     /// The frames shown on the window's plane (their count alone).
     pub plane_shown: Spans,
     /// The frames the plane could have shown that the window drew itself (their count alone).
@@ -271,6 +281,13 @@ pub fn redraw() {
     });
 }
 
+/// A frame drawn ahead of its turn (on Windows, `super::direct_window`) waited `nanos` for it once
+/// it was drawn: counted where counting is on.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn drawn_ahead(nanos: u64) {
+    counted(|kinds| kinds.ahead.add(nanos));
+}
+
 /// A frame was shown on the window's plane: counted where counting is on.
 pub fn direct_shown() {
     counted(|kinds| kinds.plane_shown.add(0));
@@ -360,6 +377,12 @@ pub fn line(period: &Period) -> String {
     );
     if period.redraws > 0 {
         line.push_str(&format!("; redraws {}", period.redraws));
+    }
+    if period.ahead.count > 0 {
+        line.push_str(&format!(
+            "; {}",
+            spans("drawn ahead, waited", &period.ahead)
+        ));
     }
     let plane = [
         &period.plane_shown,
@@ -511,6 +534,17 @@ mod tests {
              in 0.0 ms, the longest 0.0 ms; presenting-queue lock waits 0.0 ms, the longest 0.0 \
              ms; frames on the GPU 0 in 0.0 ms, the longest 0.0 ms; vkCreateSwapchainKHR 0 in 0.0 \
              ms, the longest 0.0 ms"
+        );
+        let mut early = period;
+        early.ahead = Spans {
+            count: 4,
+            total: Duration::from_millis(8),
+            longest: Duration::from_millis(3),
+        };
+        assert!(
+            line(&early).ends_with("; drawn ahead, waited 4 in 8.0 ms, the longest 3.0 ms"),
+            "{}",
+            line(&early)
         );
         let mut redrawn = period;
         redrawn.redraws = 19;

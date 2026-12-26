@@ -714,6 +714,7 @@ impl DirectWindow {
         }
         let called = trace::now();
         self.behind = behind(self.behind, called.saturating_sub(self.began), self.refresh);
+        let ahead = !self.taken;
         // A frame drawn ahead of its turn: nothing shows where the turn does not come, and the next
         // draw waits for it first.
         let mut tries = 0;
@@ -732,7 +733,11 @@ impl DirectWindow {
                 }
             }
         }
+        let drew = called;
         let called = trace::now();
+        if ahead && window_times::on() {
+            window_times::drawn_ahead(called.saturating_sub(drew));
+        }
         let presented = self.show();
         let returned = trace::now();
         if window_times::on() {
