@@ -10,7 +10,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::{
-    Awake, Beside, Footprints, GAP_MOST, GUEST_RAM, Helper, HelperEnd, HelperRun, Limits,
+    Awake, Beside, Footprints, GAP_MOST, GUEST_RAM, Helper, HelperEnd, HelperRun, LINES, Limits,
     MEMORY_MOST, POLL, Place, SERVED_NONE, Seats, TIME_MOST, Tried, admits, end_with_parent,
     guess_cap, guesses_most, hold_guest_ram, host, room_of, seat_cap, try_seat,
 };
@@ -78,6 +78,14 @@ fn stand_in(test: &str) {
         }
         "hold" => {
             let mut held = vec![0_u8; 256 << 20];
+            for page in held.chunks_mut(4096) {
+                page[0] = 1;
+            }
+            std::thread::sleep(STAND_IN_SLEEP);
+            drop(held);
+        }
+        "fill" => {
+            let mut held = vec![0_u8; 1280 << 20];
             for page in held.chunks_mut(4096) {
                 page[0] = 1;
             }
@@ -1238,7 +1246,18 @@ fn guesses_end_before_a_helper_waits_for_room() {
             pid_of(guess);
         }
         // Until their footprints are read at what they hold.
-        std::thread::sleep(POLL * 10);
+        let read = || {
+            let lines = LINES.lock();
+            let ours = lines.iter().find(|line| line.guard == seats.guard);
+            ours.map_or(0, |line| line.guesses().1)
+        };
+        let clock = OsClock::new();
+        let began = clock.now_mono();
+        while read() < 512 << 20 {
+            let waited = clock.now_mono().saturating_duration_since(began);
+            assert!(waited < limits.time, "{}", read());
+            std::thread::sleep(POLL);
+        }
         guesses
     };
     let gave_way = |end| matches!(end, HelperEnd::GaveWay { .. });
@@ -1255,16 +1274,18 @@ fn guesses_end_before_a_helper_waits_for_room() {
     pid_of(&waits);
     waits.cancel();
     waits.wait();
-    // The host's memory went since the guesses started.
+    // The host's memory went since the guesses started. The one asked for holds more than the room
+    // and less than its own cap, which has the guesses' memory in it: it stays until one of them
+    // gives way, however late their next reads come.
     let [first, last] = guesses();
     room.store(1 << 30, Ordering::SeqCst);
-    let grows = start(Ask::of_a_call(), "grow");
+    let fills = start(Ask::of_a_call(), "fill");
     let end = last.wait();
     assert!(
         matches!(end, HelperEnd::GaveWay { bytes, cap } if bytes > cap && cap > 1 << 30 && cap < 2 << 30),
         "{end:?}"
     );
-    for helper in [&first, &grows] {
+    for helper in [&first, &fills] {
         helper.cancel();
         helper.wait();
     }
