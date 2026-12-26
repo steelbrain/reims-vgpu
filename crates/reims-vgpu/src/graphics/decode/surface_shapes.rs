@@ -6792,6 +6792,79 @@ mod tests {
         assert_eq!(*posted.lock(), [0x202, 0x100]);
     }
 
+    /// A download's staged bytes go into the pages before those of a synchronize encoded after it,
+    /// though the platform runs the synchronize's command buffer's handlers first, the download's
+    /// being of the host's transfer queue: the download's landing is owed to those that complete
+    /// behind it, so the newer write stays in the pages, and is there as the synchronize's
+    /// completion is posted. With the download refused by its command buffer's error the
+    /// synchronize lands alone, and with the download still on the GPU the synchronize waits for
+    /// nothing of it: the guest may owe the GPU the event that lets it run
+    #[test]
+    fn a_synchronize_lands_over_a_download_before_it_whose_handlers_come_later() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Download {
+            Ended,
+            Failed,
+            Running,
+        }
+        for ends in [Download::Ended, Download::Failed, Download::Running] {
+            let mut r = shaped_staged();
+            let cache = cache_id(&r);
+            let posted: Arc<Mutex<Vec<u64>>> = Arc::default();
+            let sink = Arc::clone(&posted);
+            r.dec
+                .set_completion_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
+            texture_image(&mut r, 21, 80, (32, 8));
+            source(&mut r);
+            blits_with(&mut r, 0x100, true, &[write_op(21, (32, 8))]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            let mark = r.p.call_log().mark();
+            let (done, refused) = download_answered(&r, BLOCK);
+            let download = r.p.world().committed();
+            assert_eq!(download.len(), 1, "{ends:?}");
+            // Straight from the shape's image into a piece.
+            let calls = r.p.call_log().since(mark);
+            let out: Vec<_> = calls.iter().filter(|c| c.sel == TO_BUFFER).collect();
+            assert_eq!(out.len(), 1, "{ends:?}: the shape's KiB: {out:?}");
+            buffer_bytes(&r, out[0].args[5].as_obj().unwrap().0, Some(0x22));
+            let mark = r.p.call_log().mark();
+            blits_with(
+                &mut r,
+                0x101,
+                true,
+                &[write_op(21, (32, 8)), sync_op(21, false)],
+            );
+            let out = copies_out(&r.p.call_log().since(mark), cache);
+            assert_eq!(out.len(), 1, "{ends:?}: the shape's KiB: {out:?}");
+            buffer_bytes(&r, out[0].0, Some(0xc3));
+
+            if ends == Download::Ended {
+                // The GPU has passed its end, its handlers held.
+                r.p.world().pay_owed(download[0]);
+            }
+            for id in r.p.world().committed() {
+                if id != download[0] {
+                    complete_one(&r, id);
+                }
+            }
+            let lands_out = r.dec.caches().lands_out();
+            lands_out.flush();
+            assert_eq!(*posted.lock(), [0x100, 0x101], "{ends:?}: posted");
+            let newer = |r: &Rig| ram_bytes(r, 1, 1024, None).iter().all(|&b| b == 0xc3);
+            assert!(newer(&r), "{ends:?}: the synchronized write in the pages");
+            assert!(!done.load(Ordering::SeqCst), "{ends:?}: not answered yet");
+            match ends {
+                Download::Ended => complete_one(&r, download[0]),
+                Download::Failed => fail_one(&r, download[0], 1),
+                Download::Running => continue,
+            }
+            lands_out.flush();
+            assert_eq!(done.load(Ordering::SeqCst), ends == Download::Ended);
+            assert_eq!(refused.load(Ordering::SeqCst), ends == Download::Failed);
+            assert!(newer(&r), "{ends:?}: the older bytes not over the newer");
+        }
+    }
+
     /// A command buffer whose synchronize's staged copy is still to land has left its queue's
     /// count as its completion handler ended, its `CB_COMPLETE` unposted: a save's read of the
     /// command buffers in flight ([`GraphicsDecoder::buffers_in_flight`]) answers none only once

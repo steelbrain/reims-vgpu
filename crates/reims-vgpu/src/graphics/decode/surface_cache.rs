@@ -112,7 +112,10 @@
 //!   behind its work, or the completion of a command buffer that waited for an event as the copy
 //!   landed ([`SyncLanding`], [`SyncsLanding`]); none where it ends in error, as the guest is told,
 //!   which leaves the pages as they were (a piece may hold another copy's bytes, "Refused
-//!   copies"). So once the command buffer has completed, a read of the pages with no lock sees the
+//!   copies"). It lands after the bytes of a download of the surface that completed ahead of it,
+//!   whichever's handlers the platform runs first, as each owes its move into the pages to those
+//!   that complete behind it (the platform's `CommandBuffer::owes`), and it waits for no download
+//!   the GPU has not finished, whose copy then reads the cache after it. So once the command buffer has completed, a read of the pages with no lock sees the
 //!   GPU's write, as on a Mac (**measured** 2026-12-02 on the 5300M, macOS 26.7.1, job 79926: after
 //!   `synchronizeResource:` of a texture over an IOSurface, in a command buffer of its own or in
 //!   the encoder after the write, a read with no lock saw the write once the buffer completed; with
@@ -3711,7 +3714,7 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// is let go of ([`Locked`]).
     let_go: Vec<P::Buffer>,
     /// The threads that move a staged download's bytes into its pages and land it
-    /// ([`INTO_PAGES_THREADS`]), a block's in the order their command buffers completed.
+    /// ([`INTO_PAGES_THREADS`]), a block's in the order their command buffers were committed.
     lands_out: Arc<Worker>,
     /// The device's resets, as the decoder tells of them ([`Staging::past_reset`]).
     resets: Arc<Cancel>,
@@ -8485,25 +8488,37 @@ impl<P: Platform> SurfaceCaches<P> {
             }
             // The pages take the staging pieces' bytes on the host's CPU, before
             // `done`: on the caches' own threads, as the copy would hold the platform's thread
-            // that sees every queue's completions (the module doc, "Staged copies"); none where
-            // its command buffer ended in error ("Refused copies").
+            // that sees every queue's completions (the module doc, "Staged copies"). The command
+            // buffer owes that to those that complete behind it, so a guest's synchronize encoded
+            // after it lands over its bytes, not under them ("Synchronized surfaces"); one that
+            // ended in error owes nothing, and its bytes stay out ("Refused copies").
             (Some(staged), None) => {
+                let moving = Arc::new(Mutex::new((Some(staged), std::time::Duration::ZERO)));
+                let (lands_out, moves) = (Arc::clone(&self.lands_out), Arc::clone(&moving));
+                cb.owes(Box::new(move || {
+                    let move_now = move || {
+                        let mut moving = moves.lock();
+                        let at = now.as_ref().map(|now| now());
+                        if let Some(staged) = moving.0.take() {
+                            staged.done();
+                        }
+                        if let Some((now, at)) = now.as_ref().zip(at) {
+                            moving.1 = now().saturating_duration_since(at);
+                        }
+                    };
+                    lands_out.submit_waitless(block, Box::new(move_now));
+                }));
                 let lands_out = Arc::clone(&self.lands_out);
                 cb.add_completed_handler(Box::new(move |info: CompletedInfo| {
                     let gpu_times = info.gpu_times_ns;
                     let failed = out_failed(&info, block);
                     CopyGpu::add(&gpu.out, &shapes_of, gpu_times);
                     let lands_now = move || {
-                        let at = now.as_ref().map(|now| now());
-                        match failed {
-                            true => staged.failed(),
-                            false => staged.done(),
+                        let (left, took) = std::mem::take(&mut *moving.lock());
+                        if let Some(staged) = left {
+                            staged.failed();
                         }
                         drop(held);
-                        let took = (now.as_ref().zip(at))
-                            .map_or(std::time::Duration::ZERO, |(now, at)| {
-                                now().saturating_duration_since(at)
-                            });
                         lands.land(gpu_times, took, whole && !failed);
                     };
                     lands_out.submit_waitless(block, Box::new(lands_now));
