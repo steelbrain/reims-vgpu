@@ -1047,6 +1047,11 @@ mod tests {
     /// same or not. Whether it worked, what is known here, the ones to be forgotten below 0, and what the
     /// card knows.
     fn enters(fails: &[(&'static str, i32, bool)]) -> (bool, Vec<i16>, Vec<u8>) {
+        enters_where(&[1, 2, 3], fails)
+    }
+
+    /// The same where the card `has` others than are known here.
+    fn enters_where(has: &[u8], fails: &[(&'static str, i32, bool)]) -> (bool, Vec<i16>, Vec<u8>) {
         type Card = (Vec<(&'static str, i32, bool)>, Vec<u8>);
         fn does(card: &mut Card, what: &str) -> (io::Result<()>, bool) {
             let next = card.0.first().copied().filter(|(turn, ..)| *turn == what);
@@ -1063,7 +1068,7 @@ mod tests {
         let node = |n: u8| Address([2, 0, 0, 0, 0, n]);
         let known = |n: u8| Known::new(node(n), n.into(), n.into(), n.into());
         let mut all: Vec<_> = (1..=3).map(known).collect();
-        let mut card: Card = (fails.to_vec(), vec![1, 2, 3]);
+        let mut card: Card = (fails.to_vec(), has.to_vec());
         let tell = |card: &mut Card, to: Address, place: u16| {
             assert!(place > 0);
             if card.1.contains(&to.0[5]) {
@@ -1112,6 +1117,20 @@ mod tests {
         // Nor is it known whether the card forgot it: it is told so again before the node is used.
         let went = enters(&[("tell", 0, true), ("forget", 0, false)]);
         assert_eq!(went, (false, vec![1, 2, 3, -9], vec![1, 2, 3, 9]));
+        // And so where it did forget it, and that answer got lost: the next time it says that it knows none.
+        let went = enters(&[("tell", 0, true), ("forget", 0, true)]);
+        assert_eq!(went, (false, vec![1, 2, 3, -9], vec![1, 2, 3]));
+        let mut left = Known::new(Address([2, 0, 0, 0, 0, 9]), 9, 4, 9);
+        left.leaves = true;
+        let mut known = vec![left];
+        let none = |_| Err(io::Error::from_raw_os_error(libc::ENOENT));
+        assert!(leave(&mut known, 9, none).is_ok() && known.is_empty());
+    }
+
+    #[test]
+    fn a_node_that_the_card_has_and_nobody_knows_of_here_is_told_anew() {
+        let went = enters_where(&[1, 2, 3, 9], &[]);
+        assert_eq!(went, (true, vec![1, 2, 3, 9], vec![1, 2, 3, 9]));
     }
 
     #[test]
