@@ -15125,7 +15125,8 @@ pub(super) mod tests {
 
     /// A command buffer whose commit the platform refuses had taken an end value, which a copy of
     /// its caches asked next waits for on the GPU: its stand-in on its queue signals the end event
-    /// past it, so the copy goes on, however long the queue uses no cache again
+    /// past it, so the copy goes on, however long the queue uses no cache again; and the stand-in of
+    /// one that faulted before it took a value signals nothing
     #[test]
     fn a_refused_commit_s_stand_in_signals_the_end_a_copy_waits_for() {
         use reims_vgpu_vulkan::core::testkit::Step;
@@ -15155,6 +15156,19 @@ pub(super) mod tests {
         r.dec.end_message();
         complete_staged(&r);
         assert!(ends(&r).0 >= taken, "signalled: {:?}", ends(&r));
+
+        // One that faults in its walk has taken no end value, so its stand-in signals none.
+        let before = ends(&r);
+        let mut message = surfaces_message(1, 0x102, &[(BLOCK, 0, true), (BLOCK, 0, true)], false);
+        let second = RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + 8 + size_of::<RgfxOpSurfaceUse>();
+        message[second..second + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let walked = refusing(|| r.dec.decode(&r.device, &message));
+        assert!(!matches!(walked, Ok(Ok(()))), "no op has this tag");
+        r.dec.end_message();
+        assert!(r.dec.stand_in_for_failed(&r.device, &message).unwrap());
+        r.dec.end_message();
+        complete_staged(&r);
+        assert_eq!(ends(&r), before, "no value was left to signal");
     }
 
     /// Command buffer `cb_obj_id` on queue `queue`, which uses each (block, generation,
