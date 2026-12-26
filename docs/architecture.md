@@ -499,6 +499,10 @@ section 5, "The locks around `raise_interrupt`", lists the locks of the library'
   platform). It starts at the first pipeline make of 250 ms or more, and never ends. After such a
   make it hands back to Linux the heap that the make's translation left free, one trim at a time
   (`reims-vgpu-vulkan/src/os/linux/heap_trim.rs`).
+- On Linux, a thread that copies the program's code and constants into memory of the process's own
+  and puts the copy in their place (`reims-vgpu.code`, 256 KiB, started with the process's first
+  graphics device), so Linux drops none of their pages while another program keeps the disk busy
+  (`reims-vgpu-vulkan/src/os/linux/code.rs`). It ends then.
 
 No thread of the library's that runs Rust code sending Objective-C messages has a Rust unwind
 handler at its base (D35): the platform starts them as pthreads (`reims-vgpu-vulkan/src/os/macos/threads.rs`).

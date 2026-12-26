@@ -2,11 +2,13 @@
 //! calls over `mmap` ([`LinuxVm`]), whose views of the guest's pages map the files the backing
 //! table names (`files`), dma-bufs of host memory lent to the device (`device_lend`), what
 //! the window system's Vulkan extensions take here (`crate::os`'s `wsi`: the surface
-//! extensions), and the heap a heavy pipeline make left free handed back to Linux
-//! (`heap_trim`). No Objective-C runs here, so core's autorelease pools do nothing.
+//! extensions), the heap a heavy pipeline make left free handed back to Linux (`heap_trim`),
+//! and the program's code kept in memory (`code`). No Objective-C runs here, so core's autorelease
+//! pools do nothing.
 
 mod budget;
 mod clock;
+mod code;
 mod device_lend;
 mod dma_buf;
 mod heap_trim;
@@ -21,6 +23,7 @@ use std::ffi::CStr;
 
 pub use clock::LinuxClock;
 pub(crate) use clock::thread_cpu_ns;
+pub use code::keep_code_in_memory;
 pub use device_lend::{
     LendRefusal, LentDmaBuf, MappingsHeld, dma_buf_of_host, hold_mappings, map_for_pointer,
     mappings_held,

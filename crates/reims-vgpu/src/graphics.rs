@@ -1536,6 +1536,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let _ = pointer.set(device.pointer_link());
             if P::is_process(&platform) {
                 start_counts_thread();
+                reims_vgpu_vulkan::os::keep_code_in_memory();
             }
             LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(GraphicsDevice {
