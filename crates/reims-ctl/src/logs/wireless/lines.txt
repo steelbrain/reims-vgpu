@@ -305,6 +305,7 @@ the host's own connection needs its channel
 the host's own connection is gone
 the host uses the card itself
 its frames don't go out there
+it failed to go to a channel
 
 [over]
 ended, with no reason given
