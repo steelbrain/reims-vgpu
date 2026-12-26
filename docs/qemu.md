@@ -1747,6 +1747,15 @@ itself and QEMU logged nothing. With every output disabled for 6 s QEMU
 logged the loss once, the guest's 70 s tone took 70.8 s, and the tone was
 back less than 0.5 s after the outputs were.
 
+QEMU writes the sound from its main loop, every 10 ms, and on Windows that
+loop runs one step above the normal priority (`qemu_main_loop`,
+system/runstate.c). **Measured** (`job 134250`, a program that only waits, on a
+host of 12 processors): beside 24 threads that work in bursts of 20 to 200 ms,
+waits of 10 ms ended after 50.2 ms at the latest at the normal priority, and
+after 11.5 ms one step up, as on the host at rest. Beside 6 such threads the
+two were alike. The multimedia class scheduler's "Pro Audio" did no better, and
+it lowers a thread that works past its share, so QEMU does not ask for it.
+
 ## x86-64 macOS guests
 
 What `reims-ctl`'s q35 command gives an x86-64 macOS guest, and why
@@ -2465,6 +2474,8 @@ and what it has in hand is the wait of every sample:
   have had (`job 73700`). Where the audio runs out first, the voice plays
   silence and is placed again (the trace event `dsound_place_out`, `gap=1`),
   farther past the write cursor where it has learnt to keep more than 60 ms.
+  The first 4 ms after the silence rise from nothing (`DSOUND_FADE_US`), as a
+  sound that comes back in the middle of a wave clicks.
 
 **How a voice keeps level with its clock.** The guest's clock and the clock the
 host's sound plays by are two: the guest's was the slower on one host, by 27 to
