@@ -207,10 +207,11 @@
 //! thread that takes its next compile once the exit began parks for good without running it, so
 //! no compile of the pool's is inside the driver's compiler as the driver's destructors run.
 //!
-//! **After a heavy make.** Each compile's wall time goes to the platform's OS layer as the
-//! compile ends ([`reims_vgpu_vulkan::os::make_ended`]). On Linux with glibc, a make of 250 ms or
-//! more asks a thread of the layer's own to hand back to Linux the heap the make's translation
-//! left free; the compile's thread only asks, and nothing the guest sees changes.
+//! **After a make.** Each compile's wall time goes to the platform's OS layer as the compile ends
+//! ([`reims_vgpu_vulkan::os::make_ended`]). On Linux a thread of the layer's own then keeps the
+//! code the compile ran in memory, so that the next one waits for no disk; and with glibc, a make
+//! of 250 ms or more asks another to hand back to Linux the heap the make's translation left free.
+//! The compile's thread only asks, and nothing the guest sees changes.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1286,7 +1287,7 @@ impl Drop for Taken<'_> {
 
 /// Runs a compile the pool took: logs its begin and keeps its record while it runs (the module
 /// docs, "The compile in flight"), logs its wait and its run time, and hands its run time to the OS
-/// layer (the module docs, "After a heavy make").
+/// layer (the module docs, "After a make").
 fn run(shared: &Shared, queued: Queued) {
     let Queued {
         of,

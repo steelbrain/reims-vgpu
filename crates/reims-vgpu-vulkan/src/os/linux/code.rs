@@ -58,7 +58,7 @@
 //! that is the library Vulkan loads and the one it draws with ([`CORES`]), 33 MiB. **Measured** on
 //! driver 620.85.02 in a process that drew: 132 of 33,020 KiB of the second's code were mapped
 //! writable and 212 KiB of the first's, and all of those were the process's own already, as the
-//! driver had written them. Its shader compilers' code, 88 MiB more, stays pages of its files.
+//! driver had written them.
 //!
 //! What the driver writes in its code is not lost. A page is written back only where its mapping is
 //! not writable as the mappings are read, just before each library's turn, so where the driver
@@ -77,8 +77,30 @@
 //! (**measured**, an RTX 2080, driver 620.85.02). That is 25 MiB there, and 20 MiB of driver
 //! 615.71.09. Their constants, 113 MiB of that driver, are left: with a decode running, 14 MiB of
 //! them were in memory (**measured**, an RTX 5080 Laptop GPU), and to read the rest from a busy disk
-//! would hold up what the decode reads. Both libraries stay loaded until the process ends, and so
+//! would hold up what the decode reads. Those in use as a compile ends are kept with its code
+//! (above). Both libraries stay loaded until the process ends, and so
 //! does what is kept of them.
+//!
+//! **What a compile used.** The rest of the code a pipeline's compile runs lies in other libraries,
+//! some loaded as the first compile needs them: NVIDIA's two compilers, 129 MiB with their
+//! constants, a Mesa driver's LLVM, the C library. After a compile ends ([`compile_ended`]), a
+//! thread writes back in place, of each loaded library that something ran since the device was made,
+//! the pages of its code and constants that the process has in use and that are still its file's, as
+//! its page map gives them (`/proc/self/pagemap`). So the next compile runs in memory Linux does not
+//! drop. What nothing ran is neither read nor held, nor is a library only its load used: the Vulkan
+//! loader loads each driver the host has, a software one with its LLVM among them. The thread waits
+//! [`SETTLE`] first, so the compiles of one burst are followed by few passes, and it leaves a
+//! library that was loaded meanwhile, which may still write its code as it sets itself up, to the
+//! pass after the next compile.
+//!
+//! **Measured** on an NVIDIA card beside other programs' work on the disk: as macOS showed the first
+//! alert of a session, WindowServer's frame waited 1,629 ms for one pipeline, and the thread that
+//! compiled it slept 1,630 ms of that for the disk. The same pipeline took 29 ms where nothing had
+//! been dropped. A frame of the desktop waits for its pipelines, so the guest's whole screen stood.
+//! One boot each on that GPU, from an app's download to a minute after its first opening: the
+//! longest wait of a WindowServer frame for a pipeline was 1,179 ms with the compilers' code left
+//! in their files and 25 ms with it kept, and the compiles slept 17.8 s in all for pages read again
+//! and 0.25 s. 60 MiB were kept.
 //!
 //! **When.** The process's first graphics device on its own platform starts the thread, so a
 //! process that makes none, a test's among them, copies nothing. A second device starts none.
@@ -93,11 +115,15 @@
 //! that lets no process write its own protected pages (`proc_mem.force_override`), the page and
 //! those after it stay the file's.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fs::File;
 use std::io::{Error, Result};
 use std::ops::Range;
 use std::os::unix::fs::FileExt as _;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::core::platform::os::Clock as _;
 use crate::core::sync::Mutex;
@@ -108,6 +134,13 @@ use super::vm::page_size;
 
 /// The copying thread's stack: it copies and logs a line.
 const STACK: usize = 256 * 1024;
+
+/// How long the pass after a compile waits for the others of its burst.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// The pages of the libraries' code and constants that were in use as the process's first graphics
+/// device was made, in order; none until then, nor in a process that does not keep its code.
+static AT_FIRST: OnceLock<BTreeSet<usize>> = OnceLock::new();
 
 /// Why a library that imports `mprotect` is left.
 const MAY_WRITE: &str = "it may write its code (mprotect)";
@@ -147,11 +180,129 @@ pub fn keep_code_in_memory(driver: usize) {
             keep("the GPU driver's code and constants", || {
                 keep_library(driver)
             });
+            // From here on a pass follows a compile ([`compile_ended`]).
+            let at_first = in_use().map(|libraries| libraries.into_values().flatten().collect());
+            if let Ok(at_first) = at_first {
+                let _ = AT_FIRST.set(at_first);
+            }
         };
         if let Err(error) = try_spawn_thread("reims-vgpu.code", STACK, Box::new(body)) {
             log::warn!("the code stays pages of its files, for want of a thread: {error}");
         }
     });
+}
+
+/// A pipeline's compile ended: what it used of the loaded libraries becomes the process's own, on a
+/// thread of its own, once for the compiles that end within [`SETTLE`] (the module docs, "What a
+/// compile used"). Returns at once, and does nothing in a process that does not keep its code.
+pub(super) fn compile_ended() {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    let Some(at_first) = AT_FIRST.get() else {
+        return;
+    };
+    if ASKED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let body = move || {
+        super::hints::drop_inherited_floor();
+        let loaded = std::fs::read_to_string("/proc/self/maps");
+        std::thread::sleep(SETTLE);
+        // A compile that ends from here on asks for the next pass.
+        ASKED.store(false, Ordering::Release);
+        match loaded.and_then(|loaded| keep_used(&loaded, at_first)) {
+            Ok(0) => {}
+            Ok(bytes) => log::info!(
+                kind:% = "compilers' code kept";
+                "{} KiB of the libraries the compiles used are in memory of the process's own",
+                bytes / 1024
+            ),
+            Err(error) => log::info!(
+                kind:% = "compilers' code left";
+                "what the compiles use stays pages of the libraries' files: {error}"
+            ),
+        }
+    };
+    if let Err(error) = try_spawn_thread("reims-vgpu.code", STACK, Box::new(body)) {
+        ASKED.store(false, Ordering::Release);
+        log::debug!("what a compile used stays pages of its files, for want of a thread: {error}");
+    }
+}
+
+/// Writes back in place the pages in use of each library that is loaded now, was in `before`, which
+/// `/proc/self/maps` had earlier, and has one in use that was not `at_first`; their bytes.
+fn keep_used(before: &str, at_first: &BTreeSet<usize>) -> Result<usize> {
+    let before: BTreeSet<&str> = (before.lines().filter_map(mapped))
+        .map(|m| m.path)
+        .collect();
+    let mut libraries = in_use()?;
+    libraries.retain(|path, pages| {
+        before.contains(path.as_str()) && pages.iter().any(|page| !at_first.contains(page))
+    });
+    // Each is held loaded, so its pages lie where they did, or it is left.
+    let held: BTreeMap<String, Held> = (libraries.into_keys())
+        .filter_map(|path| hold(&path).map(|held| (path, held)))
+        .collect();
+    let memory = own_memory()?;
+    let mut kept = 0;
+    for (path, pages) in in_use()? {
+        if held.contains_key(&path) {
+            for page in pages {
+                write_back_page(page, &memory)?;
+                kept += page_size() as usize;
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// The pages of each loaded library's code and constants that are never written, in memory and still
+/// the file's, by the library's file.
+fn in_use() -> Result<BTreeMap<String, Vec<usize>>> {
+    let maps = std::fs::read_to_string("/proc/self/maps")?;
+    let page_map = File::open("/proc/self/pagemap")?;
+    let mapped = || maps.lines().filter_map(mapped);
+    // A file that is mapped and has no code is no library.
+    let libraries: BTreeSet<&str> = mapped()
+        .filter(|m| m.protection.starts_with(CODE))
+        .map(|m| m.path)
+        .collect();
+    let mut in_use = BTreeMap::<String, Vec<usize>>::new();
+    for m in mapped() {
+        if m.is_unwritable(CODE_AND_CONSTANTS) && libraries.contains(m.path) {
+            let pages = of_the_file(&m.pages, &page_map)?;
+            in_use.entry(m.path.to_owned()).or_default().extend(pages);
+        }
+    }
+    Ok(in_use)
+}
+
+/// Those of `pages` that are in memory and their file's, by `page_map` (the kernel's `pagemap.rst`:
+/// 64 bits a page, the top one set for a page in memory, bit 61 for one of a file).
+fn of_the_file(pages: &Range<usize>, page_map: &File) -> Result<Vec<usize>> {
+    const ENTRY: usize = size_of::<u64>();
+    const IN_MEMORY_OF_THE_FILE: u64 = 1 << 63 | 1 << 61;
+    let page = page_size() as usize;
+    let mut entries = vec![0; pages.len() / page * ENTRY];
+    page_map.read_exact_at(&mut entries, (pages.start / page * ENTRY) as u64)?;
+    let entries = entries.as_chunks::<ENTRY>().0;
+    let there = |entry: &[u8; ENTRY]| {
+        u64::from_ne_bytes(*entry) & IN_MEMORY_OF_THE_FILE == IN_MEMORY_OF_THE_FILE
+    };
+    let pages = pages.clone().step_by(page).zip(entries);
+    Ok(pages.filter(|(_, e)| there(e)).map(|(at, _)| at).collect())
+}
+
+/// The process's memory, which a write reaches whatever a page's protection is.
+fn own_memory() -> Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).open("/proc/self/mem")
+}
+
+/// Reads the first byte of the page at `page` and writes it back, through `memory`, the process's.
+fn write_back_page(page: usize, memory: &File) -> Result<()> {
+    let mut byte = [0];
+    memory.read_exact_at(&mut byte, page as u64)?;
+    memory.write_all_at(&byte, page as u64)
 }
 
 /// Puts the code of the libraries that hold `functions`, those of NVIDIA's video, in memory of the
@@ -212,8 +363,7 @@ const CODE: &str = "r-x";
 /// [`write_back`] of what has the protection `kept` in the libraries that hold `functions`; the
 /// bytes.
 fn keep_in_place(functions: &[usize], kept: &str) -> Result<usize> {
-    let mut options = File::options();
-    let memory = options.read(true).write(true).open("/proc/self/mem")?;
+    let memory = own_memory()?;
     functions
         .iter()
         .map(|&at| write_back(at, kept, &memory))
@@ -227,21 +377,33 @@ fn write_back(at: usize, protection: &str, memory: &File) -> Result<usize> {
     let maps = std::fs::read_to_string("/proc/self/maps")?;
     let mut kept = 0;
     for path in libraries(&maps, at) {
-        let name = CString::new(path)?;
-        // SAFETY: a file's name, of a library that is loaded: the call holds it, and loads none.
-        let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOLOAD | libc::RTLD_NOW) };
-        if library.is_null() {
+        let Some(_held) = hold(path) else {
             return Err(Error::other(format!("{path} is no longer loaded")));
-        }
-        let written = write_back_file(path, protection, memory);
-        // SAFETY: the handle dlopen gave above.
-        unsafe { libc::dlclose(library) };
-        kept += written?;
+        };
+        kept += write_back_file(path, protection, memory)?;
     }
     if kept == 0 {
         return Err(Error::other("no library's file is mapped there"));
     }
     Ok(kept)
+}
+
+/// A library that stays loaded while this lives.
+struct Held(*mut c_void);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: the handle dlopen gave ([`hold`]).
+        unsafe { libc::dlclose(self.0) };
+    }
+}
+
+/// Holds the library of the file at `path` loaded; `None` where it is not.
+fn hold(path: &str) -> Option<Held> {
+    let name = CString::new(path).ok()?;
+    // SAFETY: a file's name: the call holds the library where it is loaded, and loads none.
+    let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOLOAD | libc::RTLD_NOW) };
+    (!library.is_null()).then_some(Held(library))
 }
 
 /// The files in `maps`, which `/proc/self/maps` had, of the library that holds `at` and, where it is
@@ -278,9 +440,7 @@ fn write_back_file(path: &str, protection: &str, memory: &File) -> Result<usize>
     );
     for pages in &kept {
         for page in pages.clone().step_by(page_size() as usize) {
-            let mut byte = [0];
-            memory.read_exact_at(&mut byte, page as u64)?;
-            memory.write_all_at(&byte, page as u64)?;
+            write_back_page(page, memory)?;
         }
     }
     let now = unwritable(
@@ -315,6 +475,14 @@ struct Mapped<'a> {
     path: &'a str,
 }
 
+impl Mapped<'_> {
+    /// Whether it is private and never written, its protection starting with `protection`, that of
+    /// a file's code, its constants included or not.
+    fn is_unwritable(&self, protection: &str) -> bool {
+        self.protection.starts_with(protection) && self.protection.ends_with('p')
+    }
+}
+
 /// The mapping of a file `line` gives; `None` for memory of no file.
 fn mapped(line: &str) -> Option<Mapped<'_>> {
     let (pages, rest) = line.split_once(' ')?;
@@ -327,12 +495,9 @@ fn mapped(line: &str) -> Option<Mapped<'_>> {
     })
 }
 
-/// The private mappings in `maps` of the file at `path` whose protection starts with `protection`,
-/// that of its code, its constants included or not.
+/// The mappings in `maps` of the file at `path` that are never written ([`Mapped::is_unwritable`]).
 fn unwritable(maps: &str, path: &str, protection: &str) -> Vec<Range<usize>> {
-    let kept = |m: &Mapped<'_>| {
-        m.path == path && m.protection.starts_with(protection) && m.protection.ends_with('p')
-    };
+    let kept = |m: &Mapped<'_>| m.path == path && m.is_unwritable(protection);
     let all = maps.lines().filter_map(mapped).filter(kept);
     all.map(|m| m.pages).collect()
 }
@@ -859,6 +1024,65 @@ mod tests {
         }
         std::fs::remove_dir_all(&folder).unwrap();
         eprintln!("kept both");
+    }
+
+    /// Once a compile ended, no page it ran is a file's any more, of a library that was loaded after
+    /// the device was made too, as a driver loads its compiler with the first pipeline: so no later
+    /// compile waits for the disk where Linux drops the pages of files. What is not in use is not
+    /// read, a library nothing ran since the device was made stays its file's, and the code runs on.
+    #[test]
+    fn what_a_compile_used_is_kept() {
+        if std::env::var_os(CHILD).is_none() {
+            let (passed, stderr) = in_a_child("what_a_compile_used_is_kept");
+            return assert!(passed && stderr.contains("kept what it used"), "{stderr}");
+        }
+        let of_the_file = |library: &(String, usize)| {
+            let pages = in_use().unwrap().remove(&library.0);
+            pages.map_or(0, |pages| pages.len())
+        };
+        let folder = std::env::temp_dir().join(format!("rvg-code-{}", std::process::id()));
+        let [driver, unused] = loaded_as(&folder, ["libdriver.so.1", "libunused.so.1"]);
+        assert_eq!(run(unused.1), 0x1234);
+        let still = of_the_file(&unused);
+        keep_code_in_memory(driver.1);
+        let kept_first = (0..2000).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            AT_FIRST.get().is_some()
+        });
+        assert!(kept_first);
+
+        let [compiler] = loaded_as(&folder, ["libcompiler.so.1"]);
+        assert_eq!(run(compiler.1), 0x1234);
+        // Its constants go out of use, as pages Linux dropped: those that are the file's, as what the
+        // loader wrote there is nowhere else.
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let constants = unwritable(&maps, &compiler.0, "r--");
+        for page in in_use().unwrap().remove(&compiler.0).unwrap() {
+            if constants.iter().any(|pages| pages.contains(&page)) {
+                let first = std::ptr::with_exposed_provenance_mut(page);
+                // SAFETY: a whole page of the file's, unwritten, which the next read brings back.
+                let dropped =
+                    unsafe { libc::madvise(first, page_size() as usize, libc::MADV_DONTNEED) };
+                assert_eq!(dropped, 0, "{}", Error::last_os_error());
+            }
+        }
+        let used = of_the_file(&compiler);
+        assert!(used > 0 && still > 0, "{used} and {still}");
+        let own = || kib_of(&compiler.0, "r-")[2] * 1024 / page_size() as usize;
+        let written = own();
+        let is_kept = (0..2000).any(|_| {
+            crate::os::make_ended(Duration::ZERO);
+            std::thread::sleep(Duration::from_millis(10));
+            of_the_file(&compiler) == 0
+        });
+        assert!(is_kept, "{} pages are the file's", of_the_file(&compiler));
+        assert_eq!(own(), written + used);
+        assert_eq!(of_the_file(&unused), still);
+        for (_, function) in [&driver, &unused, &compiler] {
+            assert_eq!(run(*function), 0x1234);
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        eprintln!("kept what it used");
     }
 
     /// Where the kernel refuses the write, the library stays pages of its file and runs on.

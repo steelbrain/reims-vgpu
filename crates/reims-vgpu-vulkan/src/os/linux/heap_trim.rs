@@ -105,7 +105,7 @@ static STARTED: Mutex<bool> = Mutex::new(false);
 
 /// A compile-pool make ended after `took` of wall time. Where that reaches [`HEAVY`], a trim of
 /// the heap follows on the trim thread, coalesced with the others asked for (the module docs).
-pub fn make_ended(took: Duration) {
+pub(super) fn make_ended(took: Duration) {
     if !heavy(took) {
         return;
     }

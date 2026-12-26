@@ -15,8 +15,9 @@
 //! (`wsi.rs`), each OS naming its own surface extensions. The user's cache directory, where the
 //! library keeps what later processes reuse, is each OS's own too ([`user_cache_directory`]), and
 //! so is how a pipeline compile's helper process is capped and ended (`compile_helper.rs`), and
-//! what follows a heavy pipeline make ([`make_ended`]: on Linux with glibc, the heap it left free
-//! handed back, `os/linux/heap_trim.rs`; nothing elsewhere).
+//! what follows a pipeline make ([`make_ended`]: on Linux, the code it ran kept in memory,
+//! `os/linux/code.rs`, and with glibc the heap a heavy one left free handed back,
+//! `os/linux/heap_trim.rs`; nothing elsewhere).
 
 /// Pipeline compiles in a helper process, capped and ended with the library's process
 /// (`os/compile_helper.rs`).
@@ -117,9 +118,11 @@ pub fn keep_video_code_in_memory(_functions: &[usize]) {}
 /// (`os/linux/thread_times.rs`).
 #[cfg(target_os = "linux")]
 pub(crate) use host_os::keep_thread_name;
-/// A compile-pool make ended after `took` of wall time: on Linux with glibc, a make of 250 ms or
-/// more is followed by a trim of the heap on a thread of its own, which hands back to Linux the
-/// memory the make's translation left free (`os/linux/heap_trim.rs`); nothing on other hosts.
+/// A compile-pool make ended after `took` of wall time. On Linux the code it ran of the loaded
+/// libraries is put in memory of the process's own, on a thread of its own, where the process keeps
+/// its code there ([`keep_code_in_memory`], `os/linux/code.rs`); and with glibc, a make of 250 ms or
+/// more is followed by a trim of the heap on another, which hands back to Linux the memory the
+/// make's translation left free (`os/linux/heap_trim.rs`). Nothing on other hosts.
 pub use host_os::make_ended;
 /// The calling thread, one on the guest's wake path, asks the scheduler for the shortest CPU slice
 /// it grants, on Linux (`os/linux/hints.rs`, "The wake slice"); and the slice it asks.

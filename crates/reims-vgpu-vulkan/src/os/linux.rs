@@ -20,6 +20,7 @@ mod threads;
 mod vm;
 
 use std::ffi::CStr;
+use std::time::Duration;
 
 pub use clock::LinuxClock;
 pub(crate) use clock::thread_cpu_ns;
@@ -31,7 +32,6 @@ pub use device_lend::{
 pub(crate) use device_lend::{dma_buf_of_members, dma_bufs_of_host, runs_behind, through_dma_bufs};
 #[cfg(test)]
 pub(crate) use dma_buf::scattered::Scattered;
-pub use heap_trim::make_ended;
 pub(crate) use hints::give_wake_slice;
 pub use hints::{WAKE_SLICE_NS, ask_wake_slice};
 #[cfg(test)]
@@ -62,6 +62,13 @@ pub(crate) const WINDOW_SURFACE_EXTENSIONS: [&CStr; 3] = [
 /// frames is kept short (`crate::swapchain`'s module doc, "The queue in FIFO"), and a window of a
 /// new size waits for none of the old size's.
 pub(crate) const SHORT_WAITS: bool = true;
+
+/// A compile-pool make ended after `took` of wall time: a trim of the heap follows a heavy one
+/// (`heap_trim.rs`), and what it ran of the libraries' code stays in memory (`code.rs`).
+pub fn make_ended(took: Duration) {
+    heap_trim::make_ended(took);
+    code::compile_ended();
+}
 
 /// The clocks.
 pub type OsClock = LinuxClock;
