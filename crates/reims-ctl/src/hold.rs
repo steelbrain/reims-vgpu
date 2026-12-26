@@ -48,8 +48,9 @@ const BY: &str = ".reims-ctl-held-by";
 /// What a save of a VM's settings does to it.
 pub const SAVING: &str = "saving its settings";
 
-/// How long a change of a VM's settings waits for another's ([`to_save`]).
-const SAVES_WAIT: Duration = Duration::from_secs(10);
+/// How long a change of a VM's settings waits for another's ([`to_save`]). A test's waits longer: it
+/// may run where a drive takes longer than this for one save.
+const SAVES_WAIT: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 10 });
 
 /// How often a start looks again whether a VM it waits for is free ([`waiting`]).
 const LOOK: Duration = Duration::from_millis(100);

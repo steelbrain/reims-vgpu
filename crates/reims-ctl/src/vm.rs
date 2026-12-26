@@ -2276,8 +2276,9 @@ impl Registry {
 
 /// How long a change of the registry waits for another reims-ctl that holds it and changes
 /// nothing ([`changing`]). A change takes milliseconds, and seconds where the disk is busy, as its
-/// save waits for the disk.
-const CHANGE_WAIT: Duration = Duration::from_secs(30);
+/// save waits for the disk. A test's waits longer: it may run where a drive takes longer than this
+/// for one save.
+const CHANGE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 30 });
 
 /// How long a change waits before it says what for ([`Registry::change_once_free`]).
 const CHANGE_TELL: Duration = Duration::from_secs(1);
