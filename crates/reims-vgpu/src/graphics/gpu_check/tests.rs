@@ -56,8 +56,7 @@ fn a_line_tells_what_did_not_run_from_what_failed() {
 
 /// Every check on the host's device: it is right or says why it did not run, and one altered word
 /// of any of its answers turns its line to `wrong`, naming the word. A `driver-` check may be
-/// wrong: it shows the driver as it is, which the library's own shaders are kept from. So may the
-/// 10-bit stream of 240x240, which some Radeons' driver decodes wrong ([`super::video`]).
+/// wrong: it shows the driver as it is, which the library's own shaders are kept from.
 #[test]
 fn on_rt_every_check_is_right_and_one_altered_word_shows() {
     let platform = crate::rt_test_end::platform();
@@ -71,7 +70,7 @@ fn on_rt_every_check_is_right_and_one_altered_word_shows() {
         let said = verdict(&reads);
         println!("{name}: {said}");
         assert!(!gpu.lost(), "{name}: the device was lost: {said}");
-        if name.starts_with("driver-") || name == "video-hevc-10-bit-240x240" {
+        if name.starts_with("driver-") {
             continue;
         }
         if said.starts_with("wrong") {

@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_HEVC_MAIN_10,
-    RgfxVideoCodecCaps,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE,
+    RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
 };
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::device_memory::{DeviceMemory, MemoryLife};
@@ -52,6 +52,7 @@ const SIZE: (u32, u32) = (256, 144);
 /// A size whose sides are both an odd number of 16 samples, as 720x400's are, rounded up. Mesa's
 /// driver of the Radeons with UVD decodes 10-bit HEVC of such a size with wrong chroma, from the
 /// second picture on, and that of every other size right (**measured**, Mesa 26.3.2, an RX 550).
+/// Where the driver does, no VM is given such a stream, and the check says so ([`check`]).
 const ODD_SIZE: (u32, u32) = (240, 240);
 /// An output's rows' pitch, as VA-API's imports and CUDA's copies take it, and the multiple each
 /// plane starts on.
@@ -100,6 +101,20 @@ fn check(gpu: &Gpu, codec: u32, bits: u32, (width, height): (u32, u32)) -> Answe
         let ten_bit = bits <= 8 || c.profiles & RGFX_VIDEO_HEVC_MAIN_10 != 0;
         c.codec == codec && c.direction == RGFX_VIDEO_DECODE && ten_bit
     };
+    // A stream the host refuses every guest (`vaapi::main10_flags`) is not checked.
+    let odd = |side: u32| side.div_ceil(16) % 2 == 1;
+    let declined = |c: &RgfxVideoCodecCaps| {
+        video.decode_caps(c).flags & RGFX_VIDEO_DECODE_CAP_MAIN10_EVEN_SIDE != 0
+    };
+    if bits > 8
+        && odd(width)
+        && odd(height)
+        && video.caps().iter().filter(|c| decodes(c)).any(declined)
+    {
+        return Err(
+            "a VM is given no 10-bit HEVC of this size here, as the driver decodes it wrong".into(),
+        );
+    }
     // VideoToolbox's arm lists what it decodes and has no session: an arm64 guest's way alone.
     let session =
         video.caps().iter().any(decodes) && video.session(codec, RGFX_VIDEO_DECODE).is_some();
