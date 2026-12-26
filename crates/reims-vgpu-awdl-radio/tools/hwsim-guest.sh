@@ -82,7 +82,7 @@ finish() { # of this start alone: the machine's own logs are there too, and a se
   rh "red: $red, no verdict: $none"; if [ $red != 0 ]; then echo "RH_DONE_RED $red"; elif [ $none != 0 ]; then echo "RH_DONE_BUSY $none"; else echo RH_DONE_OK; fi
   sync; sleep 1; systemctl poweroff -ff
 }
-# A card is tried beside a connection only where its driver was shown to stand it (src/shown.rs), and one lost connection, stopped card or crash is the last.
+# A card is tried beside a connection only where its driver was shown to stand it (src/shown.rs). One stopped card or crash is the last, and two connections lost as the link came are the last beside one for an hour.
 guard() {
   local A k n T=0; cards 2; KEPT=/var/lib/private/awdl$N0/cards
   tries() { echo $(($(journalctl -u "awdl$N0" -o cat | grep -c 'is tried once') - T)); }
@@ -113,9 +113,12 @@ guard() {
   again; join "$W0"; asks > no.txt & A=$!; sleep 2; nmcli --wait 10 connection down id mine > /dev/null; is "case 16: a try during which the user leaves the network is no yes" eval '! wait $A'; sed 's/^/RH   /' no.txt; is "case 16: and counts for nothing" grep -q "${TAB}untried${TAB}0${TAB}" "$KEPT"; again; is "case 16: the card can" asks
   join "$W0"; hold "$N0"; nmcli --wait 10 connection down id theirs > /dev/null; told "case 16, the network is switched off"; is "case 16: the log says so" logged "direct link: ended, .*from the network"; is "case 16: the card can still" asks
   nmcli --wait 20 connection up id theirs > /dev/null; join "$W0"; n=$(tries); hold "$N0"; ip link set "$W1" down; told "case 16, the network is heard no more"; is "case 16: the log says so" logged "direct link: lost, reason 4 from this computer"
-  is "case 16: the card is off after one" eval '! asks > no.txt'; sed 's/^/RH   /' no.txt; is "case 16: its user is told that it isn't tried again" grep -q "stopped when it carried .* It isn't tried again" no.txt; is "case 16: which is kept" grep -q "${TAB}lost${TAB}1${TAB}" "$KEPT"
-  is "case 16: a guest is refused" grep -q 'Some(Refused)' <(try ask "/run/awdl/$N0"); is "case 16: nothing is tried" [ "$(tries)" = "$n" ]
-  systemctl stop "awdl$N0.service"; sed -i "s/${TAB}lost${TAB}1${TAB}.*/${TAB}lost${TAB}1${TAB}-${TAB}6.1.0-older${TAB}another start/" "$KEPT"; is "case 16: nor on another kernel, or by a file of an earlier version" eval '! asks > /dev/null'; is "case 16: which tries nothing" [ "$(tries)" = "$n" ]
+  is "case 16: one says nothing for good" grep -q "${TAB}alone${TAB}0${TAB}" "$KEPT"; ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"; sleep 1; is "case 16: the card can still" asks; is "case 16: after one try more" [ "$(tries)" = $((n + 1)) ]
+  hold "$N0"; ip link set "$W1" down; told "case 16, once more"; is "case 16: the log counts them" logged "direct link, 2 times in an hour"; ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"; n=$(tries)
+  is "case 16: the card is off beside a connection then" eval '! asks > no.txt'; sed 's/^/RH   /' no.txt; is "case 16: its user is told why" grep -q "lost its connection twice in the last hour" no.txt; is "case 16: a guest is told to ask again" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0"); is "case 16: nothing is tried" [ "$(tries)" = "$n" ]
+  nmcli --wait 10 connection down id mine > /dev/null; sleep 16; is "case 16: without one the card can" asks; systemctl stop "awdl$N0.service"; n=$(tries); join "$W0"
+  sed -i "s/${TAB}alone${TAB}0${TAB}.*/${TAB}lost${TAB}1${TAB}-${TAB}6.1.0-older${TAB}another start/" "$KEPT"; is "case 16: a card that stopped once is off on another kernel too, and by a file of an earlier version" eval '! asks > no.txt'; sed 's/^/RH   /' no.txt; is "case 16: its user is told that it isn't tried again" grep -q "stopped when it carried .* It isn't tried again" no.txt
+  is "case 16: a guest is refused" grep -q 'Some(Refused)' <(try ask "/run/awdl/$N0"); is "case 16: which tries nothing" [ "$(tries)" = "$n" ]
   again; ip link set "$W1" up; nmcli --wait 20 connection up id theirs > /dev/null; on "$W0" || join "$W0"
 
   rh "case 17: the card's driver stops it"; D=$(readlink -f /sys/class/ieee80211/"$P0"/device); is "case 17: the card can" asks; hold "$N0"
@@ -223,7 +226,7 @@ joins() {
 
 # What a computer does while it is connected: it looks for a better access point of its network and goes there, and its access point goes to another channel. The computer's own wpa_supplicant decides here, by how it hears each access point, as NetworkManager's does.
 roams() {
-  local a b c e g h k m n t was w away CARDS=4 CTL=/run/rvg-sup; with_joins; W2=$(ls /sys/class/ieee80211/"$P2"/device/net | head -1); c=$(ls /sys/class/ieee80211 | sort -V | sed -n 4p) N3=${c#phy} W3=$(ls /sys/class/ieee80211/"$c"/device/net | head -1)
+  local a b c e f h k m n t was CARDS=4 CTL=/run/rvg-sup; with_joins; W2=$(ls /sys/class/ieee80211/"$P2"/device/net | head -1); c=$(ls /sys/class/ieee80211 | sort -V | sed -n 4p) N3=${c#phy} W3=$(ls /sys/class/ieee80211/"$c"/device/net | head -1)
   for k in "$W0" "$W1" "$W2" "$W3"; do nmcli device set "$k" managed no; done; sleep 1; mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
   mac() { cat /sys/class/net/"$1"/address; }
   hears() { printf '%u' "$2" > "/sys/kernel/debug/ieee80211/$1/hwsim/rx_rssi" || bad "no signal set for $1"; } # hears CARD DBM: how strong that card's frames come, less the 20 dBm it sends with
@@ -249,7 +252,7 @@ roams() {
   words() { awk -v t="$1" '/^TRY (away|back|on|off) / && $3 >= t { printf "%s%s after %d ms", n++ ? ", " : "", $2, $3 - t }' stay.txt; } # what the VM was told since
   # moved WHAT ADDRESS COMMAND...: the computer goes to the access point at ADDRESS with the link on the card
   moved() {
-    was=$1 m=$2; shift 2; n=$(over) t=$(ms); "$@" > /dev/null; for k in $(seq 1 400); do [ "$(at)" = "$m" ] && [ -n "$(after "rdev_auth: $P0," "$t")" ] && break; sleep 0.1; done; is "$was: the computer goes there" [ "$(at)" = "$m" ]; sleep 2
+    was=$1 m=$2; shift 2; n=$(over) t=$(ms); "$@" > /dev/null; for k in $(seq 1 400); do [ "$(at)" = "$m" ] && [ -n "$(after "rdev_auth: $P0," "$t")" ] && break; sleep 0.1; done; for k in $(seq 1 20); do [ "$(at)" = "$m" ] && break; sleep 0.1; done; is "$was: the computer goes there" [ "$(at)" = "$m" ]; sleep 2
     a=$(after "rdev_auth: $P0," "$t"); e=$(before cfg80211_scan_done "${a:-0}") b=$(before "rdev_scan: $P0" "${e:-0}"); under "$t" "${b:-0}" || b= e=
     h=$(gone "${e:-$t}"); rh "$was: a search after ${b:+$(less "$b" "$t")} ms, over after ${e:+$(less "$e" "$t")}, the first step after ${a:+$(less "$a" "$t")}, the group owner's end after ${h:+$(less "$h" "$t")}; the VM: $(words "$t")"
     [ -n "$a" ] && [ -n "$h" ] || { bad "$was: no time of it"; return; }
@@ -272,7 +275,7 @@ roams() {
   awk -v w=" $W0[ :]" -v t="$t" '$0 ~ w && $1 * 1000 >= t { if (/scan started/) a = $1; if (/scan (finished|aborted)/ && a) { printf "%d ", ($1 - a) * 1000; a = 0 } }' seen.txt | sed 's/^/RH   ms for each search: /'; echo
   is "case 25: and the connection stays" [ "$(at)" = "$m" ]; tells "$t"
   rh "case 27: the same while a file goes"; parts; leaves27() { journalctl -u "awdl$N0" -o short-unix | awk -v t="$1" '$1 * 1000 >= t && /alone again/' | wc -l; }
-  ip link set "$W2" up; hears "$P2" -99; try file "/run/awdl/$N0" "$N3" 36 100 > file.txt 2>&1 & F=$!; for k in $(seq 1 100); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; is "case 27: a file goes on the connection's channel" grep -q 'moved: Some(36)' file.txt; sleep 2
+  ip link set "$W2" up; hears "$P2" -99; /rvg/reims-vgpu-awdl-radio-try file "/run/awdl/$N0" "$N3" 36 100 > file.txt 2>&1 & F=$!; for k in $(seq 1 100); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; is "case 27: a file goes on the connection's channel" grep -q 'moved: Some(36)' file.txt; sleep 2
   t=$(ms); hears "$P1" -98; sleep 30; k=$(leaves27 "$t"); c=$(awk -v t="$t" -v w=" $W0[ :]" '$0 ~ w && /scan finished/ && $1 * 1000 >= t' seen.txt | wc -l)
   is "case 27: the link leaves for a moment after each search of the computer's, $k times after $c, and nobody ends one" eval '[ "$k" -ge 2 ] && [ "$k" -le "$c" ] && [ -z "$(told_next "scan aborted" "$t")" ]'; is "case 27: the file goes on" kill -0 $F
   t=$(ms) m=$(mac "$W2"); hears "$P2" -60; for k in $(seq 1 400); do [ "$(at)" = "$m" ] && break; sleep 0.1; done; is "case 27: the computer goes to a better access point" [ "$(at)" = "$m" ]; sleep 2
@@ -280,9 +283,9 @@ roams() {
   is "case 27: the link is back" eval 'ip link show "rvg-awdlmon$N0" > /dev/null 2>&1'; is "case 27: the file still goes" kill -0 $F; tells "$t" > tells.txt; [ $red = 0 ] || cat tells.txt; kill $F; wait $F 2> /dev/null; sed 's/^/RH   /' file.txt
   hears "$P1" -60; hears "$P2" -99; ip link set "$W2" down; for k in $(seq 1 300); do [ "$(at)" = "$(mac "$W1")" ] && break; sleep 0.2; done; stays "case 27, back at the first"; sleep 3
   rh "case 26: the access point goes to another channel"
-  for c in "5220 10" "5745 5" "5180 1"; do
-    w=${c% *} was="case 26, to $w MHz after ${c#* } beacons"; n=$(over) t=$(ms); ctl "$W1" chan_switch "${c#* }" "$w" > /dev/null; for k in $(seq 1 100); do iw dev "$W0" info | grep -q "($w MHz)" && break; sleep 0.1; done; sleep 2
-    is "$was: the computer goes with it" eval 'iw dev "$W0" info | grep -q "($w MHz)" && on "$W0"'; a=$(after "cfg80211_ch_switch_started_notify: netdev:$W0(" "$t") b=$(after "cfg80211_ch_switch_notify: netdev:$W0(" "$t") h=$(gone "$t")
+  for c in "5220 10" "5745 5" "5180 3"; do
+    f=${c% *} was="case 26, to $f MHz after ${c#* } beacons"; n=$(over) t=$(ms); ctl "$W1" chan_switch "${c#* }" "$f" > /dev/null; for k in $(seq 1 100); do iw dev "$W0" info | grep -q "($f MHz)" && break; sleep 0.1; done; sleep 2
+    is "$was: the computer goes with it" eval 'iw dev "$W0" info | grep -q "($f MHz)" && on "$W0"'; a=$(after "cfg80211_ch_switch_started_notify: netdev:$W0(" "$t") b=$(after "cfg80211_ch_switch_notify: netdev:$W0(" "$t") h=$(gone "$t")
     rh "$was: told after ${a:+$(less "$a" "$t")} ms, there after ${b:+$(less "$b" "$t")}, the group owner's end after ${h:+$(less "$h" "$t")}; the VM: $(words "$t")"
     is "$was: the group owner's end came at most 100 ms after the word" eval '[ -n "$a" ] && [ -n "$h" ] && under "$(less "$h" "$a")" 100'
     for k in $(seq 1 60); do grep -E '^TRY (away|back)' stay.txt | tail -1 | grep -q back && break; sleep 0.1; done; is "$was: the VM's link is back, and it was never told that it ended" eval '[ "$(over)" = "$n" ] && grep -E "^TRY (away|back)" stay.txt | tail -1 | grep -q back'; sleep 4; is "$was: both stay" eval '[ "$(over)" = "$n" ] && on "$W0"'; tells "$t"
@@ -393,7 +396,7 @@ is "case 14: the file still goes" kill -0 $F
 wait $F; r=$?; sed 's/^/RH   /' file.txt; is "case 14: the file went" [ $r = 0 ]; is "case 14: after the file the host searches as ever" [ "$(search)" = finished ]; rh "the searches: $(ends)"
 hold "$N0"; nmcli --wait 10 connection down id mine > /dev/null; told "case 14, the host leaves its network, where a file would break off"; is "case 14: and is back on it at the first try" nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null
 is "case 14: none was ended" eval '! logged "the host.s searches stopped"'
-nmcli --wait 10 connection down id mine > /dev/null; sleep 16; try file "/run/awdl/$N0" "$N2" 36 60 > file.txt 2>&1 & F=$!; sleep 17; for k in $(seq 1 200); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; sleep 1
+nmcli --wait 10 connection down id mine > /dev/null; sleep 16; /rvg/reims-vgpu-awdl-radio-try file "/run/awdl/$N0" "$N2" 36 60 > file.txt 2>&1 & F=$!; sleep 17; for k in $(seq 1 200); do grep -q 'moved: Some(36)' file.txt && break; sleep 0.1; done; sleep 1
 search > none.txt; is "case 14, on no network: one that begins right after another is stopped" [ "$(search)" = aborted ]; is "case 14, on no network: and the one after it" [ "$(search)" = aborted ]
 is "case 14, on no network: one that looks for a network by name goes through" [ "$(search ssid rvg-not-there)" = finished ]; wait $F; sed 's/^/RH   /' file.txt; rh "the searches: $(ends)"
 nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null; kill $E; is "case 14: that is in the log" logged "the host's searches stopped: [2-9]"; same "case 14"

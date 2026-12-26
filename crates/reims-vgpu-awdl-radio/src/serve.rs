@@ -86,6 +86,12 @@ const QUICK: u64 = 500_000;
 /// in microseconds, after the computer was last seen to use it: a network that comes back finds the card
 /// free.
 const QUIET: u64 = 60_000_000;
+/// How many connections that the host lost right after the link came beside them keep the link off for
+/// now, and how long each counts, in microseconds. One alone says little: a computer that is carried
+/// out of its network's reach loses it too, and just before it looks for a better access point again
+/// and again, with the link back after each time.
+const EARLY_ENOUGH: usize = 2;
+const FORGOTTEN: u64 = 3_600_000_000;
 /// How long a card is left alone, in microseconds, after a try that came to nothing.
 const AGAIN: u64 = 30_000_000;
 /// How long a guest or a user that asked whether the card can waits at the most, in microseconds: a
@@ -214,25 +220,23 @@ struct InUse {
 
 /// Why a card gets no link because of what the computer does with it, by its `driver`, the `bands` it
 /// has and what is `known` of it: `uses` are the computer's now, and `lately` says that it had one a
-/// moment ago, which may come back on a band that the driver was not shown for. Where it `dumped` what
-/// a crash left, some minutes ago, the kernel keeps no other until that is gone, and one beside the
-/// computer's connection has to be seen. A verdict that is against the card is another reason.
+/// moment ago, which may come back on a band that the driver was not shown for. `beside` is what speaks
+/// against a connection beside the link for now, whatever the driver ([`Service::beside`]). A verdict
+/// that is against the card is another reason.
 fn kept_off(
     driver: &str,
     bands: &[Band],
     known: Option<Found>,
     uses: &[Use],
     lately: bool,
-    dumped: bool,
+    beside: Option<&str>,
 ) -> Option<Why> {
     let bad = known.is_some_and(|found| found != Found::Can);
     if bad {
         None
     } else if !uses.is_empty() {
-        let says = "its driver reported a fault some minutes ago. Wait five minutes, and start the VM \
-                    again";
         if shown::keeps(driver, uses) {
-            dumped.then(|| Why::Now(says.into()))
+            beside.map(|says| Why::Now(says.into()))
         } else {
             Some(Why::InUse(driver.into()))
         }
@@ -592,6 +596,9 @@ struct Service {
     hosts: BTreeMap<u32, Joins>,
     /// The cards that just gave the link up, by the names of their seats.
     left: BTreeMap<String, (Seat, Left)>,
+    /// When the host lost a connection by nobody's choice right after the link came beside it, by the
+    /// names of the cards' seats.
+    early: BTreeMap<String, Vec<u64>>,
     /// When the computer was last seen to use each card, by its number.
     seen: BTreeMap<u32, u64>,
     /// The host's own interfaces, as the kernel last listed them.
@@ -677,6 +684,7 @@ pub fn run(given: Given) -> io::Result<()> {
         joins: Often::new(JOINS, JOINS_AT_ONCE),
         hosts: BTreeMap::new(),
         left: BTreeMap::new(),
+        early: BTreeMap::new(),
         seen: BTreeMap::new(),
         there: Vec::new(),
         signs: Vec::new(),
@@ -981,9 +989,9 @@ impl Service {
             let uses = card::uses(&here.card, &here.there);
             let lately =
                 (self.seen.get(&seat_card)).is_some_and(|at| now.saturating_sub(*at) < QUIET);
-            let dumped = !uses.is_empty() && !seat.dumps().is_empty();
+            let beside = self.beside(&seat);
             if let Some(off) =
-                kept_off(&seat.driver, &here.card.bands, known, &uses, lately, dumped)
+                kept_off(&seat.driver, &here.card.bands, known, &uses, lately, beside)
             {
                 if !uses.is_empty() {
                     self.seen.insert(seat_card, now);
@@ -1012,6 +1020,30 @@ impl Service {
             }
         }
         Err(why)
+    }
+
+    /// Why the card at `seat` gets no link beside a connection for now, whatever its driver. The kernel
+    /// keeps what one crash left for some minutes, and none of another until then, which would not be
+    /// seen. And a computer that lost its connection twice, each time as the link had just come beside
+    /// it, may have lost it by that.
+    fn beside(&self, seat: &Seat) -> Option<&'static str> {
+        let now = self.now();
+        let early = self.early.get(&seat.name).into_iter().flatten();
+        let early = early.filter(|at| now.saturating_sub(**at) < FORGOTTEN);
+        if !seat.dumps().is_empty() {
+            Some(
+                "its driver reported a fault some minutes ago. Wait five minutes, and start the VM \
+                 again",
+            )
+        } else if early.count() >= EARLY_ENOUGH {
+            Some(
+                "the computer lost its connection twice in the last hour, right after AirDrop had \
+                 begun to share the card. Connect the computer by cable and disconnect it from \
+                 Wi-Fi, or start the VM again in an hour",
+            )
+        } else {
+            None
+        }
     }
 
     /// Has the second thread try the card at `seat`. There is one at a time.
@@ -2044,10 +2076,10 @@ impl Service {
     }
 
     /// Reads what the kernel says of the host's Wi-Fi, and says whether it said anything but that a
-    /// search comes or goes. A connection
-    /// that nobody ended, and that is lost right after the link came to the card or to its channel,
-    /// is the link's doing: the card gets none any more. Signs of a join are judged at once where there
-    /// is no link, and else by the look that follows.
+    /// search comes or goes. A connection that nobody ended, and that is lost right after the link came to
+    /// the card or to its channel, may be the link's doing. The card gets none any more then, or where its
+    /// driver was shown to keep both none beside a connection for now, once that happened twice. Signs of
+    /// a join are judged at once where there is no link, and else by the look that follows.
     fn events(&mut self) -> bool {
         self.hears();
         if self.radio.is_none() && !self.signs.is_empty() {
@@ -2095,17 +2127,26 @@ impl Service {
         if let Some(used) = self.radio.as_mut().filter(|_| lost) {
             used.lost = true;
         }
-        if lost
-            && self
-                .radio
-                .as_ref()
-                .is_some_and(|used| used.radio.is_new(now))
-        {
-            log::warn!(
-                "the host's own connection was lost as the Wi-Fi card took a VM's direct link: the \
-                 card gets none any more"
-            );
-            self.leave_the_card("the host's own connection is gone");
+        let its = self.radio.as_ref().filter(|_| lost);
+        if let Some(used) = its.filter(|used| used.radio.is_new(now)) {
+            let shown = |seat: &&Seat| !shown::bands(&seat.driver).is_empty();
+            if let Some(seat) = used.seat.as_ref().filter(shown) {
+                let all = self.early.entry(seat.name.clone()).or_default();
+                all.retain(|at| now.saturating_sub(*at) < FORGOTTEN);
+                all.push(now);
+                log::warn!(
+                    "the host's own connection was lost soon after the Wi-Fi card took a VM's direct \
+                     link, {} times in an hour",
+                    all.len()
+                );
+                self.let_go("the host's own connection is gone");
+            } else {
+                log::warn!(
+                    "the host's own connection was lost as the Wi-Fi card took a VM's direct link: \
+                     the card gets none any more"
+                );
+                self.leave_the_card("the host's own connection is gone");
+            }
         }
         self.changed |= others || !self.signs.is_empty();
     }
@@ -2386,6 +2427,7 @@ mod tests {
             joins: Often::new(JOINS, JOINS_AT_ONCE),
             hosts: BTreeMap::new(),
             left: BTreeMap::new(),
+            early: BTreeMap::new(),
             seen: BTreeMap::new(),
             there: Vec::new(),
             signs: Vec::new(),
@@ -2619,6 +2661,35 @@ mod tests {
             service.look(changed);
             let stays = (asked == 1).then_some(1);
             assert_eq!(left(&mut service), stays, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_shown_card_keeps_off_connections_once_two_were_lost_right_after_the_link_came() {
+        let of = Attributes::default().number(1, 7).number(3, 3);
+        let of = of.with(54, &4_u16.to_ne_bytes());
+        let len = u32::try_from(20 + of.bytes().len()).unwrap();
+        let head = [len, 16, 0, 0, u32::from_ne_bytes([48, 1, 0, 0])];
+        let unheard = [head.map(u32::to_ne_bytes).as_flattened(), of.bytes()].concat();
+        for (driver, first, second) in [
+            ("mac80211_hwsim", None, None),
+            ("iwlmld", Some(Found::Lost), Some(Found::Lost)),
+        ] {
+            let seat = Seat::made_up(driver);
+            let (mut service, _ends, kernel) = beside_a_good_card();
+            service.note(&seat, Found::Can);
+            for (known, off) in [(first, false), (second, first.is_none())] {
+                let (mut other, _ends, _kernel) = beside_a_good_card();
+                service.radio = other.radio.take();
+                service.radio.as_mut().unwrap().seat = Some(seat.clone());
+                kernel.send(&unheard).unwrap();
+                service.events();
+                assert!(service.radio.is_none());
+                assert_eq!(service.known(&seat), known, "{driver}");
+                assert_eq!(service.beside(&seat).is_some(), off, "{driver}");
+            }
+            service.start = now().checked_sub(Duration::from_secs(3601)).unwrap();
+            assert!(service.beside(&seat).is_none(), "{driver}");
         }
     }
 
@@ -3210,7 +3281,7 @@ mod tests {
         }];
         let of = |driver, known, used: bool, lately| {
             let uses: &[Use] = if used { &five } else { &[] };
-            kept_off(driver, shown::EVERY, known, uses, lately, false)
+            kept_off(driver, shown::EVERY, known, uses, lately, None)
         };
         let shown = "mac80211_hwsim";
         for driver in ["iwlmld", ""] {
@@ -3238,11 +3309,11 @@ mod tests {
             }
         }
         // One that was shown on some bands may come back on another, where the card has one.
-        let of = |bands| kept_off(shown::tests::SOME, bands, None, &[], true, false);
+        let of = |bands| kept_off(shown::tests::SOME, bands, None, &[], true, None);
         assert!(matches!(of(shown::EVERY), Some(Why::Now(_))));
         assert!(of(&[Band::Two, Band::Five]).is_none());
-        // The next crash beside a connection wouldn't be seen.
-        let of = |uses: &[Use]| kept_off(shown, shown::EVERY, None, uses, false, true);
+        // What speaks against a connection beside the link holds for that alone.
+        let of = |uses: &[Use]| kept_off(shown, shown::EVERY, None, uses, false, Some("why"));
         assert!(matches!(of(&five), Some(Why::Now(_))) && of(&[]).is_none());
         let says = |driver: &str| Why::InUse(driver.into()).to_string();
         assert!(says("iwlmld").contains("its driver iwlmld wasn't shown"));

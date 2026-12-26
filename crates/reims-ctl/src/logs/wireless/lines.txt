@@ -248,6 +248,7 @@ the Wi-Fi card is left alone from now on: it stopped, or the connection was lost
 the Wi-Fi card crashed with a VM's direct link: it gets none any more
 the host's own connection, beside a VM's direct link: {over}
 the host's own connection was lost as the Wi-Fi card took a VM's direct link: the card gets none any more
+the host's own connection was lost soon after the Wi-Fi card took a VM's direct link, {n} times in an hour
 what was found out about the Wi-Fi card is not kept: {error}
 the Wi-Fi card is shared with a VM's direct link, on channel {n}
 no radio for a VM's direct link: {why}
@@ -285,6 +286,7 @@ a Wi-Fi card with the driver {driver} may stop for good with it
 the kernel doesn't name the Wi-Fi card's driver
 the computer used it a moment ago. Wait a minute, and start the VM again
 its driver reported a fault some minutes ago. Wait five minutes, and start the VM again
+the computer lost its connection twice in the last hour, right after AirDrop had begun to share the card. Connect the computer by cable and disconnect it from Wi-Fi, or start the VM again in an hour
 the Wi-Fi card's driver refuses it
 the Wi-Fi card is being tried
 the host joins a network, or is about to

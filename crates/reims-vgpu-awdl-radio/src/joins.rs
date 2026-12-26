@@ -14,7 +14,7 @@
 //!   (wpa_supplicant's `bgscan` and iwd's `station_roam_scan`; NetworkManager's own searches have the
 //!   supplicant stay). This one counts though the connection stands, for a moment. The search itself,
 //!   which takes seconds, is no reason to leave. On simulated cards the link's group owner was told to
-//!   stop less than 9 ms after the search, and 15 to 38 ms before the join's first step, 18 times of 18
+//!   stop less than 9 ms after the search, and 15 to 38 ms before the join's first step, 24 times of 24
 //!   (measured with tools/hwsim-guest.sh, case 24). A computer that is told to go to another access
 //!   point, or finds one by a search for any network, goes with no such word before it;
 //! - the access point's word that it goes to another channel, which counts until it is there;
