@@ -106,6 +106,17 @@ check "sway takes the configuration" test "$rc" == 0
 check "sway reports nothing in it" \
     bash -c "! grep -E 'Error|error on line|Warning on line|\[ERROR\]' '$out/config.log'"
 
+# Each program that a key of sway's configuration runs is there: in the session as installed above,
+# or, as this container goes without the reimsos package's drivers and network, named among the
+# packages it brings.
+brought=$(LC_ALL=C pacman -Si reimsos/reimsos | sed -n 's/^Depends On *: //p')
+while read -r program; do
+    # shellcheck disable=SC2016 # the inner shell's
+    check "a key's $program is installed" \
+        bash -c 'command -v "$1" > /dev/null || grep -qwF -- "$1" <<< "$2"' _ "$program" "$brought"
+done < <(sed -nE "s/^[^#]*bindsym .* exec +(--no-startup-id +)?'?([^ '$]+).*/\\2/p" \
+    /etc/sway/config /etc/sway/config.d/*.conf | sort -u)
+
 # The keyboard as the installer sets it, and sway started as ly does, after /etc/profile.
 install -d /etc/X11/xorg.conf.d
 cat > /etc/X11/xorg.conf.d/00-keyboard.conf << 'EOF'
