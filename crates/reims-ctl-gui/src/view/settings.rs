@@ -1,11 +1,14 @@
 //! A VM's settings: the ones most people change, and every other one below, by what it is about.
 
-use super::{E, button, error, fields, grey, progress, quiet, title_of};
+use super::{E, button, error, fields, grey, progress, small, title_of};
 use crate::app::{App, Filling, Message};
 use crate::widget::Look;
 use iced::Fill;
 use iced::widget::{column, container, row, space};
 use reims_ctl::desktop::{Ask, Board};
+
+/// The height that a note between a form's buttons has, which is less than theirs.
+const BUTTON: f32 = 36.0;
 
 /// The settings most people change.
 const MAIN: &[&str] = &[
@@ -85,7 +88,7 @@ pub fn page<'a>(
     wrong: Option<&'a str>,
 ) -> E<'a> {
     let running = (board.vms.iter()).any(|v| v.running && Some(&v.name) == board.selected.as_ref());
-    let note = running.then(|| quiet("What you change applies when it next starts."));
+    let note = running.then(|| small("What you change applies when it next starts."));
     let name = match &f.purpose {
         reims_ctl::desktop::Purpose::Edit(vm) => vm.as_str(),
         _ => "",
@@ -99,7 +102,8 @@ pub fn page<'a>(
         ),
         None => (
             "Cancel",
-            note.map(|n| container(n).center_x(Fill).into()),
+            // No higher than the buttons, in however many lines a font has it.
+            note.map(|n| container(n).center_x(Fill).center_y(BUTTON).into()),
             fields::go(f, fields::all(f), "Save", Message::Submit),
         ),
     };
