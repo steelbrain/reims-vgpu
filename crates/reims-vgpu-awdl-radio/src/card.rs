@@ -23,6 +23,7 @@ pub mod attribute {
     pub const WIPHY_ANTENNA_AVAIL_TX: u16 = 113;
     pub const INTERFACE_COMBINATIONS: u16 = 120;
     pub const SSID: u16 = 52;
+    pub const WDEV: u16 = 153;
     pub const CHANNEL_WIDTH: u16 = 159;
     pub const CENTER_FREQ1: u16 = 160;
     pub const CENTER_FREQ2: u16 = 161;
@@ -307,6 +308,9 @@ pub struct Interface {
     pub kind: u32,
     /// Its card's number.
     pub card: u32,
+    /// The kernel's own number of it, which a program sees of each: the higher, the younger it is among
+    /// its card's.
+    pub device: u64,
     /// The frequencies it is on, in MHz: none for a station with no connection.
     pub on: Vec<u32>,
     /// The 20 MHz channels those are made of, each with the one it is a part of before it.
@@ -323,6 +327,7 @@ impl Interface {
             name: String::new(),
             kind: 0,
             card: u32::MAX,
+            device: 0,
             on: Vec::new(),
             parts: Vec::new(),
             network: Name::default(),
@@ -343,6 +348,7 @@ impl Interface {
                     i.name = String::from_utf8_lossy(name).into_owned();
                 }
                 attribute::IFTYPE => i.kind = number(value)?,
+                attribute::WDEV => i.device = u64::from_ne_bytes(value.try_into().ok()?),
                 attribute::SSID => i.network = Name(value.into()),
                 _ => {}
             }
@@ -710,6 +716,7 @@ mod tests {
             name: "x".into(),
             kind,
             card: of,
+            device: 0,
             on: on.to_vec(),
             parts: Vec::new(),
             network: Name::default(),
@@ -761,6 +768,7 @@ mod tests {
             name: "w".into(),
             kind,
             card: 3,
+            device: 0,
             on: on.into(),
             parts: on.iter().map(|mhz| (*mhz, *mhz)).collect(),
             network: Name::default(),
@@ -1075,6 +1083,7 @@ mod tests {
         assert_eq!(too_wide(&card, &there), None);
         let off = Interface {
             card: 4,
+            device: 0,
             ..there[0].clone()
         };
         let all = [there[0].clone(), interface(STATION, &[]), off];
@@ -1185,9 +1194,11 @@ mod tests {
             .with(4, b"wlan0\0")
             .number(1, 3)
             .number(5, STATION)
+            .with(153, &(3_u64 << 32 | 12).to_ne_bytes())
             .nest(312, &links);
         let i = Interface::read(message.bytes()).unwrap();
         assert_eq!((i.index, &*i.name, i.card), (Some(9), "wlan0", 3));
+        assert_eq!(i.device, 3 << 32 | 12);
         assert_eq!(i.on, [2437, 5220]);
         assert_eq!(Interface::read(link(1).bytes()), None);
     }

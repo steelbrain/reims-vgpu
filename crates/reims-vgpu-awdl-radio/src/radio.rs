@@ -868,6 +868,19 @@ impl Radio {
         Ok(())
     }
 
+    /// Whether one of the interfaces `there` came to the card after the group owner. Where the card's
+    /// driver begins anew after a fault, the kernel gives it back its interfaces in their order. If it
+    /// refuses one, the kernel takes those before it away again, and a group owner among them, whose own
+    /// link the driver has not got back yet, crashed it (measured on Linux 7.3 with simulated cards). So it has to be the youngest.
+    pub fn has_a_younger(&self, there: &[Interface]) -> bool {
+        let owner = there.iter().find(|i| i.index == Some(self.owner));
+        let is = |i: &Interface| {
+            let other = !self.its_own().map(Some).contains(&i.index);
+            other && owner.is_some_and(|o| i.card == o.card && i.device > o.device)
+        };
+        there.iter().any(is)
+    }
+
     /// Whether the host has a connection on the card, or had one that is gone since the radio was made.
     pub fn is_beside_a_connection(&self) -> bool {
         !self.own.is_empty() || self.away.is_some()
@@ -1447,6 +1460,7 @@ mod tests {
             name: format!("made-up{index}"),
             kind,
             card: radio.card.number,
+            device: 0,
             on: vec![5220],
             parts: parts.iter().map(|part| (5220, *part)).collect(),
             network: crate::card::Name::default(),

@@ -2528,7 +2528,9 @@ impl Service {
         let now = self.now();
         let Some(used) = &mut self.radio else { return };
         let stands = used.radio.stands_by(there.as_deref(), now);
+        let mut younger = false;
         if let Some(mut there) = there {
+            younger = used.radio.has_a_younger(&there);
             used.radio.leave_its_own_out(&mut there);
             self.there = there;
             self.take_the_signs(true);
@@ -2555,6 +2557,10 @@ impl Service {
                 self.let_go("the host uses the card itself");
                 return;
             }
+            if younger {
+                self.steps_aside("another interface came to the card", Vec::new());
+                return;
+            }
             used.radio.count_the_lost(now);
             tell(&mut used.transfers, now, false);
             self.look_beside();
@@ -2576,11 +2582,18 @@ impl Service {
     }
 
     /// The same where the card gave these frames of the guest's back before, by their numbers.
-    fn leaves_for_a_join(&mut self, mut lost: Vec<u64>) {
-        let since = self.now();
-        let Some(used) = &mut self.radio else { return };
+    fn leaves_for_a_join(&mut self, lost: Vec<u64>) {
+        let Some(used) = &self.radio else { return };
         let host = self.hosts.get(&used.card.number);
         let why = host.map_or_else(|| Joins::default().what(), Joins::what);
+        self.steps_aside(why, lost);
+    }
+
+    /// Gives the card back for now, and the guest keeps its link where the card's driver was shown to keep
+    /// both: it is back as soon as nothing says that the host joins a network.
+    fn steps_aside(&mut self, why: &str, mut lost: Vec<u64>) {
+        let since = self.now();
+        let Some(used) = &mut self.radio else { return };
         let shown = |seat: &Seat| !shown::bands(&seat.driver).is_empty();
         if used.lost || !used.channels.moves() || !used.seat.as_ref().is_some_and(shown) {
             self.let_go(why);
@@ -2882,6 +2895,7 @@ mod tests {
             name: format!("made-up{index}"),
             kind,
             card: 7,
+            device: 0,
             on: on.to_vec(),
             parts: Vec::new(),
             network: card::Name(b"home".into()),
@@ -3276,6 +3290,53 @@ mod tests {
             service.guests[0].waits = None;
             assert_eq!(service.join(0, waits), Some(Report::Busy));
             assert!(service.guests[0].gone);
+        }
+    }
+
+    /// The kernel crashed where a card's driver began anew and refused an interface that was younger than the
+    /// link's group owner. The link is given up for that long, and comes back as the youngest.
+    #[test]
+    fn a_link_with_an_interface_younger_than_itself_is_made_anew() {
+        let of = |number: u64, card: u32| u64::from(card) << 32 | number;
+        for (what, index, card, device, kind, stays) in [
+            ("an older one", Some(3), 7, 4, card::STATION, true),
+            ("a younger one", Some(3), 7, 8, card::STATION, false),
+            ("one no program sees", None, 7, 8, 10, false),
+            ("another card's", Some(3), 9, 8, card::STATION, true),
+            ("its own listener", Some(2), 7, 8, card::LISTENER, true),
+        ] {
+            let (mut service, mut ends, _kernel) = beside_a_good_card();
+            told(&mut ends.0);
+            service.guests[0].has_radio = true;
+            let used = service.radio.as_mut().unwrap();
+            used.channels = Channels::ALL.and_moves();
+            let mut there = there();
+            for (i, number) in there.iter_mut().zip([5, 6, 1]) {
+                i.device = of(number, 7);
+            }
+            there.retain(|i| i.index != index);
+            there.push(Interface {
+                index,
+                name: String::new(),
+                kind,
+                card,
+                device: of(device, card),
+                on: Vec::new(),
+                parts: Vec::new(),
+                network: card::Name::default(),
+            });
+            used.radio.lists().extend([lists(there)]);
+            service.look(true);
+            assert_eq!(service.radio.is_some(), stays, "{what}");
+            let guest = &service.guests[0];
+            assert_eq!(
+                (guest.waits.is_none(), guest.gone),
+                (stays, false),
+                "{what}"
+            );
+            // Nobody joins a network, so nothing keeps it from coming back.
+            assert!(!service.joins_as_listed(7, false, service.now()), "{what}");
+            assert!(!is_due(&service), "{what}");
         }
     }
 

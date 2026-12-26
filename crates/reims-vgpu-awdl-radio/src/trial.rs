@@ -807,6 +807,7 @@ mod tests {
             name: format!("made-up{index}"),
             kind: STATION,
             card: 7,
+            device: 0,
             on: on.to_vec(),
             parts: Vec::new(),
             network: crate::card::Name::default(),

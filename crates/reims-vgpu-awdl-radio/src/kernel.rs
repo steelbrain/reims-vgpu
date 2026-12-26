@@ -50,7 +50,6 @@ mod given {
     pub const AP_ISOLATE: u16 = 96;
     pub const HIDDEN_SSID: u16 = 126;
     pub const SPLIT_WIPHY_DUMP: u16 = 174;
-    pub const WDEV: u16 = 153;
     pub const SOCKET_OWNER: u16 = 204;
 }
 
@@ -546,7 +545,7 @@ impl Wifi {
     /// # Errors
     /// The kernel's.
     pub fn stop_search(&mut self, device: u64) -> io::Result<()> {
-        let a = Attributes::default().with(given::WDEV, &device.to_ne_bytes());
+        let a = Attributes::default().with(attribute::WDEV, &device.to_ne_bytes());
         match self.ask(command::ABORT_SCAN, 0, &a) {
             Err(e) if e.raw_os_error() != Some(libc::ENOENT) => Err(e),
             _ => Ok(()),

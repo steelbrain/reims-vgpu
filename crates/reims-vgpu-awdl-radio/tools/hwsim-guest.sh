@@ -218,6 +218,9 @@ joins() {
   if iw dev "$W0" info | grep -q ssid; then n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; is "case 20: those of a connected computer leave the link where it is" eval '[ "$(offs)" = "$n" ] && has'
   else rh "case 20: this kernel doesn't say which network the computer is on, so each search by a name counts"; fi
   n=$(offs); named rvg-made-up; for k in $(seq 1 200); do [ "$(offs)" -gt "$n" ] && break; sleep 0.1; done; is "case 20: but for one for the network it is on, after which it may go to another access point" [ "$(offs)" = $((n + 1)) ]; back 10 "case 20, right after that search"
+  young() { iw dev "$1" info 2> /dev/null | awk '$1 == "wdev"{print substr($2, 3)}' | tail -c 3; } # its number among the card's, the last two digits of it: the kernel crashed where a card began anew and refused one that is younger than the link's
+  n=$(offs); iw phy "$P0" interface add rvg-new type monitor; for k in $(seq 1 100); do [ "$(offs)" -gt "$n" ] && break; sleep 0.1; done; back 50 "case 20, after another interface came to the card"; is "case 20: which is made anew for that, once, and is the younger one now" eval '[ "$(offs)" = $((n + 1)) ] && [ $((16#$(young "rvg-awdl$N0"))) -gt $((16#$(young rvg-new))) ]'
+  is "case 20: the connection stays" on "$W0"; iw dev rvg-new del; sleep 3; is "case 20: and nothing is done as that one goes" eval '[ "$(offs)" = $((n + 1)) ] && has'
   leaves; back 400 "case 20, on no network again"; n=$(offs); for k in 1 2 3; do named rvg-not-there; sleep 2; done; back 400 "case 20: after those of a computer on no network"; is "case 20: of which one counted, not $(($(offs) - n))" [ "$(offs)" = $((n + 1)) ]
   rh "case 21: how long a join takes with a VM that wants the link, and with none"; on "$W0" || join "$W0"
   takes() { # takes COMMAND: how long the computer takes to join, 20 s after it left, when the VM has the link again

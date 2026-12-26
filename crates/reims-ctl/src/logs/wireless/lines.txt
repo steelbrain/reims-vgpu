@@ -319,6 +319,7 @@ it failed to go to a channel
 the host joins a network, or is about to
 the host looks for a better access point of its network
 the host's network goes to another channel
+another interface came to the card
 the kernel took the link off it
 
 [over]
