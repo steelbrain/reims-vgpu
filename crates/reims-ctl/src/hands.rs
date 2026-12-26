@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 const STEP: Duration = Duration::from_millis(40);
 /// Between a drag's positions, one a refresh of a 60 Hz display.
 const FRAME: Duration = Duration::from_millis(16);
+/// The most of a drag's time that one step makes up for, where the one before took longer than a
+/// frame.
+const STRIDE: Duration = Duration::from_millis(48);
 /// How long a drag rests after its press and before its release, so what is under it is picked
 /// up, and what it is dropped on has seen it.
 const REST: Duration = Duration::from_millis(120);
@@ -294,7 +297,10 @@ impl<'a> Hands<'a> {
         self.hold(mods, false)
     }
 
-    /// A drag along `path`, from its first point to its last, at an even speed over `time`.
+    /// A drag along `path`, from its first point to its last, at an even speed over `time`. It
+    /// rests at each point of the path, and no step is longer than [`STRIDE`]'s share of the way,
+    /// so that the guest sees where it went: on a host too slow for that, or with more points than
+    /// frames, it takes longer.
     pub fn drag(
         &mut self,
         path: &[Spot],
@@ -310,13 +316,20 @@ impl<'a> Hands<'a> {
         self.hold(mods, true)?;
         self.send(vec![from.ev(), Ev::Btn(button.name(), true)])?;
         self.rest(REST)?;
+        let time = time.as_secs_f64().max(0.001);
+        let mut corners = corners(path).into_iter().peekable();
+        let mut gone = 0.0;
         let began = Instant::now();
         loop {
-            let share = began.elapsed().as_secs_f64() / time.as_secs_f64().max(0.001);
-            if share >= 1.0 {
-                break;
-            }
-            self.send(vec![along(path, share).ev()])?;
+            let share =
+                (began.elapsed().as_secs_f64() / time).min(gone + STRIDE.as_secs_f64() / time);
+            let at;
+            (gone, at) = match corners.next_if(|(corner, _)| *corner <= share) {
+                Some(corner) => corner,
+                None if share >= 1.0 => break,
+                None => (share, along(path, share)),
+            };
+            self.send(vec![at.ev()])?;
             self.rest(FRAME)?;
         }
         self.send(vec![to.ev()])?;
@@ -427,9 +440,27 @@ impl Drop for Hands<'_> {
     }
 }
 
+fn far(a: Spot, b: Spot) -> f64 {
+    (b.0 - a.0).hypot(b.1 - a.1)
+}
+
+/// The points of `path` between its first and its last, each after its share of the way.
+fn corners(path: &[Spot]) -> Vec<(f64, Spot)> {
+    let mut gone = 0.0;
+    let ends: Vec<(f64, Spot)> = (path.windows(2))
+        .map(|p| {
+            gone += far(p[0], p[1]);
+            (gone, p[1])
+        })
+        .collect();
+    let all = gone.max(f64::MIN_POSITIVE);
+    (ends.iter().take(ends.len().saturating_sub(1)))
+        .map(|(gone, at)| (gone / all, *at))
+        .collect()
+}
+
 /// The point `share` of the way along `path`, each of its legs taking its length's share.
 fn along(path: &[Spot], share: f64) -> Spot {
-    let far = |a: Spot, b: Spot| (b.0 - a.0).hypot(b.1 - a.1);
     let legs: Vec<(Spot, Spot, f64)> = path
         .windows(2)
         .map(|p| (p[0], p[1], far(p[0], p[1])))
@@ -454,6 +485,14 @@ mod tests {
     /// A fake QMP that notes each `input-send-event` as words (`a+` a key or button down, `a-`
     /// up, `x,y` a position), and the hands on it.
     fn noted(tag: &str) -> (crate::testenv::SocketDir, Target, Arc<Mutex<Vec<String>>>) {
+        noted_after(tag, Duration::ZERO)
+    }
+
+    /// [`noted`], of a QMP that takes `wait` to answer each.
+    fn noted_after(
+        tag: &str,
+        wait: Duration,
+    ) -> (crate::testenv::SocketDir, Target, Arc<Mutex<Vec<String>>>) {
         let dir = crate::testenv::SocketDir::new(tag);
         let socket = dir.0.join("qmp.sock");
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -471,6 +510,7 @@ mod tests {
             let events = asked["arguments"]["events"].as_array().unwrap();
             let words: Vec<String> = events.iter().map(word).collect();
             record.lock().unwrap().push(words.join(" "));
+            std::thread::sleep(wait);
             json!({ "return": {} })
         });
         let target = Target {
@@ -499,24 +539,49 @@ mod tests {
         );
     }
 
-    /// A drag passes between its points with the button held, and ends on its last.
+    /// A drag passes each of its points with the button held, in steps the guest can follow, and
+    /// ends on its last. A host whose QEMU took long to answer once jumped over most of the path,
+    /// and over its corner: there it takes longer now.
     #[test]
     fn a_drag_holds_the_button_along_its_path() {
-        let (_dir, t, seen) = noted("hands-drag");
         let path = [Spot(0.0, 0.0), Spot(1.0, 0.0), Spot(1.0, 1.0)];
-        Hands::on(t, NEVER)
-            .drag(&path, Button::Left, Duration::from_millis(150), Mods::NONE)
-            .unwrap();
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen[1], "x0 y0 left+");
-        assert_eq!(seen[seen.len() - 1], "x32767 y32767 left-");
-        let between = &seen[2..seen.len() - 1];
-        assert!(between.len() > 2, "{seen:?}");
-        assert!(between.iter().all(|s| !s.contains("left")), "{seen:?}");
+        let time = Duration::from_millis(150);
+        for (tag, wait) in [("hands-drag", 0), ("hands-drag-slow", 100)] {
+            let (_dir, t, seen) = noted_after(tag, Duration::from_millis(wait));
+            Hands::on(t, NEVER)
+                .drag(&path, Button::Left, time, Mods::NONE)
+                .unwrap();
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen[1], "x0 y0 left+");
+            assert_eq!(seen[seen.len() - 1], "x32767 y32767 left-");
+            let between = &seen[2..seen.len() - 1];
+            assert!(between.contains(&"x32767 y0".to_owned()), "{seen:?}");
+            let gone = |at: &String| -> i32 {
+                let (x, y) = at.split_once(' ').unwrap();
+                x[1..].parse::<i32>().unwrap() + y[1..].parse::<i32>().unwrap()
+            };
+            let mut last = 0;
+            for at in between.iter().map(gone) {
+                // STRIDE of the 150 ms, of a way of 2 x 32767.
+                assert!((0..=20972).contains(&(at - last)), "{seen:?}");
+                last = at;
+            }
+            assert_eq!(last, 2 * 32767);
+        }
         assert!(matches!(
             [0.25, 0.5, 0.75].map(|s| along(&path, s)),
             [Spot(0.5, 0.0), Spot(1.0, 0.0), Spot(1.0, 0.5)]
         ));
+    }
+
+    /// Each point of a drag's path is on it, points at one place among them.
+    #[test]
+    fn a_drags_corners_are_its_points_in_between() {
+        let [a, b, c] = [Spot(0.0, 0.0), Spot(1.0, 0.0), Spot(1.0, 1.0)];
+        assert_eq!(corners(&[a, c]), []);
+        assert_eq!(corners(&[a, b, c]), [(0.5, b)]);
+        assert_eq!(corners(&[a, a, b, b, c]), [(0.0, a), (0.5, b), (0.5, b)]);
+        assert_eq!(corners(&[a, a, a]), [(0.0, a)]);
     }
 
     /// An action cut short lets go of the button and the keys it held.
