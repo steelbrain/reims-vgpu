@@ -3387,7 +3387,8 @@ mod tests {
     }
 
     /// Command buffers on the GPU the test holds: handlers in core's order whatever the order
-    /// added, each completed handler told the status and GPU times; a handler added after the
+    /// added, each completed handler told the status, the GPU times and when the buffer went to
+    /// the GPU, between its commit and its GPU start; a handler added after the
     /// commit, and a second commit, refused and counted, and no part once committed; signals
     /// and waits on an event and a shared event across queues; nil events refused and counted; a
     /// render encoder Metal refuses nil and counted; a wait in a scheduled handler refused,
@@ -3421,6 +3422,7 @@ mod tests {
         first.add_completion_seen_handler(see("seen"));
         first.add_submission_handler(note("submission"));
         let before = counted(metal);
+        let committed = rt::host_time();
         assert_eq!(first.commit(), Ok(()));
         first.add_completed_handler(see("late"));
         assert_eq!(first.commit(), Ok(()));
@@ -3438,6 +3440,9 @@ mod tests {
             assert_eq!(info.error, None);
             let (start, end) = info.gpu_times_ns.expect("GPU times");
             assert!(start != 0 && start <= end, "{start} {end}");
+            let submitted = info.submitted_ns.expect("when it went to the GPU");
+            let lies = committed <= submitted && submitted <= start;
+            assert!(lies, "{committed} {submitted} {start}");
         }
         drop(order);
 
