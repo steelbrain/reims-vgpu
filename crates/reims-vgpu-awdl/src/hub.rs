@@ -380,9 +380,7 @@ impl State {
             return;
         }
         let planned = follow.session().into_iter().flatten().filter(|c| *c != 0);
-        let may: Vec<u8> = (own.into_iter().chain(MEETING))
-            .chain(planned)
-            .collect();
+        let may: Vec<u8> = (own.into_iter().chain(MEETING)).chain(planned).collect();
         let Some(channel) = follow.next(&may, time) else {
             return;
         };
