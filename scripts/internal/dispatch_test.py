@@ -34,7 +34,9 @@ class Dispatch(unittest.TestCase):
         (self.root / "nodes").write_text(json.dumps(NODES))
         self.env = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "SAID": str(self.root),
                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
-        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
+        # A job that runs this has the drivers that dispatch.sh gave it.
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "VK_DRIVER_FILES",
+                     "VK_ICD_FILENAMES"):
             self.env.pop(name, None)
         self.git("init", "-q")
         self.git("config", "--add", "land.never", "theirs")
