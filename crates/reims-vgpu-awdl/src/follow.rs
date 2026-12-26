@@ -608,13 +608,13 @@ mod tests {
         follow.moved(149, 0);
         let back = follow.back(6);
         assert_eq!((back.home(), back.channel()), (6, 6));
-        assert_eq!(back.clone().next(&ALL, 1), Some(149));
-        assert_eq!(follow.back(149).next(&ALL, 1), None, "it is there");
+        assert_eq!(back.clone().next(&ALL, S), Some(149));
+        assert_eq!(follow.back(149).next(&ALL, S), None, "it is there");
         // Not where the file is over, nor where the radio may not be there now.
         assert_eq!(back.clone().next(&ALL, BUSY), None);
-        assert_eq!(back.clone().next(&[6, 44], 1), None);
+        assert_eq!(back.clone().next(&[6, 44], S), None);
         // A new one doesn't know the node yet.
-        assert_eq!(follow.again(6).next(&ALL, 1), None);
+        assert_eq!(follow.again(6).next(&ALL, S), None);
     }
 
     #[test]
