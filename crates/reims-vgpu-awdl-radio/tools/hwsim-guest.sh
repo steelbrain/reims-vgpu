@@ -454,6 +454,11 @@ nmcli --wait 15 connection up id mine ifname "$W0" > /dev/null; kill $E; is "cas
 rh "case 12: a connection on 44, where the node is on no channel but 6 until the radio has found it"; nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 44 a; is "case 12: the card has a connection on 44" join "$W0"; look > before.txt
 /rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N2" 44 > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 12: the radio meets the node on 6, and shares 44 with the connection while data flows" [ $r = 0 ]
 is "case 12: and the connection on 44 stays" on "$W0"; same "case 12, on 44"
+rh "case 28: a connection on 149, where nodes meet on 44 instead, on 149, or there are none"; nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 149 a; is "case 28: the card has a connection on 149" join "$W0"; look > before.txt
+for k in 44 149 ""; do # what a link found holds for the next one of the same service
+  systemctl stop "awdl$N0.service"; /rvg/reims-vgpu-awdl-radio-try looks "/run/awdl/$N0" "$N2" $k > looks.txt 2>&1; r=$?; sed 's/^/RH   /' looks.txt; is "case 28: the radio looks for nodes that meet elsewhere once, and goes by them, ${k:-none}" [ $r = 0 ]
+  is "case 28: and the connection on 149 stays, ${k:-none}" on "$W0"; same "case 28, ${k:-none}"
+done
 nmcli --wait 10 connection delete id theirs > /dev/null; systemctl stop "awdl$N0.socket" "awdl$N0.service"; rm -f /run/awdl/*
 
 rh "case 10: a card with one channel"; cards 1; nobody /rvg/reims-vgpu-awdl-radio --check --card "$N0"

@@ -17,7 +17,10 @@
 //! CARD OTHER-CARD [CHANNEL]`, as root, has a guest on the first card and on the second a node that
 //! says it is on channel 149 in more slots than on 6, as a Mac may be, or on CHANNEL, that of the
 //! host's connection, in all but one: the guest's radio goes there while data flows between the two,
-//! waits there for the answer to an offer, and comes back. `beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS` has the host use its own
+//! waits there for the answer to an offer, and comes back. `looks SOCKET OTHER-CARD [44|149]`, as root,
+//! has a guest whose link starts on 149, beside the computer's connection there, and on the other card a
+//! node that meets on 6 and 44, or on 149, or none: the radio looks on 6 where it hears nobody, once,
+//! and goes by what it hears. `beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS` has the host use its own
 //! connection, on which it has the first address, with a download, an upload and a call: with no
 //! guest on the card, with one that sends nothing, and with one that sends all it can to a second on
 //! the other card. It ends with 75, and no verdict, where the connection isn't well with no guest:
@@ -447,6 +450,109 @@ mod moves {
         said.is(
             came.others > 0 && came.heard > 0,
             &format!("and frames go both ways again: {came:?}"),
+        );
+        said.red
+    }
+
+    /// The link starts on 149, beside the computer's connection there, with a node whose channels are
+    /// `node`'s ([`presence`]), by its card's channel: on 44 where nodes meet on 6 and 44, a Mac's on
+    /// 149, or none at all.
+    pub fn looks(socket: &str, other: u32, node: Option<u8>) -> u32 {
+        let mut said = Said {
+            red: 0,
+            none: false,
+        };
+        let mhz = |channel: u8| match channel {
+            6 => 2437,
+            c => 5000 + 5 * u32::from(c),
+        };
+        let mut wifi = Wifi::new().unwrap();
+        let packets = Packets::new().unwrap();
+        let at = if node == Some(149) { 149 } else { 6 };
+        let owner = wifi.group_owner(other, TWO, at, mhz(at), || false);
+        let owner = owner.unwrap().unwrap();
+        packets.bind(wifi.listener(other, TWO).unwrap()).unwrap();
+        let its = if node == Some(149) { None } else { node };
+        let presence = radiotap::for_all(&presence(its), 0, 5000);
+        // Without a node the card says nothing.
+        let presence = if node.is_some() { &presence[..] } else { &[] };
+        let mut number = 0;
+        let join = || loop {
+            // The card may just be tried, or the last guest just gone.
+            let mut guest = Guest::at(socket);
+            match guest.join_and_move(ONE) {
+                Some(Report::Joined(served)) => break (guest, served.channel),
+                other => println!("TRY not yet: {other:?}"),
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        let mut lasts = |guest: &mut Guest, talk, seconds, until_moved| {
+            let lasts = (Duration::from_secs(seconds), until_moved);
+            go(guest, &packets, presence, &mut number, talk, lasts, |to| {
+                // A node that listens on several channels in turn is soon on the guest's.
+                if node == Some(44) && to == 44 {
+                    wifi.stop(owner).unwrap();
+                    wifi.begin(owner, TWO, to, mhz(to)).unwrap();
+                }
+            })
+        };
+        let (mut guest, starts) = join();
+        said.is(starts == 149, &format!("it starts on channel {starts}"));
+        if node == Some(149) {
+            let came = lasts(&mut guest, false, 10, true);
+            said.is(
+                came.moved.is_none() && came.others > 0,
+                &format!("it stays with a node that meets there: {came:?}"),
+            );
+            return said.red;
+        }
+        let came = lasts(&mut guest, false, 10, true);
+        said.is(
+            came.moved == Some(6) && came.after > Duration::from_secs(2),
+            &format!("it looks on channel 6 where it heard none: {came:?}"),
+        );
+        let came = lasts(&mut guest, false, 25, true);
+        if node.is_none() {
+            said.is(
+                came.moved == Some(149) && came.after > Duration::from_secs(15),
+                &format!("it goes back where it heard none there either: {came:?}"),
+            );
+            let came = lasts(&mut guest, false, 10, true);
+            said.is(came.moved.is_none(), &format!("and stays: {came:?}"));
+            drop(guest);
+            let (mut guest, starts) = join();
+            let came = lasts(&mut guest, false, 10, true);
+            said.is(
+                starts == 149 && came.moved.is_none(),
+                &format!("the next link starts on channel {starts} and looks no more: {came:?}"),
+            );
+            return said.red;
+        }
+        said.is(
+            came.moved.is_none() && came.others > 0,
+            &format!("it stays on 6 with a node that is never on 149: {came:?}"),
+        );
+        let came = lasts(&mut guest, true, 10, true);
+        said.is(
+            came.moved == Some(44),
+            &format!("data takes it to 44: {came:?}"),
+        );
+        let came = lasts(&mut guest, true, 5, false);
+        said.is(
+            came.heard * 10 >= came.sent * 9 && came.others * 10 >= came.sent * 9,
+            &format!("frames go both ways there: {came:?}"),
+        );
+        let came = lasts(&mut guest, false, 20, true);
+        said.is(
+            came.moved == Some(6),
+            &format!("and it goes home to 6 after them: {came:?}"),
+        );
+        drop(guest);
+        let (mut guest, starts) = join();
+        let came = lasts(&mut guest, false, 2, true);
+        said.is(
+            starts == 149 && came.moved == Some(6) && came.after < Duration::from_secs(1),
+            &format!("the next link starts on channel {starts} and goes at once: {came:?}"),
         );
         said.red
     }
@@ -2089,6 +2195,12 @@ mod unix {
                 args.get(4).map(|c| c.parse().expect("a channel")),
             ),
             #[cfg(target_os = "linux")]
+            Some("looks") if matches!(args.len(), 3 | 4) => crate::moves::looks(
+                &args[1],
+                args[2].parse().expect("a card"),
+                args.get(3).map(|c| c.parse().expect("a channel")),
+            ),
+            #[cfg(target_os = "linux")]
             Some("file") if args.len() == 5 => crate::moves::file(
                 &args[1],
                 args[2].parse().expect("a card"),
@@ -2156,6 +2268,7 @@ mod unix {
                      flood SOCKET SOCKET | as SOCKET ADDRESS | \
                      reach SOCKET CARD OTHER-CARD HOST-ADDRESS | \
                      moves SOCKET CARD OTHER-CARD [CHANNEL] | \
+                     looks SOCKET OTHER-CARD [44|149] | \
                      file SOCKET OTHER-CARD CHANNEL SECONDS | \
                      beside SOCKET OTHER-SOCKET HOST-ADDRESS PEER-ADDRESS"
                 );
