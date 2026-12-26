@@ -117,7 +117,7 @@ fn the_context_is_active_only_while_a_session_uses_it() {
                 )
                 .expect("an exportable buffer");
             let life = MemoryLife::new();
-            let imports = (video.imports.as_ref()).expect("CUDA's imports");
+            let imports = video.imports().expect("CUDA's imports");
             let import = imports.get_or_make(
                 &life.identity(),
                 0,
