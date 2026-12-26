@@ -1152,6 +1152,18 @@ fn a_master_key_reaches_iwd_by_a_profile_for_everybody() {
     );
 }
 
+/// A server's root has no session, and NetworkManager shows a user's network only in one.
+#[test]
+fn a_network_that_root_joins_is_no_users_own() {
+    assert_eq!(owner(0), None);
+    // SAFETY: it only reads the process's own user id.
+    let own = unsafe { libc::geteuid() };
+    // A machine may know the tests' user by its number alone.
+    // SAFETY: of what it gives, only whether there is any is read.
+    let known = own != 0 && !unsafe { libc::getpwuid(own) }.is_null();
+    assert_eq!(owner(own).is_some(), known);
+}
+
 #[test]
 fn a_new_network_is_joined_by_a_profile_that_is_saved_once_it_is_up() {
     let mut played = Played::on(false);

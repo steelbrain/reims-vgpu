@@ -349,11 +349,15 @@ fn run(
 }
 
 /// The name of the user this process acts as, whom NetworkManager knows a profile's owner by.
-/// None for root, who owns none: NetworkManager shows a user's profile only while that user has
-/// a session, and lets root make one for everybody.
 fn user() -> Option<String> {
     // SAFETY: it only reads the process's own user id.
-    let user = unsafe { libc::geteuid() };
+    owner(unsafe { libc::geteuid() })
+}
+
+/// The name a profile that `user` makes has its owner by. None for root, who owns none:
+/// NetworkManager shows a user's profile only while that user has a session, and lets root make one
+/// for everybody.
+fn owner(user: libc::uid_t) -> Option<String> {
     if user == 0 {
         return None;
     }
