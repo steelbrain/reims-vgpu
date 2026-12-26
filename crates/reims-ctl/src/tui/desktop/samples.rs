@@ -1,6 +1,6 @@
 //! Boards of a computer that is not this one, for the desktop interface's tests and pictures: an
-//! x86-64 Linux computer with a VM that takes its first install, whose files do not exist. Their
-//! forms are the ones the interface opens.
+//! x86-64 Linux computer of 16 cores and 64 GB with a VM that takes its first install, whose files
+//! do not exist. Their forms are the ones the interface opens.
 
 use super::*;
 
@@ -19,6 +19,7 @@ const GUEST: &str = r#"
 "#;
 
 pub(super) fn desk() -> Desk {
+    crate::create::on_a_host_of(16, 64 << 10);
     let host = Host {
         os: Os::Linux,
         arch: crate::host::Arch::X86_64,

@@ -148,11 +148,45 @@ impl Spec {
     }
 }
 
+#[cfg(any(test, feature = "samples"))]
+thread_local! {
+    static ANOTHER: std::cell::Cell<Option<(u32, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Has this thread take its host for one of `cores` cores, each of one thread, and `memory_mib` of
+/// RAM: what a test or a picture shows is then the same on every host.
+#[cfg(any(test, feature = "samples"))]
+pub fn on_a_host_of(cores: u32, memory_mib: u64) {
+    ANOTHER.set(Some((cores, memory_mib)));
+}
+
+/// The cores and the RAM of `on_a_host_of`'s host, where one is given.
+fn another_host() -> Option<(u32, u64)> {
+    #[cfg(any(test, feature = "samples"))]
+    return ANOTHER.get();
+    #[cfg(not(any(test, feature = "samples")))]
+    None
+}
+
+/// The host's cores by their kinds, where they are known.
+fn host_cores() -> Option<HostCores> {
+    match another_host() {
+        Some((performance, _)) => Some(HostCores {
+            performance,
+            efficiency: 0,
+        }),
+        None => crate::os::host_cores(),
+    }
+}
+
 /// The logical CPUs this process may run on: on Linux those of its affinity mask, fewer where its
 /// cgroup's CPU quota allows fewer, and on a Mac the online CPUs (std's `available_parallelism`);
 /// on Windows the CPUs of the process's affinity mask ([`crate::os::affinity_cpus`]), which std
 /// does not read there.
 pub fn host_cpus() -> u32 {
+    if let Some((cores, _)) = another_host() {
+        return cores;
+    }
     crate::os::affinity_cpus()
         .or_else(|| {
             std::thread::available_parallelism()
@@ -213,7 +247,9 @@ pub fn cpus_line(asked: u32, present: u32) -> String {
 
 /// The host's RAM in MiB.
 pub fn host_memory_mib() -> u64 {
-    crate::os::memory_mib().unwrap_or(16 * 1024)
+    (another_host().map(|(_, memory)| memory))
+        .or_else(crate::os::memory_mib)
+        .unwrap_or(16 * 1024)
 }
 
 /// A new VM's vCPUs, where its create names none ([`cpus_for`], of [`crate::os::host_cores`]):
@@ -242,7 +278,7 @@ pub fn host_memory_mib() -> u64 {
 /// and 8 efficiency cores give 10, 2 and 8 give 6), and so is Windows, as that host ran Linux; a
 /// host of one kind above 8 cores keeps 8, unmeasured.
 pub fn default_cpus() -> u32 {
-    cpus_for(host_cpus(), crate::os::host_cores())
+    cpus_for(host_cpus(), host_cores())
 }
 
 /// [`default_cpus`]'s count for a host whose process may run on `logical` CPUs and whose `cores`
@@ -290,12 +326,15 @@ pub fn cpus_over() -> Option<(u32, String)> {
 /// The host's cores as a form names them.
 #[cfg(not(target_os = "macos"))]
 fn shown_cores() -> Option<HostCores> {
-    crate::os::host_cores()
+    host_cores()
 }
 
 /// The Mac's cores as a form names them: together, as its chips' kinds have names of their own.
 #[cfg(target_os = "macos")]
 fn shown_cores() -> Option<HostCores> {
+    if another_host().is_some() {
+        return host_cores();
+    }
     crate::os::physical_cores().map(|performance| HostCores {
         performance,
         efficiency: 0,

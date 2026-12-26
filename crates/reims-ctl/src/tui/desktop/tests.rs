@@ -149,6 +149,14 @@ fn a_vms_settings_are_listed_by_their_values() {
     assert_eq!(of("display"), Some("one, in a window opening at 1920x1080"));
     assert_eq!(of("opencore"), Some("opencore.qcow2"));
     assert_eq!((of("state"), of("cpus"), of("memory")), (None, None, None));
+
+    // The page's top has the count the VM asks for: one that gets fewer has a line.
+    let desk = samples::desk();
+    crate::create::on_a_host_of(4, 16 << 10);
+    let more = desk.board().vms.remove(0).more.unwrap();
+    let cpus = more.facts.iter().find(|f| f.0 == "cpus").unwrap();
+    let said = "6 (this host gives reims-ctl 4 threads: the VM gets 4)";
+    assert_eq!(cpus.1, said);
 }
 
 /// What a field says behind its "?" is short, names no key of the terminal interface, and is no
