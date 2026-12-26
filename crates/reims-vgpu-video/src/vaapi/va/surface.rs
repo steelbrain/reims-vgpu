@@ -385,8 +385,8 @@ impl SurfacePool {
     }
 
     /// A free surface, making one more when none is free (`PoolState::take_or_make`); none from
-    /// a stalled pool. A surface past those the pool keeps free is destroyed ([`KEPT_FREE`]): the
-    /// one free the longest, so that no work of the GPU's still reads it.
+    /// a stalled pool. On Linux a surface past those the pool keeps free is destroyed
+    /// (`KEPT_FREE`): the one free the longest, so that no work of the GPU's still reads it.
     pub(crate) fn get(&self) -> Result<Surface, Error> {
         self.inner.stalled()?;
         let inner = &self.inner;
