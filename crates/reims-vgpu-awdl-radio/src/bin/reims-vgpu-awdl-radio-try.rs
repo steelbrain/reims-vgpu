@@ -717,11 +717,16 @@ mod beside {
         guests.floods.store(false, Ordering::Relaxed);
         // The card has time to say of the last.
         std::thread::sleep(ms(1500));
-        let alone = guests.rate(began.checked_sub(ms(2000)).unwrap(), ms(2000));
+        // A machine that is busy for a moment slows a rate and never raises it, so the higher of the
+        // two is what the guest has alone.
+        let alone = [began.checked_sub(ms(2000)).unwrap(), ended + ms(2000)];
+        let [before, after] = alone.map(|from| guests.rate(from, ms(2000)));
+        let alone = before.max(after);
         let of = |from: Instant, lasts| guests.rate(from, lasts) / alone;
         let steps = (0..10).map(|n| (of(began + ms(100) * n, ms(100)) * 100.0).round());
         println!(
-            "TRY {load:?}: {alone:.0} frames a second alone, then in each 100 ms, in % of it: {:?}",
+            "TRY {load:?}: {before:.0} frames a second alone before it and {after:.0} after it, and in \
+             each 100 ms of it, in % of the more: {:?}",
             steps.collect::<Vec<_>>()
         );
         let after = (0..45).map(|n| (of(ended + ms(100) * n, ms(100)) * 100.0).round());
