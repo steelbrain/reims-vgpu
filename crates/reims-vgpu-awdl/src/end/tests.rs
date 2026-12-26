@@ -1062,7 +1062,7 @@ fn a_radio_on_no_slot_sends_nothing_and_loses_nothing() {
     element::add(&mut own, element::VERSION, &[0x34, 1]);
     end.periodic(PERIODIC, &own, 110, 0).unwrap();
     for n in 0..20_u8 {
-        end.packet(PEER, &[0x60 | n % 4; 1400], GUARD).unwrap();
+        end.packet(PEER, &[0x60 | (n % 4); 1400], GUARD).unwrap();
     }
     let given: Vec<_> = std::iter::from_fn(|| end.next_frame(GUARD)).collect();
     assert_eq!(given.len(), MOST_WITH_RADIO);
