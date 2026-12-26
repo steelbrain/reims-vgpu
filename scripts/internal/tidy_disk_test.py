@@ -54,6 +54,10 @@ class Disk(unittest.TestCase):
                                            "PATH": path})
         env.start()
         self.addCleanup(env.stop)
+        self.free = 500 << 30  # and not what the machine has
+        disk = mock.patch.object(tidy_disk.shutil, "disk_usage", lambda _: mock.Mock(free=self.free))
+        disk.start()
+        self.addCleanup(disk.stop)
         self.repository(self.main, pinned(1))
         self.git("remote", "add", "origin", "https://example.invalid/r")
         self.git("update-ref", "refs/remotes/origin/development", "HEAD")
@@ -281,15 +285,14 @@ class Said(Disk):
             self.assertIn(f"would remove {what}", said)
 
     def test_the_line_is_loud_past_60_gib_of_ours_or_under_150_free(self):
-        usage = lambda free: mock.patch.object(tidy_disk.shutil, "disk_usage", lambda _: mock.Mock(free=free << 30))
-        with usage(150):
-            self.assertRegex(self.last(), r"^\S+ disk: ")
-            self.workspace("w1", over=False, size_bytes=61 << 30)
-            self.assertRegex(self.last(), r"^\S+ DISK: ours passes 60 GiB: 61\.\d GiB of ours")
+        self.free = 150 << 30
+        self.assertRegex(self.last(), r"^\S+ disk: .*, 150\.0 free$")
+        self.workspace("w1", over=False, size_bytes=61 << 30)
+        self.assertRegex(self.last(), r"^\S+ DISK: ours passes 60 GiB: 61\.\d GiB of ours")
         self.listed.clear()
         self.status()
-        with usage(149):
-            self.assertRegex(self.last(), r"^\S+ DISK: less than 150 GiB is free: ")
+        self.free = 149 << 30
+        self.assertRegex(self.last(), r"^\S+ DISK: less than 150 GiB is free: ")
 
     def test_kaches_store_is_apart_and_a_second_one_is_loud(self):
         own, others = tidy_disk.kache_stores()
