@@ -32,6 +32,9 @@ pub use va::{h264_decoder_profiles, hevc_main_decoder};
 #[cfg(windows)]
 pub use va::SharedTexture;
 
+/// On Windows, what names an adapter's GPU and its driver's version.
+#[cfg(windows)]
+pub use va::adapter_driver;
 /// On Windows, why each Direct3D device the video holds on an adapter was removed, which a Vulkan
 /// device's loss there asks.
 #[cfg(windows)]
@@ -59,5 +62,5 @@ pub(crate) use va::gated;
 
 pub use va::{
     EncoderCapabilities, EncoderSupport, Feature, HevcBlockSizes, HevcFeatures, InputLayout,
-    QualityLevel, VideoEncoder, encoder_support,
+    QualityLevel, VideoEncoder, encoder_support, hevc_to_try, hevc_trial,
 };

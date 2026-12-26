@@ -897,6 +897,56 @@ pub(super) fn adapter_of(luid: [u8; 8]) -> Result<Com, String> {
     Com::made("EnumAdapterByLuid", result, adapter)
 }
 
+/// What names the GPU of the DXGI adapter of `luid` and its driver's version: the PCI vendor and
+/// device IDs of `IDXGIAdapter::GetDesc`, and the version of `CheckInterfaceSupport`, which is its
+/// driver files'.
+pub fn adapter_driver(luid: [u8; 8]) -> Result<String, String> {
+    /// `DXGI_ADAPTER_DESC`.
+    #[repr(C)]
+    struct AdapterDesc {
+        description: [u16; 128],
+        vendor_id: u32,
+        device_id: u32,
+        sub_sys_id: u32,
+        revision: u32,
+        memory: [usize; 3],
+        luid: Luid,
+    }
+    const IID_IDXGI_DEVICE: Guid = guid(
+        0x54ec_77fa,
+        0x1377,
+        0x44e6,
+        [0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c],
+    );
+    const ADAPTER_GET_DESC: usize = 8;
+    const ADAPTER_CHECK_INTERFACE_SUPPORT: usize = 9;
+
+    let adapter = adapter_of(luid)?;
+    let mut desc = std::mem::MaybeUninit::<AdapterDesc>::zeroed();
+    let mut version = 0_i64;
+    // SAFETY: the method is IDXGIAdapter's `GetDesc`, given where to write a `DXGI_ADAPTER_DESC`,
+    // whose every bit pattern is one, zeroes among them.
+    let desc = unsafe {
+        let get_desc: unsafe extern "system" fn(*mut c_void, *mut AdapterDesc) -> Hresult =
+            adapter.method(ADAPTER_GET_DESC);
+        check("GetDesc", get_desc(adapter.raw(), desc.as_mut_ptr()))?;
+        desc.assume_init()
+    };
+    // SAFETY: the method is IDXGIAdapter's `CheckInterfaceSupport`, given IDXGIDevice's IID, the one
+    // it answers for, and where to write the driver's version, a `LARGE_INTEGER`.
+    let result = unsafe {
+        let supports: unsafe extern "system" fn(*mut c_void, *const Guid, *mut i64) -> Hresult =
+            adapter.method(ADAPTER_CHECK_INTERFACE_SUPPORT);
+        supports(adapter.raw(), &IID_IDXGI_DEVICE, &mut version)
+    };
+    check("CheckInterfaceSupport", result)?;
+    let [b, a, d, c] = [0, 16, 32, 48].map(|bit| (version >> bit) & 0xffff);
+    Ok(format!(
+        "{:04x}:{:04x} driver {c}.{d}.{a}.{b}",
+        desc.vendor_id, desc.device_id
+    ))
+}
+
 /// What this process holds on the first adapter DXGI lists, as DXGI counts it, in bytes: in the
 /// adapter's local segment group and in its non-local one (`IDXGIAdapter3::QueryVideoMemoryInfo`'s
 /// `CurrentUsage`).

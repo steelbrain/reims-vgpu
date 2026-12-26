@@ -184,8 +184,9 @@ impl Uploader {
     }
 
     /// Copies `frame` into `surface`. The first upload finds the method:
-    /// `vaDeriveImage` where the driver maps the surface, else
-    /// `vaPutImage`.
+    /// `vaDeriveImage` where the driver maps the surface, else `vaPutImage`; on Windows the first
+    /// alone, as `vaon12`'s `vaPutImage` writes the luma wrong (docs/video/devices.md, "HEVC on
+    /// Windows").
     pub(crate) fn upload(&mut self, frame: &InputFrame<'_>, surface: &Lent) -> Result<(), Error> {
         if self.format == InputFormat::P210 {
             return Err(Error::Unsupported(
@@ -206,6 +207,7 @@ impl Uploader {
                 // The GPU did not finish what the map waited for: no
                 // method is found by it.
                 Err(error @ Error::Stalled(_)) => Err(error),
+                Err(error) if cfg!(windows) => Err(error),
                 Err(_) => {
                     self.upload_put(frame, surface)?;
                     self.method = Some(UploadMethod::PutImage);
