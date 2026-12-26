@@ -402,8 +402,7 @@ fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
     let network = (g.offline && g.network).then(|| {
         small("Turn the VM's network off in its settings first, or it may download an update.")
     });
-    let more = "The VM restarts a few times by itself. If macOS says it cannot identify your \
-                keyboard, click Continue there and press the keys it asks for.";
+    let more = "The VM restarts a few times by itself.";
     let all = column![explained(heading("Install macOS"), more)]
         .push(network)
         .spacing(14)

@@ -39,6 +39,7 @@ mod hold;
 mod host;
 mod install;
 mod ipsw;
+mod keyboard;
 mod logs;
 mod macos;
 mod mcp;

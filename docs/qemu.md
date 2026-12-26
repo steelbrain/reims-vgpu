@@ -1907,7 +1907,10 @@ ours that gave it the type 40, generic ANSI. So vendor/qemu's `usb-kbd` takes th
 kind of the host's keyboard as its `layout`, `ansi`, `iso` or `jis`
 (`crates/reims-ctl/src/keyboard.rs`), and gives it as its USB device version, and
 where the file is missing RgfxGate writes it with that type
-(`guest/rgfxgate/src/rgfx_keyboard.h`).
+(`guest/rgfxgate/src/rgfx_keyboard.h`). With the file taken away, the assistant
+opened at the next login of 11.7.10, 12.7.6, 26.7.2 (x86-64) and 27.3 (arm64)
+without this, and not with it, where 15.7.9 stayed quiet too; a type picked with
+Change Keyboard Type on 27.3 took the place of ours and was there after a restart.
 
 **A keyboard left alone is silent.** macOS sets an idle rate on a USB keyboard,
 24 ms here, and the USB HID specification has the keyboard send its report

@@ -2016,6 +2016,7 @@ fn context_of(
         smbios_error_correction,
         smbios_memory_slots,
         cpu_brand: crate::host::cpu_brand(),
+        keyboard: keyboard(&qemu),
         screen: crate::host::has_screen(&vm.config.extra_env),
         headless: false,
         graphics_rom: rom,
@@ -2050,6 +2051,13 @@ fn left_installer(vm: &Vm) -> Option<String> {
              reims-ctl eject {name} takes it out at the next start"
         )
     })
+}
+
+/// The kind the VM's keyboard says it is, the host's ([`crate::keyboard::host`]), where `qemu`'s
+/// `usb-kbd` has a `layout`: a QEMU without it warns of the setting at its start.
+fn keyboard(qemu: &Path) -> Option<crate::keyboard::Kind> {
+    (crate::install::device_has_property(qemu, "usb-kbd", "layout") == Some(true))
+        .then(crate::keyboard::host)
 }
 
 /// Whether an x86-64 VM on WHPX asks for a partition without nested virtualization

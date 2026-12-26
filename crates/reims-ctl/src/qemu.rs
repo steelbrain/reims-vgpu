@@ -245,6 +245,9 @@ pub struct Ctx {
     /// The host CPU's brand string ([`crate::host::cpu_brand`]), which an x86-64 guest's CPU
     /// gives as its own (`model-id`); None where the host gives none.
     pub cpu_brand: Option<String>,
+    /// The kind of the host's keyboard, which the VM's own says it is ([`crate::keyboard`]); None
+    /// where QEMU's has no `layout`, and macOS then asks for it at the login.
+    pub keyboard: Option<crate::keyboard::Kind>,
     /// Whether QEMU's own window can open ([`crate::host::has_screen`]).
     pub screen: bool,
     /// Whether the start is headless (`reims-ctl start --headless`): it opens no window, and
@@ -1506,6 +1509,10 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             "-no-reboot",
         ]);
     }
+    // The one keyboard of either machine, an arm64 VM's being made by QEMU itself.
+    if let Some(kind) = ctx.keyboard {
+        push(&["-global", &format!("usb-kbd.layout={}", kind.as_str())]);
+    }
     push(&["-trace", SHUTDOWN_TRACE]);
     push(&["-pidfile", &vm.pidfile().to_string_lossy()]);
     Ok(())
@@ -1860,6 +1867,7 @@ pub(crate) mod tests {
             smbios_error_correction: Some(3),
             smbios_memory_slots: None,
             cpu_brand: None,
+            keyboard: None,
             screen: true,
             headless: false,
             graphics_rom: "/d/firmware/ReimsGraphics-0123456789abcdef.rom".into(),
@@ -2767,6 +2775,27 @@ pub(crate) mod tests {
         let a = invocation(&q35_vm(), &ctx(linux())).unwrap().args;
         assert!(!a.iter().any(|x| x.starts_with("usb-host")), "{a:?}");
         assert_eq!(a.iter().filter(|x| x.starts_with("qemu-xhci")).count(), 1);
+    }
+
+    /// The VM's keyboard says it is of the host's kind, on both machines, so that macOS doesn't ask
+    /// at the first login; a QEMU whose keyboard has no layout is given none
+    #[test]
+    fn the_keyboard_is_of_the_hosts_kind() {
+        use crate::keyboard::Kind;
+        let command =
+            |vm: &Vm, ctx: Ctx, keyboard| invocation(vm, &Ctx { keyboard, ..ctx }).unwrap().args;
+        for (kind, layout) in [
+            (Kind::Ansi, "usb-kbd.layout=ansi"),
+            (Kind::Iso, "usb-kbd.layout=iso"),
+            (Kind::Jis, "usb-kbd.layout=jis"),
+        ] {
+            let x86 = command(&q35_vm(), ctx(linux()), Some(kind));
+            assert!(has(&x86, &["-global", layout]), "{x86:?}");
+            let arm = command(&arm64_vm(), arm64_ctx(mac()), Some(kind));
+            assert!(has(&arm, &["-global", layout]), "{arm:?}");
+        }
+        let none = command(&q35_vm(), ctx(linux()), None);
+        assert!(!none.iter().any(|x| x.contains("layout=")), "{none:?}");
     }
 
     /// The q35 slot of each PCI device a command gives the machine, and the machine's own: 0 the

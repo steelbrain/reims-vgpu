@@ -34,9 +34,11 @@ instead. A new VM's disk comes formatted for macOS, so there is no need to erase
 Should an installer show no disk to install onto, erase the VM's disk there as APFS (the QEMU NVMe
 Ctrl Media; the others are the installer and OpenCore's).
 
-At the first login macOS says that it can't identify your QEMU device, as it does on a Mac with a
-keyboard not made by Apple. The keyboard works all the same. Click Continue and press the two keys
-it asks for, so that macOS knows which layout yours has: quit instead, and it asks at every login.
+macOS takes the VM's keyboard for one like yours: ANSI, as in the US, ISO, as in most of Europe, or
+JIS, as in Japan. A Mac says which its keyboard is; on Linux and Windows reims-ctl goes by the
+keyboard layout the computer is set to. If the key left of 1 and the one right of left Shift write
+each other's characters, click Change Keyboard Type at the bottom of the guest's System Settings >
+Keyboard and press the keys it asks for. macOS keeps what you choose there.
 
 Once macOS is installed,
 `reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
