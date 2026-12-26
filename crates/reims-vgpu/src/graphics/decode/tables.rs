@@ -99,7 +99,8 @@ pub(crate) struct QueueCounts {
     /// walk have not completed ([`super::early_copy`]): in flight, and not among `out`.
     pub(crate) copies: Arc<AtomicUsize>,
     /// Its last rate of GPU time to walk time, as a walk in parts of one of its buffers measured
-    /// it ([`super::split`], "How far ahead of the GPU").
+    /// it, and the device's to threads ([`super::split`], "What a part's GPU time is estimated
+    /// from").
     pub(crate) rate: Arc<super::split::QueueRate>,
     /// Its marks in the surface order, which a command buffer that holds no op reads and writes
     /// with no lock ([`super::surface_order::Marks`]).
@@ -128,8 +129,12 @@ pub(crate) struct QueueCounts {
 
 impl QueueCounts {
     /// A queue's counts, its command buffers carried out on `lane`, its marks in the surface order
-    /// `order`.
-    pub(crate) fn on(lane: Arc<Lane>, order: Arc<super::surface_order::Marks>) -> QueueCounts {
+    /// `order`, `rate` what its walks estimate GPU time from.
+    pub(crate) fn on(
+        lane: Arc<Lane>,
+        order: Arc<super::surface_order::Marks>,
+        rate: super::split::QueueRate,
+    ) -> QueueCounts {
         QueueCounts {
             held: Arc::default(),
             held_whole: Arc::default(),
@@ -137,7 +142,7 @@ impl QueueCounts {
             in_flight: Arc::default(),
             out: Arc::default(),
             copies: Arc::default(),
-            rate: Arc::default(),
+            rate: Arc::new(rate),
             order,
             line: Arc::default(),
             completions: Arc::default(),

@@ -235,7 +235,7 @@ use super::own_copy::Place;
 use super::prepass::{Ahead, state_named, states_named};
 use super::sequencer::Ticket;
 use super::shares::FanOut;
-use super::split::{Estimate, PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold};
+use super::split::{PACE_WAIT_MOST, Part, Parts, Progress, QueueRate, SplitHold, Work};
 use super::surface_cache::shapes::ShapeRef;
 use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, SyncsBefore, Uses};
 use super::surface_order::{AheadEntry, Marks, Signalled};
@@ -881,6 +881,8 @@ pub(super) struct Splitting {
     stands: Arc<Standstill>,
     /// When the walk of the part it is walking began.
     since: MonoTime,
+    /// The dispatches of that part, for the estimate of its GPU time ([`Work`]).
+    work: Work,
     /// Its context's gate, from its first part's commit to its last ([`SplitHold`]).
     hold: Option<SplitHold>,
     /// What its parts before the last found ([`Parts`]).
@@ -2835,6 +2837,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         (recorded.as_ref()).map_or(0, |r| r.walked.as_nanos() as u64),
                     ),
                 ),
+                work: Work::default(),
                 hold: None,
                 parts: None,
                 whole: false,
@@ -3741,7 +3744,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// At an encoder's end, `rest` the ops left after it: where the part of the buffer walked
-    /// since the last is long enough to cut ([`Estimate::cuts`]: [`Self::split_after`] where no
+    /// since the last is long enough to cut ([`Pace::cuts`](super::split::Pace::cuts): [`Self::split_after`] where no
     /// command buffer its queue committed is incomplete, else by its estimated GPU time,
     /// [`Self::behind_work`]), an encoder begins in `rest` ([`encoder_follows`]), its queue holds
     /// room for another command buffer, the buffer could be committed now
@@ -3760,16 +3763,15 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(());
         };
         let clock = self.shared.platform.clock();
-        let walked = clock.now_mono().saturating_duration_since(s.since);
-        let behind = self.behind_work(&s.out);
-        let estimate = (s.parts.as_ref()).map_or_else(
-            || s.rate.get().map_or(Estimate::Unknown, Estimate::Rate),
-            |parts| parts.estimate(),
-        );
-        let cuts = if behind {
-            estimate.cuts(walked)
+        let walk = clock.now_mono().saturating_duration_since(s.since);
+        let cuts = if self.behind_work(&s.out) {
+            let pace = (s.parts.as_ref()).map_or_else(|| s.rate.pace(), |parts| parts.pace());
+            pace.cuts(Part {
+                walk,
+                threads: s.work.threads(),
+            })
         } else {
-            walked >= self.split_after()
+            walk >= self.split_after()
         };
         if !cuts
             || !encoder_follows(rest)
@@ -3778,7 +3780,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         {
             return Ok(());
         }
-        let cut = self.cut_part(cb, s, walked, |cb| cb.split())?;
+        let cut = self.cut_part(cb, s, walk, |cb| cb.split())?;
         if let Some(parts) = cut {
             if s.paced && self.paces_here() {
                 s.paced = self.pace(&parts, s.context, &s.marks);
@@ -3788,7 +3790,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok(())
     }
 
-    /// Hands the platform the part of the buffer walked so far, `walked` long, with `cut`
+    /// Hands the platform the part of the buffer walked so far, `walk` long, with `cut`
     /// ([`CommandBuffer::split`] or [`CommandBuffer::split_pass`]), and goes on in the command
     /// buffer it answers, `cb` from then on: the buffer's parts so far, or `None` where its
     /// context's gate is another's, or the platform keeps the buffer whole, which it then is from
@@ -3797,7 +3799,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         cb: &mut P::CommandBuffer,
         s: &mut Splitting,
-        walked: Duration,
+        walk: Duration,
         cut: impl FnOnce(&P::CommandBuffer) -> RaiseResult<Option<P::CommandBuffer>>,
     ) -> RaiseResult<Option<Arc<Parts>>> {
         let clock = self.shared.platform.clock();
@@ -3814,8 +3816,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         // The part's own place among its queue's command buffers, until its completion; the
         // buffer's goes on to its last part.
         let place = InFlight::new(&s.in_flight, &s.out, &s.stands).commits();
-        let at = (walked, clock.now_mono());
-        cb.add_completion_seen_handler(parts.part_handler(place, Some(at)));
+        let threads = std::mem::take(&mut s.work).threads();
+        let part = (Part { walk, threads }, clock.now_mono());
+        cb.add_completion_seen_handler(parts.part_handler(place, Some(part)));
         self.name_firsts();
         match cut(&*cb)? {
             Some(next) => {
@@ -3895,6 +3898,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 reims_vgpu_vulkan::answer::count_kind(PASS_KEPT_ORDER);
             }
         } else {
+            s.work.other();
             let cut = self.cut_part(cb, s, walked, |cb| cb.split_pass(enc))?;
             if cut.is_some() {
                 s.since = clock.now_mono();
@@ -4729,6 +4733,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                         Ok(rest) => ops = rest,
                         Err(e) => return Ok(Err(e)),
                     }
+                    if let Some(s) = split.as_mut() {
+                        s.work.other();
+                    }
                     continue;
                 }
                 RGFX_OP_GROUP_COMPUTE => {
@@ -4740,6 +4747,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     if !(marks.drops_draws() && compute::dispatches(tag)) {
                         if compute::dispatches(tag) {
                             self.first_dispatch();
+                            if let Some(s) = split.as_mut() {
+                                s.work.dispatch(tag, body);
+                            }
                         }
                         match compute::decode_op(tag, body, self, enc, marks) {
                             Ok(true) => {}
@@ -4767,6 +4777,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let Some(OpenEncoder::Video(session)) = encoder.as_ref() else {
                         return Err(no_encoder(tag, "video"));
                     };
+                    if let Some(s) = split.as_mut() {
+                        s.work.other();
+                    }
                     let landings = (&mut events.landings, &mut events.decodes);
                     match video::decode_op(tag, body, self, session, cb, landings) {
                         Ok(true) => {}
@@ -17263,6 +17276,82 @@ pub(super) mod tests {
             .filter(|(kind, _)| *kind == RGFX_EVT_CB_COMPLETE)
             .collect();
         assert_eq!(completes, [(RGFX_EVT_CB_COMPLETE, RGFX_CB_OK)]);
+    }
+
+    /// `n` compute encoders, each of one dispatch of `groups` threadgroups of 8 by 8 by 1.
+    fn dispatches(n: usize, groups: u64) -> Vec<u8> {
+        use reims_vgpu_graphics::ops::compute::{
+            RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RgfxComputeOpDispatchThreadgroups,
+        };
+        let dispatch = RgfxComputeOpDispatchThreadgroups {
+            threadgroups_width: groups,
+            threadgroups_height: 1,
+            threadgroups_depth: 1,
+            threads_width: 8,
+            threads_height: 8,
+            threads_depth: 1,
+        };
+        let one = [
+            op(
+                RGFX_OP_ENCODER_BEGIN_COMPUTE,
+                RgfxComputePassDesc::default().as_bytes(),
+            ),
+            op(RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, dispatch.as_bytes()),
+            op(RGFX_OP_ENCODER_END, &[]),
+        ]
+        .concat();
+        one.repeat(n)
+    }
+
+    /// A paced walk of dispatches behind its own first part cuts and waits by their threads
+    /// ([`super::super::split`], "What a part's GPU time is estimated from"), on a queue that
+    /// measured none, at the GPU time a thread that the device's other queues measured: here 50 ns,
+    /// so an encoder of 320,000 threads is 16 ms, a part of its own, while its walk, of 30 us and
+    /// at a rate its queue measured of a tenth of the walk, says 3 us. Two of them out hold it, and
+    /// it goes on as one is seen complete, so another queue's buffer waits for two at the most.
+    #[test]
+    fn a_paced_walk_of_dispatches_waits_by_their_threads() {
+        let Split { p, mut dec, .. } = pacing();
+        dec.set_cut_behind_work(false);
+        let device = p.device();
+        let rate = Arc::clone(&dec.queue_counts(1).expect("queue 1").rate);
+        rate.set(0.1);
+        // Another queue's work: 1 ms for 20,000 threads.
+        dec.shared
+            .thread_rate
+            .note(20_000, Duration::from_millis(1));
+        let clock = Arc::clone(&p);
+        dec.set_walk_hook(Some(Arc::new(move |index| {
+            let us = if index < 3 { 250 } else { 10 };
+            clock.virtual_clock().advance(Duration::from_micros(us));
+        })));
+        let decoders = dec.decoders();
+        let message = command_buffer_message(416, 146, &dispatches(6, 5_000));
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| dec.decode(&device, &message).unwrap());
+            let mut seen = Vec::new();
+            for n in 1..5 {
+                let out = committed_at_least(&p, 2);
+                let looks = decoders.pace_waits();
+                assert!(
+                    crate::graphics::tests::eventually(|| decoders.pace_waits() > looks + 1),
+                    "part {n}: never waited"
+                );
+                assert_eq!(p.world().committed().len(), 2, "part {n}");
+                assert!(!walk.is_finished());
+                assert!(!seen.contains(&out[0]));
+                seen.push(out[0]);
+                assert!(p.world().set_gpu_times(out[0], 1_000, 16_001_000));
+                assert!((p.world()).complete(
+                    out[0],
+                    CommandBufferStatus::COMPLETED,
+                    None,
+                    CompleteOn::Caller
+                ));
+            }
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        p.world().complete_all(CompleteOn::Caller);
     }
 
     /// A paced walk whose parts' estimated GPU time stays low waits after a cut while the oldest

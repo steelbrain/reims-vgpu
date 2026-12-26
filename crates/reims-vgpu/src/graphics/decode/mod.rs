@@ -1343,6 +1343,9 @@ pub(crate) struct Shared<P: Platform> {
     /// The contexts with a command buffer whose parts are out, which hold the contexts' other
     /// commits and range messages until its last commit ([`split`]).
     split_gate: Arc<split::SplitGate>,
+    /// The GPU time a thread of the guest's dispatches, whatever process's ([`split`], "What a
+    /// part's GPU time is estimated from").
+    thread_rate: Arc<split::ThreadRate>,
     /// The queues' surface timelines, which order command buffers of different queues over the
     /// IOSurfaces they share ([`surface_order`]).
     surface_order: Mutex<surface_order::SurfaceOrder<P>>,
@@ -2189,6 +2192,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             )),
             sequencer: Arc::default(),
             split_gate: Arc::default(),
+            thread_rate: Arc::default(),
             surface_order: Mutex::new(surface_order::SurfaceOrder::new()),
             completed_ahead: Arc::default(),
             commit_cancel,
@@ -5405,7 +5409,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                             drop_refused(m.obj_id, spare);
                         }
                         let lane = Lane::holding(m.obj_id, count, Arc::clone(&self.shared.lanes));
-                        entry.queue = Some(QueueCounts::on(lane, order));
+                        let rate = split::QueueRate::of(Arc::clone(&self.shared.thread_rate));
+                        entry.queue = Some(QueueCounts::on(lane, order, rate));
                         self.store(m.obj_id, entry);
                         Ok(())
                     }
