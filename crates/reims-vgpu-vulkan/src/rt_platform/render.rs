@@ -73,8 +73,10 @@
 //!   (`Limit::MeshThreadgroupThreads`, `rt-refused-limit`), which the state's
 //!   `maxTotalThreadsPerObjectThreadgroup` and `maxTotalThreadsPerMeshThreadgroup` answer; a draw
 //!   whose mesh function chooses its layer, in a pass of more layers than the device takes from one
-//!   (`Limit::MeshOutputLayers`, `rt-refused-limit`); and an indirect draw through a state with an
-//!   object function (`Gap::Draw`, `rt-refused-gap`). Each draws nothing. The buffers bound to the
+//!   (`Limit::MeshOutputLayers`, `rt-refused-limit`); and a draw whose object function's
+//!   threadgroup memory, of the lengths the encoder set (`setObjectThreadgroupMemoryLength:`),
+//!   passes the device's (`Limit::ThreadgroupMemory`, `rt-refused-limit`). Each draws nothing.
+//!   The buffers bound to the
 //!   two functions that lie over a copy (`super::copied`) are each written back after a mesh draw,
 //!   read or written, as rt does not say which it may write
 //!   (`RtRenderPipeline::writable_buffers`).
@@ -102,9 +104,8 @@
 //!   declares. On a device whose Shared type is host-coherent rt makes neither call.
 //! - **Nothing to record**: the store action options (the one option is custom sample positions,
 //!   which rt's pass keeps none of: `super::descriptor`); the tile function's buffers, textures and
-//!   samplers, and the tile and object threadgroup memory lengths (rt makes no state with a tile
-//!   function, or with an object function that takes threadgroup memory as an argument); and, at
-//!   Metal's default, one vertex amplification view.
+//!   samplers, and the tile threadgroup memory lengths (rt makes no state with a tile function);
+//!   and, at Metal's default, one vertex amplification view.
 //! - **The line width** (`setLineWidth:`) is rt's, which takes every width. Where the device has
 //!   Vulkan's `wideLines` (the `rt capabilities:` line at its open names it, `wide_lines`), rt draws
 //!   the encoder's later lines at the width Metal does, to a whole number of pixels by Vulkan's rule
@@ -705,9 +706,10 @@ impl RtRenderEncoder {
                     e.use_heap(heap.block_id())?;
                 }
             }
-            RenderCmd::EndEncoding
-            | RenderCmd::SetThreadgroupMemoryLength { .. }
-            | RenderCmd::SetObjectThreadgroupMemoryLength { .. } => {}
+            RenderCmd::SetObjectThreadgroupMemoryLength { length, index } => {
+                e.set_object_threadgroup_memory_length(small(length)?, small(index)?)?;
+            }
+            RenderCmd::EndEncoding | RenderCmd::SetThreadgroupMemoryLength { .. } => {}
             // The tile stage's binds are taken and do nothing.
             RenderCmd::SetBufferOffset { stage, .. }
             | RenderCmd::SetBuffers { stage, .. }
@@ -7625,6 +7627,7 @@ mod tests {
                 threads_per_mesh_threadgroup: row(4),
             },
             threads(8, 4, 4),
+            indirect(4),
         ] {
             for set in [
                 RenderCmd::SetSamplerStates {
@@ -7670,6 +7673,56 @@ mod tests {
                 assert_eq!(drawn(cmds), wanted);
             }
         }
+
+        // An object function's colour through its threadgroup memory, of the length the encoder
+        // sets, before the state and after it: green, and its threadgroup's four threads in alpha.
+        let through = mesh_state(&device, Some("o_fn"), "m_payload");
+        let length = RenderCmd::SetObjectThreadgroupMemoryLength {
+            length: 16,
+            index: 0,
+        };
+        let object = RenderCmd::SetBuffers {
+            stage: RenderStage::Object,
+            buffers: &bound,
+            offsets: &[256],
+            range,
+        };
+        for cmds in [
+            vec![length, state(&through), object, threads(4, 4, 4)],
+            vec![state(&through), length, object, threads(4, 4, 4)],
+        ] {
+            assert_eq!(drawn(cmds), [[0, 255, 0, 4]; 4]);
+        }
+        // A pass cut after the length was set holds it still, before its first draw and after one,
+        // which another in blue covers.
+        for draws_first in [false, true] {
+            let mut made = queue.command_buffer().expect("a command buffer");
+            let encoder = made.render_encoder(&pass(&target, 2));
+            let encoder = encoder.expect("a render encoder");
+            let encode = |cmd| assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
+            [state(&through), length, object]
+                .into_iter()
+                .for_each(encode);
+            if draws_first {
+                encode(threads(4, 4, 4));
+            }
+            made = made.split_pass(&encoder).unwrap().expect("a cut");
+            let colour = RenderCmd::SetBufferOffset {
+                stage: RenderStage::Object,
+                offset: 0,
+                index: 0,
+            };
+            [colour, threads(4, 4, 4), RenderCmd::EndEncoding]
+                .into_iter()
+                .for_each(encode);
+            assert_eq!(made.commit(), Ok(()));
+            made.wait_until_completed();
+            assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            let texels = texels.as_chunks::<4>().0;
+            assert_eq!(texels, [[0, 0, 255, 4]; 16], "drawn first: {draws_first}");
+        }
         assert_eq!(refusals(), before, "nothing refused");
     }
 
@@ -7678,7 +7731,7 @@ mod tests {
     /// buffer's offset off a multiple of 4 are Metal's; a mesh draw with a vertex function's state
     /// and a draw of primitives with a mesh state are rt's; a mesh threadgroup within Metal's
     /// 1024 threads and past the state's maximum is the device's limit, and draws where the
-    /// maximum is Metal's; and an indirect draw with an object function is rt's gap.
+    /// maximum is Metal's.
     #[test]
     fn refused_mesh_draws_are_counted_on_vulkan() {
         let platform = RtPlatform::new();
@@ -7700,7 +7753,6 @@ mod tests {
         let vertices = triangle(&device);
         let counts = shared(&device, &words(&[1, 1, 1, 1]));
         let plain = mesh_state(&device, None, "m_plain");
-        let cells = mesh_state(&device, Some("o_cells"), "m_cells");
         let vertex = vdesc_state(&device, &function(&device, COLOR, "render_color"));
         // The texel of a pass cleared to red after `draw` with `state`, and how much `code`'s
         // count rose.
@@ -7744,14 +7796,13 @@ mod tests {
         };
         let primitives = RenderCmd::primitives(TRIANGLE, 0, 3);
         let (metal, ours) = (RtRefusal::Refused.code(), RtRefusal::Ours.code());
-        let (limit, gap) = (RtRefusal::Limit.code(), RtRefusal::Gap.code());
+        let limit = RtRefusal::Limit.code();
         assert_eq!(drawn(None, groups(4), metal), (red, 1));
         assert_eq!(drawn(Some(&plain), groups(0), metal), (red, 1));
         assert_eq!(drawn(Some(&plain), groups(1025), metal), (red, 1));
         assert_eq!(drawn(Some(&plain), indirect(2), metal), (red, 1));
         assert_eq!(drawn(Some(&vertex), groups(4), ours), (red, 1));
         assert_eq!(drawn(Some(&plain), primitives, ours), (red, 1));
-        assert_eq!(drawn(Some(&cells), indirect(0), gap), (red, 1));
         let most = plain.max_total_threads_per_mesh_threadgroup();
         println!("mesh draws: the device's most threads of a mesh threadgroup: {most}");
         assert_eq!(drawn(Some(&plain), groups(most), limit), (blue, 0));

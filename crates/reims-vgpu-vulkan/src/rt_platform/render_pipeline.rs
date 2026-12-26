@@ -1457,8 +1457,7 @@ mod tests {
     /// A mesh state, on the GPU the test holds: made where rt makes them, with the answers of a
     /// mesh state, an object stage's 0 without one, and its functions' slot writes; and elsewhere
     /// the creator's `NSError` for each, the translator's refusal, counted, as a device whose
-    /// `supportsMeshShaders` is NO. An object function with a threadgroup memory argument is
-    /// refused on both.
+    /// `supportsMeshShaders` is NO.
     #[test]
     fn mesh_states_on_vulkan() {
         let platform = RtPlatform::new();
@@ -1469,8 +1468,15 @@ mod tests {
             let made = library.new_function(name);
             made.expect("a function of the table")
         };
-        let [plain, cells, object, memory, color] =
-            ["m_plain", "m_cells", "o_cells", "o_fn", "f_col"].map(function);
+        let [plain, cells, payload, object, memory, color] = [
+            "m_plain",
+            "m_cells",
+            "m_payload",
+            "o_cells",
+            "o_fn",
+            "f_col",
+        ]
+        .map(function);
         let make = |desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>| {
             let made = device.new_mesh_render_pipeline_state_full(desc);
             made.map(|state| state.expect("a state, or its error"))
@@ -1545,11 +1551,12 @@ mod tests {
         };
         assert_eq!(under.writable_buffers(), every);
 
-        // rt's gap: a threadgroup memory argument of the object function.
-        let gap = RtRefusal::Gap.code();
-        let before = counted(gap);
-        assert!(make(&colored(&cells, Some(&memory))).is_err());
-        assert_eq!(counted(gap), before + 1);
+        // An object function with a threadgroup memory argument, whose length a draw's encoder
+        // sets.
+        let before = counted(RtRefusal::Gap.code());
+        let sized = make(&colored(&payload, Some(&memory))).expect("a mesh state");
+        assert_eq!(sized.finish(), Ok(()));
+        assert_eq!(counted(RtRefusal::Gap.code()), before);
     }
 
     /// The `VkPipeline`s one finish of a render state makes on `device`: its main one, made

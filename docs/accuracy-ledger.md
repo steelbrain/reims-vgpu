@@ -169,16 +169,13 @@ metal2vulkan's reading). Drawing in groups of 8 layers would lift it; no app we 
 state whose mesh function's outputs pass the device's output memory (32,768 bytes and more) is the
 translator's refusal (`Translation-MeshShading`). A Mac makes and draws both (read from code).
 Among rt's gaps
-(`rt-refused-gap`), where a Mac makes and draws them: an indirect mesh draw through a state with an
-object function (`Gap::Draw`), which draws nothing, and a state whose object or mesh function takes
-threadgroup memory as an argument (`setObjectThreadgroupMemoryLength:atIndex:`), an `NSError`. So
-is one whose `maxVertexAmplificationCount` is above 1, the translator's refusal.
-One form of a kernel's `[[stage_in]]` is a gap too, named by
-its form in the boot diagnostics' gaps line (`reims-vgpu: rt-diag gaps:`, written beside every
-counts line) and in its first refusal's line: a stage-in region read from a buffer
-(`setStageInRegionWithIndirectBuffer:indirectBufferOffset:`, `StageIn-IndirectRegion`), which
-encodes nothing and leaves the encoder's region the one set before it, or none
-(`rt_platform/compute.rs`, `rt_platform/diag.rs`, `refusal_name`). A `[[stage_in]]` attribute
+(`rt-refused-gap`), where a Mac makes it: a state whose mesh function takes threadgroup memory as
+an argument, an `NSError`. So is one whose `maxVertexAmplificationCount` is above 1, the
+translator's refusal.
+A dispatch whose stage-in region is read from a buffer
+(`setStageInRegionWithIndirectBuffer:indirectBufferOffset:`) reads it as its threads run, where
+Metal reads it before the first one does: only a kernel that writes the region its own dispatch
+reads sees the difference (read from the runtime's code). A `[[stage_in]]` attribute
 the kernel reads by thread position through a layout of `MTLBufferLayoutStrideDynamic` is
 fetched at the stride its buffer's bind gives; a bind without a stride binds rt's stride of 0,
 as an M3 Max read it (measured: metal2vulkan's probe `dynamic_stride_plain_binds`), where Metal

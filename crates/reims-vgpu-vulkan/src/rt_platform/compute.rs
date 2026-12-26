@@ -19,10 +19,12 @@
 //!   buffer's last bind gave. A bind without one binds rt's stride of 0.
 //! - **The stage-in region**: `setStageInRegion:` is rt's, the region the encoder's later
 //!   dispatches fetch a kernel's `[[stage_in]]` attributes by.
-//!   `setStageInRegionWithIndirectBuffer:indirectBufferOffset:` is rt's call too, which refuses it
-//!   (`Gap::StageIn`, kind `IndirectRegion`; `StageIn-IndirectRegion` in the boot diagnostics),
-//!   counted (`rt-refused-gap`): it encodes nothing, and the encoder's region stays the one set
-//!   before it, or none.
+//!   `setStageInRegionWithIndirectBuffer:indirectBufferOffset:` is rt's call too: the later
+//!   dispatches read the region from the buffer's 24 bytes there as they run, what an earlier
+//!   dispatch wrote into them included. An offset off a multiple of 4 is Metal's refusal,
+//!   counted (`rt-refused-metal`), and one without 24 bytes after it in the buffer rt's own
+//!   (`rt-refused-ours`), as Metal's headers name no such rule; the encoder's region then stays
+//!   the one set before it, or none.
 //! - **Barriers**: `memoryBarrierWithScope:` and `memoryBarrierWithResources:count:` are rt's one
 //!   global barrier, whatever the scope or the resources.
 //! - **The imageblock size**: `setImageblockWidth:height:` is rt's, the size of the explicit
@@ -615,7 +617,6 @@ mod tests {
     use crate::core::platform::values::{
         ComputePassDesc, FullComputePipelineDesc, HeapDesc, OptionSet, SamplerDesc, TextureDesc,
     };
-    use crate::rt_platform::diag::gaps_named;
     use crate::rt_platform::unbuilt::RtRefusal;
     use crate::rt_platform::{RtBuffer, RtComputePipeline, RtQueue};
 
@@ -971,8 +972,6 @@ mod tests {
         let before = counted(metal);
         let ours = (RtRefusal::Ours.code(), counted(RtRefusal::Ours.code()));
         let gap = (RtRefusal::Gap.code(), counted(RtRefusal::Gap.code()));
-        let indirect_region = "StageIn-IndirectRegion";
-        let indirect_region_before = gaps_named(indirect_region);
         let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let encoder = made.compute_encoder();
@@ -1029,18 +1028,18 @@ mod tests {
         ];
         let answers: Vec<Encoded> = (cmds.into_iter()).map(|cmd| encoder.encode(cmd)).collect();
         // Each command answers whether rt recorded it: refused where it stopped, each stop
-        // counted below (the indirect stage-in region, six of Metal's refusals and rt's own),
-        // recorded otherwise.
+        // counted below (the indirect stage-in region past its buffer's end, six of Metal's
+        // refusals and rt's own), recorded otherwise.
         let refused = answers.iter().filter(|a| !a.recorded()).count();
         assert_eq!(refused, 1 + 6 + 1, "{answers:?}");
         assert_eq!(
             (answers[0], answers[2], answers[answers.len() - 1]),
-            (Encoded::DROPPED, Encoded::RECORDED, Encoded::RECORDED),
+            (Encoded::REFUSED, Encoded::RECORDED, Encoded::RECORDED),
             "the indirect stage-in region, a pipeline state, the stage-in region"
         );
-        // Only the gap leaves out work Metal runs: not Metal's refusals, nor the offset set on an
-        // empty slot.
-        assert_eq!(answers.iter().filter(|a| a.dropped()).count(), 1);
+        // None leaves out work Metal runs: not Metal's refusals, nor the offset set on an empty
+        // slot.
+        assert_eq!(answers.iter().filter(|a| a.dropped()).count(), 0);
         assert_eq!(encoder.encode(ComputeCmd::EndEncoding), Encoded::RECORDED);
         let after = ComputeCmd::SetBufferOffset {
             offset: 0,
@@ -1050,14 +1049,14 @@ mod tests {
         assert_eq!(made.commit(), Ok(()));
         made.wait_until_completed();
         assert_eq!(made.status(), done);
-        // The indirect stage-in region is rt's gap, by its kind.
-        assert_eq!(counted(gap.0), gap.1 + 1);
-        assert_eq!(gaps_named(indirect_region), indirect_region_before + 1);
+        assert_eq!(counted(gap.0), gap.1);
         // A dispatch with none set, a nil indirect buffer, a dispatch with nil set, lengths
         // apart, usage 8, an index past 32 bits, and a command after `endEncoding`; and rt's
-        // refusal on a rule of its own of an empty slot's offset (`Refusal::NoBufferAtIndex`).
+        // refusals on rules of its own of a stage-in region past its buffer's end
+        // (`Refusal::IndirectArgumentsPastEnd`) and of an empty slot's offset
+        // (`Refusal::NoBufferAtIndex`).
         assert_eq!(counted(metal), before + 7);
-        assert_eq!(counted(ours.0), ours.1 + 1);
+        assert_eq!(counted(ours.0), ours.1 + 2);
 
         // A nil resource of a concurrent encoder, and a dispatch type Metal names none of.
         let before = counted(metal);
@@ -1367,11 +1366,12 @@ mod tests {
             assert_eq!(written, expected, "step {step}, rate {rate}");
         }
 
-        // A region read from a buffer (origin 0, size 4) is refused, counted, and the region set
-        // before it (origin 2) is the one the dispatch fetches by.
+        // A region read from a buffer (origin 0, size 4) takes the place of the one set before it
+        // (origin 2), and one past the buffer's end is refused and takes no place.
         let state = made(layout(4, by_x, 1));
         let (out, indirect) = (holding(&[0; 4]), holding(&[0, 0, 0, 4, 1, 1]));
-        let refused = gaps_named("StageIn-IndirectRegion");
+        let (gap, refused) = (RtRefusal::Gap.code(), RtRefusal::Ours.code());
+        let before = (counted(gap), counted(refused));
         let status = run(
             &queue,
             None,
@@ -1387,12 +1387,16 @@ mod tests {
                     indirect_buffer: &indirect,
                     indirect_buffer_offset: 0,
                 },
+                ComputeCmd::SetStageInRegionIndirect {
+                    indirect_buffer: &indirect,
+                    indirect_buffer_offset: 4,
+                },
                 threads(4),
             ],
         );
         assert_eq!(status, done);
-        assert_eq!(gaps_named("StageIn-IndirectRegion"), refused + 1);
-        assert_eq!(words(&out, 4), [0x112, 0x113, 0x114, 0x115]);
+        assert_eq!((counted(gap), counted(refused)), (before.0, before.1 + 1));
+        assert_eq!(words(&out, 4), [0x110, 0x111, 0x112, 0x113]);
 
         // A layout of `MTLBufferLayoutStrideDynamic` stepped by X, its stride the bind's: thread
         // `x` reads the word at byte `offset + stride * (origin + x)` of buffer 1, as Metal's docs
