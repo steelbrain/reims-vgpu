@@ -198,4 +198,21 @@ mod tests {
         let (first, goes) = pace.next(|_| true, LATE).unwrap();
         assert_eq!((first.number, goes), (0, false));
     }
+
+    /// Those are sent at 6 Mbit/s, for the slowest near.
+    #[test]
+    fn an_action_frame_for_all_costs_about_twice_one_for_a_node() {
+        let fit = |one: bool| {
+            let mut pace = Pace::default();
+            let frame = |n: u64| Frame {
+                one,
+                ..frame(n, 0xd0)
+            };
+            (0..10_000)
+                .take_while(|n| pace.given(frame(*n), true, 0) != Turn::Never)
+                .count()
+        };
+        let (one, all) = (fit(true), fit(false));
+        assert!(all * 5 / 3 < one && one < all * 2, "{one} and {all}");
+    }
 }
