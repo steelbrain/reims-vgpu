@@ -58,7 +58,13 @@ pub(crate) const RETIRED_PER_VM: [&str; 5] = [
 pub struct VmConfig {
     pub name: String,
     pub profile: Profile,
+    /// Its vCPUs, all of its cores' threads together.
     pub cpus: u32,
+    /// The threads of each of an x86-64 VM's cores, 1 or 2: `cpus` is that many times the cores.
+    /// None, as every VM has where nobody chose it, lays `cpus` out by the host at each start
+    /// ([`crate::create::cpu_layout`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_per_core: Option<u32>,
     pub memory_mib: u64,
     /// The system disk, relative to the VM's directory unless absolute.
     pub disk: PathBuf,
@@ -1451,6 +1457,20 @@ impl VmConfig {
         check_name(&self.name)?;
         if self.cpus == 0 || self.cpus > 256 {
             bail!("cpus must be 1 to 256, not {}", self.cpus);
+        }
+        match self.threads_per_core {
+            None => {}
+            Some(_) if self.profile != Profile::Q35X86_64 => {
+                bail!("threads per core are an x86-64 VM's: an arm64 VM's cores have one each")
+            }
+            Some(1) => {}
+            Some(2) if self.cpus.is_multiple_of(2) => {}
+            Some(2) => bail!(
+                "{} CPUs can't be cores of 2 threads each: give an even number of CPUs, or 1 \
+                 thread per core",
+                self.cpus
+            ),
+            Some(n) => bail!("threads per core must be 1 or 2, not {n}"),
         }
         if self.memory_mib < LEAST_MEMORY_MIB {
             bail!("memory must be at least 2 GB, not {} MB", self.memory_mib);
@@ -3065,11 +3085,36 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&past);
     }
 
+    /// A core's threads are 1 or 2, two of an even count alone, and an arm64 VM's settings name
+    /// none; a VM's file has none where nobody chose them.
+    #[test]
+    fn a_core_has_one_or_two_threads() {
+        let checked = |cpus, threads| {
+            let c = VmConfig {
+                cpus,
+                threads_per_core: threads,
+                ..x86_64_config()
+            };
+            c.check().map_err(|e| format!("{e:#}"))
+        };
+        for (cpus, threads) in [(7, None), (7, Some(1)), (16, Some(2))] {
+            assert_eq!(checked(cpus, threads), Ok(()));
+        }
+        let odd = checked(7, Some(2)).unwrap_err();
+        let said = "7 CPUs can't be cores of 2 threads each: give an even number of CPUs";
+        assert!(odd.contains(said), "{odd}");
+        let three = checked(12, Some(3)).unwrap_err();
+        assert!(three.contains("must be 1 or 2, not 3"), "{three}");
+        let file = toml::to_string(&x86_64_config()).unwrap();
+        assert!(!file.contains("threads_per_core"), "{file}");
+    }
+
     pub(crate) fn x86_64_config() -> VmConfig {
         VmConfig {
             name: "t".into(),
             profile: Profile::Q35X86_64,
             cpus: 4,
+            threads_per_core: None,
             memory_mib: 8192,
             disk: "disk.qcow2".into(),
             disk_format: ImageFormat::Qcow2,

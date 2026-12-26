@@ -587,7 +587,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // The vCPUs the VM gets on this host, laid out as its cores are.
     let cpus = crate::create::vm_cpus(c.cpus, ctx.host_cpus);
     let CpuLayout { cores, threads } =
-        crate::create::cpu_layout(cpus, ctx.host_cpus, ctx.host_cores);
+        crate::create::cpu_layout(cpus, c.threads_per_core, ctx.host_cpus, ctx.host_cores);
     let smp = format!("{cpus},sockets=1,cores={cores},threads={threads}");
     push(&["-smp", &smp]);
     push(&[
@@ -1789,6 +1789,7 @@ pub(crate) mod tests {
                 name: "t".into(),
                 profile: Profile::Q35X86_64,
                 cpus: 6,
+                threads_per_core: None,
                 memory_mib: 12288,
                 disk: "disk.qcow2".into(),
                 disk_format: ImageFormat::Qcow2,
@@ -2641,7 +2642,8 @@ pub(crate) mod tests {
     }
 
     /// An x86-64 VM's vCPUs are laid out for the host at each start: 16 are 8 cores of two threads
-    /// on a host of 8 such cores, and 8 there are 8 cores, as they were.
+    /// on a host of 8 such cores, and 8 there are 8 cores, as they were. Threads that its settings
+    /// name are its cores'.
     #[test]
     fn a_vm_with_more_vcpus_than_the_hosts_cores_gets_two_threads_on_each() {
         let mut vm = q35_vm();
@@ -2653,11 +2655,13 @@ pub(crate) mod tests {
             host_cores: Some(cores),
             ..ctx(linux())
         };
-        for (cpus, smp) in [
-            (16, "16,sockets=1,cores=8,threads=2"),
-            (8, "8,sockets=1,cores=8,threads=1"),
+        for (cpus, threads, smp) in [
+            (16, None, "16,sockets=1,cores=8,threads=2"),
+            (8, None, "8,sockets=1,cores=8,threads=1"),
+            (16, Some(1), "16,sockets=1,cores=16,threads=1"),
+            (8, Some(2), "8,sockets=1,cores=4,threads=2"),
         ] {
-            vm.config.cpus = cpus;
+            (vm.config.cpus, vm.config.threads_per_core) = (cpus, threads);
             let a = invocation(&vm, &ctx).unwrap().args;
             assert!(has(&a, &["-smp", smp]), "{a:?}");
         }

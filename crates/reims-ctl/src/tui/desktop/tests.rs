@@ -152,7 +152,11 @@ fn a_vms_settings_are_listed_by_their_values() {
 
     // The page's top has the count the VM asks for: one that gets fewer has a line.
     let desk = samples::desk();
-    crate::create::on_a_host_of(4, 16 << 10);
+    let four = crate::create::HostCores {
+        performance: 4,
+        efficiency: 0,
+    };
+    crate::create::on_a_host_of(four, 4, 16 << 10);
     let more = desk.board().vms.remove(0).more.unwrap();
     let cpus = more.facts.iter().find(|f| f.0 == "cpus").unwrap();
     let said = "6 (this host gives reims-ctl 4 threads: the VM gets 4)";
@@ -192,7 +196,7 @@ fn what_a_field_explains_is_short() {
             assert_eq!(first, told, "{}", f.label);
         }
         // The label and the value say it all.
-        for key in ["name", "cpus", "memory", "dir"] {
+        for key in ["name", "cores", "memory", "dir"] {
             let f = form.fields.iter().find(|f| f.key == key);
             assert!(f.is_none_or(|f| f.told().is_none() && !f.help.is_empty()));
         }
@@ -272,7 +276,7 @@ fn a_form_opens_takes_its_values_and_says_what_is_wrong() {
         }
         let mut form = *form;
         form.set_text("name", "not a name");
-        form.set_text("cpus", "3");
+        form.set_text("cores", "3");
         desk.event(
             Event::Ask(Ask::Submit(form)),
             &mut (Box::new(|_| {}) as Sink),
@@ -289,7 +293,7 @@ fn a_form_opens_takes_its_values_and_says_what_is_wrong() {
         };
         assert_eq!((again, busy), (id, None));
         assert!(error.is_some());
-        assert_eq!(form.text("cpus"), "3");
+        assert_eq!(form.text("cores"), "3");
         desk.event(Event::Ask(Ask::Close), &mut (Box::new(|_| {}) as Sink));
         assert_eq!(desk.board().dialog, None);
     }
@@ -658,12 +662,12 @@ fn a_vm_without_a_name_is_not_refused_for_it() {
     };
     let mut form = *form;
     form.set_text("name", "");
-    form.set_text("cpus", "many");
+    form.set_text("cores", "many");
     told(&mut desk, Event::Ask(Ask::Submit(form)));
     let Some(Dialog::Form { form, error, .. }) = desk.board().dialog else {
         panic!("no form");
     };
-    assert!(error.is_some_and(|e| e.starts_with("CPUs: a number")));
+    assert!(error.is_some_and(|e| e.starts_with("CPU cores: Give a number")));
     assert_eq!(form.text("name"), "");
 }
 

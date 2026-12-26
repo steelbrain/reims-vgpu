@@ -10,7 +10,7 @@
 //! form shows its step and takes only Esc, which closes it.
 
 use crate::cells;
-use crate::create::NAME_PLACEHOLDER;
+use crate::create::{CpuLayout, NAME_PLACEHOLDER};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -443,6 +443,34 @@ impl Form {
         Some(what.replace(NAME_PLACEHOLDER, &name))
     }
 
+    /// The layout that a VM's cores and their threads are filled in with, one thread each where the
+    /// form does not ask for them; None where the cores are none, or more than a VM can have.
+    pub fn layout(&self) -> Option<CpuLayout> {
+        let layout = CpuLayout {
+            cores: self.text("cores").parse().ok()?,
+            threads: self.choice("threads_per_core").parse().unwrap_or(1),
+        };
+        let cpus = layout.cores.checked_mul(layout.threads)?;
+        (1..=256).contains(&cpus).then_some(layout)
+    }
+
+    /// What stands beside the field `f`: what bounds or counts its number, and of a core's threads
+    /// the CPUs that macOS then has.
+    pub fn unit_of(&self, f: &Field) -> String {
+        match (f.key, self.layout()) {
+            ("threads_per_core", Some(layout)) => crate::create::cpus_said(layout),
+            _ => f.unit.clone(),
+        }
+    }
+
+    /// What to say of what is filled in there, which is taken all the same.
+    pub fn note_of(&self, f: &Field) -> Option<String> {
+        match (f.key, self.layout()) {
+            ("threads_per_core", Some(layout)) => crate::create::cpus_short(layout),
+            _ => f.note().map(String::from),
+        }
+    }
+
     /// What the text field `f` shows while it is empty.
     pub fn while_empty(&self, f: &Field) -> String {
         match (&f.empty, &f.value) {
@@ -537,9 +565,13 @@ impl Form {
         let said = |r: anyhow::Result<()>| r.err().map(|e| sentence(&format!("{e:#}")));
         let unless = |right: bool, why: &str| (!right).then(|| why.to_string());
         match key {
-            "cpus" => {
-                let right = text.parse().is_ok_and(|n: u32| (1..=256).contains(&n));
-                unless(right, "Give a number of CPUs, from 1 to 256.")
+            "cores" => {
+                let most = match self.choice("threads_per_core").as_str() {
+                    "2" => 128,
+                    _ => 256,
+                };
+                let right = text.parse().is_ok_and(|n: u32| (1..=most).contains(&n));
+                unless(right, &format!("Give a number of cores, from 1 to {most}."))
             }
             "memory" => {
                 let right = vm::parse_size_mib(text).is_ok_and(|m| m >= vm::LEAST_MEMORY_MIB);
@@ -806,7 +838,7 @@ impl Form {
         let visible = self.visible();
         let width = area.width.saturating_sub(4).clamp(area.width.min(40), 110);
         let focused = &self.fields[self.focus];
-        let help = &match focused.note() {
+        let help = &match self.note_of(focused) {
             Some(note) => format!("{} {note}", focused.help),
             None => focused.help.clone(),
         };
@@ -932,7 +964,15 @@ impl Form {
                     } else {
                         Style::new()
                     };
-                    f.render_widget(Paragraph::new(text).style(style), value_area);
+                    let unit = match self.unit_of(fld) {
+                        unit if unit.is_empty() => unit,
+                        unit => format!("  {unit}"),
+                    };
+                    let line = Line::from(vec![
+                        Span::styled(text, style),
+                        Span::styled(unit, Style::new().dim()),
+                    ]);
+                    f.render_widget(Paragraph::new(line), value_area);
                 }
                 Value::Toggle(b) => {
                     let text = if *b { "[x] yes" } else { "[ ] no" };
@@ -1293,7 +1333,7 @@ mod tests {
             why.is_some()
         };
         for (key, right, not) in [
-            ("cpus", ["1", "256"], ["", "0"]),
+            ("cores", ["1", "256"], ["", "0"]),
             ("memory", ["2 GB", "8G"], ["1G", "much"]),
             ("disk_size", ["64 GB", "1.5T"], ["", "0"]),
             (
@@ -1357,7 +1397,7 @@ mod tests {
                     .optional("named <name>"),
                 Field::path("dir", "Directory", "", "").optional("/vms/<name>"),
                 Field::path("disk_path", "Disk image", "", "").required(),
-                Field::text("cpus", "CPUs", "4", "").required(),
+                Field::text("cores", "CPU cores", "4", "").required(),
             ],
         );
         let shown = |f: &Form| {
@@ -1389,10 +1429,10 @@ mod tests {
         assert_eq!(f.go_to_missing(), None);
         assert!(!shown(&f).contains("Required"));
         // Of a number there is more to say than that it is missing.
-        f.set_text("cpus", "");
-        assert_eq!(f.lacks().as_deref(), Some("Required: CPUs"));
-        assert_eq!(f.said_of("cpus"), f.wrong("cpus"));
-        assert!(f.said_of("cpus").unwrap().contains("from 1 to 256"));
+        f.set_text("cores", "");
+        assert_eq!(f.lacks().as_deref(), Some("Required: CPU cores"));
+        assert_eq!(f.said_of("cores"), f.wrong("cores"));
+        assert!(f.said_of("cores").unwrap().contains("from 1 to 256"));
     }
 
     /// A field that can't be changed now takes no key but those that move on, and says why.

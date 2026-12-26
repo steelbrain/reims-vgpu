@@ -1502,9 +1502,14 @@ fn delete_downloads(names: &[String], yes: bool) -> Result<()> {
 // What create and set both take. No doc comment: clap would give it to both as their own help.
 #[derive(Args)]
 pub struct Settings {
-    /// vCPUs: at most one for each of the host's threads
+    /// vCPUs, all of its cores' threads together: at most one for each of the host's threads
     #[arg(long)]
     pub cpus: Option<u32>,
+    /// The threads of each of an x86-64 VM's cores, 1 or 2 (the default where the host's cores
+    /// run two threads each and are of one kind): 16 vCPUs of 2 threads each are 8 cores. Without
+    /// --cpus, the cores stay as many as they are
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=2))]
+    pub threads_per_core: Option<u32>,
     /// RAM, such as 8G
     #[arg(long)]
     pub memory: Option<String>,
@@ -2625,6 +2630,7 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         .map(|d| paths::absolute(&d.to_string_lossy()));
     let given = &a.settings;
     s.cpus = given.cpus;
+    s.threads_per_core = given.threads_per_core;
     s.memory_mib = given.memory.as_deref().map(parse_size_mib).transpose()?;
     s.disk = match (&a.disk_size, &a.disk) {
         (Some(sz), _) => Some(DiskSource::New {
@@ -3085,7 +3091,7 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     add("state", runtime::state_line(vm, runtime::pid(vm), paused));
     add("kind", c.profile.describe(host).into());
     add("directory", paths::tilde(&vm.dir));
-    add("cpus", create::cpus_line(c.cpus, create::host_cpus()));
+    add("cpus", create::cpus_line(c, create::host_cpus()));
     add("memory", format_mib(c.memory_mib));
     // A disk in the VM's directory by its file name: the directory is the line above.
     let disk = vm.disk();
@@ -3539,6 +3545,10 @@ fn apply_set(
 ) -> Result<()> {
     let c = &mut vm.config;
     let given = &a.settings;
+    if let Some(threads) = given.threads_per_core {
+        c.cpus = create::layout_of(c).cores.saturating_mul(threads);
+        c.threads_per_core = Some(threads);
+    }
     if let Some(n) = given.cpus {
         c.cpus = n;
     }
@@ -6596,6 +6606,56 @@ mod tests {
         assert_eq!(rate(), None);
         let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
         assert!(!file.contains("refresh"), "{file}");
+    }
+
+    /// `set --threads-per-core` keeps the cores and changes the vCPUs, where `--cpus` gives none,
+    /// and `show` says both; an odd count of two threads each is refused, and so are an arm64 VM's
+    /// threads, saving nothing.
+    #[test]
+    fn set_gives_each_core_one_or_two_threads() {
+        let env = Env::new("set-threads");
+        let eight = create::HostCores {
+            performance: 8,
+            efficiency: 0,
+        };
+        create::on_a_host_of(eight, 16, 65536);
+        let (x86, arm) = (env.root.join("vms/t"), env.root.join("vms/a"));
+        register("t", &x86, &config(""));
+        register(
+            "a",
+            &arm,
+            "name = \"a\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
+             disk = \"disk.img\"\n[vmapple]\naux = \"aux.img\"\necid = \"0x1\"\n",
+        );
+        let host = Host::current();
+        let set_to = |vm: &str, args: &[&str]| {
+            let argv = [&["reims-ctl", "set", vm][..], args].concat();
+            set(set_args(&argv), host).map_err(|e| format!("{e:#}"))
+        };
+        let of = |dir: &Path| {
+            let c = Vm::load(dir).unwrap().config;
+            (c.cpus, c.threads_per_core)
+        };
+        let said = || {
+            let said = describe(&Vm::load(&x86).unwrap(), host, None);
+            said.into_iter().find(|(k, _)| k == "cpus").unwrap().1
+        };
+        set_to("t", &["--cpus", "8"]).unwrap();
+        assert_eq!((of(&x86), said()), ((8, None), "8".into()));
+        set_to("t", &["--threads-per-core", "2"]).unwrap();
+        assert_eq!(of(&x86), (16, Some(2)));
+        assert_eq!(said(), "16 (8 cores, 2 threads each)");
+        set_to("t", &["--cpus", "12"]).unwrap();
+        assert_eq!(said(), "12 (6 cores, 2 threads each)");
+        let odd = set_to("t", &["--cpus", "7"]).unwrap_err();
+        assert!(odd.contains("give an even number of CPUs"), "{odd}");
+        set_to("t", &["--threads-per-core", "1"]).unwrap();
+        assert_eq!((of(&x86), said()), ((6, Some(1)), "6".into()));
+        set_to("t", &["--cpus", "10", "--threads-per-core", "2"]).unwrap();
+        assert_eq!(said(), "10 (5 cores, 2 threads each)");
+        let e = set_to("a", &["--threads-per-core", "2"]).unwrap_err();
+        assert!(e.contains("an arm64 VM's cores have one each"), "{e}");
+        assert_eq!(of(&arm), (2, None));
     }
 
     /// `set --serial` saves an arm64 VM's serial number, or a random one for `new`, which its

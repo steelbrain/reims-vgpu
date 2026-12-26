@@ -196,7 +196,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     add("18-create-own-ipsw", new("vmapple-arm64"), &from("path"));
     let emptied = |a: &mut App| {
         step(Step::Size)(a);
-        for key in ["cpus", "disk_size"] {
+        for key in ["cores", "disk_size"] {
             let _ = a.update(Message::Text(key, String::new()));
         }
     };
@@ -340,7 +340,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     // rows show the chosen devices.
     add("33-settings-audio", samples::settings_audio(), &every);
     add("32-settings-leaving", samples::settings(), &|a| {
-        let _ = a.update(Message::Text("cpus", "3".into()));
+        let _ = a.update(Message::Text("cores", "3".into()));
         let _ = a.update(Message::Page(Page::Host));
     });
 
@@ -619,14 +619,14 @@ mod tests {
         assert!(click(&mut new, "Next").is_empty());
 
         let mut set = app(samples::settings(), Mode::Dark);
-        let _ = set.update(Message::Text("cpus", "many".into()));
+        let _ = set.update(Message::Text("cores", "many".into()));
         assert!(
             window(&set)
-                .find("Give a number of CPUs, from 1 to 256.")
+                .find("Give a number of cores, from 1 to 256.")
                 .is_ok()
         );
         assert!(click(&mut set, "Save").is_empty());
-        let _ = set.update(Message::Text("cpus", "4".into()));
+        let _ = set.update(Message::Text("cores", "4".into()));
         let _ = set.update(Message::Text("stop_timeout", "soon".into()));
         assert!(window(&set).find("Shutdown timeout").is_ok());
         assert!(click(&mut set, "Save").is_empty());
@@ -859,7 +859,7 @@ mod tests {
         );
         let size = [
             "Name",
-            "CPUs",
+            "CPU cores",
             "Memory",
             "Disk size",
             "More options (all optional)",
@@ -868,7 +868,7 @@ mod tests {
         let more = ["Graphics", "Resolution", "Wireless", "SSH port"];
         let bad = [
             ("name", "my vm"),
-            ("cpus", "many"),
+            ("cores", "many"),
             ("memory", "?"),
             ("disk_size", ""),
         ];
@@ -896,10 +896,10 @@ mod tests {
         );
 
         let set = samples::settings;
-        let main = ["CPUs", "Memory", "Displays", "Webcam", "All settings"];
+        let main = ["CPU cores", "Memory", "Displays", "Webcam", "All settings"];
         let was = &mut of(set(), Step::Macos, false, a);
         stays("settings", was, &mut of(set(), Step::Macos, true, a), &main);
-        let bad = [("cpus", "many"), ("memory", "?"), ("resolution", "wide")];
+        let bad = [("cores", "many"), ("memory", "?"), ("resolution", "wide")];
         stays(
             "wrong settings",
             was,
@@ -1301,10 +1301,10 @@ mod tests {
         // Of several, the first on the page is named.
         let mut emptied = of(X86_64, "download", false);
         let _ = emptied.update(Message::Step(Step::Size));
-        for key in ["disk_size", "cpus"] {
+        for key in ["disk_size", "cores"] {
             let _ = emptied.update(Message::Text(key, String::new()));
         }
-        assert!(has(&emptied, "Required: CPUs"));
+        assert!(has(&emptied, "Required: CPU cores"));
         // Where macOS comes from is picked in one place, whatever stands below it then.
         let (was, is) = (of(X86_64, "download", false), of(X86_64, "disk", false));
         let place = |app: &App, said: &str| {
@@ -1579,10 +1579,10 @@ mod tests {
     #[test]
     fn a_menu_loses_no_changes() {
         let mut app = app(samples::settings(), Mode::Dark);
-        let _ = app.update(Message::Text("cpus", "3".into()));
+        let _ = app.update(Message::Text("cores", "3".into()));
         right_click(&mut app, "tahoe");
         assert!(app.menu.is_none() && app.leaving.is_some());
-        assert_eq!(app.filling.as_ref().unwrap().form.text("cpus"), "3");
+        assert_eq!(app.filling.as_ref().unwrap().form.text("cores"), "3");
     }
 
     /// What is filled in stays as the board comes again, and another form replaces it.
@@ -1608,7 +1608,7 @@ mod tests {
         click(&mut app, "This computer");
         assert_eq!(app.page, Page::Host);
         app.page = Page::Vm;
-        let _ = app.update(Message::Text("cpus", "3".into()));
+        let _ = app.update(Message::Text("cores", "3".into()));
         click(&mut app, "This computer");
         assert_eq!(app.page, Page::Vm);
         // Nor does the window close while that is asked, however often it is told to.
@@ -1616,7 +1616,7 @@ mod tests {
         assert!(app.leaving.is_some() && app.filling.is_some());
         click(&mut app, "Keep editing");
         assert!(app.leaving.is_none());
-        assert_eq!(app.filling.as_ref().unwrap().form.text("cpus"), "3");
+        assert_eq!(app.filling.as_ref().unwrap().form.text("cores"), "3");
         click(&mut app, "This computer");
         click(&mut app, "Discard");
         assert_eq!(app.page, Page::Host);

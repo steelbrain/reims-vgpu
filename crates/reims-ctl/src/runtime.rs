@@ -2535,7 +2535,9 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         let brand = crate::host::cpu_brand();
         let logical = crate::create::host_cpus();
         let cpus = crate::create::vm_cpus(vm.config.cpus, logical);
-        let cores = crate::create::cpu_layout(cpus, logical, crate::create::host_cores()).cores;
+        let asked = vm.config.threads_per_core;
+        let host = crate::create::host_cores();
+        let cores = crate::create::cpu_layout(cpus, asked, logical, host).cores;
         let value = crate::processor::processor_type(brand.as_deref(), cores);
         match crate::opencore::match_processor_type(vm, value) {
             Ok(crate::opencore::ProcessorTypeChange::Written { .. }) => {

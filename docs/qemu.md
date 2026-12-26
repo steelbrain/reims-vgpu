@@ -2705,13 +2705,14 @@ vCPU `vmx` with `vmx=on` and with `vmx=on,+ssse3`, and none with
 ### x86-64 macOS guests: the default vCPU count
 
 A VM that `reims-ctl create` (or the create form) gets no count for has
-`default_cpus` vCPUs (`crates/reims-ctl/src/create.rs`), written into its
-`vm.toml` at create; an explicit count (`--cpus`, `reims-ctl set`) is kept
+the vCPUs of `default_layout` (`crates/reims-ctl/src/create.rs`), written into
+its `vm.toml` at create; an explicit count (`--cpus`, `reims-ctl set`) is kept
 as given.
 
 - **A host whose cores are of one kind**: one for each core, at least 2 and
   at most 8. Where each core runs two threads and reims-ctl may run on them
-  all, one for each thread of at most 8 cores, so 16 on 8 cores.
+  all, one for each thread of at most 8 cores, so 16 on 8 cores. An arm64
+  VM, which TCG emulates on such a host, has one for each core.
 - **An x86-64 host that lists efficiency cores beside others**, a hybrid
   Intel CPU: its performance cores plus half its efficiency cores, at least 2
   and at most 16. Linux and Windows both list them; the count was measured on
@@ -2727,11 +2728,20 @@ CPUs. The start prints one line, `mac: the VM asks for 16 vCPUs; this host
 gives reims-ctl 7 threads, so it gets 7`, and the VM's `vm.toml` keeps the
 count it asks for.
 
-**The layout** is worked out at each start (`cpu_layout`): an even count
-above the cores of a host that runs two threads on each is
+**The layout** of an x86-64 VM is worked out at each start (`cpu_layout`):
+an even count above the cores of a host that runs two threads on each is
 `-smp 16,sockets=1,cores=8,threads=2`, and any other count has a core for
 each vCPU, `-smp 8,sockets=1,cores=8,threads=1`. A VM made before, or given
 a count, keeps that count. No vCPU is tied to a thread of the host.
+
+`threads_per_core` in `vm.toml`, 1 or 2, is the layout on every host
+instead: with 2, `cpus` is twice the cores, and an odd count is refused. The
+forms ask for "CPU cores" and "Threads per core", and `--threads-per-core`
+of `create` and `set` gives it beside `--cpus`, the total; `set` without
+`--cpus` keeps the cores. It is saved only where someone chose it, or where
+the count alone would be laid out in another way, as a new VM's 16 on a host
+of 16 cores of two threads. The forms start at 2 on a host whose cores are of
+one kind and run two threads each, and at 1 on any other.
 
 Measured 2026-12-26 on a Ryzen 7 7840HS (8 cores, 16 threads) under its
 Radeon 780M, macOS 26.7.2, 8 GiB, the host otherwise idle and its threads all
@@ -2782,7 +2792,8 @@ efficiency cores, no SMT), macOS 26.7.2, two cold boots at each of 8, 12 and
 16 as at 8 and 1.10 times at 12, its single-core ones the same, and eight
 workers piping to `md5` ran 8,080, 6,340 and 4,740 MiB/s at 16, 12 and 8.
 Unigine Heaven's present intervals were no worse at 16. What ran slower at
-16, and which counts are extrapolated, is in `default_cpus`'s comment.
+16, and which counts are extrapolated, is in `default_layout`'s comment.
+
 ### x86-64 macOS guests: About This Mac
 
 About This Mac, Settings' About and System Information take an x86-64

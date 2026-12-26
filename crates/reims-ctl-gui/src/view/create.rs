@@ -23,8 +23,9 @@ const FILE: &[&str] = &["ipsw"];
 const WAYS: &[&str] = &["installer_kind", "release"];
 
 /// The second step's, and its others; one of the form's that no list names comes after them.
-const SIZE: &[&str] = &["name", "cpus", "memory", "disk_size"];
+const SIZE: &[&str] = &["name", "cores", "memory", "disk_size"];
 const MORE: &[&str] = &[
+    "threads_per_core",
     "dir",
     "graphics",
     "gpu",

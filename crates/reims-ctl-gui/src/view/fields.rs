@@ -12,7 +12,7 @@ use reims_ctl::desktop::{Field, Form, OPTIONAL, REQUIRED, Value, words};
 
 /// The numbers with buttons to step them, and by how much.
 const STEPPED: &[(&str, i64)] = &[
-    ("cpus", 1),
+    ("cores", 1),
     ("memory", 1),
     ("disk_size", 16),
     ("stop_timeout", 10),
@@ -144,7 +144,7 @@ fn line<'a>(app: &App, form: &Form, f: &'a Field) -> E<'a> {
     let bad = form.wrong(f.key).is_some();
     let note = form
         .said_of(f.key)
-        .or_else(|| f.fixed.as_deref().or(f.note()).map(String::from));
+        .or_else(|| f.fixed.clone().or_else(|| form.note_of(f)));
     let set = match f.fixed {
         Some(_) => small(crate::app::shown_value(&f.value)).into(),
         None => control(app, form, f, bad),
@@ -247,7 +247,16 @@ fn control<'a>(app: &App, form: &Form, f: &'a Field, bad: bool) -> E<'a> {
                     .on(Message::Choose(f.key, id.clone()))
                     .into()
             });
-            row(parts).spacing(6).into()
+            // What the picked one comes to, where the form says.
+            let unit = form.unit_of(f);
+            let unit = (!unit.is_empty()).then(|| {
+                let said = small(unit).wrapping(text::Wrapping::None);
+                container(said).padding(iced::padding::right(6))
+            });
+            row![unit, row(parts).spacing(6)]
+                .spacing(6)
+                .align_y(Center)
+                .into()
         }
         Value::Choice { options, index } => {
             let picks = (options.iter())

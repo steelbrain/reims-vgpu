@@ -83,10 +83,11 @@ finishes the VM the next time.
 
 `reims-ctl-gui` is a window, and `reims-ctl` with no command the same interface in a terminal. In
 either you create a VM, start it (each of its displays opens in a window), stop it (the guest shuts
-down, or is powered off after a timeout; before macOS is up, it is powered off once you say so), edit its CPUs, memory, displays (up to four), resolution,
-borderless windows, GPU, audio and logs, change its installer, print the exact QEMU command it runs,
-and zip its logs with the host's details into Downloads for a bug report. A VM asking for more vCPUs
-than the host has threads gets one for each thread.
+down, or is powered off after a timeout; before macOS is up, it is powered off once you say so),
+edit its CPU cores and their threads, memory, displays (up to four), resolution, borderless windows,
+GPU, audio and logs, change its installer, print the exact QEMU command it runs, and zip its logs
+with the host's details into Downloads for a bug report. A VM asking for more vCPUs than the host
+has threads gets one for each thread.
 
 Right-click a VM in the window's list to start or stop it, open its settings or delete it. **Create
 shortcut** there puts a shortcut with the VM's name on your desktop, which starts the VM without

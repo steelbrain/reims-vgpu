@@ -2983,7 +2983,7 @@ impl App {
                 )
                 .required(),
             ];
-            fields.extend(place_fields());
+            fields.extend(place_fields(profile));
             let form = Form::new("New arm64 VM", "create", fields);
             self.overlay = Some(Overlay::Form(FormKind::Create(profile), form));
             return;
@@ -3041,7 +3041,7 @@ impl App {
             Field::choice("disk_mode", "Use the disk by", opts(&[("copy", "Copying it (instant where the file system reflinks)"), ("in-place", "Using it in place")]), "copy", "A copy leaves the image as it was; in place, the VM writes the image itself. A copy is instant where the image and the VM's directory are on one file system that makes reflinks, such as btrfs or XFS; else it is a full copy, which says so, with its size, before it starts. An image neither qcow2 nor raw is converted, in either case, and left as it was.")
                 .show_if("source", &["disk"]),
         ]);
-        fields.extend(place_fields());
+        fields.extend(place_fields(profile));
         fields.push(graphics_field(Graphics::default()));
         if profile.gpu_choice(self.host) {
             fields.push(
@@ -3113,11 +3113,10 @@ impl App {
     fn open_edit(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
         let c = &vm.config;
-        let mut fields = vec![
-            Field::text("cpus", "CPUs", &c.cpus.to_string(), &create::cpus_help())
-                .tip("")
-                .unit(&create::cpus_unit())
-                .over(create::cpus_over()),
+        let layout = create::layout_of(c);
+        let mut fields = vec![cores_field(c.profile, layout.cores)];
+        fields.extend(threads_field(c.profile, layout.threads));
+        fields.push(
             Field::text(
                 "memory",
                 "Memory",
@@ -3126,7 +3125,7 @@ impl App {
             )
             .tip("")
             .unit(&memory_unit()),
-        ];
+        );
         // The displays', the resolution's, borderless's, the refresh rate's and the GPU's fields
         // are reims-vgpu's. An arm64 VM runs on nothing else, so it has them with no graphics to
         // pick.
@@ -3650,7 +3649,9 @@ impl App {
         let dir = f.text("dir");
         create::check_dir(std::path::Path::new(&dir))?;
         s.dir = (!dir.is_empty()).then(|| paths::absolute(&dir));
-        s.cpus = Some(f.text("cpus").parse().context("CPUs: a number")?);
+        let (cpus, threads) = create::asked_of(profile, layout_from(f)?)?;
+        s.cpus = Some(cpus);
+        s.threads_per_core = threads;
         s.memory_mib = Some(parse_size_mib(&f.text("memory")).context("memory")?);
         if f.is_shown("gpu") {
             s.gpu = gpu_from_choice(&f.choice("gpu"), self.gpus.as_deref().unwrap_or(&[]));
@@ -4561,10 +4562,45 @@ fn displays_field(current: u32) -> Field {
 /// The graphics field's values that show a field of the library's.
 const LIBRARY: &[&str] = &["reims-vgpu"];
 
-/// A new VM's directory, vCPUs and memory: the create forms' fields.
-fn place_fields() -> Vec<Field> {
+/// The cores of a VM of `profile`, at `now`.
+fn cores_field(profile: Profile, now: u32) -> Field {
+    Field::text(
+        "cores",
+        "CPU cores",
+        &now.to_string(),
+        &create::cores_help(profile),
+    )
+    .tip("")
+    .unit(&create::cores_unit())
+    .over(create::cores_over())
+}
+
+/// The threads of each of an x86-64 VM's cores, at `now`; an arm64 VM's cores have one each.
+fn threads_field(profile: Profile, now: u32) -> Option<Field> {
+    (profile == Profile::Q35X86_64).then(|| {
+        Field::choice(
+            "threads_per_core",
+            "Threads per core",
+            opts(&[("1", "1"), ("2", "2")]),
+            &now.to_string(),
+            &create::threads_help(),
+        )
+    })
+}
+
+/// The layout that a create or edit form's CPUs are filled in with.
+fn layout_from(f: &Form) -> Result<create::CpuLayout> {
+    f.layout().context(match f.wrong("cores") {
+        Some(why) => format!("CPU cores: {why}"),
+        None => "CPU cores: a number".into(),
+    })
+}
+
+/// A new VM's directory, CPUs and memory: the create forms' fields.
+fn place_fields(profile: Profile) -> Vec<Field> {
+    let cpus = create::default_layout(profile);
     let of_name = paths::tilde(&create::default_dir(create::NAME_PLACEHOLDER));
-    vec![
+    let mut fields = vec![
         Field::path(
             "dir",
             "Storage directory",
@@ -4575,16 +4611,10 @@ fn place_fields() -> Vec<Field> {
         )
         .optional(&of_name)
         .tip(""),
-        Field::text(
-            "cpus",
-            "CPUs",
-            &create::default_cpus().to_string(),
-            &create::cpus_help(),
-        )
-        .tip("")
-        .unit(&create::cpus_unit())
-        .over(create::cpus_over())
-        .required(),
+        cores_field(profile, cpus.cores).required(),
+    ];
+    fields.extend(threads_field(profile, cpus.threads));
+    fields.push(
         Field::text(
             "memory",
             "Memory",
@@ -4597,7 +4627,8 @@ fn place_fields() -> Vec<Field> {
         .tip("")
         .unit(&memory_unit())
         .required(),
-    ]
+    );
+    fields
 }
 
 /// The host's memory, as what a VM's is of.
@@ -4693,7 +4724,7 @@ fn picker_change(vm: &Vm, f: &Form) -> Result<Option<bool>> {
 
 fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     let c = &mut vm.config;
-    c.cpus = f.text("cpus").parse().context("CPUs: a number")?;
+    create::lay_out(c, layout_from(f)?)?;
     c.memory_mib = parse_size_mib(&f.text("memory")).context("memory")?;
     if f.is_shown("graphics") {
         c.graphics = Some(Graphics::parse(&f.choice("graphics"))?);
@@ -6722,6 +6753,113 @@ mod tests {
         assert_eq!(controller, Some(DiskController::Nvme));
     }
 
+    /// The edit form shows how a VM's CPUs are laid out now: saved untouched, it leaves the VM's
+    /// file as it was. Two threads a core keep its cores and double its CPUs, and one halves them,
+    /// each with what macOS then has beside it.
+    #[test]
+    fn an_edit_sets_the_cores_and_their_threads() {
+        let env = crate::testenv::Env::new("tui-edit-threads");
+        let eight = create::HostCores {
+            performance: 8,
+            efficiency: 0,
+        };
+        create::on_a_host_of(eight, 16, 64 << 10);
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vm = vm_row("t").vm.unwrap();
+        vm.dir = dir.clone();
+        vm.config.cpus = 8;
+        // As a create names them.
+        vm.config.graphics = Some(Graphics::ReimsVgpu);
+        vm.save().unwrap();
+        let mut reg = Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.save().unwrap();
+        let file = || std::fs::read_to_string(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let mut app = App::with(LINUX);
+        // Opens the form, which shows `now`, fills in what is `set`, and saves it.
+        let mut edit = |now: (&str, &str, &str), set: &[(&str, &str)]| {
+            app.reload().unwrap();
+            app.table.select(Some(0));
+            app.open_edit();
+            let Some(Overlay::Form(kind, mut f)) = app.overlay.take() else {
+                panic!("no form");
+            };
+            let field = |f: &Form| {
+                let threads = f.fields.iter().find(|f| f.key == "threads_per_core");
+                f.unit_of(threads.unwrap())
+            };
+            let shown = (f.text("cores"), f.choice("threads_per_core"), field(&f));
+            assert_eq!(shown, (now.0.into(), now.1.into(), now.2.into()));
+            for (key, to) in set {
+                match *key {
+                    "cores" => f.set_text(key, to),
+                    _ => f.choose(key, to),
+                }
+            }
+            app.submit(&kind, &mut f).map(|_| ())
+        };
+        let was = file();
+        assert!(!was.contains("threads"), "{was}");
+        edit(("8", "1", "8 CPUs in macOS"), &[]).unwrap();
+        assert_eq!(file(), was);
+        let two = [("threads_per_core", "2")];
+        edit(("8", "1", "8 CPUs in macOS"), &two).unwrap();
+        let has = |lines: &[&str]| {
+            let file = file();
+            assert!(
+                lines.iter().all(|&l| file.lines().any(|f| f == l)),
+                "{file}"
+            );
+        };
+        has(&["cpus = 16", "threads_per_core = 2"]);
+        let most = edit(("8", "2", "16 CPUs in macOS"), &[("cores", "129")]);
+        let e = format!("{:#}", most.unwrap_err());
+        assert!(e.contains("a number of cores, from 1 to 128"), "{e}");
+        edit(("8", "2", "16 CPUs in macOS"), &[("cores", "4")]).unwrap();
+        has(&["cpus = 8", "threads_per_core = 2"]);
+        let one = [("threads_per_core", "1")];
+        edit(("4", "2", "8 CPUs in macOS"), &one).unwrap();
+        has(&["cpus = 4", "threads_per_core = 1"]);
+    }
+
+    /// The create form's cores and threads are the host's defaults, and what it makes of them has
+    /// the threads only where they were changed. An arm64 VM's form asks for its cores alone.
+    #[test]
+    fn a_create_form_has_the_hosts_cores_and_threads() {
+        let _env = crate::testenv::Env::new("tui-create-threads");
+        let eight = create::HostCores {
+            performance: 8,
+            efficiency: 0,
+        };
+        for (logical, threads, cpus) in [(16, "2", 16), (8, "1", 8)] {
+            create::on_a_host_of(eight, logical, 64 << 10);
+            let mut app = test_app(Vec::new());
+            app.open_create_form(Profile::Q35X86_64);
+            let Some(Overlay::Form(_, mut f)) = app.overlay.take() else {
+                panic!("no form");
+            };
+            let shown = (f.text("cores"), f.choice("threads_per_core"));
+            assert_eq!(shown, ("8".into(), threads.into()));
+            f.choose("source", "disk");
+            f.set_text("disk_path", "/mac.qcow2");
+            let of = |f: &Form| {
+                let s = app.spec_from(Profile::Q35X86_64, f).unwrap();
+                (s.cpus, s.threads_per_core)
+            };
+            assert_eq!(of(&f), (Some(cpus), None));
+            f.choose("threads_per_core", if threads == "2" { "1" } else { "2" });
+            let other = if threads == "2" { (8, 1) } else { (16, 2) };
+            assert_eq!(of(&f), (Some(other.0), Some(other.1)));
+        }
+        create::on_a_host_of(eight, 16, 64 << 10);
+        let mut app = test_app(Vec::new());
+        app.open_create_form(Profile::VmappleArm64);
+        let f = form(&app);
+        assert_eq!(f.text("cores"), "8");
+        assert!(f.fields.iter().all(|f| f.key != "threads_per_core"));
+    }
+
     /// An edit form left open while a command changes the VM's settings saves nothing over them,
     /// and says so; one opened after it saves.
     #[test]
@@ -6744,7 +6882,7 @@ mod tests {
         };
         vm.config.memory_mib = 6144;
         vm.save().unwrap();
-        f.set_text("cpus", "3");
+        f.set_text("cores", "3");
         let e = app.submit(&kind, &mut f).unwrap_err().to_string();
         assert!(e.contains("changed since you opened them"), "{e}");
         assert_ne!(Vm::load(&dir).unwrap().config.cpus, 3);
@@ -6754,7 +6892,7 @@ mod tests {
         let Some(Overlay::Form(kind, mut f)) = app.overlay.take() else {
             panic!("no form");
         };
-        f.set_text("cpus", "3");
+        f.set_text("cores", "3");
         app.submit(&kind, &mut f).unwrap();
         let saved = Vm::load(&dir).unwrap().config;
         assert_eq!((saved.cpus, saved.memory_mib), (3, 6144));
@@ -8015,7 +8153,7 @@ mod tests {
             let f = form(&app);
             let keys: Vec<_> = f.fields.iter().map(|f| f.key).collect();
             let all = [
-                "cpus",
+                "cores",
                 "memory",
                 "displays",
                 "resolution",

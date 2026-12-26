@@ -285,7 +285,7 @@ mod tests {
             performance: 8,
             efficiency: 0,
         };
-        let cores = crate::create::cpu_layout(16, 16, Some(host)).cores;
+        let cores = crate::create::cpu_layout(16, None, 16, Some(host)).cores;
         assert_eq!(processor_type(i7, cores), 0x0709);
         assert!(names_the_hosts_family(i7, cores));
     }

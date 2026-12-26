@@ -12,7 +12,7 @@ const BUTTON: f32 = 36.0;
 
 /// The settings most people change.
 const MAIN: &[&str] = &[
-    "cpus",
+    "cores",
     "memory",
     "resolution",
     "displays",
@@ -27,6 +27,7 @@ const MAIN: &[&str] = &[
 /// The others, by what they are about. One of the form's that no list names shows under Other, so
 /// an option reims-ctl gets shows before this file knows it.
 const MORE: &[(&str, &[&str])] = &[
+    ("Processor", &["threads_per_core"]),
     (
         "Display",
         &["graphics", "gpu", "borderless", "refresh_rate"],
