@@ -815,7 +815,12 @@ seed_incremental = true             # its incremental state seeded from another 
 
 Never run `kache init`, which writes the wrapper into `~/.cargo/config.toml` for every project on
 the host, links compiler shims into the shell's PATH and installs a login service, nor `kache
-login`. kache's store is under `~/Library/Caches/kache` on a Mac and `~/.cache/kache` on Linux:
+login`. A script that gives its build a home or XDG directories of its own, as one that installs
+reims-ctl does, names no path of kache's: `dev-env.sh` names the store and the configuration of the
+user's account (`KACHE_CACHE_DIR`, `KACHE_CONFIG`), and they hold after `HOME` changes. Job scripts that
+named Linux's store themselves filled a second one of 10 GiB on a Mac.
+
+kache's store is under `~/Library/Caches/kache` on a Mac and `~/.cache/kache` on Linux:
 `kache stats` shows its size and limit, `kache explain CRATE` why a unit missed, and removing the
 directory (with no build running) empties it. kache 2 compiles through its daemon (`kache-engine`),
 which a build through kache starts where none runs, as `kache stats` does, and which exits after

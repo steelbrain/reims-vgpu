@@ -1,5 +1,6 @@
-//! The tests of `scripts/internal/land.py`, which lands finished branches, and `dispatch.sh`, which
-//! sends its jobs: `land_test.py` and `dispatch_test.py` beside them.
+//! The tests of `scripts/internal/land.py`, which lands finished branches, `dispatch.sh`, which sends
+//! its jobs, and `dev-env.sh`, which their builds run in: `land_test.py`, `dispatch_test.py` and
+//! `dev_env_test.py` beside them.
 
 use std::{io, process::Command};
 
@@ -16,6 +17,12 @@ fn a_landing_checks_the_tree_it_pushes() -> io::Result<()> {
 #[test]
 fn a_job_is_shown_the_cards_it_asked_for() -> io::Result<()> {
     passes("dispatch_test.py")
+}
+
+/// A job that has a home of its own builds through the machine's one store of kache.
+#[test]
+fn a_build_keeps_to_the_machines_store() -> io::Result<()> {
+    passes("dev_env_test.py")
 }
 
 /// The Python test `name` of the scripts passes.
