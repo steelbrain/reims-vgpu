@@ -1600,9 +1600,9 @@ It was built in stages, which the sections are named after:
       decode is checked there the same way, and one of a 10-bit stream also
       against the sizes the host's driver decodes wrong (`main10SizeTaken`):
       the create's output format is 'x420' for a 10-bit stream and 'NV12' for
-      an 8-bit one, whatever format the client asks its frames in, and
-      VideoToolbox makes a session anew for a stream that changes size
-      (measured, macOS 26.7.2, 2026-12-25). The host
+      an 8-bit one, whatever format the client asks its frames in (measured,
+      macOS 11.7.11 and 26.7.2, 2026-12-25), and VideoToolbox makes a session
+      anew for a stream that changes size (measured, macOS 26.7.2). The host
       reports a failure as the
       picture's command buffer failing: an op it cannot carry out faults the
       buffer, and a picture it took but could not land (its planes refused,
