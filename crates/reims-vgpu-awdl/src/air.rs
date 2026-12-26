@@ -65,6 +65,11 @@ impl Air {
         true
     }
 
+    /// The channel a radio is on, where it is on the air.
+    pub fn channel(&self, radio: u32) -> Option<u8> {
+        self.radios.get(&radio).map(|r| r.channel)
+    }
+
     /// Takes a radio off the air.
     pub fn leave(&mut self, radio: u32) {
         self.radios.remove(&radio);
