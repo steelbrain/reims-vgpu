@@ -17369,11 +17369,12 @@ pub(super) mod tests {
         p.world().complete_all(CompleteOn::Caller);
     }
 
-    /// The parts a buffer of an encoder of many threads and 40 of few is cut into behind an earlier
-    /// buffer of its queue, its first part, that one encoder, having run for `first` on the GPU
-    /// before the second encoder is walked. Where the walk is `paced`, each part is seen complete
-    /// once the walk waits, with two of them out at the most.
-    fn parts_behind(paced: bool, first: Duration) -> u64 {
+    /// The parts a buffer of two encoders of many threads and 40 of few is cut into behind an earlier
+    /// buffer of its queue, its first two parts, those two encoders, having run for `first` and
+    /// `second` on the GPU before the encoder after each is walked. Where the walk is `paced`, each
+    /// later part is seen complete once the walk waits, with two of them out at the most, 12 ms its
+    /// GPU time.
+    fn parts_behind(paced: bool, first: Duration, second: Duration) -> u64 {
         use super::super::split::PART_WALK_MOST;
         let Split { p, mut dec, .. } = if paced { pacing() } else { splitting() };
         dec.set_cut_behind_work(false);
@@ -17389,10 +17390,12 @@ pub(super) mod tests {
         };
         let world = Arc::clone(&p);
         dec.set_walk_hook(Some(Arc::new(move |index| {
-            if index == 3 {
-                done(&world, world.world().committed()[1], first);
+            match index {
+                3 => done(&world, world.world().committed()[1], first),
+                6 => done(&world, world.world().committed()[1], second),
+                _ => {}
             }
-            let walk = if index < 2 {
+            let walk = if index < 5 {
                 PART_WALK_MOST
             } else {
                 Duration::from_micros(10)
@@ -17401,7 +17404,7 @@ pub(super) mod tests {
         })));
         let decoders = dec.decoders();
         let cut = dec.parts_cut();
-        let ops = [dispatches(1, 100_000), dispatches(40, 1)].concat();
+        let ops = [dispatches(2, 100_000), dispatches(40, 1)].concat();
         let message = command_buffer_message(418, 148, &ops);
         std::thread::scope(|scope| {
             let walk = scope.spawn(|| dec.decode(&device, &message).unwrap());
@@ -17413,7 +17416,7 @@ pub(super) mod tests {
                     let out = p.world().committed();
                     assert_eq!(out.len(), 3, "the earlier buffer and two parts");
                     assert_eq!(out[0], earlier);
-                    done(&p, out[1], Duration::from_millis(1));
+                    done(&p, out[1], Duration::from_millis(12));
                 }
             }
             assert_eq!(walk.join().unwrap(), Ok(()));
@@ -17425,15 +17428,21 @@ pub(super) mod tests {
     /// Once a part of dispatches ran for [`PART_LONG`], a paced walk cuts the rest of its buffer
     /// after [`LONG_ENCODERS`](super::super::split::LONG_ENCODERS) encoders and waits with two
     /// parts out, though its threads and its walk say that nothing of it is long
-    /// ([`super::super::split`], "Long buffers"): 1, 12, 12, 12 and 4 encoders. The rest is one
-    /// part where the first ran a nanosecond less, and where the walk isn't paced, whose short
-    /// parts nothing would hold back from filling its queue.
+    /// ([`super::super::split`], "Long buffers"): 1, 1, 12, 12, 12 and 4 encoders. The rest is one
+    /// part where the first ran a nanosecond less, where the second, which is all that says what an
+    /// encoder of the rest takes, ran for 10 us, and where the walk isn't paced, whose short parts
+    /// nothing would hold back from filling its queue.
     #[test]
     fn a_paced_walk_cuts_the_rest_of_a_long_buffer_short() {
         use super::super::split::PART_LONG;
-        assert_eq!(parts_behind(true, PART_LONG), 5);
-        assert_eq!(parts_behind(true, PART_LONG - Duration::from_nanos(1)), 2);
-        assert_eq!(parts_behind(false, PART_LONG), 2);
+        let (ms, short) = (Duration::from_millis(1), Duration::from_micros(10));
+        assert_eq!(parts_behind(true, PART_LONG, ms), 6);
+        assert_eq!(
+            parts_behind(true, PART_LONG - Duration::from_nanos(1), ms),
+            3
+        );
+        assert_eq!(parts_behind(true, PART_LONG, short), 3);
+        assert_eq!(parts_behind(false, PART_LONG, ms), 3);
     }
 
     /// A paced walk whose parts' estimated GPU time stays low waits after a cut while the oldest

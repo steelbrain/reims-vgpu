@@ -102,10 +102,12 @@
 //! 630). In another boot there an app's window waited 310 ms for its frame (measured), at the time
 //! of that buffer. So once a part of dispatches ran for [`PART_LONG`] on the GPU, the rest of its
 //! buffer is cut after [`LONG_ENCODERS`] encoders too, where the buffer's own mean GPU time an
-//! encoder makes them [`LONG_PART_GPU`], and its walk waits while two of its parts are
-//! out, whatever the estimate. A walk that isn't paced goes on as in any buffer: its short parts
-//! would fill its queue, and the rest would go as one. Such a buffer is counted once
-//! ([`LONG_BUFFERS`]). Replayed at the times of the parts of two boots on that GPU, each encoder's
+//! encoder, its longest part aside, makes them [`LONG_PART_GPU`], and its walk waits while two of
+//! its parts are out, whatever the estimate. The longest part says nothing of the others: counted
+//! in, a first encoder of some 50 ms had the 2,599 light ones after it cut in 5 or 6 parts more, for
+//! 1.3 % of the buffer's time on a Radeon RX 550 (measured). A walk that isn't paced goes on as in any
+//! buffer: its short parts would fill its queue, and the rest would go as one. Such a buffer is
+//! counted once ([`LONG_BUFFERS`]). Replayed at the times of the parts of two boots on that GPU, each encoder's
 //! share of its part's time fitted by its kernels, the longest wait behind the third buffer falls
 //! from 271 and 303 ms to 128 and 117, in 102 parts for 40; behind the second it stays that of the
 //! encoder no cut divides (calculated).
@@ -468,9 +470,9 @@ pub(crate) const PART_LONG: Duration = Duration::from_millis(32);
 pub(crate) const LONG_ENCODERS: u32 = 12;
 
 /// The least GPU time such a part is cut at, half of [`PART_GPU`], each encoder counted for the mean
-/// of those of the buffer's parts of dispatches seen complete: a part costs its boundary, some
-/// 0.1 ms on a Radeon 780M ([`PART_GPU`]), and a buffer of many short encoders after a long one
-/// would be cut in one for each 12 of them.
+/// of those of the buffer's parts of dispatches seen complete, the longest aside: a part costs its
+/// boundary, some 0.1 ms on a Radeon 780M ([`PART_GPU`]), and a buffer of many short encoders after
+/// a long one would be cut in one for each 12 of them.
 pub(crate) const LONG_PART_GPU: Duration = Duration::from_millis(8);
 
 /// The count of the long buffers ("Long buffers"), each once.
@@ -668,7 +670,8 @@ pub(crate) struct Pace {
     pub(crate) thread: Option<f64>,
     /// Where the buffer is a long one, a part of dispatches of it having run for [`PART_LONG`] or
     /// more ("Long buffers"), the nanoseconds of GPU time an encoder of its parts of dispatches
-    /// took. None for the cut of a walk that isn't paced.
+    /// took, the longest part's aside: 0 while no other is seen complete. None for the cut of a
+    /// walk that isn't paced.
     pub(crate) long: Option<f64>,
 }
 
@@ -1058,8 +1061,8 @@ struct Ahead {
     failed: bool,
     /// The GPU time of those of dispatches alone, summed, and their encoders.
     dispatched: (Duration, u32),
-    /// One of those ran for [`PART_LONG`] or more.
-    long: bool,
+    /// The longest of those, the same of it.
+    longest: (Duration, u32),
 }
 
 impl Ahead {
@@ -1077,10 +1080,12 @@ impl Ahead {
 
     /// What the walk estimates its parts' GPU time from ([`Pace`]).
     fn pace(&self, queue: &QueueRate) -> Pace {
-        let (ran, encoders) = self.dispatched;
+        let ((ran, encoders), longest) = (self.dispatched, self.longest);
+        let others = ran.saturating_sub(longest.0).as_nanos() as f64;
+        let mean = others / f64::from(encoders.saturating_sub(longest.1).max(1));
         Pace {
             walk: self.estimate(queue),
-            long: (self.long).then(|| ran.as_nanos() as f64 / f64::from(encoders.max(1))),
+            long: (longest.0 >= PART_LONG).then_some(mean),
             ..queue.pace()
         }
     }
@@ -1132,9 +1137,10 @@ impl Parts {
                         let (ran, encoders) = &mut ahead.dispatched;
                         *ran = ran.saturating_add(gpu);
                         *encoders = encoders.saturating_add(part.encoders);
-                        if gpu >= PART_LONG && !std::mem::replace(&mut ahead.long, true) {
+                        if gpu >= PART_LONG && ahead.longest.0 < PART_LONG {
                             reims_vgpu_vulkan::answer::count_measure(LONG_BUFFERS);
                         }
+                        ahead.longest = ahead.longest.max((gpu, part.encoders));
                     }
                     ahead.timed_gpu = ahead.timed_gpu.saturating_add(gpu);
                     let rate = ahead.timed_gpu.as_secs_f64() / ahead.timed_walk.as_secs_f64();
@@ -1663,8 +1669,9 @@ mod tests {
     }
 
     /// A long buffer's part of dispatches is also cut after [`LONG_ENCODERS`] encoders of
-    /// [`LONG_PART_GPU`] together, and two of its parts out hold its walk, whatever the estimate says; one never does, a part of other
-    /// work is cut as in any buffer, and parts with no GPU times neither cut nor hold.
+    /// [`LONG_PART_GPU`] together, and two of its parts out hold its walk, whatever the estimate
+    /// says; one never does, a part of other work is cut as in any buffer, and parts with no GPU
+    /// times neither cut nor hold.
     #[test]
     fn a_long_buffer_s_parts_are_short_and_two_at_the_most() {
         let us = Duration::from_micros;
@@ -1709,8 +1716,8 @@ mod tests {
     }
 
     /// A buffer is a long one from its first part of dispatches of [`PART_LONG`] to its end, its
-    /// encoders' mean that of all its parts of dispatches; a part of other work of any length does
-    /// not make it one.
+    /// encoders' mean that of its parts of dispatches but the longest, which says nothing of the
+    /// others; a part of other work of any length does not make it one.
     #[test]
     fn a_part_of_dispatches_that_ran_long_makes_its_buffer_a_long_one() {
         let ms = Duration::from_millis;
@@ -1725,17 +1732,24 @@ mod tests {
         );
         assert_eq!(parts.pace().long, None);
         part(of_threads(ms(1), 1_000), PART_LONG);
+        let short = PART_LONG.as_nanos() as f64 - 1.0;
+        assert_eq!(parts.pace().long, Some(short));
         part(of_threads(ms(1), 1_000), Duration::from_nanos(1));
-        let (total, encoders) = (2 * PART_LONG, 3);
-        let mean = total.as_nanos() as f64 / f64::from(encoders);
-        assert_eq!(parts.pace().long, Some(mean));
-        part(of_threads(ms(1), 1_000), PART_LONG);
+        assert_eq!(parts.pace().long, Some((short + 1.0) / 2.0));
+        part(of_threads(ms(1), 1_000), PART_LONG * 2);
+        let mean = (short + 1.0 + PART_LONG.as_nanos() as f64) / 3.0;
+        assert_eq!(parts.pace().long, Some(mean), "the longest is another");
         assert_eq!(counted() - before, 1, "the buffer, not its parts");
         let next = Arc::new(Parts::on(Arc::clone(&parts.rate)));
+        assert_eq!(next.pace().long, None, "its queue's next starts anew");
+        let see = |gpu| {
+            next.part_handler((), Some((of_threads(ms(1), 1_000), AT)))(completed(Some(gpu)));
+        };
+        see(PART_LONG);
         assert_eq!(
             next.pace().long,
-            None,
-            "its queue's next buffer starts anew"
+            Some(0.0),
+            "nothing says what its others take"
         );
     }
 
