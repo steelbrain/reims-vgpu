@@ -249,8 +249,8 @@ network is on channel 149; the picture goes on. To hear hardly any, disconnect t
 Wi-Fi while it shows its screen.
 
 If another program keeps the VM's GPU busy, the picture can stand still while the sound goes on. It
-doesn't come back by itself: end the mirroring and connect again. On an AMD or NVIDIA GPU it takes work of about 0.7 seconds at a time, and on an
-Intel GPU about 0.1 seconds.
+doesn't come back by itself: end the mirroring and connect again. On an AMD or NVIDIA GPU it takes
+work of about 0.7 seconds at a time, and on an Intel GPU about 0.1 seconds.
 
 At first macOS lets only devices with your own Apple Account show their screen in the VM. To let
 others:
