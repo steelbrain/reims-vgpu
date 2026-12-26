@@ -1423,6 +1423,32 @@ mod tests {
         assert_eq!(set(), [false, true]);
     }
 
+    /// A process held as it ran gets the signals, and one that has its pid once it ended gets none:
+    /// here a second child, as the system gives a pid out again when it pleases.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_signal_reaches_no_other_process_that_has_the_pid_later() {
+        let sleeper = || {
+            let mut sleep = std::process::Command::new("sleep");
+            sleep.arg("60").spawn().unwrap()
+        };
+        let (mut held, mut other) = (sleeper(), sleeper());
+        let mut to = Held::of(held.id() as i32);
+        assert!(to.keeps() && to.alive());
+        sigkill(&to);
+        held.wait().unwrap();
+        to.pid = other.id() as i32;
+        assert!(!to.alive());
+        for end in ENDS {
+            (end.send)(&to);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let ended = other.try_wait().unwrap();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(ended.is_none(), "{ended:?}");
+    }
+
     /// The terminal's close sets the flag while the guard lives and ends the process again after
     /// it; where it was ignored before, as under nohup, it stays ignored throughout.
     #[test]

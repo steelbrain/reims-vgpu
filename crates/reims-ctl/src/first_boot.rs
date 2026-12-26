@@ -648,7 +648,8 @@ mod tests {
     /// The wait on an emulated first boot reads the guest's console from QEMU's buffer at every
     /// turn. Where the kernel says there that the eraser crashed, in two pieces or past a zero
     /// byte here, it powers QEMU off; another program's crash is none; and it gives QEMU's own reason where the guest
-    /// resets, read while it waited for an answer, and where QEMU has no such buffer.
+    /// resets, read while it waited for an answer, and where QEMU has no such buffer. [`Qemu`]
+    /// waits so where the CPU is emulated.
     #[test]
     fn the_wait_on_an_emulated_first_boot_notices_its_erasers_crash() {
         use std::io::{BufRead, BufReader, Write};
@@ -656,7 +657,7 @@ mod tests {
         const CRASH: &str =
             "Progress app is loadingb\0&\r\nno core dump for 9 (mobile_obliterat)\n";
         // What each connection's QEMU answers to its reads of the console, in order.
-        let consoles: [&[&str]; 4] = [
+        let consoles: [&[&str]; 5] = [
             &[
                 QUIET,
                 "made no core dump for pid 7 (mobile",
@@ -665,9 +666,15 @@ mod tests {
             &[QUIET, CRASH],
             &[QUIET, "RESET"],
             &["ERROR"],
+            &[CRASH],
         ];
         let dir = crate::testenv::SocketDir::new("eraser-crash");
-        let sock = dir.0.join("fb.sock");
+        let mut vm = vm();
+        vm.dir = dir.0.clone();
+        // On Windows outside the VM's directory.
+        let sock = socket(&vm);
+        std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&sock);
         let listener = crate::os::UnixListener::bind(&sock).unwrap();
         let (told, quits) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -716,6 +723,24 @@ mod tests {
         assert_eq!(end(), (Some(CRASHED.into()), true), "past a zero byte");
         assert_eq!(end(), (Some("guest-reset".into()), false));
         assert_eq!(end(), (Some("guest-reset".into()), false));
+        // On a thread: one that waits for QEMU's reason alone waits for good.
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let host = Host {
+                os: crate::host::Os::Linux,
+                arch: crate::host::Arch::X86_64,
+            };
+            let extras = &StartExtras::default();
+            let mut qemu = Qemu {
+                host,
+                headless: true,
+                extras,
+            };
+            ended.send(qemu.end(&vm).unwrap())
+        });
+        let end = end.recv_timeout(Duration::from_secs(60));
+        assert_eq!(end, Ok(Some(CRASHED.into())));
+        let _ = std::fs::remove_file(&sock);
     }
 
     /// Boots that reset before EACS began are started again up to [`EARLY_MAX`] in a row, each
