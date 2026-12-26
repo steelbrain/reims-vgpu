@@ -1922,6 +1922,16 @@ hw/usb/host-libusb.c):
   with reims-ctl in a Linux VM whose QEMU emulated the devices and pulled them
   out, over restarts, suspends and resumes of a VM with no graphics device and
   no macOS; not with devices pulled out of a real host.
+- A bulk transfer of more than 4 MiB goes to the host in pieces of at most
+  that, one after the other (`BULK_PIECE` in `hw/usb/host-libusb.c`), and in
+  smaller ones where the host refuses a piece for want of memory: Linux's
+  usbfs holds 16 MB for all its transfers together (`usbfs_memory_mb`). The
+  guest hears of the transfer once, as it ends. macOS was reported to read a
+  phone's video with one transfer over 441 segments of its ring, which
+  qemu-xhci now runs; it stood still past the 32nd. **Tested** with a stand-in
+  for libusb and, for the ring, an emulated disk
+  (tests/qtest/usb-hcd-xhci-test.c); not with a phone, and the rate of such
+  transfers isn't measured. Transfers of up to 4 MiB go as they did.
 - QEMU takes a device from the host's drivers as it opens it
   (`libusb_detach_kernel_driver`), so a file system the host has mounted from
   a USB stick or disk loses its disk mid-use, with what the host had not

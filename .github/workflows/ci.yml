@@ -204,7 +204,8 @@ jobs:
       # The fork's tests that build on Linux: unit tests under tests/unit, and qtests under
       # tests/qtest, which run against this build's qemu-system-x86_64. audio-pipewire-test starts
       # PipeWire daemons of its own, from the pipewire package below. qos-test holds the tests of
-      # QEMU's devices, of which the nvme device's run.
+      # QEMU's devices, of which the nvme device's run. usb-host-test, and usb-hcd-xhci-test's cases
+      # of a passed-through device, load tests/qtest/fake-libusb.so in libusb's place.
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
@@ -212,6 +213,7 @@ jobs:
         unit/test-audio-volume unit/test-audio-silent unit/test-paaudio unit/test-pwaudio
         unit/test-vnc-display
         qtest/intel-hda-test qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
+        qtest/usb-host-test
         qtest/audio-pipewire-test qtest/reims-wlan-test qtest/save-shutdown-test
         qtest/display-screendump-test qtest/pflash-cfi01-test qtest/bios-tables-test
         qtest/qos-test
@@ -313,7 +315,8 @@ jobs:
           ulimit -c 0
           cd build/qemu
           export QTEST_QEMU_BINARY=./qemu-system-x86_64
-          targets=()
+          export QTEST_FAKE_LIBUSB="$PWD/tests/qtest/fake-libusb.so"
+          targets=(tests/qtest/fake-libusb.so)
           for t in $FORK_TESTS; do targets+=("tests/$t"); done
           ninja "${targets[@]}"
           failed=()
