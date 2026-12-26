@@ -2337,6 +2337,35 @@ fn a_session_s_first_slow_picture_is_logged_with_its_step() {
     assert!(hardware >= Some(250), "{said:?}");
 }
 
+/// A slow picture that did not land says what followed its landing's failure, step by step, and any
+/// slow picture how the hardware's answers came where it was asked.
+#[test]
+fn a_slow_picture_s_line_says_its_failure_s_steps_and_its_polls() {
+    let of = Duration::from_millis;
+    let unlanded = Unlanded {
+        held: of(200),
+        encoded: of(1200),
+        cleared: of(1300),
+    };
+    assert_eq!(
+        unlanded.says(of(1504)),
+        ", and after its landing failed 200 ms until the hardware could no longer write its \
+         output, 1300 ms to clear it (1200 ms of them before the GPU was handed the clear) and 4 ms \
+         to tell the guest"
+    );
+    let polled = Polled {
+        asked: 4800,
+        longest_answer: of(35),
+        longest_pause: of(2),
+    };
+    assert_eq!(
+        polls_say(polled),
+        "; the hardware was asked 4800 times whether it was done, its longest answer took 35 ms \
+         and the longest pause before the next question 2 ms"
+    );
+    assert_eq!(polls_say(Polled::default()), "");
+}
+
 /// Linux's memory pressure is said by the share in which some task waited, and nothing is said of
 /// a host that tells none.
 #[test]

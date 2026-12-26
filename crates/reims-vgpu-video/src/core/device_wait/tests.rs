@@ -122,6 +122,29 @@ fn work_done_by_its_deadline_is_taken() {
     assert_eq!(polled.join().unwrap_or(None), Some("done"));
 }
 
+/// A thread's polls are told as they went: each question, the longest its answer took and the
+/// longest pause before the next, once, since the thread last asked.
+#[test]
+fn a_thread_s_polls_are_told_as_they_went() {
+    let runtime = StdRuntime;
+    let slow = Duration::from_millis(20);
+    Polled::take();
+    let mut asked = 0;
+    let answered = poll_until(&runtime, deadline(&runtime), || {
+        asked += 1;
+        if asked == 2 {
+            std::thread::sleep(slow);
+        }
+        (asked == 3).then_some(())
+    });
+    assert_eq!(answered, Some(()));
+    let polled = Polled::take();
+    assert_eq!(polled.asked, 3);
+    assert!(polled.longest_answer >= slow, "{polled:?}");
+    assert!(polled.longest_pause >= QUICK_POLL, "{polled:?}");
+    assert_eq!(Polled::take(), Polled::default());
+}
+
 /// The pauses are short while a frame's work may be about to finish, and
 /// longer after: a device that never finishes is asked 50 times a second
 /// after its first 50 ms, not 10,000.

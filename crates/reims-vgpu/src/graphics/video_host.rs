@@ -189,7 +189,7 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_video::codec::kept::{KeptCodec, KeptStream, KeptUnit};
 use reims_vgpu_video::codec::{PictureStart, vp9};
 use reims_vgpu_video::core::device_memory::MemoryIdentity;
-use reims_vgpu_video::core::device_wait::{KeptMark, Lingering, poll_until};
+use reims_vgpu_video::core::device_wait::{KeptMark, Lingering, Polled, poll_until};
 use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Handle as _;
@@ -943,7 +943,7 @@ impl<P: Platform> Landing<'_, P> {
         if clears.is_empty() {
             return Ok(());
         }
-        self.stage.clear_planes(&clears)
+        self.stage.clear_planes(&clears, &|| {})
     }
 
     /// Zeros past `only` each plane staged at `staged` ([`Self::writes_only`]).
@@ -1269,8 +1269,13 @@ impl<P: Platform> Stage<P> {
     /// cache's surface by a render pass that clears its image (`SurfaceTarget::clear`), else
     /// by a fill of its bytes in the cache's buffer, from its first row's first byte to its last
     /// row's last. A plane drawn over Direct3D 11 textures takes no clear here: its draw clears
-    /// the textures where the picture is short (`super::drawn`).
-    fn clear_planes(&mut self, planes: &[&OutputPlane<P>]) -> Result<(), BackendError> {
+    /// the textures where the picture is short (`super::drawn`). `encoded` is called as the clear is
+    /// about to be committed.
+    fn clear_planes(
+        &mut self,
+        planes: &[&OutputPlane<P>],
+        encoded: &dyn Fn(),
+    ) -> Result<(), BackendError> {
         const WHAT: &str = "a plane's clear";
         let cb = (self.queue())
             .and_then(begin::<P>)
@@ -1305,6 +1310,7 @@ impl<P: Platform> Stage<P> {
                 Ok(())
             })?;
         }
+        encoded();
         Ok(finish::<P>(&cb, WHAT)?)
     }
 
@@ -1850,6 +1856,51 @@ struct Counts {
 /// How long a picture takes, from its decode's take to its signal, to be logged with the steps it
 /// stood in: a person sees the movie stop.
 const SLOW_PICTURE: Duration = Duration::from_millis(250);
+
+/// A duration in milliseconds, as a log line says it.
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1e3
+}
+
+/// The steps a picture that did not land took after its landing failed, before the guest was told.
+struct Unlanded {
+    /// The wait for the hardware's work that could still write its output
+    /// ([`hold_stalled_landing`]).
+    held: Duration,
+    /// The clear of its planes ([`clear_unlanded`]), of which `encoded` went before its commit.
+    cleared: Duration,
+    encoded: Duration,
+}
+
+impl Unlanded {
+    /// The steps in a slow picture's log line, of `after` from the failed landing to the guest told.
+    fn says(&self, after: Duration) -> String {
+        format!(
+            ", and after its landing failed {:.0} ms until the hardware could no longer write its \
+             output, {:.0} ms to clear it ({:.0} ms of them before the GPU was handed the clear) \
+             and {:.0} ms to tell the guest",
+            ms(self.held),
+            ms(self.cleared),
+            ms(self.encoded),
+            ms(after.saturating_sub(self.held + self.cleared))
+        )
+    }
+}
+
+/// How the landing's polls of the hardware went, for the log line of a slow picture; empty where it
+/// made none, its wait another or none.
+fn polls_say(polled: Polled) -> String {
+    if polled.asked == 0 {
+        return String::new();
+    }
+    format!(
+        "; the hardware was asked {} times whether it was done, its longest answer took {:.0} ms \
+         and the longest pause before the next question {:.0} ms",
+        polled.asked,
+        ms(polled.longest_answer),
+        ms(polled.longest_pause)
+    )
+}
 
 /// How much of the last ten seconds some task of the host waited for memory, in Linux's words
 /// (`/proc/pressure/memory`), for the log line of a slow picture; empty where the host does not
@@ -2759,6 +2810,8 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
         // What the landing keeps of the hardware's work that ran past its deadline, from here.
         let since = KeptMark::here();
         let mut waited = None;
+        // This picture's polls of the hardware, from here.
+        Polled::take();
         let answer = match picture {
             Ok(Some(picture)) => {
                 let uses = uses.as_deref().map(|uses| (uses, &mut waited));
@@ -2783,6 +2836,7 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             }
         };
         let landed_at = clock.now();
+        let polled = Polled::take();
         if let Some(waited) = waited {
             let mut counts = lander.counts.lock();
             counts.after_uses += 1;
@@ -2798,10 +2852,12 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
                 reims_vgpu_vulkan::answer::count_kind(CARRIED_CODE);
             }
         }
+        let earlier_at = clock.now();
+        let mut unlanded = None;
         match answer {
             None => {
                 if late {
-                    clear_unlanded(&output, &mut stage, name);
+                    clear_unlanded(&output, &mut stage, clock, name);
                 }
                 lander.counts.lock().skipped += 1;
                 reims_vgpu_vulkan::answer::count_kind(HANDED_UNDECODED_CODE);
@@ -2842,8 +2898,14 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
                 // Before the clear of its planes and the signal: the hardware may still write
                 // the output.
                 hold_stalled_landing(clock, since, &error, name);
+                let held_at = clock.now();
                 let unmade = stage.take_unmade();
-                clear_unlanded(&output, &mut stage, name);
+                let encoded = clear_unlanded(&output, &mut stage, clock, name);
+                unlanded = Some(Unlanded {
+                    held: held_at.saturating_duration_since(earlier_at),
+                    encoded,
+                    cleared: clock.elapsed_since(held_at),
+                });
                 // Before the signal: the command buffer waiting for it completes failed, or,
                 // where it completed at the decode already, the next decode's does.
                 let untold = landed.fail();
@@ -2885,7 +2947,6 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             slow
         };
         if tell {
-            let ms = |d: Duration| d.as_secs_f64() * 1e3;
             let (queued, landing) = (
                 begun.saturating_duration_since(taken),
                 landed_at.saturating_duration_since(begun),
@@ -2894,14 +2955,18 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
             log::info!(
                 "hardware video: {name}: a picture took {:.0} ms: {:.0} ms until its landing \
                  began, {:.0} ms for the guest's GPU work on its output, {:.0} ms for the \
-                 hardware and its landing, {:.0} ms for the pictures before it (a session's \
-                 first of over {} ms){}",
+                 hardware and its landing, {:.0} ms for the pictures before it{} (a session's \
+                 first of over {} ms){}{}",
                 ms(took),
                 ms(queued),
                 ms(uses),
                 ms(landing.saturating_sub(uses)),
-                ms(took.saturating_sub(queued + landing)),
+                ms(earlier_at.saturating_duration_since(landed_at)),
+                unlanded.map_or_else(String::new, |unlanded| {
+                    unlanded.says(took.saturating_sub(earlier_at.saturating_duration_since(taken)))
+                }),
                 SLOW_PICTURE.as_millis(),
+                polls_say(polled),
                 memory_waits()
             );
         }
@@ -2911,22 +2976,31 @@ fn land_pictures<P: Platform>(lander: &Arc<Lander<P>>) {
 
 /// The planes of `output` whose fill the decode took as met (`SurfaceTarget::zeros`), as its
 /// picture failed to land: cleared to zeros whole on the session's queue, as the fill would
-/// have left them (the module docs, "A short picture"); a clear that fails is logged.
-fn clear_unlanded<P: Platform>(output: &DecodeOutput<P>, stage: &mut Stage<P>, name: &str) {
+/// have left them (the module docs, "A short picture"); a clear that fails is logged. Answers how
+/// long the clear took on `clock` until the GPU was handed it.
+fn clear_unlanded<P: Platform>(
+    output: &DecodeOutput<P>,
+    stage: &mut Stage<P>,
+    clock: &dyn Runtime,
+    name: &str,
+) -> Duration {
     let planes: Vec<&OutputPlane<P>> = [&output.luma, &output.chroma]
         .into_iter()
         .filter(|plane| (plane.surface.as_ref()).is_some_and(|target| target.zeros))
         .collect();
     if planes.is_empty() {
-        return;
+        return Duration::ZERO;
     }
-    if let Err(error) = stage.clear_planes(&planes) {
+    let from = clock.now();
+    let encoded = Cell::new(Duration::ZERO);
+    if let Err(error) = stage.clear_planes(&planes, &|| encoded.set(clock.elapsed_since(from))) {
         log::error!(
             kind:% = error;
             "hardware video: {name}: a new output's planes a picture did not land in were not \
              cleared: {error}"
         );
     }
+    encoded.get()
 }
 
 /// What a landing waits for before it writes anything of its output.

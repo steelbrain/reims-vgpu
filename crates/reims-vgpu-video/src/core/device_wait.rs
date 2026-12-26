@@ -49,6 +49,7 @@
 //! are kept at once unheld: one kept past them is held as any other, and a
 //! caller that waits for its work waits for it as before.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::ThreadId;
@@ -100,23 +101,67 @@ pub const UNHELD_MOST: usize = 2;
 /// first [`QUICK_POLLS_FOR`], then [`SLOW_POLL`]: each a sleep on the
 /// runtime's clock ([`Runtime::sleep_until`]), the host clock's own, not a
 /// timed wait, whose timeout `parking_lot` rounds up to whole milliseconds
-/// on Windows.
+/// on Windows. How it was answered is added to the thread's [`Polled`].
 pub fn poll_until<T>(
     runtime: &dyn Runtime,
     deadline: MonoTime,
     mut check: impl FnMut() -> Option<T>,
 ) -> Option<T> {
     let started = runtime.now();
+    let mut asked = started;
     loop {
-        if let Some(done) = check() {
-            return Some(done);
-        }
+        let answer = check();
         let now = runtime.now();
+        Polled::answered(now.saturating_duration_since(asked));
+        if answer.is_some() {
+            return answer;
+        }
         if now >= deadline {
             return None;
         }
         let pause = pause_after(now.saturating_duration_since(started));
         runtime.sleep_until(now.saturating_add(pause).min(deadline));
+        asked = runtime.now();
+        Polled::paused(asked.saturating_duration_since(now));
+    }
+}
+
+/// How the calling thread's polls ([`poll_until`]) went since [`Polled::take`] last asked: what
+/// tells a device that ran long, asked often and answering at once, from a driver whose answer
+/// itself took long and from a host that woke the thread late.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Polled {
+    /// The questions asked.
+    pub asked: u64,
+    /// The longest a question took to be answered.
+    pub longest_answer: Duration,
+    /// The longest time between an answer and the next question.
+    pub longest_pause: Duration,
+}
+
+thread_local! {
+    static POLLED: Cell<Polled> = const {
+        Cell::new(Polled { asked: 0, longest_answer: Duration::ZERO, longest_pause: Duration::ZERO })
+    };
+}
+
+impl Polled {
+    /// The calling thread's polls since the last call here, or since it started.
+    pub fn take() -> Polled {
+        POLLED.take()
+    }
+
+    fn answered(took: Duration) {
+        let mut polled = POLLED.get();
+        polled.asked += 1;
+        polled.longest_answer = polled.longest_answer.max(took);
+        POLLED.set(polled);
+    }
+
+    fn paused(took: Duration) {
+        let mut polled = POLLED.get();
+        polled.longest_pause = polled.longest_pause.max(took);
+        POLLED.set(polled);
     }
 }
 
