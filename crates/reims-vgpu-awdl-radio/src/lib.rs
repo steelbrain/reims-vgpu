@@ -81,5 +81,6 @@ pub mod serve;
 pub mod session;
 pub mod shown;
 pub mod stamp;
+pub mod transfer;
 #[cfg(target_os = "linux")]
 pub mod trial;

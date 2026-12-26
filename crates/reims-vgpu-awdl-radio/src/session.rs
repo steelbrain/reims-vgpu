@@ -27,6 +27,9 @@ pub fn is(frame: &[u8]) -> bool {
 pub struct Asked {
     /// Whether its third address was the link's network, as in every other frame of the link.
     pub by_network: bool,
+    /// The class of traffic it is for, and the request's own number.
+    pub class: u8,
+    pub number: u8,
     /// The answer, None where the kernel gives one itself.
     pub answer: Option<Vec<u8>>,
 }
@@ -57,6 +60,9 @@ pub fn asked(frame: &[u8], own: Address) -> Option<Asked> {
     answer.extend([a, b, c, d]);
     Some(Asked {
         by_network: network == NETWORK,
+        // After whether frames may be joined and how they are acknowledged.
+        class: a >> 2 & 0x0f,
+        number: dialogue,
         answer: (network != own).then_some(answer),
     })
 }
@@ -118,6 +124,7 @@ mod tests {
         for network in [NETWORK, PEER] {
             let asked = asked(&request(network), ME).unwrap();
             assert_eq!(asked.by_network, network == NETWORK);
+            assert_eq!((asked.class, asked.number), (5, 9));
             let answer = asked.answer.unwrap();
             assert_eq!(answer[..4], [ACTION, 0, 0, 0]);
             assert_eq!(answer[4..10], PEER.0);

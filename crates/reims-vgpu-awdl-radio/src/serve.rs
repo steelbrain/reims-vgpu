@@ -62,6 +62,7 @@ use crate::radiotap::{self, How};
 use crate::searches::{self, Searches};
 use crate::session::{self, Asked};
 use crate::shown::{self, Use};
+use crate::transfer::Transfers;
 use crate::trial::{self, Watch};
 
 /// The most guests' processes at once. One has the radio, and the others are told so.
@@ -202,6 +203,7 @@ struct InUse {
     stopped: u64,
     sent: Sent,
     came: Came,
+    transfers: Transfers,
     /// The frames by which the nodes near find each other.
     presence: Came,
 }
@@ -228,6 +230,13 @@ impl InUse {
     fn stays(&self, uses: &[Use]) -> bool {
         let driver = self.seat.as_ref().map(|seat| &*seat.driver);
         uses.is_empty() || shown::keeps(driver.unwrap_or_default(), uses)
+    }
+
+    /// Says what a transfer was like that is over, or that ends with the link.
+    fn tell(&mut self, now: u64, ends: bool) {
+        if let Some(transfer) = self.transfers.over(now, ends) {
+            log::info!("a transfer over the direct link: {transfer}");
+        }
     }
 
     /// Whether the card crashed since it has the link.
@@ -1436,6 +1445,7 @@ impl Service {
                 stopped: 0,
                 sent: Sent::default(),
                 came: Came::default(),
+                transfers: Transfers::default(),
                 presence: Came::default(),
             };
             Ok((used, channel, wide))
@@ -1801,6 +1811,7 @@ impl Service {
                 flow,
                 sent,
                 came,
+                transfers,
                 presence,
                 ..
             } = used;
@@ -1810,6 +1821,7 @@ impl Service {
                     continue;
                 };
                 sent.add(&got, now.saturating_sub(flight.since));
+                transfers.got(&got, now);
                 let Some(number) = flight.number else {
                     continue;
                 };
@@ -1818,6 +1830,7 @@ impl Service {
                 continue;
             } else if session::is(got.frame) {
                 if let Some(asked) = session::asked(got.frame, radio.address) {
+                    transfers.asked(&asked, now);
                     self.decline(&asked, now);
                 }
                 continue;
@@ -1841,12 +1854,16 @@ impl Service {
                             let said = element::first(&a.elements, element::SEQUENCE);
                             if let Some(said) = said.and_then(|e| Sequence::read(e.value)) {
                                 follow.heard(from, said, now);
+                                if let Some(slots) = follow.slots(follow.channel(), now) {
+                                    transfers.here(slots);
+                                }
                             }
                         }
                         Ok(Is::Data(_)) if got.frame.get(4..10) == Some(&radio.address.0) => {
                             follow.data(from, now);
                             flow.data(now);
                             came.add(&got);
+                            transfers.got(&got, now);
                         }
                         _ => {}
                     }
@@ -2083,6 +2100,7 @@ impl Service {
                 return;
             }
             used.radio.count_the_lost(now);
+            used.tell(now, false);
             self.look_beside();
             self.look_around(now);
             return;
@@ -2129,7 +2147,8 @@ impl Service {
     /// Gives the card back. It is tried before it gets the link again where that ended by a fault,
     /// which a service after this one does too.
     fn give_back(&mut self, why: &str) {
-        let Some(used) = self.radio.take() else {
+        let now = self.now();
+        let Some(mut used) = self.radio.take() else {
             return;
         };
         let sessions = used.radio.sessions;
@@ -2137,6 +2156,7 @@ impl Service {
         log::info!("the Wi-Fi card is the host's alone again: {why}");
         // Each VM's own, so its log says the whole of what it lost.
         log::info!("left out: {}", std::mem::take(&mut self.counts));
+        used.tell(now, true);
         if used.sent.frames > 0 {
             log::info!("sent: {}", used.sent);
         }
@@ -2270,6 +2290,7 @@ mod tests {
             stopped: 0,
             sent: Sent::default(),
             came: Came::default(),
+            transfers: Transfers::default(),
             presence: Came::default(),
         }
     }
