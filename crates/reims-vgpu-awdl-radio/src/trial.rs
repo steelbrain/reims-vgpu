@@ -328,4 +328,23 @@ mod tests {
         assert!(passes(&io::ErrorKind::Unsupported.into()));
         assert!(!passes(&io::ErrorKind::InvalidData.into()));
     }
+
+    #[test]
+    fn a_card_that_says_nothing_of_its_frames_or_ends_the_link_is_found_silent() {
+        let of = |stands, came| judged(stands, came).ok();
+        assert_eq!(of(Ok(()), true), Some(Found::Can));
+        for (stands, came) in [
+            (Ok(()), false),
+            (Err(Fell::Stopped), true),
+            (Err(Fell::Stopped), false),
+            (Err(Fell::Nowhere), true),
+        ] {
+            assert_eq!(of(stands, came), Some(Found::Silent), "{stands:?}, {came}");
+        }
+        assert_eq!(of(Err(Fell::Connection), true), Some(Found::Lost));
+        // What the host did meanwhile is no finding about the card.
+        for passes in [Fell::Channel, Fell::Unknown] {
+            assert_eq!(of(Err(passes), false), None, "{passes:?}");
+        }
+    }
 }
