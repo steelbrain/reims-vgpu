@@ -344,11 +344,21 @@ class Said(Disk):
     def test_the_index_is_left_as_it_is(self):
         own, db = self.index([3 << 30])
         self.assertEqual(tidy_disk.indexed(own), 3 << 30)
-        db.close()  # which ends the journal, as with no daemon
-        before = {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in own.iterdir()}
+
+        def files():
+            # Not the shared memory's time: a reader marks its place there.
+            return {p.name: p.name.endswith("-shm") or (p.stat().st_mtime_ns, p.stat().st_size) for p in own.iterdir()}
+
+        db.close()
+        # As with no daemon. A close ends the journal, but macOS's own SQLite keeps the journal's files, so the index is
+        # read with what the close left beside it, and then with nothing.
+        for journal in ("index.db-wal", "index.db-shm"), ():
+            before = files()
+            self.assertEqual(tidy_disk.indexed(own), 3 << 30)
+            self.assertEqual(files(), before)
+            for name in journal:
+                (own / name).unlink(missing_ok=True)
         self.assertEqual(sorted(before), ["index.db", "store"])
-        self.assertEqual(tidy_disk.indexed(own), 3 << 30)
-        self.assertEqual({p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in own.iterdir()}, before)
 
     def test_a_store_whose_index_does_not_say_is_walked(self):
         own, _ = tidy_disk.kache_stores()
