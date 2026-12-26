@@ -41,7 +41,7 @@ use crate::netlink::Socket;
 use crate::packet::{LONGEST, Packets};
 use crate::radio::{Fell, Place, Radio, connected, random};
 use crate::radiotap;
-use crate::serve::{self, now};
+use crate::serve::{self, ANSWERS, now};
 
 /// How long the frames may take to come back with their outcomes.
 const FRAMES: Duration = Duration::from_secs(3);
@@ -421,8 +421,40 @@ pub fn run(
     place: Place,
     packets: &Packets,
     dumps: &BTreeSet<OsString>,
-    mut watch: Watch,
+    watch: Watch,
 ) -> Result<Found, Nothing> {
+    timed(now, || tried(seat, place, packets, dumps, watch))
+}
+
+/// What a try finds, by the `clock` too. Its own waits are over well before [`ANSWERS`], so that a command
+/// was held up in one that took longer: where it then came to nothing, and nothing that the host did says
+/// why ([`tried`]), that is as if the card had said nothing.
+fn timed(
+    clock: impl Fn() -> Instant,
+    tries: impl FnOnce() -> (Result<Found, Nothing>, bool),
+) -> Result<Found, Nothing> {
+    let begins = clock();
+    let (found, is_the_host_s) = tries();
+    let took = clock().saturating_duration_since(begins);
+    match found {
+        Err(Nothing::Now(why)) if took >= Duration::from_micros(ANSWERS) && !is_the_host_s => {
+            let seconds = took.as_secs();
+            log::warn!("a try of the Wi-Fi card took {seconds} seconds and came to nothing: {why}");
+            Ok(Found::Silent)
+        }
+        found => found,
+    }
+}
+
+/// The try, and whether the host joined a network meanwhile, or somebody ended its connection, switched
+/// Wi-Fi off or took the card out.
+fn tried(
+    seat: &Seat,
+    place: Place,
+    packets: &Packets,
+    dumps: &BTreeSet<OsString>,
+    mut watch: Watch,
+) -> (Result<Found, Nothing>, bool) {
     let (card, there, mhz) = (place.card.clone(), place.there.clone(), place.mhz);
     let own = station(&card, &there);
     watch.there.clone_from(&there);
@@ -440,10 +472,8 @@ pub fn run(
         joins,
         touched: watch.touched,
     };
-    if let Some(verdict) = verdict(&saw) {
-        return verdict;
-    }
-    match sent {
+    let is_the_host_s = joins || saw.chosen || matches!(after, After::Off | After::Gone);
+    let found = verdict(&saw).unwrap_or_else(|| match sent {
         // The connection may have ended since, and nobody searched all the same.
         Ok(Found::Can) if connected(&card, &there) || !matches!(is_on, Ok(false)) => {
             Ok(Found::Beside)
@@ -454,11 +484,13 @@ pub fn run(
             log::warn!("the Wi-Fi card doesn't take the direct link: {e}");
             Ok(Found::Cannot)
         }
-    }
+    });
+    (found, is_the_host_s)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::os::unix::net::UnixDatagram;
 
     use super::*;
@@ -567,6 +599,32 @@ mod tests {
         for (lost, chosen) in [(true, true), (false, true), (false, false)] {
             assert_eq!(of(After::Joins, false, lost, chosen), Some(None));
         }
+    }
+
+    /// A card that holds a command up for so long is not to be tried again and again.
+    #[test]
+    fn a_try_that_took_too_long_and_came_to_nothing_is_a_sign_against_the_card() {
+        let nothing = || Err(Nothing::Now("the card couldn't be asked".into()));
+        let long = Duration::from_micros(ANSWERS);
+        let short = long - Duration::from_millis(1);
+        let of = |found: Result<Found, Nothing>, took, is_the_host_s| {
+            let clock = Cell::new(now());
+            timed(
+                || clock.get(),
+                || {
+                    clock.set(clock.get() + took);
+                    (found, is_the_host_s)
+                },
+            )
+        };
+        assert_eq!(of(nothing(), long, false), Ok(Found::Silent));
+        assert_eq!(of(nothing(), short, false), nothing());
+        assert_eq!(of(nothing(), long, true), nothing());
+        for found in [Ok(Found::Can), Ok(Found::Hung), Err(Nothing::Lost)] {
+            assert_eq!(of(found.clone(), long, false), found);
+        }
+        // Its own waits leave it a while for the commands.
+        assert!(FRAMES + STANDS + RECOVERS + SCAN < short);
     }
 
     /// The host's own station may go down and come up as the join begins, whoever sees it first.

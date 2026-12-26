@@ -11,9 +11,9 @@
 //! every new kernel, and its file is read the same way: one "lost" in it is enough.
 //!
 //! What cost nothing takes two tries in a row to be a verdict. A driver's refusal holds for the
-//! kernel's release it was found on, and a card that doesn't say what became of its frames, or was
-//! started again during the try, is left alone until the computer starts again: that says nothing about
-//! the next start's.
+//! kernel's release it was found on, and a card that doesn't say what became of its frames, held the try
+//! up for too long, or was started again during it, is left alone until the computer starts again: that
+//! says nothing about the next start's.
 
 /// The most cards kept: the oldest is forgotten then.
 const MOST: usize = 16;

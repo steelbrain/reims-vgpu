@@ -95,7 +95,7 @@ const EARLY_ENOUGH: usize = 2;
 const AGAIN: u64 = 30_000_000;
 /// How long a guest or a user that asked whether the card can waits at the most, in microseconds: a
 /// try takes less, and the asker has to have its answer before it gives up ([`check`]).
-const ANSWERS: u64 = 17_000_000;
+pub const ANSWERS: u64 = 17_000_000;
 
 /// How often the host's searches are looked after while the link has a radio, in microseconds.
 const SEARCHES: u64 = 20_000;

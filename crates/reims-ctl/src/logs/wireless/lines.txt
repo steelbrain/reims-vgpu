@@ -243,6 +243,7 @@ an interface of an earlier run was still there
 a VM's process sent what is no message
 the Wi-Fi card is tried once
 the Wi-Fi card was tried: {found}
+a try of the Wi-Fi card took {n} seconds and came to nothing: {hidden}
 the Wi-Fi card is left alone until the computer starts again: it didn't say what became of its frames, or ended the direct link by itself
 the Wi-Fi card is left alone from now on: it stopped, or the connection was lost
 the Wi-Fi card crashed with a VM's direct link: it gets none any more
