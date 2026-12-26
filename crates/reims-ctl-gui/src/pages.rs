@@ -1096,6 +1096,67 @@ mod tests {
         );
     }
 
+    /// The list of snapshots stays in its place under the question of a new one's name, which has
+    /// the keyboard as it opens: a name is typed and Enter takes the snapshot.
+    #[test]
+    fn a_snapshots_name_is_asked_over_the_list() {
+        use iced::advanced::widget::operation::focusable;
+        use iced::keyboard::{Event as Press, Key, Location, Modifiers, key};
+        let [list, form] = samples::snapshots();
+        let mut app = app(list.clone(), Mode::Dark);
+        let open = |app: &App| app.open_page(app.board.as_ref().unwrap()).cloned();
+        assert_eq!(open(&app), list.dialog);
+        let told = |b: &Board| {
+            let b = Box::new(b.clone());
+            Message::Told(reims_ctl::desktop::Update::Board(b))
+        };
+        assert!(app.update(told(&form)).units() > 0, "it has the keyboard");
+        assert_eq!(open(&app), list.dialog);
+        assert_eq!(app.update(told(&form)).units(), 0, "as it opens alone");
+
+        let mut renderer = iced::Renderer::new(crate::theme::SANS, 16.0.into());
+        let cache = iced_test::runtime::user_interface::Cache::default();
+        let mut ui = iced_test::runtime::UserInterface::<_, iced::Theme, _>::build(
+            app.view(),
+            app.size,
+            cache,
+            &mut renderer,
+        );
+        let mut focus = focusable::focus::<()>(crate::app::SNAPSHOT_NAME.into());
+        ui.operate(&renderer, &mut focus);
+        let press = |key: Key, text: Option<&str>| {
+            iced::Event::Keyboard(Press::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+                location: Location::Standard,
+                modifiers: Modifiers::default(),
+                text: text.map(Into::into),
+                repeat: false,
+            })
+        };
+        let mut said = Vec::new();
+        let _ = ui.update(
+            &[
+                press(Key::Character("a".into()), Some("a")),
+                press(Key::Named(key::Named::Enter), None),
+            ],
+            iced::mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut said,
+        );
+        assert!(
+            matches!(&said[..], [Message::Text("name", a), Message::Submit] if a == "a"),
+            "{said:?}"
+        );
+        drop(ui);
+
+        // Another page has nothing of it.
+        app.told(samples::vm());
+        assert_eq!(open(&app), None);
+    }
+
     fn click_next(app: &mut App) {
         assert!(!click(app, "Next").is_empty());
     }

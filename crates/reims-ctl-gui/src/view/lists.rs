@@ -5,7 +5,7 @@ use super::{
     E, boxed, button, button_of, capital, card, error, explained, fields, grey, problem, quiet,
     rows, small, title, title_of, why_not,
 };
-use crate::app::{App, Message};
+use crate::app::{App, Message, SNAPSHOT_NAME};
 use crate::icon;
 use crate::theme::{self, MONO, STRONG, Tones};
 use crate::widget::{Look, press};
@@ -274,6 +274,7 @@ pub fn snapshot_name<'a>(app: &'a App, board: &'a Board, rename: bool) -> Option
     };
     let key = field.key;
     let input = text_input(placeholder, name)
+        .id(SNAPSHOT_NAME)
         .on_input(move |s| Message::Text(key, s))
         .on_submit_maybe(f.form.wrong(key).is_none().then_some(Message::Submit))
         .size(14)

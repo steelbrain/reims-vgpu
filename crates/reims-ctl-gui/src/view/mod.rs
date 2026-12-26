@@ -64,13 +64,13 @@ pub fn window(app: &App) -> E<'_> {
 
 /// What is at the right.
 fn main<'a>(app: &'a App, board: &'a Board) -> E<'a> {
-    match &board.dialog {
+    match app.open_page(board) {
         Some(Dialog::Form {
             purpose,
             busy,
             error,
             ..
-        }) if !matches!(purpose, Purpose::Snapshot { .. }) => {
+        }) => {
             let Some(f) = &app.filling else {
                 return space().into();
             };
@@ -81,9 +81,7 @@ fn main<'a>(app: &'a App, board: &'a Board) -> E<'a> {
                 _ => settings::page(app, board, f, busy.as_deref(), error.as_deref()),
             }
         }
-        Some(Dialog::Text { title, kind, .. }) if *kind != TextOf::Note => {
-            lists::reading(app, title, *kind)
-        }
+        Some(Dialog::Text { title, kind, .. }) => lists::reading(app, title, *kind),
         Some(Dialog::Given {
             vm,
             disks,
@@ -124,7 +122,7 @@ const EDGE: f32 = 32.0;
 fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     // A page of its own that is open over them, and is about none of them, has none stand out.
     let elsewhere = matches!(
-        board.dialog,
+        app.open_page(board),
         Some(
             Dialog::Downloads { .. }
                 | Dialog::Form {
@@ -186,13 +184,13 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
         nav(
             icon::DOWNLOAD,
             "Downloads",
-            matches!(board.dialog, Some(Dialog::Downloads { .. }))
+            matches!(app.open_page(board), Some(Dialog::Downloads { .. }))
         )
         .on(Message::Ask(Ask::Downloads)),
         nav(
             icon::COMPUTER,
             "This computer",
-            app.page == Page::Host && board.dialog.is_none()
+            app.page == Page::Host && app.open_page(board).is_none()
         )
         .on(Message::Page(Page::Host)),
     ]

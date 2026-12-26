@@ -79,6 +79,20 @@ pub fn create(kind: &'static str) -> Board {
     desk.board()
 }
 
+/// The list of the VM's snapshots, which has none yet, and the question of the first one's name.
+pub fn snapshots() -> [Board; 2] {
+    let mut desk = desk();
+    let (vm, items) = ("tahoe".to_string(), Vec::new());
+    desk.app.overlay = Some(Overlay::Snapshots {
+        vm: vm.clone(),
+        items: items.clone(),
+        choice: 0,
+    });
+    let list = desk.board();
+    (desk.app).snapshots_key(KeyCode::Char('t').into(), vm, items, 0);
+    [list, desk.board()]
+}
+
 /// The VM's settings.
 pub fn settings() -> Board {
     let mut desk = desk();

@@ -181,6 +181,9 @@ enum LaunchStep {
     Up,
 }
 
+/// The field of a snapshot's name ([`crate::view::lists::snapshot_name`]).
+pub const SNAPSHOT_NAME: &str = "snapshot-name";
+
 /// How long a VM's start by its shortcut has no window to say how far it is.
 const LAUNCH_ALONE: Duration = Duration::from_secs(12);
 
@@ -189,6 +192,9 @@ pub struct App {
     session: Option<Session>,
     /// None until the session told the first one.
     pub board: Option<Board>,
+    /// The open list, of snapshots, devices or downloads, which stays in its place under what is
+    /// asked over it.
+    list: Option<Dialog>,
     mode: Mode,
     pub page: Page,
     pub filling: Option<Filling>,
@@ -326,8 +332,9 @@ impl App {
         match message {
             Message::Started(s) => self.session = Some(s),
             Message::Told(desktop::Update::Board(b)) => {
+                let was = self.filling.as_ref().map(|f| f.id);
                 self.told(*b);
-                return self.launched();
+                return Task::batch([self.named(was), self.launched()]);
             }
             Message::Told(desktop::Update::Picture(p)) => {
                 self.picture = Some(Picture {
@@ -535,6 +542,30 @@ impl App {
         self.open()
     }
 
+    /// Gives the keyboard to the name of a snapshot as its question opens, `was` the form before
+    /// it; one that it has already is selected, for the new one to take its place.
+    fn named(&self, was: Option<u64>) -> Task<Message> {
+        match &self.filling {
+            Some(f) if was != Some(f.id) => match f.purpose {
+                Purpose::Snapshot { rename: false, .. } => operation::focus(SNAPSHOT_NAME),
+                Purpose::Snapshot { .. } => {
+                    operation::focus(SNAPSHOT_NAME).chain(operation::select_all(SNAPSHOT_NAME))
+                }
+                _ => Task::none(),
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// What is open as a page, which is the list under what is asked over it; None where the page
+    /// is the VM's or the computer's.
+    pub fn open_page<'a>(&'a self, board: &'a Board) -> Option<&'a Dialog> {
+        match &board.dialog {
+            Some(d) if is_asked(d) => self.list.as_ref(),
+            open => open.as_ref(),
+        }
+    }
+
     /// Opens the window, where it is not open.
     fn open(&self) -> Task<Message> {
         match self.window {
@@ -692,16 +723,14 @@ impl App {
         {
             self.picture = None;
         }
-        let asks = matches!(
-            board.dialog,
-            Some(
-                Dialog::Question { .. }
-                    | Dialog::Text {
-                        kind: TextOf::Note,
-                        ..
-                    }
-            )
-        );
+        let asks = board.dialog.as_ref().is_some_and(is_asked);
+        self.list = match &board.dialog {
+            Some(Dialog::Snapshots { .. } | Dialog::Given { .. } | Dialog::Downloads { .. }) => {
+                board.dialog.clone()
+            }
+            Some(d) if is_asked(d) => self.list.take(),
+            _ => None,
+        };
         self.board = Some(board);
         // A menu goes where another entry would come under the pointer, as "Start VM" where the VM
         // just stopped, and where a question opens.
@@ -710,6 +739,16 @@ impl App {
         {
             self.menu = None;
         }
+    }
+}
+
+/// Whether `d` lies over the page: a question, a note, and the name of a snapshot.
+fn is_asked(d: &Dialog) -> bool {
+    match d {
+        Dialog::Question { .. } => true,
+        Dialog::Text { kind, .. } => *kind == TextOf::Note,
+        Dialog::Form { purpose, .. } => matches!(purpose, Purpose::Snapshot { .. }),
+        _ => false,
     }
 }
 

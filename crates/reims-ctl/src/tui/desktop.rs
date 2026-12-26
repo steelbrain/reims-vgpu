@@ -982,8 +982,16 @@ impl Desk {
             }
             Ask::Submit(form) => self.submit(form),
             Ask::Close => {
+                // The name of a snapshot is asked over the list of them.
+                let list = match &app.overlay {
+                    Some(Overlay::Form(FormKind::Snapshot { vm, .. }, _)) => Some(vm.clone()),
+                    _ => None,
+                };
                 self.put_away();
                 self.go_back();
+                if let Some(vm) = list.filter(|_| self.app.overlay.is_none()) {
+                    self.app.open_snapshots_of(&vm);
+                }
                 self.app.open_waiting();
             }
             Ask::Answer(to, i) => {

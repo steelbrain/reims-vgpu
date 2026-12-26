@@ -1102,3 +1102,31 @@ fn the_last_choices_are_kept() {
         assert_eq!(choices(), of(last));
     }
 }
+
+/// The question of a snapshot's name goes back to the list it was asked over.
+#[test]
+fn a_snapshots_name_not_given_goes_back_to_the_list() {
+    let env = Env::new("desktop-snapshot-name");
+    let dir = env.root.join("vms/tahoe");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut vm = super::super::tests::vm_row("tahoe").vm.unwrap();
+    vm.dir = dir.clone();
+    vm.save().unwrap();
+    let mut reg = Registry::default();
+    reg.add("tahoe", &dir).unwrap();
+    reg.save().unwrap();
+    let (mut desk, _rx) = session(linux());
+    let list = |desk: &Desk| matches!(desk.board().dialog, Some(Dialog::Snapshots { .. }));
+    told(
+        &mut desk,
+        Event::Ask(Ask::Vm("tahoe".into(), VmCommand::Snapshots)),
+    );
+    assert!(list(&desk), "{:?}", desk.board().dialog);
+    told(&mut desk, Event::Ask(Ask::TakeSnapshot));
+    let form = desk.board().dialog;
+    assert!(matches!(form, Some(Dialog::Form { .. })), "{form:?}");
+    told(&mut desk, Event::Ask(Ask::Close));
+    assert!(list(&desk));
+    told(&mut desk, Event::Ask(Ask::Close));
+    assert_eq!(desk.board().dialog, None);
+}
