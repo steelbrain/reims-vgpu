@@ -36,10 +36,12 @@ const GOOD: [(u32, &str); 11] = [
 
 /// What the script named `name` says of `text`, with each of `given` set, and whether it is right.
 fn says(name: &str, given: &[&str], text: &str) -> (bool, String) {
+    // As they run, not as they were built: an archive of the tests runs in another directory.
+    let crate_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let mut awk = Command::new("awk")
         .args(given.iter().flat_map(|one| ["-v", one]))
         .arg("-f")
-        .arg(format!("{}/tools/{name}", env!("CARGO_MANIFEST_DIR")))
+        .arg(format!("{crate_dir}/tools/{name}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
