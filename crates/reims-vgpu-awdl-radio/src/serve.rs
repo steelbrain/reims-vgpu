@@ -406,6 +406,20 @@ fn once(found: Found) -> &'static str {
     }
 }
 
+/// The card's seat, where its driver is one that may have the link at all.
+fn seated(seat: Option<Seat>) -> Result<Seat, Why> {
+    // The kernel names every real card's driver while the card has one, so there is no name as the
+    // card comes or goes. Without it nothing says whether the link may be on the card.
+    let Some(seat) = seat.filter(|seat| !seat.driver.is_empty()) else {
+        let says = "the kernel doesn't name the Wi-Fi card's driver";
+        return Err(Why::Now(says.into()));
+    };
+    if shown::stops(&seat.driver) {
+        return Err(Why::Stops(seat.driver));
+    }
+    Ok(seat)
+}
+
 /// The kernel's `e` about `what`, which may pass.
 fn passing(what: &str) -> impl Fn(io::Error) -> Why {
     move |e| Why::Now(format!("{what}: {e}"))
@@ -847,17 +861,13 @@ impl Service {
         cards.retain(|c| self.given.card.is_none_or(|n| n == c.number));
         let mut why = Why::No(No::Card);
         for mut card in cards {
-            // The kernel names every real card's driver while the card has one, so there is no name as
-            // the card comes or goes. Without it nothing says whether the link may be on the card.
-            let Some(seat) = Seat::of(card.number).filter(|seat| !seat.driver.is_empty()) else {
-                let says = "the kernel doesn't name the Wi-Fi card's driver";
-                why = why.or(Why::Now(says.into()));
-                continue;
+            let seat = match seated(Seat::of(card.number)) {
+                Ok(seat) => seat,
+                Err(no) => {
+                    why = why.or(no);
+                    continue;
+                }
             };
-            if shown::stops(&seat.driver) {
-                why = why.or(Why::Stops(seat.driver));
-                continue;
-            }
             let mut there = wifi.interfaces().map_err(passing(asks))?;
             // A guest that starts while another has the link is told what the card can do, and not of
             // the one channel the link is on just then.
