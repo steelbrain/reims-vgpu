@@ -5788,10 +5788,9 @@ mod tests {
     /// `factorFormat`, `controlPointIndexType`, `factorStepFunction` and `outputWinding`, then
     /// `maxVertexCallStackDepth` and `maxFragmentCallStackDepth`, each Metal's raw value as given.
     /// Every value but the factor format, whose one value is Metal's `Half`, is other than
-    /// Metal's default. The pipeline is of `render_tess`, a post-tessellation vertex function,
-    /// which rt's translator makes none of: rt refuses the pipeline, with an error that names its
-    /// code (`rt-refused-translation`), counted under it, and the record carries the descriptor
-    /// all the same.
+    /// Metal's default. The pipeline is of `render_tess`, a post-tessellation vertex function; rt
+    /// makes it, indexed control points beside factors that step per instance and are scaled among
+    /// its state, and nothing is counted as refused.
     #[test]
     fn on_vulkan_a_render_pipeline_record_carries_its_tessellation_state() {
         in_recording_child(
@@ -5837,12 +5836,9 @@ mod tests {
                 };
                 let refused = counted("rt-refused-translation");
                 let made = device.new_render_pipeline_state_full(&desc);
-                let error = made.expect_err("rt translates no tessellation");
-                assert!(
-                    error.description.contains("(rt-refused-translation)"),
-                    "{error:?}"
-                );
-                assert_eq!(counted("rt-refused-translation") - refused, 1);
+                let state = made.expect("rt makes a tessellation pipeline of this state");
+                let state = state.expect("a pipeline state");
+                assert_eq!(counted("rt-refused-translation"), refused);
                 let (calls, _) =
                     recorded(streams, |calls| calls.iter().any(|c| c.selector == MADE));
                 let made = (calls.iter())
@@ -5897,7 +5893,7 @@ mod tests {
                     ("maxFragmentCallStackDepth", Value::Uint(3)),
                 ]);
                 assert_eq!(fields[17..], expected, "{made:?}");
-                drop((vertex, fragment, vertex_library, fragment_library));
+                drop((state, vertex, fragment, vertex_library, fragment_library));
             },
         );
     }

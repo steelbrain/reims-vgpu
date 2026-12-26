@@ -161,8 +161,9 @@
 //! formats and raster sample count beside the pass's attachments' formats and sample counts; and a
 //! viewport rt refused where it is set (`Draw-Viewport`), its six values ([`DrawDetail`]). A draw
 //! rt refuses under a viewport depth range past `[0, 1]` (`Draw-Viewport` too, refused at the
-//! draw where its pass has a depth attachment or its fragment function may read `[[position]]`'s
-//! z or w) is named as a draw.
+//! draw: of a mesh state; of a vertex function that writes `[[viewport_array_index]]` over
+//! viewports of different ranges; and, under the `Clamp` depth clip mode, of a range all past
+//! `[0, 1]` whose fragment function may read `[[position]]`'s z or w) is named as a draw.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -4955,9 +4956,10 @@ mod tests {
     /// A pass renders at the sample positions its descriptor sets: of four samples, a triangle whose
     /// left edge runs down the middle of the target's column 1 covers in that column no sample of
     /// four in the pixel's left half, each of four in its right half, and some of the default
-    /// ones, which the pixel's resolved colour tells. Counted nowhere. With a depth attachment, and
-    /// on a device that has no programmable positions, the pass renders at the default ones,
-    /// counted.
+    /// ones, which the pixel's resolved colour tells. Counted nowhere. On a device that has no
+    /// programmable positions the pass renders at the default ones, counted. With a depth
+    /// attachment it renders at its own where the device's image layouts are unified, and
+    /// elsewhere at the default ones, counted.
     #[test]
     fn a_pass_renders_at_its_sample_positions_on_vulkan() {
         let platform = RtPlatform::new();
@@ -5069,9 +5071,21 @@ mod tests {
             assert_eq!(refusals(), before + 1);
         }
         let (before, passes) = (refusals(), counted(Unbuilt::RenderPass.code()));
-        assert_eq!(drawn(&right, Some(&depth)), default);
-        assert_eq!(counted(Unbuilt::RenderPass.code()), passes + 1);
-        assert_eq!(refusals(), before + 1);
+        let beside_depth = drawn(&right, Some(&depth));
+        let unbuilt = counted(Unbuilt::RenderPass.code()) - passes;
+        assert_eq!(refusals(), before + unbuilt);
+        match unbuilt {
+            // rt names no unified layouts of the device's: its count of the pass tells them.
+            0 => {
+                assert!(device.facts().programmable_sample_positions);
+                assert_eq!(beside_depth, row(green));
+                assert_eq!(drawn(&left, Some(&depth)), row(red));
+                assert_eq!(drawn(&[], Some(&depth)), default);
+                assert_eq!(refusals(), before);
+            }
+            1 => assert_eq!(beside_depth, default),
+            more => panic!("one pass counted {more} times"),
+        }
     }
 
     /// A cut stores and loads each sample of a pass's attachments, and the texels of a packed depth
