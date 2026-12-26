@@ -3418,6 +3418,26 @@ answered in (or the answer's own time where no `VBLANK` came within a period),
 and a display pipe VBL request is answered once, at the next refresh, with that
 refresh's time and the next one's.
 
+An arm64 guest has its `VBLANK`s on while swaps come, and off while its picture
+stands still, when nothing in it waits for one. The framebuffer's class keeps
+the refreshes' count, time and period from its vblank note and tells nobody of
+them: it sends them to its vsync clients as a swap completes, and never at a
+refresh (read in every size of the class from macOS 14.0 to 27.3, whose own
+paravirtual display makes no such note at all). WindowServer paces itself and
+the display links it feeds by a timer of its own, lined up with the swaps'
+presentation times (read, 27.0.1). So the kext turns them on right before a
+swap's present, on the ring ahead of it, and off 12 refreshes after the last
+swap's answer, long enough that an animation of 10 frames a second at 120 Hz
+turns none off between two frames (`guest/kext/src/RgfxVblankRest.hpp`). The
+first swap after a rest has its refresh's `VBLANK` before its answer; where a
+host with no window answers sooner, its time is the refresh of the grid, which
+goes on through the rest, that the answer came in. The kext forgets the class's
+last vblank as they stop, or the class would take the rest for the display's
+period.
+**Measured** on macOS 26 under HVF, at 60 Hz with no host window: the device's
+interrupts at rest go from 60 a second to under 1, and a frame that comes alone,
+an animation and the cursor are shown when they were with the `VBLANK`s always on.
+
 **The display's colour.** A Mac's display pipe applies colour stages to what it
 shows: plane 0's gamma table (selector 5), the pipe's gamma table before its
 colour matrix (6), the matrix, which rides the transaction at 0xb0 with dirty

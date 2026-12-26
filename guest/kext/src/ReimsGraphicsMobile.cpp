@@ -6,7 +6,8 @@
  * Each override logs its first calls (kLogFirst a boot), and the swaps a line a minute. The class
  * queues the swaps a process submits, and swap_begin_gated takes them off its queue as Apple's
  * paravirtual display does: the device presents a swap's layer-0 surface, and the swap completes
- * once the host answers the present. The device's refreshes reach the class as its vblank note.
+ * once the host answers the present. The device's refreshes reach the class as its vblank note
+ * while swaps come, and rest with the picture (RgfxVblankRest.hpp).
  * Each completed swap's presentation time reaches WindowServer as frame info, which the paravirtual
  * display has none of: supported_frame_info answers the tags the device fills, and a record of the
  * swap goes to each notify request's client, through its shared data queue
@@ -117,6 +118,12 @@ extern "C" void rgfxLegacyDropAbortedSwaps(IOMobileFramebufferLegacy *self, bool
     __asm__("__ZN25IOMobileFramebufferLegacy22dropAbortedSwaps_gatedEb");
 extern "C" void rgfxLegacyDropDummySwaps(IOMobileFramebufferLegacy *self)
     __asm__("__ZN25IOMobileFramebufferLegacy20dropDummySwaps_gatedEv");
+// The class's own forgetting of its last vblank's time and period, for a display whose vblanks
+// stop: its next note_vbl_ISR then takes the period it is given, not the time since the last. The
+// class writes two of its fields and calls nothing: called directly, under the name every release
+// from 14 to 27.3 exports, where the notes are made (mobileVblank).
+extern "C" void rgfxLegacyResetVblankTimes(IOMobileFramebufferLegacy *self)
+    __asm__("__ZN25IOMobileFramebufferLegacy23reset_vbl_timings_gatedEv");
 // The class's own dispatch of a swap-info record to each notify request it holds, through the
 // display's do_swap_info_notify_gated (RgfxLegacySwapInfo.hpp), which the paravirtual display's
 // notify_swap_done_gated calls: called directly, under the name every release from 14 to 27.3
@@ -213,6 +220,7 @@ bool ReimsGraphics::startMobile()
 	keptPresent = {};
 	mobileTransaction = 0;
 	mobileSwapShowing = nullptr;
+	mobileVblanks = RgfxVblankRest();
 	mobileSwapRate.clear();
 	mobileSwapRateWindow = 0;
 	mobileShownAt = 0;
@@ -1014,7 +1022,45 @@ void ReimsGraphics::mobileVblank(OSObject *client, UInt64 count, UInt64 time, UI
 	ReimsGraphics *self = static_cast<ReimsGraphics *>(client);
 	if (logged(kVblank))
 		IOLog("ReimsGraphics: vblank %llu at %llu, next %llu\n", count, time, next);
-	self->note_vbl_ISR(static_cast<uint32_t>(count));
+	// The note takes the display's period, in nanoseconds, which the class goes by at the first one
+	// after its times were reset.
+	self->note_vbl_ISR(static_cast<uint32_t>(self->vblankClock.period()));
+	IOSimpleLockLock(self->interruptLock);
+	const bool rests = self->mobileVblanks.refreshed();
+	if (rests)
+		self->pipes.setVblank(self, false);
+	IOSimpleLockUnlock(self->interruptLock);
+	if (rests) {
+		rgfxLegacyResetVblankTimes(self);
+		// The work loop's pass posts the stop.
+		self->kickWorkLoop();
+	}
+}
+
+// The device's VBLANKs on for the display, where they rested: posted here, so that the refresh
+// that shows a present posted after this sends its VBLANK before the present's answer, as
+// RgfxVblankClock takes it. A ring with no room leaves it to the work loop, which posts it before
+// the present that found none either (serviceDisplay). Never blocks.
+void ReimsGraphics::wakeMobileVblanks(bool presents)
+{
+	if (!mobilePipe || !device || !device->ready)
+		return;
+	IOSimpleLockLock(interruptLock);
+	const bool starts = presents ? mobileVblanks.presents() : mobileVblanks.wake();
+	if (starts)
+		pipes.setVblank(this, true);
+	IOSimpleLockUnlock(interruptLock);
+	if (starts && (device->postVblank(this, false) & kServiceNoRoom))
+		kickWorkLoop();
+}
+
+// The swap shown has its answer, or its present was not sent: the VBLANKs rest once the tail after
+// it is over (mobileVblank).
+void ReimsGraphics::restMobileVblanks()
+{
+	IOSimpleLockLock(interruptLock);
+	mobileVblanks.answered();
+	IOSimpleLockUnlock(interruptLock);
 }
 
 void ReimsGraphics::mobilePresented(OSObject *client, UInt64 seqno, UInt32 status, UInt64 time)
@@ -1099,9 +1145,12 @@ void ReimsGraphics::beginMobileSwaps()
 		if (id) {
 			const UInt32 transaction = ++mobileTransaction;
 			mobileSwapShowing = mobileSwapAnswer ? swap : nullptr;
+			wakeMobileVblanks(true);
 			presented = presentOrKeep(id, transaction, &kept);
 			if (presented != kIOReturnSuccess)
 				mobileSwapShowing = nullptr;
+			if (!mobileSwapShowing)
+				restMobileVblanks();
 		}
 		if (logged(kSwapShown))
 			IOLog("ReimsGraphics: swap %p begun: surface %u, present 0x%x seqno %llu%s\n", swap, id,
@@ -1293,6 +1342,7 @@ void ReimsGraphics::completeMobileSwap()
 	if (!swap || !mobileSwapLayout)
 		return;
 	mobileSwapShowing = nullptr;
+	restMobileVblanks();
 	// The class may have finished the swap itself meanwhile (an abort or a stop).
 	RgfxLegacySwapQueue queue(this, *mobileSwapLayout);
 	if (queue.current() != swap)
@@ -1463,7 +1513,8 @@ RgfxIOMFBWord ReimsGraphics::start_hardware()
 	// The class's start calls this last, and fails unless it answers true. The device runs
 	// already (start). Power management's state reaches the class through its setPowerState,
 	// which records it: the class drops every swap submitted while the display is off. The
-	// vblanks start here, once the class has its work loop and swap queue.
+	// vblanks come first here, once the class has its work loop and swap queue, so that the clock
+	// has the display's period before its first swap, and rest until that (RgfxVblankRest.hpp).
 	PMinit();
 	if (IOService *provider = getProvider())
 		provider->joinPMtree(this);
@@ -1503,8 +1554,7 @@ RgfxIOMFBWord ReimsGraphics::start_hardware()
 	IOLog("ReimsGraphics: display %u starts in timing %u: 0x%x, %ux%u at %u.%03u Hz\n", displayId,
 	      startTiming, shown, start.width, start.height, start.refreshMhz / 1000,
 	      start.refreshMhz % 1000);
-	if (mobilePipe)
-		setPipeVblankEnabled(this, true);
+	wakeMobileVblanks(false);
 	rgfxLegacyHotPlugNotify(this, 1);
 	mobileHotPlugged = true;
 	return 1;
@@ -1775,6 +1825,8 @@ IOReturn ReimsGraphics::setMobileMode(uint32_t colorId, uint32_t timingId, Mode 
 			setProperty("DisplayHeight", mode.height, 32);
 			setProperty("DPTimingModeId", timingId, 64);
 			__atomic_store_n(&mobileTimingId, timingId, __ATOMIC_RELAXED);
+			// The mode's period, from its first refreshes.
+			wakeMobileVblanks(false);
 		}
 	}
 	return r;

@@ -56,6 +56,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxModesChange.hpp"
 #include "RgfxRegisterHold.hpp"
 #include "RgfxSwapRate.hpp"
+#include "RgfxVblankRest.hpp"
 #endif
 #include <kern/thread_call.h>
 
@@ -543,6 +544,7 @@ private:
 	static constexpr UInt32 kServiceDid = 1u << 0;
 	static constexpr UInt32 kServiceNoRoom = 1u << 1;
 	UInt32 serviceDisplay(ReimsGraphics *fb);
+	UInt32 postVblank(ReimsGraphics *fb, bool glides);
 	UInt32 postKept(ReimsGraphics *fb);
 	bool postCursor(const RgfxMoveCursor &m);
 	// A PRESENT_SURFACE, with the surface's CPU generation where it is `cached`; makePresent makes
@@ -760,8 +762,8 @@ private:
 	ReleaseAnswerHook releaseHook;
 
 	// Display 0's alone, held across the post of what a display keeps for want of room on ring 0
-	// (RgfxKeptPosts.hpp), before interruptLock and the ring's submitLock where they are taken.
-	// On x86-64 hiddenLock is taken before it.
+	// (RgfxKeptPosts.hpp) and of its SET_VBLANK (postVblank), before interruptLock and the ring's
+	// submitLock where they are taken. On x86-64 hiddenLock is taken before it.
 	IOSimpleLock *keptLock;
 	// Under it: this display's MOVE_CURSOR that found no room (postCursor).
 	RgfxKeptPost<RgfxMoveCursor> keptCursor;
@@ -788,10 +790,17 @@ private:
 	static IOReturn wranglerMessage(void *target, void *refCon, UInt32 type, IOService *wrangler,
 	                                void *argument, vm_size_t size);
 
-	// The work loop's alone, each framebuffer's for its display: what SET_VBLANK last asked, what
-	// SET_DISPLAY_POWER last told and the refreshes' times; and, display 0's, the displays whose
-	// DISPLAY_CHANGED asked for a refresh, waiting to be sent or answered (RgfxDisplayRefresh).
+	// Under display 0's keptLock: what this display's SET_VBLANK last asked (postVblank).
 	bool vblankSent;
+	// The work loop's alone, each framebuffer's for its display: what SET_DISPLAY_POWER last told
+	// and the refreshes' times; and, display 0's, the displays whose DISPLAY_CHANGED asked for a
+	// refresh, waiting to be sent or answered (RgfxDisplayRefresh). kVblanksRest is whether the
+	// framebuffer's VBLANKs being off is its own rest from them (RgfxVblankRest.hpp).
+#if defined(__arm64e__)
+	static constexpr bool kVblanksRest = true;
+#else
+	static constexpr bool kVblanksRest = false;
+#endif
 	bool panelTold;
 	RgfxVblankClock vblankClock;
 	RgfxDisplayRefresh refreshes;
@@ -987,6 +996,12 @@ private:
 	// source on the class's work loop (retained, with the work loop) that the answer signals.
 	const RgfxLegacySwapLayout *mobileSwapLayout;
 	void *mobileSwapShowing;
+	// Whether the device sends the display's VBLANKs (RgfxVblankRest.hpp), under interruptLock with
+	// the pipe's registration for them, which follows it. wakeMobileVblanks turns them on, ahead of
+	// any present posted after it, `presents` where a swap's present follows.
+	RgfxVblankRest mobileVblanks;
+	void wakeMobileVblanks(bool presents);
+	void restMobileVblanks();
 	IOInterruptEventSource *mobileSwapAnswer;
 	IOWorkLoop *mobileSwapLoop;
 	// What the swaps did over the minute now running, logged once it is over (RgfxSwapRate.hpp),

@@ -895,16 +895,16 @@ UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 	Interrupt late = {};
 	if (fb->displayChange.armed(fb->connect.enabled && fb->connect.proc))
 		late = fb->connect;
-	bool want = fb->vblankWanted || fb->pipes.anyVblank();
 	const bool panel = fb->panelWanted;
 	IOSimpleLockUnlock(interruptLock);
+	bool glides = false;
 #if defined(__x86_64__)
 	// A wheel's notches glide a step at each refresh of display 0 (pointerGlide), and no further
 	// once its panel goes dark.
 	if (fb == this) {
 		if (!panel)
 			endPointerGlide();
-		want = want || pointerGlides();
+		glides = pointerGlides();
 	}
 #endif
 	UInt32 served = 0;
@@ -912,16 +912,7 @@ UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 		late.proc(late.target, late.ref);
 		served |= kServiceDid;
 	}
-	if (want != fb->vblankSent) {
-		RgfxSetVblank v = {};
-		v.display = fb->displayId;
-		v.enabled = want ? 1u : 0u;
-		served |= kServiceDid;
-		if (tryPost(RGFX_CMD_SET_VBLANK, &v, sizeof(v), nullptr))
-			fb->vblankSent = want;
-		else
-			served |= kServiceNoRoom;
-	}
+	served |= postVblank(fb, glides);
 	if (rgfxPanelToSend(displayPowerTaken, panel, fb->panelTold)) {
 		RgfxSetDisplayPower p = {};
 		p.display = fb->displayId;
@@ -933,6 +924,30 @@ UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 			served |= kServiceNoRoom;
 	}
 	return served | postKept(fb);
+}
+
+// Display `fb`'s SET_VBLANK where it wants its VBLANKs, or, `glides`, the wheel does, and the host
+// was last told otherwise: posted under keptLock, so the newest want is the last the host is told,
+// whether the work loop posts it or a swap's present (wakeMobileVblanks). Never blocks.
+UInt32 ReimsGraphics::postVblank(ReimsGraphics *fb, bool glides)
+{
+	UInt32 served = 0;
+	IOSimpleLockLock(keptLock);
+	IOSimpleLockLock(interruptLock);
+	const bool want = glides || fb->vblankWanted || fb->pipes.anyVblank();
+	IOSimpleLockUnlock(interruptLock);
+	if (want != fb->vblankSent) {
+		RgfxSetVblank v = {};
+		v.display = fb->displayId;
+		v.enabled = want ? 1u : 0u;
+		served = kServiceDid;
+		if (tryPost(RGFX_CMD_SET_VBLANK, &v, sizeof(v), nullptr))
+			fb->vblankSent = want;
+		else
+			served |= kServiceNoRoom;
+	}
+	IOSimpleLockUnlock(keptLock);
+	return served;
 }
 
 // What display `fb` keeps for want of room (RgfxKeptPosts.hpp), posted again.
@@ -1161,7 +1176,7 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		const UInt32 displays = copyDisplays(fbs);
 		for (UInt32 d = 0; d < displays; d++) {
 			ReimsGraphics *fb = fbs[d];
-			UInt64 shown = clockAbsolute(fb->vblankClock.shownAt(nowNs));
+			UInt64 shown = clockAbsolute(fb->vblankClock.shownAt(nowNs, kVblanksRest));
 			OSObject *clients[kMaxPipeClients];
 			IOSimpleLockLock(interruptLock);
 			UInt32 n = fb->pipes.all(clients);
