@@ -225,13 +225,13 @@ where
         self.hand_over(ask, make, false);
     }
 
-    /// [`Self::want`], where no spare of another ask is kept or being made; else nothing, so all
+    /// `want`, where no spare of another ask is kept or being made; else nothing, so all
     /// the spares are of one ask and no more than the depth.
     pub(super) fn want_alone(&self, ask: K, make: impl FnMut() -> Option<T> + Send + 'static) {
         self.hand_over(ask, make, true);
     }
 
-    /// [`Self::want`]'s hand-over, or, where `alone`, [`Self::want_alone`]'s.
+    /// `want`'s hand-over, or, where `alone`, [`Self::want_alone`]'s.
     fn hand_over(&self, ask: K, make: impl FnMut() -> Option<T> + Send + 'static, alone: bool) {
         let depth = self.depth.load(Ordering::Relaxed);
         let need = {
