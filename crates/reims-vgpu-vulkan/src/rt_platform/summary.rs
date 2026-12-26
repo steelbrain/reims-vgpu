@@ -41,9 +41,9 @@
 //!   heap may have written their bytes; the draws that read an attachment of their own pass in
 //!   place, through the attachment feedback loop, then those that read a colour attachment in
 //!   place on a device without the loop, through the input attachment the pass renders it as, and
-//!   the by-region barriers inside the pass before such reads after earlier draws Metal orders
-//!   before them (which count in the barriers too), and the copies into the image's shadow a
-//!   draw there that reads otherwise takes first; the draws beyond a draw's own that a pipeline
+//!   the by-region barriers inside the pass before such reads of a colour an earlier draw of the
+//!   pass or its clear wrote (which count in the barriers too), and the copies into the image's
+//!   shadow a draw there that reads otherwise takes first; the draws beyond a draw's own that a pipeline
 //!   state whose fragment function writes `[[stencil]]` takes on a device without
 //!   `VK_EXT_shader_stencil_export`, one for each stencil bit and one for the depth; the
 //!   executions of indirect command buffers' commands that render encoders recorded, and the

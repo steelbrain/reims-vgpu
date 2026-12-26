@@ -101,16 +101,18 @@ const SUBMIT_THREAD: &str = "m2v-submit";
 
 /// The threads the runtime serves a device with, which it starts itself with the device: the one
 /// that submits, the one that hears of each completion, the one that does its work for what the
-/// host makes due while it waits on the GPU, the one that destroys and the one that makes memory.
-/// Without any one of them the device is of no more use, so a panic there ends the process
-/// (architecture 6.5). The runtime's other threads end with a call that waits for them, which
-/// their panic goes on in, or do nothing a caller waits for.
-pub const RUNTIME_THREADS: [&str; 5] = [
+/// host makes due while it waits on the GPU, the one that destroys, the one that makes memory and
+/// the one that reads and writes the cache directory. A panic on any of them ends the process
+/// (architecture 6.5): without one of the first five the device is of no more use, and without the
+/// last no shader made from then on is kept for the next start. The runtime's other threads end
+/// with a call that waits for them, which their panic goes on in, or do nothing a caller waits for.
+pub const RUNTIME_THREADS: [&str; 6] = [
     SUBMIT_THREAD,
     "m2v-complete",
     "m2v-host",
     "m2v-reaper",
     "m2v-blocks",
+    "m2v-cache",
 ];
 
 /// The runtime's threads that take the place of the one that hears of each completion while a
@@ -247,6 +249,7 @@ counts! {
     "rt-restoring-make-shared-wait-ns" restoring_make_shared_wait_nanos;
     "rt-allocation-retries" allocation_retries, degrades;
     "rt-allocation-retries-made" allocation_retries_made;
+    "rt-ring-spills" ring_spills, degrades;
     "rt-private-remade-after-frees" private_remade_after_frees;
     "rt-submit-barriers" submit_barriers;
     "rt-managed-over-releases" managed_over_releases;
@@ -3431,14 +3434,14 @@ mod tests {
 
     /// The threads the runtime starts with a device are those whose panic ends the process
     /// ([`RUNTIME_THREADS`]): one it renames or adds is to be named there too, or left out with its
-    /// reason, as the one that empties a removed store's directory is, which nothing waits for
+    /// reason
     #[test]
     fn the_runtime_s_threads_are_the_ones_named_on_vulkan() {
         let platform = RtPlatform::new();
         let _device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let mut named: Vec<String> = (crate::os::thread_times().into_iter())
             .map(|thread| thread.name)
-            .filter(|name| name.starts_with("m2v-") && !name.starts_with("m2v-store-"))
+            .filter(|name| name.starts_with("m2v-"))
             .collect();
         named.sort_unstable();
         let mut known = RUNTIME_THREADS;
