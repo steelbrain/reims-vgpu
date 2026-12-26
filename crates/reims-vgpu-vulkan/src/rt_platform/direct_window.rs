@@ -870,6 +870,8 @@ mod tests {
     fn a_window_s_frames_go_through_direct3d_on_vulkan() {
         let (platform, _under, mut window) = over_hidden();
         for size in [(64, 48), (64, 48), (64, 48), (80, 40), (80, 40)] {
+            // Whatever the last one took on a busy host.
+            window.behind = false;
             take(&mut window, size);
             assert!(window.screen.lock().taken);
             // Taken again, its turn kept.
@@ -900,12 +902,17 @@ mod tests {
         window.present(&drawn)
     }
 
+    /// Waits until every frame of `window`'s drawn ahead of its turn was shown.
+    fn shown(window: &DirectWindow) {
+        let ahead = window.ahead.as_ref();
+        assert!((0..300).any(|_| ahead.is_none_or(Ahead::idle)));
+    }
+
     /// `window`'s next frame, drawn ahead of its turn, whatever the last one took.
     fn take_ahead(window: &mut DirectWindow, size: (u64, u64)) {
         // What the last frame took is asked for, so the take does not ask it.
-        if let Some(ahead) = &window.ahead {
-            let _ = (ahead.idle(), ahead.spent());
-        }
+        shown(window);
+        let _ = window.ahead.as_ref().and_then(Ahead::spent);
         window.behind = true;
         take(window, size);
     }
@@ -926,12 +933,7 @@ mod tests {
             assert_eq!(window.early, frame > 0);
             textures.push(window.at);
             assert_eq!(clear(&mut window), Present::Taken, "frame {frame}");
-            let ahead = window.ahead.as_ref();
-            for _ in 0..100 {
-                if ahead.is_none_or(Ahead::idle) {
-                    break;
-                }
-            }
+            shown(&window);
             assert_eq!(window.screen.lock().copied, frame + 1);
             assert_eq!(window.look(), (false, false));
             let [red, green, blue] = asks::COLOUR;
@@ -966,7 +968,7 @@ mod tests {
         take_ahead(&mut window, (64, 48));
         fail_next_present();
         assert_eq!(clear(&mut window), Present::Taken);
-        while !window.ahead.as_ref().expect("the thread").idle() {}
+        shown(&window);
         assert_eq!(window.look(), (false, true));
         assert_eq!(route(), Route::Vulkan);
         let next = window.acquire_deferred((64, 48));
