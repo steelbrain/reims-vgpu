@@ -110,9 +110,11 @@ const JOINS_AT_ONCE: u64 = 6;
 /// answer, in microseconds: less than its process waits (`JOINS` in crates/reims-vgpu-wireless/src/
 /// awdl.rs), and a guest told "busy" is back only after five seconds or more.
 const WAITS: u64 = 12_000_000;
-/// And one that had it before, whose process waits for no answer: longer than a join holds, and an access
-/// point's move to another channel that takes the usual time. After one that takes longer it asks again.
-const PAUSED: u64 = 35_000_000;
+/// And one that had it before, whose process waits for no answer: longer than a join holds, an access
+/// point's move to another channel that takes the usual time, and the join after the computer slept, in
+/// which 44 seconds were measured. After one that takes longer it asks again, and then up to 80 seconds
+/// late (`rwlnAwdlAgainMs` in guest/wlan/src/RwlnAwdl.hpp).
+const PAUSED: u64 = 120_000_000;
 /// How long after a card gave the link up it is looked at whether it crashed, in microseconds: a driver
 /// may take a moment to leave what tells of that. A try that begins meanwhile goes on with that.
 const LOOKS_BACK: u64 = 5_000_000;
@@ -3845,11 +3847,11 @@ mod tests {
                 assert_eq!(service.guests[0].waits.is_some(), stays, "{why}, {before}");
             }
         }
-        service.start = now().checked_sub(Duration::from_secs(36)).unwrap();
-        assert_eq!(
-            service.has_none(0, waits(true), &passes()),
-            Some(Report::Busy)
-        );
+        // The join after a sleep takes most of a minute.
+        for (seconds, says) in [(60, None), (121, Some(Report::Busy))] {
+            service.start = now().checked_sub(Duration::from_secs(seconds)).unwrap();
+            assert_eq!(service.has_none(0, waits(true), &passes()), says);
+        }
     }
 
     /// The card is tried in full once the computer is on no network, if it was tried beside a connection
@@ -3871,7 +3873,7 @@ mod tests {
                 assert_eq!(service.guests[0].waits.is_some(), stays);
                 assert!(!service.guests[0].gone);
             }
-            service.start = now().checked_sub(Duration::from_secs(36)).unwrap();
+            service.start = now().checked_sub(Duration::from_secs(121)).unwrap();
             service.join_the_waiting();
             assert_eq!(service.guests[0].gone, before, "it asks again after that");
         }

@@ -181,9 +181,7 @@ with_joins() { # with_joins [DRIVER]: the service with a card of that driver's n
       is "$what: at most $EARLY ms after the first sign, by $k ms" [ "$k" -le "$EARLY" ]; is "$what: and gone at most $GONE ms after it" [ $((g - ${b:-$a})) -le "$GONE" ]
     fi
     [ -z "${OFF:-}" ] || { sleep 12; is "$what: the VM hasn't it beside the connection, which stays" eval '! has && on "$W0"'; return; }
-    # A VM that lost the link for longer asks for it again, and waits twice as long after each no: up to 20 s where the join after a sleep took half a minute. So there it has to get it as it first asks after the join, whenever that is.
-    for k in $(seq 1 "$([ -n "${SLEPT:-}" ] && echo 400 || echo 150)"); do has && break; sleep 0.1; done; b=$(sed -nE 's/^TRY (on|back) ([0-9]*) .*/\2/p' stay.txt | tail -1); k="$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join"
-    if [ -z "${SLEPT:-}" ]; then is "$k" eval 'has && [ $((b - u)) -le 6000 ]'; else is "$k, as it first asks" eval 'has && [ -z "$(awk -v t="$((u + 1000))" "/^TRY no / && \$3 >= t" stay.txt)" ]'; fi
+    for k in $(seq 1 150); do has && break; sleep 0.1; done; b=$(sed -nE 's/^TRY (on|back) ([0-9]*) .*/\2/p' stay.txt | tail -1); is "$what: the VM has it again by itself, $((${b:-0} - u)) ms after the join" eval 'has && [ $((b - u)) -le 6000 ]'
     n=$(offs); sleep 4; is "$what: and both stay" eval 'has && on "$W0" && [ "$(offs)" = "$n" ]'
   }
   up() { ms > up.txt; nmcli --wait 25 connection up id mine ifname "$W0"; }
