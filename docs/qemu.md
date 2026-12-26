@@ -3605,6 +3605,26 @@ that loads it goes on that way; one from before the property refuses a state
 saved with it (`VM subsection 'cpu/pauth-null' in 'cpu' does not exist`).
 reims-ctl suspends no arm64 VM.
 
+### arm64 guests: waiting for a lock
+
+macOS's kernel locks wait with a load-exclusive and a `WFE` in a loop, and on
+an arm64 CPU the store that frees the lock ends the `WFE`. Upstream QEMU
+returns from that `WFE` at once, so a waiting vCPU runs the loop as fast as it
+can, each turn through QEMU's main loop: 21 % of all the instructions up to the
+first SSH login (counted, one boot of macOS 26.6.2 with 4 vCPUs on a loaded
+host). vendor/qemu's `WFE` looks at the lock instead, for up to 2 microseconds,
+and returns as soon as it has changed (`watch_exclusive`,
+`target/arm/tcg/op_helper.c`). An interrupt ends it as well, and an event is
+seen at most 2 microseconds late.
+
+**Measured** with macOS 26.6.2, the two ways in turn in one running VM, on the
+same work (starting processes, touching memory, gzip, awk, SQLite, JavaScript).
+On a quiet host there is no difference, with 2 vCPUs or with 6: five pairs
+each, the watch the quicker in 2 and 3 of them. On a crowded host (load 60 to
+90 on 24 threads) it helps: with 2 vCPUs the work took 25 and 28 % less time
+(two pairs), and with 6 the guest started 3 to 4 times as many processes a
+second in each of three pairs, while the single programs' times went both ways.
+
 ### arm64 guests: the network card
 
 An arm64 VM's network card is one `virtio-net-pci` without an option ROM
