@@ -1104,12 +1104,16 @@ pub(crate) mod tests {
         let stop = std::sync::atomic::AtomicBool::new(false);
         let reads = AtomicU64::new(0);
         std::thread::scope(|s| {
-            s.spawn(|| {
+            let reader = s.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
                     assert_eq!(read(a, 0), 0x3c);
                     reads.fetch_add(1, Ordering::Relaxed);
                 }
             });
+            // The cuts begin once the reader reads: on a busy host they can end before it starts.
+            while reads.load(Ordering::Relaxed) == 0 && !reader.is_finished() {
+                std::thread::yield_now();
+            }
             for i in 0..2000u64 {
                 if i % 2 == 0 {
                     let at = a.wrapping_add(p);
