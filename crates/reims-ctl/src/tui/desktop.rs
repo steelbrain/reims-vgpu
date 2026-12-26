@@ -149,8 +149,6 @@ pub struct Board {
     /// This computer's system, as "Linux".
     pub host: String,
     pub version: String,
-    /// QEMU's version, or None where it is not installed.
-    pub qemu: Option<String>,
     /// The kinds of VM this computer runs, its own first.
     pub kinds: Vec<Kind>,
     pub vms: Vec<Card>,
@@ -1411,7 +1409,6 @@ impl Desk {
         Board {
             host: app.host.os.to_string(),
             version: VERSION.to_string(),
-            qemu: app.qemu.clone(),
             kinds: (Profile::supported_on(app.host).iter())
                 .map(|p| Kind {
                     id: p.id(),

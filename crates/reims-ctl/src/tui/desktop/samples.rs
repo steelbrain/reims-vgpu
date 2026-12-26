@@ -26,7 +26,6 @@ pub(super) fn desk() -> Desk {
     };
     let (tx, _) = channel();
     let mut app = App::with(host);
-    app.qemu = Some("QEMU 11.2.0".into());
     app.gpus = Some(Vec::new());
     app.ipsw_catalog = Some(Ok(Vec::new()));
     let macos = |name: &str, slug: &str| reims_util::Version {

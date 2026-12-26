@@ -297,6 +297,11 @@ enum Msg {
     Progress(String, u64, String),
     Done(String, u64, Result<Said, String>),
     Gpus(Vec<GpuInfo>),
+    /// QEMU's version, or its path where it gives none.
+    Qemu(String),
+    /// QEMU gave its first answers, so what is wrong with a VM is known without a wait
+    /// (ask_qemu).
+    Looked,
     /// Apple's catalog of IPSWs, read as the interface starts on an arm64 host, and as the first
     /// arm64 VM's form opens on another (ask_ipsws).
     Ipsws(Result<Vec<reims_restore::catalog::Entry>, String>),
@@ -549,6 +554,8 @@ struct App {
     rx: Receiver<Msg>,
     gpus: Option<Vec<GpuInfo>>,
     qemu: Option<String>,
+    /// QEMU's first answers are still to come, and what they say of a VM with them.
+    asking_qemu: bool,
     last_state: Instant,
     last_registry: Instant,
     quit: bool,
@@ -626,6 +633,7 @@ impl App {
             rx,
             gpus: None,
             qemu: None,
+            asking_qemu: false,
             last_state: Instant::now(),
             last_registry: Instant::now(),
             quit: false,
@@ -669,17 +677,15 @@ impl App {
 
     fn new(host: Host) -> Result<App> {
         let mut app = App::with(host);
-        app.qemu = host
-            .default_profile()
-            .and_then(|p| install::qemu_binary(p).ok())
-            .map(|q| {
-                install::qemu_version(&q)
-                    .map(|v| v.replace("QEMU emulator version ", "QEMU "))
-                    .unwrap_or_else(|_| paths::tilde(&q))
-            });
+        let qemu = (host.default_profile()).and_then(|p| install::qemu_binary(p).ok());
+        app.qemu = qemu.is_some().then(|| "QEMU".into());
+        app.asking_qemu = qemu.is_some();
         app.reload()?;
         if !app.rows.is_empty() {
             app.table.select(Some(0));
+        }
+        if let Some(qemu) = qemu {
+            app.ask_qemu(qemu);
         }
         if host.default_profile() == Some(Profile::VmappleArm64) {
             app.ask_ipsws();
@@ -702,6 +708,24 @@ impl App {
             );
         }
         Ok(app)
+    }
+
+    /// Has a thread ask `qemu` what the first screen does without: its version, and what it says
+    /// of the selected VM's sound, which it is not asked again. The first run of a QEMU that was
+    /// just downloaded can take many seconds, as Windows scans each of its files.
+    fn ask_qemu(&self, qemu: PathBuf) {
+        let vm = self.selected().and_then(|r| r.vm.clone().ok());
+        let (host, tx) = (self.host, self.tx.clone());
+        std::thread::spawn(move || {
+            if let Some(vm) = vm {
+                let _ = runtime::problems(&vm, host);
+            }
+            let _ = tx.send(Msg::Looked);
+            let version = install::qemu_version(&qemu)
+                .map(|v| v.replace("QEMU emulator version ", "QEMU "))
+                .unwrap_or_else(|_| paths::tilde(&qemu));
+            let _ = tx.send(Msg::Qemu(version));
+        });
     }
 
     fn say(&mut self, s: &str, level: Level) {
@@ -875,6 +899,9 @@ impl App {
     /// are four a second and one for each key: it lists the host's USB devices for a VM that is
     /// given some, through libusb on Windows, and its disks for one given a whole disk.
     fn read_problems(&mut self) {
+        if self.asking_qemu {
+            return;
+        }
         let host = self.host;
         if let Some(r) = self.table.selected().and_then(|i| self.rows.get_mut(i)) {
             r.problems = (r.vm.as_ref().ok()).map(|vm| runtime::problems(vm, host));
@@ -1407,6 +1434,11 @@ impl App {
                     },
                 }
                 let _ = self.reload();
+            }
+            Msg::Qemu(version) => self.qemu = Some(version),
+            Msg::Looked => {
+                self.asking_qemu = false;
+                self.read_problems();
             }
             Msg::Gpus(list) => {
                 let options = gpu_options(&list);
@@ -6413,6 +6445,44 @@ mod tests {
     #[test]
     fn key_hints_fit_an_80_column_terminal() {
         assert!([false, true].map(key_hints).iter().all(|h| h.width() <= 80));
+    }
+
+    /// The interface opens before QEMU, whose first run can take long, answers: what that says of
+    /// the VM and of itself comes after.
+    #[test]
+    fn the_interface_opens_before_qemu_answers() {
+        let env = crate::testenv::Env::new("tui-slow-qemu");
+        let go = env.root.join("go");
+        let waits = format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.1; done\necho QEMU emulator version 11.2.0\n",
+            go.to_string_lossy().replace('\\', "/")
+        );
+        let qemu = crate::testenv::program(&env.root.join("qemu"), &waits);
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = vm_row("mac").vm.unwrap().config;
+        let text = toml::to_string(&config).unwrap();
+        std::fs::write(dir.join(crate::vm::CONFIG_FILE), text).unwrap();
+        let mut reg = Registry::load().unwrap();
+        reg.add("mac", &dir).unwrap();
+        reg.save().unwrap();
+
+        let mut app = App::new(Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        })
+        .unwrap();
+        assert_eq!(app.qemu.as_deref(), Some("QEMU"));
+        assert_eq!(app.selected_name().as_deref(), Some("mac"));
+        assert_eq!(app.rows[0].problems, None);
+        std::fs::write(&go, "").unwrap();
+        while app.qemu.as_deref() == Some("QEMU") {
+            let m = app.rx.recv_timeout(Duration::from_secs(60)).unwrap();
+            app.message(m);
+        }
+        assert_eq!(app.qemu.as_deref(), Some("QEMU 11.2.0"));
+        assert!(app.rows[0].problems.is_some());
     }
 
     /// A stopped VM's row, whose files do not exist.
