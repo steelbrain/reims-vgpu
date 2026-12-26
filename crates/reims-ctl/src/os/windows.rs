@@ -26,6 +26,12 @@ pub fn desktop_dir() -> Option<PathBuf> {
     known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop)
 }
 
+/// The folder for downloads, as the shell names it: a person can have moved it. None where it is
+/// not there.
+pub fn downloads_dir() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads)
+}
+
 /// The Start menu's Programs, the person's own, as the shell names it: an administrator can have
 /// moved it. None where it is not there.
 pub fn programs_dir() -> Option<PathBuf> {
