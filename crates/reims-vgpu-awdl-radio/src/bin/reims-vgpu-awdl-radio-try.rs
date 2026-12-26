@@ -491,7 +491,7 @@ mod beside {
     use reims_vgpu_awdl::frame::write_data;
     use reims_vgpu_awdl::service::{Order, Report};
 
-    use crate::unix::{Guest, ONE, Said, TWO};
+    use crate::unix::{Guest, NO_VERDICT, ONE, Said, TWO};
 
     /// How long the host uses its connection each time.
     const LASTS: Duration = Duration::from_secs(5);
@@ -506,8 +506,6 @@ mod beside {
     const STILL: Duration = Duration::from_secs(10);
     /// How much longer than with no guest beside it nothing may come at most.
     const STANDS: Duration = Duration::from_millis(100);
-    /// The program's end where it can't tell.
-    pub const NO_VERDICT: u32 = 75;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Load {
@@ -950,6 +948,8 @@ mod unix {
     use reims_vgpu_awdl::service::{Channels, Inbox, Order, Report};
     use reims_vgpu_awdl::station::Station;
 
+    /// The program's end where it can't tell.
+    pub const NO_VERDICT: u32 = 75;
     pub const ONE: Address = Address([2, 0x52, 0x56, 0x47, 0, 1]);
     pub const TWO: Address = Address([2, 0x52, 0x56, 0x47, 0, 2]);
     pub const NOBODY: Address = Address([2, 0x52, 0x56, 0x47, 0, 9]);
@@ -1354,7 +1354,7 @@ mod unix {
         std::thread::sleep(Duration::from_secs(1));
         nodes(a, b, &mut said);
         if said.red == 0 && said.none {
-            return crate::beside::NO_VERDICT;
+            return NO_VERDICT;
         }
         said.red
     }

@@ -73,7 +73,7 @@ const COMMON: u16 = 100;
 const LETS_IN: u64 = 1_000_000;
 const MOST_LETS_IN: u64 = 8_000_000;
 /// How long after a sign a connection is not yet taken for one that came of it, in microseconds. It is no
-/// proof that the access point let the computer in: that is what [`crate::host::carries`] goes by.
+/// proof that the access point let the computer in: that is what `crate::host::carries` goes by.
 const SETTLES: u64 = 300_000;
 
 /// What a search that is over was for.
@@ -222,7 +222,7 @@ pub struct Joins {
 
 impl Joins {
     /// Takes in a sign of the host's interface numbered `interface`, whose access point's beacons are
-    /// so far apart (`every`, [`crate::kernel::Joined::every`]), as [`Joins::heard`] does.
+    /// so far apart (`every`, `crate::kernel::Joined::every`), as [`Joins::heard`] does.
     pub fn takes(
         &mut self,
         sign: Sign,
