@@ -3,8 +3,8 @@
 
 use super::fields::{self, SIDES};
 use super::{
-    E, EDGE, PAGE, SIDE, TITLE, advice, body, button, button_of, capital, card, cut, error,
-    explained, fact, grey, heading, host, named, one_line, problem_with, quiet, small,
+    E, EDGE, PAGE, SIDE, TITLE, advice, body, button, button_of, capital, capital_of, card, cut,
+    error, explained, fact, grey, heading, host, named, one_line, problem_of, quiet, small,
 };
 use crate::app::{App, Message};
 use crate::icon::{self, Icon};
@@ -246,7 +246,7 @@ fn screen<'a>(app: &'a App, board: &'a Board, card: &'a Card, more: &'a More) ->
     if card.look == Look::Broken && !more.state.is_empty() {
         notes.push(error(more.state.as_str()));
     }
-    notes.extend((more.warn.as_deref()).map(|w| problem_with(w, "", None)));
+    notes.extend((more.warn.as_deref()).map(|w| problem_of(&card.name, w)));
     let said = (more.problems.iter()).filter(|p| !p.no_sound || !app.silent.contains(&card.name));
     notes.extend(said.map(|p| match p.no_sound {
         // It is advice, and no danger: it can go.
@@ -254,7 +254,7 @@ fn screen<'a>(app: &'a App, board: &'a Board, card: &'a Card, more: &'a More) ->
             let away = Message::Silent(card.name.clone());
             advice(&p.said, sound(card), away)
         }
-        false => problem_with(&p.said, "", None),
+        false => problem_of(&card.name, &p.said),
     }));
     notes.extend(host::opening(board));
     let shown: E = match picture {
@@ -477,7 +477,10 @@ fn rest<'a>(app: &'a App, card: &'a Card, more: &'a More) -> E<'a> {
         .filter(|(k, _)| k != "logs")
         .map(|(k, v)| fact(named(k), v.as_str()));
     let started = (!more.started.is_empty()).then(|| {
-        let said = more.started.iter().map(|s| small(capital(s)).into());
+        let said = more
+            .started
+            .iter()
+            .map(|s| small(capital_of(&card.name, s)).into());
         titled("What its start did", column(said).spacing(8).into())
     });
     column![

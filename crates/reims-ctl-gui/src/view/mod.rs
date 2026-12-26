@@ -701,7 +701,17 @@ fn problem<'a>(s: &str) -> E<'a> {
 
 /// A [`problem`] with what explains it, and what mends it below.
 fn problem_with<'a>(s: &str, more: &str, mend: Option<E<'a>>) -> E<'a> {
-    let said = column![explained(body(capital(&sentence(s))), more)]
+    heeded(capital(&sentence(s)), s, more, mend)
+}
+
+/// A [`problem`] of the VM `vm`, whose name stays as it is where `s` starts with it.
+fn problem_of<'a>(vm: &str, s: &str) -> E<'a> {
+    heeded(capital_of(vm, &sentence(s)), s, "", None)
+}
+
+/// The box of a problem that reads `words`, with the commands that `s` names.
+fn heeded<'a>(words: String, s: &str, more: &str, mend: Option<E<'a>>) -> E<'a> {
+    let said = column![explained(body(words), more)]
         .width(Fill)
         .spacing(10)
         .push(commands(s))
@@ -843,9 +853,24 @@ fn capital(s: &str) -> String {
     }
 }
 
+/// [`capital`] of `s`, but where it starts with the name of the VM `vm`.
+fn capital_of(vm: &str, s: &str) -> String {
+    let named = (s.strip_prefix(vm)).is_some_and(|rest| rest.starts_with([' ', '\'', ':']));
+    if named { s.into() } else { capital(s) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vms_name_keeps_its_first_letter() {
+        let of = |s| capital_of("tahoe", s);
+        assert_eq!(of("tahoe's image is old."), "tahoe's image is old.");
+        assert_eq!(of("tahoe has no sound."), "tahoe has no sound.");
+        assert_eq!(of("its image is old."), "Its image is old.");
+        assert_eq!(of("tahoes are lakes."), "Tahoes are lakes.");
+    }
 
     #[test]
     fn a_step_says_how_far_it_is() {
