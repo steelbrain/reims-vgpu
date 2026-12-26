@@ -20,7 +20,8 @@ and moves origin's development and master to it.
 5. Origin is read again. Where it moved, the tip is rebased, and a leg runs again only where what
    came in asks for it too. A leg both do not ask for keeps its result.
 6. With --push, development and master move to the tip in one push, without force, and are read
-   back. The main checkout's development follows where it is checked out and clean, and the Windows
+   back. The main checkout's development follows where it is checked out and clean, tidy_disk.py removes
+   what landings and lanes leave on this machine's disk and says what is left, and the Windows
    host's tests run after it, but where a later landing that runs them too comes before they begin.
 
   --push        push once every leg is green; without it the landing ends there
@@ -876,6 +877,17 @@ def rebase(tree, base, commit, name, after=None):
     stop(f"{name} on {base[:12]}: {r.stderr.strip()}")
 
 
+HELD = []  # the locks of the landings of this process, which its end lets go of
+
+
+def hold(out):
+    """Holds the landing's directory OUT until this process ends, beside other calls of the same landing:
+    tidy_disk.py removes none that is held."""
+    lock = open(out / "lock", "a")
+    fcntl.flock(lock, fcntl.LOCK_SH)
+    HELD.append(lock)
+
+
 def freeze(repo, main, url, branches, after):
     """(the landing's directory, the base): its tree holds BRANCHES rebased on origin's development, or on AFTER."""
     commits = [git("rev-parse", "--verify", f"{b}^{{commit}}", cwd=repo) for b in branches]
@@ -883,9 +895,10 @@ def freeze(repo, main, url, branches, after):
     name = hashlib.sha256(" ".join([base, *commits]).encode()).hexdigest()[:12]
     out = Path(main) / "target/land" / name
     tree = out / "tree"
-    if not (out / "frozen").exists():
+    out.mkdir(parents=True, exist_ok=True)
+    hold(out)
+    if not (out / "frozen").exists() or not tree.exists():
         remove(main, out)  # what a freeze that did not end left
-        out.mkdir(parents=True, exist_ok=True)
         # A worktree of the main checkout, not a clone: potluck keeps a copy of each repository on
         # each machine, by its path, and a clone's would be copied whole before its first job.
         if not after:
@@ -984,6 +997,15 @@ def push(main, tree, url):
     else:
         say(f"{main} is not on a clean development: left as it is")
     return True
+
+
+def tidy(main):
+    """Runs tidy_disk.py. The landing is over by then, so nothing it does or meets can fail it."""
+    try:
+        subprocess.run([sys.executable, str(Path(__file__).resolve().with_name("tidy_disk.py"))], cwd=main, timeout=600,
+                       stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        say(f"disk: {e}")
 
 
 def windows(main, out, url):
@@ -1131,6 +1153,7 @@ def main():
                     published(tree, plan)
                 if push(main_checkout, tree, url):
                     tell_untested()
+                    tidy(main_checkout)
                     break
                 now = remote_heads(url)["development"]
             # What came in was checked as it landed, so only a leg that both sides ask for is run again.

@@ -58,6 +58,9 @@ scripts/internal/           what developing the project runs
                             one build (below)
   land.py                   lands finished branches: the checks, then the push
                             (land_test.py is its test, which xtask's tests run)
+  tidy_disk.py              removes what landings and lanes leave on the disk,
+                            and says what is ours; land.py runs it after a
+                            push (tidy_disk_test.py is its test, as land.py's)
   dispatch.sh               potluck's dispatch for a job that names its machine,
                             and to no machine that takes no job of ours; one
                             that asks for no GPU is shown none

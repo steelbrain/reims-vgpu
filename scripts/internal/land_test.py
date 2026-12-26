@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
 landing would run are noted instead. What runs again after a rebase, and where a job is sent. Whose Windows
-run comes next. Which fixes it refuses for want of a test. And a leg's script run here: its jobs where the
-landing is stopped, and a second call beside it. xtask's tests run it."""
+run comes next. Which fixes it refuses for want of a test. That a push has the disk tidied, and holds the
+landing meanwhile. And a leg's script run here: its jobs where the landing is stopped, and a second call beside
+it. xtask's tests run it."""
 
 import contextlib
 import importlib.util
@@ -72,10 +73,18 @@ class Origin(unittest.TestCase):
         self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
         self.git("checkout", "-q", at)
 
+    def tidy(self, main):
+        """In tidy_disk.py's place, which cleans the machine it runs on: the landings that it would find held."""
+        self.tidied.append([out.name for out in Path(main, "target/land").iterdir() if not self.free(out / "lock")])
+
+    def free(self, lock):
+        with open(lock) as f:
+            return land.taken(f)
+
     def land(self, *words, legs=None):
         """The exit code of land.py; self.runs has the legs of each of its rounds, self.said what it printed. LEGS
         stands in for each leg instead, where a test is about which of them a round runs."""
-        self.runs, said = [], io.StringIO()
+        self.runs, self.tidied, said = [], [], io.StringIO()
 
         def run(landing, plan, only=None):
             self.runs.append([name for name in plan.legs if only is None or name in only])
@@ -84,7 +93,8 @@ class Origin(unittest.TestCase):
                 during()
             return True
 
-        patches = [mock.patch.object(land.Landing, *(("run_leg", legs) if legs else ("run", run))),
+        patches = [mock.patch.object(land, "tidy", self.tidy),
+                   mock.patch.object(land.Landing, *(("run_leg", legs) if legs else ("run", run))),
                    mock.patch.object(land, "machines", lambda repo: None),
                    mock.patch.object(land, "ci_is_red", lambda url: None), mock.patch.object(land, "windows", lambda *_: 0),
                    mock.patch.object(sys, "argv", ["land.py", *words])]
@@ -149,6 +159,26 @@ mod tests {
     }
 }
 """
+
+
+class Tidied(Origin):
+    def test_a_push_has_the_disk_tidied_while_its_landing_is_held(self):
+        self.assertEqual(self.land("change"), 0)
+        self.assertEqual(self.tidied, [])
+        self.assertEqual(self.land("--push", "change"), 0)
+        self.assertEqual([len(held) for held in self.tidied], [1])
+
+    def test_a_landing_whose_tree_was_removed_is_frozen_again(self):
+        self.assertEqual(self.land("change"), 0)
+        tree, = self.main.glob("target/land/*/tree")
+        self.git("worktree", "remove", "--force", str(tree))
+        self.assertEqual(self.land("--push", "change"), 0)
+
+    def test_a_tidying_that_fails_leaves_the_landing_green(self):
+        with mock.patch.object(land.subprocess, "run", side_effect=OSError("no python")), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            land.tidy(str(self.main))
+        self.assertIn("no python", said.getvalue())
 
 
 class Fixes(Origin):

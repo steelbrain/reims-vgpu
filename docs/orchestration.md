@@ -42,6 +42,14 @@ starts none.
   ([development.md](development.md), "CI"). Read its run when it ends. A red one
   is mended forward at once, before the next landing: `--push` refuses while
   master's newest ended run is red, but with `--fixes-ci`, for the mend.
+- **The disk is tidied after each push.** `land.py` runs
+  `scripts/internal/tidy_disk.py`, which removes what is ours and over: cargo's
+  checkouts of metal2vulkan that nothing names, our potluck workspaces whose
+  hold is over, and the worktrees of ended landings. Its last line says how
+  much is left. One that starts with `DISK` is acted on at once: find what grew
+  and remove its cause. `--dry-run` lists what it would remove, and
+  `git config land.scratch DIRECTORY` names the lanes' scratch directory for it
+  to measure.
 - **Push in batches.** On master a run ends before the next starts, and one that
   still waits is dropped for a newer. So what finishes while a landing runs
   goes out together in the next, not in a push for each lane.

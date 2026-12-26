@@ -1,6 +1,6 @@
 //! The tests of `scripts/internal/land.py`, which lands finished branches, `dispatch.sh`, which sends
-//! its jobs, and `dev-env.sh`, which their builds run in: `land_test.py`, `dispatch_test.py` and
-//! `dev_env_test.py` beside them.
+//! its jobs, `tidy_disk.py`, which cleans up after them, and `dev-env.sh`, which their builds run in:
+//! `land_test.py`, `dispatch_test.py`, `tidy_disk_test.py` and `dev_env_test.py` beside them.
 
 use std::{io, process::Command};
 
@@ -17,6 +17,12 @@ fn a_landing_checks_the_tree_it_pushes() -> io::Result<()> {
 #[test]
 fn a_job_is_shown_the_cards_it_asked_for() -> io::Result<()> {
     passes("dispatch_test.py")
+}
+
+/// What a build, a job or a landing still needs stays on the disk, and so does what is not ours.
+#[test]
+fn a_tidied_disk_keeps_what_is_needed() -> io::Result<()> {
+    passes("tidy_disk_test.py")
 }
 
 /// A job that has a home of its own builds through the machine's one store of kache.
