@@ -157,16 +157,19 @@ impl std::str::FromStr for Chord {
 
     /// `cmd+shift+4`, `return`, `a`, `?`, `cmd`. With a modifier a letter is its key whatever its
     /// case, as menus write their shortcuts (Cmd+S); alone, a capital is typed with Shift.
+    /// Spaces around a + are nothing: `cmd + c` is `cmd+c`.
     fn from_str(s: &str) -> Result<Chord> {
         let s = s.trim();
         // The last + of `cmd++` and of `+` is the key.
-        let (before, last) = match s.strip_suffix('+') {
-            Some(rest) => (rest.strip_suffix('+').unwrap_or(rest), "+"),
+        let (before, last) = match s.strip_suffix('+').map(str::trim_end) {
+            Some("") => ("", "+"),
+            Some(rest) => match rest.strip_suffix('+') {
+                Some(before) => (before, "+"),
+                None => bail!("{s:?} ends in a +, with no key after it"),
+            },
             None => s.rsplit_once('+').unwrap_or(("", s)),
         };
-        if last == "+" && !before.is_empty() && !s.ends_with("++") {
-            bail!("{s:?} ends in a +, with no key after it");
-        }
+        let last = last.trim_start();
         let mut held = match before {
             "" => Mods::NONE,
             m => mods(m)?,
@@ -672,11 +675,15 @@ mod tests {
             ("ctrl+Return", Mods::CTRL, Some("ret")),
             ("cmd", Mods::CMD, None),
             ("cmd+option", Mods::CMD | Mods::OPT, None),
+            ("cmd + c", Mods::CMD, Some("c")),
+            ("ctrl + Page_Up", Mods::CTRL, Some("pgup")),
+            ("cmd + +", Mods::CMD | Mods::SHIFT, Some("equal")),
         ] {
             assert_eq!(chord(s).unwrap(), (mods, key), "{s}");
         }
         for (s, words) in [
             ("cmd+", "no key after it"),
+            ("cmd +", "no key after it"),
             ("hyper+a", "no modifier"),
             ("cmd+delete", "forward_delete"),
             ("\u{e9}", "no key on a US keyboard"),
