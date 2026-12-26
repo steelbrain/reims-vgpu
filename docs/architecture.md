@@ -502,7 +502,9 @@ section 5, "The locks around `raise_interrupt`", lists the locks of the library'
 - On Linux, a thread that copies the code and constants of the program and of the GPU's driver into
   memory of the process's own and puts the copies in their place (`reims-vgpu.code`, 256 KiB,
   started with the process's first graphics device), so Linux drops none of their pages while
-  another program keeps the disk busy (`reims-vgpu-vulkan/src/os/linux/code.rs`). It ends then.
+  another program keeps the disk busy (`reims-vgpu-vulkan/src/os/linux/code.rs`). It leaves the
+  driver's as they are where the process has code mapped writable, as with NVIDIA's driver loaded.
+  It ends then.
 
 No thread of the library's that runs Rust code sending Objective-C messages has a Rust unwind
 handler at its base (D35): the platform starts them as pthreads (`reims-vgpu-vulkan/src/os/macos/threads.rs`).
