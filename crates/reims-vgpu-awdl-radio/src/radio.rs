@@ -135,6 +135,7 @@ fn came(known: &mut [Known], flight: &Flight, heard: bool, now: u64) {
 
 /// Has the card `forget` the node numbered `number`, where it still knows it. One that it doesn't
 /// forget gets nothing more, and stays here until it does: the kernel takes no other at its address.
+/// It counts as the one used last, so the others have their turn to make room before it is told again.
 ///
 /// # Errors
 /// The kernel's, for one that the card still knows.
@@ -146,8 +147,10 @@ fn leave(
     let Some(at) = known.iter().position(|k| k.number == number) else {
         return Ok(());
     };
+    let last = known.iter().map(|k| k.used).max();
     if let Some(node) = known.get_mut(at) {
         node.leaves = true;
+        node.used = last.unwrap_or(node.used);
         match forget(node.address) {
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
             forgotten => forgotten?,
@@ -616,10 +619,7 @@ impl Radio {
     /// others, and says whether there was one.
     fn forget_one(&mut self) -> io::Result<bool> {
         let busy = |k: &Known| self.flights.of(k.address) > 0;
-        let oldest = self
-            .known
-            .iter()
-            .min_by_key(|k| (k.leaves, busy(k), k.used));
+        let oldest = self.known.iter().min_by_key(|k| (busy(k), k.used));
         let Some(number) = oldest.map(|k| k.number) else {
             return Ok(false);
         };
@@ -876,6 +876,14 @@ mod tests {
         });
         assert_eq!(failed.unwrap_err().raw_os_error(), Some(libc::EIO));
         assert!(known.len() == 1 && known[0].leaves);
+        // Nor does it make room at once again: the others that the card knows are asked for first.
+        known.push(Known::new(Address([2, 0, 0, 0, 0, 2]), 9, 2, 7));
+        leave(&mut known, first.node, |_| {
+            Err(io::ErrorKind::TimedOut.into())
+        })
+        .unwrap_err();
+        assert_eq!(known.iter().map(|k| k.used).collect::<Vec<_>>(), [7, 7]);
+        known.pop();
         // Then it says that there is none.
         let none = |_| Err(io::Error::from_raw_os_error(libc::ENOENT));
         leave(&mut known, first.node, none).unwrap();
