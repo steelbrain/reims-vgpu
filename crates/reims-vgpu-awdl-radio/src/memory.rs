@@ -164,13 +164,13 @@ impl Memory {
         });
     }
 
-    /// Notes whether a try of `card` is due before it gets the link again, where it was found good.
+    /// Notes that a try of `card` is due before it gets the link again, where it was found good.
     /// Whether that is news.
-    pub fn is_due(&mut self, card: &str, due: bool) -> bool {
+    pub fn is_due(&mut self, card: &str) -> bool {
         let card = clean(card);
-        let good = |l: &&mut Line| l.card == card && l.found == Some(Found::Can) && l.due != due;
+        let good = |l: &&mut Line| l.card == card && l.found == Some(Found::Can) && !l.due;
         let line = self.0.iter_mut().find(good);
-        line.map(|line| line.due = due).is_some()
+        line.map(|line| line.due = true).is_some()
     }
 
     /// Notes that the try of `card` came to nothing, neither good nor bad.
@@ -181,9 +181,16 @@ impl Memory {
         }
     }
 
-    /// Notes what was found of `card`.
+    /// Notes what was found of `card`. What holds for good stays, whatever a try found meanwhile.
     pub fn note(&mut self, card: &str, found: Found, release: &str, start: &str) {
         let line = self.take(card, release);
+        if line.found.is_some_and(Found::is_for_good) && !found.is_for_good() {
+            self.put(Line {
+                trying: false,
+                ..line
+            });
+            return;
+        }
         let release = clean(release);
         // One finding for this start and one for this kernel are not two in a row.
         let silent = |found| found == Some(Found::Silent);
@@ -243,7 +250,7 @@ mod tests {
         Begins,
         LetBe,
         Finds(Found),
-        Due(bool),
+        Due,
     }
     use Then::*;
 
@@ -257,7 +264,7 @@ mod tests {
                 Begins => m.begins("a card", release, start),
                 LetBe => m.let_be("a card"),
                 Finds(found) => m.note("a card", *found, release, start),
-                Due(due) => drop(m.is_due("a card", *due)),
+                Due => drop(m.is_due("a card")),
             }
             text = m.text();
         }
@@ -274,7 +281,7 @@ mod tests {
     /// The mark is kept as the service ends, or the computer. That is no finding.
     #[test]
     fn a_good_card_that_a_try_is_due_for_gets_no_link_before_that() {
-        let due = || vec![(Finds(Can), "7.3", "before"), (Due(true), "7.3", "before")];
+        let due = || vec![(Finds(Can), "7.3", "before"), (Due, "7.3", "before")];
         let then = |more: Vec<(Then, &'static str, &'static str)>| {
             let mut all = due();
             all.extend(more);
@@ -292,16 +299,14 @@ mod tests {
                 Some(found)
             );
         }
-        // The computer had a connection with it since.
-        assert_eq!(then(vec![(Due(false), "7.3", "today")]), Some(Can));
         for bad in [Lost, Hung] {
-            let of = [(Finds(bad), "7.3", "today"), (Due(true), "7.3", "today")];
+            let of = [(Finds(bad), "7.3", "today"), (Due, "7.3", "today")];
             assert_eq!(after(&of), Some(bad), "that holds");
         }
         let mut m = Memory::default();
-        assert!(!m.is_due("a card", true), "it is to be tried anyway");
+        assert!(!m.is_due("a card"), "it is to be tried anyway");
         m.note("a card", Can, "7.3", "today");
-        assert!(m.is_due("a card", true) && !m.is_due("a card", true));
+        assert!(m.is_due("a card") && !m.is_due("a card"));
     }
 
     #[test]
@@ -316,6 +321,15 @@ mod tests {
                 (LetBe, "7.3", "today"),
             ];
             assert_eq!(after(&begun), Some(bad));
+            // Nor one that found something else than was found meanwhile.
+            for found in [Can, Cannot, Silent] {
+                let meanwhile = [
+                    (Begins, "7.3", "today"),
+                    (Finds(bad), "7.3", "today"),
+                    (Finds(found), "7.3", "today"),
+                ];
+                assert_eq!(after(&meanwhile), Some(bad), "{found:?}");
+            }
         }
     }
 

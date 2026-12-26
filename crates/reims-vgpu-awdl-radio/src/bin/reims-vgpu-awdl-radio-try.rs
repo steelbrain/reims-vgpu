@@ -153,7 +153,8 @@ mod reach {
         } else {
             5000 + 5 * u32::from(served.channel)
         };
-        wifi.group_owner(other, TWO, served.channel, mhz).unwrap();
+        wifi.group_owner(other, TWO, served.channel, mhz, || false)
+            .unwrap();
         let listener = wifi.listener(other, TWO).unwrap();
         let packets = Packets::new().unwrap();
         packets.bind(listener).unwrap();
@@ -347,7 +348,8 @@ mod moves {
             &format!("it starts on channel 6: {joined:?}"),
         );
         let mut wifi = Wifi::new().unwrap();
-        let owner = wifi.group_owner(other, TWO, 6, 2437).unwrap();
+        let owner = wifi.group_owner(other, TWO, 6, 2437, || false);
+        let owner = owner.unwrap().unwrap();
         let listener = wifi.listener(other, TWO).unwrap();
         let packets = Packets::new().unwrap();
         packets.bind(listener).unwrap();
@@ -414,7 +416,8 @@ mod moves {
         let mut guest = Guest::at(socket);
         println!("TRY joined: {:?}", guest.join_and_move(ONE));
         let mut wifi = Wifi::new().unwrap();
-        let owner = wifi.group_owner(other, TWO, 6, 2437).unwrap();
+        let owner = wifi.group_owner(other, TWO, 6, 2437, || false);
+        let owner = owner.unwrap().unwrap();
         let listener = wifi.listener(other, TWO).unwrap();
         let packets = Packets::new().unwrap();
         packets.bind(listener).unwrap();

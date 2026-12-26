@@ -376,18 +376,31 @@ pub struct Radio {
 }
 
 impl Radio {
-    /// Makes the two interfaces at `address` in the place given.
+    /// Makes the two interfaces at `address` in the place given. None where the host `joins` a network
+    /// meanwhile, which is asked between the steps: nothing is left then.
     ///
     /// # Errors
-    /// The kernel's. Nothing is left then.
-    pub fn make(place: Place, address: Address, packets: &Packets, now: u64) -> io::Result<Radio> {
+    /// The kernel's. Nothing is left then either.
+    pub fn make(
+        place: Place,
+        address: Address,
+        packets: &Packets,
+        now: u64,
+        mut joins: impl FnMut() -> bool,
+    ) -> io::Result<Option<Radio>> {
         let mut place = place;
         let (card, wifi) = (place.card.number, &mut place.wifi);
         // On an error `wifi` goes, and what it made with it.
-        let owner = wifi.group_owner(card, address, place.channel, place.mhz)?;
+        let owner = wifi.group_owner(card, address, place.channel, place.mhz, &mut joins)?;
+        let Some(owner) = owner else { return Ok(None) };
         let listener = wifi.listener(card, address)?;
         packets.bind(listener)?;
-        Ok(Radio::over(place, address, [owner, listener], now))
+        let radio = Radio::over(place, address, [owner, listener], now);
+        if joins() {
+            radio.end();
+            return Ok(None);
+        }
+        Ok(Some(radio))
     }
 
     /// The radio over the two interfaces with the numbers given, which are there.
@@ -463,7 +476,7 @@ impl Radio {
     #[cfg(test)]
     pub fn given(&mut self) -> std::sync::mpsc::Receiver<u8> {
         let (tells, given) = std::sync::mpsc::channel();
-        self.wifi.given = Some(tells);
+        self.wifi.given = Some(Box::new(move |command| tells.send(command).unwrap()));
         given
     }
 

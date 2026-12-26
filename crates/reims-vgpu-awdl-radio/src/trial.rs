@@ -16,6 +16,8 @@
 //! A card whose driver was not shown to keep a connection beside the link ([`crate::shown`]) is tried
 //! only while the computer uses it for nothing.
 
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -75,8 +77,10 @@ pub struct Watch {
     card: u32,
     /// The try's own interfaces.
     own: Vec<u32>,
-    /// Whether the host joins a network with the card, or is about to.
+    /// Whether the host joins a network with the card, or is about to. It stays so.
     joins: bool,
+    /// Whether the try has begun with the card.
+    touched: bool,
     /// Whether one side chose the last end of the host's connection.
     chosen: bool,
 }
@@ -96,6 +100,7 @@ impl Watch {
             card,
             own: Vec::new(),
             joins: false,
+            touched: false,
             chosen: false,
         }
     }
@@ -179,6 +184,9 @@ fn look(
         Some(n) if cards.iter().any(|c| c.number == n) => {}
         _ => return After::Hung,
     }
+    if watch.joins() {
+        return After::Joins;
+    }
     let Some((name, index)) = station.and_then(|s| Some((&s.name, s.index?))) else {
         return After::Works;
     };
@@ -223,7 +231,11 @@ fn frames(place: Place, packets: &Packets, watch: &mut Watch) -> Result<Found, F
     if watch.joins() {
         return Err(Failed::Passing(JOINS.into()));
     }
-    let mut radio = Radio::make(place, own, packets, 0)?;
+    watch.touched = true;
+    let radio = Radio::make(place, own, packets, 0, || watch.joins())?;
+    let Some(mut radio) = radio else {
+        return Err(Failed::Passing(JOINS.into()));
+    };
     watch.own = radio.its_own().to_vec();
     radio.know(nobody, 0)?;
     // The version of the link's and the kind of a node, which every node's frame has.
@@ -232,6 +244,10 @@ fn frames(place: Place, packets: &Packets, watch: &mut Watch) -> Result<Found, F
     let group = radiotap::for_all(&all, antennas, mhz);
     let mut taken = true;
     for number in 0..4 {
+        // Nothing goes out any more once the host needs the card.
+        if watch.joins() {
+            break;
+        }
         let one = write_data(nobody, own, number, &[0x60; 40]);
         let whole = radiotap::for_one(&one);
         taken &= radio.send(packets, &all, &group).is_ok();
@@ -249,19 +265,15 @@ fn frames(place: Place, packets: &Packets, watch: &mut Watch) -> Result<Found, F
             sleep(Duration::from_millis(5));
         }
     }
-    let stood = serve::after(STANDS);
-    let joins = if came {
-        !watch.rests(stood)
-    } else {
-        watch.joins()
-    };
-    if joins {
-        // The host waits for the card.
-        radio.end();
-        return Err(Failed::Passing(JOINS.into()));
+    if came {
+        watch.rests(serve::after(STANDS));
     }
-    let stands = radio.stands(0);
+    // Where the host waits for the card, the kernel isn't asked how the link is.
+    let stands = (!watch.joins()).then(|| radio.stands(0));
     radio.end();
+    let Some(stands) = stands else {
+        return Err(Failed::Passing(JOINS.into()));
+    };
     judged(stands, came)
 }
 
@@ -313,51 +325,60 @@ struct Saw {
     /// that.
     lost: bool,
     chosen: bool,
+    /// Whether the host joins a network, or was about to at any time of the try.
+    joins: bool,
+    /// Whether the try had begun with the card.
+    touched: bool,
 }
 
-/// What `saw` says against the card, or why it says nothing. None where the frames have the word.
+/// What `saw` says against the card, or why it says nothing. None where the frames have the word. A try
+/// that a join ended finds nothing but a stop, or a connection that was lost with the link on the card.
 fn verdict(saw: &Saw) -> Option<Result<Found, String>> {
     let left = || Err("the computer's connection ended meanwhile".into());
+    let lost = saw.lost && !saw.chosen;
     Some(match saw.after {
         After::Off => Err("Wi-Fi was switched off".into()),
         After::Gone => Err("the card was taken out".into()),
         After::Again => Ok(Found::Lost),
         _ if saw.crashed => Ok(Found::Lost),
+        _ if !saw.touched => return None,
         After::Hung => Ok(Found::Hung),
-        After::Down | After::Works | After::Joins
-            if saw.chosen && (saw.lost || saw.after == After::Down) =>
-        {
+        _ if saw.joins && !lost => Err(JOINS.into()),
+        After::Down | After::Works if saw.chosen && (saw.lost || saw.after == After::Down) => {
             left()
         }
-        After::Down => Ok(Found::Lost),
         After::Unknown => Err("the card couldn't be asked whether it still works".into()),
-        After::Works | After::Joins if saw.lost => Ok(Found::Lost),
+        After::Down => Ok(Found::Lost),
+        _ if saw.lost => Ok(Found::Lost),
         After::Joins => Err(JOINS.into()),
         After::Works => return None,
     })
 }
 
-/// Tries the card at `seat` in the place given, as `watch` hears the host. The error is why it couldn't
-/// be tried now, in words.
+/// Tries the card at `seat` in the place given, as `watch` hears the host. The card's crashes had left
+/// `dumps` before the try, and before a link that just ended. The error is why it couldn't be tried now,
+/// in words.
 pub fn run(
     seat: &Seat,
     place: Place,
     packets: &Packets,
+    dumps: &BTreeSet<OsString>,
     mut watch: Watch,
 ) -> Result<Found, String> {
     let (card, there, mhz) = (place.card.clone(), place.there.clone(), place.mhz);
     let own = station(&card, &there);
-    let dumps = seat.dumps();
     let sent = frames(place, packets, &mut watch);
     let after = after(seat, &card, own.as_ref(), mhz, &mut watch);
     let there_now = Wifi::new().and_then(|mut wifi| wifi.interfaces());
     let gone = connected(&card, &there) && there_now.is_ok_and(|now| !connected(&card, &now));
-    watch.joins();
+    let joins = watch.joins();
     let saw = Saw {
         after,
-        crashed: !seat.dumps().is_subset(&dumps),
+        crashed: !seat.dumps().is_subset(dumps),
         lost: gone || matches!(sent, Ok(Found::Lost)),
         chosen: watch.chosen,
+        joins,
+        touched: watch.touched,
     };
     if let Some(verdict) = verdict(&saw) {
         return verdict;
@@ -437,6 +458,8 @@ mod tests {
                 crashed,
                 lost,
                 chosen,
+                joins: after == After::Joins,
+                touched: true,
             };
             verdict(&saw).map(Result::ok)
         };
@@ -471,6 +494,87 @@ mod tests {
         );
         for (lost, chosen) in [(true, true), (false, true), (false, false)] {
             assert_eq!(of(After::Joins, false, lost, chosen), Some(None));
+        }
+    }
+
+    /// The host's own station may go down and come up as the join begins, whoever sees it first.
+    #[test]
+    fn a_try_that_a_join_ended_finds_a_crash_and_nothing_else() {
+        let of = |after, crashed, lost, touched| {
+            let saw = Saw {
+                after,
+                crashed,
+                lost,
+                chosen: false,
+                joins: true,
+                touched,
+            };
+            verdict(&saw).map(Result::ok)
+        };
+        for after in [After::Works, After::Down, After::Unknown, After::Joins] {
+            assert_eq!(of(after, false, false, true), Some(None), "{after:?}");
+            // Nothing had been done with the card, so the frames say why: none was sent.
+            for lost in [false, true] {
+                assert_eq!(of(after, false, lost, false), None, "{after:?}");
+            }
+            for touched in [false, true] {
+                let crashed = of(after, true, false, touched);
+                assert_eq!(crashed, Some(Some(Found::Lost)), "{after:?}");
+            }
+        }
+        for touched in [false, true] {
+            let again = of(After::Again, false, false, touched);
+            assert_eq!(again, Some(Some(Found::Lost)));
+        }
+        assert_eq!(of(After::Hung, false, false, true), Some(Some(Found::Hung)));
+        assert_eq!(of(After::Works, false, true, true), Some(Some(Found::Lost)));
+    }
+
+    /// Each command waits for the kernel, and a join may begin in any of them.
+    #[test]
+    fn a_join_that_begins_during_a_step_of_a_try_is_followed_by_none_but_the_taking_down() {
+        use std::sync::mpsc::channel;
+        // Both interfaces are made with one command, and stopped and deleted with two.
+        const MAKES: u8 = 7;
+        const DELETES: u8 = 8;
+        const STARTS: u8 = 15;
+        const STOPS: u8 = 16;
+        const KNOWS: u8 = 19;
+        let whole = [MAKES, STARTS, 25, 25, 2, MAKES, KNOWS];
+        // During which of them it begins, and what the kernel is given after that.
+        for (nth, then) in [
+            (0, &[DELETES][..]),
+            (1, &[25, 25, 2, STOPS, DELETES]),
+            (4, &[STOPS, DELETES]),
+            (5, &[STOPS, DELETES, DELETES]),
+            (6, &[STOPS, DELETES, DELETES]),
+        ] {
+            let (mut watch, kernel) = watch(7);
+            watch.own.clear();
+            let (packets, card) = UnixDatagram::pair().unwrap();
+            card.set_nonblocking(true).unwrap();
+            let (tells, given) = channel();
+            let mut wifi = Wifi::of_none();
+            wifi.takes = true;
+            let mut commands = 0..;
+            wifi.given = Some(Box::new(move |command| {
+                tells.send(command).unwrap();
+                if commands.next() == Some(nth) {
+                    kernel.send(&event(37, 7, 4)).unwrap();
+                }
+            }));
+            let place = Place {
+                wifi,
+                card: Card::made_up(2, &[2437]),
+                there: Vec::new(),
+                channel: 6,
+                mhz: 2437,
+            };
+            let found = frames(place, &Packets::made_up(packets), &mut watch);
+            assert!(matches!(found, Err(Failed::Passing(why)) if why == JOINS));
+            let given: Vec<_> = given.try_iter().collect();
+            assert_eq!(given, [&whole[..=nth], then].concat(), "in the {nth}th");
+            assert!(card.recv(&mut [0; 512]).is_err(), "in the {nth}th");
         }
     }
 

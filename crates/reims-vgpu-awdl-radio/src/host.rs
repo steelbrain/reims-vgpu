@@ -86,6 +86,15 @@ impl Seat {
         }
     }
 
+    /// For tests: the same with its device there.
+    #[cfg(test)]
+    pub fn made_up_at(driver: &str, device: &Path) -> Seat {
+        Seat {
+            device: device.into(),
+            ..Seat::made_up(driver)
+        }
+    }
+
     fn within(cards: &Path, card: u32) -> Option<Seat> {
         let mut cards = fs::read_dir(cards).ok()?.flatten().map(|c| c.path());
         let wifi = cards.find(|c| word(&c.join("index")) == Some(card.to_string()))?;

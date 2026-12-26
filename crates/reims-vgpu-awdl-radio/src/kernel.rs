@@ -145,7 +145,11 @@ pub struct Wifi {
     pub lists: std::collections::VecDeque<Answers>,
     /// For tests: what is told of each command that the kernel is given.
     #[cfg(test)]
-    pub given: Option<std::sync::mpsc::Sender<u8>>,
+    pub given: Option<Box<dyn FnMut(u8) + Send>>,
+    /// For tests: whether a card takes all of them, in place of the kernel. An interface has the
+    /// number of its kind there.
+    #[cfg(test)]
+    pub takes: bool,
 }
 
 /// For tests: what is done as the kernel is asked for the interfaces, and its answer.
@@ -229,6 +233,8 @@ impl Wifi {
             lists: std::collections::VecDeque::new(),
             #[cfg(test)]
             given: None,
+            #[cfg(test)]
+            takes: false,
         })
     }
 
@@ -240,14 +246,19 @@ impl Wifi {
             family: 0x3ff,
             lists: std::collections::VecDeque::new(),
             given: None,
+            takes: false,
         }
     }
 
     fn ask(&mut self, command: u8, flags: u16, a: &Attributes) -> io::Result<Vec<Vec<u8>>> {
         #[cfg(test)]
-        self.given
-            .iter()
-            .for_each(|given| given.send(command).unwrap());
+        if let Some(given) = &mut self.given {
+            given(command);
+        }
+        #[cfg(test)]
+        if self.takes {
+            return Ok(Vec::new());
+        }
         let body = [&[command, 0, 0, 0][..], a.bytes()].concat();
         let mut answers = self.socket.ask(self.family, flags, &body)?;
         for answer in &mut answers {
@@ -291,6 +302,10 @@ impl Wifi {
             .with(attribute::MAC, &at.0)
             .with(given::SOCKET_OWNER, &[]);
         let answers = self.ask(command::NEW_INTERFACE, 0, &a)?;
+        #[cfg(test)]
+        if self.takes {
+            return Ok(kind);
+        }
         let made = answers.first().and_then(|m| Interface::read(m));
         let index = made.and_then(|i| i.index);
         let index = index.ok_or_else(|| io::Error::from(ErrorKind::InvalidData))?;
@@ -334,7 +349,8 @@ impl Wifi {
     }
 
     /// Makes the hidden group owner at `at` on the card numbered `card`, on the channel numbered
-    /// `channel` at `mhz`, and gives its number.
+    /// `channel` at `mhz`, and gives its number. None where the host `joins` a network meanwhile: it is
+    /// gone again then, and has taken no channel or left it.
     ///
     /// # Errors
     /// The kernel's, the driver's among them.
@@ -344,11 +360,19 @@ impl Wifi {
         at: Address,
         channel: u8,
         mhz: u32,
-    ) -> io::Result<u32> {
+        mut joins: impl FnMut() -> bool,
+    ) -> io::Result<Option<u32>> {
         let [name, _] = names(card);
         let index = self.make(card, GROUP_OWNER, &name, at)?;
-        self.begin(index, at, channel, mhz)?;
-        Ok(index)
+        if !joins() {
+            self.begin(index, at, channel, mhz)?;
+            if !joins() {
+                return Ok(Some(index));
+            }
+            self.stop(index)?;
+        }
+        self.delete(index)?;
+        Ok(None)
     }
 
     /// Has the group owner numbered `owner`, at `at`, begin on the channel numbered `channel` at
@@ -639,7 +663,7 @@ mod tests {
             let events = Socket::made_up(ours.into());
             let (tells, given) = std::sync::mpsc::channel();
             let mut wifi = Wifi::of_none();
-            wifi.given = Some(tells);
+            wifi.given = Some(Box::new(move |command| tells.send(command).unwrap()));
             let scanned = wifi.scan_heard(&events, 3, 2437, Duration::ZERO, || joins);
             assert_eq!(scanned.ok(), joins.then_some(false));
             let given: Vec<_> = given.try_iter().collect();
