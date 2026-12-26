@@ -21,7 +21,7 @@ and moves origin's development and master to it.
    came in asks for it too. A leg both do not ask for keeps its result.
 6. With --push, development and master move to the tip in one push, without force, and are read
    back. The main checkout's development follows where it is checked out and clean, and the Windows
-   host's tests run after it, but where a later landing that runs them too gets there first.
+   host's tests run after it, but where a later landing that runs them too comes before they begin.
 
   --push        push once every leg is green; without it the landing ends there
   --boot CMD    a guest boot as a leg: CMD runs here with the shell, in the frozen tree, with
@@ -172,6 +172,8 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
 NONE = re.compile(r"^(docs/|os/|assets/|scripts/internal/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"
                   r"|crates/.*\.md$|guest/.*\.md$|firmware/.*\.md$)")
 TEXT = re.compile(r"\.md$|^assets/|^LICENSES?")
+
+TURN = 30  # seconds between two looks for the end of another landing's Windows run
 
 # What only a guest's boot checks (AGENTS.md, "Checking a change").
 BOOTS = [(re.compile(pattern), why) for pattern, why in (
@@ -985,28 +987,26 @@ def push(main, tree, url):
 
 
 def windows(main, out, url):
-    """The exit code of the Windows host's tests at the landed tip; None where a later landing replaced them."""
+    """The exit code of the Windows host's tests at the landed tip; None where a later landing replaced them.
+    One landing's run at a time: it keeps its jobs' place in the queue to its end, however many land meanwhile.
+    The last of those runs next, and the others leave it to that one."""
     tip = git("rev-parse", "HEAD", cwd=out / "tree")
-    log = out / "windows-tests.log"
-    with open(log, "w") as f:
-        run = subprocess.Popen(["bash", "scripts/internal/windows-tests.sh"], cwd=out / "tree", stdout=f,
-                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "OUT": str(out)})
-        while run.poll() is None:
-            time.sleep(30)
-            jobs = re.findall(r"^windows-tests: (?:build|tests) (\S+)", log.read_text(errors="replace"), re.M)
-            why = [subprocess.run(["potluck", "why", j], capture_output=True, text=True).stdout for j in jobs]
-            if any(re.search(r"^job \S+ is (running|starting)", w, re.M) for w in why):
-                continue
-            heads = git("ls-remote", "--heads", url, "development", cwd=main, check=False).stdout.split()
-            if jobs and heads and heads[0] != tip:
-                git("fetch", "-q", "--no-tags", url, heads[0], cwd=main, check=False)
-                if Plan(main, tip, heads[0]).windows:
-                    for job in reversed(jobs):
-                        subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
-                    run.terminate()
-                    run.wait()
+    with open(Path(main) / "target/land/windows.lock", "w") as turn:
+        while True:
+            head = remote_heads(url)["development"]
+            if head != tip:
+                git("fetch", "-q", "--no-tags", url, head, cwd=main)
+                if Plan(main, tip, head).windows:
                     return None
-    return run.returncode
+            try:
+                fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(TURN)
+        with open(out / "windows-tests.log", "w") as f:
+            return subprocess.run(["bash", "scripts/internal/windows-tests.sh"], cwd=out / "tree", stdout=f,
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                  env={**os.environ, "OUT": str(out)}).returncode
 
 
 def note_green(out, landing, plan):

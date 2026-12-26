@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
-landing would run are noted instead. What runs again after a rebase, and where a job is sent. Which fixes it
-refuses for want of a test. And a leg's script run here: its jobs where the landing is stopped, and a second
-call beside it. xtask's tests run it."""
+landing would run are noted instead. What runs again after a rebase, and where a job is sent. Whose Windows
+run comes next. Which fixes it refuses for want of a test. And a leg's script run here: its jobs where the
+landing is stopped, and a second call beside it. xtask's tests run it."""
 
 import contextlib
 import importlib.util
@@ -284,6 +284,50 @@ class ReachesCtl(Origin):
 
     def test_its_tests_run_again_where_reims_ctl_came_in(self):
         self.assertEqual(self.land_with({WINDOW: "// other\n", CTL: "// other\n"}).count("ctl-tests"), 2)
+
+
+class Windows(Origin):
+    """The Windows host's tests of three landings, one after the other."""
+
+    def begin(self, name, script="exit 0"):
+        """The answer for the landing of `change` as it is, whose windows-tests.sh is SCRIPT, on a thread."""
+        out = self.main / "target/land" / name
+        self.commit(name, {LIBRARY: f"// {name}\n", "scripts/internal/windows-tests.sh": f"{script}\n"})
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+        self.git("worktree", "add", "-q", "--detach", str(out / "tree"))
+        said = []
+        thread = threading.Thread(target=lambda: said.append(land.windows(self.main, out, self.origin)), daemon=True)
+        thread.start()
+        return thread, said, out
+
+    def test_a_run_that_began_goes_to_its_end_and_the_last_landing_is_next(self):
+        with mock.patch.object(land, "TURN", 0.05):
+            first, one, out = self.begin("first", "touch began; while [ ! -e end ]; do sleep 0.05; done; exit 3")
+            while not (out / "tree/began").exists():
+                time.sleep(0.05)
+            second, two, _ = self.begin("second")
+            time.sleep(0.3)
+            self.assertTrue(first.is_alive() and second.is_alive())
+            third, three, _ = self.begin("third", "exit 4")
+            second.join(20)
+            self.assertEqual((two, one, three), ([None], [], []))
+            (out / "tree/end").touch()
+            first.join(20)
+            third.join(20)
+            self.assertEqual((one, three), ([3], [4]))
+
+    def test_a_landing_that_asks_for_no_such_run_replaces_none(self):
+        with mock.patch.object(land, "TURN", 0.05):
+            first, one, out = self.begin("first", "while [ ! -e end ]; do sleep 0.05; done")
+            while not (out / "windows-tests.log").exists():
+                time.sleep(0.05)
+            second, two, _ = self.begin("second", "exit 5")
+            self.move_origin()
+            time.sleep(0.3)
+            (out / "tree/end").touch()
+            first.join(20)
+            second.join(20)
+            self.assertEqual((one, two), ([0], [5]))
 
 
 class Scripts(Origin):
