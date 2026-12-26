@@ -28,6 +28,7 @@
 )]
 
 mod annex_b;
+mod copy_check;
 mod cuda;
 mod decode;
 mod dl;
@@ -47,6 +48,7 @@ pub use annex_b::{
     AnnexBCodec, AnnexBDecoder, AnnexBPicture, Bitstreams, DevicePlane, MemoryPlane, ReadBack,
     ReadPlane, Unwritten,
 };
+pub use copy_check::{CheckPlane, copy_and_read_back};
 #[cfg(any(test, feature = "testkit"))]
 pub use cuda::context_is_active;
 pub use cuda::{DeviceInfo, Gpu, GpuSelector};

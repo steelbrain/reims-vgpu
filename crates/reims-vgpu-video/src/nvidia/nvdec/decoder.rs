@@ -2002,7 +2002,7 @@ fn rows_that_fit(rows: u32, width: usize, len: usize, stride: usize) -> usize {
 /// `plane`'s `len` bytes from `at` are writable until the stream has run
 /// the copy, which nothing else reaches meanwhile: host memory, or the
 /// GPU's own at an address of the context current here.
-unsafe fn copy_plane(
+pub(crate) unsafe fn copy_plane(
     cuda: &crate::nvidia::cuda::Cuda,
     stream: CUstream,
     (device, pitch, x_bytes, y): (c_ulonglong, usize, usize, usize),
