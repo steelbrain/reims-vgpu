@@ -238,6 +238,32 @@ fn the_dylib_is_found_by_rpath() {
     );
 }
 
+/// The GPU's check writes the build, the GPU, its checks and that they are done on stdout, before
+/// what the host writes there after it, and leaves no GPU device live. Whether each check is right
+/// is the driver's (reims-vgpu's own tests hold what it may answer on the test hosts).
+#[test]
+fn the_gpu_check_writes_its_lines_and_leaves_no_device() {
+    let h = harness("check-gpu");
+    let missing = h.vulkan_missing.join(" and ");
+    assert!(missing.is_empty(), "no Vulkan driver to run on: {missing}");
+    let out = run(&h, &["check-gpu"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let all = format!("{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{all}");
+    let at = |starts: &str| stdout.lines().position(|line| line.starts_with(starts));
+    let lines = [
+        at("GPU: "),
+        at("compute-atomics: "),
+        at("every check is done, after "),
+        at("harness: the GPU check answered "),
+    ];
+    assert!(
+        lines.iter().all(Option::is_some) && lines.is_sorted(),
+        "{all}"
+    );
+    assert!(stdout.trim_end().ends_with(", quiesce true"), "{all}");
+}
+
 /// A NULL handle given to a function without a status ends the process (SIGABRT; on Windows the
 /// fast fail an abort is)
 #[test]
@@ -266,7 +292,7 @@ fn c_harness_calls_every_function() {
     // A function with a form of each OS's (Windows's under `#if defined(_WIN32)`, the others'
     // under `#if !defined(_WIN32)`) is declared once per form, one after the other.
     declared.dedup();
-    assert_eq!(declared.len(), 54, "{declared:?}");
+    assert_eq!(declared.len(), 55, "{declared:?}");
     let missing: Vec<&str> = declared
         .iter()
         .copied()

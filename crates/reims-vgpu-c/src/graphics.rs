@@ -933,8 +933,10 @@ pub extern "C" fn rvg_write_counts() {
 /// Calls back: never.
 #[unsafe(no_mangle)]
 pub extern "C" fn rvg_check_gpu() -> bool {
-    // The checks run on the product's platform alone, whatever this crate's unit tests' is.
-    ffi::export(|| reims_vgpu::check_gpu(&mut std::io::stdout()).unwrap_or(false))
+    ffi::export(|| {
+        // On the product's platform alone, whatever this crate's unit tests' is.
+        reims_vgpu::check_gpu(&mut std::io::stdout()).unwrap_or(false)
+    })
 }
 
 /// The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
