@@ -30,12 +30,14 @@
 //! rate with each. MAILBOX goes first as it gives a replaced image back at once, where
 //! FIFO_LATEST_READY gives it back at the refresh.
 //!
-//! What the drivers offer: NVIDIA's both, on Linux and Windows; Mesa's MAILBOX in every window
-//! system but macOS's, and never FIFO_LATEST_READY (**read from code**, Mesa 26.3.2); AMD's own for
-//! Windows no MAILBOX, and a mode past the first four beside the extension (read from public
-//! reports of its driver 2.0.395 and 2.0.416, not run here); Intel's for a UHD 630 on Windows
-//! neither (**measured**). KosmicKrisp's surface on macOS offers FIFO and IMMEDIATE alone, and it
-//! lists no such extension (**read from code**, Mesa 26.3.2).
+//! What the drivers offer: NVIDIA's for Linux both to a Wayland window, and to an X11 window
+//! FIFO_LATEST_READY and no MAILBOX (**measured**, an RTX 5080 Laptop GPU, NVIDIA 615.71.09,
+//! KWin's Wayland and Xwayland), and its own for Windows both (read from public reports, not run
+//! here); AMD's own for Windows no MAILBOX, and a mode the reports cannot name beside the
+//! extension (read the same way, its drivers 2.0.395 and 2.0.416); Mesa's MAILBOX in every window
+//! system but macOS's, and never FIFO_LATEST_READY (**read from code**, Mesa 26.3.2); Intel's for a
+//! UHD 630 on Windows neither (**measured**). KosmicKrisp's surface on macOS offers FIFO and
+//! IMMEDIATE alone, and it lists no such extension (**read from code**, Mesa 26.3.2).
 //!
 //! **The queue in FIFO.** FIFO shows every frame presented, in order, one a refresh. A window that
 //! draws faster than the screen would keep every image the swapchain has queued, so each frame

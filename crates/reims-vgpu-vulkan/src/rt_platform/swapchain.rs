@@ -1695,6 +1695,7 @@ mod tests {
     use crate::core::platform::types::CommandBufferStatus;
     use crate::rt_platform::RtPlatform;
     use crate::rt_platform::unbuilt::RtRefusal;
+    use crate::swapchain::FIFO_LATEST_READY;
 
     /// Every refusal of rt's counted so far, by kind.
     fn refusals() -> Vec<u64> {
