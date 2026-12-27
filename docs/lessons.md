@@ -5,6 +5,30 @@ found by a test, a review or a VM boot: what went wrong, why, and how to recogni
 one. A new trap found the same way goes here. An entry goes when a check fails on its trap and
 says what to do.
 
+## Before you send a fix, ask
+
+What our fixes were for, by kind: 240 of the 1,279 `:bug:` commits of 2026-12-20 to 27, taken at random
+and read (**measured**; a kind's share of all of them is within about 4 points of its share here). Ask
+the question of the fix's kind of the whole tree, not of the place that broke, and let the answer be the
+fix's `Guard:` line.
+
+| of 240 | the kind | ask |
+|---|---|---|
+| 31 | a macOS release does what we hadn't checked | On which releases does the guest have this call, property or answer, and what happens on the oldest and the newest? |
+| 28 | a host unlike ours | What if the driver, the distribution, the path or the file system is another? |
+| 28 | two of our own steps cross | What can change between the look and the use, once the lock is let go of or another VM starts? |
+| 20 | right in one place, forgotten in its siblings | Who else does the same thing, and could they call one function? |
+| 20 | the branch didn't build or lint on another system | Which target or feature hasn't compiled this? |
+| 18 | a step failed, and we went on as if it hadn't | What is left behind where each step is refused, and who still waits for it? |
+| 18 | the user is told something wrong, or nothing | What does each command say in this state, and does its advice work there? |
+| 18 | a wrong name, number, layout or rule of a format | What do the real header, the specification or a recorded stream say, and which test compares ours with it? |
+| 13 | a time limit or threshold guessed from one machine | Where does the number come from, and what does a slow or busy host do to it? |
+| 12 | a wait without an end, or a slow step on a thread that others need | What ends this wait where the other side never answers, and who stands still meanwhile? |
+| 12 | killed or powered off halfway | What does the next start find after a kill at each line? |
+| 12 | keys, pointer and screen sizes | Which event never comes where another window, another screen or a second pointer takes it? |
+
+The other 10 were upkeep of the build and the releases.
+
 ## The platform and the runtime
 
 - A block that a C client passes as a command buffer handler can have no Objective-C class. Metal on an M4 Pro schedules and completes such a global block. ARC can try to retain the argument on entry, before the first line of the method, and an array of objects sends the block messages too. When a handler fails at registration, check how the method takes the block as well as how it stores it. Use the Blocks runtime for both stages and release each copy after its call. A test that records the destruction of each capture between calls catches an array that holds them all to the end of the stage.
