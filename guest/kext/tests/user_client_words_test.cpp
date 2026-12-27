@@ -335,6 +335,7 @@ static void features()
 		kRgfxKextFeatureCommandBufferPieces,
 		kRgfxKextFeatureBarrierResources,
 		kRgfxKextFeaturePoolWriteCombined,
+		kRgfxKextFeaturePrivateHolds,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
 		CHECK(bits[i] == uint64_t(1) << i);
@@ -454,6 +455,9 @@ static void callCounts()
 	}
 	// This bundle asks for a chunk's first id alone.
 	CHECK(rgfxAccelCallTakes(kRgfxAccelMethodResourceIds, 0, 1));
+	// A Private take, with what its block is to hold.
+	CHECK(rgfxAccelCallTakes(kRgfxAccelMethodPrivateTake, 2, 2));
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodPrivateTake, 2, 1));
 	// The counts between: a queue's flags need their output, a shared create its key.
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodQueueCreate, 7, 1));
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodQueueCreate, 6, 2));

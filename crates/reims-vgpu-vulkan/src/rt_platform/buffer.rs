@@ -738,7 +738,13 @@ impl RtBuffer {
             Some(made) => (Some(made), rt::host_time(), 0),
             None => {
                 let allocated = pool_allocations_here();
-                let block = take(&self.device, DEFERRED_SEL, rt::MemoryClass::Private, length);
+                let block = take(
+                    &self.device,
+                    DEFERRED_SEL,
+                    rt::MemoryClass::Private,
+                    length,
+                    BlockHolds::Buffers,
+                );
                 let taken = rt::host_time();
                 let allocations = pool_allocations_here().wrapping_sub(allocated);
                 // Its cause is the deferred memory's own refusal's (the module's docs, "Deferred
@@ -1226,7 +1232,8 @@ pub fn scratch_of_length(
     let clock = crate::os::OsClock::new();
     let allocated = pool_allocations_here();
     let began = clock.now_mono();
-    let block = take(device, sel, rt::MemoryClass::Shared, length).ok()?;
+    let shared = rt::MemoryClass::Shared;
+    let block = take(device, sel, shared, length, BlockHolds::Buffers).ok()?;
     let taken = clock.now_mono();
     let allocations = pool_allocations_here().wrapping_sub(allocated);
     let made = device.rt().new_buffer(block.id, 0, length, None);
@@ -1606,16 +1613,29 @@ pub(super) fn unaddressed(sel: &'static str, block: rt::BlockId) {
     );
 }
 
-/// A block of `class` for `length` bytes, for `sel`; what the nil was for where rt refuses it,
-/// counted. A Private one's take counts rt's Private allocations where they rise past their most
-/// ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]), and is a read of the Private peak's
-/// (`super::device::note_private_peak`).
+/// What a block of the GPU's own memory is taken to hold, its taker's promise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlockHolds {
+    /// Anything a block can hold: heaps, and textures of the GPU's own layout.
+    #[default]
+    Anything,
+    /// Buffers alone, and the textures over their bytes, which are laid out as the bytes are. No
+    /// heap and no other texture is placed there.
+    Buffers,
+}
+
+/// A block of `class` for `length` bytes, for `sel`, that `holds` what it says; what the nil was
+/// for where rt refuses it, counted. A Private one's take counts rt's Private allocations where
+/// they rise past their most ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]), and is a read of the Private
+/// peak's (`super::device::note_private_peak`).
 pub(super) fn take(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     class: rt::MemoryClass,
     length: u64,
+    holds: BlockHolds,
 ) -> Result<rt::Block, NilCause> {
+    let _ = holds;
     match device.rt().take_block(class, length) {
         Ok(block) => {
             if class == rt::MemoryClass::Private {
@@ -1637,7 +1657,7 @@ fn own(
     class: rt::MemoryClass,
     length: u64,
 ) -> Result<rt::Buffer, NilCause> {
-    let block = take(device, sel, class, length)?;
+    let block = take(device, sel, class, length, BlockHolds::Buffers)?;
     (device.rt().new_buffer(block.id, 0, length, Some(0)))
         .map_err(|error| rt_refused_nil(sel, &error))
 }
@@ -1649,7 +1669,8 @@ fn own_managed(
     sel: &'static str,
     length: u64,
 ) -> Result<rt::Buffer, NilCause> {
-    let bytes = take(device, sel, rt::MemoryClass::Shared, length)?;
+    let (shared, private) = (rt::MemoryClass::Shared, rt::MemoryClass::Private);
+    let bytes = take(device, sel, shared, length, BlockHolds::Buffers)?;
     if let Some(at) = bytes.contents {
         // SAFETY: the block is this call's alone, mapped for its life, and its `len`, the length
         // rounded up, holds the `length` bytes.
@@ -1658,7 +1679,7 @@ fn own_managed(
     }
     let copy = match device.rt().has_unified_memory() {
         true => None,
-        false => Some(take(device, sel, rt::MemoryClass::Private, length)?),
+        false => Some(take(device, sel, private, length, BlockHolds::Buffers)?),
     };
     let at = copy.as_ref().map(|copy| (copy.id, 0));
     (device.rt().new_managed_buffer((bytes.id, 0), at, length, 0))
@@ -1838,7 +1859,10 @@ fn range_of(
             }
             let own = match device.rt().has_unified_memory() || copy.is_some() {
                 true => None,
-                false => Some(take(device, sel, rt::MemoryClass::Private, length)?),
+                false => {
+                    let private = rt::MemoryClass::Private;
+                    Some(take(device, sel, private, length, BlockHolds::Buffers)?)
+                }
             };
             let copied = zero_from.map_or(length, |from| from.min(length));
             let at = copy.or(own.as_ref().map(|own| (own.id, 0)));
@@ -4994,7 +5018,8 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let taken = |length| {
             let before = pool_allocations_here();
-            let block = take(&device, "test", rt::MemoryClass::Shared, length);
+            let shared = rt::MemoryClass::Shared;
+            let block = take(&device, "test", shared, length, BlockHolds::Buffers);
             let made = pool_allocations_here() - before;
             (block.expect("a Shared block"), made)
         };

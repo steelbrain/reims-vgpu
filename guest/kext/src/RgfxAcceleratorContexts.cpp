@@ -1362,8 +1362,8 @@ IOReturn RgfxAccelerator::givePoolBlock(UInt32 context, UInt64 offset, UInt64 le
 	return tell(RGFX_CMD_POOL_GIVE, give);
 }
 
-IOReturn RgfxAccelerator::takePrivateBlock(UInt32 context, UInt64 length, UInt64 *gpuAddress,
-                                           UInt64 *blockLength)
+IOReturn RgfxAccelerator::takePrivateBlock(UInt32 context, UInt64 length, UInt32 holds,
+                                           UInt64 *gpuAddress, UInt64 *blockLength)
 {
 	*gpuAddress = 0;
 	*blockLength = 0;
@@ -1373,6 +1373,7 @@ IOReturn RgfxAccelerator::takePrivateBlock(UInt32 context, UInt64 length, UInt64
 		return kIOReturnBadArgument;
 	RgfxPrivateTake take = {};
 	take.context = context;
+	take.holds = holds;
 	take.length = length;
 	RgfxPrivateBlock answer = {};
 	UInt32 answered = 0;

@@ -33,7 +33,7 @@ use zerocopy::{FromBytes, IntoBytes};
 
 use crate::error::Error;
 use crate::pool::{
-    BlockCapture, MemoryClass, PoolCarveSnapshot, PoolPieceSnapshot, PoolSnapshot,
+    BlockCapture, BlockHolds, MemoryClass, PoolCarveSnapshot, PoolPieceSnapshot, PoolSnapshot,
     PrivateBlockSnapshot, PrivateBlocksSnapshot, ReplayIdentity, SavedObjectBlock,
 };
 use crate::refused::Refused;
@@ -51,7 +51,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 17;
+pub(crate) const SNAPSHOT_VERSION: u32 = 18;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -643,6 +643,10 @@ impl VgpuSnapshot {
             e.u32(b.context);
             e.u64(b.len);
             e.u64(b.serial);
+            e.u8(match b.holds {
+                BlockHolds::Anything => 0,
+                BlockHolds::Buffers => 1,
+            });
             e.capture(b.capture);
         });
 
@@ -878,12 +882,17 @@ impl VgpuSnapshot {
         };
 
         let pb_serial = d.u64()?;
-        let blocks = d.read_vec(29, |d| {
+        let blocks = d.read_vec(30, |d| {
             Some(PrivateBlockSnapshot {
                 gpu_address: d.u64()?,
                 context: d.u32()?,
                 len: d.u64()?,
                 serial: d.u64()?,
+                holds: match d.u8()? {
+                    0 => BlockHolds::Anything,
+                    1 => BlockHolds::Buffers,
+                    _ => return None,
+                },
                 capture: d.capture()?,
             })
         })?;
@@ -1326,10 +1335,16 @@ mod tests {
             context: 1,
             len: 0x2000,
             serial: 1,
+            holds: BlockHolds::Anything,
             capture: None,
         };
         held.private_blocks.blocks = vec![block.clone()];
         assert_eq!(whole(&held), Ok(()));
+        for holds in [BlockHolds::Buffers, BlockHolds::Anything] {
+            held.private_blocks.blocks[0].holds = holds;
+            let read = VgpuSnapshot::decode(&held.encode()).unwrap();
+            assert_eq!(read.private_blocks.blocks[0].holds, holds);
+        }
         held.private_blocks.blocks[0].len = 0x1fff;
         assert!(whole(&held).is_err());
 

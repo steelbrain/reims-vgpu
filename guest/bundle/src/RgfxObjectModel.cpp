@@ -203,28 +203,29 @@ void RgfxIdSpace::freeAddress(uint64_t address)
 		auto pick = m_privatePicks.find(address);
 		if (pick == m_privatePicks.end())
 			return;
-		const uint64_t length = pick->second;
+		const uint64_t length = pick->second.span;
+		PrivateSet &set = privateSet(pick->second.holds);
 		m_privatePicks.erase(pick);
-		auto block = privateBlockOf(address);
-		if (block == m_privateBlocks.end())
+		auto block = set.blockOf(address);
+		if (block == set.blocks.end())
 			return;
 		const uint64_t lo = block->first, hi = block->first + block->second.length;
 		if (block->second.own) {
 			// One pick's own block, which holds no other pick and no free range: given back
 			// with its pick.
-			m_privateBlocks.erase(block);
+			set.blocks.erase(block);
 			giveAt = lo;
 			giveLength = hi - lo;
 		} else {
-			giveTo(m_privateFree, address, length, lo, hi);
+			giveTo(set.free, address, length, lo, hi);
 			if (--block->second.picks != 0)
 				return;
-			// Empty: kept where it is the only empty block, for the next picks; else given
+			// Empty: kept where it is its set's only empty block, for the next picks; else given
 			// back, its one free range taken out first so no pick lands in it.
-			for (const auto &other : m_privateBlocks)
+			for (const auto &other : set.blocks)
 				if (other.first != lo && other.second.picks == 0) {
-					m_privateFree.erase(lo);
-					m_privateBlocks.erase(block);
+					set.free.erase(lo);
+					set.blocks.erase(block);
 					giveAt = lo;
 					giveLength = hi - lo;
 					break;
@@ -237,14 +238,14 @@ void RgfxIdSpace::freeAddress(uint64_t address)
 		m_privateGive(m_privateContext, giveAt, giveLength);
 }
 
-std::map<uint64_t, RgfxIdSpace::PrivateBlock>::iterator RgfxIdSpace::privateBlockOf(
+std::map<uint64_t, RgfxIdSpace::PrivateBlock>::iterator RgfxIdSpace::PrivateSet::blockOf(
     uint64_t address)
 {
-	auto it = m_privateBlocks.upper_bound(address);
-	if (it == m_privateBlocks.begin())
-		return m_privateBlocks.end();
+	auto it = blocks.upper_bound(address);
+	if (it == blocks.begin())
+		return blocks.end();
 	--it;
-	return address - it->first < it->second.length ? it : m_privateBlocks.end();
+	return address - it->first < it->second.length ? it : blocks.end();
 }
 
 void RgfxIdSpace::setPrivateBlockSource(PrivateTakeFn take, PrivateGiveFn give, void *context)
@@ -255,8 +256,8 @@ void RgfxIdSpace::setPrivateBlockSource(PrivateTakeFn take, PrivateGiveFn give, 
 	m_privateContext = context;
 }
 
-uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_t blockAlign,
-                                          bool *elsewhere)
+uint64_t RgfxIdSpace::allocPrivateAddress(RgfxPrivateHolds holds, uint64_t size, uint64_t asked,
+                                          uint64_t blockAlign, bool *elsewhere)
 {
 	if (m_privateTake == nullptr)
 		return allocAddress(size, asked);
@@ -267,19 +268,21 @@ uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_
 	};
 	const uint64_t align = std::max({asked, blockAlign, kAddressGranule});
 	const uint64_t span = addressSpan(size);
+	// Under m_addressLock, as all of the sets.
+	PrivateSet &set = privateSet(holds);
 	// The address a free range is aligned from: 0, or with a `blockAlign` its block's first
 	// byte. Caller holds m_addressLock.
 	auto origin = [&](uint64_t at) -> uint64_t {
 		if (blockAlign == 0)
 			return 0;
-		const auto block = privateBlockOf(at);
-		return block == m_privateBlocks.end() ? 0 : block->first;
+		const auto block = set.blockOf(at);
+		return block == set.blocks.end() ? 0 : block->first;
 	};
 	auto pick = [&]() -> uint64_t {
-		const uint64_t start = pickFrom(m_privateFree, m_privateCursor, span, align, origin);
+		const uint64_t start = pickFrom(set.free, set.cursor, span, align, origin);
 		if (start != 0) {
-			m_privatePicks[start] = span;
-			privateBlockOf(start)->second.picks++;
+			m_privatePicks[start] = PrivatePick{span, holds};
+			set.blockOf(start)->second.picks++;
 		}
 		return start;
 	};
@@ -296,7 +299,7 @@ uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_
 	const uint64_t want =
 	    sized ? std::max(kPrivateBlockBytes, alignUp(span + align, RGFX_PRIVATE_BLOCK_ALIGN)) : 0;
 	if (!sized || want > RGFX_PRIVATE_TAKE_MAX ||
-	    !m_privateTake(m_privateContext, want, &at, &length) || at == 0 || length < want ||
+	    !m_privateTake(m_privateContext, want, holds, &at, &length) || at == 0 || length < want ||
 	    at > UINT64_MAX - length) {
 		if (!m_privateRefused.exchange(true))
 			os_log_error(rgfxLog(),
@@ -313,12 +316,12 @@ uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_
 			// leaves room for wherever it starts, and no free range for other picks.
 			const uint64_t base = blockAlign == 0 ? 0 : at;
 			const uint64_t start = base + alignUp(at - base, align);
-			m_privateBlocks[at] = PrivateBlock{length, 1, true};
-			m_privatePicks[start] = span;
+			set.blocks[at] = PrivateBlock{length, 1, true};
+			m_privatePicks[start] = PrivatePick{span, holds};
 			return start;
 		}
-		m_privateBlocks[at] = PrivateBlock{length, 0, false};
-		m_privateFree[at] = length;
+		set.blocks[at] = PrivateBlock{length, 0, false};
+		set.free[at] = length;
 		if (const uint64_t start = pick())
 			return start;
 	}
@@ -329,7 +332,7 @@ uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_
 size_t RgfxIdSpace::privateBlocksHeld() const
 {
 	std::lock_guard<std::mutex> hold(m_addressLock);
-	return m_privateBlocks.size();
+	return m_privateBuffers.blocks.size() + m_privateAnything.blocks.size();
 }
 
 size_t RgfxIdSpace::privatePicksLive() const

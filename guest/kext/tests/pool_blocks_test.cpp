@@ -75,6 +75,13 @@ int main()
 	      "past a Private block takes two");
 	check(rgfxPrivateTakeLength(RGFX_PRIVATE_TAKE_MAX) == RGFX_PRIVATE_TAKE_MAX, "1 TiB at most");
 	check(rgfxPrivateTakeLength(RGFX_PRIVATE_TAKE_MAX + 1) == 0, "past 1 TiB takes nothing");
+	// What its block is to hold: the call's second scalar, and anything for a bundle that passes
+	// none.
+	const uint64_t buffers[] = {1, RGFX_PRIVATE_HOLDS_BUFFERS};
+	check(rgfxPrivateTakeHolds(buffers, 2) == RGFX_PRIVATE_HOLDS_BUFFERS, "a take for buffers");
+	check(rgfxPrivateTakeHolds(buffers, 1) == RGFX_PRIVATE_HOLDS_ANYTHING, "the length alone");
+	const uint64_t past[] = {1, (1ull << 32) | RGFX_PRIVATE_HOLDS_BUFFERS};
+	check(rgfxPrivateTakeHolds(past, 2) == RGFX_PRIVATE_HOLDS_ANYTHING, "no 32-bit word");
 	// The host's answer: at least the rounded length, a multiple of 64 KiB, at an address that
 	// is not 0 and does not wrap.
 	const uint64_t at = 1ull << 44;

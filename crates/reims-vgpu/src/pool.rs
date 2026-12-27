@@ -156,6 +156,7 @@ pub use metal2vulkan_runtime::{BlockCaptureInfo as BlockCapture, MemoryClass};
 pub(crate) use private_blocks::{
     PrivateBlocks, PrivateGive, TakeAnswer as PrivateTakeAnswer, TakeError as PrivateTakeError,
 };
+pub use reims_vgpu_vulkan::rt_platform::BlockHolds;
 pub use replay_identity::ReplayIdentity;
 pub(crate) use rt_blocks::RtBlocks;
 pub(crate) use takes::{Give, PoolLedger, TAKE_MAX};
@@ -466,6 +467,12 @@ pub trait BlockSource: Send + Sync {
     /// A block of `class` at least `len` long ([`BlockInfo::len`]). Waits only when no block is
     /// ready.
     fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError>;
+    /// [`Self::take_block`] of [`MemoryClass::Private`], for what `holds` promises. A source with
+    /// one kind of such memory gives any promise the same block.
+    fn take_private_block(&self, len: u64, holds: BlockHolds) -> Result<BlockInfo, BlockError> {
+        let _ = holds;
+        self.take_block(MemoryClass::Private, len)
+    }
     /// Gives a block back, which no mapping of the guest's and no thread of the caller's touches
     /// any more: it goes back to the ready set, with its id, address and host mapping, or is
     /// freed.

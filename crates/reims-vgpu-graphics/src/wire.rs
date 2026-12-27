@@ -1712,8 +1712,19 @@ pub const RGFX_POOL_TAKE_MAX: u64 = 0x1_0000_0000;
 /// `length` of 0 or past [`RGFX_PRIVATE_TAKE_MAX`], and [`RGFX_STATUS_REFUSED`] where the host has
 /// no block or address left for it. A buffer made in the block reads zero from its create, as one
 /// made at an address of the context's own range does, wherever in the block it lies and whatever
-/// lay there before. The answer may come after later messages' answers.
+/// lay there before. The answer may come after later messages' answers. The take's `holds` says
+/// what the guest will place in the block ([`RGFX_PRIVATE_HOLDS_BUFFERS`]); it needs no feature
+/// bit, as a host that does not know it reads it nowhere and gives a block that holds anything.
 pub const RGFX_CMD_PRIVATE_TAKE: u32 = 0x2fd;
+/// [`RgfxPrivateTake::holds`]: the block may hold any of the context's Private objects, its heaps
+/// among them, whose textures the host lays there as the GPU likes them best. What a guest that
+/// says nothing asks for.
+pub const RGFX_PRIVATE_HOLDS_ANYTHING: u32 = 0;
+/// [`RgfxPrivateTake::holds`]: the block holds buffers alone, Private buffers and Managed buffers'
+/// GPU copies, and never a heap: the only textures in it are those over its buffers, whose texels
+/// are the buffers' bytes as they lie. The host may give it memory that no other texture can lie in,
+/// and refuses a [`RGFX_CMD_HEAP_CREATE`] there, on every platform.
+pub const RGFX_PRIVATE_HOLDS_BUFFERS: u32 = 1;
 /// `PRIVATE_GIVE` ([`RgfxPrivateGive`]), on ring 0 from the accelerator kext: context `context`
 /// gives back its Private block of `length` bytes at GPU address `gpu_address`. Answered
 /// [`RGFX_EVT_COMPLETE`]: [`RGFX_STATUS_REFUSED`] at once where an object the host holds still
@@ -3661,7 +3672,8 @@ pub struct RgfxPoolBlock {
     pub gpu_address: u64,
 }
 
-/// `PRIVATE_TAKE`: context `context` asks for a Private block of at least `length` bytes.
+/// `PRIVATE_TAKE`: context `context` asks for a Private block of at least `length` bytes, for
+/// what `holds` says.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -3671,8 +3683,9 @@ pub struct RgfxPrivateTake {
     pub header: RgfxMsgHeader,
     /// The asking context.
     pub context: u32,
-    /// Zero.
-    pub reserved_14: u32,
+    /// What the block is to hold: [`RGFX_PRIVATE_HOLDS_BUFFERS`], or
+    /// [`RGFX_PRIVATE_HOLDS_ANYTHING`], as which the host takes any other value.
+    pub holds: u32,
     /// The bytes asked for.
     pub length: u64,
 }

@@ -92,8 +92,8 @@ enum {
 // the region's write-combined mappings are ordinary memory (RgfxRegionMapping.hpp), SurfaceSeeds,
 // SubmitBatch's publish of a queue's ring, OpenContext's doorbell page, ZeroedBlocks
 // (RgfxBlockZero.hpp), Pool, PoolAddresses and PoolTake's write-combined blocks, which Features
-// leaves out where the device has no pool (poolMemory), PrivateBlocks, ImportAddresses,
-// UnchangingPages, SoleHolderPages, GpuTime, QueueCount and SharedEventTokens. Each bit is set by
+// leaves out where the device has no pool (poolMemory), PrivateBlocks, PrivateHolds,
+// ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime, QueueCount and SharedEventTokens. Each bit is set by
 // the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |
@@ -110,6 +110,7 @@ constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePoolAddresses |
                                           kRgfxKextFeaturePoolBlockWriteCombined |
                                           kRgfxKextFeaturePrivateBlocks |
+                                          kRgfxKextFeaturePrivateHolds |
                                           kRgfxKextFeatureImportAddresses |
                                           kRgfxKextFeatureUnchangingPages |
                                           kRgfxKextFeatureSoleHolderPages |
@@ -423,12 +424,12 @@ public:
 	IOReturn givePoolBlock(UInt32 context, UInt64 offset, UInt64 length);
 	// Context `context`'s Private blocks (kRgfxAccelMethodPrivateTake, design.md, "Private
 	// blocks"), where the kext took RGFX_FEATURE_PRIVATE_BLOCKS: takePrivateBlock posts its
-	// PRIVATE_TAKE of `length` bytes and waits for the host's answer however long it takes, the
-	// block's GPU address and length in *gpuAddress and *blockLength. kIOReturnUnsupported where
-	// the kext did not take the feature; kIOReturnBadArgument for 0 bytes or past
-	// RGFX_PRIVATE_TAKE_MAX; kIOReturnNoMemory where the host had no block for it.
+	// PRIVATE_TAKE of `length` bytes, for what it `holds` (RGFX_PRIVATE_HOLDS_*), and waits for the
+	// host's answer however long it takes, the block's GPU address and length in *gpuAddress and
+	// *blockLength. kIOReturnUnsupported where the kext did not take the feature;
+	// kIOReturnBadArgument for 0 bytes or past RGFX_PRIVATE_TAKE_MAX; kIOReturnNoMemory where the host had no block for it.
 	// givePrivateBlock posts the block's PRIVATE_GIVE and returns.
-	IOReturn takePrivateBlock(UInt32 context, UInt64 length, UInt64 *gpuAddress,
+	IOReturn takePrivateBlock(UInt32 context, UInt64 length, UInt32 holds, UInt64 *gpuAddress,
 	                          UInt64 *blockLength);
 	IOReturn givePrivateBlock(UInt32 context, UInt64 gpuAddress, UInt64 length);
 	// The region's first `size` bytes from RGFX_DEVICE_INFO_OFFSET (the device info, and the

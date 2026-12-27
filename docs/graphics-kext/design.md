@@ -5586,10 +5586,35 @@ its kext sets that bit and the device took the feature.
   nothing and keeps no list of blocks: the host holds each against the
   context. The take happens on the thread whose create found no room, and
   only then.
-- **Picks.** The bundle picks an object's address in its blocks as it picks
-  one in its range: next fit through the blocks in address order, each pick
-  holding its span on the 32 KiB granule (its pages and a guard page), a
-  freed span picked again only once the picks wrap round. Free ranges never
+- **What a block holds.** A take says what the context will place in its block,
+  the `PRIVATE_TAKE`'s `holds`: `RGFX_PRIVATE_HOLDS_BUFFERS`, buffers alone, or
+  `RGFX_PRIVATE_HOLDS_ANYTHING`. The bundle takes one kind for its Private
+  buffers and its Managed buffers' GPU copies and the other for its heaps, and
+  picks an object's address only in the blocks of its kind, so a heap and a
+  buffer never share one. A process that makes no heap takes the blocks it would
+  without the two kinds. One that makes both takes more, as its buffers no
+  longer fill what its heaps leave of their blocks: a guest running a test
+  program of heaps of 9 and 40 MiB among buffers of 0.25 to 20 MiB held 549 MiB
+  of blocks at most, and 457 MiB before, where its desktop alone held no more
+  (**measured** on an Iris Xe, a macOS 14.8.10 guest). The word is a promise
+  that lets the host give the buffers' blocks memory that a texture of the GPU's
+  own layout cannot lie in. The textures over a buffer's bytes can: they are
+  linear, or images of their own the host copies the bytes into. A driver may
+  keep the memory of the other blocks compressed, and then read a buffer's bytes
+  there raw through the texture over them. The host keeps the word with the
+  block, a suspended VM's too, and refuses a `HEAP_CREATE` any byte of which
+  lies in a block of the sender's for buffers alone, on every platform, so that
+  a bundle that broke its promise shows on any host. The word has no feature
+  bit: a host that does not know it reads it nowhere and gives a block that
+  holds anything, and 0, what a guest that does not know it sends, asks for one,
+  as does any value the host does not know. The user client's `PrivateTake`
+  carries it as a second input, which a kext that takes it says with its feature
+  bit 1 << 33 `PrivateHolds`. A texture over a buffer placed in a heap keeps the
+  heap's memory.
+- **Picks.** The bundle picks an object's address in its blocks of the object's
+  kind as it picks one in its range: next fit through the blocks in address
+  order, each pick holding its span on the 32 KiB granule (its pages and a
+  guard page), a freed span picked again only once the picks wrap round. Free ranges never
   join across blocks, so no pick spans two of them, side by side as the host
   may give them. A heap's address lies at a multiple of 256 KiB from its
   block's first byte (`kHeapAddressAlign`), not from 0: on metal2vulkan-runtime
@@ -5614,9 +5639,9 @@ its kext sets that bit and the device took the feature.
   buffer or heap again at the address the guest holds, so while one lives a
   suspend is refused and the VM runs on (`decode/record.rs`, `again`).
 - **A give.** When a block's last object goes and the context holds another
-  empty block, the bundle gives the block back (selector 22, `PrivateGive`);
-  the one empty block left is kept for the next picks. A pick's own block
-  goes back with its pick. Every call into the
+  empty block of its kind, the bundle gives the block back (selector 22,
+  `PrivateGive`); the one empty block left of each kind is kept for the next
+  picks. A pick's own block goes back with its pick. Every call into the
   kext first posts the destroys the control ring holds, so the last object's
   destroy goes first. The kext posts `PRIVATE_GIVE` and returns. The host
   refuses it while an object of the context's still lies in the block, answers

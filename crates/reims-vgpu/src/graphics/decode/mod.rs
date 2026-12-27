@@ -4030,6 +4030,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         Some(block.get())
     }
 
+    /// Whether any of the `length` bytes at GPU address `pin` lie in a Private block the current
+    /// context took for buffers alone (`RGFX_PRIVATE_HOLDS_BUFFERS`), or any context did where
+    /// there is none, as for [`Self::pin_block`].
+    fn in_buffers_block(&self, pin: u64, length: u64) -> bool {
+        (self.shared.private.get())
+            .is_some_and(|ledger| ledger.buffers_alone(self.holder(), pin, length))
+    }
+
     /// The `count` records of `stride` bytes from region offset `offset`, where they lie in one
     /// block the current context holds ([`Self::in_own_block`]), each with its first `taken`
     /// words swapped for 0 as it is copied ([`Region::take_records`]).
@@ -5598,6 +5606,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // A device-placed heap at a guest-picked GPU address (0 lets the
                 // host choose). Heaps over host memory land with that region's decode.
                 let pin = (m.gpu_address != 0).then_some(m.gpu_address);
+                // The platform may have given a block for buffers alone memory that no heap's
+                // texture can lie in.
+                if pin.is_some_and(|pin| self.in_buffers_block(pin, m.size_bytes)) {
+                    heap_among_buffers(m.obj_id, m.gpu_address, m.size_bytes);
+                    return Err(DecodeError::Refused.into());
+                }
                 let desc = HeapDesc {
                     pin_block: self.pin_block(pin, m.size_bytes),
                     ..heap_desc(m.size_bytes, m.heap_type, m.options, pin)
@@ -8704,6 +8718,17 @@ fn shared_heap_refused(obj_id: u64, size: u64, heap_type: i32, options: u32) {
         "heap {obj_id:#x} not made: a Shared heap ({size:#x} bytes of type {heap_type}, options \
          {options:#x}), which an x86-64 guest's Mac makes none of: its Metal ends the process at \
          the heap's descriptor (\"Shared storage mode disallowed\"), and the platform is not asked"
+    );
+}
+
+/// Logs a `HEAP_CREATE` refused unmade, as it lies in a Private block its context took for buffers
+/// alone: the guest's bundle keeps its heaps in blocks of their own.
+#[cold]
+#[inline(never)]
+fn heap_among_buffers(obj_id: u64, gpu_address: u64, size: u64) {
+    log::warn!(
+        "heap {obj_id:#x} not made: its {size:#x} bytes at {gpu_address:#x} lie in a Private block \
+         its context took for buffers alone, and the platform is not asked"
     );
 }
 
@@ -16318,6 +16343,7 @@ lacks {part}"
         ledger.take(
             1,
             0x2_0000,
+            crate::pool::BlockHolds::Anything,
             Box::new(move |taken| {
                 let _ = tx.send(taken);
             }),
@@ -16403,6 +16429,69 @@ lacks {part}"
         ] {
             assert_eq!(dec.gpu_address_of(obj_id), Some(pin), "{obj_id:#x}");
         }
+        ledger.close();
+    }
+
+    /// A `HEAP_CREATE` that touches a Private block its context took for buffers alone is refused,
+    /// the platform not asked, and makes nothing, while a buffer there is made; a heap in a block
+    /// for anything is made, and so is another context's at an address in the first block, its own
+    /// pick, which the platform places outside every block of the context's.
+    #[test]
+    fn a_heap_in_a_block_for_buffers_alone_is_refused_unmade() {
+        use crate::pool::BlockHolds;
+        use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxHeapCreate};
+        use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
+        let p = Arc::new(FakePlatform::new());
+        let device = p.device();
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(
+            Arc::clone(&p),
+            Arc::new(Region::new(0x10000).unwrap()),
+        );
+        let ledger = PrivateBlocks::new(None, Box::new(|| MonoTime::from_nanos(0)));
+        dec.set_private_blocks(ledger.clone());
+        let take = |holds| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let answer = Box::new(move |taken| {
+                let _ = tx.send(taken);
+            });
+            ledger.take(1, 0x2_0000, holds, answer);
+            rx.try_recv().expect("answered at once").expect("a block")
+        };
+        let (anything, _) = take(BlockHolds::Anything);
+        let (buffers, len) = take(BlockHolds::Buffers);
+        let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+        let heap = |obj_id, gpu_address| RgfxHeapCreate {
+            header: RgfxMsgHeader::of(RGFX_CMD_HEAP_CREATE, size_of::<RgfxHeapCreate>(), 0),
+            obj_id,
+            gpu_address,
+            size_bytes: 0x4000,
+            options: 0x20,
+            heap_type: 0,
+        };
+        dec.set_context(Some(1));
+        // At its start, and over its first and its last bytes.
+        for at in [buffers, buffers - 0x2000, buffers + len - 0x2000] {
+            let mark = p.call_log().mark();
+            let refused = dec.decode(&device, heap(obj(1, 1), at).as_bytes()).unwrap();
+            assert_eq!(refused, Err(DecodeError::Refused), "{at:#x}");
+            let asked = p.call_log().sels_since(mark);
+            assert!(asked.is_empty(), "{asked:?}");
+            assert_eq!(dec.gpu_address_of(obj(1, 1)), None);
+        }
+        let buffer = RgfxBufferCreate {
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
+            obj_id: obj(1, 2),
+            gpu_address: buffers,
+            length: 0x4000,
+            options: 0x20,
+            ..RgfxBufferCreate::default()
+        };
+        assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
+        let made = heap(obj(1, 3), anything);
+        assert_eq!(dec.decode(&device, made.as_bytes()).unwrap(), Ok(()));
+        dec.set_context(Some(2));
+        let other = heap(obj(2, 1), buffers + 0x1_0000);
+        assert_eq!(dec.decode(&device, other.as_bytes()).unwrap(), Ok(()));
         ledger.close();
     }
 

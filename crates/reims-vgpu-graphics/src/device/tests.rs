@@ -7657,7 +7657,7 @@ fn private_take(context: u32, length: u64) -> Vec<u8> {
     RgfxPrivateTake {
         header: RgfxMsgHeader::of(RGFX_CMD_PRIVATE_TAKE, size_of::<RgfxPrivateTake>(), 0),
         context,
-        reserved_14: 0,
+        holds: 0,
         length,
     }
     .as_bytes()

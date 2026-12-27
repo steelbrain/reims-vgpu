@@ -1388,7 +1388,8 @@ IOReturn RgfxAcceleratorUserClient::privateTakeMethod(IOExternalMethodArguments 
 		return kIOReturnBadArgument;
 	UInt64 gpuAddress = 0;
 	UInt64 length = 0;
-	IOReturn r = owner->takePrivateBlock(ctx, a->scalarInput[0], &gpuAddress, &length);
+	const UInt32 holds = rgfxPrivateTakeHolds(a->scalarInput, a->scalarInputCount);
+	IOReturn r = owner->takePrivateBlock(ctx, a->scalarInput[0], holds, &gpuAddress, &length);
 	if (r != kIOReturnSuccess)
 		return r;
 	a->scalarOutput[0] = gpuAddress;

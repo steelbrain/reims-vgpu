@@ -18444,10 +18444,16 @@ fn a_guest_that_took_pool_addresses_is_answered_each_block_s_gpu_address() {
 /// A `PRIVATE_TAKE` by context `context` of `length` bytes, as the kext posts it.
 #[cfg(not(windows))]
 fn private_take(context: u32, length: u64) -> Vec<u8> {
+    private_take_for(context, length, RGFX_PRIVATE_HOLDS_ANYTHING)
+}
+
+/// [`private_take`], of a block for what `holds` says.
+#[cfg(not(windows))]
+fn private_take_for(context: u32, length: u64, holds: u32) -> Vec<u8> {
     RgfxPrivateTake {
         header: RgfxMsgHeader::of(RGFX_CMD_PRIVATE_TAKE, 0, 0),
         context,
-        reserved_14: 0,
+        holds,
         length,
     }
     .as_bytes()
@@ -18582,6 +18588,39 @@ fn a_guest_s_private_block_is_taken_held_by_its_objects_and_given_back() {
     // The control thread carries out the host's side of the reset after `reset` returns.
     device.reset();
     assert!(eventually(|| blocks.held().is_empty()));
+}
+
+/// A `PRIVATE_TAKE`'s word of what its block holds stays with the block: a heap in one for buffers
+/// alone makes nothing, where a buffer is made; a word the device does not know, or none, takes a
+/// block for anything, whose heap is made
+#[cfg(not(windows))]
+#[test]
+fn a_private_take_s_word_keeps_heaps_out_of_a_block_for_buffers() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let device = headless(&raised);
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_PRIVATE_BLOCKS >> 32) as u32,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let words = [
+        (RGFX_PRIVATE_HOLDS_ANYTHING, true),
+        (RGFX_PRIVATE_HOLDS_BUFFERS, false),
+        (RGFX_PRIVATE_HOLDS_BUFFERS + 1, true),
+        (u32::MAX, true),
+    ];
+    for (n, (word, heap_made)) in (1..).step_by(2).zip(words) {
+        guest.send(&device, private_take_for(1, 0x1_0000, word));
+        let (status, block, _) = private_block(&mut guest);
+        assert_eq!(status, RGFX_STATUS_OK);
+        guest.send(&device, private_heap_at(obj(1, n), block, 0x4000));
+        let buffer = obj(1, n + 1);
+        guest.send(&device, private_buffer_at(buffer, block + 0x8000, 0x1000));
+        assert!(eventually(|| device.decoder_gpu_address(buffer).is_some()));
+        let heap = device.decoder_gpu_address(obj(1, n));
+        assert_eq!(heap, heap_made.then_some(block), "word {word}");
+    }
 }
 
 /// A context's give of its Private block asks only whether an object of its own lies in it:

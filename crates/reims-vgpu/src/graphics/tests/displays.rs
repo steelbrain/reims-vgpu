@@ -1315,6 +1315,7 @@ fn a_load_takes_the_guest_s_blocks_before_the_device_takes_anything() {
                 context: 1,
                 len: REPLAYED_LEN as u64,
                 serial: n,
+                holds: crate::pool::BlockHolds::Anything,
                 capture: Some(BlockCapture {
                     class: MemoryClass::Private,
                     alloc_len: REPLAYED_LEN as u64,

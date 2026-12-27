@@ -109,18 +109,19 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_SURFACE_DEFERRED, RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER,
     RGFX_FEATURE_SURFACE_PAGES, RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
-    RGFX_FEATURE_VT_MESSAGES, RGFX_PIECE_ABANDONED, RGFX_RESOURCE_ID_SMALL_CHUNK,
-    RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SCANOUTS_SPAN, RGFX_STATUS_INVALID_ARGUMENT,
-    RGFX_STATUS_LOST, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
-    RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET, RGFX_VIDEO_CAPS_OUTPUT_CACHED,
-    RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
-    RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
-    RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
-    RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease,
-    RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry,
-    RgfxCommandBufferPiece, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup,
-    RgfxMsgHeader, RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
-    RgfxScheduledAsk, RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
+    RGFX_FEATURE_VT_MESSAGES, RGFX_PIECE_ABANDONED, RGFX_PRIVATE_HOLDS_BUFFERS,
+    RGFX_RESOURCE_ID_SMALL_CHUNK, RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SCANOUTS_SPAN,
+    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_LOST, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK,
+    RGFX_STATUS_REFUSED, RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET,
+    RGFX_VIDEO_CAPS_OUTPUT_CACHED, RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264,
+    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE,
+    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
+    RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
+    RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease, RgfxBufferOverPages,
+    RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry, RgfxCommandBufferPiece,
+    RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup, RgfxMsgHeader,
+    RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxScheduledAsk,
+    RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
 };
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
@@ -190,8 +191,8 @@ use crate::memory::{GuestMemoryLease, MemoryMap};
 use crate::platform::ApiPlatform;
 use crate::polled::polled;
 use crate::pool::{
-    Give, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn, PrivateBlocks,
-    PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
+    BlockHolds, Give, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
+    PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
 };
 use crate::refused::Refused;
 use crate::snapshot_bytes::{Reader, SnapshotRead, SnapshotWrite, Writer, damaged};
@@ -4889,7 +4890,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// `PRIVATE_TAKE` (`Host::private_take`): context `take.context`'s new Private block
     /// ([`PrivateBlocks::take`]): the host's pick answered at once, the source's block on the
     /// context's take worker, after its earlier takes; invalid for a length of 0 or past the
-    /// wire's longest, refused where no block or address is left for it.
+    /// wire's longest, refused where no block or address is left for it. Its word of what the block
+    /// holds goes with it, an unknown one as none.
     fn take_private_block(&self, take: &RgfxPrivateTake, answer: PrivateAnswer) {
         let (context, asked) = (take.context, take.length);
         let answer: PrivateTakeAnswer = Box::new(move |taken| match taken {
@@ -4911,7 +4913,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 answer.answer(RGFX_STATUS_REFUSED, 0, 0);
             }
         });
-        self.private_blocks.take(context, asked, answer);
+        let holds = match take.holds {
+            RGFX_PRIVATE_HOLDS_BUFFERS => BlockHolds::Buffers,
+            _ => BlockHolds::Anything,
+        };
+        self.private_blocks.take(context, asked, holds, answer);
     }
 
     /// `PRIVATE_GIVE` (`Host::private_give`): not found where context `give.context` holds no

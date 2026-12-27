@@ -100,6 +100,15 @@ inline uint64_t rgfxPrivateTakeLength(uint64_t asked)
 	return (asked + RGFX_PRIVATE_BLOCK_ALIGN - 1) & ~uint64_t(RGFX_PRIVATE_BLOCK_ALIGN - 1);
 }
 
+// What a PrivateTake call's `count` scalars `in` say its block is to hold, the PRIVATE_TAKE's
+// `holds`: the second one as it is, or anything where a bundle passes the length alone, or a value
+// past the message's 32 bits.
+inline uint32_t rgfxPrivateTakeHolds(const uint64_t *in, uint32_t count)
+{
+	return count == 2 && in[1] <= UINT32_MAX ? static_cast<uint32_t>(in[1])
+	                                         : uint32_t{RGFX_PRIVATE_HOLDS_ANYTHING};
+}
+
 // Whether the host's OK answer to a Private take of `asked` bytes, a block of `length` bytes at
 // GPU address `gpuAddress`, is one the kext hands out: at least the take's rounded length, a
 // multiple of RGFX_PRIVATE_BLOCK_ALIGN, at an address other than 0 whose block does not wrap.

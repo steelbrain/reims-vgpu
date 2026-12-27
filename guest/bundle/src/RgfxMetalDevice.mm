@@ -78,6 +78,8 @@ constexpr uint32_t kLifecycleMessageMax = RGFX_CONTROL_RING_DATA_SIZE / 2;
 // time (`takeLock`), so a thread that waits for an answer another is handing on waits for that.
 struct RgfxKextLink {
 	io_connect_t conn = IO_OBJECT_NULL;
+	// The kext's own features (kRgfxKextFeature*).
+	uint64_t kextFeatures = 0;
 	RgfxReplyReader *reader = nullptr;
 	std::mutex takeLock;
 	std::atomic<uint32_t> deferredPosts{0};
@@ -472,15 +474,19 @@ bool rgfxKextResourceIds(void *context, uint64_t *first_id)
 
 // The kext's Private blocks, as RgfxIdSpace's Private block source
 // (RGFX_FEATURE_PRIVATE_BLOCKS); `context` is the kext link (rgfxKextConn). The take answers a
-// block of at least `size` bytes, its GPU address and length; false where the host refused it.
-static bool rgfxKextPrivateTake(void *context, uint64_t size, uint64_t *gpu_address,
-                                uint64_t *length)
+// block of at least `size` bytes, its GPU address and length; false where the host refused it. What
+// the block `holds` goes with it to a kext that passes it on (kRgfxKextFeaturePrivateHolds).
+static bool rgfxKextPrivateTake(void *context, uint64_t size, RgfxPrivateHolds holds,
+                                uint64_t *gpu_address, uint64_t *length)
 {
+	const uint64_t kext = static_cast<RgfxKextLink *>(context)->kextFeatures;
 	io_connect_t conn = rgfxKextConn(context);
+	const uint64_t in[2] = {size, static_cast<uint32_t>(holds)};
 	uint64_t out[2] = {};
 	uint32_t outCount = 2;
-	if (IOConnectCallScalarMethod(conn, kRgfxAccelMethodPrivateTake, &size, 1, out, &outCount) !=
-	        KERN_SUCCESS ||
+	if (IOConnectCallScalarMethod(conn, kRgfxAccelMethodPrivateTake, in,
+	                              (kext & kRgfxKextFeaturePrivateHolds) != 0 ? 2 : 1, out,
+	                              &outCount) != KERN_SUCCESS ||
 	    outCount != 2 || out[0] == 0 || out[1] < size)
 		return false;
 	*gpu_address = out[0];
@@ -1343,6 +1349,7 @@ RGFX_LOG_UNRECOGNIZED
 	// The kext's calls go through the link (rgfxKextConn), after the destroys the control ring
 	// holds once it is made.
 	_link.conn = _conn;
+	_link.kextFeatures = _caps.kextFeatures();
 	void *connContext = &_link;
 	_ids.setResourceIdSource(&rgfxKextResourceIds, connContext);
 	// Private objects' addresses lie in blocks the host gives (RgfxObjectModel.hpp).

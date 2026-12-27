@@ -14263,6 +14263,7 @@ pub(super) mod tests {
         ledger.take(
             1,
             0x2_0000,
+            crate::pool::BlockHolds::Anything,
             Box::new(move |taken| {
                 let _ = tx.send(taken);
             }),

@@ -182,7 +182,9 @@ enum {
 	// kIOReturnNotFound where the client holds no block at that offset.
 	kRgfxAccelMethodPoolGive = 17,
 	// A Private block for the client's context (kRgfxKextFeaturePrivateBlocks; the device's
-	// RGFX_FEATURE_PRIVATE_BLOCKS, design.md, "Private blocks"): in the bytes asked for; out the
+	// RGFX_FEATURE_PRIVATE_BLOCKS, design.md, "Private blocks"): in the bytes asked for, and, where
+	// the kext's word holds kRgfxKextFeaturePrivateHolds, what the process will place in the block
+	// (RGFX_PRIVATE_HOLDS_*, which the kext passes to the device as it is; anything without); out the
 	// block's GPU address and its length, at least the bytes asked for rounded up to
 	// RGFX_PRIVATE_BLOCK_ALIGN. A block is a range of GPU addresses with no memory the process
 	// maps: the process places its Private buffers, its heaps that are not Shared and its Managed
@@ -594,6 +596,9 @@ enum {
 	// PoolTake's (16) second input, kRgfxPoolTakeWriteCombined: the block mapped write-combined;
 	// the x86-64 kext (RgfxRegionMapping.hpp).
 	kRgfxKextFeaturePoolWriteCombined = 1ull << 32,
+	// PrivateTake's (18) second input, what the block is to hold (RGFX_PRIVATE_HOLDS_*); the x86-64
+	// and arm64e kexts.
+	kRgfxKextFeaturePrivateHolds = 1ull << 33,
 };
 
 // PoolTake's flags.
@@ -666,8 +671,9 @@ static inline int rgfxAccelCallTakes(unsigned selector, unsigned ins, unsigned o
 	case kRgfxAccelMethodPagesChunked:
 		return ins == 1 && outs == 3;
 	case kRgfxAccelMethodSurfaceSeeds:
-	case kRgfxAccelMethodPrivateTake:
 		return ins == 1 && outs == 2;
+	case kRgfxAccelMethodPrivateTake:
+		return (ins == 1 || ins == 2) && outs == 2;
 	case kRgfxAccelMethodPoolTake:
 		return (ins == 1 || ins == 2) && (outs == 3 || outs == 4);
 	case kRgfxAccelMethodSharedTextureExport:

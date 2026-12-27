@@ -93,7 +93,9 @@ use crate::core::platform::values::{HeapDesc, NilCause, PagesAccess};
 use crate::core::sync::Mutex;
 use crate::recorder::recorded;
 
-use super::buffer::{self, BIT_20, FIELDS, Naming, READ_ONLY, RtBuffer, known_at, take, unpinned};
+use super::buffer::{
+    self, BIT_20, BlockHolds, FIELDS, Naming, READ_ONLY, RtBuffer, known_at, take, unpinned,
+};
 use super::device::RtDevice;
 use super::diag::{self, Call, Made};
 use super::texture::{self, RtTexture, refused_metal};
@@ -291,7 +293,7 @@ fn zeroed(
     class: rt::MemoryClass,
     size: u64,
 ) -> Result<rt::Block, NilCause> {
-    let block = take(device, sel, class, size)?;
+    let block = take(device, sel, class, size, BlockHolds::Anything)?;
     match block.contents {
         Some(at) => {
             // SAFETY: the block is this call's alone, mapped for its life, and its `len`, the size

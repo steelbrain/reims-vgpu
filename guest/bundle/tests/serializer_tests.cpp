@@ -202,6 +202,10 @@ void test_address_picks()
 	CHECK(std::adjacent_find(all.begin(), all.end()) == all.end());
 }
 
+// What a buffer's pick, and a heap's, lie in a block for.
+constexpr RgfxPrivateHolds kBuffers = RgfxPrivateHolds::Buffers;
+constexpr RgfxPrivateHolds kAnything = RgfxPrivateHolds::Anything;
+
 // A Private block source standing in for the kext: it hands blocks of the length asked for
 // plus `extra`, at addresses from `next` on, each `gap` bytes past the last one's end, or
 // refuses where `refuse` holds; and records what it took and was given back.
@@ -211,10 +215,12 @@ struct FakePrivate {
 	uint64_t gap = uint64_t{1} << 30;
 	bool refuse = false;
 	std::vector<std::pair<uint64_t, uint64_t>> taken, given;
+	std::vector<RgfxPrivateHolds> holds; // what each block of `taken` was taken for
 	std::mutex lock;
 };
 
-bool fakePrivateTake(void *context, uint64_t size, uint64_t *gpu_address, uint64_t *length)
+bool fakePrivateTake(void *context, uint64_t size, RgfxPrivateHolds holds, uint64_t *gpu_address,
+                     uint64_t *length)
 {
 	FakePrivate *f = static_cast<FakePrivate *>(context);
 	std::lock_guard<std::mutex> hold(f->lock);
@@ -223,6 +229,7 @@ bool fakePrivateTake(void *context, uint64_t size, uint64_t *gpu_address, uint64
 	*gpu_address = f->next;
 	*length = size + f->extra;
 	f->taken.emplace_back(*gpu_address, *length);
+	f->holds.push_back(holds);
 	f->next += *length + f->gap;
 	return true;
 }
@@ -260,7 +267,7 @@ void test_private_address_picks()
 		RgfxIdSpace ids;
 		ids.setBases(uint64_t{4} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
 		CHECK(!ids.privateBlocks());
-		const uint64_t at = ids.allocPrivateAddress(0x4000, 256);
+		const uint64_t at = ids.allocPrivateAddress(kBuffers, 0x4000, 256);
 		CHECK(at == base);
 		CHECK(ids.privateBlocksHeld() == 0 && ids.privatePicksLive() == 0);
 		ids.freeAddress(at);
@@ -275,14 +282,14 @@ void test_private_address_picks()
 	ids.setPrivateBlockSource(&fakePrivateTake, &fakePrivateGive, &f);
 	CHECK(ids.privateBlocks());
 	bool elsewhere = false;
-	const uint64_t a = ids.allocPrivateAddress(1u << 20, 256, 0, &elsewhere);
+	const uint64_t a = ids.allocPrivateAddress(kBuffers, 1u << 20, 256, 0, &elsewhere);
 	CHECK(!elsewhere); // the host makes the object at the pick
 	CHECK(f.taken.size() == 1 && f.taken[0].second == blockBytes + f.extra);
 	const uint64_t first = f.taken[0].first;
 	CHECK(a == first);
-	const uint64_t b = ids.allocPrivateAddress(0x4000, 1);
+	const uint64_t b = ids.allocPrivateAddress(kBuffers, 0x4000, 1);
 	CHECK(b == a + RgfxIdSpace::addressSpan(1u << 20));
-	const uint64_t c = ids.allocPrivateAddress(1, 0x10'0000);
+	const uint64_t c = ids.allocPrivateAddress(kBuffers, 1, 0x10'0000);
 	CHECK(c % 0x10'0000 == 0 && c > b && inPrivateBlock(f, c, granule));
 	CHECK(ids.privateBlocksHeld() == 1 && ids.privatePicksLive() == 3);
 	// None of them is the context's own: its range's first pick is still its base.
@@ -293,7 +300,7 @@ void test_private_address_picks()
 	// A pick whose span and alignment are past a block's length takes a block of their length,
 	// rounded up to the host's 64 KiB, which is the pick's own and lies at its first aligned byte.
 	const uint64_t big = uint64_t{32} << 20;
-	const uint64_t d = ids.allocPrivateAddress(big, 0x20'0000);
+	const uint64_t d = ids.allocPrivateAddress(kBuffers, big, 0x20'0000);
 	CHECK(f.taken.size() == 2);
 	CHECK(f.taken[1].second - f.extra ==
 	      ((RgfxIdSpace::addressSpan(big) + 0x20'0000 + RGFX_PRIVATE_BLOCK_ALIGN - 1) &
@@ -306,7 +313,7 @@ void test_private_address_picks()
 	// after b's free lies past c, not at b; and the big pick's block, the room past it among it,
 	// takes no other pick.
 	ids.freeAddress(b);
-	const uint64_t g = ids.allocPrivateAddress(0x4000, 1);
+	const uint64_t g = ids.allocPrivateAddress(kBuffers, 0x4000, 1);
 	CHECK(g == c + RgfxIdSpace::addressSpan(1) && f.taken.size() == 2);
 
 	// Freed: an address no pick starts at is ignored; the big pick's block goes back with it, at
@@ -326,7 +333,7 @@ void test_private_address_picks()
 	ids.freeAddress(c); // freed already: ignored
 	CHECK(f.given.size() == 1);
 	// The kept block takes the next pick: no new block.
-	const uint64_t e = ids.allocPrivateAddress(0x4000, 1);
+	const uint64_t e = ids.allocPrivateAddress(kBuffers, 0x4000, 1);
 	CHECK(f.taken.size() == 2 && e >= first && e - first < f.taken[0].second);
 	ids.freeAddress(e);
 
@@ -339,15 +346,15 @@ void test_private_address_picks()
 		RgfxIdSpace side;
 		side.setBases(uint64_t{5} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
 		side.setPrivateBlockSource(&fakePrivateTake, &fakePrivateGive, &g);
-		const uint64_t fill = side.allocPrivateAddress(blockBytes - 3 * page, 1);
+		const uint64_t fill = side.allocPrivateAddress(kBuffers, blockBytes - 3 * page, 1);
 		CHECK(fill == g.next - blockBytes && RgfxIdSpace::addressSpan(blockBytes - 3 * page) ==
 		                                         blockBytes - granule);
-		const uint64_t second = side.allocPrivateAddress(2 * page, 1);
+		const uint64_t second = side.allocPrivateAddress(kBuffers, 2 * page, 1);
 		CHECK(g.taken.size() == 2 && second == g.taken[1].first &&
 		      second == g.taken[0].first + blockBytes);
 		side.freeAddress(second); // the second block, empty, kept
 		CHECK(g.given.empty());
-		const uint64_t whole = side.allocPrivateAddress(blockBytes - page, 1);
+		const uint64_t whole = side.allocPrivateAddress(kBuffers, blockBytes - page, 1);
 		CHECK(RgfxIdSpace::addressSpan(blockBytes - page) == blockBytes);
 		CHECK(whole == g.taken[1].first && g.taken.size() == 2);
 		side.freeAddress(whole);
@@ -363,9 +370,9 @@ void test_private_address_picks()
 		refused.setBases(uint64_t{6} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
 		refused.setPrivateBlockSource(&fakePrivateTake, &fakePrivateGive, &r);
 		bool own = false;
-		const uint64_t at = refused.allocPrivateAddress(0x4000, 1, 0, &own);
+		const uint64_t at = refused.allocPrivateAddress(kBuffers, 0x4000, 1, 0, &own);
 		CHECK(at == base && own && refused.privateBlocksHeld() == 0);
-		const uint64_t next = refused.allocPrivateAddress(0x4000, 1);
+		const uint64_t next = refused.allocPrivateAddress(kBuffers, 0x4000, 1);
 		CHECK(next == base + RgfxIdSpace::addressSpan(0x4000));
 		refused.freeAddress(at);
 		refused.freeAddress(next);
@@ -385,7 +392,7 @@ void test_private_address_picks()
 		for (int k = 0; k < 4; k++)
 			threads.emplace_back([&shared, &g = got[k], &live = kept[k]] {
 				for (int i = 0; i < 500; i++) {
-					uint64_t at = shared.allocPrivateAddress(0x1000, 1);
+					uint64_t at = shared.allocPrivateAddress(kBuffers, 0x1000, 1);
 					g.push_back(at);
 					if (i % 3 == 0)
 						shared.freeAddress(at);
@@ -409,14 +416,107 @@ void test_private_address_picks()
 	}
 }
 
+// Heaps and buffers never share a Private block, whatever the order they come and go in: each
+// block is taken for what its first object is, says so to the kext, and holds only such objects
+// after, once the picks have gone round and freed spans are picked again, in a pick's own block
+// too, and where a take was refused, whose pick lies in no block at all. The host refuses a heap in
+// a block for buffers. A process with no heap takes no block more than it did, and one with heaps
+// at most one part-filled block more; each kind keeps one empty block for its next picks and gives
+// back the others.
+void test_private_heaps_and_buffers_lie_in_blocks_apart()
+{
+	const uint64_t blockBytes = RgfxIdSpace::kPrivateBlockBytes;
+	const uint64_t base = RGFX_CONTEXT_VA_BASE + 3 * RGFX_CONTEXT_VA_UNIT;
+	TestRing ring(0x8000);
+	ring.setConsumerIdle(1);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	FakePrivate f;
+	f.gap = 0; // side by side, as the host may give them
+	RgfxIdSpace ids;
+	ids.setBases(uint64_t{4} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
+	ids.setPrivateBlockSource(&fakePrivateTake, &fakePrivateGive, &f);
+	RgfxSerializer ser(writer, ids);
+	// What the block `address` lies in was taken for; checks that it lies in one.
+	auto of = [&](uint64_t address) {
+		for (size_t i = 0; i < f.taken.size(); i++)
+			if (address >= f.taken[i].first && address - f.taken[i].first < f.taken[i].second)
+				return f.holds[i];
+		CHECK(!"in a block");
+		return kAnything;
+	};
+	auto buffer = [&](uint64_t length) {
+		const RgfxCreated b = ser.createBuffer(length, 0x20);
+		CHECK(b.posted && expectMessage<RgfxBufferCreate>(ring, RGFX_CMD_BUFFER_CREATE)
+		                          .gpu_address == b.gpu_address);
+		CHECK(of(b.gpu_address) == kBuffers);
+		return b.gpu_address;
+	};
+	auto managed = [&](uint64_t length) {
+		const RgfxCreated m = ser.createManagedBuffer(
+		    0x79, length, 0x10, 0, RgfxSerializer::kDefaultAddressAlign, 0, 0);
+		CHECK(m.posted &&
+		      expectMessage<RgfxManagedBufferCreateWhole>(ring, RGFX_CMD_MANAGED_BUFFER_CREATE)
+		              .create.gpu_address == m.gpu_address);
+		CHECK(of(m.gpu_address) == kBuffers);
+		return m.gpu_address;
+	};
+	auto heap = [&](uint64_t size) {
+		const RgfxCreated h = ser.createHeap(size, 0x20, 1 /*Placement*/);
+		CHECK(h.posted && expectMessage<RgfxHeapCreate>(ring, RGFX_CMD_HEAP_CREATE).gpu_address ==
+		                      h.gpu_address);
+		CHECK(of(h.gpu_address) == kAnything);
+		return h.gpu_address;
+	};
+
+	// Buffers alone: one block, for buffers. The first heap takes one more, and no third is taken
+	// while each has room.
+	const uint64_t b = buffer(0x4000), m = managed(0x4000);
+	CHECK(f.taken.size() == 1 && f.holds[0] == kBuffers);
+	const uint64_t h = heap(0x10000);
+	CHECK(f.taken.size() == 2 && f.holds[1] == kAnything);
+	ids.freeAddress(b);
+	ids.freeAddress(m);
+	ids.freeAddress(h);
+	CHECK(f.given.empty() && ids.privateBlocksHeld() == 2 && ids.privatePicksLive() == 0);
+	// Both blocks empty, and each kind goes on in its own, however often its picks go round it,
+	// and beside a block's length of its own.
+	std::vector<uint64_t> live;
+	for (int i = 0; i < 300; i++) {
+		live.push_back(i % 3 == 0 ? heap(0x100000) : i % 3 == 1 ? buffer(0x80000) : managed(0x40000));
+		if (live.size() > 12) {
+			ids.freeAddress(live[static_cast<size_t>(i) % 7]);
+			live.erase(live.begin() + i % 7);
+		}
+	}
+	const uint64_t largeHeap = heap(2 * blockBytes), largeBuffer = buffer(2 * blockBytes);
+	live.push_back(largeHeap);
+	live.push_back(largeBuffer);
+	for (uint64_t at : live)
+		ids.freeAddress(at);
+	CHECK(ids.privatePicksLive() == 0 && ids.privateBlocksHeld() == 2);
+	CHECK(f.given.size() == f.taken.size() - 2);
+
+	// A refused take: at the process's own pick, in no block, though the other kind's has room.
+	const uint64_t whole = heap(blockBytes - 0x8000);
+	f.refuse = true;
+	bool elsewhere = false;
+	const uint64_t at =
+	    ids.allocPrivateAddress(kAnything, 0x10000, 1, RgfxSerializer::kHeapAddressAlign, &elsewhere);
+	CHECK(elsewhere && at == base);
+	CHECK(ids.allocPrivateAddress(kBuffers, 0x4000, 1, 0, &elsewhere) != 0);
+	ids.freeAddress(at);
+	ids.freeAddress(whole);
+}
+
 // A device heap in a Private block lies at a multiple of kHeapAddressAlign (256 KiB) from the
 // block's first byte, which the host's 64 KiB need not make a multiple of it: the host binds the
 // heap's textures at that offset in the block's memory, at their alignment. Here the block starts
-// on an odd 64 KiB and a buffer's pick lies at its start: the heap lies 256 KiB into the block,
-// not at the granule past the buffer (block + 32 KiB) nor at the next absolute 256 KiB
+// on an odd 64 KiB and a first heap lies at its start: the next lies 256 KiB into the block,
+// not at the granule past the first (block + 96 KiB) nor at the next absolute 256 KiB
 // (block + 192 KiB); HEAP_CREATE carries that address; a larger alignment asked counts from the
-// block too; a buffer picked after it keeps its granule. With no source, the heap lies where any
-// pick in the context's range does, at the granule past a buffer's.
+// block too; a buffer lies in a block of its own, at its granule. With no source, the heap lies
+// where any pick in the context's range does, at the granule past a buffer's.
 void test_private_heaps_align_from_their_block()
 {
 	const uint64_t heapAlign = RgfxSerializer::kHeapAddressAlign;
@@ -434,10 +534,11 @@ void test_private_heaps_align_from_their_block()
 	ids.setBases(uint64_t{4} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
 	ids.setPrivateBlockSource(&fakePrivateTake, &fakePrivateGive, &f);
 	RgfxSerializer ser(writer, ids);
-	const uint64_t buffer = ids.allocPrivateAddress(0x4000, 256);
+	RgfxCreated firstHeap = ser.createHeap(0x10000, 0, 1 /*Placement*/);
 	CHECK(f.taken.size() == 1);
 	const uint64_t block = f.taken[0].first;
-	CHECK(buffer == block && block % heapAlign == RGFX_PRIVATE_BLOCK_ALIGN);
+	CHECK(firstHeap.gpu_address == block && block % heapAlign == RGFX_PRIVATE_BLOCK_ALIGN);
+	CHECK(expectMessage<RgfxHeapCreate>(ring, RGFX_CMD_HEAP_CREATE).gpu_address == block);
 	CHECK(RgfxIdSpace::addressSpan(0x4000) == granule);
 
 	RgfxCreated heap = ser.createHeap(0x10000, 0, 1 /*Placement*/);
@@ -450,19 +551,21 @@ void test_private_heaps_align_from_their_block()
 	CHECK(wide.posted && wide.gpu_address == block + 0x10'0000);
 	CHECK(expectMessage<RgfxHeapCreate>(ring, RGFX_CMD_HEAP_CREATE).gpu_address ==
 	      wide.gpu_address);
-	const uint64_t after = ids.allocPrivateAddress(0x4000, 256);
-	CHECK(after == wide.gpu_address + RgfxIdSpace::addressSpan(0x10000));
-	CHECK(f.taken.size() == 1 && ids.privatePicksLive() == 4);
+	CHECK(f.taken.size() == 1);
+	const uint64_t before = ids.allocPrivateAddress(kBuffers, 0x4000, 256);
+	const uint64_t after = ids.allocPrivateAddress(kBuffers, 0x4000, 256);
+	CHECK(f.taken.size() == 2 && before == f.taken[1].first && after == before + granule);
+	CHECK(ids.privatePicksLive() == 5);
 	// A heap past a block's length lies at the first byte of a block of its own, which goes back
 	// at its free.
 	RgfxCreated large = ser.createHeap(uint64_t{32} << 20, 0, 1);
-	CHECK(f.taken.size() == 2 && f.taken[1].first % heapAlign != 0);
-	CHECK(large.posted && large.gpu_address == f.taken[1].first);
+	CHECK(f.taken.size() == 3 && f.taken[2].first % heapAlign != 0);
+	CHECK(large.posted && large.gpu_address == f.taken[2].first);
 	CHECK(expectMessage<RgfxHeapCreate>(ring, RGFX_CMD_HEAP_CREATE).gpu_address ==
 	      large.gpu_address);
 	ids.freeAddress(large.gpu_address);
-	CHECK(f.given.size() == 1 && f.given[0] == f.taken[1]);
-	for (uint64_t at : {buffer, heap.gpu_address, wide.gpu_address, after})
+	CHECK(f.given.size() == 1 && f.given[0] == f.taken[2]);
+	for (uint64_t at : {firstHeap.gpu_address, heap.gpu_address, wide.gpu_address, before, after})
 		ids.freeAddress(at);
 	CHECK(ids.privatePicksLive() == 0);
 
@@ -470,7 +573,7 @@ void test_private_heaps_align_from_their_block()
 	RgfxIdSpace own;
 	own.setBases(uint64_t{5} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
 	RgfxSerializer ownSer(writer, own);
-	const uint64_t first = own.allocPrivateAddress(0x4000, 256);
+	const uint64_t first = own.allocPrivateAddress(kBuffers, 0x4000, 256);
 	CHECK(first == base);
 	RgfxCreated ownHeap = ownSer.createHeap(0x10000, 0, 1);
 	CHECK(ownHeap.posted && ownHeap.gpu_address == base + granule);
@@ -8179,6 +8282,7 @@ int main(int argc, char **argv)
 		return fair_share_case(argv[2]);
 	test_id_space();
 	test_private_address_picks();
+	test_private_heaps_and_buffers_lie_in_blocks_apart();
 	test_private_heaps_align_from_their_block();
 	test_obj_ids_are_given_once();
 	test_wire_room();

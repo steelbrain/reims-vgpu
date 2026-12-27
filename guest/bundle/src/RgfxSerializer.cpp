@@ -390,11 +390,11 @@ RgfxCreated RgfxSerializer::createHeap(uint64_t size_bytes, uint32_t options, in
 {
 	RgfxCreated out = {};
 	// In a Private block where the context takes them (a heap that is not Shared is the GPU's
-	// alone), at a multiple of kHeapAddressAlign from the block's first byte. No address left
-	// for it: no object, as Metal answers one it cannot place.
+	// alone), apart from every buffer's, at a multiple of kHeapAddressAlign from the block's first
+	// byte. No address left for it: no object, as Metal answers one it cannot place.
 	bool elsewhere = false;
-	out.gpu_address =
-	    m_ids.allocPrivateAddress(size_bytes, align, kHeapAddressAlign, &elsewhere);
+	out.gpu_address = m_ids.allocPrivateAddress(RgfxPrivateHolds::Anything, size_bytes, align,
+	                                            kHeapAddressAlign, &elsewhere);
 	if (out.gpu_address == 0)
 		return out;
 	out.obj_id = m_ids.allocObjId();
@@ -502,7 +502,8 @@ RgfxCreated RgfxSerializer::createBuffer(uint64_t length, uint32_t options, uint
 	// In a Private block where the context takes them (a buffer the device makes is the GPU's
 	// alone). No address left for it: no object, as Metal answers one it cannot place.
 	bool elsewhere = false;
-	out.gpu_address = m_ids.allocPrivateAddress(length, align, 0, &elsewhere);
+	out.gpu_address =
+	    m_ids.allocPrivateAddress(RgfxPrivateHolds::Buffers, length, align, 0, &elsewhere);
 	if (out.gpu_address == 0)
 		return out;
 	out.obj_id = m_ids.allocObjId();
@@ -659,7 +660,8 @@ RgfxCreated RgfxSerializer::createManagedBuffer(RgfxObjId cpu_buffer, uint64_t l
 		// The GPU copy's address, in a Private block where the context takes them, the pick
 		// holding the span from `offset` before it; no address left for it: no object, as for
 		// a buffer over host memory.
-		out.gpu_address = m_ids.allocPrivateAddress(length + offset, align);
+		out.gpu_address =
+		    m_ids.allocPrivateAddress(RgfxPrivateHolds::Buffers, length + offset, align);
 		if (out.gpu_address == 0)
 			return out;
 	}
