@@ -152,12 +152,7 @@ fn check_readme() -> Res<bool> {
 /// The check for values built only to be dropped ([`eager::built_to_drop`]), over the crates of
 /// the three workspaces.
 fn check_eager() -> Res<bool> {
-    let root = repo_root();
-    let mut files = Vec::new();
-    for p in util::walk(&root.join("crates"), &[".rs"]) {
-        files.push((util::rel(&p, &root), read(&p)?));
-    }
-    Ok(show("eager", &eager::built_to_drop(&files)))
+    Ok(show("eager", &eager::built_to_drop(&eager::sources()?)))
 }
 
 /// Runs one of the check's cargo steps, in the environment the check started in: incremental, as

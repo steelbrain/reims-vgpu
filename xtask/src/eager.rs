@@ -10,7 +10,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::{lint::Report, since::literals};
+use crate::lint::Report;
+use crate::since::literals;
+use crate::util::{Res, read, rel, repo_root, walk};
 
 /// The calls that take their value built, each with the one that builds it only where it is taken.
 const EAGER: [(&str, &str); 6] = [
@@ -29,6 +31,16 @@ struct Source<'a> {
     code: String,
     defines: BTreeSet<String>,
     drops: BTreeSet<String>,
+}
+
+/// The Rust sources of the crates of all three workspaces, (path, text).
+pub fn sources() -> Res<Vec<(String, String)>> {
+    let root = repo_root();
+    let files = walk(&root.join("crates"), &[".rs"]);
+    files
+        .iter()
+        .map(|p| Ok((rel(p, &root), read(p)?)))
+        .collect()
 }
 
 /// Checks the Rust sources `files` (path, text) for a value of a type with a `Drop` built as the
@@ -264,6 +276,13 @@ mod tests {
         let user = "fn f() {\n    ok.then_some(Held(p))\n}\n";
         assert_eq!(said(&[("a/src/x.rs", user), ("a/src/y.rs", HELD)]).len(), 1);
         assert_eq!(said(&[("a/src/x.rs", user), ("b/src/y.rs", HELD)]).len(), 1);
+    }
+
+    /// This tree has none.
+    #[test]
+    fn this_tree_builds_nothing_to_be_dropped() {
+        let errors = built_to_drop(&sources().unwrap()).errors;
+        assert_eq!(errors, Vec::<String>::new());
     }
 
     /// Values built where they are taken pass, and types that only share the name.
