@@ -239,19 +239,21 @@ impl BackendDecoder for FakeDecoder {
         parameter_sets: &[u8],
         access_unit: &[u8],
         output: &dyn LentSurface,
-    ) -> Result<Decoded, OsStatus> {
+    ) -> Result<Decoded, DecodeError> {
         self.hold();
         self.calls
             .lock()
             .push((parameter_sets.to_vec(), access_unit.to_vec(), output.id()));
         if let Some(scripted) = self.script.lock().pop_front() {
-            return scripted;
+            return scripted.map_err(DecodeError::Taken);
         }
         match self.first_fails.take() {
-            Some(status) => Err(status),
-            None => self.result,
+            Some(status) => Err(DecodeError::Taken(status)),
+            None => self.result.map_err(DecodeError::Taken),
         }
     }
+
+    fn forget_pictures(&mut self) {}
 
     fn tile_limits(&self) -> Option<TileLimits> {
         self.tiles
@@ -263,9 +265,9 @@ impl BackendDecoder for FakeDecoder {
         access_unit: &[u8],
         output: &dyn LentSurface,
         region: TileRegion,
-    ) -> Result<Decoded, OsStatus> {
+    ) -> Result<Decoded, DecodeError> {
         if self.tiles.is_none() {
-            return Err(status::UNIMPLEMENTED);
+            return Err(DecodeError::Untaken(status::UNIMPLEMENTED));
         }
         self.regions.lock().push(region);
         self.decode(parameter_sets, access_unit, output)
@@ -2620,4 +2622,5 @@ fn a_refused_vp9_stream_is_named_by_its_profile_chroma_depths_and_size() {
 
 mod av1;
 mod late;
+mod left_out;
 mod missing;

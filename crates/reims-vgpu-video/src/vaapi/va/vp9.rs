@@ -136,6 +136,12 @@ impl Vp9Decoder {
             .collect())
     }
 
+    /// Forgets every reference frame, as one of the stream won't come: the frames after it that
+    /// predict from one are refused as missing it, until a key frame.
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+
     /// The VA profile the decoder runs, once it has decoded a frame.
     pub fn profile(&self) -> Option<Profile> {
         self.inner.accelerator().session.as_ref().map(|s| s.profile)

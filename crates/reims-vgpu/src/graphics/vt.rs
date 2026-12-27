@@ -55,9 +55,9 @@ use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::paravirt::status::{self, OsStatus};
 use reims_vgpu_video::paravirt::{
-    Backend, BackendDecoder, BackendEncoder, Codec, Decoded, DecoderConfig, EncoderBackend,
-    EncoderConfig, LentSurface, OutputAlignment, Ready, SourceFrame, Stream, TileLimits,
-    TileRegion,
+    Backend, BackendDecoder, BackendEncoder, Codec, DecodeError, Decoded, DecoderConfig,
+    EncoderBackend, EncoderConfig, LentSurface, OutputAlignment, Ready, SourceFrame, Stream,
+    TileLimits, TileRegion,
 };
 use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
@@ -299,6 +299,16 @@ fn decode_failed(status: OsStatus, why: &str) -> OsStatus {
     status
 }
 
+/// [`decode_failed`], ahead of the decoder.
+fn untaken(status: OsStatus, why: &str) -> DecodeError {
+    DecodeError::Untaken(decode_failed(status, why))
+}
+
+/// [`decode_failed`], by the decoder, which its next pictures' decodes take into account.
+fn taken(status: OsStatus, why: &str) -> DecodeError {
+    DecodeError::Taken(decode_failed(status, why))
+}
+
 /// The answer to a picture whose reference picture the decoder does not hold, for `why`: counted
 /// ([`VT_DECODE_REFERENCE_MISSING`]) and logged once a boot, and answered
 /// [`Decoded::ReferenceMissing`], which the session emits as `kVTVideoDecoderReferenceMissingErr`
@@ -323,8 +333,12 @@ impl<P: Platform> BackendDecoder for VtDecoder<P> {
         parameter_sets: &[u8],
         access_unit: &[u8],
         output: &dyn LentSurface,
-    ) -> Result<Decoded, OsStatus> {
+    ) -> Result<Decoded, DecodeError> {
         self.land(parameter_sets, access_unit, output, None)
+    }
+
+    fn forget_pictures(&mut self) {
+        self.decoder.forget_pictures();
     }
 
     fn tile_limits(&self) -> Option<TileLimits> {
@@ -337,9 +351,9 @@ impl<P: Platform> BackendDecoder for VtDecoder<P> {
         access_unit: &[u8],
         output: &dyn LentSurface,
         region: TileRegion,
-    ) -> Result<Decoded, OsStatus> {
+    ) -> Result<Decoded, DecodeError> {
         if self.tiles.is_none() {
-            return Err(status::UNIMPLEMENTED);
+            return Err(DecodeError::Untaken(status::UNIMPLEMENTED));
         }
         self.land(parameter_sets, access_unit, output, Some(region))
     }
@@ -347,30 +361,28 @@ impl<P: Platform> BackendDecoder for VtDecoder<P> {
 
 impl<P: Platform> VtDecoder<P> {
     /// Decodes `access_unit` after `parameter_sets` into `output`: its picture into the whole
-    /// surface, or `region` of it at the region's place.
+    /// surface, or `region` of it at the region's place. An output that takes no picture leaves the
+    /// access unit to be handed over again ([`DecodeError::Untaken`]).
     fn land(
         &mut self,
         parameter_sets: &[u8],
         access_unit: &[u8],
         output: &dyn LentSurface,
         region: Option<TileRegion>,
-    ) -> Result<Decoded, OsStatus> {
+    ) -> Result<Decoded, DecodeError> {
         let Some(GuestSurface(surface, _)) = output.as_any().downcast_ref::<GuestSurface>() else {
-            return Err(decode_failed(status::PARAMETER, "an output no guest lent"));
+            return Err(untaken(status::PARAMETER, "an output no guest lent"));
         };
         let layout = match layout_of(&surface.surface) {
             Ok(layout) => layout,
             Err(why) => {
-                return Err(decode_failed(
-                    status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT,
-                    &why,
-                ));
+                return Err(untaken(status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT, &why));
             }
         };
         let layout = match region.map(|region| region_layout(&layout, region)) {
             None => layout,
             Some(Ok(layout)) => layout,
-            Some(Err(why)) => return Err(decode_failed(status::PARAMETER, &why)),
+            Some(Err(why)) => return Err(untaken(status::PARAMETER, &why)),
         };
         let began = self.clock.now();
         let (view, buffer) = match view_of(
@@ -380,7 +392,7 @@ impl<P: Platform> VtDecoder<P> {
             surface.surface.length,
         ) {
             Ok(view) => view,
-            Err(why) => return Err(decode_failed(status::VIDEO_DECODER_MALFUNCTION, &why)),
+            Err(why) => return Err(untaken(status::VIDEO_DECODER_MALFUNCTION, &why)),
         };
         // A buffer over the surface's pages, for a decoder whose GPU writes every picture, or
         // over an 8-bit 4:4:4 surface's, for one whose GPU writes those; for any other, made at
@@ -441,16 +453,14 @@ impl<P: Platform> VtDecoder<P> {
             Ok(decoded) => Ok(decoded),
             Err(VideoError::SkippedLeadingPicture(_)) => Ok(Decoded::Skipped),
             Err(VideoError::MissingReference(why)) => Ok(reference_missing(&why)),
-            Err(VideoError::BadData(why)) => {
-                Err(decode_failed(status::VIDEO_DECODER_BAD_DATA, &why))
+            Err(VideoError::BadData(why)) => Err(taken(status::VIDEO_DECODER_BAD_DATA, &why)),
+            Err(VideoError::Unsupported(why)) => {
+                Err(taken(status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT, &why))
             }
-            Err(VideoError::Unsupported(why)) => Err(decode_failed(
-                status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT,
+            Err(VideoError::Malfunction(why)) => Err(DecodeError::Lost(decode_failed(
+                status::VIDEO_DECODER_MALFUNCTION,
                 &why,
-            )),
-            Err(VideoError::Malfunction(why)) => {
-                Err(decode_failed(status::VIDEO_DECODER_MALFUNCTION, &why))
-            }
+            ))),
         }
     }
 }
@@ -1026,6 +1036,8 @@ mod tests {
     }
 
     impl GuestDecoder<FakePlatform> for StallingArm {
+        fn forget_pictures(&mut self) {}
+
         fn decode(
             &mut self,
             _parameter_sets: &[u8],
@@ -1131,7 +1143,10 @@ mod tests {
             done.load(Ordering::SeqCst),
             "answered once the device was done"
         );
-        assert_eq!(answer, Ok(Err(status::VIDEO_DECODER_MALFUNCTION)));
+        assert_eq!(
+            answer,
+            Ok(Err(DecodeError::Lost(status::VIDEO_DECODER_MALFUNCTION)))
+        );
         assert_eq!(counted(VT_DECODE_STALL_HELD), held + 1);
         // The session lets go of it with its `rels`, which this test stands in for.
         surface.letting_go();
@@ -1141,6 +1156,8 @@ mod tests {
     struct SlowArm;
 
     impl GuestDecoder<FakePlatform> for SlowArm {
+        fn forget_pictures(&mut self) {}
+
         fn decode(
             &mut self,
             _parameter_sets: &[u8],
@@ -1185,6 +1202,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     impl GuestDecoder<FakePlatform> for LandingArm {
+        fn forget_pictures(&mut self) {}
+
         fn decode(
             &mut self,
             _parameter_sets: &[u8],
@@ -1232,6 +1251,8 @@ mod tests {
     struct NoReferenceArm;
 
     impl GuestDecoder<FakePlatform> for NoReferenceArm {
+        fn forget_pictures(&mut self) {}
+
         fn decode(
             &mut self,
             _parameter_sets: &[u8],

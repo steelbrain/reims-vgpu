@@ -1016,7 +1016,27 @@ whose −12909 the guest gets as the host's VideoToolbox answers it, a failed de
 Before, the host failed such a frame: −12909 (`kVTVideoDecoderBadDataErr`), but VP9's on VA-API
 and a Mac host's −17694, which it failed −12911 (`kVTVideoDecoderMalfunctionErr`).
 
-A Mac's hardware decoders answer such a picture each their own way:
+**A frame whose data never reached its decoder** leaves the decoder without a picture that the
+next one may carry on from. The guest may lend no buffer for it within the wait, as after a pause
+of the VM, or refuse one, or lend one the host can't write, or send a sample that does not read;
+each such frame fails with its status (`paravirt::decoder::feed`; **read**). H.264's and HEVC's
+pictures name what they predict from, so their decoders find a missing one. AV1's and VP9's do
+not: their symbols are coded with probabilities that the frames before left, and a reference is a
+slot, which holds an older frame where the last is missing. Of a 17-frame AV1 stream of ours, 1
+of whose temporal units was left out, dav1d 1.5 gave wrong pictures from there to the end of the
+stream, with "Error parsing OBU data", where a frame that others predict from was missing, and
+only that frame's own picture where none was (**measured** on the CPU, 2026-12-27). So on an arm64
+or x86-64 guest's VideoToolbox session, on every arm:
+- a frame whose data read but whose picture had nowhere to land is handed to the decoder ahead of
+  the next frame, its picture into that frame's buffer, which its own picture then overwrites: the
+  frames after it are as they would have been, for every codec. The first such in a boot is
+  logged at info (`vt-decoder-owed`);
+- where the data can't be handed over (it did not read, or 8 MiB of frames in a row had no
+  buffer), or the decoder's device failed the frame, an AV1 or VP9 decoder lets go of the frames
+  it holds, and each frame before the next key frame is answered as above, with its reference
+  missing.
+
+A Mac's hardware decoders answer a picture whose reference is missing each their own way:
 - H.264: no error, and an image decoded against a reference of zeros, which shows green
   (**measured**, "A Mac's picture of an H.264 stream started at a P picture", in "A decode"
   above);

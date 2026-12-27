@@ -204,6 +204,8 @@ impl Unfinished for LateDecode {
 }
 
 impl GuestDecoder<FakePlatform> for FakeArm {
+    fn forget_pictures(&mut self) {}
+
     fn decode(
         &mut self,
         _parameter_sets: &[u8],

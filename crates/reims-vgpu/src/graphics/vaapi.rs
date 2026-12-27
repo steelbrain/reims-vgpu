@@ -1574,6 +1574,16 @@ impl VaStream {
         }
     }
 
+    /// Lets go of the frames an AV1 or VP9 stream's next ones may predict from.
+    fn forget_pictures(&mut self) {
+        match &mut self.codec {
+            // Each of theirs names what it predicts from.
+            Codec::H264(_) | Codec::Hevc(_) => {}
+            Codec::Av1(decoder) => decoder.reset(),
+            Codec::Vp9(decoder) => decoder.reset(),
+        }
+    }
+
     /// The codec its pictures are decoded into device caches as, where they are.
     fn target_codec(&self) -> Option<TargetCodec> {
         match self.codec {
@@ -1748,6 +1758,10 @@ impl<P: Platform> VaGuestDecoder<P> {
 }
 
 impl<P: Platform> GuestDecoder<P> for VaGuestDecoder<P> {
+    fn forget_pictures(&mut self) {
+        self.stream.forget_pictures();
+    }
+
     /// The decoded picture's crop narrows to a region, which then lands as a whole picture does.
     fn decode(
         &mut self,

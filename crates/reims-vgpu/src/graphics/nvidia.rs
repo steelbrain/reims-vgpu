@@ -1349,6 +1349,10 @@ impl<P: Platform> NvGuestDecoder<P> {
 }
 
 impl<P: Platform> GuestDecoder<P> for NvGuestDecoder<P> {
+    fn forget_pictures(&mut self) {
+        self.decoder.forget_pictures();
+    }
+
     /// The decoded picture's crop narrows to a region, which then lands as a whole picture does.
     fn decode(
         &mut self,

@@ -42,10 +42,12 @@
 //!   that predicts from a reference picture the decoder does not hold
 //!   ([`Decoded::ReferenceMissing`]) with `kVTVideoDecoderReferenceMissingErr`, flagged dropped
 //!   (`kVTDecodeInfo_FrameDropped`), and no buffer, its buffer named unused, as one the stream's
-//!   random access skips is with noErr ([`Decoded::Skipped`]). Frames come out in decode order, one
-//!   a `dfrm`. A VP9 sample goes to the backend whole, as the guest sent it: a frame, or a
-//!   superframe of hidden frames and the one it shows, which the backend splits itself
-//!   (`crate::codec::vp9::superframe`). The `dfrm` reply says noErr, with
+//!   random access skips is with noErr ([`Decoded::Skipped`]). A frame that fails before the
+//!   decoder has its data is not lost on the decoder: it is handed over ahead of the next one, or
+//!   the decoder lets go of its pictures where the codec's don't tell of a gap ([`feed`]). Frames
+//!   come out in decode order, one a `dfrm`. A VP9 sample goes to the backend whole, as the guest
+//!   sent it: a frame, or a superframe of hidden frames and the one it shows, which the backend
+//!   splits itself (`crate::codec::vp9::superframe`). The `dfrm` reply says noErr, with
 //!   `kVTDecodeInfo_Asynchronous` for a frame sent with the asynchronous flag, whose reply goes as
 //!   soon as its buffer is in hand, or once it has waited 350 ms for one. With no decoder (before
 //!   `dsta`, after one refused, after `dinv`, and after a reopen refused, for a sample with no
@@ -98,7 +100,7 @@
 //! answered before the save is not answered again. The session made again opens its decoder on its thread,
 //! sending the guest no attributes, as it was sent them. At its first frame it hands the decoder the
 //! samples kept, unless the frame is a key picture itself, each into the buffer the guest lent for
-//! that frame, whose own picture lands there last ([`Worker::catch_up`]). A tile is a picture of
+//! that frame, whose own picture lands there last ([`Feed`]). A tile is a picture of
 //! its own, so a tile session's configuration alone is written. A decoder that does not open again
 //! answers the frames as one after a reopen refused does.
 //!
@@ -136,7 +138,7 @@ use crate::codec::h264::{self, avcc};
 use crate::codec::hevc::nal::nal_type;
 use crate::codec::hevc::sps::Sps as HevcSps;
 use crate::codec::hevc::{self, hvcc};
-use crate::codec::kept::{KEPT_MOST, KeptCodec, KeptStream, KeptUnit};
+use crate::codec::kept::{KEPT_MOST, KeptCodec, KeptStream};
 use crate::codec::vp9::{self, config::VpCodecConfiguration};
 use crate::core::backend::{Chroma, PixelFormat};
 use crate::core::fourcc::FourCc;
@@ -162,6 +164,8 @@ use crate::paravirt::session::{
 };
 use crate::paravirt::status::{self, OsStatus};
 use crate::video_delay::{self, Point};
+
+use self::feed::{Feed, Settled, left_out};
 
 /// How long a `Dbuf` waits for the guest's buffer: as long as a `Demt` for its answer. A frame
 /// whose buffer does not come in time is lost, and an arm64 guest under TCG was measured to take
@@ -462,13 +466,18 @@ pub trait BackendDecoder: Send {
     /// `parameter_sets` (the record's, Annex-B, at the first decode of a configuration, and again
     /// at each next one until a decode does not fail; else, and for VP9, empty), into `output`,
     /// and returns once the picture is there, or the status the guest sees for a sample that does
-    /// not decode.
+    /// not decode, with whether the decoder was handed it.
     fn decode(
         &mut self,
         parameter_sets: &[u8],
         access_unit: &[u8],
         output: &dyn LentSurface,
-    ) -> Result<Decoded, OsStatus>;
+    ) -> Result<Decoded, DecodeError>;
+
+    /// Lets go of the pictures decoded so far, as an access unit of the stream won't come: each
+    /// next picture that predicts from one is answered as one whose reference is missing, until
+    /// the stream starts over.
+    fn forget_pictures(&mut self);
 
     /// The tiles it decodes into regions of an output ([`BackendDecoder::decode_tile`]); `None`,
     /// the default, where it decodes none, and a tile session is refused.
@@ -485,9 +494,31 @@ pub trait BackendDecoder: Send {
         access_unit: &[u8],
         output: &dyn LentSurface,
         region: TileRegion,
-    ) -> Result<Decoded, OsStatus> {
+    ) -> Result<Decoded, DecodeError> {
         let _ = (parameter_sets, access_unit, output, region);
-        Err(status::UNIMPLEMENTED)
+        Err(DecodeError::Untaken(status::UNIMPLEMENTED))
+    }
+}
+
+/// Why a decode landed no picture: the status the guest sees, and whether the decoder has the
+/// access unit, which the pictures after it may predict from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    /// The decoder was not handed the access unit, as the output takes no picture: it can be
+    /// handed over again, into another output.
+    Untaken(OsStatus),
+    /// It was, and did not decode it, which its next pictures' decodes take into account.
+    Taken(OsStatus),
+    /// Its device failed: what the next pictures' decodes find of it is not known.
+    Lost(OsStatus),
+}
+
+impl DecodeError {
+    /// The status the guest sees.
+    pub fn status(self) -> OsStatus {
+        match self {
+            Self::Untaken(status) | Self::Taken(status) | Self::Lost(status) => status,
+        }
     }
 }
 
@@ -659,13 +690,8 @@ struct Worker {
     runtime: Arc<dyn Runtime>,
     backend: Arc<dyn Backend>,
     codec: Codec,
-    decoder: Option<Box<dyn BackendDecoder>>,
-    config: Option<DecoderConfig>,
-    /// The bytes before each NAL unit of the configuration's samples.
-    length_size: u8,
-    /// The configuration's parameter sets in Annex-B form, for its first decode that does not
-    /// fail; empty after it.
-    parameter_sets: Vec<u8>,
+    /// Its decoder, with what it has of its stream.
+    feed: Option<Feed>,
     /// Whether a `dsta` was answered.
     started: bool,
     /// A `dfrm`'s fragments so far.
@@ -681,12 +707,8 @@ struct Worker {
     unmade: bool,
     /// The surfaces a `dtil`'s fragments so far lent, the tile's until its last fragment.
     fragment_surfaces: Vec<Arc<dyn LentSurface>>,
-    /// Whether the session keeps what a save writes of its stream.
+    /// Whether the session keeps what a save writes of its stream ([`Feed::kept`]).
     keeps: bool,
-    /// What the open decoder was handed that its next pictures may need, where `keeps`.
-    kept: Option<KeptStream>,
-    /// The decoder was handed none of `kept` yet, which a save in another process wrote.
-    behind: bool,
 }
 
 /// What a frame's carrying out came to ([`Worker::decode_sample`]).
@@ -908,10 +930,7 @@ impl Worker {
             runtime,
             backend,
             codec,
-            decoder: None,
-            config: None,
-            length_size: 4,
-            parameter_sets: Vec::new(),
+            feed: None,
             started: false,
             fragments: Vec::new(),
             discarding: false,
@@ -920,8 +939,6 @@ impl Worker {
             unmade: false,
             fragment_surfaces: Vec::new(),
             keeps,
-            kept: None,
-            behind: false,
         }
     }
 
@@ -950,7 +967,8 @@ impl Worker {
     /// Whether a save can write the session: where it keeps its stream, whole
     /// ([`KeptStream::is_whole`]).
     fn is_savable(&self) -> bool {
-        self.keeps && (self.kept.as_ref()).is_none_or(KeptStream::is_whole)
+        let kept = self.feed.as_ref().and_then(|feed| feed.kept.as_ref());
+        self.keeps && kept.is_none_or(KeptStream::is_whole)
     }
 
     /// What a save writes of the session, whose messages still to be carried out are `held`
@@ -960,8 +978,12 @@ impl Worker {
             return None;
         }
         // One is kept as a decoder opens, and goes with it.
-        let kept = match (&self.decoder, &self.config, &self.kept) {
-            (Some(_), Some(config), Some(kept)) => Some((config, kept.write()?)),
+        let kept = match &self.feed {
+            Some(Feed {
+                config,
+                kept: Some(kept),
+                ..
+            }) => Some((config, kept.write()?)),
             _ => None,
         };
         let config = |bytes: &mut Bytes, config: &DecoderConfig| {
@@ -1009,10 +1031,7 @@ impl Worker {
         };
         if let Some((config, kept)) = saved.decoder {
             match self.make(&config) {
-                Ok(_) => {
-                    self.kept = Some(kept);
-                    self.behind = true;
-                }
+                Ok((feed, _)) => self.feed.insert(feed).go_on_from(kept),
                 Err(status) => {
                     not_again("a VideoToolbox decoder", status);
                     self.unmade = true;
@@ -1036,19 +1055,22 @@ impl Worker {
         match &kind.to_be_bytes() {
             b"dfrm" => {
                 let handled = self.decode_frame(bytes, message.header());
-                if handled.is_err()
-                    && self.shared.is_answered(&message.header())
-                    && let Ok(Some(frame)) = message.s64(names::FRAME)
-                {
-                    let failed = Outcome::Failed(Failure::Sample, status::VIDEO_DECODER_BAD_DATA);
-                    self.emit(frame, failed, INFO_ASYNCHRONOUS);
+                if handled.is_err() {
+                    let settled = left_out(self.feed.as_mut(), None);
+                    if self.shared.is_answered(&message.header())
+                        && let Ok(Some(frame)) = message.s64(names::FRAME)
+                    {
+                        let failed =
+                            Outcome::Failed(Failure::Sample, status::VIDEO_DECODER_BAD_DATA);
+                        self.emit(frame, failed, INFO_ASYNCHRONOUS, settled);
+                    }
                 }
                 handled
             }
             b"dsta" => self.start_session(&message),
             b"dcan" => self.can_accept(&message),
             b"dinv" => {
-                self.close_decoder();
+                self.feed = None;
                 self.unmade = false;
                 self.shared.reply_status(&message, status::NO_ERROR)
             }
@@ -1097,20 +1119,14 @@ impl Worker {
     /// `kVTVideoDecoderUnsupportedDataFormatErr` for a stream whose pictures the host decodes
     /// none of.
     fn open(&mut self, config: &DecoderConfig) -> Result<(), OsStatus> {
-        let format = self.make(config)?;
+        let (feed, format) = self.make(config)?;
+        self.feed = Some(feed);
         self.send_buffer_attributes(config, format);
         Ok(())
     }
 
-    /// Lets go of the decoder, and of what was kept of its stream.
-    fn close_decoder(&mut self) {
-        self.decoder = None;
-        self.kept = None;
-        self.behind = false;
-    }
-
-    /// [`Self::open`], which sends the guest nothing: the format its pictures land in.
-    fn make(&mut self, config: &DecoderConfig) -> Result<PixelFormat, OsStatus> {
+    /// The decoder [`Self::open`] opens, and the format its pictures land in.
+    fn make(&mut self, config: &DecoderConfig) -> Result<(Feed, PixelFormat), OsStatus> {
         let record = read_record(config)?;
         if let Some(undecoded) = undecoded(&*self.backend, &record) {
             log::warn!(
@@ -1123,15 +1139,9 @@ impl Worker {
         let format = record
             .format
             .ok_or(status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT)?;
-        let decoder = self.backend.open(config)?;
-        self.close_decoder();
-        self.decoder = Some(decoder);
-        self.kept = (self.keeps).then(|| KeptStream::new(kept_codec(self.codec), KEPT_MOST));
+        let feed = Feed::new(self.backend.open(config)?, config, record, self.keeps);
         self.unmade = false;
-        self.config = Some(config.clone());
-        self.length_size = record.length_size;
-        self.parameter_sets = record.parameter_sets;
-        Ok(format)
+        Ok((feed, format))
     }
 
     /// `Dpba`: the attributes the guest's output buffers are to have: the format the picture
@@ -1215,12 +1225,13 @@ impl Worker {
                 .as_ref()
                 .is_some_and(|format| config_from_format(format).is_some());
         self.counts.frames += 1;
-        if self.decoder.is_none() && !reopens {
+        if self.feed.is_none() && !reopens {
             reply.info = 0;
             if self.send_frame_reply(&mut reply, NO_DECODER) == Replied::Before {
                 // Taken as one that would come: it comes, with what the reply would have said.
                 let failed = Outcome::Failed(Failure::Unopened, NO_DECODER);
-                self.emit(frame, failed, INFO_ASYNCHRONOUS);
+                let settled = left_out(self.feed.as_mut(), None);
+                self.emit(frame, failed, INFO_ASYNCHRONOUS, settled);
             } else {
                 self.counts.no_decoder += 1;
             }
@@ -1475,7 +1486,7 @@ impl Worker {
                 self.counts.decodes.note(self.runtime.elapsed_since(began));
                 decoded
             }
-            Err(status) => Err(status),
+            Err(status) => Err(DecodeError::Untaken(status)),
         };
         let status = match decoded {
             Ok(Decoded::Landed(by)) => return Ok(by),
@@ -1484,7 +1495,7 @@ impl Worker {
             // One whose reference the decoder lacks landed nothing either, and its `TDem` says
             // why, as a frame's `Demt` does.
             Ok(Decoded::ReferenceMissing) => status::VIDEO_DECODER_REFERENCE_MISSING,
-            Err(status) => status,
+            Err(error) => error.status(),
         };
         // The next tile gets the parameter sets this one did not land with.
         tiles.parameter_sets = parameter_sets;
@@ -1523,118 +1534,71 @@ impl Worker {
             .format_description
             .as_ref()
             .and_then(config_from_format)
-            .filter(|config| self.decoder.is_none() || Some(config) != self.config.as_ref())
+            .filter(|config| self.feed.as_ref().is_none_or(|feed| *config != feed.config))
             .map(|config| self.open(&config));
         let access_unit = match reopened {
             Some(Err(status)) => {
-                self.close_decoder();
+                self.feed = None;
                 self.unmade = true;
                 Err((Failure::Unopened, status))
             }
-            _ => sample
-                .data
-                .as_deref()
-                .ok_or(status::VIDEO_DECODER_BAD_DATA)
-                .and_then(|data| annex_b(data, self.length_size))
-                .map_err(|status| (Failure::Sample, status)),
+            _ => match (&sample.data, &self.feed) {
+                (_, None) => Err((Failure::Unopened, status::VIDEO_DECODER_MALFUNCTION)),
+                (None, _) => Err((Failure::Sample, status::VIDEO_DECODER_BAD_DATA)),
+                (Some(data), Some(feed)) => {
+                    annex_b(data, feed.length_size).map_err(|status| (Failure::Sample, status))
+                }
+            },
         };
         let buffer = match self.create_pixel_buffer(frame) {
             Ok(buffer) => buffer,
             Err(NoBuffer::Standing) => return Carried::Not,
             Err(NoBuffer::Failed(failure, status)) => {
-                self.emit(frame, Outcome::Failed(failure, status), reply.info);
+                let settled = left_out(self.feed.as_mut(), access_unit.as_deref().ok());
+                self.emit(frame, Outcome::Failed(failure, status), reply.info, settled);
                 return Carried::Out;
             }
         };
         if reply.info & INFO_ASYNCHRONOUS != 0 {
             self.send_frame_reply(reply, status::NO_ERROR);
         }
-        if let (true, Ok(au)) = (self.behind, &access_unit) {
-            self.catch_up(au, &*buffer.surface);
-        }
-        let parameter_sets = std::mem::take(&mut self.parameter_sets);
-        let decoded = match (access_unit, self.decoder.as_mut()) {
-            (Err(failed), _) => Err(failed),
-            (Ok(_), None) => Err((Failure::Unopened, status::VIDEO_DECODER_MALFUNCTION)),
-            (Ok(au), Some(decoder)) => {
-                let began = self.runtime.now();
-                let decoded = decoder.decode(&parameter_sets, &au, &*buffer.surface);
-                self.counts.decodes.note(self.runtime.elapsed_since(began));
-                // Whatever its picture came to, the decoder was handed it.
-                if let Some(kept) = &mut self.kept {
-                    kept.took(&au);
+        let (settled, decoded) = match (access_unit, &mut self.feed) {
+            (Ok(au), Some(feed)) => {
+                let (shared, surface) = (&self.shared, &*buffer.surface);
+                let fed = feed.decode(&au, surface, &*self.runtime, &|| shared.closed());
+                if let Some(took) = fed.took {
+                    self.counts.decodes.note(took);
                 }
-                decoded.map_err(|status| (Failure::Decoder, status))
+                (fed.settled, fed.decoded)
+            }
+            (au, feed) => {
+                let failed = au.err();
+                let failed =
+                    failed.unwrap_or((Failure::Unopened, status::VIDEO_DECODER_MALFUNCTION));
+                (left_out(feed.as_mut(), None), Err(failed))
             }
         };
-        if matches!(decoded, Err(_) | Ok(Decoded::ReferenceMissing)) {
-            // The next frame gets the parameter sets this one did not land with, as a tile does:
-            // an arm that makes its decoder from them at the first decode makes it at the next.
-            self.parameter_sets = parameter_sets;
-        }
         match decoded {
             Ok(Decoded::Landed(by)) => {
-                self.emit(frame, Outcome::Landed(by, buffer.uuid), reply.info);
+                self.emit(frame, Outcome::Landed(by, buffer.uuid), reply.info, settled);
             }
             Ok(Decoded::Skipped) => {
                 let dropped = Outcome::Dropped(status::NO_ERROR);
-                self.emit(frame, dropped, reply.info | INFO_FRAME_DROPPED);
+                self.emit(frame, dropped, reply.info | INFO_FRAME_DROPPED, settled);
                 self.free_unused(buffer.uuid);
             }
             Ok(Decoded::ReferenceMissing) => {
                 let dropped = Outcome::Dropped(status::VIDEO_DECODER_REFERENCE_MISSING);
-                self.emit(frame, dropped, reply.info | INFO_FRAME_DROPPED);
+                self.emit(frame, dropped, reply.info | INFO_FRAME_DROPPED, settled);
                 self.free_unused(buffer.uuid);
             }
             Err((failure, status)) => {
-                self.emit(frame, Outcome::Failed(failure, status), reply.info);
+                self.emit(frame, Outcome::Failed(failure, status), reply.info, settled);
                 self.free_unused(buffer.uuid);
             }
         }
         self.shared.let_go(&[buffer.surface]);
         Carried::Out
-    }
-
-    /// Hands the decoder, which was handed nothing yet, what the session kept before a save
-    /// ([`Self::kept`]), ahead of the access unit `au`: the parameter sets alone where `au` needs
-    /// nothing else, and else every sample, each picture landing in `output`, the buffer of `au`'s
-    /// own, which overwrites it. What does not decode did not in the session that kept it either,
-    /// or is a failure `au`'s decode answers for. Ends early where the session closes.
-    fn catch_up(&mut self, au: &[u8], output: &dyn LentSurface) {
-        self.behind = false;
-        let (Some(decoder), Some(kept)) = (self.decoder.as_mut(), &self.kept) else {
-            return;
-        };
-        let began = self.runtime.now();
-        let alone = kept.starts_alone(au);
-        // Past the configuration's, which a set of the stream's own takes the place of.
-        self.parameter_sets.extend(match alone {
-            true => kept.sets_in_force(),
-            false => kept.sets(),
-        });
-        let (mut pictures, mut failed) = (0u64, 0u64);
-        for unit in kept.units().take_while(|_| !alone) {
-            if self.shared.closed() {
-                return;
-            }
-            match unit {
-                KeptUnit::Sets(sets) => self.parameter_sets.extend_from_slice(sets),
-                KeptUnit::Picture(unit) => {
-                    pictures += 1;
-                    match decoder.decode(&self.parameter_sets, unit, output) {
-                        // As at a frame's own decode ([`Self::decode_sample`]).
-                        Err(_) | Ok(Decoded::ReferenceMissing) => failed += 1,
-                        Ok(Decoded::Landed(_) | Decoded::Skipped) => self.parameter_sets.clear(),
-                    }
-                }
-            }
-        }
-        log::info!(
-            "hardware video: a VideoToolbox decoder of {} goes on where a suspended VM's was: \
-             {pictures} pictures decoded again in {:.1} ms, {failed} failed",
-            self.codec.name(),
-            self.runtime.elapsed_since(began).as_secs_f64() * 1e3
-        );
     }
 
     /// Replies to the frame's message, once: what became of the reply.
@@ -1719,8 +1683,9 @@ impl Worker {
     }
 
     /// `Demt`: the frame's status and info flags, and the buffer it was decoded into, where its
-    /// picture landed (`outcome`), counted; the guest's answer is waited for and not read.
-    fn emit(&mut self, frame: i64, outcome: Outcome, info: u32) {
+    /// picture landed (`outcome`), counted; the guest's answer is waited for and not read. Its data
+    /// is accounted for (`_settled`): the decoder has it, is owed it, or let go of its pictures.
+    fn emit(&mut self, frame: i64, outcome: Outcome, info: u32, _settled: Settled) {
         video_delay::at(Point::Answer).wait();
         self.counts.note(outcome);
         let (status, buffer, traced) = match outcome {
@@ -1761,12 +1726,19 @@ impl Worker {
             .transpose()?
             .as_ref()
             .and_then(config_from_description);
-        let can = match (&self.decoder, &self.config, next) {
-            (Some(_), Some(current), Some(next)) => {
-                next.codec == current.codec
-                    && (next.width, next.height) == (current.width, current.height)
+        let can = match (&self.feed, next) {
+            (
+                Some(Feed {
+                    config,
+                    length_size,
+                    ..
+                }),
+                Some(next),
+            ) => {
+                next.codec == config.codec
+                    && (next.width, next.height) == (config.width, config.height)
                     && read_record(&next).is_ok_and(|r| {
-                        r.length_size == self.length_size
+                        r.length_size == *length_size
                             && r.format.is_some()
                             && undecoded(&*self.backend, &r).is_none()
                     })
@@ -2269,5 +2241,6 @@ fn annex_b(data: &[u8], length_size: u8) -> Result<Vec<u8>, OsStatus> {
 }
 
 mod av1;
+mod feed;
 #[cfg(test)]
 mod tests;

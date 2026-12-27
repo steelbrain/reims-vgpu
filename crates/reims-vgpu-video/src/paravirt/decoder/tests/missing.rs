@@ -31,9 +31,11 @@ impl BackendDecoder for CodecDecoder {
         parameter_sets: &[u8],
         access_unit: &[u8],
         _output: &dyn LentSurface,
-    ) -> Result<Decoded, OsStatus> {
-        (self.0)(parameter_sets, access_unit)
+    ) -> Result<Decoded, DecodeError> {
+        (self.0)(parameter_sets, access_unit).map_err(DecodeError::Taken)
     }
+
+    fn forget_pictures(&mut self) {}
 }
 
 /// The arm of `decode`, a codec module's decoder that answers how many pictures each decode put

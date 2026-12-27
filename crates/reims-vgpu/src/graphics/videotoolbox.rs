@@ -562,6 +562,11 @@ pub(crate) fn plane_copies(
 }
 
 impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
+    /// The next picture's decode makes a session of its own, from the sets kept apart from it.
+    fn forget_pictures(&mut self) {
+        self.session = None;
+    }
+
     fn decode(
         &mut self,
         parameter_sets: &[u8],

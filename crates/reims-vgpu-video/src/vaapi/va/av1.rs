@@ -77,6 +77,12 @@ impl Av1Decoder {
             .collect())
     }
 
+    /// Forgets every reference frame, as one of the stream won't come: the frames after it that
+    /// predict from one are refused as missing it, until a key frame.
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+
     /// The frames decoded so far, shown or not.
     pub fn frames_decoded(&self) -> u64 {
         self.inner.frames_decoded()

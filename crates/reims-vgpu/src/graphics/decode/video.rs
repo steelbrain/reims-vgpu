@@ -329,6 +329,10 @@ pub trait GuestDecoder<P: Platform>: Send {
         region: Option<[u32; 4]>,
     ) -> Result<paravirt::Decoded, VideoError>;
 
+    /// Lets go of the pictures decoded so far
+    /// ([`paravirt::BackendDecoder::forget_pictures`]).
+    fn forget_pictures(&mut self);
+
     /// Whether the device's GPU writes its 4:4:4 pictures into the surface, through a buffer of
     /// the device's over the surface's pages ([`GuestOutput::buffer`]), which its caller then
     /// makes for a 4:4:4 surface: false, the default, where none is to be made.

@@ -124,9 +124,10 @@ struct Slot<P> {
 /// A VP9 decoder over an [`Accelerator`], one sample (a frame or a
 /// superframe) per call.
 ///
-/// A sample that does not decode leaves the slots and the header's state
-/// as the frames before it left them, and the decoder takes the next
-/// sample as it would any: one that predicts from a slot no frame filled
+/// A sample that does not decode ends the stream there, as libvpx's decoder
+/// asks for a resync: every slot is emptied, as the frames after it carry on
+/// from the probabilities it left and from the slots it refreshed, and nothing
+/// in them tells that it is missing. A frame that predicts from an empty slot
 /// is [`Error::MissingReference`], until a key frame fills them.
 pub struct Decoder<A: Accelerator> {
     accelerator: A,
@@ -156,9 +157,7 @@ impl<A: Accelerator> Decoder<A> {
 
     /// Has a sample that shows more than one frame, one of spatial layers,
     /// refused before any of it decodes, for hardware that does not decode an
-    /// inter frame smaller than the one before it and does not say so. What
-    /// the slots hold is let go of with it: the next frame decodes only if it
-    /// is a key frame.
+    /// inter frame smaller than the one before it and does not say so.
     pub fn refuse_layers(&mut self) {
         self.refuses_layers = true;
     }
@@ -193,15 +192,26 @@ impl<A: Accelerator> Decoder<A> {
     /// last frame it shows: none for a sample of hidden frames alone. A sample
     /// of spatial layers holds the picture at each size, smallest first, each
     /// a shown frame, and is one picture, the largest, as libvpx's decoder
-    /// answers it.
+    /// answers it. A sample that fails empties every slot (the type's docs).
     pub fn decode(&mut self, sample: &[u8], id: u64) -> Result<Vec<Output<A::Picture>>, A::Error> {
+        let decoded = self.decode_sample(sample, id);
+        if decoded.is_err() {
+            self.reset();
+        }
+        decoded
+    }
+
+    fn decode_sample(
+        &mut self,
+        sample: &[u8],
+        id: u64,
+    ) -> Result<Vec<Output<A::Picture>>, A::Error> {
         let frames = superframe::frames(sample)?;
         if self.refuses_layers {
             let shown: Vec<bool> = (frames.iter().copied())
                 .map(header::is_shown)
                 .collect::<Result<_, _>>()?;
             if shown.into_iter().filter(|&shown| shown).count() > 1 {
-                self.reset();
                 return Err(Error::Unsupported("a sample of spatial layers here").into());
             }
         }

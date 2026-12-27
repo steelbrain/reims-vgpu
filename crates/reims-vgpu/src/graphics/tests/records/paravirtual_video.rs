@@ -7,7 +7,8 @@ use reims_vgpu_video::paravirt::message::{
 use reims_vgpu_video::paravirt::sample_buffer::SampleBuffer;
 use reims_vgpu_video::paravirt::status::OsStatus;
 use reims_vgpu_video::paravirt::{
-    Backend, BackendDecoder, Decoded, Decoder, DecoderConfig, LandedBy, LentSurface, names,
+    Backend, BackendDecoder, DecodeError, Decoded, Decoder, DecoderConfig, LandedBy, LentSurface,
+    names,
 };
 
 use super::*;
@@ -31,11 +32,13 @@ impl BackendDecoder for Noting {
         _parameter_sets: &[u8],
         access_unit: &[u8],
         output: &dyn LentSurface,
-    ) -> Result<Decoded, OsStatus> {
+    ) -> Result<Decoded, DecodeError> {
         let landed = (access_unit.to_vec(), output.id());
         self.0.lock().push(landed);
         Ok(Decoded::Landed(LandedBy::Hardware))
     }
+
+    fn forget_pictures(&mut self) {}
 }
 
 /// The surface the guest lends as `lend`, of two runs of its RAM.
