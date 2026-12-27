@@ -15,11 +15,21 @@
 //! (`After=`), and systemd stops units in the reverse of their order (systemd.unit(5)): SIGTERM
 //! comes to this process first, and to QEMU only once it has ended. In between it does what
 //! `reims-ctl stop --timeout` does, for `LEAVE_IN`, and waits for no guest that can't answer
-//! ([`crate::runtime::end_with_session`]). systemd gives a scope 90 s, and Fedora 45, before it
-//! kills it (`DefaultTimeoutStopSec=`), and goes on to QEMU then. logind's delay locks
-//! would not do: they hold a shutdown for 5 s (`InhibitDelayMaxSec=`), and a log-out not at all. A
-//! VM with no scope ([`crate::runtime::launch`]) has no such stop, nor has one whose process was
-//! killed: their QEMU gets the signal at once. So does a QEMU that a person or reims-ctl signals.
+//! ([`crate::runtime::end_with_session`]). A VM with no scope ([`crate::runtime::launch`]) has no
+//! such stop, nor has one whose process was killed: their QEMU gets the signal at once. So does a
+//! QEMU that a person or reims-ctl signals.
+//!
+//! **How long systemd waits.** It kills what is left of a unit after the unit's `TimeoutStopSec=`,
+//! and goes on to the next. A scope that sets none gets the user manager's
+//! `DefaultTimeoutStopSec=`: 90 s in systemd's own build, 45 s in Fedora's, and 10 s in CachyOS's
+//! configuration (**measured**, systemd 262), under which macOS had 10 s and no more. So both scopes
+//! set theirs: this process's [`STOP_IN`], and QEMU's the time QEMU takes to end
+//! ([`crate::os::QUIT_WAIT`]). Above them the system's manager gives the user's whole manager 120 s
+//! (`user@.service`), and 60 s in Fedora's build, and then kills everything in it. So the two fit
+//! in 60 s together ([`MANAGER_IN`]); several VMs' scopes stop side by side. **Read** from
+//! systemd's source (`units/user@.service.in`, 4/3 of `-Ddefault-user-timeout-sec`) and Fedora's
+//! package. logind's delay locks play no part, and would not do: they hold a shutdown for 5 s
+//! (`InhibitDelayMaxSec=`), and a log-out not at all.
 //!
 //! **Who gets logind's lock and what it stops** (systemd's source, 252 to 260:
 //! `src/login/logind-dbus.c`, `org.freedesktop.login1.policy`): polkit gives the lock without a password to a user at the
@@ -47,6 +57,24 @@ use std::time::Duration;
 
 /// How often the process looks whether QEMU paused the VM. QEMU's end it sees at once.
 const LOOK: Duration = Duration::from_secs(10);
+
+/// How long macOS has to shut down where the session ends (the module doc).
+const LEAVE_IN: Duration = Duration::from_secs(30);
+
+/// How long systemd gives this process to end once it has told it to, whatever the host's default
+/// is (the module doc): [`LEAVE_IN`], and the few questions to systemd and QEMU around it. What
+/// remains then is QEMU's end, which the signal that QEMU's scope gets next asks for as QMP's `quit`
+/// does ([`crate::os::ENDS`]), so nothing is lost where this process is killed waiting for it.
+const STOP_IN: Duration = Duration::from_secs(LEAVE_IN.as_secs() + 10);
+
+/// The shortest time the system's manager gives a user's manager to end, with every unit in it:
+/// Fedora's (the module doc).
+const MANAGER_IN: Duration = Duration::from_secs(60);
+
+const _: () = assert!(
+    STOP_IN.as_secs() + crate::os::QUIT_WAIT.as_secs() <= MANAGER_IN.as_secs(),
+    "this process's scope and QEMU's, one after the other, outlast the user's manager"
+);
 
 /// The desktop file install-ctl.sh writes for the VMs' windows, by its name without `.desktop`.
 const APP: &str = "reims-vgpu";
@@ -194,11 +222,13 @@ fn hold(
 }
 
 /// The options of the scope this process runs in beside `name`'s QEMU, whose scope is `qemu`:
-/// ordered after it, so that systemd stops this one first (the module doc).
+/// ordered after it, so that systemd stops this one first, and given [`STOP_IN`] to end (the
+/// module doc).
 fn scope_options(name: &str, qemu: &str) -> Vec<String> {
     vec![
         format!("--description=reims-ctl: shuts macOS down in {name} before the session ends"),
         format!("--property=After={qemu}"),
+        crate::runtime::stop_limit(STOP_IN),
     ]
 }
 
@@ -214,10 +244,6 @@ mod linux {
     use crate::runtime::{self, Launch, UserManager};
     use crate::vm::Vm;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-
-    /// How long macOS has to shut down where the session ends (the module doc): under the shortest
-    /// time a systemd in use gives a scope, with the power-off after it.
-    const LEAVE_IN: Duration = Duration::from_secs(30);
 
     /// The desktop a command of reims-ctl's belongs to: this process's `XDG_CURRENT_DESKTOP`, or
     /// the one the user's systemd manager has, as a command over SSH beside a desktop has none.
@@ -504,8 +530,8 @@ mod tests {
     }
 
     /// The process's scope is ordered after QEMU's, so that systemd, which stops units in the
-    /// reverse of their order, ends it first; and it knows its own unit, to ask whether systemd is
-    /// ending that.
+    /// reverse of their order, ends it first, and has a limit of its own to its end, longer than
+    /// macOS has; and it knows its own unit, to ask whether systemd is ending that.
     #[test]
     fn systemd_stops_the_process_before_qemu() {
         assert_eq!(
@@ -513,8 +539,10 @@ mod tests {
             [
                 "--description=reims-ctl: shuts macOS down in kv-26 before the session ends",
                 "--property=After=reims-ctl-kv-26.scope",
+                "--property=TimeoutStopSec=40",
             ]
         );
+        assert!(STOP_IN > LEAVE_IN);
         let slice = "/user.slice/user-1000.slice/user@1000.service/app.slice";
         assert_eq!(
             unit_of(&format!("0::{slice}/run-p12-i34.scope\n")),
@@ -522,6 +550,223 @@ mod tests {
         );
         assert_eq!(unit_of("0::/\n"), None);
         assert_eq!(unit_of("1:name=systemd:/a.scope\n"), None);
+    }
+
+    /// A systemd user manager of this test's own, in a cgroup of its own below the test's, with no
+    /// unit but its end's, which gives a unit 1 s to end unless the unit says otherwise. The host's
+    /// and the user's managers know nothing of it.
+    #[cfg(target_os = "linux")]
+    struct Manager {
+        run: Child,
+        runtime: std::path::PathBuf,
+        cgroup: std::path::PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Manager {
+        /// One in `dir`, or why this host has none: no systemd, or a cgroup that isn't the user's,
+        /// as an SSH login's.
+        fn start(dir: &std::path::Path) -> Result<Manager, String> {
+            use std::os::unix::process::CommandExt;
+            let systemd = ["/usr/lib/systemd/systemd", "/lib/systemd/systemd"]
+                .into_iter()
+                .find(|s| std::path::Path::new(s).exists())
+                .ok_or("no systemd here")?;
+            let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+            let own = own.lines().find_map(|l| l.strip_prefix("0::"));
+            let cgroup = std::path::Path::new("/sys/fs/cgroup")
+                .join(own.ok_or("no cgroup v2 here")?.trim_start_matches('/'))
+                .join(format!("reims-ctl-test-{}", std::process::id()));
+            std::fs::create_dir(&cgroup).map_err(|e| format!("{}: {e}", cgroup.display()))?;
+
+            let units = dir.join("units");
+            std::fs::create_dir_all(&units).unwrap();
+            for (unit, text) in [
+                ("test.target", ""),
+                ("shutdown.target", "DefaultDependencies=no\n"),
+                (
+                    "exit.target",
+                    "DefaultDependencies=no\nRequires=systemd-exit.service\n\
+                     After=systemd-exit.service\n",
+                ),
+                (
+                    "systemd-exit.service",
+                    "DefaultDependencies=no\nRequires=shutdown.target\nAfter=shutdown.target\n\
+                     SuccessAction=exit-force\n[Service]\nType=oneshot\nExecStart=true\n",
+                ),
+            ] {
+                std::fs::write(units.join(unit), format!("[Unit]\n{text}")).unwrap();
+            }
+            // The host's own drop-ins are read too, and the last by name counts.
+            let conf = dir.join("config/systemd/user.conf.d");
+            std::fs::create_dir_all(&conf).unwrap();
+            std::fs::write(
+                conf.join("zz-test.conf"),
+                "[Manager]\nDefaultTimeoutStopSec=1s\n",
+            )
+            .unwrap();
+            let runtime = dir.join("run");
+            std::fs::create_dir_all(&runtime).unwrap();
+            let log = std::fs::File::create(dir.join("manager.log")).unwrap();
+            let procs =
+                std::ffi::CString::new(format!("{}/cgroup.procs", cgroup.display())).unwrap();
+            let mut cmd = Command::new(systemd);
+            cmd.args(["--user", "--unit=test.target", "--log-target=console"])
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .env("XDG_CONFIG_HOME", dir.join("config"))
+                .env("SYSTEMD_UNIT_PATH", &units)
+                .env_remove("DBUS_SESSION_BUS_ADDRESS")
+                .env_remove("NOTIFY_SOCKET")
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log);
+            // SAFETY: open, write and close are async-signal-safe, and `procs` was made before.
+            unsafe {
+                cmd.pre_exec(move || {
+                    let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                    let moved = fd >= 0 && libc::write(fd, c"0".as_ptr().cast(), 1) == 1;
+                    let error = std::io::Error::last_os_error();
+                    libc::close(fd);
+                    if moved { Ok(()) } else { Err(error) }
+                });
+            }
+            let run = match cmd.spawn() {
+                Ok(run) => run,
+                Err(e) => {
+                    let _ = std::fs::remove_dir(&cgroup);
+                    return Err(format!("{systemd}: {e}"));
+                }
+            };
+            Ok(Manager {
+                run,
+                runtime,
+                cgroup,
+            })
+        }
+
+        /// `cmd`, whose `--user` means this manager.
+        fn told(&self, mut cmd: Command) -> Command {
+            cmd.env("XDG_RUNTIME_DIR", &self.runtime)
+                .env_remove("DBUS_SESSION_BUS_ADDRESS");
+            cmd
+        }
+
+        /// What `systemctl --user` says to `args`.
+        fn systemctl(&self, args: &[&str]) -> String {
+            let mut cmd = Command::new("systemctl");
+            cmd.arg("--user").args(args);
+            let out = self.told(cmd).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Manager {
+        fn drop(&mut self) {
+            // Where the test failed, what is left in the cgroup, the manager among it.
+            let _ = std::fs::write(self.cgroup.join("cgroup.kill"), "1");
+            let _ = self.run.wait();
+            // Its cgroups, which a manager that ended by itself has removed but for its own.
+            for _ in 0..50 {
+                let below = std::fs::read_dir(&self.cgroup).into_iter().flatten();
+                for dir in below.flatten() {
+                    for unit in std::fs::read_dir(dir.path())
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                    {
+                        let _ = std::fs::remove_dir(unit.path());
+                    }
+                    let _ = std::fs::remove_dir(dir.path());
+                }
+                if std::fs::remove_dir(&self.cgroup).is_ok() || !self.cgroup.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// Where the user's manager gives a unit 1 s to end, as CachyOS's gives 10 s, the end of the
+    /// session still waits for macOS and then for QEMU: a real systemd tells a stand-in for the
+    /// process first, which takes 3 s, and one for QEMU once that has ended, which takes 3 s too, and
+    /// kills neither.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_low_default_of_systemd_s_leaves_macos_its_time() {
+        use crate::qemu::Invocation;
+        use crate::runtime::{Launch, UserManager, in_scope, launched, scope_unit};
+        let env = crate::testenv::Env::new("stop-limit");
+        let mut manager = match Manager::start(&env.root) {
+            Ok(m) => m,
+            Err(why) => return eprintln!("skipped: {why}"),
+        };
+        let systemd_run = UserManager::current().systemd_run;
+        let log = || std::fs::read_to_string(env.root.join("manager.log")).unwrap_or_default();
+        let asked = Instant::now();
+        while manager.systemctl(&["is-active", "test.target"]) != "active" {
+            let ended = manager.run.try_wait().unwrap();
+            assert!(ended.is_none(), "the manager ended ({ended:?}): {}", log());
+            assert!(asked.elapsed() < Duration::from_secs(30), "{}", log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let default = manager.systemctl(&["show", "--property=DefaultTimeoutStopUSec"]);
+        assert_eq!(default, "DefaultTimeoutStopUSec=1s");
+
+        let ends = env.root.join("ends");
+        let read = || std::fs::read_to_string(&ends).unwrap_or_default();
+        let stand_in = |name: &str| Invocation {
+            program: "sh".into(),
+            args: [
+                "-c",
+                "trap 'echo $0 told >> \"$1\"; sleep 3; echo $0 ended >> \"$1\"; exit' TERM\n\
+                 echo $0 up >> \"$1\"\nwhile :; do sleep 0.1; done",
+                name,
+                ends.to_str().unwrap(),
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            env: vec![],
+            unset: vec![],
+            dirs: vec![],
+        };
+        let unit = scope_unit("kv-26");
+        let scope = Launch::Scope(unit.clone());
+        let mut beside = Vec::new();
+        for (name, inv) in [
+            (
+                "qemu",
+                launched(stand_in("qemu"), "kv-26", &scope, systemd_run),
+            ),
+            (
+                "macos",
+                in_scope(
+                    stand_in("macos"),
+                    scope_options("kv-26", &unit),
+                    systemd_run,
+                ),
+            ),
+        ] {
+            beside.push(manager.told(inv.command()).spawn().unwrap());
+            let asked = Instant::now();
+            while !read().contains(&format!("{name} up\n")) {
+                assert!(asked.elapsed() < Duration::from_secs(30), "{}", log());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        // The session's end: the system's manager ends the user's by this signal.
+        // SAFETY: a signal to this test's own child, not yet waited for.
+        unsafe { libc::kill(i32::try_from(manager.run.id()).unwrap(), libc::SIGTERM) };
+        let status = manager.run.wait().unwrap();
+        for mut child in beside {
+            child.wait().unwrap();
+        }
+        assert_eq!(
+            read(),
+            "qemu up\nmacos up\nmacos told\nmacos ended\nqemu told\nqemu ended\n",
+            "{status}: {}",
+            log()
+        );
     }
 
     /// Each desktop's lock names the VM and the way on: logind's on a shutdown in sway, in other

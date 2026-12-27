@@ -2860,7 +2860,9 @@ const OOM_PREFERENCE_FROM: u32 = 248;
 /// CPU weight [`SCOPE_CPU_WEIGHT`], and that systemd-oomd choose it last (`ManagedOOMPreference=`,
 /// from [`OOM_PREFERENCE_FROM`]): Ubuntu's and Fedora's desktops have it end a whole cgroup of the
 /// user's when memory gets short, and the one that holds a guest's RAM is the likely one, with
-/// what is unsaved in it.
+/// what is unsaved in it. And it has systemd wait for QEMU's end as long as a stop does
+/// ([`crate::os::QUIT_WAIT`]) before it kills it, whatever the host's default is
+/// (shutdown_lock.rs's module doc): QEMU writes the guest's disk out as it ends.
 ///
 /// QEMU's program and arguments reach it as written, a path holding `$` among them, as a VM's
 /// directory may: a `systemd-run` of systemd `systemd_run` that takes `--expand-environment=`
@@ -2874,11 +2876,18 @@ pub fn launched(inv: Invocation, name: &str, launch: &Launch, systemd_run: u32) 
         format!("--unit={unit}"),
         format!("--description=reims-ctl: {name}'s QEMU"),
         format!("--property=CPUWeight={SCOPE_CPU_WEIGHT}"),
+        stop_limit(crate::os::QUIT_WAIT),
     ];
     if systemd_run >= OOM_PREFERENCE_FROM {
         options.push("--property=ManagedOOMPreference=avoid".to_owned());
     }
     in_scope(inv, options, systemd_run)
+}
+
+/// The option of a scope that has systemd wait `limit`, in whole seconds, for its processes to end
+/// before it kills them.
+pub fn stop_limit(limit: Duration) -> String {
+    format!("--property=TimeoutStopSec={}", limit.as_secs())
 }
 
 /// `inv` in a systemd user scope of its own that `options` describe, its program and arguments
@@ -6731,6 +6740,10 @@ mod tests {
             "--unit=reims-ctl-kv-26.scope",
             "--description=reims-ctl: kv-26's QEMU",
             "--property=CPUWeight=100",
+            &format!(
+                "--property=TimeoutStopSec={}",
+                crate::os::QUIT_WAIT.as_secs()
+            ),
             "--property=ManagedOOMPreference=avoid",
             "--expand-environment=no",
             "--",
