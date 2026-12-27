@@ -610,6 +610,15 @@ public:
 	                                uint64_t zeroFrom, uint64_t align = kDefaultAddressAlign,
 	                                uint64_t offset = 0, uint64_t copy_address = 0);
 
+	/// createManagedBuffer where the host makes Managed buffers at their copies (managedAtCopy) and
+	/// placed `cpu_buffer` itself (createBufferOverPagesLater), whose address the process has not
+	/// asked: its message names `gpu_address` 0, which the host places at the copy. The answer's
+	/// `gpu_address` is 0; the buffer's is asked of the host where the app reads it
+	/// (pagesBufferAddress), and until then the host knows that no one holds it, so a suspended VM
+	/// can come back on a GPU whose driver gives the pages another address.
+	RgfxCreated createManagedBufferLater(RgfxObjId cpu_buffer, uint64_t length, uint32_t options,
+	                                     uint64_t zeroFrom);
+
 	/// The process wrote `length` bytes at `location` of Managed buffer `buffer`'s CPU copy
 	/// (`didModifyRange:`): every command buffer committed after it sees them. Held where the
 	/// control ring batches, as createBufferAtOffset's buffer is, so a commit posts it first.
@@ -1076,6 +1085,10 @@ private:
 	// (createBufferOverPages, createBufferOverPagesAt), its posting and seqno into `out`.
 	void postBufferOverPages(RgfxCreated &out, uint64_t length, uint32_t options,
 	                         uint64_t block_offset, uint64_t block_size, uint64_t offset);
+	// Posts the MANAGED_BUFFER_CREATE of a new id at `gpu_address` (createManagedBuffer,
+	// createManagedBufferLater), its id, posting and seqno into `out`.
+	void postManagedBuffer(RgfxCreated *out, RgfxObjId cpu_buffer, uint64_t length, uint32_t options,
+	                       uint64_t zeroFrom, uint64_t gpu_address);
 
 	// heapTextureSizeAndAlign's answers, by the shape's bytes, under m_sizesLock.
 	typedef std::array<uint8_t, sizeof(RgfxTextureDescriptor)> SizeKey;

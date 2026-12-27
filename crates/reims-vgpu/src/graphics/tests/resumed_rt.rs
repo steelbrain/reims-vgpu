@@ -735,17 +735,16 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     } else {
         block + 0x2000
     };
-    // The guest places a Managed buffer that is one copy at its bytes' address, which it asks for:
-    // no save is made then where the import does not come back there. Another Shared buffer over
-    // the pages takes its place.
+    // The guest names no address for a Managed buffer that is one copy, which lies at its bytes'.
+    // It never asks for it here, so a save is made where the import does not come back there too.
     let elsewhere = at_copy && !takes_imports;
-    if elsewhere {
-        vm.send(buffer_over_pages(MANAGED, LENGTH));
-    } else {
-        vm.send(managed_buffer(MANAGED, SHARED, at));
-    }
+    vm.send(managed_buffer(
+        MANAGED,
+        SHARED,
+        if at_copy { 0 } else { at },
+    ));
     vm.send(texture_create(TEXTURE, 1));
-    vm.send(texture_over(2, u32::from(!elsewhere)));
+    vm.send(texture_over(2, 1));
     vm.send(multisample_texture(3));
     vm.send(texture_create(RESOLVED, 4));
     if !at_copy {
@@ -772,9 +771,7 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     );
     assert_eq!(one, at_copy);
     cpu()[0x40..0x50].fill(0x44);
-    if !elsewhere {
-        vm.send(modified_range(MANAGED, 0x40));
-    }
+    vm.send(modified_range(MANAGED, 0x40));
     if !one {
         vm.send(modified_range(UNWRITTEN, 0x40));
     }
@@ -832,9 +829,7 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         managed[0x200..0x210].fill(0x77);
     }
     cpu()[0x40..0x50].fill(0x66);
-    if !elsewhere {
-        vm.send(modified_range(MANAGED, 0x40));
-    }
+    vm.send(modified_range(MANAGED, 0x40));
     if !one {
         vm.send(modified_range(UNWRITTEN, 0x40));
     }

@@ -5877,7 +5877,13 @@ kext feature bit of its own), and the bundle reads it from the device's
 features.
 - **The bundle.** A `MANAGED_BUFFER_CREATE` (a slab's Managed buffer over its
   Shared copy, and a Managed no-copy buffer over its Shared buffer over the
-  pages) carries the CPU copy's address as its `gpu_address`, the copy's
+  pages) carries the CPU copy's address as its `gpu_address`, or 0 where the
+  host placed the copy (`IMPORT_ADDRESSES_LATER`), which names the same
+  address and asks nothing of the host. There the app's first read of the
+  buffer's `gpuAddress`, or an argument encoder's write of it, asks it with
+  `PAGES_BUFFER_ADDRESS`, and the host then takes the address as held: where
+  the host's driver gives no import back at its address, a VM is refused its
+  suspend only while something holds one. Elsewhere it is the copy's
   first byte as the copy's create gave it, and the buffer answers that
   `gpuAddress`. The bundle takes no Private block pick and no pick in the
   context's range for it, and gives none back at its destroy: the copy's own

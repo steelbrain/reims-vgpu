@@ -1947,11 +1947,64 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
     assert!(why.contains("0 GPU object(s) and 1 block(s)"), "{why}");
 }
 
+/// A `Managed` buffer over a no-copy one, made at no address of the guest's, holds no save where the
+/// platform gives no import back at its address: it comes back over its copy, with a texture over
+/// it, and so again. One the guest asked the address of, or placed at its copy's as a bundle did
+/// that asked it at the create, refuses the save, until it is gone
+#[test]
+fn a_managed_buffer_over_an_app_s_own_memory_holds_a_save_only_where_its_address_was_told() {
+    let [pages, ..] = REGION_BLOCKS;
+    let [copy, managed, texture] = [10, 11, 12].map(|n| obj(1, n));
+    let made = |at_copy: bool| {
+        let mut vm = Machine::booted_elsewhere();
+        vm.send(resource_id_chunk(1, 0));
+        vm.pages_block(1, pages, &[(7, 2)], 0);
+        vm.send(buffer_over_block(&vm, copy, pages, 0));
+        let at = if at_copy { vm.address_of(copy).1 } else { 0 };
+        vm.send(managed_buffer(managed, copy, at));
+        let message = texture_from_buffer(texture, 1, managed);
+        let (mut create, _) = RgfxTextureFromBuffer::read_from_prefix(&message).unwrap();
+        (create.desc.width, create.desc.height) = (16, 16);
+        create.desc.options = 1 << 4;
+        vm.send(create.as_bytes().to_vec());
+        vm.settled(1);
+        assert_eq!(vm.device.decoder_object_count(), 3);
+        vm
+    };
+    let gone = |mut vm: Machine| {
+        for obj_id in [texture, managed, copy] {
+            vm.send(object_destroy(obj_id));
+        }
+        vm.settled(1);
+        vm.resumed()
+    };
+    let mut vm = made(false);
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert!(vm.device.decoder_gpu_address(managed).is_some());
+        assert_eq!(vm.device.decoder_object_count(), 3);
+    }
+    let at = vm.device.decoder_gpu_address(managed).unwrap();
+    assert_eq!(vm.address_of(managed), (RGFX_STATUS_OK, at));
+    // The buffer, and the texture over it: nothing holds the copy's own address.
+    let why = vm.refused();
+    let told = "no-copy buffer whose address the guest was told";
+    assert!(why.contains("2 GPU object(s)"), "{why}");
+    assert!(why.contains(&format!("1 {told}")), "{why}");
+    gone(vm);
+    let vm = made(true);
+    let why = vm.refused();
+    assert!(why.contains("3 GPU object(s)"), "{why}");
+    assert!(why.contains(&format!("2 {told}")), "{why}");
+    gone(vm);
+}
+
 /// A guest whose platform gives no import back at its address, which drew and dispatched with a
-/// buffer over its own memory at slot 2 of its vertex function and of its kernel, the slot bound
-/// before the pipeline and after it, where the pipelines answer `kept`: the slots whose buffers'
-/// addresses a function may keep. It let go of its pipelines since where `gone`.
-fn given_to_shaders(kept: u32, gone: bool) -> Machine {
+/// buffer over its own memory, or with a `Managed` one over that where `managed`, at slot 2 of its
+/// vertex function and of its kernel, the slot bound before the pipeline and after it, where the
+/// pipelines answer `kept`: the slots whose buffers' addresses a function may keep. It let go of
+/// its pipelines since where `gone`.
+fn given_to_shaders(kept: u32, gone: bool, managed: bool) -> Machine {
     use reims_vgpu_graphics::ops::compute::{
         RGFX_OP_COMPUTE_SET_BUFFERS, RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
     };
@@ -1975,7 +2028,13 @@ fn given_to_shaders(kept: u32, gone: bool) -> Machine {
     vm.pipeline(draws, render_pipeline_create(draws, library));
     vm.pipeline(dispatches, compute_pipeline_create(dispatches, library));
     vm.pages_block(1, pages, &[(7, 2)], 0);
-    vm.send(buffer_over_block(&vm, buffer, pages, 0));
+    if managed {
+        let copy = obj(1, 14);
+        vm.send(buffer_over_block(&vm, copy, pages, 0));
+        vm.send(managed_buffer(buffer, copy, 0));
+    } else {
+        vm.send(buffer_over_block(&vm, buffer, pages, 0));
+    }
     vm.settled(1);
     let pass = RgfxRenderPassDesc {
         flags: RGFX_PASS_FLAG_RT_SIZE | RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
@@ -2042,8 +2101,13 @@ fn given_to_shaders(kept: u32, gone: bool) -> Machine {
 #[test]
 fn an_address_no_function_may_have_kept_holds_no_save() {
     // Another slot's address is no matter of the buffer's.
-    for (kept, gone) in [(0, false), (0, true), (!(1 << 2), false)] {
-        let vm = given_to_shaders(kept, gone);
+    for (kept, gone, managed) in [
+        (0, false, false),
+        (0, true, false),
+        (!(1 << 2), false, false),
+        (0, false, true),
+    ] {
+        let vm = given_to_shaders(kept, gone, managed);
         let asked = || vm.platform.call_log().count(KEPT_ADDRESSES);
         assert_eq!(asked(), 0, "asked before a save");
         vm.resumed();
@@ -2055,15 +2119,15 @@ fn an_address_no_function_may_have_kept_holds_no_save() {
 /// and names the pipeline's functions
 #[test]
 fn an_address_a_function_may_have_kept_refuses_the_save() {
-    for gone in [false, true] {
-        let vm = given_to_shaders(1 << 2, gone);
+    for (gone, managed) in [(false, false), (true, false), (false, true)] {
+        let vm = given_to_shaders(1 << 2, gone, managed);
         let why = vm.refused();
         assert!(why.contains("1 GPU object(s) (1 "), "{why}");
         assert!(
             why.ends_with(&format!(
                 "one is {:#x} bytes long, and its address may be kept from vertex buffer slot 2 by \
                  pipeline {:#x} (its functions: vmain, fmain)",
-                vm.page(),
+                if managed { 0x1000 } else { vm.page() },
                 obj(1, 11)
             )),
             "{why}"

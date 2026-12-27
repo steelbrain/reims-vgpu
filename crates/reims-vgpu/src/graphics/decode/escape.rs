@@ -332,6 +332,13 @@ impl Escape {
     /// made ([`NO_COPY_BUFFERS`]).
     pub(crate) fn made(over: NoCopy) -> Self {
         count_measure(NO_COPY_BUFFERS);
+        Escape::of_managed(over)
+    }
+
+    /// That of a `Managed` buffer whose CPU copy is a no-copy buffer over `over`, which was counted
+    /// itself. The guest posts no note of it (`BUFFER_ESCAPED`): it is told the buffer's address
+    /// only where it asks ([`HandedTo::Guest`]).
+    pub(crate) fn of_managed(over: NoCopy) -> Self {
         Escape {
             over,
             escaped: AtomicBool::new(false),
@@ -475,6 +482,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 entry @ Entry {
                     handle: ObjHandle::Buffer(_),
                     escape: Some(escape),
+                    managed: None,
                     record,
                     ..
                 },

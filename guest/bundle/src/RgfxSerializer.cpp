@@ -643,17 +643,31 @@ RgfxCreated RgfxSerializer::createManagedBuffer(RgfxObjId cpu_buffer, uint64_t l
 		if (out.gpu_address == 0)
 			return out;
 	}
-	out.obj_id = m_ids.allocObjId();
+	postManagedBuffer(&out, cpu_buffer, length, options, zeroFrom, out.gpu_address + offset);
+	return out;
+}
 
+RgfxCreated RgfxSerializer::createManagedBufferLater(RgfxObjId cpu_buffer, uint64_t length,
+                                                     uint32_t options, uint64_t zeroFrom)
+{
+	RgfxCreated out = {};
+	out.sharesAddress = true;
+	postManagedBuffer(&out, cpu_buffer, length, options, zeroFrom, 0);
+	return out;
+}
+
+void RgfxSerializer::postManagedBuffer(RgfxCreated *out, RgfxObjId cpu_buffer, uint64_t length,
+                                       uint32_t options, uint64_t zeroFrom, uint64_t gpu_address)
+{
+	out->obj_id = m_ids.allocObjId();
 	RgfxManagedBufferCreateWhole msg = {};
-	msg.create.obj_id = out.obj_id;
-	msg.create.gpu_address = out.gpu_address + offset;
+	msg.create.obj_id = out->obj_id;
+	msg.create.gpu_address = gpu_address;
 	msg.create.cpu_buffer_obj_id = cpu_buffer;
 	msg.create.length = length;
 	msg.create.options = RgfxHostResourceOptions(options);
 	msg.zero.zero_from = zeroFrom < length ? zeroFrom : length;
-	out.posted = postUnwaited(RGFX_CMD_MANAGED_BUFFER_CREATE, &msg, sizeof(msg), &out.seqno);
-	return out;
+	out->posted = postUnwaited(RGFX_CMD_MANAGED_BUFFER_CREATE, &msg, sizeof(msg), &out->seqno);
 }
 
 RgfxCreated RgfxSerializer::createBufferOverPages(uint64_t length, uint32_t options,

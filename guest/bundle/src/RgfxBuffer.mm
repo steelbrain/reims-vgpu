@@ -284,8 +284,8 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	// YES for the buffer newBufferWithBytesNoCopy: makes (bufferWithBytesNoCopy), over the
 	// caller's bytes, which stays NonVolatile (setPurgeableState:).
 	BOOL _noCopy;
-	// YES for a Shared buffer over a pages block the host placed
-	// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER): `_gpuAddress` is 0 until its first read asks the
+	// YES for a buffer over a pages block the host placed (RGFX_FEATURE_IMPORT_ADDRESSES_LATER), a
+	// Shared one or, where it lies at its copy (managedAtCopy), a Managed one: `_gpuAddress` is 0 until its first read asks the
 	// host (RgfxSerializer::pagesBufferAddress), and holds the answer from then on.
 	BOOL _asksAddress;
 	// The buffer's copy to draw from, where it may have one (`_rgfxDrawCopies`,
@@ -646,6 +646,8 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 // OpenCL makes around its maps of a buffer's memory: a synchronizeResource: before a map, a
 // didModifyRange: after a map for writing (measured: a macOS 26.6.1 guest on the RTX 5080 host,
 // 2026-11-11). The Managed buffer's address keeps the pointer's offset in its page too.
+// It owes no escape note (rgfxOwesEscapeNote): where the host placed it, the ask of its address
+// tells the host that someone holds that.
 //
 // Buffers over the same bytes share their pages block (RgfxRegion::acquirePages) while those bytes
 // are the same memory, so the host makes one view of the pages, and one copy where it copies them
@@ -714,16 +716,19 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	// process's, and then the block.
 	const RgfxObjId copy = managed ? created.obj_id : 0;
 	const uint64_t copyPick = hostAddress ? 0 : created.gpu_address;
+	// Whether the host placed the buffer, whose address is asked where the app reads it.
+	const bool asksAddress = later && (!managed || serializer->managedAtCopy());
 	if (managed) {
 		// The app's own bytes, which its program wrote: nothing is said of them. At the copy's
-		// address where the host makes Managed buffers there (managedAtCopy): where the host
-		// placed the copy, its address asked of it now, which waits for the block's view.
-		uint64_t copyAddress = created.gpu_address + offset;
-		if (later)
-			copyAddress = serializer->managedAtCopy() ? serializer->pagesBufferAddress(copy) : 0;
-		created = serializer->createManagedBuffer(copy, length, static_cast<uint32_t>(options),
-		                                          length, RgfxSerializer::kDefaultAddressAlign,
-		                                          offset, copyAddress);
+		// address where the host makes Managed buffers there (managedAtCopy). Where the host placed
+		// the copy, no address is asked for it here: a host whose driver gives an import no address
+		// again refuses to suspend the VM while the guest was told one.
+		const uint32_t asked = static_cast<uint32_t>(options);
+		created = asksAddress
+		              ? serializer->createManagedBufferLater(copy, length, asked, length)
+		              : serializer->createManagedBuffer(copy, length, asked, length,
+		                                                RgfxSerializer::kDefaultAddressAlign,
+		                                                offset, created.gpu_address + offset);
 		if (created.obj_id == 0 || serializer->refused(created)) {
 			region->leavePages(at);
 			serializer->destroy(copy, [serializer, copyPick, region, at] {
@@ -742,8 +747,6 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 		if (appDeallocator != nil)
 			appDeallocator(pointer, length);
 	};
-	// A Shared one the host placed has its address asked where it is read (gpuAddress).
-	const bool asksAddress = later && !managed;
 	const uint64_t address = asksAddress ? 0 : created.gpu_address + offset;
 	RgfxBuffer *buffer = [[RgfxBuffer alloc] initWithObjId:created.obj_id
 	                                            gpuAddress:address

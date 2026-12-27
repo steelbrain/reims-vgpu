@@ -20559,17 +20559,55 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 		CHECK(again.gpuAddress == view + 0x123 && host.asked.size() == 3 &&
 		      host.asked[2] == again.rgfxObjId);
 		expectAddressNote(f.control, again);
-		// Managed: its copy at 0, its address asked as the Managed buffer is made there.
-		host.fallback = view + 0x123;
+		// Managed: its copy at 0, and it too, with no address asked of either.
 		RgfxBuffer *managed = noCopy(p, 0x3000, MTLResourceStorageModeManaged);
 		auto three = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		auto over =
 		    expectMessage<RgfxManagedBufferCreateWhole>(f.control, RGFX_CMD_MANAGED_BUFFER_CREATE)
 		        .create;
 		CHECK(managed != nil && pages.asked == 1 && three.gpu_address == 0);
-		CHECK(host.asked.size() == 4 && host.asked[3] == three.obj_id);
-		CHECK(over.cpu_buffer_obj_id == three.obj_id && over.gpu_address == view + 0x123);
+		CHECK(over.obj_id == managed.rgfxObjId && over.cpu_buffer_obj_id == three.obj_id);
+		CHECK(over.gpu_address == 0 && host.asked.size() == 3);
+		// What says nothing of where it lies asks nothing: its length and contents, a write, a
+		// texture over it, that texture's resource id.
+		CHECK(managed.length == 0x3000 && managed.contents == p);
+		[managed didModifyRange:NSMakeRange(0, 0x100)];
+		desc.storageMode = MTLStorageModeManaged;
+		RgfxTexture *shown = [RgfxTexture textureWithDescriptor:desc
+		                                                 buffer:managed
+		                                                 offset:0x100
+		                                            bytesPerRow:0x100
+		                                                 device:nil
+		                                             serializer:&f.ser];
+		CHECK(shown != nil && shown.gpuResourceID._impl != 0 && host.asked.size() == 3);
+		// The app's read asks for the Managed buffer's own, once.
+		host.at[managed.rgfxObjId] = view + 0x123;
+		CHECK(managed.gpuAddress == view + 0x123 && host.asked.size() == 4 &&
+		      host.asked[3] == managed.rgfxObjId);
 		CHECK(managed.gpuAddress == view + 0x123 && host.asked.size() == 4);
+		drainRing(f.control);
+		// An argument encoder that writes one asks before the word is in the argument buffer.
+		RgfxBuffer *encoded = noCopy(p, 0x3000, MTLResourceStorageModeManaged);
+		host.at[encoded.rgfxObjId] = view + 0x123;
+		ArgReply reply;
+		reply.layout(8, 8).member(0, RGFX_ARGUMENT_BUFFER, 0, 8);
+		const auto layout = reply.bytes();
+		RgfxArgumentEncoder *enc = [[RgfxArgumentEncoder alloc]
+		    initWithLayout:RgfxArgLayout::parse(layout.data(), layout.size())
+		            device:nil
+		        serializer:nullptr];
+		RgfxBuffer *args = [RgfxBuffer bufferWithLength:64
+		                                        options:MTLResourceStorageModeShared
+		                                         device:nil
+		                                     serializer:&f.ser];
+		CHECK(enc != nil && args != nil);
+		[enc setArgumentBuffer:args offset:0];
+		host.asked.clear();
+		[enc setBuffer:encoded offset:16 atIndex:0];
+		CHECK(host.asked.size() == 1 && host.asked[0] == encoded.rgfxObjId);
+		uint64_t word = 0;
+		std::memcpy(&word, args.contents, sizeof(word));
+		CHECK(word == view + 0x123 + 16);
 	}
 	CHECK(eventually([&] { return blocks.released.size() == 1; }));
 	drainRing(f.control);

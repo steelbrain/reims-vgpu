@@ -3439,8 +3439,9 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         let entry = self.entry(m.obj_id);
         // A region buffer's the guest does not keep: its bundle asks the address of its copy
         // reserve alone, to learn that the host made it.
-        if let Some(escape) = entry.and_then(|e| e.escape.as_ref())
-            && escape.over() != super::escape::NoCopy::HostMemory
+        if let Some(entry) = entry
+            && let Some(escape) = &entry.escape
+            && (entry.managed.is_some() || escape.over() != super::escape::NoCopy::HostMemory)
         {
             escape.hand(super::escape::HandedTo::Guest);
         }
@@ -3478,7 +3479,9 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             return false;
         };
         let entry = entry.now();
-        match (&entry.handle, entry.escape.as_ref().map(|e| e.over())) {
+        // A texture over a `Managed` one's bytes is not posted answered.
+        let escape = (entry.escape.as_ref()).filter(|_| entry.managed.is_none());
+        match (&entry.handle, escape.map(|e| e.over())) {
             (super::ObjHandle::Late(_), _) => true,
             (super::ObjHandle::Refused(refused), _) => refused.kind == RGFX_CMD_BUFFER_OVER_PAGES,
             (

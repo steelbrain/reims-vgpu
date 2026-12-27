@@ -489,7 +489,11 @@ is its transport:
   GPU address, so a VM on them can't be saved. Mesa's driver for Intel gives a
   block again and no import of the guest's RAM (measured on Mesa 26.2.6 with an
   Iris Xe), so there a save is refused while something of the guest's may hold
-  the address of a buffer over an import. In eight float and SNORM formats a
+  the address of a buffer over an import. That driver does give a sparse
+  buffer's address again (read, Mesa 26.2.6), but it answers that a buffer made
+  with any create flag takes no imported memory
+  (`vkGetPhysicalDeviceExternalBufferProperties`), so none can be bound into
+  one. In eight float and SNORM formats a
   texture that comes back can hold another code of the same value (a NaN's
   other bits, the lowest SNORM code, an RGB9E5 word), which a guest sees only
   where it reads the texture's raw bits, through an integer view or a copy to a

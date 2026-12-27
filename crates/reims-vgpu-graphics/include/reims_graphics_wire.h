@@ -1634,9 +1634,10 @@
 // [`RGFX_REG_DRIVER_FEATURES_HI`]: on a GPU that shares the CPU's memory, a `Managed` buffer is
 // its bytes, so its GPU address is its CPU copy's. Where the guest took it, a
 // [`RGFX_CMD_MANAGED_BUFFER_CREATE`]'s `gpu_address` is the address of the first byte of its CPU
-// copy, the `Shared` buffer `cpu_buffer_obj_id`, as that buffer's create gave it, and the guest
-// takes no address of its own for it, in a Private block ([`RGFX_FEATURE_PRIVATE_BLOCKS`]) or in
-// its context's range. The host makes the buffer there, a range of the block the CPU copy lies in;
+// copy, the `Shared` buffer `cpu_buffer_obj_id`, as that buffer's create gave it, or 0 where the
+// host placed that buffer and the guest has not asked where, which names the same address; and the
+// guest takes no address of its own for it, in a Private block ([`RGFX_FEATURE_PRIVATE_BLOCKS`])
+// or in its context's range. The host makes the buffer there, a range of its CPU copy's block;
 // where its platform makes it at another address (a CPU copy in no block it knows), the host keeps
 // the buffer there, as it makes it for a guest that did not take the bit, and counts it, and the
 // create is not refused. A host offers it where its GPU shares the CPU's memory, its platform
@@ -6013,7 +6014,9 @@ typedef struct {
   RgfxMsgHeader header;
   // The new buffer's guest-picked id.
   uint64_t obj_id;
-  // The buffer's guest-picked GPU address.
+  // The buffer's guest-picked GPU address. Where the guest took
+  // [`RGFX_FEATURE_MANAGED_AT_COPY`], its CPU copy's, or 0 for that where the guest does not
+  // know it ([`RGFX_CMD_PAGES_BUFFER_ADDRESS`] answers it).
   uint64_t gpu_address;
   // The `Shared` buffer whose first `length` bytes are the CPU copy.
   uint64_t cpu_buffer_obj_id;

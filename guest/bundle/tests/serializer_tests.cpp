@@ -1482,6 +1482,15 @@ void test_managed_buffers_at_their_copies()
 	          .create.gpu_address == at);
 	CHECK(f.taken.empty() && ids.privatePicksLive() == 0);
 
+	// A copy the host placed, whose address no one asked: at 0, which the host places at the copy.
+	RgfxCreated later = ser.createManagedBufferLater(0x79, 0x800, 0x10, 0x900);
+	CHECK(later.posted && later.sharesAddress && later.gpu_address == 0 && later.obj_id != 0);
+	auto lm = expectMessage<RgfxManagedBufferCreateWhole>(ring, RGFX_CMD_MANAGED_BUFFER_CREATE);
+	CHECK(lm.create.obj_id == later.obj_id && lm.create.gpu_address == 0 &&
+	      lm.create.cpu_buffer_obj_id == 0x79 && lm.create.length == 0x800 &&
+	      lm.zero.zero_from == 0x800);
+	CHECK(f.taken.empty() && ids.privatePicksLive() == 0);
+
 	// No copy address, or one below the offset: no object, nothing posted.
 	RgfxCreated none = ser.createManagedBuffer(0x79, 0x800, 0x10, 0);
 	RgfxCreated below = ser.createManagedBuffer(0x79, 0x800, 0x10, 0,

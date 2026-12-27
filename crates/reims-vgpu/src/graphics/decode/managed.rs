@@ -79,7 +79,11 @@
 //! ([`GraphicsDecoder::set_managed_at_copy`]), which a host offers where the GPU shares the CPU's
 //! memory and the platform keeps pins only in its known blocks, a `MANAGED_BUFFER_CREATE`'s
 //! address is its CPU copy's first byte's: a `Managed` buffer there is its bytes, a range of the
-//! block its copy lies in. A buffer the platform makes at any other address, its copy's bytes in no
+//! block its copy lies in. A create that names no address is one whose guest has not asked where the
+//! copy lies, a no-copy buffer's over an app's pages: it goes to the copy's address too, and the
+//! guest is told it where the app asks ([`GraphicsDecoder::pages_buffer_address`]). Until then
+//! nothing holds the address, so a save makes the buffer again wherever its pages are imported then
+//! ([`super::escape::Escape::unheld`]). A buffer the platform makes at any other address, its copy's bytes in no
 //! block it knows, is kept where the platform made it, as the same create makes it where the guest
 //! did not take the bit: Metal makes the buffer, so the create is not refused, and the guest's
 //! pointers to it hold the address the guest posted. Each is counted ([`MANAGED_AT_COPY_UNKEPT`]),
@@ -511,7 +515,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             at: m.region_offset,
             length: m.length,
         };
-        self.store_managed_buffer(m.obj_id, buffer, Some((bytes.at, m.length)), bytes, live);
+        let span = Some((bytes.at, m.length));
+        self.store_managed_buffer(m.obj_id, buffer, span, bytes, (live, None));
         Ok(())
     }
 
@@ -559,7 +564,23 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Err(DecodeError::Refused.into());
         }
         let cpu = cpu.clone_ref();
-        let pin = (m.gpu_address != 0).then_some(m.gpu_address);
+        let at_copy = (self.shared.managed_at_copy).load(Ordering::Acquire);
+        let pin = match m.gpu_address {
+            0 if at_copy => Some(cpu.gpu_address()).filter(|&at| at != 0),
+            0 => None,
+            at => Some(at),
+        };
+        // One copy with a no-copy buffer, which has an escape itself: what may hold its address is
+        // noted, as that buffer's is. A guest that named the address holds it. A GPU copy of its own
+        // lies at the guest's pick, in a block a load takes again.
+        let over = (self.entry(m.cpu_buffer_obj_id))
+            .and_then(|entry| entry.escape.as_ref())
+            .filter(|_| self.unified())
+            .map(super::escape::Escape::over);
+        let escape = over.map(super::escape::Escape::of_managed);
+        if let Some(escape) = escape.as_ref().filter(|_| m.gpu_address != 0) {
+            escape.hand(super::escape::HandedTo::Guest);
+        }
         let kind = super::unkept::Kind::managed(self.unified());
         let keep = CopyBufferHold {
             obj_id: m.cpu_buffer_obj_id,
@@ -576,7 +597,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let made = buffer.gpu_address();
         // The at-copy create the platform made elsewhere: kept there, as the create without the
         // bit makes it, since Metal makes the buffer (the module doc, "At the copy's address").
-        if (self.shared.managed_at_copy).load(Ordering::Acquire) && pin != Some(made) {
+        if at_copy && pin != Some(made) {
             counted!(
                 warn,
                 MANAGED_AT_COPY_UNKEPT,
@@ -585,7 +606,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                  MANAGED_AT_COPY ({MANAGED_AT_COPY_UNKEPT}; the rest are counted)",
                 m.obj_id,
                 m.cpu_buffer_obj_id,
-                m.gpu_address
+                pin.unwrap_or(0)
             );
         }
         let live = self.made_as(kind, pin, made);
@@ -593,7 +614,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             length: m.length,
             ..bytes
         };
-        self.store_managed_buffer(m.obj_id, buffer, span, bytes, live);
+        self.store_managed_buffer(m.obj_id, buffer, span, bytes, (live, escape));
         Ok(())
     }
 
@@ -646,7 +667,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         buffer: P::Buffer,
         span: Option<(u64, u64)>,
         bytes: GuestBytes,
-        live: Option<super::unkept::Live>,
+        (live, escape): (Option<super::unkept::Live>, Option<super::escape::Escape>),
     ) {
         let mut entry = Entry::of(ObjHandle::Buffer(buffer))
             .over(span)
@@ -662,6 +683,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             own: None,
             _counted: None,
         });
+        entry.escape = escape;
         self.store(obj_id, entry);
     }
 
