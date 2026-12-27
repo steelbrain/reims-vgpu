@@ -10086,8 +10086,6 @@ mod tests {
         );
     }
 
-    /// The settings of an x86-64 VM as a reims-ctl from before NVMe was the default wrote them,
-    /// with no disk controller, in `dir`, with `more` at the end of its `[q35]` table.
     /// The system disk's list of what starts read is `disk.starts` in the VM's directory, so it
     /// goes where the VM goes, and only on a controller whose device QEMU has `read-ahead` for:
     /// another QEMU ends at its start on the option.
@@ -10111,6 +10109,8 @@ mod tests {
         assert_eq!(on(DiskController::Nvme, &older), None);
     }
 
+    /// The settings of an x86-64 VM as a reims-ctl from before NVMe was the default wrote them,
+    /// with no disk controller, in `dir`, with `more` at the end of its `[q35]` table.
     fn sata_era_vm(dir: &Path, more: &str) -> Vm {
         std::fs::create_dir_all(dir).unwrap();
         let config = format!(
