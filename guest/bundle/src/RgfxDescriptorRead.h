@@ -35,9 +35,9 @@ template <typename Array> class RgfxEntries {
 public:
 	explicit RgfxEntries(Array *array) : m_array(array)
 	{
-		const SEL peek = sel_registerName("_descriptorAtIndex:");
-		if ([array respondsToSelector:peek])
-			m_peek = reinterpret_cast<Peek>(class_getMethodImplementation(object_getClass(array), peek));
+		if ([array respondsToSelector:peekName()])
+			m_peek = reinterpret_cast<Peek>(
+			    class_getMethodImplementation(object_getClass(array), peekName()));
 	}
 
 	auto operator[](NSUInteger index) const
@@ -45,11 +45,17 @@ public:
 		using Entry = decltype(m_array[index]);
 		if (m_peek == nullptr)
 			return m_array[index];
-		return static_cast<Entry>(m_peek(m_array, sel_registerName("_descriptorAtIndex:"), index));
+		return static_cast<Entry>(m_peek(m_array, peekName(), index));
 	}
 
 private:
 	typedef id (*Peek)(id, SEL, NSUInteger);
+	// Looked up once: a pass reads its descriptor's entries several times.
+	static SEL peekName()
+	{
+		static const SEL name = sel_registerName("_descriptorAtIndex:");
+		return name;
+	}
 	Array *m_array;
 	Peek m_peek = nullptr;
 };
