@@ -926,6 +926,10 @@ fn the_host_reconnecting_to_another_network_keeps_it() {
     assert_eq!(p.events(), [refused(3)]);
     assert_eq!(p.asked(), []);
     p.station.request(&leave());
+    assert_eq!(
+        p.events(),
+        [Seen::Down(RWL_DOWN_LEFT), Seen::Up { id: 0, channel: 36 }]
+    );
     assert_eq!(p.held(Duration::ZERO), []);
 }
 
