@@ -357,7 +357,7 @@ pub fn toml_path(p: &Path) -> String {
 
 /// A qemu-img for the tests that run one: `REIMS_CTL_TEST_QEMU_IMG`, else one on the PATH, else
 /// the one of the reims-ctl installed here; and the environment set so that the code under test
-/// runs it (`qemu::qemu_img_bin`). A host without one fails `test`, since a run that left it out
+/// runs it (`install::qemu_img`). A host without one fails `test`, since a run that left it out
 /// would read as green. `REIMS_CTL_TEST_QEMU_IMG=none` leaves these tests out on purpose: they
 /// get None.
 pub fn qemu_img_for(env: &Env, test: &str) -> Option<PathBuf> {
