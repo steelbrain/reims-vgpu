@@ -4587,7 +4587,9 @@ the clock its firmware keeps. The resume does the same:
   `system/host-wake.c`, and looks at nothing meanwhile). Whether the guest's
   counter counted that time depends on the host: KVM's guests lose a sleep in
   which the host's TSC began again at zero (ACPI S3), and none of one in which
-  it ran on (s2idle), nor of a stop. The guest is told each time, as it keeps a
+  it ran on (s2idle), nor of a pause; of a stop for a save that was then
+  refused, or for a disk that does not answer, QEMU has it count nothing
+  ([../qemu.md](../qemu.md)). The guest is told each time, as it keeps a
   clock that is right.
 - **arm64 guests** are told nothing: an arm64 kernel's `clock_wakeup_calendar`
   takes the time asleep from the counter itself (read from xnu's source), so

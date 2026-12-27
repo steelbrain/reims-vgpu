@@ -526,8 +526,17 @@ is its transport:
   host's counter on every vCPU (`KVM_VCPU_TSC_OFFSET`, Linux 5.16; without it a
   VM with an invariant TSC is not saved), so its CPUs stay together: the
   farthest of 40 loads is 30 ns apart (measured with a small Linux guest,
-  [lessons.md](lessons.md)). A pause and continue with no load changes no
-  counter.
+  [lessons.md](lessons.md)).
+- **The guest's time counter stands still over a save's stop.** KVM's runs on
+  while a VM stands still, and a guest that counted a second of it gives up
+  waits it had only begun: macOS's video players then get no more frames
+  ([lessons.md](lessons.md)). So QEMU sets it back, by the same step on every
+  vCPU, as the VM runs on after a load (from the value it was saved with), after
+  a stop in which a save was made and refused or given up, and after a stop for
+  a disk that does not answer (`kvm_hold_tsc`, `target/i386/kvm/kvm.c`,
+  `qtest/load-tsc-test`). The guest's time of day is behind by the stop, until
+  the device has the guest set its clock ([graphics-kext/design.md](graphics-kext/design.md),
+  "The resume"). A pause and continue with no save in it changes no counter.
 - **The machine:** macOS places every 64-bit prefetchable BAR below 4 GiB,
   where a 1 GiB BAR needs the window to start at or below 0x4000_0000. So a
   q35 machine with the device keeps at most 1 GiB of the guest's RAM below

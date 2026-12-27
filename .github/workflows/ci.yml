@@ -240,6 +240,7 @@ jobs:
         qtest/intel-hda-test qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
         qtest/usb-host-test
         qtest/audio-pipewire-test qtest/reims-wlan-test qtest/save-shutdown-test
+        qtest/load-tsc-test
         qtest/display-screendump-test qtest/pflash-cfi01-test qtest/bios-tables-test
         qtest/qos-test qtest/sync-write-test qtest/vmapple-virtio-blk-test
     steps:
