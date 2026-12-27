@@ -49,6 +49,7 @@ use crate::host::{Host, Os};
 use crate::runtime;
 use crate::vm::Vm;
 use anyhow::{Context, Result};
+use reims_restore::sys::steps;
 use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -209,7 +210,7 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
         let record = kernel::report(&resets::around(vm, running.is_some()));
         zip.add(&format!("{prefix}/display-resets.txt"), record.as_bytes())?;
     }
-    if let Ok(rd) = std::fs::read_dir(vm.logs_dir()) {
+    if let Ok(rd) = steps::read_dir(vm.logs_dir()) {
         let mut files: Vec<PathBuf> = rd
             .flatten()
             .map(|e| e.path())
@@ -218,11 +219,14 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
         files.sort();
         for f in files {
             let name = f.file_name().unwrap().to_string_lossy();
-            let mut data = if name.contains(".first.") {
-                read_ends(&f, FIRST_CAPS)?
+            let read = if name.contains(".first.") {
+                read_ends(&f, FIRST_CAPS)
             } else {
-                read_tail(&f, LOG_CAP)?
+                read_tail(&f, LOG_CAP)
             };
+            // One log that can't be read, as on Windows one another program holds, costs that log.
+            let mut data = read
+                .unwrap_or_else(|e| format!("reims-ctl can't read {name}: {e:#}\n").into_bytes());
             if name.starts_with("qemu") {
                 data = wireless::without_private(&data);
             }
@@ -695,7 +699,7 @@ fn builds(ctl: &str, library: &Library, install: Option<&str>) -> String {
 
 fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(p)?;
+    let mut f = steps::open(p)?;
     let len = f.metadata()?.len();
     if len > cap {
         f.seek(SeekFrom::Start(len - cap))?;
@@ -710,12 +714,12 @@ fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
 fn read_ends(p: &Path, caps: [u64; 2]) -> Result<Vec<u8>> {
     use std::io::Read as _;
     let [first, last] = caps;
-    let len = std::fs::metadata(p)?.len();
+    let len = steps::metadata(p)?.len();
     if len <= first + last {
         return read_tail(p, len);
     }
     let mut b = Vec::new();
-    std::fs::File::open(p)?.take(first).read_to_end(&mut b)?;
+    steps::open(p)?.take(first).read_to_end(&mut b)?;
     let out = len - first - last;
     b.extend_from_slice(format!("\n(a report leaves out {out} bytes here)\n").as_bytes());
     b.extend(read_tail(p, last)?);
@@ -1301,6 +1305,7 @@ fn dos_now() -> (u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reims_restore::sys::steps::Turns;
 
     /// How long the tests' asks wait for their fake QMP's greeting and answers: a report's own
     /// [`COUNTS_WAIT`], 3 s. The fake answers each step in under a millisecond (measured: 0.1 to
@@ -2166,6 +2171,57 @@ mod tests {
             .collect();
         assert_eq!(left, [zip]);
     }
+
+    /// A report of which a step is refused, or that is cut off at it, leaves a whole zip under a
+    /// report's name or none; and a log that can't be read costs the report that log alone, which
+    /// it says.
+    fn a_report_refused_or_cut_off_at_any_step_leaves_no_broken_zip(turns: Turns) {
+        let mut bad = Vec::new();
+        let env = std::cell::RefCell::new(None);
+        let run = |turn: &steps::Turn| {
+            drop(env.take());
+            let made = crate::testenv::Env::new("report-steps");
+            let downloads = made.root.join("downloads");
+            std::fs::create_dir_all(&downloads).unwrap();
+            made.set("XDG_DOWNLOAD_DIR", &downloads);
+            let vm = vm_logging(&made, "what QEMU said\n");
+            std::fs::write(vm.logs_dir().join("qemu.first.log"), "how it began\n").unwrap();
+            let none = wireless::Host::at(&made.root);
+            #[cfg(unix)]
+            crate::testenv::no_host_tools(&made);
+            env.replace(Some(made));
+            let of = || bundle_with(&vm, Host::current(), "reims-ctl-no-vulkaninfo", &none);
+            (crate::paths::downloads_dir(), turn.run(of))
+        };
+        let look = |(downloads, answer): (PathBuf, Result<PathBuf>), step: &str| {
+            let zips: Vec<PathBuf> = (std::fs::read_dir(&downloads).unwrap())
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "zip"))
+                .collect();
+            // What ends a whole zip: the record of its files' list, of 22 bytes.
+            let whole = |zip: &PathBuf| {
+                let bytes = std::fs::read(zip).unwrap();
+                bytes.len() > 22 && bytes[bytes.len() - 22..].starts_with(b"PK\x05\x06")
+            };
+            if !zips.iter().all(whole) || zips.len() != usize::from(answer.is_ok()) {
+                bad.push(format!("{step}: {answer:?}, {zips:?}"));
+            }
+            let reads = ["open ", "metadata ", "read_dir "]
+                .iter()
+                .any(|s| step.starts_with(s));
+            if reads && answer.is_err() {
+                bad.push(format!("{step}: no report: {answer:?}"));
+            }
+            let left = std::fs::read_dir(&downloads).unwrap().count() - zips.len();
+            if left > 0 && !turns.cut {
+                bad.push(format!("{step}: {left} files left"));
+            }
+        };
+        let steps = turns.take(run, look);
+        assert!(steps.len() * turns.of > 6, "{steps:#?}");
+        assert!(bad.is_empty(), "{} findings: {bad:#?}", bad.len());
+    }
+    crate::testenv::share_turns!(a_report_refused_or_cut_off_at_any_step_leaves_no_broken_zip);
 
     /// Only the four device-access groups appear in the Linux kernel section, never the user's
     /// name, private group or uid.
