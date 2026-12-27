@@ -28107,6 +28107,11 @@ void test_iosurface_in_place_core_image_set()
 	rgfxIOSurfaceKeepFlush(); // nothing kept outlives the test's region
 }
 
+// The queue's member that WindowServer sets, and no public header declares.
+@interface RgfxCommandQueue (ShellTestCompletionQueue)
+- (void)setCompletionQueue:(dispatch_queue_t)queue;
+@end
+
 // A surface whose block the kext made cached, its GPU copy in a device cache on the host
 // (RgfxIOSurface.h): every surface is asked cached, of any planes and format, but a video
 // decoder's output made under RgfxAskUncachedScope, and a block is cached as the kext answers,
@@ -28528,8 +28533,16 @@ void test_iosurface_cached()
 		for (NSUInteger i = 0; i < 2000; i++)
 			[be fillBuffer:buffer range:NSMakeRange(4 * (i % 256), 4) value:1];
 		[be endEncoding];
+		// It fails on the queue's completion queue, and its wait returns inside that delivery. The
+		// next buffer's completion runs in the pump only once the delivery has ended, else behind
+		// it on that queue: so the delivery goes to a queue the test can wait for.
+		dispatch_queue_t failing = dispatch_queue_create("shell_tests.failing", DISPATCH_QUEUE_SERIAL);
+		[queue setCompletionQueue:failing];
 		[cb commit];
 		[cb waitUntilCompleted];
+		dispatch_sync(failing, ^{
+		});
+		[queue setCompletionQueue:nil];
 		CHECK(cb.error.code == MTLCommandBufferErrorOutOfMemory && kext.asked == 13);
 		CHECK(is(read(), block, 17, refill) && kext.asked == 14);
 		CHECK(is(read(), block, 17, 0) && kext.asked == 14);
