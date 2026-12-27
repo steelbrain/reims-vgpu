@@ -1238,7 +1238,8 @@ impl Packing {
         let stop = Arc::new(AtomicBool::new(false));
         let (count, stopped, at) = (Arc::clone(&written), Arc::clone(&stop), socket.clone());
         let thread = std::thread::spawn(move || {
-            #[expect(clippy::disallowed_methods, reason = "`stop` ends it")]
+            // Windows' is this crate's own (os/windows/socket.rs), which the ban does not name.
+            #[cfg_attr(unix, expect(clippy::disallowed_methods, reason = "`stop` ends it"))]
             let qemu = listener.incoming().next().context("no connection")?;
             let _ = std::fs::remove_file(at);
             let mut qemu = qemu.context("QEMU's connection")?;

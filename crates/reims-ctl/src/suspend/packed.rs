@@ -390,6 +390,7 @@ fn unpack_frames(
             if next.1 == frames.len() {
                 return;
             }
+            #[expect(clippy::disallowed_methods, reason = "it ends with who gives them")]
             let Ok(piece) = next.0.recv() else { return };
             next.1 += 1;
             (next.1 - 1, piece)
