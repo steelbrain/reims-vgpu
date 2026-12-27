@@ -3102,7 +3102,8 @@ drive itself stands still. So once a command has waited 25 s of the guest's time
 the VM stands still (`nvme_stall_check`, `hw/nvme/ctrl.c`), and it goes on by
 itself when no command has waited longer. The guest's clocks stop with it: on KVM
 its vCPUs' TSCs go on from where they were (`kvm_hold_tsc`,
-`target/i386/kvm/kvm.c`), so macOS counts none of the wait, and the graphics
+`target/i386/kvm/kvm.c`), and on WHPX the partition's time is suspended
+(`whpx_cpu_update_state`), so macOS counts none of the wait, and the graphics
 kext's `RESUMED` has it set its time of day afterwards. Meanwhile:
 - the window's title says that this computer's disk does not answer and the VM
   waits, and so do `reims-ctl list`, the interface and `reims-ctl report`. QMP's
@@ -3119,9 +3120,9 @@ kext's `RESUMED` has it set its time of day afterwards. Meanwhile:
   once the disk has answered. A save by QEMU itself holds it until the save's end.
 
 A command that is slow and does end is answered as before: only one that waits
-25 s stops the VM, for as long as it takes. On hosts without KVM, and on KVM
-before Linux 5.16, which can't move the TSC, the VM does not stand still, and
-macOS panics as before.
+25 s stops the VM, for as long as it takes. With HVF and TCG, and on KVM before
+Linux 5.16, which can't move the TSC, the VM does not stand still, and macOS
+panics as before. WHPX's part is measured on an Intel host only.
 
 macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on

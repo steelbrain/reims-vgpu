@@ -511,11 +511,11 @@ The rest of the desktop usually goes on. Put the VM's disk on an SSD in the comp
 stand still for other reasons too.
 
 If the computer's drive doesn't answer at all, macOS restarts with a kernel panic after 43 seconds
-("nvme: ... Command timeout."). On a Linux host, the VM waits instead. After 25 seconds it stands
+("nvme: ... Command timeout."). On a Linux or Windows host, the VM waits instead. After 25 seconds it stands
 still, with its clock and its sound, and its window's title and `reims-ctl list` say so. Once the
 drive answers, macOS goes on where it was. A connection to a server can be lost if the server gives
 up first. To turn the VM off while it waits, use `reims-ctl stop NAME --force`, which loses unsaved
-work. Linux 5.16 or later is needed. On a Windows host, macOS still restarts.
+work. On Linux, a kernel of version 5.16 or later is needed.
 
 ## Your Wi-Fi and Bluetooth in a VM have limits
 
