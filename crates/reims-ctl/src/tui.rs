@@ -1783,7 +1783,7 @@ impl App {
                             let tools: Vec<_> = CLIPBOARD_TOOLS.iter().map(|t| t.0).collect();
                             self.say(
                                 &format!(
-                                    "no clipboard tool found ({}): press w to write it to a file",
+                                    "no clipboard tool here took it ({}): press w to write it to a file",
                                     tools.join(", ")
                                 ),
                                 Level::Warn,
@@ -4961,10 +4961,21 @@ fn clipboard_input(windows: bool, s: &str) -> Vec<u8> {
     }
 }
 
+/// How long a clipboard program may take, while the interface stands still: each ends at once, as
+/// the ones that go on holding the text do so in a process of their own.
+const CLIPBOARD_WAIT: Duration = Duration::from_secs(3);
+
+/// Gives `s` to the clipboard by the first of [`CLIPBOARD_TOOLS`] that takes it: its name.
 fn copy_to_clipboard(s: &str) -> Option<&'static str> {
+    copy_by(CLIPBOARD_TOOLS, s, CLIPBOARD_WAIT)
+}
+
+/// [`copy_to_clipboard`], by `tools`, each within `limit`. One waits for a desktop that stands
+/// still, or for a display that is gone.
+fn copy_by<'a>(tools: &[(&'a str, &[&str])], s: &str, limit: Duration) -> Option<&'a str> {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    for (tool, args) in CLIPBOARD_TOOLS {
+    for (tool, args) in tools {
         let Ok(mut child) = Command::new(tool)
             .args(*args)
             .stdin(Stdio::piped())
@@ -4975,9 +4986,11 @@ fn copy_to_clipboard(s: &str) -> Option<&'static str> {
             continue;
         };
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(&clipboard_input(cfg!(windows), s));
+            let input = clipboard_input(cfg!(windows), s);
+            // One that reads nothing would hold a write of more than its pipe takes.
+            std::thread::spawn(move || stdin.write_all(&input));
         }
-        if child.wait().map(|st| st.success()).unwrap_or(false) {
+        if crate::ask::end_within(&mut child, limit).is_some_and(|st| st.success()) {
             return Some(tool);
         }
     }
@@ -9072,6 +9085,29 @@ mod tests {
             line.contains("needs. QEMU ended without shutting it down"),
             "{line}"
         );
+    }
+
+    /// A clipboard program that does not end, as one waiting for a desktop that stands still, holds
+    /// the interface for its limit alone, however much it was given, and the next takes the text.
+    #[test]
+    fn a_clipboard_program_that_never_ends_holds_the_interface_for_a_moment() {
+        let env = crate::testenv::Env::new("tui-clipboard");
+        let took = env.root.join("took");
+        let stuck = crate::testenv::program(&env.root.join("stuck"), "#!/bin/sh\nexec sleep 60\n");
+        let script = format!("#!/bin/sh\ncat > '{}'\n", took.display());
+        let takes = crate::testenv::program(&env.root.join("takes"), &script);
+        let [stuck, takes] = [&stuck, &takes].map(|p| p.to_str().unwrap());
+        let text = "a command ".repeat(100_000);
+        let began = Instant::now();
+        let copied = copy_by(
+            &[(stuck, &[]), (takes, &[])],
+            &text,
+            Duration::from_secs(10),
+        );
+        assert_eq!(copied, Some(takes));
+        assert!(began.elapsed() < Duration::from_secs(30));
+        let input = clipboard_input(cfg!(windows), &text);
+        assert!(std::fs::read(&took).unwrap() == input);
     }
 
     /// What the copy key gives Windows' clip.exe is UTF-16, which it takes whatever the console's

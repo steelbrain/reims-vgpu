@@ -16,8 +16,8 @@
 
 use crate::logs::{End, run_keeping};
 use std::io::{Error, ErrorKind, Result};
-use std::process::{Command, Output};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Output};
+use std::time::{Duration, Instant};
 
 /// How long a program may take to answer. An answer takes some milliseconds, and QEMU's on Windows
 /// 140 ms; a cold disk, a virus scan of a new QEMU or a busy computer make it seconds.
@@ -60,10 +60,31 @@ pub fn ask_within(command: &mut Command, limit: Duration) -> Result<Output> {
     ))
 }
 
+/// Waits up to `limit` for `child` to end by itself, and how it did. One that has not is killed,
+/// and given a second to go: a process stuck in a driver can outlive its kill.
+pub fn end_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let ended = |child: &mut Child, limit: Duration| {
+        let until = Instant::now() + limit;
+        loop {
+            match child.try_wait() {
+                Ok(None) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                ended => return ended.ok().flatten(),
+            }
+        }
+    };
+    let status = ended(child, limit);
+    if status.is_none() {
+        let _ = child.kill();
+        ended(child, Duration::from_secs(1));
+    }
+    status
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     /// A stand-in that writes its answer and then does not end, as the QEMU of the module's
     /// comment, in each of its first `hangs` runs, and in later ones ends with 3; and how often it
