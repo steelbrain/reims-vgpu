@@ -4502,7 +4502,7 @@ RGFX_ANSWERS(uint64_t, protectionOptions, _protectionOptions)
 				if (indirect &&
 				    (usage == MTLTextureUsageUnknown || (usage & MTLTextureUsageShaderWrite) != 0))
 					rgfxIOSurfaceNoteWrite(enc, surface);
-				rgfxIOSurfaceNoteUse(enc, surface);
+				rgfxIOSurfaceNoteResidentUse(enc, surface);
 			}
 		}
 	};

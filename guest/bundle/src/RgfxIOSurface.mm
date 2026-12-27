@@ -2351,6 +2351,17 @@ void rgfxIOSurfaceNoteUse(RgfxEncoder *enc, __unsafe_unretained id resource)
 	}
 }
 
+void rgfxIOSurfaceNoteResidentUse(RgfxEncoder *enc, __unsafe_unretained id resource)
+{
+	if (enc == nullptr)
+		return;
+	const std::shared_ptr<RgfxSurfaceShadow> *view = rgfxSurfaceView(resource);
+	if (view == nullptr)
+		return;
+	enc->noteSurfaceResidentUse(*view);
+	rgfxIOSurfaceNoteUse(enc, resource);
+}
+
 void rgfxIOSurfaceSetRefill(bool on)
 {
 	gRefill.store(on, std::memory_order_relaxed);
@@ -2400,18 +2411,18 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
     std::vector<RgfxSurfaceRefillAsk> *refills)
 {
 	std::vector<std::shared_ptr<void>> uses = enc->takeSurfaceUses();
+	std::vector<std::shared_ptr<void>> residentUses = enc->takeSurfaceResidentUses();
 	if (gCachedLive.load(std::memory_order_relaxed) == 0)
 		return uses;
 	std::vector<RgfxSurfaceShadow *> named;
 	std::vector<RgfxOpSurfaceUse> ops;
-	auto name = [&](const std::shared_ptr<void> &p, bool writes) {
+	auto name = [&](const std::shared_ptr<void> &p, uint32_t extraFlags) {
 		auto *s = static_cast<RgfxSurfaceShadow *>(p.get());
 		if (!s->cached)
 			return;
 		auto it = std::find(named.begin(), named.end(), s);
 		if (it != named.end()) {
-			if (writes)
-				ops[it - named.begin()].flags |= RGFX_SURFACE_USE_WRITES;
+			ops[it - named.begin()].flags |= extraFlags;
 			return;
 		}
 		named.push_back(s);
@@ -2419,7 +2430,7 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
 		op.block_offset = s->block.offset;
 		// As the kext left it at the surface's last read-write CPU lock, in any process.
 		op.cpu_gen = __atomic_load_n(&s->header->cpuGen, __ATOMIC_ACQUIRE);
-		op.flags = writes ? RGFX_SURFACE_USE_WRITES : 0;
+		op.flags = extraFlags;
 		// The read-write lock that moved the surface to this generation has been let go since its
 		// record settled: the host fills the cache again (refillAt).
 		if (gRefill.load(std::memory_order_relaxed) && s->refillAt(op.cpu_gen)) {
@@ -2429,9 +2440,11 @@ std::vector<std::shared_ptr<void>> rgfxIOSurfaceNameUses(
 		ops.push_back(op);
 	};
 	for (const auto &w : writes)
-		name(w, true);
+		name(w, RGFX_SURFACE_USE_WRITES);
 	for (const auto &u : uses)
-		name(u, false);
+		name(u, 0);
+	for (const auto &r : residentUses)
+		name(r, RGFX_SURFACE_USE_RESIDENT);
 	if (!ops.empty())
 		enc->prependSurfaceUses(ops.data(), ops.size());
 	return uses;

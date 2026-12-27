@@ -167,6 +167,16 @@
 //! only a cache a texture over its buffer holds; a shape whose whole extent was already copied
 //! into the buffer at its last writer encoder's end is left clean relative to the buffer so the
 //! next command buffer's begin does not copy it into the buffer again.
+//! A large clean shape (`super::LAZY_FILL_BYTES`) that no op of the command buffer names a view of
+//! takes the buffer's writes over it once ([`FILLS_LATER`]), at the walk's end or before a signal
+//! of an event, not at each encoder's end: a screen's compositor writes it over the buffer many
+//! times a frame, and the display alone reads the texture of another format over it. The copy
+//! stays in the command buffer of the writes, never owed to a later use: a present that comes
+//! before the walk finds nothing owed, waits for the writers alone, and would show the shape a
+//! frame late. The ids are looked for in the whole op stream before the walk; any command buffer
+//! that executes an indirect command buffer, or whose `SURFACE_USE` carries
+//! `RGFX_SURFACE_USE_RESIDENT` for the surface's block, keeps immediate refills so indirect
+//! readers through residency sets or argument buffers always see each encoder's writes.
 //!
 //! **Fills.** A new shape owes its fill from the buffer. The first use of the surface, or present
 //! of it, that finds a shape owing one makes a fill of the shapes alone on the transfer queue,
@@ -477,6 +487,7 @@
 //! planes, which Metal makes no view of, and a depth and stencil one takes only one of its aspects
 //! from a buffer; such a texture lies over the buffer itself, counted.
 
+use reims_vgpu_vulkan::core::sync::Mutex;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -539,6 +550,9 @@ pub(crate) const WRITTEN_BACK: &str = "rt-shape-written-back";
 pub(crate) const WRITTEN_BACK_BYTES: &str = "rt-shape-written-back-bytes";
 pub(crate) const OVERLAP_SOURCES: &str = "rt-shape-overlap-sources";
 pub(crate) const OVERLAP_SOURCE_BYTES: &str = "rt-shape-overlap-source-bytes";
+/// The writes over a cache's buffer left to one copy into a shape rather than copied at once.
+pub(crate) const FILLS_LATER: &str = "rt-shape-fills-later";
+
 pub(crate) const WHOLE_OUTS: &str = "rt-shape-whole-outs";
 pub(crate) const WHOLE_OUT_BYTES: &str = "rt-shape-whole-out-bytes";
 pub(crate) const OVERLAP_COPIES: &str = "rt-shape-overlap-copies";
@@ -867,6 +881,9 @@ struct Tag {
     /// why that may pass (the module doc, "What a move costs"); `u64::MAX` once one of them had no
     /// GPU time given.
     copy_ns: AtomicU64,
+    /// The guest's object ids of the textures made with a reference to the shape; `None` past
+    /// [`VIEWS_HELD`] of them ([`Shape::views`]).
+    views: Mutex<Option<Vec<u64>>>,
 }
 
 impl Tag {
@@ -911,6 +928,9 @@ impl Copied {
     }
 }
 
+/// The most texture ids a shape remembers: past them it takes every write at once.
+const VIEWS_HELD: usize = 32;
+
 /// A guest texture's reference to the shape it is a view of (the module doc, "References"):
 /// taken again with [`ShapeRef::clone_ref`], and let go of by its drop, which takes no lock: the
 /// last one's tells the table's [`Idle`].
@@ -921,6 +941,20 @@ impl ShapeRef {
     fn of(tag: &Arc<Tag>) -> ShapeRef {
         tag.refs.fetch_add(1, Ordering::Relaxed);
         ShapeRef(Arc::clone(tag))
+    }
+
+    /// The guest's texture `obj_id` holds this reference.
+    pub(crate) fn note_view(&self, obj_id: u64) {
+        let mut views = self.0.views.lock();
+        if let Some(held) = views.as_mut()
+            && !held.contains(&obj_id)
+        {
+            if held.len() < VIEWS_HELD {
+                held.push(obj_id);
+            } else {
+                *views = None;
+            }
+        }
     }
 
     /// Another reference to the same shape.
@@ -1313,6 +1347,16 @@ impl<T> Shape<T> {
         self.references() > 0
     }
 
+    /// The ids of every texture that may name it, the promoted plain shapes' among them; `None`
+    /// where it forgot some.
+    pub(crate) fn views(&self) -> Option<Vec<u64>> {
+        let mut all = self.tag.views.lock().clone()?;
+        for tag in &self.took {
+            all.extend(tag.views.lock().as_ref()?);
+        }
+        Some(all)
+    }
+
     /// Whether a plain shape was promoted into it ([`ShapeTable::promote`]).
     pub(crate) fn promoted(&self) -> bool {
         !self.took.is_empty()
@@ -1563,6 +1607,7 @@ impl<T> ShapeTable<T> {
             idle: self.idle.clone(),
             into: AtomicU64::new(0),
             copy_ns: AtomicU64::new(0),
+            views: Mutex::new(Some(Vec::new())),
         });
         let reference = ShapeRef::of(&tag);
         self.shapes.push(Shape {

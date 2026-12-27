@@ -297,6 +297,12 @@ void rgfxIOSurfaceNoteWrite(RgfxEncoder *_Nullable enc, __unsafe_unretained id _
 /// syncs it (rgfxIOSurfaceSyncBeforeCommit); otherwise nothing.
 void rgfxIOSurfaceNoteUse(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nullable resource);
 
+/// Like rgfxIOSurfaceNoteUse, for a texture held by a residency set on the command buffer or its
+/// queue: sets RGFX_SURFACE_USE_RESIDENT on the surface's SURFACE_USE op so the host does not
+/// defer overlapping shape refills past an indirect shader read.
+void rgfxIOSurfaceNoteResidentUse(RgfxEncoder *_Nullable enc,
+                                  __unsafe_unretained id _Nullable resource);
+
 /// A use of a cached surface that asked the host to fill its device cache again
 /// (RGFX_SURFACE_USE_REFILL): its view, and the CPU generation it named.
 struct RgfxSurfaceRefillAsk {
