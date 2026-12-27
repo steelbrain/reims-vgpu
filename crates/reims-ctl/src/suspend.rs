@@ -1112,9 +1112,11 @@ fn save(
     let name = vm.name();
     // A shutdown of the computer waits for the save for a minute or two at most, then kills it.
     progress("saving: leave the computer on until this ends");
-    q.execute("stop", None)?;
     let part = vm.dir.join(PART);
-    let Err(why) = save_stopped(q, vm, &part, record, progress, cancel) else {
+    // Where `stop`'s answer is lost, the guest can stand still all the same.
+    let saved = (q.execute("stop", None))
+        .and_then(|_| save_stopped(q, vm, &part, record, progress, cancel));
+    let Err(why) = saved else {
         return Ok(());
     };
     let given_up = part.join(GIVE_UP).exists();

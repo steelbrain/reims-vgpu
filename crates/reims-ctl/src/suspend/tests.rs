@@ -504,6 +504,41 @@ fn a_load_that_fails_at_any_step_leaves_every_file_as_it_was() {
     }
 }
 
+/// A save ends in one of two ways, whichever one step of it is refused, or whichever command QEMU
+/// carries out without its answer coming back: the VM is suspended, its state one that a start
+/// takes, or it is not, nothing of the save is left, and the guest runs.
+#[test]
+fn a_save_refused_at_any_step_lets_the_guest_run_on_or_is_whole() {
+    let mut bad = Vec::new();
+    let steps = steps::refused_in_turn(
+        |turn| {
+            let env = Env::new("suspend-refused");
+            let vm = vm(&env);
+            let fake = Fake::new("sus-refused", |command, _| {
+                (command == "query-migrate").then(|| Ok(json!({ "status": "completed" })))
+            });
+            let mut q = fake.connect();
+            let go = AtomicBool::new(false);
+            let answer = turn.run(|| save(&mut q, &vm, record(&vm), &mut |_| {}, &go, &|| false));
+            (env, vm, fake, answer)
+        },
+        |(_env, vm, fake, answer), step| {
+            let said = fake.said();
+            let last = |of: &str| said.iter().rposition(|c| c == of);
+            let runs = last("cont") >= last("stop");
+            let whole = match &answer {
+                Ok(()) => saved(&vm) && !runs && open(&vm).is_ok(),
+                Err(_) => !saved(&vm) && runs,
+            };
+            if !whole || vm.dir.join(PART).exists() {
+                bad.push(format!("{step}: {answer:?}, QEMU was told {said:?}"));
+            }
+        },
+    );
+    assert!(steps.len() > 10, "{steps:#?}");
+    assert_eq!(bad, Vec::<String>::new());
+}
+
 /// The state of a suspended VM that a snapshot keeps comes back whole, or the VM says that it
 /// can't be brought back: never a state that a start takes for another. Once more, with nothing
 /// refused, it ends as it would have.
