@@ -856,6 +856,26 @@ mod tests {
         sums
     }
 
+    /// The pages of the unwritable mappings of the file at `path` that are the process's own, in
+    /// memory or in swap, by the kernel's `pagemap.rst` ([`of_the_file`]; bit 62 is one in swap).
+    fn own_pages(path: &str) -> BTreeSet<usize> {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let page_map = File::open("/proc/self/pagemap").unwrap();
+        let page = page_size() as usize;
+        let is_own = |at: &usize| {
+            let mut entry = [0; size_of::<u64>()];
+            let place = at / page * entry.len();
+            page_map.read_exact_at(&mut entry, place as u64).unwrap();
+            let entry = u64::from_ne_bytes(entry);
+            entry >> 62 != 0 && entry >> 61 & 1 == 0
+        };
+        let mapped = unwritable(&maps, path, CODE_AND_CONSTANTS).into_iter();
+        mapped
+            .flat_map(|pages| pages.step_by(page))
+            .filter(is_own)
+            .collect()
+    }
+
     /// The files of a pair as NVIDIA names it ([`CORES`]), as [`loaded_as`] makes them.
     fn a_loaded_pair(folder: &std::path::Path) -> [(String, usize); 2] {
         loaded_as(folder, ["libGLX_nvidia.so.1", "libnvidia-glcore.so.1"])
@@ -1030,20 +1050,24 @@ mod tests {
     /// the device was made too, as a driver loads its compiler with the first pipeline: so no later
     /// compile waits for the disk where Linux drops the pages of files. What is not in use is not
     /// read, a library nothing ran since the device was made stays its file's, and the code runs on.
+    ///
+    /// Linux may drop a file's page between two lines here, as it does on a machine at work, so a page
+    /// that is not the file's is not yet kept: the test reads each again with every compile that ends,
+    /// as a compile does, and follows them by their addresses.
     #[test]
     fn what_a_compile_used_is_kept() {
         if std::env::var_os(CHILD).is_none() {
             let (passed, stderr) = in_a_child("what_a_compile_used_is_kept");
             return assert!(passed && stderr.contains("kept what it used"), "{stderr}");
         }
-        let of_the_file = |library: &(String, usize)| {
+        let of_the_file = |library: &(String, usize)| -> BTreeSet<usize> {
             let pages = in_use().unwrap().remove(&library.0);
-            pages.map_or(0, |pages| pages.len())
+            pages.unwrap_or_default().into_iter().collect()
         };
         let folder = std::env::temp_dir().join(format!("rvg-code-{}", std::process::id()));
         let [driver, unused] = loaded_as(&folder, ["libdriver.so.1", "libunused.so.1"]);
         assert_eq!(run(unused.1), 0x1234);
-        let still = of_the_file(&unused);
+        let never_kept = own_pages(&unused.0);
         keep_code_in_memory(driver.1);
         let kept_first = (0..2000).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
@@ -1057,7 +1081,7 @@ mod tests {
         // loader wrote there is nowhere else.
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
         let constants = unwritable(&maps, &compiler.0, "r--");
-        for page in in_use().unwrap().remove(&compiler.0).unwrap() {
+        for page in of_the_file(&compiler) {
             if constants.iter().any(|pages| pages.contains(&page)) {
                 let first = std::ptr::with_exposed_provenance_mut(page);
                 // SAFETY: a whole page of the file's, unwritten, which the next read brings back.
@@ -1067,17 +1091,29 @@ mod tests {
             }
         }
         let used = of_the_file(&compiler);
-        assert!(used > 0 && still > 0, "{used} and {still}");
-        let own = || kib_of(&compiler.0, "r-")[2] * 1024 / page_size() as usize;
-        let written = own();
+        assert!(!used.is_empty());
+        let written = own_pages(&compiler.0);
+        // What was in use at any time: a page read again can bring its neighbours.
+        let mut in_use_once = used.clone();
         let is_kept = (0..2000).any(|_| {
+            for page in &used {
+                let first = std::ptr::with_exposed_provenance::<u8>(*page);
+                // SAFETY: a readable page of the library, which stays loaded.
+                unsafe { first.read_volatile() };
+            }
+            in_use_once.extend(of_the_file(&compiler));
             crate::os::make_ended(Duration::ZERO);
             std::thread::sleep(Duration::from_millis(10));
-            of_the_file(&compiler) == 0
+            used.is_subset(&own_pages(&compiler.0))
         });
-        assert!(is_kept, "{} pages are the file's", of_the_file(&compiler));
-        assert_eq!(own(), written + used);
-        assert_eq!(of_the_file(&unused), still);
+        let own = own_pages(&compiler.0);
+        let left = used.difference(&own).count();
+        assert!(is_kept, "{left} of {} pages are not kept", used.len());
+        let unread = own
+            .difference(&written)
+            .filter(|page| !in_use_once.contains(page));
+        assert_eq!(unread.count(), 0, "pages kept that were not in use");
+        assert_eq!(own_pages(&unused.0), never_kept);
         for (_, function) in [&driver, &unused, &compiler] {
             assert_eq!(run(*function), 0x1234);
         }
