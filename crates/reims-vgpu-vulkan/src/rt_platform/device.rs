@@ -1644,7 +1644,7 @@ const FIFO_LATEST_READY: [&std::ffi::CStr; 2] = [
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct FifoLatestReadyFeatures {
-    /// [`FifoLatestReadyFeatures::STRUCTURE_TYPE`].
+    /// Its [`vk::TaggedStructure::STRUCTURE_TYPE`].
     s_type: vk::StructureType,
     /// The next structure of the chain; null but during a call of Vulkan's.
     p_next: *mut std::ffi::c_void,
