@@ -517,7 +517,7 @@ fn qemu_img(profile: Profile, op: &str, tag: &str, disk: &Path) -> Result<()> {
 
 /// The internal snapshots of the qcow2 image at `disk`, by name ([`qcow2::names`]): none where no
 /// qcow2 image is there, and an error, not none, where one is there and can't be read.
-fn tags(disk: &Path) -> Result<Vec<String>> {
+pub(crate) fn tags(disk: &Path) -> Result<Vec<String>> {
     qcow2::names(disk)
 }
 

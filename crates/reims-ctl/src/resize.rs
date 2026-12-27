@@ -10,7 +10,7 @@
 //! `qcow2_co_truncate`).
 
 use crate::host::Profile;
-use crate::vm::{Vm, format_mib};
+use crate::vm::{ImageFormat, Vm, format_mib, qcow2_version};
 use crate::{create, install, paths, snapshot};
 use anyhow::{Context, Result, bail};
 use std::process::Command;
@@ -48,8 +48,21 @@ pub fn resize(vm: &Vm, size_mib: u64) -> Result<String> {
     if size < now {
         bail!("{name}'s disk is {from}, and it only grows: {to} would cut off its end");
     }
+    if format == ImageFormat::Qcow2
+        && qcow2_version(&disk) == Some(2)
+        && !snapshot::tags(&disk)?.is_empty()
+    {
+        bail!(
+            "{name}'s disk is an old qcow2 image (version 2), which QEMU can't resize while it holds \
+             snapshots: delete them first (reims-ctl snapshot list {name} lists reims-ctl's, and \
+             qemu-img snapshot -l {} all of them)",
+            paths::tilde(&disk)
+        );
+    }
+    // Where the disk is a link, the file system that holds what it links to.
+    let real = paths::real(&disk);
     create::check_fits(
-        &vm.dir,
+        real.parent().unwrap_or(&vm.dir),
         size,
         &format!("the VM's disk would grow to {to}"),
         "its disk can't grow there",
@@ -78,8 +91,8 @@ pub fn resize(vm: &Vm, size_mib: u64) -> Result<String> {
 mod tests {
     use super::*;
     use crate::snapshot::tests::x86_vm;
-    use crate::testenv::{Env, qemu_img_for};
-    use crate::vm::ImageFormat;
+    use crate::testenv::{Env, qemu_img_for, run_qemu_img};
+    use std::ffi::OsStr;
     use std::sync::atomic::AtomicBool;
 
     /// The bytes the guest's disk of `vm` holds.
@@ -107,6 +120,32 @@ mod tests {
             assert_eq!(bytes(&vm), 4 << 20);
             std::fs::remove_dir_all(&vm.dir).unwrap();
         }
+    }
+
+    /// A version 2 qcow2 image is refused while it holds a snapshot, saying what to delete, and
+    /// grows once it holds none.
+    #[test]
+    fn an_old_image_grows_once_its_snapshots_are_deleted() {
+        let env = Env::new("resize-old-image");
+        let Some(img) = qemu_img_for(&env, "an_old_image_grows") else {
+            return;
+        };
+        let vm = x86_vm(&env, Some(&*img));
+        let disk = vm.disk();
+        let qemu_img = |args: &[&str]| {
+            let args = args.iter().map(OsStr::new);
+            let args: Vec<&OsStr> = args.chain([disk.as_os_str()]).collect();
+            run_qemu_img(&img, &args);
+        };
+        qemu_img(&["amend", "-q", "-f", "qcow2", "-o", "compat=0.10"]);
+        qemu_img(&["snapshot", "-c", "theirs"]);
+        let e = format!("{:#}", resize(&vm, 8).unwrap_err());
+        assert!(e.contains("version 2"), "{e}");
+        assert!(e.contains("snapshot list t"), "{e}");
+        assert_eq!(bytes(&vm), 4 << 20);
+        qemu_img(&["snapshot", "-d", "theirs"]);
+        resize(&vm, 8).unwrap();
+        assert_eq!(bytes(&vm), 8 << 20);
     }
 
     /// A size that is no larger is refused, as are an arm64 VM's disk, one used in place, and any
