@@ -3024,12 +3024,12 @@ pub(crate) mod tests {
         let util = env.root.join("reims-util");
         let argv = env.root.join("argv");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{argv}'\n\
-             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
-             cat > '{toml}' <<'EOF'\n{config}\nEOF\necho '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            argv = argv.display(),
-            made = made.display(),
-            toml = dir.join(crate::vm::CONFIG_FILE).display(),
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {argv}\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
+             cat > {toml} <<'EOF'\n{config}\nEOF\necho '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+            argv = crate::testenv::sh(&argv),
+            made = crate::testenv::sh(&made),
+            toml = crate::testenv::sh(&dir.join(crate::vm::CONFIG_FILE)),
             config = config(8192),
         );
         let util = crate::testenv::program(&util, &script);
@@ -3091,11 +3091,11 @@ pub(crate) mod tests {
         .unwrap();
         let argv = env.root.join("argv");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{argv}'\n\
-             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {argv}\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            argv = argv.display(),
-            made = made.display()
+            argv = crate::testenv::sh(&argv),
+            made = crate::testenv::sh(&made)
         );
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -3121,9 +3121,9 @@ pub(crate) mod tests {
         std::fs::write(&made, qcow2(&image(plist("").as_bytes()))).unwrap();
         let util = env.root.join("reims-util");
         let script = format!(
-            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp '{}' \"$2\"\n\
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp {} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            made.display()
+            crate::testenv::sh(&made)
         );
         let util = crate::testenv::program(&util, &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -3182,11 +3182,11 @@ pub(crate) mod tests {
         let args = env.root.join("args");
         let util = env.root.join("reims-util");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
-             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {args}\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{\"kexts\":[]}}}}'\n",
-            args = args.display(),
-            made = made.display(),
+            args = crate::testenv::sh(&args),
+            made = crate::testenv::sh(&made),
         );
         let util = crate::testenv::program(&util, &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -3796,10 +3796,10 @@ pub(crate) mod tests {
         // A reims-util that writes a byte to `file` as it makes the new image.
         let writing = |file: &Path, n: u32| {
             let script = format!(
-                "#!/bin/sh\nprintf x >> '{file}'\nwhile [ \"$1\" != -o ]; do shift; done\n\
-                 cp '{made}' \"$2\"\necho '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-                file = file.display(),
-                made = env.root.join("made.img").display(),
+                "#!/bin/sh\nprintf x >> {file}\nwhile [ \"$1\" != -o ]; do shift; done\n\
+                 cp {made} \"$2\"\necho '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+                file = crate::testenv::sh(file),
+                made = crate::testenv::sh(&env.root.join("made.img")),
             );
             crate::testenv::program(&env.root.join(format!("reims-util-writing-{n}")), &script)
         };
@@ -4935,11 +4935,11 @@ pub(crate) mod tests {
         let args = env.root.join("args");
         let util = env.root.join("reims-util");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
-             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {args}\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            args = args.display(),
-            made = made.display(),
+            args = crate::testenv::sh(&args),
+            made = crate::testenv::sh(&made),
         );
         let util = crate::testenv::program(&util, &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -5018,11 +5018,11 @@ pub(crate) mod tests {
         let args = env.root.join("args");
         let util = env.root.join("reims-util");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
-             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {args}\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            args = args.display(),
-            made = made.display(),
+            args = crate::testenv::sh(&args),
+            made = crate::testenv::sh(&made),
         );
         let util = crate::testenv::program(&util, &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -5072,11 +5072,11 @@ pub(crate) mod tests {
         std::fs::write(&made, qcow2(&image_with_set(carried_a(), &[]))).unwrap();
         let args = env.root.join("args");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
-             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {args}\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            args = args.display(),
-            made = made.display(),
+            args = crate::testenv::sh(&args),
+            made = crate::testenv::sh(&made),
         );
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);

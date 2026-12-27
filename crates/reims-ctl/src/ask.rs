@@ -100,9 +100,9 @@ mod tests {
     fn stand_in(env: &crate::testenv::Env, hangs: u32) -> (Command, impl Fn() -> usize) {
         let runs = env.root.join("runs");
         let script = format!(
-            "#!/bin/sh\necho run >> '{0}'\necho answer\n\
-             [ $(grep -c run '{0}') -gt {hangs} ] || exec sleep 60\nexit 3\n",
-            runs.display()
+            "#!/bin/sh\necho run >> {0}\necho answer\n\
+             [ $(grep -c run {0}) -gt {hangs} ] || exec sleep 60\nexit 3\n",
+            crate::testenv::sh(&runs)
         );
         let program = crate::testenv::program(&env.root.join("asked"), &script);
         let ran = move || std::fs::read_to_string(&runs).unwrap().lines().count();

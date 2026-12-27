@@ -32,11 +32,11 @@ fn vm(env: &Env, image: &[u8], format: ImageFormat, makes: &str) -> (Vm, PathBuf
     std::fs::write(root.join("made.img"), qcow2(&new)).unwrap();
     let args = root.join("args");
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
-         while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > {args}\n\
+         while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
          echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-        args = args.display(),
-        made = root.join("made.img").display(),
+        args = crate::testenv::sh(&args),
+        made = crate::testenv::sh(&root.join("made.img")),
     );
     let util = crate::testenv::program(&root.join("reims-util"), &script);
     env.set("REIMS_CTL_UTIL", &util);

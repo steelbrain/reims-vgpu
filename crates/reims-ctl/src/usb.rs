@@ -3533,7 +3533,7 @@ mod tests {
                 "sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb && \
                  sudo udevadm settle"
             );
-            let quoted = format!("'{}'", file.display());
+            let quoted = crate::testenv::sh(&file);
             let run = writes
                 .replace("sudo tee", "tee")
                 .replace(UDEV_RULE_FILE, &quoted);

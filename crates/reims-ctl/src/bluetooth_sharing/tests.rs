@@ -214,9 +214,9 @@ fn run_failing(sh: &str, root: &Path, script: &str, input: Stdio, verb: &str) ->
     let _ = fs::remove_file(&log);
     for tool in ["systemctl", "restorecon"] {
         let stand_in = format!(
-            "#!/bin/sh\necho {tool} \"$@\" >>'{0}'\n\
-             [ \"$1\" != {verb} ] || [ \"$(grep -c '^{tool} {verb}' '{0}')\" != 1 ]\n",
-            log.display()
+            "#!/bin/sh\necho {tool} \"$@\" >>{0}\n\
+             [ \"$1\" != {verb} ] || [ \"$(grep -c '^{tool} {verb}' {0})\" != 1 ]\n",
+            crate::testenv::sh(&log)
         );
         crate::testenv::program(&bin.join(tool), &stand_in);
     }
@@ -301,8 +301,8 @@ fn an_install_mends_what_the_old_service_left() {
     let carried = env.root.join("carried");
     let log = env.root.join("ran");
     let program = format!(
-        "#!/bin/sh\necho program \"$@\" \"$STATE_DIRECTORY\" >>'{}'\nexit 1\n",
-        log.display()
+        "#!/bin/sh\necho program \"$@\" \"$STATE_DIRECTORY\" >>{}\nexit 1\n",
+        crate::testenv::sh(&log)
     );
     fs::write(&carried, &program).unwrap();
     let size = u64::try_from(program.len()).unwrap();
@@ -474,8 +474,8 @@ fn an_airdrop_service_from_before_is_asked_nothing_and_given_to_no_vm() {
     // What it is asked with. Without a socket named to it, it asks the installed service.
     let asked = env.root.join("asked");
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\necho \"This computer's card says so.\"\n",
-        asked.display()
+        "#!/bin/sh\necho \"$*\" >> {}\necho \"This computer's card says so.\"\n",
+        crate::testenv::sh(&asked)
     );
     let airdrops = crate::testenv::program(&bin.join(airdrop::NAME), &script);
     let carried = bin.join(NAME);
@@ -682,7 +682,7 @@ fn the_desktop_asks_for_the_password() {
     };
     let runs = "[ \"$1\" = --disable-internal-agent ] || exit 9\nshift\nexec \"$@\"";
     let out = env.root.join("out");
-    let copies = format!("cat >'{}'", out.display());
+    let copies = format!("cat >{}", crate::testenv::sh(&out));
     assert_eq!(asked(runs, &copies), Ok(()));
     assert_eq!(fs::read_to_string(&out).unwrap(), "the program");
     // The script's own end, whatever its number.

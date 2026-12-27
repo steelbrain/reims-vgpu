@@ -1403,7 +1403,7 @@ pub(crate) mod tests {
     fn one_run_answers_every_smbios_question() {
         let env = crate::testenv::Env::new("smbios-once");
         let runs = env.root.join("runs");
-        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", runs.display());
+        let script = format!("#!/bin/sh\necho \"$*\" >> {}\n", crate::testenv::sh(&runs));
         let qemu = crate::testenv::program(&env.root.join("qemu"), &script);
         assert!(smbios_takes_memory_type(&qemu));
         assert!(smbios_takes_error_correction(&qemu));
@@ -1880,8 +1880,8 @@ pub(crate) mod tests {
             std::fs::create_dir_all(d.join("bin")).unwrap();
             for program in ["reims-ctl", "reims-ctl-gui"] {
                 let old = format!(
-                    "#!/bin/sh\necho \"old {program} $1\" >>'{0}/log'\n",
-                    d.display()
+                    "#!/bin/sh\necho \"old {program} $1\" >>{0}/log\n",
+                    crate::testenv::sh(d)
                 );
                 crate::testenv::program(&d.join("bin").join(program), &old);
             }
@@ -1889,23 +1889,23 @@ pub(crate) mod tests {
                 r#"#!/bin/sh
 for last; do :; done
 did="$1 $(basename "${{last%/Cargo.toml}}")"
-echo "$did" >>'{0}/log'
+echo "$did" >>{0}/log
 [ "$did" != '{stops}' ] || exit 101
 [ "$1" = install ] || exit 0
 program=$(basename "$last")
-printf '#!/bin/sh\necho "new %s $1 $5" >>"%s"\n' "$program" '{0}/log' >'{0}/bin/'"$program"
-chmod +x '{0}/bin/'"$program"
+printf '#!/bin/sh\necho "new %s $1 $5" >>"%s"\n' "$program" {0}/log >{0}/bin/"$program"
+chmod +x {0}/bin/"$program"
 "#,
-                d.display()
+                crate::testenv::sh(d)
             );
             std::fs::create_dir_all(d.join("path")).unwrap();
             crate::testenv::program(&d.join("path/cargo"), &cargo);
             let body = format!(
-                "set -euo pipefail\nPATH='{0}/path':$PATH CARGO_INSTALL_ROOT='{0}' ROOT='{0}'\n\
-                 CACHE='{0}' BUILDS='{0}' DATA='{0}' QEMU_DIR='{0}/qemu/new' COMMIT=c\n\
+                "set -euo pipefail\nPATH={0}/path:$PATH CARGO_INSTALL_ROOT={0} ROOT={0}\n\
+                 CACHE={0} BUILDS={0} DATA={0} QEMU_DIR={0}/qemu/new COMMIT=c\n\
                  WINDOWS=0 EXE=\nsay() {{ :; }}\nshown() {{ echo \"$1\"; }}\ndie() {{ exit 1; }}\n\
                  letters_fit() {{ :; }}\n{functions}{installs}",
-                d.display()
+                crate::testenv::sh(d)
             );
             let out = bash().args(["-c", &body]).output().unwrap();
             let log = std::fs::read_to_string(d.join("log")).unwrap();
@@ -2947,11 +2947,14 @@ chmod +x '{0}/bin/'"$program"
             );
             text
         };
+        // As PowerShell has an apostrophe in a word in single quotes.
+        let word = |p: &Path| p.to_string_lossy().replace('\'', "''");
         let command = format!(
-            "& ([scriptblock]::Create([IO.File]::ReadAllText('{}'))) -DryRun -Checkout '{c}' \
+            "& ([scriptblock]::Create([IO.File]::ReadAllText('{}'))) -DryRun -Checkout '{}' \
              -Msys2 '{}'",
-            ps1.display(),
-            msys2.display()
+            word(&ps1),
+            word(&clone),
+            word(&msys2)
         );
         let mut one_line = powershell();
         one_line.arg("-Command").arg(command);

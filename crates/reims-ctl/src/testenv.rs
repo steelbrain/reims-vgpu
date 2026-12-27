@@ -418,6 +418,16 @@ pub fn script_function(script: &str, name: &str) -> String {
     script[start..start + len].to_string()
 }
 
+/// `path` as a word of a shell's script, whatever letters it has: a person's home, and GitHub's
+/// runs of these tests (.github/odd-host.sh), have a space and an apostrophe in it.
+pub fn sh(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    crate::qemu::quote(&match cfg!(windows) {
+        true => path.replace('\\', "/"),
+        false => path.into_owned(),
+    })
+}
+
 /// bash, as a shell finds it on PATH: on Windows MSYS2's, which the installer runs in. A
 /// `Command::new("bash")` there looks in System32 before PATH, and takes WSL's launcher where
 /// WSL is installed: it ran none of these tests on GitHub's Windows runners, which have WSL

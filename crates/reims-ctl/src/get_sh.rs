@@ -40,8 +40,8 @@ impl Release {
         // Each says that it ran.
         for p in ["reims-ctl", "reims-ctl-gui"] {
             let script = format!(
-                "#!/bin/sh\necho \"{p} $*\" >>'{}'\n",
-                release.ran_file().display()
+                "#!/bin/sh\necho \"{p} $*\" >>{}\n",
+                crate::testenv::sh(&release.ran_file())
             );
             program(&bin.join(p), &script);
         }
@@ -57,8 +57,8 @@ impl Release {
             &format!(
                 "to=/dev/stdout\nwhile [ $# -gt 1 ]; do\n  [ \"$1\" != -o ] || to=$2\n  shift\ndone\n\
                  case $1 in\n  */latest) printf '%s' 'https://host.test/releases/tag/{VERSION}' ;;\n  \
-                 *) cat '{}/served/'\"${{1##*/}}\" >\"$to\" ;;\nesac",
-                root.display()
+                 *) cat {}/served/\"${{1##*/}}\" >\"$to\" ;;\nesac",
+                crate::testenv::sh(root)
             ),
         );
         release.answers(
@@ -185,9 +185,12 @@ fn a_mac_opens_the_app_and_not_the_program() {
         let starts = app.join("Contents/MacOS/reims-ctl");
         std::fs::create_dir_all(starts.parent().unwrap()).unwrap();
         let gui = theirs(&release).join("bin/reims-ctl-gui");
-        std::fs::write(&starts, format!("exec '{}'\n", gui.display())).unwrap();
+        std::fs::write(&starts, format!("exec {}\n", crate::testenv::sh(&gui))).unwrap();
         let ran = release.ran_file();
-        release.answers("open", &format!("echo \"open $*\" >>'{}'", ran.display()));
+        release.answers(
+            "open",
+            &format!("echo \"open $*\" >>{}", crate::testenv::sh(&ran)),
+        );
         let (done, said) = release.get();
         assert!(done, "{said}");
         let app = format!("open {}\n", app.display());

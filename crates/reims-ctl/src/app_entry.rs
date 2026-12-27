@@ -583,7 +583,10 @@ mod tests {
     fn a_gio_that_never_ends_holds_no_shortcut() {
         let env = crate::testenv::Env::new("entry-gio");
         let asked = env.root.join("asked");
-        let script = format!("#!/bin/sh\necho >> '{}'\nexec sleep 60\n", asked.display());
+        let script = format!(
+            "#!/bin/sh\necho >> {}\nexec sleep 60\n",
+            crate::testenv::sh(&asked)
+        );
         let gio = crate::testenv::program(&env.root.join("gio"), &script);
         let began = std::time::Instant::now();
         trust_by(&gio, &asked, std::time::Duration::from_secs(2));

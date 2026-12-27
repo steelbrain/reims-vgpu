@@ -3259,8 +3259,8 @@ mod tests {
             r#"{"event":"done","result":{"installer":{"version":"10.15.7"},"image":"/x.img"}}"#;
         let script = format!(
             "#!/bin/sh\nif [ \"$2 $3\" = 'online-installer list' ]; then echo '{list}'; exit; fi\n\
-             touch '{}'\necho '{done}'\n",
-            downloaded.display()
+             touch {}\necho '{done}'\n",
+            crate::testenv::sh(&downloaded)
         );
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -3431,9 +3431,9 @@ mod tests {
         let wrote = env.root.join("wrote");
         let script = format!(
             "#!/bin/sh\ncase \"$1\" in\ninfo) echo '{{\"virtual-size\": {}}}' ;;\n\
-             *) touch '{}' ;;\nesac\n",
+             *) touch {} ;;\nesac\n",
             8u64 << 30,
-            wrote.display()
+            crate::testenv::sh(&wrote)
         );
         crate::testenv::program(&bin.join("qemu-img"), &script);
         env.set("REIMS_CTL_QEMU", bin.join("qemu-system-x86_64"));
@@ -3468,7 +3468,7 @@ mod tests {
         use crate::host::{Arch, Os};
         let env = crate::testenv::Env::new("create-fat");
         let ran = env.root.join("ran");
-        let script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display());
+        let script = format!("#!/bin/sh\ntouch {}\nexit 1\n", crate::testenv::sh(&ran));
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
         let (stick, dir) = (env.root.join("stick"), env.root.join("stick/t"));
@@ -3859,7 +3859,7 @@ esac
         let env = crate::testenv::Env::new("create-no-convert");
         let q = fake_qemu_img(&env);
         let ran = env.root.join("ran");
-        let script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display());
+        let script = format!("#!/bin/sh\ntouch {}\nexit 1\n", crate::testenv::sh(&ran));
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
         let disk = env.root.join("disk.img");
@@ -4672,11 +4672,11 @@ esac
         std::fs::write(&made, qcow2(&image(plist("").as_bytes()))).unwrap();
         let util = env.root.join("reims-util");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
-             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {args}\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            args = args.display(),
-            made = made.display(),
+            args = crate::testenv::sh(&args),
+            made = crate::testenv::sh(&made),
         );
         let util = crate::testenv::program(&util, &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -4778,9 +4778,9 @@ esac
         let made = env.root.join("made.qcow2");
         std::fs::write(&made, qcow2(&image(plist("").as_bytes()))).unwrap();
         let script = format!(
-            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            made = made.display(),
+            made = crate::testenv::sh(&made),
         );
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -4814,9 +4814,9 @@ esac
         let made = env.root.join("made.qcow2");
         std::fs::write(&made, qcow2(&image(plist("").as_bytes()))).unwrap();
         let script = format!(
-            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\n\
              echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-            made = made.display(),
+            made = crate::testenv::sh(&made),
         );
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -5063,8 +5063,8 @@ esac
         let util = env.root.join("reims-util");
         let done = r#"{"event":"done","result":{"title":"macOS Tahoe 26","image":"/x.dmg"}}"#;
         let script = format!(
-            "#!/bin/sh\nmkdir -p '{d}' && echo theirs > '{d}/disk.qcow2'\necho '{done}'\n",
-            d = dir.display()
+            "#!/bin/sh\nmkdir -p {d} && echo theirs > {d}/disk.qcow2\necho '{done}'\n",
+            d = crate::testenv::sh(&dir)
         );
         let util = crate::testenv::program(&util, &script);
         env.set("REIMS_CTL_UTIL", &util);
@@ -5266,9 +5266,9 @@ esac
         let carried = env.root.join("carried");
         let done = r#"{"event":"done","result":{"title":"macOS Tahoe 26","image":"/x.dmg"}}"#;
         let script = format!(
-            "#!/bin/sh\ntest -f '{part}' && touch '{carried}'\necho '{done}'\n",
-            part = part.display(),
-            carried = carried.display()
+            "#!/bin/sh\ntest -f {part} && touch {carried}\necho '{done}'\n",
+            part = crate::testenv::sh(&part),
+            carried = crate::testenv::sh(&carried)
         );
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);

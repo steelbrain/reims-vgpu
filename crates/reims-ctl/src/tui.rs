@@ -6593,8 +6593,8 @@ mod tests {
         let env = crate::testenv::Env::new("tui-slow-qemu");
         let go = env.root.join("go");
         let waits = format!(
-            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.1; done\necho QEMU emulator version 11.2.0\n",
-            go.to_string_lossy().replace('\\', "/")
+            "#!/bin/sh\nwhile [ ! -e {} ]; do sleep 0.1; done\necho QEMU emulator version 11.2.0\n",
+            crate::testenv::sh(&go)
         );
         let qemu = crate::testenv::program(&env.root.join("qemu"), &waits);
         env.set("REIMS_CTL_QEMU", &qemu);
@@ -7469,9 +7469,9 @@ mod tests {
         let util = crate::testenv::program(
             &env.root.join("reims-util"),
             &format!(
-                "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp -p '{}' \"$2\"\n\
+                "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp -p {} \"$2\"\n\
                  echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-                made.display()
+                crate::testenv::sh(&made)
             ),
         );
         env.set("REIMS_CTL_UTIL", &util);
@@ -9094,7 +9094,7 @@ mod tests {
         let env = crate::testenv::Env::new("tui-clipboard");
         let took = env.root.join("took");
         let stuck = crate::testenv::program(&env.root.join("stuck"), "#!/bin/sh\nexec sleep 60\n");
-        let script = format!("#!/bin/sh\ncat > '{}'\n", took.display());
+        let script = format!("#!/bin/sh\ncat > {}\n", crate::testenv::sh(&took));
         let takes = crate::testenv::program(&env.root.join("takes"), &script);
         let [stuck, takes] = [&stuck, &takes].map(|p| p.to_str().unwrap());
         let text = "a command ".repeat(100_000);

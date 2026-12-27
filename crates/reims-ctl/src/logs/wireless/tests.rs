@@ -324,12 +324,12 @@ fn talkative(env: &Env) -> Host {
     std::fs::write(env.root.join("of-bt"), of_bt).unwrap();
     std::fs::write(env.root.join("of-awdl"), of_awdl).unwrap();
     std::fs::write(env.root.join("phy"), PHY).unwrap();
-    let at = env.root.display();
+    let at = crate::testenv::sh(&env.root);
     tool(
         "journalctl",
         &format!(
             "echo 'Hint: quillbox is Percival Quillfeather'\\''s' >&2\n\
-             case \"$*\" in *awdl*) cat '{at}/of-awdl';; *NetworkManager*) cat '{at}/of-nm';; *) cat '{at}/of-bt';; esac"
+             case \"$*\" in *awdl*) cat {at}/of-awdl;; *NetworkManager*) cat {at}/of-nm;; *) cat {at}/of-bt;; esac"
         ),
     );
     // What it is asked decides what it says, as it does of the real one, which has the key too.
@@ -358,7 +358,7 @@ fn talkative(env: &Env) -> Host {
         "iw",
         &format!(
             "case \"$*\" in\n\
-             phy) cat '{at}/phy';;\n\
+             phy) cat {at}/phy;;\n\
              'reg get') printf 'global\\ncountry DE: DFS-ETSI Neverland\\n';;\n\
              dev) printf 'phy#0\\n\\tInterface wlx02000a0b0c0d\\n\\t\\taddr 02:00:0a:0b:0c:0d\\n\\t\\tssid channel 6 (Fernweh)\\n\\t\\ttype managed\\n\\t\\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\\n\\tInterface Zorblatt\\n\\t\\ttype Zorblatt\\n';;\n\
              *) echo Ozymandias >&2; exit 1;; esac"
