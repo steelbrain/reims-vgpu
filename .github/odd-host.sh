@@ -40,17 +40,19 @@ fi
 # These follow HOME, as they do where nothing sets them.
 unset SHELL XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
 
-export LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8
 unset LANGUAGE
+language=tr_TR.UTF-8
 # On Linux a program has only the languages its system made; macOS and MSYS2 have them all.
 if [[ $(uname -s) == Linux ]]; then
   export LOCPATH=$odd/locale
-  if [[ ! -d $LOCPATH/$LANG ]]; then
+  if [[ ! -d $LOCPATH/$language ]]; then
     mkdir -p "$LOCPATH"
-    LC_ALL=C localedef -i tr_TR -f UTF-8 "$LOCPATH/$LANG"
+    LC_ALL=C localedef -i tr_TR -f UTF-8 "$LOCPATH/$language"
   fi
 fi
-[[ $(printf '%.1f' 1 2>/dev/null) == 1,0 ]] || {
+export LANG=$language LC_ALL=$language
+# In a shell of its own, as a program started here has it.
+[[ $(bash -c 'printf %.1f 1' 2>/dev/null) == 1,0 ]] || {
   echo "odd-host: this host has no Turkish" >&2
   exit 1
 }
