@@ -681,7 +681,7 @@ pub(super) fn layout_of(record: &RgfxVtSurface) -> Result<SurfaceLayout, String>
 /// or row, is refused, as is a surface of a format other than the two-plane ones a picture lands
 /// in ([`PixelFormat`]): a tile session starts only on a stream of pictures the arm decodes
 /// (`reims_vgpu_video::paravirt`'s decoder refuses the rest at the session's `dsts`), and its
-/// `TDrs` names their format.
+/// `TDsr` names their format.
 pub(super) fn region_layout(
     layout: &SurfaceLayout,
     region: TileRegion,

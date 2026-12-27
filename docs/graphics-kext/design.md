@@ -1786,7 +1786,7 @@ It was built in stages, which the sections are named after:
       VA driver's decoder of the stream's range extensions profile with the
       render targets and surfaces it needs at that size (iHD's). Each picture
       lands in the format the guest's own software decoder gives the stream,
-      which `TDrs` names (`PixelFormat::of`: '420v', 'x420' and 'tv20' at 8, 10
+      which `TDsr` names (`PixelFormat::of`: '420v', 'x420' and 'tv20' at 8, 10
       and 12 bits of 4:2:0, '422v', 'x422' and 'tv22' of 4:2:2, '444v', 'x444'
       and 'tv44' of 4:4:4, and their full-range forms): NVDEC's 4:2:0 and 4:2:2
       (NV16, P216) and VA-API's P012 by a copy, as Main 10's; NVDEC's three
@@ -1805,7 +1805,7 @@ It was built in stages, which the sections are named after:
       without its decoder, radeonsi's, or on an NVIDIA GPU whose caps lack it,
       as the RTX 3090's lack HEVC 4:2:2: the arm's `guest_declines`), is then
       refused at the session's start, not at each tile or frame, and every tile
-      a session takes lands in the format its `TDrs` names. The refusal's
+      a session takes lands in the format its `TDsr` names. The refusal's
       warning names the stream and why: the codec's refusal or the arm's
       decline, its codec, its profile (HEVC's `general_profile_idc`, H.264's
       `profile_idc`, AV1's `seq_profile`), its `chroma_format_idc`, its luma and

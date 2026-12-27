@@ -54,17 +54,21 @@
 //!   [`NO_DECODER`].
 //! - **Tiles** (a `VTTileDecompressionSession`'s, such as CMPhoto's for a HEIC image's grid):
 //!   `dsts` starts a tile session on its format description (`,fds`) where the backend decodes
-//!   tiles into regions ([`BackendDecoder::tile_limits`]), sending `TDrs` first: the attributes
-//!   the guest's output buffers are to have (`,cba`) and the tiles it decodes (`,trd`); else it
+//!   tiles into regions ([`BackendDecoder::tile_limits`]), sending `TDsr` first: the attributes
+//!   the guest's output buffers are to have (`,cba`) and the tiles it decodes (`,tdr`); else it
 //!   answers `kVTUnimplementedErr`, and the guest's VideoToolbox decodes the image in software.
 //!   It answers the same for a stream whose pictures the host decodes none of (as `dsta` refuses
-//!   it), so a session's tiles land only in the format `TDrs` names, laid out as the guest lent
+//!   it), so a session's tiles land only in the format `TDsr` names, laid out as the guest lent
 //!   each buffer.
 //!   `dtil` decodes one tile's sample (`,sbf`, in fragments as `dfrm`'s) into the one surface it
-//!   lends, with whichever fragment, each fragment's lends held until its last fragment's job: the `,tcd` columns and rows of the tile's picture from `,tco` land at `,obp` in it
-//!   ([`TileRegion`]). The host emits the tile (`TDem`: its `,til`, status, info flags and the
-//!   buffer's `,uiu`, waiting [`EMIT_REPLY_WAIT`]) before the reply, which says noErr, and lets
-//!   go of the surface. Tiles decode in order, one a `dtil`, so `dtfi` has none left to finish.
+//!   lends, with whichever fragment, each fragment's lends held until its last fragment's job:
+//!   the `,tcd` columns and rows of the tile's picture from `,tco` land at `,opb` in it
+//!   ([`TileRegion`]): (0, 0) of a buffer of the tile's own for a PNG or TIFF, the tile's place
+//!   in a strip or the whole picture for a JPEG or another HEIC (measured on macOS 26.6.2). A
+//!   tile given no place fails paramErr. The host emits the tile (`TDem`: its `,til`, status,
+//!   info flags and the buffer's `,uui`, waiting [`EMIT_REPLY_WAIT`]) before the reply, which
+//!   says noErr, and lets go of the surface. Tiles decode in order, one a `dtil`, so `dtfi` has
+//!   none left to finish.
 //! - **The rest**: `dsup` lists `UsingHardwareAcceleratedVideoDecoder` (true, read-only),
 //!   `RealTime` and `MaximizePowerEfficiency` (taken); `dcop` and `dset` answer them;
 //!   `Paravirtualized` is the guest's own, and a `dset` of it gets no reply; `dcan` answers
@@ -178,7 +182,7 @@ const OUTPUT_ROW_ALIGNMENTS: [u32; 4] = [LEAST_ROW_ALIGNMENT, 1024, 2048, PAGE_R
 /// The plane alignment `Dpba` asks (CoreVideo's documented `kCVPixelBufferPlaneAlignmentKey`): a
 /// page, so that each plane starts one ([`output_row_alignment`]).
 const OUTPUT_PLANE_ALIGNMENT: u32 = 4096;
-/// The row alignment `TDrs` asks of a tile session's output buffers, whose size the guest picks
+/// The row alignment `TDsr` asks of a tile session's output buffers, whose size the guest picks
 /// (no picture's size to pick by, as [`output_row_alignment`] does): the least of
 /// [`OUTPUT_ROW_ALIGNMENTS`].
 const TILE_ROW_ALIGNMENT: u32 = LEAST_ROW_ALIGNMENT;
@@ -219,7 +223,7 @@ pub(crate) fn output_row_alignment(width: u32, height: u32, sample_bytes: u32) -
         .unwrap_or(PAGE_ROW_ALIGNMENT)
 }
 
-/// The row and plane alignments the guest's output buffers are asked in, `Dpba`'s and `TDrs`'s
+/// The row and plane alignments the guest's output buffers are asked in, `Dpba`'s and `TDsr`'s
 /// `BytesPerRowAlignment` and `PlaneAlignment` (CoreVideo's documented
 /// `kCVPixelBufferBytesPerRowAlignmentKey` and `kCVPixelBufferPlaneAlignmentKey`): each arm's
 /// own ([`Backend::output_alignment`], [`Backend::tile_alignment`]).
@@ -354,9 +358,9 @@ pub struct TileRegion {
     pub width: u32,
     /// The rows that land (`,tcd`).
     pub height: u32,
-    /// The output buffer's column they land at (`,obp`).
+    /// The output buffer's column they land at (`,opb`).
     pub x: u32,
-    /// The output buffer's row they land at (`,obp`).
+    /// The output buffer's row they land at (`,opb`).
     pub y: u32,
 }
 
@@ -399,7 +403,7 @@ pub trait Backend: Send + Sync {
         OutputAlignment::in_place_of_drivers(width, height, sample_bytes)
     }
 
-    /// The alignments `TDrs` asks a tile session's output buffers in. The default lays them as
+    /// The alignments `TDsr` asks a tile session's output buffers in. The default lays them as
     /// the host's drivers write them in place ([`OutputAlignment::TILES_IN_PLACE_OF_DRIVERS`]).
     fn tile_alignment(&self) -> OutputAlignment {
         OutputAlignment::TILES_IN_PLACE_OF_DRIVERS
@@ -979,7 +983,7 @@ impl Worker {
         self.shared.reply_status(message, status)
     }
 
-    /// Opens a tile session's decoder of `config`, sending `TDrs`, or the status it is refused
+    /// Opens a tile session's decoder of `config`, sending `TDsr`, or the status it is refused
     /// with: `kVTUnimplementedErr` where the backend decodes no tiles, and for a stream whose
     /// pictures the host decodes none of, whose tiles the guest then decodes in software, as
     /// where the backend decodes none.
@@ -1006,7 +1010,7 @@ impl Worker {
         Ok(())
     }
 
-    /// `TDrs`: the attributes the guest's output buffers are to have (the format the tiles land
+    /// `TDsr`: the attributes the guest's output buffers are to have (the format the tiles land
     /// in, IOSurface backing, and the row and plane alignments the backend asks,
     /// [`Backend::tile_alignment`]), and the tiles the session decodes: the backend's largest and
     /// smallest picture, [`TILE_PIXEL_ALIGNMENT`], [`TILE_BYTE_ALIGNMENT`], and rows of an output
@@ -1113,13 +1117,13 @@ impl Worker {
             (message.i32_pair(names::TILE_SOURCE_ORIGIN, ValueType::Point)?).unwrap_or((0, 0));
         let size = (message.i32_pair(names::TILE_SOURCE_SIZE, ValueType::Size)?)
             .ok_or(WireError::Malformed("no tile size"))?;
-        let at = (message.i32_pair(names::TILE_OUTPUT_POINT, ValueType::Point)?).unwrap_or((0, 0));
-        let buffer = message.uuid(names::TILE_BUFFER_UUID)?;
+        let at = message.i32_pair(names::TILE_OUTPUT_POINT, ValueType::Point)?;
+        let buffer = message.uuid(names::PIXEL_BUFFER_UUID)?;
         let serialization = message
             .sample_buffer(names::SAMPLE_BUFFER)?
             .ok_or(WireError::Malformed("no sample buffer"))?;
         let sample = SampleBuffer::parse(&serialization)?;
-        let landed = match tile_region(origin, size, at) {
+        let landed = match at.and_then(|at| tile_region(origin, size, at)) {
             Some(region) => self.land_tile(&sample, region, surfaces.first()),
             None => Err(status::PARAMETER),
         };
@@ -1179,7 +1183,7 @@ impl Worker {
             message.s32(names::ERROR, status);
             message.u32(names::INFO_FLAGS, 0);
             if let Some(uuid) = buffer {
-                message.uuid(names::TILE_BUFFER_UUID, uuid);
+                message.uuid(names::PIXEL_BUFFER_UUID, uuid);
             }
         });
         match sent {
@@ -1511,7 +1515,7 @@ fn pixel_format(stream: &Stream, full_range: bool) -> Option<PixelFormat> {
     )
 }
 
-/// A `dtil`'s region from its `,tco`, `,tcd` and `,obp`: `None` for a negative or empty one, one
+/// A `dtil`'s region from its `,tco`, `,tcd` and `,opb`: `None` for a negative or empty one, one
 /// from an odd column or row of the picture, or one off [`TILE_PIXEL_ALIGNMENT`] in its output. Its
 /// width and height may be odd, as an image's last column and row of tiles' are.
 fn tile_region(origin: (i32, i32), size: (i32, i32), at: (i32, i32)) -> Option<TileRegion> {

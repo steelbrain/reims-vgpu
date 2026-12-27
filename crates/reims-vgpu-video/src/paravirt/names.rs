@@ -79,8 +79,8 @@ pub const CREATE_PIXEL_BUFFER: FourCc = FourCc::new(*b"Dbuf");
 pub const EMIT_DECODED_FRAME: FourCc = FourCc::new(*b"Demt");
 /// `Dfub`: output buffers let go of unemitted.
 pub const FREE_UNUSED_PIXEL_BUFFERS: FourCc = FourCc::new(*b"Dfub");
-/// `TDrs`: what a tile session's output buffers are to have, and the tiles it decodes.
-pub const SET_TILE_DECODE_REQUIREMENTS: FourCc = FourCc::new(*b"TDrs");
+/// `TDsr`: what a tile session's output buffers are to have, and the tiles it decodes.
+pub const SET_TILE_DECODE_REQUIREMENTS: FourCc = FourCc::new(*b"TDsr");
 /// `TDem`: emit a decoded tile.
 pub const EMIT_DECODED_TILE: FourCc = FourCc::new(*b"TDem");
 
@@ -90,14 +90,12 @@ pub const TILE: FourCc = FourCc::new(*b",til");
 pub const TILE_SOURCE_ORIGIN: FourCc = FourCc::new(*b",tco");
 /// `,tcd`: the columns and rows of the tile's picture that land, `=32s`.
 pub const TILE_SOURCE_SIZE: FourCc = FourCc::new(*b",tcd");
-/// `,obp`: where in the output buffer they land, `=32p`.
-pub const TILE_OUTPUT_POINT: FourCc = FourCc::new(*b",obp");
-/// `,uiu`: a tile's output buffer's UUID, `=uui`.
-pub const TILE_BUFFER_UUID: FourCc = FourCc::new(*b",uiu");
+/// `,opb`: where in the output buffer they land, `=32p`.
+pub const TILE_OUTPUT_POINT: FourCc = FourCc::new(*b",opb");
 /// `,cba`: a tile session's output buffer attributes, `=pls`.
 pub const TILE_BUFFER_ATTRIBUTES: FourCc = FourCc::new(*b",cba");
-/// `,trd`: a tile session's tile requirements, `=pls`.
-pub const TILE_REQUIREMENTS: FourCc = FourCc::new(*b",trd");
+/// `,tdr`: a tile session's tile requirements, `=pls`.
+pub const TILE_REQUIREMENTS: FourCc = FourCc::new(*b",tdr");
 
 /// `,fds`: a format description, `=fds`.
 pub const FORMAT_DESCRIPTION: FourCc = FourCc::new(*b",fds");
@@ -111,7 +109,7 @@ pub const SAMPLE_BUFFER: FourCc = FourCc::new(*b",sbf");
 pub const DECODE_FLAGS: FourCc = FourCc::new(*b",dfl");
 /// `,inf`: the decode info flags, `=u32`.
 pub const INFO_FLAGS: FourCc = FourCc::new(*b",inf");
-/// `,uui`: a pixel buffer's UUID, `=uui`.
+/// `,uui`: a pixel buffer's UUID, a frame's or a tile's, `=uui`.
 pub const PIXEL_BUFFER_UUID: FourCc = FourCc::new(*b",uui");
 /// `,ui+`: pixel buffers' UUIDs, `=ui+`.
 pub const PIXEL_BUFFER_UUIDS: FourCc = FourCc::new(*b",ui+");

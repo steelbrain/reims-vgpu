@@ -148,7 +148,7 @@ frames at its encoder's `vtefrm`.
 A decoder session's `Dpba` asks the guest's output buffers for planes on a page and rows of the
 least of 512, 1024, 2048 and 4096 bytes that makes the luma plane's rows whole pages
 (`output_row_alignment` in `paravirt/decoder.rs`, which says what it costs), and a tile session's
-`TDrs` for planes on a page and rows of 512. So the chroma plane lies whole rows after the luma,
+`TDsr` for planes on a page and rows of 512. So the chroma plane lies whole rows after the luma,
 and radeonsi and iHD write each picture into the buffer in place, by their video processing
 ([vaapi.md](vaapi.md), zero copy). A tile right of the first column in a buffer's bottom row has
 a chroma plane whose whole last row runs past the buffer, though its samples end inside it: where

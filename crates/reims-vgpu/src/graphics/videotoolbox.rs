@@ -29,7 +29,7 @@
 //!   IOSurface for all its pictures, each boot's 13 sessions making 13 imports and keeping them
 //!   for its other 5044 and 5042 pictures.
 //! - **Its output buffers** are asked in the pictures' own alignments, rows of 64 bytes and
-//!   planes of 256 (`Dpba` and `TDrs`; `paravirt::OutputAlignment::PICTURES_OWN`), not in those
+//!   planes of 256 (`Dpba` and `TDsr`; `paravirt::OutputAlignment::PICTURES_OWN`), not in those
 //!   the host's drivers write a picture in place at, which the VA-API and NVDEC arms ask: its
 //!   pictures reach the lent pages by its own copy, at any pitch. With the drivers' rows, 2048
 //!   bytes for a 1080p 8-bit picture, rt refused 92 of the guest's textures over the lent pages
