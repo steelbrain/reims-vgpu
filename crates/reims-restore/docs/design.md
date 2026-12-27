@@ -249,6 +249,15 @@ and its bindings (`nsih`, the nonces, the Cryptex1 ticket) as it would Apple's, 
 **[measured by Ambrosia's lane]**; patching out the check itself (`boop.c:7620`) proved
 infeasible there.
 
+Without the bundle the kernel refuses the policy, and the VM restarts without end behind a black
+screen: 15.6.1 reset itself in its kernel's first seconds **[measured]**. So where the file is
+gone, `reims-ctl start` has it made again from the disk (`own_patches.rs`). The kernel collection on
+Preboot gives what the patches replace, and the policy in iSCPreboot the intermediate and the leaf
+they put there: their serials are random, and the kernel holds both as the policy carries them. The
+root is made anew, as nothing on the disk holds it. 15.6.1 came to its login window with a bundle
+made so **[measured]**. A policy signed with Apple's key, as Virtualization.framework's restore
+leaves it, says that the VM needs no bundle.
+
 The guest can't keep such a policy through a change of its own (`policy_nonce.rs`). At the first
 account (opendirectoryd's PlistFile module, when AppleVPKeyStore reports no owners), and at any
 later LocalPolicy change, the guest begins a local policy nonce update, decodes the current

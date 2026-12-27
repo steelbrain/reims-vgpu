@@ -181,6 +181,42 @@ fn an_upgraded_vm_goes_back_to_any_snapshot_of_before() {
     assert!(text.ends_with("# theirs\n"), "{text}");
 }
 
+/// Everything that puts an arm64 VM's files elsewhere or back takes each one its restore left, but
+/// for two that nothing changes after it: a snapshot gone back to, and an upgrade gone back from,
+/// also where the VM lost the files meanwhile. And reims-ctl counts them among the VM's files, by
+/// which it tells that another VM is on them, or suspended on them. A file a restore comes to leave
+/// that isn't taken along fails here.
+#[test]
+fn each_file_a_restore_leaves_goes_where_the_vm_goes() {
+    use reims_restore::pipeline::{AUX, EACS_AUX, EACS_DISK, EACS_ISC, MACHINE_IDENTIFIER, MADE};
+    let env = Env::new("files-go-along");
+    let vm = vm(&env);
+    std::fs::write(vm.dir.join(MACHINE_IDENTIFIER), b"an ecid").unwrap();
+    // The first boot's, gone once it is finished.
+    let left = MADE
+        .iter()
+        .filter(|f| ![EACS_ISC, EACS_AUX, EACS_DISK].contains(*f));
+    let changes: Vec<PathBuf> = left
+        .filter(|f| ![AUX, MACHINE_IDENTIFIER].contains(*f))
+        .map(|f| vm.dir.join(f))
+        .collect();
+    let bytes = || -> Vec<_> { changes.iter().map(|f| std::fs::read(f).unwrap()).collect() };
+    let was = bytes();
+    for f in &changes {
+        assert!(vm.files().contains(f), "{}", f.display());
+    }
+    let cancel = AtomicBool::new(false);
+    snapshot::take(&vm, Some("whole"), &mut |_| {}, &cancel).unwrap();
+    upgrade(&vm, &works()).unwrap().unwrap();
+    for s in ["whole", "before macOS 27.3.1"] {
+        for f in &changes[1..] {
+            std::fs::remove_file(f).unwrap();
+        }
+        snapshot::restore(&vm, s, &mut |_| {}, &cancel).unwrap();
+        assert!(bytes() == was, "{s}");
+    }
+}
+
 /// An upgrade that fails, is stopped or is not agreed to leaves the VM as it was, with no snapshot
 /// more and nothing left in its directory but its log.
 #[test]

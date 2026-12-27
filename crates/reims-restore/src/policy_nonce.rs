@@ -109,17 +109,15 @@ pub fn refusal(fs: &FileSet) -> Result<Refusal> {
     Ok(Refusal { find, replace })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::kernelcache::tests::fileset;
-
-    fn words(ws: &[u32]) -> Vec<u8> {
+/// The update's code, of the tests' own.
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) mod testkit {
+    pub(crate) fn words(ws: &[u32]) -> Vec<u8> {
         ws.iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 
     /// The six checks on wT and xN, the first branch `first` instructions on, the second far.
-    fn checks(t: u32, n: u32, first: u32) -> Vec<u32> {
+    pub(crate) fn checks(t: u32, n: u32, first: u32) -> Vec<u32> {
         vec![
             0x3940_0000 | (n << 5) | t,
             0x7100_081f | (t << 5),
@@ -134,7 +132,7 @@ mod tests {
     /// instructions on, three instructions of logging, the interrupted mark, and the new nonce
     /// `nonce` made by a call. The branch lands on the `mov w0, #nonce`, the ninth instruction
     /// after it, so the logging is three instructions and the mark one.
-    fn begin(t: u32, n: u32, nonce: u32) -> Vec<u32> {
+    pub(crate) fn begin(t: u32, n: u32, nonce: u32) -> Vec<u32> {
         let mut w = checks(t, n, 8);
         w.extend([0x9000_0000, 0x9100_0000, 0x9400_0010]); // adrp x0; add x0, x0, #0; bl (the log)
         w.push(0x3900_0c1f | (n << 5)); // strb wzr, [xN, #3]
@@ -142,6 +140,13 @@ mod tests {
         w.push(0x9400_0020); // bl
         w
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::*;
+    use super::*;
+    use crate::kernelcache::testkit::fileset;
 
     /// A boot policy kext of `code`, after other bytes so the code isn't at the segment's start.
     fn kernel(code: &[u32]) -> Vec<u8> {

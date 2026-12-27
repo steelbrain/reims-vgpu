@@ -273,35 +273,13 @@ impl<'a> FileSet<'a> {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+/// File sets of the tests' own.
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) mod testkit {
     use super::*;
 
-    // An LZSS stream written by hand: three literals, then six bytes from the ring where the
-    // first literal went (N - F = 4078 = 0xfee).
-    #[test]
-    fn lzss_reads_literals_and_ring_references() {
-        let src = [0x07, b'a', b'b', b'c', 0xee, 0xf3];
-        assert_eq!(lzss(&src, 9), b"abcabcabc");
-        // Before anything is written the ring reads as spaces.
-        assert_eq!(lzss(&[0x00, 0x00, 0x00], 3), b"   ");
-    }
-
-    #[test]
-    fn an_lzss_payload_is_checked_by_its_header() {
-        let mut p = LZSS_MAGIC.to_vec();
-        p.extend_from_slice(&adler32(b"abcabcabc").to_be_bytes());
-        p.extend_from_slice(&9u32.to_be_bytes());
-        p.extend_from_slice(&6u32.to_be_bytes());
-        p.resize(LZSS_DATA, 0);
-        p.extend_from_slice(&[0x07, b'a', b'b', b'c', 0xee, 0xf3]);
-        assert_eq!(lzss_payload(&p).unwrap(), b"abcabcabc");
-        p[8] ^= 1;
-        assert!(lzss_payload(&p).is_err());
-    }
-
     /// A Mach-O header of `filetype` with `cmds`.
-    fn macho(filetype: u32, cmds: &[Vec<u8>]) -> Vec<u8> {
+    pub(super) fn macho(filetype: u32, cmds: &[Vec<u8>]) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(&MH_MAGIC_64.to_le_bytes());
         b.extend_from_slice(&0x0100_000cu32.to_le_bytes());
@@ -323,7 +301,7 @@ pub(crate) mod tests {
     }
 
     /// A segment command of one section, both at file offset `off` for `len` bytes.
-    fn segment(seg: &str, sect: &str, off: u64, len: u64) -> Vec<u8> {
+    pub(super) fn segment(seg: &str, sect: &str, off: u64, len: u64) -> Vec<u8> {
         let mut c = Vec::new();
         c.extend_from_slice(&LC_SEGMENT_64.to_le_bytes());
         c.extend_from_slice(&((SEGMENT_COMMAND_64 + SECTION_64) as u32).to_le_bytes());
@@ -343,7 +321,7 @@ pub(crate) mod tests {
         c
     }
 
-    fn entry(id: &str, fileoff: u64) -> Vec<u8> {
+    pub(super) fn entry(id: &str, fileoff: u64) -> Vec<u8> {
         let mut c = Vec::new();
         let len = (32 + id.len() + 1).div_ceil(8) * 8;
         c.extend_from_slice(&LC_FILESET_ENTRY.to_le_bytes());
@@ -385,6 +363,35 @@ pub(crate) mod tests {
             b.extend(k);
         }
         b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::*;
+    use super::*;
+
+    // An LZSS stream written by hand: three literals, then six bytes from the ring where the
+    // first literal went (N - F = 4078 = 0xfee).
+    #[test]
+    fn lzss_reads_literals_and_ring_references() {
+        let src = [0x07, b'a', b'b', b'c', 0xee, 0xf3];
+        assert_eq!(lzss(&src, 9), b"abcabcabc");
+        // Before anything is written the ring reads as spaces.
+        assert_eq!(lzss(&[0x00, 0x00, 0x00], 3), b"   ");
+    }
+
+    #[test]
+    fn an_lzss_payload_is_checked_by_its_header() {
+        let mut p = LZSS_MAGIC.to_vec();
+        p.extend_from_slice(&adler32(b"abcabcabc").to_be_bytes());
+        p.extend_from_slice(&9u32.to_be_bytes());
+        p.extend_from_slice(&6u32.to_be_bytes());
+        p.resize(LZSS_DATA, 0);
+        p.extend_from_slice(&[0x07, b'a', b'b', b'c', 0xee, 0xf3]);
+        assert_eq!(lzss_payload(&p).unwrap(), b"abcabcabc");
+        p[8] ^= 1;
+        assert!(lzss_payload(&p).is_err());
     }
 
     /// Offsets and sizes near the largest number there is are errors, as any past the file's end.

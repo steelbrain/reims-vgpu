@@ -534,6 +534,39 @@ pub fn chain(guest: &Guest, keys: &Keys) -> Result<Chain> {
     })
 }
 
+/// The project's chain for `guest`, from `keys`, with the intermediate and the leaf of
+/// [`signed_with`], which a LocalPolicy written before carries: each certificate made has a random
+/// serial number, and the kernel is to hold these two as the policy has them. The root is made
+/// anew, as no policy carries it: the intermediate's signature holds under any root of its key.
+///
+/// # Errors
+///
+/// One of the two is not as long as the guest's, or no root of the guest's length can be made.
+pub(crate) fn chain_again(guest: &Guest, keys: &Keys, signed: [Vec<u8>; 2]) -> Result<Chain> {
+    let [intermediate, leaf] = signed;
+    ensure!(
+        intermediate.len() == guest.intermediate.len() && leaf.len() == guest.leaf.len(),
+        "the LocalPolicy's certificates are not as long as the kernel's"
+    );
+    Ok(Chain {
+        intermediate,
+        leaf,
+        ..chain(guest, keys)?
+    })
+}
+
+/// The intermediate and the leaf that `policy`, a LocalPolicy, was signed with, where the leaf is
+/// of `keys`; `None` where it isn't.
+pub(crate) fn signed_with(policy: &[u8], keys: &Keys) -> Option<[Vec<u8>; 2]> {
+    let certs = certs_in(policy);
+    let of = |k: &SigningKey| {
+        let point = point_of(k);
+        certs.iter().find(|c| c.point == point)
+    };
+    let (intermediate, leaf) = (of(&keys.intermediate)?, of(&keys.leaf)?);
+    Some([intermediate.raw.to_vec(), leaf.raw.to_vec()])
+}
+
 /// Ambrosia's `Kernel > Patch` entries that swap `guest`'s anchors for `chain`'s, in the order
 /// they apply: the boot policy kext's intermediate, leaf, leaf key (the copy outside the leaf,
 /// the one left once the leaf is replaced) and root, then the root in each other kext. Each
@@ -624,20 +657,18 @@ pub fn config(guest: &Guest, chain: &Chain, refusal: &Refusal) -> plist::Diction
     d
 }
 
-#[cfg(test)]
-mod tests {
+/// A guest's chain of the tests' own.
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) mod testkit {
     use super::*;
-    use crate::kernelcache::tests::fileset;
 
-    const IMAGE4: &str = "com.apple.security.Image4";
-
-    fn key(n: u8) -> SigningKey {
+    pub(crate) fn key(n: u8) -> SigningKey {
         SigningKey::from(p384::SecretKey::from_slice(&[n; 48]).unwrap())
     }
 
     // A guest's chain made here, of its own keys and an img4 extension of made-up bytes, at
     // lengths of its own: the root self-signed, the two under it with the extension.
-    fn guest_chain() -> (Chain, Vec<u8>, Vec<u8>) {
+    pub(crate) fn guest_chain() -> (Chain, Vec<u8>, Vec<u8>) {
         let keys = Keys {
             root: key(1),
             intermediate: key(2),
@@ -656,6 +687,15 @@ mod tests {
         };
         (chain(&g, &keys).unwrap(), img4_i, img4_l)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::*;
+    use super::*;
+    use crate::kernelcache::testkit::fileset;
+
+    const IMAGE4: &str = "com.apple.security.Image4";
 
     #[test]
     fn a_chain_is_built_at_the_guests_lengths_and_verifies() {

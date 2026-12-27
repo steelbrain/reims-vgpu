@@ -25,6 +25,7 @@ pub mod ipsw;
 pub mod kernelcache;
 pub mod manifest;
 pub mod mtree;
+pub mod own_patches;
 pub mod pipeline;
 pub mod plan;
 pub mod policy;

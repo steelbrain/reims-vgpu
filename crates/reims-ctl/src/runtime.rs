@@ -2207,6 +2207,41 @@ pub fn trim_aux(vm: &Vm) -> Result<()> {
         .with_context(|| format!("write {}", trimmed.display()))
 }
 
+/// Makes an arm64 VM's own kernel patches ([`Vm::ambrosia_config`]) again from its disk where the
+/// file is gone and its macOS needs them, as one that reims-ctl restored does
+/// ([`reims_restore::own_patches`]): without them that macOS panics before it mounts its disk, and
+/// restarts without end behind a black screen. The disk itself says so, by who signed its
+/// LocalPolicy, so a VM whose macOS never needed the file starts without it, and so does one whose
+/// disk doesn't tell.
+///
+/// # Errors
+///
+/// The macOS needs them, and its disk doesn't give them.
+fn own_patches(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    use reims_restore::own_patches as patches;
+    let (file, disk) = (vm.ambrosia_config(), vm.disk());
+    if vm.config.disk_format != ImageFormat::Raw || file.exists() {
+        return Ok(());
+    }
+    if !patches::needed(&disk).unwrap_or(false) {
+        return Ok(());
+    }
+    let shown = file.display();
+    let made = patches::again(&disk).with_context(|| {
+        format!(
+            "{shown} is missing, without which this macOS restarts without end, and it could not \
+             be made again from the VM's disk: copy it back from where the VM was copied from, or \
+             from a backup of the VM"
+        )
+    })?;
+    crate::record::replace(&file, &made).with_context(|| format!("write {shown}"))?;
+    progress(&format!(
+        "made {shown} again from the VM's disk: it was missing, and this macOS does not start \
+         without it"
+    ));
+    Ok(())
+}
+
 /// The invocation `start` would run, with QEMU's real path where it is installed, of the VM as the
 /// start runs it ([`as_started`]), after its [`prepare`] has renewed the guest's kexts in its
 /// OpenCore image ([`crate::opencore::holds_guest_kexts_once_prepared`]); with `headless`, as
@@ -3534,8 +3569,9 @@ fn run_qemu(
 /// it puts right firmware variables that a kill cut off ([`crate::firmware_vars::put_right`]);
 /// it gives back the space its disk's image no longer uses ([`crate::compact::at_start`]); it
 /// finds its GPU's driver where the host has it now ([`refind_gpu`]), and adds `extras` for this
-/// start alone; and it trims an arm64 VM's auxiliary storage and finishes a first boot left,
-/// telling `go` how it went ([`crate::first_boot::finish`]).
+/// start alone; and it trims an arm64 VM's auxiliary storage, finishes a first boot left, telling
+/// `go` how it went ([`crate::first_boot::finish`]), and makes its kernel patches again where they
+/// are gone ([`own_patches`]).
 fn ready_to_run(
     vm: &Vm,
     host: Host,
@@ -3584,6 +3620,7 @@ fn ready_to_run(
     if vm.config.profile == Profile::VmappleArm64 {
         trim_aux(vm)?;
         crate::first_boot::finish(vm, go, progress)?;
+        own_patches(vm, progress)?;
         crate::ambrosia::image()?;
     }
     Ok(Ready {
@@ -9219,6 +9256,62 @@ mod tests {
         for f in [EACS_ISC, EACS_AUX, EACS_DISK] {
             assert!(!vm.dir.join(f).exists(), "{f}");
         }
+    }
+
+    /// A start of a restored arm64 VM whose kernel patches are gone makes them again from its disk
+    /// and says so, once. One whose macOS was not restored by reims-ctl starts without them, and one
+    /// whose kernel can't be read is refused, with what to do.
+    #[test]
+    fn a_start_makes_a_restored_vms_lost_kernel_patches_again() {
+        use reims_restore::own_patches::testkit as macos;
+        let env = crate::testenv::Env::new("lost-patches");
+        let (vm, t, n) = restored_vm(&env);
+        macos::write(&vm.disk(), &t, n.group, true);
+        for f in [
+            reims_restore::pipeline::EACS_ISC,
+            reims_restore::pipeline::EACS_AUX,
+        ] {
+            std::fs::remove_file(vm.dir.join(f)).unwrap();
+        }
+        let file = vm.ambrosia_config();
+        let start = || {
+            let mut said = Vec::new();
+            let e = start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |s| {
+                said.push(s.to_string())
+            })
+            .unwrap_err();
+            (said, format!("{e:#}"))
+        };
+        // The start ends at Ambrosia's image, which the tests do not download.
+        let made = format!(
+            "made {} again from the VM's disk: it was missing, and this macOS does not start \
+             without it",
+            file.display()
+        );
+        std::fs::remove_file(&file).unwrap();
+        let (said, e) = start();
+        assert!(e.starts_with("the tests download nothing"), "{e}");
+        assert_eq!(said, [made]);
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(bytes.starts_with(b"070701"));
+        assert_eq!(start().0, [""; 0]);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+
+        std::fs::remove_file(&file).unwrap();
+        macos::write(&vm.disk(), &t, n.group, false);
+        let (said, e) = start();
+        assert!(e.starts_with("the tests download nothing"), "{e}");
+        assert!(said.is_empty() && !file.exists(), "{said:?}");
+
+        macos::write(&vm.disk(), &t, n.group, true);
+        reims_restore::pipeline::testkit::write_main(&vm.disk(), &t, n.group, false, true);
+        let (said, e) = start();
+        assert!(said.is_empty() && !file.exists(), "{said:?}");
+        assert!(e.contains("config.cpio is missing"), "{e}");
+        assert!(
+            e.contains("copy it back from where the VM was copied from"),
+            "{e}"
+        );
     }
 
     /// A start of a VM whose suspend was cut off for good, as by the host's shutdown, says why macOS

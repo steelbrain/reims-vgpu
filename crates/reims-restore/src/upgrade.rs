@@ -106,7 +106,7 @@ pub fn check(dir: &Path) -> Result<(String, String)> {
 const RESTORED: &str = "restore/SystemVersion.plist";
 
 /// The Preboot volume of a main container's `volumes`.
-fn preboot<'a, 'c>(volumes: &'a [Volume<'c>]) -> Result<&'a Volume<'c>> {
+pub(crate) fn preboot<'a, 'c>(volumes: &'a [Volume<'c>]) -> Result<&'a Volume<'c>> {
     (volumes.iter())
         .find(|v| v.role() == apfs::ROLE_PREBOOT)
         .context("the main container has no Preboot volume")
@@ -231,7 +231,7 @@ fn records(preboot: &Volume<'_>, g: &str) -> Result<Vec<Entry>> {
 
 /// The path of inode `id` from the volume's root, by the names the inodes hold; `None` for the
 /// root itself and for what does not lie under it.
-fn path_of(inodes: &BTreeMap<u64, fs::Inode>, id: u64) -> Option<String> {
+pub(crate) fn path_of(inodes: &BTreeMap<u64, fs::Inode>, id: u64) -> Option<String> {
     let (mut path, mut at) = (String::new(), id);
     for _ in 0..64 {
         if at == reims_apfs::ondisk::ino::ROOT_DIR {

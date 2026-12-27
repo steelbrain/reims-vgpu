@@ -23,9 +23,7 @@ use crate::ipsw::Ipsw;
 use crate::manifest::{BuildManifest, VARIANT_ERASE, VARIANT_INSTALL};
 use crate::sys::synced;
 use crate::tss::{self, ApNonces, ApTicket, LocalPolicyArgs, TssClient};
-use crate::{
-    anchors, containers, image, img4, kernelcache, plan, policy, policy_nonce, signed, upgrade,
-};
+use crate::{containers, image, img4, own_patches, plan, policy, signed, upgrade};
 
 /// A restore to run.
 #[derive(Debug, Clone)]
@@ -252,21 +250,8 @@ pub(crate) fn restore(
     step(events, "Signing the VM's LocalPolicies");
     let (signer, bundle) = {
         let kernel = install.path("KernelCache")?;
-        let kc = kernelcache::decompress(&ipsw.read(kernel)?)
-            .with_context(|| format!("read {kernel}"))?;
-        let fs = kernelcache::FileSet::parse(&kc)?;
-        let guest = anchors::guest(&fs)
-            .with_context(|| format!("find the LocalPolicy anchors in {kernel}"))?;
-        let refusal = policy_nonce::refusal(&fs).with_context(|| {
-            format!("find the local policy nonce update's beginning in {kernel}")
-        })?;
-        drop(fs);
-        drop(kc);
-        let keys = anchors::Keys::project();
-        let chain = anchors::chain(&guest, &keys)?;
-        let signer = policy::Signer::new(keys.leaf, &[&chain.intermediate, &chain.leaf])?;
-        let config = anchors::config(&guest, &chain, &refusal);
-        (signer, anchors::config_bundle(&config)?)
+        own_patches::of_kernel(&ipsw.read(kernel)?, None)
+            .with_context(|| format!("read {kernel}"))?
     };
     let boot = img4::parse_im4m(&boot_manifest).context("read the boot manifest")?;
     let prop = |k: &str| {
@@ -556,9 +541,9 @@ fn check_dir(dir: &Path) -> Result<()> {
 
 /// The files a restore leaves in the VM's directory, in the order it moves them into place, the
 /// machine identifier last. The disk's clone is there only where the file system makes one
-/// ([`Files::keep_disk_for_eacs`]); the tests' own restores make none, and an upgrade leaves none
+/// (`Files::keep_disk_for_eacs`); the tests' own restores make none, and an upgrade leaves none
 /// of the three EACS's.
-const MADE: [&str; 8] = [
+pub const MADE: [&str; 8] = [
     DISK,
     AUX_TRIMMED,
     AUX,
@@ -939,7 +924,7 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
 
 /// Where the iBoot system container's partition, the disk's first, lies on `disk`: its offset
 /// and length in bytes.
-fn isc_range(disk: &File) -> Result<(u64, u64)> {
+pub(crate) fn isc_range(disk: &File) -> Result<(u64, u64)> {
     let t = reims_apfs::gpt::read(disk).context("read the disk's partition table")?;
     let p = t
         .partitions
@@ -1057,7 +1042,7 @@ fn isc_holds(disk: &Path, path: &str) -> Result<bool> {
 }
 
 /// The Preboot volume of the iBoot system container `c`.
-fn isc_preboot(c: &reims_apfs::Container) -> Result<reims_apfs::Volume<'_>> {
+pub(crate) fn isc_preboot(c: &reims_apfs::Container) -> Result<reims_apfs::Volume<'_>> {
     c.volumes()
         .context("read the iBoot system container's volumes")?
         .into_iter()

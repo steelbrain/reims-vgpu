@@ -268,12 +268,12 @@ const ROOT: (u32, u32) = (0, 0);
 /// **\[vz\]**.
 const BOOTABILITY_OWNER: (u32, u32) = (501, 20);
 
+/// Where a boot directory holds the kernel collection.
+pub(crate) const KERNEL: &str = "System/Library/Caches/com.apple.kernelcaches/kernelcache";
+
 /// The boot objects a boot directory holds, by the install identity's component, and where.
 const BOOT_OBJECTS: &[(&str, &str)] = &[
-    (
-        "KernelCache",
-        "System/Library/Caches/com.apple.kernelcaches/kernelcache",
-    ),
+    ("KernelCache", KERNEL),
     ("DeviceTree", "usr/standalone/firmware/devicetree.img4"),
     ("SystemVolume", "usr/standalone/firmware/root_hash.img4"),
     (

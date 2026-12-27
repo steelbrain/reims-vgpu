@@ -163,12 +163,12 @@ impl Signer {
     }
 }
 
-#[cfg(test)]
-mod tests {
+/// A policy of the tests' own.
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) mod testkit {
     use super::*;
-    use p384::ecdsa::signature::Verifier as _;
 
-    fn binding() -> Binding {
+    pub(crate) fn binding() -> Binding {
         Binding {
             ecid: 0x0123_4567_89ab_cdef,
             chip: 0xfe00,
@@ -183,6 +183,13 @@ mod tests {
             kek_group: false,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::*;
+    use super::*;
+    use p384::ecdsa::signature::Verifier as _;
 
     fn signer() -> (Signer, p384::ecdsa::VerifyingKey) {
         let key = p384::ecdsa::SigningKey::from_slice(&[7u8; 48]).unwrap();
