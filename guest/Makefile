@@ -58,7 +58,9 @@
 #               bundle, with its 16 KiB pages and its own answers; then the
 #               bundle's autorelease check (bundle/tests/bundle_autorelease_check.py)
 #               over its arm64e build (bundle/build/arm64e) and over the bundles
-#               prebuilt/ and prebuilt-arm64e/ carry, as committed
+#               prebuilt/ and prebuilt-arm64e/ carry, as committed; then the names of
+#               macOS's that the bundle and the kexts use, held to the releases that have
+#               them (tools/guest-names.py, names.txt)
 #   make clean  remove build/
 #
 # Everything but prebuilt/ lands in build/ or the parts' own build/, never
@@ -135,6 +137,9 @@ test:
 	$(MAKE) -C bundle ARCH=arm64e BUILD=build/arm64e autorelease-check
 	python3 -I -B bundle/tests/bundle_autorelease_check.py --embedded \
 		prebuilt/RgfxGate.kext/Contents/MacOS/RgfxGate prebuilt-arm64e/RgfxGate.kext/Contents/MacOS/RgfxGate
+	python3 -I -B tools/guest-names-test.py names.txt bundle/src prebuilt
+	python3 -I -B tools/guest-names.py check names.txt bundle/src bundle/build/reims-graphics.bundle \
+		bundle/build/arm64e/reims-graphics.bundle prebuilt prebuilt-arm64e
 
 clean:
 	rm -rf build

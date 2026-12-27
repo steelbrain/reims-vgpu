@@ -268,6 +268,27 @@ light and dark, with no window. The window has no names for a screen reader, as 
   clone of the VM's `disk.img`, attached with `hdiutil attach -nomount -readonly -imagekey
   diskimage-class=CRawDiskImage` and the Preboot volume mounted read-only).
 
+### The names of macOS's
+
+The SDK the guest's code is built with is the newest release's, and the code runs on every release
+from macOS 11 on. A name that an older release lacks (an import of the bundle's or of a kext's, or a
+selector the bundle sends) builds, and fails on that release alone. `guest/names.txt` lists each
+name of macOS's that the committed sets use, with the releases that lack it, and `make -C guest
+test` fails on one it has not, on an import that a release lacks, and on a selector that one lacks
+and the bundle's sources never ask an object for (`guest/tools/guest-names.py`).
+
+A new name is looked for on each release, in guests of our own:
+1. `python3 -I -B guest/tools/guest-names.py list guest/prebuilt guest/prebuilt-arm64e` prints the
+   bundle's names, once the sets are built with it. Run `names_probe`
+   (`guest/bundle/tools/names_probe.m`, whose head says how it is built) in a guest of each release,
+   with that list on its standard input, and keep what it prints in a file for each release.
+2. Copy the guest's `BootKernelExtensions.kc` and `SystemKernelExtensions.kc` out of
+   `/System/Library/KernelCollections`, or an arm64 guest's kernelcache (above), and add to its file
+   what `guest-names.py kernel KC... -- guest/prebuilt guest/prebuilt-arm64e` prints. The
+   collections stay local, and are never committed.
+3. `guest-names.py record guest/names.txt FILE... -- guest/prebuilt guest/prebuilt-arm64e` writes
+   the list. It keeps the reasons the old one gives.
+
 A change that means to alter behaviour changes the tests that hold it in the same commit, so the
 diff shows exactly what changed for the guest and the host.
 

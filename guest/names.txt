@@ -1,0 +1,1524 @@
+# The names of macOS's that the bundle and the kexts use, with the releases that lack each:
+# tools/guest-names.py says what the lines mean, and docs/development.md, "The names of macOS's",
+# how they are measured. Only names our own code uses are here.
+releases 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+kernels arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.AppleGraphicsDeviceControl __ZN26AppleGraphicsDeviceControl10gMetaClassE - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.AppleGraphicsDeviceControl __ZN26AppleGraphicsDeviceControlC2EPK11OSMetaClass - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.AppleGraphicsDeviceControl __ZN26AppleGraphicsDeviceControlD2Ev - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.AppleGraphicsDeviceControl __ZTV26AppleGraphicsDeviceControl - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.driver.corecapture __ZN15CCFaultReporter18withStreamWorkloopEP12CCDataStreamP10IOWorkLoop
+graft com.apple.driver.corecapture __ZN6CCPipe21withOwnerNameCapacityEP9IOServicePKcS3_PK13CCPipeOptions
+graft com.apple.driver.corecapture __ZN8CCStream15withPipeAndNameEP6CCPipePKcPK15CCStreamOptions
+graft com.apple.iokit.IO80211Family __ZN13IO80211Buffer10writeBytesEmPKvm - 11.7.11/20.6.0
+graft com.apple.iokit.IO80211Family __ZN13IO80211Buffer9setLengthEm - 11.7.11/20.6.0
+graft com.apple.iokit.IO80211Family __ZN15IO80211WorkLoop8workLoopEv - 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN16IO80211Interface10gMetaClassE - 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN16IO80211Interface11postMessageEjPvm - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN16IO80211Interface6setLQMEy - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN16IO80211InterfaceC2EPK11OSMetaClass - 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN16IO80211InterfaceD2Ev - 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN16IO80211WorkQueue9workQueueEv - 11.7.11/20.6.0
+graft com.apple.iokit.IO80211Family __ZN17IO80211Controller10gMetaClassE
+graft com.apple.iokit.IO80211Family __ZN17IO80211Controller11postMessageEP23IO80211SkywalkInterfacejPvmb - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 arm64:14.6.1/23.6.0
+graft com.apple.iokit.IO80211Family __ZN17IO80211Controller15setInfraChannelEP18apple80211_channel
+graft com.apple.iokit.IO80211Family __ZN17IO80211Controller16setAwdlInterfaceEP23IO80211VirtualInterface - 11.7.11/20.6.0 12.7.6/21.6.0
+graft com.apple.iokit.IO80211Family __ZN17IO80211ControllerC2EPK11OSMetaClass
+graft com.apple.iokit.IO80211Family __ZN17IO80211ControllerD2Ev
+graft com.apple.iokit.IO80211Family __ZN18IO80211PeerManager28setLastUnicastRxLinkActivityEy - 11.7.11/20.6.0 12.7.6/21.6.0
+graft com.apple.iokit.IO80211Family __ZN18IO80211PeerManager28setLastUnicastTxLinkActivityEy - 11.7.11/20.6.0 12.7.6/21.6.0
+graft com.apple.iokit.IO80211Family __ZN19IO80211AWDLProtocol10gMetaClassE - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IO80211Family __ZN19IO80211AWDLProtocolC2EPK11OSMetaClass - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IO80211Family __ZN19IO80211AWDLProtocolD2Ev - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IO80211Family __ZN19IO80211P2PInterface10gMetaClassE - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN19IO80211P2PInterfaceC2EPK11OSMetaClass - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN19IO80211P2PInterfaceD2Ev - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN20IO80211FaultReporter15allocWithParamsEP15CCFaultReporter - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 arm64:14.6.1/23.6.0
+graft com.apple.iokit.IO80211Family __ZN20IO80211InfraProtocol10gMetaClassE - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IO80211Family __ZN20IO80211InfraProtocolC2EPK11OSMetaClass - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IO80211Family __ZN20IO80211InfraProtocolD2Ev - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IO80211Family __ZN21IO80211InfraInterface30registerInfraEthernetInterfaceEPN26IOSkywalkEthernetInterface16RegistrationInfoEPP20IOSkywalkPacketQueuejP25IOSkywalkPacketBufferPoolS7_ - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 arm64:14.6.1/23.6.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211SkywalkInterface12getWorkQueueEv - 11.7.11/20.6.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211SkywalkInterface14getPeerManagerEv - 11.7.11/20.6.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211SkywalkInterface14setInterfaceIdEj - 11.7.11/20.6.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211SkywalkInterface16setInterfaceRoleEj
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface10getBSDNameEv - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface11bpfTapInputEP13IO80211BufferjPvm - 11.7.11/20.6.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface11bpfTapInputEP6__mbufjPvm
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface11postMessageEjPvm - 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface15enabledBySystemEv - 15.8.5/24.6.0 26.7.2/25.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface16dequeueTxPacketsEP15TxPacketRequest
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface16stopOutputQueuesEv - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface17startOutputQueuesEv - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface20reportTransmitStatusEP6__mbufiP14packet_info_tx - 15.8.5/24.6.0 26.7.2/25.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN23IO80211VirtualInterface8getIfnetEv - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZN24IO80211DynamicBufferPool11withOptionsEP24IO80211BufferPoolOptions - 11.7.11/20.6.0 12.7.6/21.6.0
+graft com.apple.iokit.IO80211Family __ZN24IO80211DynamicBufferPool9getBufferEv - 11.7.11/20.6.0 12.7.6/21.6.0
+graft com.apple.iokit.IO80211Family __ZTV16IO80211Interface - 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZTV17IO80211Controller
+graft com.apple.iokit.IO80211Family __ZTV19IO80211AWDLProtocol - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IO80211Family __ZTV19IO80211P2PInterface - 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211Family __ZTV20IO80211InfraProtocol - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IO80211Family __ZTV23IO80211SkywalkInterface
+graft com.apple.iokit.IO80211FamilyLegacy __ZN15IO80211WorkLoop8workLoopEv - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN16IO80211Interface10gMetaClassE - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN16IO80211Interface11postMessageEjPvm - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN16IO80211Interface6setLQMEy - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN16IO80211InterfaceC2EPK11OSMetaClass - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN16IO80211InterfaceD2Ev - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN17IO80211Controller10gMetaClassE - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN17IO80211Controller15setInfraChannelEP18apple80211_channel - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN17IO80211ControllerC2EPK11OSMetaClass - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN17IO80211ControllerD2Ev - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN19IO80211P2PInterface10gMetaClassE - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN19IO80211P2PInterfaceC2EPK11OSMetaClass - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN19IO80211P2PInterfaceD2Ev - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface10getBSDNameEv - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface11bpfTapInputEP6__mbufjPvm - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface11postMessageEjPvm - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface15enabledBySystemEv - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface16dequeueTxPacketsEP15TxPacketRequest - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface16stopOutputQueuesEv - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface17startOutputQueuesEv - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface20reportTransmitStatusEP6__mbufiP14packet_info_tx - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZN23IO80211VirtualInterface8getIfnetEv - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZTV16IO80211Interface - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZTV17IO80211Controller - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IO80211FamilyLegacy __ZTV19IO80211P2PInterface - 11.7.11/20.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+graft com.apple.iokit.IOAVFamily __ZN21IOAVVideoColorElement16withCapabilitiesE16IOAVStandardTypej22IOAVVideoPixelEncoding26IOAVVideoColorDynamicRange18IOAVVideoColorEOTF20IOAVVideoColorimetrybPK12OSDictionaryS7_S7_PK5OSSet - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOAVFamily __ZN22IOAVVideoTimingElement16setColorElementsEP7OSArray - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOAVFamily __ZN22IOAVVideoTimingElement8withDataEPK19IOAVVideoTimingData16IOAVStandardType23IOAVVideoTimingStandard - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOGraphicsFamily __ZN13IOAccelerator10gMetaClassE
+graft com.apple.iokit.IOGraphicsFamily __ZN13IOAcceleratorC2EPK11OSMetaClass
+graft com.apple.iokit.IOGraphicsFamily __ZN13IOAcceleratorD2Ev
+graft com.apple.iokit.IOGraphicsFamily __ZN13IOFramebuffer10gMetaClassE
+graft com.apple.iokit.IOGraphicsFamily __ZN13IOFramebufferC2EPK11OSMetaClass
+graft com.apple.iokit.IOGraphicsFamily __ZN13IOFramebufferD2Ev
+graft com.apple.iokit.IOGraphicsFamily __ZTV13IOAccelerator
+graft com.apple.iokit.IOGraphicsFamily __ZTV13IOFramebuffer
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy10gMetaClassE - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy12note_vbl_ISREj - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy13set_parameterE18IOMFBParameterNamePKyj - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy14dropSwap_gatedEP18IOMFBSwapIORequestb - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy14hotPlug_notifyEy - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy19dropNoOpSwaps_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy19swap_complete_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy20dropDummySwaps_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy22dropAbortedSwaps_gatedEb|__ZN25IOMobileFramebufferLegacy22dropAbortedSwaps_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy23dropObsoleteSwaps_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy23reset_vbl_timings_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy28update_swap_info_state_gatedEP18IOMFBSwapIORequest24IOMFBSwapCompletionState - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy31swap_info_notify_dispatch_gatedEPNS_12SwapInfoBlobE - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacyD2Ev - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN29IOMobileFramebufferUserClient26enqueueInIOSharedDataQueueEPyj - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZTV25IOMobileFramebufferLegacy - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IONetworkingFamily __ZN15IONetworkMedium6mediumEjyjjPKc
+graft com.apple.iokit.IONetworkingFamily __ZN15IONetworkMedium9addMediumEP12OSDictionaryPKS_
+graft com.apple.iokit.IONetworkingFamily __ZN18IOGatedOutputQueue10withTargetEP19IONetworkControllerP10IOWorkLoopj
+graft com.apple.iokit.IONetworkingFamily __ZN19IONetworkController16setCurrentMediumEPK15IONetworkMedium
+graft com.apple.iokit.IOSkywalkFamily __ZN15IOSkywalkPacket16prepareWithQueueEP20IOSkywalkPacketQueuejj
+graft com.apple.iokit.IOSkywalkFamily __ZN15IOSkywalkPacket22setDataOffsetAndLengthEtj
+graft com.apple.iokit.IOSkywalkFamily __ZN22IOSkywalkNetworkPacket11setHeadroomEh
+graft com.apple.iokit.IOSkywalkFamily __ZN22IOSkywalkNetworkPacket17setRxChecksumInfoEjt - 11.7.11/20.6.0 12.7.6/21.6.0
+graft com.apple.iokit.IOSkywalkFamily __ZN22IOSkywalkNetworkPacket18setIsLinkBroadcastEb
+graft com.apple.iokit.IOSkywalkFamily __ZN22IOSkywalkNetworkPacket18setIsLinkMulticastEb
+graft com.apple.iokit.IOSkywalkFamily __ZN22IOSkywalkNetworkPacket19setLinkHeaderLengthEh
+graft com.apple.iokit.IOSkywalkFamily __ZN25IOSkywalkPacketBufferPool14allocatePacketEjPP15IOSkywalkPacketj
+graft com.apple.iokit.IOSkywalkFamily __ZN25IOSkywalkPacketBufferPool16deallocatePacketEP15IOSkywalkPacket
+graft com.apple.iokit.IOSkywalkFamily __ZN25IOSkywalkPacketBufferPool8withNameEPKcP8OSObjectjPKNS_11PoolOptionsE
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkEthernetInterface20initRegistrationInfoEPNS_16RegistrationInfoEjm
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkEthernetInterface25registerEthernetInterfaceEPKNS_16RegistrationInfoEPP20IOSkywalkPacketQueuejP25IOSkywalkPacketBufferPoolS7_j
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkRxCompletionQueue14enqueuePacketsEPKP15IOSkywalkPacketjj
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkRxCompletionQueue8withPoolEP25IOSkywalkPacketBufferPooljjP8OSObjectPFjS3_PS_PP15IOSkywalkPacketjPvES8_j
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkRxSubmissionQueue8withPoolEP25IOSkywalkPacketBufferPooljjjP8OSObjectPFjS3_PS_PKP15IOSkywalkPacketjPvES9_j
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkTxCompletionQueue14enqueuePacketsEPKP15IOSkywalkPacketjj
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkTxCompletionQueue8withPoolEP25IOSkywalkPacketBufferPooljjP8OSObjectPFjS3_PS_PP15IOSkywalkPacketjPvES8_j
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkTxSubmissionQueue14requestDequeueEPvj
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkTxSubmissionQueue8withPoolEP25IOSkywalkPacketBufferPooljjP8OSObjectPFjS3_PS_PKP15IOSkywalkPacketjPvES9_j
+graft com.apple.iokit.IOSkywalkFamily __ZN26IOSkywalkTxSubmissionQueue8withPoolEP25IOSkywalkPacketBufferPooljjP8OSObjectPFjS3_PS_PjEPFjS3_S4_PKP15IOSkywalkPacketjPvESC_jj - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0
+graft com.apple.iokit.IOSkywalkFamily __ZNK15IOSkywalkPacket13getBufferSizeEv
+graft com.apple.iokit.IOSkywalkFamily __ZNK15IOSkywalkPacket13getDataLengthEv
+graft com.apple.iokit.IOSkywalkFamily __ZNK15IOSkywalkPacket13getDataOffsetEv
+graft com.apple.iokit.IOSkywalkFamily __ZNK15IOSkywalkPacket20getPacketBufferCountEv
+graft com.apple.iokit.IOSkywalkFamily __ZNK15IOSkywalkPacket21getDataVirtualAddressEv - 11.7.11/20.6.0
+kc _IODelay
+kc _IOFree
+kc _IOFreeAligned
+kc _IOIteratePageableMaps
+kc _IOLockAlloc
+kc _IOLockFree
+kc _IOLockLock
+kc _IOLockSleep
+kc _IOLockSleepDeadline
+kc _IOLockSleepDeadline_darwin14 - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _IOLockSleep_darwin14 - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _IOLockUnlock
+kc _IOLockWakeup
+kc _IOLockWakeup_darwin14 - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _IOLog
+kc _IOMalloc
+kc _IOMallocAligned
+kc _IOMallocZero
+kc _IOSimpleLockAlloc
+kc _IOSimpleLockFree
+kc _IOSimpleLockLock
+kc _IOSimpleLockUnlock
+kc _IOSleep
+kc _OSAddAtomic64
+kc _OSKextLoadKextWithIdentifier
+kc _PAGE_SHIFT_CONST - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+kc _PE_get_kc_header - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _PE_parse_boot_argn
+kc _VNOP_GETXATTR
+kc _VNOP_LINK - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _VNOP_MKDIR - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _VNOP_READDIR - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _VNOP_REMOVE - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _VNOP_REMOVEXATTR - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _VNOP_RENAME - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _VNOP_RENAMEX - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _VNOP_RMDIR - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _VNOP_SETXATTR
+kc _VNOP_SYMLINK - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc __Z16OSUnserializeXMLPKcPP8OSString
+kc __Z16OSUnserializeXMLPKcmPP8OSString
+kc __ZN10IOWorkLoop8workLoopEv
+kc __ZN11IOHIDDevice10conformsToEjj
+kc __ZN11IOHIDDevice10gMetaClassE
+kc __ZN11IOHIDDevice10handleOpenEP9IOServicejPv
+kc __ZN11IOHIDDevice10handleStopEP9IOService
+kc __ZN11IOHIDDevice11handleCloseEP9IOServicej
+kc __ZN11IOHIDDevice11handleStartEP9IOService
+kc __ZN11IOHIDDevice11setPropertyEPK8OSSymbolP8OSObject
+kc __ZN11IOHIDDevice12handleReportEP18IOMemoryDescriptor15IOHIDReportTypej
+kc __ZN11IOHIDDevice13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient
+kc __ZN11IOHIDDevice14completeReportEP8OSActionij
+kc __ZN11IOHIDDevice15createInterfaceEj
+kc __ZN11IOHIDDevice15registerElementEP19IOHIDElementPrivatePj
+kc __ZN11IOHIDDevice16destroyInterfaceEj
+kc __ZN11IOHIDDevice17postElementValuesEPjj
+kc __ZN11IOHIDDevice17publishPropertiesEP9IOService
+kc __ZN11IOHIDDevice17stopEventDeliveryEP15IOHIDEventQueuej
+kc __ZN11IOHIDDevice18checkEventDeliveryEP15IOHIDEventQueuejPb
+kc __ZN11IOHIDDevice18matchPropertyTableEP12OSDictionaryPi
+kc __ZN11IOHIDDevice18startEventDeliveryEP15IOHIDEventQueuejj
+kc __ZN11IOHIDDevice19newDeviceUsagePairsEv
+kc __ZN11IOHIDDevice19updateElementValuesEPjj
+kc __ZN11IOHIDDevice20handleReportWithTimeEyP18IOMemoryDescriptor15IOHIDReportTypej
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice18Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice19Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice20Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice21Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice22Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice23Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice24Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice25Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice26Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice27Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice28Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice29Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice30Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice31Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice32Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice33Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice34Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice35Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice36Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice37Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice38Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice39Ev
+kc __ZN11IOHIDDevice22_RESERVEDIOHIDDevice40Ev
+kc __ZN11IOHIDDevice25handleReportWithTimeAsyncEyP18IOMemoryDescriptor15IOHIDReportTypejjP15IOHIDCompletion
+kc __ZN11IOHIDDevice4initEP12OSDictionary
+kc __ZN11IOHIDDevice4stopEP9IOService
+kc __ZN11IOHIDDevice5startEP9IOService
+kc __ZN11IOHIDDevice7messageEjP9IOServicePv
+kc __ZN11IOHIDDevice8DispatchE5IORPC
+kc __ZN11IOHIDDevice9getReportEP18IOMemoryDescriptor15IOHIDReportTypej
+kc __ZN11IOHIDDevice9getReportEP18IOMemoryDescriptor15IOHIDReportTypejjP15IOHIDCompletion
+kc __ZN11IOHIDDevice9setReportEP18IOMemoryDescriptor15IOHIDReportTypej
+kc __ZN11IOHIDDevice9setReportEP18IOMemoryDescriptor15IOHIDReportTypejjP15IOHIDCompletion
+kc __ZN11IOHIDDeviceC2EPK11OSMetaClass
+kc __ZN11IOHIDDeviceD2Ev
+kc __ZN11IOHIDSystem12extPostEventEPvS0_S0_S0_S0_S0_
+kc __ZN11IOHIDSystem8instanceEv
+kc __ZN11IOMemoryMap9metaClassE
+kc __ZN11IOPCIDevice16setBusLeadEnableEb - 11.7.11/20.6.0
+kc __ZN11IOPCIDevice9metaClassE
+kc __ZN11OSMetaClass20getMetaClassWithNameEPK8OSSymbol
+kc __ZN11OSMetaClass21_RESERVEDOSMetaClass0Ev
+kc __ZN11OSMetaClass21_RESERVEDOSMetaClass1Ev
+kc __ZN11OSMetaClass21_RESERVEDOSMetaClass2Ev
+kc __ZN11OSMetaClass21_RESERVEDOSMetaClass3Ev
+kc __ZN11OSMetaClass21_RESERVEDOSMetaClass4Ev
+kc __ZN11OSMetaClass21_RESERVEDOSMetaClass5Ev
+kc __ZN11OSMetaClass21_RESERVEDOSMetaClass6Ev
+kc __ZN11OSMetaClass21_RESERVEDOSMetaClass7Ev
+kc __ZN11OSMetaClassC2EPKcPKS_j
+kc __ZN11OSMetaClassD2Ev
+kc __ZN11OSSerialize12withCapacityEj
+kc __ZN12IODMACommand12OutputHost64EPS_NS_9Segment64EPvj
+kc __ZN12IODMACommand17withSpecificationEPFbPS_NS_9Segment64EPvjEhyNS_14MappingOptionsEyjP8IOMapperS2_
+kc __ZN12IOUserClient10clientDiedEv
+kc __ZN12IOUserClient10gMetaClassE
+kc __ZN12IOUserClient10getServiceEv
+kc __ZN12IOUserClient12initWithTaskEP4taskPvj
+kc __ZN12IOUserClient13connectClientEPS_
+kc __ZN12IOUserClient17sendAsyncResult64EPyiS0_j
+kc __ZN12IOUserClient19clientMemoryForTypeEjPjPP18IOMemoryDescriptor
+kc __ZN12IOUserClient20exportObjectToClientEP4taskP8OSObjectPS3_
+kc __ZN12IOUserClient21copyClientEntitlementEP4taskPKc
+kc __ZN12IOUserClient22_RESERVEDIOUserClient0Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient1Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient2Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient3Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient4Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient5Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient6Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient7Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient8Ev
+kc __ZN12IOUserClient22_RESERVEDIOUserClient9Ev
+kc __ZN12IOUserClient23_RESERVEDIOUserClient10Ev
+kc __ZN12IOUserClient23_RESERVEDIOUserClient11Ev
+kc __ZN12IOUserClient23_RESERVEDIOUserClient12Ev
+kc __ZN12IOUserClient23_RESERVEDIOUserClient13Ev
+kc __ZN12IOUserClient23_RESERVEDIOUserClient14Ev
+kc __ZN12IOUserClient23_RESERVEDIOUserClient15Ev
+kc __ZN12IOUserClient23getExternalTrapForIndexEj
+kc __ZN12IOUserClient23releaseAsyncReference64EPy
+kc __ZN12IOUserClient23releaseNotificationPortEP8ipc_port
+kc __ZN12IOUserClient24getNotificationSemaphoreEjPP9semaphore
+kc __ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej
+kc __ZN12IOUserClient24registerNotificationPortEP8ipc_portjj
+kc __ZN12IOUserClient24registerNotificationPortEP8ipc_portjy
+kc __ZN12IOUserClient25getExternalMethodForIndexEj
+kc __ZN12IOUserClient26getTargetAndMethodForIndexEPP9IOServicej
+kc __ZN12IOUserClient30getExternalAsyncMethodForIndexEj
+kc __ZN12IOUserClient31getAsyncTargetAndMethodForIndexEPP9IOServicej
+kc __ZN12IOUserClient4initEP12OSDictionary
+kc __ZN12IOUserClient4initEv
+kc __ZN12IOUserClient8DispatchE5IORPC
+kc __ZN12IOUserClient9metaClassE
+kc __ZN12IOUserClientC2EPK11OSMetaClass
+kc __ZN12IOUserClientD2Ev
+kc __ZN12OSDictionary12withCapacityEj
+kc __ZN12OSDictionary14iterateObjectsEPvPFbS0_PK8OSSymbolP8OSObjectE
+kc __ZN12OSDictionary9metaClassE
+kc __ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E
+kc __ZN13IOSurfaceRoot12updateLimitsEjjjjj
+kc __ZN13IOSurfaceRoot13createSurfaceEP4taskP12OSDictionary
+kc __ZN13IOSurfaceRoot13lookupSurfaceEjP4task
+kc __ZN13IOSurfaceRoot21release_surface_asyncEP9IOSurface
+kc __ZN13IOSurfaceRoot27generateUniqueAcceleratorIDEPv
+kc __ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj
+kc __ZN14IODeviceMemory9withRangeEyy
+kc __ZN15IORegistryEntry11detachAboveEPK15IORegistryPlane
+kc __ZN15IORegistryEntry11setLocationEPK8OSSymbolPK15IORegistryPlane
+kc __ZN15IORegistryEntry11setLocationEPKcPK15IORegistryPlane
+kc __ZN15IORegistryEntry11setPropertyEPK8OSStringP8OSObject
+kc __ZN15IORegistryEntry11setPropertyEPK8OSSymbolP8OSObject
+kc __ZN15IORegistryEntry11setPropertyEPKcP8OSObject
+kc __ZN15IORegistryEntry11setPropertyEPKcPvj
+kc __ZN15IORegistryEntry11setPropertyEPKcS1_
+kc __ZN15IORegistryEntry11setPropertyEPKcb
+kc __ZN15IORegistryEntry11setPropertyEPKcyj
+kc __ZN15IORegistryEntry13attachToChildEPS_PK15IORegistryPlane
+kc __ZN15IORegistryEntry13childFromPathEPKcPK15IORegistryPlanePcPi
+kc __ZN15IORegistryEntry13setPropertiesEP8OSObject
+kc __ZN15IORegistryEntry14attachToParentEPS_PK15IORegistryPlane
+kc __ZN15IORegistryEntry14removePropertyEPK8OSString
+kc __ZN15IORegistryEntry14removePropertyEPK8OSSymbol
+kc __ZN15IORegistryEntry14removePropertyEPKc
+kc __ZN15IORegistryEntry15detachFromChildEPS_PK15IORegistryPlane
+kc __ZN15IORegistryEntry15getRegistryRootEv
+kc __ZN15IORegistryEntry16detachFromParentEPS_PK15IORegistryPlane
+kc __ZN15IORegistryEntry16setPropertyTableEP12OSDictionary
+kc __ZN15IORegistryEntry17runPropertyActionEPFiP8OSObjectPvS2_S2_S2_ES1_S2_S2_S2_S2_
+kc __ZN15IORegistryEntry18getRegistryEntryIDEv
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry0Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry1Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry2Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry3Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry4Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry5Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry6Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry7Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry8Ev
+kc __ZN15IORegistryEntry25_RESERVEDIORegistryEntry9Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry10Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry11Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry12Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry13Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry14Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry15Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry16Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry17Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry18Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry19Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry20Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry21Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry22Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry23Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry24Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry25Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry26Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry27Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry28Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry29Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry30Ev
+kc __ZN15IORegistryEntry26_RESERVEDIORegistryEntry31Ev
+kc __ZN15IORegistryEntry7setNameEPK8OSSymbolPK15IORegistryPlane
+kc __ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane
+kc __ZN15IORegistryEntry8fromPathEPKcPK15IORegistryPlanePcPiPS_
+kc __ZN15IORegistryEntry9detachAllEPK15IORegistryPlane
+kc __ZN15IORegistryEntry9metaClassE
+kc __ZN15OSMetaClassBase12safeMetaCastEPKS_PK11OSMetaClass
+kc __ZN15OSMetaClassBase25_RESERVEDOSMetaClassBase0Ev - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+kc __ZN15OSMetaClassBase25_RESERVEDOSMetaClassBase1Ev - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+kc __ZN15OSMetaClassBase25_RESERVEDOSMetaClassBase2Ev - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+kc __ZN15OSMetaClassBase25_RESERVEDOSMetaClassBase3Ev
+kc __ZN15OSMetaClassBase25_RESERVEDOSMetaClassBase4Ev
+kc __ZN15OSMetaClassBase25_RESERVEDOSMetaClassBase5Ev
+kc __ZN15OSMetaClassBase25_RESERVEDOSMetaClassBase6Ev
+kc __ZN15OSMetaClassBase25_RESERVEDOSMetaClassBase7Ev
+kc __ZN15OSMetaClassBase8DispatchE5IORPC
+kc __ZN17IOSharedDataQueue12withCapacityEj
+kc __ZN18IOMemoryDescriptor16withAddressRangeEyyjP4task
+kc __ZN18IOMemoryDescriptor17withAddressRangesEP14IOVirtualRangejjP4task
+kc __ZN18IOMemoryDescriptor18getPhysicalAddressEv
+kc __ZN18IOMemoryDescriptor19createMappingInTaskEP4taskyjyy
+kc __ZN18IOMemoryDescriptor9metaClassE
+kc __ZN18IORegistryIterator11iterateOverEP15IORegistryEntryPK15IORegistryPlanej
+kc __ZN18IOTimerEventSource16timerEventSourceEP8OSObjectPFvS1_PS_E
+kc __ZN20IOSurfaceDeviceCache10setCurrentEv
+kc __ZN20IOSurfaceDeviceCache14setControlFuncEPvPFvS0_PS_jyyE
+kc __ZN22IOInterruptEventSource20interruptEventSourceEP8OSObjectPFvS1_PS_iEP9IOServicei
+kc __ZN23IOMultiMemoryDescriptor15withDescriptorsEPP18IOMemoryDescriptorjjb
+kc __ZN24IOBufferMemoryDescriptor11withOptionsEjmm
+kc __ZN24IOBufferMemoryDescriptor12withCapacityEmjb
+kc __ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm
+kc __ZN24IOBufferMemoryDescriptor22inTaskWithPhysicalMaskEP4taskjyy
+kc __ZN24IOBufferMemoryDescriptor9metaClassE
+kc __ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb
+kc __ZN28IOFilterInterruptEventSource26filterInterruptEventSourceEP8OSObjectPFvS1_P22IOInterruptEventSourceiEPFbS1_PS_EP9IOServicei
+kc __ZN6OSData12withCapacityEj
+kc __ZN6OSData9metaClassE
+kc __ZN6OSData9withBytesEPKvj
+kc __ZN7OSArray11withObjectsEPPK8OSObjectjj
+kc __ZN7OSArray12withCapacityEj
+kc __ZN7OSArray9metaClassE
+kc __ZN8IOMapper19copyMapperForDeviceEP9IOService
+kc __ZN8OSNumber10withNumberEyj
+kc __ZN8OSNumber9metaClassE
+kc __ZN8OSObject18_RESERVEDOSObject0Ev
+kc __ZN8OSObject18_RESERVEDOSObject1Ev
+kc __ZN8OSObject18_RESERVEDOSObject2Ev
+kc __ZN8OSObject18_RESERVEDOSObject3Ev
+kc __ZN8OSObject18_RESERVEDOSObject4Ev
+kc __ZN8OSObject18_RESERVEDOSObject5Ev
+kc __ZN8OSObject18_RESERVEDOSObject6Ev
+kc __ZN8OSObject18_RESERVEDOSObject7Ev
+kc __ZN8OSObject18_RESERVEDOSObject8Ev
+kc __ZN8OSObject18_RESERVEDOSObject9Ev
+kc __ZN8OSObject19_RESERVEDOSObject10Ev
+kc __ZN8OSObject19_RESERVEDOSObject11Ev
+kc __ZN8OSObject19_RESERVEDOSObject12Ev
+kc __ZN8OSObject19_RESERVEDOSObject13Ev
+kc __ZN8OSObject19_RESERVEDOSObject14Ev
+kc __ZN8OSObject19_RESERVEDOSObject15Ev
+kc __ZN8OSObject4initEv
+kc __ZN8OSObjectdlEPvm
+kc __ZN8OSObjectnwEm
+kc __ZN8OSString11withCStringEPKc
+kc __ZN8OSString9metaClassE
+kc __ZN8OSSymbol11withCStringEPKc
+kc __ZN9IOService10adjustBusyEi
+kc __ZN9IOService10gMetaClassE
+kc __ZN9IOService10handleOpenEPS_jPv
+kc __ZN9IOService10joinPMtreeEPS_
+kc __ZN9IOService11getPlatformEv
+kc __ZN9IOService11handleCloseEPS_j
+kc __ZN9IOService12didTerminateEPS_jPb
+kc __ZN9IOService12getBusyStateEv
+kc __ZN9IOService12getResourcesEv
+kc __ZN9IOService12nameMatchingEPKcP12OSDictionary
+kc __ZN9IOService12requestProbeEj
+kc __ZN9IOService12tellChangeUpEm
+kc __ZN9IOService12updateReportEP19IOReportChannelListjPvS2_
+kc __ZN9IOService13addPowerChildEPS_
+kc __ZN9IOService13askChangeDownEm
+kc __ZN9IOService13matchLocationEPS_
+kc __ZN9IOService13messageClientEjP8OSObjectPvm
+kc __ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient
+kc __ZN9IOService13newUserClientEP4taskPvjPP12IOUserClient
+kc __ZN9IOService13setPowerStateEmPS_
+kc __ZN9IOService13willTerminateEPS_j
+kc __ZN9IOService14activityTickleEmm
+kc __ZN9IOService14applyToClientsEPFvPS_PvES1_
+kc __ZN9IOService14causeInterruptEi
+kc __ZN9IOService14messageClientsEjPvm
+kc __ZN9IOService14tellChangeDownEm
+kc __ZN9IOService15comparePropertyEP12OSDictionaryPK8OSString
+kc __ZN9IOService15comparePropertyEP12OSDictionaryPKc
+kc __ZN9IOService15configureReportEP19IOReportChannelListjPvS2_
+kc __ZN9IOService15enableInterruptEi
+kc __ZN9IOService15errnoFromReturnEi
+kc __ZN9IOService15getDeviceMemoryEv
+kc __ZN9IOService15nextIdleTimeoutEyyj
+kc __ZN9IOService15powerChangeDoneEm
+kc __ZN9IOService15publishResourceEPKcP8OSObject
+kc __ZN9IOService15registerServiceEj
+kc __ZN9IOService15serviceMatchingEPKcP12OSDictionary
+kc __ZN9IOService15setDeviceMemoryEP7OSArray
+kc __ZN9IOService15terminateClientEPS_j
+kc __ZN9IOService16allowPowerChangeEm
+kc __ZN9IOService16applyToProvidersEPFvPS_PvES1_
+kc __ZN9IOService16disableInterruptEi
+kc __ZN9IOService16getInterruptTypeEiPi
+kc __ZN9IOService16registerInterestEPK8OSSymbolPFiPvS3_jPS_S3_mES3_S3_
+kc __ZN9IOService16removePowerChildEP17IOPowerConnection
+kc __ZN9IOService16requestTerminateEPS_j
+kc __ZN9IOService16stringFromReturnEi
+kc __ZN9IOService16tellNoChangeDownEm
+kc __ZN9IOService17addNeededResourceEPKc
+kc __ZN9IOService17applyToInterestedEPK8OSSymbolPFvP8OSObjectPvES5_
+kc __ZN9IOService17cancelPowerChangeEm
+kc __ZN9IOService17comparePropertiesEP12OSDictionaryP12OSCollection
+kc __ZN9IOService17getAggressivenessEmPm
+kc __ZN9IOService17registerInterruptEiP8OSObjectPFvS1_PvPS_iES2_
+kc __ZN9IOService17setAggressivenessEmm
+kc __ZN9IOService18getResourceServiceEv
+kc __ZN9IOService18lockForArbitrationEb
+kc __ZN9IOService18matchPropertyTableEP12OSDictionary
+kc __ZN9IOService18matchPropertyTableEP12OSDictionaryPi
+kc __ZN9IOService18setIdleTimerPeriodEm
+kc __ZN9IOService18systemWillShutdownEj
+kc __ZN9IOService19_RESERVEDIOService0Ev - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+kc __ZN9IOService19_RESERVEDIOService1Ev - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+kc __ZN9IOService19_RESERVEDIOService2Ev
+kc __ZN9IOService19_RESERVEDIOService3Ev
+kc __ZN9IOService19_RESERVEDIOService4Ev
+kc __ZN9IOService19_RESERVEDIOService5Ev
+kc __ZN9IOService19_RESERVEDIOService6Ev
+kc __ZN9IOService19_RESERVEDIOService7Ev
+kc __ZN9IOService19_RESERVEDIOService8Ev
+kc __ZN9IOService19_RESERVEDIOService9Ev
+kc __ZN9IOService19copyMatchingServiceEP12OSDictionary
+kc __ZN9IOService19registerPowerDriverEPS_P14IOPMPowerStatem
+kc __ZN9IOService19unregisterInterruptEi
+kc __ZN9IOService20_RESERVEDIOService10Ev
+kc __ZN9IOService20_RESERVEDIOService11Ev
+kc __ZN9IOService20_RESERVEDIOService12Ev
+kc __ZN9IOService20_RESERVEDIOService13Ev
+kc __ZN9IOService20_RESERVEDIOService14Ev
+kc __ZN9IOService20_RESERVEDIOService15Ev
+kc __ZN9IOService20_RESERVEDIOService16Ev
+kc __ZN9IOService20_RESERVEDIOService17Ev
+kc __ZN9IOService20_RESERVEDIOService18Ev
+kc __ZN9IOService20_RESERVEDIOService19Ev
+kc __ZN9IOService20_RESERVEDIOService20Ev
+kc __ZN9IOService20_RESERVEDIOService21Ev
+kc __ZN9IOService20_RESERVEDIOService22Ev
+kc __ZN9IOService20_RESERVEDIOService23Ev
+kc __ZN9IOService20_RESERVEDIOService24Ev
+kc __ZN9IOService20_RESERVEDIOService25Ev
+kc __ZN9IOService20_RESERVEDIOService26Ev
+kc __ZN9IOService20_RESERVEDIOService27Ev
+kc __ZN9IOService20_RESERVEDIOService28Ev
+kc __ZN9IOService20_RESERVEDIOService29Ev
+kc __ZN9IOService20_RESERVEDIOService30Ev
+kc __ZN9IOService20_RESERVEDIOService31Ev
+kc __ZN9IOService20_RESERVEDIOService32Ev
+kc __ZN9IOService20_RESERVEDIOService33Ev
+kc __ZN9IOService20_RESERVEDIOService34Ev
+kc __ZN9IOService20_RESERVEDIOService35Ev
+kc __ZN9IOService20_RESERVEDIOService36Ev
+kc __ZN9IOService20_RESERVEDIOService37Ev
+kc __ZN9IOService20_RESERVEDIOService38Ev
+kc __ZN9IOService20_RESERVEDIOService39Ev
+kc __ZN9IOService20_RESERVEDIOService40Ev
+kc __ZN9IOService20_RESERVEDIOService41Ev
+kc __ZN9IOService20_RESERVEDIOService42Ev
+kc __ZN9IOService20_RESERVEDIOService43Ev
+kc __ZN9IOService20_RESERVEDIOService44Ev
+kc __ZN9IOService20_RESERVEDIOService45Ev
+kc __ZN9IOService20_RESERVEDIOService46Ev
+kc __ZN9IOService20_RESERVEDIOService47Ev
+kc __ZN9IOService20callPlatformFunctionEPK8OSSymbolbPvS3_S3_S3_
+kc __ZN9IOService20callPlatformFunctionEPKcbPvS2_S2_S2_
+kc __ZN9IOService20getDeviceMemoryCountEv
+kc __ZN9IOService20unlockForArbitrationEv
+kc __ZN9IOService21powerStateDidChangeToEmmPS_
+kc __ZN9IOService22copyClientWithCategoryEPK8OSSymbol
+kc __ZN9IOService22powerStateWillChangeToEmmPS_
+kc __ZN9IOService22waitForMatchingServiceEP12OSDictionaryy
+kc __ZN9IOService23acknowledgeNotificationEPvj
+kc __ZN9IOService23addMatchingNotificationEPK8OSSymbolP12OSDictionaryPFbPvS5_PS_P10IONotifierES5_S5_i
+kc __ZN9IOService23requestPowerDomainStateEmP17IOPowerConnectionm
+kc __ZN9IOService24getDeviceMemoryWithIndexEj
+kc __ZN9IOService24mapDeviceMemoryWithIndexEjj
+kc __ZN9IOService24powerStateForDomainStateEm
+kc __ZN9IOService27maxCapabilityForDomainStateEm
+kc __ZN9IOService31initialPowerStateForDomainStateEm
+kc __ZN9IOService4freeEv
+kc __ZN9IOService4initEP12OSDictionary
+kc __ZN9IOService4initEP15IORegistryEntryPK15IORegistryPlane
+kc __ZN9IOService4openEPS_jPv
+kc __ZN9IOService4stopEPS_
+kc __ZN9IOService5closeEPS_j
+kc __ZN9IOService5probeEPS_Pi
+kc __ZN9IOService5startEPS_
+kc __ZN9IOService6PMinitEv
+kc __ZN9IOService6PMstopEv
+kc __ZN9IOService6attachEPS_
+kc __ZN9IOService6detachEPS_
+kc __ZN9IOService7messageEjPS_Pv
+kc __ZN9IOService8DispatchE5IORPC
+kc __ZN9IOService8finalizeEj
+kc __ZN9IOService9metaClassE
+kc __ZN9IOService9terminateEj
+kc __ZN9IOService9waitQuietEy
+kc __ZN9IOServiceC2EPK11OSMetaClass
+kc __ZN9IOServiceD2Ev
+kc __ZN9IOSurface11lockSurfaceEjPj
+kc __ZN9IOSurface12clientRetainEv
+kc __ZN9IOSurface13unlockSurfaceEjPj
+kc __ZN9IOSurface24getImageOriginAndExtentsEv
+kc __ZN9IOSurface25deviceCacheForAcceleratorEPvjj
+kc __ZN9IOSurface8setValueEPKcPK15OSMetaClassBasePj
+kc __ZN9OSBoolean9metaClassE
+kc __ZNK11IOHIDDevice12handleIsOpenEPK9IOService
+kc __ZNK11IOHIDDevice15newSerialNumberEv
+kc __ZNK11IOHIDDevice16newVersionNumberEv
+kc __ZNK11IOHIDDevice18newTransportStringEv
+kc __ZNK11IOHIDDevice19newLocationIDNumberEv
+kc __ZNK11IOHIDDevice20newCountryCodeNumberEv
+kc __ZNK11IOHIDDevice21newSerialNumberStringEv
+kc __ZNK11IOHIDDevice23newReportIntervalNumberEv
+kc __ZNK11IOHIDDevice23newVendorIDSourceNumberEv
+kc __ZNK11IOHIDDevice33getMemoryWithCurrentElementValuesEv
+kc __ZNK11OSMetaClass12getClassNameEv
+kc __ZNK11OSMetaClass12getClassSizeEv
+kc __ZNK11OSMetaClass12getMetaClassEv
+kc __ZNK11OSMetaClass12taggedRetainEPKv
+kc __ZNK11OSMetaClass13getSuperClassEv
+kc __ZNK11OSMetaClass13taggedReleaseEPKv
+kc __ZNK11OSMetaClass13taggedReleaseEPKvi
+kc __ZNK11OSMetaClass14getRetainCountEv
+kc __ZNK11OSMetaClass19instanceConstructedEv
+kc __ZNK11OSMetaClass6retainEv
+kc __ZNK11OSMetaClass7releaseEi
+kc __ZNK11OSMetaClass7releaseEv
+kc __ZNK11OSMetaClass9serializeEP11OSSerialize
+kc __ZNK15IORegistryEntry11compareNameEP8OSStringPS1_
+kc __ZNK15IORegistryEntry11getLocationEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry11getPropertyEPK8OSString
+kc __ZNK15IORegistryEntry11getPropertyEPK8OSStringPK15IORegistryPlanej
+kc __ZNK15IORegistryEntry11getPropertyEPK8OSSymbol
+kc __ZNK15IORegistryEntry11getPropertyEPK8OSSymbolPK15IORegistryPlanej
+kc __ZNK15IORegistryEntry11getPropertyEPKc
+kc __ZNK15IORegistryEntry11getPropertyEPKcPK15IORegistryPlanej
+kc __ZNK15IORegistryEntry12compareNamesEP8OSObjectPP8OSString
+kc __ZNK15IORegistryEntry12copyLocationEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry12copyPropertyEPK8OSString
+kc __ZNK15IORegistryEntry12copyPropertyEPK8OSStringPK15IORegistryPlanej
+kc __ZNK15IORegistryEntry12copyPropertyEPK8OSSymbol
+kc __ZNK15IORegistryEntry12copyPropertyEPK8OSSymbolPK15IORegistryPlanej
+kc __ZNK15IORegistryEntry12copyPropertyEPKc
+kc __ZNK15IORegistryEntry12copyPropertyEPKcPK15IORegistryPlanej
+kc __ZNK15IORegistryEntry13getChildEntryEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry14applyToParentsEPFvPS_PvES1_PK15IORegistryPlane
+kc __ZNK15IORegistryEntry14copyChildEntryEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry14getParentEntryEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry15applyToChildrenEPFvPS_PvES1_PK15IORegistryPlane
+kc __ZNK15IORegistryEntry15copyParentEntryEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry16getChildIteratorEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry16getPathComponentEPcPiPK15IORegistryPlane
+kc __ZNK15IORegistryEntry17getParentIteratorEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry24dictionaryWithPropertiesEv
+kc __ZNK15IORegistryEntry7getNameEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry7getPathEPcPiPK15IORegistryPlane
+kc __ZNK15IORegistryEntry7inPlaneEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry7isChildEPS_PK15IORegistryPlaneb
+kc __ZNK15IORegistryEntry8copyNameEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry8getDepthEPK15IORegistryPlane
+kc __ZNK15IORegistryEntry8isParentEPS_PK15IORegistryPlaneb
+kc __ZNK15OSMetaClassBase8metaCastEPKc
+kc __ZNK15OSMetaClassBase9isEqualToEPKS_
+kc __ZNK8OSObject12taggedRetainEPKv
+kc __ZNK8OSObject13taggedReleaseEPKv
+kc __ZNK8OSObject13taggedReleaseEPKvi
+kc __ZNK8OSObject14getRetainCountEv
+kc __ZNK8OSObject6retainEv
+kc __ZNK8OSObject7releaseEi
+kc __ZNK8OSObject7releaseEv
+kc __ZNK8OSObject9serializeEP11OSSerialize
+kc __ZNK9IOService10isInactiveEv
+kc __ZNK9IOService11getProviderEv
+kc __ZNK9IOService11getWorkLoopEv
+kc __ZNK9IOService12handleIsOpenEPKS_
+kc __ZNK9IOService17getClientIteratorEv
+kc __ZNK9IOService19getProviderIteratorEv
+kc __ZNK9IOService19serializePropertiesEP11OSSerialize
+kc __ZNK9IOService21getOpenClientIteratorEv
+kc __ZNK9IOService23getOpenProviderIteratorEv
+kc __ZNK9IOService6isOpenEPKS_
+kc __ZNK9IOService8getStateEv
+kc __ZNK9IOService9getClientEv
+kc __ZNK9IOSurface11getLockSeedEv
+kc __ZNK9IOSurface12getAllocSizeEv
+kc __ZNK9IOSurface12getSurfaceIDEv
+kc __ZNK9IOSurface13getBaseOffsetEv
+kc __ZNK9IOSurface13getPlaneCountEv
+kc __ZNK9IOSurface13getPlaneWidthEj
+kc __ZNK9IOSurface13getUnlockSeedEv
+kc __ZNK9IOSurface14getBytesPerRowEv
+kc __ZNK9IOSurface14getPixelFormatEv
+kc __ZNK9IOSurface14getPlaneHeightEj
+kc __ZNK9IOSurface14getPlaneOffsetEj
+kc __ZNK9IOSurface18getBytesPerElementEv
+kc __ZNK9IOSurface19getMemoryDescriptorEv
+kc __ZNK9IOSurface19getPlaneBytesPerRowEj
+kc __ZNK9IOSurface20getClientRetainCountEv
+kc __ZNK9IOSurface8getWidthEv
+kc __ZNK9IOSurface9getHeightEv
+kc __ZTV11IOHIDDevice
+kc __ZTV12IOUserClient
+kc __ZTV9IOService
+kc ___bzero
+kc ___stack_chk_fail
+kc ___stack_chk_guard
+kc _absolutetime_to_nanoseconds
+kc _assert_wait
+kc _bzero
+kc _clock_get_calendar_microtime
+kc _clock_get_uptime
+kc _clock_interval_to_deadline
+kc _copyin
+kc _copyinstr
+kc _copyout
+kc _cpu_number
+kc _current_task
+kc _current_thread
+kc _gIODTPlane
+kc _gIOFirstPublishNotification
+kc _gIOGeneralInterest
+kc _gIOPublishNotification
+kc _gIOServicePlane
+kc _gOSKextUnresolved
+kc _ifnet_flags
+kc _ifnet_lladdr_copy_bytes
+kc _ifnet_set_lladdr
+kc _kOSBooleanFalse
+kc _kOSBooleanTrue
+kc _kernel_map
+kc _kernel_task
+kc _kernel_thread_start
+kc _mach_absolute_time
+kc _mach_continuous_time
+kc _mach_vm_region
+kc _mbuf_copyback
+kc _mbuf_copydata
+kc _mbuf_nextpkt
+kc _mbuf_pkthdr_len
+kc _mbuf_setnextpkt
+kc _memcmp
+kc _memcpy
+kc _memmove
+kc _memset
+kc _ml_set_interrupts_enabled
+kc _mp_rendezvous_no_intrs - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+kc _nanoseconds_to_absolutetime
+kc _proc_name
+kc _proc_rele
+kc _proc_self
+kc _proc_selfname
+kc _proc_selfpid
+kc _proc_signal
+kc _registerPrioritySleepWakeInterest
+kc _snprintf
+kc _strchr
+kc _strcmp
+kc _strlcat
+kc _strlcpy
+kc _strlen
+kc _strncmp
+kc _strnlen
+kc _sysctlbyname
+kc _task_deallocate
+kc _task_reference
+kc _thread_block
+kc _thread_call_allocate
+kc _thread_call_allocate_with_options
+kc _thread_call_cancel
+kc _thread_call_cancel_wait
+kc _thread_call_enter
+kc _thread_call_enter_delayed
+kc _thread_call_free
+kc _thread_deallocate
+kc _thread_terminate
+kc _thread_wakeup_prim
+kc _uio_addiov
+kc _uio_create
+kc _uio_free
+kc _uio_offset
+kc _uio_reset
+kc _uio_resid
+kc _version
+kc _version_major
+kc _version_minor
+kc _vfs_context_create
+kc _vfs_context_proc
+kc _vfs_context_rele
+kc _vfs_context_ucred
+kc _vfs_isrdonly
+kc _vfs_rootvnode
+kc _vfs_statfs
+kc _vn_getpath
+kc _vn_rdwr
+kc _vnode_close
+kc _vnode_getattr
+kc _vnode_isdir
+kc _vnode_isreg
+kc _vnode_lookup
+kc _vnode_mount
+kc _vnode_open
+kc _vnode_put
+kc _vnode_setattr
+kc _vnode_update_identity
+kc _vnode_vtype
+kc _vnop_create_desc
+kc _vnop_getxattr_desc
+kc _vnop_mkdir_desc
+kc _vnop_readdir_desc
+kc _vnop_remove_desc
+kc _vnop_removexattr_desc
+kc _vnop_rename_desc
+kc _vnop_renamex_desc
+kc _vnop_rmdir_desc
+kc _vnop_symlink_desc
+kc _vsnprintf
+sel URLByDeletingLastPathComponent
+sel URLForResource:withExtension:
+sel UTF8String
+sel absoluteString
+sel addObject:
+sel addObjectsFromArray:
+sel addPresentScheduledHandler:
+sel addressRanges - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0
+sel allKeys
+sel allObjects
+sel allValues
+sel allocWithZone:
+sel alphaBlendOperation
+sel appendFormat:
+sel appendString:
+sel argumentDescriptor
+sel argumentIndex
+sel array
+sel arrayByAddingObjectsFromArray:
+sel arrayType
+sel arrayWithArray:
+sel arrayWithCapacity:
+sel arrayWithObjects:
+sel arrayWithObjects:count:
+sel attributeIndex
+sel attributeType
+sel attributes
+sel backFaceStencil
+sel binaryArchives
+sel binaryFunctions
+sel boolValue
+sel borderColor
+sel broadcast
+sel bufferIndex
+sel bundleIdentifier
+sel bytes
+sel canGenerateMipmapLevels
+sel checkResourceIsReachableAndReturnError:
+sel clearColor
+sel clearDepth
+sel clearStencil
+sel code
+sel colorAttachments
+sel commandTypes
+sel compare:
+sel compareFunction
+sel componentsJoinedByString:
+sel componentsSeparatedByString:
+sel computeFunction
+sel constantBlockAlignment
+sel constantValues
+sel containsObject:
+sel controlDependencies - 11.7.11/20.6.0 # of a stitched library's descriptor and graph, classes of macOS 12
+sel copy
+sel count
+sel countForObject:
+sel dataType
+sel dataWithBytes:length:
+sel dataWithContentsOfFile:options:error:
+sel dataWithContentsOfURL:options:error:
+sel dataWithPropertyList:format:options:error:
+sel dateWithTimeIntervalSinceNow:
+sel decodeObjectOfClass:forKey:
+sel defaultManager
+sel defaultRasterSampleCount
+sel depthAttachment
+sel depthAttachmentPixelFormat
+sel depthCompareFunction
+sel depthFailureOperation
+sel depthPlane
+sel depthResolveFilter
+sel depthStencilPassOperation
+sel destinationAlphaBlendFactor
+sel destinationRGBBlendFactor
+sel dictionary
+sel dictionaryWithCapacity:
+sel dictionaryWithDictionary:
+sel dictionaryWithObject:forKey:
+sel dictionaryWithObjects:forKeys:count:
+sel dispatchQueue
+sel domain
+sel elementIsArgumentBuffer
+sel elementPointerType
+sel elementTextureReferenceType
+sel elementType
+sel encodeObject:forKey:
+sel errorWithDomain:code:userInfo:
+sel exceptionWithName:reason:userInfo:
+sel fileExistsAtPath:isDirectory:
+sel fileSystemRepresentation
+sel fileURLWithPath:
+sel fileURLWithPath:isDirectory:
+sel floatValue
+sel format
+sel fragmentFunction
+sel fragmentLinkedFunctions - 11.7.11/20.6.0 # collectLinked asks for each getter it is given
+sel framebufferOnly
+sel frontFaceStencil
+sel functionCount
+sel functionDescriptor
+sel functionGraphs - 11.7.11/20.6.0 # of a stitched library's descriptor and graph, classes of macOS 12
+sel functionName
+sel functions
+sel getArgumentTypeAtIndex:
+sel getSamplePositions:count:
+sel groups
+sel hasPrefix:
+sel horizontalSampleStorage
+sel indexBufferIndex
+sel indexOfObjectPassingTest:
+sel indexType
+sel inheritBuffers
+sel inheritPipelineState
+sel init
+sel initWithArrayLength:elementType:stride:pixelFormat:aluType:details:
+sel initWithCapacity:
+sel initWithDataType:
+sel initWithDataType:textureType:access:isDepthTexture:
+sel initWithDevice:path:compressionType:error:uncached: - 11.7.11/20.6.0 12.7.6/21.6.0 # rgfxMetalIOClass asks the class
+sel initWithDevice:path:error:uncached: - 11.7.11/20.6.0 12.7.6/21.6.0 # rgfxMetalIOClass asks the class
+sel initWithElementType:elementTypeDescription:access:alignment:dataSize:elementIsIndirectArgumentBuffer:isConstantBuffer:
+sel initWithElementType:elementTypeDescription:access:alignment:dataSize:elementIsIndirectArgumentBuffer:isConstantBuffer:doRetain:
+sel initWithFormat:arguments:
+sel initWithIOSurface:label:
+sel initWithMembers:count:
+sel initWithMembers:count:typeName: - 11.7.11/20.6.0
+sel initWithName:access:isActive:locationIndex:arraySize:dataType:textureType:isDepthTexture:
+sel initWithName:offset:dataType:pixelFormat:aluType:indirectArgumentIndex:render_target:raster_order_group:details:
+sel initWithName:type:access:active:index:dataType:builtInType:
+sel initWithName:type:access:active:index:dataType:builtInType:meshVertexStructType:meshPrimitiveStructType:meshVertexCount:meshPrimitiveCount:meshTopologyType: - 11.7.11/20.6.0 12.7.6/21.6.0 # the reflection's classes are taken only with their initialisers
+sel initWithName:type:access:index:active:arrayLength:
+sel initWithName:type:access:index:active:arrayLength:typeDescription:
+sel initWithName:type:access:isActive:index:dataSize:masterStructMembers:aliasImplicitImageBlock:aliasImplicitImageBlockRenderTarget:
+sel initWithName:type:access:isActive:index:kind:dataSize:masterStructMembers:aliasImplicitImageBlock:aliasImplicitImageBlockRenderTarget:
+sel initWithName:type:access:isActive:locationIndex:arraySize:dataType:dataSize:alignment:
+sel initWithName:type:access:isActive:locationIndex:arraySize:dataType:pixelFormat:aluType:isConstantBuffer:dataSize:alignment:
+sel initWithName:type:access:isActive:locationIndex:dataType:pixelFormat:aluType:dataSize:alignment:
+sel initWithObjects:count:
+sel initWithSharedEvent:
+sel inputPrimitiveTopology
+sel instancesRespondToSelector:
+sel ioSurface
+sel isActive
+sel isAlphaToCoverageEnabled
+sel isAlphaToOneEnabled
+sel isBlendingEnabled
+sel isDepthWriteEnabled
+sel isEqualToArray:
+sel isEqualToString:
+sel isFileURL
+sel isOperatingSystemAtLeastVersion:
+sel isPatchControlPointData
+sel isPatchData
+sel isRasterizationEnabled
+sel isTessellationFactorScaleEnabled
+sel lastPathComponent
+sel layerAtIndex:
+sel layouts
+sel level
+sel levelRange - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 # of a texture view's descriptor, a class of macOS 26
+sel libraryDataContents
+sel linkedFunctions
+sel loadAction
+sel localizedDescription
+sel lock
+sel lodAverage
+sel lodBias
+sel lodMaxClamp
+sel lodMinClamp
+sel magFilter
+sel mainBundle
+sel mapTableWithKeyOptions:valueOptions:
+sel maxAnisotropy
+sel maxCallStackDepth
+sel maxFragmentBufferBindCount
+sel maxFragmentCallStackDepth - 11.7.11/20.6.0
+sel maxKernelBufferBindCount
+sel maxTessellationFactor
+sel maxVertexBufferBindCount
+sel maxVertexCallStackDepth - 11.7.11/20.6.0
+sel members
+sel meshFunction - 11.7.11/20.6.0 12.7.6/21.6.0 # of a mesh pipeline's descriptor, a class of macOS 13
+sel meshLinkedFunctions - 11.7.11/20.6.0 12.7.6/21.6.0 # collectLinked asks for each getter it is given
+sel meshThreadgroupSizeIsMultipleOfThreadExecutionWidth - 11.7.11/20.6.0 12.7.6/21.6.0 # of a mesh pipeline's descriptor, a class of macOS 13
+sel minFilter
+sel mipFilter
+sel noCopy - 11.7.11/20.6.0
+sel nodes
+sel normalizedCoordinates
+sel null
+sel numberOfArguments
+sel numberWithUnsignedInt:
+sel numberWithUnsignedInteger:
+sel numberWithUnsignedLongLong:
+sel objectAtIndexedSubscript:
+sel objectForKey:
+sel objectForKeyedSubscript:
+sel objectFunction - 11.7.11/20.6.0 12.7.6/21.6.0 # of a mesh pipeline's descriptor, a class of macOS 13
+sel objectLinkedFunctions - 11.7.11/20.6.0 12.7.6/21.6.0 # collectLinked asks for each getter it is given
+sel objectThreadgroupSizeIsMultipleOfThreadExecutionWidth - 11.7.11/20.6.0 12.7.6/21.6.0 # of a mesh pipeline's descriptor, a class of macOS 13
+sel offset
+sel openGLModeEnabled
+sel orderedSet
+sel outputNode - 11.7.11/20.6.0 # of a stitched library's descriptor and graph, classes of macOS 12
+sel parentGPUAddress - 11.7.11/20.6.0
+sel parentGPUSize - 11.7.11/20.6.0
+sel path
+sel payloadMemoryLength - 11.7.11/20.6.0 12.7.6/21.6.0 # of a mesh pipeline's descriptor, a class of macOS 13
+sel physicalMemory
+sel pinnedGPUAddress - 11.7.11/20.6.0
+sel placementSparsePageSize - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0
+sel pointerTag - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0
+sel pointerType
+sel present
+sel presentAfterMinimumDuration:
+sel presentAtTime:
+sel privateFunctions
+sel processInfo
+sel rAddressMode
+sel rangeOfString:
+sel rasterSampleCount
+sel rasterizationRateMap
+sel rasterizationRateMapDescriptorWithScreenSize:layerCount:layers:
+sel readMask
+sel reductionMode
+sel removeAllObjects
+sel removeObject:
+sel removeObjectForKey:
+sel renderTargetArrayLength
+sel renderTargetHeight
+sel renderTargetWidth
+sel resolveDepthPlane
+sel resolveLevel
+sel resolveSlice
+sel resolveTexture
+sel reverseObjectEnumerator
+sel rgbBlendOperation
+sel sAddressMode
+sel set
+sel setAccess:
+sel setArrayLength:
+sel setBinaryArchives:
+sel setComputeFunction:
+sel setConstantValues:
+sel setCpuType:
+sel setDataType:
+sel setDriverVersion:
+sel setFormat:
+sel setFragmentFunction:
+sel setFunctions:
+sel setIndex:
+sel setIndirectArgumentIndexStride:
+sel setIsArgument: - 11.7.11/20.6.0 12.7.6/21.6.0
+sel setIsIndirectArgumentBuffer:
+sel setIsUsed: - 11.7.11/20.6.0 12.7.6/21.6.0
+sel setName:
+sel setObject:forKey:
+sel setObject:forKeyedSubscript:
+sel setPixelFormat:
+sel setSpecializedName:
+sel setStageInputDescriptor:
+sel setStorageMode:
+sel setSubType:
+sel setSwizzle:
+sel setTextureType:
+sel setUsage:
+sel setVersion:
+sel setVertexDescriptor:
+sel setVertexDescriptorBuffer:
+sel setVertexFunction:
+sel setWithCapacity:
+sel signatureWithObjCTypes:
+sel sleepForTimeInterval:
+sel slice
+sel sliceRange - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 # of a texture view's descriptor, a class of macOS 26
+sel sortedArrayUsingSelector:
+sel sourceAlphaBlendFactor
+sel sourceRGBBlendFactor
+sel specializedName
+sel stageInputDescriptor
+sel stencilAttachment
+sel stencilAttachmentPixelFormat
+sel stencilCompareFunction
+sel stencilFailureOperation
+sel stencilResolveFilter
+sel stepFunction
+sel stepRate
+sel storeAction
+sel storeActionOptions
+sel stride
+sel string
+sel stringByAppendingString:
+sel stringByPaddingToLength:withString:startingAtIndex:
+sel stringByTrimmingCharactersInSet:
+sel stringValue
+sel stringWithCapacity:
+sel stringWithFormat:
+sel stringWithString:
+sel stringWithUTF8String:
+sel strongToWeakObjectsMapTable
+sel substringFromIndex:
+sel substringToIndex:
+sel supportArgumentBuffers
+sel tAddressMode
+sel tessellationControlPointIndexType
+sel tessellationFactorFormat
+sel tessellationFactorStepFunction
+sel tessellationOutputWindingOrder
+sel tessellationPartitionMode
+sel texture
+sel texture2DDescriptorWithPixelFormat:width:height:mipmapped:
+sel textureReferenceType
+sel threadGroupSizeIsMultipleOfThreadExecutionWidth
+sel tileFunction
+sel unlock
+sel unsignedLongLongValue
+sel unsignedLongValue
+sel uppercaseString
+sel url
+sel userInfo
+sel valueForKey:
+sel vertexDescriptor
+sel vertexFunction
+sel vertexLinkedFunctions - 11.7.11/20.6.0 # collectLinked asks for each getter it is given
+sel verticalSampleStorage
+sel visibilityResultBuffer
+sel visibilityResultType - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0
+sel waitUntilDate:
+sel weakToStrongObjectsMapTable
+sel whitespaceCharacterSet
+sel writeMask
+sym _CC_SHA256
+sym _CC_SHA256_Final
+sym _CC_SHA256_Init
+sym _CC_SHA256_Update
+sym _CFEqual
+sym _CFGetRetainCount
+sym _CFGetTypeID
+sym _CFRelease
+sym _CFRetain
+sym _CFStringGetCString
+sym _CFStringGetTypeID
+sym _IOConnectCallMethod
+sym _IOConnectCallScalarMethod
+sym _IOConnectCallStructMethod
+sym _IORegistryEntryGetRegistryEntryID
+sym _IOServiceClose
+sym _IOServiceOpen
+sym _IOSurfaceCopyValue
+sym _IOSurfaceCreate
+sym _IOSurfaceCreateMachPort
+sym _IOSurfaceGetAllocSize
+sym _IOSurfaceGetBaseAddress
+sym _IOSurfaceGetBaseAddressOfPlane
+sym _IOSurfaceGetBytesPerElement
+sym _IOSurfaceGetBytesPerElementOfPlane
+sym _IOSurfaceGetBytesPerRow
+sym _IOSurfaceGetBytesPerRowOfPlane
+sym _IOSurfaceGetElementHeight
+sym _IOSurfaceGetElementHeightOfPlane
+sym _IOSurfaceGetElementWidth
+sym _IOSurfaceGetElementWidthOfPlane
+sym _IOSurfaceGetHeight
+sym _IOSurfaceGetHeightOfPlane
+sym _IOSurfaceGetID
+sym _IOSurfaceGetPixelFormat
+sym _IOSurfaceGetPlaneCount
+sym _IOSurfaceGetSeed
+sym _IOSurfaceGetTypeID
+sym _IOSurfaceGetWidth
+sym _IOSurfaceGetWidthOfPlane
+sym _IOSurfaceIsInUse
+sym _IOSurfaceLock
+sym _IOSurfaceLookup
+sym _IOSurfaceLookupFromMachPort
+sym _IOSurfaceUnlock
+sym _MTLBinaryArchiveDomain
+sym _MTLCommandBufferEncoderInfoErrorKey
+sym _MTLCommandBufferErrorDomain
+sym _MTLCounterErrorDomain
+sym _MTLCreateSystemDefaultDevice
+sym _MTLDynamicLibraryDomain
+sym _MTLLibraryErrorDomain
+sym _NSClassFromString
+sym _NSCocoaErrorDomain
+sym _NSDebugDescriptionErrorKey
+sym _NSFilePathErrorKey
+sym _NSInvalidArgumentException
+sym _NSLocalizedDescriptionKey
+sym _NSPOSIXErrorDomain
+sym _NSSelectorFromString
+sym _NSStringFromClass
+sym _NSURLErrorKey
+sym _NSUnderlyingErrorKey
+sym _OBJC_CLASS_$_IOGPUMetalDevice
+sym _OBJC_CLASS_$_MTLArgument
+sym _OBJC_CLASS_$_MTLArgumentDescriptor
+sym _OBJC_CLASS_$_MTLComputePipelineDescriptor
+sym _OBJC_CLASS_$_MTLFunctionConstant
+sym _OBJC_CLASS_$_MTLFunctionDescriptor
+sym _OBJC_CLASS_$_MTLRasterizationRateMapDescriptor
+sym _OBJC_CLASS_$_MTLRenderPassDescriptor
+sym _OBJC_CLASS_$_MTLRenderPipelineDescriptor
+sym _OBJC_CLASS_$_MTLSharedEventHandle
+sym _OBJC_CLASS_$_MTLSharedTextureHandle
+sym _OBJC_CLASS_$_MTLTextureDescriptor
+sym _OBJC_CLASS_$_NSArray
+sym _OBJC_CLASS_$_NSBundle
+sym _OBJC_CLASS_$_NSCharacterSet
+sym _OBJC_CLASS_$_NSCondition
+sym _OBJC_CLASS_$_NSConstantArray
+sym _OBJC_CLASS_$_NSConstantIntegerNumber
+sym _OBJC_CLASS_$_NSCountedSet
+sym _OBJC_CLASS_$_NSData
+sym _OBJC_CLASS_$_NSDate
+sym _OBJC_CLASS_$_NSDictionary
+sym _OBJC_CLASS_$_NSError
+sym _OBJC_CLASS_$_NSException
+sym _OBJC_CLASS_$_NSFileManager
+sym _OBJC_CLASS_$_NSMapTable
+sym _OBJC_CLASS_$_NSMethodSignature
+sym _OBJC_CLASS_$_NSMutableArray
+sym _OBJC_CLASS_$_NSMutableDictionary
+sym _OBJC_CLASS_$_NSMutableOrderedSet
+sym _OBJC_CLASS_$_NSMutableSet
+sym _OBJC_CLASS_$_NSMutableString
+sym _OBJC_CLASS_$_NSNull
+sym _OBJC_CLASS_$_NSNumber
+sym _OBJC_CLASS_$_NSObject
+sym _OBJC_CLASS_$_NSProcessInfo
+sym _OBJC_CLASS_$_NSPropertyListSerialization
+sym _OBJC_CLASS_$_NSString
+sym _OBJC_CLASS_$_NSThread
+sym _OBJC_CLASS_$_NSURL
+sym _OBJC_CLASS_$_NSXPCCoder
+sym _OBJC_EHTYPE_$_NSException
+sym _OBJC_METACLASS_$_IOGPUMetalDevice
+sym _OBJC_METACLASS_$_MTLFunctionConstant
+sym _OBJC_METACLASS_$_NSObject
+sym __Block_copy
+sym __Block_object_assign
+sym __Block_object_dispose
+sym __Block_release
+sym __NSConcreteGlobalBlock
+sym __NSConcreteStackBlock
+sym __NSGetExecutablePath
+sym __Unwind_Resume
+sym __ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE4findEcm
+sym __ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7compareEmmPKc
+sym __ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7compareEmmRKS5_mm
+sym __ZNKSt3__119__shared_weak_count13__get_deleterERKSt9type_info
+sym __ZNKSt9exception4whatEv
+sym __ZNSt11logic_errorC2EPKc
+sym __ZNSt12length_errorD1Ev
+sym __ZNSt12out_of_rangeD1Ev
+sym __ZNSt20bad_array_new_lengthC1Ev
+sym __ZNSt20bad_array_new_lengthD1Ev
+sym __ZNSt3__111__call_onceERVmPvPFvS2_E
+sym __ZNSt3__111this_thread9sleep_forERKNS_6chrono8durationIxNS_5ratioILl1ELl1000000000EEEEE
+sym __ZNSt3__112__next_primeEm
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE5eraseEmm
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKc
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendERKS5_mm
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignEPKc
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignEPKcm
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6insertEmPKc
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7reserveEm
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9__grow_byEmmmmmm
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9push_backEc
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEC2ERKS5_mmRKS4_
+sym __ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEaSERKS5_
+sym __ZNSt3__115__thread_structC1Ev
+sym __ZNSt3__115__thread_structD1Ev
+sym __ZNSt3__115recursive_mutex4lockEv
+sym __ZNSt3__115recursive_mutex6unlockEv
+sym __ZNSt3__115recursive_mutexC1Ev
+sym __ZNSt3__115recursive_mutexD1Ev
+sym __ZNSt3__118condition_variable10notify_allEv
+sym __ZNSt3__118condition_variable10notify_oneEv
+sym __ZNSt3__118condition_variable15__do_timed_waitERNS_11unique_lockINS_5mutexEEENS_6chrono10time_pointINS5_12system_clockENS5_8durationIxNS_5ratioILl1ELl1000000000EEEEEEE
+sym __ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE
+sym __ZNSt3__118condition_variableD1Ev
+sym __ZNSt3__119__shared_weak_count14__release_weakEv
+sym __ZNSt3__119__shared_weak_count4lockEv
+sym __ZNSt3__119__shared_weak_countD2Ev
+sym __ZNSt3__119__thread_local_dataEv
+sym __ZNSt3__120__throw_system_errorEiPKc
+sym __ZNSt3__15mutex4lockEv
+sym __ZNSt3__15mutex6unlockEv
+sym __ZNSt3__15mutex8try_lockEv
+sym __ZNSt3__15mutexD1Ev
+sym __ZNSt3__16chrono12steady_clock3nowEv
+sym __ZNSt3__16chrono12system_clock3nowEv
+sym __ZNSt3__16thread4joinEv
+sym __ZNSt3__16thread6detachEv
+sym __ZNSt3__16threadD1Ev
+sym __ZNSt3__19to_stringEi
+sym __ZNSt3__19to_stringEj
+sym __ZNSt3__19to_stringEl
+sym __ZNSt3__19to_stringEm
+sym __ZNSt3__19to_stringEx
+sym __ZNSt3__19to_stringEy
+sym __ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_
+sym __ZNSt9exceptionD2Ev
+sym __ZSt7nothrow
+sym __ZSt9terminatev
+sym __ZTINSt3__119__shared_weak_countE
+sym __ZTISt12length_error
+sym __ZTISt12out_of_range
+sym __ZTISt20bad_array_new_length
+sym __ZTISt9exception
+sym __ZTVN10__cxxabiv117__class_type_infoE
+sym __ZTVN10__cxxabiv120__si_class_type_infoE
+sym __ZTVSt12length_error
+sym __ZTVSt12out_of_range
+sym __ZdaPv
+sym __ZdlPv
+sym __Znam
+sym __ZnamRKSt9nothrow_t
+sym __Znwm
+sym __ZnwmRKSt9nothrow_t
+sym ___CFConstantStringClassReference
+sym ___NSArray0__struct
+sym ___NSDictionary0__struct
+sym ____chkstk_darwin
+sym ___bzero
+sym ___chkstk_darwin
+sym ___cxa_allocate_exception
+sym ___cxa_begin_catch
+sym ___cxa_end_catch
+sym ___cxa_free_exception
+sym ___cxa_guard_abort
+sym ___cxa_guard_acquire
+sym ___cxa_guard_release
+sym ___cxa_throw
+sym ___error
+sym ___gxx_personality_v0
+sym ___kCFBooleanTrue
+sym ___objc_personality_v0
+sym ___stack_chk_fail
+sym ___stack_chk_guard
+sym ___stderrp
+sym __dispatch_source_type_memorypressure
+sym __objc_empty_cache
+sym __os_log_debug_impl
+sym __os_log_error_impl
+sym __os_log_impl
+sym __tlv_bootstrap
+sym _abort
+sym _atoi
+sym _bzero
+sym _class_getInstanceMethod
+sym _class_getInstanceVariable
+sym _class_getMethodImplementation
+sym _class_getName
+sym _class_getSuperclass
+sym _clock_gettime
+sym _clock_gettime_nsec_np
+sym _close
+sym _closedir
+sym _confstr
+sym _dispatch_after
+sym _dispatch_after_f
+sym _dispatch_apply_f
+sym _dispatch_async
+sym _dispatch_async_f
+sym _dispatch_data_create
+sym _dispatch_data_create_map
+sym _dispatch_data_get_size
+sym _dispatch_get_global_queue
+sym _dispatch_group_async
+sym _dispatch_group_create
+sym _dispatch_group_enter
+sym _dispatch_group_leave
+sym _dispatch_group_wait
+sym _dispatch_once
+sym _dispatch_queue_attr_make_with_qos_class
+sym _dispatch_queue_create
+sym _dispatch_resume
+sym _dispatch_semaphore_create
+sym _dispatch_semaphore_signal
+sym _dispatch_semaphore_wait
+sym _dispatch_source_create
+sym _dispatch_source_set_event_handler
+sym _dispatch_suspend
+sym _dispatch_sync
+sym _dispatch_time
+sym _dladdr
+sym _dlopen
+sym _dlsym
+sym _fmod
+sym _fprintf
+sym _free
+sym _frexp
+sym _fstat
+sym _fstat$INODE64
+sym _getenv
+sym _getfsstat
+sym _getfsstat$INODE64
+sym _getpagesize
+sym _getpid
+sym _getprogname
+sym _gettimeofday
+sym _host_statistics64
+sym _isatty
+sym _ivar_getOffset
+sym _ivar_getTypeEncoding
+sym _kIOSurfaceAllocSize
+sym _kIOSurfaceBytesPerElement
+sym _ldexp
+sym _lstat
+sym _lstat$INODE64
+sym _mach_absolute_time
+sym _mach_host_self
+sym _mach_port_deallocate
+sym _mach_port_mod_refs
+sym _mach_port_type
+sym _mach_task_self_
+sym _mach_timebase_info
+sym _mach_vm_page_info
+sym _mach_vm_page_range_query
+sym _mach_vm_region
+sym _mach_vm_region_recurse
+sym _malloc
+sym _memchr
+sym _memcmp
+sym _memcpy
+sym _memmove
+sym _memset
+sym _method_getTypeEncoding
+sym _mkdir
+sym _mmap
+sym _munmap
+sym _objc_alloc
+sym _objc_alloc_init
+sym _objc_autorelease
+sym _objc_autoreleasePoolPop
+sym _objc_autoreleasePoolPush
+sym _objc_autoreleaseReturnValue
+sym _objc_begin_catch
+sym _objc_copyWeak
+sym _objc_destroyWeak
+sym _objc_end_catch
+sym _objc_enumerationMutation
+sym _objc_exception_throw
+sym _objc_getAssociatedObject
+sym _objc_getClass
+sym _objc_getProperty
+sym _objc_initWeak
+sym _objc_loadWeakRetained
+sym _objc_moveWeak
+sym _objc_msgSend
+sym _objc_msgSendSuper
+sym _objc_msgSendSuper2
+sym _objc_msgSend_stret
+sym _objc_opt_class
+sym _objc_opt_isKindOfClass
+sym _objc_opt_new
+sym _objc_opt_respondsToSelector
+sym _objc_release
+sym _objc_retain
+sym _objc_retainAutorelease
+sym _objc_retainAutoreleaseReturnValue
+sym _objc_retainAutoreleasedReturnValue
+sym _objc_retainBlock
+sym _objc_setAssociatedObject
+sym _objc_setProperty_atomic_copy
+sym _objc_setProperty_nonatomic_copy
+sym _objc_storeStrong
+sym _objc_storeWeak
+sym _object_getClass
+sym _object_getClassName
+sym _object_getIvar
+sym _object_setIvarWithStrongDefault
+sym _open
+sym _opendir
+sym _opendir$INODE64
+sym _os_log_create
+sym _os_log_type_enabled
+sym _os_unfair_lock_lock
+sym _os_unfair_lock_unlock
+sym _posix_memalign
+sym _proc_pidinfo
+sym _pthread_create
+sym _pthread_mach_thread_np
+sym _pthread_self
+sym _pthread_set_qos_class_self_np
+sym _pthread_setname_np
+sym _pthread_setspecific
+sym _pthread_threadid_np
+sym _read
+sym _readdir
+sym _readdir$INODE64
+sym _readlink
+sym _realloc
+sym _realpath$DARWIN_EXTSN
+sym _rename
+sym _sel_getName
+sym _sel_registerName
+sym _snprintf
+sym _stat
+sym _stat$INODE64
+sym _strchr
+sym _strcmp
+sym _strerror
+sym _strlen
+sym _strncmp
+sym _strnlen
+sym _strrchr
+sym _strstr
+sym _strtol
+sym _strtoul
+sym _strtoull
+sym _sysctlbyname
+sym _thread_info
+sym _unlink
+sym _usleep
+sym _vm_kernel_page_size
+sym _vm_page_size
+sym _vsnprintf
+sym _wmemchr
+sym _write
