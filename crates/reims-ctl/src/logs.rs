@@ -2128,7 +2128,9 @@ mod tests {
         z.add("a/one.txt", b"hello hello hello").unwrap();
         z.add("a/two.txt", &vec![b'x'; 100_000]).unwrap();
         std::fs::write(&p, z.finish()).unwrap();
-        if let Ok(o) = Command::new("unzip").arg("-t").arg(&p).output() {
+        // In its folder, whose name may have letters that Windows gives unzip none of.
+        let mut unzip = Command::new("unzip");
+        if let Ok(o) = unzip.args(["-t", "t.zip"]).current_dir(&dir).output() {
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
         }
         std::fs::remove_dir_all(&dir).unwrap();

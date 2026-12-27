@@ -2263,7 +2263,7 @@ chmod +x {0}/bin/"$program"
         let named = scratch_commit(&qemu, "configure", "one");
         let other = scratch_commit(&qemu, "configure", "two");
         // The checkout names the first commit, which its vendor/qemu has checked out.
-        let q = qemu.to_str().unwrap();
+        let q = &git_path(&qemu);
         scratch_git(&repo, &["submodule", "add", "-q", q, "vendor/qemu"]);
         scratch_git(&repo.join("vendor/qemu"), &["checkout", "-q", &named]);
         scratch_git(&repo, &["add", "vendor/qemu"]);
@@ -2514,7 +2514,7 @@ chmod +x {0}/bin/"$program"
         scratch_commit(&qemu, "configure", "one");
         let named = scratch_commit(&qemu, "meson.build", "two");
         let later = scratch_commit(&qemu, "configure", "three");
-        let q = qemu.to_str().unwrap();
+        let q = &git_path(&qemu);
         scratch_git(&repo, &["submodule", "add", "-q", q, "vendor/qemu"]);
         let source = repo.join("vendor/qemu");
         scratch_git(&source, &["checkout", "-q", &named]);
@@ -2576,6 +2576,10 @@ chmod +x {0}/bin/"$program"
         c
     }
 
+    /// Has PowerShell write what it says in UTF-8, as a path in it can have letters that are not in
+    /// the console's code page.
+    const UTF8: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8";
+
     /// The PowerShell function `name` of scripts/install.ps1, as the script defines it: its one
     /// line, or its lines to the first `}` that starts a line.
     fn ps_function(script: &str, name: &str) -> String {
@@ -2634,6 +2638,16 @@ chmod +x {0}/bin/"$program"
         assert_eq!(ran.unwrap(), "--yes\n--update\n");
     }
 
+    /// `path` as git clones from it: Git for Windows quotes one that has an apostrophe wrong for the
+    /// shell it starts where the path has `\` in it.
+    fn git_path(path: &Path) -> String {
+        let path = path.to_str().unwrap();
+        match cfg!(windows) {
+            true => path.replace('\\', "/"),
+            false => path.to_string(),
+        }
+    }
+
     /// git in `dir`, as a test makes a repository there, its output trimmed.
     fn scratch_git(dir: &Path, args: &[&str]) -> String {
         let out = crate::update::git_command(dir)
@@ -2682,12 +2696,12 @@ chmod +x {0}/bin/"$program"
         scratch_commit(&origin, "scripts/install-ctl.sh", "#!/bin/bash\n");
         scratch_commit(&origin, "scripts/install.ps1", &ps1);
         scratch_commit(&origin, "Cargo.lock", "committed\n");
-        let q = qemu.to_str().unwrap();
+        let q = &git_path(&qemu);
         scratch_git(&origin, &["submodule", "add", "-q", q, "vendor/qemu"]);
         scratch_git(&origin.join("vendor/qemu"), &["checkout", "-q", &named]);
         scratch_git(&origin, &["add", "vendor/qemu"]);
         scratch_commit(&origin, "file", "one");
-        let (o, c) = (origin.to_str().unwrap(), clone.to_str().unwrap());
+        let (o, c) = (&git_path(&origin), &git_path(&clone));
         scratch_git(d, &["clone", "-q", "-b", "master", o, c]);
         scratch_git(
             &clone,
@@ -2722,7 +2736,7 @@ chmod +x {0}/bin/"$program"
         std::fs::write(
             &driver,
             format!(
-                "param([string]$dir, [string]$branch, [string]$mode)\n\
+                "param([string]$dir, [string]$branch, [string]$mode)\n{UTF8}\n\
                  $ErrorActionPreference = \"Stop\"\n{}{}\
                  $r = Test-CloneUpdate $dir $branch ($mode -eq \"dry\")\n\
                  Write-Host \"returned $r\"\n",
@@ -2950,7 +2964,7 @@ chmod +x {0}/bin/"$program"
         // As PowerShell has an apostrophe in a word in single quotes.
         let word = |p: &Path| p.to_string_lossy().replace('\'', "''");
         let command = format!(
-            "& ([scriptblock]::Create([IO.File]::ReadAllText('{}'))) -DryRun -Checkout '{}' \
+            "{UTF8}; & ([scriptblock]::Create([IO.File]::ReadAllText('{}'))) -DryRun -Checkout '{}' \
              -Msys2 '{}'",
             word(&ps1),
             word(&clone),
