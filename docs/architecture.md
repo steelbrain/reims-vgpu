@@ -734,8 +734,9 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
   the image on rt's presenting queue, the one queue rt submits all its work on, once the command
   buffer is scheduled. On Windows, where the GPU's Vulkan driver copies a swapchain's frames into
   the window for the desktop to draw once more, the presenter shows them through a Direct3D 11
-  swapchain over the window (`rt_platform/direct_window.rs`); the driver is asked which it does by
-  two small windows beside the screens as the first sink is made.
+  swapchain over the window (`rt_platform/direct_window.rs`) on a screen of 60 Hz or less, and
+  through Vulkan's on a faster one (`rt_platform/screen_rate.rs`); the driver is asked which it
+  does by two small windows beside the screens as the first sink is made.
   The guest's cursor is the host's cursor over the image, shown while the guest shows its cursor.
 - There is no host-object layer: no Metal device, dispatch queue or Objective-C type crosses the
   API as a config, handle or callback a host passes.

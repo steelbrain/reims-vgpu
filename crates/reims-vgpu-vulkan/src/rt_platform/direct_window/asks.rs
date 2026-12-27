@@ -1,6 +1,6 @@
 //! How the GPU's Vulkan driver shows a window's swapchain, asked of the driver once a process
 //! ([`ask`]): by a copy into the window's GDI surface, where the process's windows show through
-//! Direct3D instead, or by a flip, where they stay on Vulkan's.
+//! Direct3D instead on a screen of 60 Hz or less (`super::super::screen_rate`), or by a flip, where they stay on Vulkan's.
 //!
 //! **No answer of Vulkan's says it.** The present modes do not: a driver may offer MAILBOX and
 //! copy, and flip with FIFO alone. What a present does says it. Windows composes a window that lies
@@ -166,7 +166,9 @@ fn answer(device: &RtObj<RtDevice>) {
     let (route, why) = match &answered {
         Ok(true) => (
             Route::Direct,
-            "through Direct3D: the GPU's Vulkan driver copies them into the window".to_owned(),
+            "through Direct3D where its screen runs at 60 Hz or less: the GPU's Vulkan driver \
+             copies them into the window"
+                .to_owned(),
         ),
         Ok(false) => (
             Route::Vulkan,

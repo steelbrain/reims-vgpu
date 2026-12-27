@@ -36,7 +36,11 @@
 //! swapchain ends once the answer says so, the next made over Direct3D. Where the answer could not
 //! be read, as with the screen asleep, the driver is asked again as the screen wakes and as the
 //! window is shown again, gets the keyboard or changes its size. Where that one fails, at its make
-//! or at any frame, it ends too, and the next is over the swapchain again. The window stays through
+//! or at any frame, it ends too, and the next is over the swapchain again. Direct3D's way is for
+//! screens of 60 Hz and less (`reims_vgpu_vulkan::rt_platform::screen_rate`): on a faster one the
+//! window stays with the swapchain, and one that goes to a screen of the other kind, or whose
+//! screen changes its rate, has its presenter end and the next made the other way. The sink is told
+//! of such a change, and only then, or at a new size, is Windows asked. The window stays through
 //! each change, and shows its last frame until the next presenter's first.
 //!
 //! **The wait for the image, then the encode**, so that a frame shows what the guest last presented
@@ -90,6 +94,8 @@ use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::Handle;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
 use reims_vgpu_vulkan::core::trace;
+#[cfg(windows)]
+use reims_vgpu_vulkan::rt_platform::screen_rate::ScreenRate;
 use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
 use reims_vgpu_vulkan::rt_platform::window_frames::WindowFrames;
 use reims_vgpu_vulkan::rt_platform::window_times;
@@ -117,6 +123,8 @@ pub(super) fn sink(
     Some(Arc::new(RtScanoutSink {
         draw: Arc::new(draw),
         routed: AtomicBool::new(false),
+        #[cfg(windows)]
+        screen: Arc::default(),
     }))
 }
 
@@ -127,6 +135,10 @@ pub(super) struct RtScanoutSink {
     draw: Arc<ScanoutDraw<RtPlatform>>,
     /// The route was logged (the module doc).
     routed: AtomicBool,
+    /// The window's screen, by whose rate its frames go through Direct3D or not (the module doc,
+    /// "Windows"); shared with the presenters.
+    #[cfg(windows)]
+    screen: Arc<ScreenRate>,
 }
 
 impl RtScanoutSink {
@@ -164,10 +176,27 @@ impl RtScanoutSink {
 
 impl FrameSink for RtScanoutSink {
     /// On Windows the GPU's driver is asked again how it shows a window, where its last answer
-    /// could not be read (the module doc, "Windows").
+    /// could not be read, and Windows for the rate of the window's screen at the next draw (the
+    /// module doc, "Windows").
     fn shown_again(&self) {
         #[cfg(windows)]
-        reims_vgpu_vulkan::rt_platform::direct_window::asks::again(&self.draw.device);
+        {
+            reims_vgpu_vulkan::rt_platform::direct_window::asks::again(&self.draw.device);
+            self.screen.changed();
+        }
+    }
+
+    /// On Windows the next draw asks which screen the window is on (the module doc, "Windows").
+    fn moved(&self) {
+        #[cfg(windows)]
+        self.screen.moved();
+    }
+
+    /// On Windows the next draw asks for the rate of the window's screen (the module doc,
+    /// "Windows").
+    fn screen_changed(&self) {
+        #[cfg(windows)]
+        self.screen.changed();
     }
 
     /// The window's surface on rt's instance and a swapchain over it on rt's device; none where
@@ -182,7 +211,9 @@ impl FrameSink for RtScanoutSink {
             return Some(Box::new(Lost));
         }
         self.log_route(target);
-        match frames_over(&self.draw, target) {
+        #[cfg(windows)]
+        self.screen.over(target.native_window());
+        match frames_over(self, target) {
             Ok(frames) => Some(Box::new(RtPresenter {
                 draw: Arc::clone(&self.draw),
                 frames,
@@ -191,6 +222,8 @@ impl FrameSink for RtScanoutSink {
                 showed: None,
                 #[cfg(windows)]
                 asked_at: None,
+                #[cfg(windows)]
+                screen: Arc::clone(&self.screen),
                 #[cfg(target_os = "linux")]
                 direct: target.direct_plane().map(super::direct::DirectRoute::new),
                 #[cfg(target_os = "linux")]
@@ -219,29 +252,26 @@ impl FrameSink for RtScanoutSink {
     }
 }
 
-/// What the frames of the window `target` go to the screen through, on `draw`'s device: the
+/// What the frames of `sink`'s window `target` go to the screen through, on rt's device: the
 /// swapchain of its Vulkan surface, or on Windows, once the GPU's driver is known to copy that
-/// one's presents, Direct3D's. Where Direct3D's is refused, every window of the process is over its
-/// swapchain from then on.
-fn frames_over(
-    draw: &ScanoutDraw<RtPlatform>,
-    target: &dyn VulkanTarget,
-) -> Result<WindowFrames, Refused> {
+/// one's presents, Direct3D's where the rate of the window's screen lets it. Where Direct3D's is
+/// refused, every window of the process is over its swapchain from then on.
+fn frames_over(sink: &RtScanoutSink, target: &dyn VulkanTarget) -> Result<WindowFrames, Refused> {
     #[cfg(windows)]
     {
-        use reims_vgpu_vulkan::rt_platform::direct_window::{DirectWindow, Route, give_up, route};
-        if route() == Route::Direct
+        use reims_vgpu_vulkan::rt_platform::direct_window::{DirectWindow, give_up};
+        if sink.screen.through_direct3d()
             && let Some(window) = target.native_window()
         {
             // SAFETY: the window lives until its render thread, which this is, has dropped the
             // presenter that holds the frames, its only one.
-            match entry::run(|| unsafe { DirectWindow::new(&draw.device, window) }) {
+            match entry::run(|| unsafe { DirectWindow::new(&sink.draw.device, window) }) {
                 Ok(frames) => return Ok(WindowFrames::Direct(Box::new(frames))),
                 Err(why) => give_up(&why),
             }
         }
     }
-    swapchain_over(draw, target).map(|frames| WindowFrames::Swapchain(Box::new(frames)))
+    swapchain_over(&sink.draw, target).map(|frames| WindowFrames::Swapchain(Box::new(frames)))
 }
 
 /// A swapchain over the window's surface `target` makes on the instance of `draw`'s device.
@@ -290,9 +320,13 @@ struct RtPresenter {
     /// What the display showed in the last frame presented.
     showed: Option<Showing>,
     /// The drawable's size at the last draw: another has the GPU's driver asked again how it shows
-    /// a window, where its last answer could not be read (the module doc, "Windows").
+    /// a window, where its last answer could not be read, and Windows which screen the window is on
+    /// (the module doc, "Windows").
     #[cfg(windows)]
     asked_at: Option<(u64, u64)>,
+    /// The window's screen, by whose rate its frames go through Direct3D or not.
+    #[cfg(windows)]
+    screen: Arc<ScreenRate>,
     /// The window's direct route, over its plane, where the window system gives one: dropped
     /// with the presenter, before the window goes, as the swapchain is.
     #[cfg(target_os = "linux")]
@@ -369,11 +403,15 @@ impl Presenter for RtPresenter {
                 asks::look(&self.draw.device);
                 if (self.asked_at.replace(drawable)).is_some_and(|before| before != drawable) {
                     asks::again(&self.draw.device);
+                    self.screen.moved();
                 }
-            }
-            if self.frames.outdated() {
-                // The next presenter's frames go another way (the module doc, "Windows").
-                return Drawn::Ended;
+                // A lost device's presenter answers the loss instead, below.
+                if self.frames.outdated(self.screen.through_direct3d())
+                    && !self.draw.device.is_lost()
+                {
+                    // The next presenter's frames go another way (the module doc, "Windows").
+                    return Drawn::Ended;
+                }
             }
             self.frames.set_refresh(self.draw.refresh());
             let early = match self.frames.acquire_deferred(drawable) {
@@ -531,6 +569,8 @@ mod tests {
             let sink = RtScanoutSink {
                 draw: Arc::new(draw.expect("the scanout's draw on rt's device")),
                 routed: AtomicBool::new(false),
+                #[cfg(windows)]
+                screen: Arc::default(),
             };
             let window = Counting::default();
             assert!(
@@ -619,7 +659,7 @@ mod tests {
     /// 1280 x 720 of one colour, red 20, green 200 and blue 100, under a white bar of 64 columns
     /// that goes right by 8 a frame. It prints `WINDOW SHOWN` once it shows. On Windows an `f` on
     /// its standard input has the next present through Direct3D fail, and a `d` has the window go
-    /// to Direct3D. Ignored, as it opens a window on the desktop.
+    /// to Direct3D on a screen of 60 Hz or less. Ignored, as it opens a window on the desktop.
     #[test]
     #[ignore = "opens a window on the host's desktop"]
     fn on_vulkan_a_window_stays_up_with_a_moving_picture() {

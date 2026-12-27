@@ -189,6 +189,15 @@ pub trait FrameSink: Send + Sync {
     /// thread, which must not wait here. A sink that chose how the window shows by what it could
     /// ask of the desktop then may ask again.
     fn shown_again(&self) {}
+
+    /// The window moved, on the UI thread, which must not wait here. It may be on another screen
+    /// by the window system's own say, whatever the window was told ([`FrameSink::screen_changed`]).
+    fn moved(&self) {}
+
+    /// The window is on another screen, fills one or leaves it, or the host's screens changed, the
+    /// rate one runs at among it, on the UI thread, which must not wait here. A sink that chose how
+    /// the window shows by its screen looks at the screen again.
+    fn screen_changed(&self) {}
 }
 
 /// What makes a window's Vulkan surface, on its render thread: on Linux SDL's window, on macOS

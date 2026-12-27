@@ -453,6 +453,9 @@ impl Shell {
             #[cfg(windows)]
             k if k == SDL_EVENT_WINDOW_MOVED.0 => {
                 os::moved(self);
+                if let Some(sink) = self.window.sink() {
+                    sink.moved();
+                }
                 false
             }
             k if k == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED.0
@@ -606,6 +609,7 @@ impl Shell {
     /// has no screen ([`os::no_screens`]), as while its last one sleeps with its link dropped, the
     /// window keeps the one it was told: the display would tell its guest a shorter list of modes,
     /// and the old one again as the screen wakes, and the guest would lose a rate the person set.
+    /// The display's sink is told of the change too.
     fn tell_screen(&self) {
         if self.closed || os::no_screens() {
             return;
@@ -614,6 +618,9 @@ impl Shell {
             self.window.fills(os::filled_screen(self));
         } else {
             self.window.is_on(os::screen_of(self));
+        }
+        if let Some(sink) = self.window.sink() {
+            sink.screen_changed();
         }
     }
 

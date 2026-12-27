@@ -1077,8 +1077,15 @@ runtime's own device. The switches above apply, and `resolution=` too.
   system, once a present (an RTX 3090 on PCIe 3.0 x4 spends 16.4 ms of its
   link on a 3648 × 2039 present; reims-vgpu-vulkan's `swapchain`). `manual`
 - On a Windows host whose GPU driver copies a Vulkan window's frames into
-  the window (Intel's does), the frames go through Direct3D 11 instead: the
-  desktop then shows them with no draw of its own, a refresh sooner. The
+  the window (Intel's does), the frames go through Direct3D 11 instead on a
+  screen of 60 Hz or less: the desktop then shows them with no draw of its
+  own, a refresh sooner (measured on one Intel GPU at 60 Hz). On a faster
+  screen, and on one whose rate Windows does not tell, the window stays with
+  Vulkan's swapchain on every GPU, as nothing is measured there and people
+  with a fast screen said that the pointer and a still desktop were less
+  smooth through Direct3D; why is inferred, not proven. A window that goes to
+  a screen of the other kind, or whose screen changes its rate, changes its
+  way with it, once. The
   driver is asked once a process, as the first window opens, by two windows
   of 64 pixels left of every screen, which take no focus and no place in
   the taskbar; the window shows through Vulkan until the answer, and where
@@ -1088,8 +1095,12 @@ runtime's own device. The switches above apply, and `resolution=` too.
   each time the window is shown again, gets the keyboard or changes its
   size: in a Remote Desktop session too, where the answer may never be
   readable, and the window then stays with Vulkan. The log says which way
-  the frames go.
+  the frames go, with the screen's rate where that decides.
   `manual`,
+  `test: reims-vgpu-vulkan::rt_platform::screen_rate::a_window_goes_through_direct3d_on_a_screen_of_60_hz_or_less_alone`,
+  `test: reims-vgpu-vulkan::rt_platform::screen_rate::a_window_follows_its_screen_with_no_ask_at_a_draw`,
+  `test: reims-vgpu-vulkan::rt_platform::direct_window::a_window_s_frames_end_as_its_screen_s_way_changes_on_vulkan`,
+  `test: native::sdl_thread::ui::a_window_keeps_its_screen_and_layout_while_the_host_has_none`,
   `test: reims-vgpu-vulkan::rt_platform::direct_window::asks::a_driver_that_could_not_be_read_is_asked_again_as_the_screen_wakes_on_vulkan`,
   `test: reims-vgpu-vulkan::rt_platform::direct_window::a_window_s_frames_go_through_direct3d_on_vulkan`,
   `test: reims-vgpu-vulkan::rt_platform::direct_window::a_failed_present_sends_the_windows_back_to_the_swapchain_on_vulkan`,

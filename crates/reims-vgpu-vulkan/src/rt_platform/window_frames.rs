@@ -1,8 +1,8 @@
 //! What a display window's frames go to the screen through ([`WindowFrames`]): the swapchain of the
 //! window's Vulkan surface (`super::swapchain`), or on Windows, where the GPU's driver copies that
-//! swapchain's presents, Direct3D's (`super::direct_window`). A presenter draws through either
-//! alike: it takes a texture, records into it, waits until it may be drawn into, commits, and
-//! presents.
+//! swapchain's presents and its screen refreshes at 60 Hz or less, Direct3D's
+//! (`super::direct_window`, `super::screen_rate`). A presenter draws through either alike: it takes
+//! a texture, records into it, waits until it may be drawn into, commits, and presents.
 
 use super::RtObj;
 use super::command::RtCommandBuffer;
@@ -23,17 +23,19 @@ pub enum WindowFrames {
 }
 
 impl WindowFrames {
-    /// Whether the process's windows show through another route by now than this one: the presenter
-    /// ends, and the next is made over that one. True of Vulkan's swapchain once the driver was
-    /// asked and copies (`super::direct_window::asks`), never elsewhere.
-    pub fn outdated(&self) -> bool {
-        #[cfg(windows)]
-        {
-            use super::direct_window::{Route, route};
-            matches!(self, WindowFrames::Swapchain(_)) && route() == Route::Direct
+    /// Whether the window's frames go another way by now than this one: the presenter ends, and
+    /// the next is made over that one. `direct` says whether they go through Direct3D
+    /// (`super::screen_rate::ScreenRate::through_direct3d`): they do once the driver was asked and
+    /// copies (`super::direct_window::asks`), and until the window is on a screen faster than
+    /// 60 Hz. Where Direct3D failed (`super::direct_window::give_up`), its frames end by
+    /// themselves at the next draw.
+    #[cfg(windows)]
+    pub fn outdated(&self, direct: bool) -> bool {
+        use super::direct_window::{Route, route};
+        match self {
+            WindowFrames::Swapchain(_) => direct,
+            WindowFrames::Direct(_) => !direct && route() == Route::Direct,
         }
-        #[cfg(not(windows))]
-        false
     }
 
     /// Whether frames given to it are still to be shown, and whether the window must draw another

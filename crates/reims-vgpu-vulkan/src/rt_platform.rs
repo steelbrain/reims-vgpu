@@ -76,6 +76,8 @@ pub(crate) mod queue;
 pub mod raw_compute;
 pub(crate) mod render;
 pub(crate) mod render_pipeline;
+#[cfg(any(windows, test))]
+pub mod screen_rate;
 pub mod stage;
 pub(crate) mod state;
 pub mod summary;

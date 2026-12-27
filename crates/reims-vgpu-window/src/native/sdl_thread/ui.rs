@@ -1700,12 +1700,25 @@ pub(in crate::native) mod tests {
     /// While the host has no screen, as while its last one sleeps with its link dropped, a window
     /// keeps the screen it was told, its rates among it, and its layout, whatever the window system
     /// says of it meanwhile, so its guest is told no other modes; once a screen is back it is told
-    /// that one and laid out again. In a child, on SDL's offscreen driver, as SDL's video is the
-    /// process's
+    /// that one and laid out again, and its display's sink is told that the screen changed. In a
+    /// child, on SDL's offscreen driver, as SDL's video is the process's
     #[test]
     fn a_window_keeps_its_screen_and_layout_while_the_host_has_none() {
         use crate::handle::{Window, title};
+        use crate::present::{Presenter, VulkanTarget};
         use crate::sdl::shell;
+
+        /// Counts the changes of the window's screen it is told.
+        #[derive(Default)]
+        struct Sink(AtomicU32);
+        impl FrameSink for Sink {
+            fn presenter(&self, _target: &dyn VulkanTarget) -> Option<Box<dyn Presenter>> {
+                None
+            }
+            fn screen_changed(&self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
 
         const TEST: &str = "native::sdl_thread::ui::tests::\
                             a_window_keeps_its_screen_and_layout_while_the_host_has_none";
@@ -1713,6 +1726,8 @@ pub(in crate::native) mod tests {
         if std::env::var(CHILD).as_deref() == Ok(TEST) {
             serve_offscreen();
             let window = Window::new(crate::WindowConfig::default(), 0, title(0));
+            let sink = Arc::new(Sink::default());
+            window.give_sink(Arc::clone(&sink) as Arc<dyn FrameSink>);
             let opening = Arc::clone(&window);
             on_ui(move || {
                 // Made with no Vulkan surface: nothing is drawn.
@@ -1729,6 +1744,8 @@ pub(in crate::native) mod tests {
                 opening.fills(Some(told.clone()));
                 let laid = layout();
                 assert_ne!(laid, crate::geometry::Layout::default());
+                let told_sink = || sink.0.load(Ordering::Relaxed);
+                let before = told_sink();
 
                 SCREENLESS.store(true, Ordering::Relaxed);
                 // SAFETY: the window is SDL's, on this thread.
@@ -1737,11 +1754,13 @@ pub(in crate::native) mod tests {
                 assert_eq!(opening.screen().as_ref(), Some(&told));
                 assert_eq!(opening.filled_screen().as_ref(), Some(&told));
                 assert_eq!(layout(), laid);
+                assert_eq!(told_sink(), before);
 
                 SCREENLESS.store(false, Ordering::Relaxed);
                 shell::screens_changed();
                 assert_ne!(opening.filled_screen().expect("SDL's screen"), told);
                 assert_ne!(layout(), laid);
+                assert_eq!(told_sink(), before + 1);
                 say("kept, then told");
             });
             // SAFETY: the C library's exit, which never returns.
