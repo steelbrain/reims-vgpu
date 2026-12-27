@@ -827,9 +827,10 @@ mod tests {
         fn fills(&self) -> StageFills<u32> {
             let (fake, nanos) = (self.clone(), Arc::clone(&self.nanos));
             let start = move |&key: &u32, site: Site, done: FillDone| -> Cancel {
-                fake.starts.fetch_add(1, Ordering::SeqCst);
                 fake.sites.lock().push((key, site));
                 fake.dones.lock().push(done);
+                // Last: a test that saw the start on another thread ends its fill.
+                fake.starts.fetch_add(1, Ordering::SeqCst);
                 let cancels = Arc::clone(&fake.cancels);
                 Box::new(move || {
                     cancels.fetch_add(1, Ordering::SeqCst);
