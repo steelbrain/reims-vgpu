@@ -708,7 +708,7 @@ pub fn default_dir(name: &str) -> PathBuf {
 
 /// The names whose [`default_dir`] a create refuses, as it holds something: a VM's files that a
 /// delete kept, or the person's own. Not one that an interrupted create left, which the next
-/// removes.
+/// removes, or puts on the list where the VM in it is made ([`finish_left`]).
 pub fn held_names() -> Vec<String> {
     let Ok(dirs) = steps::read_dir(paths::default_vms_dir()) else {
         return Vec::new();
@@ -800,6 +800,7 @@ fn create_until(
     // is after all three.
     let config = base_config(&spec, profile, PathBuf::new(), ImageFormat::Raw);
     config.check_settings()?;
+    let asked = asked_for(&spec, profile);
     if spec.macos.is_some() || spec.installer.is_some() {
         crate::vm::check_installer_memory(config.memory_mib)?;
     }
@@ -832,7 +833,7 @@ fn create_until(
         if let Some(why) = crate::host::arm64_cpu_problem(host) {
             bail!("{why}");
         }
-        return create_vmapple(spec, progress, restorer, cancel);
+        return create_vmapple(spec, &asked, progress, restorer, cancel);
     }
     if spec.ipsw.is_some() {
         bail!("an IPSW makes an arm64 VM, not an x86-64 one");
@@ -843,6 +844,9 @@ fn create_until(
     }
     let dir = spec.dir.clone().unwrap_or_else(|| default_dir(&spec.name));
     // Checked here, before a download, and again as the directory is taken, after it (claim).
+    if let Some(vm) = finish_left(&spec.name, &asked, &dir, progress)? {
+        return Ok(vm);
+    }
     check_free(&dir)?;
     // What was given is checked before the slow steps: a download, a disk's copy.
     let mut foreign = None;
@@ -964,7 +968,8 @@ fn create_until(
             e
         }
     });
-    finish(&spec.name, &dir, taken, result, progress)
+    let made = result.map(|vm| (vm, macos));
+    finish(&spec.name, &asked, &dir, taken, made, progress)
 }
 
 /// Refuses macOS `version` where reims-ctl doesn't download it, or where the host's CPU can't run
@@ -1060,21 +1065,34 @@ fn room(dir: &Path) -> Option<u64> {
     reims_restore::pipeline::free_space(dir).ok()
 }
 
-/// Saves and registers the VM made in `dir`, or, where making it failed, removes what was made:
-/// `dir` itself where the create made it, else everything in it. The marker goes last, while
-/// the claim still holds it, so no other create takes the directory for a leftover meanwhile.
+/// Saves and registers the VM made in `dir`, of the macOS beside it where that is known, or, where
+/// making it failed, removes what was made: `dir` itself where the create made it, else everything
+/// in it. The marker goes last, while the claim still holds it, so no other create takes the
+/// directory for a leftover meanwhile, and a create that is stopped here is finished by the next
+/// ([`finish_left`]): the marker holds what this one was `asked` for.
 fn finish(
     name: &str,
+    asked: &str,
     dir: &Path,
     taken: Claim,
-    result: Result<Vm>,
+    made: Result<(Vm, Option<String>)>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vm> {
-    let vm = match result {
+    // Its settings make a VM of what is in the directory: without them all of it goes too, a disk of
+    // up to 26 GB among it, which nothing would name.
+    let saved = made.and_then(|(vm, macos)| {
+        taken.say(asked, macos.as_deref())?;
+        vm.save()?;
+        Ok(vm)
+    });
+    let vm = match saved {
         Ok(vm) => vm,
         Err(e) => {
-            let _ = empty(dir, Some(CREATING.as_ref()));
-            let _ = steps::remove_file(dir.join(CREATING));
+            // Where something stays, as on Windows what another program holds, the marker stays
+            // beside it, by which the next create takes it for a leftover.
+            if empty(dir, Some(CREATING.as_ref())).is_ok() {
+                let _ = steps::remove_file(dir.join(CREATING));
+            }
             let made = taken.made;
             drop(taken);
             if made {
@@ -1083,11 +1101,24 @@ fn finish(
             return Err(e);
         }
     };
-    // Where the save fails, the claim ends with its marker left: the next create takes what
-    // this one made for a leftover.
-    vm.save()?;
-    // A marker left beside the saved VM takes nothing from it: a directory that holds a VM is
-    // never taken for a leftover (leftover), so the create goes on to register it.
+    list(name, dir, taken, progress)?;
+    progress("done");
+    Ok(vm)
+}
+
+/// Puts the VM made in `dir` on the list as `name`, then removes its marker.
+fn list(name: &str, dir: &Path, taken: Claim, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    // Read again: VMs may have come and gone while this one was made, over a download.
+    Registry::change_once_free(progress, |reg| reg.add(name, dir)).with_context(|| {
+        format!(
+            "{name} is made, in {}, but the list of VMs couldn't be written, so no command knows \
+             it yet: once that is mended, the same create again puts it on the list, and makes \
+             nothing anew",
+            paths::tilde(dir)
+        )
+    })?;
+    // A marker left beside the VM takes nothing from it: a directory on the list is never taken for
+    // a leftover ([`leftover`]).
     let marker = dir.join(CREATING);
     if let Err(e) = steps::remove_file(&marker)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -1099,20 +1130,102 @@ fn finish(
         ));
     }
     drop(taken);
-    // Read again: VMs may have come and gone while this one was made, over a download.
-    Registry::change_once_free(progress, |reg| reg.add(name, dir)).with_context(|| {
+    Ok(())
+}
+
+/// What a create says that found the VM it was asked for made already, by one that was stopped
+/// before it put it on the list ([`finish_left`]).
+pub const FINISHED: &str = "an earlier create had made it, and was stopped before it put it on the \
+                            list of VMs: it is on the list now, and nothing was made anew";
+
+/// What `spec` asks for, for a VM of `profile`, as its marker holds it: two creates that ask for the
+/// same VM say the same, in one line.
+fn asked_for(spec: &Spec, profile: Profile) -> String {
+    let spec = Spec {
+        profile: Some(profile),
+        ..spec.clone()
+    };
+    format!("{spec:?}")
+}
+
+/// Puts the VM `name` on the list that a create made in `dir` and was stopped before it listed, by a
+/// kill or a full disk, which no command would do, and returns it. None where `dir` holds no such
+/// VM. An error where a file of the VM's is missing, with the list as it was; and where that create
+/// was asked for another VM than this one, `asked`: the VM found is on the list then, but a script
+/// that goes on would take it for the one it asked for.
+fn finish_left(
+    name: &str,
+    asked: &str,
+    dir: &Path,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Option<Vm>> {
+    if !dir.join(CONFIG_FILE).is_file() {
+        return Ok(None);
+    }
+    let Some(marker) = left_by_interrupted(dir) else {
+        return Ok(None);
+    };
+    let Ok(vm) = Vm::load(dir) else {
+        return Ok(None);
+    };
+    if vm.name() != name || listed_as(dir)?.is_some() {
+        return Ok(None);
+    }
+    let made = || {
         format!(
-            "{name} is made, in {}, but is not on the list of VMs",
+            "{name} was made in {} by a create that was stopped before it put it on the list of VMs",
             paths::tilde(dir)
         )
-    })?;
-    progress("done");
-    Ok(vm)
+    };
+    let trimmed = vm.aux_trimmed();
+    if let Some(gone) = vm.files().iter().find(|f| **f != trimmed && !f.is_file()) {
+        bail!(
+            "{}, and its {} is not there, so it can't be used: delete that folder, and create \
+             {name} again",
+            made(),
+            paths::tilde(gone)
+        );
+    }
+    let taken = Claim {
+        made: false,
+        marker,
+    };
+    let (asked_then, macos) = taken.says()?;
+    let found = described(&vm, &macos);
+    let said = made();
+    list(name, dir, taken, progress)?;
+    if asked_then == asked {
+        progress(FINISHED);
+        return Ok(Some(vm));
+    }
+    bail!(
+        "{said}. It is on the list now: {found}. That create was asked for something other than this \
+         one is, and nothing was made anew: reims-ctl delete {name} deletes the VM that is there, \
+         and a create after it makes the one you ask for"
+    )
+}
+
+/// `vm`, of the release `macos` where that is known, in a few words.
+fn described(vm: &Vm, macos: &str) -> String {
+    let c = &vm.config;
+    let kind = match c.profile {
+        Profile::VmappleArm64 => "an arm64 VM",
+        Profile::Q35X86_64 => "an x86-64 VM",
+    };
+    let of = match macos {
+        "" => String::new(),
+        macos => format!(" of macOS {macos}"),
+    };
+    let disk = c.disk_format.guest_bytes(&vm.disk());
+    let disk = disk.map_or(String::new(), |b| format!(" with a disk of {}", gib(b)));
+    let memory = gib(c.memory_mib << 20);
+    format!("{kind}{of}{disk}, {} CPUs and {memory} of memory", c.cpus)
 }
 
 /// Makes an arm64 VM: macOS restored from the spec's IPSW onto a new raw disk.
 fn create_vmapple(
     spec: Spec,
+    asked: &str,
     progress: &mut dyn FnMut(&str),
     restorer: &dyn Restorer,
     cancel: &std::sync::atomic::AtomicBool,
@@ -1143,6 +1256,9 @@ fn create_vmapple(
         bail!("an arm64 VM runs on reims-vgpu's own device, with no choice of graphics");
     }
     let dir = spec.dir.clone().unwrap_or_else(|| default_dir(&spec.name));
+    if let Some(vm) = finish_left(&spec.name, asked, &dir, progress)? {
+        return Ok(vm);
+    }
     check_free(&dir)?;
     let disk = size_mib << 20;
     // Before the IPSW's download, which would be for nothing.
@@ -1220,7 +1336,7 @@ fn create_vmapple(
                 None => anyhow::anyhow!("{said}{again}"),
             }
         });
-    finish(&spec.name, &dir, taken, result, progress)
+    finish(&spec.name, asked, &dir, taken, result, progress)
 }
 
 /// Moves the log of the failed restore in `dir`, which goes, into the restore logs' directory
@@ -1236,11 +1352,11 @@ fn keep_restore_log(dir: &Path, name: &str) -> Option<PathBuf> {
         return None;
     }
     let to = restore::logs_dir().join(name);
-    let _ = std::fs::remove_dir_all(&to);
-    std::fs::create_dir_all(&to).ok()?;
+    let _ = steps::remove_dir_all(&to);
+    steps::create_dir_all(&to).ok()?;
     let dest = to.join(restore::LOG);
     if std::fs::rename(&log, &dest).is_err() {
-        std::fs::copy(&log, &dest).ok()?;
+        steps::copy(&log, &dest).ok()?;
     }
     Some(to)
 }
@@ -1260,7 +1376,7 @@ fn make_vmapple(
     progress: &mut dyn FnMut(&str),
     restorer: &dyn Restorer,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<Vm> {
+) -> Result<(Vm, Option<String>)> {
     let request = restore::Request {
         ipsw,
         dir,
@@ -1283,14 +1399,13 @@ fn make_vmapple(
         ecid: restored.ecid,
         serial: Some(crate::vm::random_serial()),
     });
-    progress(&format!(
-        "restored macOS {} ({})",
-        restored.version, restored.build
-    ));
-    Ok(Vm {
+    let macos = format!("{} ({})", restored.version, restored.build);
+    progress(&format!("restored macOS {macos}"));
+    let vm = Vm {
         dir: dir.to_path_buf(),
         config: c,
-    })
+    };
+    Ok((vm, Some(macos)))
 }
 
 /// Marks a directory a VM is being made in, until its vm.toml is written. The create holds a
@@ -1307,7 +1422,37 @@ struct Claim {
     /// ends, however it ends (flock on Unix, LockFileEx on Windows, on a descriptor or handle no
     /// child keeps past its exec). On Unix a child forked meanwhile by another thread holds the
     /// lock on until it execs, which [`left_by_interrupted`] waits out.
-    _marker: std::fs::File,
+    marker: std::fs::File,
+}
+
+impl Claim {
+    /// Has the marker say what the create was `asked` for ([`asked_for`]), and the release of the
+    /// `macos` it made.
+    fn say(&self, asked: &str, macos: Option<&str>) -> Result<()> {
+        use std::io::{Seek, Write};
+        let mut marker = &self.marker;
+        let text = format!("{asked}\n{}\n", macos.unwrap_or_default());
+        steps::step("write", CREATING)
+            .and_then(|()| marker.rewind())
+            .and_then(|()| marker.write_all(text.as_bytes()))
+            .and_then(|()| reims_restore::sys::synced(marker))
+            .with_context(|| format!("write {CREATING} in the VM's directory"))
+    }
+
+    /// What [`Claim::say`] wrote: empty where a create was stopped before it.
+    fn says(&self) -> Result<(String, String)> {
+        use std::io::Seek;
+        let (mut marker, mut text) = (&self.marker, String::new());
+        steps::step("read", CREATING)
+            .and_then(|()| marker.rewind())
+            .and_then(|()| marker.read_to_string(&mut text))
+            .with_context(|| format!("read {CREATING} in the VM's directory"))?;
+        let mut lines = text.lines().map(str::to_owned);
+        Ok((
+            lines.next().unwrap_or_default(),
+            lines.next().unwrap_or_default(),
+        ))
+    }
 }
 
 /// The marker of what an interrupted create left in `dir`, locked: `None` where `dir` holds no
@@ -1361,21 +1506,23 @@ fn vm_in(dir: &Path) -> Option<String> {
     if std::fs::symlink_metadata(dir.join(CONFIG_FILE)).is_ok() {
         return Some(format!("it holds a VM, its {CONFIG_FILE}"));
     }
-    let reg = match Registry::load() {
-        Ok(reg) => reg,
-        Err(e) => {
-            return Some(format!(
-                "it may hold a VM: the list of VMs can't be read ({e:#})"
-            ));
-        }
-    };
+    match listed_as(dir) {
+        Ok(name) => name.map(|name| format!("it holds the VM {name}")),
+        Err(e) => Some(format!(
+            "it may hold a VM: the list of VMs can't be read ({e:#})"
+        )),
+    }
+}
+
+/// The name of the VM whose directory `dir` is, on the list of VMs.
+fn listed_as(dir: &Path) -> Result<Option<String>> {
+    let reg = Registry::load()?;
     let real = steps::canonicalize(dir).ok();
-    let same = |e: &&Entry| {
+    let same = |e: &Entry| {
         let theirs = steps::canonicalize(&e.dir).ok();
         e.dir == dir || (real.is_some() && theirs == real)
     };
-    let named = reg.vms.iter().find(same)?;
-    Some(format!("it holds the VM {}", named.name))
+    Ok(reg.vms.into_iter().find(same).map(|e| e.name))
 }
 
 /// Refuses `dir` for a new VM where it holds anything but what an interrupted create left,
@@ -1882,6 +2029,16 @@ fn make_dir(dir: &Path) -> std::io::Result<bool> {
 /// create's download carries on.
 fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
     let made = make_dir(dir).with_context(|| format!("create {}", dir.display()))?;
+    let claimed = claim_made(dir, made, progress);
+    if made && claimed.is_err() {
+        // Nothing is in it, or another create's marker, by which it stays.
+        let _ = steps::remove_dir(dir);
+    }
+    claimed
+}
+
+/// [`claim`], of a directory that is there, whether that `made` it.
+fn claim_made(dir: &Path, made: bool, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
     if steps::read_dir(dir)?.next().is_some() {
         let Some(marker) = leftover(dir)? else {
             return Err(not_empty(dir));
@@ -1897,21 +2054,21 @@ fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
         empty(dir, Some(CREATING.as_ref())).context(what)?;
         return Ok(Claim {
             made: false,
-            _marker: marker,
+            marker,
         });
     }
     // Of two creates that both found it empty, the second finds the first's mark, or, where it
     // took the mark for a leftover before the first locked it, the first finds it locked.
-    let marker = steps::create_new(dir.join(CREATING)).map_err(|_| not_empty(dir))?;
+    let marker = steps::create_new(dir.join(CREATING)).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => not_empty(dir),
+        _ => anyhow::Error::from(e).context(format!("write in {}", dir.display())),
+    })?;
     // A filesystem that takes no lock leaves the marker unlocked, and a later create finds the
     // directory taken.
     if let Err(std::fs::TryLockError::WouldBlock) = marker.try_lock() {
         return Err(not_empty(dir));
     }
-    Ok(Claim {
-        made,
-        _marker: marker,
-    })
+    Ok(Claim { made, marker })
 }
 
 /// The version of the macOS `asked` names, as `--macos` takes it, without a download: a number
@@ -2697,6 +2854,7 @@ fn own_firmware(opencore: &Path) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use reims_restore::sys::steps::Turns;
     #[cfg(unix)]
     use std::time::Instant;
 
@@ -3681,7 +3839,6 @@ esac
 
     /// An OpenCore image to give a create, with the OVMF beside it, so that it runs no
     /// reims-util.
-    #[cfg(unix)]
     fn given_opencore(env: &crate::testenv::Env) -> PathBuf {
         use crate::opencore::tests::{image, plist, qcow2};
         let given = env.root.join("given");
@@ -3716,7 +3873,6 @@ esac
     }
 
     /// The spec of an x86-64 VM `name`, in `dir`, of the existing `disk` used by `mode`.
-    #[cfg(unix)]
     fn existing(name: &str, dir: &Path, disk: &Path, mode: ImportMode) -> Spec {
         Spec {
             dir: Some(dir.to_path_buf()),
@@ -5225,7 +5381,7 @@ esac
         let _ = std::fs::remove_dir_all(&d);
         let first = claim(&d, &mut |_| {}).unwrap();
         std::fs::write(d.join("disk.qcow2"), b"made").unwrap();
-        let mut child = Some(first._marker.try_clone().unwrap());
+        let mut child = Some(first.marker.try_clone().unwrap());
         drop(first);
         let left = left_and_locked(&d, |marker| {
             let mut execs = || drop(child.take());
@@ -5448,6 +5604,7 @@ esac
             assert_eq!(r.disk_size, 64 << 30);
             std::fs::write(r.dir.join("disk.img.part"), b"partial").unwrap();
             std::fs::write(r.dir.join("aux.img"), b"aux").unwrap();
+            std::fs::write(r.dir.join("config.cpio"), b"patches").unwrap();
             match self {
                 Fake::Succeeds => {
                     std::fs::rename(r.dir.join("disk.img.part"), r.dir.join("disk.img")).unwrap();
@@ -6112,5 +6269,293 @@ esac
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
         assert!(!ran_on, "qemu-img {pid} ran on after reims-ctl was killed");
+    }
+
+    /// A create that a turn's step stops: what it makes a VM of, and what the VM then holds.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) enum Making {
+        /// A new disk, its installer used where it is, and an OpenCore image that reims-util makes.
+        New,
+        /// A copy of a disk, and of an OpenCore image with its firmware.
+        Copied,
+        /// A disk converted to qcow2, and an installer to a raw image.
+        #[cfg(unix)]
+        Converted,
+        /// A restored arm64 macOS.
+        Restored,
+    }
+
+    /// What `making` makes the VM `t` of, in `env`, and the host it is made on.
+    pub(crate) fn spec_of(making: Making, env: &crate::testenv::Env) -> (Spec, Host) {
+        use crate::opencore::tests::{image, plist, qcow2};
+        if making == Making::Restored {
+            return (arm64_spec(env), arm64());
+        }
+        let bin = env.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        env.set("REIMS_CTL_QEMU", bin.join("qemu-system-x86_64"));
+        // One that doesn't run: a disk is then what its first bytes say.
+        for img in ["qemu-img", "qemu-img.exe"] {
+            std::fs::write(bin.join(img), b"").unwrap();
+        }
+        let disk = env.root.join("theirs.img");
+        std::fs::write(&disk, b"their disk").unwrap();
+        let mut spec = existing("t", &env.root.join("vms/t"), &disk, ImportMode::Copy);
+        spec.opencore = Some(given_opencore(env));
+        match making {
+            Making::New => {
+                let made = env.root.join("made.qcow2");
+                std::fs::write(&made, qcow2(&image(plist("").as_bytes()))).unwrap();
+                let script = format!(
+                    "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\n\
+                     cp {made} \"$2\"\nd=$(dirname \"$2\")\n\
+                     printf code > \"$d/OVMF_CODE.fd\"\nprintf vars > \"$d/OVMF_VARS.fd\"\n\
+                     echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+                    made = crate::testenv::sh(&made),
+                );
+                let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+                env.set("REIMS_CTL_UTIL", &util);
+                let installer = env.root.join("installer.img");
+                std::fs::write(&installer, b"a raw installer").unwrap();
+                spec.disk = Some(DiskSource::New { size_mib: 1 << 10 });
+                spec.opencore = None;
+                spec.installer = Some(installer);
+            }
+            Making::Copied => {}
+            #[cfg(unix)]
+            Making::Converted => {
+                std::fs::remove_file(bin.join("qemu-img")).unwrap();
+                let q = fake_qemu_img(env);
+                std::fs::write(&q.info, info("vdi")).unwrap();
+                let dmg = env.root.join("Install.dmg");
+                let mut udif = vec![0u8; 4096];
+                udif[4096 - 512..4096 - 508].copy_from_slice(b"koly");
+                std::fs::write(&dmg, &udif).unwrap();
+                spec.installer = Some(dmg);
+            }
+            Making::Restored => unreachable!(),
+        }
+        (spec, linux_x86_64())
+    }
+
+    /// What is wrong with the VM `t`, which a create ended with in `dir`: None where it is on the
+    /// list, and holds all that `making` makes and nothing else.
+    fn wrong_with_t(making: Making, dir: &Path) -> Option<String> {
+        let vm = match Registry::load().unwrap().open("t") {
+            Ok(vm) => vm,
+            Err(e) => return Some(format!("{e:#}")),
+        };
+        let mut there: Vec<String> = (std::fs::read_dir(dir).unwrap())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with(".reims-ctl-held-by") && n != crate::hold::LOCK)
+            .collect();
+        there.sort();
+        let files: &[&str] = match making {
+            Making::New => &[
+                "OVMF_CODE.fd",
+                "OVMF_VARS.fd",
+                "disk.qcow2",
+                "opencore.qcow2",
+            ],
+            Making::Copied => &["OVMF_CODE.fd", "OVMF_VARS.fd", "disk.img", "opencore.qcow2"],
+            #[cfg(unix)]
+            Making::Converted => &[
+                "OVMF_CODE.fd",
+                "OVMF_VARS.fd",
+                "disk.qcow2",
+                "installer.img",
+                "opencore.qcow2",
+            ],
+            Making::Restored => &["aux.img", "config.cpio", "disk.img"],
+        };
+        let mut should: Vec<&str> = files.iter().copied().chain([CONFIG_FILE]).collect();
+        should.sort_unstable();
+        if there != should {
+            return Some(format!("it holds {there:?}"));
+        }
+        let empty = |f: &&&str| std::fs::metadata(dir.join(f)).unwrap().len() == 0;
+        if let Some(f) = files.iter().find(empty) {
+            return Some(format!("its {f} is empty"));
+        }
+        if making == Making::Copied && std::fs::read(vm.disk()).unwrap() != b"their disk" {
+            return Some("its disk is another".into());
+        }
+        let q = vm.config.q35.as_ref()?;
+        let read = opencore::Config::read(&vm.path(&q.opencore), q.opencore_format);
+        read.err().map(|e| format!("its OpenCore image: {e:#}"))
+    }
+
+    /// A create of which a step is refused either makes the VM whole, or says why not and leaves
+    /// nothing of it: neither on the list nor on the disk, where up to 26 GB would be that nothing
+    /// names. One that is cut off, as by a kill, may leave files, which the next create of the VM
+    /// takes away. Either way that next create makes the VM, and what it is made of stays.
+    fn a_create_refused_or_cut_off_at_any_step_makes_a_vm_or_leaves_none(turns: Turns) {
+        let mut bad = Vec::new();
+        for making in [
+            Making::New,
+            Making::Copied,
+            #[cfg(unix)]
+            Making::Converted,
+            Making::Restored,
+        ] {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let create = |env: &crate::testenv::Env| {
+                let (spec, host) = spec_of(making, env);
+                create_with(spec, host, &mut |_| {}, &Fake::Succeeds, &cancel)
+            };
+            let env = std::cell::RefCell::new(None);
+            let run = |turn: &steps::Turn| {
+                drop(env.take());
+                let made = crate::testenv::Env::new("create-steps");
+                let (spec, host) = spec_of(making, &made);
+                let mut said = Vec::new();
+                let answer = turn.run(|| {
+                    let say = &mut |s: &str| said.push(s.to_string());
+                    create_with(spec, host, say, &Fake::Succeeds, &cancel)
+                });
+                env.replace(Some(made));
+                (answer.map(|_| ()).map_err(|e| format!("{e:#}")), said)
+            };
+            let look = |(answer, said): (Result<(), String>, Vec<String>), step: &str| {
+                let at = format!("{making:?}, {step}: {answer:?}");
+                let env = env.borrow();
+                let env = env.as_ref().unwrap();
+                let dir = env.root.join("vms/t");
+                let listed = Registry::load().unwrap().find("t").is_some();
+                let wrong = wrong_with_t(making, &dir);
+                match &answer {
+                    Ok(()) => {
+                        if let Some(wrong) = &wrong
+                            && !said
+                                .iter()
+                                .any(|s| s.contains("was left in the VM's directory"))
+                        {
+                            bad.push(format!("{at}: {wrong}"));
+                        }
+                        return;
+                    }
+                    Err(_) if turns.cut => {}
+                    // A made VM stays, and what to do is said.
+                    Err(e) if !listed && e.contains("the same create again") => {}
+                    Err(_) if listed || dir.exists() => {
+                        let left = std::fs::read_dir(&dir).map(|d| d.count());
+                        bad.push(format!("{at}: listed: {listed}, left: {left:?}"));
+                    }
+                    Err(_) => {}
+                }
+                if wrong.is_some() {
+                    let again = create(env).map(|_| ()).map_err(|e| format!("{e:#}"));
+                    if let Some(wrong) = wrong_with_t(making, &dir) {
+                        bad.push(format!("{at}: the next create: {again:?}: {wrong}"));
+                    }
+                }
+                if std::fs::read(env.root.join("theirs.img")).is_ok_and(|b| b != b"their disk") {
+                    bad.push(format!("{at}: their disk is another"));
+                }
+            };
+            let steps = turns.take(run, look);
+            assert!(steps.len() * turns.of > 8, "{making:?}: {steps:#?}");
+        }
+        assert!(bad.is_empty(), "{} findings: {bad:#?}", bad.len());
+    }
+    crate::testenv::share_turns!(
+        a_create_refused_or_cut_off_at_any_step_makes_a_vm_or_leaves_none,
+        "write .reims-ctl-creating"
+    );
+
+    /// A VM `t` that a create made of `making`, stopped before it was on the list.
+    fn made_and_not_listed(making: Making, env: &crate::testenv::Env) -> (PathBuf, Spec, Host) {
+        let (spec, host) = spec_of(making, env);
+        create_with(
+            spec.clone(),
+            host,
+            &mut |_| {},
+            &Fake::Succeeds,
+            &false.into(),
+        )
+        .unwrap();
+        let macos = (making == Making::Restored).then_some("27.2.1 (26B131)");
+        let dir = unlist(&spec, macos);
+        (dir, spec, host)
+    }
+
+    /// Leaves the one VM there is, made of `spec` with the release `macos`, as its create does that
+    /// is stopped before it puts it on the list, and returns its directory.
+    pub(crate) fn unlist(spec: &Spec, macos: Option<&str>) -> PathBuf {
+        let dir = Registry::load().unwrap().open(&spec.name).unwrap().dir;
+        let taken = Claim {
+            made: true,
+            marker: std::fs::File::create(dir.join(CREATING)).unwrap(),
+        };
+        let profile = spec.profile.unwrap_or(Profile::VmappleArm64);
+        taken.say(&asked_for(spec, profile), macos).unwrap();
+        Registry::default().save().unwrap();
+        dir
+    }
+
+    /// The create of a VM that an earlier one made, stopped before it put it on the list, puts it
+    /// there and makes nothing anew. One that asks for something else puts it there too, but fails,
+    /// naming what is there: a script that goes on would take it for the VM it asked for. Its files
+    /// stay as they are either way.
+    #[test]
+    fn a_vm_a_stopped_create_made_is_put_on_the_list_by_the_next() {
+        for making in [Making::Copied, Making::Restored] {
+            for other in [false, true] {
+                let env = crate::testenv::Env::new("create-finished");
+                let (dir, mut spec, host) = made_and_not_listed(making, &env);
+                let disk = Vm::load(&dir).unwrap().disk();
+                std::fs::write(&disk, b"what macOS wrote since").unwrap();
+                if other {
+                    spec.memory_mib = Some(12 << 10);
+                }
+                let mut said = Vec::new();
+                let say = &mut |s: &str| said.push(s.to_string());
+                let made = create_with(spec, host, say, &Fake::Fails, &false.into());
+                match made {
+                    Ok(vm) => assert!(!other && vm.name() == "t"),
+                    Err(e) => {
+                        let e = format!("{e:#}");
+                        let kind = match making {
+                            Making::Restored => "an arm64 VM of macOS 27.2.1 (26B131)",
+                            _ => "an x86-64 VM",
+                        };
+                        assert!(other, "{e}");
+                        for part in [kind, "on the list now", "reims-ctl delete t deletes"] {
+                            assert!(e.contains(part), "{part}: {e}");
+                        }
+                    }
+                }
+                assert_eq!(said.iter().any(|s| s == FINISHED), !other, "{said:?}");
+                assert_eq!(wrong_with_its_files(&dir), None);
+                assert_eq!(std::fs::read(&disk).unwrap(), b"what macOS wrote since");
+            }
+        }
+    }
+
+    /// Whether `t` is on the list and its marker is gone.
+    fn wrong_with_its_files(dir: &Path) -> Option<String> {
+        let listed = Registry::load().unwrap().open("t").map(|_| ());
+        let marked = dir.join(CREATING).exists();
+        (listed.is_err() || marked).then(|| format!("{listed:?}, marked: {marked}"))
+    }
+
+    /// A VM that a stopped create made and one of whose files is gone since is not put on the list:
+    /// the refusal names the file.
+    #[test]
+    fn a_vm_a_stopped_create_made_with_a_file_missing_is_not_listed() {
+        for (making, file) in [
+            (Making::Copied, "disk.img"),
+            (Making::Copied, "OVMF_CODE.fd"),
+            (Making::Restored, "aux.img"),
+            (Making::Restored, "config.cpio"),
+        ] {
+            let env = crate::testenv::Env::new("create-unfinished");
+            let (dir, spec, host) = made_and_not_listed(making, &env);
+            std::fs::remove_file(dir.join(file)).unwrap();
+            let made = create_with(spec, host, &mut |_| {}, &Fake::Succeeds, &false.into());
+            let e = format!("{:#}", made.unwrap_err());
+            assert!(e.contains(file) && e.contains("delete that folder"), "{e}");
+            assert!(Registry::load().unwrap().find("t").is_none());
+        }
     }
 }

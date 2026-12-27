@@ -3463,13 +3463,19 @@ impl App {
                 let host = self.host;
                 let name = spec.name.clone();
                 self.spawn_for(f, &name, "creating", move |p| {
-                    let vm = create::create(spec, host, p)?;
+                    let mut finished = String::new();
+                    let vm = create::create(spec, host, &mut |s| {
+                        if s == create::FINISHED {
+                            finished = format!(" · {s}");
+                        }
+                        p(s);
+                    })?;
                     if vm.config.profile == Profile::VmappleArm64 {
                         let sound = crate::qemu::lacks_sound(vm.config.profile, host)
                             .map_or(String::new(), |lacks| format!(" · {lacks}"));
                         return Ok(format!(
                             "created {} in {}: its macOS is restored · s starts it, and its \
-                             first start makes its Data volume and starts it again{sound}",
+                             first start makes its Data volume and starts it again{sound}{finished}",
                             vm.name(),
                             paths::tilde(&vm.dir)
                         ));
@@ -3480,7 +3486,7 @@ impl App {
                         ""
                     };
                     Ok(format!(
-                        "created {} in {} · s starts it{next}",
+                        "created {} in {} · s starts it{next}{finished}",
                         vm.name(),
                         paths::tilde(&vm.dir)
                     ))
@@ -6338,6 +6344,51 @@ mod tests {
         assert_eq!(f.busy, None);
         assert_eq!(f.error, Some(format!("the disk {disk} does not exist")));
         assert_eq!((f.text("name"), f.text("disk_path")), (name, disk));
+    }
+
+    /// A create that finds its VM made by one that was stopped says so in the interface too: in the
+    /// line it ends with, and in the form where it was asked for another VM than the one there.
+    #[test]
+    fn a_create_says_that_a_stopped_one_had_made_its_vm() {
+        use create::tests::{Making, spec_of, unlist};
+        for other in [false, true] {
+            let env = crate::testenv::Env::new("tui-create-finished");
+            let (_, host) = spec_of(Making::New, &env);
+            let mut app = App::with(host);
+            app.macos_versions = Some(Ok(Vec::new()));
+            press(
+                &mut app,
+                [KeyCode::Char('n'), KeyCode::Enter, KeyCode::Char('t')],
+            );
+            press(
+                &mut app,
+                [KeyCode::Down, KeyCode::Right, KeyCode::Right, KeyCode::Down],
+            );
+            let disk = env.root.join("theirs.img").to_string_lossy().into_owned();
+            press(&mut app, disk.chars().map(KeyCode::Char));
+            let mut spec = app.spec_from(Profile::Q35X86_64, form(&app)).unwrap();
+            if other {
+                spec.cpus = Some(spec.cpus.unwrap_or_default() + 2);
+            }
+            create::create(spec.clone(), host, &mut |_| {}).unwrap();
+            unlist(&spec, None);
+            app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+            assert_eq!(form(&app).busy.as_ref().unwrap().1, "creating");
+            let ended = loop {
+                match app.rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+                    Msg::Done(_, _, ended) => break ended,
+                    m => app.message(m),
+                }
+            };
+            match ended {
+                Ok(said) => assert!(
+                    !other && said.line.contains(create::FINISHED),
+                    "{}",
+                    said.line
+                ),
+                Err(e) => assert!(other && e.contains("reims-ctl delete t deletes"), "{e}"),
+            }
+        }
     }
 
     /// The create form says as a name is typed that a VM has it, that one of it is being made, that
