@@ -45,6 +45,7 @@ pub struct ObjId(pub u64);
 /// explicit way to take another counted reference, and `Drop` is the release.
 pub trait Handle: Send + Sync + 'static {
     /// One more reference to the same object (`[x retain]`, `CFRetain`).
+    #[cfg_attr(debug_assertions, track_caller)]
     fn clone_ref(&self) -> Self
     where
         Self: Sized;

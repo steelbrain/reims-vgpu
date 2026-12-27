@@ -64,6 +64,7 @@ mod guess;
 pub(crate) mod handler_times;
 pub(crate) mod heap;
 mod heaps;
+mod holders;
 pub(crate) mod icb;
 pub(crate) mod library;
 #[cfg(target_os = "linux")]
@@ -136,12 +137,15 @@ use unbuilt::{RtRefusal, count_refusal, refuse};
 
 /// A reference to an object the rt platform made itself: `clone_ref` takes another, and the last
 /// one's drop frees the object. Its identity is its allocation's address.
-pub struct RtObj<T: Send + Sync + 'static>(ManuallyDrop<Arc<T>>);
+pub struct RtObj<T: Send + Sync + 'static>(ManuallyDrop<Arc<T>>, holders::Holder);
 
 impl<T: Send + Sync + 'static> RtObj<T> {
     /// A new object holding `value`, with its one reference.
     pub fn new(value: T) -> RtObj<T> {
-        RtObj(ManuallyDrop::new(Arc::new(value)))
+        RtObj(
+            ManuallyDrop::new(Arc::new(value)),
+            holders::Holder::default(),
+        )
     }
 
     /// A reference that does not hold the object.
@@ -189,8 +193,10 @@ impl<T: Send + Sync + 'static> std::fmt::Debug for RtObj<T> {
 }
 
 impl<T: Send + Sync + 'static> Handle for RtObj<T> {
+    #[cfg_attr(debug_assertions, track_caller)]
     fn clone_ref(&self) -> Self {
-        RtObj(ManuallyDrop::new(Arc::clone(&self.0)))
+        let holder = holders::Holder::of(&self.0);
+        RtObj(ManuallyDrop::new(Arc::clone(&self.0)), holder)
     }
     fn id(&self) -> ObjId {
         ObjId(Arc::as_ptr(&self.0).addr().to_u64())
@@ -397,7 +403,7 @@ impl RtPlatform {
     /// - it waits for every handle beyond the platform's own to go (an object, a command buffer
     ///   still running, a thread that holds one, the pool's source of blocks), looking every
     ///   [`POLL`]. Where one outlives the wait, nothing goes, and `Err` says how many still held
-    ///   it;
+    ///   it, with where each was taken in a build that counts them ([`holders`]);
     /// - it gives the device's gauges to the counts line's highest (`device::note_gauges`), as
     ///   they are with every handle but the platform's gone: rt's teardown sets them to zero, and
     ///   the counts line of an exit after a let-go is written after the teardown;
@@ -437,12 +443,16 @@ impl RtPlatform {
             {
                 break (device, LettingGo::new(&self.letting_go));
             }
-            drop(slot);
             if self.clock.now_mono() >= until {
+                let named = match slot.as_ref() {
+                    Some(Ok(device)) => holders::named(device),
+                    Some(Err(_)) | None => String::new(),
+                };
                 return Err(format!(
-                    "the rt device by {beyond} handles beyond the platform's"
+                    "the rt device by {beyond} handles beyond the platform's{named}"
                 ));
             }
+            drop(slot);
             std::thread::sleep(POLL);
         };
         let facts = device.facts();
@@ -1005,6 +1015,21 @@ mod tests {
         ] {
             assert!(stderr.contains(line), "no {line:?}: {stderr}");
         }
+    }
+
+    /// A let-go that a handle outlives says where the handle was taken, on the GPU the test holds.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn on_vulkan_a_let_go_says_where_a_handle_left_was_taken() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU");
+        let left = device.clone_ref();
+        drop(device);
+        let held = platform.let_go_of_device(Duration::ZERO).unwrap_err();
+        let taken = format!("by 1 handles beyond the platform's (1 at {}:", file!());
+        assert!(held.contains(&taken), "{held}");
+        drop(left);
+        assert_eq!(platform.let_go_of_device(Duration::from_secs(10)), Ok(()));
     }
 
     /// The let-go's wait for the teardown is rt's own (`Instance::wait_until_devices_torn_down`),
