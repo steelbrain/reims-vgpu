@@ -3760,6 +3760,10 @@ void test_a_pass_that_is_not_cut()
 	inPass([](RgfxEncoder &enc) {
 		enc.put(RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE, RgfxOpMemoryBarrierWithScope{});
 	});
+	inPass([](RgfxEncoder &enc) {
+		const RgfxResourceBinding one = {.obj_id = 5, .kind = RGFX_RESOURCE_KIND_TEXTURE};
+		enc.renderMemoryBarrierResources(&one, 1, 2, 1);
+	});
 	inPass([](RgfxEncoder &enc) { enc.put(RGFX_OP_RENDER_WAIT_FOR_FENCE, RgfxOpFenceStages{}); });
 	inPass([](RgfxEncoder &enc) {
 		const RgfxBufferBinding one = {5, 0};

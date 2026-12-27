@@ -164,6 +164,12 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             vec![Arg::U64(scope), Arg::U64(after), Arg::U64(before)],
         )
     }
+            RenderCmd::MemoryBarrierWithResources { resources, after, before } => {
+        self.render_act(
+            sel,
+            vec![res_ids(resources), Arg::U64(after), Arg::U64(before)],
+        )
+    }
             RenderCmd::SetBlendColorRed { red, green, blue, alpha } => {
         self.render_act(
             sel,

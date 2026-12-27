@@ -187,7 +187,7 @@ use crate::recorder::recorded;
 
 use super::blit::{Stop, report};
 use super::command::{Kept, OpenMark};
-use super::compute::{declared, resource_usage, size, slots, small};
+use super::compute::{declared, resource, resource_usage, size, slots, small};
 use super::copied::Used;
 use super::diag::{Point, Target, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
@@ -746,6 +746,10 @@ impl RtRenderEncoder {
                     // A scope Metal has no name for: a barrier over everything.
                     _ => e.memory_barrier()?,
                 }
+            }
+            RenderCmd::MemoryBarrierWithResources { resources, .. } => {
+                let resources: Vec<_> = resources.iter().flatten().map(resource).collect();
+                e.memory_barrier_with_resources(&resources)?;
             }
             RenderCmd::SetBlendColorRed {
                 red,
@@ -5072,8 +5076,9 @@ mod tests {
     /// between it and the draw before it: what the pass renders reaches the planes only as it ends,
     /// so the draw reads what they held before the pass, but where the barrier orders it after what
     /// the pass rendered. Then it is refused, and counted as rt's gap: behind a barrier of a scope
-    /// with render targets. A barrier of buffers or of textures lets it draw. The first draw fills
-    /// the target's top half, and the second, over the other half, writes the colour it reads there.
+    /// with render targets, or over resources with the texture among them. A barrier of buffers, of
+    /// textures, or over another texture lets it draw. The first draw fills the target's top half,
+    /// and the second, over the other half, writes the colour it reads there.
     #[test]
     fn a_barrier_of_nothing_a_pass_renders_leaves_its_planes_readable_on_vulkan() {
         use crate::core::platform::types::MtlScissorRect;
@@ -5122,6 +5127,13 @@ mod tests {
             eprintln!("SKIPPED: the device holds no second-plane array");
             return;
         };
+        let other = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: SIDE,
+            height: SIDE,
+            usage: 1,
+            ..TextureDesc::default()
+        }));
+        let other = other.expect("a texture");
         let vertex = function(&device, VERTEX, "tri_vert");
         let state = |bytes, name| {
             let fragment = function(&device, bytes, name);
@@ -5138,17 +5150,31 @@ mod tests {
         let sampler = device.new_sampler_state(&SamplerDesc::default());
         let sampler = sampler.expect("a sampler state");
 
-        let stage_fragment = 2;
+        let (stage_fragment, stage_vertex) = (2, 1);
         let scope = |scope| RenderCmd::MemoryBarrierWithScope {
             scope,
             after: stage_fragment,
             before: stage_fragment,
+        };
+        let buffers = [Some(ResourceRef::Buffer(&surface))];
+        let others = [Some(ResourceRef::Texture(&other)), None];
+        let targets = [
+            Some(ResourceRef::Texture(&other)),
+            Some(ResourceRef::Texture(&target)),
+        ];
+        let over = |resources| RenderCmd::MemoryBarrierWithResources {
+            resources,
+            after: stage_fragment,
+            before: stage_vertex,
         };
         let cases = [
             ("buffers", scope(BUFFERS), false),
             ("buffers and textures", scope(BUFFERS | TEXTURES), false),
             ("render targets", scope(BUFFERS | TARGETS), true),
             ("a scope with no name", scope(BUFFERS | 8), true),
+            ("a buffer", over(&buffers), false),
+            ("another texture", over(&others), false),
+            ("the target", over(&targets), true),
         ];
         // Red 0.2, green 0.4, blue 0.8: the codes 51, 102 and 204.
         let held = ClearColor {

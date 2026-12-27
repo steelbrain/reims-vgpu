@@ -262,6 +262,7 @@ pub(super) fn scissor_rect(m: &RgfxOpScissorRect) -> MtlScissorRect {
 }
 
 tailed! {
+    RgfxOpMemoryBarrierWithResources: [RgfxResourceBinding; count],
     RgfxOpSetScissorRects: [RgfxOpScissorRect; count],
     RgfxOpSetVertexAmplificationCount: [RgfxViewMapping; count],
     RgfxOpSetViewports: [RgfxOpViewport; count],
@@ -448,6 +449,9 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         RGFX_OP_RENDER_USE_RESOURCES => resources::<RgfxOpUseResources>(payload, found),
         RGFX_OP_RENDER_USE_RESOURCES_STAGES => {
             resources::<RgfxOpUseResourcesStages>(payload, found)
+        }
+        RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES => {
+            resources::<RgfxOpMemoryBarrierWithResources>(payload, found)
         }
         // The ops that name no object.
         RGFX_OP_RENDER_SET_VIEWPORT
@@ -811,6 +815,16 @@ pub(crate) fn decode_op<P: Platform>(
             let m: RgfxOpMemoryBarrierWithScope = body(tag, payload)?;
             send!(RenderCmd::MemoryBarrierWithScope {
                 scope: m.scope,
+                after: m.after,
+                before: m.before,
+            });
+        }
+        RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES => {
+            let (m, es) = body_and_tail::<RgfxOpMemoryBarrierWithResources>(tag, payload)?;
+            let mut resources = Listed::new(es.len());
+            resolve_resources(objs, es.iter().map(|e| (e.kind, e.obj_id)), &mut resources)?;
+            send!(RenderCmd::MemoryBarrierWithResources {
+                resources: resources.as_slice(),
                 after: m.after,
                 before: m.before,
             });
@@ -1567,6 +1581,32 @@ mod tests {
                 "memoryBarrierWithScope:afterStages:beforeStages:",
             ),
             (
+                RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES,
+                tailed(
+                    RgfxOpMemoryBarrierWithResources {
+                        count: 2,
+                        after: 2,
+                        before: 1,
+                    }
+                    .as_bytes(),
+                    &[
+                        RgfxResourceBinding {
+                            obj_id: BUF_VERTEX,
+                            kind: RGFX_RESOURCE_KIND_BUFFER,
+                            reserved_0c: 0,
+                        }
+                        .as_bytes(),
+                        RgfxResourceBinding {
+                            obj_id: TEX_A,
+                            kind: RGFX_RESOURCE_KIND_TEXTURE,
+                            reserved_0c: 0,
+                        }
+                        .as_bytes(),
+                    ],
+                ),
+                "memoryBarrierWithResources:count:afterStages:beforeStages:",
+            ),
+            (
                 RGFX_OP_RENDER_UPDATE_FENCE,
                 body_of(&RgfxOpFenceStages {
                     fence_obj_id: FENCE,
@@ -2173,7 +2213,7 @@ mod tests {
         let got = p.call_log().sels_since(mark);
         assert_eq!(got, expected);
         // The whole remaining set was exercised.
-        assert_eq!(expected.len(), 72);
+        assert_eq!(expected.len(), 73);
     }
 
     /// The store actions' options, which only older bundles send, are taken and call nothing.
@@ -2507,7 +2547,7 @@ mod tests {
             assert_eq!(decodes, read.is_some(), "render op {tag:#06x}");
             decoded += usize::from(decodes);
         }
-        assert!(decoded >= 83, "the render ops decode: {decoded}");
+        assert!(decoded >= 84, "the render ops decode: {decoded}");
     }
 
     /// [`names`] reads each id a render op names, in its order, nil and a nil resource kind left

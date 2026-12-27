@@ -218,6 +218,15 @@ int main()
 	check(rgfxAwaitKextWord(kRgfxKextFeaturePagesBlock | kRgfxKextFeaturePipelineAwait,
 	                        ~RGFX_FEATURE_EXT_PIPELINE_AWAIT) == kRgfxKextFeaturePagesBlock,
 	      "not offered, as by a host built before it: no bit");
+	// And the barrier over resources, a bit past the word's first 31.
+	check(rgfxBarrierKextWord(kRgfxKextFeaturePagesBlock,
+	                          RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES) ==
+	          (kRgfxKextFeaturePagesBlock | uint64_t(1) << 31),
+	      "offered: the barrier's bit");
+	check(rgfxBarrierKextWord(kRgfxKextFeaturePagesBlock | kRgfxKextFeatureBarrierResources,
+	                          ~RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES) ==
+	          kRgfxKextFeaturePagesBlock,
+	      "not offered: no barrier's bit");
 
 	// A destroy follows a create only where it was posted and made something, and either its wait
 	// ended unanswered (its thread aborted) or its context closed since the submit's check.

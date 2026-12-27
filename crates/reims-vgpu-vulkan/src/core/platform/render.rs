@@ -176,6 +176,12 @@ pub enum RenderCmd<'a, P: Platform> {
     },
     /// `memoryBarrierWithScope:afterStages:beforeStages:`
     MemoryBarrierWithScope { scope: u64, after: u64, before: u64 },
+    /// `memoryBarrierWithResources:count:afterStages:beforeStages:`
+    MemoryBarrierWithResources {
+        resources: &'a [Option<ResourceRef<'a, P>>],
+        after: u64,
+        before: u64,
+    },
     /// `setBlendColorRed:green:blue:alpha:`
     SetBlendColorRed {
         red: f32,
@@ -416,6 +422,9 @@ impl<P: Platform> RenderCmd<'_, P> {
                 "executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:"
             }
             Self::ExecuteCommandsInBuffer { .. } => "executeCommandsInBuffer:withRange:",
+            Self::MemoryBarrierWithResources { .. } => {
+                "memoryBarrierWithResources:count:afterStages:beforeStages:"
+            }
             Self::MemoryBarrierWithScope { .. } => {
                 "memoryBarrierWithScope:afterStages:beforeStages:"
             }

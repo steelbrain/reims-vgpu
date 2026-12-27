@@ -360,6 +360,7 @@ void expectSent(const std::vector<Op> &ops, const std::vector<Sent> &want)
 void test_each_op_s_words()
 {
 	QueueFixture fx;
+	fx.queue.barrierResources = YES; // as where the host takes the op
 	// Drained while fx lives: what the test lets go (a command buffer, the queue it holds)
 	// posts its destroy through fx.
 	@autoreleasepool {
@@ -535,10 +536,11 @@ void test_each_op_s_words()
 	[r executeCommandsInBuffer:icb indirectBuffer:c indirectBufferOffset:60];
 
 	[r memoryBarrierWithScope:MTLBarrierScopeBuffers afterStages:vertex beforeStages:fragment];
+	id<MTLResource> resource = b;
+	[r memoryBarrierWithResources:&resource count:1 afterStages:fragment beforeStages:vertex];
 	[r barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageVertex];
 	[r updateFence:fence afterStages:vertex];
 	[r waitForFence:fence beforeStages:fragment];
-	id<MTLResource> resource = b;
 	[r useResources:&resource count:1 usage:MTLResourceUsageRead];
 	[r useResources:&resource count:1 usage:MTLResourceUsageRead stages:fragment];
 	[r useHeap:heap];
@@ -611,6 +613,7 @@ void test_each_op_s_words()
 	    SENT(RENDER_EXECUTE_COMMANDS_IN_BUFFER, kIcb, 5, 6),
 	    SENT(RENDER_EXECUTE_COMMANDS_INDIRECT, kIcb, kC, 60),
 	    SENT(RENDER_MEMORY_BARRIER_WITH_SCOPE, MTLBarrierScopeBuffers, vertex, fragment),
+	    SENT(RENDER_MEMORY_BARRIER_WITH_RESOURCES, 1, fragment, vertex, kB, kBufferKind),
 	    SENT(QUEUE_BARRIER, MTLStageFragment, MTLStageVertex),
 	    SENT(RENDER_UPDATE_FENCE, kFence, vertex),
 	    SENT(RENDER_WAIT_FOR_FENCE, kFence, fragment),
@@ -2659,8 +2662,10 @@ void test_a_publish_names_the_surfaces_its_buffer_writes()
 	}
 }
 
-// The render barriers: the scope barrier as given; a resource barrier as the scope of the
-// resources' kinds; the texture barrier as the render targets' fragment barrier.
+// The render barriers: the scope barrier as given; the texture barrier as the render targets'
+// fragment barrier; a resource barrier by its resources where the queue names them
+// (barrierResources), in a parallel pass's sub-encoder too, and elsewhere as the scope of the
+// resources' kinds.
 void test_render_barriers()
 {
 	QueueFixture fx;
@@ -2716,7 +2721,42 @@ void test_render_barriers()
 	CHECK(b3.scope == MTLBarrierScopeRenderTargets && b3.after == MTLRenderStageFragment &&
 	      b3.before == MTLRenderStageFragment);
 	CHECK(findOp(ops, RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE, 4) == nullptr);
+	CHECK(findOp(ops, RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES, 0) == nullptr);
 	fx.complete(cb, seqno);
+
+	fx.queue.barrierResources = YES;
+	for (bool parallel : {false, true}) {
+		cb = [fx.queue commandBuffer];
+		id<MTLParallelRenderCommandEncoder> pass = nil;
+		if (parallel) {
+			pass = [cb parallelRenderCommandEncoderWithDescriptor:onePass(target)];
+			renc = [pass renderCommandEncoder];
+		} else {
+			renc = [cb renderCommandEncoderWithDescriptor:onePass(target)];
+		}
+		[renc memoryBarrierWithResources:both
+		                           count:2
+		                     afterStages:MTLRenderStageFragment
+		                    beforeStages:MTLRenderStageVertex];
+		[renc memoryBarrierWithResources:both count:0 afterStages:0 beforeStages:0]; // nothing
+		[renc endEncoding];
+		[pass endEncoding];
+		[cb commit];
+		ops = fx.nextOps(&seqno);
+		const Op *named = findOp(ops, RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES, 0);
+		CHECK(named != nullptr);
+		auto head = named->as<RgfxOpMemoryBarrierWithResources>();
+		CHECK(head.count == 2 && head.after == MTLRenderStageFragment &&
+		      head.before == MTLRenderStageVertex);
+		RgfxResourceBinding of[2] = {};
+		CHECK(named->body.size() == sizeof(head) + sizeof(of));
+		std::memcpy(of, named->body.data() + sizeof(head), sizeof(of));
+		CHECK(of[0].obj_id == 0x50 && of[0].kind == RGFX_RESOURCE_KIND_BUFFER);
+		CHECK(of[1].obj_id == 0x42 && of[1].kind == RGFX_RESOURCE_KIND_TEXTURE);
+		CHECK(findOp(ops, RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES, 1) == nullptr);
+		CHECK(findOp(ops, RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE, 0) == nullptr);
+		fx.complete(cb, seqno);
+	}
 	} // @autoreleasepool
 }
 

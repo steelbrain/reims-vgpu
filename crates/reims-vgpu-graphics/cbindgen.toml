@@ -178,6 +178,7 @@ include = [
     "RgfxOpExecuteCommandsIndirect",
     "RgfxOpGuestTimes",
     "RgfxOpHeader",
+    "RgfxOpMemoryBarrierWithResources",
     "RgfxOpMemoryBarrierWithScope",
     "RgfxOpPiecesBefore",
     "RgfxOpQueueBarrier",

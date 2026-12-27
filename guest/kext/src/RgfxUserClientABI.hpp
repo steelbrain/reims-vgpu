@@ -586,6 +586,11 @@ enum {
 	// RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES in DRIVER_FEATURES_EXT (rgfxPiecesKextWord,
 	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
 	kRgfxKextFeatureCommandBufferPieces = 1 << 30,
+	// A render encoder's RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES, which the bundle writes for a
+	// barrier over resources; set only where the device offers
+	// RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES in FEATURES_EXT (rgfxBarrierKextWord,
+	// RgfxSubmitGate.hpp); the x86-64 and arm64e kexts.
+	kRgfxKextFeatureBarrierResources = 1ull << 31,
 	// PoolTake's (16) second input, kRgfxPoolTakeWriteCombined: the block mapped write-combined;
 	// the x86-64 kext (RgfxRegionMapping.hpp).
 	kRgfxKextFeaturePoolWriteCombined = 1ull << 32,

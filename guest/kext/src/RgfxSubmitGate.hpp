@@ -225,4 +225,13 @@ inline uint64_t rgfxAwaitKextWord(uint64_t kext, uint32_t featuresExt)
 	           : kext & ~static_cast<uint64_t>(kRgfxKextFeaturePipelineAwait);
 }
 
+// And with kRgfxKextFeatureBarrierResources where the device offers RENDER_BARRIER_RESOURCES: on a
+// host built before it, the bundle sends a barrier over resources as one of their kinds' scopes.
+inline uint64_t rgfxBarrierKextWord(uint64_t kext, uint32_t featuresExt)
+{
+	return (featuresExt & RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES) != 0
+	           ? kext | kRgfxKextFeatureBarrierResources
+	           : kext & ~static_cast<uint64_t>(kRgfxKextFeatureBarrierResources);
+}
+
 #endif // RGFX_SUBMIT_GATE_HPP_

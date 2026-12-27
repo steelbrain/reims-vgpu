@@ -500,12 +500,17 @@ pub(super) fn declared<'r>(
     kept: &Kept,
     resource: &'r ResourceRef<'_, RtPlatform>,
 ) -> rt::Resource<'r> {
-    match resource {
+    if let ResourceRef::Texture(t) = resource {
+        kept.takes().used(t);
+    }
+    self::resource(resource)
+}
+
+/// rt's resource of `of`.
+pub(super) fn resource<'r>(of: &'r ResourceRef<'_, RtPlatform>) -> rt::Resource<'r> {
+    match of {
         ResourceRef::Buffer(b) => rt::Resource::Buffer(b.rt()),
-        ResourceRef::Texture(t) => {
-            kept.takes().used(t);
-            rt::Resource::Texture(t.rt())
-        }
+        ResourceRef::Texture(t) => rt::Resource::Texture(t.rt()),
         ResourceRef::Icb(icb) => rt::Resource::IndirectCommandBuffer(icb.rt()),
     }
 }

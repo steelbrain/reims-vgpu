@@ -120,6 +120,9 @@ RGFX_ANSWERS(nullable id<MTLCommandQueue>, newCommandQueue,
 	// messages they go in (RgfxPieces.hpp).
 	queue.sendsPieces =
 	    caps != nullptr && (caps->kextFeatures() & kRgfxKextFeatureCommandBufferPieces) != 0;
+	// A render encoder's barrier over resources names them, where the host takes that op.
+	queue.barrierResources =
+	    caps != nullptr && (caps->kextFeatures() & kRgfxKextFeatureBarrierResources) != 0;
 	// A commit that finds the queue's ring full waits for the host's room record on the queue's
 	// completion ring, which the reader hands to the ring's writer (RgfxRingWriter::post). The
 	// reader stops the wait at the device's stop (RgfxReplyReader::stop).

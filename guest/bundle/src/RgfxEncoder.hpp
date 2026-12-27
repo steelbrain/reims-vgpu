@@ -314,6 +314,10 @@ public:
 	void renderUseResources(const RgfxResourceBinding *resources, uint32_t count, uint64_t usage);
 	void renderUseResourcesStages(const RgfxResourceBinding *resources, uint32_t count,
 	                              uint64_t usage, uint64_t stages);
+	/// `resources` in a barrier between the stages `after` and `before`, where the kext's word
+	/// says the host takes one (setBarrierResources).
+	void renderMemoryBarrierResources(const RgfxResourceBinding *resources, uint32_t count,
+	                                  uint64_t after, uint64_t before);
 
 	// --- a stage's bindings ----------------------------------------------------
 
@@ -501,6 +505,11 @@ public:
 	}
 	/// Whether the buffer's stream will start with the guest's times (stampGuestTimes).
 	bool stampsGuestTimes() const { return m_timesPending; }
+	/// Whether a render encoder's barrier over resources names them (renderMemoryBarrierResources),
+	/// where the kext's word holds kRgfxKextFeatureBarrierResources; else it is one of scopes. Set
+	/// as the buffer is made, and a segment's is its parent's.
+	void setBarrierResources(bool names) { m_barrierResources = names; }
+	bool barrierResources() const { return m_barrierResources; }
 	/// The commit was entered at `committedNs`, the guest's clock.
 	void noteCommitted(uint64_t committedNs) { m_times.committed_ns = committedNs; }
 	/// Where the command buffer keeps the objects its encoders name, as Metal's command buffer
@@ -816,6 +825,7 @@ private:
 	uint64_t m_sent = 0;
 	// The guest's times, to go first at finish while pending (stampGuestTimes).
 	bool m_timesPending = false;
+	bool m_barrierResources = false;
 	RgfxOpGuestTimes m_times = {};
 	RgfxMessageBlock m_block = {};
 	std::shared_ptr<RgfxMessageBlocks> m_blocks;

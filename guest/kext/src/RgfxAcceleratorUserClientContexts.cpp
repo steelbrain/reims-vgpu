@@ -446,6 +446,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 			                               kRgfxKextFeaturePoolAddresses |
 			                               kRgfxKextFeaturePoolWriteCombined);
 		kext = rgfxAwaitKextWord(kext, owner->featureExt());
+		kext = rgfxBarrierKextWord(kext, owner->featureExt());
 		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
 		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
 		const uint32_t taken = owner->featureExtTaken();

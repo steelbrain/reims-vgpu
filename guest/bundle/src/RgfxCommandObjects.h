@@ -147,6 +147,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// each buffer by. NO by default.
 @property(nonatomic) BOOL stampsGuestTimes;
 
+/// Whether its render encoders' barriers over resources name them on the wire
+/// (RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES), where the kext's word holds
+/// kRgfxKextFeatureBarrierResources. NO by default.
+@property(nonatomic) BOOL barrierResources;
+
 /// Whether the first ops of its long command buffers go to the host before their commits
 /// (RgfxPieces.hpp), where the kext took COMMAND_BUFFER_PIECES
 /// (kRgfxKextFeatureCommandBufferPieces). Set before the queue's first command buffer; NO by

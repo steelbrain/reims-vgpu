@@ -333,7 +333,7 @@ static void features()
 		kRgfxKextFeatureManagedPlace,
 		kRgfxKextFeaturePipelineAwait,
 		kRgfxKextFeatureCommandBufferPieces,
-		uint64_t(1) << 31, // not used
+		kRgfxKextFeatureBarrierResources,
 		kRgfxKextFeaturePoolWriteCombined,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)

@@ -2058,7 +2058,7 @@ only where no negotiation can carry it.
   1, and read back; the kext logs and sets on its service
   `RgfxFeaturesExtOffered` and `RgfxFeaturesExtTaken`. A host before the
   register reads 0 there and ignores the write, so its guest takes nothing.
-  The words at bits 0 to 63 are full; of `FEATURES_EXT`'s 32 bits, 11 to 31 are
+  The words at bits 0 to 63 are full; of `FEATURES_EXT`'s 32 bits, 15 to 31 are
   free. Bit 65, its bit 1, is retired and never reused: hosts built before the
   hold word left the block's header offered the hold there, with the word at
   the header's byte 8, and kexts built before it take it. No host offers it now
@@ -2451,6 +2451,13 @@ only where no negotiation can carry it.
 - Bit 77, `COMMAND_BUFFER_PIECES`: "A command buffer in pieces", below. The
   kexts pass it to the bundle as their feature bit 1 << 30
   `CommandBufferPieces`.
+- Bit 78, `RENDER_BARRIER_RESOURCES`: the kexts pass it to the bundle as their
+  feature bit 1 << 31 `BarrierResources`. Without it the bundle sends a render
+  encoder's `memoryBarrierWithResources:` as a barrier of the resources' kinds,
+  with the render targets named for any texture. The host refuses a draw behind
+  a barrier over what its own pass renders where it reads that through an image
+  the pass's end copies into the planes, so by kinds alone it would refuse one
+  whose barrier is over another texture.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed

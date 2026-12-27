@@ -260,6 +260,11 @@ pub const RGFX_OP_RENDER_DRAW_MESH_THREADS: u16 = 0x105d;
 /// Op `DRAW_MESH_THREADGROUPS_INDIRECT` ([`RgfxOpDrawMeshThreadgroupsIndirect`]):
 /// `drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:`.
 pub const RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT: u16 = 0x105e;
+/// Op `MEMORY_BARRIER_WITH_RESOURCES` ([`RgfxOpMemoryBarrierWithResources`] then
+/// [`RgfxResourceBinding`] records): `memoryBarrierWithResources:count:afterStages:beforeStages:`,
+/// where the host offers
+/// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`](crate::wire::RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES).
+pub const RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES: u16 = 0x105f;
 
 // The resource-kind tags are shared across the encoder groups (defined once in the parent
 // module) so the guest-facing ABI has a single numbering.
@@ -647,6 +652,21 @@ pub struct RgfxOpExecuteCommandsIndirect {
 pub struct RgfxOpMemoryBarrierWithScope {
     /// `MTLBarrierScope`.
     pub scope: u64,
+    /// `MTLRenderStages` the barrier is after.
+    pub after: u64,
+    /// `MTLRenderStages` the barrier is before.
+    pub before: u64,
+}
+
+/// `memoryBarrierWithResources:count:afterStages:beforeStages:`. `count`
+/// [`RgfxResourceBinding`] records follow at `size_of::<Self>()`.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxOpMemoryBarrierWithResources {
+    /// The [`RgfxResourceBinding`] records that follow.
+    pub count: u64,
     /// `MTLRenderStages` the barrier is after.
     pub after: u64,
     /// `MTLRenderStages` the barrier is before.

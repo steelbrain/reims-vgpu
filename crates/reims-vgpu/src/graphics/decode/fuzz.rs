@@ -2236,9 +2236,18 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             indirect_range_buffer_obj_id: buffer(rng),
             indirect_buffer_offset: offset(rng, 8),
         }),
-        // `MTLBarrierScopeBuffers`, `Textures` or both.
+        RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES => {
+            let count = 1 + rng.below(4);
+            let head = RgfxOpMemoryBarrierWithResources {
+                count,
+                after: stages(rng),
+                before: stages(rng),
+            };
+            records(head.as_bytes(), count, || resource(rng).as_bytes().to_vec())
+        }
+        // `MTLBarrierScopeBuffers`, `Textures` and `RenderTargets`, one or more.
         RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE => body_of(&RgfxOpMemoryBarrierWithScope {
-            scope: 1 + rng.below(3),
+            scope: 1 + rng.below(7),
             after: stages(rng),
             before: stages(rng),
         }),

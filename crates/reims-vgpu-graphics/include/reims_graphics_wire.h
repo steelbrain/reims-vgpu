@@ -842,6 +842,12 @@
 // `drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:`.
 #define RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT 4190
 
+// Op `MEMORY_BARRIER_WITH_RESOURCES` ([`RgfxOpMemoryBarrierWithResources`] then
+// [`RgfxResourceBinding`] records): `memoryBarrierWithResources:count:afterStages:beforeStages:`,
+// where the host offers
+// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`](crate::wire::RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES).
+#define RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES 4191
+
 // Op `DECODE_H264` ([`RgfxVideoOpDecode`], then its parameter sets): decode one H.264
 // access unit into an IOSurface of two planes, NV12's (`'420v'` or `'420f'`).
 //
@@ -1748,8 +1754,8 @@
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`],
-// [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`] and
-// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`] where the host offers them; 0 from a host older than
+// [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`], [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`] and
+// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`] where the host offers them; 0 from a host older than
 // it, as at any offset a host does not know. A write is ignored. Bit 1 is offered by no host:
 // hosts built before the hold word left the block's header offered `SURFACE_HOLD` there, with the
 // word in the header, and kexts built before it take it; a write of it takes nothing, so such a
@@ -1959,6 +1965,13 @@
 // [`RGFX_CMD_COMMAND_BUFFER_PIECE`]: the first ops of a command buffer its process still encodes,
 // so the host records them before the buffer's commit rather than after it. Every host offers it.
 #define RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES (1 << 13)
+
+// `FEATURES_EXT` bit 14, feature bit 78, `RENDER_BARRIER_RESOURCES`: a render encoder's stream may
+// hold [`RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES`](crate::ops::render::RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES),
+// which names the resources a barrier is over, so the host tells one over what the pass renders from
+// one over other textures. A guest without it sends a barrier of the resources' kinds as scopes,
+// render targets among them for any texture. Used with no take. Every host offers it.
+#define RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES (1 << 14)
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
@@ -6517,6 +6530,17 @@ typedef struct {
   // The op's bytes, this header included: a multiple of 8.
   uint32_t len;
 } RgfxOpHeader;
+
+// `memoryBarrierWithResources:count:afterStages:beforeStages:`. `count`
+// [`RgfxResourceBinding`] records follow at `size_of::<Self>()`.
+typedef struct {
+  // The [`RgfxResourceBinding`] records that follow.
+  uint64_t count;
+  // `MTLRenderStages` the barrier is after.
+  uint64_t after;
+  // `MTLRenderStages` the barrier is before.
+  uint64_t before;
+} RgfxOpMemoryBarrierWithResources;
 
 // `memoryBarrierWithScope:afterStages:beforeStages:`.
 typedef struct {

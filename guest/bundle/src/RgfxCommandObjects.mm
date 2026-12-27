@@ -2510,6 +2510,7 @@ enum RgfxStage : unsigned {
 		// Its stream starts with the guest's times where the device takes them: made now.
 		if (queue.stampsGuestTimes)
 			cb->_encoder->stampGuestTimes(rgfxGuestClockNs());
+		cb->_encoder->setBarrierResources(queue.barrierResources);
 		// Past its ring, the message grows to the size of the queue's recent largest at once, and
 		// goes to a block of the queue's pool, at the commit or, a large one, as it grows.
 		const std::shared_ptr<RgfxBodyPool> pool = [queue rgfxBodyPool];
@@ -5966,14 +5967,27 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 	                                       .before = static_cast<uint64_t>(before)});
 }
 
-// The wire's render barrier names scopes, not resources: the barrier covers the scope of every
-// kind among `resources` (buffers; textures, which also covers them as render targets), a
-// superset of the resources, so everything that waited on them still waits.
+// The resources by name, where the host takes them so. Elsewhere the barrier covers the scope of
+// every kind among `resources` (buffers; textures, which also covers them as render targets), a
+// superset of the resources, so everything that waited on them still waits; but a draw behind it
+// that reads what its pass renders through a copy is refused, whichever texture was named.
 - (void)memoryBarrierWithResources:(const id<MTLResource> __nonnull[__nonnull])resources
                              count:(NSUInteger)count
                        afterStages:(MTLRenderStages)after
                       beforeStages:(MTLRenderStages)before
 {
+	if (_enc->barrierResources()) {
+		std::vector<RgfxResourceBinding> r(count);
+		for (NSUInteger i = 0; i < count; i++) {
+			r[i].obj_id = rgfxNamed(_enc, resources[i]);
+			r[i].kind = rgfxResourceKind(resources[i]);
+		}
+		if (count != 0)
+			_enc->renderMemoryBarrierResources(r.data(), static_cast<uint32_t>(count),
+			                                   static_cast<uint64_t>(after),
+			                                   static_cast<uint64_t>(before));
+		return;
+	}
 	MTLBarrierScope scope = 0;
 	for (NSUInteger i = 0; i < count; i++) {
 		if (rgfxResourceKind(resources[i]) == RGFX_RESOURCE_KIND_TEXTURE)
