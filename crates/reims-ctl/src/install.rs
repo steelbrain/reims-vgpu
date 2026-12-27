@@ -2937,6 +2937,8 @@ chmod +x {0}/bin/"$program"
             let out = cmd
                 .env("REIMS_INSTALL_SKIP_HOST_CHECKS", "1")
                 .env("PROCESSOR_ARCHITECTURE", "AMD64")
+                // Not in a home with an apostrophe, where the script builds nothing, and says so.
+                .env("XDG_CACHE_HOME", d.join("cache"))
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
