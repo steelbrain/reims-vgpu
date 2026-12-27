@@ -132,13 +132,20 @@ if [ "${1:-}" = --job ]; then
       [ -n "$VK_DRIVER_FILES" ] || die "no $driver*.json in Vulkan's driver directories"
       export VK_DRIVER_FILES
 
-      # Unpacked in the workspace, so runs of one archive on one node share nothing.
+      # Unpacked in the workspace, so runs of one archive on one node share nothing, and no faster
+      # than 50 MB/s: it is 1.8 GB, most nodes' disks are volumes of one storage server, and a faster
+      # write of that size has all of them wait for up to a minute.
       rm -rf target/tests && mkdir target/tests || exit 1
       say "GPU $id at $pci, profile $profile, $VK_DRIVER_FILES"
-      cargo-nextest nextest run --archive-file "$file" --extract-to target/tests \
+      command -v pv > /dev/null || die "$here has no pv, which paces the unpacking"
+      zstd -dc "$file" | pv -q -L 50000000 | tar -x -C target/tests || die "unpacking the archive failed"
+      unpacked=$((SECONDS - copied))
+      cargo-nextest nextest run --cargo-metadata target/tests/target/nextest/cargo-metadata.json \
+        --binaries-metadata target/tests/target/nextest/binaries-metadata.json \
+        --target-dir-remap target/tests/target \
         --workspace-remap . --profile "$profile" --no-fail-fast --success-output immediate "$@" 2>&1 | said_skipped
       rc=${PIPESTATUS[0]}
-      say "tests exit $rc, copied in $copied s, unpacked and ran in $((SECONDS - copied)) s"
+      say "tests exit $rc, copied in $copied s, unpacked in $unpacked s, ran in $((SECONDS - copied - unpacked)) s"
       exit $rc
       ;;
     *) die "--job build or run" ;;
