@@ -611,6 +611,45 @@ mod tests {
         assert_eq!(named("none"), None);
     }
 
+    /// The operations whose steps a test refuses, or cuts off at each ([`super::share_turns`]), write
+    /// through [`reims_restore::sys::steps`] alone, so that a step added to one has its turn by
+    /// itself. A rename is refused elsewhere by clippy.toml.
+    #[test]
+    fn what_has_its_steps_refused_writes_through_them_alone() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let writes = [
+            "write",
+            "copy",
+            "hard_link",
+            "remove_file",
+            "remove_dir",
+            "remove_dir_all",
+            "create_dir",
+            "create_dir_all",
+            "set_permissions",
+        ];
+        let writes = (writes.map(|w| format!("std::fs::{w}(")).into_iter())
+            .chain(["File::create(", "File::create_new("].map(str::to_owned))
+            .collect::<Vec<_>>();
+        let mut plain = Vec::new();
+        for module in [
+            "compact", "create", "migrate", "new_disk", "opencore", "upgrade",
+        ] {
+            let text = std::fs::read_to_string(src.join(module).with_extension("rs")).unwrap();
+            let own = [
+                "\n#[cfg(test)]\nmod tests",
+                "\n#[cfg(test)]\npub(crate) mod tests",
+            ];
+            let end = own.iter().find_map(|m| text.find(m)).unwrap();
+            for (n, line) in text[..end].lines().enumerate() {
+                if writes.iter().any(|w| line.contains(w)) {
+                    plain.push(format!("{module}.rs:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(plain.is_empty(), "no steps: {plain:#?}");
+    }
+
     /// No two tests name one temporary directory. cargo test runs the tests as threads of one
     /// process, so a directory named for the process's id alone is one for every test that names
     /// it, and each such test's start or end, which removes it, takes the files another is using

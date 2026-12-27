@@ -37,6 +37,7 @@ use crate::gpu::GpuInfo;
 use crate::paths;
 use crate::vm::{CONFIG_FILE, Registry, Vm};
 use anyhow::{Context, Result};
+use reims_restore::sys::steps;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -79,7 +80,7 @@ fn load() -> Result<State> {
 /// this build can't read it or keep what it holds ([`crate::record::Refused`]).
 fn save(state: &State) -> Result<()> {
     let file = state_file();
-    std::fs::create_dir_all(file.parent().unwrap())?;
+    steps::create_dir_all(file.parent().unwrap())?;
     crate::record::save(state, &file, &[])
 }
 
@@ -91,8 +92,8 @@ const OTHERS: Duration = Duration::from_secs(60);
 /// migrates nothing this run.
 fn lock(limit: Duration) -> Option<File> {
     let file = paths::config_dir().join("migrations.lock");
-    std::fs::create_dir_all(file.parent()?).ok()?;
-    let f = File::create(&file).ok()?;
+    steps::create_dir_all(file.parent()?).ok()?;
+    let f = steps::create(&file).ok()?;
     crate::os::lock_within(&f, limit).then_some(f)
 }
 
@@ -375,7 +376,7 @@ pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
 /// Whether `a` and `b` are one directory: by their paths alone where either is not there, as two
 /// on a drive that is not plugged in.
 fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+    a == b || steps::canonicalize(a).is_ok_and(|a| steps::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// Carries out migration `n`'s `plan` on `vm`: the line telling what happened, or None where
@@ -465,6 +466,7 @@ fn pick_gpu(vm: &mut Vm, gpu: crate::vm::Gpu, n: u32) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reims_restore::sys::steps::Turns;
 
     /// A reims-ctl that stands still in its migrations holds up no other for good: that one says
     /// so, goes on, and leaves them to the next run.
@@ -1071,4 +1073,66 @@ mod tests {
         assert_eq!(saved.config, v.config);
         assert_eq!(plan_of(7, &saved), Plan::Skip);
     }
+
+    /// The migrations, or those a VM's start runs, of which a step is refused or that are cut off
+    /// at it, forget no VM: its settings stay whole, and the next run or its next start changes it,
+    /// where this one didn't say that it stays as it was.
+    fn migrations_refused_or_cut_off_at_any_step_forget_no_vm(turns: Turns) {
+        let names = ["one", "two"];
+        let mut bad = Vec::new();
+        for at_a_start in [false, true] {
+            let env = std::cell::RefCell::new(None);
+            let run = |turn: &steps::Turn| {
+                drop(env.take());
+                let made = crate::testenv::Env::new("migrate-steps");
+                let dirs = names.map(|name| made.root.join(name));
+                let mut reg = Registry::default();
+                for (name, dir) in names.iter().zip(&dirs) {
+                    vm_with_a_qemu(dir);
+                    reg.add(name, dir).unwrap();
+                }
+                reg.save().unwrap();
+                env.replace(Some(made));
+                if !at_a_start {
+                    return (dirs, turn.run(ran));
+                }
+                // Both wait for their starts, of which the first's is the one.
+                save(&State {
+                    done: CURRENT,
+                    deferred: dirs.to_vec(),
+                })
+                .unwrap();
+                let mut said = Vec::new();
+                let mut first = Vm::load(&dirs[0]).unwrap();
+                turn.run(|| at_start(&mut first, &mut |s| said.push(format!("one: {s}"))));
+                (dirs, said)
+            };
+            let look = |(dirs, said): ([PathBuf; 2], Vec<String>), step: &str| {
+                let mut later = ran();
+                for (name, dir) in names.iter().zip(&dirs) {
+                    let mut vm = match Vm::load(dir) {
+                        Ok(vm) => vm,
+                        Err(e) => {
+                            bad.push(format!("{step}: {name}: {e:#}"));
+                            continue;
+                        }
+                    };
+                    at_start(&mut vm, &mut |s| later.push(s.to_string()));
+                    let told = format!("{name}: left as it was");
+                    let vm = Vm::load(dir).unwrap();
+                    if plan_of(7, &vm) != Plan::Skip && !said.iter().any(|s| s.starts_with(&told)) {
+                        bad.push(format!("{step}: {name} is forgotten: {said:?}, {later:?}"));
+                    }
+                }
+                let state = load().unwrap();
+                if state.done != CURRENT || !state.deferred.is_empty() {
+                    bad.push(format!("{step}: {state:?}"));
+                }
+            };
+            let steps = turns.take(run, look);
+            assert!(steps.len() * turns.of > 8, "{steps:#?}");
+        }
+        assert!(bad.is_empty(), "{} findings: {bad:#?}", bad.len());
+    }
+    crate::testenv::share_turns!(migrations_refused_or_cut_off_at_any_step_forget_no_vm);
 }
