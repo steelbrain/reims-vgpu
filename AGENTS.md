@@ -164,7 +164,7 @@ The table's notes:
    starts from the mini's kept base build (`MINIBASE=0` builds from
    nothing), then the tests holding its UHD 630 (`--gpu 8086:3e9b`; the
    tests' job peaked at 14.7 to 20.7 GiB of commit charge, and reserves
-   26 GiB).
+   26 GiB, or 8 where a filter names the tests).
 5. `make check-ctl` runs rustfmt, clippy and rustdoc, the last two for
    `x86_64-pc-windows-gnullvm` too, and then the tests under nextest, in each
    of the three workspaces, `crates/reims-ctl`, `crates/reims-ctl-gui` and
