@@ -4,13 +4,15 @@
 # unpacks it and runs the tests on that card, compiling nothing:
 #
 #   scripts/internal/test-archive.sh --build-on NODE[,NODE...] CARD[/NODE][,CARD[/NODE]...]...
-#     [-- NEXTEST-ARGS...]
+#     [--repeat FILTER] [-- NEXTEST-ARGS...]
 #
 # CARD is what `potluck dispatch --gpu` takes, best a vendor:device, and /NODE the machine it must
 # be in, where several have one. With several joined by commas, the first to have room does the
 # work: the first named is asked alone for ten seconds, then all of them. A machine that a queued
 # job wants to itself is not asked where another is named. NEXTEST-ARGS go to `cargo nextest run`
-# in each card's job (`-E 'package(reims-vgpu-vulkan)'`, `--run-ignored only`). It runs from a clean
+# in each card's job (`-E 'package(reims-vgpu-vulkan)'`, `--run-ignored only`). The tests of nextest's
+# FILTER run up to 20 times more, two minutes at most, on one card whose tests passed, an NVIDIA one where
+# there is one: what fails in some runs alone passes a suite that runs once. It runs from a clean
 # checkout, at its HEAD, prints each card's result and fails where the build or a card's tests did.
 # A test that lacks what it needs on a card says `skipped: ` and why, and passes: the result has how
 # many did, and the reasons. One whose process died by a signal is named with it, and with the kernel's
@@ -35,7 +37,8 @@
 # which the build takes: dev-env.sh). A card's workspace stays held for an hour, with the archive in it,
 # for a run again of what failed; the script prints the command.
 #
-# In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARD/CARDS [NEXTEST-ARGS...]`,
+# In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARD/CARDS [--repeat FILTER]
+# [NEXTEST-ARGS...]`,
 # the job for the CARDth of CARDS, each of which copies the archive.
 set -uo pipefail
 
@@ -111,8 +114,9 @@ if [ "${1:-}" = --job ]; then
       say "built $head in $built s, $(($(wc -c < "$file") / 1048576)) MiB, copied in $((SECONDS - built)) s"
       ;;
     run)
-      card=${1:?--job run DIR CARD/CARDS}
+      card=${1:?--job run DIR CARD/CARDS} repeat=
       shift
+      [ "${1:-}" != --repeat ] || { repeat=${2:?--repeat FILTER}; shift 2; }
       SECONDS=0
       if [ ! -f "$file" ]; then # a run again in the same workspace has it
         need_share
@@ -153,11 +157,23 @@ if [ "${1:-}" = --job ]; then
       say "GPU $id at $pci, profile $profile, $VK_DRIVER_FILES"
       zstd -dc "$file" | paced 50e6 | tar -x -C target/tests || die "unpacking the archive failed"
       unpacked=$((SECONDS - copied)) began=$(date +%s)
-      cargo-nextest nextest run --cargo-metadata target/tests/target/nextest/cargo-metadata.json \
-        --binaries-metadata target/tests/target/nextest/binaries-metadata.json \
-        --target-dir-remap target/tests/target \
-        --workspace-remap . --profile "$profile" --no-fail-fast --success-output immediate "$@" 2>&1 | said_skipped
+      tests=(cargo-nextest nextest run --cargo-metadata target/tests/target/nextest/cargo-metadata.json
+        --binaries-metadata target/tests/target/nextest/binaries-metadata.json
+        --target-dir-remap target/tests/target --workspace-remap . --profile "$profile" --no-fail-fast)
+      "${tests[@]}" --success-output immediate "$@" 2>&1 | said_skipped
       rc=${PIPESTATUS[0]}
+      if [ $rc = 0 ] && [ -n "$repeat" ]; then
+        # Not nextest's --stress-count, whose exit code is the last round's (docs/lessons.md).
+        again=$SECONDS round=0
+        while [ $round -lt 20 ] && [ $((SECONDS - again)) -lt 120 ]; do
+          round=$((round + 1))
+          "${tests[@]}" --no-tests pass --status-level fail --final-status-level fail -E "$repeat" > target/repeat.log 2>&1 && continue
+          rc=1
+          said_skipped < target/repeat.log
+          break
+        done
+        say "repeated $round times in $((SECONDS - again)) s, $([ $rc = 0 ] && echo each green || echo the last red): $repeat"
+      fi
       [ $rc = 0 ] || journalctl -k -o cat --since "@$began" 2> /dev/null |
         grep -aE 'segfault at|general protection|traps: |Out of memory: Killed' | tail -5 | sed 's/^/test-archive: kernel: /'
       say "tests exit $rc, copied in $copied s, unpacked in $unpacked s, ran in $((SECONDS - copied - unpacked)) s"
@@ -171,14 +187,15 @@ fi
 # ---------------------------------------------------------------------------------------------
 # Where it was started.
 usage() {
-  echo "usage: scripts/internal/test-archive.sh --build-on NODE[,NODE...] CARD[/NODE][,CARD[/NODE]...]... [-- NEXTEST-ARGS...]" >&2
+  echo "usage: scripts/internal/test-archive.sh --build-on NODE[,NODE...] CARD[/NODE][,CARD[/NODE]...]... [--repeat FILTER] [-- NEXTEST-ARGS...]" >&2
   exit 2
 }
-build_on=
+build_on= repeat=
 cards=()
 while [ $# -gt 0 ]; do
   case $1 in
     --build-on) build_on=${2:-}; shift; shift || usage ;;
+    --repeat) repeat=${2:-}; shift; shift || usage ;;
     --) shift; break ;;
     -*) usage ;;
     *) cards+=("$1"); shift ;;
@@ -273,13 +290,20 @@ grep '^test-archive: ' "$out/build.log"
 
 args=
 [ $# = 0 ] || args=$(printf ' %q' "$@")
+# The card that repeats some.
+repeats=1
+for number in "${!cards[@]}"; do
+  case ${cards[number]} in 10de:*) repeats=$((number + 1)); break ;; esac
+done
 number=0
 for card in "${cards[@]}"; do
   number=$((number + 1))
   name=$number-${card//[^A-Za-z0-9]/-}
+  more=
+  [ -z "$repeat" ] || [ $number != $repeats ] || more=$(printf ' %q' --repeat "$repeat")
   (
     job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-6}" --cpu 16 --hold 1h -- \
-      bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$args"
+      bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$more$args"
     echo $? > "$out/$name.rc"
   ) &
 done
@@ -303,7 +327,7 @@ for card in "${cards[@]}"; do
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
     [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-6} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
-  sed -n 's/^test-archive: \(\(skipped by\|died by\|kernel:\) .*\)$/     \1/p' "$out/$name.log" 2> /dev/null
+  sed -n 's/^test-archive: \(\(skipped by\|died by\|repeated\|kernel:\) .*\)$/     \1/p' "$out/$name.log" 2> /dev/null
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"
 done
 echo "$(($(date +%s) - start)) s in all"

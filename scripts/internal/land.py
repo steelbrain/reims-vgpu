@@ -19,7 +19,9 @@ and moves origin's development and master to it.
 3. The cheap legs run first, together. One red stops the landing there.
 4. The other legs run together. The first red cancels the rest. A GPU leg whose few failing tests
    pass when run once more, by themselves on the card, is green, but not where one's process died by a
-   signal: load makes a test late, and doesn't make it crash.
+   signal: load makes a test late, and doesn't make it crash. The tests a change adds or changes run up to
+   20 times more on one card, and so do the C API's where it changes unsafe code, a thread or a Drop: a red
+   there stays one.
 5. Origin is read again. Where it moved, the tip is rebased, and a leg runs again only where what
    came in asks for it too. A leg both do not ask for keeps its result.
 6. With --push, development and master move to the tip in one push, without force, and are read
@@ -245,6 +247,7 @@ class Plan:
         if self.pin:
             self.boots.append("metal2vulkan's pin moved")
         self.windows = any(leg in self.legs for leg in DEVICE_LEGS)
+        self.repeat = repeat(repo, base, tip) if "tests-gpus" in self.legs else None
         # What GitHub's CI has to run for: a text that reims-ctl's tests alone read was checked here.
         self.code = [p for p in self.paths if not TEXT.search(p) or p in read_by_library]
 
@@ -265,7 +268,7 @@ class Plan:
             leg = LEGS[name]
             if isinstance(leg, Archive):
                 print(f"\n{name} (after the cheap ones; one build, then {', '.join(leg.kinds)})\n  "
-                      + shlex.join(archive_line(leg, repo)[0]))
+                      + shlex.join(archive_line(leg, repo, repeat=self.repeat if name == "tests-gpus" else None)[0]))
                 continue
             print(f"\n{name} ({'cheap, first' if leg.cheap else 'after the cheap ones'}; {leg.kind})")
             for step in leg.steps:
@@ -324,6 +327,33 @@ def rust_tests(text):
         found.update({n + 1: test for n in range(at, end + 1)})
         at = end + 1
     return found
+
+
+# What a run or two of the tests may pass by: a crash or a hang that comes with a race or a teardown.
+LIFE = re.compile(r"^\+(?!\s*//).*(\bunsafe\b|\bthread::|\bspawn\w*\(|\bDrop for\b)|^@@.*@@.*\bDrop for\b", re.M)
+
+
+def repeat(repo, base, tip):
+    """nextest's filter for the tests to run many times: those of the library that BASE..TIP adds or changes, and where
+    it changes unsafe code, a thread or a Drop the C API's, which make a device and end it. None where there are none."""
+    names, life = set(), False
+    paths = git("diff", "--no-renames", "--diff-filter=AM", "--name-only", base, tip, "--", "crates/reims-vgpu*/*.rs", cwd=repo)
+    for path in paths.splitlines():
+        diff = git("diff", "-U0", "--no-ext-diff", "--no-color", base, tip, "--", path, cwd=repo)
+        life |= bool(LIFE.search(diff)) and not TESTS.search(path)
+        new = {n for at, count in re.findall(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M)
+               for n in range(int(at), int(at) + int(count or 1))}
+        lines = git("show", f"{tip}:{path}", cwd=repo).splitlines()
+        for at, line in enumerate(lines):
+            if not re.match(r" *#\[((\w+::)*test)\]$", line):
+                continue
+            indent = line[:line.index("#")]
+            end = next((n for n in range(at, len(lines)) if lines[n] == indent + "}"), len(lines) - 1)
+            named = re.search(r"^ *(?:async )?fn (\w+)", "\n".join(lines[at:end + 1]), re.M)
+            if named and new & set(range(at + 1, end + 2)):
+                names.add(named[1])
+    asked = [f"test(/(^|::){name}$/)" for name in sorted(names)] + (["package(reims-vgpu-c)"] if life else [])
+    return " | ".join(asked) or None
 
 
 def changed(repo, commit):
@@ -561,7 +591,7 @@ def runtime(main, tip):
     return [f"{beside}@{rev}"] if here else []
 
 
-def archive_line(leg, repo, cards=()):
+def archive_line(leg, repo, cards=(), repeat=None):
     """(the call of test-archive.sh for LEG, the kinds that no machine is named for). It is given every machine
     of a kind, but where CARDS (--card) names one, that with room now first."""
     def machines(kind, ram, form):
@@ -578,6 +608,7 @@ def archive_line(leg, repo, cards=()):
             line.append(card)
         else:
             missing.append(kind)
+    line += ["--repeat", repeat] if repeat else []
     return line + (["--", *leg.arguments] if leg.arguments else []), missing
 
 
@@ -603,6 +634,7 @@ class Landing:
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.live = set()
+        self.repeat = None
         self.ctl_green = False  # reims-ctl's tests, and nothing that asks for them came in since
 
     def head(self):
@@ -705,7 +737,7 @@ class Landing:
 
     def archive(self, name, leg):
         """(exit code, log) of one of test-archive.sh's legs."""
-        line, missing = archive_line(leg, self.repo, self.options.card)
+        line, missing = archive_line(leg, self.repo, self.options.card, self.repeat if name == "tests-gpus" else None)
         for kind in missing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
@@ -724,6 +756,8 @@ class Landing:
         cards = re.findall(r"^FAIL (\S+?)/(\S+) \(exit \d+\).*, log (\S+)$", log.read_text(errors="replace"), re.M)
         passed = []
         for gpu, node, at in cards:
+            if re.search(r"^test-archive: repeated .*the last red", Path(at).read_text(errors="replace"), re.M):
+                return False  # it passed once already
             workspace = re.search(r"^test-archive: run .*, workspace (\S+)$", Path(at).read_text(errors="replace"), re.M)
             passed.append(bool(workspace) and self.alone(
                 name, Leg("linux", []), [f"node={node}", f"gpu={gpu}"], workspace.group(1), Path(at),
@@ -804,6 +838,7 @@ class Landing:
 
     def run(self, plan, only=None):
         """Whether the legs of PLAN (those in ONLY alone, where given) are green."""
+        self.repeat = plan.repeat
         legs = [name for name in plan.legs if only is None or name in only]
         self.boots = {}
         if only is None or "boot" in only:

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
-landing would run are noted instead. What runs again after a rebase, and where a job is sent. Whose Windows
-run comes next. Which fixes it refuses for want of a test or a guard. That a push has the disk
-tidied, and holds the landing meanwhile. And a leg's script run here: its jobs where the landing is stopped, and a second call beside
-it. xtask's tests run it."""
+landing would run are noted instead. What runs again after a rebase, and where a job is sent. Whose Windows run
+comes next. Which fixes it refuses for want of a test or a guard. Which tests it repeats. That a push has the disk
+tidied, and holds the landing meanwhile. And a leg's script run here: its jobs where the landing is stopped, and a
+second call beside it. xtask's tests run it."""
 
 import contextlib
 import importlib.util
@@ -341,6 +341,33 @@ class Guards(FixBranch):
     def test_a_fix_of_a_tool_needs_none(self):
         self.commit(":bug: Mend a tool", {"scripts/internal/x.sh": "true\n"})
         self.lands("fix")
+
+
+class Repeated(Origin):
+    """Which tests a landing runs many times on one card."""
+
+    TESTS = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn kept() {\n        a();\n    }\n\n" \
+            "    #[test]\n    #[ignore]\n    fn other() {\n        b();\n    }\n}\n"
+
+    def setUp(self):
+        super().setUp()
+        self.commit("tests", {WINDOW: self.TESTS, LIBRARY: "impl Drop for A {\n    fn drop(&mut self) {\n        a();\n    }\n}\n"})
+
+    def repeated(self):
+        return land.Plan(self.main, "HEAD~1", "HEAD").repeat
+
+    def test_those_it_adds_or_changes(self):
+        self.commit("change one, add one", {WINDOW: self.TESTS.replace("b();", "c();").replace(
+            "    #[test]\n    fn kept", "    #[test]\n    fn added() {\n        d();\n    }\n\n    #[test]\n    fn kept")})
+        self.assertIsNone(self.repeated())  # no card runs this crate's tests for its own change
+        self.assertEqual(land.repeat(self.main, "HEAD~1", "HEAD"), "test(/(^|::)added$/) | test(/(^|::)other$/)")
+
+    def test_the_c_apis_where_a_drop_unsafe_code_or_a_thread_changes(self):
+        self.commit("in a drop", {LIBRARY: "impl Drop for A {\n    fn drop(&mut self) {\n        b();\n    }\n}\n"})
+        self.assertEqual(self.repeated(), "package(reims-vgpu-c)")
+        for line, life in (("unsafe { f() }", True), ("std::thread::spawn(f)", True), ("// unsafe { f() }", False), ("f()", False)):
+            self.commit(line, {LIBRARY: f"fn g() {{\n    {line}\n}}\n"})
+            self.assertEqual(self.repeated(), "package(reims-vgpu-c)" if life else None, line)
 
 
 class ReachesCtl(Origin):
