@@ -4,6 +4,7 @@
 #![allow(clippy::disallowed_types, clippy::disallowed_methods)]
 
 mod dist;
+mod eager;
 #[cfg(test)]
 mod handovers;
 mod header;
@@ -53,7 +54,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "the paths a Windows checkout refuses, core's testkit turned on by dev-dependencies alone, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy and cargo nextest; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone; --since REV lints and tests only the crates the changes since REV reach, and says which and why",
+        about: "the paths a Windows checkout refuses, core's testkit turned on by dev-dependencies alone, no value with a Drop built where a call may not take it, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy and cargo nextest; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone; --since REV lints and tests only the crates the changes since REV reach, and says which and why",
         run: cmd_check,
     },
 ];
@@ -146,6 +147,17 @@ fn check_readme() -> Res<bool> {
     let text = read(&root.join("README.md"))?;
     let rep = lint::readme(&text, |p| root.join(p).exists());
     Ok(show("readme", &rep))
+}
+
+/// The check for values built only to be dropped ([`eager::built_to_drop`]), over the crates of
+/// the three workspaces.
+fn check_eager() -> Res<bool> {
+    let root = repo_root();
+    let mut files = Vec::new();
+    for p in util::walk(&root.join("crates"), &[".rs"]) {
+        files.push((util::rel(&p, &root), read(&p)?));
+    }
+    Ok(show("eager", &eager::built_to_drop(&files)))
 }
 
 /// Runs one of the check's cargo steps, in the environment the check started in: incremental, as
@@ -409,6 +421,7 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         ok &= check_paths()?;
         ok &= check_testkit()?;
         ok &= check_readme()?;
+        ok &= check_eager()?;
         ok &= header::cmd_header(&["--check".to_owned()])?;
         // The option ROM and the guest's kexts reims-ctl carries are built from the tree's
         // sources: a change to what they are built from (the wire header among them) without

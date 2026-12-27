@@ -370,7 +370,7 @@ fn join(base: &str, path: &str) -> Option<String> {
 
 /// The string literals of the Rust source `source`, each with where it starts, comments left out.
 /// Escapes stay as written, as no path here has one.
-fn literals(source: &str) -> Vec<(usize, &str)> {
+pub fn literals(source: &str) -> Vec<(usize, &str)> {
     let bytes = source.as_bytes();
     let find = |from: usize, what: &str| {
         let rest = source.get(from..).unwrap_or_default();

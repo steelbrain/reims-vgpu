@@ -1254,7 +1254,7 @@ impl Key {
         let mut key = std::ptr::null_mut();
         // SAFETY: path is NUL-terminated, and the call fills `key`.
         let r = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ, &mut key) };
-        (r == 0).then_some(Key(key))
+        (r == 0).then(|| Key(key))
     }
 
     /// The names of its subkeys.

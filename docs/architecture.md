@@ -964,7 +964,8 @@ everything its predecessor passed. [testing.md](testing.md) says how the code is
 Before a branch merges: the paths' check (every path `git ls-files` lists, the reims-ctl and
 reims-restore workspaces' among them, checks out on Windows, with no device name Windows keeps, such
 as `aux.rs`, no character it refuses, no name ending in a dot or a space and no two paths that
-differ only by case), the testkit manifest check (D50), `header --check` (11.2),
+differ only by case), the testkit manifest check (D50), the check that no value with
+a `Drop` is built where a call may not take it (`xtask/src/eager.rs`), `header --check` (11.2),
 the prebuilt records' checks (the option ROM's and the guest's kext set's), `cargo fmt --check`,
 `clippy -D warnings` over every target with every feature, and `cargo nextest run --workspace
 --no-fail-fast` (each test in its own process, in the order `.config/nextest.toml` sets), with the

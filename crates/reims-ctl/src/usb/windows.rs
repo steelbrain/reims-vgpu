@@ -383,7 +383,7 @@ fn reg_open(root: HKEY, subkey: &str) -> Option<RegKey> {
     let mut h: HKEY = std::ptr::null_mut();
     // SAFETY: `w` is NUL-terminated UTF-16; `h` receives the opened handle.
     let rc = unsafe { RegOpenKeyExW(root, w.as_ptr(), 0, KEY_READ, &mut h) };
-    (rc == ERROR_SUCCESS && !h.is_null()).then_some(RegKey(h))
+    (rc == ERROR_SUCCESS && !h.is_null()).then(|| RegKey(h))
 }
 
 /// The names of `key`'s subkeys.

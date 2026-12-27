@@ -141,7 +141,7 @@ fn build(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<Cursor> {
         SDL_DestroySurface(base);
         cursor
     };
-    (!cursor.is_null()).then_some(Cursor(cursor))
+    (!cursor.is_null()).then(|| Cursor(cursor))
 }
 
 /// A cursor's image, with its hot spot.
