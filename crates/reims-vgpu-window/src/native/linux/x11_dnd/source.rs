@@ -656,7 +656,8 @@ impl Drag {
         let mut keys: [c_char; 32] = [0; 32];
         // SAFETY: the drag's connection, and 32 bytes to write, a bit a key.
         unsafe { (self.xlib.query_keymap)(self.display, &mut keys) };
-        let bits = keys[usize::from(self.escape / 8)].cast_unsigned();
+        // The byte, whichever sign `c_char` has: it is an i8 on x86-64 and a u8 on arm64.
+        let [bits] = keys[usize::from(self.escape / 8)].to_ne_bytes();
         self.escape != 0 && bits & (1 << (self.escape % 8)) != 0
     }
 

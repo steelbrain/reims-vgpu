@@ -207,7 +207,8 @@ impl Cuda {
             let mut mask = 0u32;
             // SAFETY: `raw` is an 8-byte out buffer, `mask` is live, and `device` is a valid CUDA device.
             let res = unsafe { (get.cuDeviceGetLuid)(raw.as_mut_ptr(), &raw mut mask, device) };
-            (res == ffi::CUDA_SUCCESS && mask != 0).then(|| raw.map(|b| b as u8))
+            (res == ffi::CUDA_SUCCESS && mask != 0)
+                .then(|| raw.map(|b| u8::from_ne_bytes(b.to_ne_bytes())))
         });
         Ok(DeviceInfo {
             ordinal,
