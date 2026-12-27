@@ -50,7 +50,8 @@ if [[ $(uname -s) == Linux ]]; then
     LC_ALL=C localedef -i tr_TR -f UTF-8 "$LOCPATH/$language"
   fi
 fi
-export LANG=$language LC_ALL=$language
+# This shell, which asked for it before it was made, says so.
+{ export LANG=$language LC_ALL=$language; } 2>/dev/null
 # In a shell of its own, as a program started here has it.
 [[ $(bash -c 'printf %.1f 1' 2>/dev/null) == 1,0 ]] || {
   echo "odd-host: this host has no Turkish" >&2
