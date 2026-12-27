@@ -7,12 +7,16 @@
 //! **Measured** on a UHD Graphics 630 (driver 31.0.101.2145, 2026-12-27): as the device goes,
 //! Windows unloads four libraries of Intel's driver (`igd12umd64.dll`, `igd12um64kbl.dll`,
 //! `igdgmm64.dll`, `igdinfo64.dll`) and leaves its video half and its compiler loaded
-//! (`igd12dxva64.dll`, `igc64.dll`). A process that opens one device of ours after another ended
-//! now and then in an access violation in `igd12dxva64.dll`, as Mesa's VA driver made the next
-//! Direct3D 12 device (docs/video/bugs.md, U46). With the device kept nothing is unloaded, the
-//! next display gets the same device, and the process holds 36 KiB of the adapter's memory with
-//! no display open. A VM keeps its one display for as long as it runs, so for a VM this keeps
+//! (`igd12dxva64.dll`, `igc64.dll`). With the device kept nothing is unloaded, the next display
+//! gets the same device, and the process holds 36 KiB of the adapter's memory with no display
+//! open. A VM keeps its one display for as long as it runs, so for a VM this keeps
 //! nothing more.
+//!
+//! **It does not stop the crash it was made for** (docs/video/bugs.md, U46): a process that opens
+//! one device of ours after another ends now and then in an access violation in
+//! `igd12dxva64.dll`, as Mesa's VA driver makes its Direct3D 12 device. **Measured** there: 1 of
+//! 10 rounds of the C API's harness tests with the device kept, 3 of 20 without. The cause is not
+//! known.
 //!
 //! The vendor does not decide: every adapter's device is kept.
 //!
@@ -124,7 +128,8 @@ mod tests {
 
     /// The adapter's device outlives the display that opened it: once the display's end is made,
     /// the device `D3D12CreateDevice` answers is one the process already holds. Passes with a
-    /// note where the host opens no VA display.
+    /// note where the host opens no VA display. Not shown yet: that it fails where the device is
+    /// not kept.
     #[cfg(windows)]
     #[test]
     fn an_adapters_device_outlives_its_display() {

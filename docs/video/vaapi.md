@@ -885,12 +885,13 @@ display has the video driver start again. Without it the device goes with
 a display that decoded nothing, and the next open makes another.
 **Measured** on the UHD Graphics 630 (`igd12dxva64.dll` 31.0.101.2145,
 2026-12-27): as the device goes Windows unloads four of the driver's
-libraries and leaves its video half loaded, and test processes that
-opened one device after another ended now and then in an access violation
-there, at the next device's making ([bugs.md](bugs.md), U46). With the
-reference nothing is unloaded, and a process with no display open holds
-36 KiB of the adapter's memory. A device that was removed is let go of at
-the next open. A VM keeps its one display while it runs.
+libraries and leaves its video half loaded. With the reference nothing is
+unloaded, and a process with no display open holds 36 KiB of the
+adapter's memory. It was made against a crash of that driver as a later
+display opens, and does not stop it: 1 of 10 rounds of tests ended so
+with it, 3 of 20 without ([bugs.md](bugs.md), U46). A device that was
+removed is let go of at the next open. A VM keeps its one display while
+it runs.
 
 **A decoder's context is kept for a decoder of its shape**
 (`Context::new_decoder`, `Display::context_let_go`): on Windows a
