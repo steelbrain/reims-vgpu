@@ -434,6 +434,15 @@ pub fn script_function(script: &str, name: &str) -> String {
     script[start..start + len].to_string()
 }
 
+/// The folder for the directory of a test that clones a repository in it: the temporary one, or on
+/// Windows the nearest above it with no apostrophe in its path, as git clones from no folder there
+/// whose path has one. reims-ctl and its installers clone from an address on the web alone.
+pub fn git_dir() -> PathBuf {
+    let temp = std::env::temp_dir();
+    let plain = |d: &&Path| !cfg!(windows) || !d.to_string_lossy().contains('\'');
+    temp.ancestors().find(plain).unwrap().to_path_buf()
+}
+
 /// `path` as a word of a shell's script, whatever letters it has: a person's home, and GitHub's
 /// runs of these tests (.github/odd-host.sh), have a space and an apostrophe in it.
 pub fn sh(path: &Path) -> String {

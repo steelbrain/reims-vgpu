@@ -2253,7 +2253,7 @@ chmod +x {0}/bin/"$program"
         let text =
             std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
         let function = script_function(&text, "qemu_moved");
-        let d = std::env::temp_dir().join(format!("reims-ctl-moved-{}", std::process::id()));
+        let d = crate::testenv::git_dir().join(format!("reims-ctl-moved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let (qemu, repo) = (d.join("qemu"), d.join("repo"));
         for r in [&qemu, &repo] {
@@ -2263,7 +2263,7 @@ chmod +x {0}/bin/"$program"
         let named = scratch_commit(&qemu, "configure", "one");
         let other = scratch_commit(&qemu, "configure", "two");
         // The checkout names the first commit, which its vendor/qemu has checked out.
-        let q = &git_path(&qemu);
+        let q = qemu.to_str().unwrap();
         scratch_git(&repo, &["submodule", "add", "-q", q, "vendor/qemu"]);
         scratch_git(&repo.join("vendor/qemu"), &["checkout", "-q", &named]);
         scratch_git(&repo, &["add", "vendor/qemu"]);
@@ -2504,7 +2504,7 @@ chmod +x {0}/bin/"$program"
             std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
         assert!(text.contains("vendor/qemu/configure\" ]] || qemu_half_fetched; then"));
         let functions = ["qemu_half_fetched", "fetch_qemu"].map(|n| script_function(&text, n));
-        let d = std::env::temp_dir().join(format!("reims-ctl-half-{}", std::process::id()));
+        let d = crate::testenv::git_dir().join(format!("reims-ctl-half-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let (qemu, repo) = (d.join("qemu"), d.join("repo"));
         for r in [&qemu, &repo] {
@@ -2514,7 +2514,7 @@ chmod +x {0}/bin/"$program"
         scratch_commit(&qemu, "configure", "one");
         let named = scratch_commit(&qemu, "meson.build", "two");
         let later = scratch_commit(&qemu, "configure", "three");
-        let q = &git_path(&qemu);
+        let q = qemu.to_str().unwrap();
         scratch_git(&repo, &["submodule", "add", "-q", q, "vendor/qemu"]);
         let source = repo.join("vendor/qemu");
         scratch_git(&source, &["checkout", "-q", &named]);
@@ -2576,10 +2576,6 @@ chmod +x {0}/bin/"$program"
         c
     }
 
-    /// Has PowerShell write what it says in UTF-8, as a path in it can have letters that are not in
-    /// the console's code page.
-    const UTF8: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8";
-
     /// The PowerShell function `name` of scripts/install.ps1, as the script defines it: its one
     /// line, or its lines to the first `}` that starts a line.
     fn ps_function(script: &str, name: &str) -> String {
@@ -2638,16 +2634,6 @@ chmod +x {0}/bin/"$program"
         assert_eq!(ran.unwrap(), "--yes\n--update\n");
     }
 
-    /// `path` as git clones from it: Git for Windows quotes one that has an apostrophe wrong for the
-    /// shell it starts where the path has `\` in it.
-    fn git_path(path: &Path) -> String {
-        let path = path.to_str().unwrap();
-        match cfg!(windows) {
-            true => path.replace('\\', "/"),
-            false => path.to_string(),
-        }
-    }
-
     /// git in `dir`, as a test makes a repository there, its output trimmed.
     fn scratch_git(dir: &Path, args: &[&str]) -> String {
         let out = crate::update::git_command(dir)
@@ -2696,12 +2682,12 @@ chmod +x {0}/bin/"$program"
         scratch_commit(&origin, "scripts/install-ctl.sh", "#!/bin/bash\n");
         scratch_commit(&origin, "scripts/install.ps1", &ps1);
         scratch_commit(&origin, "Cargo.lock", "committed\n");
-        let q = &git_path(&qemu);
+        let q = qemu.to_str().unwrap();
         scratch_git(&origin, &["submodule", "add", "-q", q, "vendor/qemu"]);
         scratch_git(&origin.join("vendor/qemu"), &["checkout", "-q", &named]);
         scratch_git(&origin, &["add", "vendor/qemu"]);
         scratch_commit(&origin, "file", "one");
-        let (o, c) = (&git_path(&origin), &git_path(&clone));
+        let (o, c) = (origin.to_str().unwrap(), clone.to_str().unwrap());
         scratch_git(d, &["clone", "-q", "-b", "master", o, c]);
         scratch_git(
             &clone,
@@ -2730,13 +2716,13 @@ chmod +x {0}/bin/"$program"
             .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
         let text =
             std::fs::read_to_string(Path::new(&dir).join("../../scripts/install.ps1")).unwrap();
-        let d = std::env::temp_dir().join(format!("reims-ctl-ps1-{}", std::process::id()));
+        let d = crate::testenv::git_dir().join(format!("reims-ctl-ps1-{}", std::process::id()));
         let (origin, clone, named, other) = scratch_clone(&d);
         let driver = d.join("run.ps1");
         std::fs::write(
             &driver,
             format!(
-                "param([string]$dir, [string]$branch, [string]$mode)\n{UTF8}\n\
+                "param([string]$dir, [string]$branch, [string]$mode)\n\
                  $ErrorActionPreference = \"Stop\"\n{}{}\
                  $r = Test-CloneUpdate $dir $branch ($mode -eq \"dry\")\n\
                  Write-Host \"returned $r\"\n",
@@ -2939,7 +2925,7 @@ chmod +x {0}/bin/"$program"
         ignore = "runs install.ps1, which reads Windows' registry"
     )]
     fn the_installers_dry_run_updates_only_a_clone_it_does_not_run_from() {
-        let d = std::env::temp_dir().join(format!("reims-ctl-ps1-dry-{}", std::process::id()));
+        let d = crate::testenv::git_dir().join(format!("reims-ctl-ps1-dry-{}", std::process::id()));
         let (origin, clone, _, _) = scratch_clone(&d);
         let first = scratch_git(&clone, &["rev-parse", "HEAD"]);
         let second = scratch_commit(&origin, "file", "two");
@@ -2964,7 +2950,7 @@ chmod +x {0}/bin/"$program"
         // As PowerShell has an apostrophe in a word in single quotes.
         let word = |p: &Path| p.to_string_lossy().replace('\'', "''");
         let command = format!(
-            "{UTF8}; & ([scriptblock]::Create([IO.File]::ReadAllText('{}'))) -DryRun -Checkout '{}' \
+            "& ([scriptblock]::Create([IO.File]::ReadAllText('{}'))) -DryRun -Checkout '{}' \
              -Msys2 '{}'",
             word(&ps1),
             word(&clone),
