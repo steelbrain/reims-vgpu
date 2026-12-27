@@ -2979,7 +2979,7 @@ impl App {
                     "disk_size",
                     "Disk size",
                     &format_mib(create::DEFAULT_DISK_MIB),
-                    ARM64_DISK_SIZE_HELP,
+                    DISK_SIZE_HELP,
                 )
                 .required(),
             ];
@@ -4656,10 +4656,7 @@ const INSTALLER_TIP: &str = "A raw image, or a DMG, converted to a raw image in 
                              macOS is installed, empty this to eject it.";
 
 const DISK_SIZE_HELP: &str = "The most the new disk can grow to. It takes only what macOS writes, and \
-                              reims-ctl resize makes it larger later.";
-/// For an arm64 VM, whose disk `reims-ctl resize` refuses.
-const ARM64_DISK_SIZE_HELP: &str = "The most the new disk can grow to, which can't be changed later. It \
-                                    takes only what macOS writes.";
+                              reims-ctl resize can make an x86-64 VM's larger later.";
 
 /// The graphics choice of a VM, at `current`.
 fn graphics_field(current: Graphics) -> Field {
