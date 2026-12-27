@@ -177,9 +177,13 @@ mod idle;
 #[cfg(windows)]
 pub use idle::DecoderCache;
 
+/// A DXGI adapter's LUID, as Vulkan's `deviceLUID` holds it.
+#[cfg(any(windows, test))]
+pub(super) type Luid = [u8; 8];
+
 /// Where on Windows a display is and whose turns its calls take ([`Display::open_adapter`]).
 #[cfg(windows)]
-type At = (Option<[u8; 8]>, Owner);
+type At = (Option<Luid>, Owner);
 /// As above, elsewhere nothing.
 #[cfg(unix)]
 type At = ();
@@ -363,6 +367,9 @@ impl Display {
     /// images. `Err` where the driver takes no Direct3D 12 resource as a
     /// decode's surface, the one way a pool hands it its textures
     /// (`super::surface::takes_resources`).
+    ///
+    /// The adapter's Direct3D 12 device is kept from its first display on until the process exits
+    /// (`super::kept_device`).
     #[cfg(windows)]
     pub fn open_adapter(luid: Option<[u8; 8]>, runtime: Arc<dyn Runtime>) -> Result<Self, Error> {
         let Some(step) = runtime.exit_step() else {
@@ -383,6 +390,8 @@ impl Display {
         if raw.is_null() {
             return Err(Error::NoDisplay);
         }
+        // Before `vaInitialize`, whose driver makes the adapter's device or takes the one kept.
+        super::kept_device::keep(luid);
         let name = match luid {
             Some(luid) => format!("the DXGI adapter of LUID {:#x}", u64::from_le_bytes(luid)),
             None => "the DXGI adapter the driver picks".to_owned(),

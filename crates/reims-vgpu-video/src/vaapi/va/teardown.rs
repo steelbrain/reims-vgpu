@@ -599,8 +599,8 @@ const LET_GO_PICTURES: usize = 16;
 /// on it: once a decoder decoded the first pictures of the stream into its pool, each read back as
 /// a CPU copy does, and the pictures, the decoder and the display are let go of, the Direct3D 12
 /// device made on the adapter (one a process, which `D3D12CreateDevice` answers while it lives)
-/// has no reference but ours, within 5 s of the display's drop (its `vaTerminate` may be made on
-/// its call thread). Run holding the GPU, on vaon12 on the default adapter.
+/// has no reference but ours and the one the process keeps (`super::kept_device`), within 5 s of the
+/// display's drop (its `vaTerminate` may be made on its call thread). Run holding the GPU, on vaon12 on the default adapter.
 ///
 /// **Measured** to fail on vaon12 over an Intel UHD Graphics 630, of Mesa 26.2.7 on 2026-11-20 and
 /// of Mesa 26.3.2 on 2026-12-24: one reference beside ours, as the driver leaves one of every
@@ -637,8 +637,8 @@ fn a_display_let_go_after_its_decodes_leaves_no_reference_on_the_adapters_device
     drop(display);
     assert_eq!(
         default_adapter_device_references_once_let_go(),
-        0,
+        1,
         "the adapter's Direct3D 12 device, made once the display is let go of, has no reference \
-         but ours"
+         but ours and the one the process keeps"
     );
 }

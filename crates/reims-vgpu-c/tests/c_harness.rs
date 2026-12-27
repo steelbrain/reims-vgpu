@@ -187,8 +187,9 @@ fn c_harness_passes() {
 
 /// A process opens and lets go of device after device, as no VM does and a host with several might:
 /// at each open the GPU's video driver is asked and checked, beside what the device before left
-/// running, its driver's trials and its display's end among them. A process that did so ended once
-/// in a crash of Intel's video driver on Windows (docs/video/vaapi.md, "One order for the process").
+/// running, its driver's trials and its display's end among them. Processes that did so ended in
+/// crashes of Intel's video driver on Windows (docs/video/vaapi.md, "One order for the process",
+/// and "An adapter's Direct3D 12 device is kept").
 #[test]
 fn a_process_opens_many_devices_one_after_another() {
     let h = harness("many-opens");
