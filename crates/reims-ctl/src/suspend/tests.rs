@@ -388,7 +388,8 @@ fn a_failed_save_whose_guest_does_not_run_on_says_the_way_on() {
 
 /// What QEMU or its graphics device would refuse as a save begins is refused before anything of
 /// it: no command changes the VM. A QEMU whose device lacks the property is from before an update,
-/// and the way out is told; one without the device goes on to the save
+/// and the way out is told; one with vmware-svga in its place can't be suspended, and one without
+/// the device goes on to the save
 #[test]
 fn a_refusal_known_before_the_save_changes_nothing() {
     let asked = |tag: &str, blocked: Value, device: Result<Value, String>| {
@@ -430,6 +431,15 @@ fn a_refusal_known_before_the_save_changes_nothing() {
         Err(
             "t was not suspended, and runs on: its reims-vgpu is from before an update, and can't \
              save it. Shut macOS down in it once and start it again, then suspend it"
+                .to_owned()
+        )
+    );
+    let svga = Err("Property 'vmware-svga.snapshot-refusal' not found".to_owned());
+    assert_eq!(
+        asked("sus-now-svga", json!({}), svga),
+        Err(
+            "t was not suspended, and runs on: its graphics are vmware-svga, and only a VM with \
+             reims-vgpu's can be suspended"
                 .to_owned()
         )
     );

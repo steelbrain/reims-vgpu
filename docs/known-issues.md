@@ -1194,6 +1194,8 @@ can't save a VM it says why, and the VM runs on as it was. These are the usual c
 - **An app keeps GPU commands that each choose their own shaders.** Metal calls them an indirect
   command buffer, and a game or a 3D app can use one. reims-ctl then says that an app uses graphics
   memory that a suspend can't save: quit that app and suspend again.
+- **The VM runs on VMware SVGA**, set with `--graphics vmware-svga`. Only a VM with reims-vgpu's own
+  graphics can be suspended.
 - **The VM has one of your disks:** a whole disk of the host's, or a USB disk. Take it back first.
 - **The VM has your Wi-Fi or Bluetooth.** Their connections can't be saved. Shut the VM down instead,
   or turn wireless off with `reims-ctl set mac --wireless false`, start it again and suspend it then.

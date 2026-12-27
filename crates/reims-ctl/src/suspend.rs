@@ -975,14 +975,19 @@ fn tsc_frequency(q: &mut Qmp) -> Result<u64> {
 /// Refuses, before a file is written, a USB device is taken out or the guest is paused, what QEMU
 /// would refuse as it began to save the VM `name`: a device that holds a migration up (one of the
 /// host's passed through), and what its graphics device says of a save asked now. The device asks
-/// again as the save begins, as the guest runs on until then. A device without the property is of a
-/// QEMU from before any could save: the VM has run since before an update.
+/// again as the save begins, as the guest runs on until then. reims-graphics without the property is
+/// of a QEMU from before any could save: the VM has run since before an update.
 fn refuse_now(q: &mut Qmp, name: &str) -> Result<()> {
     let state = q.execute("query-migrate", None)?;
     if let Some(why) = state["blocked-reasons"][0].as_str() {
         return Err(runs_on_for(name, &device_s(why, name)));
     }
     let said = match q.display(SNAPSHOT_REFUSAL) {
+        Err(e) if e.to_string().contains("'vmware-svga.") => {
+            let why =
+                "its graphics are vmware-svga, and only a VM with reims-vgpu's can be suspended";
+            return Err(runs_on_for(name, why));
+        }
         Err(e) if e.to_string().contains(SNAPSHOT_REFUSAL) => {
             let why = "its reims-vgpu is from before an update, and can't save it";
             return Err(runs_on_for(name, &format!("{why}. {START_AGAIN}")));
