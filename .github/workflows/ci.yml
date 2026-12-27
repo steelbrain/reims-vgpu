@@ -227,19 +227,21 @@ jobs:
       # and usb-hcd-xhci-test's cases of a passed-through device, load tests/qtest/fake-libusb.so in
       # libusb's place. sync-write-test runs a small arm64 guest, on qemu-system-aarch64, and holds
       # QEMU's threads with ptrace().
+      # vmapple-virtio-blk-test is of the arm64 macOS guests' disk, on that QEMU too.
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
         unit/test-reims-pool-asks
         unit/test-hid-keyboard unit/test-prealloc-collapse unit/test-file-quota unit/test-slirp-hold
-        unit/test-qcow2-compressed unit/test-discard
+        unit/test-qcow2-compressed unit/test-discard unit/test-bdrv-drain
+        unit/test-read-ahead-pace
         unit/test-audio-volume unit/test-audio-silent unit/test-paaudio unit/test-pwaudio
         unit/test-vnc-display unit/test-aio
         qtest/intel-hda-test qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
         qtest/usb-host-test
         qtest/audio-pipewire-test qtest/reims-wlan-test qtest/save-shutdown-test
         qtest/display-screendump-test qtest/pflash-cfi01-test qtest/bios-tables-test
-        qtest/qos-test qtest/sync-write-test
+        qtest/qos-test qtest/sync-write-test qtest/vmapple-virtio-blk-test
     steps:
       # vendor/qemu alone, at its gitlink, from the fork's public repository; none of QEMU's own
       # submodules.
@@ -348,7 +350,9 @@ jobs:
             echo "::group::$t"
             cases=()
             export QTEST_QEMU_BINARY=./qemu-system-x86_64
-            if [ "$t" = qtest/sync-write-test ]; then QTEST_QEMU_BINARY=./qemu-system-aarch64; fi
+            case "$t" in
+              qtest/sync-write-test | qtest/vmapple-virtio-blk-test) QTEST_QEMU_BINARY=./qemu-system-aarch64 ;;
+            esac
             if [ "$t" = qtest/qos-test ]; then
               for want in 'nvme/nvme-tests/.*' 'virtio-blk-pci-tests/stop-iothread'; do
                 n=${#cases[@]}
