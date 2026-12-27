@@ -649,9 +649,11 @@ jobs:
       CC_x86_64_pc_windows_gnullvm: clang
       CXX_x86_64_pc_windows_gnullvm: clang++
       AR_x86_64_pc_windows_gnullvm: llvm-ar
-      # The release whose qemu-img the tests run, and its archive's SHA-256.
-      QEMU_IMG_RELEASE: 2026-12-22.6f5b0c8
-      QEMU_IMG_SHA256: 97acb3bb49e17a51a483af4284364641e787863e3dfd049dc823bae6da77c2a3
+      # The release whose qemu-img the tests run, by its tag, and its Windows archive's SHA-256. One
+      # from 2026-12-24 on, whose QEMU opens a path with any letter. A nightly is deleted after a
+      # week, and a weekly release stays: 2026-12-22's, the last one, is too old for this.
+      QEMU_IMG_RELEASE: nightly-2026-12-27.3fb32b0
+      QEMU_IMG_SHA256: b50199123806da592b4ef11750adc6ee578e6ff804759dad5da37441109157df
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
@@ -682,9 +684,15 @@ jobs:
         run: |
           . .github/retry.sh
           tmp=$(cygpath -u "$RUNNER_TEMP")
-          name=reims-vgpu-$QEMU_IMG_RELEASE-windows-x86_64
+          name=reims-vgpu-${QEMU_IMG_RELEASE#nightly-}-windows-x86_64
           retry curl -fsSL -o "$tmp/release.zip" \
-            "https://github.com/steelbrain/reims-vgpu/releases/download/$QEMU_IMG_RELEASE/$name.zip"
+            "https://github.com/steelbrain/reims-vgpu/releases/download/$QEMU_IMG_RELEASE/$name.zip" || {
+            echo "::error::No $name.zip in the release $QEMU_IMG_RELEASE. Where the release is" \
+              "deleted, as a nightly is after a week, name the newest weekly release in this job's" \
+              "QEMU_IMG_RELEASE, and the SHA-256 its SHA256SUMS gives the Windows archive in" \
+              "QEMU_IMG_SHA256."
+            exit 1
+          }
           echo "$QEMU_IMG_SHA256 *$tmp/release.zip" | sha256sum -c -
           mkdir "$tmp/release" "$tmp/qemu-img"
           "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$tmp/release.zip")" -C "$(cygpath -w "$tmp/release")" "$name/qemu/bin"

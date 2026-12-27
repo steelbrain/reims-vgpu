@@ -57,5 +57,15 @@ fi
   echo "odd-host: this host has no Turkish" >&2
   exit 1
 }
+# One word on a qemu-img that is unfit for the tests, in place of a failure of each that runs it.
+if [[ -n ${REIMS_CTL_TEST_QEMU_IMG:-} ]]; then
+  tried=$(native "$odd/temp/tried.qcow2")
+  "$REIMS_CTL_TEST_QEMU_IMG" create -q -f qcow2 "$tried" 1M || {
+    echo "odd-host: the tests can't run with $REIMS_CTL_TEST_QEMU_IMG, which makes no file in $odd:" \
+      "name another in REIMS_CTL_TEST_QEMU_IMG (.github/workflows/ci.yml)" >&2
+    exit 1
+  }
+  rm -f "$odd/temp/tried.qcow2"
+fi
 echo "odd-host: HOME is $HOME, and the language $LANG" >&2
 exec "$@"
