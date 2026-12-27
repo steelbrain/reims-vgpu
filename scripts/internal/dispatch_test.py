@@ -87,7 +87,6 @@ class Dispatch(unittest.TestCase):
         self.has()
         said = self.refused(*big)
         self.assertIn("a-7 (lane=x) runs there. Send yours again", said)
-        self.assertIn("potluck wait a-7", said)
         for words in (["--on=macos", "--ram=1", "--", "true"], ["--workspace", "desk-w3", "--", "true"],
                       ["--on", "node=desk", "--ram", "1024MiB", "--", "true"]):
             self.refused(*words)
@@ -105,6 +104,23 @@ class Dispatch(unittest.TestCase):
         for there in ({"ram": 180}, {"source": "/theirs/.git"}, {"node": "plain"}):
             self.has(**there)
             self.sent(*big)
+
+    def test_two_calls_at_once_send_one(self):
+        """Each looked before the other's job was there, and both were sent (12-27)."""
+        self.git("config", "--add", "land.onejob", "desk")
+        self.has(node="plain")
+        empty = (self.root / "status").read_text()
+        self.has()
+        (self.root / "after").write_text((self.root / "status").read_text())
+        (self.root / "status").write_text(empty)
+        # A dispatch takes a while until the daemon has the job.
+        (self.root / "potluck").write_text(POTLUCK.replace(
+            "for word;", 'sleep 1; echo sent >> "$SAID/count"; cp "$SAID/after" "$SAID/status"\nfor word;'))
+        calls = [subprocess.Popen([HERE / "dispatch.sh", "--on", "node=desk", "--ram", "8", "--", "true"], cwd=self.root,
+                                  env=self.env, stderr=subprocess.PIPE, text=True) for _ in range(3)]
+        said = [call.communicate()[1] for call in calls]
+        self.assertEqual(sorted(call.returncode for call in calls), [0, 64, 64], said)
+        self.assertEqual((self.root / "count").read_text(), "sent\n")
 
     def test_a_machine_nobody_named_takes_any_number(self):
         self.has()

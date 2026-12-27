@@ -37,6 +37,7 @@
 # A job for it that reserves 1 GiB or more, or names no --ram, is refused with 64 while another such job
 # of this repository runs or waits there. Not refused: a call that joins the job of its own --key, and a
 # job in the workspace of the one there, behind which it waits. Another project's jobs do not count.
+# Two calls at once look and send one after the other: the second is refused as if the first's job were there.
 set -uo pipefail
 
 refuse() { echo "dispatch: refused: $*" >&2; exit 64; }
@@ -99,18 +100,15 @@ for node in "${nodes[@]}"; do
   fi
 done
 
-# The machines that take one job of ours at a time.
-one=$(git config --get-all land.onejob)
-for node in "${nodes[@]}"; do
-  if [ -z "$one" ] || ! grep -qixF -- "$node" <<< "$one"; then
-    continue
-  fi
-  there=$(potluck status --json | python3 -I -c '
+# there NODE: "small" where this job is, what NODE has where that keeps this job from it, or nothing.
+there() {
+  potluck status --json | python3 -I -c '
 import json, re, sys
 node, source, ram, key, workspace = sys.argv[1:]
 said = json.load(sys.stdin)
 asked = re.fullmatch(r"([0-9.]+) *(?:(g)|(m))?(?:i?b)?", ram.lower())
 if asked and float(asked[1]) / (1024 if asked[3] else 1) < 1:
+    print("small")
     sys.exit()
 systems = {n["facts"]["os"] for n in said["nodes"] if n["facts"]["node"].lower() == node.lower()}
 for state, does in ("running", "runs"), ("queued", "waits"):
@@ -124,11 +122,41 @@ for state, does in ("running", "runs"), ("queued", "waits"):
         if key and spec.get("key") == key or workspace and workspace in (spec.get("workspace"), job.get("workspace")):
             continue
         labels = " ".join(f"{k}={v}" for k, v in spec["labels"].items())
-        print(job["id"], f"({labels}) {does} there")
-        sys.exit()' "$node" "$(git rev-parse --path-format=absolute --git-common-dir)" "$ram" "$key" "$workspace") ||
-    refuse "potluck did not say which jobs $node has"
-  [ -z "$there" ] || refuse "$node takes one job of ours at a time (land.onejob), and $there. Send yours again" \
-    "once it ended (potluck wait ${there%% *}), or send it to a Linux machine: mac-lints.sh lints for a Mac there"
+        print(job["id"], f"({labels}) {does}")
+        sys.exit()' "$1" "$common" "$ram" "$key" "$workspace"
+}
+
+# The machines that take one job of ours at a time.
+one=$(git config --get-all land.onejob)
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+for node in "${nodes[@]}"; do
+  if [ -z "$one" ] || ! grep -qixF -- "$node" <<< "$one"; then
+    continue
+  fi
+  said=$(there "$node") || refuse "potluck did not say which jobs $node has"
+  if [ -z "$said" ]; then
+    # Held until potluck has the job: exec hands the open file on, and its lock ends with the last to have it.
+    exec 9> "$common/onejob-$(tr '[:upper:]' '[:lower:]' <<< "$node").lock"
+    if python3 -I -c '
+import fcntl, sys, time
+for _ in range(100):
+    try:
+        sys.exit(fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB))
+    except BlockingIOError:
+        time.sleep(0.1)
+sys.exit(1)'; then
+      said=$(there "$node") || refuse "potluck did not say which jobs $node has"
+    else
+      said="another call is sending one"
+    fi
+  fi
+  case $said in
+    "" | small) ;;
+    *)
+      refuse "$node takes one job of ours at a time (land.onejob), and $said there. Send yours again once that" \
+        "ended (potluck wait, with its id), or send it to a Linux machine: mac-lints.sh lints for a Mac there"
+      ;;
+  esac
 done
 
 # The vendors of the cards that no job may touch there.

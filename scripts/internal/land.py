@@ -657,7 +657,7 @@ KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed buil
 
 # What dispatch.sh says of a machine that takes one job of ours at a time (land.onejob) and has one, and the
 # seconds until the leg asks again.
-ONE_JOB, TURN = re.compile(r"^dispatch: refused: .*\(land\.onejob\), and (.*? there)\.", re.M), 15
+ONE_JOB, ASKS_AGAIN = re.compile(r"^dispatch: refused: .*\(land\.onejob\), and (.*? there)\.", re.M), 15
 
 
 class Landing:
@@ -709,7 +709,7 @@ class Landing:
             if ahead[1] != told:
                 told = ahead[1]
                 say(f"{name}: waits for its turn: {told}")
-            if self.stopping.wait(TURN):
+            if self.stopping.wait(ASKS_AGAIN):
                 return 130, log, None
             job, sent = send(words)
         say(f"{name}: job {job} ({' '.join(words)}{', step ' + str(number) if len(leg.steps) > 1 else ''})")

@@ -764,7 +764,7 @@ class Here(unittest.TestCase):
 
         landing.send, landing.waits = send, lambda job: False
         leg = land.LEGS["videotoolbox"]
-        for patch in (mock.patch.object(land, "TURN", 0.01), mock.patch.object(land, "say", said.append),
+        for patch in (mock.patch.object(land, "ASKS_AGAIN", 0.01), mock.patch.object(land, "say", said.append),
                       mock.patch.object(land, "git", lambda *_, **__: types.SimpleNamespace(stdout=""))):
             patch.start()
             self.addCleanup(patch.stop)
