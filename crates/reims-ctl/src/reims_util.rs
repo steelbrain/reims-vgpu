@@ -1071,8 +1071,8 @@ mod tests {
         let bin = crate::testenv::program(
             &env.root.join("reims-util"),
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\necho '{{\"event\":\"done\",\"result\":{{}}}}'\n",
-                log.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\necho '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+                crate::testenv::sh(&log)
             ),
         );
         env.set("REIMS_CTL_UTIL", &bin);

@@ -462,10 +462,45 @@ pub fn git_dir() -> PathBuf {
 /// runs of these tests (.github/odd-host.sh), have a space and an apostrophe in it.
 pub fn sh(path: &Path) -> String {
     let path = path.to_string_lossy();
-    crate::qemu::quote(&match cfg!(windows) {
+    sh_text(&match cfg!(windows) {
         true => path.replace('\\', "/"),
         false => path.into_owned(),
     })
+}
+
+/// `text`, which may hold a path, as JSON does, as a word of a shell's script. In quotes whether it
+/// needs them or not, by which [`program`] tells it from a path put there by hand.
+pub fn sh_text(text: &str) -> String {
+    let word = format!("'{}'", text.replace('\'', "'\\''"));
+    let mut words = WORDS.lock().unwrap_or_else(|e| e.into_inner());
+    words.push(word.clone());
+    word
+}
+
+/// The words that [`sh_text`] made.
+static WORDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Fails a test whose stand-in program's `script` has a path of the test's own in it that is no word
+/// of [`sh`]'s or [`sh_text`]'s: it runs here, and not where that path has a space or an apostrophe.
+fn refuse_unquoted(script: &str) {
+    let mut left = script.to_string();
+    for word in WORDS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        left = left.replace(word, "");
+    }
+    let temp = std::env::temp_dir().to_string_lossy().into_owned();
+    let temp = temp.trim_end_matches(['/', '\\']);
+    // On Windows also with the slashes sh takes, and as JSON has it.
+    for at in [
+        temp.to_string(),
+        temp.replace('\\', "/"),
+        temp.replace('\\', r"\\"),
+    ] {
+        assert!(
+            !left.contains(&at),
+            "a path by hand in a stand-in program's script: put it there with testenv::sh, or the \
+             text that holds it with testenv::sh_text: {left}"
+        );
+    }
 }
 
 /// bash, as a shell finds it on PATH: on Windows MSYS2's, which the installer runs in. A
@@ -494,6 +529,7 @@ pub fn bash() -> std::process::Command {
 /// with it, before this returns.
 #[cfg(unix)]
 pub fn program(path: &Path, script: &str) -> PathBuf {
+    refuse_unquoted(script);
     use std::io::Write;
     let mut sh = std::process::Command::new("/bin/sh")
         .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
@@ -519,6 +555,7 @@ pub fn program(path: &Path, script: &str) -> PathBuf {
 /// holds the script and `path.cmd` runs it in MSYS2's or Git's `sh`, the path returned.
 #[cfg(windows)]
 pub fn program(path: &Path, script: &str) -> PathBuf {
+    refuse_unquoted(script);
     let on_path: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| {
             std::env::split_paths(&p)
@@ -663,6 +700,36 @@ mod tests {
             }
         }
         assert!(plain.is_empty(), "no steps: {plain:#?}");
+    }
+
+    /// A stand-in program's script with a path by hand in it is refused on every host, not only
+    /// where that path has a space or an apostrophe.
+    #[test]
+    fn a_path_by_hand_in_a_stand_in_program_is_refused() {
+        let env = super::Env::new("stand-in-words");
+        let (at, held) = (env.root.join("program"), env.root.join("it's held"));
+        std::fs::write(&held, "held").unwrap();
+        let json = format!("{{\"held\": {:?}}}", held.to_string_lossy());
+        let script = format!(
+            "#!/bin/sh\ncat {}\nprintf %s {}\n",
+            super::sh(&held),
+            super::sh_text(&json)
+        );
+        let said = std::process::Command::new(super::program(&at, &script))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&said.stdout).trim_end(),
+            format!("held{json}")
+        );
+        for by_hand in [
+            format!("cat {}", held.display()),
+            format!("cat \"{}\"", held.display()),
+            format!("echo '{json}'"),
+        ] {
+            let made = std::panic::catch_unwind(|| super::program(&at, &by_hand));
+            assert!(made.is_err(), "{by_hand}");
+        }
     }
 
     /// No two tests name one temporary directory. cargo test runs the tests as threads of one

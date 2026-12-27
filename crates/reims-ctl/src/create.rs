@@ -4487,14 +4487,13 @@ esac
         udif[4096 - 512..4096 - 508].copy_from_slice(b"koly");
         std::fs::write(&dmg, &udif).unwrap();
         let util = env.root.join("reims-util");
-        let done = format!(
-            r#"{{"event":"done","result":{{"title":"macOS Big Sur 11","image":"{}"}}}}"#,
-            dmg.display()
-        );
+        let done = serde_json::json!({ "event": "done", "result": {
+            "title": "macOS Big Sur 11", "image": dmg } });
         let step = r#"{"event":"step","message":"Downloading macOS"}"#;
         // The image's path is in it, whatever letters that has.
-        let done = crate::qemu::quote(&done);
-        crate::testenv::program(&util, &format!("#!/bin/sh\necho '{step}'\necho {done}\n"));
+        let done = crate::testenv::sh_text(&done.to_string());
+        let script = format!("#!/bin/sh\necho '{step}'\nprintf '%s\\n' {done}\n");
+        crate::testenv::program(&util, &script);
         env.set("REIMS_CTL_UTIL", &util);
         let disk = env.root.join("disk.qcow2");
         std::fs::write(&disk, b"QFI\xfb").unwrap();
@@ -5472,7 +5471,8 @@ esac
         std::fs::write(&image, b"installer").unwrap();
         let done = serde_json::json!({ "event": "done", "result": {
             "installer": { "version": "26.6.2" }, "image": image } });
-        let script = format!("#!/bin/sh\ncat <<'END'\n{done}\nEND\n");
+        let done = crate::testenv::sh_text(&done.to_string());
+        let script = format!("#!/bin/sh\nprintf '%s\\n' {done}\n");
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
         // No QEMU, so the create fails at its disk, after the download.

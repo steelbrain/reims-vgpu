@@ -322,18 +322,19 @@ fn a_create_refuses_a_value_before_it_downloads(base: &[&str], arch: Arch) {
     let image = crate::opencore::tests::image(crate::opencore::tests::plist("").as_bytes());
     std::fs::write(&made, crate::opencore::tests::qcow2(&image)).unwrap();
     let word = crate::testenv::sh;
+    let installer = serde_json::json!({"event": "done", "result": {
+        "title": "macOS Tahoe 26", "image": root.join("downloaded.img") } });
     let script = format!(
         "#!/bin/sh\nif [ \"$2\" = opencore ]; then\n\
          while [ \"$1\" != -o ]; do shift; done\ncp {made} \"$2\"\nd=$(dirname \"$2\")\n\
          : >\"$d/OVMF_CODE.fd\"\n: >\"$d/OVMF_VARS.fd\"\n\
          echo '{{\"event\":\"done\",\"result\":{{}}}}'\n\
          elif [ \"$3\" = list ]; then echo '{{\"event\":\"done\",\"result\":[]}}'\n\
-         else\n: >{downloaded}\necho '{installer}'\n\
+         else\n: >{downloaded}\nprintf '%s\\n' {installer}\n\
          fi\n",
         made = word(&made),
         downloaded = word(&downloaded),
-        installer = serde_json::json!({"event": "done", "result": {
-            "title": "macOS Tahoe 26", "image": root.join("downloaded.img") } }),
+        installer = crate::testenv::sh_text(&installer.to_string()),
     );
     env.set(
         "REIMS_CTL_UTIL",
