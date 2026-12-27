@@ -150,10 +150,9 @@ fn run(h: &Harness, args: &[&str]) -> Output {
     if args.first() == Some(&"die-null") {
         no_core_at_spawn(&mut command);
     }
-    // Its test reads why the create was refused, which the library logs.
-    if args.first() == Some(&"refused-create") {
-        command.env("REIMS_VGPU_LOG", "warn");
-    }
+    // Why a create was refused, which one test reads, or what still held a GPU device that its
+    // release could not let go of: a failing test shows it.
+    command.env("REIMS_VGPU_LOG", "warn");
     command.args(args);
     if cfg!(windows) {
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -179,7 +178,7 @@ fn c_harness_passes() {
     // Shown where the test fails: the library's lines on stderr name what was still running where
     // the quiesce answers false.
     println!("{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success());
+    assert!(out.status.success(), "{}", out.status);
     assert!(stdout.contains("harness: ok"));
     // By lines, which end in "\r\n" where the harness, a C program, writes its stdout on Windows.
     let answered = "harness: quiesce answered true";
