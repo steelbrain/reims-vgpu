@@ -1014,6 +1014,141 @@ fn shown(there: &There) -> Vec<String> {
         .collect()
 }
 
+/// Has `files`' host have `what` and nothing else of the services.
+fn put(root: &Path, files: &Files, what: &There) {
+    for folder in folders(root, files) {
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+    }
+    for (path, holds) in what {
+        fs::write(path, holds).unwrap();
+    }
+}
+
+/// An install or a renewal of the services over the `old` ones, with any one of its commands
+/// failing, ends as it should, or has everything be as before; where a command of the putting back
+/// fails too, no file of what was there is lost, and what it says names the copies. Killed at any
+/// command, it leaves whole files alone, and the next install ends as one that was never killed.
+fn an_install_stopped_at_any_command_leaves_whole_services(old: &str, then: Then) {
+    let env = crate::testenv::Env::new("services-steps");
+    let files = files(&env.root);
+    let carried = env.root.join("carried");
+    // The program that a settling runs is the service's own, which these bytes are not.
+    let install = |bytes: &str, user, both: bool, stops: &[(At, Then)]| {
+        fs::write(&carried, bytes).unwrap();
+        let from = Stdio::from(fs::File::open(&carried).unwrap());
+        let mut parts = vec![files.bluetooth_part(user, 4)];
+        parts.extend(both.then(|| files.airdrop_part(user, 4)));
+        run_stopping(&env.root, &install_script(&parts), from, stops)
+    };
+    let renewed = |stops: &[(At, Then)]| install("new1new2", 1001, true, stops);
+    match old {
+        "bluetooth" => assert!(install("old1", 1000, false, &[]).0),
+        "both" => assert!(install("old1old2", 1000, true, &[]).0),
+        _ => {}
+    }
+    let before = there(&env.root, &files);
+    let (done, _, commands) = renewed(&[]);
+    let new = there(&env.root, &files);
+    assert!(done && new.len() == 8, "{old}: {:?}", shown(&new));
+    assert!(commands.len() > 20, "{old}: {commands:?}");
+    // The commands of an install whose last one fails: those after it put back what was there.
+    let last = At {
+        tool: "systemctl".into(),
+        nth: commands.iter().filter(|c| c.tool == "systemctl").count() - 1,
+    };
+    put(&env.root, &files, &before);
+    let (_, _, mut undoing) = renewed(&[(last.clone(), Then::Fails)]);
+    undoing.retain(|c| !commands.contains(c));
+    assert!(undoing.len() > 5, "{old}: {undoing:?}");
+
+    let doing = commands.into_iter().map(|c| vec![(c, then)]);
+    let undoing = (undoing.into_iter()).map(|c| vec![(last.clone(), Then::Fails), (c, then)]);
+    let killed = then == Then::IsKilled;
+    let mut bad = Vec::new();
+    for stops in doing.chain(undoing) {
+        put(&env.root, &files, &before);
+        let (done, said, _) = renewed(&stops);
+        let after = there(&env.root, &files);
+        let at = format!("{stops:?}: {done}, {said:?}, {:?}", shown(&after));
+        // Copies of an install's own that a refused removal leaves go at the next.
+        let copy = |p: &Path| {
+            p.extension()
+                .is_some_and(|x| x == "old" || x == "new" || x == "all")
+        };
+        let own: There = after.iter().filter(|(p, _)| !copy(p)).cloned().collect();
+        if done && own != new {
+            bad.push(format!("{at}: it ended well"));
+        }
+        if !done && !killed && stops.len() == 1 && after != before {
+            bad.push(format!("{at}: not as before"));
+        }
+        for (path, holds) in &before {
+            let mut kept = path.clone().into_os_string();
+            kept.push(".old");
+            let kept = PathBuf::from(kept);
+            let is = |file: &Path, bytes| after.iter().any(|(p, held)| p == file && held == bytes);
+            let renewed = new.iter().any(|(p, bytes)| p == path && is(p, bytes));
+            if done || path.starts_with(env.root.join("listening")) || is(path, holds) {
+                continue;
+            }
+            if !is(&kept, holds) && !(killed && renewed) {
+                bad.push(format!("{at}: {} is lost", path.display()));
+            }
+            if !killed && !said.contains(&kept.display().to_string()) {
+                bad.push(format!("{at}: says nothing of {}", kept.display()));
+            }
+        }
+        for file in own
+            .iter()
+            .filter(|f| !before.contains(f) && !new.contains(f))
+        {
+            bad.push(format!("{at}: {} is in part", file.0.display()));
+        }
+        if killed || after != before {
+            let (again, said, _) = renewed(&[]);
+            let ends = there(&env.root, &files);
+            if !again || ends != new {
+                bad.push(format!(
+                    "{at}: the next: {again}, {said:?}, {:?}",
+                    shown(&ends)
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} findings: {bad:#?}", bad.len());
+}
+
+/// [`an_install_stopped_at_any_command_leaves_whole_services`], over each of what may be there.
+mod an_install_stopped_at_any_command {
+    use super::{Then, an_install_stopped_at_any_command_leaves_whole_services as stopped};
+
+    #[test]
+    fn fails_where_none_was() {
+        stopped("none", Then::Fails);
+    }
+    #[test]
+    fn fails_over_bluetooths() {
+        stopped("bluetooth", Then::Fails);
+    }
+    #[test]
+    fn fails_over_both() {
+        stopped("both", Then::Fails);
+    }
+    #[test]
+    fn is_killed_where_none_was() {
+        stopped("none", Then::IsKilled);
+    }
+    #[test]
+    fn is_killed_over_bluetooths() {
+        stopped("bluetooth", Then::IsKilled);
+    }
+    #[test]
+    fn is_killed_over_both() {
+        stopped("both", Then::IsKilled);
+    }
+}
+
 /// A removal of the services stopped at any of its commands is ended by the next, as reims-ctl says
 /// where one fails: nothing of them stays that reims-ctl then says is not installed.
 #[test]

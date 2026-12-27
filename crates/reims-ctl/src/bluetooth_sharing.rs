@@ -821,7 +821,9 @@ fn install_script(parts: &[Part]) -> String {
             )
         }),
         format!("systemctl stop {both}\n"),
-        lines(&|f| format!("if [ -e {f}.old ]; then mv -f {f}.old {f}; else rm -f {f}; fi\n")),
+        lines(&|f| {
+            format!("if [ -e {f}.old ]; then mv -f {f}.old {f} || kept=yes; else rm -f {f}; fi\n")
+        }),
         "systemctl daemon-reload\n".into(),
         own(&|s, unit, both| {
             format!(
@@ -837,11 +839,11 @@ fn install_script(parts: &[Part]) -> String {
         }),
     ]
     .concat();
-    let beside: String = files.iter().map(|f| format!(" {f}.new {f}.old")).collect();
+    let [new, old] = ["new", "old"].map(|x| lines(&|f| format!(" {f}.{x}")));
     let mut script = format!(
         "set -eu\n\
          umask 022\n\
-         begun=\n\
+         begun= kept=\n\
          finish() {{\n\
          r=$?\n\
          trap - EXIT\n\
@@ -849,17 +851,23 @@ fn install_script(parts: &[Part]) -> String {
          set +e\n\
          if [ $r != 0 ] && [ -n \"$begun\" ]; then\n\
          {back}\
+         if [ -n \"$kept\" ]; then\n\
+         echo 'The install failed, and could not put back all that was there before. It is in:' >&2\n\
+         for f in{old}; do [ ! -e \"$f\" ] || echo \"$f\" >&2; done\n\
+         else\n\
          echo 'The install failed, and what was there before is back.' >&2\n\
+         fi\n\
          elif [ $r != 0 ]; then\n\
          echo 'The install failed before it changed anything.' >&2\n\
          fi\n\
-         rm -f {all}{beside}\n\
+         [ -n \"$kept\" ] || rm -f{old}\n\
+         rm -f {all}{new}\n\
          exit $r\n\
          }}\n\
          trap finish EXIT\n\
          trap 'exit 1' HUP INT TERM\n\
          mkdir -p {folder}\n\
-         rm -f{beside}\n\
+         rm -f{new}{old}\n\
          cat >{all}\n\
          [ $(wc -c <{all}) -eq {size} ]\n"
     );
