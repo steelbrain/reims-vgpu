@@ -140,6 +140,22 @@ cd build/qemu
 QTEST_QEMU_BINARY=./qemu-system-x86_64 tests/qtest/reims-graphics-load-test
 ```
 
+The NVMe controller's cases run as CI runs them, all in one process. `qos-test`
+resets the QEMU of the case before where the command line is the same, and starts
+a new one otherwise. So a case can meet the memory, the drives and the limits
+that another left, which one run in a process of its own never shows:
+
+```sh
+ninja -C build/qemu qemu-system-x86_64 tests/qtest/qos-test
+cd build/qemu
+export QTEST_QEMU_BINARY=./qemu-system-x86_64
+cases=()
+for c in $(tests/qtest/qos-test -l | sed -n 's,^# \(/.*/nvme/nvme-tests/.*\),\1,p'); do
+  cases+=(-p "$c")
+done
+tests/qtest/qos-test --tap -k "${cases[@]}"
+```
+
 `qtest/save-shutdown-test` holds that a shutdown waits for a VM's save. That
 QEMU ignores the close of the device's window meanwhile has no test: the close
 comes from the library, which opens a window for it.
