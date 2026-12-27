@@ -3,7 +3,10 @@
 //!
 //! The guest's decoder sends its session's messages to the host, which answers each on the
 //! session's thread, in order: a reply (flag `REPLY_TO_GUEST`), or for a message it cannot read,
-//! nothing, and the guest's wait for the reply times out. The host's own requests (flag
+//! nothing, and the guest's wait for the reply times out. A reply that would come past the guest's
+//! wait is not sent, and two kinds don't wait for the thread: a property's message is answered as
+//! it comes, and an asynchronous frame's after 350 ms at the latest
+//! ([`crate::paravirt::session::asks`]). The host's own requests (flag
 //! `HOST_EXPECTS_REPLY`), `Dbuf` and `Demt`, wait for the guest's reply (flag `REPLY_TO_HOST`),
 //! which goes straight to the request that waits for it ([`Session::deliver`]), not through the
 //! session's queue.
@@ -44,9 +47,10 @@
 //!   superframe of hidden frames and the one it shows, which the backend splits itself
 //!   (`crate::codec::vp9::superframe`). The `dfrm` reply says noErr, with
 //!   `kVTDecodeInfo_Asynchronous` for a frame sent with the asynchronous flag, whose reply goes as
-//!   soon as its buffer is in hand. With no decoder (before `dsta`, after one refused, after
-//!   `dinv`, and after a reopen refused, for a sample with no description: below) it answers
-//!   [`NO_DECODER`] and sends nothing else.
+//!   soon as its buffer is in hand, or once it has waited 350 ms for one. With no decoder (before
+//!   `dsta`, after one refused, after `dinv`, and after a reopen refused, for a sample with no
+//!   description: below) it answers [`NO_DECODER`] and sends nothing else, but for a frame whose
+//!   reply went ahead: that one is emitted with the status.
 //! - A sample buffer whose format description carries another configuration record reopens the
 //!   decoder from that sample. A reopen the backend refuses fails that frame (its `Demt` carries
 //!   the refusal), and the next sample that carries a description, the session's first one
@@ -90,7 +94,8 @@
 //! save writes it with the configuration, the properties, the fragments and messages still to be
 //! carried out and what they lent ([`Saved`]). A `dfrm` whose buffer had not come is put back
 //! whole, and asks for another once the session goes on; the buffer the guest lends for the first
-//! is named unused, as any past its wait. The session made again opens its decoder on its thread,
+//! is named unused, as any past its wait. The guest's waits stand still with the VM, and a frame
+//! answered before the save is not answered again. The session made again opens its decoder on its thread,
 //! sending the guest no attributes, as it was sent them. At its first frame it hands the decoder the
 //! samples kept, unless the frame is a key picture itself, each into the buffer the guest lent for
 //! that frame, whose own picture lands there last ([`Worker::catch_up`]). A tile is a picture of
@@ -110,7 +115,8 @@
 //!   `Dbuf` unanswered within [`BUFFER_REPLY_WAIT`]), the guest's buffer refused (its status, or
 //!   a reply with no buffer), a sample that does not read, no decoder opened (a reopen the
 //!   backend refused), or the decoder's failure, each with its statuses;
-//! - **answered with no decoder** ([`NO_DECODER`]), with no `Demt`.
+//! - **answered with no decoder** ([`NO_DECODER`]), with no `Demt`; where the reply went ahead of
+//!   it, the frame failed, with no decoder opened.
 //!
 //! It also counts its emits the guest did not answer within [`EMIT_REPLY_WAIT`], its messages
 //! it could not read, a `dsta` it refused with its status, its tiles landed (by [`LandedBy`]) and
@@ -120,6 +126,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -134,6 +141,7 @@ use crate::codec::vp9::{self, config::VpCodecConfiguration};
 use crate::core::backend::{Chroma, PixelFormat};
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::Runtime;
+use crate::core::sync::Mutex;
 use crate::paravirt::WireError;
 use crate::paravirt::counts::{Statuses, Timing};
 use crate::paravirt::host::Codec;
@@ -147,6 +155,7 @@ use crate::paravirt::names;
 use crate::paravirt::plist::{self, Value};
 use crate::paravirt::sample_buffer::{SampleBuffer, SerializedFormatDescription};
 use crate::paravirt::saved::{Bytes, Reader};
+use crate::paravirt::session::asks::{Arrivals, Patience, REPLY_WITHIN, Replied, Waits};
 use crate::paravirt::session::{
     Begin, GuestReply, Handled, Job, Late, Lend, LentSurface, Link, NoReply, SavedRequests,
     Session, SessionKind, Shared, Work, read_surfaces, reply_to, write_surfaces,
@@ -483,10 +492,12 @@ pub trait BackendDecoder: Send {
 }
 
 /// Starts a decoder session of `codec` for `uuid`, its thread on `runtime`, decoding on
-/// `backend`, which keeps what a save writes where `keeps` (the module doc).
+/// `backend`, which keeps what a save writes where `keeps` (the module doc). Its guest has
+/// `patience` for a picture.
 pub(crate) fn start(
     uuid: GuestUuid,
     codec: Codec,
+    patience: Patience,
     backend: Arc<dyn Backend>,
     runtime: Arc<dyn Runtime>,
     link: Option<Arc<dyn Link>>,
@@ -498,9 +509,20 @@ pub(crate) fn start(
         standing: false,
     };
     let kind = SessionKind::Decoder;
-    Session::start(uuid, kind, begin, &*runtime, link, move |shared, jobs| {
-        Worker::new(shared, thread_runtime, backend, codec, keeps).run(&jobs, VecDeque::new());
-    })
+    let desk = Arc::new(Desk::new(patience));
+    let arrivals = Arc::<Desk>::clone(&desk);
+    Session::start(
+        uuid,
+        kind,
+        begin,
+        &runtime,
+        arrivals,
+        link,
+        move |shared, jobs| {
+            let worker = Worker::new(shared, desk, thread_runtime, backend, codec, keeps);
+            worker.run(&jobs, VecDeque::new());
+        },
+    )
 }
 
 /// Makes the decoder session `saved` again for `uuid`, as [`start`] starts one, its thread
@@ -508,6 +530,7 @@ pub(crate) fn start(
 pub(crate) fn restore(
     uuid: GuestUuid,
     saved: Saved,
+    patience: Patience,
     backend: Arc<dyn Backend>,
     runtime: Arc<dyn Runtime>,
     link: Option<Arc<dyn Link>>,
@@ -518,11 +541,21 @@ pub(crate) fn restore(
         standing: true,
     };
     let kind = SessionKind::Decoder;
-    Session::start(uuid, kind, begin, &*runtime, link, move |shared, jobs| {
-        let mut worker = Worker::new(shared, thread_runtime, backend, saved.codec, true);
-        let held = worker.take(saved);
-        worker.run(&jobs, held);
-    })
+    let desk = Arc::new(Desk::new(patience));
+    let arrivals = Arc::<Desk>::clone(&desk);
+    Session::start(
+        uuid,
+        kind,
+        begin,
+        &runtime,
+        arrivals,
+        link,
+        move |shared, jobs| {
+            let mut worker = Worker::new(shared, desk, thread_runtime, backend, saved.codec, true);
+            let held = worker.take(saved);
+            worker.run(&jobs, held);
+        },
+    )
 }
 
 /// What a save writes of a session (the module doc, "A save of the VM").
@@ -621,6 +654,8 @@ struct GuestBuffer {
 /// The session's thread and what only it touches.
 struct Worker {
     shared: Arc<Shared>,
+    /// What it answers without its thread, and the properties set.
+    desk: Arc<Desk>,
     runtime: Arc<dyn Runtime>,
     backend: Arc<dyn Backend>,
     codec: Codec,
@@ -633,8 +668,6 @@ struct Worker {
     parameter_sets: Vec<u8>,
     /// Whether a `dsta` was answered.
     started: bool,
-    /// The properties set (`RealTime`, `MaximizePowerEfficiency`).
-    properties: Vec<(String, Value)>,
     /// A `dfrm`'s fragments so far.
     fragments: Vec<u8>,
     /// Whether the fragments of a `dfrm` past [`MAX_FRAME_MESSAGE_BYTES`] are being dropped.
@@ -863,6 +896,7 @@ impl Counts {
 impl Worker {
     fn new(
         shared: Arc<Shared>,
+        desk: Arc<Desk>,
         runtime: Arc<dyn Runtime>,
         backend: Arc<dyn Backend>,
         codec: Codec,
@@ -870,6 +904,7 @@ impl Worker {
     ) -> Self {
         Self {
             shared,
+            desk,
             runtime,
             backend,
             codec,
@@ -878,7 +913,6 @@ impl Worker {
             length_size: 4,
             parameter_sets: Vec::new(),
             started: false,
-            properties: Vec::new(),
             fragments: Vec::new(),
             discarding: false,
             tiles: None,
@@ -940,7 +974,7 @@ impl Worker {
         self.shared.write_requests(&mut bytes);
         bytes.bool(self.started);
         bytes.bool(self.unmade);
-        let properties = Value::Dictionary(self.properties.clone());
+        let properties = Value::Dictionary(self.desk.properties.lock().clone());
         bytes.bytes(&plist::encode(&properties));
         bytes.option(kept, |bytes, (of, kept)| {
             config(bytes, of);
@@ -963,7 +997,7 @@ impl Worker {
         (self.shared).take_requests(saved.requests, || Box::new(free_late_buffer));
         self.started = saved.started;
         self.unmade = saved.unmade;
-        self.properties = saved.properties;
+        *self.desk.properties.lock() = saved.properties;
         self.fragments = saved.fragments;
         self.discarding = saved.discarding;
         self.fragment_surfaces = saved.fragment_surfaces;
@@ -988,6 +1022,11 @@ impl Worker {
         if let Some(Err(status)) = saved.tiles.map(|config| self.make_tiles(&config)) {
             not_again("a VideoToolbox tile decoder", status);
         }
+        // A frame whose first fragments came before the save is asynchronous as they say.
+        if let Ok(first) = Message::parse(&self.fragments) {
+            self.desk.waits(&first);
+        }
+        self.shared.asked_before(&saved.held, &*self.desk);
         saved.held
     }
 
@@ -995,12 +1034,18 @@ impl Worker {
         let message = Message::parse(bytes)?;
         let kind = message.header().message_type;
         match &kind.to_be_bytes() {
-            b"dfrm" => self.decode_frame(bytes, message.header()),
+            b"dfrm" => {
+                let handled = self.decode_frame(bytes, message.header());
+                if handled.is_err()
+                    && self.shared.is_answered(&message.header())
+                    && let Ok(Some(frame)) = message.s64(names::FRAME)
+                {
+                    let failed = Outcome::Failed(Failure::Sample, status::VIDEO_DECODER_BAD_DATA);
+                    self.emit(frame, failed, INFO_ASYNCHRONOUS);
+                }
+                handled
+            }
             b"dsta" => self.start_session(&message),
-            b"dsup" => self.supported_properties(&message),
-            b"dcop" => self.copy_property(&message),
-            b"dset" => self.set_property(&message),
-            b"dmul" => self.set_properties(&message),
             b"dcan" => self.can_accept(&message),
             b"dinv" => {
                 self.close_decoder();
@@ -1013,10 +1058,10 @@ impl Worker {
             // Every frame sent before it is out (the module doc).
             b"dfin" => self.shared.reply_status(&message, status::NO_ERROR),
             b"dsav" => self.shared.reply_status(&message, status::UNIMPLEMENTED),
-            _ => {
+            _ => (self.desk.answered(&self.shared, &message)).unwrap_or_else(|| {
                 log::warn!("hardware video: an unknown decoder message {kind}");
                 self.shared.reply_status(&message, status::UNIMPLEMENTED)
-            }
+            }),
         }
     }
 
@@ -1171,9 +1216,14 @@ impl Worker {
                 .is_some_and(|format| config_from_format(format).is_some());
         self.counts.frames += 1;
         if self.decoder.is_none() && !reopens {
-            self.counts.no_decoder += 1;
             reply.info = 0;
-            self.send_frame_reply(&mut reply, NO_DECODER);
+            if self.send_frame_reply(&mut reply, NO_DECODER) == Replied::Before {
+                // Taken as one that would come: it comes, with what the reply would have said.
+                let failed = Outcome::Failed(Failure::Unopened, NO_DECODER);
+                self.emit(frame, failed, INFO_ASYNCHRONOUS);
+            } else {
+                self.counts.no_decoder += 1;
+            }
             return Ok(());
         }
         if self.decode_sample(frame, &sample, &mut reply) == Carried::Not {
@@ -1587,15 +1637,15 @@ impl Worker {
         );
     }
 
-    fn send_frame_reply(&self, reply: &mut FrameReply, status: OsStatus) {
-        if reply.sent {
-            return;
+    /// Replies to the frame's message, once: what became of the reply.
+    fn send_frame_reply(&self, reply: &mut FrameReply, status: OsStatus) -> Replied {
+        if std::mem::replace(&mut reply.sent, true) {
+            return Replied::Before;
         }
-        reply.sent = true;
-        let mut message = MessageWriter::reply_to(&reply.request, MessageFlags::REPLY_TO_GUEST);
+        let mut message = reply_to(&reply.request);
         message.s32(names::ERROR, status);
         message.u32(names::INFO_FLAGS, reply.info);
-        self.shared.post(&message.finish());
+        self.shared.reply(message)
     }
 
     /// A host request of type `kind`, filled by `fill`, and the guest's reply, waited for `wait`,
@@ -1725,41 +1775,99 @@ impl Worker {
         };
         let mut reply = reply_to(&message.header());
         reply.s32(names::CAN_ACCEPT, i32::from(can));
-        self.shared.post(&reply.finish());
+        self.shared.reply(reply);
         Ok(())
     }
+}
 
-    /// `dsup`: the properties this decoder has, each with an empty description.
-    fn supported_properties(&self, message: &Message<'_>) -> Handled {
-        let supported = [USING_HARDWARE, REAL_TIME, MAXIMIZE_POWER_EFFICIENCY]
-            .iter()
-            .map(|&key| (key.to_owned(), Value::Dictionary(Vec::new())))
-            .collect();
-        (self.shared).reply_supported(message, &Value::Dictionary(supported))
+/// What a decoder session answers without its thread, and how long its other messages wait
+/// ([`Arrivals`]): shared by the thread that delivers them and the session's own, which answers a
+/// property's message a save held.
+struct Desk {
+    patience: Patience,
+    /// The properties set (`RealTime`, `MaximizePowerEfficiency`).
+    properties: Mutex<Vec<(String, Value)>>,
+    /// Whether the `dfrm` whose fragments come is asynchronous, which its first one says.
+    asynchronous: AtomicBool,
+}
+
+impl Arrivals for Desk {
+    /// The messages of properties, whose answers depend on no frame.
+    fn answer(&self, shared: &Shared, message: &Message<'_>) -> bool {
+        // One that does not read is the session's thread's to log.
+        self.answered(shared, message)
+            .is_some_and(|handled| handled.is_ok())
+    }
+
+    fn waits(&self, message: &Message<'_>) -> Waits {
+        let header = message.header();
+        match &header.message_type.to_be_bytes() {
+            b"dfrm" => {
+                if let Ok(Some(flags)) = message.u32(names::DECODE_FLAGS) {
+                    let asynchronous = flags & DECODE_ASYNCHRONOUSLY != 0;
+                    self.asynchronous.store(asynchronous, Ordering::Relaxed);
+                }
+                let more = header.flags.contains(MessageFlags::MORE_FRAGMENTS);
+                if more || !self.asynchronous.swap(false, Ordering::Relaxed) {
+                    return self.patience.coded();
+                }
+                let mut reply = reply_to(&header);
+                reply.s32(names::ERROR, status::NO_ERROR);
+                reply.u32(names::INFO_FLAGS, INFO_ASYNCHRONOUS);
+                Waits {
+                    within: REPLY_WITHIN,
+                    soon: Some(reply.finish()),
+                }
+            }
+            b"dtil" => self.patience.coded(),
+            _ => Waits::MOST,
+        }
+    }
+
+    fn patience(&self) -> Patience {
+        self.patience
+    }
+}
+
+impl Desk {
+    fn new(patience: Patience) -> Self {
+        Self {
+            patience,
+            properties: Mutex::new(Vec::new()),
+            asynchronous: AtomicBool::new(false),
+        }
+    }
+
+    /// Answers `message`, where it is of properties.
+    fn answered(&self, shared: &Shared, message: &Message<'_>) -> Option<Handled> {
+        Some(match &message.header().message_type.to_be_bytes() {
+            b"dsup" => supported_properties(shared, message),
+            b"dcop" => self.copy_property(shared, message),
+            b"dset" => self.set_property(shared, message),
+            b"dmul" => set_properties(shared, message),
+            _ => return None,
+        })
     }
 
     /// `dcop`: a property's value. The key must be a string, or there is no reply.
-    fn copy_property(&self, message: &Message<'_>) -> Handled {
+    fn copy_property(&self, shared: &Shared, message: &Message<'_>) -> Handled {
         let key = message.property_key()?;
         let (status, value) = match key.as_str() {
             USING_HARDWARE => (status::NO_ERROR, Some(Value::Boolean(true))),
-            REAL_TIME | MAXIMIZE_POWER_EFFICIENCY => (
-                status::NO_ERROR,
-                Some(
-                    self.properties
-                        .iter()
-                        .find(|(found, _)| *found == key)
-                        .map_or(Value::Boolean(false), |(_, value)| value.clone()),
-                ),
-            ),
+            REAL_TIME | MAXIMIZE_POWER_EFFICIENCY => {
+                let properties = self.properties.lock();
+                let set = properties.iter().find(|(found, _)| *found == key);
+                let value = set.map_or(Value::Boolean(false), |(_, value)| value.clone());
+                (status::NO_ERROR, Some(value))
+            }
             _ => (status::PROPERTY_NOT_SUPPORTED, None),
         };
-        self.shared.reply_property(message, status, value.as_ref())
+        shared.reply_property(message, status, value.as_ref())
     }
 
     /// `dset`: sets a property. The key must be a string and not `Paravirtualized`, or there is
     /// no reply.
-    fn set_property(&mut self, message: &Message<'_>) -> Handled {
+    fn set_property(&self, shared: &Shared, message: &Message<'_>) -> Handled {
         let key = message.property_key()?;
         if key == PARAVIRTUALIZED {
             return Err(WireError::Malformed("a property the guest keeps"));
@@ -1767,31 +1875,41 @@ impl Worker {
         let value = message.property_list(names::PROPERTY_VALUE)?;
         let status = match key.as_str() {
             REAL_TIME | MAXIMIZE_POWER_EFFICIENCY => {
-                self.properties.retain(|(found, _)| *found != key);
+                let mut properties = self.properties.lock();
+                properties.retain(|(found, _)| *found != key);
                 if let Some(value) = value {
-                    self.properties.push((key, value));
+                    properties.push((key, value));
                 }
                 status::NO_ERROR
             }
             USING_HARDWARE => status::PROPERTY_READ_ONLY,
             _ => status::PROPERTY_NOT_SUPPORTED,
         };
-        self.shared.reply_status(message, status)
+        shared.reply_status(message, status)
     }
+}
 
-    /// `dmul`: `,pro` without `Paravirtualized` must not be empty, or there is no reply; the
-    /// properties are not set together, and the guest then sets them one by one.
-    fn set_properties(&self, message: &Message<'_>) -> Handled {
-        let entries = match message.property_list(names::PROPERTIES)? {
-            Some(Value::Dictionary(entries)) => entries,
-            Some(_) => return Err(WireError::Malformed("properties that are no dictionary")),
-            None => Vec::new(),
-        };
-        if !entries.iter().any(|(key, _)| key != PARAVIRTUALIZED) {
-            return Err(WireError::Malformed("no properties for the decoder"));
-        }
-        self.shared.reply_status(message, status::UNIMPLEMENTED)
+/// `dsup`: the properties a decoder has, each with an empty description.
+fn supported_properties(shared: &Shared, message: &Message<'_>) -> Handled {
+    let supported = [USING_HARDWARE, REAL_TIME, MAXIMIZE_POWER_EFFICIENCY]
+        .iter()
+        .map(|&key| (key.to_owned(), Value::Dictionary(Vec::new())))
+        .collect();
+    shared.reply_supported(message, &Value::Dictionary(supported))
+}
+
+/// `dmul`: `,pro` without `Paravirtualized` must not be empty, or there is no reply; the
+/// properties are not set together, and the guest then sets them one by one.
+fn set_properties(shared: &Shared, message: &Message<'_>) -> Handled {
+    let entries = match message.property_list(names::PROPERTIES)? {
+        Some(Value::Dictionary(entries)) => entries,
+        Some(_) => return Err(WireError::Malformed("properties that are no dictionary")),
+        None => Vec::new(),
+    };
+    if !entries.iter().any(|(key, _)| key != PARAVIRTUALIZED) {
+        return Err(WireError::Malformed("no properties for the decoder"));
     }
+    shared.reply_status(message, status::UNIMPLEMENTED)
 }
 
 const NO_ERROR: OsStatus = status::NO_ERROR;

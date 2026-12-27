@@ -31,7 +31,7 @@ fn unopened(tiles: Option<TileLimits>) -> Guest {
 }
 
 /// Whether `ready` answers yes before a hang's guard.
-fn comes(ready: impl Fn() -> bool) -> bool {
+pub(super) fn comes(ready: impl Fn() -> bool) -> bool {
     let began = StdRuntime.now();
     while !ready() {
         if StdRuntime.elapsed_since(began) > NO_HANG {
@@ -44,7 +44,7 @@ fn comes(ready: impl Fn() -> bool) -> bool {
 
 impl Guest {
     /// Has the session stand still, as a save does, and waits until it does.
-    fn stand(&self) {
+    pub(super) fn stand(&self) {
         self.host.stand();
         assert!(comes(|| self.host.sessions_at_work() == 0));
     }
@@ -58,7 +58,7 @@ impl Guest {
         guest
     }
 
-    fn go_on_from(&self, saved: &[crate::paravirt::SavedSession]) {
+    pub(super) fn go_on_from(&self, saved: &[crate::paravirt::SavedSession]) {
         let lend = |bytes: &[u8]| {
             let id = u64::from_le_bytes(bytes.try_into().ok()?);
             Some(Arc::new(Surface(id)) as Arc<dyn LentSurface>)

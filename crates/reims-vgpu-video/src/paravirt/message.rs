@@ -49,6 +49,16 @@ impl MessageFlags {
     pub const fn changed(self, flags: Self, mask: Self) -> Self {
         Self((self.0 & !mask.0) | (flags.0 & mask.0))
     }
+
+    /// Clears `mask`'s bits in the flags of the message `bytes`, whose header is its first atom.
+    pub(crate) fn clear_in(bytes: &mut [u8], mask: Self) {
+        if let Some(flags) = bytes.get_mut(12..16)
+            && let Ok(old) = <[u8; 4]>::try_from(&*flags)
+        {
+            let cleared = Self(u32::from_be_bytes(old)).changed(Self::NONE, mask);
+            flags.copy_from_slice(&cleared.0.to_be_bytes());
+        }
+    }
 }
 
 /// The UUID that names a guest session, as its 16 bytes. The host's own

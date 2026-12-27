@@ -410,8 +410,13 @@ impl Guest {
         guest
     }
 
-    /// Creates the session.
+    /// Creates the session, as macOS 26's VideoToolbox does.
     fn open(&self) {
+        self.open_as(6);
+    }
+
+    /// Creates the session, on the guest's protocol `version`.
+    fn open_as(&self, version: u32) {
         let answer = self.send(
             b"+dec",
             MessageFlags::GUEST_EXPECTS_REPLY,
@@ -419,7 +424,7 @@ impl Guest {
             Vec::new(),
             |m| {
                 m.s32(names::CODEC, i32::from_be_bytes(self.codec));
-                m.u32(names::VERSION, 6);
+                m.u32(names::VERSION, version);
             },
         );
         let reply = Message::parse(&answer.replies[0])
@@ -983,9 +988,8 @@ fn a_buffer_lent_past_its_wait_is_named_unused_and_its_surface_goes_back() {
         Some(status::PARAMETER),
         "the frame whose buffer did not come in time"
     );
+    // The guest gave the frame's own reply up as the wait ended, and gets none.
     guest.answer(&demt, 0, None);
-    let (_, reply) = guest.next_of(b"dfrm");
-    assert_eq!(status_of(&reply), Some(0));
     let late = GuestUuid([9; 16]);
     guest.answer(&dbuf, 0, Some((late, 40)));
     let (_, unused) = guest.next_of(b"Dfub");
@@ -1204,6 +1208,10 @@ fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
                     let buffer = message.uuid(names::PIXEL_BUFFER_UUID).unwrap();
                     told.push((status_of(&bytes), info_of(&bytes), buffer.is_some()));
                     guest.answer(&header, 0, None);
+                    // The guest gave up the reply of a frame that took this long, and gets none.
+                    if matches!(lend, Lend::Not) {
+                        break;
+                    }
                 }
                 b"dfrm" => break,
                 _ => {}
@@ -2611,4 +2619,5 @@ fn a_refused_vp9_stream_is_named_by_its_profile_chroma_depths_and_size() {
 }
 
 mod av1;
+mod late;
 mod missing;

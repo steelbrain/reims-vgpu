@@ -15,6 +15,10 @@
 //! besides ([`Shared::request_then`]: a decoder's `Dbuf` frees the buffer such a reply names), for
 //! the last [`LATE_KEPT`] requests that stopped waiting.
 //!
+//! The guest gives up waiting for a reply in its turn, and one that comes past that can end all
+//! that the process hears of the host: no reply is sent past the guest's wait, and those that need
+//! nothing of the session's thread are given without it ([`asks`]).
+//!
 //! A session the guest closes ([`Session::close`]) sends the guest nothing more but the `rels` of
 //! what it was lent: its requests end at once unanswered, and its thread carries out no message
 //! past the one in hand, letting go of what each lent. The guest's kext holds a lend until its
@@ -51,6 +55,10 @@ use crate::paravirt::saved::{Bytes, Reader};
 use crate::paravirt::status::{self, OsStatus};
 use crate::paravirt::{MESSAGE_UNREAD, WireError, names};
 use crate::video_delay::{self, Point};
+
+pub(crate) mod asks;
+
+use asks::{Arrivals, Asks, Patience, REPLY_WITHIN, Replied};
 
 /// A guest surface a message lent the host, as the device resolved it: held by the host until it
 /// lets go of it with a `rels` of [`LentSurface::id`].
@@ -173,9 +181,40 @@ pub(crate) struct Work<W> {
     pub(crate) save: fn(&W, &VecDeque<Job>) -> Option<Vec<u8>>,
 }
 
+/// A reply to a message of the guest's, its parameters appended as a [`MessageWriter`]'s are. It
+/// is sent by [`Shared::reply`] alone, which knows whether the guest still waits for it.
+pub(crate) struct Reply {
+    to: MessageHeader,
+    message: MessageWriter,
+}
+
+impl Reply {
+    /// Its bytes, for the clerk to send ([`asks::Waits::soon`]).
+    pub(crate) fn finish(self) -> Vec<u8> {
+        self.message.finish()
+    }
+}
+
+impl std::ops::Deref for Reply {
+    type Target = MessageWriter;
+
+    fn deref(&self) -> &MessageWriter {
+        &self.message
+    }
+}
+
+impl std::ops::DerefMut for Reply {
+    fn deref_mut(&mut self) -> &mut MessageWriter {
+        &mut self.message
+    }
+}
+
 /// A reply to the guest's message of `header`.
-pub(crate) fn reply_to(header: &MessageHeader) -> MessageWriter {
-    MessageWriter::reply_to(header, MessageFlags::REPLY_TO_GUEST)
+pub(crate) fn reply_to(header: &MessageHeader) -> Reply {
+    Reply {
+        to: *header,
+        message: MessageWriter::reply_to(header, MessageFlags::REPLY_TO_GUEST),
+    }
 }
 
 /// What a session's handle and its thread share.
@@ -204,6 +243,8 @@ pub(crate) struct Shared {
     savable: AtomicBool,
     /// The session's queue, which its handle keeps: none before its start.
     queue: Weak<Sender<Job>>,
+    /// The guest's messages that wait for a reply.
+    asks: Asks,
     /// What runs as a request's wait ends with no answer, before the request stops waiting: the
     /// tests' way into the instant a reply may come in.
     #[cfg(test)]
@@ -241,6 +282,7 @@ impl Shared {
             again: AtomicBool::new(false),
             savable: AtomicBool::new(false),
             queue: Weak::new(),
+            asks: Asks::default(),
             #[cfg(test)]
             at_timeout: Mutex::new(None),
             #[cfg(test)]
@@ -283,11 +325,58 @@ impl Shared {
         }
     }
 
+    /// Sends `reply` where the guest waits for it ([`asks`]): what became of it.
+    pub(crate) fn reply(&self, reply: Reply) -> Replied {
+        let (replied, waited) = self.asks.take(&reply.to);
+        match replied {
+            Replied::Now => self.post(&reply.message.finish()),
+            Replied::Before => {}
+            Replied::TooLate => log::warn!(
+                "hardware video: no reply to {} was sent, as it came {} ms after it, past the \
+                 guest's wait",
+                reply.to.message_type,
+                waited.as_millis()
+            ),
+        }
+        replied
+    }
+
+    /// Whether the guest has the reply of its message of `header`, which the session's thread has
+    /// in hand ([`Replied::Before`]).
+    pub(crate) fn is_answered(&self, header: &MessageHeader) -> bool {
+        self.asks.is_answered(header)
+    }
+
+    /// Notes the messages `held` that a session made again has still to carry out, each half way
+    /// through the guest's wait for its reply, as how long it waited is not written.
+    pub(crate) fn asked_before(self: &Arc<Self>, held: &VecDeque<Job>, arrivals: &dyn Arrivals) {
+        for job in held {
+            if let Job::Message { bytes, .. } = job
+                && let Ok(message) = Message::parse(bytes)
+            {
+                let waits = arrivals.waits(&message);
+                if (self.asks).note(&message.header(), waits, REPLY_WITHIN / 2) {
+                    self.start_clerk();
+                }
+            }
+        }
+    }
+
+    /// Starts the thread that answers the messages whose replies the session's own thread would
+    /// give too late ([`Asks::clerk`]).
+    fn start_clerk(self: &Arc<Self>) {
+        let shared = Arc::clone(self);
+        let clerk = Box::new(move || shared.asks.clerk(&shared));
+        if let Err(error) = self.asks.start(clerk) {
+            log::warn!("hardware video: a session's clerk did not start: {error}");
+        }
+    }
+
     /// Replies to `message` with its `,err` alone.
     pub(crate) fn reply_status(&self, message: &Message<'_>, status: OsStatus) -> Handled {
         let mut reply = reply_to(&message.header());
         reply.s32(names::ERROR, status);
-        self.post(&reply.finish());
+        self.reply(reply);
         Ok(())
     }
 
@@ -296,7 +385,7 @@ impl Shared {
         let mut reply = reply_to(&header);
         reply.s32(names::ERROR, status);
         reply.u32(names::INFO_FLAGS, 0);
-        self.post(&reply.finish());
+        self.reply(reply);
     }
 
     /// Replies to a copy of a property: `status`, and the property's value where it has one.
@@ -311,7 +400,7 @@ impl Shared {
         if let Some(value) = value {
             reply.property_list(names::PROPERTY_VALUE, Some(value));
         }
-        self.post(&reply.finish());
+        self.reply(reply);
         Ok(())
     }
 
@@ -320,7 +409,7 @@ impl Shared {
         let mut reply = reply_to(&message.header());
         reply.s32(names::ERROR, status::NO_ERROR);
         reply.property_list(names::SUPPORTED_PROPERTIES, Some(supported));
-        self.post(&reply.finish());
+        self.reply(reply);
         Ok(())
     }
 
@@ -368,6 +457,7 @@ impl Shared {
                     continue;
                 }
                 Job::Save(saved) => {
+                    self.asks.clear_answered(&mut held);
                     saved.give((work.save)(worker, &held));
                     continue;
                 }
@@ -384,6 +474,7 @@ impl Shared {
                 held.push_front(Job::Message { bytes, surfaces });
                 continue;
             }
+            self.asks.done(&bytes);
             if let Err(error) = handled {
                 unread += 1;
                 self.count_on_link(MESSAGE_UNREAD);
@@ -773,6 +864,8 @@ pub(crate) struct Session {
     queue: Arc<Sender<Job>>,
     kind: SessionKind,
     shared: Arc<Shared>,
+    /// What its kind says of the guest's messages as they come.
+    arrivals: Arc<dyn Arrivals>,
     /// Ends, unanswered, as the session's thread ends ([`Ended`]).
     ended: Answer<()>,
     /// Comes once the session stands still, where it was told to and has not been seen to
@@ -802,12 +895,14 @@ impl Ended {
 
 impl Session {
     /// A session of `kind` for `uuid`, which begins as `begin` says, whose thread runs `worker` on
-    /// `runtime` with what the handle shares and its queue.
+    /// `runtime` with what the handle shares and its queue, and whose messages wait for their
+    /// replies as `arrivals` says.
     pub(crate) fn start(
         uuid: GuestUuid,
         kind: SessionKind,
         begin: Begin,
-        runtime: &dyn Runtime,
+        runtime: &Arc<dyn Runtime>,
+        arrivals: Arc<dyn Arrivals>,
         link: Option<Arc<dyn Link>>,
         worker: impl FnOnce(Arc<Shared>, Receiver<Job>) + Send + 'static,
     ) -> std::io::Result<Self> {
@@ -815,13 +910,15 @@ impl Session {
         let queue = Arc::new(queue);
         let mut shared = Shared::new(uuid, link);
         shared.queue = Arc::downgrade(&queue);
+        shared.asks = Asks::new(Arc::clone(runtime), begin.standing);
         shared.savable = AtomicBool::new(begin.savable);
         shared.standing = AtomicBool::new(begin.standing);
         let shared = Arc::new(shared);
         let theirs = Arc::clone(&shared);
         let (done, ended) = runtime::answer();
         let run = move || {
-            worker(theirs, jobs);
+            worker(Arc::clone(&theirs), jobs);
+            theirs.asks.over();
             // The thread's end, which `ended` hears as `done` goes unanswered.
             drop(done);
         };
@@ -830,6 +927,7 @@ impl Session {
             queue,
             kind,
             shared,
+            arrivals,
             ended,
             stands: None,
         })
@@ -842,6 +940,7 @@ impl Session {
         if self.shared.standing.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.shared.asks.stand();
         self.shared.end_waits();
         let (says, stands) = runtime::answer();
         // A thread that has ended carries out nothing more: the answer is never to come.
@@ -867,6 +966,7 @@ impl Session {
     pub(crate) fn go_on(&mut self) {
         self.stands = None;
         if self.shared.standing.swap(false, Ordering::SeqCst) {
+            self.shared.asks.go_on();
             let _ = self.queue.send(Job::GoOn);
         }
     }
@@ -886,6 +986,11 @@ impl Session {
     }
 
     /// What it does.
+    /// How long the session's guest waits for a coded picture, which a save writes.
+    pub(crate) fn patience(&self) -> Patience {
+        self.arrivals.patience()
+    }
+
     pub(crate) fn kind(&self) -> SessionKind {
         self.kind
     }
@@ -906,6 +1011,7 @@ impl Session {
             shared,
             ended,
             kind: _,
+            arrivals: _,
             stands: _,
         } = self;
         drop(queue);
@@ -921,8 +1027,8 @@ impl Session {
 
     /// Takes the guest's message `bytes` for the session, with the surfaces it lent and the link
     /// it came on: a reply to a host request goes to the request, any other message to the
-    /// session's queue. noErr, or [`status::SESSION_NOT_FOUND`] where the session's thread has
-    /// ended.
+    /// session's queue, where its kind does not answer it at once ([`Arrivals`]). noErr, or
+    /// [`status::SESSION_NOT_FOUND`] where the session's thread has ended.
     pub(crate) fn deliver(
         &self,
         header: &MessageHeader,
@@ -936,6 +1042,16 @@ impl Session {
         if header.flags.contains(MessageFlags::REPLY_TO_HOST) {
             self.shared.deliver_reply(header.reply_id, bytes, surfaces);
             return status::NO_ERROR;
+        }
+        if let Ok(message) = Message::parse(bytes) {
+            if !self.shared.standing() && self.arrivals.answer(&self.shared, &message) {
+                self.shared.let_go(&surfaces);
+                return status::NO_ERROR;
+            }
+            let waits = self.arrivals.waits(&message);
+            if self.shared.asks.note(header, waits, Duration::ZERO) {
+                self.shared.start_clerk();
+            }
         }
         let job = Job::Message {
             bytes: bytes.to_vec(),

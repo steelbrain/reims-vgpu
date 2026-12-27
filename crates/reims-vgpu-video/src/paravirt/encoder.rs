@@ -2,7 +2,8 @@
 //! own ([`crate::paravirt::session`]), over the host's video arm ([`EncoderBackend`]).
 //!
 //! Each message is answered on the session's thread, in order: a reply (flag `REPLY_TO_GUEST`),
-//! or for a message whose parameters do not read, nothing, and the guest's wait times out.
+//! or for a message whose parameters do not read, nothing, and the guest's wait times out. A reply
+//! that would come past that wait is not sent ([`crate::paravirt::session::asks`]).
 //!
 //! - **The properties** (`esup`, `ecop`, `eset`, `emul`) are [`properties`]'. A set the running
 //!   encoder cannot take ([`BackendEncoder::reconfigure`]) is refused with the backend's status,
@@ -95,6 +96,7 @@ use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{
     MEDIA_TYPE_VIDEO, SampleBuffer, SampleTiming, SerializedFormatDescription, SerializedValue,
 };
+use crate::paravirt::session::asks::{Arrivals, Patience, Waits};
 use crate::paravirt::session::{
     Begin, Handled, Job, LentSurface, Link, Ready, Session, SessionKind, Shared, Work, reply_to,
 };
@@ -218,6 +220,23 @@ pub fn encoded_size(width: u32, height: u32) -> (u32, u32) {
     (width & !1, height & !1)
 }
 
+/// How long an encoder session's messages wait for their replies.
+struct EncoderArrivals(Patience);
+
+impl Arrivals for EncoderArrivals {
+    fn waits(&self, message: &Message<'_>) -> Waits {
+        match &message.header().message_type.to_be_bytes() {
+            // A frame's, a tile's, and the ends of either's.
+            b"efrm" | b"emif" | b"ecfr" | b"etil" | b"ecti" => self.0.coded(),
+            _ => Waits::MOST,
+        }
+    }
+
+    fn patience(&self) -> Patience {
+        self.0
+    }
+}
+
 /// Starts an encoder session for `uuid` on `encoder`, its thread on `runtime`, encoding on
 /// `backend`; `guest_version` is the guest's protocol, from its `+enc`.
 pub(crate) fn start(
@@ -234,7 +253,8 @@ pub(crate) fn start(
         uuid,
         kind,
         Begin::default(),
-        &*runtime,
+        &runtime,
+        Arc::new(EncoderArrivals(Patience::of(Some(guest_version)))),
         link,
         move |shared, jobs| {
             Worker {
@@ -452,7 +472,7 @@ impl Worker {
                 let mut reply = reply_to(&message.header());
                 reply.s32(names::FRAME_PROPERTIES, 0);
                 reply.s32(names::ERROR, status::UNIMPLEMENTED);
-                self.shared.post(&reply.finish());
+                self.shared.reply(reply);
                 Ok(())
             }
             b"esav" | b"ebps" | b"ests" | b"epti" | b"etil" | b"ecti" => {

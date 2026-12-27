@@ -287,6 +287,29 @@ macOS gives it only to its own programs. An M3's macOS 27.0.1 lists the same dec
 15.8.2 and 26.7.5, potluck job 116527, and on the M3). What an Intel Mac without an AV1 decoder in
 its GPU answers an app's session is not measured.
 
+### How long a guest waits for the host
+
+A guest's VideoToolbox gives up a reply after a time of its own. macOS 14 waits 1 s for each. macOS
+15 and later wait 1.1 s for most and 10 s for one that is answered once a picture is coded: a
+synchronous frame's, a tile's and an encoder's frames' (**read** in 14.8.10, 15.8.5, 26.7.2 and
+27.0). The version in the message that creates a session tells them apart: 3 on macOS 14, 4 on 15.8.5
+and 6 on 26.7.2.
+
+A reply that comes later does more harm than none. The process's reader takes a message it can't
+place for an error, leaves the rest of its queue unread, and is woken only by a message that comes to
+an empty queue. So one late reply ends all that the process hears of the host: the frames it is sent
+and the buffers it is asked for go unanswered, and every video in it stands still for good
+(**measured** on macOS 26.6.2, 2026-12-27, behind a decoder that took 3.3 s to go on after a load).
+
+- The host sends no reply past 0.7 s, or 9 s where the guest waits 10 s.
+- It answers a property's message as it comes, and an asynchronous frame after 0.35 s at the latest,
+  whatever the session's thread is at. The frame itself comes as it is done.
+
+What else waits behind a slow picture is not answered, and the guest's own call fails once its wait
+ends. The end of the frames asked for (`dfin`) then returns an error, and the frames still come. A
+new stream's description (`dcan`) counts as not taken, and VideoToolbox makes a new session for it. A
+synchronous frame fails.
+
 ### AV1 on arm64 guests
 
 An arm64 guest's VideoToolbox gets an AV1 decoder where the arm's own capability query lists

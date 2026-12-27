@@ -37,6 +37,19 @@ impl LentSurface for Surface {
     }
 }
 
+/// A kind that says nothing of its messages but that they wait as most do.
+struct Unlisted;
+
+impl Arrivals for Unlisted {
+    fn waits(&self, _: &Message<'_>) -> asks::Waits {
+        asks::Waits::MOST
+    }
+
+    fn patience(&self) -> asks::Patience {
+        asks::Patience::Short
+    }
+}
+
 /// The `rels` boxes `sent` carried.
 fn releases(sent: &Sent) -> Vec<Vec<u8>> {
     (sent.0.lock().iter())
@@ -56,7 +69,8 @@ fn a_ring_reaches_the_threads_queue_and_keeps_no_session() {
         GuestUuid([1; 16]),
         SessionKind::Decoder,
         Begin::default(),
-        &*runtime,
+        &runtime,
+        Arc::new(Unlisted),
         None,
         move |shared, jobs| {
             said.send(Some(shared.ready())).unwrap();

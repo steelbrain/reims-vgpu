@@ -131,7 +131,7 @@ impl Link for Standing {
 /// A session with a message in hand is waited for, one the guest closed among them, as that message
 /// may still write a surface the guest lent, which the save has read by then, and owes the guest's
 /// kext its lends: a save is refused where it does not end, for now, which `reims-ctl` asks again
-/// for, and is made where it ends meanwhile.
+/// for, and is made where it ends meanwhile. The message is one the session's thread answers.
 #[test]
 fn a_save_waits_for_a_videotoolbox_sessions_message_in_hand() {
     let (device, host) = device_with_videos();
@@ -153,11 +153,11 @@ fn a_save_waits_for_a_videotoolbox_sessions_message_in_hand() {
             saves.join().unwrap()
         })
     };
-    send(&host, b"dsup", 1, None, Some(Arc::clone(&link)));
+    send(&host, b"dfin", 1, None, Some(Arc::clone(&link)));
     stands.recv_timeout(NO_HANG).expect("the message in hand");
     assert_eq!(saves_once_done(), Ok(()));
 
-    send(&host, b"dsup", 1, None, Some(link));
+    send(&host, b"dfin", 1, None, Some(link));
     stands.recv_timeout(NO_HANG).expect("the message in hand");
     send(&host, b"-uui", 1, None, None);
     assert_eq!(host.sessions_closing(), 1);

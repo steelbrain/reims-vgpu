@@ -16,6 +16,7 @@ use crate::paravirt::message::{GuestUuid, Message, read_header};
 use crate::paravirt::names::{self, HostMessage};
 use crate::paravirt::plist::{self, Value};
 use crate::paravirt::saved::Reader;
+use crate::paravirt::session::asks::Patience;
 use crate::paravirt::session::{
     Ended, Lend, LentSurface, Link, Session, SessionKind, surface_release,
 };
@@ -133,8 +134,11 @@ pub struct SavedSession {
     pub bytes: Vec<u8>,
 }
 
-/// The first byte of [`SavedSession::bytes`], a session's kind.
+/// The first byte of [`SavedSession::bytes`], a session's kind: a decoder of a guest with
+/// [`Patience::Short`], or of one whose patience was not written.
 const SAVED_DECODER: u8 = 0;
+/// A decoder of a guest with [`Patience::Coded`].
+const SAVED_PATIENT_DECODER: u8 = 1;
 
 impl Default for Host {
     /// A host with no decoder or encoder, which opens no session.
@@ -294,7 +298,10 @@ impl Host {
         };
         let saved = sessions.iter().map(|(&uuid, session)| {
             let mut bytes = match session.kind() {
-                SessionKind::Decoder => vec![SAVED_DECODER],
+                SessionKind::Decoder => match session.patience() {
+                    Patience::Short => vec![SAVED_DECODER],
+                    Patience::Coded => vec![SAVED_PATIENT_DECODER],
+                },
                 SessionKind::Encoder => return None,
             };
             bytes.extend(session.saved(runtime)?);
@@ -312,12 +319,14 @@ impl Host {
     pub fn restore(&self, saved: &[SavedSession], link: &Arc<dyn Link>, lend: Lend<'_>) -> bool {
         let read = |session: &SavedSession| {
             let mut bytes = Reader::new(&session.bytes);
-            if bytes.u8()? != SAVED_DECODER {
-                return None;
-            }
+            let patience = match bytes.u8()? {
+                SAVED_DECODER => Patience::Short,
+                SAVED_PATIENT_DECODER => Patience::Coded,
+                _ => return None,
+            };
             let decoder = decoder::Saved::read(&mut bytes, lend)?;
             let decodes = self.decoders.iter().any(|d| d.codec == decoder.codec());
-            (bytes.is_at_end() && decodes).then_some((session.uuid, decoder))
+            (bytes.is_at_end() && decodes).then_some((session.uuid, patience, decoder))
         };
         let Some(read) = saved.iter().map(read).collect::<Option<Vec<_>>>() else {
             return false;
@@ -326,9 +335,10 @@ impl Host {
             return read.is_empty();
         };
         let mut made = HashMap::new();
-        for (uuid, saved) in read {
+        for (uuid, patience, saved) in read {
             let (backend, runtime) = (Arc::clone(backend), Arc::clone(runtime));
-            match decoder::restore(uuid, saved, backend, runtime, Some(Arc::clone(link))) {
+            let link = Some(Arc::clone(link));
+            match decoder::restore(uuid, saved, patience, backend, runtime, link) {
                 Ok(session) => made.insert(uuid, session),
                 Err(error) => {
                     log::warn!("hardware video: a decoder session's thread did not start: {error}");
@@ -460,8 +470,13 @@ impl Host {
                 // A decoder create needs a nonzero `,cod` and reads `,ver`, as Apple's create
                 // reads them.
                 match (message.s32(names::CODEC), message.u32(names::VERSION)) {
-                    (Ok(Some(codec)), Ok(_)) if codec != 0 => {
-                        let status = self.create_decoder(header.guest_uuid, codec, link);
+                    (Ok(Some(codec)), Ok(version)) if codec != 0 => {
+                        let status = self.create_decoder(
+                            header.guest_uuid,
+                            codec,
+                            Patience::of(version),
+                            link,
+                        );
                         Answer::reply(lists::create_reply(&message, status))
                     }
                     (Err(error), _) | (_, Err(error)) => Answer::status(error.status()),
@@ -525,7 +540,13 @@ impl Host {
 
     /// Opens a decoder session of the codec type `codec` for `uuid`, replacing one it had: noErr,
     /// or kVTCouldNotFindVideoDecoderErr where the host has no backend or no decoder of it.
-    fn create_decoder(&self, uuid: GuestUuid, codec: i32, link: Option<Arc<dyn Link>>) -> OsStatus {
+    fn create_decoder(
+        &self,
+        uuid: GuestUuid,
+        codec: i32,
+        patience: Patience,
+        link: Option<Arc<dyn Link>>,
+    ) -> OsStatus {
         let codec = Codec::from_fourcc(FourCc(u32::from_be_bytes(codec.to_be_bytes())))
             .filter(|codec| self.decoders.iter().any(|d| d.codec == *codec));
         let (Some(codec), Some((backend, runtime))) = (codec, &self.backend) else {
@@ -533,7 +554,7 @@ impl Host {
         };
         let keeps = self.keeps.load(Ordering::SeqCst);
         let (backend, runtime) = (Arc::clone(backend), Arc::clone(runtime));
-        match decoder::start(uuid, codec, backend, runtime, link, keeps) {
+        match decoder::start(uuid, codec, patience, backend, runtime, link, keeps) {
             Ok(session) => {
                 // The one it replaces is closed, as a close of its UUID closes it.
                 self.close_sessions(|sessions| {

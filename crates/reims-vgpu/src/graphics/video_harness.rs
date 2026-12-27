@@ -19,7 +19,8 @@
 //!   hardware's write into it is done ([`Point::WriteWait`]'s delays end); nothing writes a
 //!   surface the guest has back (the guest fills it, and finds the fill as it left it); every
 //!   picture emitted noErr is the stream's; every frame is answered within [`MESSAGE_BOUND`]
-//!   of real time, so a run that would hang fails instead.
+//!   of real time, so a run that would hang fails instead, but for one done once its guest is about
+//!   to give the reply up ([`REPLIED_WITHIN`]).
 //! - **A suspend** ([`run_suspended`]): as a frame's buffer is asked for, the VM is saved and the
 //!   session goes on from the save as a new one, whose decoder starts anew; the rules above hold
 //!   across it.
@@ -69,6 +70,12 @@ mod fake;
 /// past the longest a test's schedule holds a frame (a write's 6 s past the device's 5 s wait,
 /// held up to `STALL_HOLD`'s 10 s), well inside nextest's bounds.
 pub(super) const MESSAGE_BOUND: Duration = Duration::from_secs(20);
+
+/// How long after a frame, on the run's clock, the host may still reply to it: it leaves a second of
+/// the 10 s for which the guest waits, and sends none past it.
+const REPLIED_WITHIN: Duration = Duration::from_secs(9);
+/// How long the host takes a frame that a save held to have waited for its reply as the VM goes on.
+const WAITED_BEFORE: Duration = Duration::from_millis(350);
 
 /// How long, in real time, a run's frames and its settling take before the run fails: twice
 /// [`MESSAGE_BOUND`], well inside nextest's bounds.
@@ -578,8 +585,11 @@ pub(super) struct FrameOutcome {
     pub(super) verdict: Verdict,
     /// When its surface went back.
     rels: Option<MonoTime>,
-    /// Its `dfrm` reply's status; `None` where none came within [`MESSAGE_BOUND`].
+    /// Its `dfrm` reply's status; `None` where none came within [`MESSAGE_BOUND`], or
+    /// [`Self::late`].
     pub(super) reply: Option<OsStatus>,
+    /// Whether it was done past [`REPLIED_WITHIN`], so that no reply is to come.
+    late: bool,
     /// The points reached while it was played, from its `dfrm` to its reply: their place in the
     /// run's [`Run::hits`].
     hits: std::ops::Range<usize>,
@@ -714,19 +724,20 @@ impl<'a> Guest<'a> {
         }
     }
 
-    /// The host's next message within [`MESSAGE_BOUND`] of real time, recorded, the rig's clock
-    /// stepped while none comes.
-    fn next(&mut self) -> Option<(MonoTime, Vec<u8>)> {
+    /// The host's next message within [`MESSAGE_BOUND`] of real time, and by `until` on the run's
+    /// clock where there is one, recorded, the rig's clock stepped while none comes.
+    fn next(&mut self, until: Option<MonoTime>) -> Option<(MonoTime, Vec<u8>)> {
         let real = StdRuntime;
         let started = real.now();
         loop {
+            let over = until.is_some_and(|until| self.rig.runtime.now() > until);
             match self.take() {
                 Ok((at, bytes)) => {
                     self.record.entries.push(entry_of(at, Way::ToGuest, &bytes));
                     return Some((at, bytes));
                 }
                 Err(mpsc::TryRecvError::Empty) => {
-                    if self.past_bounds(started) {
+                    if over || self.past_bounds(started) {
                         return None;
                     }
                     (self.rig.idle)(None);
@@ -768,7 +779,7 @@ impl<'a> Guest<'a> {
             },
         );
         loop {
-            let (_, bytes) = self.next().ok_or("no reply to the start")?;
+            let (_, bytes) = self.next(None).ok_or("no reply to the start")?;
             let header = read_header(&bytes, 0).map_err(|e| format!("{e}"))?;
             if header.message_type == FourCc::new(*b"dsta") {
                 let status = status_of(&bytes);
@@ -791,6 +802,7 @@ impl<'a> Guest<'a> {
             ..SampleBuffer::default()
         }
         .serialize();
+        let (mut since, mut waited) = (self.rig.runtime.now(), Duration::ZERO);
         self.send(
             b"dfrm",
             MessageFlags::GUEST_EXPECTS_REPLY,
@@ -810,9 +822,17 @@ impl<'a> Guest<'a> {
             verdict: Verdict::None,
             rels: None,
             reply: None,
+            late: false,
             hits: 0..0,
         };
-        while let Some((at, bytes)) = self.next() {
+        loop {
+            // All but its reply has come: that comes in time, or not at all.
+            let done = out.emitted.is_some() && (out.lent.is_none() || out.rels.is_some());
+            let until = done.then(|| since.saturating_add(REPLIED_WITHIN.saturating_sub(waited)));
+            let Some((at, bytes)) = self.next(until) else {
+                out.late = until.is_some_and(|until| self.rig.runtime.now() > until);
+                break;
+            };
             if let Some(ids) = rels_of(&bytes) {
                 for lend in ids {
                     self.took_back(lend, at, &mut out);
@@ -828,6 +848,7 @@ impl<'a> Guest<'a> {
                     Some(at) => {
                         self.suspends.remove(at);
                         self.suspend();
+                        (since, waited) = (self.rig.runtime.now(), WAITED_BEFORE);
                     }
                     None => self.lend(&header, at, &mut out),
                 },
@@ -1000,6 +1021,7 @@ impl<'a> Guest<'a> {
                     verdict: Verdict::None,
                     rels: None,
                     reply: None,
+                    late: false,
                     hits: 0..0,
                 };
                 for lend in rels_of(&bytes).unwrap_or_default() {
@@ -1109,7 +1131,7 @@ fn played(
                 let from = installed.hits().len();
                 let mut outcome = guest.frame(n as i64, sample, md5);
                 outcome.hits = from..installed.hits().len();
-                let hung = outcome.reply.is_none();
+                let hung = outcome.reply.is_none() && !outcome.late;
                 outcomes.push(outcome);
                 if hung {
                     break;
@@ -1157,7 +1179,7 @@ impl Run {
         let mut faults = Vec::new();
         for frame in &self.frames {
             let n = frame.frame;
-            if frame.reply.is_none() {
+            if frame.reply.is_none() && !frame.late {
                 faults.push(format!(
                     "frame {n}: no reply within {MESSAGE_BOUND:?} of real time, or the run's \
                      {RUN_BOUND:?}"
@@ -1247,8 +1269,11 @@ impl Run {
         for frame in &self.frames {
             let _ = writeln!(
                 text,
-                "  frame {}: {:?}, reply {:?}",
-                frame.frame, frame.verdict, frame.reply
+                "  frame {}: {:?}, reply {:?}{}",
+                frame.frame,
+                frame.verdict,
+                frame.reply,
+                if frame.late { ", too late for one" } else { "" }
             );
         }
         text
