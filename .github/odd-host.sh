@@ -58,7 +58,7 @@ fi
   exit 1
 }
 # One word on a qemu-img that is unfit for the tests, in place of a failure of each that runs it.
-if [[ -n ${REIMS_CTL_TEST_QEMU_IMG:-} ]]; then
+if [[ ${REIMS_CTL_TEST_QEMU_IMG:-none} != none ]]; then
   tried=$(native "$odd/temp/tried.qcow2")
   "$REIMS_CTL_TEST_QEMU_IMG" create -q -f qcow2 "$tried" 1M || {
     echo "odd-host: the tests can't run with $REIMS_CTL_TEST_QEMU_IMG, which makes no file in $odd:" \

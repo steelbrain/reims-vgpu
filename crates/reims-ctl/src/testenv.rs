@@ -356,8 +356,10 @@ pub fn toml_path(p: &Path) -> String {
 }
 
 /// A qemu-img for the tests that run one: `REIMS_CTL_TEST_QEMU_IMG`, else one on the PATH, else
-/// the installed reims-ctl's; reims-ctl runs it as the one beside its QEMU (`REIMS_CTL_QEMU`).
-/// None where there is none, and the test says it is skipped.
+/// the one of the reims-ctl installed here; and the environment set so that the code under test
+/// runs it (`qemu::qemu_img_bin`). A host without one fails `test`, since a run that left it out
+/// would read as green. `REIMS_CTL_TEST_QEMU_IMG=none` leaves these tests out on purpose: they
+/// get None.
 pub fn qemu_img_for(env: &Env, test: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) {
         "qemu-img.exe"
@@ -379,14 +381,8 @@ pub fn qemu_img_for(env: &Env, test: &str) -> Option<PathBuf> {
         )
         .filter(|p| p.is_file())
     };
-    let found = std::env::var_os("REIMS_CTL_TEST_QEMU_IMG")
-        .map(PathBuf::from)
-        .or_else(on_path)
-        .or_else(installed);
-    let Some(img) = found else {
-        eprintln!("{test}: skipped: no qemu-img here (REIMS_CTL_TEST_QEMU_IMG names one)");
-        return None;
-    };
+    let named = std::env::var_os("REIMS_CTL_TEST_QEMU_IMG");
+    let img = qemu_img_among(named, || on_path().or_else(installed), test)?;
     let qemu = if cfg!(windows) {
         "qemu-system-x86_64.exe"
     } else {
@@ -394,6 +390,25 @@ pub fn qemu_img_for(env: &Env, test: &str) -> Option<PathBuf> {
     };
     env.set("REIMS_CTL_QEMU", img.with_file_name(qemu));
     Some(img)
+}
+
+/// The qemu-img `named` for the tests, else the one `here` finds; None where `named` is `none`.
+fn qemu_img_among(
+    named: Option<OsString>,
+    here: impl FnOnce() -> Option<PathBuf>,
+    test: &str,
+) -> Option<PathBuf> {
+    if named.as_deref() == Some(OsStr::new("none")) {
+        eprintln!("{test}: skipped, as REIMS_CTL_TEST_QEMU_IMG=none asks");
+        return None;
+    }
+    let found = named.map(PathBuf::from).or_else(here);
+    Some(found.unwrap_or_else(|| {
+        panic!(
+            "{test} needs a qemu-img, and there is none here: install QEMU's, or name one in \
+             REIMS_CTL_TEST_QEMU_IMG (none leaves out the tests that need one)"
+        )
+    }))
 }
 
 /// Runs the qemu-img at `img` with `args`, failing the test where it fails.
@@ -578,6 +593,20 @@ mod tests {
             }
         }
         tags
+    }
+
+    /// A host without a qemu-img fails the tests that need one, and only `none` leaves them out: a
+    /// run on Windows without one had passed with 59 tests unrun, which then failed on GitHub.
+    #[test]
+    fn no_qemu_img_fails_a_test_that_needs_one() {
+        let without = std::panic::catch_unwind(|| qemu_img_among(None, || None, "t"));
+        let why = *without.unwrap_err().downcast::<String>().unwrap();
+        assert!(why.contains("REIMS_CTL_TEST_QEMU_IMG"), "{why}");
+        let here = || Some(PathBuf::from("here"));
+        assert_eq!(qemu_img_among(None, here, "t"), here());
+        let named = |n: &str| qemu_img_among(Some(n.into()), here, "t");
+        assert_eq!(named("one"), Some(PathBuf::from("one")));
+        assert_eq!(named("none"), None);
     }
 
     /// No two tests name one temporary directory. cargo test runs the tests as threads of one
