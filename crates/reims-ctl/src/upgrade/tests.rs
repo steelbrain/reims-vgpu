@@ -359,4 +359,7 @@ fn an_upgrade_refused_or_cut_off_at_any_step_leaves_no_mix(turns: Turns) {
     assert!(steps.len() * turns.of > 30, "{steps:#?}");
     assert_eq!(bad, Vec::<String>::new());
 }
-crate::testenv::share_turns!(an_upgrade_refused_or_cut_off_at_any_step_leaves_no_mix);
+crate::testenv::share_turns!(
+    an_upgrade_refused_or_cut_off_at_any_step_leaves_no_mix,
+    "copy vm.toml"
+);

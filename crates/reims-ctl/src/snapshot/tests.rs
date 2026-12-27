@@ -745,6 +745,49 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// A restore of which one step is refused, or which is cut off at it, leaves the VM as it was, or
+/// says that it is to be run again; never a VM of which some is the snapshot's and some is not
+/// that would start so. The next restore ends whole, with nothing left beside the VM's files.
+fn a_restore_refused_or_cut_off_at_any_step_leaves_no_mix(turns: Turns) {
+    let Some(w) = Whole::new("snap-refused", "a_restore_refused_or_cut_off") else {
+        return;
+    };
+    w.take("s").unwrap();
+    w.change();
+    w.keep();
+    let mut bad = Vec::new();
+    let look = |answer: Result<String>, step: &str| {
+        let waits = cut_off(&w.vm).is_some();
+        if !waits && !w.all(answer.is_ok()) {
+            bad.push(format!("{step}: {answer:?}, and {:?}", w.parts()));
+        }
+        tidy(&w.vm, &w.p, &mut |_| {});
+        let left = w.left();
+        let again = w.restore("s");
+        let after = w.left();
+        let inside = tags(&w.vm.disk()).len();
+        if again.is_err()
+            || !w.all(true)
+            || inside != 1
+            || !after.is_empty()
+            || !(waits || left.is_empty())
+        {
+            let parts = w.parts();
+            bad.push(format!(
+                "{step}, run again: {again:?}, {parts:?}, {inside} inside, {left:?}, {after:?}"
+            ));
+        }
+        w.back();
+    };
+    let steps = turns.take(|turn| turn.run(|| w.restore("s")), look);
+    assert!(steps.len() * turns.of > 30, "{steps:#?}");
+    assert_eq!(bad, Vec::<String>::new());
+}
+crate::testenv::share_turns!(
+    a_restore_refused_or_cut_off_at_any_step_leaves_no_mix,
+    "copy vm.toml"
+);
+
 /// A take of which one step is refused, or which is cut off at it, changes nothing of the VM, and
 /// has the snapshot whole or not at all; the next take ends whole, and leaves nothing of the first.
 fn a_take_refused_or_cut_off_at_any_step_is_whole_or_not_there(turns: Turns) {

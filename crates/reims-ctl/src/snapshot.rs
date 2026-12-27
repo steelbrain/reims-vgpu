@@ -558,14 +558,14 @@ pub fn drop_carried(disk: &Path, profile: Profile) -> Result<usize> {
     Ok(mine.len())
 }
 
-/// Removes what a take or delete cut off part way left: the hidden directories in `snapshots`,
-/// an upgrade's files that no restore is putting in, and the internal snapshots of reims-ctl's in
-/// the VM's qcow2 disks whose id no snapshot's
-/// directory has, saying how many of those it removed; then, where it found either, frees the
-/// clusters the cut left in use ([`reclaim`]). It goes by the directories, not the records, so a
-/// snapshot whose record this build can't read keeps its internal snapshots; where it can't read
-/// the directories, it removes nothing, nor inside a disk whose snapshots it can't read. While a restore's [`Journal`] is there, its [`UNDO`]
-/// stays.
+/// Removes what a take, a delete or a restore left: the hidden directories in `snapshots`, an
+/// upgrade's files that no restore is putting in, the files beside the VM's ([`NEW`], [`OLD`]), and
+/// the internal snapshots of reims-ctl's in the VM's qcow2 disks whose id no snapshot's directory
+/// has, saying how many of those it removed; then, where it found a directory or such a snapshot,
+/// frees the clusters the cut left in use ([`reclaim`]). It goes by the directories, not the
+/// records, so a snapshot whose record this build can't read keeps its internal snapshots; where it
+/// can't read the directories, it removes nothing, nor inside a disk whose snapshots it can't read.
+/// While a restore's [`Journal`] is there, its [`UNDO`] and the files beside the VM's stay.
 fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
     let mut cut = false;
     let mut kept = Vec::new();
@@ -587,6 +587,16 @@ fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return,
+    }
+    if !restoring {
+        let disks = p.disks.iter().map(|(rel, _)| rel.as_path());
+        for rel in
+            (disks.chain(p.files.iter().map(PathBuf::as_path))).chain([Path::new(CONFIG_FILE)])
+        {
+            for left in [NEW, OLD] {
+                let _ = steps::remove_file(beside(&vm.dir.join(rel), left));
+            }
+        }
     }
     for (rel, format) in &p.disks {
         if *format != ImageFormat::Qcow2 {
@@ -1234,9 +1244,8 @@ struct Changes {
 
 impl Changes {
     /// Puts back what was changed: each file moved aside, each qcow2 disk taken back as its
-    /// [`UNDO`] has it; then removes the new files and the UNDO snapshots. What could not be put
-    /// back, to say.
-    fn undo(self) -> Vec<String> {
+    /// [`UNDO`] has it. What could not be put back, to say.
+    fn put_back(&self) -> Vec<String> {
         let mut failed = Vec::new();
         for p in &self.placed {
             let _ = move_file(p, &beside(p, NEW));
@@ -1251,17 +1260,19 @@ impl Changes {
                 failed.push(format!("{e:#}"));
             }
         }
-        // Where not all went back, the restore is run again, and an upgrade's new files are its
-        // only ones.
-        if failed.is_empty() {
-            for d in &self.undo {
-                let _ = qemu_img(self.profile, "-d", UNDO, d);
-            }
-            for n in &self.new {
-                let _ = steps::remove_file(n);
-            }
-        }
         failed
+    }
+
+    /// Removes the new files and the [`UNDO`] snapshots, once the restore's journal is gone: while
+    /// it is there the restore is run again, from these, and an upgrade's new files are its only
+    /// ones.
+    fn clear(self) {
+        for d in &self.undo {
+            let _ = qemu_img(self.profile, "-d", UNDO, d);
+        }
+        for n in &self.new {
+            let _ = steps::remove_file(n);
+        }
     }
 }
 
@@ -1435,14 +1446,19 @@ fn fresh(
         }),
         Err(e) if was_cut(&e) => Err(e),
         Err(e) => {
-            let failed = c.undo();
+            let mut failed = c.put_back();
+            if failed.is_empty()
+                && let Err(e) = steps::remove_file(journal_file(vm))
+            {
+                failed.push(format!("{}: {e}", journal_file(vm).display()));
+            }
             let e = if cancel.load(Ordering::SeqCst) {
                 anyhow::anyhow!("the restore was stopped")
             } else {
                 e
             };
             if failed.is_empty() {
-                let _ = steps::remove_file(journal_file(vm));
+                c.clear();
                 Err(e.context(format!("{} is as it was", vm.name())))
             } else {
                 // Run again, the restore starts over from the VM's files as they are.
