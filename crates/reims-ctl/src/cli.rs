@@ -1251,8 +1251,7 @@ and `reims-ctl snapshot restore` goes back to it.";
 fn resize_help() -> String {
     format!(
         "The disk takes more of this computer's space only as macOS writes to it. macOS goes on \
-         using the old size until you run these in its Terminal, with the numbers the first one \
-         shows:\n{}\n\nA snapshot keeps the size the disk had: restoring one from before brings \
+         using the old size until you run these in its Terminal, one at a time:\n{}\n\nA snapshot keeps the size the disk had: restoring one from before brings \
          the old size back.",
         crate::resize::IN_MACOS
     )

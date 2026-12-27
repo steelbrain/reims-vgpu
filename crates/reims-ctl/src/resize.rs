@@ -15,11 +15,16 @@ use crate::{create, install, paths, snapshot};
 use anyhow::{Context, Result, bail};
 use std::process::Command;
 
-/// What a person runs in the guest for macOS to use the space its disk grew by.
+/// What a person runs in the guest for macOS to use the space its disk grew by. No line has a
+/// comment, which zsh takes for arguments where a person types or pastes it; and `repairDisk` asks
+/// whether to go on, and would take a line pasted after it for the answer.
 pub const IN_MACOS: &str = "\
-\x20 diskutil list                             # find the VM's disk and its Apple_APFS partition
-  diskutil repairDisk disk0                 # that disk, so that macOS sees its new size
-  diskutil apfs resizeContainer disk0s2 0   # that partition; 0 gives it all the space";
+\x20 diskutil list
+  diskutil repairDisk disk0
+  diskutil apfs resizeContainer disk0s2 0
+The first shows the disks: in the others, put the VM's own disk for disk0, and its Apple_APFS \
+partition for disk0s2. The second has macOS see the disk's new size, and the third gives that \
+partition all of it.";
 
 /// Grows the disk of `vm`, which is shut down, to `size_mib` MiB, and says what is left to do in
 /// macOS.
@@ -41,7 +46,11 @@ pub fn resize(vm: &Vm, size_mib: u64) -> Result<String> {
     }
     let format = vm.config.disk_format;
     let now = format.guest_bytes(&disk)?;
-    let (size, from, to) = (size_mib << 20, format_mib(now >> 20), format_mib(size_mib));
+    let (size, from, to) = (
+        size_mib << 20,
+        format_mib(now.div_ceil(1 << 20)),
+        format_mib(size_mib),
+    );
     if size == now {
         bail!("{name}'s disk is already {to}");
     }
@@ -70,7 +79,7 @@ pub fn resize(vm: &Vm, size_mib: u64) -> Result<String> {
     }
     Ok(format!(
         "{name}: its disk grew from {from} to {to}. For macOS to use the space, start the VM and \
-         run these in its Terminal, with the numbers the first one shows:\n{IN_MACOS}"
+         run these in its Terminal, one at a time:\n{IN_MACOS}"
     ))
 }
 
@@ -122,6 +131,13 @@ mod tests {
         };
         refused(&vm, 2, "only grows");
         refused(&vm, 4, "already 4 MB");
+        let odd = std::fs::File::options()
+            .write(true)
+            .open(vm.disk())
+            .unwrap();
+        odd.set_len((4 << 20) + 512).unwrap();
+        refused(&vm, 4, "is 5 MB, and it only grows: 4 MB would");
+        odd.set_len(4 << 20).unwrap();
         {
             let _other = crate::hold::tests::by_another(&vm, "starting it");
             refused(&vm, 8, "is busy");

@@ -2,7 +2,7 @@
 //! VM's state until it is done with its disk, its firmware's variables, its OpenCore image or its
 //! settings. A start holds the VM until its QEMU answers, and a suspended VM's until its state is
 //! loaded; a suspend, a snapshot taken, restored, renamed or deleted, a new OpenCore image, an
-//! installer put in or taken out, a save of the settings, a copy of its disk for another VM and
+//! installer put in or taken out, a larger disk, a save of the settings, a copy of its disk for another VM and
 //! its delete hold it until they end.
 //!
 //! Without it two commands on one VM each looked only for a running QEMU, and met in what they
@@ -22,7 +22,7 @@
 //! `__prepare-start` runs, since its QEMU is the shell's own.
 //!
 //! Two VMs can name one disk, used in place, and each command on them holds its own VM. So what
-//! reads or writes the disk itself, a start with its compaction, a snapshot and a copy of the
+//! reads or writes the disk itself, a start with its compaction, a snapshot, a resize and a copy of the
 //! disk for another VM, holds the disk too ([`with_disk`]), by its real path: a second start on it
 //! is refused before it touches the first one's compacted copy, or puts its own over a disk the
 //! first one's VM has opened.
