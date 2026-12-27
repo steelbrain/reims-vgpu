@@ -3021,7 +3021,7 @@ chmod +x {0}/bin/"$program"
             .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
         let text =
             std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
-        let functions: String = ["shown", "check_note"]
+        let functions: String = ["shown", "typed", "check_note"]
             .iter()
             .map(|f| script_function(&text, f))
             .collect();
@@ -3099,18 +3099,15 @@ chmod +x {0}/bin/"$program"
         {
             let root = std::env::temp_dir().join(format!("reims-ctl-path-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
+            let root = root.join("Łuk's");
             std::fs::create_dir_all(root.join("bin")).unwrap();
             let ctl = crate::testenv::program(&root.join("bin/reims-ctl"), "#!/bin/sh\n");
             let (root_s, ctl_s) = (root.to_str().unwrap(), ctl.to_str().unwrap());
             let first = format!("{root_s}/bin:{start}");
             let said = note(false, &[("CARGO_INSTALL_ROOT", root_s)], ctl_s, &first);
-            let _ = std::fs::remove_dir_all(&root);
-            // As bash quotes it, where its letters need that.
-            let typed = std::process::Command::new("bash")
-                .args(["-c", "printf %q \"$1\"", "bash", ctl_s])
-                .output()
-                .unwrap();
-            let typed = String::from_utf8(typed.stdout).unwrap();
+            let _ = std::fs::remove_dir_all(root.parent().unwrap());
+            // Quoted, as its letters are not all a shell's.
+            let typed = format!("'{}'", ctl_s.replace('\'', r"'\''"));
             assert_eq!(said, (checked(&typed), String::new()));
         }
 

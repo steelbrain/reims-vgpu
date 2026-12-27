@@ -327,6 +327,15 @@ fi
 shown() {
   if [[ $WINDOWS == 1 ]]; then cygpath -w "$1"; else printf '%s' "$1"; fi
 }
+# typed PATH: PATH as a person types it in a shell, between apostrophes where the
+# shell would not take it as it is. Not printf's %q, which breaks a letter
+# outside ASCII in a Mac's bash.
+typed() {
+  case $1 in
+    *[!A-Za-z0-9/._+-]*) printf "'%s'" "$(sed "s/'/'\\\\''/g" <<<"$1")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 # This script as the messages that send the user back to it name it: on Windows
 # scripts\install.ps1, which runs it in MSYS2's CLANG64 shell (as reims-ctl's
 # messages name it there).
@@ -1200,7 +1209,7 @@ check_note() {
   fi
   # By its full path, which works before PATH finds reims-ctl.
   echo "Check this host:"
-  printf '  %q doctor\n' "$1"
+  echo "  $(typed "$1") doctor"
   [[ "$(PATH="$START_PATH" command -v reims-ctl 2>/dev/null)" != "$1" ]] || return 0
   echo
   home="${CARGO_HOME:-$HOME/.cargo}"
