@@ -1,8 +1,8 @@
 //! [`RtBlocks`], the pool's [`BlockSource`] over metal2vulkan-runtime's blocks
-//! (`Device::take_block` and `release_block`), the runtime the device runs on from the cutover: the
-//! source of the guest's Shared pool and of its contexts' Private blocks on the rt platform
-//! (`ApiPlatform::block_source`). Its tests run it on the GPU each test host holds, on a Mac over
-//! Mesa's KosmicKrisp, as the platform does there.
+//! (`Device::take_block`, `take_buffer_block` and `release_block`), the runtime the device runs on
+//! from the cutover: the source of the guest's Shared pool and of its contexts' Private blocks on
+//! the rt platform (`ApiPlatform::block_source`). Its tests run it on the GPU each test host holds,
+//! on a Mac over Mesa's KosmicKrisp, as the platform does there.
 //!
 //! rt hands out a `Block` handle and takes a block back by its handle, and the pool names a block
 //! by its number ([`BlockId`]). The source keeps each handle it hands out by its number, the
@@ -45,7 +45,8 @@ use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
 
 use super::replay_identity::no_replay;
 use super::{
-    BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
+    BlockCapture, BlockError, BlockHolds, BlockId, BlockInfo, BlockSource, MemoryClass,
+    ReplayIdentity,
 };
 use crate::Error;
 use crate::refused::Refused;
@@ -128,19 +129,27 @@ fn not_again(error: &rt::Error) -> BlockError {
     }
 }
 
-impl BlockSource for RtBlocks {
-    /// rt's block of `class` at least `len` long, known from now. Err: [`BlockError::Length`] past
-    /// the device's largest block (rt's `Limit::BlockLen`); [`BlockError::OutOfMemory`] for rt's
-    /// every other answer: its other limits, a device out of memory or lost, or one quiesced; and
-    /// for a block that states no GPU address (rt's `BlockInfo::gpu_address`), which rt states for
-    /// every block it takes, logged, the block given back. A take rt refuses as it would take the
-    /// host memory the device holds past the guest's limit (rt's `Limit::HostMemory`) is counted as
-    /// the platform's creates count it, under rt's refused limits, the process's first with a line
-    /// (`reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused`).
-    fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
+impl RtBlocks {
+    /// [`BlockSource::take_block`]'s and [`BlockSource::take_private_block`]'s block, for what the
+    /// taker says it `holds`.
+    fn take_holding(
+        &self,
+        class: MemoryClass,
+        len: u64,
+        holds: BlockHolds,
+    ) -> Result<BlockInfo, BlockError> {
         let started = trace::on().then(trace::now);
         let began = reims_vgpu_vulkan::core::long_waits::begin();
-        let taken = self.device.rt().take_block(class, len);
+        let (call, taken) = match holds {
+            BlockHolds::Anything => (
+                "Device::take_block",
+                self.device.rt().take_block(class, len),
+            ),
+            BlockHolds::Buffers => (
+                "Device::take_buffer_block",
+                self.device.rt().take_buffer_block(class, len),
+            ),
+        };
         began.end("pool-take");
         if let Some(started) = started {
             // rttake: the class (0 Private, 1 Shared), the length asked, the nanoseconds rt's
@@ -152,12 +161,33 @@ impl BlockSource for RtBlocks {
         let block = taken.map_err(|error| match error {
             rt::Error::Limit(rt::Limit::BlockLen { .. }) => BlockError::Length,
             rt::Error::Limit(rt::Limit::HostMemory { .. }) => {
-                reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused("Device::take_block", &error);
+                reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(call, &error);
                 BlockError::OutOfMemory
             }
             _ => BlockError::OutOfMemory,
         })?;
         self.hand_out(class, block)
+    }
+}
+
+impl BlockSource for RtBlocks {
+    /// rt's block of `class` at least `len` long, known from now. Err: [`BlockError::Length`] past
+    /// the device's largest block (rt's `Limit::BlockLen`); [`BlockError::OutOfMemory`] for rt's
+    /// every other answer: its other limits, a device out of memory or lost, or one quiesced; and
+    /// for a block that states no GPU address (rt's `BlockInfo::gpu_address`), which rt states for
+    /// every block it takes, logged, the block given back. A take rt refuses as it would take the
+    /// host memory the device holds past the guest's limit (rt's `Limit::HostMemory`) is counted as
+    /// the platform's creates count it, under rt's refused limits, the process's first with a line
+    /// (`reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused`).
+    fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
+        self.take_holding(class, len, BlockHolds::Anything)
+    }
+
+    /// [`Self::take_block`]'s Private block; for buffers alone, rt's `Device::take_buffer_block`: a
+    /// block rt places no heap in, and memory the driver never compresses on a card whose driver
+    /// may compress a buffer's memory and read a texture over it raw.
+    fn take_private_block(&self, len: u64, holds: BlockHolds) -> Result<BlockInfo, BlockError> {
+        self.take_holding(MemoryClass::Private, len, holds)
     }
 
     /// rt's `Device::free_given_back`.
@@ -498,6 +528,72 @@ mod tests {
         assert_eq!(blocks.release_block(again.id), Ok(()));
     }
 
+    /// Whether rt refuses a heap in the block `id` as one for buffers alone; another refusal fails.
+    fn no_heaps(rt: &rt::Device, id: rt::BlockId, len: u64) -> bool {
+        let heap = rt::HeapRange {
+            block: id,
+            offset: 0,
+            len,
+        };
+        match rt.new_heap_buffer(heap, 0, 256) {
+            Ok(_) => false,
+            Err(rt::Error::Refused(rt::Refusal::BuffersOnlyBlock { block })) if block == id => true,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// A block taken for buffers alone is rt's block for them, where it makes no heap, and one for
+    /// anything is not; each capture says which, and a block taken again by it is as it was.
+    #[test]
+    fn on_vulkan_a_block_for_buffers_alone_is_rt_s_and_again_by_its_capture() {
+        let platform = crate::rt_test_end::platform();
+        let device = platform.metal_device(None).expect("rt's device on the GPU");
+        println!("rt's device: {}", device.facts().name);
+        let first = RtBlocks::new(device.clone_ref(), Box::new(Known::default()));
+        let refuses = |blocks: &RtBlocks, block: &BlockInfo| {
+            let held = blocks.held.lock().get(&block.id).cloned();
+            let held = held.expect("a block handed out");
+            let word = no_heaps(blocks.device.rt(), held.id, held.len);
+            assert_eq!(held.buffers_only, word);
+            word
+        };
+        let words = [
+            BlockHolds::Buffers,
+            BlockHolds::Anything,
+            BlockHolds::Buffers,
+        ];
+        let taken: Vec<BlockInfo> = [MIB, MIB, 33 * MIB]
+            .iter()
+            .zip(words)
+            .map(|(&len, holds)| first.take_private_block(len, holds).unwrap())
+            .collect();
+        let expected = words.map(|holds| holds == BlockHolds::Buffers);
+        for (block, word) in taken.iter().zip(expected) {
+            assert_eq!(block.class, MemoryClass::Private);
+            assert_eq!(refuses(&first, block), word, "{block:?}");
+        }
+        let Ok(identity) = first.replay_identity() else {
+            println!("{}: no VM is suspended here", device.facts().name);
+            return;
+        };
+        let captures: Vec<BlockCapture> = (taken.iter())
+            .map(|block| first.capture_block(block.id).expect("a capture"))
+            .collect();
+        for (capture, word) in captures.iter().zip(expected) {
+            assert_eq!(capture.buffers_only, word);
+        }
+        drop(first);
+        drop(device);
+        assert_eq!(platform.let_go_of_device(Duration::from_secs(10)), Ok(()));
+        let device = platform.metal_device(None).expect("the GPU's next device");
+        let next = RtBlocks::new(device.clone_ref(), Box::new(Known::default()));
+        for ((&capture, old), word) in captures.iter().zip(&taken).zip(expected) {
+            let again = next.take_block_replayed(capture, &identity.bytes).unwrap();
+            assert_eq!(again.gpu_address, old.gpu_address);
+            assert_eq!(refuses(&next, &again), word, "{again:?}");
+        }
+    }
+
     /// Blocks captured on one device are taken again on the next, made after the first went, as in
     /// a new process: a Shared and a Private one in an allocation with others, and a long one, each
     /// at its GPU address and of its length, known, and holding the bytes written back into it. A
@@ -573,6 +669,7 @@ mod tests {
                 opaque_buffer_address: 1,
                 opaque_memory_address: 1,
                 imported: false,
+                buffers_only: false,
             };
             let replayed = first.take_block_replayed(capture, &[]);
             assert_eq!(replayed.err(), Some(BlockError::Replay));

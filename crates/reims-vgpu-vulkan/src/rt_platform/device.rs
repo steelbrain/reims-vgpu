@@ -242,6 +242,13 @@ counts! {
     "rt-shared-invalidates" shared_invalidates;
     "rt-shared-invalidated-bytes" shared_invalidated_bytes;
     "rt-shared-coherence-failures" shared_coherence_failures, degrades;
+    // The textures whose texels a driver may read scrambled, as it may keep the buffer under them
+    // compressed: on a card whose memory the host sees too little of to take any of it for buffers,
+    // over a heap's buffer, and over one in a block taken without the word that it holds buffers
+    // alone ([`buffer::BlockHolds`]), which the guest's bundle and this library always give.
+    "rt-textures-over-compressible-no-type" textures_over_compressible_no_type, degrades;
+    "rt-textures-over-compressible-heap" textures_over_compressible_heap, degrades;
+    "rt-textures-over-compressible-block" textures_over_compressible_block, degrades;
     // `super::buffer`'s `RestoreFence`.
     "rt-restoring-makes" restoring_makes;
     "rt-restoring-make-drain-ns" restoring_make_drain_nanos;

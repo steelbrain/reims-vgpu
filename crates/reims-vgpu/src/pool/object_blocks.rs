@@ -206,6 +206,7 @@ mod tests {
                 opaque_buffer_address: 1,
                 opaque_memory_address: 2,
                 imported: false,
+                buffers_only: false,
             },
         }
     }
