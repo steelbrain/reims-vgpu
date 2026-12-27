@@ -1144,7 +1144,13 @@ guest's outstanding disk commands completed:
   0.33 s in the firmware.
 
 `reims-ctl` stays on the defaults, as no other choice did better on the Lexar:
-- `aio=io_uring`: 0 and 1 wait, within the defaults' spread.
+- `aio=io_uring`: 0 and 1 wait, within the defaults' spread. Our QEMU is built
+  without io_uring. With it the main loop runs on a ring too, and can sleep
+  through a finished disk read ([lessons.md](lessons.md), "A QEMU built with
+  io_uring"). What it would gain is in reads the host's page cache already
+  holds: a 16 KiB read, one at a time on virtio, took 9.6 us against 18.4 with
+  threads, where the same read took 98 to 160 us off a cold NVMe SSD
+  (**measured** 2026-12-27).
 - A nodatacow image (made in a `chattr +C` directory): 3 and 6. Before
   writing in place, btrfs checks that no other file shares the extent, and
   the flushes' fsyncs waited on those reads, up to 1.95 s.
