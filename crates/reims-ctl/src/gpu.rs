@@ -45,11 +45,14 @@
 //! of NVIDIA's but one vfio-pci holds for a VM ([`without_nvidia`]). There it takes 1.3 to 1.8 s to
 //! say that it has none, running its `nvidia-modprobe` six times; each other driver installed on
 //! that host took 6 to 40 ms (**measured** 2026-12-27, `vulkaninfo --summary` with each manifest
-//! alone). Each start looks at the host's PCI devices anew, so a card added later is found at the
-//! next start, and nothing is remembered. A GPU that sleeps counts and sleeps on (**measured**: nine
-//! suspended PCI devices stayed so, their active time unchanged, as these files of theirs were
-//! read). The loader is told by `VK_LOADER_DRIVERS_DISABLE`, which it matches with the manifests'
-//! file names, from 1.3.234 on (**read** in its documentation); an older one loads every driver.
+//! alone). **Measured** on that host the same day, 10 starts each, alternated, the host busy with
+//! other jobs: the library's list of devices took 0.04 s without NVIDIA's driver, against 1.88 s
+//! with every driver, and a start 1.18 against 3.18 s (medians). Each start looks at the host's PCI
+//! devices anew, so a card added later is found at the next start, and nothing is remembered. A GPU
+//! that sleeps counts and sleeps on (**measured**: nine suspended PCI devices stayed so, their
+//! active time unchanged, as these files of theirs were read). The loader is told by
+//! `VK_LOADER_DRIVERS_DISABLE`, which it matches with the manifests' file names, from 1.3.234 on
+//! (**read** in its documentation); an older one loads every driver.
 //!
 //! A window on a desktop another vendor's GPU draws presents from the pick too, and the window
 //! system carries each image across. Measured with the pick's driver alone: an RTX 3090's window
