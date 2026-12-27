@@ -3116,7 +3116,7 @@ disk reims-ctl makes is, are:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap,discard-no-unref=on \
--device nvme,drive=disk,serial=reims-ctl,addr=0xa
+-device nvme,drive=disk,serial=reims-ctl,addr=0xa,read-ahead=disk.starts
 ```
 
 The guest's TRIMs (NVMe's Dataset Management deallocations) reach the image,
@@ -3134,7 +3134,7 @@ neither option and drops the guest's TRIMs:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M \
--device nvme,drive=disk,serial=reims-ctl,addr=0xa
+-device nvme,drive=disk,serial=reims-ctl,addr=0xa,read-ahead=disk.starts
 ```
 
 QEMU frees at most 8 MiB of a TRIM at a time (`QCOW2_MAX_FREED_AT_ONCE`,
@@ -3289,6 +3289,68 @@ to eight rounds:
 
 Large files and writes stayed within the rounds' spread.
 
+**Reading ahead of a start.** A macOS that starts reads more than a GiB of its
+disk, mostly in small pieces, one after the other, and where the host has none
+of the image in its memory, as after the host's own start, the guest waits for
+each. So QEMU notes what the guest reads in the 60 s after its first read, in
+pieces of 64 KiB, and keeps that list in the file `read-ahead=` names. At the
+next start a thread of its own reads the list, in requests of up to 1 MiB and
+at most 512 MiB ahead of the guest, into the host's page cache
+(`hw/block/read-ahead.c`, `hw/nvme/ns.c`, `hw/block/virtio-blk.c`). It writes
+nothing to the image. It ends with the list, or 60 s after the guest's first
+read at the latest.
+
+A guest's read stands behind those under way, so how many there are goes by how
+long they take (`hw/block/read-ahead-pace.h`): it begins with one, has one more
+after one that took 10 ms or less, up to eight, and half as many after one of
+25 ms or more. Where a single one takes 25 ms, as on a slow USB drive, the disk
+is left to the guest for as long after it. The reading ends for that start once
+the host has less than 1 GiB of memory to give (Linux's `MemAvailable`,
+Windows's available memory, and on a Mac what is free or holds files), so that
+it takes none from other programs and what it reads is still there when the
+guest asks.
+
+The list is a hint. One that is missing, damaged or of a disk of another size
+is as none. One that no longer fits, as after an update of macOS or with
+another disk of the same size in the image's place, costs reads that nobody
+uses, at most 512 MiB where the guest reads nothing of it. Each start that
+lasts the 60 s writes the list anew, from what it read itself. Only a guest
+that read less than half as much as the list names, and less than half of the
+list, leaves it as it is: it went into Recovery, say, or did not get far. So
+the first start of a VM only makes the list, and later ones gain by it. The
+same holds for a VM that was there before reims-ctl gave it one.
+
+reims-ctl gives every VM's system disk on NVMe or virtio, an arm64 VM's too,
+the list `disk.starts` in the VM's directory (`starts`,
+`crates/reims-ctl/src/runtime.rs`), where QEMU has the option, and no setting
+turns it off. It moves and is deleted with that directory, and a restored
+snapshot leaves it as it is. QEMU reads ahead only where the disk's reads go
+through the page cache. They do, as reims-ctl names no cache mode and QEMU's
+own is `writeback`; with `cache=none` there is no list. reims-ctl never sets
+`copy-on-read`, with which each read ahead would be written to the image.
+
+**Measured** on 2026-12-27, `reims-ctl start` of macOS 26.7.2 on NVMe,
+headless, on a laptop with 24 CPU threads and nothing else running, the image
+on an NVMe SSD under btrfs; five rounds, the way that went first changing each
+round. Before a cold start the image's files were dropped from the host's
+memory, and none of them was left there. Medians, from the command:
+
+| | without | with |
+|---|---|---|
+| cold: to the login window | 12.1 s (12.0 to 12.4) | 10.5 s (10.4 to 10.6) |
+| cold: to SSH | 8.8 s | 6.7 s |
+| cold: read from the SSD | 1,437 MiB | 1,203 MiB |
+| warm: to the login window | 10.4 s (10.3 to 10.8) | 10.5 s (10.3 to 17.5) |
+
+A cold start was faster in each round, by 1.5 to 2.0 s, which makes it about as
+fast as a warm one. The 17.5 s is of one start, where macOS took 6.7 s longer
+before it loaded our graphics driver; an earlier run had one of 18.0 s without
+the list. The list, a file of 90 KB, named 1,034 MiB, and the guest read
+1,033 MiB of it; of its 42,853 reads 26 were not in the list. Gaps of up to 256
+KiB are read along, which made it 1,257 MiB, read in 4.5 s. The host's memory
+held 1,490 MiB of the image after a cold start with the list and 1,659 MiB after
+one without. A slower drive, the disk on virtio and an arm64 VM are not timed.
+
 **The guest's TRIMs**, **measured** on 2026-12-13 on the same SSD, two cold boots
 a way, each writing and deleting a 4 GiB file while a 4 KiB write with an
 `fsync` every 100 ms timed the guest's disk (a wait as in "Linux hosts: the
@@ -3360,7 +3422,7 @@ guest's TRIMs as on NVMe (above):
 ```sh
 -object iothread,id=io0 \
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap,discard-no-unref=on \
--device virtio-blk-pci,drive=disk,iothread=io0,addr=0x6
+-device virtio-blk-pci,drive=disk,iothread=io0,addr=0x6,read-ahead=disk.starts
 ```
 
 For a version 2 image the drive has neither option and drops the guest's

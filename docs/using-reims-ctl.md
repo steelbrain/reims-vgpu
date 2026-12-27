@@ -114,6 +114,13 @@ reims-ctl update                # see install.md, "Update"
 
 `reims-ctl help` lists every command; every option takes `--name value` or `--name=value`.
 
+Where your computer doesn't have a VM's disk in its memory, as after a restart of the computer, a
+start reads it from the drive ahead of macOS. For that, reims-ctl keeps a small file, `disk.starts`,
+in the VM's directory, which names what macOS read in the first minute of its last start. So the
+first start of a VM only makes the file, as does the first start of a VM you already had, and later
+starts gain from it. A macOS 26 VM on a laptop with an NVMe drive came to its login window in
+10.5 s in place of 12.1.
+
 `csrutil disable` in Recovery lasts only until an x86-64 VM's next start.
 `reims-ctl update-opencore mac --sip off` turns System Integrity Protection off for good, and
 `--sip on` turns it on again, each from the next start of a VM that is shut down. While it's off,

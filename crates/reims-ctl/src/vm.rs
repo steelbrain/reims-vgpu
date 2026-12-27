@@ -1,8 +1,8 @@
 //! A VM: its directory, and the settings in its `vm.toml`.
 //!
-//! A VM's directory holds its `vm.toml`, its disks (unless a disk was used in place), its
-//! firmware copies, `qemu.pid` while QEMU runs, the QMP socket where the path is short enough,
-//! and `logs/`. The registry (`vms.toml` in the config directory) lists each VM by its name and
+//! A VM's directory holds its `vm.toml`, its disks (unless a disk was used in place),
+//! `disk.starts` (what the guest's starts read, `crate::runtime::starts`), its firmware copies,
+//! `qemu.pid` while QEMU runs, the QMP socket where the path is short enough, and `logs/`. The registry (`vms.toml` in the config directory) lists each VM by its name and
 //! directory, so a VM may live anywhere.
 //!
 //! A save writes `vm.toml` over the file as it is ([`Vm::save`]), so settings a newer reims-ctl

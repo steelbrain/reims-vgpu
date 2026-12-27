@@ -272,6 +272,9 @@ pub struct Ctx {
     /// Whether the VM's system disk counts its clusters lazily, qcow2's `lazy-refcounts=on`
     /// ([`crate::snapshot::counts_lazily`]).
     pub disk_counts_lazily: bool,
+    /// The file QEMU keeps what the guest's starts read of its system disk in, to read it ahead
+    /// of the guest at the next ([`crate::runtime::starts`]).
+    pub starts: Option<PathBuf>,
     /// The host's Wi-Fi and Bluetooth a VM with wireless on is given at this start
     /// ([`crate::wireless::given`]).
     pub wireless: crate::wireless::Given,
@@ -283,6 +286,14 @@ pub struct Ctx {
     /// Whether the VM uses that adapter's advertising sets
     /// ([`crate::bluetooth_advertising::told`]).
     pub bluetooth_sets: bool,
+}
+
+/// The system disk's device option that has QEMU read what the guest's last start read into the
+/// host's page cache ahead of the guest ([`Ctx::starts`]), or nothing. The page cache holds it as
+/// the disk's drive names no cache mode, so QEMU's default is used, `writeback`.
+fn read_ahead(ctx: &Ctx) -> String {
+    let starts = ctx.starts.as_deref();
+    starts.map_or_else(String::new, |f| format!(",read-ahead={}", optp(f)))
 }
 
 /// Whether the system disk keeps each cluster the guest TRIMs, QEMU's qcow2 `discard-no-unref=on`
@@ -703,7 +714,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
                 "-drive",
                 &drive,
                 "-device",
-                "nvme,drive=disk,serial=reims-ctl,addr=0xa",
+                &format!(
+                    "nvme,drive=disk,serial=reims-ctl,addr=0xa{}",
+                    read_ahead(ctx)
+                ),
             ])
         }
         DiskController::Ahci => push(&[
@@ -730,7 +744,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
                 "-drive",
                 &format!("{disk}{trims}"),
                 "-device",
-                "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
+                &format!(
+                    "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6{}",
+                    read_ahead(ctx)
+                ),
             ])
         }
     }
@@ -950,7 +967,10 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-device",
         "vmapple-virtio-blk-pci,variant=aux,drive=aux",
         "-device",
-        "vmapple-virtio-blk-pci,variant=root,drive=root",
+        &format!(
+            "vmapple-virtio-blk-pci,variant=root,drive=root{}",
+            read_ahead(ctx)
+        ),
     ]);
     let card = nic(vm, ctx.wireless.wifi);
     push(&card.iter().map(String::as_str).collect::<Vec<_>>());
@@ -1900,6 +1920,7 @@ pub(crate) mod tests {
             arm64: None,
             disk_qcow2_version: Some(3),
             disk_counts_lazily: false,
+            starts: None,
             wireless: Default::default(),
             webcam: None,
             bluetooth_address: None,
@@ -4690,6 +4711,47 @@ pub(crate) mod tests {
                 assert!(!a.iter().any(|x| x.contains("l2-cache-size")), "{a:?}");
             }
         }
+    }
+
+    /// The system disk's device alone has the list of the guest's starts, on each controller that
+    /// can read ahead and for an arm64 VM, and no drive names a cache mode, as the page cache is
+    /// where the disk is read ahead to. On SATA, and where QEMU can't, no option names it.
+    #[test]
+    fn a_system_disk_is_read_ahead_of_the_guest() {
+        let named = |vm: &Vm, starts: Option<&str>| {
+            let c = Ctx {
+                starts: starts.map(PathBuf::from),
+                ..arm64_ctx(linux())
+            };
+            let a = invocation(vm, &c).unwrap().args;
+            assert!(!a.iter().any(|x| x.contains("cache=")), "{a:?}");
+            let has = a.into_iter().filter(|x| x.contains("read-ahead"));
+            has.collect::<Vec<_>>()
+        };
+        let on = |controller| {
+            let mut vm = q35_vm();
+            vm.config.q35.as_mut().unwrap().disk_controller = Some(controller);
+            vm
+        };
+        let list = Some("/vms/a,b/disk.starts");
+        for (vm, device) in [
+            (
+                on(DiskController::Nvme),
+                "nvme,drive=disk,serial=reims-ctl,addr=0xa",
+            ),
+            (
+                on(DiskController::Virtio),
+                "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
+            ),
+            (arm64_vm(), "vmapple-virtio-blk-pci,variant=root,drive=root"),
+        ] {
+            assert_eq!(
+                named(&vm, list),
+                [format!("{device},read-ahead=/vms/a,,b/disk.starts")]
+            );
+            assert!(named(&vm, None).is_empty(), "{device}");
+        }
+        assert!(named(&on(DiskController::Ahci), list).is_empty());
     }
 
     /// The system disk keeps the guest's flushes whether the installer is attached or not, on each

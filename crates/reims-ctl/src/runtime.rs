@@ -2019,6 +2019,11 @@ fn context_of(
     bundle: PathBuf,
     rom: PathBuf,
 ) -> Ctx {
+    // Asked beside the other questions to QEMU, which take longer, so that it makes no start wait.
+    let starts = {
+        let (vm, qemu) = (vm.clone(), qemu.clone());
+        std::thread::spawn(move || starts(&vm, &qemu))
+    };
     let (smbios_error_correction, smbios_memory_slots) = smbios_of_the_model(vm, &qemu);
     Ctx {
         host,
@@ -2070,8 +2075,29 @@ fn context_of(
         webcam: crate::webcam::given(vm, host),
         bluetooth_sets: wireless.bluetooth && crate::bluetooth_advertising::told(vm),
         wireless,
+        starts: starts.join().unwrap_or_default(),
         qemu,
     }
+}
+
+/// The file `disk.starts` in `vm`'s directory, where `qemu` keeps what the guest read of its
+/// system disk in the minute after a start's first read (`read-ahead`). At the next start it reads
+/// that into the host's page cache ahead of the guest, which so waits less for a disk the host has
+/// none of in memory. None for a disk on SATA and with a QEMU that can't. The file is a hint that
+/// QEMU makes, checks and replaces by itself: one that is lost or another disk's costs a start
+/// nothing but the gain.
+pub(crate) fn starts(vm: &Vm, qemu: &Path) -> Option<PathBuf> {
+    let device = match (&vm.config.q35, vm.config.profile) {
+        (_, Profile::VmappleArm64) => "vmapple-virtio-blk-pci",
+        (Some(q), _) => match q.controller() {
+            DiskController::Nvme => "nvme",
+            DiskController::Virtio => "virtio-blk-pci",
+            DiskController::Ahci => return None,
+        },
+        (None, _) => return None,
+    };
+    (crate::install::device_has_property(qemu, device, "read-ahead") == Some(true))
+        .then(|| vm.dir.join("disk.starts"))
 }
 
 /// Whether `vm` has an installer attached.
@@ -5268,6 +5294,7 @@ mod tests {
                     none,
                 );
                 ctx.headless = true;
+                assert_eq!(ctx.starts.is_some(), controller != ahci);
                 let mut run = qemu::invocation(&vm, &ctx).unwrap();
                 for a in &mut run.args {
                     // A file stands in for the host's disk.
@@ -10061,6 +10088,29 @@ mod tests {
 
     /// The settings of an x86-64 VM as a reims-ctl from before NVMe was the default wrote them,
     /// with no disk controller, in `dir`, with `more` at the end of its `[q35]` table.
+    /// The system disk's list of what starts read is `disk.starts` in the VM's directory, so it
+    /// goes where the VM goes, and only on a controller whose device QEMU has `read-ahead` for:
+    /// another QEMU ends at its start on the option.
+    #[test]
+    fn the_list_of_what_starts_read_is_in_the_vms_directory() {
+        let env = crate::testenv::Env::new("starts");
+        let mut vm = sata_era_vm(&env.root.join("old"), "");
+        // One that reads ahead for NVMe alone, and an older one.
+        let help = "#!/bin/sh\necho '  serial=<str>'\n";
+        let ahead = format!("{help}[ \"$2\" != nvme,help ] || echo '  read-ahead=<str>'\n");
+        let ahead = crate::testenv::program(&env.root.join("ahead"), &ahead);
+        let older = crate::testenv::program(&env.root.join("older"), help);
+        let mut on = |controller, qemu: &Path| {
+            vm.config.q35.as_mut().unwrap().disk_controller = Some(controller);
+            starts(&vm, qemu)
+        };
+        let list = env.root.join("old").join("disk.starts");
+        assert_eq!(on(DiskController::Nvme, &ahead), Some(list));
+        assert_eq!(on(DiskController::Virtio, &ahead), None);
+        assert_eq!(on(DiskController::Ahci, &ahead), None);
+        assert_eq!(on(DiskController::Nvme, &older), None);
+    }
+
     fn sata_era_vm(dir: &Path, more: &str) -> Vm {
         std::fs::create_dir_all(dir).unwrap();
         let config = format!(
