@@ -3951,9 +3951,23 @@ macOS TRIMs what it frees on the machine's disk, and the free space of its
 volumes as it starts. QEMU punches those ranges out of a raw disk's file, as
 the drive macOS writes to has `discard=unmap`; without it, `virtio-blk` still
 offers the guest TRIM, and QEMU drops each one and calls it done. The
-firmware's `pflash` drive on the same file only reads. A qcow2 disk drops
-them: the `pflash` drive keeps its own copy of the image's cluster tables, so
-a cluster freed and used again would read there as another's data.
+firmware's `pflash` drive on the same file only reads.
+
+`reims-ctl create` makes the disk raw. A VM whose `vm.toml` names a qcow2 disk
+(`disk` and `disk_format`) starts too. QEMU opens a qcow2 image to write only
+once, so the firmware's drive reads through the guest's, which comes before it:
+
+```sh
+-drive file=aux.img.trimmed,if=pflash,format=raw \
+-drive file=disk.qcow2,if=none,id=root,format=qcow2,node-name=root-disk \
+-drive file=aux.img.trimmed,if=none,id=aux,format=raw \
+-drive if=pflash,format=raw,readonly=on,file.driver=raw,file.file=root-disk \
+```
+
+On a Linux or a Windows host an image of version 3 takes the guest's TRIMs as an
+x86-64 VM's does (`discard=unmap,discard-no-unref=on`), and elsewhere it drops
+them. macOS 15.6.1 reached its login window under HVF from such a disk, and
+again after a reset (**measured**, 2026-12-27).
 
 **Measured** on 2026-12-23 under HVF on an M3 Max, macOS 27.3 with its disk on
 APFS, one VM for each setting. TRIMs for 32 GiB came within 60 s of QEMU's

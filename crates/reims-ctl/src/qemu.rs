@@ -861,6 +861,9 @@ fn host_disks(vm: &Vm, ctx: &Ctx, push: &mut impl FnMut(&[&str])) -> Result<()> 
     Ok(())
 }
 
+/// The name of the block node of an arm64 VM's qcow2 disk, which the firmware's drive reads through.
+const ROOT_NODE: &str = "root-disk";
+
 /// The arm64 machine's options (the module doc), in the order Ambrosia's boot check gives them,
 /// which is the order QEMU gives the devices their PCI slots in.
 fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
@@ -905,24 +908,39 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     push(&["-bios", &boot.ambrosia.to_string_lossy()]);
     let aux = optp(&vm.aux_trimmed());
     let disk = optp(&vm.disk());
-    let format = c.disk_format.as_str();
+    // The machine has the disk twice: the guest's, and the firmware's, on the second flash drive,
+    // which only reads. A raw file is opened for each. QEMU opens a qcow2 image to write only once
+    // ("Failed to get \"write\" lock"), as each open has its own copy of the image's cluster
+    // tables, so the firmware's drive reads through the guest's ([`ROOT_NODE`]), which comes first.
     // The guest's TRIMs go to a raw disk's file, which QEMU punches the range out of, so the host
-    // gets the space back. A qcow2 disk drops them: the machine opens the disk twice, and the
-    // second open, the firmware's, keeps its own copy of the image's cluster tables, so a cluster
-    // freed and used again would read there as another's data.
-    let trims = match c.disk_format {
-        crate::vm::ImageFormat::Raw => ",discard=unmap",
-        crate::vm::ImageFormat::Qcow2 => "",
+    // gets the space back, and to a qcow2 image that keeps their clusters
+    // ([`keeps_trimmed_clusters`]).
+    let [second, last] = match c.disk_format {
+        crate::vm::ImageFormat::Raw => [
+            format!("file={disk},if=pflash,format=raw"),
+            format!("file={disk},if=none,id=root,format=raw,discard=unmap"),
+        ],
+        crate::vm::ImageFormat::Qcow2 => {
+            let trims = if keeps_trimmed_clusters(c, ctx) {
+                ",discard=unmap,discard-no-unref=on"
+            } else {
+                ""
+            };
+            [
+                format!("file={disk},if=none,id=root,format=qcow2,node-name={ROOT_NODE}{trims}"),
+                format!("if=pflash,format=raw,readonly=on,file.driver=raw,file.file={ROOT_NODE}"),
+            ]
+        }
     };
     push(&[
         "-drive",
         &format!("file={aux},if=pflash,format=raw"),
         "-drive",
-        &format!("file={disk},if=pflash,format={format}"),
+        &second,
         "-drive",
         &format!("file={aux},if=none,id=aux,format=raw"),
         "-drive",
-        &format!("file={disk},if=none,id=root,format={format}{trims}"),
+        &last,
         "-device",
         "vmapple-virtio-blk-pci,variant=aux,drive=aux",
         "-device",
@@ -2012,33 +2030,111 @@ pub(crate) mod tests {
         }
     }
 
-    /// An arm64 VM's raw disk, as `create` makes it, gives the host back what the guest TRIMs, on
-    /// every host, by the drive macOS writes to alone: the firmware's open of the same file only
-    /// reads. A qcow2 disk, which the machine opens twice, drops the guest's TRIMs.
+    /// What the guest TRIMs on an arm64 VM's disk, by the drive macOS writes to alone: the
+    /// firmware's only reads. A raw disk, as `create` makes it, gives it back to the host on every
+    /// host, a qcow2 one where the image keeps its clusters ([`keeps_trimmed_clusters`]).
     #[test]
-    fn an_arm64_vms_raw_disk_gives_back_what_the_guest_trims() {
+    fn an_arm64_vms_disk_gives_back_what_the_guest_trims() {
         let host = |os, arch| Host { os, arch };
+        let mac = host(Os::Mac, Arch::Aarch64);
         for host in [
-            host(Os::Mac, Arch::Aarch64),
+            mac,
             host(Os::Linux, Arch::Aarch64),
             linux(),
             host(Os::Windows, Arch::X86_64),
         ] {
-            for (format, trims) in [
-                (ImageFormat::Raw, vec!["root"]),
-                (ImageFormat::Qcow2, vec![]),
+            for (format, version) in [
+                (ImageFormat::Raw, None),
+                (ImageFormat::Qcow2, Some(3)),
+                (ImageFormat::Qcow2, Some(2)),
             ] {
                 let mut vm = arm64_vm();
                 vm.config.disk_format = format;
-                let args = invocation(&vm, &arm64_ctx(host)).unwrap().args;
+                let ctx = Ctx {
+                    disk_qcow2_version: version,
+                    ..arm64_ctx(host)
+                };
+                let args = invocation(&vm, &ctx).unwrap().args;
                 let got: Vec<&str> = (args.iter())
-                    .filter(|a| a.contains("discard="))
-                    .map(|a| {
-                        assert!(a.ends_with(",discard=unmap"), "{a}");
-                        a.split(',').find_map(|o| o.strip_prefix("id=")).unwrap()
+                    .filter_map(|a| a.split_once(",discard="))
+                    .map(|(drive, how)| {
+                        assert!(drive.contains(",id=root,"), "{drive}");
+                        how
                     })
                     .collect();
-                assert_eq!(got, trims, "{host:?}, {format:?}");
+                let want = match version {
+                    None => vec!["unmap"],
+                    Some(3) if host != mac => vec!["unmap,discard-no-unref=on"],
+                    _ => vec![],
+                };
+                assert_eq!(got, want, "{host:?}, {format:?}, {version:?}");
+            }
+        }
+    }
+
+    /// An arm64 VM's qcow2 disk: the guest's drive opens the image, and the firmware's flash drive,
+    /// the machine's second, reads through that drive's node, which QEMU must know before it.
+    #[test]
+    fn an_arm64_vms_firmware_reads_a_qcow2_disk_through_the_guests_drive() {
+        let mut vm = arm64_vm();
+        vm.config.disk = "disk.qcow2".into();
+        vm.config.disk_format = ImageFormat::Qcow2;
+        let mac = Host {
+            os: Os::Mac,
+            arch: Arch::Aarch64,
+        };
+        let args = unix_paths(&invocation(&vm, &arm64_ctx(mac)).unwrap().args);
+        let drives: Vec<&str> = (args.windows(2))
+            .filter(|w| w[0] == "-drive")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(
+            drives,
+            [
+                "file=/vms/t/aux.img.trimmed,if=pflash,format=raw",
+                "file=/vms/t/disk.qcow2,if=none,id=root,format=qcow2,node-name=root-disk",
+                "file=/vms/t/aux.img.trimmed,if=none,id=aux,format=raw",
+                "if=pflash,format=raw,readonly=on,file.driver=raw,file.file=root-disk",
+            ]
+        );
+    }
+
+    /// No command line opens a qcow2 image twice, which QEMU refuses ("Failed to get "write"
+    /// lock"): neither an x86-64 VM's nor an arm64 VM's, on any host it runs on, with its disk in
+    /// either format.
+    #[test]
+    fn no_command_opens_a_qcow2_image_twice() {
+        let host = |os, arch| Host { os, arch };
+        let (mac, linux, windows) = (
+            host(Os::Mac, Arch::Aarch64),
+            linux(),
+            host(Os::Windows, Arch::X86_64),
+        );
+        for (vm, host) in [
+            (q35_vm(), linux),
+            (q35_vm(), windows),
+            (arm64_vm(), mac),
+            (arm64_vm(), linux),
+            (arm64_vm(), windows),
+        ] {
+            for format in [ImageFormat::Raw, ImageFormat::Qcow2] {
+                let mut vm = Vm {
+                    dir: vm.dir.clone(),
+                    config: vm.config.clone(),
+                };
+                vm.config.disk_format = format;
+                let args = invocation(&vm, &arm64_ctx(host)).unwrap().args;
+                let mut opened: Vec<&str> = (args.iter())
+                    .filter(|a| a.split(',').any(|o| o == "format=qcow2"))
+                    .map(|a| a.split(',').find(|o| o.starts_with("file=")).unwrap())
+                    .collect();
+                let all = opened.len();
+                let q35 = vm.config.q35.is_some();
+                let disk = format == ImageFormat::Qcow2;
+                assert_eq!(all, usize::from(q35) + usize::from(disk), "{args:?}");
+                opened.sort_unstable();
+                opened.dedup();
+                assert_eq!(opened.len(), all, "{args:?}");
             }
         }
     }
