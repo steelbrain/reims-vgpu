@@ -542,9 +542,10 @@ pub fn sound_answers(backend: &str, host: &crate::os::SoundHost) -> bool {
 
 /// Whether a server answers on the Unix socket at `path`: a connect to it succeeds, and is closed
 /// at once. A socket that systemd holds for a server it starts on demand takes it, and starts the
-/// server.
+/// server. A server that stands still, with as many clients waiting as its socket has room for,
+/// does not answer: on Linux a connect would wait for it without end.
 fn connects(path: &Path) -> bool {
-    crate::os::UnixStream::connect(path).is_ok()
+    crate::os::connect_within(path, std::time::Duration::from_secs(2)).is_ok()
 }
 
 /// Whether `dir`, ALSA's device nodes, holds a playback device, a `pcmC<card>D<device>p` node,
@@ -3419,6 +3420,33 @@ echo installed
     fn left_behind(path: &Path) {
         drop(std::os::unix::net::UnixDatagram::bind(path).unwrap());
         assert!(path.exists());
+    }
+
+    /// A sound server that stands still, its socket's room for clients taken, is passed over: the
+    /// start of a VM goes on with the next. On Linux a connect to it waits for room.
+    #[cfg(unix)]
+    #[test]
+    fn a_sound_server_that_stands_still_holds_no_start() {
+        use std::os::fd::AsRawFd;
+        let dir = crate::testenv::SocketDir::new("snd-still");
+        let host = sound_host(&dir.0);
+        let sock = host.runtime_dir.clone().unwrap().join("pipewire-0");
+        let server = crate::os::UnixListener::bind(&sock).unwrap();
+        // SAFETY: the socket is open.
+        assert_eq!(unsafe { libc::listen(server.as_raw_fd(), 1) }, 0);
+        // Each that is taken takes room until the server accepts it, which it never does.
+        let wait = std::time::Duration::from_millis(200);
+        let mut taken = Vec::new();
+        while let Ok(client) = crate::os::connect_within(&sock, wait) {
+            taken.push(client);
+            assert!(taken.len() < 1000, "room without end");
+        }
+        std::fs::write(host.alsa_dir.join("pcmC0D3p"), "").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let all = names(&["none", "alsa", "pipewire"]);
+        std::thread::spawn(move || tx.send(default_audio_backend(&all, &host)));
+        let picked = rx.recv_timeout(std::time::Duration::from_secs(30));
+        assert_eq!(picked.expect("it still waits after 30 s"), "alsa");
     }
 
     /// The default backend is the first this QEMU has whose server or device answers: PipeWire's
