@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <pthread.h>
 #include <spawn.h>
 #include <string>
 #include <sys/wait.h>
@@ -989,6 +990,36 @@ void test_handlers_of_queues_wait_for_each_other()
 		CHECK(waited == 0);
 		CHECK(completedSeen == MTLCommandBufferStatusCompleted);
 	}
+}
+
+// The completion thread sleeps, and so wakes, at user-interactive QoS, whatever class the thread
+// that started it has: threads that wait for a completion cannot raise it.
+void test_the_completion_thread_is_user_interactive()
+{
+	struct Seen {
+		std::atomic<int> qos{-1};
+		std::atomic<bool> closed{false};
+		static RgfxCompletionThread::WaitResult wait(void *context, uint64_t, uint64_t *)
+		{
+			Seen *seen = static_cast<Seen *>(context);
+			seen->qos.store(static_cast<int>(qos_class_self()));
+			while (!seen->closed.load())
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			return RgfxCompletionThread::kStop;
+		}
+	};
+	Seen seen;
+	RgfxCompletionThread thread{&Seen::wait, &seen};
+	std::thread([&] {
+		pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+		CHECK(thread.start());
+	}).join();
+	for (int i = 0; i < 5000 && seen.qos.load() == -1; i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	CHECK(seen.qos.load() == static_cast<int>(QOS_CLASS_USER_INTERACTIVE));
+	seen.closed.store(true);
+	while (thread.running())
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
 // After setCompletionQueue:, the queue's scheduled and completed handlers run on the dispatch
@@ -4392,6 +4423,7 @@ void rgfxQueueTests(const char *self)
 	test_a_wait_under_the_capture_layer_encodes_once();
 	test_handlers_after_commit_end_the_process();
 	test_handlers_of_queues_wait_for_each_other();
+	test_the_completion_thread_is_user_interactive();
 	test_handlers_run_on_the_completion_queue();
 	test_buffers_without_handlers_complete_where_seen();
 	test_a_wait_returns_before_what_its_buffer_kept_goes();
