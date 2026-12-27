@@ -96,7 +96,7 @@ use crate::paravirt::sample_buffer::{
     MEDIA_TYPE_VIDEO, SampleBuffer, SampleTiming, SerializedFormatDescription, SerializedValue,
 };
 use crate::paravirt::session::{
-    Handled, Job, LentSurface, Link, Ready, Session, SessionKind, Shared, reply_to,
+    Begin, Handled, Job, LentSurface, Link, Ready, Session, SessionKind, Shared, Work, reply_to,
 };
 use crate::paravirt::status::{self, OsStatus};
 use crate::paravirt::{ENCODER_PROPERTY_REFUSED, WireError, names};
@@ -230,25 +230,32 @@ pub(crate) fn start(
 ) -> std::io::Result<Session> {
     let thread_runtime = Arc::clone(&runtime);
     let kind = SessionKind::Encoder;
-    Session::start(uuid, kind, &*runtime, link, move |shared, jobs| {
-        Worker {
-            shared,
-            runtime: thread_runtime,
-            backend,
-            properties: Properties::new(encoder.codec, encoder.profiles.clone()),
-            encoder,
-            guest_version,
-            running: None,
-            dimensions: None,
-            asked: None,
-            pending: BTreeMap::new(),
-            times: VecDeque::new(),
-            last_pts: None,
-            format: None,
-            counts: Counts::default(),
-        }
-        .run(&jobs);
-    })
+    Session::start(
+        uuid,
+        kind,
+        Begin::default(),
+        &*runtime,
+        link,
+        move |shared, jobs| {
+            Worker {
+                shared,
+                runtime: thread_runtime,
+                backend,
+                properties: Properties::new(encoder.codec, encoder.profiles.clone()),
+                encoder,
+                guest_version,
+                running: None,
+                dimensions: None,
+                asked: None,
+                pending: BTreeMap::new(),
+                times: VecDeque::new(),
+                last_pts: None,
+                format: None,
+                counts: Counts::default(),
+            }
+            .run(&jobs);
+        },
+    )
 }
 
 /// A frame the guest handed the host, until it has been both encoded and emitted.
@@ -383,7 +390,13 @@ impl Counts {
 impl Worker {
     fn run(mut self, jobs: &Receiver<Job>) {
         let shared = Arc::clone(&self.shared);
-        self.counts.unread = shared.serve(&mut self, jobs, Self::handle, Self::emit_what_came_out);
+        let work = Work {
+            handle: Self::handle,
+            ready: Self::emit_what_came_out,
+            // The encoder's state is the hardware's, and no save writes it.
+            save: |_, _| None,
+        };
+        self.counts.unread = shared.serve(&mut self, jobs, VecDeque::new(), &work);
         let held = (self.pending.values())
             .filter(|pending| pending.submitted && !pending.emitted)
             .count();

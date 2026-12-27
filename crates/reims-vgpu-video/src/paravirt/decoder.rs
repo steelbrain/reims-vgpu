@@ -84,10 +84,23 @@
 //! takes none, is let go of at once (`rels`): the guest's kext holds each surface it lent until
 //! the host lets go of it.
 //!
+//! **A save of the VM.** Where the VM can be suspended, a session keeps what its next pictures may
+//! predict from as its decoder is handed it, the samples since the stream's last key picture
+//! ([`KeptStream`], at most [`KEPT_MOST`]; past that the save is refused until the next one), and a
+//! save writes it with the configuration, the properties, the fragments and messages still to be
+//! carried out and what they lent ([`Saved`]). A `dfrm` whose buffer had not come is put back
+//! whole, and asks for another once the session goes on; the buffer the guest lends for the first
+//! is named unused, as any past its wait. The session made again opens its decoder on its thread,
+//! sending the guest no attributes, as it was sent them. At its first frame it hands the decoder the
+//! samples kept, unless the frame is a key picture itself, each into the buffer the guest lent for
+//! that frame, whose own picture lands there last ([`Worker::catch_up`]). A tile is a picture of
+//! its own, so a tile session's configuration alone is written. A decoder that does not open again
+//! answers the frames as one after a reopen refused does.
+//!
 //! **Its counts.** A session counts what each of its frames and tiles came to ([`Counts`]), from
 //! its own state and the backend's answers, with no pixel read and no query of the hardware, and
 //! logs them in one line at `info` as it ends, where it was sent a frame or a tile: totals,
-//! statuses and causes alone. Each frame is one of:
+//! statuses and causes alone. One a load made again counts from there. Each frame is one of:
 //! - **landed**, emitted with the buffer its picture landed in, by what wrote it there
 //!   ([`LandedBy`]: the hardware, the device's GPU's copy or gather, or the CPU's copy);
 //! - **dropped**, emitted with no picture decoded (`kVTDecodeInfo_FrameDropped`), with noErr, or
@@ -105,6 +118,7 @@
 //! the guest a buffer, so on this route the guest is never handed a buffer no picture landed in,
 //! and the line says so.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -115,6 +129,7 @@ use crate::codec::h264::{self, avcc};
 use crate::codec::hevc::nal::nal_type;
 use crate::codec::hevc::sps::Sps as HevcSps;
 use crate::codec::hevc::{self, hvcc};
+use crate::codec::kept::{KEPT_MOST, KeptCodec, KeptStream, KeptUnit};
 use crate::codec::vp9::{self, config::VpCodecConfiguration};
 use crate::core::backend::{Chroma, PixelFormat};
 use crate::core::fourcc::FourCc;
@@ -129,10 +144,12 @@ use crate::paravirt::message::{
     GuestUuid, Message, MessageFlags, MessageHeader, MessageWriter, ValueType,
 };
 use crate::paravirt::names;
-use crate::paravirt::plist::Value;
+use crate::paravirt::plist::{self, Value};
 use crate::paravirt::sample_buffer::{SampleBuffer, SerializedFormatDescription};
+use crate::paravirt::saved::{Bytes, Reader};
 use crate::paravirt::session::{
-    GuestReply, Handled, Job, Late, LentSurface, Link, Session, SessionKind, Shared, reply_to,
+    Begin, GuestReply, Handled, Job, Late, Lend, LentSurface, Link, NoReply, SavedRequests,
+    Session, SessionKind, Shared, Work, read_surfaces, reply_to, write_surfaces,
 };
 use crate::paravirt::status::{self, OsStatus};
 use crate::video_delay::{self, Point};
@@ -466,37 +483,114 @@ pub trait BackendDecoder: Send {
 }
 
 /// Starts a decoder session of `codec` for `uuid`, its thread on `runtime`, decoding on
-/// `backend`.
+/// `backend`, which keeps what a save writes where `keeps` (the module doc).
 pub(crate) fn start(
     uuid: GuestUuid,
     codec: Codec,
     backend: Arc<dyn Backend>,
     runtime: Arc<dyn Runtime>,
     link: Option<Arc<dyn Link>>,
+    keeps: bool,
 ) -> std::io::Result<Session> {
     let thread_runtime = Arc::clone(&runtime);
+    let begin = Begin {
+        savable: keeps,
+        standing: false,
+    };
     let kind = SessionKind::Decoder;
-    Session::start(uuid, kind, &*runtime, link, move |shared, jobs| {
-        Worker {
-            shared,
-            runtime: thread_runtime,
-            backend,
-            codec,
-            decoder: None,
-            config: None,
-            length_size: 4,
-            parameter_sets: Vec::new(),
-            started: false,
-            properties: Vec::new(),
-            fragments: Vec::new(),
-            discarding: false,
-            tiles: None,
-            counts: Counts::default(),
-            unmade: false,
-            fragment_surfaces: Vec::new(),
-        }
-        .run(&jobs);
+    Session::start(uuid, kind, begin, &*runtime, link, move |shared, jobs| {
+        Worker::new(shared, thread_runtime, backend, codec, keeps).run(&jobs, VecDeque::new());
     })
+}
+
+/// Makes the decoder session `saved` again for `uuid`, as [`start`] starts one, its thread
+/// standing still until it is told to go on ([`Session::go_on`]).
+pub(crate) fn restore(
+    uuid: GuestUuid,
+    saved: Saved,
+    backend: Arc<dyn Backend>,
+    runtime: Arc<dyn Runtime>,
+    link: Option<Arc<dyn Link>>,
+) -> std::io::Result<Session> {
+    let thread_runtime = Arc::clone(&runtime);
+    let begin = Begin {
+        savable: true,
+        standing: true,
+    };
+    let kind = SessionKind::Decoder;
+    Session::start(uuid, kind, begin, &*runtime, link, move |shared, jobs| {
+        let mut worker = Worker::new(shared, thread_runtime, backend, saved.codec, true);
+        let held = worker.take(saved);
+        worker.run(&jobs, held);
+    })
+}
+
+/// What a save writes of a session (the module doc, "A save of the VM").
+pub(crate) struct Saved {
+    codec: Codec,
+    requests: SavedRequests,
+    started: bool,
+    unmade: bool,
+    properties: Vec<(String, Value)>,
+    /// The decoder's configuration, and what it was handed that its next pictures may need,
+    /// where one was open.
+    decoder: Option<(DecoderConfig, KeptStream)>,
+    /// The tile session's configuration, where there was one.
+    tiles: Option<DecoderConfig>,
+    fragments: Vec<u8>,
+    discarding: bool,
+    fragment_surfaces: Vec<Arc<dyn LentSurface>>,
+    held: VecDeque<Job>,
+}
+
+impl Saved {
+    /// What [`Worker::saved`] wrote as `bytes`, each surface made again by `lend`; `None` where
+    /// they are no such bytes.
+    pub(crate) fn read(bytes: &mut Reader<'_>, lend: Lend<'_>) -> Option<Self> {
+        let codec = Codec::from_fourcc(FourCc(bytes.u32()?))?;
+        let config = |bytes: &mut Reader<'_>| {
+            Some(DecoderConfig {
+                codec,
+                width: bytes.u32()?,
+                height: bytes.u32()?,
+                record: bytes.bytes()?.to_vec(),
+            })
+        };
+        Some(Self {
+            codec,
+            requests: SavedRequests::read(bytes)?,
+            started: bytes.bool()?,
+            unmade: bytes.bool()?,
+            properties: match plist::decode(bytes.bytes()?).ok()? {
+                Value::Dictionary(entries) => entries,
+                _ => return None,
+            },
+            decoder: bytes.option(|bytes| {
+                let config = config(bytes)?;
+                let kept = KeptStream::read(kept_codec(codec), KEPT_MOST, bytes.bytes()?)?;
+                Some((config, kept))
+            })?,
+            tiles: bytes.option(config)?,
+            fragments: bytes.bytes()?.to_vec(),
+            discarding: bytes.bool()?,
+            fragment_surfaces: read_surfaces(bytes, lend)?,
+            held: Job::read_held(bytes, lend)?,
+        })
+    }
+
+    pub(crate) fn codec(&self) -> Codec {
+        self.codec
+    }
+}
+
+/// `codec` as its stream is kept.
+fn kept_codec(codec: Codec) -> KeptCodec {
+    match codec {
+        Codec::H264 => KeptCodec::H264,
+        Codec::Hevc => KeptCodec::Hevc,
+        Codec::Av1 => KeptCodec::Av1,
+        Codec::Vp9 => KeptCodec::Vp9,
+    }
 }
 
 /// A frame's `dfrm` reply, sent once.
@@ -510,6 +604,7 @@ struct FrameReply {
 /// A tile session's decoder, and what it reads its samples with.
 struct TileSession {
     decoder: Box<dyn BackendDecoder>,
+    config: DecoderConfig,
     /// The bytes before each NAL unit of the tiles' samples.
     length_size: u8,
     /// The configuration's parameter sets in Annex-B form, for its first decode that does not
@@ -553,6 +648,21 @@ struct Worker {
     unmade: bool,
     /// The surfaces a `dtil`'s fragments so far lent, the tile's until its last fragment.
     fragment_surfaces: Vec<Arc<dyn LentSurface>>,
+    /// Whether the session keeps what a save writes of its stream.
+    keeps: bool,
+    /// What the open decoder was handed that its next pictures may need, where `keeps`.
+    kept: Option<KeptStream>,
+    /// The decoder was handed none of `kept` yet, which a save in another process wrote.
+    behind: bool,
+}
+
+/// What a frame's carrying out came to ([`Worker::decode_sample`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carried {
+    /// It was emitted, whatever it came to.
+    Out,
+    /// The session stands still ahead of its decode: it is to be carried out from its start.
+    Not,
 }
 
 /// Why a frame failed, which the session counts (the module doc, "Its counts").
@@ -598,6 +708,15 @@ impl Failure {
             Failure::Decoder => "failed by the decoder",
         }
     }
+}
+
+/// Why a frame has no buffer ([`Worker::create_pixel_buffer`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoBuffer {
+    /// It fails with the status, for the cause.
+    Failed(Failure, OsStatus),
+    /// The session stands still, and asks for one again once it goes on.
+    Standing,
 }
 
 /// What a frame's `Demt` hands the guest, and why.
@@ -742,10 +861,49 @@ impl Counts {
 }
 
 impl Worker {
-    fn run(mut self, jobs: &Receiver<Job>) {
+    fn new(
+        shared: Arc<Shared>,
+        runtime: Arc<dyn Runtime>,
+        backend: Arc<dyn Backend>,
+        codec: Codec,
+        keeps: bool,
+    ) -> Self {
+        Self {
+            shared,
+            runtime,
+            backend,
+            codec,
+            decoder: None,
+            config: None,
+            length_size: 4,
+            parameter_sets: Vec::new(),
+            started: false,
+            properties: Vec::new(),
+            fragments: Vec::new(),
+            discarding: false,
+            tiles: None,
+            counts: Counts::default(),
+            unmade: false,
+            fragment_surfaces: Vec::new(),
+            keeps,
+            kept: None,
+            behind: false,
+        }
+    }
+
+    fn run(mut self, jobs: &Receiver<Job>, held: VecDeque<Job>) {
         let shared = Arc::clone(&self.shared);
-        // A decoder's backend answers each picture in its call, and has nothing ready later.
-        self.counts.unread = shared.serve(&mut self, jobs, Self::handle, |_| ());
+        let work = Work {
+            handle: |worker: &mut Self, bytes, surfaces| {
+                let handled = worker.handle(bytes, surfaces);
+                (worker.shared).set_savable(worker.is_savable());
+                handled
+            },
+            // A decoder's backend answers each picture in its call, and has nothing ready later.
+            ready: |_| (),
+            save: Self::saved,
+        };
+        self.counts.unread = shared.serve(&mut self, jobs, held, &work);
         self.shared
             .let_go(&std::mem::take(&mut self.fragment_surfaces));
         if let Some(line) = self.counts.line(self.codec) {
@@ -753,6 +911,84 @@ impl Worker {
             #[cfg(test)]
             self.shared.said_at_end(line);
         }
+    }
+
+    /// Whether a save can write the session: where it keeps its stream, whole
+    /// ([`KeptStream::is_whole`]).
+    fn is_savable(&self) -> bool {
+        self.keeps && (self.kept.as_ref()).is_none_or(KeptStream::is_whole)
+    }
+
+    /// What a save writes of the session, whose messages still to be carried out are `held`
+    /// ([`Saved::read`]); `None` where it can't ([`Self::is_savable`]).
+    fn saved(&self, held: &VecDeque<Job>) -> Option<Vec<u8>> {
+        if !self.is_savable() {
+            return None;
+        }
+        // One is kept as a decoder opens, and goes with it.
+        let kept = match (&self.decoder, &self.config, &self.kept) {
+            (Some(_), Some(config), Some(kept)) => Some((config, kept.write()?)),
+            _ => None,
+        };
+        let config = |bytes: &mut Bytes, config: &DecoderConfig| {
+            bytes.u32(config.width);
+            bytes.u32(config.height);
+            bytes.bytes(&config.record);
+        };
+        let mut bytes = Bytes::default();
+        bytes.u32(self.codec.fourcc().0);
+        self.shared.write_requests(&mut bytes);
+        bytes.bool(self.started);
+        bytes.bool(self.unmade);
+        let properties = Value::Dictionary(self.properties.clone());
+        bytes.bytes(&plist::encode(&properties));
+        bytes.option(kept, |bytes, (of, kept)| {
+            config(bytes, of);
+            bytes.bytes(&kept);
+        });
+        bytes.option(self.tiles.as_ref(), |bytes, tiles| {
+            config(bytes, &tiles.config)
+        });
+        bytes.bytes(&self.fragments);
+        bytes.bool(self.discarding);
+        write_surfaces(&self.fragment_surfaces, &mut bytes);
+        Job::write_held(held, &mut bytes);
+        Some(bytes.finish())
+    }
+
+    /// Goes on as the session `saved` was: the messages it is still to carry out. A decoder that
+    /// does not open again leaves the session as a reopen the backend refused does (the module
+    /// doc).
+    fn take(&mut self, saved: Saved) -> VecDeque<Job> {
+        (self.shared).take_requests(saved.requests, || Box::new(free_late_buffer));
+        self.started = saved.started;
+        self.unmade = saved.unmade;
+        self.properties = saved.properties;
+        self.fragments = saved.fragments;
+        self.discarding = saved.discarding;
+        self.fragment_surfaces = saved.fragment_surfaces;
+        let not_again = |what: &str, status: OsStatus| {
+            log::warn!(
+                "hardware video: {what} of a suspended VM's guest does not open again ({status}): \
+                 its pictures fail"
+            );
+        };
+        if let Some((config, kept)) = saved.decoder {
+            match self.make(&config) {
+                Ok(_) => {
+                    self.kept = Some(kept);
+                    self.behind = true;
+                }
+                Err(status) => {
+                    not_again("a VideoToolbox decoder", status);
+                    self.unmade = true;
+                }
+            }
+        }
+        if let Some(Err(status)) = saved.tiles.map(|config| self.make_tiles(&config)) {
+            not_again("a VideoToolbox tile decoder", status);
+        }
+        saved.held
     }
 
     fn handle(&mut self, bytes: &[u8], surfaces: &mut Vec<Arc<dyn LentSurface>>) -> Handled {
@@ -767,7 +1003,7 @@ impl Worker {
             b"dmul" => self.set_properties(&message),
             b"dcan" => self.can_accept(&message),
             b"dinv" => {
-                self.decoder = None;
+                self.close_decoder();
                 self.unmade = false;
                 self.shared.reply_status(&message, status::NO_ERROR)
             }
@@ -816,6 +1052,20 @@ impl Worker {
     /// `kVTVideoDecoderUnsupportedDataFormatErr` for a stream whose pictures the host decodes
     /// none of.
     fn open(&mut self, config: &DecoderConfig) -> Result<(), OsStatus> {
+        let format = self.make(config)?;
+        self.send_buffer_attributes(config, format);
+        Ok(())
+    }
+
+    /// Lets go of the decoder, and of what was kept of its stream.
+    fn close_decoder(&mut self) {
+        self.decoder = None;
+        self.kept = None;
+        self.behind = false;
+    }
+
+    /// [`Self::open`], which sends the guest nothing: the format its pictures land in.
+    fn make(&mut self, config: &DecoderConfig) -> Result<PixelFormat, OsStatus> {
         let record = read_record(config)?;
         if let Some(undecoded) = undecoded(&*self.backend, &record) {
             log::warn!(
@@ -829,13 +1079,14 @@ impl Worker {
             .format
             .ok_or(status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT)?;
         let decoder = self.backend.open(config)?;
-        self.send_buffer_attributes(config, format);
+        self.close_decoder();
         self.decoder = Some(decoder);
+        self.kept = (self.keeps).then(|| KeptStream::new(kept_codec(self.codec), KEPT_MOST));
         self.unmade = false;
         self.config = Some(config.clone());
         self.length_size = record.length_size;
         self.parameter_sets = record.parameter_sets;
-        Ok(())
+        Ok(format)
     }
 
     /// `Dpba`: the attributes the guest's output buffers are to have: the format the picture
@@ -880,7 +1131,7 @@ impl Worker {
     /// whose reply goes to the last fragment's header. A message past
     /// [`MAX_FRAME_MESSAGE_BYTES`] is dropped, its fragments up to the last too, with no reply.
     fn decode_frame(&mut self, bytes: &[u8], last: MessageHeader) -> Handled {
-        let Some(whole) = self.gather(bytes, last)? else {
+        let Some(mut whole) = self.gather(bytes, last)? else {
             return Ok(());
         };
         let message = Message::parse(&whole)?;
@@ -925,7 +1176,14 @@ impl Worker {
             self.send_frame_reply(&mut reply, NO_DECODER);
             return Ok(());
         }
-        self.decode_sample(frame, &sample, &mut reply);
+        if self.decode_sample(frame, &sample, &mut reply) == Carried::Not {
+            // Its fragments wait for this one again, and it is counted as it is carried out.
+            self.counts.frames -= 1;
+            whole.truncate(whole.len().saturating_sub(bytes.len()));
+            self.fragments = whole;
+            self.shared.carry_out_again();
+            return Ok(());
+        }
         self.send_frame_reply(&mut reply, status::NO_ERROR);
         Ok(())
     }
@@ -986,6 +1244,17 @@ impl Worker {
     /// pictures the host decodes none of, whose tiles the guest then decodes in software, as
     /// where the backend decodes none.
     fn open_tiles(&mut self, config: &DecoderConfig) -> Result<(), OsStatus> {
+        let (format, limits) = self.make_tiles(config)?;
+        self.send_tile_requirements(format, limits);
+        Ok(())
+    }
+
+    /// [`Self::open_tiles`], which sends the guest nothing: the format its tiles land in, and the
+    /// tiles its decoder decodes.
+    fn make_tiles(
+        &mut self,
+        config: &DecoderConfig,
+    ) -> Result<(PixelFormat, TileLimits), OsStatus> {
         self.tiles = None;
         let record = read_record(config)?;
         if let Some(undecoded) = undecoded(&*self.backend, &record) {
@@ -999,13 +1268,13 @@ impl Worker {
         let format = record.format.ok_or(status::UNIMPLEMENTED)?;
         let decoder = self.backend.open(config)?;
         let limits = decoder.tile_limits().ok_or(status::UNIMPLEMENTED)?;
-        self.send_tile_requirements(format, limits);
         self.tiles = Some(TileSession {
             decoder,
+            config: config.clone(),
             length_size: record.length_size,
             parameter_sets: record.parameter_sets,
         });
-        Ok(())
+        Ok((format, limits))
     }
 
     /// `TDsr`: the attributes the guest's output buffers are to have (the format the tiles land
@@ -1186,12 +1455,20 @@ impl Worker {
         });
         match sent {
             Ok(reply) => self.shared.let_go(&reply.surfaces),
-            Err(_) => self.counts.unanswered += 1,
+            Err(NoReply::InTime) => self.counts.unanswered += 1,
+            // The guest answers once it goes on, which nothing reads.
+            Err(NoReply::Standing) => {}
         }
     }
 
-    /// Decodes `sample`, frame `frame`, into a buffer the guest lends, and emits it.
-    fn decode_sample(&mut self, frame: i64, sample: &SampleBuffer, reply: &mut FrameReply) {
+    /// Decodes `sample`, frame `frame`, into a buffer the guest lends, and emits it; not where the
+    /// session stands still as it waits for the buffer.
+    fn decode_sample(
+        &mut self,
+        frame: i64,
+        sample: &SampleBuffer,
+        reply: &mut FrameReply,
+    ) -> Carried {
         let reopened = sample
             .format_description
             .as_ref()
@@ -1200,7 +1477,7 @@ impl Worker {
             .map(|config| self.open(&config));
         let access_unit = match reopened {
             Some(Err(status)) => {
-                self.decoder = None;
+                self.close_decoder();
                 self.unmade = true;
                 Err((Failure::Unopened, status))
             }
@@ -1213,13 +1490,17 @@ impl Worker {
         };
         let buffer = match self.create_pixel_buffer(frame) {
             Ok(buffer) => buffer,
-            Err((failure, status)) => {
+            Err(NoBuffer::Standing) => return Carried::Not,
+            Err(NoBuffer::Failed(failure, status)) => {
                 self.emit(frame, Outcome::Failed(failure, status), reply.info);
-                return;
+                return Carried::Out;
             }
         };
         if reply.info & INFO_ASYNCHRONOUS != 0 {
             self.send_frame_reply(reply, status::NO_ERROR);
+        }
+        if let (true, Ok(au)) = (self.behind, &access_unit) {
+            self.catch_up(au, &*buffer.surface);
         }
         let parameter_sets = std::mem::take(&mut self.parameter_sets);
         let decoded = match (access_unit, self.decoder.as_mut()) {
@@ -1229,6 +1510,10 @@ impl Worker {
                 let began = self.runtime.now();
                 let decoded = decoder.decode(&parameter_sets, &au, &*buffer.surface);
                 self.counts.decodes.note(self.runtime.elapsed_since(began));
+                // Whatever its picture came to, the decoder was handed it.
+                if let Some(kept) = &mut self.kept {
+                    kept.took(&au);
+                }
                 decoded.map_err(|status| (Failure::Decoder, status))
             }
         };
@@ -1257,6 +1542,49 @@ impl Worker {
             }
         }
         self.shared.let_go(&[buffer.surface]);
+        Carried::Out
+    }
+
+    /// Hands the decoder, which was handed nothing yet, what the session kept before a save
+    /// ([`Self::kept`]), ahead of the access unit `au`: the parameter sets alone where `au` needs
+    /// nothing else, and else every sample, each picture landing in `output`, the buffer of `au`'s
+    /// own, which overwrites it. What does not decode did not in the session that kept it either,
+    /// or is a failure `au`'s decode answers for. Ends early where the session closes.
+    fn catch_up(&mut self, au: &[u8], output: &dyn LentSurface) {
+        self.behind = false;
+        let (Some(decoder), Some(kept)) = (self.decoder.as_mut(), &self.kept) else {
+            return;
+        };
+        let began = self.runtime.now();
+        let alone = kept.starts_alone(au);
+        // Past the configuration's, which a set of the stream's own takes the place of.
+        self.parameter_sets.extend(match alone {
+            true => kept.sets_in_force(),
+            false => kept.sets(),
+        });
+        let (mut pictures, mut failed) = (0u64, 0u64);
+        for unit in kept.units().take_while(|_| !alone) {
+            if self.shared.closed() {
+                return;
+            }
+            match unit {
+                KeptUnit::Sets(sets) => self.parameter_sets.extend_from_slice(sets),
+                KeptUnit::Picture(unit) => {
+                    pictures += 1;
+                    match decoder.decode(&self.parameter_sets, unit, output) {
+                        // As at a frame's own decode ([`Self::decode_sample`]).
+                        Err(_) | Ok(Decoded::ReferenceMissing) => failed += 1,
+                        Ok(Decoded::Landed(_) | Decoded::Skipped) => self.parameter_sets.clear(),
+                    }
+                }
+            }
+        }
+        log::info!(
+            "hardware video: a VideoToolbox decoder of {} goes on where a suspended VM's was: \
+             {pictures} pictures decoded again in {:.1} ms, {failed} failed",
+            self.codec.name(),
+            self.runtime.elapsed_since(began).as_secs_f64() * 1e3
+        );
     }
 
     fn send_frame_reply(&self, reply: &mut FrameReply, status: OsStatus) {
@@ -1270,14 +1598,14 @@ impl Worker {
         self.shared.post(&message.finish());
     }
 
-    /// A host request of type `kind`, filled by `fill`, and the guest's reply, waited for `wait`;
-    /// `kVTParameterErr` where it was not sent or not answered in time.
+    /// A host request of type `kind`, filled by `fill`, and the guest's reply, waited for `wait`,
+    /// or why there is none.
     fn request(
         &self,
         kind: FourCc,
         wait: Duration,
         fill: impl FnOnce(&mut MessageWriter),
-    ) -> Result<GuestReply, OsStatus> {
+    ) -> Result<GuestReply, NoReply> {
         self.request_then(kind, wait, fill, None)
     }
 
@@ -1288,7 +1616,7 @@ impl Worker {
         wait: Duration,
         fill: impl FnOnce(&mut MessageWriter),
         then: Option<Late>,
-    ) -> Result<GuestReply, OsStatus> {
+    ) -> Result<GuestReply, NoReply> {
         let (id, message) = self.shared.request_message(kind, fill);
         let last = message.finish();
         (self.shared).request_then(&*self.runtime, id, &[], &last, wait, then)
@@ -1296,7 +1624,7 @@ impl Worker {
 
     /// `Dbuf`: the buffer the guest lends for frame `frame`, or why there is none: the guest's
     /// status, or ours, with its cause.
-    fn create_pixel_buffer(&mut self, frame: i64) -> Result<GuestBuffer, (Failure, OsStatus)> {
+    fn create_pixel_buffer(&mut self, frame: i64) -> Result<GuestBuffer, NoBuffer> {
         let reply = self
             .request_then(
                 names::CREATE_PIXEL_BUFFER,
@@ -1306,7 +1634,10 @@ impl Worker {
                 },
                 Some(Box::new(free_late_buffer)),
             )
-            .map_err(|status| (Failure::BufferUnanswered, status))?;
+            .map_err(|none| match none {
+                NoReply::Standing => NoBuffer::Standing,
+                NoReply::InTime => NoBuffer::Failed(Failure::BufferUnanswered, status::PARAMETER),
+            })?;
         let mut surfaces = reply.surfaces.into_iter();
         let surface = surfaces.next();
         // A buffer has one surface; more go back.
@@ -1331,10 +1662,8 @@ impl Worker {
                     self.shared.let_go(&[surface]);
                 }
                 // A buffer is made of its surface, and fails without one.
-                Err((
-                    Failure::BufferRefused,
-                    lent.err().unwrap_or(status::PARAMETER),
-                ))
+                let status = lent.err().unwrap_or(status::PARAMETER);
+                Err(NoBuffer::Failed(Failure::BufferRefused, status))
             }
         }
     }
@@ -1360,7 +1689,9 @@ impl Worker {
         });
         match sent {
             Ok(reply) => self.shared.let_go(&reply.surfaces),
-            Err(_) => self.counts.unanswered += 1,
+            Err(NoReply::InTime) => self.counts.unanswered += 1,
+            // The guest answers once it goes on, which nothing reads.
+            Err(NoReply::Standing) => {}
         }
     }
 

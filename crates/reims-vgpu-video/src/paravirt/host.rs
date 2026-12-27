@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::core::fourcc::FourCc;
@@ -14,7 +15,10 @@ use crate::paravirt::lists::{self, MotionEstimationAnswer};
 use crate::paravirt::message::{GuestUuid, Message, read_header};
 use crate::paravirt::names::{self, HostMessage};
 use crate::paravirt::plist::{self, Value};
-use crate::paravirt::session::{Ended, LentSurface, Link, Session, SessionKind, surface_release};
+use crate::paravirt::saved::Reader;
+use crate::paravirt::session::{
+    Ended, Lend, LentSurface, Link, Session, SessionKind, surface_release,
+};
 use crate::paravirt::status::{self, OsStatus};
 use crate::video_delay::{self, Point};
 
@@ -116,7 +120,21 @@ pub struct Host {
     /// been seen to end ([`Host::close_sessions`], [`Host::end_sessions`],
     /// [`Host::sessions_left`]).
     ending: Mutex<Vec<Ended>>,
+    /// Whether the sessions keep what a save writes of them ([`Host::keep_for_save`]).
+    keeps: AtomicBool,
 }
+
+/// A session as a save writes it ([`Host::saved`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSession {
+    /// The UUID the guest names it by.
+    pub uuid: GuestUuid,
+    /// What makes it go on ([`Host::restore`]).
+    pub bytes: Vec<u8>,
+}
+
+/// The first byte of [`SavedSession::bytes`], a session's kind.
+const SAVED_DECODER: u8 = 0;
 
 impl Default for Host {
     /// A host with no decoder or encoder, which opens no session.
@@ -145,6 +163,7 @@ impl Host {
             encoder_backend: None,
             sessions: Mutex::default(),
             ending: Mutex::default(),
+            keeps: AtomicBool::new(false),
         }
     }
 
@@ -219,15 +238,108 @@ impl Host {
         ending.extend(closed.into_iter().map(Session::close));
     }
 
-    /// The sessions the guest has open, of every kind: what the host holds for the guest from one
-    /// message to the next, which a guest that goes on elsewhere, as a VM whose save was loaded
-    /// does, finds only where each was made again under its UUID.
-    pub fn open_sessions(&self) -> Vec<(GuestUuid, SessionKind)> {
+    /// Has each session opened from now on keep what a save writes of it, for a VM that can be
+    /// suspended: a decoder's samples since its stream's last key picture.
+    pub fn keep_for_save(&self) {
+        self.keeps.store(true, Ordering::SeqCst);
+    }
+
+    /// The sessions the guest has open that a save can't write, each of which the guest would find
+    /// gone in the VM the save makes: an encoder, and a decoder that does not keep its stream
+    /// ([`Self::keep_for_save`]) or whose stream went past what is kept of one.
+    pub fn unsavable_sessions(&self) -> Vec<(GuestUuid, SessionKind)> {
         let sessions = self.sessions.lock();
-        let open = sessions
-            .iter()
-            .map(|(uuid, session)| (*uuid, session.kind()));
-        open.collect()
+        let unsavable = (sessions.iter()).filter(|(_, session)| !session.is_savable());
+        unsavable
+            .map(|(uuid, session)| (*uuid, session.kind()))
+            .collect()
+    }
+
+    /// Has each session a save can write stand still until [`Self::go_on`], as the guest does: it
+    /// ends the message it has in hand, waiting for no answer of the guest's, and keeps those after
+    /// it. [`Self::sessions_at_work`] answers when each does. The device hands the host no message
+    /// of the guest's meanwhile.
+    pub fn stand(&self) {
+        let mut sessions = self.sessions.lock();
+        for session in sessions.values_mut().filter(|session| session.is_savable()) {
+            session.stand();
+        }
+    }
+
+    /// How many of the sessions told to stand still ([`Self::stand`]) have a message in hand, which
+    /// may still write a surface the guest lent. Waits for none of them.
+    pub fn sessions_at_work(&self) -> usize {
+        let Some(runtime) = self.runtime() else {
+            return 0;
+        };
+        let mut sessions = self.sessions.lock();
+        let at_work = sessions.values_mut().filter_map(|session| {
+            // Every one is asked, and not only the first at work.
+            session.is_at_work(runtime).then_some(())
+        });
+        at_work.count()
+    }
+
+    /// The sessions told to stand still ([`Self::stand`]) go on.
+    pub fn go_on(&self) {
+        self.sessions.lock().values_mut().for_each(Session::go_on);
+    }
+
+    /// The sessions the guest has open, each of which stands still ([`Self::stand`]), as a save
+    /// writes them; `None` where one can't be ([`Self::unsavable_sessions`]).
+    pub fn saved(&self) -> Option<Vec<SavedSession>> {
+        let sessions = self.sessions.lock();
+        let Some(runtime) = self.runtime() else {
+            return Some(Vec::new());
+        };
+        let saved = sessions.iter().map(|(&uuid, session)| {
+            let mut bytes = match session.kind() {
+                SessionKind::Decoder => vec![SAVED_DECODER],
+                SessionKind::Encoder => return None,
+            };
+            bytes.extend(session.saved(runtime)?);
+            Some(SavedSession { uuid, bytes })
+        });
+        saved.collect()
+    }
+
+    /// Makes the sessions `saved` ([`Self::saved`]) again, each under its UUID, for the guest of a
+    /// VM's save that a load goes on with: each stands still until [`Self::go_on`], and its
+    /// messages go on `link` until one of the guest's comes with another. `lend` makes a surface
+    /// the guest lent again of the bytes [`LentSurface::saved`] gave. False, with none made, where
+    /// one does not read or is of a codec the host does not decode.
+    #[must_use]
+    pub fn restore(&self, saved: &[SavedSession], link: &Arc<dyn Link>, lend: Lend<'_>) -> bool {
+        let read = |session: &SavedSession| {
+            let mut bytes = Reader::new(&session.bytes);
+            if bytes.u8()? != SAVED_DECODER {
+                return None;
+            }
+            let decoder = decoder::Saved::read(&mut bytes, lend)?;
+            let decodes = self.decoders.iter().any(|d| d.codec == decoder.codec());
+            (bytes.is_at_end() && decodes).then_some((session.uuid, decoder))
+        };
+        let Some(read) = saved.iter().map(read).collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        let Some((backend, runtime)) = &self.backend else {
+            return read.is_empty();
+        };
+        let mut made = HashMap::new();
+        for (uuid, saved) in read {
+            let (backend, runtime) = (Arc::clone(backend), Arc::clone(runtime));
+            match decoder::restore(uuid, saved, backend, runtime, Some(Arc::clone(link))) {
+                Ok(session) => made.insert(uuid, session),
+                Err(error) => {
+                    log::warn!("hardware video: a decoder session's thread did not start: {error}");
+                    made.into_values()
+                        .for_each(|session: Session| drop(session.end()));
+                    return false;
+                }
+            };
+        }
+        self.sessions.lock().extend(made);
+        true
     }
 
     /// How many sessions the guest closed whose threads have not ended: each may still write a
@@ -419,7 +531,9 @@ impl Host {
         let (Some(codec), Some((backend, runtime))) = (codec, &self.backend) else {
             return status::COULD_NOT_FIND_VIDEO_DECODER;
         };
-        match decoder::start(uuid, codec, Arc::clone(backend), Arc::clone(runtime), link) {
+        let keeps = self.keeps.load(Ordering::SeqCst);
+        let (backend, runtime) = (Arc::clone(backend), Arc::clone(runtime));
+        match decoder::start(uuid, codec, backend, runtime, link, keeps) {
             Ok(session) => {
                 // The one it replaces is closed, as a close of its UUID closes it.
                 self.close_sessions(|sessions| {

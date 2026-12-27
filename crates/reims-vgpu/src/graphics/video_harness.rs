@@ -5,7 +5,7 @@
 //!
 //! - **Its streams** are our own ([`Stream`]): libvpx's VP9 profile 0 stream of ffmpeg's
 //!   `testsrc2`, with each frame's MD5 over its NV12 planes as `vpxdec` decodes it, which the
-//!   video crate's VP9 tests read too; and, for a Mac host's arm beside it, x264's H.264 High
+//!   video crate's VP9 tests read too; and, for a card's arm beside it, x264's H.264 High
 //!   stream of the same source, with each frame's MD5 as ffmpeg decodes it
 //!   ([`Stream::h264_high`]), and the video crate's AV1 stream of SVT-AV1's
 //!   ([`Stream::av1_main`]). Never a guest's.
@@ -20,6 +20,9 @@
 //!   surface the guest has back (the guest fills it, and finds the fill as it left it); every
 //!   picture emitted noErr is the stream's; every frame is answered within [`MESSAGE_BOUND`]
 //!   of real time, so a run that would hang fails instead.
+//! - **A suspend** ([`run_suspended`]): as a frame's buffer is asked for, the VM is saved and the
+//!   session goes on from the save as a new one, whose decoder starts anew; the rules above hold
+//!   across it.
 //! - **Seeds**: a seeded test draws its schedule from each seed of its own list
 //!   ([`Schedule::seeded`]), or from `RVG_VIDEO_SEED` alone where it is set, read only here; a
 //!   failure prints `RVG_VIDEO_SEED=<seed>` and the schedule, which replays the same delays at
@@ -107,19 +110,19 @@ const VP9_LAYERS_MD5: &str =
 /// x264's H.264 High stream: 640x360, 30 frames of ffmpeg's `testsrc2`, one IDR picture and no B
 /// slices, so its decode order is its output order, in Annex B (ffmpeg 9.0.2's libx264, x264
 /// core 165 r3222: `-profile:v high -pix_fmt yuv420p -crf 23`, `bframes=0:keyint=30`).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const H264_HIGH: &[u8] = include_bytes!("video_harness/streams/high-640x360.264");
 /// Each picture's MD5 of [`H264_HIGH`], over its NV12 planes as ffmpeg's decoder writes them
 /// (`-pix_fmt nv12 -f framemd5`), in decode order.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const H264_HIGH_MD5: &str = include_str!("video_harness/streams/high-640x360.md5");
 
 /// SVT-AV1's Main stream at 8 bits: 352x288, 17 frames, in IVF.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const AV1_MAIN_IVF: &[u8] =
     include_bytes!("../../../reims-vgpu-video/src/codec/av1/tests/streams/svt-main8.ivf");
 /// Its frames' MD5s over their NV12 planes as dav1d decodes them, one a line.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const AV1_MAIN_MD5: &str =
     include_str!("../../../reims-vgpu-video/src/codec/av1/tests/streams/svt-main8.md5");
 
@@ -170,7 +173,7 @@ impl Stream {
     /// [`H264_HIGH`], its MD5s [`H264_HIGH_MD5`]'s: its `avcC` of its parameter sets, and each
     /// access unit's NAL units but those, each behind a four-byte length, as a sample carries
     /// them.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn h264_high() -> Stream {
         use reims_vgpu_video::codec::encode::{Codec as Encoded, record::Record};
         use reims_vgpu_video::codec::h264::nal::access_units;
@@ -193,12 +196,12 @@ impl Stream {
 
     /// [`AV1_MAIN_IVF`], its MD5s [`AV1_MAIN_MD5`]'s: its `av1C` of its first sample's sequence
     /// header, Main at 8 bits, 4:2:0.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn av1_main() -> Stream {
         let samples = ivf_frames(AV1_MAIN_IVF);
         let md5s: Vec<String> = AV1_MAIN_MD5.lines().map(str::to_owned).collect();
         assert_eq!(samples.len(), md5s.len(), "a picture of each sample");
-        let sequence = reims_vgpu_video::videotoolbox::av1_sequence(&samples[0]);
+        let sequence = reims_vgpu_video::codec::av1::obu::sequence_header_of(&samples[0]);
         Stream {
             name: "svt-main8 (SVT-AV1, 352x288)",
             codec: Codec::Av1,
@@ -238,7 +241,7 @@ impl Stream {
     }
 
     /// Its format description, as a guest's VideoToolbox writes one.
-    fn description(&self) -> Vec<u8> {
+    pub(super) fn description(&self) -> Vec<u8> {
         let (name, record_box): (&[u8], &[u8; 4]) = match self.codec {
             Codec::H264 => (b"\x05H.264", b"avcC"),
             Codec::Av1 => (b"\x03AV1", b"av1C"),
@@ -411,7 +414,9 @@ pub(super) fn host_of(
         profiles,
         max_level,
     }];
-    Host::with_backend(decoders, backend, runtime)
+    let host = Host::with_backend(decoders, backend, runtime);
+    host.keep_for_save();
+    host
 }
 
 /// A runtime over another's virtual clock that knows when its threads' timed waits and sleeps
@@ -629,10 +634,13 @@ struct Guest<'a> {
     height: u32,
     /// When the run began, in real time ([`RUN_BOUND`]).
     began: MonoTime,
+    /// The frames as whose buffer is asked for the VM is suspended and goes on
+    /// ([`Self::suspend`]).
+    suspends: Vec<i64>,
 }
 
 impl<'a> Guest<'a> {
-    fn new(rig: &'a Rig, stream: &Stream) -> Self {
+    fn new(rig: &'a Rig, stream: &Stream, suspends: &[i64]) -> Self {
         let (sender, sent) = mpsc::channel();
         let link: Arc<dyn Link> = Arc::new(RecordingLink {
             runtime: Arc::clone(&rig.runtime),
@@ -661,6 +669,7 @@ impl<'a> Guest<'a> {
             width: stream.width,
             height: stream.height,
             began: StdRuntime.now(),
+            suspends: suspends.to_vec(),
         }
     }
 
@@ -814,7 +823,14 @@ impl<'a> Guest<'a> {
                 continue;
             };
             match &header.message_type.to_be_bytes() {
-                b"Dbuf" => self.lend(&header, at, &mut out),
+                b"Dbuf" => match self.suspends.iter().position(|&at| at == frame) {
+                    // It is asked for again once the VM goes on.
+                    Some(at) => {
+                        self.suspends.remove(at);
+                        self.suspend();
+                    }
+                    None => self.lend(&header, at, &mut out),
+                },
                 b"Demt" => {
                     out.emitted = status_of(&bytes);
                     out.info = info_of(&bytes);
@@ -833,6 +849,28 @@ impl<'a> Guest<'a> {
             }
         }
         out
+    }
+
+    /// Suspends the VM and has it go on: the session stands still and is saved, ends with its
+    /// decoder as the process that ran it does, and is made again of the save.
+    fn suspend(&mut self) {
+        let host = &self.rig.host;
+        assert_eq!(
+            host.unsavable_sessions(),
+            [],
+            "a session a save can't write"
+        );
+        host.stand();
+        let started = StdRuntime.now();
+        while host.sessions_at_work() > 0 {
+            assert!(!self.past_bounds(started), "a session that does not stand");
+            (self.rig.idle)(None);
+        }
+        let saved = host.saved().expect("the session saved");
+        host.end_sessions();
+        assert_eq!(host.sessions_left(MESSAGE_BOUND), 0);
+        assert!(host.restore(&saved, &self.link, &GuestSurface::lent_again));
+        host.go_on();
     }
 
     /// Answers `Dbuf` `header` with the next surface the host does not hold, lent.
@@ -1035,8 +1073,31 @@ fn entry_of(at: MonoTime, way: Way, bytes: &[u8]) -> Entry {
 /// until every delay it gave has passed, and a second more for what the host lets go of then,
 /// and ends the session.
 pub(super) fn run(rig: &Rig, stream: &Stream, frames: Option<usize>, schedule: Schedule) -> Run {
+    played(rig, stream, frames, schedule, &[])
+}
+
+/// [`run`] of `stream` whole with no delay, the VM suspended and going on in the middle of each of
+/// the frames `suspends` ([`Guest::suspend`]): asserts that every picture is the stream's and every
+/// rule is kept.
+pub(super) fn run_suspended(rig: &Rig, stream: &Stream, suspends: &[i64]) {
+    let played = played(rig, stream, None, Schedule::new(), suspends);
+    played.assert_kept();
+    assert_eq!(played.frames.len(), stream.samples.len());
+    for frame in &played.frames {
+        assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());
+    }
+}
+
+/// [`run`], suspended at each of `suspends` ([`run_suspended`]).
+fn played(
+    rig: &Rig,
+    stream: &Stream,
+    frames: Option<usize>,
+    schedule: Schedule,
+    suspends: &[i64],
+) -> Run {
     let installed = video_delay::install(schedule.clone(), Arc::clone(&rig.runtime));
-    let mut guest = Guest::new(rig, stream);
+    let mut guest = Guest::new(rig, stream, suspends);
     let mut outcomes = Vec::new();
     match guest.open(stream) {
         Ok(()) => {

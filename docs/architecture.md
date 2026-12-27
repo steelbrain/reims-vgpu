@@ -1148,6 +1148,13 @@ taken again at their addresses in another process.
   decode session keeps as it decodes (`reims-vgpu-video`'s `codec/kept.rs`), and not as the
   hardware's pictures. The session made again hands them to its decoder before its next picture
   (`graphics/video_host.rs`, "A session saved"). An encode session refuses the save.
+- **A session of VideoToolbox's paravirtual path** (an arm64 guest's video, and AV1 in an x86-64
+  macOS 14 guest) lives on a thread of its own, which has the guest's messages in turn. As the guest
+  stops, each decoder's session stands still: it ends the message in hand without waiting for the
+  guest, and a frame whose buffer the guest had not lent is carried out from its start later. The save
+  writes the session with its stream since the last key picture, and the load makes it again under the
+  guest's UUID (`reims-vgpu-video`'s `paravirt/decoder.rs`, "A save of the VM"). An encoder's session
+  refuses the save.
 - **An indirect command buffer** is saved as its block's bytes and what the CPU set of its commands
   that no byte holds: each one's own pipeline state, its draw's primitive type, its strides and its
   barrier (`reims-vgpu-vulkan/src/rt_platform/icb.rs`, "What no record holds"). A load sets these
@@ -1175,11 +1182,10 @@ taken again at their addresses in another process.
   suspended on with its state, so an update of the library does not end the way back.
 - **Refused in words:** every reason is a sentence for the user (`refused.rs`, `Refused`), which QEMU
   passes on as its migration's error, and the VM runs on. What refuses a save is a driver that gives
-  no block again at its address, a video encode session, a decode session whose stream has run past
-  its bound (64 MiB) since the last picture a decoder can start at, any open session of VideoToolbox's
-  paravirtual path (an arm64 guest's video, and AV1 in an x86-64 macOS 14 guest), an object in memory
-  its app gave back since, a command of an indirect command buffer that draws with a pipeline state its
-  app has let go of, and work the guest still waits for.
+  no block again at its address, a video encode session, VideoToolbox's paravirtual path's among them,
+  a decode session whose stream has run past its bound (64 MiB) since the last picture a decoder can
+  start at, an object in memory its app gave back since, a command of an indirect command buffer that
+  draws with a pipeline state its app has let go of, and work the guest still waits for.
 
 15.2 and 15.4 are retired with the paravirtualized device's two-tier lifetimes and device state.
 

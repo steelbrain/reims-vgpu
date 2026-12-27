@@ -4,7 +4,7 @@
 //!
 //! - A session is made from the stream's parameter sets, NAL units without their start codes, or
 //!   for VP9, which has none, from a `vpcC` record written here as the destination says, and for
-//!   AV1 from an `av1C` record written here of its sequence header ([`av1_sequence`]), for a
+//!   AV1 from an `av1C` record written here of its sequence header ([`obu::sequence_header_of`]), for a
 //!   destination of the guest's own buffer attributes ([`Destination`]): its CoreVideo
 //!   format, size, and row and plane alignments, so that a picture's planes lie as the guest's
 //!   surface's do. A session that requires the hardware decoder
@@ -30,6 +30,8 @@ use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::Once;
 
+#[cfg(doc)]
+use crate::codec::av1::obu;
 use crate::core::fourcc::FourCc;
 
 mod decoder;
@@ -37,7 +39,7 @@ mod encoder;
 mod ffi;
 mod probe;
 
-pub use decoder::{Decoder, PixelBuffer, Surface, SurfaceLock, SurfacePlane, av1_sequence};
+pub use decoder::{Decoder, PixelBuffer, Surface, SurfaceLock, SurfacePlane};
 pub use encoder::{Encoded, Encoder, EncoderOffer, Output, Sample, encoder_offers};
 pub use probe::{Offer, hardware_offers, hardware_takes};
 
@@ -50,7 +52,7 @@ pub enum Codec {
     Hevc,
     /// VP9, `vp09`: no parameter sets, and each sample whole, a frame or a superframe.
     Vp9,
-    /// AV1, `av01`: its sequence header as its one parameter set ([`av1_sequence`]), and each
+    /// AV1, `av01`: its sequence header as its one parameter set ([`obu::sequence_header_of`]), and each
     /// sample whole, a temporal unit.
     Av1,
 }

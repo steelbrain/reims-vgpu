@@ -108,8 +108,8 @@ impl Census {
         }
     }
 
-    /// Counts an open session of VideoToolbox's paravirtual path of `kind`, which no load makes
-    /// again: a video session, and by its kind besides.
+    /// Counts an open session of VideoToolbox's paravirtual path of `kind` that no save writes: a
+    /// video session, and by its kind besides.
     pub(crate) fn add_paravirtual(&mut self, kind: SessionKind) {
         self.objects += 1;
         self.count(VIDEO_SESSION);

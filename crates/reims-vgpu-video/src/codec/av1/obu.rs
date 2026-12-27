@@ -72,6 +72,37 @@ pub fn obus(sample: &[u8]) -> Obus<'_> {
     }
 }
 
+/// The sequence header OBU whose payload is `payload`, with its size and no extension.
+pub fn sequence_header_obu(payload: &[u8]) -> Vec<u8> {
+    let mut obu = vec![(SEQUENCE_HEADER << 3) | 2];
+    // `leb128()`: the low 7 bits of each byte, and whether more follow (4.10.5).
+    let mut size = payload.len();
+    loop {
+        let [low, ..] = size.to_le_bytes();
+        size >>= 7;
+        obu.push((low & 0x7f) | if size == 0 { 0 } else { 0x80 });
+        if size == 0 {
+            break;
+        }
+    }
+    obu.extend_from_slice(payload);
+    obu
+}
+
+/// The sequence header OBU of `sample`, as an AV1 stream's one parameter set: the last of them,
+/// as [`sequence_header_obu`] writes it; `None` for a sample that has none, or whose OBUs do not
+/// read.
+pub fn sequence_header_of(sample: &[u8]) -> Option<Vec<u8>> {
+    let mut sequence = None;
+    for unit in obus(sample) {
+        let unit = unit.ok()?;
+        if unit.obu_type == SEQUENCE_HEADER {
+            sequence = Some(unit.payload);
+        }
+    }
+    sequence.map(sequence_header_obu)
+}
+
 /// The iterator [`obus`] returns.
 pub struct Obus<'a> {
     rest: &'a [u8],

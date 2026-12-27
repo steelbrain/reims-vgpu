@@ -31,6 +31,10 @@ impl LentSurface for Surface {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+
+    fn saved(&self) -> Vec<u8> {
+        self.0.to_le_bytes().to_vec()
+    }
 }
 
 /// The `rels` boxes `sent` carried.
@@ -51,6 +55,7 @@ fn a_ring_reaches_the_threads_queue_and_keeps_no_session() {
     let session = Session::start(
         GuestUuid([1; 16]),
         SessionKind::Decoder,
+        Begin::default(),
         &*runtime,
         None,
         move |shared, jobs| {
@@ -140,7 +145,7 @@ fn a_reply_that_comes_as_its_wait_ends_gets_what_its_request_left() {
         Duration::from_millis(1),
         Some(then),
     );
-    assert_eq!(answered.err(), Some(status::PARAMETER));
+    assert_eq!(answered.err(), Some(NoReply::InTime));
     let sent = sent.0.lock();
     let after_request = &sent[1..];
     assert_eq!(after_request, [b"then".to_vec(), surface_release(&[9])]);
@@ -157,6 +162,10 @@ impl LentSurface for Noted {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn saved(&self) -> Vec<u8> {
+        self.id().to_le_bytes().to_vec()
     }
 
     fn letting_go(&self) {
@@ -180,4 +189,45 @@ fn a_surface_let_go_is_told_so_sent_or_not() {
     let unsent = Arc::new(Noted::default());
     unlinked.let_go(&[Arc::clone(&unsent) as Arc<dyn LentSurface>]);
     assert!(unsent.0.load(Ordering::SeqCst), "with no link to send on");
+}
+
+/// A session that stands still waits for no reply, neither of a request already waiting nor of one
+/// it sends from then on, and what each left for its late reply is kept for the reply the guest
+/// gives once it goes on.
+#[test]
+fn a_session_that_stands_waits_for_no_reply_and_takes_each_late() {
+    let sent = Arc::new(Sent::default());
+    let link: Arc<dyn Link> = Arc::clone(&sent) as Arc<dyn Link>;
+    let shared = Shared::new(GuestUuid([1; 16]), Some(link));
+    let runtime = StdRuntime::shared();
+    let asked = |kind: &[u8; 4]| {
+        let (id, message) = shared.request_message(FourCc::new(*kind), |_| {});
+        let then: Late = Box::new(|shared: &Shared, reply: &GuestReply| {
+            shared.send(&reply.bytes);
+        });
+        let no_hang = Duration::from_secs(60);
+        let message = message.finish();
+        let answered = shared.request_then(&*runtime, id, &[], &message, no_hang, Some(then));
+        assert_eq!(answered.err(), Some(NoReply::Standing));
+        id
+    };
+    let waiting = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| asked(b"Dbuf"));
+        while shared.waiting.lock().is_empty() {
+            std::thread::yield_now();
+        }
+        shared.standing.store(true, Ordering::SeqCst);
+        shared.end_waits();
+        waiting.join().unwrap()
+    });
+    let sent_since = asked(b"Dbuf");
+    shared.standing.store(false, Ordering::SeqCst);
+    for (id, lend) in [(waiting, 7), (sent_since, 8)] {
+        shared.deliver_reply(id, b"late", vec![Arc::new(Surface(lend))]);
+        let sent = sent.0.lock();
+        assert_eq!(
+            sent[sent.len() - 2..],
+            [b"late".to_vec(), surface_release(&[lend])]
+        );
+    }
 }

@@ -43,7 +43,7 @@ use super::super::decode::{
 use super::super::vt::VtBackend;
 use super::{
     GuestBytes, Picture, QuietClock, RAM_BYTES, Rig, Stream, Verdict,
-    failed_decodes_said_once_a_kind, host_of, run, seeds,
+    failed_decodes_said_once_a_kind, host_of, run, run_suspended, seeds,
 };
 
 #[cfg(target_os = "linux")]
@@ -411,6 +411,15 @@ fn each_seed_keeps_the_rules(point: Point, menu: &[Duration]) {
             assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());
         }
     }
+}
+
+/// A session whose VM is suspended in the middle of a frame, three times over, goes on with every
+/// picture the stream's, its new decoder handed every sample since the key frame, and every rule
+/// is kept.
+#[test]
+fn a_suspended_session_goes_on_with_every_picture_the_streams() {
+    let (rig, _keep) = rig();
+    run_suspended(&rig, &stream(), &[1, 9, 17]);
 }
 
 /// With no delay, each of the stream's pictures lands in the surface the guest lent as the

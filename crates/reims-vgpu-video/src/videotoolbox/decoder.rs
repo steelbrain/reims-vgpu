@@ -346,30 +346,6 @@ fn destination_attributes(destination: &Destination) -> Result<Cf, VtError> {
     dictionary(&pairs)
 }
 
-/// The sequence header OBU of `sample`, OBUs in the low overhead format, as an AV1 stream's one
-/// parameter set: the last of them, with its size and no extension; `None` for a sample that has
-/// none, or whose OBUs do not read.
-pub fn av1_sequence(sample: &[u8]) -> Option<Vec<u8>> {
-    let mut sequence = None;
-    for unit in obu::obus(sample) {
-        let unit = unit.ok()?;
-        if unit.obu_type == obu::SEQUENCE_HEADER {
-            sequence = Some(unit.payload);
-        }
-    }
-    let payload = sequence?;
-    // The type in four bits, no extension and a size (`leb128()`).
-    let mut out = vec![(obu::SEQUENCE_HEADER << 3) | 2];
-    let mut size = payload.len();
-    while size > 0x7f {
-        out.push(0x80 | u8::try_from(size & 0x7f).ok()?);
-        size >>= 7;
-    }
-    out.push(u8::try_from(size).ok()?);
-    out.extend_from_slice(payload);
-    Some(out)
-}
-
 /// The `av1C` payload (`codec::av1`'s `DecoderConfiguration`) of the AV1 stream of `sequence`,
 /// its sequence header OBU; `None` for one that does not read.
 fn av1c_of(sequence: &[u8]) -> Option<Vec<u8>> {
@@ -738,7 +714,7 @@ mod tests {
     fn an_av1_streams_record_is_its_sequence_headers() {
         for stream in av1::tests::STREAMS {
             let samples = av1::tests::samples(stream.ivf);
-            let sequence = av1_sequence(samples[0]).expect("a sequence header");
+            let sequence = obu::sequence_header_of(samples[0]).expect("a sequence header");
             let record = av1c_of(&sequence).expect("a record");
             let read = av1::DecoderConfiguration::parse(&record).expect("an av1C");
             assert_eq!(read.bit_depth(), stream.bit_depth, "{}", stream.name);
@@ -750,11 +726,15 @@ mod tests {
             assert_eq!(read.seq_profile, header.seq_profile);
             assert_eq!(read.chroma_subsampling_x, header.color.subsampling_x);
             assert_eq!(read.chroma_subsampling_y, header.color.subsampling_y);
-            assert_eq!(av1_sequence(&sequence), Some(sequence));
+            assert_eq!(obu::sequence_header_of(&sequence), Some(sequence));
         }
-        assert_eq!(av1_sequence(&[0x12, 0x00]), None, "a temporal delimiter");
         assert_eq!(
-            av1_sequence(&[0x0a, 0x05, 0x00]),
+            obu::sequence_header_of(&[0x12, 0x00]),
+            None,
+            "a temporal delimiter"
+        );
+        assert_eq!(
+            obu::sequence_header_of(&[0x0a, 0x05, 0x00]),
             None,
             "an OBU past its end"
         );
@@ -779,7 +759,7 @@ mod tests {
             let samples: Vec<Vec<u8>> = (av1::tests::samples(stream.ivf).into_iter())
                 .map(av1::tests::without_temporal_delimiters)
                 .collect();
-            let sequence = av1_sequence(&samples[0]).expect("a sequence header");
+            let sequence = obu::sequence_header_of(&samples[0]).expect("a sequence header");
             let destination = landing(format, stream.size);
             let mut decoder = match Decoder::new(Codec::Av1, &[&sequence], &destination, true) {
                 Ok(decoder) => decoder,

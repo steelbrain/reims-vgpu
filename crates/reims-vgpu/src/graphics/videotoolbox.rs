@@ -50,6 +50,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
     RGFX_VIDEO_VP9_PROFILE_2, RgfxVideoCodecCaps,
 };
+use reims_vgpu_video::codec::av1::obu::sequence_header_of;
 use reims_vgpu_video::codec::encode::nal::split_annex_b;
 use reims_vgpu_video::codec::vp9;
 use reims_vgpu_video::core::backend::BackendError as VideoError;
@@ -585,8 +586,8 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
             Codec::H264 | Codec::Hevc | Codec::Vp9 => self.session(parameter_sets, destination),
             Codec::Av1 => {
                 let first = self.parameter_sets.is_empty();
-                let sequence = vt::av1_sequence(parameter_sets)
-                    .or_else(|| vt::av1_sequence(au).filter(|_| first));
+                let sequence = sequence_header_of(parameter_sets)
+                    .or_else(|| sequence_header_of(au).filter(|_| first));
                 self.session(&sequence.unwrap_or_default(), destination)
             }
         }?;

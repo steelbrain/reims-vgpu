@@ -31,7 +31,7 @@ use reims_vgpu_vulkan::core::platform::{Handle as _, Platform as _};
 use super::super::decode::GraphicsDecoder;
 use super::super::decode::surface_pages::guest_ram::{RAM, guest_ram};
 use super::super::vt::VtBackend;
-use super::{CardBytes, RAM_BYTES, Rig, Run, Stream, Verdict, host_of, run, seeds};
+use super::{CardBytes, RAM_BYTES, Rig, Run, Stream, Verdict, host_of, run, run_suspended, seeds};
 use crate::platform::ApiPlatform as _;
 
 /// A rig of `codec` on the rt platform's device and VideoToolbox's arm, and what it keeps alive;
@@ -111,6 +111,19 @@ fn every_picture_lands_as_the_stream_has_it() {
             "a GPU copy for each picture: {}",
             played.report()
         );
+    }
+}
+
+/// A session whose VM is suspended in the middle of a frame, three times over, goes on with every
+/// picture the stream's: after the first, between key frames and, of AV1's stream, at one.
+#[test]
+#[ignore = "needs VideoToolbox's hardware decoder and the GPU: run on a Mac host"]
+fn a_suspended_session_goes_on_with_every_picture_the_streams() {
+    for stream in streams() {
+        crate::entry::run(|| {
+            let (rig, _keep) = rig(stream.codec);
+            run_suspended(&rig, &stream, &[1, 9, 16]);
+        });
     }
 }
 

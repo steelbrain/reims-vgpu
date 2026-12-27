@@ -55,6 +55,10 @@ impl LentSurface for Surface {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+
+    fn saved(&self) -> Vec<u8> {
+        self.0.to_le_bytes().to_vec()
+    }
 }
 
 /// A lent surface that notes, as the host lets go of it, how many encoders were dropped by then.
@@ -72,6 +76,10 @@ impl LentSurface for Watching {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn saved(&self) -> Vec<u8> {
+        self.id.to_le_bytes().to_vec()
     }
 
     fn letting_go(&self) {

@@ -186,7 +186,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
     RgfxVideoCodecCaps,
 };
-use reims_vgpu_video::codec::kept::{KeptCodec, KeptStream, KeptUnit};
+use reims_vgpu_video::codec::kept::{KEPT_MOST, KeptCodec, KeptStream, KeptUnit};
 use reims_vgpu_video::codec::{PictureStart, vp9};
 use reims_vgpu_video::core::device_memory::MemoryIdentity;
 use reims_vgpu_video::core::device_wait::{KeptMark, Lingering, Polled, poll_until};
@@ -2159,10 +2159,6 @@ impl<P: Platform> Decoding<P> {
         );
     }
 }
-
-/// The most bytes of a session's stream kept for a save: two groups of pictures of 5 s each at
-/// 50 Mbit/s, past what a 4K stream of a site or a phone's camera takes.
-const KEPT_MOST: usize = 64 << 20;
 
 /// The codec `codec` (`RGFX_VIDEO_CODEC_*`) of the streams kept, where they are.
 fn kept_codec(codec: u32) -> Option<KeptCodec> {

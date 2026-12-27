@@ -11,32 +11,48 @@
 //! A decoder that starts there skips that one's leading pictures, which nothing needs: a CRA
 //! picture's reference picture set, which holds all its leading pictures predict from of what came
 //! before it, has no picture before the last random access picture in decoding or output order
-//! (H.265 8.3.2).
+//! (H.265 8.3.2). An AV1 key frame shown at once and a VP9 key frame refresh every reference slot
+//! and reset what is carried from frame to frame (AV1 7.20 and 7.21, VP9 8.4.2 and 8.10), so the
+//! units kept start at the last sample whose first frame is one. An AV1 key frame shown later
+//! refreshes the slots only then, and the frames between may predict from older ones, so it starts
+//! nothing over.
 //!
 //! **Parameter sets** outlive the pictures they came with: the sets of the units let go of are
 //! kept, the last of each kind and id, and handed over first, sequence sets before picture sets.
-//! HEVC's video parameter sets are not kept, as the decoder reads nothing of them.
+//! HEVC's video parameter sets are not kept, as the decoder reads nothing of them. AV1's one set is
+//! its sequence header, which an OBU carries; VP9 has none.
 //!
 //! **Bounded.** Past a limit of bytes the units are let go of, and the stream is not kept again
 //! until its next random access picture: a stream that starts once and goes on for hours is not
 //! made again.
 
+use super::av1::obu::{self, obus};
 use super::h264::bits::BitReader;
 use super::h264::nal::{AnnexB, NalUnit as H264Unit, nal_type as h264_type};
 use super::h264::sps::Sps as H264Sps;
 use super::hevc::nal::{NalUnit as HevcUnit, is_bla, is_idr, is_irap, nal_type as hevc_type};
 use super::hevc::sps::Sps as HevcSps;
+use super::vp9::superframe;
+
+/// The most bytes of a session's stream kept for a save: two groups of pictures of 5 s each at
+/// 50 Mbit/s, past what a 4K stream of a site or a phone's camera takes.
+pub const KEPT_MOST: usize = 64 << 20;
 
 /// What a unit kept costs beside its bytes, so that a stream of tiny ones is bounded too.
 const UNIT_COST: usize = 64;
 
-/// A codec whose streams are kept, in Annex B form.
+/// A codec whose streams are kept: H.264's and HEVC's in Annex B form, AV1's and VP9's samples
+/// whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeptCodec {
     /// H.264.
     H264,
     /// HEVC.
     Hevc,
+    /// AV1: temporal units in the low overhead bitstream format.
+    Av1,
+    /// VP9: frames and superframes.
+    Vp9,
 }
 
 /// What a decoder was handed.
@@ -79,7 +95,7 @@ struct KeptSet {
     /// Whether it is a picture parameter set, which goes after the sequence's.
     picture: bool,
     id: u8,
-    /// The NAL unit, without its start code.
+    /// The NAL unit, without its start code, or the sequence header OBU's payload.
     unit: Box<[u8]>,
 }
 
@@ -166,19 +182,27 @@ impl KeptStream {
         !self.lost && (self.now.alone || self.before.is_some())
     }
 
-    /// The parameter sets of the units let go of, in Annex B form: empty where there are none.
+    /// The parameter sets of the units let go of, in Annex B form, or AV1's as an OBU: empty where
+    /// there are none.
     pub fn sets(&self) -> Vec<u8> {
         let of = |picture| self.sets.iter().filter(move |set| set.picture == picture);
         let mut sets = Vec::new();
         for set in of(false).chain(of(true)) {
-            sets.extend_from_slice(&[0, 0, 0, 1]);
-            sets.extend_from_slice(&set.unit);
+            match self.codec {
+                KeptCodec::H264 | KeptCodec::Hevc => {
+                    sets.extend_from_slice(&[0, 0, 0, 1]);
+                    sets.extend_from_slice(&set.unit);
+                }
+                KeptCodec::Av1 | KeptCodec::Vp9 => {
+                    sets.extend(obu::sequence_header_obu(&set.unit));
+                }
+            }
         }
         sets
     }
 
-    /// Every parameter set in force, those of the units among them, in Annex B form: what a
-    /// decoder needs before an access unit that starts alone ([`Self::starts_alone`]).
+    /// Every parameter set in force, those of the units among them, as [`Self::sets`] gives them:
+    /// what a decoder needs before an access unit that starts alone ([`Self::starts_alone`]).
     pub fn sets_in_force(&self) -> Vec<u8> {
         let mut all = Self::new(self.codec, self.limit);
         all.keep_sets(&self.sets());
@@ -264,22 +288,38 @@ impl KeptStream {
     /// Keeps `units`' parameter sets, each in place of the last of its kind and id. One that does
     /// not parse, which the decoder refused too, is not kept.
     fn keep_sets(&mut self, units: &[u8]) {
-        for unit in AnnexB::new(units) {
-            let Some((picture, id)) = self.set_of(unit) else {
-                continue;
-            };
-            let same = |set: &&mut KeptSet| (set.picture, set.id) == (picture, id);
-            let was = match self.sets.iter_mut().find(same) {
-                Some(set) if *set.unit == *unit => continue,
-                Some(set) => std::mem::replace(&mut set.unit, unit.into()).len(),
-                None => {
-                    let unit = unit.into();
-                    self.sets.push(KeptSet { picture, id, unit });
-                    0
+        match self.codec {
+            KeptCodec::H264 | KeptCodec::Hevc => {
+                for unit in AnnexB::new(units) {
+                    if let Some((picture, id)) = self.set_of(unit) {
+                        self.keep_set(picture, id, unit);
+                    }
                 }
-            };
-            self.held = self.held.saturating_sub(was).saturating_add(unit.len());
+            }
+            KeptCodec::Av1 => {
+                for obu in obus(units).map_while(Result::ok) {
+                    if obu.obu_type == obu::SEQUENCE_HEADER {
+                        self.keep_set(false, 0, obu.payload);
+                    }
+                }
+            }
+            KeptCodec::Vp9 => {}
         }
+    }
+
+    /// Keeps `unit` in place of the set of its kind and `id`.
+    fn keep_set(&mut self, picture: bool, id: u8, unit: &[u8]) {
+        let same = |set: &&mut KeptSet| (set.picture, set.id) == (picture, id);
+        let was = match self.sets.iter_mut().find(same) {
+            Some(set) if *set.unit == *unit => return,
+            Some(set) => std::mem::replace(&mut set.unit, unit.into()).len(),
+            None => {
+                let unit = unit.into();
+                self.sets.push(KeptSet { picture, id, unit });
+                0
+            }
+        };
+        self.held = self.held.saturating_sub(was).saturating_add(unit.len());
     }
 
     /// Whether `unit` is a picture parameter set or a sequence one, and its id; `None` where it is
@@ -302,18 +342,21 @@ impl KeptStream {
                     _ => None,
                 }
             }
+            KeptCodec::Av1 | KeptCodec::Vp9 => None,
         }
     }
 
-    /// How `au` starts the stream over, by its first slice; `None` where it does not.
+    /// How `au` starts the stream over, by its first slice or frame; `None` where it does not.
     fn start(&self, au: &[u8]) -> Option<Start> {
-        AnnexB::new(au).find_map(|unit| match self.codec {
-            KeptCodec::H264 => match H264Unit::new(unit).ok()?.unit_type() {
-                h264_type::IDR => Some(Some(Start::Alone)),
-                h264_type::SLICE => Some(None),
-                _ => None,
-            },
-            KeptCodec::Hevc => {
+        match self.codec {
+            KeptCodec::H264 => {
+                AnnexB::new(au).find_map(|unit| match H264Unit::new(unit).ok()?.unit_type() {
+                    h264_type::IDR => Some(Some(Start::Alone)),
+                    h264_type::SLICE => Some(None),
+                    _ => None,
+                })?
+            }
+            KeptCodec::Hevc => AnnexB::new(au).find_map(|unit| {
                 let nal = HevcUnit::new(unit).ok()?;
                 let kind = nal.unit_type();
                 (nal.layer_id() == 0 && nal.is_vcl()).then(|| {
@@ -321,9 +364,34 @@ impl KeptStream {
                     let start = if alone { Start::Alone } else { Start::Open };
                     is_irap(kind).then_some(start)
                 })
-            }
-        })?
+            })?,
+            KeptCodec::Av1 => av1_starts_alone(au).then_some(Start::Alone),
+            KeptCodec::Vp9 => vp9_starts_alone(au).then_some(Start::Alone),
+        }
     }
+}
+
+/// Whether the first frame of the temporal unit `sample` is a key frame shown at once
+/// (`show_existing_frame` 0, `frame_type` `KEY_FRAME` and `show_frame` 1, the first four bits of
+/// its header, AV1 5.9.2). A still picture's reduced header has none of the three, and every frame
+/// of such a stream is a key frame shown at once: one read here as another frame only keeps more.
+fn av1_starts_alone(sample: &[u8]) -> bool {
+    let mut obus = obus(sample).map_while(Result::ok);
+    let frame = obus.find(|obu| matches!(obu.obu_type, obu::FRAME | obu::FRAME_HEADER));
+    let first = frame.and_then(|frame| frame.payload.first().copied());
+    first.is_some_and(|bits| bits >> 4 == 0b0001)
+}
+
+/// Whether the first frame of `sample`, a frame or a superframe, is a key frame: `frame_marker` 2,
+/// two bits of the profile and, for profile 3, a reserved bit, then `show_existing_frame` 0 and
+/// `frame_type` `KEY_FRAME` (VP9 6.2).
+fn vp9_starts_alone(sample: &[u8]) -> bool {
+    let frames = superframe::frames(sample).ok();
+    let first = frames.and_then(|frames| frames.first()?.first().copied());
+    first.is_some_and(|bits| {
+        let at = if (bits >> 4) & 0b11 == 0b11 { 1 } else { 2 };
+        bits >> 6 == 0b10 && (bits >> at) & 0b11 == 0
+    })
 }
 
 /// The `ue(v)` of `unit` after its first `header` bits, a set's id.

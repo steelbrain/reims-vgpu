@@ -5,6 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+
+/// A session of VideoToolbox's paravirtual path, made again by a load.
+mod paravirtual_video;
+
 use crate::pool::{
     BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
 };
@@ -187,7 +191,12 @@ struct Machine {
     guest: Guest,
     /// The guest's RAM, [`RAM_PAGES`] pages from [`SURFACE_RAM`], mapped while the device lives.
     ram: GuestRam,
+    /// What makes the host's side of VideoToolbox's paravirtual path, where it has one.
+    videos: Option<Videos>,
 }
+
+/// What makes a [`Machine`]'s host's side of VideoToolbox's paravirtual path.
+type Videos = Arc<dyn Fn() -> paravirt::Host>;
 
 /// How many pages of RAM a [`Machine`]'s guest has.
 const RAM_PAGES: u64 = 16;
@@ -199,6 +208,16 @@ impl Machine {
     /// A device on a platform of its own, made to load a snapshot where `loads`, whose platform
     /// gives an import back at its address where `takes_imports`.
     fn made(loads: bool, unified: bool, takes_imports: bool) -> Machine {
+        Machine::made_with(loads, unified, takes_imports, None)
+    }
+
+    /// [`Self::made`], with the host's side of VideoToolbox's paravirtual path `videos` makes.
+    fn made_with(
+        loads: bool,
+        unified: bool,
+        takes_imports: bool,
+        videos: Option<Videos>,
+    ) -> Machine {
         let platform = Arc::new(FakePlatform::new());
         platform.device().set_unified_memory(unified);
         let blocks = Arc::new(Blocks::default());
@@ -225,6 +244,7 @@ impl Machine {
         let config = GraphicsConfig {
             loads_snapshot: loads,
             memory_map: Some(map),
+            vt: videos.as_ref().map(|make| Arc::new(make())),
             ..GraphicsConfig::default()
         };
         let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -238,6 +258,7 @@ impl Machine {
             imports,
             guest,
             ram,
+            videos,
         }
     }
 
@@ -432,34 +453,7 @@ impl Machine {
     /// held it, but for the address of one over an import where the platform gives none back, every
     /// block with its bytes, and a save of the resumed one holds what the first did.
     fn resumed(&self) -> Machine {
-        let bytes = saved(&self.device).unwrap();
-        let mut next = Machine::made(true, self.unified, self.takes_imports);
-        // What it would pick itself is the other way about: what the guest was told is kept.
-        let answer = self.platform.world().in_place_answer();
-        next.platform.world().answer_in_place(answer.map(|a| !a));
-        // The guest's RAM and the region are the VM's memory, which its host moves.
-        for range in self.ram.ranges() {
-            let mut bytes = vec![0; usize::try_from(range.physical().physical_length).unwrap()];
-            let at = range.physical_address;
-            assert!(self.ram.read(at, &mut bytes) && next.ram.write(at, &bytes));
-        }
-        for (at, length) in [
-            (0, RGFX_ALLOCATIONS_OFFSET as usize),
-            (RGFX_CONTEXT_ALLOCATIONS_OFFSET as usize, 0x10_0000),
-        ] {
-            // SAFETY: both regions are longer, mapped while their devices live, and nothing else
-            // writes either: the first's guest sends nothing, and the second has none yet.
-            unsafe {
-                let from = self.device.region_base().add(at).cast_const();
-                let to = next.device.region_base().add(at);
-                std::ptr::copy_nonoverlapping(from, to, length);
-            }
-        }
-        loaded(&next.device, &bytes).unwrap_or_else(|refused| panic!("{}", refused.why()));
-        next.guest.produced = self.guest.produced;
-        next.guest.consumed = self.guest.consumed;
-        next.guest.seqno = self.guest.seqno;
-
+        let (next, bytes) = self.loaded_elsewhere();
         let objects = |machine: &Machine| {
             let mut objects = machine.objects();
             if !self.takes_imports {
@@ -494,6 +488,52 @@ impl Machine {
         assert_eq!(second.command_zeros, first.command_zeros);
         assert_eq!(second.dropped_commands, first.dropped_commands);
         next
+    }
+
+    /// The machine suspended and loaded in another process, and the save it was loaded from.
+    fn loaded_elsewhere(&self) -> (Machine, Vec<u8>) {
+        let videos = self.videos.clone();
+        let mut next = Machine::made_with(true, self.unified, self.takes_imports, videos);
+        // What it would pick itself is the other way about: what the guest was told is kept.
+        let answer = self.platform.world().in_place_answer();
+        next.platform.world().answer_in_place(answer.map(|a| !a));
+        let mut bytes = Vec::new();
+        let written = self.device.snapshot_save(&mut |saved| {
+            // While the device stands still, as a video goes on after the save, and may post to it.
+            if bytes.is_empty() {
+                self.moves_memory_to(&next);
+            }
+            bytes.extend_from_slice(saved);
+            true
+        });
+        assert!(written.is_ok());
+        loaded(&next.device, &bytes).unwrap_or_else(|refused| panic!("{}", refused.why()));
+        next.guest.produced = self.guest.produced;
+        next.guest.consumed = self.guest.consumed;
+        next.guest.seqno = self.guest.seqno;
+        (next, bytes)
+    }
+
+    /// Copies the guest's RAM and the region, the VM's memory, which its host moves, to `next`'s.
+    fn moves_memory_to(&self, next: &Machine) {
+        for range in self.ram.ranges() {
+            let mut bytes = vec![0; usize::try_from(range.physical().physical_length).unwrap()];
+            let at = range.physical_address;
+            assert!(self.ram.read(at, &mut bytes) && next.ram.write(at, &bytes));
+        }
+        for (at, length) in [
+            (0, RGFX_ALLOCATIONS_OFFSET as usize),
+            (RGFX_CONTEXT_ALLOCATIONS_OFFSET as usize, 0x10_0000),
+        ] {
+            // SAFETY: both regions are longer, mapped while their devices live, and nothing else
+            // writes either: the first stands still and its guest sends nothing, and the second has
+            // no guest yet.
+            unsafe {
+                let from = self.device.region_base().add(at).cast_const();
+                let to = next.device.region_base().add(at);
+                std::ptr::copy_nonoverlapping(from, to, length);
+            }
+        }
     }
 
     /// `ring` of the machine this one was resumed from, as its guest goes on with it here.

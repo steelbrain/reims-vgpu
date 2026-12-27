@@ -26,6 +26,15 @@
 //! start again, so a late `rels` could name one of the rebooted guest's. The pages a lent surface
 //! named may be the rebooted guest's: [`Ended`] waits for the thread's end, past which nothing of
 //! the session writes the guest's memory.
+//!
+//! **A save of the VM** has the guest stand still, and a session with it ([`Session::stand`]): its
+//! thread ends the message in hand, waiting for no answer of the guest's, which none gives then
+//! ([`Shared::request_then`]), and carries out none after it until the session goes on
+//! ([`Session::go_on`]), keeping those that come in their order. A message the guest's answer was
+//! needed for is put back as the first of them ([`Shared::carry_out_again`]). What a session that
+//! stands is in another process is its kind's to write ([`Session::saved`]), with what they share
+//! ([`Shared::write_requests`]); one whose kind writes nothing, or nothing whole, is not savable
+//! ([`Session::is_savable`]), and the save is refused.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -38,6 +47,7 @@ use crate::core::runtime::{self, Answer, Answerer, MonoTime, Runtime, Unanswered
 use crate::core::sync::Mutex;
 use crate::paravirt::message::{GuestUuid, Message, MessageFlags, MessageHeader, MessageWriter};
 use crate::paravirt::plist::Value;
+use crate::paravirt::saved::{Bytes, Reader};
 use crate::paravirt::status::{self, OsStatus};
 use crate::paravirt::{MESSAGE_UNREAD, WireError, names};
 use crate::video_delay::{self, Point};
@@ -49,6 +59,9 @@ pub trait LentSurface: Send + Sync + std::fmt::Debug {
     fn id(&self) -> u64;
     /// The device's own type, for its backend to read.
     fn as_any(&self) -> &dyn std::any::Any;
+    /// The surface as bytes, which the device makes it of again in another process
+    /// ([`crate::paravirt::Host::restore`]), for a save of a session that holds it.
+    fn saved(&self) -> Vec<u8>;
     /// Called as the host lets go of the surface, before the `rels` that names it goes to the
     /// link, sent or not: the device's own type may note that the host gave it up, so a surface
     /// dropped before this is one the host lost hold of with no `rels`. Nothing by default.
@@ -98,6 +111,16 @@ pub const LATE_KEPT: usize = 64;
 /// ([`Shared::request_then`]).
 pub(crate) type Late = Box<dyn FnOnce(&Shared, &GuestReply) + Send>;
 
+/// Why a host request has no reply ([`Shared::request_then`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoReply {
+    /// It was not sent, its wait passed, or the session closed.
+    InTime,
+    /// The session stands still, and waited for none ([`Session::stand`]): the guest gives its
+    /// reply once it goes on.
+    Standing,
+}
+
 /// The guest's reply to a host request, with the surfaces it lent.
 pub(crate) struct GuestReply {
     pub(crate) bytes: Vec<u8>,
@@ -112,6 +135,44 @@ pub(crate) type Handled = Result<(), WireError>;
 /// worker takes those it keeps.
 pub(crate) type Handle<W> = fn(&mut W, &[u8], &mut Vec<Arc<dyn LentSurface>>) -> Handled;
 
+/// The host's requests of a session saved ([`Shared::write_requests`]).
+#[derive(Debug)]
+pub(crate) struct SavedRequests {
+    /// The next one's reply identifier.
+    next: u64,
+    /// Those whose late reply gets something, the oldest first.
+    late: Vec<u64>,
+}
+
+impl SavedRequests {
+    pub(crate) fn read(bytes: &mut Reader<'_>) -> Option<Self> {
+        Some(Self {
+            next: bytes.u64()?,
+            late: bytes.list(Reader::u64)?,
+        })
+    }
+}
+
+/// How a session begins ([`Session::start`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Begin {
+    /// A save can write it from the start ([`Session::is_savable`]).
+    pub(crate) savable: bool,
+    /// It stands still ([`Session::stand`]) until it is told to go on, as one a load makes again.
+    pub(crate) standing: bool,
+}
+
+/// What a session's worker does, which its thread calls ([`Shared::serve`]).
+pub(crate) struct Work<W> {
+    /// Carries a message out.
+    pub(crate) handle: Handle<W>,
+    /// Takes what its backend has ready ([`Ready`]).
+    pub(crate) ready: fn(&mut W),
+    /// Writes what makes the session go on in another process, with the messages it is still to
+    /// carry out; `None` where it can't be ([`Session::saved`]).
+    pub(crate) save: fn(&W, &VecDeque<Job>) -> Option<Vec<u8>>,
+}
+
 /// A reply to the guest's message of `header`.
 pub(crate) fn reply_to(header: &MessageHeader) -> MessageWriter {
     MessageWriter::reply_to(header, MessageFlags::REPLY_TO_GUEST)
@@ -123,7 +184,7 @@ pub(crate) struct Shared {
     /// The last link a message came with.
     link: Mutex<Option<Arc<dyn Link>>>,
     /// The host's requests waiting for the guest's reply, by reply identifier.
-    waiting: Mutex<HashMap<u64, Answerer<GuestReply>>>,
+    waiting: Mutex<HashMap<u64, Waiting>>,
     /// What the late reply of each request that stopped waiting gets ([`Late`]), by reply
     /// identifier, the oldest first, the last [`LATE_KEPT`]. Taken under `waiting`'s lock, so a
     /// reply finds its request waiting or this.
@@ -134,6 +195,13 @@ pub(crate) struct Shared {
     closed: AtomicBool,
     /// The device's reset ended the session ([`Self::end`]).
     ended: AtomicBool,
+    /// The session is to stand still for a save of the VM, or does ([`Session::stand`]).
+    standing: AtomicBool,
+    /// The message in hand is to be carried out again ([`Self::carry_out_again`]).
+    again: AtomicBool,
+    /// A save can write the session, as its worker last said ([`Self::set_savable`]): not one
+    /// whose worker says nothing.
+    savable: AtomicBool,
     /// The session's queue, which its handle keeps: none before its start.
     queue: Weak<Sender<Job>>,
     /// What runs as a request's wait ends with no answer, before the request stops waiting: the
@@ -144,6 +212,14 @@ pub(crate) struct Shared {
     /// counts.
     #[cfg(test)]
     end_line: Mutex<Option<String>>,
+}
+
+/// A host request waiting for the guest's reply.
+struct Waiting {
+    /// Takes the reply, with `then`, for the wait that ended as it came.
+    answerer: Answerer<(GuestReply, Option<Late>)>,
+    /// What a reply past the wait gets.
+    then: Option<Late>,
 }
 
 /// What a test runs as a request's wait ends with no answer ([`Shared`]'s `at_timeout`).
@@ -161,6 +237,9 @@ impl Shared {
             next_request: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            standing: AtomicBool::new(false),
+            again: AtomicBool::new(false),
+            savable: AtomicBool::new(false),
             queue: Weak::new(),
             #[cfg(test)]
             at_timeout: Mutex::new(None),
@@ -245,34 +324,66 @@ impl Shared {
         Ok(())
     }
 
-    /// The session's thread's work: hands `worker` each message of `jobs` (`handle`), and each
-    /// ring of its backend's (`ready`, [`Ready`]), until the handle's end of the queue goes, and
-    /// lets go of what a message lent and `handle` did not take. How many messages it could not
-    /// read ([`MESSAGE_UNREAD`]).
+    /// The session's thread's work: hands `worker` each message of `jobs`, after those `held` that
+    /// a save wrote, and each ring of its backend's ([`Ready`]), as `work` says, until the
+    /// handle's end of the queue goes, and lets go of what a message lent and the worker did not
+    /// take. A session that stands still ([`Session::stand`]) keeps its messages until it goes
+    /// on. How many messages it could not read ([`MESSAGE_UNREAD`]).
     pub(crate) fn serve<W>(
         &self,
         worker: &mut W,
         jobs: &Receiver<Job>,
-        handle: Handle<W>,
-        ready: fn(&mut W),
+        mut held: VecDeque<Job>,
+        work: &Work<W>,
     ) -> u64 {
         let mut unread = 0;
-        while let Ok(job) = jobs.recv() {
-            let Job::Message {
-                bytes,
-                mut surfaces,
-            } = job
-            else {
-                ready(worker);
-                continue;
+        loop {
+            let first = (!self.standing()).then(|| held.pop_front()).flatten();
+            let job = match first {
+                Some(job) => job,
+                None => match jobs.recv() {
+                    // Behind those held, which go first once the session goes on.
+                    Ok(job @ (Job::Message { .. } | Job::Ready))
+                        if self.standing() || !held.is_empty() =>
+                    {
+                        held.push_back(job);
+                        continue;
+                    }
+                    Ok(job) => job,
+                    // The queue has ended, and what is held lets go of what it lent.
+                    Err(_) => match held.pop_front() {
+                        Some(job) => job,
+                        None => break,
+                    },
+                },
+            };
+            let (bytes, mut surfaces) = match job {
+                Job::Message { bytes, surfaces } => (bytes, surfaces),
+                Job::Ready => {
+                    (work.ready)(worker);
+                    continue;
+                }
+                Job::Stand(stands) => {
+                    stands.give(());
+                    continue;
+                }
+                Job::Save(saved) => {
+                    saved.give((work.save)(worker, &held));
+                    continue;
+                }
+                Job::GoOn => continue,
             };
             // Past the session's close, the guest's or the device's reset's, no message is
             // carried out: none writes the guest's memory.
             let handled = if self.closed() {
                 Ok(())
             } else {
-                handle(worker, &bytes, &mut surfaces)
+                (work.handle)(worker, &bytes, &mut surfaces)
             };
+            if self.again.swap(false, Ordering::SeqCst) {
+                held.push_front(Job::Message { bytes, surfaces });
+                continue;
+            }
             if let Err(error) = handled {
                 unread += 1;
                 self.count_on_link(MESSAGE_UNREAD);
@@ -285,6 +396,40 @@ impl Shared {
             self.let_go(&surfaces);
         }
         unread
+    }
+
+    /// Whether the session is to stand still ([`Session::stand`]), which one that is closed is
+    /// not.
+    pub(crate) fn standing(&self) -> bool {
+        self.standing.load(Ordering::SeqCst) && !self.closed()
+    }
+
+    /// The message the session's thread has in hand is put back, to be carried out from its start
+    /// once the session goes on: one the session stands still in the middle of.
+    pub(crate) fn carry_out_again(&self) {
+        self.again.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a save can write the session from now on ([`Session::is_savable`]).
+    pub(crate) fn set_savable(&self, savable: bool) {
+        self.savable.store(savable, Ordering::SeqCst);
+    }
+
+    /// Writes what the session's handle and its thread share that another process goes on with:
+    /// the next request's identifier, and those of the requests whose late reply gets something
+    /// ([`Late`]), which its kind gives them again ([`Self::take_requests`]).
+    pub(crate) fn write_requests(&self, bytes: &mut Bytes) {
+        bytes.u64(self.next_request.load(Ordering::Relaxed));
+        let late = self.late.lock();
+        bytes.list(late.iter(), |bytes, (id, _)| bytes.u64(*id));
+    }
+
+    /// Goes on from the requests `saved`, each late reply getting what `late` makes.
+    pub(crate) fn take_requests(&self, saved: SavedRequests, late: fn() -> Late) {
+        self.next_request.store(saved.next, Ordering::Relaxed);
+        for id in saved.late {
+            self.keep_late(id, Some(late()));
+        }
     }
 
     /// Counts one more of `code` on the last link, where there is one
@@ -318,6 +463,21 @@ impl Shared {
         self.closed.store(true, Ordering::SeqCst);
         let waiting = std::mem::take(&mut *self.waiting.lock());
         drop(waiting);
+    }
+
+    /// Ends the wait of each of the host's requests at once, unanswered, for a session that is to
+    /// stand still, keeping what its late reply gets.
+    fn end_waits(&self) {
+        let mut waiting = self.waiting.lock();
+        let ended: Vec<Answerer<_>> = (waiting.drain())
+            .map(|(id, request)| {
+                self.keep_late(id, request.then);
+                request.answerer
+            })
+            .collect();
+        drop(waiting);
+        // Each wait ends as its answerer goes.
+        drop(ended);
     }
 
     /// Closes the session as the device's reset does: no `rels` is sent either (the module doc).
@@ -379,10 +539,13 @@ impl Shared {
         wait: Duration,
     ) -> Result<GuestReply, OsStatus> {
         self.request_then(runtime, id, before, last, wait, None)
+            .map_err(|_| status::PARAMETER)
     }
 
     /// [`Self::request`], and `then` for its reply where it comes past the wait, the one handed
-    /// over as the wait ended among them, before what it lent goes back.
+    /// over as the wait ended among them, before what it lent goes back. A session that stands
+    /// still waits for none, as the guest stands still too: a reply it gives once it goes on is
+    /// past the wait.
     pub(crate) fn request_then(
         &self,
         runtime: &dyn Runtime,
@@ -391,19 +554,29 @@ impl Shared {
         last: &[u8],
         wait: Duration,
         then: Option<Late>,
-    ) -> Result<GuestReply, OsStatus> {
+    ) -> Result<GuestReply, NoReply> {
         let kind = crate::paravirt::message::read_header(last, 0)
             .map(|header| header.message_type)
             .unwrap_or(FourCc(0));
         let (answerer, answer) = runtime::answer();
-        self.waiting.lock().insert(id, answerer);
+        // Looked at with the request among the waiting, whose waits the stand then ends.
+        let stands = {
+            let mut waiting = self.waiting.lock();
+            waiting.insert(id, Waiting { answerer, then });
+            self.standing()
+        };
         let sent = before.iter().all(|message| self.send(message)) && self.send(last);
         if !sent {
             self.waiting.lock().remove(&id);
-            return Err(status::PARAMETER);
+            return Err(NoReply::InTime);
         }
-        let deadline = runtime.deadline_in(wait);
-        answer.wait_until(runtime, deadline).map_err(|unanswered| {
+        let deadline = if stands {
+            runtime.now()
+        } else {
+            runtime.deadline_in(wait)
+        };
+        let answered = answer.wait_until(runtime, deadline);
+        answered.map(|(reply, _)| reply).map_err(|unanswered| {
             #[cfg(test)]
             {
                 let at_timeout = self.at_timeout.lock().take();
@@ -412,21 +585,23 @@ impl Shared {
                 }
             }
             let mut waiting = self.waiting.lock();
-            if waiting.remove(&id).is_some() {
-                if let Some(then) = then {
-                    self.keep_late(id, then);
-                }
+            if let Some(request) = waiting.remove(&id) {
+                self.keep_late(id, request.then);
                 drop(waiting);
             } else {
                 drop(waiting);
                 // The reply came as the wait ended: its deliver took the answerer, and gives the
                 // reply to the ended wait at once. It is a late reply, as a later one is.
-                if let Ok(late) = answer.wait_until(runtime, MonoTime::END) {
+                if let Ok((late, then)) = answer.wait_until(runtime, MonoTime::END) {
                     self.late_reply(then, &late);
                 }
             }
+            // Only a stand and a close end a wait before its time.
+            if stands || (unanswered == Unanswered::Gone && !self.closed()) {
+                return NoReply::Standing;
+            }
             log::warn!("hardware video: no answer to {kind} in {wait:?}: {unanswered:?}");
-            status::PARAMETER
+            NoReply::InTime
         })
     }
 
@@ -444,9 +619,9 @@ impl Shared {
             surfaces,
         };
         let mut waiting = self.waiting.lock();
-        if let Some(answerer) = waiting.remove(&reply_id) {
+        if let Some(request) = waiting.remove(&reply_id) {
             drop(waiting);
-            answerer.give(reply);
+            request.answerer.give((reply, request.then));
             return;
         }
         let then = self.take_late(reply_id);
@@ -463,9 +638,12 @@ impl Shared {
         self.let_go(&reply.surfaces);
     }
 
-    /// Keeps `then` for the late reply of request `id`, the oldest kept going past
-    /// [`LATE_KEPT`].
-    fn keep_late(&self, id: u64, then: Late) {
+    /// Keeps `then`, where there is any, for the late reply of request `id`, the oldest kept going
+    /// past [`LATE_KEPT`].
+    fn keep_late(&self, id: u64, then: Option<Late>) {
+        let Some(then) = then else {
+            return;
+        };
         let mut late = self.late.lock();
         if late.len() == LATE_KEPT {
             late.pop_front();
@@ -490,6 +668,58 @@ pub(crate) enum Job {
     },
     /// What the session's backend has ready, to be taken from it ([`Ready`]).
     Ready,
+    /// The session stands still, which its thread says once it is past what it had in hand
+    /// ([`Session::stand`]).
+    Stand(Answerer<()>),
+    /// What a save writes of the session, which stands still ([`Session::saved`]).
+    Save(Answerer<Option<Vec<u8>>>),
+    /// The session goes on ([`Session::go_on`]).
+    GoOn,
+}
+
+impl Job {
+    /// Writes `held`, the messages a session that stands is still to carry out, each with the
+    /// surfaces it lent. What a backend had ready is not among them: no session of a kind that is
+    /// saved has any.
+    pub(crate) fn write_held(held: &VecDeque<Job>, bytes: &mut Bytes) {
+        let messages = held.iter().filter_map(|job| match job {
+            Job::Message { bytes, surfaces } => Some((bytes, surfaces)),
+            Job::Ready | Job::Stand(_) | Job::Save(_) | Job::GoOn => None,
+        });
+        bytes.list(messages, |bytes, (message, surfaces)| {
+            bytes.bytes(message);
+            write_surfaces(surfaces, bytes);
+        });
+    }
+
+    /// The messages [`Self::write_held`] wrote, each surface made again by `lend`.
+    pub(crate) fn read_held(bytes: &mut Reader<'_>, lend: Lend<'_>) -> Option<VecDeque<Job>> {
+        let held = bytes.list(|bytes| {
+            Some(Job::Message {
+                bytes: bytes.bytes()?.to_vec(),
+                surfaces: read_surfaces(bytes, lend)?,
+            })
+        })?;
+        Some(held.into())
+    }
+}
+
+/// Makes a lent surface again of the bytes it was saved as ([`LentSurface::saved`]).
+pub type Lend<'a> = &'a dyn Fn(&[u8]) -> Option<Arc<dyn LentSurface>>;
+
+/// Writes `surfaces`, which a session holds, for a save.
+pub(crate) fn write_surfaces(surfaces: &[Arc<dyn LentSurface>], bytes: &mut Bytes) {
+    bytes.list(surfaces.iter(), |bytes, surface| {
+        bytes.bytes(&surface.saved())
+    });
+}
+
+/// The surfaces [`write_surfaces`] wrote, each made again by `lend`.
+pub(crate) fn read_surfaces(
+    bytes: &mut Reader<'_>,
+    lend: Lend<'_>,
+) -> Option<Vec<Arc<dyn LentSurface>>> {
+    bytes.list(|bytes| lend(bytes.bytes()?))
 }
 
 /// Tells a session's thread, from any thread, that its backend has something ready, which the
@@ -545,6 +775,9 @@ pub(crate) struct Session {
     shared: Arc<Shared>,
     /// Ends, unanswered, as the session's thread ends ([`Ended`]).
     ended: Answer<()>,
+    /// Comes once the session stands still, where it was told to and has not been seen to
+    /// ([`Self::stand`]).
+    stands: Option<Answer<()>>,
 }
 
 /// The end of a closed session's thread ([`Session::close`]): once it has ended, nothing of the
@@ -568,11 +801,12 @@ impl Ended {
 }
 
 impl Session {
-    /// A session of `kind` for `uuid`, whose thread runs `worker` on `runtime` with what the
-    /// handle shares and its queue.
+    /// A session of `kind` for `uuid`, which begins as `begin` says, whose thread runs `worker` on
+    /// `runtime` with what the handle shares and its queue.
     pub(crate) fn start(
         uuid: GuestUuid,
         kind: SessionKind,
+        begin: Begin,
         runtime: &dyn Runtime,
         link: Option<Arc<dyn Link>>,
         worker: impl FnOnce(Arc<Shared>, Receiver<Job>) + Send + 'static,
@@ -581,6 +815,8 @@ impl Session {
         let queue = Arc::new(queue);
         let mut shared = Shared::new(uuid, link);
         shared.queue = Arc::downgrade(&queue);
+        shared.savable = AtomicBool::new(begin.savable);
+        shared.standing = AtomicBool::new(begin.standing);
         let shared = Arc::new(shared);
         let theirs = Arc::clone(&shared);
         let (done, ended) = runtime::answer();
@@ -595,7 +831,58 @@ impl Session {
             kind,
             shared,
             ended,
+            stands: None,
         })
+    }
+
+    /// Has the session stand still for a save of the VM, whose guest stands still, until
+    /// [`Self::go_on`]: its requests waiting for the guest end at once, and its thread carries out
+    /// no message past the one in hand (the module doc).
+    pub(crate) fn stand(&mut self) {
+        if self.shared.standing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.shared.end_waits();
+        let (says, stands) = runtime::answer();
+        // A thread that has ended carries out nothing more: the answer is never to come.
+        let _ = self.queue.send(Job::Stand(says));
+        self.stands = Some(stands);
+    }
+
+    /// Whether the session was told to stand still ([`Self::stand`]) and its thread still has a
+    /// message in hand. Waits for nothing.
+    pub(crate) fn is_at_work(&mut self, runtime: &dyn Runtime) -> bool {
+        let Some(stands) = &self.stands else {
+            return false;
+        };
+        if stands.wait_until(runtime, runtime.now()) == Err(Unanswered::TimedOut) {
+            return true;
+        }
+        self.stands = None;
+        false
+    }
+
+    /// The session goes on from where it stands ([`Self::stand`]), as one a load made again does
+    /// for the first time.
+    pub(crate) fn go_on(&mut self) {
+        self.stands = None;
+        if self.shared.standing.swap(false, Ordering::SeqCst) {
+            let _ = self.queue.send(Job::GoOn);
+        }
+    }
+
+    /// Whether a save can write the session, as it was after the last message it carried out.
+    pub(crate) fn is_savable(&self) -> bool {
+        self.shared.savable.load(Ordering::SeqCst)
+    }
+
+    /// What makes the session go on in another process, of one that stands still
+    /// ([`Self::stand`]); `None` where a save can't write it ([`Self::is_savable`]), or its thread
+    /// has ended.
+    pub(crate) fn saved(&self, runtime: &dyn Runtime) -> Option<Vec<u8>> {
+        let (answerer, saved) = runtime::answer();
+        self.queue.send(Job::Save(answerer)).ok()?;
+        saved.wait_until(runtime, MonoTime::END).ok()?
     }
 
     /// What it does.
@@ -619,6 +906,7 @@ impl Session {
             shared,
             ended,
             kind: _,
+            stands: _,
         } = self;
         drop(queue);
         Ended { shared, ended }

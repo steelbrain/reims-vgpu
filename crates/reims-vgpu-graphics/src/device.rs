@@ -2813,6 +2813,13 @@ impl Device {
         true
     }
 
+    /// A link that sends the guest's VideoToolbox its host's messages until the next reset, as the
+    /// one each `VT_MESSAGE` comes with does: for the host's sessions that go on from a snapshot,
+    /// whose guest has sent this device none.
+    pub fn vt_link(&self) -> VtLink {
+        (self.shared).vt_link(self.shared.epoch.load(Ordering::Acquire))
+    }
+
     /// Tells the guest that time passed which its clock may not have counted
     /// ([`RGFX_FEATURE_EXT_RESUMED`]): posts one `RESUMED` onto the control completion ring where
     /// the guest's driver took the bit and has started, and nothing where it did not. Called at a

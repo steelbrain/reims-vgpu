@@ -17,6 +17,9 @@ use crate::paravirt::sample_buffer::tests::one_sample;
 use crate::paravirt::session::surface_release;
 use crate::paravirt::{Answer, Host, MESSAGE_UNREAD, plist};
 
+/// A save of a VM whose guest has a session open, and its load.
+mod saves;
+
 /// How long a test waits for what the host is to do: a guard against a hang alone, which a machine
 /// busy with a whole check does not reach.
 const NO_HANG: Duration = Duration::from_secs(60);
@@ -66,6 +69,10 @@ impl LentSurface for Surface {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn saved(&self) -> Vec<u8> {
+        self.0.to_le_bytes().to_vec()
     }
 }
 
@@ -398,6 +405,40 @@ impl Guest {
         gate: Option<Gate>,
         runtime: Arc<dyn Runtime>,
     ) -> Self {
+        let guest = Self::unopened(codec, result, tiles, arm, first_fails, gate, runtime);
+        guest.open();
+        guest
+    }
+
+    /// Creates the session.
+    fn open(&self) {
+        let answer = self.send(
+            b"+dec",
+            MessageFlags::GUEST_EXPECTS_REPLY,
+            1,
+            Vec::new(),
+            |m| {
+                m.s32(names::CODEC, i32::from_be_bytes(self.codec));
+                m.u32(names::VERSION, 6);
+            },
+        );
+        let reply = Message::parse(&answer.replies[0])
+            .unwrap()
+            .s32(names::ERROR)
+            .unwrap();
+        assert_eq!(reply, Some(0), "the create is taken");
+    }
+
+    /// [`Guest::built_on`], its session not created yet.
+    fn unopened(
+        codec: Codec,
+        result: Result<Decoded, OsStatus>,
+        tiles: Option<TileLimits>,
+        arm: impl FnOnce(FakeBackend) -> Arc<dyn Backend>,
+        first_fails: Option<OsStatus>,
+        gate: Option<Gate>,
+        runtime: Arc<dyn Runtime>,
+    ) -> Self {
         let calls = Calls::default();
         let regions = Regions::default();
         let fail_opens = Arc::<Mutex<usize>>::default();
@@ -428,7 +469,7 @@ impl Guest {
         }];
         let (sender, sent) = mpsc::channel();
         let counted = Counted::default();
-        let guest = Self {
+        Self {
             host: Host::with_backend(decoders, backend, runtime),
             link: Arc::new(FakeLink(Mutex::new(sender), Arc::clone(&counted))),
             sent,
@@ -440,23 +481,7 @@ impl Guest {
             codec: fourcc,
             counted,
             script,
-        };
-        let answer = guest.send(
-            b"+dec",
-            MessageFlags::GUEST_EXPECTS_REPLY,
-            1,
-            Vec::new(),
-            |m| {
-                m.s32(names::CODEC, i32::from_be_bytes(fourcc));
-                m.u32(names::VERSION, 6);
-            },
-        );
-        let reply = Message::parse(&answer.replies[0])
-            .unwrap()
-            .s32(names::ERROR)
-            .unwrap();
-        assert_eq!(reply, Some(0), "the create is taken");
-        guest
+        }
     }
 
     /// Sends the session a message of `kind`.

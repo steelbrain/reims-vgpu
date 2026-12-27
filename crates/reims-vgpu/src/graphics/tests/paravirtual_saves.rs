@@ -1,5 +1,6 @@
-//! A save of a VM whose guest has a session of VideoToolbox's paravirtual path open: refused, as
-//! no load makes the session again, and made once the guest has closed it and its thread is done.
+//! A save of a VM whose guest has a session of VideoToolbox's paravirtual path open: made with a
+//! decoder's, which a load makes again (`records::paravirtual_video`), refused with an encoder's,
+//! which none does, and made once the guest has closed it and its thread is done.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -33,7 +34,8 @@ impl EncoderBackend for Idle {
     }
 }
 
-/// A device whose guest's VideoToolbox has an AV1 decoder and an H.264 encoder, and its host.
+/// A device whose guest's VideoToolbox has an AV1 decoder and an H.264 encoder, and its host, whose
+/// sessions keep what a save writes, as those of a device that can be suspended do.
 fn device_with_videos() -> (GraphicsDevice<FakePlatform>, Arc<Host>) {
     let decoder = Decoder {
         codec: Codec::Av1,
@@ -49,6 +51,7 @@ fn device_with_videos() -> (GraphicsDevice<FakePlatform>, Arc<Host>) {
     let host = Host::with_backend(vec![decoder], Arc::new(Idle), StdRuntime::shared());
     let host = host.with_encoders(vec![encoder], Arc::new(Idle), StdRuntime::shared());
     let host = Arc::new(host);
+    host.keep_for_save();
     let config = GraphicsConfig {
         vt: Some(Arc::clone(&host)),
         ..GraphicsConfig::default()
@@ -94,27 +97,19 @@ fn refused_for(device: &GraphicsDevice<FakePlatform>, held: &str) {
     }
 }
 
-/// A save, and the check before it, are refused while the guest has a decoder's or an encoder's
-/// session of VideoToolbox's paravirtual path open, and pass once it closed them.
+/// A save, and the check before it, are refused while the guest has an encoder's session of
+/// VideoToolbox's paravirtual path open, whose state no save writes, and pass once it closed it,
+/// with a decoder's still open.
 ///
 /// Named mistake (a macOS 26 guest, 12-27): the save said yes, and each later message of the
-/// session was answered that there is none, so the app's video stood still for good. The macOS 14
-/// guests of x86-64 VMs decode AV1 on the same path.
+/// session was answered that there is none, so the app's recording ended.
 #[test]
-fn a_save_is_refused_while_a_videotoolbox_session_is_open() {
+fn a_save_is_refused_while_a_videotoolbox_encoder_is_open() {
     let (device, host) = device_with_videos();
-    assert_eq!(kind(device.snapshot_check()), Ok(()));
-
     send(&host, b"+dec", 1, Some(Codec::Av1), None);
-    refused_for(&device, "1 GPU object(s) (1 VideoToolbox decoder,");
+    assert_eq!(kind(device.snapshot_check()), Ok(()));
     send(&host, b"+enc", 2, Some(Codec::H264), None);
-    refused_for(
-        &device,
-        "2 GPU object(s) (1 VideoToolbox decoder, 1 VideoToolbox encoder,",
-    );
-    close(&host, 1);
     refused_for(&device, "1 GPU object(s) (1 VideoToolbox encoder,");
-
     close(&host, 2);
     assert_eq!(kind(device.snapshot_check()), Ok(()));
     assert_eq!(kind(saved(&device).map(drop)), Ok(()));
@@ -133,12 +128,12 @@ impl Link for Standing {
     }
 }
 
-/// A session the guest closed with a message in hand is waited for, as that message may still
-/// write a surface the guest lent, which the save has read by then, and owes the guest's kext its
-/// lends: a save is refused where it does not end, for now, which `reims-ctl` asks again for, and
-/// is made where it ends meanwhile.
+/// A session with a message in hand is waited for, one the guest closed among them, as that message
+/// may still write a surface the guest lent, which the save has read by then, and owes the guest's
+/// kext its lends: a save is refused where it does not end, for now, which `reims-ctl` asks again
+/// for, and is made where it ends meanwhile.
 #[test]
-fn a_save_waits_for_the_closed_videotoolbox_sessions_message_in_hand() {
+fn a_save_waits_for_a_videotoolbox_sessions_message_in_hand() {
     let (device, host) = device_with_videos();
     let (entered, stands) = channel();
     let (go_on, release) = channel();
@@ -147,6 +142,21 @@ fn a_save_waits_for_the_closed_videotoolbox_sessions_message_in_hand() {
         release: VideoMutex::new(release),
     });
     send(&host, b"+dec", 1, Some(Codec::Av1), Some(Arc::clone(&link)));
+    let saves_once_done = || {
+        std::thread::scope(|scope| {
+            let saves = scope.spawn(|| kind(saved(&device).map(drop)));
+            assert!(eventually(|| device.device.is_quiesced()));
+            assert!(eventually(|| host.sessions_at_work()
+                + host.sessions_closing()
+                == 1));
+            go_on.send(()).unwrap();
+            saves.join().unwrap()
+        })
+    };
+    send(&host, b"dsup", 1, None, Some(Arc::clone(&link)));
+    stands.recv_timeout(NO_HANG).expect("the message in hand");
+    assert_eq!(saves_once_done(), Ok(()));
+
     send(&host, b"dsup", 1, None, Some(link));
     stands.recv_timeout(NO_HANG).expect("the message in hand");
     send(&host, b"-uui", 1, None, None);
@@ -155,15 +165,9 @@ fn a_save_waits_for_the_closed_videotoolbox_sessions_message_in_hand() {
     let refused = saved(&device).expect_err("a save went on beside the message in hand");
     let why = refused.why();
     assert!(why.contains("again in a moment"), "{why}");
-    assert!(why.contains("1 VideoToolbox session(s)"), "{why}");
+    assert!(why.contains("1 the guest closed"), "{why}");
     assert!(!device.device.is_quiesced());
 
-    let saves = std::thread::scope(|scope| {
-        let saves = scope.spawn(|| kind(saved(&device).map(drop)));
-        assert!(eventually(|| device.device.is_quiesced()));
-        go_on.send(()).unwrap();
-        saves.join().unwrap()
-    });
-    assert_eq!(saves, Ok(()));
+    assert_eq!(saves_once_done(), Ok(()));
     assert_eq!(host.sessions_closing(), 0);
 }
