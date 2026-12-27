@@ -68,7 +68,7 @@ fn state_file() -> PathBuf {
 /// ([`crate::record::old_text`]).
 fn load() -> Result<State> {
     let file = state_file();
-    match std::fs::read_to_string(&file) {
+    match steps::read_to_string(&file) {
         Ok(text) => toml::from_str(&text).with_context(|| format!("parse {}", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
         Err(e) => Err(e).with_context(|| format!("read {}", file.display())),
@@ -104,6 +104,8 @@ enum Plan {
     Skip,
     /// It is in use, or suspended: at its next start.
     Defer,
+    /// Its settings can't be read, by this error: at its next start.
+    Unread(String),
     /// Migrations 5 and 6: its GPU's settings replaced by these.
     Gpu(crate::vm::Gpu),
     /// Migration 7: its settings saved without these, which it names, as
@@ -167,10 +169,11 @@ fn plan_6(vm: &Vm, probes: impl FnOnce() -> Vec<Vec<GpuInfo>>) -> Plan {
 /// Migration 7's plan for `vm`: the settings of [`crate::vm::RETIRED_PER_VM`] its file names,
 /// which its load read past.
 fn plan_7(vm: &Vm) -> Plan {
-    let Some(saved) = std::fs::read_to_string(vm.dir.join(CONFIG_FILE))
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-    else {
+    let saved = match steps::read_to_string(vm.dir.join(CONFIG_FILE)) {
+        Ok(text) => text,
+        Err(e) => return Plan::Unread(e.to_string()),
+    };
+    let Ok(saved) = saved.parse::<toml::Table>() else {
         return Plan::Skip;
     };
     let named: Vec<&'static str> = crate::vm::RETIRED_PER_VM
@@ -297,7 +300,7 @@ fn run_within(limit: Duration, say: &mut dyn FnMut(&str)) {
                 p if p != Plan::Skip && waits => Plan::Defer,
                 p => p,
             };
-            defer = p == Plan::Defer;
+            defer = matches!(p, Plan::Defer | Plan::Unread(_));
             if let Some(line) = carry_out(&mut vm, p, n) {
                 say(&line);
                 told = true;
@@ -358,11 +361,16 @@ pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
         return;
     }
     let name = format!("{}: ", vm.name());
+    let mut unread = false;
     for n in 1..=CURRENT {
         let p = plan_of(n, vm);
+        unread |= matches!(p, Plan::Unread(_));
         if let Some(line) = carry_out(vm, p, n) {
             progress(line.strip_prefix(&name).unwrap_or(&line));
         }
+    }
+    if unread {
+        return;
     }
     state.deferred.retain(|d| !same_dir(d, &vm.dir));
     if let Err(e) = save(&state) {
@@ -390,6 +398,9 @@ fn carry_out(vm: &mut Vm, plan: Plan, n: u32) -> Option<String> {
         )),
         Plan::Defer => Some(format!(
             "{name} is in use by another reims-ctl: it is updated at its next start"
+        )),
+        Plan::Unread(why) => Some(format!(
+            "{name}: left as it was, and updated at its next start: {why}"
         )),
         Plan::Gpu(gpu) => Some(match pick_gpu(vm, gpu, n) {
             Ok(line) => format!("{name}: {line}"),
