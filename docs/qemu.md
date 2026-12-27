@@ -3078,6 +3078,15 @@ read or write:
   scattered in runs of 1 MiB, 1.5 s and 0.4 s in two rounds before it, and
   0.33 s and 0.16 s with it.
 
+A TRIM ends 10 s after the guest sent it, at the end of the part under way
+(`NVME_DSM_MOST_NS`, `hw/nvme/ctrl.c`): the device looks at the time between its
+up to 256 ranges, and after each 256 MiB of one. macOS panics when a command has
+no answer after 43 s, and on a busy drive a TRIM of up to 2 GiB took longer. The
+ranges that are left keep their data and their space, and macOS TRIMs them again
+at its next start. So a TRIM has its answer in time where no 256 MiB takes the
+host's drive 33 s. In an image with no table there yet, that is up to three saves
+of the image's file.
+
 macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on
 AHCI.
