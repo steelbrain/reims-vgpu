@@ -40,6 +40,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The migrations this reims-ctl carries: 1 to this.
 pub const CURRENT: u32 = 7;
@@ -82,13 +83,17 @@ fn save(state: &State) -> Result<()> {
     crate::record::save(state, &file, &[])
 }
 
-/// The migrations' lock, held until it drops; None where it can't be taken, which migrates
-/// nothing this run.
-fn lock() -> Option<File> {
+/// How long a run waits for another's migrations, which ask each of the host's GPU drivers: past
+/// it, that one stands still, as on a VM's drive that no longer answers.
+const OTHERS: Duration = Duration::from_secs(60);
+
+/// The migrations' lock, held until it drops; None where it can't be taken within `limit`, which
+/// migrates nothing this run.
+fn lock(limit: Duration) -> Option<File> {
     let file = paths::config_dir().join("migrations.lock");
     std::fs::create_dir_all(file.parent()?).ok()?;
     let f = File::create(&file).ok()?;
-    f.lock().is_ok().then_some(f)
+    crate::os::lock_within(&f, limit).then_some(f)
 }
 
 /// What a migration does to a VM.
@@ -225,12 +230,23 @@ pub fn changed(mut said: Vec<String>) -> Vec<String> {
 /// Runs the migrations this reims-ctl carries that have not run, on every VM in the registry,
 /// telling `say` what each did. Where none has run yet and there are VMs, the first line says the
 /// update worked. A record that can't be written is told, and the migrations run again next time.
-/// One that can't be read is told, and none runs until it can be.
+/// One that can't be read is told, and none runs until it can be. So is another reims-ctl that has
+/// them under way and does not end.
 pub fn run(say: &mut dyn FnMut(&str)) {
+    run_within(OTHERS, say)
+}
+
+/// [`run`], waiting up to `limit` for another reims-ctl's.
+fn run_within(limit: Duration, say: &mut dyn FnMut(&str)) {
     if load().is_ok_and(|state| state.done >= CURRENT) {
         return;
     }
-    let Some(_lock) = lock() else { return };
+    let Some(_lock) = lock(limit) else {
+        return say(
+            "reims-ctl's update of its VMs waits: another reims-ctl is at it, or its lock can't be \
+             taken",
+        );
+    };
     let mut state = match load() {
         Ok(state) => state,
         Err(e) => return say(&format!("reims-ctl's update of its VMs waits: {e:#}")),
@@ -317,7 +333,7 @@ pub fn level() -> Result<u32> {
 /// snapshot, restored, is of an older level, from before some of them ran. An error where that
 /// can't be recorded: the migrations' lock can't be taken, or their record read or written.
 pub fn defer(dir: &Path) -> Result<()> {
-    let _lock = lock().context("reims-ctl's migrations lock can't be taken")?;
+    let _lock = lock(OTHERS).context("reims-ctl's migrations lock can't be taken")?;
     let mut state = load()?;
     if !state.deferred.iter().any(|d| same_dir(d, dir)) {
         state.deferred.push(dir.to_path_buf());
@@ -335,7 +351,7 @@ pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
     if !load().is_ok_and(deferred) {
         return;
     }
-    let Some(_lock) = lock() else { return };
+    let Some(_lock) = lock(OTHERS) else { return };
     let Ok(mut state) = load() else { return };
     if !state.deferred.iter().any(|d| same_dir(d, &vm.dir)) {
         return;
@@ -449,6 +465,28 @@ fn pick_gpu(vm: &mut Vm, gpu: crate::vm::Gpu, n: u32) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reims-ctl that stands still in its migrations holds up no other for good: that one says
+    /// so, goes on, and leaves them to the next run.
+    #[test]
+    fn migrations_that_never_end_hold_no_other_reims_ctl() {
+        let _env = crate::testenv::Env::new("migrate-stuck");
+        let other = lock(OTHERS).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            run_within(Duration::from_millis(300), &mut |l| said.push(l.to_owned()));
+            let _ = tx.send(said);
+        });
+        let said = rx.recv_timeout(Duration::from_secs(30));
+        let said = said.expect("it still waits after 30 s");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("another reims-ctl is at it"), "{said:?}");
+        assert_eq!(level().unwrap(), 0);
+        drop(other);
+        run(&mut |_| {});
+        assert_eq!(level().unwrap(), CURRENT);
+    }
 
     /// An x86-64 VM in `dir`, named after it.
     fn vm(dir: &Path) -> Vm {

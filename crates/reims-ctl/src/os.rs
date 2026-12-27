@@ -146,6 +146,19 @@ fn while_held(
     }
 }
 
+/// Locks `file` for this process alone, waiting up to `limit` for another that holds it: whether it
+/// did.
+pub fn lock_within(file: &std::fs::File, limit: std::time::Duration) -> bool {
+    use std::fs::TryLockError;
+    let mut taken = false;
+    crate::work::until(limit, || {
+        let tried = file.try_lock();
+        taken = tried.is_ok();
+        !matches!(tried, Err(TryLockError::WouldBlock))
+    });
+    taken
+}
+
 /// Whether the host has a sound output device and a recording device (`sound_devices`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoundDevices {
