@@ -1305,7 +1305,8 @@ impl crate::snapshot::checkpoint::Guest for Here<'_> {
     }
 
     fn refuse(&self) -> Result<()> {
-        crate::suspend::supported(self.vm, self.host)
+        crate::suspend::supported(self.vm, self.host)?;
+        crate::suspend::fits(self.vm)
     }
 
     fn free(&self) -> Result<u64> {

@@ -1560,21 +1560,20 @@ fn a_suspend_is_refused_without_room_or_with_a_usb_disk() {
     let env = Env::new("suspend-room");
     let mut vm = vm(&env);
     vm.config.memory_mib = 8192;
+    let on = |fs| crate::create::tests::on_file_system(&[(&env.root, fs)]);
+    let exfat = on("exfat");
     assert!(room(&vm, 10 << 30).is_ok());
     let e = format!("{:#}", room(&vm, 9 << 30).unwrap_err());
     assert!(e.contains("can take 10.7 GB on the disk"), "{e}");
     assert!(e.contains("which has 9.7 GB free"), "{e}");
     assert!(room(&vm, (10 << 30) - 1).is_err());
     // On FAT, which holds no file as large, whatever is free.
-    let on = |fs| crate::create::tests::on_file_system(&[(&env.root, fs)]);
-    let fat = on("vfat");
+    drop(exfat);
+    let _fat = on("vfat");
     let e = format!("{:#}", room(&vm, u64::MAX).unwrap_err());
     let why = "is on a FAT file system (vfat), which holds no file of 4 GB or more, and the memory \
                of t can take 10.7 GB there: shut it down instead (reims-ctl stop t)";
     assert!(e.ends_with(why), "{e}");
-    drop(fat);
-    let _exfat = on("exfat");
-    assert!(room(&vm, 10 << 30).is_ok());
 
     #[cfg(not(windows))]
     {
