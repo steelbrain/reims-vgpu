@@ -232,7 +232,7 @@ jobs:
         unit/test-hid-keyboard unit/test-prealloc-collapse unit/test-file-quota unit/test-slirp-hold
         unit/test-qcow2-compressed unit/test-discard
         unit/test-audio-volume unit/test-audio-silent unit/test-paaudio unit/test-pwaudio
-        unit/test-vnc-display
+        unit/test-vnc-display unit/test-aio
         qtest/intel-hda-test qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
         qtest/usb-host-test
         qtest/audio-pipewire-test qtest/reims-wlan-test qtest/save-shutdown-test
