@@ -4201,9 +4201,9 @@ fn kernels_table(registers: &str) -> Option<bool> {
 /// Whether macOS's kernel has started the graphics driver in the running `vm`, which takes the
 /// display changes (reims-graphics-pci's `display-changes`) as it starts, and lets them go at a
 /// reset: before that the VM is at its firmware, OpenCore's picker or the kernel's start. Drivers
-/// from before that look as if they had not started ([`no_macos_yet`]). `None` where the device can't tell: an arm64
-/// VM's, whose displays have no connected state, VMware SVGA's, an older QEMU's, and a QEMU that
-/// does not answer.
+/// from before that look as if they had not started ([`no_macos_yet`]). `None` where the device
+/// can't tell: an arm64 VM's, whose displays have no connected state, VMware SVGA's, an older
+/// QEMU's, and a QEMU that does not answer.
 pub fn driver_started(vm: &Vm) -> Option<bool> {
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), PAUSE_WAIT).ok()?;
     if q.display("connected").ok()?.as_u64()? == 0 {
