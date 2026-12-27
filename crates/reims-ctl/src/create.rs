@@ -50,6 +50,7 @@ use crate::reims_util::{self, Download};
 use crate::restore::{self, Restorer};
 use crate::vm::*;
 use anyhow::{Context, Result, bail};
+use reims_restore::sys::steps;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -709,12 +710,12 @@ pub fn default_dir(name: &str) -> PathBuf {
 /// delete kept, or the person's own. Not one that an interrupted create left, which the next
 /// removes.
 pub fn held_names() -> Vec<String> {
-    let Ok(dirs) = std::fs::read_dir(paths::default_vms_dir()) else {
+    let Ok(dirs) = steps::read_dir(paths::default_vms_dir()) else {
         return Vec::new();
     };
     dirs.flatten()
         .filter(|d| {
-            std::fs::read_dir(d.path()).is_ok_and(|mut held| held.next().is_some())
+            steps::read_dir(d.path()).is_ok_and(|mut held| held.next().is_some())
                 && !d.path().join(CREATING).exists()
         })
         .filter_map(|d| d.file_name().into_string().ok())
@@ -1073,11 +1074,11 @@ fn finish(
         Ok(vm) => vm,
         Err(e) => {
             let _ = empty(dir, Some(CREATING.as_ref()));
-            let _ = std::fs::remove_file(dir.join(CREATING));
+            let _ = steps::remove_file(dir.join(CREATING));
             let made = taken.made;
             drop(taken);
             if made {
-                let _ = std::fs::remove_dir(dir);
+                let _ = steps::remove_dir(dir);
             }
             return Err(e);
         }
@@ -1088,7 +1089,7 @@ fn finish(
     // A marker left beside the saved VM takes nothing from it: a directory that holds a VM is
     // never taken for a leftover (leftover), so the create goes on to register it.
     let marker = dir.join(CREATING);
-    if let Err(e) = std::fs::remove_file(&marker)
+    if let Err(e) = steps::remove_file(&marker)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         progress(&format!(
@@ -1368,9 +1369,9 @@ fn vm_in(dir: &Path) -> Option<String> {
             ));
         }
     };
-    let real = std::fs::canonicalize(dir).ok();
+    let real = steps::canonicalize(dir).ok();
     let same = |e: &&Entry| {
-        let theirs = std::fs::canonicalize(&e.dir).ok();
+        let theirs = steps::canonicalize(&e.dir).ok();
         e.dir == dir || (real.is_some() && theirs == real)
     };
     let named = reg.vms.iter().find(same)?;
@@ -1380,7 +1381,7 @@ fn vm_in(dir: &Path) -> Option<String> {
 /// Refuses `dir` for a new VM where it holds anything but what an interrupted create left,
 /// which [`claim`] removes.
 fn check_free(dir: &Path) -> Result<()> {
-    if !dir.exists() || std::fs::read_dir(dir)?.next().is_none() || leftover(dir)?.is_some() {
+    if !dir.exists() || steps::read_dir(dir)?.next().is_none() || leftover(dir)?.is_some() {
         return Ok(());
     }
     Err(not_empty(dir))
@@ -1803,11 +1804,11 @@ fn convert_disk(
     let args = ["convert", "-p", "-f", f.format.as_str(), "-O", "qcow2"];
     let go = || !cancel.load(std::sync::atomic::Ordering::SeqCst);
     if let Err(e) = convert_told(&f.img, &args, &src, &part, &doing, &of, progress, &go) {
-        let _ = std::fs::remove_file(&part);
+        let _ = steps::remove_file(&part);
         return Err(e);
     }
     if let Err(e) = crate::os::rename_held(&part, &dst, crate::os::HELD_FILE) {
-        let _ = std::fs::remove_file(&part);
+        let _ = steps::remove_file(&part);
         return Err(e).with_context(|| format!("rename {}", part.display()));
     }
     Ok((PathBuf::from(name), ImageFormat::Qcow2))
@@ -1827,15 +1828,15 @@ fn gib(bytes: u64) -> String {
 /// error, if any.
 pub fn empty(dir: &Path, keep: Option<&std::ffi::OsStr>) -> std::io::Result<()> {
     let mut first = Ok(());
-    for e in std::fs::read_dir(dir)? {
+    for e in steps::read_dir(dir)? {
         let removed = e.and_then(|e| {
             if keep == Some(e.file_name().as_os_str()) {
                 return Ok(());
             }
             if e.file_type()?.is_dir() {
-                std::fs::remove_dir_all(e.path())
+                steps::remove_dir_all(e.path())
             } else {
-                std::fs::remove_file(e.path())
+                steps::remove_file(e.path())
             }
         });
         if first.is_ok() {
@@ -1864,11 +1865,11 @@ fn make_dir(dir: &Path) -> std::io::Result<bool> {
     };
     let vms = paths::default_vms_dir();
     if dir.starts_with(&vms) {
-        std::fs::create_dir_all(paths::data_dir())?;
+        steps::create_dir_all(paths::data_dir())?;
         made(&vms)?;
     }
     if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)?;
+        steps::create_dir_all(parent)?;
     }
     made(dir)
 }
@@ -1881,7 +1882,7 @@ fn make_dir(dir: &Path) -> std::io::Result<bool> {
 /// create's download carries on.
 fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
     let made = make_dir(dir).with_context(|| format!("create {}", dir.display()))?;
-    if std::fs::read_dir(dir)?.next().is_some() {
+    if steps::read_dir(dir)?.next().is_some() {
         let Some(marker) = leftover(dir)? else {
             return Err(not_empty(dir));
         };
@@ -1901,12 +1902,7 @@ fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
     }
     // Of two creates that both found it empty, the second finds the first's mark, or, where it
     // took the mark for a leftover before the first locked it, the first finds it locked.
-    let marker = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(dir.join(CREATING))
-        .map_err(|_| not_empty(dir))?;
+    let marker = steps::create_new(dir.join(CREATING)).map_err(|_| not_empty(dir))?;
     // A filesystem that takes no lock leaves the marker unlocked, and a later create finds the
     // directory taken.
     if let Err(std::fs::TryLockError::WouldBlock) = marker.try_lock() {
@@ -2100,9 +2096,9 @@ fn hold_source(spec: &Spec, progress: &mut dyn FnMut(&str)) -> Result<Option<cra
     else {
         return Ok(None);
     };
-    let disk = std::fs::canonicalize(path).with_context(|| format!("read {}", path.display()))?;
+    let disk = steps::canonicalize(path).with_context(|| format!("read {}", path.display()))?;
     let whether = format!("a VM runs on {}", paths::tilde(&disk));
-    let on_it = |vm: &Vm| std::fs::canonicalize(vm.disk()).is_ok_and(|theirs| theirs == disk);
+    let on_it = |vm: &Vm| steps::canonicalize(vm.disk()).is_ok_and(|theirs| theirs == disk);
     let running = || {
         crate::runtime::other_using(None, &whether, |vm| {
             on_it(vm) && crate::runtime::running(vm)
@@ -2152,10 +2148,10 @@ fn refuse_locked(disk: &Path) -> Result<()> {
 /// The VM of those reims-ctl has whose disk `disk` is, by name: an error where that can't be
 /// told ([`crate::runtime::other_using`]).
 fn vm_with_disk(disk: &Path) -> Result<Option<String>> {
-    let disk = std::fs::canonicalize(disk).with_context(|| format!("read {}", disk.display()))?;
+    let disk = steps::canonicalize(disk).with_context(|| format!("read {}", disk.display()))?;
     let whether = format!("{} is a VM's disk", paths::tilde(&disk));
     crate::runtime::other_using(None, &whether, |vm| {
-        std::fs::canonicalize(vm.path(&vm.config.disk)).is_ok_and(|theirs| theirs == disk)
+        steps::canonicalize(vm.path(&vm.config.disk)).is_ok_and(|theirs| theirs == disk)
     })
 }
 
@@ -2332,7 +2328,7 @@ fn import_disk(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(PathBuf, ImageFormat)> {
     check_disk_file(src)?;
-    let src = std::fs::canonicalize(src)?;
+    let src = steps::canonicalize(src)?;
     let format = ImageFormat::detect(&src)?;
     Ok(match mode {
         ImportMode::InPlace => (src, format),
@@ -2480,7 +2476,7 @@ fn installer_media_until(
     let _awake = crate::awake::hold();
     let converted = convert_dmg(src, &part, progress, cancel);
     if let Err(e) = converted {
-        let _ = std::fs::remove_file(&part);
+        let _ = steps::remove_file(&part);
         let e = format!("{e:#}");
         // qemu-img's warning names the compression: "dmg-lzfse module is missing", "chunks
         // of unknown type".
@@ -2497,7 +2493,7 @@ fn installer_media_until(
     // The rename can still fail, on Windows where the VM started during the conversion: the
     // part is removed then.
     if let Err(e) = crate::os::rename_held(&part, &img, crate::os::HELD_FILE) {
-        let _ = std::fs::remove_file(&part);
+        let _ = steps::remove_file(&part);
         return Err(e).with_context(|| format!("rename {}", part.display()));
     }
     Ok(PathBuf::from(INSTALLER_COPY))
@@ -2516,7 +2512,7 @@ pub fn tidy_installer_part(dir: &Path) {
     let written = std::fs::metadata(&part).and_then(|m| m.modified());
     let old = |t: std::time::SystemTime| t.elapsed().is_ok_and(|e| e.as_secs() > 24 * 60 * 60);
     if written.is_ok_and(old) {
-        let _ = std::fs::remove_file(&part);
+        let _ = steps::remove_file(&part);
     }
 }
 
@@ -2576,7 +2572,7 @@ pub(crate) fn convert_told(
     go: &dyn Fn() -> bool,
 ) -> Result<()> {
     use std::sync::mpsc::RecvTimeoutError;
-    reims_restore::sys::steps::step("qemu-img convert", src)?;
+    steps::step("qemu-img convert", src)?;
     let mut cmd = Command::new(img);
     cmd.args(args)
         .arg(src)
@@ -2649,9 +2645,7 @@ pub(crate) fn convert_told(
     if !status.success() {
         bail!("qemu-img failed: {}", err.trim());
     }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(dst)
+    steps::open_to_write(dst)
         .and_then(|f| reims_restore::sys::synced(&f))
         .with_context(|| format!("sync {}", dst.display()))
 }

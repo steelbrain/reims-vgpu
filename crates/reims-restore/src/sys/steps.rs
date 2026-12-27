@@ -1,5 +1,5 @@
-//! The steps of an operation that must leave a VM whole however it ends, a suspend or a copy of a
-//! disk: the file calls here are std's, and a test has each of them, each rename and each sync
+//! The steps of an operation that must leave a VM whole however it ends, as a create, a suspend or a
+//! copy of a disk: the file calls here are std's, and a test has each of them, each rename and each sync
 //! ([`super::rename`], [`super::synced`]) in turn refused ([`refused_in_turn`]), or the operation
 //! cut off at it ([`Turns`]). Outside tests nothing is.
 
@@ -46,6 +46,13 @@ pub fn remove_dir_all(dir: impl AsRef<Path>) -> io::Result<()> {
     std::fs::remove_dir_all(dir)
 }
 
+/// [`std::fs::remove_dir`].
+pub fn remove_dir(dir: impl AsRef<Path>) -> io::Result<()> {
+    let dir = dir.as_ref();
+    step("remove_dir", dir)?;
+    std::fs::remove_dir(dir)
+}
+
 /// [`std::fs::create_dir_all`].
 pub fn create_dir_all(dir: impl AsRef<Path>) -> io::Result<()> {
     let dir = dir.as_ref();
@@ -67,6 +74,20 @@ pub fn metadata(file: impl AsRef<Path>) -> io::Result<Metadata> {
     std::fs::metadata(file)
 }
 
+/// [`std::fs::symlink_metadata`].
+pub fn symlink_metadata(file: impl AsRef<Path>) -> io::Result<Metadata> {
+    let file = file.as_ref();
+    step("symlink_metadata", file)?;
+    std::fs::symlink_metadata(file)
+}
+
+/// [`std::fs::read_dir`].
+pub fn read_dir(dir: impl AsRef<Path>) -> io::Result<std::fs::ReadDir> {
+    let dir = dir.as_ref();
+    step("read_dir", dir)?;
+    std::fs::read_dir(dir)
+}
+
 /// [`std::fs::canonicalize`].
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let path = path.as_ref();
@@ -86,6 +107,27 @@ pub fn create(file: impl AsRef<Path>) -> io::Result<File> {
     let file = file.as_ref();
     step("create", file)?;
     File::create(file)
+}
+
+/// [`std::fs::create_dir`].
+pub fn create_dir(dir: impl AsRef<Path>) -> io::Result<()> {
+    let dir = dir.as_ref();
+    step("create_dir", dir)?;
+    std::fs::create_dir(dir)
+}
+
+/// [`std::fs::set_permissions`].
+pub fn set_permissions(file: impl AsRef<Path>, to: std::fs::Permissions) -> io::Result<()> {
+    let file = file.as_ref();
+    step("set_permissions", file)?;
+    std::fs::set_permissions(file, to)
+}
+
+/// [`File::create_new`].
+pub fn create_new(file: impl AsRef<Path>) -> io::Result<File> {
+    let file = file.as_ref();
+    step("create_new", file)?;
+    File::create_new(file)
 }
 
 /// `file`, which is there, open to write.

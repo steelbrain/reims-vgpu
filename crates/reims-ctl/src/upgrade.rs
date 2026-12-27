@@ -245,7 +245,7 @@ pub fn run(
             })?,
     };
     let built = vm.dir.join(BUILDING);
-    std::fs::create_dir(&built).with_context(|| format!("make {}", built.display()))?;
+    steps::create_dir(&built).with_context(|| format!("make {}", built.display()))?;
     let done = put_in(vm, &ipsw, &built, &before, &to, progress, with, cancel).map_err(|e| {
         let said = format!("the upgrade was stopped, and {name} is as it was");
         // One cut off as its files went in says itself how it is finished.

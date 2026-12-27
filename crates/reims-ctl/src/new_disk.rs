@@ -9,8 +9,8 @@
 
 use crate::outbox::fat;
 use anyhow::{Context, Result};
+use reims_restore::sys::{steps, synced};
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -39,9 +39,9 @@ pub fn make(path: &Path, size: u64) -> Result<()> {
         }
     }
     let write = || -> std::io::Result<()> {
-        let mut f = File::create_new(path)?;
+        let mut f = steps::create_new(path)?;
         f.write_all(&qcow2(&disk.clusters, size))?;
-        f.sync_all()
+        synced(&f)
     };
     write().with_context(|| format!("write {}", path.display()))
 }

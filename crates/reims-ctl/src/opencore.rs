@@ -30,7 +30,7 @@ use crate::{paths, prebuilt, reims_util, runtime};
 use anyhow::{Context, Result, bail, ensure};
 use reims_apfs::gpt;
 use reims_apfs::ondisk::part;
-use reims_restore::sys::synced;
+use reims_restore::sys::{steps, synced};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -365,8 +365,8 @@ fn rewrite_config(
     let part = PathBuf::from(part);
     let written = (|| -> Result<()> {
         // One a write stopped part way left may be read-only, which no copy writes over.
-        let _ = std::fs::remove_file(&part);
-        std::fs::copy(&image, &part).with_context(|| format!("copy {}", image.display()))?;
+        let _ = steps::remove_file(&part);
+        steps::copy(&image, &part).with_context(|| format!("copy {}", image.display()))?;
         // A copy of a read-only image is read-only too.
         crate::os::make_writable(&part)
             .with_context(|| format!("make {} writable", part.display()))?;
@@ -389,7 +389,7 @@ fn rewrite_config(
         rename_over(&part, &image).with_context(|| format!("replace {}", image.display()))
     })();
     if let Err(e) = written {
-        let _ = std::fs::remove_file(&part);
+        let _ = steps::remove_file(&part);
         return Err(e);
     }
     KEPT.lock()
@@ -684,7 +684,7 @@ struct Stamp {
 
 impl Stamp {
     fn of(path: &Path) -> Option<Stamp> {
-        let m = std::fs::metadata(path).ok()?;
+        let m = steps::metadata(path).ok()?;
         Some(Stamp {
             len: m.len(),
             modified: m.modified().ok()?,
@@ -1000,7 +1000,7 @@ fn renewal(
     let old = vm.path(&q.opencore);
     // Only an image in the VM's directory is replaced: one elsewhere stays as it is, and a VM
     // suspended on it still comes back.
-    if let (Some(e), Ok(dir)) = (entry(&old), std::fs::canonicalize(&vm.dir))
+    if let (Some(e), Ok(dir)) = (entry(&old), steps::canonicalize(&vm.dir))
         && e.starts_with(dir)
     {
         runtime::refuse_suspended_image(vm)?;
@@ -1078,7 +1078,7 @@ fn renewal(
         Ok(())
     });
     if let Err(e) = made {
-        let _ = std::fs::remove_file(&new);
+        let _ = steps::remove_file(&new);
         return Err(e);
     }
     // An old image at the made image's path is kept before the new one replaces it, where it and
@@ -1094,7 +1094,7 @@ fn renewal(
             ))
         };
         if let Err(why) = kept {
-            let _ = std::fs::remove_file(&new);
+            let _ = steps::remove_file(&new);
             return Err(KeepsImage(format!(
                 "{name}'s OpenCore image, {}, {why}, so no new image replaced it",
                 paths::tilde(&old)
@@ -1103,7 +1103,7 @@ fn renewal(
         }
     }
     if let Err(e) = rename_over(&new, &image) {
-        let _ = std::fs::remove_file(&new);
+        let _ = steps::remove_file(&new);
         return Err(e).with_context(|| format!("replace {}", image.display()));
     }
     name_image(vm, &image, ImageFormat::Qcow2, &old, aside.as_ref())?;
@@ -1145,7 +1145,7 @@ fn name_image(
     // Compared with links, '.' and '..' resolved, so a path given as "../x" or
     // "sub/../opencore.qcow2" is neither taken for one in the directory nor for another file.
     let name = image.file_name().context("an image has a name")?;
-    let replaced = std::fs::canonicalize(&vm.dir)
+    let replaced = steps::canonicalize(&vm.dir)
         .ok()
         .and_then(|dir| Some((entry(old)?, dir)))
         .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join(name))
@@ -1170,7 +1170,7 @@ fn name_image(
         && let Some(e) = replaced
         && other_files(&e, image)
     {
-        let _ = std::fs::remove_file(e);
+        let _ = steps::remove_file(e);
     }
     Ok(())
 }
@@ -1303,7 +1303,7 @@ type Look = Option<(Option<(u64, u64)>, Option<Stamp>)>;
 
 /// The [`Look`] of the file at `p`.
 fn look(p: &Path) -> Look {
-    std::fs::symlink_metadata(p).ok()?;
+    steps::symlink_metadata(p).ok()?;
     Some((identity(p), Stamp::of(p)))
 }
 
@@ -1312,12 +1312,12 @@ fn look(p: &Path) -> Look {
 /// it or a link, whose file stays where it is. And where it is then.
 fn old_image_at(vm: &Vm, old: &Path, format: ImageFormat) -> (Option<PathBuf>, PathBuf) {
     // Compared as a made image's old one is ([`renewal`]): links, '.' and '..' resolved.
-    let from = std::fs::canonicalize(&vm.dir)
+    let from = steps::canonicalize(&vm.dir)
         .ok()
         .and_then(|dir| Some((entry(old)?, dir)))
         .filter(|(e, dir)| e.starts_with(dir))
         .map(|(e, _)| e);
-    let link = std::fs::symlink_metadata(old).is_ok_and(|m| m.is_symlink());
+    let link = steps::symlink_metadata(old).is_ok_and(|m| m.is_symlink());
     if let Some(from) = from.filter(|_| !link) {
         return (Some(from), vm.dir.join(kept_name(format)));
     }
@@ -1379,7 +1379,7 @@ fn old_image(
         Keep::There
     } else {
         // Read only where it is a regular file: a read of a FIFO or a device may never end.
-        let kept_there = match std::fs::symlink_metadata(&at) {
+        let kept_there = match steps::symlink_metadata(&at) {
             Err(_) => true,
             Ok(m) => {
                 m.is_file()
@@ -1448,11 +1448,11 @@ fn keep_old(vm: &mut Vm, a: &OldImage, old: &Path) -> Result<String> {
         Keep::There | Keep::Linked => {}
     }
     if let Some(before) = &a.before
-        && std::fs::symlink_metadata(&a.other).is_ok_and(|m| m.is_file())
+        && steps::symlink_metadata(&a.other).is_ok_and(|m| m.is_file())
         && other_files(&a.other, &a.at)
         && sha256_of(&a.other).is_ok_and(|d| d == *before)
     {
-        let _ = std::fs::remove_file(&a.other);
+        let _ = steps::remove_file(&a.other);
     }
     Ok(format!("; its old image is kept as {at}"))
 }
@@ -1464,12 +1464,12 @@ pub fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
-    let _ = std::fs::remove_file(&part);
-    let done = std::fs::hard_link(from, &part)
+    let _ = steps::remove_file(&part);
+    let done = steps::hard_link(from, &part)
         .or_else(|_| crate::copy::file(from, &part, &mut |_| {}))
         .and_then(|()| rename_over(&part, to).map_err(Into::into));
     if done.is_err() {
-        let _ = std::fs::remove_file(&part);
+        let _ = steps::remove_file(&part);
     }
     done
 }
@@ -1627,7 +1627,7 @@ fn merge_guest_kexts(
     // image the VM's settings then name (create --opencore's copy, a merge's): another file there
     // was put there by hand, and may be the user's.
     ensure!(
-        std::fs::symlink_metadata(&image).is_err() || same_file(old, &image),
+        steps::symlink_metadata(&image).is_err() || same_file(old, &image),
         "{name}'s directory holds {}, which is not the OpenCore image its settings name, {}: move \
          it, and its next start keeps that image",
         paths::tilde(&image),
@@ -1638,8 +1638,8 @@ fn merge_guest_kexts(
         paths::tilde(&image)
     ));
     let written = (|| -> Result<()> {
-        let _ = std::fs::remove_file(&new);
-        std::fs::copy(old, &new)
+        let _ = steps::remove_file(&new);
+        steps::copy(old, &new)
             .with_context(|| format!("copy {} to {}", old.display(), new.display()))?;
         // A copy of a read-only image is read-only too.
         crate::os::make_writable(&new)
@@ -1684,7 +1684,7 @@ fn merge_guest_kexts(
         rename_over(&new, &image).with_context(|| format!("replace {}", image.display()))
     })();
     if let Err(e) = written {
-        let _ = std::fs::remove_file(&new);
+        let _ = steps::remove_file(&new);
         return Err(e);
     }
     name_image(vm, &image, ImageFormat::Raw, old, None)?;
@@ -1703,7 +1703,7 @@ fn merge_guest_kexts(
 /// its directory does not resolve.
 fn entry(p: &Path) -> Option<std::path::PathBuf> {
     let name = p.file_name()?;
-    Some(std::fs::canonicalize(p.parent()?).ok()?.join(name))
+    Some(steps::canonicalize(p.parent()?).ok()?.join(name))
 }
 
 /// The identity of the file `p` names, a link followed, as [`crate::os::file_id`] tells it: None
@@ -1713,7 +1713,7 @@ fn identity(p: &Path) -> Option<(u64, u64)> {
     if tests::NO_IDENTITY.get() {
         return None;
     }
-    std::fs::metadata(p)
+    steps::metadata(p)
         .ok()
         .and_then(|m| crate::os::file_id(p, &m))
 }
@@ -1738,7 +1738,7 @@ fn other_files(a: &Path, b: &Path) -> bool {
 fn refuse_at(name: &str, old: &Path, at: &Path) -> Result<()> {
     tell_apart(name, old, at, "where a renewal writes its new image")?;
     ensure!(
-        std::fs::symlink_metadata(at).is_err() || !same_file(old, at),
+        steps::symlink_metadata(at).is_err() || !same_file(old, at),
         "{name}'s OpenCore image is {}, where a renewal writes its new image: move it, and name \
          it where it is in the VM's settings",
         paths::tilde(at)
@@ -1750,7 +1750,7 @@ fn refuse_at(name: &str, old: &Path, at: &Path) -> Result<()> {
 /// which file each is can't be told then. `what` says what `at` is.
 fn tell_apart(name: &str, old: &Path, at: &Path, what: &str) -> Result<()> {
     let ids = (identity(old), identity(at));
-    let there = std::fs::symlink_metadata(at).is_ok();
+    let there = steps::symlink_metadata(at).is_ok();
     ensure!(
         ids.0.is_some() && (!there || ids.1.is_some()),
         "reims-ctl can't tell {name}'s OpenCore image, {}, from {}, {what}: it can't read which \
@@ -1769,7 +1769,7 @@ fn tell_apart(name: &str, old: &Path, at: &Path, what: &str) -> Result<()> {
 /// not what the rename replaces. Elsewhere a rename needs no write permission on the file it
 /// replaces.
 fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
-    let read_only = std::fs::symlink_metadata(to)
+    let read_only = steps::symlink_metadata(to)
         .ok()
         .filter(|m| cfg!(windows) && m.is_file() && m.permissions().readonly())
         .map(|m| m.permissions());
@@ -1830,17 +1830,18 @@ pub(crate) enum Disk {
 
 impl Disk {
     pub(crate) fn open(path: &Path, format: ImageFormat) -> Result<Disk> {
-        let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+        let file = steps::open(path).with_context(|| format!("open {}", path.display()))?;
         Disk::of(file, format)
     }
 
     /// The image at `path`, open for [`Disk::write`] too. A qcow2 image with internal snapshots
     /// is refused: a cluster a snapshot shares would change in the snapshot as well.
     fn open_rw(path: &Path, format: ImageFormat) -> Result<Disk> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
+        let file = steps::step("open_rw", path)
+            .and_then(|()| {
+                let mut o = std::fs::OpenOptions::new();
+                o.read(true).write(true).open(path)
+            })
             .with_context(|| format!("open {}", path.display()))?;
         let disk = Disk::of(file, format)?;
         if let Disk::Qcow2(q) = &disk {

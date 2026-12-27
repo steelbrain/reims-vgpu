@@ -309,7 +309,7 @@ fn remove_left_copy(copy: &Path, progress: &mut dyn FnMut(&str)) {
     };
     let name = copy.file_name().unwrap_or_default().to_string_lossy();
     let took = crate::os::bytes_on_disk(copy).unwrap_or(m.len());
-    match std::fs::remove_file(copy) {
+    match steps::remove_file(copy) {
         Ok(()) => progress(&format!(
             "removed {name}, an unfinished compacted copy of its disk that an earlier start left \
              ({})",
@@ -674,8 +674,7 @@ fn copy_and_rename(
         progress,
         &|| until.go(),
     )?;
-    steps::step("set_permissions", copy)
-        .and_then(|()| std::fs::set_permissions(copy, before.permissions()))
+    steps::set_permissions(copy, before.permissions())
         .with_context(|| format!("set the permissions of {}", copy.display()))?;
     if !until.go() {
         bail!("stopped");
