@@ -22,6 +22,18 @@ const LOCK: &str = "helper-work.lock";
 /// The most of an answer that is read.
 const MOST: u64 = 64 << 10;
 
+/// The helper program's own process, not the VM's: what may end its process is asked for with one.
+/// `rt_platform::stage::helper_main` alone makes it.
+#[derive(Debug)]
+pub struct HelperProcess(());
+
+impl HelperProcess {
+    /// The program's main's.
+    pub(crate) const fn ours() -> Self {
+        Self(())
+    }
+}
+
 /// Work asked of the helper program ([`ask_helper`]); it is cancelled as this drops.
 #[derive(Debug)]
 pub struct HelperWork {

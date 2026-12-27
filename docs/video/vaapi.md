@@ -853,21 +853,19 @@ memory until it is made, which the next paragraph bounds; the log says
 once a process that one was held.
 
 **One order for the process, on Windows** (`src/driver_order.rs`): the
-displays also take turns, with each other and with the trials of the
-driver that a device's open begins. A display's open and its
+displays also take turns, with each other and with the encoders of
+sessions. A display's open and its
 `vaTerminate`, the making and the ending of a context with what is its
 own, a context's first picture (at which the driver makes the decoder or
 the encoder), the whole check of HEVC Main 10, and the making and the
-ending of an H.264 encoder through Media Foundation, in the trial of the
-driver's encoder as in a session, each hold the process's one turn; the
-other pictures hold none, a trial's neither. A context's making also
-waits for the teardowns of other displays that were asked for before it
-was counted. The Main 10 check goes before the trial of the encoder,
-which runs on a thread of its own, once a process and adapter, so a VM's
-start waits for no trial. A turn is waited for 10 s at most, as a call
-may hang in the driver: the log then names what holds it, a session goes
-on without its turn, and the check declines the sizes it is for. The
-HEVC encoder's trial is in a process of its own and takes no turn.
+ending of an H.264 encoder through Media Foundation each hold the
+process's one turn; the other pictures hold none. A context's making
+also waits for the teardowns of other displays that were asked for
+before it was counted. A turn is waited for 10 s at most, as a call may
+hang in the driver: the log then names what holds it, a session goes on
+without its turn, and the check declines the sizes it is for. The trials
+of the driver's encoders are in processes of their own and take no turn
+here ([devices.md](devices.md), "H.264 through Media Foundation").
 **Measured** on the UHD Graphics 630 (`igd12dxva64.dll` 31.0.101.2145,
 Mesa 26.3.2, 2026-12-26): without the order, 2 processes that made
 device after device ended in an access violation in that driver as a
@@ -888,10 +886,11 @@ a display that decoded nothing, and the next open makes another.
 libraries and leaves its video half loaded. With the reference nothing is
 unloaded, and a process with no display open holds 36 KiB of the
 adapter's memory. It was made against a crash of that driver as a later
-display opens, and does not stop it: 1 of 10 rounds of tests ended so
-with it, 3 of 20 without ([bugs.md](bugs.md), U46). A device that was
-removed is let go of at the next open. A VM keeps its one display while
-it runs.
+display opened, and did not stop it: 1 of 10 rounds of tests ended so
+with it, 3 of 20 without. The crash went with the trial of the driver's
+H.264 encoder in the same process ([bugs.md](bugs.md), U46). A device
+that was removed is let go of at the next open. A VM keeps its one
+display while it runs.
 
 **A decoder's context is kept for a decoder of its shape**
 (`Context::new_decoder`, `Display::context_let_go`): on Windows a

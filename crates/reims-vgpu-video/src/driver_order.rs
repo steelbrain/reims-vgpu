@@ -1,9 +1,9 @@
 //! On Windows, one order for the process over the driver calls that make and end what a GPU's
-//! video driver codes with, and over the trials of a driver run as a device opens.
+//! video driver codes with, and over the checks of a driver run as a device opens.
 //!
 //! Direct3D 12 makes one device a process and adapter, so everything of the process that decodes
 //! on an adapter shares one instance of its video driver: two VA displays, which know nothing of
-//! each other, and whatever a trial makes. Mesa's VA driver takes one lock a display, not one a
+//! each other, and the encoders of sessions. Mesa's VA driver takes one lock a display, not one a
 //! device. **Measured** on a UHD Graphics 630 (`igd12dxva64.dll` 31.0.101.2145, Mesa 26.3.2,
 //! 2026-12-25): a process that opened one device after another ended in an access violation inside
 //! that driver as a later device's open made the context it asks the driver's filters through.
@@ -13,18 +13,17 @@
 //! - the making and the ending of a VA context, with its config and its surfaces, and a decoder's
 //!   first picture, at which the driver makes the decoder;
 //! - the check of HEVC Main 10, whole;
-//! - the making and the ending of an H.264 encoder through Media Foundation, those of the trial of
-//!   the driver's encoder among them;
+//! - the making and the ending of an H.264 encoder through Media Foundation;
 //! - the release of the Direct3D 11 devices a video's pictures were drawn with.
 //!
-//! A picture of a stream takes none, a trial's neither, so sessions code beside each other. What a teardown waits for
-//! beyond its turn, that no context lives, is `vaapi::va::lifecycle`'s. The HEVC encoder's trial
-//! runs in a process of its own, with a device of its own.
+//! A picture of a stream takes none, so sessions code beside each other. What a teardown waits for
+//! beyond its turn, that no context lives, is `vaapi::va::lifecycle`'s. The trials of the driver's
+//! encoders run in processes of their own, each with an instance of the driver of its own.
 //!
 //! **Who holds a turn** ([`Owner`]) is a VA display, whose calls are made on several threads and
 //! which its driver's own lock orders, or a thread. Whoever holds it may take it again.
 //!
-//! **Nobody waits for good.** A trial may hang in the driver, so a wait ends after [`WAIT_MOST`]:
+//! **Nobody waits for good.** A call may hang in the driver, so a wait ends after [`WAIT_MOST`]:
 //! the log says who held the turn, and the caller goes on without it, or leaves out its check.
 
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -491,8 +491,8 @@ impl<P: Platform> VaapiVideo<P> {
             min_height: av1_surfaces.and_then(|s| s.min_height).unwrap_or(0),
         });
         super::av1::said(NAME, at, av1);
-        // The checks that the device's making waits for go before the encoder's trial, which runs
-        // on a thread of its own, as they would wait for the encoders it makes.
+        // The check the device's making waits for goes before the encoder's trial, which runs in a
+        // process of its own, so that the two don't share the GPU.
         #[cfg(windows)]
         {
             if capabilities

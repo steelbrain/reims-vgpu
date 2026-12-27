@@ -72,7 +72,7 @@ pub(crate) fn write_stderr(bytes: &[u8]) {
     let _ = std::io::Write::write_all(&mut std::io::stderr(), bytes);
 }
 /// Work other than a compile in the library's helper program (`os/helper_work.rs`).
-pub use helper_work::{HelperWork, ask_helper};
+pub use helper_work::{HelperProcess, HelperWork, ask_helper};
 
 #[cfg(unix)]
 use home::cache_directory as host_cache_directory;

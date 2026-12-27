@@ -32,7 +32,7 @@ use reims_vgpu_video::core::runtime::{Runtime, StdRuntime};
 use reims_vgpu_video::vaapi::{
     Capabilities, Display, EncoderSupport, HEVC_TRIAL, adapter_driver, hevc_to_try, hevc_trial,
 };
-use reims_vgpu_vulkan::os::ask_helper;
+use reims_vgpu_vulkan::os::{HelperProcess, ask_helper};
 
 use super::encode;
 use super::try_once::{Answered, Kept, Losses, Rest, Start, State};
@@ -199,7 +199,7 @@ fn verdict(said: &str) -> Result<String, String> {
 
 /// The helper program's side: the trial, where `arg` asks for it, its verdict written to stdout.
 /// `Err` where the verdict could not be written.
-pub(crate) fn work_of(arg: &OsStr) -> Option<Result<(), String>> {
+pub(crate) fn work_of(arg: &OsStr, _: &HelperProcess) -> Option<Result<(), String>> {
     let luid = luid_of(arg)?;
     let tried = Display::open_adapter(Some(luid), StdRuntime::shared())
         .map_err(|e| format!("no VA-API: {e}"))

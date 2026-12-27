@@ -251,7 +251,10 @@ mod vt;
 mod vt_encode;
 mod walks;
 
-/// The helper program's trial of the driver's HEVC encoder (`vaapi`'s `tried_hevc`).
+/// The helper program's trials of the driver's H.264 encoder and of its HEVC one (`vaapi`'s
+/// `tried_hevc`).
+#[cfg(windows)]
+pub(crate) use media_foundation::work_of as try_h264_encode;
 #[cfg(windows)]
 pub(crate) use vaapi::try_hevc_encode;
 pub(crate) use video_choice::rt_graphics_video;

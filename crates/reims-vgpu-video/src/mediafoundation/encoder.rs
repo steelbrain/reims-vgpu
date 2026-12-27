@@ -236,6 +236,8 @@ impl Encoder {
         settings: &EncoderSettings,
         runtime: &Arc<dyn Runtime>,
     ) -> Result<Self, String> {
+        #[cfg(any(test, feature = "testkit"))]
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Not had, the driver is asked all the same, beside what holds it.
         let _turn = PROCESS.turn(&**runtime, Owner::thread(), MAKING);
         let transform = activate.activate()?;
@@ -645,6 +647,16 @@ fn nominal_bitrate(settings: &EncoderSettings) -> u32 {
     }
 }
 
+/// The encoders this process has asked the driver for.
+#[cfg(any(test, feature = "testkit"))]
+static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many encoders this process has asked the driver for, a trial's among them.
+#[cfg(any(test, feature = "testkit"))]
+pub fn encoders_made() -> u64 {
+    MADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What a driver's encoder was found to do ([`support`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Support {
@@ -688,9 +700,9 @@ const SMALLEST: [[u32; 2]; 4] = [[64, 64], [128, 96], [176, 144], [320, 240]];
 /// encoder that does not do what its video driver asks of one: `Err` with why where it does not
 /// (module doc). The profiles and sizes are those the encoder says it takes; what it does with a QP
 /// a picture and a key frame asked, and how quickly, is tried on eight pictures of our own. A guest
-/// reads the caps once as it boots, so the answer is to be quick: one encoder is made. It holds the
-/// process's turn at the driver as its encoders are made and end, as any encoder of a session does
-/// (`crate::driver_order`), and not while they code.
+/// reads the caps once as it boots, so the answer is to be quick: one encoder is made. It is asked
+/// for in a process of its own, as it is not known to leave alone what else its process has of the
+/// driver (`crate::driver_order`).
 pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, String> {
     let api = Api::get()?;
     let encoders = api.h264_encoders(luid)?;

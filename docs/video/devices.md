@@ -819,7 +819,7 @@ runtime device's DXGI adapter, from NV12, whatever its vendor
 
 - **It is offered once it is tried.** No document promises that such an encoder does what
   macOS's own rate control asks of one: a QP for each picture, a keyframe where it is asked and
-  nowhere else, and each access unit before the next picture. So as the video opens, a thread of its
+  nowhere else, and each access unit before the next picture. So as the video opens, a process of its
   own asks the encoder which profiles and sizes it takes, then has it code eight pictures of
   1920x1080 at eight QPs, one of them asked to be a keyframe, and reads the slices: each QP, which
   pictures are IDR pictures, that each is a reference, and the profile and the size in the SPS. A
@@ -830,8 +830,12 @@ runtime device's DXGI adapter, from NV12, whatever its vendor
   encoder passes, its entry is added to the caps already in the region (`add_video_codec` in
   `graphics.rs`: the entry first, then the count). The guest's kext reads them once, as its kernel
   starts, so a trial that ended later would leave that boot without the encoder. Nothing waits
-  for the trial but a session a restored guest asks for meanwhile. The log says what was found, or
-  why nothing was, and how long it took.
+  for the trial but a session a restored guest asks for meanwhile, for 10 s at most. The log says
+  what was found, or why nothing was, and how long it took.
+- **The trial's process** is `reims-vgpu-compile`, as the HEVC encoder's above, for 60 s at the
+  longest: the trial shares no instance of the driver with the guest's decodes, and a driver that
+  crashes or hangs in it ends that process alone ([bugs.md](bugs.md), U46). Where the program is not
+  beside the host's executable there is no trial and no encoder, and the log says so.
 - **The entry** lists the profiles that passed and NV12, at a constant QP, for ordinary sessions
   and low-latency ones. A bitrate an app asks reaches the encoder as a QP a picture, which
   AppleGVA's rate control picks from the sizes that came out.

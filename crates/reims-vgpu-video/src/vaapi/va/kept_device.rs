@@ -12,11 +12,11 @@
 //! open. A VM keeps its one display for as long as it runs, so for a VM this keeps
 //! nothing more.
 //!
-//! **It does not stop the crash it was made for** (docs/video/bugs.md, U46): a process that opens
-//! one device of ours after another ends now and then in an access violation in
-//! `igd12dxva64.dll`, as Mesa's VA driver makes its Direct3D 12 device. **Measured** there: 1 of
-//! 10 rounds of the C API's harness tests with the device kept, 3 of 20 without. The cause is not
-//! known.
+//! **It did not stop the crash it was made for** (docs/video/bugs.md, U46): a process that opened
+//! one device of ours after another ended now and then in an access violation in
+//! `igd12dxva64.dll`. **Measured** there: 1 of 10 rounds of the C API's harness tests with the
+//! device kept, 3 of 20 without. The crash went with the trial of the driver's H.264 encoder in
+//! the same process, which now runs in one of its own.
 //!
 //! The vendor does not decide: every adapter's device is kept.
 //!

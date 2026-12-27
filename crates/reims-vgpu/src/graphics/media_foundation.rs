@@ -3,11 +3,13 @@
 //! beside the VA-API arm's decoders (`super::vaapi`), whose driver there has no encoder the
 //! device's frames reach.
 //!
-//! - **Which hosts have it** is found by trying ([`Encoders::begin`]): once the video opened, a
-//!   thread of its own codes a few pictures of ours on the driver's encoder and reads what came
-//!   out. The device's making does not wait for it: the check of HEVC Main 10 goes before it, on
-//!   the opening thread. It runs once a process and adapter, and each later device there has its
-//!   answer. Where the encoder does what a guest asks, its entry is given to the device
+//! - **Which hosts have it** is found by trying ([`Encoders::begin`]): once the video opened, the
+//!   library's helper program ([`work_of`]) codes a few pictures of ours on the driver's encoder
+//!   and reads what came out. In a process of its own the trial shares no instance of the driver
+//!   with the VM's decodes, and a driver that crashes or hangs in it ends the helper alone; where
+//!   the helper program is not beside the host's executable there is no trial and no encoder. The
+//!   device's making does not wait for it. It runs once a process and adapter, and each later
+//!   device there has its answer. Where the encoder does what a guest asks, its entry is given to the device
 //!   ([`Encoders::on_found`]), which adds it to the caps in the region, before a guest's kext reads
 //!   them, once, as its kernel starts; where it does not, the host encodes nothing, as before, and
 //!   the log says why. A guest restored from a snapshot may ask for a session as the trial runs:
@@ -32,6 +34,8 @@
 //!   an IDR picture first. An encoder that missed a deadline is the session's last, as its device
 //!   may still be at the picture: each later frame fails at once.
 
+use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -44,10 +48,11 @@ use reims_vgpu_graphics::wire::{
     RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{Plane, Profile};
-use reims_vgpu_video::core::runtime::{Bell, Runtime, park_for_good};
+use reims_vgpu_video::core::runtime::{Bell, Runtime, StdRuntime};
 use reims_vgpu_video::mediafoundation::{Encoder, Layers, Speed, Support, support};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::os::{HelperProcess, HelperWork, ask_helper};
 
 use super::decode::{GraphicsVideoSession, LaterCodec};
 use super::vaapi::settings_of;
@@ -63,6 +68,22 @@ const NAME: &str = "Media Foundation";
 /// gives no picture.
 const TRIAL_WAIT: Duration = Duration::from_secs(10);
 
+/// The longest a trial may run. Each picture's own deadline ends a stalled one long before.
+const TRIAL_MOST: Duration = Duration::from_secs(60);
+
+/// What the helper's argument starts with, before the adapter's LUID in hex.
+const WORK: &str = "try-h264-encode-";
+
+/// What a trial that passed answers, before what it found ([`said_of`]).
+const PASSED: &str = "passed ";
+
+/// The profiles of a trial's answer, each by its place there.
+const PROFILES: [Profile; 3] = [
+    Profile::H264ConstrainedBaseline,
+    Profile::H264Main,
+    Profile::H264High,
+];
+
 /// What the trial found so far.
 #[derive(Default)]
 struct Trial {
@@ -70,6 +91,8 @@ struct Trial {
     begun: bool,
     /// `None` while it runs; then the encoder's, or that the host has none.
     answer: Option<Option<Arc<Support>>>,
+    /// The helper program's work on it, which is cancelled as this drops.
+    work: Option<HelperWork>,
     /// Who is told of an encoder found.
     told: Vec<LaterCodec>,
 }
@@ -112,46 +135,45 @@ impl Encoders {
         }
     }
 
-    /// Starts its trial on a thread of the runtime's, where no device of the process has: after
-    /// the video's other checks of the driver, which would wait as its encoders are made and end.
+    /// Starts its trial in the helper program, where no device of the process has.
     pub(super) fn begin(&self) {
         if std::mem::replace(&mut self.trial.0.lock().begun, true) {
             return;
         }
-        let (luid, runtime) = (self.luid, &self.runtime);
-        let (clock, answered) = (Arc::clone(runtime), Arc::clone(&self.trial));
-        let started = runtime.spawn(
-            "reims-vgpu.graphics-video-trial",
-            Box::new(move || {
-                let Some(_step) = clock.exit_step() else {
-                    park_for_good()
-                };
-                let start = clock.now();
-                let found = support(luid, &clock);
-                let took = clock.elapsed_since(start).as_secs_f64() * 1e3;
-                match &found {
-                    Ok(found) => log::info!(
-                        "hardware video: {NAME}: H.264 encode on {}: {:?}, {}x{} to {}x{}, {:.1} \
-                         ms for a picture of 1920x1080, tried in {took:.0} ms",
-                        found.name,
-                        found.profiles,
-                        found.min_size[0],
-                        found.min_size[1],
-                        found.max_size[0],
-                        found.max_size[1],
-                        found.picture.as_secs_f64() * 1e3,
-                    ),
-                    Err(why) => log::info!(
-                        "hardware video: no H.264 encode through {NAME}: {why}; tried in \
-                         {took:.0} ms"
-                    ),
-                }
-                answer(&answered, found.ok());
-            }),
-        );
-        if let Err(error) = started {
-            log::warn!("hardware video: {NAME}: no thread for the encoder's trial ({error})");
-            answer(&self.trial, None);
+        let (clock, start) = (Arc::clone(&self.runtime), self.runtime.now());
+        let answered = Arc::clone(&self.trial);
+        let what = "the H.264 encoder's trial";
+        let asked = ask_helper(argument(self.luid), what, TRIAL_MOST, move |said| {
+            let took = clock.elapsed_since(start).as_secs_f64() * 1e3;
+            // Not told to a device as the process exits.
+            let Some(_step) = clock.exit_step() else {
+                return;
+            };
+            let found = said.and_then(|said| found_of(&said));
+            match &found {
+                Ok(found) => log::info!(
+                    "hardware video: {NAME}: H.264 encode on {}: {:?}, {}x{} to {}x{}, {:.1} ms \
+                     for a picture of 1920x1080, tried in {took:.0} ms",
+                    found.name,
+                    found.profiles,
+                    found.min_size[0],
+                    found.min_size[1],
+                    found.max_size[0],
+                    found.max_size[1],
+                    found.picture.as_secs_f64() * 1e3,
+                ),
+                Err(why) => log::info!(
+                    "hardware video: no H.264 encode through {NAME}: {why}; tried in {took:.0} ms"
+                ),
+            }
+            answer(&answered, found.ok());
+        });
+        match asked {
+            Ok(work) => self.trial.0.lock().work = Some(work),
+            Err(why) => {
+                log::warn!("hardware video: no H.264 encode through {NAME}: not tried: {why}");
+                answer(&self.trial, None);
+            }
         }
     }
 
@@ -196,6 +218,69 @@ impl Encoders {
         )?;
         Some(Arc::new(session))
     }
+}
+
+/// The helper's argument for the trial on the adapter of `luid`, written as the log names it.
+fn argument(luid: [u8; 8]) -> OsString {
+    format!("{WORK}{:016x}", u64::from_le_bytes(luid)).into()
+}
+
+/// The adapter's LUID an argument of [`argument`]'s names; `None` where `arg` is another's.
+fn luid_of(arg: &OsStr) -> Option<[u8; 8]> {
+    let hex = arg.to_str()?.strip_prefix(WORK)?;
+    u64::from_str_radix(hex, 16).ok().map(u64::to_le_bytes)
+}
+
+/// The helper program's side: the trial, where `arg` asks for it, its answer written to stdout.
+/// `Err` where the answer could not be written.
+pub(crate) fn work_of(arg: &OsStr, _: &HelperProcess) -> Option<Result<(), String>> {
+    let luid = luid_of(arg)?;
+    let said = match support(luid, &StdRuntime::shared()) {
+        Ok(found) => said_of(&found),
+        Err(why) => why,
+    };
+    let mut out = std::io::stdout().lock();
+    let written = writeln!(out, "{said}").and_then(|()| out.flush());
+    Some(written.map_err(|e| format!("its stdout: {e}")))
+}
+
+/// What the helper says of an encoder found: [`PASSED`], the smallest and the largest size, a
+/// picture's time in nanoseconds, each profile's place in [`PROFILES`] and the encoder's name.
+fn said_of(found: &Support) -> String {
+    let ([min_width, min_height], [max_width, max_height]) = (found.min_size, found.max_size);
+    let (nanos, name) = (found.picture.as_nanos(), &found.name);
+    let profiles: String = (PROFILES.iter().zip('0'..))
+        .filter(|(profile, _)| found.profiles.contains(profile))
+        .map(|(_, place)| place)
+        .collect();
+    format!("{PASSED}{min_width} {min_height} {max_width} {max_height} {nanos} {profiles} {name}")
+}
+
+/// What a trial found, of what its process `said`: `Err` with why there is no encoder.
+fn found_of(said: &str) -> Result<Support, String> {
+    let said = said.trim();
+    let passed = said.strip_prefix(PASSED).ok_or(said)?;
+    let read = || {
+        let mut words = passed.splitn(7, ' ');
+        let mut number = || words.next()?.parse::<u32>().ok();
+        let (min_size, max_size) = ([number()?, number()?], [number()?, number()?]);
+        let picture = Duration::from_nanos(words.next()?.parse().ok()?);
+        let places = words.next()?;
+        let profiles: Vec<Profile> = (PROFILES.into_iter().zip('0'..))
+            .filter(|(_, place)| places.contains(*place))
+            .map(|(profile, _)| profile)
+            .collect();
+        (!profiles.is_empty()).then_some(())?;
+        Some(Support {
+            // None is left of an encoder with no name.
+            name: words.next().unwrap_or_default().to_owned(),
+            profiles,
+            min_size,
+            max_size,
+            picture,
+        })
+    };
+    read().ok_or_else(|| format!("its trial's answer is not read: {passed}"))
 }
 
 /// Tells `told` of the encoder `trial` found, now or once it has, and answers whether it has or
@@ -453,6 +538,73 @@ mod tests {
         assert!(tell(&trial.0, Box::new(|_, _| panic!("found none"))));
         answer(&trial, None);
         assert!(!tell(&trial.0, Box::new(|_, _| panic!("found none"))));
+    }
+
+    /// The helper's argument names its adapter, and no other argument is taken for one.
+    #[test]
+    fn the_helpers_argument_names_the_adapter() {
+        let luid = [0x12, 0x34, 0, 0, 0, 0, 0, 0xfe];
+        assert_eq!(luid_of(&argument(luid)), Some(luid));
+        for other in ["devices", "try-hevc-encode-0000000000003412", WORK] {
+            assert_eq!(luid_of(OsStr::new(other)), None, "{other}");
+        }
+    }
+
+    /// What the helper says of an encoder is read back as it was, and nothing else is taken for an
+    /// encoder: a refusal's words come back as why there is none.
+    #[test]
+    fn a_trials_answer_is_read_as_it_was_found() {
+        let mut found = Support {
+            name: "An H.264 Encoder MFT".to_owned(),
+            profiles: vec![Profile::H264Main, Profile::H264High],
+            min_size: [64, 96],
+            max_size: [4096, 2304],
+            picture: Duration::from_nanos(4_123_456),
+        };
+        for name in ["An H.264 Encoder MFT", ""] {
+            found.name = name.to_owned();
+            assert_eq!(found_of(&said_of(&found)), Ok(found.clone()));
+        }
+        assert_eq!(found_of("no encoder\r\n"), Err("no encoder".to_owned()));
+        for said in [
+            "",
+            "passed ",
+            "passed 64 64 1920 1080 5  A",
+            "passed 64 64 1920",
+        ] {
+            assert!(found_of(said).is_err(), "{said}");
+        }
+    }
+
+    /// The trial's process is the helper's and not this one: a video opened here has Media
+    /// Foundation's encoder found with this process never asked for one. Passes with a note where
+    /// the helper program is not beside the test's.
+    #[test]
+    #[ignore = "needs a GPU driver's H.264 encoder and the helper program: run on the Windows host"]
+    fn the_trial_makes_no_encoder_in_this_process() {
+        let platform = Arc::new(reims_vgpu_vulkan::RtPlatform::new());
+        let device = crate::entry::run(|| platform.system_default_device().expect("an rt device"));
+        let luid = device.host_gpu().luid.expect("the device's adapter");
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let encoders = Encoders {
+            luid,
+            runtime: Arc::clone(&runtime),
+            trial: SharedTrial::default(),
+        };
+        let start = runtime.now();
+        encoders.begin();
+        let deadline = runtime.deadline_in(TRIAL_MOST);
+        let (trial, answered) = &*encoders.trial;
+        let found = answered.wait_until(&*runtime, deadline, || trial.lock().answer.clone());
+        let found = found.expect("the trial's end");
+        let took = runtime.elapsed_since(start).as_secs_f64() * 1e3;
+        eprintln!("known in {took:.0} ms: {found:?}");
+        assert_eq!(reims_vgpu_video::mediafoundation::encoders_made(), 0);
+        if trial.lock().work.is_none() {
+            eprintln!("not run: no helper program beside the test's");
+            return;
+        }
+        assert!(!found.expect("an encoder").profiles.is_empty());
     }
 
     /// The devices of an adapter share its trial, and those of another have their own.

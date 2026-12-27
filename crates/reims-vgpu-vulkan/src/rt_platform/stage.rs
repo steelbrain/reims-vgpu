@@ -99,10 +99,10 @@ use crate::core::platform::stage::{
     Ask, Asked, Cancel, FillDone, FillEnd, Site, StageFills, Start,
 };
 use crate::core::sync::Mutex;
-use crate::os::OsClock;
 use crate::os::compile_helper::{
     Footprints, Helper, HelperEnd, HelperRun, Limits, SERVED_NONE, Seats,
 };
+use crate::os::{HelperProcess, OsClock};
 
 /// The helper's program, beside the process's executable, with the OS's executable suffix.
 pub(crate) const HELPER: &str = "reims-vgpu-compile";
@@ -291,7 +291,9 @@ fn device_uuid(instance: &rt::Instance, physical: &rt::PhysicalDevice) -> [u8; 1
 /// A failure where it served no reply, as its line says, exits with the code of a helper that
 /// served none (`os::compile_helper::SERVED_NONE`); the library's fill then ends failed
 /// ([`fill_end`]).
-pub fn helper_main(other: impl FnOnce(&OsStr) -> Option<Result<(), String>>) -> ExitCode {
+pub fn helper_main(
+    other: impl FnOnce(&OsStr, HelperProcess) -> Option<Result<(), String>>,
+) -> ExitCode {
     let no_core_files = crate::os::compile_helper::no_core_files();
     let hook: crate::core::logging::Hook = Box::new(|level, target, message| {
         let line = crate::core::logging::stderr_line(level, target, message);
@@ -307,7 +309,7 @@ pub fn helper_main(other: impl FnOnce(&OsStr) -> Option<Result<(), String>>) -> 
     let arg = std::env::args_os().nth(1);
     let served = if arg.as_deref() == Some(OsStr::new(super::device::LIST_DEVICES)) {
         list_devices()
-    } else if let Some(done) = arg.as_deref().and_then(other) {
+    } else if let Some(done) = (arg.as_deref()).and_then(|arg| other(arg, HelperProcess::ours())) {
         done
     } else {
         serve_helper(arg.as_deref())

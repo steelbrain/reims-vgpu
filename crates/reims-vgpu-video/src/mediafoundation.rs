@@ -61,4 +61,6 @@
 mod encoder;
 mod ffi;
 
+#[cfg(any(test, feature = "testkit"))]
+pub use encoder::encoders_made;
 pub use encoder::{Encoder, Layers, Speed, Support, support};
