@@ -3469,6 +3469,11 @@ that what it shows is the change's:
   boot with another commit's `reims-ctl` ran the older set and passed. The
   boot pipes the guest's `kextstat -l` to `scripts/internal/loaded_set.py`
   with the set's directory, and fails where that does.
+- **bluetoothd is asked how often it started.** A boot of five minutes or
+  more reads `runs` in the guest's `sudo launchctl print
+  system/com.apple.bluetoothd` at its end, and more than 2 fail it. In a VM
+  without a Bluetooth adapter it started every 32 s until RgfxGate told it
+  that it runs in a VM ([lessons.md](lessons.md)).
 - **Copies only.** A boot runs on an APFS clone, a copy or a `snapshot=on`
   overlay of the guest's disk, and a step that changes the guest's state (a
   `defaults write`, an app relaunched with new settings, a file written)

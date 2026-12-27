@@ -1051,17 +1051,15 @@ and asks the guest's GPU driver what each copy holds, which the driver can't tel
 program shows on the screen isn't affected. To get those draws in the capture, encode the indirect
 commands again in the frames you capture.
 
-## Without wireless, Bluetooth's service restarts every 32 seconds on Intel Mac guests
+## macOS 26 in an Intel Mac VM doesn't use a Bluetooth adapter given to it as a USB device
 
-An Intel Mac VM has no Bluetooth adapter unless you turn wireless on for it ([Wi-Fi and Bluetooth in
-a VM](wireless.md)), which works on Linux hosts for now. macOS's Bluetooth service, bluetoothd,
-starts anyway. It looks for a controller for about 30 seconds, gives up and quits, and macOS starts
-it again right away. That repeats every 32 seconds for as long as the guest runs, and each round
-starts a process and writes about 1,600 lines to the guest's log, about 50 a second (seen on macOS
-26.7.2). We don't know of a way to turn it off. The guest accepts `sudo launchctl disable
-system/com.apple.bluetoothd`, but once the guest restarts, macOS no longer lists the service as
-disabled and starts it again. Apple silicon guests don't have this problem: their bluetoothd starts
-once and stays running.
+macOS in an Intel Mac VM has Bluetooth where you turn wireless on for the VM ([Wi-Fi and Bluetooth in
+a VM](wireless.md)), which works on Linux hosts for now. Given a Bluetooth adapter as a USB device
+instead, macOS 26.7.2 doesn't use it: its Bluetooth service, bluetoothd, looks for the chip of the
+Mac it takes itself to run on. It gives up after about 30 seconds and quits, and macOS starts it
+again, every 32 seconds for as long as the guest runs. We've tried it with the adapter QEMU emulates,
+not with one from a shop, and not with an older macOS. `reims-ctl usb NAME --remove` takes the
+adapter away. Without one, macOS shows Bluetooth as off, and the service stays quiet.
 
 ## The GPU has stopped
 

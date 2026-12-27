@@ -39,6 +39,11 @@ int main() {
 		check(!sees(other), other);
 	check(!rgfx_sees_vm(nullptr), "no name");
 
+	check(rgfx_is_bluetoothd("bluetoothd"), "macOS's Bluetooth service");
+	for (const char *other : {"", "bluetooth", "bluetoothd2", "bluetoothuserd", "BlueTool"})
+		check(!rgfx_is_bluetoothd(other), other);
+	check(!rgfx_is_bluetoothd(nullptr) && !sees("bluetoothd"), "it is no updater");
+
 	// The oid is looked at before any process: no other oid's read asks who reads.
 	struct Oid {
 		const char *oid_name;
@@ -46,12 +51,16 @@ int main() {
 	Oid vm = {"hv_vmm_present"}, count = {"hibernatecount"}, unnamed = {nullptr};
 	Oid *known = nullptr;
 	const char *reader = "softwareupdated";
-	int asked = 0;
+	int asked = 0, looked = 0;
+	bool adapter = false;
 	const auto answers = [&](Oid *oid) {
 		return rgfx_answers_vm(oid, &known, [&](char *name, size_t size) {
 			asked++;
 			if (reader)
 				snprintf(name, size, "%s", reader);
+		}, [&] {
+			looked++;
+			return adapter;
 		});
 	};
 	check(!answers(&count) && !answers(&unnamed) && !answers(nullptr), "other oids before the first read");
@@ -62,6 +71,14 @@ int main() {
 	check(!answers(&vm) && asked == 2, "a process that does not see it");
 	reader = nullptr;
 	check(!answers(&vm) && asked == 3, "a read with no process");
+	check(looked == 0, "no adapter looked for but for bluetoothd");
+	reader = "bluetoothd";
+	check(answers(&vm) && looked == 1, "bluetoothd in a VM without an adapter sees the VM");
+	check(!answers(&count) && looked == 1, "for that oid alone");
+	adapter = true;
+	check(!answers(&vm) && looked == 2, "bluetoothd in a VM with one does not");
+	reader = "softwareupdated";
+	check(answers(&vm) && looked == 2, "the updater does, whatever adapter there is");
 	if (gFailed == 0)
 		printf("vm_present_test: ok\n");
 	return gFailed != 0;
