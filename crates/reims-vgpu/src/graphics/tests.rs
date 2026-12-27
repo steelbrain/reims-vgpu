@@ -2122,7 +2122,9 @@ fn handle_made(device: &GraphicsDevice<FakePlatform>, submit_off: u64) {
     );
 }
 
-/// Whether the queue's thread of the submission ring at `submit_off` sleeps with it idle.
+/// Whether the queue's thread of the submission ring at `submit_off` sleeps with it idle. The
+/// thread writes `consumer_idle`, looks at the ring once more and only then sleeps, so on the word
+/// alone a message a test publishes with no doorbell could still be taken by that look.
 fn ring_idle(device: &GraphicsDevice<FakePlatform>, submit_off: u64) -> bool {
     // SAFETY: the region is the device's, mapped while it lives; `consumer_idle` is at 0x80 of
     // the submission ring's header, which the host writes atomically.
@@ -2130,7 +2132,7 @@ fn ring_idle(device: &GraphicsDevice<FakePlatform>, submit_off: u64) -> bool {
         AtomicU32::from_ptr(device.region_base().add(submit_off as usize + 0x80).cast())
             .load(Ordering::SeqCst)
     };
-    idle == 1
+    idle == 1 && device.device.queue_parked(submit_off)
 }
 
 /// The name of the thread each raise that called the device ran on, once its calls returned.

@@ -52,6 +52,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# Whether a queue's service thread sleeps, which a test waits for (`graphics::tests::ring_idle`).
+reims-vgpu-graphics = { workspace = true, features = ["testkit"] }
 reims-vgpu-vulkan = { workspace = true, features = ["testkit"] }
 # The compositor that stands in for the host's behind the window's plane (`graphics::direct`'s
 # tests).

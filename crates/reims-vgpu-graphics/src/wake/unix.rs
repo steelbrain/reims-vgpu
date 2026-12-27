@@ -8,7 +8,7 @@ pub(crate) type Doorbell = OwnedFd;
 /// The host's doorbell as the host hands it ([`crate::Device::set_doorbell`]) and as the device
 /// hands a queue's bell to the host ([`crate::Host::route_doorbell`]): a file descriptor.
 pub type RawDoorbell = RawFd;
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The device's own wake: a pipe, both ends non-blocking and closed on exec.
@@ -20,7 +20,7 @@ pub(crate) struct Wake {
     write: OwnedFd,
     /// Moved on once just before [`Self::sleep`]'s poll and once as it returns, so odd while the
     /// thread is in it, and changed by each sleep ([`Self::parked`]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     sleeps: AtomicU64,
 }
 
@@ -40,7 +40,7 @@ impl Wake {
         Some(Wake {
             read,
             write,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             sleeps: AtomicU64::new(0),
         })
     }
@@ -52,7 +52,7 @@ impl Wake {
     /// must not catch half done. The thread is in one sleep from before the look at the pipe to
     /// after it: a poll that returned just as the look began may have its wake drained before
     /// the look, which then finds nothing pending of a thread that is awake.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn parked(&self, doorbell: Option<RawFd>) -> bool {
         let sleep = self.sleeps.load(Ordering::SeqCst);
         if sleep % 2 == 0 {
@@ -117,12 +117,12 @@ impl Wake {
                 revents: 0,
             },
         ];
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.sleeps.fetch_add(1, Ordering::SeqCst);
         // SAFETY: two pollfds, a negative descriptor ignored.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
         // Before the drain: until it, a wake that ended the poll is still pending.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.sleeps.fetch_add(1, Ordering::SeqCst);
         let mut woke = super::Woke::default();
         if n <= 0 {

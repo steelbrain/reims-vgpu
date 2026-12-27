@@ -10,6 +10,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Tests: whether a queue's service thread sleeps (`Device::queue_parked`).
+testkit = []
+
 [dependencies]
 # The wire's records, read from and written into the rings as bytes.
 zerocopy.workspace = true

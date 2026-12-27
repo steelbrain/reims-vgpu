@@ -11,7 +11,7 @@
 //! timer can be made or armed, the wait's own timeout, in milliseconds, bounds it.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
@@ -82,7 +82,7 @@ pub(crate) struct Wake {
     event: OwnedHandle,
     /// Moved on once just before [`Self::sleep`]'s wait and once as it returns, so odd while the
     /// thread is in it, and changed by each sleep ([`Self::parked`]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     sleeps: AtomicU64,
 }
 
@@ -97,7 +97,7 @@ impl Wake {
         Some(Wake {
             // SAFETY: `CreateEventW` made it, and nothing else owns it.
             event: unsafe { OwnedHandle::from_raw_handle(event) },
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             sleeps: AtomicU64::new(0),
         })
     }
@@ -105,7 +105,7 @@ impl Wake {
     /// Whether the thread that sleeps on it is in its sleep with no wake pending, on its event or
     /// on `doorbell`: as the Unix side's ([`super::unix`]), looked at without taking either,
     /// since a manual-reset event stays set through a wait of no time.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn parked(&self, doorbell: Option<RawDoorbell>) -> bool {
         let sleep = self.sleeps.load(Ordering::SeqCst);
         if sleep % 2 == 0 {
@@ -166,12 +166,12 @@ impl Wake {
                     )
                 }
             };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             self.sleeps.fetch_add(1, Ordering::SeqCst);
             // SAFETY: `count` live handles, waited for until any is set or the time passes.
             let waited = unsafe { WaitForMultipleObjects(count, all.as_ptr(), 0, timeout_ms) };
             // Before the resets: until them, a wake that ended the wait is still pending.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             self.sleeps.fetch_add(1, Ordering::SeqCst);
             let mut woke = super::Woke::default();
             if waited == WAIT_OBJECT_0 {

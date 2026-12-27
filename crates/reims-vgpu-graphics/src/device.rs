@@ -2985,6 +2985,16 @@ impl Device {
                 .all(|queue| queue.wake.parked(None))
     }
 
+    /// Whether the service thread of the queue whose submission ring is at region offset `ring`
+    /// sleeps with no wake pending ([`Wake::parked`]): it has looked at the ring for the last
+    /// time until the doorbell wakes it, where the ring's `consumer_idle` of 1 says only that it
+    /// is about to. False where there is no such queue.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn queue_parked(&self, ring: u64) -> bool {
+        let queues = self.shared.queues.lock();
+        (queues.by_ring.get(&ring)).is_some_and(|queue| queue.wake.parked(None))
+    }
+
     /// A 32-bit read of BAR 0 at `offset`. Offsets with no register read 0, and so do
     /// `HOST_TIME_LO` and `_HI` where the driver did not take `HOST_TIME`, and `POOL_BASE_LO` to
     /// `POOL_LENGTH_HI` where it did not take `POOL`.
