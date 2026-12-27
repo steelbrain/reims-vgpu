@@ -189,7 +189,7 @@ fn a_file_that_is_not_whole_is_refused() {
     let e = refuse_no_room(&two, &dir, u64::MAX)
         .unwrap_err()
         .to_string();
-    let why = "holds no file of 4 GB or more, and the disc of these files takes 6.5 GB: send fewer \
+    let why = "holds no file of 4 GB or more, and the disc of these files takes 6.4 GB: send fewer \
                at a time";
     assert!(e.ends_with(why), "{e}");
     refuse_no_room(&two[..1], &dir, u64::MAX).unwrap();

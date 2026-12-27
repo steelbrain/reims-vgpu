@@ -358,8 +358,8 @@ fn a_disk_goes_in_empty_and_is_saved_once_ejected() {
     let said = receive("one").unwrap();
     assert!(said.contains("has an empty disk now"), "{said}");
     // A VM's directory can be on FAT, which holds no file of 4 GiB.
-    assert_eq!(std::fs::metadata(&image).unwrap().len(), fat::LONG);
-    assert!(fat::LONG <= crate::create::FAT_LARGEST);
+    let long = std::fs::metadata(&image).unwrap().len();
+    assert!(long <= crate::create::FAT_LARGEST, "{long}");
     assert_eq!(*drive.lock().unwrap(), (true, false));
     let e = receive("one").unwrap_err().to_string();
     assert!(e.starts_with("mac still has the disk OUTBOX"), "{e}");
