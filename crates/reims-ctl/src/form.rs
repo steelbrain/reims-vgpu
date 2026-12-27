@@ -1559,8 +1559,9 @@ mod tests {
         assert_eq!(text("'/nowhere/a b'"), "'/nowhere/a b'");
         #[cfg(unix)]
         {
-            assert_eq!(text(&format!("'{file}'")), file);
-            assert_eq!(text(&file.replace(' ', "\\ ")), file);
+            assert_eq!(text(&crate::testenv::sh(&d.join("a b.img"))), file);
+            let escaped = file.replace('\'', "\\'").replace(' ', "\\ ");
+            assert_eq!(text(&escaped), file);
             std::fs::write(d.join("'c'"), b"").unwrap();
             let quoted = d.join("'c'").display().to_string();
             assert_eq!(text(&quoted), quoted);
