@@ -28,19 +28,28 @@
 # card is run by without-card.sh beside this, whose text goes along: no process of the job can open the
 # barred card, and it is shown the drivers of the other cards alone. A job that asks for a card elsewhere
 # sees what a user's programs see.
+#
+# A machine that a person works at takes one job of ours at a time. git's configuration names it, one
+# value each:
+#
+#   git config --add land.onejob NAME
+#
+# A job for it that reserves 1 GiB or more, or names no --ram, is refused with 64 while another such job
+# of this repository runs or waits there. Not refused: a call that joins the job of its own --key, and a
+# job in the workspace of the one there, behind which it waits. Another project's jobs do not count.
 set -uo pipefail
 
 refuse() { echo "dispatch: refused: $*" >&2; exit 64; }
 
 never=$(git config --get-all land.never) || refuse "git's configuration names no land.never (or none): the machines that take no job of ours"
-nodes=() gpus=() system='' exclusive='' drivers=''
+nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace=''
 args=("$@") options=()
 while [ $# -gt 0 ]; do
   value=
   case $1 in
     --) break ;;
-    --on=* | --workspace=* | --gpu=* | --env=*) value=${1#*=} ;;
-    --on | --workspace | --gpu | --env) value=${2:-} ;;
+    --on=* | --workspace=* | --gpu=* | --env=* | --ram=* | --key=*) value=${1#*=} ;;
+    --on | --workspace | --gpu | --env | --ram | --key) value=${2:-} ;;
   esac
   case $1 in
     --on | --on=*)
@@ -53,14 +62,17 @@ while [ $# -gt 0 ]; do
     # A workspace is NODE-wNUMBER.
     --workspace | --workspace=*)
       [ -n "$value" ] && nodes+=("${value%-w*}")
+      workspace=$value
       ;;
     --gpu | --gpu=*) gpus+=("$value") ;;
     --exclusive) exclusive=yes ;;
+    --ram | --ram=*) ram=$value ;;
+    --key | --key=*) key=$value ;;
     --env | --env=*) case $value in VK_DRIVER_FILES=*) drivers=own ;; esac ;;
   esac
   options+=("$1")
   case $1 in
-    --on | --workspace | --gpu | --env)
+    --on | --workspace | --gpu | --env | --ram | --key)
       [ $# -gt 1 ] && shift && options+=("$1")
       ;;
   esac
@@ -85,6 +97,38 @@ for node in "${nodes[@]}"; do
   if grep -qixF -- "$node" <<< "$never"; then
     refuse "$node takes no job of ours (land.never)"
   fi
+done
+
+# The machines that take one job of ours at a time.
+one=$(git config --get-all land.onejob)
+for node in "${nodes[@]}"; do
+  if [ -z "$one" ] || ! grep -qixF -- "$node" <<< "$one"; then
+    continue
+  fi
+  there=$(potluck status --json | python3 -I -c '
+import json, re, sys
+node, source, ram, key, workspace = sys.argv[1:]
+said = json.load(sys.stdin)
+asked = re.fullmatch(r"([0-9.]+) *(?:(g)|(m))?(?:i?b)?", ram.lower())
+if asked and float(asked[1]) / (1024 if asked[3] else 1) < 1:
+    sys.exit()
+systems = {n["facts"]["os"] for n in said["nodes"] if n["facts"]["node"].lower() == node.lower()}
+for state, does in ("running", "runs"), ("queued", "waits"):
+    for job in said[state]:
+        spec = job["spec"]
+        at = job.get("node") or spec["on"].get("node") or (spec.get("workspace") or "").rpartition("-w")[0]
+        if not (at.lower() == node.lower() or not at and systems & set(spec["on"])):
+            continue
+        if spec["repo"].get("source") != source or spec["request"]["ram_mib"] < 1024:
+            continue
+        if key and spec.get("key") == key or workspace and workspace in (spec.get("workspace"), job.get("workspace")):
+            continue
+        labels = " ".join(f"{k}={v}" for k, v in spec["labels"].items())
+        print(job["id"], f"({labels}) {does} there")
+        sys.exit()' "$node" "$(git rev-parse --path-format=absolute --git-common-dir)" "$ram" "$key" "$workspace") ||
+    refuse "potluck did not say which jobs $node has"
+  [ -z "$there" ] || refuse "$node takes one job of ours at a time (land.onejob), and $there. Send yours again" \
+    "once it ended (potluck wait ${there%% *}), or send it to a Linux machine: mac-lints.sh lints for a Mac there"
 done
 
 # The vendors of the cards that no job may touch there.

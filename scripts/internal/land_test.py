@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
 landing would run are noted instead. What runs again after a rebase, and where a job is sent. Whose Windows run
-comes next, and what a push says of those that ended red or never ended. When a red run of GitHub's stops one. Which fixes it refuses for want of a test or a guard. Which tests it repeats. That a push has the disk
-tidied, and holds the landing meanwhile. And a leg's script run here: its jobs where the landing is stopped, and a
-second call beside it. xtask's tests run it."""
+comes next, and what a push says of those that ended red or never ended. When a red run of GitHub's stops one.
+Which fixes it refuses for want of a test or a guard. Which tests it repeats. That a push has the disk tidied, and
+holds the landing meanwhile. How a leg waits for a machine of one job. And a leg's script run here: its jobs where
+the landing is stopped, and a second call beside it. xtask's tests run it."""
 
 import contextlib
 import importlib.util
@@ -750,6 +751,38 @@ class Here(unittest.TestCase):
         self.assertEqual([s for s in said if "cancel" in s], ["cancel a-1", "cancel a-3"])
         self.assertIn("wait -q --max-wait 30s a-2", said)
         self.assertEqual((self.root / f"{'0' * 12}-ctl-lints.on").read_text(), "node=n1")
+
+    def one_job(self, *answers):
+        """What a leg on the Mac came to and said, with ANSWERS dispatch.sh's: whom it names, or None once it sends."""
+        landing, said, answers = self.landing(), [], list(answers)
+
+        def send(line, answer):
+            ahead = answers.pop(0)
+            answer.write_text("" if ahead is None else f"dispatch: refused: mac takes one job of ours at a time (land.onejob), "
+                              f"and {ahead} there. Send yours again once it ended.\n" if ahead else "dispatch: refused: other\n")
+            return (None, None) if ahead is not None else ("a-1", mock.Mock())
+
+        landing.send, landing.waits = send, lambda job: False
+        leg = land.LEGS["videotoolbox"]
+        for patch in (mock.patch.object(land, "TURN", 0.01), mock.patch.object(land, "say", said.append),
+                      mock.patch.object(land, "git", lambda *_, **__: types.SimpleNamespace(stdout=""))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return landing, lambda: landing.job("videotoolbox", 1, leg, leg.steps[0], ["macos"])[0], said, answers
+
+    def test_a_leg_waits_for_its_turn_on_a_machine_of_one_job(self):
+        _, run, said, left = self.one_job("a runs", "a runs", "b waits", None)
+        self.assertEqual(run(), 0)
+        self.assertEqual(said, ["videotoolbox: waits for its turn: a runs there", "videotoolbox: waits for its turn: b waits there",
+                                "videotoolbox: job a-1 (macos)"])
+        self.assertEqual(left, [])
+
+    def test_another_refusal_is_red_and_a_stop_ends_the_wait(self):
+        for answer, stops, code in (("", False, 2), ("a runs", True, 130)):
+            landing, run, _, _ = self.one_job(answer)
+            if stops:
+                landing.stopping.set()
+            self.assertEqual(run(), code)
 
     def test_a_red_that_passed_alone_is_green_for_a_second_call_too(self):
         script = f"echo ran >> '{self.root}/runs'; exit 1"

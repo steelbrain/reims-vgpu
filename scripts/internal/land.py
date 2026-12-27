@@ -72,6 +72,7 @@ The kinds are linux; lints (a Linux machine with cbindgen); amd, nvidia, intel; 
 h264-check.sh and hevc-check.sh; and mac. linux and lints need a machine named. Without one of the others, the
 Linux GPUs' tests leave that kind out and say so, and the Mac's legs go to any. Every job goes through
 dispatch.sh, which sends none to a machine of land.never: that names those that take no job of ours, or `none`.
+A leg waits where dispatch.sh refuses it, as the machine takes one job of ours at a time (land.onejob).
 land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
 (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a directory every
 Linux machine has, where the conformance suite keeps its streams between runs
@@ -654,6 +655,11 @@ KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed buil
                    r"|^\s*error: daemon compilation did not complete; the compiler will not be run again locally", re.M)
 
 
+# What dispatch.sh says of a machine that takes one job of ours at a time (land.onejob) and has one, and the
+# seconds until the leg asks again.
+ONE_JOB, TURN = re.compile(r"^dispatch: refused: .*\(land\.onejob\), and (.*? there)\.", re.M), 15
+
+
 class Landing:
     """The legs of one frozen tip."""
 
@@ -693,9 +699,19 @@ class Landing:
                               "--", "bash", "-lc", text], log.with_suffix(f".dispatch{copy}"))
 
         job, sent = send(words)
-        if not job:
-            log.write_text(log.with_suffix(".dispatch").read_text())
-            return 2, log, None
+        told = None
+        while not job:
+            said = log.with_suffix(".dispatch").read_text()
+            log.write_text(said)
+            ahead = ONE_JOB.search(said)
+            if not ahead:
+                return 2, log, None
+            if ahead[1] != told:
+                told = ahead[1]
+                say(f"{name}: waits for its turn: {told}")
+            if self.stopping.wait(TURN):
+                return 130, log, None
+            job, sent = send(words)
         say(f"{name}: job {job} ({' '.join(words)}{', step ' + str(number) if len(leg.steps) > 1 else ''})")
         if number == 1 and self.waits(job):
             job, words = self.first(name, {job: words}, leg.kind, send)

@@ -17,9 +17,11 @@ NODES = [{"facts": {"node": "both", "os": "linux", "gpus": [
     {"alias": "big", "id": "1002:744c@0000:03:00.0", "vendor": "1002"},
     {"alias": "stuck", "id": "10de:2204@0000:0a:00.0", "vendor": "10de"}]}},
     {"facts": {"node": "plain", "os": "linux", "gpus": [
-        {"alias": "stuck", "id": "10de:1e87@0000:66:00.0", "vendor": "10de"}]}}]
+        {"alias": "stuck", "id": "10de:1e87@0000:66:00.0", "vendor": "10de"}]}},
+    {"facts": {"node": "desk", "os": "macos", "gpus": []}}]
 POTLUCK = """#!/bin/sh
 [ "$1" = nodes ] && { cat "$SAID/nodes"; exit; }
+[ "$1" = status ] && { cat "$SAID/status"; exit; }
 for word; do printf '%s\\0' "$word"; done > "$SAID/sent"
 """
 
@@ -71,6 +73,42 @@ class Dispatch(unittest.TestCase):
         self.assertIn("names no machine", self.refused("--ram", "1", "--", "true"))
         self.assertIn("land.never", self.refused("--on", "node=theirs", "--", "true"))
         self.assertIn("land.never", self.refused("--workspace", "theirs-w3", "--gpu", "any", "--", "true"))
+
+    def has(self, state="running", ram=2048, source=None, key=None, workspace=None, on=None, node="desk"):
+        """The machine of a person has this one job."""
+        job = {"id": "a-7", "node": node if state == "running" else None, "workspace": workspace, "spec": {
+            "on": on or {"node": node}, "workspace": None, "key": key, "labels": {"lane": "x"}, "request": {"ram_mib": ram},
+            "repo": {"source": source or str(self.root / ".git")}}}
+        (self.root / "status").write_text(json.dumps({"nodes": NODES, "running": [], "queued": [], state: [job]}))
+
+    def test_a_persons_machine_takes_one_job_of_ours_at_a_time(self):
+        self.git("config", "--add", "land.onejob", "Desk")
+        big = ["--on", "node=desk", "--ram", "8", "--", "true"]
+        self.has()
+        said = self.refused(*big)
+        self.assertIn("a-7 (lane=x) runs there. Send yours again", said)
+        self.assertIn("potluck wait a-7", said)
+        for words in (["--on=macos", "--ram=1", "--", "true"], ["--workspace", "desk-w3", "--", "true"],
+                      ["--on", "node=desk", "--ram", "1024MiB", "--", "true"]):
+            self.refused(*words)
+        for on in ({"node": "desk"}, {"macos": ""}):
+            self.has("queued", on=on)
+            self.assertIn("a-7 (lane=x) waits there", self.refused(*big))
+        # A small job, and one for another machine.
+        for words in (["--on", "node=desk", "--ram", "0.5"], ["--on", "node=desk", "--ram=180M"], ["--on", "node=plain"]):
+            self.sent(*words, "--", "true")
+        # The job that a second call of its key joins, and the step that waits behind it in its workspace.
+        self.has(key="k", workspace="desk-w3")
+        self.sent("--on", "node=desk", "--key", "k", "--", "true")
+        self.sent("--workspace", "desk-w3", "--", "true")
+        # Beside a small job, another project's, and one elsewhere.
+        for there in ({"ram": 180}, {"source": "/theirs/.git"}, {"node": "plain"}):
+            self.has(**there)
+            self.sent(*big)
+
+    def test_a_machine_nobody_named_takes_any_number(self):
+        self.has()
+        self.sent("--on", "node=desk", "--ram", "8", "--", "true")
 
     def test_a_job_that_asks_for_no_card_finds_no_driver(self):
         for node, more in (("plain", {}), ("both", {"__EGL_VENDOR_LIBRARY_FILENAMES": NONE})):
