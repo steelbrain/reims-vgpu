@@ -272,6 +272,14 @@ macOS 26's profile for Safari's GPU process allows the service only on a virtual
 Sandbox kext reads from `kern.hv_vmm_present` (**read** in 26.7.5's). reims-ctl's VMs hide the VM
 from that sysctl.
 
+Serving Safari's GPU process alone was tried on 26.7.2, with the VM shown to the whole guest. Every
+other program kept its hardware codecs, and YouTube's VP9 decoded on the host. But Safari lost more
+than the 0.1 of a processor it saved: YouTube dropped 74 of 4,060 frames, against 1 of 3,828 without
+the service, WebCodecs' H.264 encodes failed, and pages whose video Safari moved to a second decoder
+in mid-play stood still until the next key frame, for up to 7.55 s (**measured**, an RTX 2080,
+2026-12-16, job 103944). So nothing is served on 15 and 26 until an Intel release of either waits
+for the reply as long as it says.
+
 With no service, a session of AV1 fails −12906, whether it requires hardware or not. That is macOS's own
 rule: the guest lists Apple's software decoder (`com.apple.videotoolbox.videodecoder.av1.sw`), but
 macOS gives it only to its own programs. An M3's macOS 27.0.1 lists the same decoder, and answers
