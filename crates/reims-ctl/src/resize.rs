@@ -1,0 +1,149 @@
+//! Growing a VM's disk (`reims-ctl resize`): `qemu-img resize` gives the image its new size, and
+//! macOS, once it is told to ([`IN_MACOS`]), the space to its APFS container. It never shrinks one:
+//! macOS would first have to let go of the end of the disk, and what is cut off there is lost.
+//!
+//! Only an x86-64 VM's disk grows. Whether macOS could use the space on an arm64 VM's, which its
+//! restore lays out, has not been tried.
+//!
+//! The VM's snapshots stay: each keeps the disk's size as it was, which going back to it brings
+//! back. QEMU refuses to resize an image of version 2 that has any (block/qcow2.c,
+//! `qcow2_co_truncate`).
+
+use crate::host::Profile;
+use crate::vm::{Vm, format_mib};
+use crate::{create, install, paths, snapshot};
+use anyhow::{Context, Result, bail};
+use std::process::Command;
+
+/// What a person runs in the guest for macOS to use the space its disk grew by.
+pub const IN_MACOS: &str = "\
+\x20 diskutil list                             # find the VM's disk and its Apple_APFS partition
+  diskutil repairDisk disk0                 # that disk, so that macOS sees its new size
+  diskutil apfs resizeContainer disk0s2 0   # that partition; 0 gives it all the space";
+
+/// Grows the disk of `vm`, which is shut down, to `size_mib` MiB, and says what is left to do in
+/// macOS.
+pub fn resize(vm: &Vm, size_mib: u64) -> Result<String> {
+    let name = vm.name();
+    if vm.config.profile != Profile::Q35X86_64 {
+        bail!("{name}: only an x86-64 VM's disk can be resized");
+    }
+    let _held = crate::hold::with_disk(vm, "resizing its disk")?;
+    snapshot::refuse_waiting(vm)?;
+    snapshot::stopped(vm, "resize its disk")?;
+    let disk = vm.disk();
+    if snapshot::own(vm, &vm.config.disk).is_none() {
+        bail!(
+            "{name}'s disk is used in place, at {}, and reims-ctl resizes only a disk in the VM's \
+             own directory",
+            paths::tilde(&disk)
+        );
+    }
+    let format = vm.config.disk_format;
+    let now = format.guest_bytes(&disk)?;
+    let (size, from, to) = (size_mib << 20, format_mib(now >> 20), format_mib(size_mib));
+    if size == now {
+        bail!("{name}'s disk is already {to}");
+    }
+    if size < now {
+        bail!("{name}'s disk is {from}, and it only grows: {to} would cut off its end");
+    }
+    create::check_fits(
+        &vm.dir,
+        size,
+        &format!("the VM's disk would grow to {to}"),
+        "its disk can't grow there",
+    )?;
+    let img = install::qemu_img(vm.config.profile)?;
+    let out = Command::new(&img)
+        .args(["resize", "-q", "-f", format.as_str()])
+        .arg(&disk)
+        .arg(size.to_string())
+        .output()
+        .with_context(|| format!("run {}", img.display()))?;
+    if !out.status.success() {
+        bail!(
+            "qemu-img could not resize {}: {}",
+            paths::tilde(&disk),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(format!(
+        "{name}: its disk grew from {from} to {to}. For macOS to use the space, start the VM and \
+         run these in its Terminal, with the numbers the first one shows:\n{IN_MACOS}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::tests::x86_vm;
+    use crate::testenv::{Env, qemu_img_for};
+    use crate::vm::ImageFormat;
+    use std::sync::atomic::AtomicBool;
+
+    /// The bytes the guest's disk of `vm` holds.
+    fn bytes(vm: &Vm) -> u64 {
+        vm.config.disk_format.guest_bytes(&vm.disk()).unwrap()
+    }
+
+    /// A qcow2 or raw disk grows, and a snapshot from before has the disk at its old size.
+    #[test]
+    fn a_disk_grows_and_a_snapshot_keeps_its_old_size() {
+        let env = Env::new("resize-grows");
+        let Some(img) = qemu_img_for(&env, "a_disk_grows") else {
+            return;
+        };
+        for format in [ImageFormat::Qcow2, ImageFormat::Raw] {
+            let vm = x86_vm(&env, (format == ImageFormat::Qcow2).then_some(&*img));
+            assert_eq!(bytes(&vm), 4 << 20);
+            let go = AtomicBool::new(false);
+            snapshot::take(&vm, Some("before"), &mut |_| {}, &go).unwrap();
+            let said = resize(&vm, 8).unwrap();
+            assert!(said.contains("from 4 MB to 8 MB"), "{said}");
+            assert!(said.contains(IN_MACOS), "{said}");
+            assert_eq!(bytes(&vm), 8 << 20);
+            snapshot::restore(&vm, "before", &mut |_| {}, &go).unwrap();
+            assert_eq!(bytes(&vm), 4 << 20);
+            std::fs::remove_dir_all(&vm.dir).unwrap();
+        }
+    }
+
+    /// A size that is no larger is refused, as are an arm64 VM's disk, one used in place, and any
+    /// while the VM runs, is suspended or is held; the disk stays as it is.
+    #[test]
+    fn what_can_t_grow_is_refused_and_stays_as_it_is() {
+        let env = Env::new("resize-refused");
+        let mut vm = x86_vm(&env, None);
+        let before = std::fs::read(vm.disk()).unwrap();
+        let refused = |vm: &Vm, mib: u64, why: &str| {
+            let e = format!("{:#}", resize(vm, mib).unwrap_err());
+            assert!(e.contains(why), "{e}");
+        };
+        refused(&vm, 2, "only grows");
+        refused(&vm, 4, "already 4 MB");
+        {
+            let _other = crate::hold::tests::by_another(&vm, "starting it");
+            refused(&vm, 8, "is busy");
+        }
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 60);
+        let running = resize(&vm, 8);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let e = format!("{:#}", running.unwrap_err());
+        assert!(e.starts_with("t is running"), "{e}");
+        let _ = std::fs::remove_file(vm.pidfile());
+        vm.config.profile = Profile::VmappleArm64;
+        refused(&vm, 8, "only an x86-64 VM's disk");
+        vm.config.profile = Profile::Q35X86_64;
+        let disk = vm.disk();
+        vm.config.disk = env.root.join("elsewhere.img");
+        std::fs::copy(&disk, &vm.config.disk).unwrap();
+        refused(&vm, 8, "used in place");
+        assert_eq!(std::fs::read(&vm.config.disk).unwrap(), before);
+        vm.config.disk = "disk.img".into();
+        crate::suspend::suspended_on(&vm.dir, &[]);
+        refused(&vm, 8, "t is suspended");
+        assert_eq!(std::fs::read(&disk).unwrap(), before);
+    }
+}

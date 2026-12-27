@@ -473,6 +473,14 @@ pub enum Cmd {
     /// Take the installer out of a VM; a running VM need not stop, and drops it at its next
     /// start
     Eject { name: String },
+    /// Make the disk of an x86-64 VM that's shut down larger
+    #[command(after_help = resize_help())]
+    Resize {
+        name: String,
+        /// The disk's new size, such as 256G; it can't be smaller than it is
+        #[arg(value_parser = parse_size_mib)]
+        size: u64,
+    },
     /// Replace a VM's OpenCore image with one the installed reims-util makes, presenting
     /// the same Mac
     #[command(name = "update-opencore", after_help = UPDATE_OPENCORE_HELP)]
@@ -1238,6 +1246,17 @@ macOS from Apple, about 25 GB.
 Until the last step the VM is only read, so an upgrade that fails or is stopped leaves it as it \
 was. After it, `reims-ctl snapshot list NAME` shows the VM as it was, \"before macOS 27.3.1\", \
 and `reims-ctl snapshot restore` goes back to it.";
+
+/// What `reims-ctl resize --help` ends with.
+fn resize_help() -> String {
+    format!(
+        "The disk takes more of this computer's space only as macOS writes to it. macOS goes on \
+         using the old size until you run these in its Terminal, with the numbers the first one \
+         shows:\n{}\n\nA snapshot keeps the size the disk had: restoring one from before brings \
+         the old size back.",
+        crate::resize::IN_MACOS
+    )
+}
 
 /// What `reims-ctl snapshot --help` ends with.
 const SNAPSHOT_HELP: &str = "\
@@ -2070,6 +2089,10 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::Eject { name } => {
             let mut vm = Registry::load()?.open(&name)?;
             println!("{}", set_installer(&mut vm, None, &mut |_| {})?);
+        }
+        Cmd::Resize { name, size } => {
+            let vm = Registry::load()?.open(&name)?;
+            println!("{}", crate::resize::resize(&vm, size)?);
         }
         Cmd::UpdateOpencore {
             name,
