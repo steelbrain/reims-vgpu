@@ -12,9 +12,11 @@
 //! On the Intel AX200 with iwlmvm (firmware 77.563a6e92.0, Linux 7.3.8), a connection on
 //! channel 6 at 20 MHz stood beside the link in either order. Starting the link after the join,
 //! the host received all 650 ping replies. Joining with the link up, it received all 300.
-//! In both cases the listener received AWDL broadcasts (measured). A run on an existing
-//! connection on another channel says nothing about joining there. So this card shares just
-//! the one channel. The wider testkit entry below is for trials alone.
+//! On channel 149 at 20 MHz the host received all 1,577 replies with the connection first and
+//! all 440 with the link first. An earlier join timed out while scanning. A join with a fresh
+//! list succeeded. With the service, a search for a network missing from that list paused the
+//! link on 6. It resumed on 149 and the host received all 510 replies. The listener received
+//! AWDL broadcasts in both orders (measured). The wider testkit entry below is for trials alone.
 //!
 //! Intel's Wi-Fi 7 cards aren't told as `iwlmvm`'s where it has one (`WIFI_7`).
 //!
@@ -139,15 +141,13 @@ pub fn shares(driver: &str) -> bool {
 /// Whether the host and the direct link at `mhz` may share this card now.
 pub fn beside(driver: &str, uses: &[Use], mhz: u32) -> bool {
     if driver == AX200 && !uses.is_empty() {
-        return mhz == 2437
-            && matches!(
-                uses,
-                [Use {
+        return matches!(mhz, 2437 | 5745)
+            && uses
+                == [Use {
                     connection: true,
-                    mhz: 2437,
-                    twenty: true
-                }]
-            );
+                    mhz,
+                    twenty: true,
+                }];
     }
     keeps(driver, uses)
 }
@@ -293,34 +293,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_the_ax200_shares_a_single_connection_on_channel_six() {
+    fn the_ax200_shares_only_a_single_connection_on_the_links_own_channel() {
         let on = Use {
             connection: true,
             mhz: 2437,
             twenty: true,
         };
-        assert!(beside(AX200, &[on], 2437));
         assert!(beside(AX200, &[], 5745));
-        assert!(!beside(AX200, &[on], 5745));
-        assert!(!beside(AX200, &[on, on], 2437));
-        assert!(!beside(
-            AX200,
-            &[Use {
-                connection: false,
-                ..on
-            }],
-            2437
-        ));
-        assert!(!beside(
-            AX200,
-            &[Use {
+        for mhz in [2437, 5745] {
+            let station = Use { mhz, ..on };
+            let wide = Use {
                 twenty: false,
-                ..on
-            }],
-            2437
-        ));
-        for mhz in [2412, 2462, 5220, 5745, 6295] {
-            assert!(!beside(AX200, &[Use { mhz, ..on }], 2437));
+                ..station
+            };
+            let hotspot = Use {
+                connection: false,
+                ..station
+            };
+            assert!(beside(AX200, &[station], mhz), "{mhz} MHz");
+            assert!(!beside(AX200, &[station, station], mhz));
+            assert!(!beside(AX200, &[wide], mhz));
+            assert!(!beside(AX200, &[hotspot], mhz));
+            for other in [2412, 2437, 2462, 5220, 5745, 5765, 6695] {
+                assert_eq!(beside(AX200, &[station], other), other == mhz);
+            }
+        }
+        for mhz in [2412, 2462, 5220, 5765, 6695] {
+            assert!(!beside(AX200, &[Use { mhz, ..on }], mhz));
         }
         for device in ["0x8086:0x272b", "0x8086:0x2725", ""] {
             assert_ne!(named("iwlwifi", device, |m| m == "iwlmvm"), AX200);

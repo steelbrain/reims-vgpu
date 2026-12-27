@@ -154,15 +154,26 @@ On a Linux host, an Intel Mac VM with wireless on has AirDrop too, where your co
 can do it. There's nothing more to turn on. `reims-ctl show mac` says in its AirDrop line whether
 the VM has it, and if not, why.
 
-**On Linux, an Intel AX200 with `iwlmvm` can share one 2.4 GHz connection on channel 6
-at 20 MHz.** Leave the computer connected. The VM's direct link stays on channel 6.
-When the other device divides its time between channels, transfers can slow down.
-With the host connected this way, a MacBook sent 32 MB by AirDrop to a macOS 26.7.2
-VM in 226 seconds (1.13 Mbit/s). That was the upload alone. The file's checksum
-matched. Another VM ran on the same host during part of the test. We haven't tested
-AirDrop from the VM to a MacBook.
+**On Linux, an Intel AX200 with `iwlmvm` can share one connection on channel 6
+(2.4 GHz) or 149 (5 GHz), at 20 MHz.** Leave the computer connected. The VM's direct
+link stays on the same channel. When the other device divides its time between
+channels, transfers can slow down.
 
-In a separate test, a program sent 32 MB over TCP on the direct link in 218 seconds
+A MacBook sent a 32 MB file by AirDrop to a macOS 26.7.2 VM on each channel.
+Both checksums matched. These are the upload times, excluding discovery and pairing.
+
+| Host connection | Upload | Rate |
+|---|---:|---:|
+| Channel 6 at 20 MHz | 226 s | 1.13 Mbit/s |
+| Channel 149 at 20 MHz | 12.4 s | 20.7 Mbit/s |
+
+On channel 6, another VM ran on the host for part of the test. On 149, the host
+downloaded at 113 Mbit/s before the test, 51 Mbit/s during the upload and 69 Mbit/s
+in the next 15 seconds after the VM stopped. The host was busier at the end.
+It received all 5,590 ping replies. From the offer through the checksum, the
+transfer on 149 took 29 seconds. We haven't tested AirDrop from the VM to a MacBook.
+
+In a separate test on channel 6, a program sent 32 MB over TCP on the direct link in 218 seconds
 from the VM to the MacBook and 211 seconds the other way. Both copies matched the
 originals.
 
@@ -170,8 +181,8 @@ If you already installed the sharing services, run
 `reims-ctl bluetooth-sharing install` again to update them.
 
 If the network changes channel or width, the VM gives up the direct link. A transfer
-can break off. The computer keeps its connection. Sharing on other channels, including
-5 GHz, and beside a hotspot stays off. On an Intel card using `iwlmld`, trying the
+can break off. The computer keeps its connection. Sharing on other channels, at
+other widths and beside a hotspot stays off. On an Intel card using `iwlmld`, trying the
 link beside a connection took the computer off Wi-Fi for several seconds.
 
 **With a MediaTek card AirDrop is off for now, whether your computer uses the card or not.** That's

@@ -207,7 +207,8 @@ fn told(said: &[Said]) -> (String, bool) {
         );
         (says, true)
     } else if one(&|s| s.stands.driver == shown::AX200 && s.has_a_place()).is_some() {
-        let says = "This computer's Intel AX200 can carry AirDrop for a VM while idle or connected on channel 6 at 20 MHz.";
+        let says = "This computer's Intel AX200 can carry AirDrop for a VM while idle or connected \
+                    on channel 6 or 149 at 20 MHz.";
         (says.into(), true)
     } else if one(&Said::has_a_place).is_some() {
         let says = "This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer \
@@ -224,7 +225,8 @@ fn told(said: &[Said]) -> (String, bool) {
         );
         (says, false)
     } else if one(&|s| s.stands.driver == shown::AX200 && s.place.is_ok()).is_some() {
-        let says = "AirDrop for VMs is off while the Intel AX200 is in use outside channel 6 at 20 MHz or serves a hotspot.";
+        let says = "AirDrop for VMs is off. The Intel AX200 can share a single connection on \
+                    channel 6 or 149 at 20 MHz. A hotspot needs the card to itself.";
         (says.into(), false)
     } else if let Some(card) = one(&|s| s.place.is_ok()) {
         let says = format!(
@@ -316,11 +318,16 @@ mod tests {
             mhz: 2437,
             twenty: true,
         });
-        let (says, can) = told(std::slice::from_ref(&its));
-        assert!(can && says.contains("channel 6 at 20 MHz"));
-        its.uses[0].twenty = false;
-        let (says, can) = told(&[its]);
-        assert!(!can && says.contains("channel 6 at 20 MHz"));
+        for (channel, mhz) in [(6, 2437), (149, 5745)] {
+            its.place = Ok((channel, mhz));
+            its.uses[0].mhz = mhz;
+            for twenty in [true, false] {
+                its.uses[0].twenty = twenty;
+                let (says, can) = told(std::slice::from_ref(&its));
+                assert_eq!(can, twenty);
+                assert!(says.contains("channel 6 or 149 at 20 MHz"));
+            }
+        }
     }
 
     #[test]
