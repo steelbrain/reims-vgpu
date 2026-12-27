@@ -713,6 +713,18 @@ class Here(unittest.TestCase):
         self.assertEqual(landing.job.call_count, 1)
         self.assertIn("a_refused_create_leaves_no_gpu_device_live by SIGSEGV\n    kernel: c_harness[7]: segfault at 0", said[0])
 
+    def test_a_green_leg_does_not_wait_for_its_workspaces_removal(self):
+        (self.root / "bin/potluck").write_text(f"#!/bin/sh\necho $$ > {self.root}/removes\nexec sleep 300\n")
+        landing = self.landing()
+        landing.job, landing.boots = mock.Mock(return_value=(0, self.root / "log", "w1")), {}
+        with mock.patch.object(land, "place", lambda *_: (["node=n0"], True)):
+            begun = time.monotonic()
+            self.assertEqual(landing.run_leg("ctl-lints"), ("ctl-lints", True))
+        self.assertLess(time.monotonic() - begun, 60)
+        self.until(self.root / "removes")
+        time.sleep(0.2)
+        os.kill(int((self.root / "removes").read_text()), 15)
+
     def test_a_leg_that_waits_queues_on_every_machine_and_the_first_to_start_it_runs_it(self):
         landing, sent, at = self.landing(), [], iter([["queued"] * 3, ["queued", "running", "queued"]])
         states = {}

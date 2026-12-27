@@ -823,7 +823,7 @@ class Landing:
                               lambda log: self.cards_alone(name, leg, log))
         if code == 0:  # each card's is held for a run again of what failed
             for workspace in re.findall(r"^     done with it: potluck release (\S+)$", log.read_text(errors="replace"), re.M):
-                subprocess.run(["potluck", "release", workspace], capture_output=True, stdin=subprocess.DEVNULL)
+                release(workspace)
         return code, log
 
     def cards_alone(self, name, leg, log):
@@ -902,7 +902,7 @@ class Landing:
                 if code:
                     break
             if workspace and code == 0:  # another is held for its hour, where a second call goes on
-                subprocess.run(["potluck", "release", workspace], capture_output=True, stdin=subprocess.DEVNULL)
+                release(workspace)
         minutes = (time.time() - start) / 60
         if self.stopping.is_set() and code:
             say(f"{name}: stopped")
@@ -963,6 +963,12 @@ class Landing:
         with self.lock:
             for job in self.live:
                 subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def release(workspace):
+    """Lets go of WORKSPACE, without waiting for its files' removal: a busy disk took over a minute for that."""
+    subprocess.Popen(["potluck", "release", workspace], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def taken(lock):
