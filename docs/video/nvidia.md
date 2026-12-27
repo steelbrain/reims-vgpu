@@ -164,29 +164,52 @@ picture, in decode order, and the planes of the output surface it lands in.
 The device's arm chooses the runtime device's own GPU, by its PCI address,
 where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
 
-- **The GPU's context is open for the device's whole life**, with a session or
-  without: the arm opens it as the device is made, for the caps and the trial
-  import below, and holds a lease of it (`nvidia::OnDemand`) until its own end.
-  An open context holds the clocks up under a load that leaves the GPU idle
-  most of the time, as a guest's desktop does. Beside it a command buffer of
-  such a load took 0.166 ms, and 0.42 to 0.67 ms without it, on the RTX 3090,
-  0.348 and 0.512 ms on the RTX 2080, 0.183 and 0.252 ms on the RTX 5080
-  (**measured** with a native Vulkan load, jobs 128838, 128168 and 128140).
-  **What it costs** is a full load's time on some GPUs, whose memory it holds
-  below its full clock: a Vulkan load that fills an RTX 2080 ran at 6,800 of
-  7,000 MHz and took 3.2 % longer (2.710 to 2.796 ms a command buffer), and
-  1.2 % longer in a guest (job 130560); on the RTX 3090, at 9,501 of 9,751 MHz,
-  blits took 2.7 % and copies 1.6 % longer; the RTX 5080's clocks under such a
-  load were the same either way (**measured**, the same jobs). A later form may
-  hold the context only while the GPU is lightly loaded.
-  A session takes a lease of its own. Without the arm's, the context would go a
-  minute after the last session's, and with it the kept decoders, the
-  registrations of guest memory and the imported caches; the next session would
-  open it again on a thread of its own in 0.09 to 0.3 s, and 479 ms on a host
-  that ran three builds (**measured**), which its first picture waits for on a
-  thread of the session's (`reims-vgpu.graphics-video-open`), never one that
-  takes or commits a guest's command buffers ("While the hardware opens",
-  `crates/reims-vgpu/src/graphics/video_host.rs`).
+- **The GPU's context is open only while a session uses it**
+  (`nvidia::OnDemand`), and for a minute after the last one. An open context
+  holds some GPUs' memory below its full clock under a load that fills the
+  GPU, for as long as it is open. In guests on an RTX 2080 such a load ran at
+  6,800 of 7,000 MHz two and four minutes after the open, and a command buffer
+  took about 1 % longer (2.65 against 2.62 ms, in phases of 6 s; **measured**,
+  job 130560). A native Vulkan load lost more, but each of its arms lasted
+  about 8 s, from the open on: 3.2 % on the RTX 2080 (2.710 to 2.796 ms, job
+  128168), 2.7 % for blits and 1.6 % for copies on an RTX 3090, at 9,501 of
+  9,751 MHz (job 128838), and nothing on an RTX 5080 (job 128140).
+  Under a load that leaves the GPU idle most of the time, as a desktop does, a
+  context holds the clocks up for its first seconds alone. An RTX 5080 left P2
+  17 to 19 s after the open and was at P8 after 19 to 21 s, the context still
+  open in a process beside QEMU (three times, a guest's still desktop at
+  3840x2160 and 120 Hz, job 163442). In guests on the RTX 2080 an app that
+  drew 60 frames a second had P8, memory at 405 MHz, a GPU time of 0.02 ms and
+  the same frame times one to two minutes after the start, whether QEMU held
+  the context or not (**measured**, job 130560). So holding it does a desktop
+  no lasting good. The native arms of about 8 s showed the first seconds
+  alone: 0.166 ms a command buffer with the context and 0.42 to 0.67 ms
+  without on the RTX 3090, 0.348 and 0.512 ms on the RTX 2080, 0.183 and
+  0.252 ms on the RTX 5080.
+  The arm opens the context as the device is made, for the caps and the trial
+  import below, and lets it go when no session comes; before that it has NVDEC
+  answer the caps that only a stream's check asks, so that the check opens
+  nothing. A session opens it again on a thread of its own as the session is
+  made: 0.09 to 0.3 s, and 479 ms on a host that ran three builds
+  (**measured**). The first picture waits for that, on a thread of the
+  session's (`reims-vgpu.graphics-video-open`), as an encoder's first frame
+  does on its encode thread and a VideoToolbox decoder's on its session's. No
+  thread that takes or commits a guest's command buffers waits, and no lock is
+  held meanwhile ("While the hardware opens",
+  `crates/reims-vgpu/src/graphics/video_host.rs`), so what waits in the guest is
+  what waits for that picture. **What it costs**: one opening, where a
+  video starts after a minute without one. On an RTX 2080 beside nothing else,
+  two boots each way (**measured**, job 130560, with a linger of ten seconds),
+  the first picture was then decoded 121 to 155 ms after the app began to make
+  its session, against 7 to 10 ms with the context kept open, so 0.11 to 0.15 s
+  later. A player's video played 0.13 s later; in one of the two boots 0.26 s,
+  nearly half of it before its session was made. No picture was dropped after
+  that, and a session made while the context lingered started as before.
+  **What it gains** is the time above under a full load: about 1 % in a guest
+  on the RTX 2080, and nothing seen on the RTX 5080. Letting it go drops the kept
+  decoders, the registrations of guest memory and the imported caches, which a
+  later session makes again. A session that an app keeps open but idle, as a
+  paused video's in a browser, keeps the context open.
 - **The access unit, in place.** The codec module's decoder parses it where it
   lies, in the host bytes of the guest's bitstream buffer, and hands NVDEC each
   picture's slices, units of the access unit's own bytes. Where they lie in it

@@ -1,6 +1,5 @@
-//! The GPU's CUDA context on the hardware: open for the video's life by the lease the video holds;
-//! and with that lease gone, active only while a session uses it, and the guest told the same
-//! without it.
+//! The GPU's CUDA context while the arm's sessions come and go, on the hardware: active only while
+//! one uses it, and the guest told the same without it.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -13,9 +12,9 @@ use super::*;
 /// How long the tests' contexts linger.
 const LINGER: Duration = Duration::from_secs(1);
 
-/// Runs `body` on NVDEC's arm of the rt platform's device, as the graphics device opens it. The rt
-/// device must be of a GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
-fn on_the_open_arm(body: impl FnOnce(&<RtPlatform as Platform>::Device, NvidiaVideo<RtPlatform>)) {
+/// Runs `body` on NVDEC's arm of the rt platform's device, whose context lingers for [`LINGER`].
+/// The rt device must be of a GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
+fn on_the_arm(body: impl FnOnce(&<RtPlatform as Platform>::Device, &Arc<NvidiaVideo<RtPlatform>>)) {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
@@ -23,17 +22,9 @@ fn on_the_open_arm(body: impl FnOnce(&<RtPlatform as Platform>::Device, NvidiaVi
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
         let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
         let video = NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime);
-        body(&device, video.expect("NVDEC on the device's GPU"));
-    });
-}
-
-/// Runs `body` on that arm without the lease the video holds, its context lingering for
-/// [`LINGER`].
-fn on_the_arm(body: impl FnOnce(&<RtPlatform as Platform>::Device, &Arc<NvidiaVideo<RtPlatform>>)) {
-    on_the_open_arm(|device, mut video| {
+        let video = Arc::new(video.expect("NVDEC on the device's GPU"));
         video.gpu.linger_for(LINGER);
-        video._held = None;
-        body(device, &Arc::new(video));
+        body(&device, &video);
     });
 }
 
@@ -55,29 +46,10 @@ fn goes<P: Platform>(video: &NvidiaVideo<P>) -> bool {
     false
 }
 
-/// CUDA's context stays active with no session ever made, past the minute an idle one lingers, so
-/// that a guest's desktop has the clocks it holds up, and goes with the video.
-#[test]
-#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
-fn the_context_is_active_from_the_videos_open_to_its_end() {
-    on_the_open_arm(|_, video| {
-        std::thread::sleep(Duration::from_secs(65));
-        assert!(active(&video), "a video with no session holds it");
-        let address = video.address.clone();
-        drop(video);
-        let active = || context_is_active(&address).expect("the context's state");
-        let gone = (0..1000).any(|_| {
-            std::thread::sleep(Duration::from_millis(10));
-            !active()
-        });
-        assert!(gone, "the video's end lets it go");
-    });
-}
-
-/// Without the video's own lease, CUDA's context goes after the video opened with no session, is
-/// active while a VideoToolbox session lives, however long it decodes nothing, and goes again after
-/// its end, though the memory its pictures landed in, whose pages it registered, and a device cache
-/// CUDA imported live on. The next session decodes as the first did.
+/// CUDA's context goes after the video opened with no session, is active while a VideoToolbox
+/// session lives, however long it decodes nothing, and goes again after its end, though the memory
+/// its pictures landed in, whose pages it registered, and a device cache CUDA imported live on. The
+/// next session decodes as the first did.
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn the_context_is_active_only_while_a_session_uses_it() {

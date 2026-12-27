@@ -8,15 +8,18 @@
 //!   line at info, and the device's video goes to the next arm (`super::video_choice`). One video
 //!   a platform device, shared by its sessions while one lives, the rt platform's: NVENC's input
 //!   is handed to CUDA by the platform's release after each frame's copy (`encode::fill`).
-//! - **The GPU's CUDA context is open for the video's whole life**, with a session or without:
-//!   the video holds a lease of it (`reims_vgpu_video::nvidia::OnDemand`) from its open to its end.
-//!   An idle context holds the clocks up under a load that leaves the GPU idle most of the time, as
-//!   a guest's desktop does: without it a command buffer of such a load took 1.4 to 4 times as
-//!   long. It holds some GPUs' memory below its full clock under a load that fills them: an RTX
-//!   2080's at 6,800 of 7,000 MHz, 3.2 % longer (docs/video/nvidia.md has the figures). Each session
-//!   takes a lease of its own, for its first picture to wait on a thread of the session's where the
-//!   context is not open, never on one that takes the guest's command buffers
-//!   (`super::video_host`, "While the hardware opens").
+//! - **The GPU's CUDA context is open only while a session uses it**
+//!   (`reims_vgpu_video::nvidia::OnDemand`), as an idle one holds some GPUs' memory below its full
+//!   clock: an RTX 2080's at 6,800 of 7,000 MHz, by which a load that fills the GPU took about 1 %
+//!   longer in a guest. A light load, as a desktop's, gains nothing lasting from it: the clocks
+//!   stay up for some 20 s after the open alone (docs/video/nvidia.md has the figures). The video
+//!   opens it for the caps and the check of the caches below, and lets it go a
+//!   minute after its last session, an encoder's or a decoder's, or after the open where none
+//!   came. A session's start has it opened on a thread, and its first picture waits for that on a
+//!   thread of the session's, never on one that takes the guest's command buffers
+//!   (`super::video_host`, "While the hardware opens"). An open that fails fails the picture, or
+//!   the encoder's make, that waited, and the next one tries again. A session a guest's app keeps open but
+//!   idle, as a paused video's in a browser, keeps the context open, and the clock down.
 //! - **The decode caps** are NVDEC's own answers (`cuvidGetDecoderCaps`): H.264's Baseline, Main and
 //!   High where NVDEC decodes H.264 at 8 bits, and HEVC's Main where it decodes HEVC at 8 bits
 //!   and Main 10 where it does at 10, each into its format (NV12, P010), at the least of their
@@ -221,10 +224,7 @@ struct Shared<P: Platform>(Arc<NvidiaVideo<P>>);
 
 /// NVDEC on a platform device's GPU, and what it answers.
 struct NvidiaVideo<P: Platform> {
-    /// The video's own lease of the GPU, which keeps the context open to the video's end (module
-    /// doc). `None` in a test of the context's life without it.
-    _held: Option<GpuSource>,
-    /// The GPU, whose context is open while a lease of it is held (module doc).
+    /// The GPU, its context open while a session uses it (module doc).
     gpu: OnDemand,
     /// Its PCI address, which NVDEC's kept caps are asked by.
     address: String,
@@ -361,7 +361,6 @@ impl<P: Platform> NvidiaVideo<P> {
             kept.drop_where(|_| true);
         });
         Some(Self {
-            _held: Some(gpu.lease().into()),
             gpu,
             address,
             device: device.clone_ref(),
@@ -381,8 +380,8 @@ impl<P: Platform> NvidiaVideo<P> {
 }
 
 impl<P: Platform> NvidiaVideo<P> {
-    /// A new session's lease of the GPU, whose context the video's own lease keeps open (module
-    /// doc); where it is not open, it opens now, on a thread of its own.
+    /// A new session's lease of the GPU, whose context opens now, on a thread of its own, where
+    /// it is not open (module doc).
     fn lease(&self) -> GpuSource {
         self.gpu.lease().into()
     }

@@ -2,15 +2,14 @@
 //! decoders and encoders hold, by the [`GpuSource`] they are made with.
 //!
 //! - **Why.** An idle primary context holds a GPU's clocks. **Measured** with a Vulkan load beside
-//!   it (2026-12-25): on an RTX 2080 a load that fills the GPU ran in P2 with its memory at
-//!   6,800 MHz while the context was retained, 3.2 % longer than in P0 at 7,000 MHz, where it ran
-//!   before the retain and at once after the release. `cuInit` alone changed nothing, so libcuda
+//!   it (2026-12-25), for about 8 s from the retain on: on an RTX 2080 a load that fills the GPU
+//!   ran in P2 with its memory at 6,800 MHz while the context was retained, 3.2 % longer than in
+//!   P0 at 7,000 MHz, where it ran before the retain and at once after the release. `cuInit` alone changed nothing, so libcuda
 //!   stays loaded and initialised. An RTX 3090 did the same, 9,501 of 9,751 MHz and up to 2.7 %
-//!   longer. On an RTX 5080 a retained context changed no such load's clocks. A load that leaves the
-//!   GPU idle most of the time is the other way round, as the context holds the clocks up: 0.166 ms
-//!   a command buffer beside it and 0.42 to 0.67 ms without it on the RTX 3090, 0.348 and 0.512 ms
-//!   on the RTX 2080. A guest's desktop is such a load, so the graphics device's arm holds a lease
-//!   for its whole life (reims-vgpu's `graphics::nvidia`), and the context goes with the arm.
+//!   longer. On an RTX 5080 a retained context changed no such load's clocks. In a guest the RTX
+//!   2080's memory stayed at 6,800 MHz for minutes, at about 1 % longer. A load that leaves the GPU
+//!   idle most of the time has its clocks held up for the first seconds alone: an RTX 5080 was at
+//!   its lowest state 19 to 21 s after the retain, the context still there (docs/video/nvidia.md).
 //! - **Opened** as the first lease is taken, on a thread of its own: the retain took 0.09 to
 //!   0.3 s on those GPUs, and up to 0.7 s on a busy host. What needs the GPU waits for it
 //!   ([`Lease::gpu`]): a session's first decode, or an encoder's make. A thread that others wait
