@@ -139,7 +139,7 @@ pub fn open_to_write(file: impl AsRef<Path>) -> io::Result<File> {
 
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
-pub use refusal::{Turn, Turns, refused_in_turn};
+pub use refusal::{Turn, Turns, refused_in_turn, without_syncs};
 
 #[cfg(any(test, feature = "testkit"))]
 pub(super) use refusal::unsynced;
@@ -172,6 +172,15 @@ mod refusal {
     /// take minutes, and no test cuts the power.
     pub(in crate::sys) fn unsynced() -> bool {
         UNSYNCED.get()
+    }
+
+    /// Runs `operation` with each sync a step and no more, as [`Turns`] are taken: for a test that
+    /// runs one hundreds of times.
+    pub fn without_syncs<T>(operation: impl FnOnce() -> T) -> T {
+        UNSYNCED.set(true);
+        let out = operation();
+        UNSYNCED.set(false);
+        out
     }
 
     pub(super) fn step(what: &str, at: &OsStr) -> io::Result<()> {

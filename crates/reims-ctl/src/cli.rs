@@ -2640,19 +2640,13 @@ pub fn resolve_gpu(arg: &str) -> Result<vm::Gpu> {
     }
 }
 
-fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
+/// The VM that `create`'s arguments ask for.
+fn spec_given(a: &CreateArgs) -> Result<Spec> {
     let name = a
         .name
         .clone()
         .or(a.name_pos.clone())
         .ok_or_else(|| with_create_examples("give the VM a name: reims-ctl create NAME"))?;
-    // Nothing a VM is made from: whatever create says is missing, the examples show the ways.
-    let source = a.macos.is_some()
-        || a.installer.is_some()
-        || a.disk.is_some()
-        || a.opencore.is_some()
-        || a.ipsw.is_some();
-    let arm64 = a.ipsw.is_some() || host.default_profile() == Some(Profile::VmappleArm64);
     let mut s = Spec::new(&name);
     s.dir = a
         .dir
@@ -2706,6 +2700,19 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     s.wireless = given.wireless.unwrap_or(false);
     s.ssh_port = given.ssh_port;
     s.forwards = given.forwards()?.unwrap_or_default();
+    Ok(s)
+}
+
+fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
+    let s = spec_given(&a)?;
+    let name = s.name.clone();
+    // Nothing a VM is made from: whatever create says is missing, the examples show the ways.
+    let source = a.macos.is_some()
+        || a.installer.is_some()
+        || a.disk.is_some()
+        || a.opencore.is_some()
+        || a.ipsw.is_some();
+    let arm64 = a.ipsw.is_some() || host.default_profile() == Some(Profile::VmappleArm64);
     let created = stopping_at_interrupt(arm64, || {
         create::create_at_terminal(s, host, &mut |p| crate::os::say(&format!("{name}: {p}")))
     });
@@ -4939,6 +4946,9 @@ fn plural(n: usize, what: &str) -> String {
         format!("{n} {what}s")
     }
 }
+
+#[cfg(test)]
+mod settings_tests;
 
 #[cfg(test)]
 mod tests {
