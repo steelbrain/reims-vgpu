@@ -1265,7 +1265,8 @@ fn a_snapshots_files_and_then_its_name_are_on_the_disk_once_taken() {
         assert!(synced.contains(&want), "{rel}");
     }
     // The record under the name its save gives it till it is whole.
-    let record = synced.last().unwrap();
+    let is_file = |s: &&Synced| matches!(s.holds, Holds::Bytes(_));
+    let record = synced.iter().rfind(is_file).unwrap();
     assert_eq!(record.path.parent(), Some(&*part));
     assert_ne!(record.path.file_name(), Some(RECORD.as_ref()));
     assert_eq!(record.holds, held(RECORD));
