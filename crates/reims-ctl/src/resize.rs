@@ -2,6 +2,14 @@
 //! macOS, once it is told to ([`IN_MACOS`]), the space to its APFS container. It never shrinks one:
 //! macOS would first have to let go of the end of the disk, and what is cut off there is lost.
 //!
+//! A grown disk has its GPT's backup header where the old end was. macOS 26.7.2 showed the disk at
+//! its new size, with the rest as free space, but `diskutil apfs resizeContainer` changed nothing
+//! before `diskutil repairDisk` had fitted the partition map to the disk: it ended with "Finished
+//! APFS operation" and exit code 0, the partition as large as before. After the repair, the same
+//! command grew the running system's container over all of the space, and needed neither `sudo` nor
+//! Recovery (measured on a disk grown from 128 to 200 GiB, NVMe, with Recovery a volume inside the
+//! container).
+//!
 //! Only an x86-64 VM's disk grows. Whether macOS could use the space on an arm64 VM's, which its
 //! restore lays out, has not been tried.
 //!
@@ -15,16 +23,19 @@ use crate::{create, install, paths, snapshot};
 use anyhow::{Context, Result, bail};
 use std::process::Command;
 
-/// What a person runs in the guest for macOS to use the space its disk grew by. No line has a
-/// comment, which zsh takes for arguments where a person types or pastes it; and `repairDisk` asks
-/// whether to go on, and would take a line pasted after it for the answer.
+/// What a person runs in the guest for macOS to use the space its disk grew by. They find the disk
+/// by themselves: macOS numbers its disks anew at each start, and the VM's own was `disk0` in two
+/// starts of one VM and `disk1`, after OpenCore's, in the third (measured, macOS 26.7.2). No line
+/// has a comment, which zsh takes for arguments where a person types or pastes it; and `repairDisk`
+/// asks whether to go on, and would take a line pasted after it for the answer.
 pub const IN_MACOS: &str = "\
-\x20 diskutil list
-  diskutil repairDisk disk0
-  diskutil apfs resizeContainer disk0s2 0
-The first shows the disks: in the others, put the VM's own disk for disk0, and its Apple_APFS \
-partition for disk0s2. The second has macOS see the disk's new size, and the third gives that \
-partition all of it.";
+\x20 D=$(diskutil info / | awk '/Physical Store/ {print $NF}'); echo $D
+  diskutil repairDisk ${D%s*}
+  diskutil apfs resizeContainer $D 0
+The first finds the partition macOS is on, such as disk0s2; the number can change at each start. The \
+second fits the partition map to the larger disk. It warns that it might erase a small partition \
+the VM doesn't start from: answer y. The third then gives macOS the space. Without the second it \
+changes nothing, though it says it finished.";
 
 /// Grows the disk of `vm`, which is shut down, to `size_mib` MiB, and says what is left to do in
 /// macOS.
@@ -92,7 +103,7 @@ pub fn resize(vm: &Vm, size_mib: u64) -> Result<String> {
     }
     Ok(format!(
         "{name}: its disk grew from {from} to {to}. For macOS to use the space, start the VM and \
-         run these in its Terminal, one at a time:\n{IN_MACOS}"
+         run these in one window of its Terminal, one at a time:\n{IN_MACOS}"
     ))
 }
 
@@ -129,6 +140,30 @@ mod tests {
             assert_eq!(bytes(&vm), 4 << 20);
             std::fs::remove_dir_all(&vm.dir).unwrap();
         }
+    }
+
+    /// The commands for macOS name the disk macOS is on, whichever number it has at this start.
+    #[cfg(unix)]
+    #[test]
+    fn the_commands_for_macos_find_its_disk() {
+        let commands: Vec<&str> = (IN_MACOS.lines()).filter(|l| l.starts_with("  ")).collect();
+        assert_eq!(commands.len(), 3);
+        // The lines of macOS 26.7.2's `diskutil info /` that say where it is.
+        let diskutil = "diskutil() {\n  case $1 in\n    info) printf '%s\\n' \
+                        '   Part of Whole:             disk2' \
+                        '   APFS Container:            disk2' \
+                        '   APFS Physical Store:       disk1s2' ;;\n    \
+                        *) echo \"ran $*\" ;;\n  esac\n}\n";
+        let out = Command::new("sh")
+            .args(["-c", &format!("{diskutil}{}", commands.join("\n"))])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "disk1s2\nran repairDisk disk1\nran apfs resizeContainer disk1s2 0\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     /// A version 2 qcow2 image is refused while it holds a snapshot, saying what to delete, and

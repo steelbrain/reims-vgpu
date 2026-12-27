@@ -119,10 +119,6 @@ reims-ctl update                # see install.md, "Update"
 macOS no longer protects its own files and processes from programs with administrator rights,
 malware among them. `reims-ctl show mac` says so while it's off.
 
-`reims-ctl resize mac 256G` makes the disk of an x86-64 VM that is shut down larger; a disk can't be
-made smaller. macOS uses the new space once you run three commands in the VM's Terminal, which
-`resize` prints. A snapshot taken before keeps the old size, and restoring it brings that back.
-
 On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluetooth, and AirDrop
 and AirPlay to the VM where the Wi-Fi card can do them and, for now, your computer doesn't use that
 card itself. On a Windows host, an x86-64 VM can use your PC's Wi-Fi. See [wireless.md](wireless.md).
@@ -173,6 +169,38 @@ mac --discard-suspended` boots the VM fresh, and what was unsaved in its open ap
 update of reims-vgpu alone doesn't matter: the VM keeps the version it was suspended with until its
 next boot. On Reims OS, `reims-ctl update` updates the graphics driver too, so it names the suspended
 VMs and asks before it goes on.
+
+### Make a VM's disk larger
+
+`reims-ctl resize` makes the disk of an x86-64 VM larger while the VM is shut down. A disk can't be
+made smaller again, except by going back to a snapshot from before, which has the old size.
+
+```sh
+reims-ctl resize mac 256G
+```
+
+macOS goes on using the old size until you tell it about the new one. Start the VM, open Terminal in
+macOS and run these three commands in one window, one at a time:
+
+```sh
+D=$(diskutil info / | awk '/Physical Store/ {print $NF}'); echo $D
+diskutil repairDisk ${D%s*}
+diskutil apfs resizeContainer $D 0
+```
+
+1. The first finds the partition macOS is on and prints it, such as `disk0s2`. The number can change
+   each time the VM starts.
+2. The second fits the disk's partition map to the new size. It warns that it might erase a small
+   partition, such as `disk0s1`. The VM doesn't start from that one: type `y` and press Return.
+3. The third gives macOS all the space. It checks the disk first, and ends with "Finished APFS
+   operation".
+
+`diskutil list` then shows the partition at its new size, and you don't need to restart macOS. Without
+the second command, the third says it finished but changes nothing. The disk's file on your computer
+grows only as macOS writes to it.
+
+We tried this with macOS 26.7.2, from 128 to 200 GB. The files on the disk were unchanged, and
+`diskutil verifyVolume` found nothing wrong.
 
 ## The window takes your keyboard shortcuts
 
