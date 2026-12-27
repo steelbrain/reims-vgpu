@@ -3940,12 +3940,18 @@ mod tests {
         let cache = cache_id(&r);
         let a = texture_as_image(&mut r, 21, 80, (32, 8), 0x2);
         over_buffer(&mut r, 30, (32, 8));
-        for cb in [0x100, 0x102] {
-            use_surfaces(&mut r, 1, cb, &[(BLOCK, 0, false)]);
-            r.p.world().complete_all(CompleteOn::Caller);
-        }
+        // The first write's copy and the use after it leave the buffer with the pages' bytes: one
+        // that lacks them keeps any shape dirty, a plain one too.
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        write(&mut r, 0x101, 21, (16, 4));
+        complete_staged(&r);
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(!r.dec.caches().lacks(BLOCK));
+
         write(&mut r, 0x103, 21, (16, 4));
-        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 1);
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 2);
         r.p.world().complete_all(CompleteOn::Caller);
 
         let mark = r.p.call_log().mark();

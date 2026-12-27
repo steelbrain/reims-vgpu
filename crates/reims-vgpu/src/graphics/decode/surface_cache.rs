@@ -5329,7 +5329,7 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether the block at `block`'s cache's buffer lacks the pages ([`SurfaceCache::lacks`]): a
     /// fill of its shapes, and a copy through it, copy the pages in staged pieces.
-    fn lacks(&self, block: u64) -> bool {
+    pub(super) fn lacks(&self, block: u64) -> bool {
         (self.by_block.get(&block)).is_some_and(|cache| cache.lacks)
     }
 
