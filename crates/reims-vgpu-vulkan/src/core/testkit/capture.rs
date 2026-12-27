@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
@@ -152,15 +153,19 @@ enum Outcome {
 struct Run {
     slot: Arc<DeathSlot>,
     outcome: Arc<Mutex<Option<Outcome>>>,
+    /// Sent to as `f` begins.
+    begun: mpsc::Receiver<()>,
 }
 
 fn run_detached(f: impl FnOnce() + Send + 'static) -> Run {
     let slot = DeathSlot::new();
     let outcome: Arc<Mutex<Option<Outcome>>> = Arc::new(Mutex::new(None));
     let (s2, o2) = (slot.clone(), outcome.clone());
+    let (begins, begun) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("capture".into())
         .spawn(move || {
+            let _ = begins.send(());
             let r = with_slot(Some(s2.clone()), || catch_unwind(AssertUnwindSafe(f)));
             let out = match r {
                 Ok(()) => Outcome::Returned,
@@ -175,7 +180,11 @@ fn run_detached(f: impl FnOnce() + Send + 'static) -> Run {
     if let Err(e) = spawned {
         panic!("expect_death: cannot spawn: {e}");
     }
-    Run { slot, outcome }
+    Run {
+        slot,
+        outcome,
+        begun,
+    }
 }
 
 /// Passes when `site` fires on any thread working for `f` before `f` returns, or while it is
@@ -225,6 +234,10 @@ pub const HANG_SETTLE: Duration = Duration::from_millis(100);
 /// nor died. `f` runs on its own thread, which is leaked.
 pub fn expect_hang(clock: &dyn VirtualTime, d: Duration, f: impl FnOnce() + Send + 'static) {
     let run = run_detached(f);
+    // The settling counts from `f`'s begin, as a busy host may run its thread late.
+    if run.begun.recv_timeout(DEATH_TIMEOUT).is_err() {
+        panic!("expect_hang: not begun within {DEATH_TIMEOUT:?}");
+    }
     let check = |when: &str| {
         std::thread::sleep(HANG_SETTLE);
         if let Some(site) = run.slot.death() {

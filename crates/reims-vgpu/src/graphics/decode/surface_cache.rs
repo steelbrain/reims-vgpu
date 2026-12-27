@@ -10443,20 +10443,23 @@ impl<P: Platform> Caches<P> {
     /// under the device's reset `gate` (`images_ahead`): set once, at the device's make, after
     /// [`Self::set_shapes`] and before any cache.
     pub(crate) fn make_images_ahead(&self, platform: Arc<P>, gate: Arc<parking_lot::RwLock<()>>) {
-        self.make_images_ahead_over(platform, gate, images_ahead::AHEAD_OVER);
+        let (over, wait) = (images_ahead::AHEAD_OVER, spares::TAKE_WAIT_NS);
+        self.make_images_ahead_over(platform, gate, over, wait);
     }
 
-    /// [`Self::make_images_ahead`] for the images of more than `over` bytes.
+    /// [`Self::make_images_ahead`] for the images of more than `over` bytes, an ask waiting at
+    /// most `wait` nanoseconds for the make of its image.
     pub(super) fn make_images_ahead_over(
         &self,
         platform: Arc<P>,
         gate: Arc<parking_lot::RwLock<()>>,
         over: u64,
+        wait: u64,
     ) {
         let Some(now) = self.lock().shape_now.clone() else {
             return;
         };
-        if let Some(ahead) = images_ahead::ImagesAhead::new(platform, gate, now, over) {
+        if let Some(ahead) = images_ahead::ImagesAhead::new(platform, gate, now, over, wait) {
             drop(self.images_ahead.set(ahead));
         }
     }

@@ -53,7 +53,7 @@ pub(super) const MOST_SPARES: usize = 8;
 /// How long an ask waits at most, in nanoseconds, for the make of its spare running (the module
 /// doc), woken at once as the make ends, before it makes its own: a bound past any one make
 /// measured, so an ask never hangs on a make.
-const TAKE_WAIT_NS: u64 = 100_000_000;
+pub(super) const TAKE_WAIT_NS: u64 = 100_000_000;
 
 /// The kinds a [`Spares`] counts (`reims_vgpu_vulkan::answer::count_measure`): the asks that used a
 /// spare and those that found none, those that waited for a make running, the nanoseconds they
@@ -175,12 +175,13 @@ where
     /// A spare kept for `ask`, the oldest, no longer kept; where none is and the make running, or
     /// about to, is `ask`'s, the spare it keeps, waited for (the module doc); `None` where none is, or the
     /// make made none or ran past the wait. Counted either way, and the wait.
+    #[cfg(any(windows, test))]
     pub(super) fn take(&self, ask: &K) -> Option<T> {
         self.take_within(ask, TAKE_WAIT_NS)
     }
 
-    /// [`Self::take`], its wait of at most `bound` nanoseconds.
-    fn take_within(&self, ask: &K, bound: u64) -> Option<T> {
+    /// `take`, its wait of at most `bound` nanoseconds.
+    pub(super) fn take_within(&self, ask: &K, bound: u64) -> Option<T> {
         let mut state = self.kept.state.lock();
         let (mut waited, mut by) = (None, u64::MAX);
         let taken = loop {

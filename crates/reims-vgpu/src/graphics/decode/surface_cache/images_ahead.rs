@@ -70,6 +70,8 @@ pub(super) struct ImagesAhead<P: Platform> {
     timer: AgeStop,
     /// Images of more bytes than this are made ahead ([`AHEAD_OVER`]).
     over: u64,
+    /// The most nanoseconds an ask waits for the make of its image (`spares::TAKE_WAIT_NS`).
+    wait: u64,
 }
 
 impl<P: Platform> ImagesAhead<P> {
@@ -81,6 +83,7 @@ impl<P: Platform> ImagesAhead<P> {
         gate: Arc<RwLock<()>>,
         now: Now,
         over: u64,
+        wait: u64,
     ) -> Option<Self> {
         let spares = Arc::new(Spares::new(
             "reims-vgpu.graphics-images-ahead",
@@ -111,6 +114,7 @@ impl<P: Platform> ImagesAhead<P> {
             spares,
             timer: AgeStop(timer),
             over,
+            wait,
         })
     }
 
@@ -132,7 +136,7 @@ impl<P: Platform> ImagesAhead<P> {
         desc: &TextureDesc,
     ) -> Option<P::Texture> {
         let kind = (*desc, device.recoveries());
-        if let Some(image) = self.spares.take(&kind) {
+        if let Some(image) = self.spares.take_within(&kind, self.wait) {
             return Some(image);
         }
         let image = maker(device, desc, false)?;

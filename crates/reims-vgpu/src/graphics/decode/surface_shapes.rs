@@ -2217,7 +2217,9 @@ mod tests {
             ),
             false,
         );
-        (r.dec.surface_caches).make_images_ahead_over(Arc::clone(&r.p), Arc::default(), 128);
+        // An ask waits for its image's make however late a busy host runs the make's thread.
+        let wait = 60_000_000_000;
+        (r.dec.surface_caches).make_images_ahead_over(Arc::clone(&r.p), Arc::default(), 128, wait);
         r.dec.hold_resource_ids(0, 1);
         assert_eq!(
             r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true),
