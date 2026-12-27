@@ -3650,11 +3650,12 @@ replaced 0 matches, not the 1 it requires`.
 HVF and TCG take the store as it is, and their VMs' bundles have no such
 patch.
 
-Under TCG the bundle's entries for Graft, ReimsGraphics and RgfxGate are
-marked `Early`, which has the kernel register them before user space.
+The bundle's entries for Graft, ReimsGraphics and RgfxGate are marked
+`Early`, which has the kernel register them before user space.
 WindowServer waits 30 seconds for the displays, and macOS's checks before it
-starts an auxiliary collection's kexts take longer than that on an emulated
-CPU ([graphics-kext/design.md](graphics-kext/design.md), "Displays that come
+starts an auxiliary collection's kexts take a second or two under HVF, and
+longer than those 30 seconds on an emulated CPU
+([graphics-kext/design.md](graphics-kext/design.md), "Displays that come
 after WindowServer's wait"). Ambrosia 0.1.5 and earlier stop the boot on the
 key, so a VM whose extra QEMU arguments name a firmware (`-bios`) doesn't get
 it.
@@ -4133,25 +4134,19 @@ lacks the patch.
 
 - **The bundle.** `config-bundle` writes `build/Config.cpio`: the module's
   `config.plist`, whose `Kernel` > `Patch` refuses Intel programs, with a
-  `Kernel` > `Add` entry for each kext, Graft first,
-  `Graphics` > `DisplayNode` set to the list `reims-display0` to
-  `reims-display3`, and the kexts under
-  `Kexts/`. It checks each kext's `CFBundleIdentifier`
+  `Kernel` > `Add` entry for each kext, Graft first, the display's three
+  marked `Early`, `Graphics` > `DisplayNode` set to the list
+  `reims-display0` to `reims-display3`, and the kexts under `Kexts/`. It checks each kext's `CFBundleIdentifier`
   (`ai.aneesiqbal.graft`, `ai.aneesiqbal.ReimsGraphics`,
   `ai.aneesiqbal.RgfxGate`) and that its executable has an arm64e slice,
   and names every kext that is not given or fails, writing no bundle.
-- **The Ambrosia it needs.** `Graphics` > `DisplayNode` as a list needs
-  Ambrosia 0.1.3 (tag `v0.1.3`, commit `1b924d9`) or later (Ambrosia's
-  `docs/configuration.md`, "Graphics > DisplayNode"); an older Ambrosia
-  refuses the bundle (`Graphics.DisplayNode is not a string`). Under HVF and
-  TCG a guest of more than one CPU needs Ambrosia 0.1.4, whose CPUs set their
-  own pointer authentication keys; an older one needs
-  `-global arm-cpu.cpu-on-copies-pauth-keys=on` there. Where
-  the module drives a display, Ambrosia adds `/arm-io/reims-display0`, a
-  `display-subsystem` node, to the device tree before the kernel starts, and
-  one for each other display the module reports, and logs `ambrosia: display node
-  /arm-io/reims-display<i>, a display-subsystem` for each; ReimsGraphics uses
-  each node as its display's ([architecture.md](architecture.md) 11.5).
+- **The Ambrosia it needs.** `Early` needs Ambrosia 0.1.6 or later; an older
+  one stops the boot on the key. Where the module drives a display, Ambrosia
+  adds `/arm-io/reims-display0`, a `display-subsystem` node, to the device tree
+  before the kernel starts, and one for each other display the module reports,
+  and logs `ambrosia: display node /arm-io/reims-display<i>, a
+  display-subsystem` for each; ReimsGraphics uses each node as its display's
+  ([architecture.md](architecture.md) 11.5).
 - **Several displays need Ambrosia 0.1.3.** On a device of two displays or
   more (`reims-graphics-pci,displays=N`), the module takes `MULTI_DISPLAY`
   where Ambrosia gives its graphics driver interface's revision 2, which

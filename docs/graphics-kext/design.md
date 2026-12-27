@@ -4134,16 +4134,27 @@ the time the kexts came. launchd started it again. A login that macOS had begun
 by itself is lost when WindowServer goes under it, whichever way it goes, and
 the guest then stands at the login window.
 
-So under TCG reims-ctl has Ambrosia (0.1.6 or later) mark our three kexts
-`Early`: it names them in the kernel collection's list of kexts, and the kernel
+So reims-ctl has Ambrosia (0.1.6 or later) mark our three kexts `Early`: it
+names them in the kernel collection's list of kexts, and the kernel
 registers them with its own, before user space, from where it has mapped the
 auxiliary collection already. The displays' services and the accelerator are
 then there before WindowServer starts. The three go together: the accelerator
 settles for the boot as WindowServer opens a display, and waits only 5 seconds
 for RgfxGate's pass, so a display that came early with RgfxGate late would
-leave the guest without its GPU. On HVF and KVM, where the checks take a second
-or two, the kexts keep their place. The Wi-Fi card's drivers keep it
-everywhere.
+leave the guest without its GPU. The Wi-Fi card's drivers keep their place.
+
+An early start also keeps Graft clear of the memory it reads. On arm64 the
+kernel frees its collection's `__LINKEDIT`, which holds the symbol names Graft
+copies, before it starts any kext (`OSKextRemoveKextBootstrap`, before
+`StartIOKitMatching`: read in XNU 10063.141.1, 11417.140.69 and 12377.121.6,
+macOS 14's, 15's and 26's). The pages stay mapped, and the kernel takes them
+last of all its free ones, so the names stand until the guest has used up its
+other memory. A kext that starts after user space can lose them: Graft then
+refuses to start, `_IOLog` missing, and the guest has no graphics driver.
+Early, it starts while the kernel matches its own drivers, with nearly all of
+the memory unused: 0.13 s after the kernel's first line and before the first
+process, in six starts of 27.3 under HVF, where without `Early` it started 1.4
+to 1.7 s after WindowServer in three.
 
 Where the kexts do come late, the kext gives WindowServer a second start
 (`RgfxLateDisplays.hpp`, arm64e alone). Before any display's service

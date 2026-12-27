@@ -257,8 +257,7 @@ fn content_file(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> PathBuf {
 /// into the guest's memory, where Ambrosia reads it. It is ours, with the VM's own patches where
 /// it has them, its [`Vm::ambrosia_config`]'s, where the VM runs on KVM (`kvm`),
 /// [`AMBROSIA_KVM`]'s after them, where its first boot is left, [`FIRST_BOOT_ARGS`], and `drivers`
-/// for its Wi-Fi card. On an emulated CPU (`accel` tcg) its display's kexts are early
-/// ([`config_bundle`]).
+/// for its Wi-Fi card. Its display's kexts are early ([`config_bundle`]).
 pub fn ambrosia_bundle(vm: &Vm, accel: &str, drivers: WifiDrivers) -> Result<PathBuf> {
     let (set, module) = carried_arm64();
     let set = set.context(
@@ -273,7 +272,7 @@ pub fn ambrosia_bundle(vm: &Vm, accel: &str, drivers: WifiDrivers) -> Result<Pat
         )
     })?;
     let patches = patches(&vm.ambrosia_config(), accel == "kvm")?;
-    let early = displays_early(vm, accel);
+    let early = displays_early(vm);
     let bundle = config_bundle(set, module, drivers, patches, boot_args(vm), early)?;
     file_in(&dir(), "Config", "cpio", &bundle)
 }
@@ -284,11 +283,11 @@ pub fn carries_arm64() -> bool {
     matches!(carried_arm64(), (Some(_), Some(_)))
 }
 
-/// Whether the display's kexts of `vm` on `accel` are `Early` ([`config_bundle`]): on an emulated CPU,
-/// under the Ambrosia that reims-ctl pins. A firmware the user gives the VM may be an Ambrosia
-/// before 0.1.6, which stops the boot on the key.
-fn displays_early(vm: &Vm, accel: &str) -> bool {
-    accel == "tcg" && !vm.config.firmware_in_extra_args()
+/// Whether the display's kexts of `vm` are `Early` ([`config_bundle`]): under the Ambrosia that
+/// reims-ctl pins. A firmware the user gives the VM may be an Ambrosia before 0.1.6, which stops the
+/// boot on the key.
+fn displays_early(vm: &Vm) -> bool {
+    !vm.config.firmware_in_extra_args()
 }
 
 /// Where [`ambrosia_bundle`] writes it, or None where this reims-ctl can't make one.
@@ -297,7 +296,7 @@ pub fn ambrosia_bundle_path(vm: &Vm, accel: &str, drivers: WifiDrivers) -> Optio
         return None;
     };
     let patches = patches(&vm.ambrosia_config(), accel == "kvm").ok()?;
-    let early = displays_early(vm, accel);
+    let early = displays_early(vm);
     let bundle = config_bundle(set, module, drivers, patches, boot_args(vm), early).ok()?;
     Some(content_file(&dir(), "Config", "cpio", &bundle))
 }
@@ -402,11 +401,14 @@ fn newc_config_plist(bytes: &[u8]) -> Result<&[u8]> {
 /// `BootArgs`.
 ///
 /// Where `early` is set, the entries of [`AMBROSIA_KEXTS`] are `Early`: the kernel registers those
-/// kexts with its own, not once macOS's kernelmanagerd has made its checks. On an emulated CPU
-/// those take longer than the 30 seconds WindowServer waits for the displays, and a guest set to
-/// log in by itself came to the login window instead (docs/graphics-kext/design.md, "Displays that
-/// come after WindowServer's wait"). The three go together, since the accelerator settles on what
-/// RgfxGate has done as WindowServer opens a display.
+/// kexts with its own, not once macOS's kernelmanagerd has made its checks, which take a second or
+/// two on a CPU of the host's. On an emulated one they take longer than the 30 seconds
+/// WindowServer waits for the displays, and a guest set to log in by itself came to the login
+/// window instead; and Graft, which reads the kernel's symbol names in memory the kernel has given
+/// back, found them overwritten in a guest that had used up its other memory by then
+/// (docs/graphics-kext/design.md, "Displays that come after WindowServer's wait"). The three go
+/// together, since the accelerator settles on what RgfxGate has done as WindowServer opens a
+/// display.
 fn config_bundle(
     set: &[Kext],
     module: &[u8],
@@ -1232,11 +1234,10 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The display's three kexts are `Early` in the bundle of an emulated CPU's VM, and the Wi-Fi
-    /// card's drivers are not; nothing else of the bundle differs, and without it no entry has the
-    /// key.
+    /// The display's three kexts are `Early` in a VM's bundle, and the Wi-Fi card's drivers are not;
+    /// nothing else of the bundle differs, and without it no entry has the key.
     #[test]
-    fn the_displays_kexts_are_early_on_an_emulated_cpu() {
+    fn the_displays_kexts_are_early() {
         let of = |early| {
             let drivers = WifiDrivers::Plain;
             let made = config_bundle(SET_ARM64E, b"m", drivers, Vec::new(), None, early).unwrap();
@@ -1263,7 +1264,7 @@ mod tests {
 
     /// Ambrosia reads `Early` from 0.1.6 on, and 0.1.5 stops the boot on it. So the pinned one, whose
     /// bytes a start checks, is 0.1.6 or later, and a VM whose extra QEMU arguments give it a
-    /// firmware of the user's own gets no `Early`; nor does one on HVF or KVM.
+    /// firmware of the user's own gets no `Early`. Every other arm64 VM gets it.
     #[test]
     fn no_firmware_that_refuses_early_is_given_it() {
         let part = |i| crate::ambrosia::VERSION.split('.').nth(i)?.parse().ok();
@@ -1280,16 +1281,10 @@ mod tests {
                 config: toml::from_str(&config).unwrap(),
             }
         };
-        assert!(displays_early(&vm(""), "tcg"));
-        assert!(displays_early(&vm("\"-vnc\", \":1\""), "tcg"));
-        assert!(!displays_early(&vm("\"-bios\", \"own.bin\""), "tcg"));
-        assert!(!displays_early(
-            &vm("\"-machine\", \"firmware=own.bin\""),
-            "tcg"
-        ));
-        for accel in ["hvf", "kvm"] {
-            assert!(!displays_early(&vm(""), accel));
-        }
+        assert!(displays_early(&vm("")));
+        assert!(displays_early(&vm("\"-vnc\", \":1\"")));
+        assert!(!displays_early(&vm("\"-bios\", \"own.bin\"")));
+        assert!(!displays_early(&vm("\"-machine\", \"firmware=own.bin\"")));
     }
 
     /// A set without a kext of a role makes no bundle, and says which.
@@ -1401,7 +1396,8 @@ mod tests {
     /// The bundle of the embedded set and module, without the Wi-Fi card's drivers, with them and
     /// with the one that has AWDL too, is the one `make -C firmware/ambrosia config-bundle` makes of
     /// them: the same files, in the same order, with the same bytes, and a config.plist of the same
-    /// values (tools/stage-config.py writes it, with Python's plist writer).
+    /// values (tools/stage-config.py writes it, with Python's plist writer), the display's kexts
+    /// `Early` in both.
     #[cfg(not(windows))]
     #[test]
     fn the_embedded_bundle_is_the_makefiles() {
@@ -1414,7 +1410,7 @@ mod tests {
     fn embedded_bundle_is_the_makefiles(drivers: WifiDrivers) {
         let set = super::SET_ARM64E.expect("guest/prebuilt-arm64e/set.toml");
         let module = AMBROSIA_MODULE.expect("the module (the_module_is_built)");
-        let ours = members(&config_bundle(set, module, drivers, Vec::new(), None, false).unwrap());
+        let ours = members(&config_bundle(set, module, drivers, Vec::new(), None, true).unwrap());
         let d = scratch(&format!("stage-config-{drivers:?}"));
         let bundles = kexts_in(&d.join("set"), set).unwrap();
         std::fs::write(d.join("ReimsGraphics.elf"), module).unwrap();

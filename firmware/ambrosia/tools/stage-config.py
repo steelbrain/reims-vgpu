@@ -8,9 +8,10 @@ OUT is written afresh: CONFIG, the config.plist that names the module, with a Ke
 for each kext and the displays' nodes (Graphics > DisplayNode) as OUT/config.plist; MODULE as
 OUT/Drivers/ReimsGraphics.elf; and each kext as OUT/Kexts/<its name>.kext. The entries list the
 kexts in KEXTS' order, Graft before those that run on it, and the Wi-Fi card's drivers last where
-they are given, for a guest with QEMU's card (reims-wlan). With --patches, the Kernel >
-Patch of PATCHES, a property list of that alone (kvm.plist, for a guest under KVM), is appended to
-CONFIG's.
+they are given, for a guest with QEMU's card (reims-wlan). KEXTS' are Early, as reims-ctl has them:
+the kernel registers them with its own, before user space, which Ambrosia 0.1.6 and later know.
+With --patches, the Kernel > Patch of PATCHES, a property list of that alone (kvm.plist, for a guest
+under KVM), is appended to CONFIG's.
 
 Graphics > DisplayNode, the names in DISPLAY_NODES, has Ambrosia add /arm-io/<name> to the device
 tree, a display-subsystem node, for each display the module says the device drives, in order and as
@@ -146,7 +147,10 @@ def main(argv):
         return 1
     with open(config, "rb") as f:
         plist = plistlib.load(f)
-    plist.setdefault("Kernel", {})["Add"] = [{"BundlePath": f"Kexts/{name}"} for _, name, _ in kexts]
+    add = [{"BundlePath": f"Kexts/{name}"} for _, name, _ in kexts]
+    for entry in add[:len(KEXTS)]:
+        entry["Early"] = True
+    plist.setdefault("Kernel", {})["Add"] = add
     plist.setdefault("Graphics", {})["DisplayNode"] = DISPLAY_NODES
     if patches:
         with open(patches, "rb") as f:
