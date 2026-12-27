@@ -8,15 +8,15 @@
 //! device the library picks, our Metal shaders through metal2vulkan, the video arm a VM takes), and
 //! compares the words it reads back.
 //!
-//! **What it writes**, a line at a time, each flushed: the GPU with its driver, and the library's
-//! build; then a line a check ([`line`]): its name, written before it runs, so that a check that
-//! crashes or hangs is the last name in the file; `right`, or `wrong` with the way the words were
-//! read, how many of them are wrong, the first one's place and both values, or that the GPU's work
-//! failed; or `not run` and why;
-//! and its milliseconds; and last that every check is done. A check reads its answer in several ways where a fault can lie in one of
+//! **What it writes**, a line at a time, each flushed: the library's build; the GPU with its
+//! driver, and its memory's heaps and types; then a line a check ([`line`]): its name, written
+//! before it runs, so that a check that crashes or hangs is the last name in the file; `right`, or
+//! `wrong` with the way the words were read, how many of them are wrong, the first one's place and
+//! both values, or that the GPU's work failed; or `not run` and why; and its milliseconds; and last
+//! that every check is done. A check reads its answer in several ways where a fault can lie in one of
 //! them alone (a texture sampled by a kernel, by a draw, and copied out), and says which are right.
 //!
-//! **Bounds.** Every loop of a shader is bounded, every buffer is small but those of 353 MiB
+//! **Bounds.** Every loop of a shader is bounded, every buffer is small but those of 447 MiB
 //! that the check of large pictures takes where the GPU has twice that to give ([`one_memory`]),
 //! and each check's work is a few milliseconds of the GPU's, so it can run beside a VM on the same
 //! GPU, and no check starts once [`LONGEST`] has passed. The first check that finds the device lost ends the run: its line
@@ -92,6 +92,8 @@ enum NoWords {
         allow(dead_code, reason = "only NVIDIA's landing answers so")
     )]
     Wrong(String),
+    /// Nothing was to be read: what the line says beside the answers, right or wrong.
+    Note(String),
 }
 
 impl std::fmt::Display for NoWords {
@@ -100,6 +102,7 @@ impl std::fmt::Display for NoWords {
             NoWords::NotRun(why) => write!(f, "not run: {why}"),
             NoWords::Failed(why) => write!(f, "failed: {why}"),
             NoWords::Wrong(how) => write!(f, "wrong: {how}"),
+            NoWords::Note(what) => f.write_str(what),
         }
     }
 }
@@ -198,12 +201,17 @@ impl Read {
         }
     }
 
+    /// `what`, which the line says of `way` whatever the answers.
+    fn note(way: impl Into<String>, what: String) -> Read {
+        Read::none(way, NoWords::Note(what))
+    }
+
     /// Whether it says the GPU is right; `None` where it did not run.
     fn right(&self) -> Option<bool> {
         match &self.words {
             Ok(words) => Some(words.wrong().is_none()),
             Err(NoWords::Failed(_) | NoWords::Wrong(_)) => Some(false),
-            Err(NoWords::NotRun(_)) => None,
+            Err(NoWords::NotRun(_) | NoWords::Note(_)) => None,
         }
     }
 }
@@ -273,9 +281,10 @@ impl Expected {
 }
 
 /// What a check says after its name: `right`; `wrong: ` with each way that is wrong or failed, and
-/// the ways that are right; or `not run: ` and why.
+/// the ways that are right; or `not run: ` and why; and last each note.
 fn verdict(reads: &[Read]) -> String {
     let (mut right, mut wrong, mut not_run) = (Vec::new(), Vec::new(), Vec::new());
+    let mut notes = String::new();
     for Read { way, words } in reads {
         let of = if way.is_empty() {
             String::new()
@@ -284,6 +293,9 @@ fn verdict(reads: &[Read]) -> String {
         };
         match words {
             Err(NoWords::NotRun(why)) => not_run.push(format!("{of}{why}")),
+            Err(NoWords::Note(what)) => {
+                let _ = write!(notes, "; {of}{what}");
+            }
             Err(NoWords::Failed(why)) => wrong.push(format!("{of}failed: {why}")),
             Err(NoWords::Wrong(how)) => wrong.push(format!("{of}{how}")),
             Ok(words) => match words.wrong() {
@@ -308,12 +320,12 @@ fn verdict(reads: &[Read]) -> String {
     } else if !right.is_empty() {
         "right".to_owned()
     } else {
-        return format!("not run: {}", not_run.join("; "));
+        return format!("not run: {}{notes}", not_run.join("; "));
     };
     if !not_run.is_empty() {
         let _ = write!(said, "; not run: {}", not_run.join("; "));
     }
-    said
+    said + &notes
 }
 
 /// A check: its name, and what runs it. `Err` says why it did not run.
@@ -372,6 +384,7 @@ fn run_on(platform: &Arc<RtPlatform>, out: &mut dyn Write) -> std::io::Result<bo
         }
     };
     writeln!(out, "GPU: {}", gpu.names())?;
+    writeln!(out, "GPU memory: {}", gpu.device.memory_layout())?;
     let started = platform.clock().now_mono();
     let mut every_one = true;
     let mut ran = 0;

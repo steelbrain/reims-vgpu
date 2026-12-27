@@ -25,16 +25,29 @@ use super::{Answer, Check, NoWords, Read};
 /// The pictures' width and height in texels of RGBA8.
 const WIDTH: u32 = 4032;
 const HEIGHT: u32 = 3024;
+/// The heights of the two pictures in fresh memory: metal2vulkan-runtime gives a buffer of this
+/// size memory that another had only where their lengths, in its 64 KiB, are the same, and no
+/// other buffer of the check has these.
+const FRESH: [u32; 2] = [3040, 3056];
 /// The texels from a row's first to the next's, whose bytes are a multiple of 256, which every
 /// GPU's rows fit.
 const PITCH: u32 = WIDTH.next_multiple_of(64);
-/// A picture's bytes, 46.5 MiB.
-const PICTURE: u64 = PITCH as u64 * HEIGHT as u64 * 4;
+/// The bytes of a picture of `height` rows; 46.5 MiB of [`HEIGHT`].
+const fn picture_bytes(height: u32) -> u64 {
+    PITCH as u64 * height as u64 * 4
+}
 /// The bytes written elsewhere between a write and its read, 256 MiB, in rows of [`PITCH`].
 const ELSEWHERE_ROWS: u32 = (256 << 20) / (PITCH * 4);
 const ELSEWHERE: u64 = PITCH as u64 * ELSEWHERE_ROWS as u64 * 4;
+/// The most the check takes at once, 447 MiB: metal2vulkan-runtime keeps the memory of the pictures
+/// of [`FRESH`] a while after they went.
+const TAKEN: u64 = picture_bytes(FRESH[0])
+    + picture_bytes(FRESH[1])
+    + 2 * picture_bytes(HEIGHT)
+    + ELSEWHERE
+    + SMALL;
 /// The bytes of the GPU's own memory without which the check doesn't run: twice what it takes.
-const ROOM: u64 = 2 * (2 * PICTURE + ELSEWHERE + SMALL);
+const ROOM: u64 = 2 * TAKEN;
 
 /// `MTLPixelFormatRGBA8Unorm`.
 const RGBA8_UNORM: u64 = 70;
@@ -77,22 +90,24 @@ impl Side {
 
 /// A picture's memory: the buffer, and the texture over it once it is made.
 struct Memory {
+    height: u32,
     buffer: Buffer,
     texture: Option<Texture>,
 }
 
 impl Memory {
-    /// A picture's buffer alone.
-    fn buffer(gpu: &Gpu) -> Result<Memory, NoWords> {
+    /// The buffer alone, of a picture of `height` rows.
+    fn buffer(gpu: &Gpu, height: u32) -> Result<Memory, NoWords> {
         Ok(Memory {
-            buffer: private(gpu, PICTURE)?,
+            height,
+            buffer: private(gpu, picture_bytes(height))?,
             texture: None,
         })
     }
 
-    /// A picture's buffer with its texture made before anything is written.
-    fn new(gpu: &Gpu) -> Result<Memory, NoWords> {
-        let mut memory = Memory::buffer(gpu)?;
+    /// The buffer with its texture made before anything is written.
+    fn new(gpu: &Gpu, height: u32) -> Result<Memory, NoWords> {
+        let mut memory = Memory::buffer(gpu, height)?;
         memory.lay_texture(gpu)?;
         Ok(memory)
     }
@@ -102,7 +117,7 @@ impl Memory {
         let desc = gpu.platform.texture_descriptor(&TextureDesc {
             pixel_format: RGBA8_UNORM,
             width: u64::from(WIDTH),
-            height: u64::from(HEIGHT),
+            height: u64::from(self.height),
             usage: READ_WRITE,
             resource_options: Some(PRIVATE),
             ..TextureDesc::default()
@@ -150,19 +165,33 @@ impl Memories<'_> {
         }
         Ok(Memories {
             gpu,
-            picture: Memory::new(gpu)?,
+            picture: Memory::new(gpu, HEIGHT)?,
             elsewhere: private(gpu, ELSEWHERE)?,
             small: private(gpu, SMALL)?,
         })
     }
 
-    /// Three orders of making and writing, as a driver may lay memory out anew once a texture is
-    /// made over it: a slow picture and one colour, each written the one way and read the other,
+    /// A slow picture written and read once in fresh memory, each way with a buffer of its own,
+    /// whose address the line says, right or wrong.
+    ///
+    /// Then three orders of making and writing, as a driver may lay memory out anew once a texture
+    /// is made over it: a slow picture and one colour, each written the one way and read the other,
     /// both ways, the texture made first; one written before its texture is made; and one in the
     /// memory a buffer before it had. Then what a photo's blur does: the picture written as a
     /// buffer, blurred from its texture into another's, and read as that one's buffer.
     fn check(&self) -> Answer {
         let mut reads = Vec::new();
+        for (height, (from, to)) in FRESH
+            .into_iter()
+            .zip([(Side::Buffer, Side::Texture), (Side::Texture, Side::Buffer)])
+        {
+            let memory = Memory::new(self.gpu, height)?;
+            self.write(&memory, SLOW, from)?;
+            let way = format!("fresh memory, {} to {}", from.name(), to.name());
+            reads.push(self.read(&memory, SLOW, to, way.clone())?);
+            let at = self.addresses(&memory);
+            reads.push(Read::note(way, at));
+        }
         for (picture, name, from, to) in [
             (SLOW, "slow colours", Side::Buffer, Side::Texture),
             (ONE_COLOR, "one colour", Side::Texture, Side::Buffer),
@@ -173,7 +202,7 @@ impl Memories<'_> {
             let way = format!("{name}, {} to {}", from.name(), to.name());
             reads.push(self.read(&self.picture, picture, to, way)?);
         }
-        let mut late = Memory::buffer(self.gpu)?;
+        let mut late = Memory::buffer(self.gpu, HEIGHT)?;
         self.write(&late, SLOW, Side::Buffer)?;
         self.leave_the_cache()?;
         late.lay_texture(self.gpu)?;
@@ -186,7 +215,7 @@ impl Memories<'_> {
         }
         let was = late.buffer.gpu_address();
         drop(late);
-        let next = Memory::new(self.gpu)?;
+        let next = Memory::new(self.gpu, HEIGHT)?;
         let place = if next.buffer.gpu_address() == was {
             "a freed buffer's memory"
         } else {
@@ -240,7 +269,7 @@ impl Memories<'_> {
             ..Bound::default()
         };
         let kernel = format!("one_memory_{name}_{}", side.name());
-        self.run(&kernel, &bound, (WIDTH, HEIGHT))
+        self.run(&kernel, &bound, (WIDTH, memory.height))
     }
 
     /// Writes `picture` into `memory` as its `side`.
@@ -298,8 +327,7 @@ impl Memories<'_> {
     }
 
     /// What `found`, a kernel's `OneMemoryWrong`, says of `memory`'s wrong texels; `None` where it
-    /// counts none. The memory's type and its GPU address beside a small buffer's tell which of a
-    /// driver's mappings of its memory each lies in.
+    /// counts none.
     fn said(&self, memory: &Memory, found: &[u32]) -> Option<String> {
         let &[count, first, last, a, b, c, d, ref some @ ..] = found else {
             return None;
@@ -318,14 +346,23 @@ impl Memories<'_> {
         };
         Some(format!(
             "{count} of {} texels, in rows {} to {}, {a} {b} {c} {d} in each 64 bytes of 256, one \
-             in {example} (memory type {}, at {:#x}, a small buffer at {:#x})",
-            WIDTH * HEIGHT,
+             in {example} ({})",
+            WIDTH * memory.height,
             first / PITCH,
             last / PITCH,
+            self.addresses(memory),
+        ))
+    }
+
+    /// `memory`'s type and its GPU address beside a small buffer's, which tell which of a driver's
+    /// mappings of its memory each lies in.
+    fn addresses(&self, memory: &Memory) -> String {
+        format!(
+            "memory type {}, at {:#x}, a small buffer at {:#x}",
             self.gpu.device.rt().memory_types().private,
             memory.buffer.gpu_address(),
             self.small.gpu_address(),
-        ))
+        )
     }
 }
 

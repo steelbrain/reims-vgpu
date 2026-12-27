@@ -257,7 +257,8 @@ a photo-sized picture written as a buffer and read as the texture over it, and t
 draws with depth, blending and a resolve, half-precision arithmetic of the kinds an app icon's
 drawing is made of, H.264 and HEVC streams of ours through the video decoder a VM takes, each
 picture read back in every way a guest reads one, and a surface through the display's own draw. It
-writes the library's build, the GPU and its driver, then a line a check, on stdout:
+writes the library's build, the GPU and its driver, its memory's heaps and types, then a line a
+check, on stdout:
 
 ```
 compute-atomics: right (2 ms)
@@ -267,11 +268,12 @@ draw-reads-its-target: not run: the pipeline of add_fragment was refused (0 ms)
 
 A check's name is written before the check runs, so one that crashes the process or hangs is the last
 name there. No check starts once the ones before it took 20 s, and the first to lose the device ends
-the run. The photo-sized picture's takes 353 MiB of the GPU's memory for its time, and doesn't run
-where the process may hold less than twice that. The checks are in `reims-vgpu`'s `graphics::gpu_check`. A host calls it in a process of its
-own, with a limit on its time: QEMU does for `-object reims-gpu-check,id=check`, before it makes a
-machine, and exits (0 where every check that ran was right, else 1). `reims-ctl report` runs the VM's
-QEMU so and puts what it wrote into the zip's gpu-check.txt.
+the run. The photo-sized picture's takes 447 MiB of the GPU's memory for its time, and doesn't run
+where the process may hold less than twice that. The checks are in `reims-vgpu`'s
+`graphics::gpu_check`. A host calls it in a process of its own, with a limit on its time: QEMU does
+for `-object reims-gpu-check,id=check`, before it makes a machine, and exits (0 where every check
+that ran was right, else 1). `reims-ctl report` runs the VM's QEMU so and puts what it wrote into the
+zip's gpu-check.txt.
 
 ### The GPU's line
 

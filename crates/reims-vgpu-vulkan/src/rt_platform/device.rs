@@ -943,6 +943,36 @@ impl RtDevice {
         self.tiled_takes.lock()
     }
 
+    /// The device's memory heaps, each with its size, whether it is the GPU's own, and its memory
+    /// types with their property flags: `heap 0, 8192 MiB, DEVICE_LOCAL: type 1 DEVICE_LOCAL; ...`
+    /// For the GPU check, whose reader sees how much of a card's memory the CPU maps.
+    pub fn memory_layout(&self) -> String {
+        let raw = self.rt.raw();
+        // SAFETY: the instance made the device and lives as long.
+        let memory =
+            unsafe { (raw.instance).get_physical_device_memory_properties(raw.physical_device) };
+        let heaps: Vec<String> = (0u32..)
+            .zip(memory.memory_heaps_as_slice())
+            .map(|(at, heap)| {
+                let local = heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
+                let types: Vec<String> = (0u32..)
+                    .zip(memory.memory_types_as_slice())
+                    .filter(|(_, kind)| kind.heap_index == at)
+                    .map(|(index, kind)| {
+                        format!("type {index} {}", memory_flags(kind.property_flags))
+                    })
+                    .collect();
+                format!(
+                    "heap {at}, {} MiB{}: {}",
+                    heap.size >> 20,
+                    if local { ", DEVICE_LOCAL" } else { "" },
+                    types.join(", ")
+                )
+            })
+            .collect();
+        heaps.join("; ")
+    }
+
     /// rt's device.
     pub fn rt(&self) -> &rt::Device {
         &self.rt

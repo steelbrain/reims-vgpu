@@ -85,6 +85,17 @@ fn a_line_tells_what_did_not_run_from_what_failed() {
     let landing = none("", NoWords::Wrong("a surface's images wrong".to_owned()));
     assert_eq!(landing.right(), Some(false));
     assert_eq!(verdict(&[landing]), "wrong: a surface's images wrong");
+    // A note is said whatever the answers, and is none.
+    let note = || Read::note("c", "at 0x10".to_owned());
+    assert_eq!(note().right(), None);
+    assert_eq!(
+        verdict(&[read("a", &[1], &[1]), note()]),
+        "right; c: at 0x10"
+    );
+    assert_eq!(
+        verdict(&[note(), none("", NoWords::Wrong("5 texels".to_owned()))]),
+        "wrong: 5 texels; c: at 0x10"
+    );
 }
 
 /// Every check on the host's device: it is right or says why it did not run, and one altered word
@@ -164,6 +175,12 @@ fn on_rt_a_run_writes_a_line_a_check() {
     let out = String::from_utf8(out).expect("the lines are UTF-8");
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines.iter().any(|line| line.starts_with("GPU: ")), "{out}");
+    let memory = lines.iter().find(|line| line.starts_with("GPU memory: "));
+    let memory = memory.expect("the memory's line");
+    assert!(
+        memory.contains("heap 0, ") && memory.contains("DEVICE_LOCAL"),
+        "{memory}"
+    );
     for check in checks() {
         let of = format!("{}: ", check.name);
         let line = lines.iter().find(|line| line.starts_with(&of));
