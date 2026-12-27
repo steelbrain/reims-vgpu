@@ -14,7 +14,9 @@
 //!
 //! [`Station`] holds what the two sides agree on. The host's connection is the truth: the guest
 //! is told of it as its Wi-Fi comes on, and of each change, whoever caused it. The guest turning
-//! its Wi-Fi off leaves the host's connection alone.
+//! its Wi-Fi off leaves the host's connection alone. A join can replace a connection only if
+//! the guest made it. macOS's automatic joins look just like a person's choice and can arrive
+//! long after the host joined its network.
 //!
 //! **A leave.** macOS leaves a network as a person picks "Disconnect", and may as it sleeps, shuts
 //! down or changes networks. So:
@@ -32,7 +34,7 @@
 //! of a link on the new one, with no end before it. A kext may end the link all the same, and as
 //! any link of its ends, also where the host lost its network and is back on it, macOS at once
 //! joins any network it knows. That would take the host along, so joins of other networks are
-//! refused then for a short time (`MOVES`), as they are after a choice of the host's user.
+//! refused then for a short time (`MOVES`) even on a connection the guest made.
 //!
 //! **An answer for each.** A radio that hangs, in a call or in the host's service, tells nothing,
 //! not even that its own time is up. So a scan (`SCAN_WITHIN`) and a join (`JOIN_WITHIN`) that it
@@ -774,6 +776,9 @@ impl State {
 
     /// Whether the host is where a join is not to take it from.
     fn chosen(&self) -> bool {
+        if self.connection.is_some() && self.guests.is_none() {
+            return true;
+        }
         match self.choice {
             Some(Choice::Off) => true,
             Some(Choice::On { until, .. }) => now() < until,
@@ -794,9 +799,11 @@ impl State {
     /// its link to the one before ends, macOS may leave by itself while it asks for another, which
     /// is no leave of this one: so it is told again, here and where it leaves next.
     fn show_choice(&mut self) {
+        let now = now();
         if let Some(Choice::On { until, lasts }) = &mut self.choice {
-            let now = now();
             *until = now + *lasts;
+        }
+        if self.connection.is_some() {
             self.refused = Some(now);
             self.show_again();
         }
@@ -1019,8 +1026,16 @@ impl State {
                 self.untell(records::Down::Host);
             }
             Report::Connection(Some(connection)) => self.connected(connection),
-            Report::Left if self.connection.is_none() => self.choice = Some(Choice::Off),
-            Report::Left => self.choose(SETTLES),
+            Report::Left => {
+                // Even if the host joins the same network again, it is the host's now.
+                self.guests = None;
+                self.hold = None;
+                if self.connection.is_none() {
+                    self.choice = Some(Choice::Off);
+                } else {
+                    self.choose(SETTLES);
+                }
+            }
             Report::Quality(quality) => {
                 let Some(connection) = &mut self.connection else {
                     return;

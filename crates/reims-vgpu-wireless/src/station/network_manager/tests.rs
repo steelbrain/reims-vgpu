@@ -632,11 +632,15 @@ fn no_scan_for_the_guest_starts_while_a_file_goes_over_its_direct_link() {
         );
         asked
     };
-    assert!(asks(&mut played));
-    played.files.went(played.now);
+    // A packet can arrive after the station took the time of the request.
+    played.files.went(played.now + Duration::from_millis(1));
+    assert!(!asks(&mut played), "even before the first scan");
+    played.now += Duration::from_millis(1);
     assert!(!asks(&mut played));
     played.now += Duration::from_secs(2);
     assert!(asks(&mut played), "once the file is there");
+    played.files.went(played.now);
+    assert!(!asks(&mut played), "with a previous scan too");
 }
 
 /// A scan takes the radio off its channel, and some lose the link by it.

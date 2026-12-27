@@ -238,9 +238,9 @@ impl Scans {
     /// Whether the radio is to scan for the guest, which then counts as asked for. Where not, the
     /// answer is what is known. While the host is `on` a network that is so for [`SCANS_APART`] or
     /// longer after the last scan, unless the name is one that was neither `heard` nor looked for
-    /// in that time: a person who joins a network that hides its name does not wait. While a file
-    /// `goes` over the guest's direct link, which a scan would stop, only such a name is looked for
-    /// once there is something known to answer with.
+    /// in that time. While a file `goes` over the guest's direct link, even the first scan
+    /// and a search by name would take the card off the link's channel. Answer from the host's
+    /// list and leave the search due for when the guest asks again.
     pub(super) fn due(
         &mut self,
         on: bool,
@@ -249,6 +249,11 @@ impl Scans {
         heard: bool,
         now: Instant,
     ) -> bool {
+        if goes {
+            log::debug!(target: "reims_vgpu::station",
+                "station: a file goes over the direct link: the guest's scan is answered with what is known");
+            return false;
+        }
         let apart = self.apart;
         let recent = |then: Instant| now.duration_since(then) < apart;
         self.sought.retain(|(_, sought)| recent(*sought));
@@ -261,11 +266,6 @@ impl Scans {
                 log::info!(target: "reims_vgpu::station",
                     "station: the host is on a network: it scans for the guest once a minute at most");
             }
-            return false;
-        }
-        if goes && !new && self.scanned.is_some() {
-            log::debug!(target: "reims_vgpu::station",
-                "station: a file goes over the direct link: the guest's scan is answered with what is known");
             return false;
         }
         if matches!(self.last, Some(Last::Runs | Last::Ended(_))) {
@@ -525,20 +525,20 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_s_scan_waits_while_a_file_goes_but_for_a_name_that_is_new() {
+    fn even_the_first_scan_and_a_new_name_wait_while_a_file_goes() {
         let (mut scans, time) = (Scans::default(), now());
         let at = |s| time + Duration::from_secs(s);
         let name = Name::new(b"hidden").unwrap();
-        assert!(
-            scans.due(false, true, None, false, time),
-            "nothing is known"
-        );
-        scans.ended(at(1));
-        assert!(!scans.due(false, true, None, false, at(600)));
+        for on in [false, true] {
+            assert!(!scans.due(on, true, None, false, time));
+            assert!(!scans.due(on, true, Some(&name), false, time));
+        }
+        assert!(scans.due(true, false, None, false, at(1)));
+        scans.ended(at(2));
         assert!(!scans.due(true, true, Some(&name), true, at(600)));
-        assert!(scans.due(false, true, Some(&name), false, at(600)));
-        assert!(!scans.due(false, true, Some(&name), false, at(601)));
-        assert!(scans.due(false, false, None, false, at(602)));
+        assert!(!scans.due(true, true, Some(&name), false, at(600)));
+        assert!(scans.due(true, false, Some(&name), false, at(601)));
+        assert!(!scans.due(true, false, Some(&name), false, at(602)));
     }
 
     #[test]

@@ -28,8 +28,10 @@ through NetworkManager. There's one connection for both, so what you do in the V
 computer's:
 
 - If your computer is on a Wi-Fi network, the VM shows that one.
-- If you join another network in the VM, your computer moves to it too. It saves the network, and may
-  join it by itself later.
+- While your computer is on a network it joined itself, choose a different network on your computer.
+  The VM follows it. Asking to switch in the VM fails, as macOS can ask automatically too.
+- If your computer is off Wi-Fi, you can join a network in the VM and switch to another there.
+  Your computer joins too, saves the network and may join it by itself later.
 - If you type a wrong password in the VM for a network your computer is on, macOS joins it all the
   same, as the VM uses your computer's connection. Your computer also uses the password it has saved
   for a network before the one you type. Neither opens a network your computer couldn't use anyway.
@@ -38,8 +40,8 @@ computer's:
   take up to half a minute when macOS leaves it several times in a row, as after you log in on a slow
   computer.
 - If you turn Wi-Fi off in the VM, your computer stays connected, and the VM stays off its network.
-- When you turn it on again, or restart the VM, the VM is on whatever network your computer is on, and
-  from then on treats it as one your computer joined, even if you had joined it in the VM.
+- When you turn it on again, the VM shows the current network. A network you joined in the VM
+  stays under its control until you quit the VM or your computer takes over the connection.
 
 While the VM is on a Wi-Fi network, its wired network shows as unplugged, and it comes back about
 5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either.
@@ -224,6 +226,8 @@ you've renewed it.
 - While a file goes to or from the VM, the link moves from channel 6 to where the other device
   spends most of its time, channel 44 or 149. A third device that is only on channel 6 finds the VM
   again a few seconds after the transfer.
+- During a transfer the VM shows the networks your computer already knows about. Even a search
+  for a hidden network uses that list. If a network is missing, look again after the transfer.
 - While a file goes over the link, your computer looks for Wi-Fi networks only about every two
   minutes, as each search interrupts the transfer. AirDrop's service stops the searches in between,
   and at times that can be one you've just begun yourself. Joining a network works as always, and

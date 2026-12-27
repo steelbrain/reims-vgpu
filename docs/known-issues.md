@@ -536,9 +536,9 @@ VM](wireless.md)):
   Bluetooth adapter when it ended, about 5 minutes after the last VM with wireless was off: your
   Bluetooth settings then show none. `reims-ctl bluetooth-sharing install` renews the service, which
   no longer does that, and brings the adapter back.
-- The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
-  computer moves to it too, and when you disconnect from it in the guest, your computer does too. A
-  network your computer joined stays when the guest leaves it.
+- The VM shares your computer's Wi-Fi connection. If your computer joined the network, switch
+  networks on your computer. The guest follows it. If the guest joined the network, switching or
+  disconnecting in the guest also switches or disconnects your computer.
 - macOS leaves your computer's network by itself at times: as you log in or wake the guest, when you
   save another network, on a slow VM as you turn Wi-Fi on, and 3 seconds after sound on Bluetooth
   headphones ends. Wi-Fi comes back by
@@ -550,8 +550,6 @@ VM](wireless.md)):
 - When you disconnect from Wi-Fi on your computer, the guest's Wi-Fi disconnects too, and the guest
   can't join any network. Join one on your computer again, or turn Wi-Fi off and on in the guest. A
   connection that was only lost comes back by itself.
-- When you switch your computer to another network, the guest follows. It can't join a different one
-  for about half a minute. If you try sooner, wait half a minute before you try again.
 - Your computer saves a network you join in the guest, and may join it by itself later.
 - Networks that ask for a user name and password aren't in the guest's list. Join one on your
   computer, and the guest uses it too.

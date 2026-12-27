@@ -370,7 +370,9 @@ process writes its fatal line in place of the second (section 1, "Deaths").
 
 The Wi-Fi station's guest shares the one connection the host's radio has. The guest is told of it as
 its Wi-Fi comes on and at each change, whoever made it, and a join of the guest's is the host's: the
-host stays on that network after the guest turned its Wi-Fi off or the VM ended.
+host stays on that network after the guest turned its Wi-Fi off or the VM ended. While the host
+has a connection it made itself, a request to join another network fails with
+`RWL_JOIN_FAILED_OTHER`. A request for the current network still succeeds and leaves it with the host.
 
 A join is over for the guest once the network has let the host in, while the host may still wait for
 its own address: the guest has its address from the VM's network at once, and reaches the internet

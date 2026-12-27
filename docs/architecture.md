@@ -690,10 +690,10 @@ messages an adapter's firmware causes.
   leave takes a link of the host's own out of the guest, a person's disconnect among them, as
   nothing tells it from macOS's own leaves: the link is back 0.5 s later, and later for each
   further leave in a row, up to 30 s, until one has stood for 30 s. Wi-Fi turned off in the guest
-  keeps it away, and a join of another network takes its place. A leave of a network the guest
-  joined ends that one. An end macOS asked for is told with 802.11's reason 8 on macOS 14 and
-  older; with any other, airportd takes the link for lost and leaves whatever network it is on by
-  then (`rwlnLinkReason`).
+  keeps it away. Only a connection made by the guest can be replaced or ended by the guest,
+  as macOS also asks to join other networks by itself. On macOS 14 and older, an end macOS
+  asked for is told with 802.11's reason 8. With any other, airportd takes the link for lost
+  and leaves whatever network it is on by then (`rwlnLinkReason`).
 - **`RWL_REG_LINK`** says whether macOS has the link. QEMU keeps the wired card's link down only
   while it is 1, so a guest whose Wi-Fi does not start keeps its wired network.
 - **What it counts** is in the registry, on `ReimsWlanInterface`: states, counts and the last event

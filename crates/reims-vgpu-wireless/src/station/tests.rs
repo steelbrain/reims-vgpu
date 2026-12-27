@@ -745,9 +745,6 @@ fn a_connection_made_again_after_a_failed_join_is_whose_it_was() {
     };
     let p = Played::joined("cafe");
     assert_eq!(fails(&p, "cafe"), [Asked::Leave]);
-    let p = Played::on();
-    p.report(connection("home", 6));
-    assert_eq!(fails(&p, "home"), []);
     // The host went back to one of its own.
     let p = Played::joined("cafe");
     assert_eq!(fails(&p, "home"), []);
@@ -857,7 +854,7 @@ fn a_disconnect_by_the_host_s_user_lasts() {
 }
 
 #[test]
-fn a_network_the_host_s_user_chose_is_not_left_for_another_at_once() {
+fn a_network_the_host_s_user_chose_stays_after_the_settling_time() {
     let p = taken_off();
     p.report(connection("home", 36));
     // The one it was on, another that macOS knows, and the new one.
@@ -889,7 +886,62 @@ fn a_network_the_host_s_user_chose_is_not_left_for_another_at_once() {
     }
     passes(SETTLES);
     p.report(connection("home", 36));
+    p.station.request(&open(10, "cafe"));
+    assert_eq!(p.events(), [refused(10)]);
+    assert_eq!(p.asked(), []);
+}
+
+#[test]
+fn an_automatic_join_cannot_replace_the_network_the_host_was_already_on() {
+    let p = Played::on();
+    p.report(connection("home", 36));
+    p.events();
+    for id in 1..=2 {
+        p.station.request(&leave());
+        p.station.request(&open(id, "cafe"));
+        assert_eq!(
+            p.events(),
+            [
+                Seen::Down(RWL_DOWN_LEFT),
+                refused(id),
+                Seen::Up { id: 0, channel: 36 },
+            ]
+        );
+        assert_eq!(p.held(Duration::ZERO), []);
+        p.station.request(&power(false));
+        p.station.request(&power(true));
+        p.events();
+    }
+    p.report(Report::Connection(None));
     joins_cafe(&p);
+}
+
+#[test]
+fn the_host_reconnecting_to_another_network_keeps_it() {
+    let p = Played::joined("cafe");
+    p.report(Report::Connection(None));
+    p.report(connection("home", 36));
+    p.events();
+    p.station.request(&open(3, "work"));
+    assert_eq!(p.events(), [refused(3)]);
+    assert_eq!(p.asked(), []);
+    p.station.request(&leave());
+    assert_eq!(p.held(Duration::ZERO), []);
+}
+
+#[test]
+fn the_host_taking_back_a_guest_network_cancels_a_pending_leave() {
+    let p = Played::joined("cafe");
+    p.station.request(&leave());
+    p.report(Report::Left);
+    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)]);
+    assert_eq!(p.held(Duration::ZERO), []);
+    p.station.request(&power(false));
+    p.station.request(&power(true));
+    p.events();
+    p.station.request(&open(3, "work"));
+    assert_eq!(p.events(), [refused(3)]);
+    assert_eq!(p.asked(), []);
 }
 
 /// As macOS 26 does it: the link to the network before ends, and it leaves while it asks for that
@@ -981,7 +1033,7 @@ fn a_host_that_moves_inside_its_network_is_not_taken_to_another() {
     // Whoever joined the network.
     let hosts = Played::on();
     hosts.report(connection("cafe", 6));
-    for p in [Played::joined("cafe"), hosts] {
+    for (p, guest) in [(Played::joined("cafe"), true), (hosts, false)] {
         // To another access point and back, and to one after a loss.
         p.events();
         p.report(connection("cafe", 36));
@@ -999,9 +1051,14 @@ fn a_host_that_moves_inside_its_network_is_not_taken_to_another() {
         // More of the same connection is no move.
         over(&p);
         p.report(connection("cafe", 36));
-        // Then a person's choice counts.
+        // Only a network joined in the guest can be replaced there.
         p.station.request(&open(9, "work"));
-        assert_eq!(p.asked(), [Asked::Join(0)]);
+        if guest {
+            assert_eq!(p.asked(), [Asked::Join(0)]);
+        } else {
+            assert_eq!(p.asked(), []);
+            assert_eq!(p.events(), [refused(9)]);
+        }
     }
 }
 
@@ -1026,15 +1083,10 @@ fn what_is_no_move_keeps_no_join_back() {
     p.report(Report::JoinFailed(JoinFailure::Key));
     p.report(connection("cafe", 6));
     joins(&p, "after a loss and a join that failed");
-    let p = Played::on();
-    p.report(connection("cafe", 6));
+    let p = Played::joined("cafe");
     p.station.request(&leave());
     p.report(connection("cafe", 36));
-    joins(&p, "while the guest has left the network");
-    let p = Played::joined("cafe");
-    p.report(Report::Connection(None));
-    p.report(connection("home", 36));
-    joins(&p, "on another network by itself");
+    joins(&p, "while the guest has left its own network");
 }
 
 /// A choice of the host's user lasts longer than a move, which does not end it early.
@@ -1287,9 +1339,8 @@ fn a_hold_wakes_the_host() {
 
 #[test]
 fn a_reset_forgets_the_guest_and_keeps_the_connection() {
-    let p = Played::on();
+    let p = Played::joined("home");
     p.station.request(&scan(1, ""));
-    p.report(connection("home", 36));
     p.station.request(&open(2, "cafe"));
     p.station.reset();
     p.report(Report::Networks(vec![network("home", 36)]));
@@ -1304,7 +1355,7 @@ fn a_reset_forgets_the_guest_and_keeps_the_connection() {
         ]
     );
     p.station.request(&power(true));
-    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 36 }]);
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 6 }]);
 }
 
 #[test]
