@@ -39,6 +39,25 @@
 //! UHD 630 on Windows neither (**measured**). KosmicKrisp's surface on macOS offers FIFO and
 //! IMMEDIATE alone, and it lists no such extension (**read from code**, Mesa 26.3.2).
 //!
+//! **FIFO_LATEST_READY in FIFO's place (measured**, 2026-12-27, a test program with this module's
+//! images and turns, not the library, in Wayland windows of compositors with no screen, on an RTX
+//! 5080 Laptop GPU, the host busy with other work**).** From the guest's frame to the screen, and
+//! the frames shown a second, medians of 3 runs at 120 Hz and of 6 at 60 Hz, the guest drawing at
+//! the screen's rate:
+//!
+//! | the window presents with | 120 Hz (mutter) | 60 Hz (KWin) |
+//! |---|---|---|
+//! | FIFO_LATEST_READY | 4.3 ms, 120 | 16.7 ms, 47 |
+//! | MAILBOX | 2.9 ms, 119 | 16.8 ms, 40 |
+//! | FIFO, two frames waiting (below) | 25.4 ms, 95 | 33.6 ms, 43 |
+//! | FIFO, one waiting (below) | 11.4 ms, 91 | 21.0 ms, 48 |
+//! | FIFO with two images and no turns, as on Windows without `VK_KHR_present_wait` | 18.6 ms, 97 | 45.0 ms, 46 |
+//!
+//! At 60 Hz the frames a second differ by less than the runs of one mode do. FIFO_LATEST_READY left
+//! out about 5 % of the frames it was given there, two having come in one refresh, as MAILBOX does,
+//! where FIFO left out almost none. When an X11 window's frame reaches the screen is not measured:
+//! the driver's answer to `vkWaitForPresentKHR` comes before that there.
+//!
 //! **The queue in FIFO.** FIFO shows every frame presented, in order, one a refresh. A window that
 //! draws faster than the screen would keep every image the swapchain has queued, so each frame
 //! would be drawn that many refreshes before it shows; and a present made while the queue is full
