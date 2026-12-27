@@ -664,17 +664,18 @@ impl Line {
 
     /// Posts, in commit order, the records of every buffer up to and including `last` (one
     /// [`Self::committed`] noted), each `CB_SUBMITTED` ahead of its `CB_SCHEDULED`, and lets them
-    /// leave. Posted at most once each, whoever posts them.
+    /// leave. Posted at most once each, whoever posts them. Nothing where `last` left already: its
+    /// record and those before it are posted, and those behind it may wait for an event.
     fn post_through(&self, last: &Arc<Scheduled>) {
         let mut line = self.line.lock();
-        while let Some((submitted, scheduled)) = line.pop_front() {
+        let Some(at) = (line.iter()).position(|(_, scheduled)| Arc::ptr_eq(scheduled, last)) else {
+            return;
+        };
+        for (submitted, scheduled) in line.drain(..=at) {
             if let Some(submitted) = &submitted {
                 submitted.post();
             }
             scheduled.post();
-            if Arc::ptr_eq(&scheduled, last) {
-                break;
-            }
         }
     }
 }
@@ -8677,6 +8678,47 @@ pub(super) mod tests {
         assert!(drained.load(Ordering::SeqCst));
         assert_eq!(in_flight(&r), 0);
         assert!(!r.dec.shared.completed_ahead.holds(BLOCK));
+    }
+
+    /// A decode told of as done once a later buffer of its queue is committed, its own
+    /// `CB_SCHEDULED` posted before that, posts its `CB_COMPLETE` alone: the later buffer waits for
+    /// an event, and its `CB_SUBMITTED` and `CB_SCHEDULED` go at its scheduling, not at the decode
+    #[test]
+    fn a_completion_at_a_decode_leaves_a_waiting_buffers_records_to_its_scheduling() {
+        const SUB: u32 = RGFX_EVT_CB_SUBMITTED;
+        const SCHED: u32 = RGFX_EVT_CB_SCHEDULED;
+        let (mut r, seen, records, _) = video_posting();
+        let event = RgfxSharedEventCreate {
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
+            obj_id: 50,
+            initial_value: 0,
+        };
+        assert_eq!(r.dec.decode(&r.device, event.as_bytes()).unwrap(), Ok(()));
+        let before = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&before);
+        (r.dec).set_submitted_sink(Arc::new(move |m| sink.lock().push((SUB, m.cb_obj_id))));
+        let sink = Arc::clone(&before);
+        (r.dec).set_scheduled_sink(Arc::new(move |m| sink.lock().push((SCHED, m.cb_obj_id))));
+        let decode = writes_cached_video(101, 1, true);
+        assert_eq!(r.dec.decode(&r.device, &decode).unwrap(), Ok(()));
+        assert_eq!(*before.lock(), [(SCHED, 101)], "as it is committed");
+        r.p.world().hold_submissions();
+        let mut waits = event_op(RGFX_OP_WAIT_EVENT, 50, 1);
+        waits.extend(op(RGFX_OP_SUBMITTED, &[]));
+        let waits = command_buffer_message(102, 2, &waits);
+        assert_eq!(r.dec.decode(&r.device, &waits).unwrap(), Ok(()));
+
+        let landed = Arc::clone(&seen.landings.lock()[0]);
+        landed.decoded();
+        assert_eq!(posted(&records), [(101, RGFX_CB_OK, 0, 0)]);
+        assert_eq!(before.lock().len(), 1, "buffer 102 still waits");
+        r.p.world().release_submissions();
+        assert_eq!(before.lock()[1..], [(SUB, 102), (SCHED, 102)]);
+        r.p.world().complete_all(CompleteOn::Caller);
     }
 
     /// A command buffer of a decode alone whose fill the platform refused at its begin, the CPU
