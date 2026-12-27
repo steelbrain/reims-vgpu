@@ -506,6 +506,11 @@ On a drive slower than macOS writes, such as a hard disk or a small SSD, a large
 the VM runs at the drive's own speed after its first moments. The VM holds macOS back there on
 purpose: macOS restarts by itself if its disk takes too long to save.
 
+If the VM's disk file is on a slow drive or a network drive, a window can also stand still for
+seconds while an app is copied or starts, because macOS waits for its own writes to reach the disk.
+The rest of the desktop usually goes on. Put the VM's disk on an SSD in the computer. A window can
+stand still for other reasons too.
+
 ## Your Wi-Fi and Bluetooth in a VM have limits
 
 With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth ([Wi-Fi and Bluetooth in a

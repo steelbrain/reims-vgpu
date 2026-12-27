@@ -1064,6 +1064,55 @@ again before the VM starts: a 100 GiB image with a snapshot answered its first
 read 0.27 s after QEMU's start there, against 0.02 s without the option.
 **Unknown**: how long the count takes on a hard disk.
 
+A window can stand while the guest's flushes wait. QuartzCore writes a
+signpost as an app presents a frame, and where the process's log buffer is
+full, that call waits for `logd`. `logd` waits in its own file writes for
+APFS's transaction, the transaction for the disk's flush, and the flush for
+QEMU's `fdatasync` of the image. The app's later frames and their handlers
+wait behind that present, as they do on a Mac: Metal runs scheduled and
+completed handlers on one queue there too (**measured** on Apple silicon, macOS
+27.0.1). The rest of the desktop goes on, unless WindowServer is the one that
+logs. The chain was recorded whole on the 2026-12-22 release, macOS 15.8.5.
+
+**Measured** on 2026-12-26 with macOS 15.8.5 and a program that presents 60
+frames a second, while an app was copied into `/Applications` and opened (in
+most rounds after a boot's first it was copied and did not open), on bcachefs
+volumes of an NVMe SSD and an iSCSI drive that other work shared, and on an
+NVMe SSD alone under btrfs. The runs were not at the same time, so the load
+beside them differed. An overlay's base was on a network share:
+
+| release, disk | rounds | the program's stands of 0.5 s or more | longest guest flush in the rounds |
+|---|---|---|---|
+| 12-22, overlay on the shared volume | 3 | in all three, up to 47 s | at least 11.7 s |
+| 12-22, one file on the shared volume | 4 | in two, up to 6.3 s | not recorded |
+| 12-26, overlay on the shared volume | 3 | none | 3.62 s |
+| 12-26, one file on the shared volume | 3 | in the first, 1.1, 9.5, 18 and 3.1 s | 7.69 s |
+| 12-26, one file on the SSD | 2 | none | 0.36 s |
+
+In the stands of 12-26 a guest flush was open 99 to 100 % of the time, and the
+guest never had two open at once. That overlap and the recorded chain are the
+evidence that the flushes are the cause. A switch did not prove it: in rounds
+between those of the last three rows the flushes were dropped, on throwaway
+disks, and only one stand of 0.7 s came there, but the third and fifth rounds
+of the one file had no stand either, with the flushes working.
+
+Most of the time is the guest's own. In the stand of 9.5 s its 42 flushes made
+53 `fdatasync`s: one each, 8.6 s in all, and 12 more, 2.6 s, which qcow2 makes
+for its own order (`qcow2_co_flush_to_os`). The refcounts and the copied parts
+of clusters have to be on the drive before the L2 tables that name them, so
+one flush makes up to six. Syncs of 4 to 64 KiB took over a second too, so the
+time is the drive's to commit and not that of unsaved data, and no round of
+`block/write-out.c` ran in those stands. What could save some of that quarter
+was compared on paper, and none is built:
+- A disk with its metadata preallocated, or with larger clusters, needs fewer
+  such syncs until a TRIM or a snapshot has writes change L2 again. It helps
+  no disk that exists, and larger clusters copy more for a small write.
+- `lazy-refcounts=on` drops the refcounts' half and keeps that of the copied
+  parts. After a crash of the host the next start counts the clusters again.
+- A larger L2 cache changes no sync.
+- Sharing one `fdatasync` among flushes that wait together has nothing to
+  share, as macOS sends one at a time.
+
 **Measured** on two hosts (Linux 7.3.3; `/home` on btrfs,
 `compress=zstd:1,ssd,discard=async`), cold boots of macOS 26.7.2 from a
 reflink clone through a Safari page load, a window resize and a scroll
