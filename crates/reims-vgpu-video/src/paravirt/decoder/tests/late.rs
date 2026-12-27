@@ -27,6 +27,8 @@ struct Process<'a> {
     waits: HashMap<u64, (FourCc, MonoTime)>,
     /// The kinds of those it gave up.
     gave_up: Vec<FourCc>,
+    /// The reply it could not place, at which its reader stopped.
+    unplaced: Option<(FourCc, u64)>,
     /// The frames that came to it landed.
     landed: Vec<i64>,
     /// Whether it lends each buffer as it is asked for one, and the asks it has not answered.
@@ -44,6 +46,7 @@ impl<'a> Process<'a> {
             queue: VecDeque::new(),
             waits: HashMap::new(),
             gave_up: Vec::new(),
+            unplaced: None,
             landed: Vec::new(),
             lends: true,
             asked: Vec::new(),
@@ -144,10 +147,13 @@ impl<'a> Process<'a> {
         while !heard(self) {
             assert!(
                 StdRuntime.elapsed_since(began) < NO_HANG,
-                "unheard: landed {:?}, waits for {:?}, with {} unread",
+                "unheard: landed {:?}, waits for {:?}, gave up {:?}, with {} unread behind the \
+                 reply {:?}",
                 self.landed,
                 self.waits,
-                self.queue.len()
+                self.gave_up,
+                self.queue.len(),
+                self.unplaced
             );
             while let Ok(message) = self.guest.sent.recv_timeout(LISTENS) {
                 let woken = self.queue.is_empty();
@@ -168,6 +174,7 @@ impl<'a> Process<'a> {
             };
             if header.flags.contains(MessageFlags::REPLY_TO_GUEST) {
                 if self.waits.remove(&header.reply_id).is_none() {
+                    self.unplaced = Some((header.message_type, header.reply_id));
                     return;
                 }
                 continue;
@@ -381,7 +388,10 @@ fn saves_close_behind_each_other_leave_the_guest_its_frames_and_its_ears() {
         let mut last = Vec::new();
         let (mut sent, mut question) = (1, 6);
         for ((_, held), ((next, _), lends)) in vms.iter().zip(vms[1..].iter().zip(order)) {
-            process.hears(|process| process.asked.len() == 1);
+            // The frame sent last before a save has waited for 0.8 s, and is answered as the
+            // session goes on, by a thread of its own, which the clock is not to run ahead of.
+            let answered = |process: &Process<'_>| sent == 1 || process.waits.is_empty();
+            process.hears(|process| process.asked.len() == 1 && answered(process));
             let ask = process.asked.pop().unwrap();
             let decodes = (lends == Lends::Before).then_some(held);
             if let Some(held) = decodes {
