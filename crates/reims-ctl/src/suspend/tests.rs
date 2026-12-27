@@ -276,7 +276,7 @@ fn a_suspend_leaves_a_whole_state_that_a_start_takes() {
         ]
     );
     #[cfg(unix)]
-    {
+    if crate::testenv::keeps_modes(&vm.dir) {
         use std::os::unix::fs::PermissionsExt;
         let m = std::fs::metadata(vm.dir.join(DIR).join(RECORD)).unwrap();
         assert_eq!(m.permissions().mode() & 0o777, 0o600);
