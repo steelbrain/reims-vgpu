@@ -213,8 +213,10 @@ fn suspended_with(env: &Env, tag: &str, status: Value, more: &[String]) -> (Vm, 
             {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-                assert_eq!(mode(&part.join(STATE)), 0o600);
-                assert_eq!(mode(&part), 0o700);
+                if crate::testenv::keeps_modes(&part) {
+                    assert_eq!(mode(&part.join(STATE)), 0o600);
+                    assert_eq!(mode(&part), 0o700);
+                }
                 assert_eq!(mode(socket.parent().unwrap()) & 0o022, 0);
             }
             None

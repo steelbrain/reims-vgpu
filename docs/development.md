@@ -304,7 +304,10 @@ reims-ctl's tests run there as on a person's computer that is unlike a runner, b
 VMs, are in a folder whose name has a space, an apostrophe and letters outside ASCII, `SHELL` is not
 set, and the language is Turkish, whose decimal point is a comma. A landing runs them plain in the
 lab, so each run finds what the other can't. `make check-ctl CTL_UNDER=.github/odd-host.sh` runs
-them so by hand.
+them so by hand. The Linux job then runs the tests of a VM's own files, its snapshots and its
+suspend, with the VMs on a FAT disk (`.github/fat-disk.sh`), as an external drive's is, which has no
+links, holes, sockets or permissions. A test of those modules that makes one of them itself is left
+out by name in the workflow.
 
 The tests run under nextest's `ci` profile (`.config/nextest.toml`), which the workflow selects with
 `NEXTEST_PROFILE=ci`: every test but those that make an rt device. The lavapipe job runs those with

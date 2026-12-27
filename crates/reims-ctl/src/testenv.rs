@@ -208,6 +208,22 @@ impl Drop for Env {
     }
 }
 
+/// Whether `dir`'s file system keeps a file's permissions, as FAT's does not, whose files all have
+/// what its mount gives (`.github/fat-disk.sh`).
+#[cfg(unix)]
+pub fn keeps_modes(dir: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let tried = dir.join("mode.try");
+    std::fs::write(&tried, "").unwrap();
+    let mut kept = [0o600, 0o640].into_iter().map(|mode| {
+        let _ = std::fs::set_permissions(&tried, std::fs::Permissions::from_mode(mode));
+        std::fs::metadata(&tried).unwrap().permissions().mode() & 0o777 == mode
+    });
+    let kept = kept.all(|k| k);
+    std::fs::remove_file(&tried).unwrap();
+    kept
+}
+
 /// A new, empty directory for a test's Unix sockets, `reims-qmp-<tag>-<pid>`, where a socket's
 /// path fits in `sun_path`: in `/tmp` on Linux and macOS, whose `$TMPDIR` can be too long for one,
 /// as a CI job's can, and in the temporary directory on Windows, as `paths::short_runtime_dir`
