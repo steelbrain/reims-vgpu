@@ -235,11 +235,19 @@ int main()
 		check(rgfxVtServesDecoders(caps), "an HEVC decoder is served");
 	}
 
-	// The service serves macOS 14 and later.
-	check(!rgfxVtServesRelease(22), "none on macOS 13");
-	check(rgfxVtServesRelease(23) && rgfxVtServesRelease(24) && rgfxVtServesRelease(25) &&
-	          rgfxVtServesRelease(26),
-	      "macOS 14, 15, 26 and 27 are served");
+	// The service serves an arm64 guest of macOS 14 and later.
+	check(!rgfxVtServesRelease(22, false), "none on arm64 macOS 13");
+	check(rgfxVtServesRelease(23, false) && rgfxVtServesRelease(24, false) &&
+	          rgfxVtServesRelease(25, false) && rgfxVtServesRelease(26, false),
+	      "arm64 macOS 14, 15, 26 and 27 are served");
+	// And an x86-64 guest of macOS 14 alone: 15's and 26's VideoToolbox ends its waits for the
+	// host at once, and a program that opens the service on 26 loses AppleGVA's H.264.
+	check(!rgfxVtServesRelease(20, true) && !rgfxVtServesRelease(21, true) &&
+	          !rgfxVtServesRelease(22, true),
+	      "none on x86-64 macOS 11 to 13");
+	check(rgfxVtServesRelease(23, true), "x86-64 macOS 14 is served");
+	check(!rgfxVtServesRelease(24, true) && !rgfxVtServesRelease(25, true),
+	      "none on x86-64 macOS 15 and 26");
 
 	std::printf("vt_routes_test: %d checks passed\n", checks);
 	return 0;

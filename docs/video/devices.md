@@ -134,8 +134,8 @@ where the Mac's hardware does, AV1, and encodes H.264 and HEVC, as above. Its de
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
 where the arm's own query lists a decoder of the stream at its size (`guest_declines`; "A stream
 outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below). The
-x86-64 kext carries the same service, but the host lists an x86-64 guest no paravirtual decoder
-or encoder, so it publishes none ("VideoToolbox's paravirtual path on x86-64 guests", below).
+x86-64 kext carries the same service, and publishes it on macOS 14 alone, on a host that decodes
+AV1 ("VideoToolbox's paravirtual path on x86-64 guests", below).
 
 With `REIMS_VGPU_TRACE` set, the paravirtual sessions write three events into the host's trace,
 their fields given by `Link::trace` in `paravirt/session.rs`: a decoder's `vtdfrm` as it takes a
@@ -223,62 +223,60 @@ host (measured 2026-11-16).
 
 ### VideoToolbox's paravirtual path on x86-64 guests
 
-x86-64 macOS 26's VideoToolbox carries the same paravirtual support as arm64's
+x86-64 macOS's VideoToolbox carries the same paravirtual support as arm64's from macOS 14
 (`VideoToolboxParavirtualizationSupport`, which looks for
-`AppleVideoToolboxParavirtualizationDriver`), though x86-64 macOS ships no kext of
-Apple's of that class. The x86-64 kext carries the service too, as the arm64e kext does,
-above, from macOS 14 (`rgfxVtServesRelease`): it takes `RGFX_FEATURE_VT_MESSAGES` and
-`RGFX_FEATURE_VT_RING`, and a VT_MESSAGE's VT_STATUS answers its waiter. But the host lists an
-x86-64 guest no paravirtual decoder or encoder (`vt_lists` in `graphics.rs`), so the device offers
-it no `VT_MESSAGES` and the kext publishes no service: where it did, x86-64 macOS 26.7.2's
-VideoToolbox lost more than it gained (**measured** with the service published, 2026-12-02, on an
-RTX 3090 and a Radeon 780M, potluck jobs 77800, 77801 and 77828):
-- With each codec of the host's listed, it took the paravirtual decoder or encoder over
-  AppleGVA's: sessions requiring a hardware H.264 or HEVC decoder or encoder, and `sips`'s
-  decode of a HEIC image's tiles, all went to the paravirtual host.
-- With AV1 and VP9 alone listed, AppleGVA's H.264 decoder and encoder were gone:
-  `VTIsHardwareDecodeSupported` answered false for `avc1`, and a session requiring a hardware
-  H.264 decoder or encoder failed −12906 or −12908, while HEVC's stayed on AppleGVA.
-- Every paravirtual session failed. Each sample of a decode requiring hardware, of H.264, HEVC,
-  AV1 and VP9 alike, failed −19092: the guest's `ParavirtualizedVideoDecoder` logged that
-  `VTDecoderSessionEmitDecodedFrame` failed on the host's first emitted frame, and the host's next
-  request for an output buffer (`Dbuf`) went unanswered. Each frame of an H.264 or HEVC encode
-  came back −19092 too.
+`AppleVideoToolboxParavirtualizationDriver`), though x86-64 macOS ships no kext of Apple's of
+that class. It is the one way macOS gives an Intel Mac guest the host's AV1 decoder: AppleGVA has
+none, asks a video driver for none, and VideoToolbox loads no decoder plug-in that Apple didn't
+sign.
 
-The −19092 is the guest's own: in x86-64 macOS 26.7.2's framework, a reply wait with a timeout
-above 2.147 s returns at once, and a synchronous decode's waits are 10 s. So the guest fails each
-synchronous frame −19092 as it sends it, and refuses the host's later `Demt` of that frame
-−12902. Asynchronous decodes work: on the 780M, with the service published, a decode requiring
-hardware with `kVTDecodeFrame_EnableAsynchronousDecompression` set handed 60 of 60 AV1 and 60 of
-60 VP9 pictures, with no error and no timed-out wait, where the same decode without it failed
-each of its 60 frames −19092 (**measured** 2026-12-02, potluck job 78509). x86-64 guests
-stay off the service.
+**What it is offered on.** The host lists an x86-64 guest its AV1 decoder alone, where its arm
+decodes AV1 (`vt_lists` in `graphics.rs`). On a GPU without an AV1 decoder it lists nothing, so the
+device offers the guest no `VT_MESSAGES`. The x86-64 kext publishes the service on macOS 14 alone
+(`rgfxVtServesRelease`), and logs that it doesn't on any other release.
 
-With no service, the same guest on the 780M lists AppleGVA's `h264.gva` and `hevc.gva` among
-its hardware decoders and encoders, decodes H.264 and HEVC and HEIC's tiles and encodes H.264
-and HEVC on the host, and its hardware H.264 and HEVC decodes equal the software decoder's
-pictures (**measured** 2026-12-02, potluck job 77840). A session of AV1 or VP9 fails −12906,
-whether it requires hardware or not. For AV1 that is macOS's own rule, and no GPU driver is
-asked: the guest lists Apple's software decoder (`com.apple.videotoolbox.videodecoder.av1.sw`),
-but macOS gives it only to its own programs. An M3's macOS 27.0.1 lists the same decoder, and
-answers −12906 to a session that allows no hardware (**measured** 2026-12-23, in x86-64 guests
-of macOS 15.8.2 and 26.7.5, potluck job 116527, and on the M3). What an Intel Mac without an
-AV1 decoder in its GPU answers an app's session is not measured.
+**What macOS 14 gets.** AV1 at 8 and 10 bits, up to the host decoder's size, in every program:
+QuickTime Player, AVFoundation's players and readers, thumbnails, exports and Safari, where none
+opened such a video before. A program that opens the service keeps AppleGVA's decoders and encoders
+beside the paravirtual AV1 decoder, so H.264, HEVC and HEIC go the way they went, to the same
+pictures. **Measured** on macOS 14.8.10, 2026-12-26, on a Radeon 780M (job 153411), an RX 7900 XTX
+(152961 and 153068) and an RTX 5080 (152348):
+- `AVAssetReader` read 300 of 300 pictures of 1080p AV1 at 228 to 282 a second, and of 3840x2160 at
+  111 and 115 on the RX 7900 XTX; without the service it failed −11833, −12906 beneath it.
+- Safari played 1080p30 AV1 with no frame dropped. Its GPU process's sandbox profile allows the
+  service on macOS 14 and 15 with no condition (**read** in 14.8.10's and 15.8.5's).
+- Streams of H.264 (320x240, 1080p interlaced, 4K, High 10) and HEVC (Main, Main 10 at 4K, 4:2:2 and
+  4:4:4), and encodes of both from six pixel formats, low latency among them, took hardware or
+  software as they do without the service, and each decoded picture's checksum was the same.
 
-The service was offered to x86-64 guests on the strength of a run under WHPX: on an x86-64
-macOS 26.7.1 guest (iMac20,1, on an Intel Core Ultra 5 225H, `vaon12` on Mesa 26.3.1),
-`VTIsHardwareDecodeSupported` answered true for `avc1`, `hvc1` and `av01`, and Safari played
-YouTube's 1920x1080 AV1 on the host, its GPU process logging a hardware `av01` decoder and `420v`
-pictures, where it had decoded VP9 in its own software (**cited**: the contribution that made the
-x86-64 kext publish the service, 2026-12-02; not run here). Safari's GPU process may open the
-service only on a virtual device: its sandbox profile allows that service only where the sandbox
-says the system runs as a virtual machine, which the Sandbox kext reads from `kern.hv_vmm_present`
-(**cited**, the same source). reims-ctl's VMs hide the VM from that sysctl (our 26.7.2 image
-answers 0: **measured** in the jobs above), so even on a host that listed the service Safari
-there would be denied it, and decode in software, until reims-ctl's OpenCore images stop hiding
-it (reims-util#4). The same source saw the guest's `ParavirtualizedVideoDecoder` log
-`FinishDelayedFrames failed` at each session's end, and play on: the host answered `dfin` with
-`kVTUnimplementedErr` then, and answers noErr now (`reims_vgpu_video::paravirt`'s `decoder`).
+macOS 14 uses the host's H.264, HEVC and encoders over AppleGVA's where they are listed too, which
+gains such a program nothing, so they are not.
+
+**Why not macOS 15 and 26.** Two things differ from macOS 14 there.
+- A program that opens the service, as its first hardware decoder or encoder is registered and
+  before any codec is known, gets no hardware H.264 decoder or encoder but a paravirtual one. With
+  AV1 and VP9 alone listed, H.264 fell to macOS's software, a session requiring it in hardware
+  failed −12906 or −12908, and a low-latency one −12902 (**measured**, 26.7.2 on an RTX 3090 and a
+  Radeon 780M, 2026-12-02, and 15.8.5 on an Iris Xe, 2026-12-26, job 153339; **read** in macOS
+  27.0.1's x86-64 VideoToolbox, `vtRegisterVideoDecoderInternal`). HEVC stayed AppleGVA's.
+- The host's can't stand in for it. The x86-64 VideoToolbox of macOS 15 and 26 turns the seconds it
+  waits for the host's reply into nanoseconds in a 32-bit integer (`cvttsd2si r14d`), so a wait
+  above 2.147 s returns at once. An encode's waits and a synchronous decode's are 10 s: each such
+  frame fails −19092 as it is sent (**read** in 15.8.5, 26.7.2 and 26.7.5; **measured** on 26.7.2,
+  2026-12-02, potluck jobs 77800, 77801 and 77828, and for AV1's decodes on 15.8.5, job 153339).
+  Asynchronous decodes work: 60 of 60 AV1 and VP9 pictures on 26.7.2 (**measured**, job 78509), and
+  `AVAssetReader`'s of AV1 on 15.8.5. macOS 14 waits 1 s, a constant (**read** in 14.8.10).
+
+macOS 26's profile for Safari's GPU process allows the service only on a virtual device, which the
+Sandbox kext reads from `kern.hv_vmm_present` (**read** in 26.7.5's). reims-ctl's VMs hide the VM
+from that sysctl.
+
+With no service, a session of AV1 fails −12906, whether it requires hardware or not. That is macOS's own
+rule: the guest lists Apple's software decoder (`com.apple.videotoolbox.videodecoder.av1.sw`), but
+macOS gives it only to its own programs. An M3's macOS 27.0.1 lists the same decoder, and answers
+−12906 to a session that allows no hardware (**measured** 2026-12-23, in x86-64 guests of macOS
+15.8.2 and 26.7.5, potluck job 116527, and on the M3). What an Intel Mac without an AV1 decoder in
+its GPU answers an app's session is not measured.
 
 ### AV1 on arm64 guests
 
@@ -293,8 +291,9 @@ decoder lists (`VTCopyAV1DecoderCapabilitiesDictionary` on an M3 Max, macOS 27.0
 2026-11-27: `VTMaxDecodeLevel` 19 for profiles 0, 1 and 2). The device's caps list no AV1, as
 the x86-64 guest's video driver, AppleGVA, decodes none, so AV1's
 number among an arm's codecs, `HOST_VIDEO_CODEC_AV1` (`graphics/av1.rs`), is the host's own
-and reaches no guest: the wire, the caps and the option ROM are unchanged, and the host offers
-an x86-64 guest no AV1 decoder. The route serves arm64 macOS 14.6.1 as it does 26.6.2: on an
+and reaches no guest: the wire, the caps and the option ROM are unchanged. An x86-64 macOS 14
+guest has the same decoder ("VideoToolbox's paravirtual path on x86-64 guests", above). The route
+serves arm64 macOS 14.6.1 as it does 26.6.2: on an
 RTX 3090 (NVDEC) under 14.6.1, the 17 pictures of our `svt-main8` stream, decoded in a session
 that requires hardware, equal its reference frame by frame (**measured** 2026-11-27, under
 TCG, potluck job 77531).

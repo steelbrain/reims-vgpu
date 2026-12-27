@@ -165,15 +165,14 @@ Your GPU may decode or encode video formats that the guest doesn't get from it. 
 we found no way in macOS to hand the work to our virtual GPU, so the guest uses its own software,
 or has no player for them at all:
 
-- **VP9 and AV1 decoding on Intel Mac guests.** macOS 26.7.2 sends VP9 to a GPU driver like ours,
-  but never tells it where to put each decoded picture, and it asks no GPU driver to decode AV1.
-  Intel macOS 26 also has the route arm64 guests use for these. We tried it on an NVIDIA and an
-  AMD GPU: it took H.264 decoding and encoding off your GPU, and every video it took failed to
-  decode. So our virtual GPU doesn't offer that route to Intel Mac guests: macOS there has a
-  software AV1 decoder but gives it only to its own programs, and Safari decodes VP9 in its own
-  software ([video/devices.md](video/devices.md), "VideoToolbox's paravirtual path on x86-64
-  guests"). Safari would use the route only where macOS knows it runs in a virtual machine, and
-  the virtual machines reims-ctl makes hide that from macOS for now.
+- **AV1 on Intel Mac guests other than macOS 14.** With a GPU that decodes AV1, a macOS 14 guest plays
+  it on your GPU in QuickTime Player, Safari and other apps. macOS 11 to 13 and macOS 15 and 26
+  don't: macOS there gives apps no AV1 decoder, and says so when you open such a video. macOS 15 and
+  26 have the same way to your GPU, but an app that takes it there loses H.264 decoding and encoding
+  on your GPU ([video/devices.md](video/devices.md), "VideoToolbox's paravirtual path on x86-64
+  guests").
+- **VP9 decoding on Intel Mac guests.** macOS 26.7.2 sends VP9 to a GPU driver like ours, but never
+  tells it where to put each decoded picture. Safari decodes VP9 in its own software.
 - **AV1 on arm64 guests on a Mac whose chip doesn't decode it.** macOS in a virtual
   machine gives apps no AV1 decoder of its own. So on a Mac with an M1 or M2, which has none in
   hardware, AV1 videos have no player in the guest.

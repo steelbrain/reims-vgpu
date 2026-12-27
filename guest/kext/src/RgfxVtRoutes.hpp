@@ -308,14 +308,21 @@ static inline bool rgfxVtServesDecoders(const RgfxVideoCaps &caps)
 	return false;
 }
 
-// Whether the service serves the guest whose kernel's major version is `kernelMajor`: macOS 14
-// (Darwin 23) and later. That is every arm64 release the arm64e kext loads on, whose VideoToolbox
-// the host's decoder and encoder sessions are checked against; the x86-64 kext, which loads from
-// macOS 11, publishes none on 11 to 13 (docs/video/devices.md says which x86-64 releases'
-// VideoToolbox opens it).
-static inline bool rgfxVtServesRelease(int kernelMajor)
+// Whether the service serves the guest whose kernel's major version is `kernelMajor`, an x86-64
+// guest's where `x86_64`. An arm64 guest: macOS 14 (Darwin 23) and later, every release the arm64e
+// kext loads on, whose VideoToolbox the host's decoder and encoder sessions are checked against.
+//
+// An x86-64 guest, whose service has the host's AV1 decoder alone: macOS 14 alone. Its
+// VideoToolbox keeps AppleGVA's decoders and encoders beside a paravirtual one, and waits 1 s for
+// the host's answer. macOS 26's drops AppleGVA's H.264 decoder and encoder in each program that
+// opens the service, whatever the host lists, and can't use the host's in their place: it makes a
+// 10 s wait a 32-bit count of nanoseconds, which ends at once, so every encode and every
+// synchronous decode fails -19092. macOS 15's has the same wait. Both show only once a program has
+// opened the service, so the release decides (docs/video/devices.md, "VideoToolbox's paravirtual
+// path on x86-64 guests").
+static inline bool rgfxVtServesRelease(int kernelMajor, bool x86_64)
 {
-	return kernelMajor >= 23;
+	return x86_64 ? kernelMajor == 23 : kernelMajor >= 23;
 }
 
 #endif // RGFX_VT_ROUTES_HPP_

@@ -1654,18 +1654,15 @@ It was built in stages, which the sections are named after:
     device's rings, and `reims_vgpu_video::paravirt` reads and writes them
     on the host.
     - **The guest's side is the arm64e kext's.** The x86-64 kext carries
-      the same service, from macOS 14 (`rgfxVtServesRelease`), as x86-64
-      macOS 26's VideoToolbox carries the same support, but the host lists
-      an x86-64 guest no decoder or encoder (`vt_lists` in `graphics.rs`), so
-      it publishes none and its hardware video stays item 16's: with the
-      service open, that VideoToolbox took H.264's and HEVC's sessions and
-      HEIC's tiles off AppleGVA where the host listed them, dropped AppleGVA's
-      H.264 decoder and encoder where it listed AV1 and VP9 alone, and failed
-      every paravirtual session's samples −19092 (**measured**, x86-64 macOS
-      26.7.2 on an RTX 3090 and a Radeon 780M, 2026-12-02): in that
-      framework a reply wait above 2.147 s returns at once, and a synchronous
-      decode's waits are 10 s ([devices.md](../video/devices.md),
-      "VideoToolbox's paravirtual path on x86-64 guests"). Where the guest took
+      the same service, for AV1, which AppleGVA lacks: the host lists an
+      x86-64 guest its AV1 decoder alone, where it has one (`vt_lists` in
+      `graphics.rs`), and the kext publishes the service on macOS 14 alone
+      (`rgfxVtServesRelease`). Everything else of an x86-64 guest's hardware
+      video stays item 16's: macOS 14's VideoToolbox keeps AppleGVA's
+      decoders and encoders beside the paravirtual one, where macOS 26's
+      drops AppleGVA's H.264 in each program that opens the service
+      ([devices.md](../video/devices.md), "VideoToolbox's paravirtual path on
+      x86-64 guests"). Where the guest took
       `RGFX_FEATURE_VT_MESSAGES` and the caps list a decoder, display 0's
       framebuffer publishes a service of that class (`RgfxVtService.hpp`),
       whose user client answers
@@ -2402,9 +2399,10 @@ only where no negotiation can carry it.
   so the kext, which holds each lend of a message it posted until a `rels`
   names it, gets them back. The host offers it where it lists the guest a
   decoder: to an arm64 guest where its video arm lands VideoToolbox's decodes in
-  the guest's surfaces, to an x86-64 guest never (`vt_lists`). Both kexts take
-  it where it is offered, and publish the service only then; the firmware
-  drivers do not take it.
+  the guest's surfaces, to an x86-64 guest only where it decodes AV1 too
+  (`vt_lists`). Both kexts take it where it is offered, and publish the service
+  only then, the x86-64 kext on macOS 14 alone; the firmware drivers do not take
+  it.
 - Bit 53, `UPLOADS_WRITTEN`: the buffer waits at the gate for no range message
   on ring 0. A record of an object that is no Managed buffer, or of bytes past
   one, is dropped (logged once), as a range message the host refuses is, and

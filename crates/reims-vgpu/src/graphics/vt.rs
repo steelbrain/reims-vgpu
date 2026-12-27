@@ -1,7 +1,7 @@
 //! VideoToolbox's paravirtual decoders on the host's hardware video ([`VtBackend`]): the backend
 //! of the decoder sessions of [`Host`](reims_vgpu_video::paravirt::Host), which an arm64 guest's
-//! VideoToolbox runs over the device's `VT_MESSAGE`s; the host lists an x86-64 guest no decoder
-//! (`vt_lists` in `graphics.rs`). Each
+//! VideoToolbox, and an x86-64 macOS 14 guest's where the host decodes AV1 (`vt_lists` in
+//! `graphics.rs`), runs over the device's `VT_MESSAGE`s. Each
 //! session's decoder is one of the video arm's [`GuestDecoder`]s, and each of its pictures lands
 //! in the IOSurface the guest's kext lent for it ([`GuestSurface`]), through a view of the
 //! surface's guest RAM pages

@@ -17556,35 +17556,39 @@ fn vt_decoders_list_vp9_beside_the_others_where_the_caps_decode_it() {
     assert_eq!(vt_decoders(&newer).len(), 2);
 }
 
-/// VideoToolbox's paravirtual path lists an arm64 guest every decoder and encoder of the host's,
-/// and an x86-64 guest none, so the x86-64 guest's kext publishes no service (`vt_features`) and
-/// its hardware video stays AppleGVA's.
+/// VideoToolbox's paravirtual path lists an arm64 guest every decoder and encoder of the host's.
+/// An x86-64 guest is listed the AV1 decoder alone, the one its AppleGVA lacks, so its H.264 and
+/// HEVC stay AppleGVA's, and none where the host decodes no AV1, so its kext publishes no service
+/// (`vt_features`).
 #[test]
-fn an_x86_64_guest_is_listed_no_paravirtual_decoder_or_encoder() {
-    let decoder = |codec| paravirt::Decoder {
+fn an_x86_64_guest_is_listed_the_host_s_av1_decoder_alone() {
+    use paravirt::Codec::{Av1, H264, Hevc, Vp9};
+    let decoders = [H264, Hevc, Vp9, Av1].map(|codec| paravirt::Decoder {
         codec,
         profiles: vec![0],
         max_level: 62,
-    };
-    let decoders = vec![
-        decoder(paravirt::Codec::H264),
-        decoder(paravirt::Codec::Hevc),
-        decoder(paravirt::Codec::Vp9),
-        decoder(paravirt::Codec::Av1),
-    ];
+    });
     let encoders = vec![paravirt::Encoder {
-        codec: paravirt::Codec::H264,
+        codec: H264,
         profiles: Vec::new(),
         max_width: 4096,
         max_height: 4096,
     }];
     assert_eq!(
-        vt_lists(GuestArch::Arm64, decoders.clone(), encoders.clone()),
-        (decoders.clone(), encoders.clone())
+        vt_lists(GuestArch::Arm64, decoders.to_vec(), encoders.clone()),
+        (decoders.to_vec(), encoders.clone())
     );
-    let (x86_decoders, x86_encoders) = vt_lists(GuestArch::X86_64, decoders, encoders);
-    assert!(x86_decoders.is_empty() && x86_encoders.is_empty());
-    assert_eq!(vt_features(&paravirt::Host::new(x86_decoders)), 0);
+    let (listed, no_encoders) = vt_lists(GuestArch::X86_64, decoders.to_vec(), encoders.clone());
+    assert_eq!(listed, decoders[3..]);
+    assert!(no_encoders.is_empty());
+    assert_eq!(
+        vt_features(&paravirt::Host::new(listed)),
+        RGFX_FEATURE_VT_MESSAGES
+    );
+    // The same host without AV1's decoder.
+    let (none, _) = vt_lists(GuestArch::X86_64, decoders[..3].to_vec(), encoders);
+    assert!(none.is_empty());
+    assert_eq!(vt_features(&paravirt::Host::new(none)), 0);
 }
 
 /// The pool takes as many of the addresses its config gives as the GPU's memory heaps hold,

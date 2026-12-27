@@ -907,9 +907,14 @@ void ReimsGraphics::startVtService()
 		IOLog("ReimsGraphics: the host decodes no video: no VideoToolbox service\n");
 		return;
 	}
-	if (!rgfxVtServesRelease(version_major)) {
-		IOLog("ReimsGraphics: no VideoToolbox service on kernel %d: macOS 14 and later only\n",
-		      version_major);
+#if defined(__x86_64__)
+	constexpr bool kX86 = true;
+#else
+	constexpr bool kX86 = false;
+#endif
+	if (!rgfxVtServesRelease(version_major, kX86)) {
+		IOLog("ReimsGraphics: no VideoToolbox service on kernel %d: macOS 14 %s only\n",
+		      version_major, kX86 ? "alone on x86-64, there" : "and later");
 		return;
 	}
 	AppleVideoToolboxParavirtualizationDriver *made =
