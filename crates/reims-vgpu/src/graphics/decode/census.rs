@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use reims_vgpu_video::paravirt::SessionKind;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 
@@ -105,6 +106,15 @@ impl Census {
         if entry.managed.as_ref().is_some_and(|m| m.cpu.is_some()) {
             self.count("texture of two copies");
         }
+    }
+
+    /// Counts an open session of VideoToolbox's paravirtual path of `kind`, which no load makes
+    /// again: a video session, and by its kind besides.
+    pub(crate) fn add_paravirtual(&mut self, kind: SessionKind) {
+        self.objects += 1;
+        self.count(VIDEO_SESSION);
+        self.count(kind.name());
+        self.why("a session of VideoToolbox's paravirtual path");
     }
 
     /// Why no load makes an object it counted again ([`Self::whys`]).
@@ -256,6 +266,13 @@ mod tests {
         assert!(!of(&[]).all_video());
         assert!(of(&[VIDEO_SESSION, VIDEO_SESSION]).all_video());
         assert!(!of(&[VIDEO_SESSION, "event"]).all_video());
+        let mut paravirtual = of(&[VIDEO_SESSION]);
+        paravirtual.add_paravirtual(SessionKind::Encoder);
+        assert!(paravirtual.all_video());
+        assert_eq!(
+            paravirtual.to_string(),
+            "1 VideoToolbox encoder, 2 video session"
+        );
     }
 
     /// A user is told to suspend again in a moment, which `reims-ctl` does itself, over a library

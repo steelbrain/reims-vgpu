@@ -508,12 +508,40 @@ impl Ready {
     }
 }
 
+/// What a session does, which its start says ([`Session::start`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionKind {
+    /// It decodes the guest's video.
+    Decoder,
+    /// It encodes a video for the guest.
+    Encoder,
+}
+
+impl SessionKind {
+    /// Its name, as the lines about it say it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Decoder => "VideoToolbox decoder",
+            Self::Encoder => "VideoToolbox encoder",
+        }
+    }
+
+    /// The name of the thread its messages run on.
+    const fn thread(self) -> &'static str {
+        match self {
+            Self::Decoder => "reims-vgpu-video.vt-decoder",
+            Self::Encoder => "reims-vgpu-video.vt-encoder",
+        }
+    }
+}
+
 /// A session's handle, which the host keeps by its UUID. Dropping it ends the session's thread
 /// once its current message is done.
 pub(crate) struct Session {
     /// The one lasting hold of the queue, whose end ends the thread: a [`Ready`] holds it only as
     /// it rings.
     queue: Arc<Sender<Job>>,
+    kind: SessionKind,
     shared: Arc<Shared>,
     /// Ends, unanswered, as the session's thread ends ([`Ended`]).
     ended: Answer<()>,
@@ -540,11 +568,11 @@ impl Ended {
 }
 
 impl Session {
-    /// A session for `uuid`, whose thread, named `thread`, runs `worker` on `runtime` with what
-    /// the handle shares and its queue.
+    /// A session of `kind` for `uuid`, whose thread runs `worker` on `runtime` with what the
+    /// handle shares and its queue.
     pub(crate) fn start(
         uuid: GuestUuid,
-        thread: &'static str,
+        kind: SessionKind,
         runtime: &dyn Runtime,
         link: Option<Arc<dyn Link>>,
         worker: impl FnOnce(Arc<Shared>, Receiver<Job>) + Send + 'static,
@@ -561,12 +589,18 @@ impl Session {
             // The thread's end, which `ended` hears as `done` goes unanswered.
             drop(done);
         };
-        runtime.spawn(thread, Box::new(run))?;
+        runtime.spawn(kind.thread(), Box::new(run))?;
         Ok(Self {
             queue,
+            kind,
             shared,
             ended,
         })
+    }
+
+    /// What it does.
+    pub(crate) fn kind(&self) -> SessionKind {
+        self.kind
     }
 
     /// What the session's handle and its thread share: the tests' view of it.
@@ -584,6 +618,7 @@ impl Session {
             queue,
             shared,
             ended,
+            kind: _,
         } = self;
         drop(queue);
         Ended { shared, ended }

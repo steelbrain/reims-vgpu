@@ -1176,9 +1176,10 @@ taken again at their addresses in another process.
 - **Refused in words:** every reason is a sentence for the user (`refused.rs`, `Refused`), which QEMU
   passes on as its migration's error, and the VM runs on. What refuses a save is a driver that gives
   no block again at its address, a video encode session, a decode session whose stream has run past
-  its bound (64 MiB) since the last picture a decoder can start at, an object in memory its app gave
-  back since, a command of an indirect command buffer that draws with a pipeline state its app has let
-  go of, and work the guest still waits for.
+  its bound (64 MiB) since the last picture a decoder can start at, any open session of VideoToolbox's
+  paravirtual path (an arm64 guest's video, and AV1 in an x86-64 macOS 14 guest), an object in memory
+  its app gave back since, a command of an indirect command buffer that draws with a pipeline state its
+  app has let go of, and work the guest still waits for.
 
 15.2 and 15.4 are retired with the paravirtualized device's two-tier lifetimes and device state.
 

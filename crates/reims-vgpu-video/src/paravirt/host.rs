@@ -14,7 +14,7 @@ use crate::paravirt::lists::{self, MotionEstimationAnswer};
 use crate::paravirt::message::{GuestUuid, Message, read_header};
 use crate::paravirt::names::{self, HostMessage};
 use crate::paravirt::plist::{self, Value};
-use crate::paravirt::session::{Ended, LentSurface, Link, Session, surface_release};
+use crate::paravirt::session::{Ended, LentSurface, Link, Session, SessionKind, surface_release};
 use crate::paravirt::status::{self, OsStatus};
 use crate::video_delay::{self, Point};
 
@@ -217,6 +217,28 @@ impl Host {
             ending.retain(|closed| !closed.wait_until(runtime, runtime.now()));
         }
         ending.extend(closed.into_iter().map(Session::close));
+    }
+
+    /// The sessions the guest has open, of every kind: what the host holds for the guest from one
+    /// message to the next, which a guest that goes on elsewhere, as a VM whose save was loaded
+    /// does, finds only where each was made again under its UUID.
+    pub fn open_sessions(&self) -> Vec<(GuestUuid, SessionKind)> {
+        let sessions = self.sessions.lock();
+        let open = sessions
+            .iter()
+            .map(|(uuid, session)| (*uuid, session.kind()));
+        open.collect()
+    }
+
+    /// How many sessions the guest closed whose threads have not ended: each may still write a
+    /// surface the guest lent, and owes the `rels` of what it was lent, which the guest's kext
+    /// holds the lend for. Waits for none of them.
+    pub fn sessions_closing(&self) -> usize {
+        let mut ending = self.ending.lock();
+        if let Some(runtime) = self.runtime() {
+            ending.retain(|closed| !closed.wait_until(runtime, runtime.now()));
+        }
+        ending.len()
     }
 
     /// The runtime the sessions' threads run on: none for a host with no backend, which opens no

@@ -95,7 +95,9 @@ use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{
     MEDIA_TYPE_VIDEO, SampleBuffer, SampleTiming, SerializedFormatDescription, SerializedValue,
 };
-use crate::paravirt::session::{Handled, Job, LentSurface, Link, Ready, Session, Shared, reply_to};
+use crate::paravirt::session::{
+    Handled, Job, LentSurface, Link, Ready, Session, SessionKind, Shared, reply_to,
+};
 use crate::paravirt::status::{self, OsStatus};
 use crate::paravirt::{ENCODER_PROPERTY_REFUSED, WireError, names};
 
@@ -138,9 +140,6 @@ const INFO_FRAME_DROPPED: u32 = 1 << 1;
 /// The presentation times the session remembers, to give a sample's decode time back as the
 /// guest's own: ours, past the frames any encoder holds back.
 const TIMES_KEPT: usize = 64;
-
-/// The thread a session's messages run on.
-const THREAD_NAME: &str = "reims-vgpu-video.vt-encoder";
 
 /// An encoder the host's video arm runs, as the encoder list names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,7 +229,8 @@ pub(crate) fn start(
     link: Option<Arc<dyn Link>>,
 ) -> std::io::Result<Session> {
     let thread_runtime = Arc::clone(&runtime);
-    Session::start(uuid, THREAD_NAME, &*runtime, link, move |shared, jobs| {
+    let kind = SessionKind::Encoder;
+    Session::start(uuid, kind, &*runtime, link, move |shared, jobs| {
         Worker {
             shared,
             runtime: thread_runtime,

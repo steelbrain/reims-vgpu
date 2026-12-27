@@ -50,7 +50,7 @@ fn a_ring_reaches_the_threads_queue_and_keeps_no_session() {
     let runtime = StdRuntime::shared();
     let session = Session::start(
         GuestUuid([1; 16]),
-        "a test's session",
+        SessionKind::Decoder,
         &*runtime,
         None,
         move |shared, jobs| {

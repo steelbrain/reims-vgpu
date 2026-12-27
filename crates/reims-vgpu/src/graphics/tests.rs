@@ -24,6 +24,7 @@ mod displays;
 mod equal_creates;
 mod frames;
 mod full_ring;
+mod paravirtual_saves;
 mod prepass;
 #[cfg(not(windows))]
 mod records;

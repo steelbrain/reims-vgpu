@@ -464,6 +464,10 @@ pub struct GraphicsConfig {
     /// display's refresh thread paces its refreshes by it from its start.
     #[cfg(test)]
     pub(crate) headless_refresh_mhz: Option<u32>,
+    /// For the tests: the host's side of VideoToolbox's paravirtual path, in place of the one
+    /// over the platform's video, whose sessions the test opens itself.
+    #[cfg(test)]
+    pub(crate) vt: Option<Arc<paravirt::Host>>,
 }
 
 /// The architecture of the macOS guest a graphics device serves ([`GraphicsConfig::guest_arch`]).
@@ -752,6 +756,10 @@ pub(crate) const GPU_IDLE_WITHIN: std::time::Duration = std::time::Duration::fro
 /// How long a snapshot's save, and a quiesce for one, waits for the pipelines being compiled before
 /// it is refused. A cold compile can take a minute, and the VM's picture stands still meanwhile.
 const COMPILES_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a save waits for the VideoToolbox sessions the guest closed to end the message each has
+/// in hand ([`GraphicsDevice::videos_closed`]): a decode or an encode of one picture.
+const VIDEOS_CLOSE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long a save waits, once the GPU's work has ended, for what the device still owes the guest
 /// ([`GraphicsDevice::answers_given`]): the work of the threads that give it, and no more.
@@ -1294,6 +1302,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 device_info::place_built_in(&mut info);
                 region.write(RGFX_DEVICE_INFO_OFFSET, info.as_bytes());
             }
+            let vt = Arc::new(vt);
+            #[cfg(test)]
+            let vt = config.vt.clone().unwrap_or(vt);
             // Each display's presented surface, display `i`'s at index `i`.
             let presented: Vec<Arc<Presented<P>>> = (0..count)
                 .map(|_| {
@@ -1331,6 +1342,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let control = Arc::new(GraphicsControl {
                 decoders: decoder.decoders(),
                 device: gpu_device,
+                vt: Arc::downgrade(&vt),
                 presents,
                 queue_sinks: RwLock::default(),
                 early: EarlyBuffers::default(),
@@ -2070,6 +2082,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         let Some(control) = control else {
             return Ok(());
         };
+        // Before the GPU's work is waited for, which such a session may still give it.
+        Self::videos_closed(control)?;
         (control.pool.wait_idle_within(COMPILES_WITHIN)).map_err(|compiles| {
             Refused::save(
                 Error::HostResources,
@@ -2103,6 +2117,33 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         // (a window's draw, whose end lets go of a released block) or onto a ring with no room, was
         // handed over: posted here, as the host writes the rings' pages from here on.
         self.quiesce_rings()
+    }
+
+    /// Waits for the threads of the VideoToolbox sessions the guest closed: one still at the
+    /// message it had in hand may write a surface the guest lent it, which the save has read by
+    /// then, and its end gives back what it was lent, of which the guest's kext holds a bounded
+    /// number and which nothing would give back after a load. Refused where one goes on past
+    /// [`VIDEOS_CLOSE_WITHIN`].
+    fn videos_closed(control: &GraphicsControl<P>) -> Result<(), Refused> {
+        let Some(vt) = control.vt.upgrade() else {
+            return Ok(());
+        };
+        let step = std::time::Duration::from_millis(1);
+        polled(VIDEOS_CLOSE_WITHIN, step, || match vt.sessions_closing() {
+            0 => Ok(()),
+            closing => Err(closing),
+        })
+        .map_err(|closing| {
+            Refused::save(
+                Error::HostResources,
+                format!(
+                    "an app is still closing its video: suspend the VM again in a moment. {closing} \
+                     VideoToolbox session(s) the guest closed had not ended the picture in hand \
+                     after {} s",
+                    VIDEOS_CLOSE_WITHIN.as_secs()
+                ),
+            )
+        })
     }
 
     /// Waits until the device owes the guest nothing it waits for: the completion of a command
@@ -2432,9 +2473,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// A load makes the guest's objects again from the records kept with them
     /// (`decode::record`): refused, with one error line naming how many of each kind, while the
     /// guest holds a GPU object no record makes again as the guest holds it or a pages block whose
-    /// view does not come back at its address (`decode::imports`), sends a library, or holds an
+    /// view does not come back at its address (`decode::imports`), sends a library, holds an
     /// IOSurface's block with no device cache a load gives it again
-    /// (`decode::surface_cache::saved`), ahead of the blocks' refusals.
+    /// (`decode::surface_cache::saved`), or has a session of VideoToolbox's paravirtual path open,
+    /// a decoder's or an encoder's, which it would send its next picture to after the load and
+    /// find gone; ahead of the blocks' refusals.
     fn refuse_held(&self, control: &GraphicsControl<P>, quiesced: bool) -> Result<(), Refused> {
         Self::refuse_held_in(control, quiesced, || self.block_ranges(control))
     }
@@ -2455,16 +2498,23 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         let mut read = || {
             let imports = decoder.imports(ranges());
             let unmade = decoder.unmade_again(&imports);
-            (unmade, imports.pages.lost, imports.lost_surfaces)
+            let videos = (control.vt.upgrade()).map_or_else(Vec::new, |vt| vt.open_sessions());
+            (unmade, imports.pages.lost, imports.lost_surfaces, videos)
         };
-        let (mut unmade, mut lost, mut surfaces) = read();
-        if !quiesced && (unmade.objects() > 0 || lost > 0 || !surfaces.is_empty()) {
-            let (later, lost_later, surfaces_later) = read();
+        let (mut unmade, mut lost, mut surfaces, mut videos) = read();
+        let held = unmade.objects() > 0 || lost > 0 || !surfaces.is_empty() || !videos.is_empty();
+        if !quiesced && held {
+            let (later, lost_later, surfaces_later, videos_later) = read();
             unmade = unmade.still(later);
             lost = lost.min(lost_later);
             surfaces.retain(|block| surfaces_later.contains(block));
+            videos.retain(|video| videos_later.contains(video));
         }
-        let (census, surfaces) = (unmade.census(), surfaces.len());
+        let (mut census, surfaces) = (unmade.census(), surfaces.len());
+        // Every open one is refused, whatever its kind.
+        for (_, kind) in videos {
+            census.add_paravirtual(kind);
+        }
         // One a lane is making is made once the device is quiesced; one whose bytes are still
         // coming is not.
         let library = quiesced && decoder.library_under_way();
@@ -2908,6 +2958,9 @@ struct GraphicsControl<P: ApiPlatform> {
     decoders: Decoders<P>,
     /// The GPU device it drives.
     device: P::Device,
+    /// The host's side of VideoToolbox's paravirtual path, which the device's [`CallbackHost`]
+    /// keeps: a save asks which sessions the guest has open there, and waits for those it closed.
+    vt: Weak<paravirt::Host>,
     /// The surface each display's pipe shows, shared with its window's sink, display `i`'s at
     /// index `i`.
     presented: Vec<Arc<Presented<P>>>,
@@ -7204,7 +7257,7 @@ struct CallbackHost<P: ApiPlatform> {
     control: Arc<GraphicsControl<P>>,
     /// The host's side of VideoToolbox's paravirtual messages ([`paravirt`]), over the decoders
     /// of the host's hardware video.
-    vt: paravirt::Host,
+    vt: Arc<paravirt::Host>,
     /// The kinds of VideoToolbox message each way the log named (diagnostics, [`vt_first`]).
     vt_seen: VtSeen,
     /// What the guest drivers' lines told of the guest's bundle ([`guest_drivers`]).

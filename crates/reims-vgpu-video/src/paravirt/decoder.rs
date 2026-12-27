@@ -132,7 +132,7 @@ use crate::paravirt::names;
 use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{SampleBuffer, SerializedFormatDescription};
 use crate::paravirt::session::{
-    GuestReply, Handled, Job, Late, LentSurface, Link, Session, Shared, reply_to,
+    GuestReply, Handled, Job, Late, LentSurface, Link, Session, SessionKind, Shared, reply_to,
 };
 use crate::paravirt::status::{self, OsStatus};
 use crate::video_delay::{self, Point};
@@ -271,9 +271,6 @@ const USING_HARDWARE: &str = "UsingHardwareAcceleratedVideoDecoder";
 const REAL_TIME: &str = "RealTime";
 /// `kVTDecompressionPropertyKey_MaximizePowerEfficiency`.
 const MAXIMIZE_POWER_EFFICIENCY: &str = "MaximizePowerEfficiency";
-
-/// The thread a session's messages run on.
-const THREAD_NAME: &str = "reims-vgpu-video.vt-decoder";
 
 /// The four-byte start code an Annex-B NAL unit follows.
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
@@ -478,7 +475,8 @@ pub(crate) fn start(
     link: Option<Arc<dyn Link>>,
 ) -> std::io::Result<Session> {
     let thread_runtime = Arc::clone(&runtime);
-    Session::start(uuid, THREAD_NAME, &*runtime, link, move |shared, jobs| {
+    let kind = SessionKind::Decoder;
+    Session::start(uuid, kind, &*runtime, link, move |shared, jobs| {
         Worker {
             shared,
             runtime: thread_runtime,
