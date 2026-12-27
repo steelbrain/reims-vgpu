@@ -924,7 +924,7 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
 
 /// Where the iBoot system container's partition, the disk's first, lies on `disk`: its offset
 /// and length in bytes.
-pub(crate) fn isc_range(disk: &File) -> Result<(u64, u64)> {
+pub(crate) fn isc_range(disk: &dyn reims_apfs::source::ReadAt) -> Result<(u64, u64)> {
     let t = reims_apfs::gpt::read(disk).context("read the disk's partition table")?;
     let p = t
         .partitions

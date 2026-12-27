@@ -9,12 +9,11 @@
 //! signed its LocalPolicy, in the policy itself.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use reims_apfs::ondisk::rec;
+use reims_apfs::source::ReadAt;
 use reims_apfs::{Container, Volume, fs};
 use uuid::Uuid;
 
@@ -47,24 +46,23 @@ pub(crate) fn of_kernel(
     Ok((signer, anchors::config_bundle(&config)?))
 }
 
-/// Whether the macOS on the raw disk at `disk` boots with a LocalPolicy the project's keys signed,
+/// Whether the macOS on `disk`, a VM's disk as its guest reads it, boots with a LocalPolicy the project's keys signed,
 /// as a restore's does, and so needs its own patches. The macOS of a restore by
 /// Virtualization.framework has one of Apple's keys.
 ///
 /// # Errors
 ///
 /// The disk doesn't read as an arm64 VM's.
-pub fn needed(disk: &Path) -> Result<bool> {
+pub fn needed(disk: Arc<dyn ReadAt>) -> Result<bool> {
     Ok(signed(disk)?.is_some())
 }
 
-/// The certificates of the LocalPolicy on the raw disk at `disk` that the project's keys signed:
+/// The certificates of the LocalPolicy on `disk` that the project's keys signed:
 /// the first of the iBoot system container's iSCPreboot that has them, as a restore signs all of
 /// its own with the same ones. `None` where none has.
-fn signed(disk: &Path) -> Result<Option<[Vec<u8>; 2]>> {
-    let f = File::open(disk).with_context(|| format!("open {}", disk.display()))?;
-    let (at, len) = isc_range(&f)?;
-    let c = Container::open(Arc::new(f), at, len).context("open the iBoot system container")?;
+fn signed(disk: Arc<dyn ReadAt>) -> Result<Option<[Vec<u8>; 2]>> {
+    let (at, len) = isc_range(&disk)?;
+    let c = Container::open(disk, at, len).context("open the iBoot system container")?;
     let v = isc_preboot(&c)?;
     let keys = anchors::Keys::project();
     let mut inodes = BTreeMap::new();
@@ -90,17 +88,18 @@ fn signed(disk: &Path) -> Result<Option<[Vec<u8>; 2]>> {
     Ok(None)
 }
 
-/// The bundle of the macOS on the raw disk at `disk`, made again: the patches the restore or
-/// upgrade that put it there wrote, but for the root, another certificate of the same key.
+/// The bundle of the macOS on `disk`, a VM's disk as its guest reads it, made again: the patches
+/// the restore or upgrade that put it there wrote, but for the root, another certificate of the
+/// same key.
 ///
 /// # Errors
 ///
 /// The project's keys signed no LocalPolicy there, the disk's Preboot volume or the kernel
 /// collection on it doesn't read, or the kernel isn't one the patches are made for.
-pub fn again(disk: &Path) -> Result<Vec<u8>> {
-    let signed = signed(disk)?.context("its LocalPolicy is not signed with the project's keys")?;
-    let f = File::open(disk).with_context(|| format!("open {}", disk.display()))?;
-    let c = reims_apfs::open(Arc::new(f)).context("open the disk's main container")?;
+pub fn again(disk: Arc<dyn ReadAt>) -> Result<Vec<u8>> {
+    let signed =
+        signed(disk.clone())?.context("its LocalPolicy is not signed with the project's keys")?;
+    let c = reims_apfs::open(disk).context("open the disk's main container")?;
     let system = c.system_volume().context("find the System volume")?;
     let g = upper(Uuid::from_bytes(system.sb.volume_group_id));
     let volumes = c.volumes().context("read the main container's volumes")?;
@@ -135,6 +134,7 @@ pub mod testkit {
     use crate::pipeline::testkit::{Vol, write_container_at};
     use crate::policy_nonce::testkit::{begin, words};
     use reims_apfs::ondisk::apfs;
+    use std::path::Path;
 
     /// A kernel collection's IM4P with all the patches are made of, as an IPSW holds one.
     pub fn kernel_im4p() -> Vec<u8> {
@@ -218,9 +218,10 @@ mod tests {
         std::fs::create_dir(&d).unwrap();
         let (t, n, _) = restored::restore_for_eacs(&d);
         let disk = d.join(DISK);
+        let read = || std::sync::Arc::new(std::fs::File::open(&disk).unwrap());
         let wrote = patches(&testkit::write(&disk, &t, n.group, true));
-        assert!(needed(&disk).unwrap());
-        let made = patches(&again(&disk).unwrap());
+        assert!(needed(read()).unwrap());
+        let made = patches(&again(read()).unwrap());
         assert_eq!((made.len(), wrote.len()), (6, 6));
         // The intermediate, the leaf and its key, then the root in two kexts, then the refusal.
         for (i, (m, w)) in made.iter().zip(&wrote).enumerate() {
@@ -230,10 +231,10 @@ mod tests {
         }
         assert_eq!(made[3]["Replace"], made[4]["Replace"]);
         testkit::write(&disk, &t, n.group, false);
-        assert!(!needed(&disk).unwrap());
-        assert!(again(&disk).is_err());
+        assert!(!needed(read()).unwrap());
+        assert!(again(read()).is_err());
         std::fs::write(&disk, b"no disk").unwrap();
-        assert!(needed(&disk).is_err() && again(&disk).is_err());
+        assert!(needed(read()).is_err() && again(read()).is_err());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

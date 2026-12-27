@@ -2220,14 +2220,15 @@ pub fn trim_aux(vm: &Vm) -> Result<()> {
 fn own_patches(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
     use reims_restore::own_patches as patches;
     let (file, disk) = (vm.ambrosia_config(), vm.disk());
-    if vm.config.disk_format != ImageFormat::Raw || file.exists() {
+    if vm.config.vmapple.is_none() || file.exists() {
         return Ok(());
     }
-    if !patches::needed(&disk).unwrap_or(false) {
+    let read = || crate::opencore::Disk::open(&disk, vm.config.disk_format).map(Arc::new);
+    if !read().and_then(|d| patches::needed(d)).unwrap_or(false) {
         return Ok(());
     }
     let shown = file.display();
-    let made = patches::again(&disk).with_context(|| {
+    let made = read().and_then(|d| patches::again(d)).with_context(|| {
         format!(
             "{shown} is missing, without which this macOS restarts without end, and it could not \
              be made again from the VM's disk: copy it back from where the VM was copied from, or \
@@ -9312,6 +9313,34 @@ mod tests {
             e.contains("copy it back from where the VM was copied from"),
             "{e}"
         );
+    }
+
+    /// The patches come from a qcow2 disk as from a raw one, and a macOS on it that needs none is
+    /// left without.
+    #[test]
+    fn a_lost_config_is_made_again_from_a_qcow2_disk() {
+        use reims_restore::own_patches::testkit as macos;
+        let env = crate::testenv::Env::new("lost-patches-qcow2");
+        let Some(img) = crate::testenv::qemu_img_for(&env, "lost-patches-qcow2") else {
+            return;
+        };
+        let (mut vm, t, n) = restored_vm(&env);
+        let raw = vm.disk();
+        vm.config.disk = "disk.qcow2".into();
+        vm.config.disk_format = ImageFormat::Qcow2;
+        let file = vm.ambrosia_config();
+        for ours in [true, false] {
+            macos::write(&raw, &t, n.group, ours);
+            let args = ["convert", "-f", "raw", "-O", "qcow2"].map(std::ffi::OsStr::new);
+            let mut args = args.to_vec();
+            let disk = vm.disk();
+            args.extend([raw.as_os_str(), disk.as_os_str()]);
+            crate::testenv::run_qemu_img(&img, &args);
+            let _ = std::fs::remove_file(&file);
+            let mut said = Vec::new();
+            own_patches(&vm, &mut |s| said.push(s.to_string())).unwrap();
+            assert_eq!((said.len(), file.exists()), (usize::from(ours), ours));
+        }
     }
 
     /// A start of a VM whose suspend was cut off for good, as by the host's shutdown, says why macOS
