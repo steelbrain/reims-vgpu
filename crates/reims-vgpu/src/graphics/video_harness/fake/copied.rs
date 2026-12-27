@@ -211,7 +211,7 @@ impl GpuCopy {
         let returned = Arc::new(AtomicBool::new(false));
         let (copier_returned, clock) = (Arc::clone(&returned), Arc::clone(runtime));
         let run = move || {
-            let mut left = Vec::new();
+            let mut left: Vec<_>;
             let deadline = clock.deadline_in(GPU_BOUND);
             let ended = loop {
                 // Read first: a copy submitted is committed before the copier returns.
