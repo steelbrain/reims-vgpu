@@ -829,7 +829,7 @@ impl App {
 
     fn reload(&mut self) -> Result<()> {
         let reg = Registry::load()?;
-        let selected = self.selected_name();
+        let selected = self.selected().map(|r| (r.name.clone(), r.dir.clone()));
         let mut ended = false;
         let rows = reg
             .vms
@@ -854,7 +854,11 @@ impl App {
             give_back_usb();
         }
         self.probe_paused();
-        let idx = selected.and_then(|n| self.rows.iter().position(|r| r.name == n));
+        // By its directory first, where one that `reims-ctl rename` gave another name still is.
+        let idx = selected.and_then(|(name, dir)| {
+            let there = self.rows.iter().position(|r| r.dir == dir);
+            there.or_else(|| self.rows.iter().position(|r| r.name == name))
+        });
         self.table.select(match (idx, self.rows.is_empty()) {
             (_, true) => None,
             (Some(i), _) => Some(i),
@@ -8668,6 +8672,27 @@ mod tests {
             assert_eq!(options.len(), answers, "{body}");
             assert_eq!(body.contains("is beta's"), name == "alpha", "{body}");
         }
+    }
+
+    /// The selected VM stays selected as `reims-ctl rename` gives it another name, which moves it in
+    /// the list: a key pressed next goes to it, not to the VM that has its place.
+    #[test]
+    fn a_vm_renamed_elsewhere_stays_selected() {
+        let env = crate::testenv::Env::new("tui-renamed");
+        for name in ["alpha", "beta", "gamma"] {
+            let mut vm = vm_row(name).vm.unwrap();
+            vm.dir = env.root.join(name);
+            std::fs::create_dir_all(&vm.dir).unwrap();
+            vm.save().unwrap();
+            Registry::change(&mut |_| {}, |r| r.add(name, &vm.dir)).unwrap();
+        }
+        let mut app = test_app(Vec::new());
+        app.reload().unwrap();
+        app.table.select(Some(0));
+        crate::rename::rename("alpha", "zeta").unwrap();
+        app.reload().unwrap();
+        assert_eq!(app.selected_name().as_deref(), Some("zeta"));
+        assert_eq!(app.table.selected(), Some(2));
     }
 
     #[test]
