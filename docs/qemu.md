@@ -2372,6 +2372,49 @@ after 1 min:
   differed.
 - The guest's clock stayed within 0.2 s of where it stood to the host's.
 
+### x86-64 macOS guests: how long a suspend and a resume take
+
+How `reims-ctl suspend` and the start after it work is
+[architecture.md](architecture.md), section 15.5. **Measured** (2026-12-27)
+with a 26.7.2 guest of 8 vCPUs on a host with an Iris Xe, 20 CPU threads and
+an NVMe SSD, headless, the guest's disk on NVMe. "Safari" is the desktop with
+a page of text and pictures open. A suspend's time is from the command to
+QEMU's end. A start's is from the command to the first picture of the
+display, which was the one from before the suspend each time. The host ran
+other jobs meanwhile: its load is the 1-minute average as each began.
+
+| guest | state read from | suspend | load | state on disk | start | load |
+|---|---|---|---|---|---|---|
+| 4 GiB, login | page cache | 2.9 s | 22 | 1.49 GiB | 2.5 s | 18 |
+| 4 GiB, Safari | page cache | 2.4 s | 19 | 1.54 GiB | 3.8 s | 22 |
+| 4 GiB, Safari | disk | 2.2 s | 21 | 1.49 GiB | 5.0 s | 17 |
+| 4 GiB, Safari | page cache | 4.5 s | 27 | 1.71 GiB | 4.4 s | 13 |
+| 4 GiB, Safari | disk | 2.1 s | 9 | 1.69 GiB | 2.7 s | 8 |
+| 8 GiB, login | page cache | 4.1 s | 4 | 3.08 GiB | 4.0 s | 5 |
+| 8 GiB, Safari | page cache | 4.2 s | 11 | 3.20 GiB | 3.5 s | 11 |
+| 8 GiB, Safari | disk | 3.9 s | 10 | 2.98 GiB | 3.6 s | 9 |
+| 8 GiB, Safari | page cache | 3.7 s | 8 | 2.96 GiB | 4.2 s | 9 |
+| 8 GiB, Safari | disk | 3.6 s | 7 | 2.99 GiB | 3.7 s | 6 |
+
+- **A start, by stages**, from the trace events of QEMU's migration: reims-ctl
+  until QEMU runs 0.2 to 0.3 s, QEMU until it takes the state 0.35 to 1.0 s,
+  the guest's memory read, unpacked and loaded 1.3 to 3.0 s with 4 GiB and 2.1
+  to 2.4 s with 8 GiB, the graphics device 0.4 to 0.9 s, and the rest up to
+  0.2 s. With 8 GiB the memory took as long from the page cache as from the
+  disk, so this disk did not hold it back.
+- **A suspend, by stages:** the memory 1.7 to 3.5 s, the graphics device 0.3
+  to 0.9 s, and what follows, the state's sync and QEMU's end, 0.1 to 0.3 s.
+- **Little of the guest's memory is zeros.** Of its pages, QEMU sent 90 % whole
+  with 4 GiB and 88 % with 8 GiB within two minutes of the boot, and 90 to
+  91 % and 89 to 90 % with Safari; the rest went as one repeated byte. So a
+  state grows with the guest's RAM. On the disk it takes 39 to 44 % of what
+  QEMU sent.
+- **Every driver loaded costs a start more than the graphics device does.**
+  Where a VM's settings name its GPU without the driver's manifest, the loader
+  starts each driver installed on the host. With NVIDIA's there and no such
+  GPU, the start took 1.1 to 1.5 s longer. reims-ctl saves the manifest with
+  the GPU and loads that driver alone (`crates/reims-ctl/src/gpu.rs`).
+
 ### x86-64 macOS guests: audio
 
 reims-ctl gives every VM two virtio sound devices, one with an output
