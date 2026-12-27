@@ -108,10 +108,13 @@
 //! - **Its commands' own pipeline states.** An execution of a buffer made without
 //!   `inheritPipelineState` needs no state of the encoder's and leaves it the one it has. rt runs
 //!   it as one execution for each run of neighbouring commands of one state, where Metal runs one.
-//!   A function that copies render commands (`copy_command`) runs in no draw or dispatch while such
-//!   a buffer, or one that ever held a barrier or a draw of another type than triangles, lives on
-//!   the device, as rt can't know which command's state it copies: rt's gap
-//!   (`IndirectCommandBuffers-CommandCopies`), nothing encoded.
+//!   Where a function copies render commands (`copy_command`), rt gives the buffers its encoder
+//!   declares written what the commands of every buffer it declares hold: their states, barriers and
+//!   primitive types. An execution of commands that may so be of several pipeline states, or of a
+//!   copied draw of an indexed strip, is rt's gap (`IndirectCommandBuffers-CommandCopies`), and so
+//!   is the function's draw or dispatch where its encoder declares no buffer of draws written while
+//!   a buffer lives whose commands set their states or ever held a barrier or a draw of another type
+//!   than triangles (`IndirectCommandBuffers-UndeclaredCommands`); nothing is encoded of either.
 //! - **The commands' slots.** Where the device generates the commands
 //!   (`VK_EXT_device_generated_commands`), an execution of a pipeline state carries each buffer
 //!   slot its vertex and fragment functions read below the buffer's bind counts as a slot word of
