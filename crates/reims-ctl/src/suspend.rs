@@ -638,13 +638,16 @@ fn let_go_of_kept(vm: &Vm, runs_on_kept: bool) {
 
 /// Lets the guest of `vm` run in the QEMU at `q`, which stands still at the state in `dir`: from
 /// here that is used, on the disk before the guest runs, so a host that dies after never loads it.
-/// An error leaves it as it was.
+/// An error leaves it as it was, but where QEMU ended once it let the guest run: the guest may have
+/// written its disks, which the state no longer fits.
 fn run_from(dir: &Path, vm: &Vm, q: &mut Qmp) -> Result<()> {
     let used = vm.dir.join(USED);
     let _ = steps::remove_dir_all(&used);
     sys::rename(dir, &used)?;
     if let Err(e) = q.cont() {
-        sys::rename(&used, dir)?;
+        if !q.resumed() {
+            sys::rename(&used, dir)?;
+        }
         return Err(e);
     }
     Ok(())
@@ -1641,11 +1644,17 @@ pub fn open(vm: &Vm) -> Result<Saved> {
     checked().map_err(|e| anyhow!("{}", kept(vm, &e)))
 }
 
-/// What a start says where it could not bring `vm` back, for `why`: its state is kept, and what
-/// to do.
+/// What a start says where it could not bring `vm` back, for `why`: its state is kept, or used up
+/// ([`run_from`]), and what to do.
 pub fn kept(vm: &Vm, why: &anyhow::Error) -> String {
     let name = vm.name();
     let why = format!("{why:#}");
+    if !saved(vm) {
+        return format!(
+            "{name} came back, and its QEMU ended as it ran on: {why}. What was unsaved in its open \
+             apps is lost; reims-ctl start {name} boots it"
+        );
+    }
     // The device's words where it needs something of the user first are whole sentences.
     if why.ends_with(&format!("start {name} again")) {
         return format!(

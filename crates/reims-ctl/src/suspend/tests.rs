@@ -115,6 +115,9 @@ struct Fake {
     loads: Arc<Mutex<Option<JoinHandle<Vec<u8>>>>>,
 }
 
+/// The answer to a `cont` at which the fake lets the guest run and ends, as a QEMU that crashes.
+const ENDS_RUNNING: &str = "ends";
+
 impl Fake {
     fn new(
         tag: &str,
@@ -137,6 +140,10 @@ impl Fake {
                 let command = v["execute"].as_str().unwrap();
                 log.lock().unwrap().push(command.to_string());
                 let answer = answer(command, &v["arguments"]).unwrap_or(Ok(json!({})));
+                if answer.as_ref().is_err_and(|e| e == ENDS_RUNNING) {
+                    let _ = conn.write_all(b"{\"event\": \"RESUME\"}\n");
+                    return;
+                }
                 let at = v["arguments"]["uri"].as_str();
                 match (at.and_then(|u| u.strip_prefix("unix:")), command) {
                     (Some(at), "migrate") if answer.is_ok() => {
@@ -584,6 +591,28 @@ fn a_load_refused_at_any_step_keeps_the_state_or_uses_it_up() {
     );
     assert!(steps.len() > 5, "{steps:#?}");
     assert_eq!(bad, Vec::<String>::new());
+}
+
+/// A QEMU that ends at its `cont` without an answer has used the state up where it had let the
+/// guest run, whose disks may no longer fit it; the start says that the VM boots next.
+#[test]
+fn a_qemu_that_ends_once_the_guest_ran_has_used_its_state_up() {
+    let env = Env::new("suspend-load-ends");
+    let (vm, _, answer) = suspended(&env, "sus-le", json!({ "status": "completed" }));
+    answer.unwrap();
+    let fake = Fake::new("sus-le-load", |command, _| match command {
+        "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+        "cont" => Some(Err(ENDS_RUNNING.to_string())),
+        _ => None,
+    });
+    let s = open(&vm).unwrap();
+    let e = s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap_err();
+    assert!(!saved(&vm), "{e:#}");
+    assert_eq!(
+        kept(&vm, &e),
+        "t came back, and its QEMU ended as it ran on: QMP closed the connection. What was unsaved \
+         in its open apps is lost; reims-ctl start t boots it"
+    );
 }
 
 /// The state of a suspended VM that a snapshot keeps comes back whole, or the VM says that it

@@ -29,6 +29,8 @@ pub struct Qmp {
     line: String,
     /// The reason of the SHUTDOWN event it read, kept as other events are skipped.
     shutdown: Option<String>,
+    /// Whether it read a RESUME event ([`Qmp::resumed`]).
+    resumed: bool,
 }
 
 /// The QOM path of a VM's display device, which qemu.rs names `gfx`.
@@ -114,6 +116,7 @@ impl Qmp {
             sent: 0,
             line: String::new(),
             shutdown: None,
+            resumed: false,
         };
         let greeting = q.read()?;
         if greeting.get("QMP").is_none() {
@@ -145,6 +148,7 @@ impl Qmp {
             let reason = v["data"]["reason"].as_str().unwrap_or_default();
             self.shutdown = Some(reason.to_string());
         }
+        self.resumed |= v["event"] == "RESUME";
         Ok(Some(v))
     }
 
@@ -199,6 +203,7 @@ impl Qmp {
     /// whether the guest runs all the same: an error says that it does not, or that QEMU answers
     /// nothing.
     pub fn cont(&mut self) -> Result<()> {
+        self.resumed = false;
         let Err(e) = self.execute("cont", None) else {
             return Ok(());
         };
@@ -206,6 +211,13 @@ impl Qmp {
             Ok(status) if status["running"] == true => Ok(()),
             _ => Err(e),
         }
+    }
+
+    /// Whether QEMU said, since [`Qmp::cont`] was asked for, that it lets the guest run: its RESUME
+    /// event, which it sends before the first of the guest's CPUs runs. Where it then ended without
+    /// an answer, the guest may have run and written its disks.
+    pub fn resumed(&self) -> bool {
+        self.resumed
     }
 
     /// Runs `command`: its answer, by the `id` QEMU gives back with it. One that comes after its
