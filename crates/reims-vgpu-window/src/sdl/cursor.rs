@@ -1,21 +1,23 @@
-//! The host's cursor over a window's image: the guest's glyph sized as the image shows it, or
-//! hidden while the guest hides its own. UI thread only.
+//! The host's cursor over a window's image: the guest's glyph as SDL's colour cursor, sized as the
+//! image shows it, or hidden while the guest hides its own. UI thread only.
 //!
 //! The glyph's RGBA bytes are straight alpha, as the guest's glyph comes, so a guest's cursor
-//! looks as it does on macOS and in QEMU's own displays; on Linux SDL's X11 driver premultiplies
-//! them for Xcursor (`X11_CreateXCursorImage`), and on Wayland SDL takes the image at 100% scale
-//! with an alternate at the screen's scale (`SDL_AddSurfaceAlternateImage`).
-//!
-//! **Windows hardware cursor plane.** SDL 3.4.22's `WIN_CreateCursor` routes every custom color
-//! cursor through `WIN_CreateAnimatedCursorInternal`, packing it into a 1-frame RIFF `ACON`
-//! animated cursor resource (`CreateIconFromResourceEx`, `jifRate = 1` [1/60 s]) which `win32k`
-//! marks `CURSORF_ACON` and schedules on the animated cursor path, causing pointer stutter or DWM
-//! software fallback alongside MPO / Direct Flip on high-refresh displays. On Windows this module
-//! bypasses SDL's cursor creation and builds a true static Win32 `HCURSOR` via `CreateIconIndirect`
-//! over a top-down 32×32 or 64×64 32-bit BGRA `BITMAPV5HEADER` DIB section and 1-bit monochrome
-//! AND mask, strictly fitting every glyph within the 64×64 WDDM hardware cursor plane. Setting
-//! `REIMS_VGPU_NATIVE_CURSOR=0` (or `CreateIconIndirect` failing) falls back cleanly to standard
-//! SDL cursors. Each image is resampled by area ([`resample`]).
+//! looks as it does on macOS and in QEMU's own displays; SDL's X11 driver premultiplies them for
+//! Xcursor, whose images are premultiplied (read from SDL 3.4.22's code,
+//! `X11_CreateXCursorImage`). SDL takes a cursor's image in its sizes ([`images`]). Where they
+//! are points (Wayland), that is the image at the screen's 100% scale, with an alternate
+//! image for the screen's own scale, in pixels (`SDL_AddSurfaceAlternateImage`), which SDL draws
+//! on a screen of that scale: at 190% a guest one to one with the screen's pixels gets one glyph
+//! pixel per screen pixel. Where they are pixels (X11, Windows), it is the image at the window's
+//! pixels alone, which SDL draws as it is: read from SDL 3.4.22's code, its X11 driver never
+//! scales a cursor's image, and its Windows driver scales it by the monitor's content scale only
+//! under `SDL_HINT_MOUSE_DPI_SCALE_CURSORS`, which the window leaves off there
+//! (`native/sdl_thread/ui.rs`): on a Windows screen at 150% that would draw the guest's cursor
+//! half as large again, its hot spot not scaled with it. Each image is the
+//! glyph resampled to its size by area ([`resample`]): at a whole scale up, a 1× guest's on a 2×
+//! screen, the glyph keeps its own pixels and their hard edges, and at any other each of its rows
+//! and columns counts the same, where the nearest pixel alone would drop some or draw some wider
+//! than others, and leave its edges jagged.
 
 use sdl3_sys::everything::{
     SDL_AddSurfaceAlternateImage, SDL_CreateColorCursor, SDL_CreateSurface, SDL_Cursor,
@@ -25,64 +27,10 @@ use sdl3_sys::everything::{
 use crate::geometry;
 use crate::handle::Glyph;
 
-/// Maximum WDDM hardware cursor sprite plane dimensions on Windows (64×64 pixels).
-#[cfg(any(target_os = "windows", test))]
-const HW_CURSOR_SIZE: u32 = 64;
-
-/// Minimum native hardware cursor plane dimensions on Windows (32×32 pixels, matching 100% DPI
-/// `SM_CXCURSOR`/`SM_CYCURSOR`).
-#[cfg(any(target_os = "windows", test))]
-const HW_CURSOR_MIN_SIZE: u32 = 32;
-
-/// Whether the Windows native static `HCURSOR` path (`CreateIconIndirect` + `WM_SETCURSOR`
-/// bypass) is enabled (`REIMS_VGPU_NATIVE_CURSOR`, default ON; set to `0`/`false`/`off`/`no` to
-/// fall back cleanly to SDL cursors).
-#[cfg(target_os = "windows")]
-pub(crate) fn native_cursor_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        native_cursor_enabled_from(std::env::var("REIMS_VGPU_NATIVE_CURSOR").ok().as_deref())
-    })
-}
-
-/// Pure parser for `REIMS_VGPU_NATIVE_CURSOR`: defaults to `true`, disabled on
-/// `0`/`false`/`off`/`no` (case-insensitive).
-#[cfg(any(target_os = "windows", test))]
-fn native_cursor_enabled_from(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| {
-        let v = v.trim();
-        v == "0"
-            || v.eq_ignore_ascii_case("false")
-            || v.eq_ignore_ascii_case("off")
-            || v.eq_ignore_ascii_case("no")
-    })
-}
-
-/// Chooses the square Win32 DIB plane side (`32` or `64`, always `<= HW_CURSOR_SIZE`) for a
-/// fitted cursor of `placed` pixels given `GetSystemMetrics(SM_CXCURSOR)` / `SM_CYCURSOR`:
-/// - At 100% DPI (`SM_CXCURSOR == 32`) with a glyph fitting in `32×32`, matches `32×32` 1:1.
-/// - At 125%/150%/200%/250%+ DPI (`SM_CXCURSOR` = 40/48/64/80) or for larger HiDPI glyphs, uses
-///   `64×64` (strictly clamped to the WDDM 64×64 hardware cursor plane).
-#[cfg(any(target_os = "windows", test))]
-fn hw_plane_side(placed: (u32, u32), sm_cx: i32, sm_cy: i32) -> u32 {
-    let fits_32 = placed.0 <= HW_CURSOR_MIN_SIZE && placed.1 <= HW_CURSOR_MIN_SIZE;
-    let system_is_32 = sm_cx > 0
-        && sm_cy > 0
-        && (sm_cx as u32) <= HW_CURSOR_MIN_SIZE
-        && (sm_cy as u32) <= HW_CURSOR_MIN_SIZE;
-    if fits_32 && system_is_32 {
-        HW_CURSOR_MIN_SIZE
-    } else {
-        HW_CURSOR_SIZE
-    }
-}
-
-/// A cursor built for the host OS, destroyed with this.
-#[cfg(not(target_os = "windows"))]
+/// A cursor SDL made, destroyed with this.
 #[derive(Debug)]
 pub(crate) struct Cursor(*mut SDL_Cursor);
 
-#[cfg(not(target_os = "windows"))]
 impl Cursor {
     /// SDL's cursor.
     pub(crate) fn raw(&self) -> *mut SDL_Cursor {
@@ -90,67 +38,11 @@ impl Cursor {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 impl Drop for Cursor {
     fn drop(&mut self) {
         // SAFETY: the cursor is SDL's, made on the UI thread, where this runs; SDL falls back to
         // its default cursor where this one is set.
         unsafe { SDL_DestroyCursor(self.0) };
-    }
-}
-
-/// A cursor built on Windows: prefers a static native Win32 hardware `HCURSOR` created via
-/// `CreateIconIndirect` (destroyed via `DestroyIcon`), falling back transparently to a standard
-/// `SDL_Cursor` when `REIMS_VGPU_NATIVE_CURSOR=0` or if `CreateIconIndirect` fails.
-#[cfg(target_os = "windows")]
-#[derive(Debug)]
-pub(crate) enum Cursor {
-    /// Static native Win32 hardware `HCURSOR`.
-    Native(*mut std::ffi::c_void),
-    /// Standard SDL cursor fallback.
-    Sdl(*mut SDL_Cursor),
-}
-
-#[cfg(target_os = "windows")]
-impl Cursor {
-    /// The native Win32 `HCURSOR` handle as a non-zero integer for `WM_SETCURSOR`, when built via
-    /// the native hardware-plane path.
-    pub(crate) fn native_handle(&self) -> Option<usize> {
-        match *self {
-            Cursor::Native(h) if !h.is_null() => Some(h as usize),
-            Cursor::Native(_) | Cursor::Sdl(_) => None,
-        }
-    }
-
-    /// The SDL cursor pointer when built via the SDL fallback path.
-    pub(crate) fn sdl_raw(&self) -> Option<*mut SDL_Cursor> {
-        match *self {
-            Cursor::Sdl(c) if !c.is_null() => Some(c),
-            Cursor::Sdl(_) | Cursor::Native(_) => None,
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Drop for Cursor {
-    fn drop(&mut self) {
-        match *self {
-            Cursor::Native(h) => {
-                if !h.is_null() {
-                    // SAFETY: `h` was created by `CreateIconIndirect` and retired after the window
-                    // switched away from it.
-                    unsafe {
-                        windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(h);
-                    }
-                }
-            }
-            Cursor::Sdl(c) => {
-                if !c.is_null() {
-                    // SAFETY: `c` was created by `SDL_CreateColorCursor` on this UI thread.
-                    unsafe { SDL_DestroyCursor(c) };
-                }
-            }
-        }
     }
 }
 
@@ -172,17 +64,13 @@ struct Built {
 pub(crate) struct CursorCache {
     /// The last cursor built from the guest's glyph.
     built: Option<Built>,
-    /// Previous cursor held alive until the caller finishes switching the OS over to the new one
-    /// ([`Self::drop_retired`]), guaranteeing zero dangling `HCURSOR` handles in `WM_SETCURSOR`.
-    retired: Option<Cursor>,
 }
 
 impl CursorCache {
     /// The guest's `glyph` as a cursor drawn at `points_per_pixel` points per guest pixel, on a
     /// screen of `density` pixels per point; `None` (the host's arrow) before the guest has set
-    /// a glyph, for one with no pixels, or where the OS makes none. An unchanged request answers
-    /// the cursor it answered before. Any replaced cursor is staged in `retired` until
-    /// [`Self::drop_retired`] is called.
+    /// a glyph, for one with no pixels, or where SDL makes none. An unchanged request answers the
+    /// cursor it answered before.
     pub(crate) fn cursor(
         &mut self,
         glyph: Option<&Glyph>,
@@ -196,29 +84,20 @@ impl CursorCache {
                 && b.glyph == *glyph
         });
         if !same {
-            let next = build(glyph, points_per_pixel, density).map(|cursor| Built {
+            self.built = build(glyph, points_per_pixel, density).map(|cursor| Built {
                 glyph: glyph.clone(),
                 points_per_pixel,
                 density,
                 cursor,
             });
-            if let Some(old) = std::mem::replace(&mut self.built, next) {
-                self.retired = Some(old.cursor);
-            }
         }
         self.built.as_ref().map(|b| &b.cursor)
     }
-
-    /// Destroys any previous cursor that was replaced by [`Self::cursor`], after the caller has
-    /// installed the replacement handle on the window.
-    pub(crate) fn drop_retired(&mut self) {
-        self.retired = None;
-    }
 }
 
-/// `glyph` as an SDL colour cursor drawn at `points_per_pixel` points per glyph pixel on a screen
-/// of `density` (the module doc), or `None`.
-fn build_sdl(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<*mut SDL_Cursor> {
+/// `glyph` as a cursor drawn at `points_per_pixel` points per glyph pixel on a screen of
+/// `density` (the module doc), or `None`.
+fn build(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<Cursor> {
     let size = geometry::cursor_size(
         (glyph.width, glyph.height),
         glyph.hot_spot,
@@ -246,284 +125,7 @@ fn build_sdl(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<*mut 
         SDL_DestroySurface(base);
         cursor
     };
-    (!cursor.is_null()).then_some(cursor)
-}
-
-/// `glyph` as a cursor drawn at `points_per_pixel` points per glyph pixel on a screen of
-/// `density` (the module doc), or `None`.
-#[cfg(not(target_os = "windows"))]
-fn build(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<Cursor> {
-    build_sdl(glyph, points_per_pixel, density).map(Cursor)
-}
-
-/// Tight visible bottom-right extent `(width, height)` of `rgba` (`size.0` by `size.1`), keeping
-/// at least `(hot.0 + 1, hot.1 + 1)` and `(1, 1)` inside the extent so trimming transparent
-/// right/bottom padding never shifts the top-left origin or cuts off the hot spot.
-#[cfg(any(target_os = "windows", test))]
-fn visible_extent(rgba: &[u8], size: (u32, u32), hot: (u32, u32)) -> (u32, u32) {
-    let (w, h) = (size.0 as usize, size.1 as usize);
-    let mut max_x = hot.0.min(size.0.saturating_sub(1)) as usize;
-    let mut max_y = hot.1.min(size.1.saturating_sub(1)) as usize;
-    for y in 0..h {
-        let row = y * w * 4;
-        for x in 0..w {
-            if rgba.get(row + x * 4 + 3).copied().unwrap_or(0) != 0 {
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
-            }
-        }
-    }
-    (
-        (max_x as u32 + 1).min(size.0).max(1),
-        (max_y as u32 + 1).min(size.1).max(1),
-    )
-}
-
-/// A glyph resampled and fitted strictly inside the 64×64 hardware cursor plane.
-#[cfg(any(target_os = "windows", test))]
-struct FittedCursor {
-    rgba: Vec<u8>,
-    size: (u32, u32),
-    hot: (u32, u32),
-}
-
-/// Fits a resampled cursor `(rgba, size, hot_spot)` strictly inside a `HW_CURSOR_SIZE`×`HW_CURSOR_SIZE`
-/// (64×64) hardware cursor plane:
-/// - If already `<= 64×64`, returns it unchanged (1:1 pixel fidelity).
-/// - If larger only due to transparent right/bottom padding, crops cleanly to the visible extent
-///   (`<= 64×64`) keeping 1:1 pixel fidelity and exact hot spot.
-/// - If visible pixels genuinely exceed 64 px, aspect-fits down into `<= 64×64` and scales the
-///   hot spot proportionally.
-#[cfg(any(target_os = "windows", test))]
-fn fit_hardware_plane(
-    glyph: &Glyph,
-    size: (u32, u32),
-    hot_spot: (f64, f64),
-) -> Option<FittedCursor> {
-    let clamp_hot =
-        |v: f64, extent: u32| v.round().clamp(0.0, extent.saturating_sub(1) as f64) as u32;
-    let pixels = resample(glyph, size)?;
-    let hot = (clamp_hot(hot_spot.0, size.0), clamp_hot(hot_spot.1, size.1));
-    if size.0 <= HW_CURSOR_SIZE && size.1 <= HW_CURSOR_SIZE {
-        return Some(FittedCursor {
-            rgba: pixels,
-            size,
-            hot,
-        });
-    }
-    let vis = visible_extent(&pixels, size, hot);
-    if vis.0 <= HW_CURSOR_SIZE && vis.1 <= HW_CURSOR_SIZE {
-        let mut cropped = vec![0u8; (vis.0 as usize) * (vis.1 as usize) * 4];
-        let src_row = (size.0 as usize) * 4;
-        let dst_row = (vis.0 as usize) * 4;
-        for y in 0..vis.1 as usize {
-            cropped[y * dst_row..(y + 1) * dst_row]
-                .copy_from_slice(&pixels[y * src_row..y * src_row + dst_row]);
-        }
-        return Some(FittedCursor {
-            rgba: cropped,
-            size: vis,
-            hot,
-        });
-    }
-    let scale = f64::from(HW_CURSOR_SIZE) / f64::from(vis.0.max(vis.1));
-    let fit_w = ((f64::from(vis.0) * scale).round() as u32).clamp(1, HW_CURSOR_SIZE);
-    let fit_h = ((f64::from(vis.1) * scale).round() as u32).clamp(1, HW_CURSOR_SIZE);
-    // Resample from the cropped visible image so transparent outer margin doesn't shrink the glyph.
-    let mut cropped = vec![0u8; (vis.0 as usize) * (vis.1 as usize) * 4];
-    let src_row = (size.0 as usize) * 4;
-    let dst_row = (vis.0 as usize) * 4;
-    for y in 0..vis.1 as usize {
-        cropped[y * dst_row..(y + 1) * dst_row]
-            .copy_from_slice(&pixels[y * src_row..y * src_row + dst_row]);
-    }
-    let cropped_glyph = Glyph {
-        width: vis.0,
-        height: vis.1,
-        hot_spot: (0, 0),
-        rgba: cropped,
-    };
-    let fitted = resample(&cropped_glyph, (fit_w, fit_h))?;
-    let fit_hot = (
-        clamp_hot(hot_spot.0 * scale, fit_w),
-        clamp_hot(hot_spot.1 * scale, fit_h),
-    );
-    Some(FittedCursor {
-        rgba: fitted,
-        size: (fit_w, fit_h),
-        hot: fit_hot,
-    })
-}
-
-/// Builds a cursor on Windows: prefers a static native Win32 hardware `HCURSOR` via
-/// `CreateIconIndirect` (strictly clamped to `<= 64×64` respecting `GetSystemMetrics` cursor
-/// dimensions across 100%/125%/150%/200%+ DPI), falling back cleanly to `SDL_CreateColorCursor`
-/// when `REIMS_VGPU_NATIVE_CURSOR=0` or if Win32 cursor creation fails.
-#[cfg(target_os = "windows")]
-fn build(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<Cursor> {
-    if native_cursor_enabled() {
-        if let Some(native) = build_native(glyph, points_per_pixel) {
-            return Some(native);
-        }
-        static FALLBACK_LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        FALLBACK_LOGGED.get_or_init(|| {
-            log::info!(
-                "window cursor: CreateIconIndirect failed; falling back cleanly to SDL cursor"
-            );
-        });
-    } else {
-        static DISABLED_LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        DISABLED_LOGGED.get_or_init(|| {
-            log::info!("window cursor: REIMS_VGPU_NATIVE_CURSOR=0; using standard SDL cursor path");
-        });
-    }
-    build_sdl(glyph, points_per_pixel, density).map(Cursor::Sdl)
-}
-
-/// Builds a true static Win32 hardware `HCURSOR` via `CreateIconIndirect` (32×32 or 64×64 32-bit
-/// BGRA top-down `BITMAPV5HEADER` DIB + 1-bit AND mask, `fIcon = FALSE`), completely bypassing
-/// SDL3's `ACON` animated cursor wrapper.
-#[cfg(target_os = "windows")]
-fn build_native(glyph: &Glyph, points_per_pixel: f64) -> Option<Cursor> {
-    use std::ptr::null_mut;
-    use std::sync::OnceLock;
-    use windows_sys::Win32::Foundation::FALSE;
-    use windows_sys::Win32::Graphics::Gdi::{
-        BI_BITFIELDS, BITMAPV5HEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
-        GetDC, ReleaseDC,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, GetSystemMetrics, ICONINFO, SM_CXCURSOR, SM_CYCURSOR,
-    };
-
-    let sized = geometry::cursor_size(
-        (glyph.width, glyph.height),
-        glyph.hot_spot,
-        points_per_pixel,
-    );
-    let whole = |v: f64| v.round().max(1.0) as u32;
-    let target = (whole(sized.size.0), whole(sized.size.1));
-    let FittedCursor {
-        rgba,
-        size: placed,
-        hot,
-    } = fit_hardware_plane(glyph, target, sized.hot_spot)?;
-
-    // SAFETY: standard Win32 metric queries; return 0 on headless/unavailable sessions.
-    let (sm_cx, sm_cy) = unsafe { (GetSystemMetrics(SM_CXCURSOR), GetSystemMetrics(SM_CYCURSOR)) };
-    let plane_u32 = hw_plane_side(placed, sm_cx, sm_cy);
-    let plane = plane_u32 as usize;
-    let side = plane_u32 as i32;
-    // SAFETY: BITMAPV5HEADER is plain data; zeroing initializes all fields cleanly.
-    let mut header: BITMAPV5HEADER = unsafe { std::mem::zeroed() };
-    header.bV5Size = size_of::<BITMAPV5HEADER>() as u32;
-    header.bV5Width = side;
-    header.bV5Height = -side; // top-down DIB
-    header.bV5Planes = 1;
-    header.bV5BitCount = 32;
-    header.bV5Compression = BI_BITFIELDS;
-    header.bV5RedMask = 0x00FF_0000;
-    header.bV5GreenMask = 0x0000_FF00;
-    header.bV5BlueMask = 0x0000_00FF;
-    header.bV5AlphaMask = 0xFF00_0000;
-
-    let mut bits: *mut std::ffi::c_void = null_mut();
-    // SAFETY: desktop DC used solely to create a 32-bit DIB section, released immediately.
-    let hbm_color = unsafe {
-        let hdc = GetDC(null_mut());
-        let bmp = CreateDIBSection(
-            hdc,
-            (&raw const header).cast(),
-            DIB_RGB_COLORS,
-            &raw mut bits,
-            null_mut(),
-            0,
-        );
-        if !hdc.is_null() {
-            ReleaseDC(null_mut(), hdc);
-        }
-        bmp
-    };
-    if hbm_color.is_null() || bits.is_null() {
-        if !hbm_color.is_null() {
-            // SAFETY: GDI object created above.
-            unsafe { DeleteObject(hbm_color) };
-        }
-        return None;
-    }
-
-    // `plane×plane` 1-bpp monochrome AND mask (4 bytes/row at 32×32, 8 bytes/row at 64×64;
-    // both WORD-aligned as required by `CreateBitmap`; 1 = transparent, 0 = opaque).
-    let mask_row_bytes = plane / 8;
-    let mut mask = vec![0xFFu8; plane * mask_row_bytes];
-
-    // SAFETY: `bits` points to `plane * plane * 4` writable bytes allocated by `CreateDIBSection`.
-    unsafe {
-        let dst = std::slice::from_raw_parts_mut(bits.cast::<u8>(), plane * plane * 4);
-        dst.fill(0);
-        let pw = (placed.0 as usize).min(plane);
-        let ph = (placed.1 as usize).min(plane);
-        for y in 0..ph {
-            for x in 0..pw {
-                let src_at = (y * (placed.0 as usize) + x) * 4;
-                let dst_at = (y * plane + x) * 4;
-                let r = rgba[src_at];
-                let g = rgba[src_at + 1];
-                let b = rgba[src_at + 2];
-                let a = rgba[src_at + 3];
-                if a != 0 {
-                    // Win32 CreateIconIndirect takes straight BGRA in the 32-bit color DIB.
-                    dst[dst_at] = b;
-                    dst[dst_at + 1] = g;
-                    dst[dst_at + 2] = r;
-                    dst[dst_at + 3] = a;
-                    mask[y * mask_row_bytes + (x >> 3)] &= !(0x80u8 >> (x & 7));
-                }
-            }
-        }
-    }
-
-    // SAFETY: `mask` has `plane * mask_row_bytes` bytes matching a `plane×plane` 1-bpp bitmap.
-    let hbm_mask = unsafe { CreateBitmap(side, side, 1, 1, mask.as_ptr().cast()) };
-    if hbm_mask.is_null() {
-        // SAFETY: GDI object created above.
-        unsafe { DeleteObject(hbm_color) };
-        return None;
-    }
-
-    let info = ICONINFO {
-        fIcon: FALSE,
-        xHotspot: hot.0,
-        yHotspot: hot.1,
-        hbmMask: hbm_mask,
-        hbmColor: hbm_color,
-    };
-    // SAFETY: `info` references live GDI bitmaps; `CreateIconIndirect` copies their data.
-    let hcursor = unsafe { CreateIconIndirect(&raw const info) };
-    // SAFETY: both temporary GDI bitmaps are no longer needed after `CreateIconIndirect`.
-    unsafe {
-        DeleteObject(hbm_color);
-        DeleteObject(hbm_mask);
-    }
-    if hcursor.is_null() {
-        return None;
-    }
-
-    static LOGGED: OnceLock<()> = OnceLock::new();
-    LOGGED.get_or_init(|| {
-        log::info!(
-            "window cursor: native static Win32 HCURSOR via CreateIconIndirect \
-             ({plane_u32}x{plane_u32} hardware plane, SM_CX/CYCURSOR={sm_cx}x{sm_cy}, \
-             bypasses SDL3 ACON; first glyph {}x{} -> {}x{}, hot ({},{}))",
-            glyph.width,
-            glyph.height,
-            placed.0,
-            placed.1,
-            hot.0,
-            hot.1
-        );
-    });
-    Some(Cursor::Native(hcursor))
+    (!cursor.is_null()).then_some(Cursor(cursor))
 }
 
 /// The pixels of the images SDL takes for a cursor of `size` in SDL's sizes, on a window of
@@ -725,84 +327,5 @@ mod tests {
         let empty = Glyph::default();
         assert_eq!(resample(&empty, (2, 2)), None);
         assert_eq!(resample(&glyph(), (0, 2)), None);
-    }
-
-    /// Oversized glyphs with transparent margins crop 1:1 into 64×64; genuinely oversized glyphs
-    /// aspect-fit cleanly inside 64×64 with scaled hot spot, and Windows creates a static HCURSOR.
-    #[test]
-    fn oversized_glyph_fits_strictly_within_64x64_hardware_plane() {
-        // 80×80 glyph whose opaque pixels all lie inside 40×30 -> cropped 1:1 with exact hot spot.
-        let mut padded = vec![0u8; 80 * 80 * 4];
-        for y in 0..30 {
-            for x in 0..40 {
-                let at = (y * 80 + x) * 4;
-                padded[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
-            }
-        }
-        let g_padded = Glyph {
-            width: 80,
-            height: 80,
-            hot_spot: (8, 6),
-            rgba: padded,
-        };
-        let fitted = fit_hardware_plane(&g_padded, (80, 80), (8.0, 6.0)).unwrap();
-        assert_eq!(fitted.size, (40, 30));
-        assert_eq!(fitted.hot, (8, 6));
-        assert_eq!(fitted.rgba.len(), 40 * 30 * 4);
-
-        // 128×96 fully opaque glyph -> aspect-fitted to 64×48, hot spot halved.
-        let g_big = Glyph {
-            width: 128,
-            height: 96,
-            hot_spot: (32, 16),
-            rgba: vec![255u8; 128 * 96 * 4],
-        };
-        let fitted = fit_hardware_plane(&g_big, (128, 96), (32.0, 16.0)).unwrap();
-        assert_eq!(fitted.size, (64, 48));
-        assert_eq!(fitted.hot, (16, 8));
-        assert_eq!(fitted.rgba.len(), 64 * 48 * 4);
-
-        #[cfg(target_os = "windows")]
-        {
-            let mut cache = CursorCache::default();
-            let first = cache.cursor(Some(&g_padded), 1.0, 1.0);
-            assert!(first.is_some());
-            assert_ne!(first.and_then(Cursor::native_handle).unwrap_or(0), 0);
-            let second = cache.cursor(Some(&g_big), 1.0, 1.0);
-            assert!(second.is_some());
-            assert!(cache.retired.is_some());
-            cache.drop_retired();
-            assert!(cache.retired.is_none());
-        }
-    }
-
-    /// `REIMS_VGPU_NATIVE_CURSOR` kill-switch defaults ON and disables cleanly on
-    /// `0`/`false`/`off`/`no` (case-insensitive), and `hw_plane_side` respects multi-DPI
-    /// `SM_CXCURSOR`/`SM_CYCURSOR` while clamping strictly to `<= 64×64`.
-    #[test]
-    fn native_cursor_kill_switch_and_multi_dpi_plane_sizing() {
-        assert!(native_cursor_enabled_from(None));
-        assert!(native_cursor_enabled_from(Some("1")));
-        assert!(native_cursor_enabled_from(Some("true")));
-        assert!(native_cursor_enabled_from(Some("on")));
-        for off in [
-            "0", " 0 ", "false", "FALSE", "False", "off", "OFF", "no", "NO",
-        ] {
-            assert!(
-                !native_cursor_enabled_from(Some(off)),
-                "expected {off:?} to disable native Win32 cursor"
-            );
-        }
-
-        // 100% DPI (SM_CXCURSOR=32): <=32 glyph uses 32×32; larger HiDPI glyph uses 64×64.
-        assert_eq!(hw_plane_side((24, 24), 32, 32), 32);
-        assert_eq!(hw_plane_side((32, 32), 32, 32), 32);
-        assert_eq!(hw_plane_side((48, 48), 32, 32), 64);
-        // 125% (40), 150% (48), 200% (64), 250% (80), and headless (0) all clamp strictly to 64.
-        assert_eq!(hw_plane_side((40, 40), 40, 40), 64);
-        assert_eq!(hw_plane_side((48, 48), 48, 48), 64);
-        assert_eq!(hw_plane_side((64, 64), 64, 64), 64);
-        assert_eq!(hw_plane_side((64, 64), 80, 80), 64);
-        assert_eq!(hw_plane_side((24, 24), 0, 0), 64);
     }
 }

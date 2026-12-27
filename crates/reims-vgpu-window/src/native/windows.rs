@@ -173,11 +173,10 @@ use windows_sys::Win32::UI::Input::{
 use windows_sys::Win32::UI::Shell::TaskbarList;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CallWindowProcW, GWLP_WNDPROC, GetWindowInfo, HCBT_ACTIVATE, HCBT_DESTROYWND,
-    HCURSOR, HTCLIENT, IDC_ARROW, IDCANCEL, IDOK, LoadCursorW, MB_DEFBUTTON2, MB_ICONWARNING,
-    MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MSG as WinMsg, MessageBoxW, PostMessageW, SetCursor,
-    SetDlgItemTextW, SetWindowLongPtrW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWINFO,
-    WM_COMMAND, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_KEYDOWN, WM_QUERYENDSESSION, WM_SETCURSOR,
-    WM_SIZING, WM_SYSKEYDOWN, WNDPROC,
+    IDCANCEL, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
+    MSG as WinMsg, MessageBoxW, PostMessageW, SetDlgItemTextW, SetWindowLongPtrW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWINFO, WM_COMMAND, WM_ENTERMENULOOP,
+    WM_ENTERSIZEMOVE, WM_KEYDOWN, WM_QUERYENDSESSION, WM_SIZING, WM_SYSKEYDOWN, WNDPROC,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
@@ -348,110 +347,9 @@ const HOLDS: &str = "macOS is running in this VM. Cancel, and shut macOS down fi
 /// What it shows while the VM is being saved ([`Topic::Saving`]).
 const HOLDS_SAVING: &str = "This VM is being saved, and turns off by itself.";
 
-/// What cursor `session_proc` sets on `WM_SETCURSOR` inside a window's client area (`HTCLIENT`),
-/// bypassing SDL3's `WIN_CreateAnimatedCursorInternal` (`ACON` animated cursor) path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NativeCursor {
-    /// Leave cursor handling to SDL (default arrow / non-guest / SDL fallback).
-    Sdl,
-    /// Hide the cursor over the client area (`SetCursor(null)`).
-    Hidden,
-    /// Show this static Win32 hardware `HCURSOR` (non-null pointer stored as `usize`).
-    Handle(usize),
-}
-
 thread_local! {
     /// The procedure SDL gave its windows, all of one class, which [`session_proc`] stands before.
     static SDL_PROC: Cell<WNDPROC> = const { Cell::new(None) };
-    /// Per-window static Win32 hardware cursor state, keyed by `HWND as usize`.
-    static CURSORS: RefCell<Vec<(usize, NativeCursor)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Sets the native Win32 cursor state for `hwnd`, optionally calling `SetCursor` immediately when
-/// the window currently holds mouse focus (`apply_now`). Must be called BEFORE destroying any
-/// previous `HCURSOR` handle that was installed on `hwnd`.
-///
-/// # Safety
-///
-/// On the UI thread that owns `hwnd`; any `NativeCursor::Handle(h)` must name a live `HCURSOR`
-/// kept alive until replaced or forgotten via [`forget_cursor`].
-pub(crate) unsafe fn set_window_cursor(hwnd: *mut c_void, cursor: NativeCursor, apply_now: bool) {
-    if hwnd.is_null() {
-        return;
-    }
-    let key = hwnd as usize;
-    CURSORS.with(|cursors| {
-        let mut cursors = cursors.borrow_mut();
-        if let Some((_, existing)) = cursors.iter_mut().find(|(at, _)| *at == key) {
-            *existing = cursor;
-        } else {
-            cursors.push((key, cursor));
-        }
-    });
-    if apply_now {
-        // Always apply when requested: SDL (e.g. exiting relative mouse mode or regaining focus)
-        // can reset Win32's active thread cursor while `CURSORS[hwnd]` stays unchanged, and
-        // Win32's `SetCursor` is an O(1) no-op when the cursor handle is already active.
-        // SAFETY: on the UI thread with mouse focus; `cursor` is live per the caller's promise.
-        unsafe { apply_native_cursor(cursor) };
-    }
-}
-
-/// Forgets any native cursor state installed for `hwnd` (called before the window's `CursorCache`
-/// drops and destroys its `HCURSOR` handles).
-///
-/// # Safety
-///
-/// On the UI thread that owns `hwnd`.
-pub(crate) unsafe fn forget_cursor(hwnd: *mut c_void) {
-    if hwnd.is_null() {
-        return;
-    }
-    let key = hwnd as usize;
-    let had_handle = CURSORS.with(|cursors| {
-        let mut cursors = cursors.borrow_mut();
-        let pos = cursors.iter().position(|&(at, _)| at == key);
-        pos.map(|idx| cursors.remove(idx).1)
-    });
-    if matches!(had_handle, Some(NativeCursor::Handle(_))) {
-        // SAFETY: replace with the system arrow before the old HCURSOR is destroyed.
-        unsafe { apply_native_cursor(NativeCursor::Sdl) };
-    }
-}
-
-/// Looks up the native cursor state installed for `hwnd`.
-fn cursor_of(hwnd: HWND) -> NativeCursor {
-    CURSORS.with(|cursors| {
-        cursors
-            .borrow()
-            .iter()
-            .find(|&&(at, _)| at == hwnd as usize)
-            .map_or(NativeCursor::Sdl, |&(_, cursor)| cursor)
-    })
-}
-
-/// Applies `cursor` immediately via Win32 `SetCursor`.
-///
-/// # Safety
-///
-/// On the UI thread; any `NativeCursor::Handle(h)` must be a live `HCURSOR`.
-unsafe fn apply_native_cursor(cursor: NativeCursor) {
-    match cursor {
-        NativeCursor::Handle(h) if h != 0 => {
-            // SAFETY: live static HCURSOR owned by the window's CursorCache.
-            unsafe { SetCursor(h as HCURSOR) };
-        }
-        NativeCursor::Hidden => {
-            // SAFETY: null hides the cursor in Win32.
-            unsafe { SetCursor(null_mut()) };
-        }
-        NativeCursor::Handle(_) | NativeCursor::Sdl => {
-            // SAFETY: standard system arrow cursor (shared handle, not destroyed).
-            let arrow = unsafe { LoadCursorW(null_mut(), IDC_ARROW) };
-            // SAFETY: valid system cursor handle (or null if unavailable).
-            unsafe { SetCursor(arrow) };
-        }
-    }
 }
 
 /// Has the window whose handle is `hwnd` hold the end of the person's session (the module doc, "A
@@ -473,34 +371,13 @@ pub(super) unsafe fn hold_session(hwnd: *mut c_void) {
     SDL_PROC.set(unsafe { std::mem::transmute::<isize, WNDPROC>(before) });
 }
 
-/// The window's procedure: handles `WM_SETCURSOR` in the client area with our static Win32
-/// hardware `HCURSOR`, answers no to `WM_QUERYENDSESSION`, and forwards everything else to SDL.
+/// The window's procedure: no to the end of the session, with the reason, and SDL's for all else.
 unsafe extern "system" fn session_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message == WM_SETCURSOR {
-        let hit_test = (lparam as usize & 0xFFFF) as u32;
-        if hit_test == HTCLIENT {
-            match cursor_of(hwnd) {
-                NativeCursor::Handle(h) if h != 0 => {
-                    // SAFETY: live static HCURSOR owned by this window's CursorCache on this thread.
-                    unsafe { SetCursor(h as HCURSOR) };
-                    return TRUE as LRESULT;
-                }
-                NativeCursor::Hidden => {
-                    // SAFETY: null hides the cursor over the client area.
-                    unsafe { SetCursor(null_mut()) };
-                    return TRUE as LRESULT;
-                }
-                NativeCursor::Handle(_) | NativeCursor::Sdl => {}
-            }
-        }
-        // SAFETY: non-client hit tests (resize borders, title bar) and Sdl mode go to SDL.
-        return unsafe { CallWindowProcW(SDL_PROC.get(), hwnd, message, wparam, lparam) };
-    }
     if message != WM_QUERYENDSESSION {
         // SAFETY: the window's procedure before this one, with the message as it came.
         return unsafe { CallWindowProcW(SDL_PROC.get(), hwnd, message, wparam, lparam) };
@@ -1338,32 +1215,6 @@ mod tests {
         unsafe {
             SetWindowTextW(hwnd, wide("title").as_ptr());
             assert_eq!(GetWindowTextLengthW(hwnd), 5);
-            DestroyWindow(hwnd);
-        }
-    }
-
-    /// Subclassed window intercepts `WM_SETCURSOR` in `HTCLIENT` when a native cursor override is
-    /// installed, and forwards non-client hit tests and `NativeCursor::Sdl` to the original proc.
-    #[test]
-    fn session_proc_handles_client_wm_setcursor_override() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, HTLEFT, SendMessageW};
-        let hwnd = hidden_window();
-        // SAFETY: `hwnd` is a live window of this thread.
-        unsafe { hold_session(hwnd) };
-        // SAFETY: live window of this thread.
-        unsafe { set_window_cursor(hwnd, NativeCursor::Hidden, false) };
-        // SAFETY: WM_SETCURSOR with HTCLIENT in low word of lParam.
-        let handled =
-            unsafe { SendMessageW(hwnd, WM_SETCURSOR, hwnd as WPARAM, HTCLIENT as LPARAM) };
-        assert_eq!(handled, TRUE as LRESULT);
-        // Non-client hit test must NOT be swallowed by our override.
-        // SAFETY: WM_SETCURSOR with HTLEFT.
-        let non_client =
-            unsafe { SendMessageW(hwnd, WM_SETCURSOR, hwnd as WPARAM, HTLEFT as LPARAM) };
-        assert_eq!(non_client, 0);
-        // SAFETY: cleanup on owning thread.
-        unsafe {
-            forget_cursor(hwnd);
             DestroyWindow(hwnd);
         }
     }
