@@ -120,6 +120,7 @@ pub fn replace_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// A new file at `path` that its user alone may read and write.
 pub fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    reims_restore::sys::steps::step("private_file", path)?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]

@@ -12,6 +12,7 @@
 
 use crate::os::{UnixStream, unless_closed};
 use anyhow::{Result, bail};
+use reims_restore::sys::steps;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -197,6 +198,7 @@ impl Qmp {
     /// Runs `command`: its answer, by the `id` QEMU gives back with it. One that comes after its
     /// own command's timeout is the next command's no more, and is left out.
     pub fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value> {
+        steps::step("QMP", command)?;
         self.sent += 1;
         let mut msg = json!({ "execute": command, "id": self.sent });
         if let Some(a) = arguments {
@@ -219,6 +221,8 @@ impl Qmp {
                 continue;
             }
             if let Some(r) = v.get("return") {
+                // QEMU did it, though this client may not hear.
+                steps::step("QMP's answer to", command)?;
                 return Ok(r.clone());
             }
             if let Some(e) = v.get("error") {

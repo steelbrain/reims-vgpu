@@ -238,6 +238,7 @@ pub fn private_dir(d: &Path) -> Result<()> {
 /// Makes the directory `d`, which must not exist; in the user's own temporary directory, it
 /// takes that directory's access list.
 pub fn create_private_dir(d: &Path) -> io::Result<()> {
+    reims_restore::sys::steps::step("create_private_dir", d)?;
     std::fs::create_dir(d)
 }
 

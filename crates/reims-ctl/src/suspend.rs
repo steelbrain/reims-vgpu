@@ -47,7 +47,7 @@ use crate::runtime;
 use crate::vm::Vm;
 use crate::work::{Count, Counted};
 use anyhow::{Context, Result, anyhow, bail};
-use reims_restore::sys::{rename, sync_dir, synced};
+use reims_restore::sys::{steps, sync_dir, synced};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -217,7 +217,7 @@ struct Stamp {
 impl Stamp {
     fn of(path: &Path) -> Result<Stamp> {
         let read = || -> Result<Stamp> {
-            let m = std::fs::metadata(path)?;
+            let m = steps::metadata(path)?;
             let changed = m.modified()?.duration_since(std::time::UNIX_EPOCH)?;
             Ok(Stamp {
                 path: path.to_path_buf(),
@@ -274,7 +274,7 @@ fn kept_build(vm: &Vm) -> Option<PathBuf> {
 /// Whether the QEMU `kept` is the file `installed`, linked or copied ([`link_tree`]): of its size,
 /// and last changed when it was, but for the 2 s to which some file systems keep that time.
 fn same_build(kept: &Path, installed: &Path) -> bool {
-    let of = |p: &Path| std::fs::metadata(p).and_then(|m| Ok((m.len(), m.modified()?)));
+    let of = |p: &Path| steps::metadata(p).and_then(|m| Ok((m.len(), m.modified()?)));
     let (Ok((a, then)), Ok((b, now))) = (of(kept), of(installed)) else {
         return true;
     };
@@ -353,7 +353,7 @@ pub(crate) fn suspended_on(dir: &Path, files: &[PathBuf]) {
         changing: false,
         files: files.iter().map(stamp).collect(),
     };
-    std::fs::create_dir_all(dir.join(DIR)).unwrap();
+    steps::create_dir_all(dir.join(DIR)).unwrap();
     let text = toml::to_string(&record).unwrap();
     std::fs::write(dir.join(DIR).join(RECORD), text).unwrap();
 }
@@ -367,7 +367,7 @@ pub fn tidy(vm: &Vm) -> bool {
     }
     let cut_off = vm.dir.join(PART).exists();
     for left in [PART, USED, QEMU] {
-        let _ = std::fs::remove_dir_all(vm.dir.join(left));
+        let _ = steps::remove_dir_all(vm.dir.join(left));
     }
     cut_off
 }
@@ -382,8 +382,7 @@ pub fn discard(vm: &Vm) -> Result<bool> {
         bail!("{} runs (pid {p}): nothing was discarded", vm.name());
     }
     let dir = vm.dir.join(DIR);
-    std::fs::remove_dir_all(&dir)
-        .with_context(|| format!("remove {}", crate::paths::tilde(&dir)))?;
+    steps::remove_dir_all(&dir).with_context(|| format!("remove {}", crate::paths::tilde(&dir)))?;
     tidy(vm);
     Ok(true)
 }
@@ -512,7 +511,7 @@ pub fn end_cut_off(q: &mut Qmp) -> Result<()> {
 /// suspend took out, and removes what there is of its state.
 pub fn clear_cut_off(vm: &Vm, q: &mut Qmp) {
     crate::usb::put_back(vm, q);
-    let _ = std::fs::remove_dir_all(vm.dir.join(PART));
+    let _ = steps::remove_dir_all(vm.dir.join(PART));
 }
 
 /// A stop of `vm` while a suspend of it is under way: waits for the suspend, which ends the VM once
@@ -566,7 +565,7 @@ pub fn given_up(vm: &Vm) -> &'static str {
     if saved(vm) {
         return "it was saved before it could be given up: it is suspended";
     }
-    let _ = std::fs::remove_dir_all(vm.dir.join(PART));
+    let _ = steps::remove_dir_all(vm.dir.join(PART));
     "its save was not finished, and it is off: what was unsaved in its open apps is lost"
 }
 
@@ -623,7 +622,7 @@ pub fn suspend_while(
         return Ok(false);
     }
     crate::usb::put_back(vm, &mut q);
-    let _ = std::fs::remove_dir_all(vm.dir.join(USED));
+    let _ = steps::remove_dir_all(vm.dir.join(USED));
     let_go_of_kept(vm, standing.runs_on_kept);
     Ok(true)
 }
@@ -633,7 +632,7 @@ pub fn suspend_while(
 /// names the files in it.
 fn let_go_of_kept(vm: &Vm, runs_on_kept: bool) {
     if !runs_on_kept {
-        let _ = std::fs::remove_dir_all(vm.dir.join(QEMU));
+        let _ = steps::remove_dir_all(vm.dir.join(QEMU));
     }
 }
 
@@ -642,10 +641,10 @@ fn let_go_of_kept(vm: &Vm, runs_on_kept: bool) {
 /// An error leaves it as it was.
 fn run_from(dir: &Path, vm: &Vm, q: &mut Qmp) -> Result<()> {
     let used = vm.dir.join(USED);
-    let _ = std::fs::remove_dir_all(&used);
-    rename(dir, &used)?;
+    let _ = steps::remove_dir_all(&used);
+    steps::rename(dir, &used)?;
     if let Err(e) = q.execute("cont", None) {
-        rename(&used, dir)?;
+        steps::rename(&used, dir)?;
         return Err(e);
     }
     Ok(())
@@ -700,9 +699,9 @@ fn stand(
     crate::outbox::take_out(&mut q, name)?;
     let tsc_frequency = tsc_frequency(&mut q)?;
     for left in [PART, USED] {
-        let _ = std::fs::remove_dir_all(vm.dir.join(left));
+        let _ = steps::remove_dir_all(vm.dir.join(left));
     }
-    let runs_on_kept = runs_on(&std::fs::canonicalize(&vm.dir)?.join(QEMU), &exe, &args);
+    let runs_on_kept = runs_on(&steps::canonicalize(&vm.dir)?.join(QEMU), &exe, &args);
     let (program, args) = keep_qemu(&vm.dir, &exe, args)?;
     let record = Record {
         version: RECORD_VERSION,
@@ -1119,7 +1118,7 @@ fn save(
         return Ok(());
     };
     let given_up = part.join(GIVE_UP).exists();
-    let _ = std::fs::remove_dir_all(&part);
+    let _ = steps::remove_dir_all(&part);
     if given_up {
         return Err(GivenUp.into());
     }
@@ -1200,9 +1199,7 @@ fn save_stopped(
     progress("saving: writing it to the disk");
     // Windows writes a file out only through a handle that may write it, and renames no
     // directory while a file in it is open: each is closed again here.
-    record.state_bytes = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&state)
+    record.state_bytes = steps::open_to_write(&state)
         .and_then(|f| synced(&f).and_then(|()| f.metadata()))
         .context("write the state to the disk")?
         .len();
@@ -1212,7 +1209,7 @@ fn save_stopped(
         synced(&f)
     })?;
     let _ = sync_dir(part);
-    rename(part, &vm.dir.join(DIR))?;
+    steps::rename(part, vm.dir.join(DIR))?;
     Ok(())
 }
 
@@ -1298,8 +1295,8 @@ struct Unpacking {
 impl Unpacking {
     /// Unpacks `state` into the QEMU that listens on `vm`'s socket ([`Vm::state_socket`]).
     fn start(vm: &Vm, state: &Path) -> Result<Unpacking> {
-        let file = std::fs::File::open(state)
-            .with_context(|| format!("open {}", crate::paths::tilde(state)))?;
+        let file =
+            steps::open(state).with_context(|| format!("open {}", crate::paths::tilde(state)))?;
         let socket = vm.state_socket();
         let qemu = crate::os::connect_within(&socket, QMP_WAIT);
         let _ = std::fs::remove_file(&socket);
@@ -1415,13 +1412,13 @@ fn file_named(arg: &str, key: &str) -> Option<PathBuf> {
 /// brings the VM back.
 fn keep_qemu(dir: &Path, exe: &Path, args: Vec<String>) -> Result<(PathBuf, Vec<String>)> {
     // As /proc names `exe`, which may be there already.
-    let kept = std::fs::canonicalize(dir)?.join(QEMU);
+    let kept = steps::canonicalize(dir)?.join(QEMU);
     let mut args = cleaned(args);
     if runs_on(&kept, exe, &args) {
         return Ok((exe.to_path_buf(), args));
     }
-    let _ = std::fs::remove_dir_all(&kept);
-    std::fs::create_dir_all(&kept)?;
+    let _ = steps::remove_dir_all(&kept);
+    steps::create_dir_all(&kept)?;
     let bin = exe.parent().filter(|b| b.ends_with("bin"));
     let program = match (bin.and_then(Path::parent), exe.file_name()) {
         (Some(build), Some(file)) => {
@@ -1533,7 +1530,7 @@ fn path_end(at: &str) -> usize {
 
 /// Whether `a` names the directory `dir`, whose path has no symbolic link in it.
 fn is_same_dir(a: &Path, dir: &Path) -> bool {
-    a == dir || std::fs::canonicalize(a).is_ok_and(|a| a == dir)
+    a == dir || steps::canonicalize(a).is_ok_and(|a| a == dir)
 }
 
 /// The value of option `key` in `arg`, a QEMU option's, still escaped, and where it lies.
@@ -1550,7 +1547,7 @@ fn option_value(arg: &str, key: &str) -> Option<(std::ops::Range<usize>, String)
 /// The directory `from` and all it holds, at `to`: a file as a hard link where the file system
 /// makes one, else a copy.
 fn link_tree(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
+    steps::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
         let (src, dst, kind) = (e.path(), to.join(e.file_name()), e.file_type()?);
@@ -1594,8 +1591,8 @@ fn read(vm: &Vm) -> Result<Record> {
 /// The record of the VM whose directory is `dir`.
 fn read_in(dir: &Path) -> Result<Record> {
     let at = dir.join(DIR).join(RECORD);
-    let text = std::fs::read_to_string(&at)
-        .with_context(|| format!("read {}", crate::paths::tilde(&at)))?;
+    let text =
+        steps::read_to_string(&at).with_context(|| format!("read {}", crate::paths::tilde(&at)))?;
     let record: Record =
         toml::from_str(&text).with_context(|| format!("parse {}", crate::paths::tilde(&at)))?;
     if !(RECORD_UNPACKED..=RECORD_VERSION).contains(&record.version) {
@@ -1680,7 +1677,7 @@ pub fn keep_in(vm: &Vm, to: &Path) -> Result<()> {
 
 /// The space the state kept in `from` takes ([`keep_in`]).
 pub fn kept_bytes(from: &Path) -> u64 {
-    let state = std::fs::metadata(from.join(DIR).join(STATE));
+    let state = steps::metadata(from.join(DIR).join(STATE));
     state.map(|m| crate::os::allocated(&m)).unwrap_or(0)
 }
 
@@ -1702,7 +1699,7 @@ pub fn put_in(vm: &Vm, from: &Path) -> Result<()> {
     for left in [PART, USED, QEMU, DIR] {
         let left = vm.dir.join(left);
         if left.exists() {
-            std::fs::remove_dir_all(&left)
+            steps::remove_dir_all(&left)
                 .with_context(|| format!("remove {}", crate::paths::tilde(&left)))?;
         }
     }
@@ -1715,7 +1712,7 @@ pub fn put_in(vm: &Vm, from: &Path) -> Result<()> {
     let mut r = read_in(from)?;
     r.changing = true;
     write_record(&part.join(RECORD), &r)?;
-    rename(&part, &vm.dir.join(DIR))?;
+    steps::rename(&part, vm.dir.join(DIR))?;
     Ok(())
 }
 
@@ -1827,7 +1824,7 @@ impl Saved {
     fn back(&self, vm: &Vm, q: &mut Qmp) {
         crate::usb::put_back(vm, q);
         // The guest has every byte of it; what does not go now goes at the next start.
-        let _ = std::fs::remove_dir_all(vm.dir.join(USED));
+        let _ = steps::remove_dir_all(vm.dir.join(USED));
     }
 
     fn load_on(&self, q: &mut Qmp, vm: &Vm, cancel: &[&AtomicBool]) -> Result<()> {

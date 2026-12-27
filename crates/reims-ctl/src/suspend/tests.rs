@@ -504,6 +504,43 @@ fn a_load_that_fails_at_any_step_leaves_every_file_as_it_was() {
     }
 }
 
+/// The state of a suspended VM that a snapshot keeps comes back whole, or the VM says that it
+/// can't be brought back: never a state that a start takes for another. Once more, with nothing
+/// refused, it ends as it would have.
+#[test]
+fn a_kept_state_put_back_is_whole_after_any_refused_step() {
+    let mut bad = Vec::new();
+    let steps = steps::refused_in_turn(
+        |turn| {
+            let env = Env::new("suspend-put-in");
+            let vm = vm(&env);
+            leave_with(&vm, "as the snapshot has it");
+            let kept = env.root.join("kept");
+            keep_in(&vm, &kept).unwrap();
+            discard(&vm).unwrap();
+            leave_with(&vm, "as it is now");
+            let answer = turn.run(|| put_in(&vm, &kept).and_then(|()| settle(&vm)));
+            (env, vm, kept, answer)
+        },
+        |(_env, vm, kept, answer), step| {
+            if answer.is_ok() {
+                let memory = use_up(&vm);
+                if !matches!(memory.as_deref(), Ok("as the snapshot has it")) {
+                    bad.push(format!("{step}: put back, {memory:?}"));
+                }
+                return;
+            }
+            let again = put_in(&vm, &kept).and_then(|()| settle(&vm));
+            let memory = again.and_then(|()| use_up(&vm));
+            if !matches!(memory.as_deref(), Ok("as the snapshot has it")) {
+                bad.push(format!("{step}: put back again, {memory:?}"));
+            }
+        },
+    );
+    assert!(steps.len() > 5, "{steps:#?}");
+    assert_eq!(bad, Vec::<String>::new());
+}
+
 /// A state of another graphics driver is refused in the device's words, with both ways on: the
 /// driver it was suspended on, which the kept state still comes back on, and a fresh boot, which
 /// says what it loses. The suspend said so ahead

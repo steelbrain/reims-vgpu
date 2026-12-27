@@ -19,6 +19,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+pub mod steps;
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub mod syncs;
@@ -26,6 +27,7 @@ pub mod syncs;
 /// Writes the file or directory `f` to the disk it is on, as [`File::sync_all`] does, and on macOS
 /// where that is refused, with `fsync`.
 pub fn synced(f: &File) -> io::Result<()> {
+    steps::step("sync", "")?;
     sync_all(f)?;
     #[cfg(any(test, feature = "testkit"))]
     syncs::note(f);

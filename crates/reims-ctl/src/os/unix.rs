@@ -373,6 +373,7 @@ pub fn private_dir(d: &Path) -> Result<()> {
 
 /// Makes the directory `d`, which must not exist, the user's alone (0700).
 pub fn create_private_dir(d: &Path) -> io::Result<()> {
+    reims_restore::sys::steps::step("create_private_dir", d)?;
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(d)
 }
