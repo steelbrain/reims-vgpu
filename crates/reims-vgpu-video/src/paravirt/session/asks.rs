@@ -12,6 +12,9 @@
 //! - a message whose reply needs nothing of the session's thread does not wait for it: it is
 //!   answered as it comes ([`Arrivals::answer`]), and an asynchronous frame's by a clerk, a thread
 //!   of the session's own, once it has waited [`ANSWERED_SOON`] ([`Asks::clerk`]).
+//! - nothing more is sent to a session whose end the guest may no longer wait for
+//!   ([`Asks::guest_left`]): it forgets the session then, and its reader stops at a message for a
+//!   session it doesn't know as at such a reply (**read** in macOS 14.8.10's and 26.7.2's).
 //!
 //! A session that stands still for a save ([`super::Session::stand`]) has its guest stand still
 //! too, and no wait grows meanwhile. A message the clerk answered before the save has its header's
@@ -38,6 +41,12 @@ pub(crate) const CODED_REPLY_WITHIN: Duration = Duration::from_secs(9);
 /// does. Not at once, as the guest sends its next frame on the reply, and so stays a frame or two
 /// ahead of a session that keeps up.
 pub(crate) const ANSWERED_SOON: Duration = Duration::from_millis(350);
+
+/// Whether a message of `kind` ends a decoder's or an encoder's session (invalidate). The guest
+/// forgets the session on its reply, or once it gave that up.
+pub(crate) fn ends(kind: FourCc) -> bool {
+    matches!(&kind.to_be_bytes(), b"dinv" | b"einv")
+}
 
 /// How a message waits for its reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,6 +258,17 @@ impl Asks {
                 .is_some_and(|asked| asked.answered)
     }
 
+    /// Whether the guest may have given up waiting for the end of the session it asked for
+    /// ([`ends`]), and so know the session no longer.
+    pub(crate) fn guest_left(&self) -> bool {
+        let Some(runtime) = &self.runtime else {
+            return false;
+        };
+        let now = runtime.now();
+        (self.state.lock().asked.iter())
+            .any(|asked| ends(asked.kind) && asked.waited(now) > asked.waits.within)
+    }
+
     /// The message `bytes` was carried out: one that got no reply gets none.
     pub(crate) fn done(&self, bytes: &[u8]) {
         if let Ok(header) = read_header(bytes, 0) {
@@ -350,7 +370,7 @@ impl Asks {
                 next = Some(next.map_or(due, |next| next.min(due)));
             } else if waited <= asked.waits.within {
                 asked.answered = true;
-                shared.post(reply);
+                shared.post_reply(reply);
             }
         }
         next

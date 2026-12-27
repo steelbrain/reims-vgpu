@@ -96,6 +96,31 @@ impl<'a> Process<'a> {
         self.guest.send(kind, flags, id, Vec::new(), fill);
     }
 
+    /// Sends two frames, the first of which holds its decoder at `held` and both of which are
+    /// answered, and the end of the session behind them.
+    fn ends_behind_two_frames(&mut self, held: &Held) {
+        self.sends_frame(0);
+        self.hears(|process| process.waits.is_empty());
+        held.entered.recv_timeout(NO_HANG).expect("a decode held");
+        self.sends_frame(1);
+        self.passes(Duration::from_millis(400));
+        self.hears(|process| process.waits.is_empty());
+        self.sends(b"dinv", 7, |_| {});
+    }
+
+    /// Asks for the end of its frames, which the session's thread answers behind all it had to do:
+    /// that answer is the next the host sends it. A `rels` is the kext's.
+    fn hears_first_of_what_it_sends_now(&mut self) {
+        self.sends(b"dfin", 8, |_| {});
+        let mut sent = std::iter::repeat_with(|| self.guest.next());
+        let next = sent.find_map(|message| read_header(&message, 0).ok());
+        let next = next.unwrap();
+        assert_eq!(
+            (next.message_type, next.reply_id),
+            (FourCc::new(*b"dfin"), 8)
+        );
+    }
+
     /// Lets `time` pass, and gives up the replies that have not come in it.
     fn passes(&mut self, time: Duration) {
         self.time.advance(time);
@@ -234,6 +259,40 @@ fn a_slow_picture_leaves_the_guest_its_frames_and_its_ears() {
     assert_eq!(process.landed, [0, 1, 2]);
     assert_eq!(process.gave_up, [FourCc::new(*b"dfin")]);
     assert!(guest.quiet());
+}
+
+/// A guest that ends its session while a picture is slow, as a page closed on a busy host does, and
+/// gives up waiting for that, hears nothing more of the session's frames: it forgot the session, and
+/// its reader stops at a message for one it doesn't know as at a late reply.
+///
+/// Named mistake (12-27): each frame of the ended session went to the guest as its picture was
+/// done, and no other video of its process would have played.
+#[test]
+fn an_end_the_guest_gave_up_is_the_last_it_hears_of() {
+    let (guest, time, held) = started();
+    let mut process = Process::new(&guest, &time);
+    process.ends_behind_two_frames(&held);
+    process.passes(SLOW);
+    assert_eq!(process.gave_up, [FourCc::new(*b"dinv")]);
+    for _ in 0..2 {
+        held.release.send(()).unwrap();
+    }
+    process.hears_first_of_what_it_sends_now();
+}
+
+/// So does a guest whose VM is saved while it waits for that end, though the save doesn't write how
+/// long it had waited.
+#[test]
+fn an_end_a_save_came_into_is_the_last_the_guest_hears_of() {
+    let (guest, time, held) = started();
+    let (loaded, _decodes) = unopened_on(&time);
+    let mut process = Process::new(&guest, &time);
+    process.ends_behind_two_frames(&held);
+    process.passes(Duration::from_millis(900));
+    process.saved(Some(&held), &loaded);
+    process.passes(Duration::from_millis(200));
+    assert_eq!(process.gave_up, [FourCc::new(*b"dinv")]);
+    process.hears_first_of_what_it_sends_now();
 }
 
 /// A frame answered while the one before it was slow is not answered again by the session a save

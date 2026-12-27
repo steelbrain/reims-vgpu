@@ -304,6 +304,9 @@ and the buffers it is asked for go unanswered, and every video in it stands stil
 - The host sends no reply past 0.7 s, or 9 s where the guest waits 10 s.
 - It answers a property's message as it comes, and an asynchronous frame after 0.35 s at the latest,
   whatever the session's thread is at. The frame itself comes as it is done.
+- It sends a session nothing more once the guest has waited 0.7 s for its end (`dinv`, an encoder's
+  `einv`): the guest forgets the session as it gives that up, and a message for a session it doesn't
+  know stops the reader too (**read** in 14.8.10 and 26.7.2).
 
 What else waits behind a slow picture is not answered, and the guest's own call fails once its wait
 ends. The end of the frames asked for (`dfin`) then returns an error, and the frames still come. A

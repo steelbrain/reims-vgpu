@@ -302,10 +302,11 @@ impl Shared {
         self.end_line.lock().clone()
     }
 
-    /// Sends `message` on the last link; false where there is none, the session is closed, or it
+    /// Sends `message`, one of the host's own and no reply, on the last link; false where there is
+    /// none, the session is closed, the guest may know it no longer ([`Asks::guest_left`]), or it
     /// was not sent.
     pub(crate) fn send(&self, message: &[u8]) -> bool {
-        !self.closed() && self.send_on_link(message)
+        !self.closed() && !self.asks.guest_left() && self.send_on_link(message)
     }
 
     /// Sends `message` on the last link, the session closed or not; false where there is none or
@@ -317,7 +318,16 @@ impl Shared {
 
     /// [`Self::send`], logged where the message was not sent.
     pub(crate) fn post(&self, message: &[u8]) {
-        if !self.send(message) {
+        Self::log_unsent(self.send(message), message);
+    }
+
+    /// Sends `reply`, one the guest still waits for and so can place, as [`Self::post`].
+    pub(crate) fn post_reply(&self, reply: &[u8]) {
+        Self::log_unsent(!self.closed() && self.send_on_link(reply), reply);
+    }
+
+    fn log_unsent(sent: bool, message: &[u8]) {
+        if !sent {
             log::warn!(
                 "hardware video: a {}-byte VideoToolbox message was not sent",
                 message.len()
@@ -329,7 +339,7 @@ impl Shared {
     pub(crate) fn reply(&self, reply: Reply) -> Replied {
         let (replied, waited) = self.asks.take(&reply.to);
         match replied {
-            Replied::Now => self.post(&reply.message.finish()),
+            Replied::Now => self.post_reply(&reply.message.finish()),
             Replied::Before => {}
             Replied::TooLate => log::warn!(
                 "hardware video: no reply to {} was sent, as it came {} ms after it, past the \
@@ -347,15 +357,21 @@ impl Shared {
         self.asks.is_answered(header)
     }
 
-    /// Notes the messages `held` that a session made again has still to carry out, each half way
-    /// through the guest's wait for its reply, as how long it waited is not written.
+    /// Notes the messages `held` that a session made again has still to carry out. How long the
+    /// guest waited for each is not written: each counts as half way through its wait, and one
+    /// that ends the session as past it, as nothing sent is lost on a guest that ends it.
     pub(crate) fn asked_before(self: &Arc<Self>, held: &VecDeque<Job>, arrivals: &dyn Arrivals) {
         for job in held {
             if let Job::Message { bytes, .. } = job
                 && let Ok(message) = Message::parse(bytes)
             {
                 let waits = arrivals.waits(&message);
-                if (self.asks).note(&message.header(), waits, REPLY_WITHIN / 2) {
+                let waited = if asks::ends(message.header().message_type) {
+                    waits.within * 2
+                } else {
+                    REPLY_WITHIN / 2
+                };
+                if (self.asks).note(&message.header(), waits, waited) {
                     self.start_clerk();
                 }
             }

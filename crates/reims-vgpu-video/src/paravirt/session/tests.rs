@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::core::runtime::StdRuntime;
+use crate::core::runtime::virtual_time::VirtualRuntime;
 
 /// A link that keeps what the host sent on it.
 #[derive(Default)]
@@ -113,6 +114,36 @@ fn a_reply_that_comes_as_its_wait_ends_gives_back_what_it_lent_once() {
     );
     assert_eq!(answered.err(), Some(status::PARAMETER));
     assert_eq!(releases(&sent), [surface_release(&[7])]);
+}
+
+/// Once the guest may have given up waiting for the end of its session, a decoder's or an
+/// encoder's, nothing of the host's own goes to it, and a reply it waits for still does.
+#[test]
+fn nothing_goes_to_a_session_whose_end_the_guest_gave_up() {
+    for end in [*b"dinv", *b"einv"] {
+        let time = Arc::<VirtualRuntime>::default();
+        let sent = Arc::new(Sent::default());
+        let link: Arc<dyn Link> = Arc::clone(&sent) as Arc<dyn Link>;
+        let mut shared = Shared::new(GuestUuid([1; 16]), Some(link));
+        shared.asks = Asks::new(Arc::<VirtualRuntime>::clone(&time), false);
+        let header = MessageHeader {
+            message_type: FourCc::new(end),
+            flags: MessageFlags::GUEST_EXPECTS_REPLY,
+            guest_uuid: shared.uuid,
+            reply_id: 7,
+        };
+        (shared.asks).note(&header, asks::Waits::MOST, Duration::ZERO);
+        let (id, message) = shared.request_message(FourCc::new(*b"Demt"), |_| {});
+        let message = message.finish();
+        assert!(shared.send(&message));
+        time.advance(Duration::from_millis(701));
+        assert!(!shared.send(&message));
+        let wait = Duration::from_secs(10);
+        let answered = shared.request(&*time, id, &[], &message, wait);
+        assert_eq!(answered.err(), Some(status::PARAMETER));
+        shared.post_reply(&[1]);
+        assert_eq!(*sent.0.lock(), [message, vec![1]]);
+    }
 }
 
 /// A reply past its request's wait gives back what it lent, once.
