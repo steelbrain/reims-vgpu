@@ -299,6 +299,13 @@ does not hold the next run for long, a job ends at about three times the time it
 | Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu`, `reims-vgpu-c`, `reims-vgpu-video` and `reims-vgpu-wireless`; then what a dist makes of the library's archive for QEMU's link, on the archive those tests were built with, and a link of the C harness with it |
 | Windows, make check-ctl | `make check-ctl` in CLANG64, with the `qemu-img` of a release of ours, kept in GitHub's cache |
 
+reims-ctl's tests run there as on a person's computer that is unlike a runner, by
+`.github/odd-host.sh`: the home directory and the one for temporary files, which holds the tests'
+VMs, are in a folder whose name has a space, an apostrophe and letters outside ASCII, `SHELL` is not
+set, and the language is Turkish, whose decimal point is a comma. A landing runs them plain in the
+lab, so each run finds what the other can't. `make check-ctl CTL_UNDER=.github/odd-host.sh` runs
+them so by hand.
+
 The tests run under nextest's `ci` profile (`.config/nextest.toml`), which the workflow selects with
 `NEXTEST_PROFILE=ci`: every test but those that make an rt device. The lavapipe job runs those with
 the profile's filter turned over (`--profile ci --ignore-default-filter -E 'not default()'`). The

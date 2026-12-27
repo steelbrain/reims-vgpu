@@ -162,9 +162,11 @@ jobs:
           retry cargo fetch --locked --manifest-path crates/reims-ctl-gui/Cargo.toml
           retry cargo fetch --locked --manifest-path crates/reims-restore/Cargo.toml
       # rustfmt, clippy, clippy for x86_64-pc-windows-gnullvm and the tests, in each of reims-ctl's
-      # three workspaces.
+      # three workspaces. The tests run once here, as on a person's computer that is unlike a
+      # runner, with a home directory and a language that shell scripts and paths trip over
+      # (.github/odd-host.sh); a landing runs them plain in the lab.
       - name: make check-ctl
-        run: make check-ctl
+        run: make check-ctl CTL_UNDER=.github/odd-host.sh
       # The tests of the two boot checks' own waits and power-offs, which need no VM.
       - name: The boot checks' tests
         if: ${{ !cancelled() }}
@@ -541,7 +543,7 @@ jobs:
       - *rust-cache-ctl
       - *fetch-ctl-crates
       - name: make check-ctl
-        run: make check-ctl
+        run: make check-ctl CTL_UNDER=.github/odd-host.sh
       - *bound
 
   # The guest's kexts, loader and Metal bundle: their own tests, with Xcode and its Metal
@@ -690,5 +692,5 @@ jobs:
       - name: make check-ctl
         env:
           REIMS_CTL_TEST_QEMU_IMG: ${{ runner.temp }}\qemu-img\qemu-img.exe
-        run: make check-ctl
+        run: make check-ctl CTL_UNDER=.github/odd-host.sh
       - *bound

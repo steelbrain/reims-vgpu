@@ -23,7 +23,8 @@
 #               (with reims-apfs), which cargo xtask check reaches neither of:
 #               rustfmt, clippy and rustdoc, both for x86-64 Windows too, then
 #               the tests, under cargo-nextest; it stops where
-#               x86_64-w64-mingw32-gcc is not on the PATH
+#               x86_64-w64-mingw32-gcc is not on the PATH. CTL_UNDER=COMMAND
+#               runs the tests under it
 #   make check-ctl-lints
 #               the lints of check-ctl alone, each run whatever failed before
 #   make clean  remove build/, QEMU's build included
@@ -190,12 +191,16 @@ endif
 
 # nextest runs each test in a process of its own: the tests that set the environment hold a lock of
 # their process (testenv.rs), and wait for each other where they share one. These workspaces have one
-# nextest profile, the default, which is given over CI's NEXTEST_PROFILE.
+# nextest profile, the default, which is given over CI's NEXTEST_PROFILE. CTL_UNDER is a command that
+# runs them once they are built, as GitHub's runners do under .github/odd-host.sh.
+CTL_UNDER :=
 check-ctl: check-ctl-lints
 	@for w in $(CTL_WORKSPACES); do \
 		echo "check-ctl: tests in $$w"; \
-		cargo nextest run --config-file .config/nextest-ctl.toml --profile default --no-fail-fast \
-			--manifest-path $$w/Cargo.toml --workspace || exit 1; \
+		set -- --config-file .config/nextest-ctl.toml --profile default \
+			--manifest-path $$w/Cargo.toml --workspace; \
+		cargo nextest run "$$@" --no-run || exit 1; \
+		$(CTL_UNDER) cargo nextest run "$$@" --no-fail-fast || exit 1; \
 		cargo test --doc --manifest-path $$w/Cargo.toml --workspace || exit 1; \
 	done
 	@echo "check-ctl: ok"
