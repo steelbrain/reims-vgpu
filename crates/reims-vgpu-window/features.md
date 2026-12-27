@@ -1810,6 +1810,12 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::question::a_full_disk_s_question_offers_resume_and_turn_off`,
   `manual` (a boot with the VM's disk on a small file system, filled from the host: the title and the
   dialog, then room, Resume, and the title back)
+- A VM that stands still because this computer's disk has not answered it for 25 s: the title gains
+  " - this computer's disk does not answer, the VM waits", on every host OS, and loses it as the VM
+  runs again, which it does by itself. No dialog comes, and Turn Off in a close's cuts the VM's power
+  meanwhile: QEMU gives the disk 10 s more, and ends without it.
+  `test: close::a_vm_that_waits_for_the_disk_is_told_in_the_title`,
+  `test: reims-vgpu::graphics::tests::what_stands_the_vm_still_is_in_the_title`
 - A VM the hypervisor gave up on (QEMU's `internal-error`): nothing resumes it, and the window keeps
   its last frame. The title gains " - the VM has stopped", and the dialog a close asks in comes by
   itself, "The VM has stopped": that this computer's hypervisor could not go on with it, and to turn

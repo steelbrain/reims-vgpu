@@ -760,6 +760,12 @@ fn not_running(vm: &Vm, status: &str) -> String {
         let why = runtime::Paused::Failed.explain(vm);
         return format!("{name} cannot be suspended: {why}");
     }
+    if status == "io-error" {
+        return format!(
+            "{name} stands still for this computer's disk, and only a running VM can be \
+             suspended: reims-ctl list says what it waits for"
+        );
+    }
     format!(
         "{name} is paused, and only a running VM can be suspended: reims-ctl resume {name} lets \
          it run on"

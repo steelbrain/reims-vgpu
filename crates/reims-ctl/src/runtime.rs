@@ -219,6 +219,11 @@ impl DiskFull {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Paused {
     DiskFull(DiskFull),
+    /// The host's disk has not answered a request of the VM's for so long that macOS would soon
+    /// panic, so QEMU has it stand still, its clocks too, until the disk answers (vendor/qemu's
+    /// `nvme_stall_check`): `query-status` answers `io-error`, and `query-block` names no disk
+    /// that failed.
+    DiskWaits,
     /// A suspend of it, or a start that brought it back from one, was cut off
     /// ([`crate::suspend::cut_off`]).
     CutOff,
@@ -243,13 +248,14 @@ pub fn hypervisor_failed(vm: &Vm, status: &str) -> bool {
 impl Paused {
     /// Whether a resume ends it.
     pub fn resumes(&self) -> bool {
-        *self != Paused::Failed
+        !matches!(self, Paused::Failed | Paused::DiskWaits)
     }
 
     /// The VM's state in the interface's list.
     pub fn short(&self) -> &'static str {
         match self {
             Paused::DiskFull(_) => "paused: disk full",
+            Paused::DiskWaits => "waits for the disk",
             Paused::Failed => "failed",
             Paused::CutOff | Paused::Asked => "paused",
         }
@@ -273,6 +279,14 @@ impl Paused {
     pub fn explain(&self, vm: &Vm) -> String {
         let why = match self {
             Paused::DiskFull(full) => return full.explain(vm),
+            Paused::DiskWaits => {
+                return format!(
+                    "this computer's disk does not answer it. It goes on by itself once the disk \
+                     answers, and nothing in it is lost. To turn it off without waiting, which \
+                     loses unsaved work: reims-ctl stop {} --force",
+                    vm.name()
+                );
+            }
             Paused::Failed => {
                 let name = vm.name();
                 return format!(
@@ -317,7 +331,14 @@ pub fn paused(vm: &Vm, wait: Duration) -> Result<Option<Paused>> {
     let status = q.execute("query-status", None)?;
     Ok(match status["status"].as_str() {
         Some("inmigrate") if crate::hold::held(vm) => None,
-        Some("io-error") => full_disk(&q.execute("query-block", None)?).map(Paused::DiskFull),
+        Some("io-error") => {
+            let blocks = q.execute("query-block", None)?;
+            match full_disk(&blocks) {
+                Some(full) => Some(Paused::DiskFull(full)),
+                None if no_disk_failed(&blocks) => Some(Paused::DiskWaits),
+                None => None,
+            }
+        }
         Some("paused" | "inmigrate" | "finish-migrate" | "postmigrate")
             if crate::suspend::cut_off(vm) =>
         {
@@ -348,6 +369,12 @@ fn full_disk(blocks: &serde_json::Value) -> Option<DiskFull> {
     Some(DiskFull {
         file: full["inserted"]["file"].as_str().map(str::to_string),
     })
+}
+
+/// Whether `query-block`'s answer, `blocks`, names no disk that failed.
+fn no_disk_failed(blocks: &serde_json::Value) -> bool {
+    let failed = |b: &serde_json::Value| b["io-status"] == "failed";
+    blocks.as_array().is_some_and(|b| !b.iter().any(failed))
 }
 
 /// How long a resume watches the VM after QMP's `cont` for QEMU to pause it again: QEMU runs
@@ -421,6 +448,15 @@ fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
     }
     if hypervisor_failed(vm, status["status"].as_str().unwrap_or_default()) {
         bail!("{name} cannot be resumed: {}", Paused::Failed.explain(vm));
+    }
+    if status["status"] == "io-error" {
+        let blocks = q.execute("query-block", None)?;
+        if full_disk(&blocks).is_none() && no_disk_failed(&blocks) {
+            bail!(
+                "{name} cannot be resumed: {}",
+                Paused::DiskWaits.explain(vm)
+            );
+        }
     }
     if crate::suspend::saved(vm) {
         let cut = |e: anyhow::Error| {
@@ -3921,11 +3957,11 @@ pub enum Off {
 /// boot's reset, and blamed a question in the guest ([`NO_SHUTDOWN`]).
 ///
 /// So does a stop with no `timeout` of a VM whose guest stands still ([`paused`]), as where the
-/// host's disk is full or QMP paused it, and does not run to shut down: it asks QMP first, sending
-/// no keys, which the guest would read once resumed, and every [`PAUSE_LOOK`] while it waits, and
-/// ends with an error saying why, and the ways on. A stop with a `timeout` waits it out as for any
-/// guest that does not shut down, then powers the VM off, saying that it stood still
-/// ([`STOOD_STILL`]) or, on a full disk, what that loses.
+/// host's disk is full or does not answer, or QMP paused it, and does not run to shut down: it
+/// asks QMP first, sending no keys, which the guest would read once resumed, and every
+/// [`PAUSE_LOOK`] while it waits, and ends with an error saying why, and the ways on. A stop with
+/// a `timeout` waits it out as for any guest that does not shut down, then powers the VM off,
+/// saying that it stood still ([`STOOD_STILL`]) or, on a full disk, what that loses.
 ///
 /// A VM whose control socket is gone, as after a cleaner of temporary files took it, can be asked
 /// nothing: a stop of it, with a `timeout` or none, ends within [`SOCKET_WAIT`] with an error
@@ -4159,7 +4195,7 @@ fn stop_qemu(
 #[cfg(any(target_os = "linux", all(unix, test)))]
 pub fn end_with_session(vm: &Vm, within: Duration, progress: impl FnMut(&str)) -> Result<()> {
     let answers = match paused(vm, PAUSE_WAIT) {
-        Ok(Some(Paused::CutOff)) | Err(_) => true,
+        Ok(Some(Paused::CutOff | Paused::DiskWaits)) | Err(_) => true,
         Ok(Some(_)) => false,
         Ok(None) => !no_macos_yet(vm),
     };
@@ -7703,6 +7739,8 @@ mod tests {
         migrating: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// Whether the state QEMU was taking broke off.
         broke_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Whether `io-error` is a host's disk with no room, and not one that does not answer.
+        no_room: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// Whether macOS's graphics driver has started ([`no_macos_yet`]).
         #[cfg(unix)]
         driver: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -7769,6 +7807,8 @@ mod tests {
             let started = driver.clone();
             let kernel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let runs = kernel.clone();
+            let no_room = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let nospace = no_room.clone();
             let asked = crate::testenv::fake_qmp(&vm.qmp_socket(), move |asked| {
                 let command = asked["execute"].as_str().unwrap_or_default();
                 if refused.contains(&command) {
@@ -7782,7 +7822,11 @@ mod tests {
                         { "device": "opencore", "io-status": "ok",
                           "inserted": { "file": "/vms/t/opencore.qcow2" } },
                         { "device": "disk",
-                          "io-status": if *now == "io-error" { "nospace" } else { "ok" },
+                          "io-status": if *now == "io-error" && nospace.load(Ordering::SeqCst) {
+                              "nospace"
+                          } else {
+                              "ok"
+                          },
                           "inserted": { "file": FULL_FILE } },
                     ]),
                     "qom-list" => json!([{ "name": "xhci", "type": "child<qemu-xhci>" }]),
@@ -7831,6 +7875,7 @@ mod tests {
                 qemu,
                 migrating,
                 broke_off,
+                no_room,
                 #[cfg(unix)]
                 driver,
                 #[cfg(unix)]
@@ -8075,6 +8120,73 @@ mod tests {
         );
     }
 
+    /// A VM that stands still until the host's disk answers says so, and how to turn it off
+    /// without waiting. No resume runs it, a suspend is refused with the same words, and QEMU is
+    /// sent neither.
+    #[test]
+    fn a_vm_that_waits_for_the_disk_says_so() {
+        let f = FakeQemu::new("waits", "io-error", false);
+        f.no_room.store(false, Ordering::SeqCst);
+        let why = paused(&f.vm, PAUSE_WAIT).unwrap();
+        assert_eq!(why, Some(Paused::DiskWaits));
+        let p = pid(&f.vm);
+        let line = state_line(&f.vm, p, why.as_ref());
+        assert!(line.contains("): this computer's disk does not answer it. It goes on by itself"));
+        assert!(line.ends_with(&format!("reims-ctl stop {} --force", f.vm.name())));
+        let refused = resume(&f.vm).unwrap_err().to_string();
+        assert!(
+            refused.contains("cannot be resumed: this computer's disk"),
+            "{refused}"
+        );
+        assert!(!f.commands().contains(&"cont".to_owned()));
+        *f.status.lock().unwrap() = "running";
+        assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), None);
+    }
+
+    /// While the disk never answers, every way to end the VM ends in its time: a stop with a timeout
+    /// and the session's end ask macOS, which runs on where the disk answers, and power the VM off
+    /// once their time is over; a forced stop does so at once; and one with no timeout, which powers
+    /// nothing off, ends with an error that names the forced one.
+    #[test]
+    fn a_vm_that_waits_for_the_disk_ends_by_every_stop() {
+        let within = Duration::from_millis(600);
+        type End = fn(&Vm, Duration, &mut Vec<String>) -> Result<()>;
+        let ends: &[(&str, End, &[&str])] = &[
+            (
+                "waits-stop",
+                |vm, t, said| stop(vm, false, Some(t), |s| said.push(s.into())).map(|_| ()),
+                &[KEYS_SENT, STOOD_STILL, "powered off"],
+            ),
+            #[cfg(unix)]
+            (
+                "waits-leave",
+                |vm, t, said| end_with_session(vm, t, |s| said.push(s.into())),
+                &[KEYS_SENT, STOOD_STILL, "powered off"],
+            ),
+            (
+                "waits-force",
+                |vm, _, said| stop(vm, true, None, |s| said.push(s.into())).map(|_| ()),
+                &["powered off"],
+            ),
+        ];
+        for &(tag, end, steps) in ends {
+            let f = FakeQemu::new(tag, "io-error", false);
+            f.no_room.store(false, Ordering::SeqCst);
+            let mut said = Vec::new();
+            end(&f.vm, within, &mut said).unwrap();
+            said.retain(|s| !s.contains("power button") && s != REQUESTED);
+            assert_eq!(said, steps, "{tag}");
+        }
+
+        let f = FakeQemu::new("waits-none", "io-error", false);
+        f.no_room.store(false, Ordering::SeqCst);
+        let why = stop(&f.vm, false, None, |_| ()).unwrap_err().to_string();
+        assert!(why.contains("a stop with no timeout powers nothing off: this computer's disk"));
+        assert!(why.ends_with(" --force"), "{why}");
+        let sent = f.commands();
+        assert!(!sent.contains(&"send-key".to_owned()) && !sent.contains(&"quit".to_owned()));
+    }
+
     /// A resume of a VM QEMU paused because the host's disk is full, once there is room on it,
     /// sends QMP's cont, watches the VM run on, and says it resumed; its state then says it runs.
     #[test]
@@ -8092,11 +8204,8 @@ mod tests {
             )
         );
         assert_eq!(after, None);
-        assert_eq!(commands[..3], ["query-status", "cont", "query-status"]);
-        assert!(
-            !commands.contains(&"query-block".to_string()),
-            "{commands:?}"
-        );
+        assert_eq!(commands[..3], ["query-status", "query-block", "cont"]);
+        assert_eq!(commands.iter().filter(|c| *c == "query-block").count(), 1);
     }
 
     /// A resume of a VM that is not paused says so, and sends no cont: one that runs, and one
@@ -8417,7 +8526,13 @@ mod tests {
         );
         assert_eq!(
             commands,
-            ["query-status", "cont", "query-status", "query-block"]
+            [
+                "query-status",
+                "query-block",
+                "cont",
+                "query-status",
+                "query-block"
+            ]
         );
     }
 

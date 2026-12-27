@@ -10567,6 +10567,9 @@ fn what_stands_the_vm_still_is_in_the_title() {
     device.disk_full(true);
     assert!(note().contains("the disk is full"));
     device.disk_full(false);
+    device.disk_waits(true);
+    assert!(note().contains("disk does not answer"));
+    device.disk_waits(false);
     assert_eq!(device.quiesce(), Ok(()));
     assert!(note().contains("being saved"));
     device.unquiesce();

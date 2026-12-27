@@ -3096,6 +3096,33 @@ waited. The range below a missing table has to read as zeros too: over a backing
 file with old data in it, the table is made as before, since the namespace
 promises zeros.
 
+**A host's disk that does not answer.** macOS panics when its disk's command has
+no answer after 43 s, and no change to the image's code helps where the host's
+drive itself stands still. So once a command has waited 25 s of the guest's time,
+the VM stands still (`nvme_stall_check`, `hw/nvme/ctrl.c`), and it goes on by
+itself when no command has waited longer. The guest's clocks stop with it: on KVM
+its vCPUs' TSCs go on from where they were (`kvm_hold_tsc`,
+`target/i386/kvm/kvm.c`), so macOS counts none of the wait, and the graphics
+kext's `RESUMED` has it set its time of day afterwards. Meanwhile:
+- the window's title says that this computer's disk does not answer and the VM
+  waits, and so do `reims-ctl list`, the interface and `reims-ctl report`. QMP's
+  `query-status` says `io-error`, and `query-block` names no failed disk;
+- the VM can be ended though the disk never answers. QEMU's own end would wait for
+  the disk's requests without a limit (`bdrv_drain_all`). While the VM stands still
+  it gives them 10 s more, then says so in its log and ends without them, as if the
+  VM's power were cut (`vm_shutdown`, `system/runstate.c`). So a forced stop and the
+  window's Turn Off take 10 s. A Turn Off sooner than the 25 s takes 35 s at most;
+- a stop with a timeout, 90 s where none is set, waits it out for macOS and then
+  takes the 10 s, and the host's shutdown does the same with 30 s. A stop with no
+  limit ends at once with an error that names the forced one. A suspend is refused;
+- QMP's `stop` keeps the VM from going on by itself, until `cont`, and is answered
+  once the disk has answered. A save by QEMU itself holds it until the save's end.
+
+A command that is slow and does end is answered as before: only one that waits
+25 s stops the VM, for as long as it takes. On hosts without KVM, and on KVM
+before Linux 5.16, which can't move the TSC, the VM does not stand still, and
+macOS panics as before.
+
 macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on
 AHCI.

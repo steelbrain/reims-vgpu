@@ -2117,6 +2117,10 @@ impl App {
         if let Some(p) = runtime::pid(&vm) {
             let s = match self.selected().and_then(|r| r.paused.as_ref()) {
                 Some(why) if why.resumes() => format!("{} is paused: R resumes it", vm.name()),
+                Some(runtime::Paused::DiskWaits) => format!(
+                    "{} waits for this computer's disk, and goes on by itself: K powers it off",
+                    vm.name()
+                ),
                 Some(_) => format!(
                     "{} failed, and cannot be resumed: K powers it off, then s starts it again",
                     vm.name()
@@ -6934,6 +6938,10 @@ mod tests {
             (
                 Some(runtime::Paused::Failed),
                 "t failed, and cannot be resumed: K powers it off, then s starts it again",
+            ),
+            (
+                Some(runtime::Paused::DiskWaits),
+                "t waits for this computer's disk, and goes on by itself: K powers it off",
             ),
         ] {
             app.rows[0].paused = paused;

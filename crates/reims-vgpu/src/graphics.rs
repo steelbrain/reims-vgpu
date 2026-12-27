@@ -1654,6 +1654,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         self.tell_windows();
     }
 
+    /// The host has the VM stand still as its disk does not answer (`waits`), or the VM runs again:
+    /// the device's windows say so ([`reims_vgpu_window::vm_disk_waits`]), and the log. Waits for
+    /// nothing.
+    pub fn disk_waits(&self, waits: bool) {
+        let said = if waits {
+            "the VM stands still: the host's disk has not answered it for a long time"
+        } else {
+            "the host's disk answered, and the VM runs again"
+        };
+        log::info!("{said}");
+        reims_vgpu_window::vm_disk_waits(waits);
+        self.tell_windows();
+    }
+
     /// The hypervisor could not go on with the VM and the host stopped it (`failed`), or the VM runs
     /// again: the device's windows say so ([`reims_vgpu_window::vm_failed`]), and the log. Waits for
     /// nothing.

@@ -1400,6 +1400,15 @@ void rvg_graphics_device_resumed(RvgGraphicsDevice *device);
 void rvg_graphics_device_disk_full(RvgGraphicsDevice *device,
                                    bool full);
 
+// Tells the device's windows that the host has the VM stand still because its disk does not answer
+// (`waits`), or that the VM runs again, which it does by itself once the disk answers. While it
+// waits, each window's title says so. On any thread, the host's lock held or not: waits for
+// nothing. Calls back: never.
+//
+// # Safety
+// `device` is a live graphics device handle.
+void rvg_graphics_device_disk_waits(RvgGraphicsDevice *device, bool waits);
+
 // Tells the device's windows that the host stopped the VM because the hypervisor could not go on
 // with it (`failed`), or, called with false, that the VM runs again, which a reset alone does not
 // say. While it stands, each window's title says so, and a dialog over one of them says what is

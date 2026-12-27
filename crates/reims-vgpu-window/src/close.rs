@@ -48,8 +48,9 @@
 //! chosen. The next close says so then, and what ends the VM at once ([`Topic::TurningOff`]). The
 //! host was told already, so its OK does nothing more.
 //!
-//! **The title's other words** ([`title_note`]): that the VM is being saved, and that the guest's
-//! restart waits for the GPU ([`vm_resetting`]); and in the title of a window that has had no surface
+//! **The title's other words** ([`title_note`]): that the VM is being saved, that it stands still until
+//! this computer's disk answers ([`vm_disk_waits`]), and that the guest's restart waits for the GPU
+//! ([`vm_resetting`]); and in the title of a window that has had no surface
 //! for some seconds, that its picture stands still and it tries again ([`window_note`]). None asks
 //! anything.
 //!
@@ -161,6 +162,9 @@ const RESETTING_NOTE: &str = " - restarting, waiting for the GPU";
 
 /// What the title says after the window's own while the VM waits for room on the host's disk.
 const DISK_FULL_NOTE: &str = " - the disk is full, the VM waits";
+
+/// What the title says after the window's own while the VM waits for the host's disk to answer.
+const DISK_WAITS_NOTE: &str = " - this computer's disk does not answer, the VM waits";
 
 /// What the title says after the window's own once the GPU's device is lost, in ASCII as every
 /// suffix of it (`crate::grab::held_suffix`).
@@ -304,6 +308,16 @@ pub fn vm_disk_full(full: bool) {
     NO_ROOM.store(full, Ordering::Release);
 }
 
+/// Whether the VM waits for the host's disk to answer ([`vm_disk_waits`]).
+static NO_ANSWER: AtomicBool = AtomicBool::new(false);
+
+/// The host has the VM stand still as its disk does not answer (`waits`), or the VM runs again: from
+/// any thread. The windows are told after it, each by [`crate::Window::standing_changed`]. It runs
+/// again by itself, so the title alone says so.
+pub fn vm_disk_waits(waits: bool) {
+    NO_ANSWER.store(waits, Ordering::Release);
+}
+
 /// Whether the VM is stopped for something the person is told with no close asked for: want of room
 /// on the host's disk, or a hypervisor that gave up on it.
 pub(crate) fn stands() -> bool {
@@ -341,6 +355,8 @@ pub fn title_note() -> &'static str {
         LOST_NOTE
     } else if NO_ROOM.load(Ordering::Acquire) {
         DISK_FULL_NOTE
+    } else if NO_ANSWER.load(Ordering::Acquire) {
+        DISK_WAITS_NOTE
     } else if RESETTING.load(Ordering::Acquire) {
         RESETTING_NOTE
     } else {
@@ -680,6 +696,20 @@ mod tests {
         assert_eq!(title_note(), DISK_FULL_NOTE);
         vm_disk_full(false);
         vm_resetting(false);
+        assert_eq!(title_note(), "");
+    }
+
+    /// The title says that the VM waits for the host's disk to answer, and asks the person nothing: a
+    /// close then asks as at any time, and Turn Off is heard
+    #[test]
+    fn a_vm_that_waits_for_the_disk_is_told_in_the_title() {
+        vm_disk_waits(true);
+        assert!(title_note().is_ascii() && title_note().contains("disk does not answer"));
+        assert!(still());
+        assert_eq!(standing_changed(true), Step::Nothing);
+        assert_eq!((topic(), request(true)), (Topic::TurnOff, Step::Ask));
+        assert_eq!(answered(Answer::TurnOff), Step::Tell);
+        vm_disk_waits(false);
         assert_eq!(title_note(), "");
     }
 

@@ -399,9 +399,10 @@ mod linux {
                 }
             },
             &mut || {
+                // One that waits for the disk runs on by itself, and is to be shut down.
                 runtime::paused(vm, runtime::PAUSE_WAIT)
                     .ok()
-                    .map(|p| p.is_some())
+                    .map(|p| p.is_some_and(|why| why != runtime::Paused::DiskWaits))
             },
             // The start gave this process QEMU's log as its output.
             &mut |line| println!("{line}"),

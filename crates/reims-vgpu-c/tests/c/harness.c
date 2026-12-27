@@ -218,6 +218,8 @@ static void check_graphics(void) {
     /* A VM stopped for a full disk is told to the windows, which this device has none of. */
     rvg_graphics_device_disk_full(d, true);
     rvg_graphics_device_disk_full(d, false);
+    rvg_graphics_device_disk_waits(d, true);
+    rvg_graphics_device_disk_waits(d, false);
     rvg_graphics_device_vm_failed(d, true);
     rvg_graphics_device_vm_failed(d, false);
     /* The display read back: 1920 x 1080 with no window, and with no scanout it shows black, B,
