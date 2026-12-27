@@ -1225,6 +1225,10 @@ fn create_vmapple(
 /// Moves the log of the failed restore in `dir`, which goes, into the restore logs' directory
 /// for `name` ([`restore::logs_dir`]), replacing an earlier failure's; that directory, if the
 /// log was there.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a log, which no power cut's loss is told of"
+)]
 fn keep_restore_log(dir: &Path, name: &str) -> Option<PathBuf> {
     let log = dir.join(restore::LOG);
     if !log.is_file() {

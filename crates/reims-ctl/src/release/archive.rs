@@ -416,8 +416,6 @@ fn place(new: &Path, root: &Path, version: &str) -> Result<()> {
     for p in programs {
         put_program(&new.join("bin").join(&p), &root.join("bin").join(&p))?;
     }
-    let _ = crate::os::sync_dir(&root.join("bin"));
-    let _ = crate::os::sync_dir(root);
     Ok(())
 }
 
@@ -437,7 +435,7 @@ fn put_program(from: &Path, to: &Path) -> Result<()> {
         .unwrap_or_default();
     move_to(to, &aside)?;
     move_to(from, to).inspect_err(|_| {
-        let _ = std::fs::rename(&aside, to);
+        let _ = reims_restore::sys::rename(&aside, to);
     })
 }
 
@@ -486,7 +484,7 @@ fn remove_unused(tree: &Tree) -> Result<usize> {
         std::fs::create_dir_all(&work)?;
         let gone = work.join(format!("gone-{name}"));
         remove(&gone)?;
-        if std::fs::rename(e.path(), &gone).is_err() {
+        if reims_restore::sys::rename(&e.path(), &gone).is_err() {
             used += 1;
             continue;
         }

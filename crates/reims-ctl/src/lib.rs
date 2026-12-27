@@ -6,6 +6,9 @@
 //! The library holds all of it, so that a program beside `reims-ctl` runs the same code: the
 //! binary (src/bin/reims-ctl.rs) calls [`main`] alone.
 
+// Tests rename and wait as they like: nextest ends one that stands still.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod airdrop;
 mod ambrosia;
 mod app_entry;

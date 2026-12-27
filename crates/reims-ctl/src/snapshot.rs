@@ -911,7 +911,6 @@ fn take_parts(
         check_cancel(cancel)?;
         crate::os::rename_held(&part, &root.join(&id), crate::os::HELD_FOLDER)
             .with_context(|| format!("write {}", root.join(&id).display()))?;
-        let _ = crate::os::sync_dir(&root);
         Ok(s)
     });
     match r {
@@ -1147,12 +1146,9 @@ fn read_journal(vm: &Vm) -> Result<Option<Journal>> {
     }
 }
 
-/// Writes the journal so that it is on the disk before the step it names starts: whole and synced
-/// ([`write_whole`]), then its directory synced.
+/// Writes the journal so that it is on the disk before the step it names starts ([`write_whole`]).
 fn write_journal(vm: &Vm, j: &Journal) -> Result<()> {
-    write_whole(&journal_file(vm), &toml::to_string(j)?)?;
-    let _ = crate::os::sync_dir(&vm.dir.join(DIR));
-    Ok(())
+    write_whole(&journal_file(vm), &toml::to_string(j)?)
 }
 
 /// Syncs a file's data to the disk.
@@ -1565,7 +1561,6 @@ fn forward(
             c.moved.push((live, old));
         }
     }
-    let _ = crate::os::sync_dir(&vm.dir);
     // The settings last.
     j.step = Step::Settings;
     write_journal(vm, j)?;
@@ -1615,7 +1610,6 @@ fn resume(
                 .with_context(|| format!("move {}", live.display()))?;
         }
     }
-    let _ = crate::os::sync_dir(&vm.dir);
     j.step = j.step.max(Step::Settings);
     write_journal(vm, j)?;
     write_whole(&vm.dir.join(CONFIG_FILE), settings)?;
@@ -1765,7 +1759,6 @@ pub fn put_upgrade(
         write_record(&part.join(RECORD), &s)?;
         crate::os::rename_held(&part, &root.join(&id), crate::os::HELD_FOLDER)
             .with_context(|| format!("write {}", root.join(&id).display()))?;
-        let _ = crate::os::sync_dir(&root);
         let d = dir_of(vm, &id);
         let file = d.join(CONFIG_FILE);
         let text = old_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
@@ -1816,7 +1809,6 @@ fn off_the_list(vm: &Vm, id: &str) -> Result<PathBuf> {
     let going = root.join(format!(".{id}{DELETING}"));
     crate::os::rename_held(&root.join(id), &going, crate::os::HELD_FOLDER)
         .with_context(|| format!("move {}", root.join(id).display()))?;
-    let _ = crate::os::sync_dir(&root);
     Ok(going)
 }
 

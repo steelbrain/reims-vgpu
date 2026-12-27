@@ -98,7 +98,8 @@ pub const HELD_FILE: std::time::Duration = std::time::Duration::from_secs(2);
 /// was written, and the same move went through minutes later (measured on Windows 11).
 pub const HELD_FOLDER: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Renames `from` to `to`. Windows refuses to rename a file another program holds open, and a
+/// Renames `from` to `to`, on the disk with what it names ([`reims_restore::sys::rename`]).
+/// Windows refuses to rename a file another program holds open, and a
 /// folder that holds one, and a virus scanner opens files just after they are written; and it
 /// refuses a rename onto a file that another reims-ctl is replacing at the time. There a rename
 /// refused so is tried again until `bound` has passed, and gives the last refusal then. It
@@ -116,7 +117,7 @@ pub fn rename_held(
     };
     let start = std::time::Instant::now();
     while_held(
-        || std::fs::rename(from, to),
+        || reims_restore::sys::rename(from, to),
         || start.elapsed() < bound && !to.is_dir(),
         std::thread::sleep,
     )
@@ -606,55 +607,5 @@ mod tests {
         rename_held(&new, &place, HELD_FOLDER).unwrap_err();
         assert!(start.elapsed() < HELD_FOLDER / 2);
         std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    /// What reims-ctl writes goes to its place through [`rename_held`]: a plain rename gives up on
-    /// Windows at the first program that holds the file, as a virus scanner does just after a
-    /// write. The plain ones left are those whose failure loses nothing (a log's rotation, a move
-    /// back or aside that is tried once), a suspend's, which only Linux has, and a link's on Linux
-    /// and macOS, whose rename no program that holds a file stops.
-    #[test]
-    fn what_was_just_written_is_renamed_with_the_wait_for_who_holds_it() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut plain = std::collections::BTreeMap::new();
-        let mut dirs = vec![src.clone()];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).unwrap() {
-                let p = e.unwrap().path();
-                if p.is_dir() {
-                    dirs.push(p);
-                    continue;
-                }
-                let name = p.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
-                let name = name.replace('\\', "/");
-                // The tests' own, in a module at a file's end or a file of their own, and this one.
-                if !name.ends_with(".rs") || name.ends_with("tests.rs") || name == "os.rs" {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&p).unwrap().replace('\r', "");
-                let starts = [
-                    "\n#[cfg(test)]\nmod tests {",
-                    "\n#[cfg(test)]\npub(crate) mod tests {",
-                ];
-                let end = starts.iter().filter_map(|t| text.find(t)).min();
-                let code = &text[..end.unwrap_or(text.len())];
-                let n = code
-                    .lines()
-                    .filter(|l| l.contains("fs::rename(") && !l.trim_start().starts_with("//"))
-                    .count();
-                if n > 0 {
-                    plain.insert(name, n);
-                }
-            }
-        }
-        let left = [
-            ("create.rs", 1),
-            ("os/unix.rs", 1),
-            ("release/archive.rs", 2),
-            ("runtime.rs", 3),
-            ("suspend.rs", 4),
-        ];
-        let left = std::collections::BTreeMap::from(left.map(|(f, n)| (f.to_string(), n)));
-        assert_eq!(plain, left, "rename what was just written with rename_held");
     }
 }

@@ -1834,6 +1834,7 @@ fn guest_drivers_advice(
 /// Keeps the last five of a log: `x.log` becomes `x.1.log`, and so on; and the first of all,
 /// `x.first.log`, as a later start would else take what the VM's first boot said: people report a
 /// boot that went wrong after they have tried again.
+#[expect(clippy::disallowed_methods, reason = "logs, at each start")]
 fn rotate(path: &Path) {
     let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
     let dir = path.parent().unwrap();

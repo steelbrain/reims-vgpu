@@ -47,7 +47,7 @@ use crate::runtime;
 use crate::vm::Vm;
 use crate::work::{Count, Counted};
 use anyhow::{Context, Result, anyhow, bail};
-use reims_restore::sys::synced;
+use reims_restore::sys::{rename, sync_dir, synced};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -643,10 +643,9 @@ fn let_go_of_kept(vm: &Vm, runs_on_kept: bool) {
 fn run_from(dir: &Path, vm: &Vm, q: &mut Qmp) -> Result<()> {
     let used = vm.dir.join(USED);
     let _ = std::fs::remove_dir_all(&used);
-    std::fs::rename(dir, &used)?;
-    let _ = crate::os::sync_dir(&vm.dir);
+    rename(dir, &used)?;
     if let Err(e) = q.execute("cont", None) {
-        std::fs::rename(&used, dir)?;
+        rename(&used, dir)?;
         return Err(e);
     }
     Ok(())
@@ -1212,9 +1211,8 @@ fn save_stopped(
         std::io::Write::write_all(&mut f, text.as_bytes())?;
         synced(&f)
     })?;
-    let _ = crate::os::sync_dir(part);
-    std::fs::rename(part, vm.dir.join(DIR))?;
-    let _ = crate::os::sync_dir(&vm.dir);
+    let _ = sync_dir(part);
+    rename(part, &vm.dir.join(DIR))?;
     Ok(())
 }
 
@@ -1715,8 +1713,7 @@ pub fn put_in(vm: &Vm, from: &Path) -> Result<()> {
     let mut r = read_in(from)?;
     r.changing = true;
     write_record(&part.join(RECORD), &r)?;
-    std::fs::rename(&part, vm.dir.join(DIR))?;
-    let _ = crate::os::sync_dir(&vm.dir);
+    rename(&part, &vm.dir.join(DIR))?;
     Ok(())
 }
 

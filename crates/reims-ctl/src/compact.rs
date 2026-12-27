@@ -667,9 +667,6 @@ fn write_copy(
         let _ = std::fs::remove_file(&copy);
         return Err(e);
     }
-    if let Some(d) = disk.parent() {
-        let _ = crate::os::sync_dir(d);
-    }
     Ok(())
 }
 

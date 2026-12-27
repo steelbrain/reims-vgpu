@@ -309,7 +309,6 @@ fn download_with(
         };
         wait_out(&mut outage, last, err, events, cancel)?;
     }
-    crate::sys::synced(&part)?;
     drop(part);
 
     let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -327,7 +326,7 @@ fn download_with(
             "Apple's catalog gives no SHA-1 for {name}: it is kept unchecked"
         ))),
     }
-    std::fs::rename(&part_path, &done)
+    crate::sys::rename(&part_path, &done)
         .with_context(|| format!("rename {} to {name}", part_path.display()))?;
     let _ = std::fs::remove_file(&kept_path);
     // Held still, so a download that takes the lock after this finds the file.
@@ -396,15 +395,15 @@ fn kept_validator(path: &Path) -> Option<String> {
 }
 
 /// Keeps `v` beside the part as the validator its bytes are fetched under, or none where the
-/// CDN gives none: written aside and renamed, so a stop leaves no half of one.
+/// CDN gives none: written aside and renamed, so a stop leaves no half of one, nor a power cut an
+/// empty one, which would have the part go on as any file's.
 fn keep_validator(path: &Path, v: Option<&str>) -> Result<()> {
     let Some(v) = v else {
         let _ = std::fs::remove_file(path);
         return Ok(());
     };
-    let tmp = path.with_extension("validator.new");
-    std::fs::write(&tmp, format!("{v}\n")).with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("rename {}", tmp.display()))
+    crate::sys::put(path, format!("{v}\n").as_bytes())
+        .with_context(|| format!("write {}", path.display()))
 }
 
 /// Whether the validator `kept` with a part names another file than the one Apple's CDN has
@@ -774,6 +773,23 @@ mod tests {
 
     fn sha1_hex(b: &[u8]) -> String {
         Sha1::digest(b).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The validator kept beside a part is on the disk before it takes its name: a power cut would
+    /// else leave an empty one, which binds the part to no file.
+    #[test]
+    fn a_parts_validator_is_synced_before_its_name() {
+        use crate::sys::syncs::{Holds, watch};
+        let d = temp_dir("validator");
+        std::fs::create_dir_all(&d).unwrap();
+        let path = validator_path(&d, NAME);
+        let (kept, synced) = watch(|| keep_validator(&path, Some("\"a\"")));
+        kept.unwrap();
+        assert_eq!(kept_validator(&path).as_deref(), Some("\"a\""));
+        let first = synced.first().expect("it is synced");
+        assert_eq!(first.holds, Holds::Bytes(b"\"a\"\n".to_vec()));
+        assert_ne!(first.path.file_name(), path.file_name());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     fn temp_dir(tag: &str) -> PathBuf {

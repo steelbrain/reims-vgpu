@@ -1,2 +1,8 @@
 # reims-ctl's own: the repository root's bans (architecture 17.4) are the library's, whose
 # threads, locks and clocks come from its platform. reims-ctl links nothing of the library.
+#
+# Tests are let off (each crate's root).
+
+disallowed-methods = [
+    { path = "std::fs::rename", reason = "a power cut leaves an empty file, or none: use crate::os::rename_held (Windows holds a file just written), or reims_restore::sys::rename" },
+]

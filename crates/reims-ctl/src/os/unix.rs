@@ -939,15 +939,9 @@ pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
 pub fn link_dir(to: &Path, link: &Path) -> io::Result<()> {
     let new = crate::record::beside(link);
     std::os::unix::fs::symlink(to.file_name().unwrap_or(to.as_os_str()), &new)?;
-    std::fs::rename(&new, link).inspect_err(|_| {
+    reims_restore::sys::rename(&new, link).inspect_err(|_| {
         let _ = std::fs::remove_file(&new);
     })
-}
-
-/// Writes the directory `d`'s entries to its disk (`fsync` of the directory), so a rename in it
-/// lasts past a crash.
-pub fn sync_dir(d: &Path) -> io::Result<()> {
-    reims_restore::sys::synced(&std::fs::File::open(d)?)
 }
 
 /// The bytes of the file at `p` that no other file shares, as the file system counts its

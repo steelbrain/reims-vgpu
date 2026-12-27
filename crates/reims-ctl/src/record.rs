@@ -104,9 +104,9 @@ pub fn beside(place: &Path) -> PathBuf {
     place.with_file_name(name)
 }
 
-/// Writes `bytes` over `file` through a file of its own beside it ([`beside`]), renamed over
-/// `file` once written and synced, so `file` holds either what it held or all of `bytes`, after a
-/// power cut too: a file system may put a rename on the disk before the data of the file renamed.
+/// Writes `bytes` over `file` through a file of its own beside it ([`beside`]), synced and renamed
+/// over `file` once written ([`crate::os::rename_held`]), so `file` holds either what it held or
+/// all of `bytes`, after a power cut too, and all of them once this returned.
 /// The file beside it is removed where the write or the rename fails. Where `file` is a link, as
 /// to a person's own repository of settings, it stays one, and the file it leads to is written.
 pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -136,10 +136,7 @@ fn replace_through(
     let file = &crate::paths::real(file);
     let tmp = beside(file);
     let written = new(&tmp)
-        .and_then(|mut f| {
-            std::io::Write::write_all(&mut f, bytes)?;
-            reims_restore::sys::synced(&f)
-        })
+        .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
         .and_then(|()| crate::os::rename_held(&tmp, file, crate::os::HELD_FILE));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -184,17 +181,25 @@ pub fn old_text(file: &Path) -> Result<Option<String>> {
 }
 
 /// Checks that `save`, a save of the record whose file is `file`, syncs what it writes, whole,
-/// before it renames it over `file`: a power cut after the save then leaves no empty file there.
+/// before it renames it over `file`, and the folder with that name after: a power cut after the
+/// save then leaves neither an empty file there nor the old one.
 #[cfg(test)]
 pub(crate) fn assert_synced_before_renamed(file: &Path, save: &dyn Fn() -> Result<()>) {
     use reims_restore::sys::syncs::{Holds, watch};
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let (saved, synced) = watch(save);
     saved.unwrap();
-    let [s] = &synced[..] else {
-        panic!("one file is synced: {synced:?}");
-    };
+    let (s, after) = synced.split_first().expect("a file is synced");
     let dir = std::fs::canonicalize(file.parent().unwrap()).unwrap();
+    // A folder is synced on Unix alone.
+    assert_eq!(after.len(), usize::from(cfg!(unix)), "{synced:?}");
+    for a in after {
+        let Holds::Names(names) = &a.holds else {
+            panic!("not the folder: {a:?}");
+        };
+        let name = file.file_name().unwrap().to_str().unwrap();
+        assert!(a.path == dir && names.iter().any(|n| n == name), "{a:?}");
+    }
     assert_eq!(s.path.parent(), Some(&*dir));
     assert_ne!(s.path.file_name(), file.file_name(), "renamed before it");
     assert_eq!(s.holds, Holds::Bytes(std::fs::read(file).unwrap()));

@@ -7,6 +7,7 @@
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
 
 #[cfg(unix)]
 mod unix;
@@ -29,6 +30,49 @@ pub fn synced(f: &File) -> io::Result<()> {
     #[cfg(any(test, feature = "testkit"))]
     syncs::note(f);
     Ok(())
+}
+
+/// Renames `from` to `to`, with the bytes of a file on the disk before it, and the folder it goes
+/// to after it. A file system may put a rename on the disk before what the renamed file holds, and
+/// leave an empty file there once the power is cut; and it may leave the rename itself out, though
+/// what was written after it is there.
+///
+/// The files in a folder that is renamed are for who wrote them to sync ([`synced`]). So is a file
+/// that this process can't open: on Windows a file is synced only through a handle that may write
+/// it, which a program that runs, a read-only file and one held by another program give nobody.
+#[expect(clippy::disallowed_methods, reason = "with the syncs it lacks")]
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    if from.symlink_metadata()?.is_file()
+        && let Ok(file) = File::options().read(true).write(cfg!(windows)).open(from)
+    {
+        synced(&file)?;
+    }
+    std::fs::rename(from, to)?;
+    // Best effort, as some file systems sync no folder: the rename is made.
+    let _ = to.parent().map(sync_dir);
+    Ok(())
+}
+
+/// Writes the entries of the directory `dir` to its disk, so that a rename in it lasts past a power
+/// cut. On Windows nothing: it syncs no directory as a file, and a rename (`MoveFileExW`) is a
+/// change of the volume's own metadata.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    // A name alone is in the working directory.
+    let named = !dir.as_os_str().is_empty();
+    synced(&File::open(if named { dir } else { Path::new(".") })?)
+}
+
+/// Writes `bytes` over the file `path` through a file beside it, `<name>.new`: `path` holds what
+/// it held or all of `bytes`, after a power cut too ([`rename`]).
+pub fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".new");
+    let new = path.with_file_name(name);
+    std::fs::write(&new, bytes)?;
+    rename(&new, path)
 }
 
 /// Whether a new file asked to be sparse is, from the ask's answer, `asked`: yes where it took.
@@ -72,6 +116,43 @@ mod tests {
             holds: syncs::Holds::Bytes(b"a file".to_vec()),
         };
         assert_eq!(synced, Vec::from_iter(made.then_some(whole)));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A file is on the disk before it takes its name, and the name after, in its folder: with
+    /// [`put`], and with a folder's rename, whose own files are its writer's to sync.
+    #[test]
+    fn a_rename_is_on_the_disk_with_what_it_names() {
+        use syncs::{Holds, Synced};
+        let d = std::env::temp_dir().join(format!("reims-restore-put-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        let at = std::fs::canonicalize(&d).unwrap();
+        let folder = |names: &[&str]| {
+            let names = names.iter().map(|n| n.to_string()).collect();
+            // A directory is synced on Unix alone.
+            cfg!(unix).then_some(Synced {
+                path: at.clone(),
+                holds: Holds::Names(names),
+            })
+        };
+        std::fs::write(d.join("kept"), b"old").unwrap();
+        let (done, synced) = syncs::watch(|| put(&d.join("kept"), b"new"));
+        done.unwrap();
+        let bytes = Synced {
+            path: at.join("kept.new"),
+            holds: Holds::Bytes(b"new".to_vec()),
+        };
+        let mut want = vec![bytes];
+        want.extend(folder(&["a", "kept"]));
+        assert_eq!(synced, want);
+        assert_eq!(std::fs::read(d.join("kept")).unwrap(), b"new");
+
+        let (done, synced) = syncs::watch(|| rename(&d.join("a"), &d.join("b")));
+        done.unwrap();
+        assert_eq!(synced, Vec::from_iter(folder(&["b", "kept"])));
+        let none = rename(&d.join("none"), &d.join("c")).unwrap_err();
+        assert_eq!(none.kind(), io::ErrorKind::NotFound);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

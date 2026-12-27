@@ -1551,12 +1551,6 @@ pub fn link_dir(to: &Path, link: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Nothing: Windows syncs no directory as a file, and a rename (`MoveFileExW`) is a change of
-/// the volume's own metadata.
-pub fn sync_dir(_d: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 /// The bytes of the file at `p` that no other file shares: None, as Windows tells no file's
 /// share of the clusters a block clone shares.
 pub fn private_bytes(_p: &Path) -> Option<u64> {
