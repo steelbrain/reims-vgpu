@@ -83,9 +83,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
     RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
     RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME,
-    RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT,
-    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
-    RGFX_EVT_COMPLETE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
+    RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_VIDEO_SESSION_CREATE,
+    RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET,
+    RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES,
@@ -5191,6 +5191,20 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         )
     }
 
+    /// The refusal of a load whose host no longer decodes a video an app has open. The replay
+    /// identity names the Vulkan driver alone, and the video's is often a package of its own,
+    /// which an update or its removal changes beside it.
+    fn no_video_again() -> Refused {
+        Refused::load(
+            Error::HostResources,
+            "one of the VM's apps has a video open that this computer's graphics card doesn't \
+             decode any more: its video driver, which can be a package of its own (VA-API's), was \
+             changed or removed since the VM was suspended. Put it back as it was and start the \
+             VM again"
+                .to_owned(),
+        )
+    }
+
     /// Makes the imports of the guest's own pages of `snap` again, each at its GPU address, for
     /// [`GraphicsDevice::snapshot_load`], on the calling thread: the pages blocks and their views,
     /// then the objects whose create makes one, which name no other object. Before anything else
@@ -5309,6 +5323,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let refused = named(&not.why);
             if not.memory {
                 Refused::no_memory()
+            } else if matches!(&record.replay, snapshot::Replay::Message(message)
+                if decode::record::type_of(message) == RGFX_CMD_VIDEO_SESSION_CREATE)
+            {
+                Self::no_video_again()
             } else {
                 refused
             }

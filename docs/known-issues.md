@@ -1209,7 +1209,9 @@ you update, and suspend it only then. New VMs have their disk on NVMe, which thi
 
 A suspended VM comes back only on the GPU and graphics driver it was suspended on, so start it again
 before you update the driver. On an Intel GPU, another build of the same driver version can count as
-an update too.
+an update too. The driver that decodes video is often a package of its own (VA-API's): if you remove
+it, or one takes its place that can't decode what an app has open, the VM doesn't come back until you
+put it back.
 
 While a VM is suspended, its files have to stay as they are. If another of your VMs uses the same
 disk, OpenCore image or firmware variables, reims-ctl won't start that VM, or take, restore or

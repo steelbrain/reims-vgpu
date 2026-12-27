@@ -14,6 +14,7 @@ use crate::pool::{
 };
 use decode::record::Holds;
 use decode::refused::Cause;
+use reims_vgpu_graphics::wire::{RGFX_CMD_VIDEO_SESSION_CREATE, RgfxVideoSessionCreate};
 use reims_vgpu_vulkan::core::platform::made_again;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::testkit::impls::resource::{CONTENTS_PIECE, KEPT_ADDRESSES};
@@ -2699,4 +2700,41 @@ fn every_save_is_refused_or_loads_whatever_order_an_app_lets_go_in() {
     println!("{loads} saves loaded; refused: {refusals:#?}");
     assert!(loads >= 24, "{loads} saves loaded; refused: {refusals:#?}");
     assert!(!refusals.is_empty());
+}
+
+/// A load onto a computer that no longer decodes a video an app has open is refused, and says that
+/// the video driver is what changed: the saved identity is the Vulkan driver's alone, so nothing
+/// before this tells. Another object that is not made again is refused in the words for any.
+#[test]
+fn a_video_the_host_no_longer_decodes_is_named_in_the_refusal() {
+    let machine = Machine::made(true, true, true);
+    let control = machine.device.ending.upgrade().unwrap();
+    let refused = |message: Vec<u8>| {
+        let record = snapshot::LogRecord {
+            context: 0,
+            obj_id: 40,
+            replay: snapshot::Replay::Message(message),
+            numbers: [0; 2],
+            import: None,
+            names: Vec::new(),
+            pins: Vec::new(),
+        };
+        let refused = control.replay_record(&record, &[], &[]).unwrap_err();
+        refused.why().to_owned()
+    };
+    // The machine's host has no video at all.
+    let session = RgfxVideoSessionCreate {
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_VIDEO_SESSION_CREATE,
+            size_of::<RgfxVideoSessionCreate>(),
+            0,
+        ),
+        obj_id: 40,
+        codec: RGFX_VIDEO_CODEC_HEVC,
+        direction: RGFX_VIDEO_DECODE,
+    };
+    let why = refused(session.as_bytes().to_vec());
+    assert!(why.contains("video driver"), "{why}");
+    let why = refused(buffer_in_heap(41, 40, 0));
+    assert!(!why.contains("video driver"), "{why}");
 }
