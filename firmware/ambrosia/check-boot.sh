@@ -252,33 +252,6 @@ EOF
 then
   die "$bundle lacks kvm.plist's Kernel > Patch, which macOS needs under KVM: make config-bundle KVM=1"
 fi
-# Writes OUT, the bundle BUNDLE with the Kernel > Patch entries of the VM's own configuration, CONFIG,
-# after its own, but for those it has. Fails, with why, where CONFIG holds anything else, as
-# reims-ctl does.
-vm_bundle() {
-  python3 -I - "$1" "$2" "$3" << 'EOF'
-import plistlib, sys
-def config(path):
-    data = open(path, "rb").read()
-    if data[:6] != b"070701":
-        sys.exit(f"{path} is not a configuration bundle")
-    size, name_size = int(data[54:62], 16), int(data[94:102], 16)
-    if data[110:110 + name_size] != b"config.plist\0":
-        sys.exit(f"{path} does not start with config.plist")
-    at = (110 + name_size + 3) & ~3
-    return data, at, size, plistlib.loads(data[at:at + size])
-data, at, size, ours = config(sys.argv[1])
-vms = config(sys.argv[2])[3]
-if set(vms) != {"Kernel"} or set(vms["Kernel"]) != {"Patch"}:
-    sys.exit(f"{sys.argv[2]} holds more than Kernel > Patch, or no such entry")
-patches = ours.setdefault("Kernel", {}).setdefault("Patch", [])
-patches.extend([p for p in vms["Kernel"]["Patch"] if p not in patches])
-new = plistlib.dumps(ours)
-head = data[:54] + b"%08X" % len(new) + data[62:at]
-pad = bytes(-(at + len(new)) % 4)
-open(sys.argv[3], "wb").write(head + new + pad + data[(at + size + 3) & ~3:])
-EOF
-}
 [[ -x $tools/bench && -x $tools/present_probe && -x $tools/sole_holder_probe ]] ||
   die "no guest probes in $tools: make guest-tools on a Mac (copy build/guest-tools to a Linux member), or give them with -T"
 [[ -f $vm/disk.img ]] || die "no disk.img in $vm"
@@ -586,7 +559,7 @@ else
   dd if="$vm/aux.img" of="$clone/aux.img.trimmed" bs=16384 skip=1 2> /dev/null || die "can't trim $vm/aux.img"
 fi
 if [[ -f $vm/config.cpio ]]; then
-  vm_bundle "$bundle" "$vm/config.cpio" "$clone/Config.cpio" || die "can't add the VM's own kernel patches to $bundle"
+  python3 -I -B "$here/tools/vm-bundle.py" "$bundle" "$vm/config.cpio" "$clone/Config.cpio" || die "can't add the VM's own kernel patches to $bundle"
   bundle=$clone/Config.cpio
 fi
 

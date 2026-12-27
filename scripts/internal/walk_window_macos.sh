@@ -9,13 +9,15 @@
 #
 # VM_DIR is an arm64 guest that logs in by itself, as
 # firmware/ambrosia/check-boot.sh takes one: disk.img, aux.img.trimmed (or
-# aux.img, which a trimmed copy is made of) and vm.toml, whose ecid is the
-# guest's ECID. Each boot runs on fresh APFS clones of its disks under OUT, so
-# the guest itself is never written; each clone is deleted when its boot
-# ends, and OUT (the logs) at the end unless KEEP=1. The guest boots as
-# check-boot.sh boots it, with 8 GiB and 4 CPUs, Ambrosia, our configuration
-# bundle and reims-graphics-pci, and with the library's window open: QEMU runs
-# under -display none, and the device's display opens its window.
+# aux.img, which a trimmed copy is made of), vm.toml, whose ecid is the guest's
+# ECID, and where reims-ctl restored it, config.cpio, its own kernel patches,
+# without which it restarts without end. Each boot runs on fresh APFS clones of
+# its disks under OUT, so the guest itself is never written; each clone is
+# deleted when its boot ends, and OUT (the logs) at the end unless KEEP=1. The
+# guest boots as check-boot.sh boots it, with 8 GiB and 4 CPUs, Ambrosia, our
+# configuration bundle and reims-graphics-pci, and with the library's window
+# open: QEMU runs under -display none, and the device's display opens its
+# window.
 #
 # Each step says what to do and what should happen; answer with Enter or p
 # (as described), f (not as described: a note is asked for), or s (skipped:
@@ -142,6 +144,12 @@ boot() {
     dd if="$VM_DIR/aux.img" of="$CLONE/aux.img.trimmed" bs=16384 skip=1 2>/dev/null ||
       die "can't trim $VM_DIR/aux.img"
   fi
+  local bundle=$BUNDLE
+  if [[ -f "$VM_DIR/config.cpio" ]]; then
+    bundle="$CLONE/Config.cpio"
+    python3 -I -B "$ROOT/firmware/ambrosia/tools/vm-bundle.py" "$BUNDLE" "$VM_DIR/config.cpio" "$bundle" ||
+      die "can't add the VM's own kernel patches to $BUNDLE"
+  fi
   : >"$OUT/qemu.log"
   rm -f "$OUT/monitor.sock"
   env REIMS_VGPU_LOG="warn,reims_vgpu_window=info,reims_vgpu::graphics::shown=debug" \
@@ -155,7 +163,7 @@ boot() {
     -device vmapple-virtio-blk-pci,variant=root,drive=root \
     -netdev user,id=net0,ipv6=off -device virtio-net-pci,netdev=net0,romfile= \
     -device "$device" \
-    -device "loader,file=$BUNDLE,addr=0x120000000,force-raw=on" \
+    -device "loader,file=$bundle,addr=0x120000000,force-raw=on" \
     -display none -serial "file:$OUT/serial.log" \
     -monitor "unix:$OUT/monitor.sock,server=on,wait=off" \
     2>"$OUT/qemu.log" &

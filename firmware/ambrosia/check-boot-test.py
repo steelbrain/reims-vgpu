@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests firmware/ambrosia/check-boot.sh's end, the guest's own power-off, its readings of logs and
-of a picture's colours, and the bundle it gives a restored VM, with no VM:
+of a picture's colours, and the bundle a script gives a restored VM, with no VM:
 
     python3 -I firmware/ambrosia/check-boot-test.py
 
@@ -181,7 +181,7 @@ def newc(members):
 
 
 def bundled(ours, vms):
-    """vm_bundle's exit status, what it says, and the bundle it writes from a bundle whose
+    """tools/vm-bundle.py's exit status, what it says, and the bundle it writes from one whose
     config.plist is OURS and a VM's configuration whose is VMS."""
     kext = ("Kexts/A.kext/A", b"kext")
     with tempfile.TemporaryDirectory(prefix="cbt.") as d:
@@ -190,8 +190,8 @@ def bundled(ours, vms):
                                          [("config.plist", plistlib.dumps(vms))])):
             with open(path, "wb") as f:
                 f.write(newc(members))
-        script = (function(text, "vm_bundle") or "") + "vm_bundle " + " ".join(paths)
-        p = subprocess.run([BASH, "-c", script], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "tools/vm-bundle.py"), *paths],
+                           capture_output=True, text=True)
         out = open(paths[2], "rb").read() if os.path.exists(paths[2]) else None
     return p.returncode, p.stderr.strip(), out, kext
 
@@ -207,6 +207,19 @@ bundles = [("a restored VM's own kernel patches follow the bundle's",
 rc, said, out, _ = bundled({"Kernel": {"Patch": [P1]}}, {"Kernel": {"Patch": [P2]}, "BootArgs": "-v"})
 bundles.append(("a VM's configuration with more than its patches is refused",
                 rc != 0 and out is None and "holds more than Kernel > Patch" in said, said))
+# Each script here that boots an arm64 VM gives it that bundle.
+root = os.path.join(HERE, "../..")
+boots = []
+for top in ("firmware", "guest", "scripts"):
+    for at, _, names in os.walk(os.path.join(root, top)):
+        for path in (os.path.join(at, n) for n in names if n.endswith(".sh")):
+            with open(path, encoding="utf-8") as f:
+                script = f.read()
+            if "vmapple-virtio-blk-pci" in script:
+                boots.append((os.path.relpath(path, root), "/vm-bundle.py" in script))
+bundles.append((f"the {len(boots)} scripts that boot an arm64 VM give it its own kernel patches",
+                len(boots) >= 2 and all(ok for _, ok in boots),
+                "not " + ", ".join(p for p, ok in boots if not ok)))
 for title, ok, said in bundles:
     failed += not ok
     print(f"check-boot-test: {'ok' if ok else 'FAIL'}: {title}" + ("" if ok else f" ({said})"))
