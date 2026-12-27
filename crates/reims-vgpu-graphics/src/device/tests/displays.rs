@@ -726,6 +726,42 @@ fn the_pointer_over_another_display_tells_the_guest_once() {
     );
 }
 
+/// A crossing that a refresh finds owed while the pointer's thread posts it is told once: the guest
+/// would put its cursor at the crossing's point again, wherever the pointer has gone since.
+///
+/// Named mistake (12-27): each thread read the owed event, then posted it, then cleared it, so a
+/// refresh in between posted it a second time.
+#[test]
+fn a_crossing_a_refresh_finds_owed_as_it_is_posted_is_told_once() {
+    let mut rig = Rig::of_displays(2);
+    take_pointer_over(&rig);
+    rig.start();
+    rig.send(get_displays());
+    rig.event().unwrap();
+    let (posting, in_post) = std::sync::mpsc::channel();
+    let (refreshed, refresh_ended) = std::sync::mpsc::channel();
+    // In the first post, which holds the ring: a refresh that posts the event too waits for the
+    // ring, as long as this waits for the refresh.
+    let mut first = true;
+    (rig.device.shared.completion.lock()).set_between(move |_, _| {
+        if std::mem::replace(&mut first, false) {
+            posting.send(()).unwrap();
+            let _ = refresh_ended.recv_timeout(Duration::from_secs(1));
+        }
+    });
+    let shared = &rig.device.shared;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            in_post.recv().unwrap();
+            shared.post_pointer(shared.epoch.load(Ordering::Acquire), true);
+            let _ = refreshed.send(());
+        });
+        rig.device.pointer_link().pointer_at(1, 100, 200, 0);
+    });
+    assert_eq!(pointer_over(&mut rig), (1, 100, 200, 0));
+    assert!(rig.event_now().is_none(), "told once");
+}
+
 /// A crossing the guest did not carry out, its cursor left on display 0, is over once the host's
 /// pointer is over display 0 again: the pointer over display 1 next is told anew, and a crossing
 /// still owed then is not sent (on 15.6.1 under TCG a missed crossing kept left every later one

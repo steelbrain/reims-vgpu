@@ -3855,7 +3855,8 @@ pixels of its mode, and the buttons held):
   the pointer's spot of the display it stayed on (15.6.1 under TCG). A crossing
   that finds the ring held, full or behind answers handed over is posted at the
   next refresh of any display, unless the pointer is over the cursor's display
-  again by then. A reset forgets it all.
+  again by then. One thread at a time posts it, the window's or a refresh's, so
+  the guest is told once. A reset forgets it all.
 - **The image over an edge.** On an arm64 guest a cursor near the edge between
   two displays shows on both: WindowServer gives each display the part of the
   image on it, and the display not holding the hot spot a part whose hot spot is

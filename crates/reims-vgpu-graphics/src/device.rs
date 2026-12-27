@@ -1361,6 +1361,10 @@ pub(crate) struct Shared {
     answers_owed: Arc<AtomicU32>,
     /// Where the host's pointer and the guest's cursor are, for `POINTER_OVER` ([`Pointer`]).
     pointer: Mutex<Pointer>,
+    /// Held by the thread that posts the owed `POINTER_OVER` ([`Shared::post_pointer`]), from its
+    /// look at what is owed until that is no longer, so no other posts the same one again; a
+    /// thread that finds it held leaves it to its holder.
+    pointer_posting: Mutex<()>,
     /// Held by the thread that posts the owed `POINTER_MOTION`s ([`Shared::post_motion`]), so
     /// they go out in their order; a thread that finds it held leaves them to its holder.
     motion_posting: Mutex<()>,
@@ -2721,6 +2725,7 @@ impl Device {
             control_handing: AtomicBool::new(false),
             answers_owed: Arc::default(),
             pointer: Mutex::new(Pointer::default()),
+            pointer_posting: Mutex::new(()),
             motion_posting: Mutex::new(()),
             control_done: AtomicU64::new(0),
             gate: Gate::default(),
@@ -5119,8 +5124,13 @@ impl Shared {
     /// waiting for the ring held elsewhere and for room where `wait`. One that finds answers
     /// handed over before it, or that is not posted, stays owed. One posted while the guest hides
     /// its cursor where no `MOVE_CURSOR` will show it ([`Pointer::crossed_hidden`]) is the
-    /// crossing carried out.
+    /// crossing carried out. Where another thread posts it, it leaves it to that one, so the guest
+    /// is told once; one owed in its place meanwhile goes at the next refresh, which the thread
+    /// that owes it wakes ([`Self::wake_for_pointer`]).
     fn post_pointer(&self, epoch: u64, wait: bool) {
+        let Some(_posting) = self.pointer_posting.try_lock() else {
+            return;
+        };
         let Some(event) = self.pointer.lock().at(epoch).owed else {
             return;
         };
