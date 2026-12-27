@@ -53,7 +53,10 @@ BOOL RgfxUnrecognizedWasLogged(Class cls, SEL sel);
 /// `pinnedGPUAddress`, `parentGPUAddress`, `parentGPUSize`, `pointerTag` `Q16@0:8`; `contents`
 /// `^v16@0:8`; `noCopy` `B16@0:8`; `iosurface` `^{__IOSurface=}16@0:8`; `addressRanges` `@16@0:8`;
 /// `placementSparsePageSize` `q16@0:8`). A new descriptor answers length 0, alignment 1 and
-/// options 0. Its deallocator has a setter and no getter.
+/// options 0. Its deallocator has a setter and no getter. macOS 11 has no
+/// `noCopy` and no pinned or parent address, 11 to 14 no `pointerTag` or `addressRanges`, and none
+/// before 26 `placementSparsePageSize` (measured in a guest of each, names.txt): sent to a
+/// descriptor that lacks it, a getter ends the process, so rgfxPlacesBuffer asks for each.
 @protocol RgfxBufferDescriptorFields <NSObject>
 @property(readonly) NSUInteger length;
 @property(readonly) MTLResourceOptions resourceOptions;
@@ -70,6 +73,20 @@ BOOL RgfxUnrecognizedWasLogged(Class cls, SEL sel);
 @end
 
 NS_ASSUME_NONNULL_END
+
+/// Whether `d` asks for a buffer at an address or over memory that the device can't give one: a
+/// pinned or parent GPU address, a pointer tag, address ranges, sparse pages or an IOSurface.
+static inline BOOL rgfxPlacesBuffer(id<RgfxBufferDescriptorFields> _Nonnull d)
+{
+	return ([d respondsToSelector:@selector(pinnedGPUAddress)] && d.pinnedGPUAddress != 0) ||
+	       ([d respondsToSelector:@selector(parentGPUAddress)] && d.parentGPUAddress != 0) ||
+	       ([d respondsToSelector:@selector(parentGPUSize)] && d.parentGPUSize != 0) ||
+	       ([d respondsToSelector:@selector(pointerTag)] && d.pointerTag != 0) ||
+	       ([d respondsToSelector:@selector(addressRanges)] && d.addressRanges != nil) ||
+	       ([d respondsToSelector:@selector(placementSparsePageSize)] &&
+	        d.placementSparsePageSize != 0) ||
+	       ([d respondsToSelector:@selector(iosurface)] && d.iosurface != nullptr);
+}
 
 /// In a class's @implementation: log each selector the class does not answer, then raise as
 /// NSObject does (RgfxLogUnrecognized). Subclasses inherit it, and log their own class.

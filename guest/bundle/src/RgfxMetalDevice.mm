@@ -2314,14 +2314,13 @@ RGFX_ANSWERS(BOOL, metalAssertionsEnabled, _metalAssertions.load(std::memory_ord
 	id<RgfxBufferDescriptorFields> d = descriptor;
 	if (d == nil)
 		return nil;
-	if (d.pinnedGPUAddress != 0 || d.parentGPUAddress != 0 || d.parentGPUSize != 0 ||
-	    d.pointerTag != 0 || d.addressRanges != nil || d.placementSparsePageSize != 0) {
+	if (rgfxPlacesBuffer(d)) {
 		RGFX_UNSUPPORTED("buffer descriptors placing a buffer at a GPU address");
 		return nil;
 	}
-	if (d.alignment > 0x8000 || d.iosurface != nullptr || (d.contents != nullptr && d.noCopy)) {
-		RGFX_UNSUPPORTED("buffer descriptors with an alignment past 32 KiB, an IOSurface or "
-		                 "no-copy contents");
+	if (d.alignment > 0x8000 ||
+	    (d.contents != nullptr && [d respondsToSelector:@selector(noCopy)] && d.noCopy)) {
+		RGFX_UNSUPPORTED("buffer descriptors with an alignment past 32 KiB or no-copy contents");
 		return nil;
 	}
 	if (d.contents != nullptr)

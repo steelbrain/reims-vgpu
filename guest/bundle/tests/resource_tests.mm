@@ -25,6 +25,7 @@
 #import "RgfxEvent.h"
 #import "RgfxHeap.h"
 #import "RgfxIOSurface.h"
+#import "RgfxInterop.h"
 #import "RgfxMetalPrivate.h"
 #import "RgfxResource.h"
 #import "RgfxSampler.h"
@@ -113,6 +114,17 @@ id bufferDescriptor(NSUInteger length, MTLResourceOptions options)
 	return d;
 }
 
+} // namespace
+
+// A buffer descriptor of macOS 12 to 14, which has no pointer tag, address ranges or sparse pages.
+@interface EarlierBufferDescriptor : NSObject
+@property NSUInteger length;
+@property uint64_t pinnedGPUAddress;
+@end
+@implementation EarlierBufferDescriptor
+@end
+
+namespace {
 // A heap answers its base address, its options with a Default hazard tracking mode resolved to
 // Untracked (unfiltered the same), and keeps the purgeable state it is told, as Metal's.
 void test_heap_answers()
@@ -238,6 +250,10 @@ void test_heap_buffer_descriptors()
 		id own = bufferDescriptor(100, 0);
 		((void (*)(id, SEL, uint64_t))objc_msgSend)(own, @selector(setPinnedGPUAddress:), 0x1000);
 		CHECK([internals(heap) newBufferWithDescriptor:own] == nil);
+		EarlierBufferDescriptor *earlier = [EarlierBufferDescriptor new];
+		CHECK(!rgfxPlacesBuffer((id)earlier));
+		earlier.pinnedGPUAddress = 0x1000;
+		CHECK(rgfxPlacesBuffer((id)earlier));
 		CHECK(RgfxUnsupportedWasLogged([RgfxHeap class], @selector(newBufferWithDescriptor:)));
 		CHECK(ringEmpty(fx.ring));
 

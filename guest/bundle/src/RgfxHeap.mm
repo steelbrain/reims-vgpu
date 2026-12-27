@@ -500,20 +500,11 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 // address, sparse pages) the device does not make: nil, logged.
 - (id<MTLBuffer>)newBufferWithDescriptor:(id)descriptor
 {
-	id<RgfxMetalBufferDescriptor> d = descriptor;
-	if (d == nil || _ranges == nullptr || ![d respondsToSelector:@selector(length)] ||
-	    d.length == 0) {
+	id<RgfxBufferDescriptorFields> d = descriptor;
+	if (d == nil || _ranges == nullptr || d.length == 0)
 		return nil;
-	}
-	const bool ownMemory =
-	    ([d respondsToSelector:@selector(contents)] && d.contents != nullptr) ||
-	    ([d respondsToSelector:@selector(iosurface)] && d.iosurface != nullptr) ||
-	    ([d respondsToSelector:@selector(noCopy)] && d.noCopy) ||
-	    ([d respondsToSelector:@selector(addressRanges)] && d.addressRanges != nil) ||
-	    ([d respondsToSelector:@selector(pinnedGPUAddress)] && d.pinnedGPUAddress != 0) ||
-	    ([d respondsToSelector:@selector(parentGPUAddress)] && d.parentGPUAddress != 0) ||
-	    ([d respondsToSelector:@selector(placementSparsePageSize)] &&
-	     d.placementSparsePageSize != 0);
+	const bool ownMemory = rgfxPlacesBuffer(d) || d.contents != nullptr ||
+	                       ([d respondsToSelector:@selector(noCopy)] && d.noCopy);
 	if (ownMemory) {
 		RGFX_UNSUPPORTED("buffers over memory of their own");
 		return nil;

@@ -434,23 +434,6 @@ NS_ASSUME_NONNULL_BEGIN
                                                             resourceIndex:(NSUInteger)index;
 @end
 
-// measured: macOS 27 Metal.framework: the members of MTLBufferDescriptor (an NSObject) that
-// newBufferWithDescriptor: reads here, with their type encodings: `length`, `alignment`,
-// `pinnedGPUAddress` and `parentGPUAddress` `Q16@0:8`, `placementSparsePageSize` `q16@0:8`,
-// `contents` `^v16@0:8`, `noCopy` `B16@0:8`, `iosurface` `^{__IOSurface=}16@0:8` and
-// `addressRanges` `@16@0:8`. A new descriptor's alignment is 1, and every other member is 0, NO
-// or nil.
-@protocol RgfxMetalBufferDescriptor <NSObject>
-- (NSUInteger)length;
-- (NSUInteger)alignment;
-- (uint64_t)pinnedGPUAddress;
-- (uint64_t)parentGPUAddress;
-- (NSInteger)placementSparsePageSize;
-- (nullable void *)contents;
-- (BOOL)noCopy;
-- (nullable IOSurfaceRef)iosurface;
-- (nullable id)addressRanges;
-@end
 // measured: macOS 27 and 26.7.1 Metal.framework: MTLTextureDescriptor's private
 // `framebufferOnly` (`B16@0:8` on arm64, `c16@0:8` on x86-64; NO in a new descriptor), which a
 // CAMetalLayer sets on its drawables' descriptors from its own framebufferOnly. Metal's textures
