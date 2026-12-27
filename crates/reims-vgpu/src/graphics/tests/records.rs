@@ -2014,6 +2014,7 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
     create.options = 1 << 4;
     vm.send(create.as_bytes().to_vec());
     vm.send(region_heap(heap, pages + 0x4000));
+    vm.settled(1);
     for id in [buffer, managed, heap] {
         let at = vm.device.decoder_gpu_address(id).unwrap();
         assert_eq!(vm.address_of(id), (RGFX_STATUS_OK, at));
