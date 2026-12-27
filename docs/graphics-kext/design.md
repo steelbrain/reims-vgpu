@@ -5094,24 +5094,32 @@ compositor holds the IOSurface it shows: from the surface's present until the
 display pipe's next present (or the device's reset), and each window draw of
 it until the draw has finished. Command buffers committed later do not hold it
 up. On OK the block goes back to the pool; on a refusal it stays out of use
-until its process's close posts its release again. A release not answered in
-10 s is logged and stays in flight: the host may still run a buffer over the
-block or copy a cached surface's GPU copy into the surface's pages, so the
-block, its wired pages, and a cached surface with its wire are held, never
-handed back to macOS, until the answer comes. A block a create in flight names
-is pinned from the kext's check until the create is answered, and a free of it
-meanwhile fails busy, so no block changes hands between the check and the
-host's carrying out of the message. A context's close is answered under the
-same rule, after its objects are dropped and its queues' threads are past
-their rings, and the kext frees the process's blocks only on that answer. None
-of them is released from the close's post on, and a release the kext took just
-before and posts behind the close waits for the close's buffers on the host
-too. A close not answered in 10 s keeps everything the process held from every
-other process until its answer comes, however late: its blocks with their wired
-pages, its holds of shared blocks, its GPU address units and its resource-id
-chunks, which the host may still use or map to the context's objects. None of
-its blocks is released meanwhile. The late answer lets go of all of it as an
-answer in time does. A close never answered, or refused, keeps it for good.
+until its process's close posts its release again. Once the host's GPU is lost,
+every release and every close is answered `RGFX_STATUS_LOST`: all waits for a
+lost device's work end at once, but the card may still run what was submitted
+before the loss, and nothing says when it no longer does. The kext then keeps
+the block, or all the process held, for good, with its pages wired, so that
+work never writes memory macOS has given to something else. The CPU locks of a
+cached surface and a new block over it, which wait for the release's answer, go
+on, over pages that lack what the GPU wrote last. The guest's wired memory
+grows with each release until the VM restarts. A release not answered in 10 s
+is logged and stays in flight: the host may still run a buffer over the block
+or copy a cached surface's GPU copy into the surface's pages, so the block, its
+wired pages, and a cached surface with its wire are held, never handed back to
+macOS, until the answer comes. A block a create in flight names is pinned from
+the kext's check until the create is answered, and a free of it meanwhile fails
+busy, so no block changes hands between the check and the host's carrying out
+of the message. A context's close is answered under the same rule, after its
+objects are dropped and its queues' threads are past their rings, and the kext
+frees the process's blocks only on that answer. None of them is released from
+the close's post on, and a release the kext took just before and posts behind
+the close waits for the close's buffers on the host too. A close not answered
+in 10 s keeps everything the process held from every other process until its
+answer comes, however late: its blocks with their wired pages, its holds of
+shared blocks, its GPU address units and its resource-id chunks, which the host
+may still use or map to the context's objects. None of its blocks is released
+meanwhile. The late answer lets go of all of it as an answer in time does. A
+close never answered, refused or answered with the GPU lost keeps it for good.
 
 **Handles and addresses.** Every guest Metal object has a 64-bit `ObjId` the
 guest picks, unique per device; the host keeps an `ObjId` → `Platform` handle

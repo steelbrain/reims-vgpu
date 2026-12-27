@@ -71,8 +71,9 @@ pub(crate) enum Kind {
     ImportFreed,
     /// A `BLOCK_RELEASE` asked, of a block of `size` bytes.
     ReleaseAsked { size: u64 },
-    /// A `BLOCK_RELEASE` answered, refused or OK, `waited_us` after it was asked; one answered OK
-    /// with what was in flight then, where the decoder was there to read it.
+    /// A `BLOCK_RELEASE` answered, refused (a lost device's too) or OK, `waited_us` after it was
+    /// asked; one its command buffers' end answered with what was in flight then, where the
+    /// decoder was there to read it.
     ReleaseAnswered {
         refused: bool,
         waited_us: u64,

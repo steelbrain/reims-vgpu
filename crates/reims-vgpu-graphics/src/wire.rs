@@ -1214,6 +1214,10 @@ pub const RGFX_STATUS_REFUSED: u32 = 5;
 /// bytes now say how many it needs ([`RgfxArgumentLayoutReply::needed`]); nothing else was
 /// written.
 pub const RGFX_STATUS_TOO_SMALL: u32 = 6;
+/// `COMPLETE`'s status, of a `BLOCK_RELEASE` or a `CONTEXT_CLOSE`: the device's GPU is lost, and its
+/// work begun before the loss may still write what the guest lets go of. Nothing tells when it no
+/// longer does, so the guest keeps it all from use, its pages wired, until the VM restarts.
+pub const RGFX_STATUS_LOST: u32 = 7;
 
 /// Scanout pixels: 32-bit BGRA8, `kIO32BGRAPixelFormat`, the one format there is.
 pub const RGFX_SCANOUT_BYTES_PER_PIXEL: u32 = 4;

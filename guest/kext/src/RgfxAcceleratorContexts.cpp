@@ -649,12 +649,17 @@ void ageTimerFired(thread_call_param_t, thread_call_param_t)
 	thread_call_enter(releaseCall);
 }
 
+// How many blocks kept for each reason are logged (finishRelease); the releases line counts all.
+constexpr UInt32 kKeptLogged = 16;
+
 // A release done with: answered OK, the block goes out again; refused, or never posted, it is
-// kept until a context close posts it again (rgfxBlockReleased). A release not answered in time
-// never comes here before its answer (retireReleases).
+// kept until a context close posts it again (rgfxBlockReleased); with the GPU lost, for good, its
+// pages wired (rgfxBlockLost). A release not answered in time never comes here before its answer
+// (retireReleases).
 void finishRelease(const RgfxReleaseEntry &e, bool answered)
 {
 	const bool ok = answered && e.status == RGFX_STATUS_OK;
+	const bool lost = answered && e.status == RGFX_STATUS_LOST;
 	IOLockLock(contextLock);
 	// Answered OK, a cached block's pages hold its cache: its surface's locks go on, and its
 	// surface and the surface's wire are let go, before the block can be anyone else's. A kept
@@ -662,9 +667,11 @@ void finishRelease(const RgfxReleaseEntry &e, bool answered)
 	// copies the cache into the pages at that release's answer. Only while the block is still
 	// this release's, as it is until this answer (rgfxBlockFreeOwner keeps a releasing block past
 	// its owner's close), and not another block's at its offset, whose own release holds its
-	// surface. What it held goes out of the lock.
+	// surface. What it held goes out of the lock. With the GPU lost no copy of the cache comes, and
+	// no release posted again brings one, so the locks, and a new block of the surface, go on too,
+	// over what the pages hold: they would wait for good.
 	RgfxReleasedSurface gone = {};
-	if (ok && rgfxBlockReleasingAt(blockTable, e.offset, e.serial))
+	if ((ok || lost) && rgfxBlockReleasingAt(blockTable, e.offset, e.serial))
 		rgfxSurfaceCacheReleased(e.offset, &gone);
 	if (e.flags & RGFX_BLOCK_RELEASE_NO_CLIENT) {
 		dormantStats.unread++;
@@ -677,7 +684,10 @@ void finishRelease(const RgfxReleaseEntry &e, bool answered)
 		dormantStats.changes++;
 	}
 	void *wired = nullptr;
-	rgfxBlockReleased(blockTable, e.offset, e.serial, ok, &wired);
+	if (!lost)
+		rgfxBlockReleased(blockTable, e.offset, e.serial, ok, &wired);
+	else if (rgfxBlockLost(blockTable, e.offset, e.serial, gone.wired ? gone.wire : nullptr))
+		gone.wire = nullptr;
 	rgfxLatencyAdd(releaseStats.latency, nanosSince(e.freedAt, mach_absolute_time()));
 	releaseStats.kept += !ok;
 	// The release of a block let go for its age that copies is done with, answered or not: the
@@ -694,10 +704,14 @@ void finishRelease(const RgfxReleaseEntry &e, bool answered)
 	// and let go of its surface, out of the lock.
 	rgfxSurfaceCacheLetGo(gone);
 	unwire(wired);
-	if (!ok)
+	// The first of each kind: with the GPU lost, every block let go of is kept.
+	static char said;
+	const char *why = lost       ? "the device's GPU is lost and may still write it"
+	                  : answered ? "the device refused its release"
+	                             : "its release was not posted";
+	if (!ok && rgfxFirstCalls(&said, lost ? 2 : answered, kKeptLogged))
 		IOLog("RgfxAccelerator: context %u's block 0x%llx (0x%llx bytes) is kept: %s\n",
-		      e.context, e.offset, e.size,
-		      answered ? "the device refused its release" : "its release was not posted");
+		      e.context, e.offset, e.size, why);
 }
 
 // Retires every release answered. One waiting past kReleaseAnswerMs is logged, once, and stays in

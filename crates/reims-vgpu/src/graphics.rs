@@ -110,11 +110,11 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
     RGFX_FEATURE_VT_MESSAGES, RGFX_PIECE_ABANDONED, RGFX_RESOURCE_ID_SMALL_CHUNK,
     RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SCANOUTS_SPAN, RGFX_STATUS_INVALID_ARGUMENT,
-    RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_VIDEO_CAPS_CODECS,
-    RGFX_VIDEO_CAPS_OFFSET, RGFX_VIDEO_CAPS_OUTPUT_CACHED, RGFX_VIDEO_CAPS_VERSION,
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
-    RGFX_VIDEO_ENCODE, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
-    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
+    RGFX_STATUS_LOST, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
+    RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET, RGFX_VIDEO_CAPS_OUTPUT_CACHED,
+    RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
+    RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
+    RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
     RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease,
     RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry,
     RgfxCommandBufferPiece, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup,
@@ -4173,6 +4173,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// is given once they are let go of and every command buffer of the context the decoder has
     /// begun has finished: the kext then gives the context's blocks, texture resource ids and GPU
     /// addresses out again. A command buffer posted on a ring and not yet begun is not waited for.
+    /// After the GPU's loss the kext is told to keep them ([`or_lost`]).
     fn close_context(&self, context: u32, answer: CompleteAnswer) {
         // Its waits' ends and its frees, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(CloseMarks::asked());
@@ -4208,6 +4209,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let private = self.private_blocks.clone();
             let private_gone = private.context_closed(context);
             let m = Arc::clone(&marks);
+            let device = self.device.clone_ref();
             let drain = decoder.drain_context(
                 context,
                 true,
@@ -4236,7 +4238,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         released: host_time(),
                         private: freed,
                     });
-                    answering(split, || answer.answer(RGFX_STATUS_OK));
+                    let status = or_lost::<P>(&device, RGFX_STATUS_OK);
+                    answering(split, || answer.answer(status));
                 }),
             );
             marks.closed();
@@ -4513,7 +4516,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// the host to let go of what it does not keep of the block's view: a pages block's import,
     /// which the platform that knows it as a block forgets before the answer whether the cache
     /// keeps the view or not, so no pin resolves in it once the kext gives the pages back
-    /// ([`GraphicsDecoder::block_released_keeping`]).
+    /// ([`GraphicsDecoder::block_released_keeping`]). After the GPU's loss every answer tells the
+    /// kext to keep the block and its pages ([`or_lost`]).
     fn release_block(&self, release: &RgfxBlockRelease, answer: CompleteAnswer) {
         // Its waits' ends, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(ReleaseMarks::asked());
@@ -4547,7 +4551,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 in_flight: None,
             };
             trail::record(refused, block);
-            answer.answer(RGFX_STATUS_REFUSED);
+            answer.answer(or_lost::<P>(&self.device, RGFX_STATUS_REFUSED));
             return;
         }
         // Each display that shows a texture over the block, counted by the block's kind; where it
@@ -4568,15 +4572,17 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // Once no display shows or draws a surface over the block, with what was in flight then.
         let m = Arc::clone(&marks);
         let in_flight = decoder.in_flight_read(release.context);
+        let device = self.device.clone_ref();
         let answer: DrainAnswer = Box::new(move || {
             let split = m.split();
+            let status = or_lost::<P>(&device, RGFX_STATUS_OK);
             let answered = trail::Kind::ReleaseAnswered {
-                refused: false,
+                refused: status != RGFX_STATUS_OK,
                 waited_us: m.waited_us(),
                 in_flight: in_flight.read(),
             };
             trail::record(answered, block);
-            answering(split, || answer.answer(RGFX_STATUS_OK));
+            answering(split, || answer.answer(status));
         });
         let answer = (self.presented.iter()).fold(answer, |answer, presented| {
             presented.after_shown(release.offset, release.size, answer)
@@ -8929,6 +8935,26 @@ fn add_video_codec(
 
 #[cfg(test)]
 mod tests;
+
+/// `status`, the answer of a `BLOCK_RELEASE` or a `CONTEXT_CLOSE`, or
+/// [`RGFX_STATUS_LOST`] where the GPU is lost ([`GpuDevice::is_lost`]): from the loss on every wait
+/// for the device's command buffers ends at once, though the card may still run those submitted
+/// before it, and Vulkan marks no moment after which it does not. An OK would have the guest reuse
+/// the memory while they write it, a file's pages among it. Asked as the answer is given, since the
+/// loss may be what ended the last of them. Logged once.
+fn or_lost<P: Platform>(device: &P::Device, status: u32) -> u32 {
+    if !device.is_lost() {
+        return status;
+    }
+    if first_time!() {
+        log::warn!(
+            "the GPU is lost: the guest keeps from use every block it lets go of from now on, as \
+             the GPU may still write them, and what its processes that end held. Its wired memory \
+             grows until the VM restarts"
+        );
+    }
+    RGFX_STATUS_LOST
+}
 
 /// A download's answer, kept until one of its two ends gives it, and the two: OK once the pages
 /// hold the block at `block`'s cache, or refused where the platform raised at the copy, logged.

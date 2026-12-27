@@ -410,6 +410,37 @@ int main()
 		check(rgfxBlockRetryRefused(x.t) == 0, "no refused blocks are left");
 	}
 	{
+		// A release answered with the GPU lost keeps its block for good: it holds the wire its
+		// surface's cache gave it, or its own, no close posts its release again or takes its wire,
+		// and its span goes to no other block.
+		Table x;
+		int cachePages = 0, ownPages = 0;
+		uint64_t cached = 0, own = 0, none = 0;
+		for (uint64_t *at : {&cached, &own, &none})
+			check(rgfxBlockAlloc(x.t, a, 1, 0x1000, 0x1000, at) == kRgfxBlockOk, "a block");
+		check(rgfxBlockSetWired(x.t, own, &ownPages), "its own wire");
+		RgfxBlock rel;
+		for (const uint64_t at : {cached, own, none}) {
+			check(rgfxBlockFree(x.t, a, at) == kRgfxBlockOk &&
+			          rgfxBlockNextRelease(x.t, &rel, nullptr) && rel.offset == at,
+			      "its release");
+			void *wire = at == none ? nullptr : &cachePages;
+			check(!rgfxBlockLost(x.t, at, rel.serial + 1, wire), "another block's answer");
+			check(rgfxBlockLost(x.t, at, rel.serial, wire) == (at == cached),
+			      "the cache's wire is kept where the block has none of its own");
+			const RgfxBlock &b = x.t.blocks[rgfxBlockIndex(x.t, at)];
+			check(b.state == kRgfxBlockKept && !b.refused &&
+			          b.wired == (at == cached ? static_cast<void *>(&cachePages)
+			                      : at == own  ? static_cast<void *>(&ownPages)
+			                                   : nullptr),
+			      "a block kept with the GPU lost keeps its wire");
+		}
+		check(rgfxBlockRetryRefused(x.t) == 0, "no close posts its release again");
+		check(rgfxBlockTakeWired(x.t, a) == nullptr && rgfxBlockFreeOwner(x.t, a) == 0 &&
+		          x.t.count == 3,
+		      "nor lets it go");
+	}
+	{
 		// Before a client's close is posted its blocks are held: a freed one is not released, a
 		// refused one not posted again by another context's close, and a releasing one goes at its
 		// answer as before; the close's answer frees them all.

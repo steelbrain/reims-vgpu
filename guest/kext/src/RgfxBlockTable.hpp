@@ -496,6 +496,20 @@ inline void rgfxBlockReleased(RgfxBlockTable &t, uint64_t offset, uint64_t seria
 	}
 }
 
+// The device answered the release of the block at `offset` of `serial` with its GPU lost
+// (RGFX_STATUS_LOST): it is kept for good, no one's, its release never posted again, and holds
+// `wire`, the wiring its surface's cache held of its pages, where it holds none of its own, so the
+// pages never go back to macOS. True where it holds `wire` now; false where the caller lets `wire`
+// go. Nothing where that block has gone since.
+inline bool rgfxBlockLost(RgfxBlockTable &t, uint64_t offset, uint64_t serial, void *wire)
+{
+	if (!rgfxBlockReleasingAt(t, offset, serial))
+		return false;
+	rgfxBlockReleased(t, offset, serial, false);
+	rgfxBlockKeepAt(t, offset);
+	return rgfxBlockHoldWire(t, offset, wire);
+}
+
 // Posts again the release of every block kept after the device refused it (an object of some
 // context lay in it): each goes back to freed, for rgfxBlockNextRelease, since a context close
 // may have dropped that object. A block kept for good (a close not answered) is not `refused`,

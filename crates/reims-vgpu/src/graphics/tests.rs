@@ -8342,6 +8342,60 @@ fn a_release_behind_a_close_waits_for_the_close_s_buffers() {
     assert_eq!(device.control.decoder().context_states(), 0);
 }
 
+/// Once the GPU is lost, no release and no close is answered OK, though every command buffer has
+/// ended: the GPU may still run them, and the kext would give the pages they write back to the
+/// guest's system. Neither one asked before the loss, whose buffer the loss ends, nor one asked
+/// after it with nothing in flight, nor one of a block an object lies in, which the kext would
+/// else keep for its release's next try
+#[test]
+fn a_release_and_a_close_after_the_gpu_is_lost_are_answered_lost() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    const SUBMIT: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
+    const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    const SIZE: u64 = 0x1_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    guest.send(&device, block_grant(1, BLOCK, SIZE));
+    guest.send(&device, block_grant(2, BLOCK + SIZE, SIZE));
+    guest.send(&device, block_grant(2, BLOCK + 2 * SIZE, SIZE));
+    assert_eq!(
+        create_queue(&device, &mut guest, 1, 1, (SUBMIT, COMPLETE), RING_DATA, 0),
+        RGFX_STATUS_OK
+    );
+    let mut ring = QueueRing::new(&device, SUBMIT, COMPLETE, u64::from(RING_DATA));
+    ring.send(&device, command_buffer(obj(1, 1), 100));
+    let held = committed(&platform, 1)[0];
+    guest.send(&device, block_release(1, BLOCK, SIZE));
+    let release = guest.seqno;
+    guest.send(&device, context_close(1));
+    let close = guest.seqno;
+    assert!(quiet(&guest), "answered with the buffer in flight");
+
+    let world = platform.world();
+    world.lose();
+    assert!(world.complete(held, CommandBufferStatus::ERROR, None, CompleteOn::Caller));
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_LOST);
+    assert_eq!(answer_of(&mut guest, close), RGFX_STATUS_LOST);
+
+    guest.send(
+        &device,
+        buffer_over_host_memory(obj(2, 1), BLOCK + 2 * SIZE, 0x8000),
+    );
+    for block in [BLOCK + SIZE, BLOCK + 2 * SIZE] {
+        assert_eq!(
+            answered(&device, &mut guest, block_release(2, block, SIZE)),
+            RGFX_STATUS_LOST
+        );
+    }
+    assert_eq!(
+        answered(&device, &mut guest, context_close(2)),
+        RGFX_STATUS_LOST
+    );
+}
+
 /// A pipeline create whose compile its context's close cancelled (a process that quit with a
 /// create it posted without waiting still compiling) ends after the close and stores nothing: it
 /// makes the closed context no state again, as a late buffer or release does not.
@@ -11088,6 +11142,19 @@ fn shown_objects(
     let shown = Arc::clone(texture.obj());
     drop((texture, view, hold));
     Some((shown, made))
+}
+
+/// A shown cached surface's block let go of after the GPU is lost: its release is answered lost
+/// once the copies it waits for have ended, the display's own and its cache's into its pages, so
+/// the guest keeps the surface's pages
+#[test]
+fn a_shown_cached_block_s_release_after_the_gpu_is_lost_is_answered_lost() {
+    let (device, platform, _ram, mut guest, page) = unrefreshed_surface_device();
+    let surface = (obj(1, 2), obj(1, 3));
+    show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 1));
+    platform.world().lose();
+    let release = release_cached_surface(&device, &mut guest, surface);
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_LOST);
 }
 
 /// A shown cached block's release, on a device whose display runs no refresh and whose guest

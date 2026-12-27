@@ -170,6 +170,7 @@ CHECK(offsetof(RgfxBufferOverSurfacePages, options) == 0x30);
 CHECK(offsetof(RgfxSamplerState, status) == 16);
 CHECK(offsetof(RgfxSamplerState, gpu_resource_id) == 24);
 CHECK(RGFX_STATUS_TOO_SMALL == 6);
+CHECK(RGFX_STATUS_LOST == 7);
 CHECK(RGFX_ARGUMENT_STRUCT == 11);
 CHECK(RGFX_CONTROL_RING_ID == 0);
 CHECK(RGFX_CONTROL_VECTOR == 0);

@@ -490,7 +490,8 @@ pub trait Host: Send + Sync + 'static {
     /// object whose id lies in the context's range (`context << RGFX_CONTEXT_OBJ_ID_SHIFT` and up,
     /// below the next context's), and gives `answer` ([`RGFX_STATUS_OK`]) once every command
     /// buffer of the context it had committed has finished, from any thread: the kext then gives
-    /// the context's blocks out again. Called on the context's lane, in ring order, after the
+    /// the context's blocks out again. Once the host's GPU is lost it gives
+    /// [`RGFX_STATUS_LOST`](crate::wire::RGFX_STATUS_LOST) instead, and the kext keeps them. Called on the context's lane, in ring order, after the
     /// context's queues were ended. The default drops nothing and answers at once, for a host with
     /// no Metal decoder.
     fn context_closed(&self, context: u32, answer: CompleteAnswer) {
@@ -505,8 +506,10 @@ pub trait Host: Send + Sync + 'static {
     /// and, of a shared block, every one each other holder had committed before its
     /// `BLOCK_UNSHARE`, its close, or this release where neither came first, each of which the
     /// device hands the host as an unshare first ([`Host::block_unshared`]), and once the host's
-    /// display no longer reads a surface's texture over the block. The kext gives the block out
-    /// again only on OK, and the memory of a surface's block in place back to the guest's
+    /// display no longer reads a surface's texture over the block. Once the host's GPU is lost it
+    /// gives [`RGFX_STATUS_LOST`](crate::wire::RGFX_STATUS_LOST) in the place of either: the
+    /// command buffers have ended, but their work may still write the block. The kext gives the
+    /// block out again only on OK, and the memory of a surface's block in place back to the guest's
     /// system. Called on the
     /// context's lane, in ring order, after the lanes of the other contexts that held the block,
     /// and the block's own lane, have carried out what they were handed before it.
