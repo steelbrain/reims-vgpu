@@ -74,7 +74,8 @@ dispatch.sh, which sends none to a machine of land.never: that names those that 
 land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
 (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a directory every
 Linux machine has, where the conformance suite keeps its streams between runs
-(scripts/internal/conformance.sh).
+(scripts/internal/conformance.sh). land.qemuimg is a qemu-img that runs on every Linux machine, for
+reims-ctl's tests, which fail on a machine without one.
 """
 
 import argparse
@@ -660,6 +661,9 @@ class Landing:
         streams = git("config", "--get", "land.streams", cwd=self.repo, check=False).stdout.strip()
         if streams and "conformance.sh" in text:
             carry += ["--env", f"STREAMS={streams}"]
+        qemu_img = git("config", "--get", "land.qemuimg", cwd=self.repo, check=False).stdout.strip()
+        if qemu_img and name == "ctl-tests":
+            carry += ["--env", f"REIMS_CTL_TEST_QEMU_IMG={qemu_img}"]
         line = dispatch_line(leg, step, words) + [*extra, *carry] + ["--key", key, "--label", f"land={name}",
                                                                 "--", "bash", "-lc", text]
         answer = log.with_suffix(".dispatch")
