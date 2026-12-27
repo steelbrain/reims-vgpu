@@ -1,8 +1,8 @@
 # The names of macOS's that the bundle and the kexts use, with the releases that lack each:
 # tools/guest-names.py says what the lines mean, and docs/development.md, "The names of macOS's",
 # how they are measured. Only names our own code uses are here.
-releases 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0
-kernels arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
+releases 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0 arm64:14.6.1/23.6.0 arm64:26.6.2/25.6.0
+kernels arm64:15.6.1/24.6.0 arm64:27.3.0/27.3.0
 graft com.apple.AppleGraphicsDeviceControl __ZN26AppleGraphicsDeviceControl10gMetaClassE - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
 graft com.apple.AppleGraphicsDeviceControl __ZN26AppleGraphicsDeviceControlC2EPK11OSMetaClass - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
 graft com.apple.AppleGraphicsDeviceControl __ZN26AppleGraphicsDeviceControlD2Ev - arm64:14.6.1/23.6.0 arm64:15.6.1/24.6.0 arm64:26.6.2/25.6.0 arm64:27.3.0/27.3.0
@@ -1395,10 +1395,10 @@ sym _fprintf
 sym _free
 sym _frexp
 sym _fstat
-sym _fstat$INODE64 - arm64:14.6.1/23.6.0
+sym _fstat$INODE64 - arm64:14.6.1/23.6.0 arm64:26.6.2/25.6.0
 sym _getenv
 sym _getfsstat
-sym _getfsstat$INODE64 - arm64:14.6.1/23.6.0
+sym _getfsstat$INODE64 - arm64:14.6.1/23.6.0 arm64:26.6.2/25.6.0
 sym _getpagesize
 sym _getpid
 sym _getprogname
@@ -1411,7 +1411,7 @@ sym _kIOSurfaceAllocSize
 sym _kIOSurfaceBytesPerElement
 sym _ldexp
 sym _lstat
-sym _lstat$INODE64 - arm64:14.6.1/23.6.0
+sym _lstat$INODE64 - arm64:14.6.1/23.6.0 arm64:26.6.2/25.6.0
 sym _mach_absolute_time
 sym _mach_host_self
 sym _mach_port_deallocate
@@ -1454,7 +1454,7 @@ sym _objc_moveWeak
 sym _objc_msgSend
 sym _objc_msgSendSuper
 sym _objc_msgSendSuper2
-sym _objc_msgSend_stret - arm64:14.6.1/23.6.0
+sym _objc_msgSend_stret - arm64:14.6.1/23.6.0 arm64:26.6.2/25.6.0
 sym _objc_opt_class
 sym _objc_opt_isKindOfClass
 sym _objc_opt_new
@@ -1476,7 +1476,7 @@ sym _object_getIvar
 sym _object_setIvarWithStrongDefault
 sym _open
 sym _opendir
-sym _opendir$INODE64 - arm64:14.6.1/23.6.0
+sym _opendir$INODE64 - arm64:14.6.1/23.6.0 arm64:26.6.2/25.6.0
 sym _os_log_create
 sym _os_log_type_enabled
 sym _os_unfair_lock_lock
@@ -1492,7 +1492,7 @@ sym _pthread_setspecific
 sym _pthread_threadid_np
 sym _read
 sym _readdir
-sym _readdir$INODE64 - arm64:14.6.1/23.6.0
+sym _readdir$INODE64 - arm64:14.6.1/23.6.0 arm64:26.6.2/25.6.0
 sym _readlink
 sym _realloc
 sym _realpath$DARWIN_EXTSN
@@ -1501,7 +1501,7 @@ sym _sel_getName
 sym _sel_registerName
 sym _snprintf
 sym _stat
-sym _stat$INODE64 - arm64:14.6.1/23.6.0
+sym _stat$INODE64 - arm64:14.6.1/23.6.0 arm64:26.6.2/25.6.0
 sym _strchr
 sym _strcmp
 sym _strerror
