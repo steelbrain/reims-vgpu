@@ -713,7 +713,7 @@ impl ViewsLetGo {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
     use crate::platform::counted;
@@ -887,9 +887,10 @@ mod tests {
         let age = Arc::clone(&let_go);
         let done = handed(move || age.drop_later(9, 0, (0, 0), ()));
         // Its wait is counted as it begins: a busy host may run its thread late.
-        let begun = Instant::now();
+        let mut looks = 0;
         while counted(BOUND_WAITS_JOBS) == before[0] {
-            assert!(begun.elapsed() < Duration::from_secs(30), "the age waits");
+            looks += 1;
+            assert!(looks < 20_000, "the age waits");
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(
