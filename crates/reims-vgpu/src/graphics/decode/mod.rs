@@ -2371,6 +2371,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shapes_written.replace(pieces.shapes_written.take());
         self.shapes_named.replace(pieces.shapes_named.take());
         self.over_caches.replace(pieces.over_caches.take());
+        (self.shapes_in_buffer).replace(pieces.shapes_in_buffer.take());
         self.failed.set(pieces.failed.get());
         self.told.set(pieces.told.get());
         self.encoder_shapes.replace(pieces.encoder_shapes.take());

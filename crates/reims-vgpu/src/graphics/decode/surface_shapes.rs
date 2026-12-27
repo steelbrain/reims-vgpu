@@ -3912,7 +3912,10 @@ mod tests {
         let mark = r.p.call_log().mark();
         let downloaded = download(&r, BLOCK);
         let calls = r.p.call_log().since(mark);
-        assert!(written_back(&calls).is_empty(), "still no duplicate write-back");
+        assert!(
+            written_back(&calls).is_empty(),
+            "still no duplicate write-back"
+        );
         assert_eq!(copies(&calls).len(), 1, "buffer still copied out to pages");
         complete_staged(&r);
         assert!(downloaded.load(Ordering::SeqCst));
@@ -3926,6 +3929,30 @@ mod tests {
             "no texture over the buffer"
         );
         assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 2);
+    }
+
+    /// A storage shape stays dirty though its encoder's end copied its whole extent into the
+    /// buffer: a shader may write it again in the command buffer through an argument buffer, which
+    /// no walk sees, and the next copy into the buffer takes that write too.
+    #[test]
+    fn a_storage_shape_copied_whole_into_the_buffer_stays_dirty() {
+        let mut r = shaped();
+        let cache = cache_id(&r);
+        let a = texture_as_image(&mut r, 21, 80, (32, 8), 0x2);
+        over_buffer(&mut r, 30, (32, 8));
+        for cb in [0x100, 0x102] {
+            use_surfaces(&mut r, 1, cb, &[(BLOCK, 0, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+        }
+        write(&mut r, 0x103, 21, (16, 4));
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 1);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x104, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(a, cache, 0)]);
+        r.p.world().complete_all(CompleteOn::Caller);
     }
 
     /// While a texture over the cache's buffer itself lives, a command buffer that uses the cache

@@ -5791,7 +5791,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 );
                 if to_buffer && copied.recorded() {
                     self.counts.shapes.unshaped_out += 1;
-                    if !cache.lacks {
+                    // A shader may write a storage shape again with no word of it, through an
+                    // argument buffer: it stays dirty, and the next copy takes that write too.
+                    if !cache.lacks && !key.storage {
                         in_buffer.push(source);
                     }
                 }

@@ -4454,18 +4454,12 @@ impl<P: Platform> GraphicsDecoder<P> {
             if let Some(names) = self.work_names.borrow().as_ref() {
                 names.note_firsts(compute, render);
             }
-            {
-                let mut in_buf = self.shapes_in_buffer.borrow_mut();
-                for (block, shape) in &shapes {
-                    let id = shape.id();
-                    in_buf.retain(|&(b, sid)| !(b == *block && sid == id));
-                }
-                for pair in shapes_in_buffer {
-                    if !in_buf.contains(&pair) {
-                        in_buf.push(pair);
-                    }
-                }
-            }
+            merge_in_buffer(
+                &mut self.shapes_in_buffer.borrow_mut(),
+                &ids(&self.shapes_written.borrow()),
+                &ids(&shapes),
+                &shapes_in_buffer,
+            );
             self.shapes_written.borrow_mut().extend(shapes);
             let mut seen = self.shapes_named.borrow_mut();
             for shape in named {
@@ -5702,6 +5696,31 @@ fn helper_chunks(chunks: &[Range<usize>]) -> Vec<bool> {
     helper
 }
 
+/// The shapes `shapes`, each by its block and id.
+fn ids(shapes: &[(u64, ShapeRef)]) -> Vec<(u64, u64)> {
+    (shapes.iter().map(|(block, shape)| (*block, shape.id()))).collect()
+}
+
+/// Takes a dealt chunk's shapes into `held`, the shapes, by block and id, whose last write their
+/// cache's buffer holds whole: `written` the chunk wrote, `whole` those whose write it copied into
+/// the buffer, `before` those the chunks taken before it wrote. A shape is held only where every
+/// chunk that wrote it copied it: this thread's chunk also carries what earlier ones of its own
+/// noted, so its word is no answer to a helper's chunk between them that copied nothing.
+fn merge_in_buffer(
+    held: &mut Vec<(u64, u64)>,
+    before: &[(u64, u64)],
+    written: &[(u64, u64)],
+    whole: &[(u64, u64)],
+) {
+    for shape in written {
+        if !whole.contains(shape) {
+            held.retain(|h| h != shape);
+        } else if !before.contains(shape) && !held.contains(shape) {
+            held.push(*shape);
+        }
+    }
+}
+
 /// What the trace's `cenc` counts of a command buffer's op stream `ops`, read only while the
 /// trace is on: its ops, its encoders (their ends), its dispatches ([`compute::dispatches`]), and
 /// its fence updates and fence waits, of every encoder kind.
@@ -6035,6 +6054,29 @@ pub(super) mod tests {
     use super::*;
     use crate::platform::counted;
     use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+
+    /// A dealt command buffer's shapes count as whole in their cache's buffer only where every chunk
+    /// that wrote one copied it there: this thread's third chunk, which carries its first one's
+    /// word, does not answer for a helper's second that wrote the shape and copied nothing.
+    #[test]
+    fn a_dealt_shape_is_whole_in_the_buffer_only_where_every_chunk_copied_it() {
+        const A: (u64, u64) = (1, 7);
+        const B: (u64, u64) = (1, 8);
+        type Chunk<'a> = (&'a [(u64, u64)], &'a [(u64, u64)]);
+        let merged = |chunks: &[Chunk<'_>]| {
+            let (mut held, mut before) = (Vec::new(), Vec::new());
+            for (written, whole) in chunks {
+                merge_in_buffer(&mut held, &before, written, whole);
+                before.extend_from_slice(written);
+            }
+            held
+        };
+        assert_eq!(merged(&[(&[A], &[A]), (&[B], &[B])]), [A, B]);
+        assert_eq!(merged(&[(&[A], &[A]), (&[A], &[A])]), [A]);
+        assert_eq!(merged(&[(&[A], &[A]), (&[A], &[])]), []);
+        // The first chunk's shapes were taken into this thread's own third.
+        assert_eq!(merged(&[(&[A], &[]), (&[A, B], &[A, B])]), [B]);
+    }
 
     /// One op: its header then its body, `len` the whole op.
     pub(in crate::graphics::decode) fn op(tag: u16, body: &[u8]) -> Vec<u8> {
