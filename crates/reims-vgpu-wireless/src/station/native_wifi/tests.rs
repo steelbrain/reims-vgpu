@@ -31,8 +31,6 @@ struct World {
     number: u32,
     profiles: Vec<(String, String)>,
     asked: Vec<String>,
-    /// Profiles passed to `Calls::forget` (kept separate from `asked` so existing tests match).
-    forgotten: Vec<String>,
     /// The XML of the last profile given with a connect.
     given: String,
     /// The calls that fail, by their names, and "all".
@@ -158,11 +156,6 @@ impl Calls for Service {
                 .insert(0, (profile.into(), world.given.clone()));
             Ok(())
         })
-    }
-
-    fn forget(&mut self, _: Id, profile: &str) -> Result<(), Code> {
-        self.0.lock().forgotten.push(profile.to_owned());
-        Ok(())
     }
 }
 
@@ -968,6 +961,134 @@ fn a_wrong_key() {
     assert_eq!(played.asked(), ["keep Loft 2"]);
 }
 
+/// A network of WPA2 and WPA3 that a new profile for WPA2 does not open is tried by one for WPA3, in
+/// the same join; and a wrong password is told as one, whatever the second try came to
+#[test]
+fn a_network_of_both_is_tried_by_wpa3_too() {
+    const CANCELLED: u32 = 0x3_8001;
+    const NOT_THERE: u32 = 0x2_8002;
+    const INCOMPATIBLE: u32 = 0x2_0001;
+    let password = || Key::Password(Secret::new(b"correct horse"));
+    let login = |played: &Played| {
+        let given = played.world.lock().given.clone();
+        assert!(!given.contains("transitionMode"));
+        assert!(given.contains(">WPA2PSK<") != given.contains(">WPA3SAE<"));
+        given.contains(">WPA3SAE<")
+    };
+    let joins = |connected, ways: &[u8]| {
+        let mut with = world(connected);
+        with.points = vec![heard("Loft", ways), heard("Attic", &[2])];
+        with.profiles.retain(|(name, _)| name != "Loft");
+        let mut played = Played::with(with);
+        played.reports();
+        played.join("Loft", Security::Wpa3, password());
+        played.started("Loft", "Loft", Mode::Given);
+        played
+    };
+    let by_wpa2 = |reason| {
+        let mut played = joins(false, &[2, 8]);
+        assert!(!login(&played), "by WPA2 first, which every radio has");
+        played.failed("Loft", "Loft", Mode::Given, reason);
+        assert_eq!(played.asked(), ["connect new", "connect new"]);
+        assert_eq!(played.reports(), NOTHING);
+        assert!(login(&played), "and by WPA3 alone");
+        played
+    };
+
+    // It opens the network, and is saved then and not before.
+    let mut played = by_wpa2(KEY_REFUSED);
+    played.started("Loft", "Loft", Mode::Given);
+    played.connected("Loft", "Loft", Mode::Given);
+    assert_eq!(played.reports(), ["up Loft"]);
+    assert_eq!(played.asked(), ["keep Loft"]);
+
+    // It fails too: there is no third try, and the guest hears of a key where either named one.
+    for (first, second, told) in [
+        (KEY_REFUSED, KEY_REFUSED, "key"),
+        (KEY_REFUSED, INCOMPATIBLE, "key"),
+        (KEY_REFUSED, NO_ANSWER, "key"),
+        (KEY_REFUSED, NOT_THERE, "key"),
+        (KEY_REFUSED, CANCELLED, "key"),
+        (INCOMPATIBLE, KEY_REFUSED, "key"),
+        (INCOMPATIBLE, NO_ANSWER, "security"),
+    ] {
+        let mut played = by_wpa2(first);
+        played.started("Loft", "Loft", Mode::Given);
+        played.failed("Loft", "Loft", Mode::Given, second);
+        assert_eq!(played.reports(), [format!("join failed: {told}")]);
+        assert_eq!(played.asked(), NOTHING);
+        assert!(played.follower.next().is_none());
+    }
+    // The two have the time of one join.
+    let mut played = joins(false, &[2, 8]);
+    played.later(5);
+    played.failed("Loft", "Loft", Mode::Given, KEY_REFUSED);
+    played.started("Loft", "Loft", Mode::Given);
+    played.later(3);
+    assert_eq!(played.reports(), NOTHING, "Windows may say why, for 1.2 s");
+    played.later(2);
+    assert_eq!(played.reports(), ["join failed: key"]);
+    let asked = ["connect new", "connect new", "disconnect"];
+    assert_eq!(played.asked(), asked);
+    // It came about as its end was on the way: the password is right.
+    let mut played = by_wpa2(KEY_REFUSED);
+    played.started("Loft", "Loft", Mode::Given);
+    played.later(8);
+    played.connected("Loft", "Loft", Mode::Given);
+    assert_eq!(played.reports(), ["join failed: timeout"]);
+
+    // A radio without WPA3, for which Windows refuses the second profile; and the network has none
+    // by then.
+    for refused in [true, false] {
+        let mut played = joins(true, &[2, 8]);
+        played.ended("Attic", 0);
+        let mut world = played.world.lock();
+        if refused {
+            world.fails.insert("connect new", BAD_PROFILE);
+        } else {
+            world.points = vec![heard("Loft", &[])];
+        }
+        drop(world);
+        played.failed("Loft", "Loft", Mode::Given, KEY_REFUSED);
+        assert_eq!(played.reports(), ["down", "join failed: key"]);
+        let asked = played.asked();
+        assert_eq!(asked.last().unwrap(), "connect Attic", "the way back");
+        assert_eq!(asked.len(), if refused { 3 } else { 2 });
+    }
+
+    // There is no second try where the network has one of the two, or was not there.
+    for (ways, reason, told) in [
+        (&[2][..], KEY_REFUSED, "key"),
+        (&[8], KEY_REFUSED, "key"),
+        (&[2, 8], NOT_THERE, "not found"),
+    ] {
+        let mut played = joins(false, ways);
+        assert_eq!(login(&played), ways == [8], "WPA3 alone is never made WPA2");
+        let tried = attempt("Loft", "Loft", Mode::Given, KEY_REFUSED);
+        played.notice(Notice::TryFailed(tried));
+        played.failed("Loft", "Loft", Mode::Given, reason);
+        assert_eq!(played.asked(), ["connect new"]);
+        assert_eq!(played.reports(), [format!("join failed: {told}")]);
+    }
+}
+
+/// What Windows saves for a network of WPA2 and WPA3 is the user's profile for it where the guest
+/// has a key made of the password too, which WPA3 has no use for
+#[test]
+fn the_users_profile_for_wpa2_and_wpa3() {
+    let mut with = world(false);
+    let (name, xml) = profile("Loft", "Loft", "WPA3SAE");
+    let mode = "</encryption><transitionMode xmlns=\"http://www.microsoft.com/networking/WLAN/\
+                profile/v4\">true</transitionMode>";
+    let both = xml.replace("</encryption>", mode);
+    for (xml, asked) in [(both, "connect Loft"), (xml, "connect new")] {
+        with.profiles = vec![(name.clone(), xml)];
+        let mut played = Played::with(std::mem::replace(&mut with, world(false)));
+        played.join_with_key("Loft");
+        assert_eq!(played.asked(), [asked]);
+    }
+}
+
 #[test]
 fn why_a_join_fails() {
     for (reason, told) in [
@@ -1631,140 +1752,4 @@ fn the_log_has_the_steps_of_a_join() {
     for (line, said) in lines.iter().zip(said) {
         assert!(line.ends_with(said), "{line}");
     }
-}
-
-/// A wrong password on a pure WPA2-only AP does not retry as WPA3-SAE transition mode, which
-/// would otherwise clobber `JoinFailure::Key` with `Security` or `Timeout`.
-#[test]
-fn pure_wpa2_wrong_password_does_not_retry_transition_mode() {
-    let mut played = Played::on(false);
-    played.world.lock().profiles.clear();
-    let password = Key::Password(Secret::new(b"wrong pass"));
-    played.join("Loft", Security::Wpa2, password);
-    assert_eq!(played.asked(), ["connect new"]);
-    played.started("Loft", "Loft", Mode::Given);
-    played.failed("Loft", "Loft", Mode::Given, KEY_REFUSED);
-    assert_eq!(played.reports(), ["join failed: key"]);
-    assert_eq!(
-        played.asked(),
-        NOTHING,
-        "must not retry WPA2-only AP as WPA3"
-    );
-    assert_eq!(played.world.lock().forgotten, vec!["Loft"]);
-}
-
-/// On a mixed WPA2/WPA3 AP, transition-mode fallback preserves an initial `Key` failure if the
-/// retry fails with `Security`/`Timeout`, and does not retry when completion reports `NotFound`
-/// despite an earlier `TryFailed(Key)`.
-#[test]
-fn wpa2_wpa3_transition_fallback_preserves_key_failure_and_ignores_not_found() {
-    // Case A: WPA2/WPA3 AP fails with Key on attempt 1 -> retries with transitionMode=true ->
-    // attempt 2 fails with NETWORK_NOT_COMPATIBLE (Security) -> guest still hears `key`!
-    let mut w = world(false);
-    w.points = vec![heard("Loft", &[2, 8])];
-    w.profiles.clear();
-    let mut played = Played::with(w);
-    played.join(
-        "Loft",
-        Security::Wpa3,
-        Key::Password(Secret::new(b"wrong pass")),
-    );
-    assert_eq!(played.asked(), ["connect new"]);
-    assert!(played.world.lock().given.contains(">WPA2PSK<"));
-    played.started("Loft", "Loft", Mode::Given);
-    played.failed("Loft", "Loft", Mode::Given, KEY_REFUSED);
-    assert_eq!(
-        played.asked(),
-        ["connect new"],
-        "retries transitionMode=true"
-    );
-    assert!(played.world.lock().given.contains(">WPA3SAE<"));
-    assert!(played.world.lock().given.contains("transitionMode"));
-    assert_eq!(played.reports(), NOTHING);
-    played.started("Loft", "Loft", Mode::Saved);
-    // 0x2_0001 = NETWORK_NOT_COMPATIBLE -> JoinFailure::Security
-    played.failed("Loft", "Loft", Mode::Saved, 0x2_0001);
-    assert_eq!(played.reports(), ["join failed: key"]);
-    assert_eq!(played.world.lock().forgotten, vec!["Loft", "Loft"]);
-
-    // Case B: TryFailed(Key) followed by Completed(NOT_VISIBLE = 0x2_8002) must report `not found`
-    // without retrying transition mode.
-    let mut w2 = world(false);
-    w2.points = vec![heard("Loft", &[2, 8])];
-    w2.profiles.clear();
-    let mut played = Played::with(w2);
-    played.join(
-        "Loft",
-        Security::Wpa3,
-        Key::Password(Secret::new(b"correct horse")),
-    );
-    assert_eq!(played.asked(), ["connect new"]);
-    played.started("Loft", "Loft", Mode::Given);
-    played.notice(Notice::TryFailed(attempt(
-        "Loft",
-        "Loft",
-        Mode::Given,
-        KEY_REFUSED,
-    )));
-    played.failed("Loft", "Loft", Mode::Given, 0x2_8002);
-    assert_eq!(
-        played.asked(),
-        NOTHING,
-        "AP vanished; do not retry transition"
-    );
-    assert_eq!(played.reports(), ["join failed: not found"]);
-    assert_eq!(played.world.lock().forgotten, vec!["Loft"]);
-}
-
-/// Every non-success abort path of a `Way::New` join calls `forget` so a `WlanSetProfile` user
-/// profile does not leak into Windows' profile store.
-#[test]
-fn new_profile_is_forgotten_on_every_abort_path() {
-    let start_new = |played: &mut Played| {
-        played.world.lock().profiles.clear();
-        played.world.lock().forgotten.clear();
-        played.join(
-            "Loft",
-            Security::Wpa2,
-            Key::Password(Secret::new(b"correct horse")),
-        );
-        let _ = played.asked();
-        let _ = played.reports();
-    };
-
-    // 1. give_up_join()
-    let mut played = Played::on(false);
-    start_new(&mut played);
-    played.give_up_join();
-    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "give_up_join");
-
-    // 2. leave()
-    let mut played = Played::on(false);
-    start_new(&mut played);
-    played.leave();
-    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "leave");
-
-    // 3. join() replacing an in-flight join
-    let mut played = Played::on(false);
-    start_new(&mut played);
-    played.join("Shed", Security::Open, Key::None);
-    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "replaced join");
-
-    // 4. started() host user picking another network
-    let mut played = Played::on(false);
-    start_new(&mut played);
-    played.started("Attic", "Attic", Mode::Saved);
-    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "host override");
-
-    // 5. acted() connect failure
-    let mut played = Played::on(false);
-    played.world.lock().profiles.clear();
-    played.world.lock().fails.insert("connect new", BAD_PROFILE);
-    played.join(
-        "Loft",
-        Security::Wpa2,
-        Key::Password(Secret::new(b"correct horse")),
-    );
-    assert_eq!(played.reports(), ["join failed: security"]);
-    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "acted error");
 }

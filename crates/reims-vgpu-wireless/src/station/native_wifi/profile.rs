@@ -34,15 +34,11 @@ impl Saved {
             "open" | "OWE" if element(login, "encryption").is_some_and(|e| e.0 == "WEP") => None,
             "open" | "OWE" => Some(Security::Open),
             "WPAPSK" | "WPA2PSK" => Some(Security::Wpa2),
-            "WPA3SAE" => {
-                let transition = element(login, "transitionMode")
-                    .is_some_and(|e| e.0.trim().eq_ignore_ascii_case("true"));
-                Some(if transition {
-                    Security::Wpa2Wpa3
-                } else {
-                    Security::Wpa3
-                })
+            // Windows' own profile for a network of WPA2 and WPA3 opens it by either.
+            "WPA3SAE" if element(login, "transitionMode").is_some_and(|e| e.0.trim() == "true") => {
+                Some(Security::Wpa2Wpa3)
             }
+            "WPA3SAE" => Some(Security::Wpa3),
             _ => None,
         };
         Some(Saved { names, security })
@@ -112,23 +108,6 @@ fn bytes(digits: &str) -> Option<Vec<u8>> {
     pairs.iter().map(byte).collect()
 }
 
-/// Extracts and XML-unescapes the top-level `<name>...</name>` from a `WLANProfile` XML buffer.
-pub(super) fn profile_name_from_xml(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let (raw, _) = element(text, "name")?;
-    let name = unescape(raw)?;
-    (!name.is_empty()).then_some(name)
-}
-
-/// Whether a `WLANProfile` XML buffer sets `<transitionMode>true</transitionMode>`, which Windows'
-/// `wlan_connection_mode_temporary_profile` does not accept directly.
-pub(super) fn xml_has_transition_mode(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    element(text, "transitionMode").is_some_and(|(v, _)| v.trim().eq_ignore_ascii_case("true"))
-}
-
 /// The digits of `bytes`, of what is no secret.
 fn digits(bytes: &[u8]) -> String {
     let byte = |byte: &u8| format!("{byte:02X}");
@@ -162,33 +141,24 @@ pub(super) struct New<'a> {
     pub(super) ways: Option<Ways>,
     /// Whether Windows may join the network by itself.
     pub(super) auto: bool,
-    /// Force WPA3SAE with transitionMode=true (or force WPA2PSK when `Some(false)`).
-    pub(super) transition: Option<bool>,
 }
 
 impl New<'_> {
     /// The profile as Windows takes it.
     ///
-    /// By default a network that takes WPA2 and WPA3 is opened with `WPA2PSK` first (so radios
-    /// without WPA3 still work), and retries with `WPA3SAE` + `transitionMode=true` when
-    /// `transition` is `Some(true)`.
+    /// A network that takes WPA2 and WPA3 is joined with WPA2: of the two kinds of key the guest
+    /// may give for it that way takes both.
     pub(super) fn xml(&self) -> Result<Secret, JoinFailure> {
         let ways = self.ways.unwrap_or_default();
-        let has_password = matches!(self.join.key, Key::Password(_));
-        let use_transition = self.transition.unwrap_or(false) && has_password;
-        let (login, cipher, transition_elem) = if use_transition {
-            ("WPA3SAE", "AES", true)
-        } else {
-            match self.join.security {
-                Security::Open if ways.owe => ("OWE", "AES", false),
-                Security::Open => ("open", "none", false),
-                Security::Wpa3 => ("WPA3SAE", "AES", false),
-                Security::Wpa2 | Security::Wpa2Wpa3 => match ways.wpa {
-                    Some(Cipher::Aes) if !ways.wpa2 => ("WPAPSK", "AES", false),
-                    Some(Cipher::Tkip) if !ways.wpa2 => ("WPAPSK", "TKIP", false),
-                    _ => ("WPA2PSK", "AES", false),
-                },
-            }
+        let (login, cipher) = match self.join.security {
+            Security::Open if ways.owe => ("OWE", "AES"),
+            Security::Open => ("open", "none"),
+            Security::Wpa3 => ("WPA3SAE", "AES"),
+            Security::Wpa2 | Security::Wpa2Wpa3 => match ways.wpa {
+                Some(Cipher::Aes) if !ways.wpa2 => ("WPAPSK", "AES"),
+                Some(Cipher::Tkip) if !ways.wpa2 => ("WPAPSK", "TKIP"),
+                _ => ("WPA2PSK", "AES"),
+            },
         };
         let key = match (&self.join.key, self.join.security) {
             (_, Security::Open) => None,
@@ -211,16 +181,7 @@ impl New<'_> {
         xml.text(self.name.as_bytes());
         xml.put("</name><SSIDConfig><SSID><hex>");
         xml.put(&digits(self.join.name.bytes()));
-        xml.put("</hex>");
-        if let Ok(ssid_text) = std::str::from_utf8(self.join.name.bytes())
-            && !ssid_text.is_empty()
-            && !ssid_text.contains(char::is_control)
-        {
-            xml.put("<name>");
-            xml.text(ssid_text.as_bytes());
-            xml.put("</name>");
-        }
-        xml.put("</SSID><nonBroadcast>");
+        xml.put("</hex></SSID><nonBroadcast>");
         // One the radio does not hear may hide its name: Windows is to ask for it by that.
         xml.put(if self.ways.is_none() { "true" } else { "false" });
         xml.put("</nonBroadcast></SSIDConfig><connectionType>ESS</connectionType>");
@@ -230,14 +191,7 @@ impl New<'_> {
         xml.put(login);
         xml.put("</authentication><encryption>");
         xml.put(cipher);
-        xml.put("</encryption><useOneX>false</useOneX>");
-        if transition_elem {
-            xml.put(
-                "<transitionMode xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v4\">\
-                 true</transitionMode>",
-            );
-        }
-        xml.put("</authEncryption>");
+        xml.put("</encryption><useOneX>false</useOneX></authEncryption>");
         if let Some((kind, key)) = &key {
             xml.put("<sharedKey><keyType>");
             xml.put(kind);
@@ -326,6 +280,18 @@ mod tests {
             let profile = Saved::read(&saved(one, login, cipher)).unwrap();
             assert!(profile.security() == told, "{login}");
         }
+        // One of WPA2 and WPA3, as Windows' published sample has it.
+        for (mode, told) in [("true", Security::Wpa2Wpa3), ("false", Security::Wpa3)] {
+            let more = format!(
+                "</useOneX>\r\n<transitionMode xmlns=\"http://www.microsoft.com/networking/WLAN/\
+                 profile/v4\">{mode}</transitionMode>"
+            );
+            let xml = saved(one, "WPA3SAE", "AES").replace("</useOneX>", &more);
+            assert!(
+                Saved::read(&xml).unwrap().security() == Some(told),
+                "{mode}"
+            );
+        }
         let whole = saved(one, "open", "none");
         assert!(Saved::read(&whole.replace("ESS", "IBSS")).is_none());
         for end in (0..whole.len()).filter(|end| whole.is_char_boundary(*end)) {
@@ -350,7 +316,6 @@ mod tests {
             name: &name,
             ways,
             auto: true,
-            transition: None,
         };
         let xml = new.xml()?;
         assert!(xml.0.capacity() == 4096, "it was not moved");
@@ -429,49 +394,6 @@ mod tests {
             let saved = Saved::read(&text).unwrap();
             assert!(saved.is_for(&name(b"Loft")));
         }
-    }
-
-    #[test]
-    fn transition_mode_profile_round_trip() {
-        let j = join(
-            b"Loft",
-            Security::Wpa2Wpa3,
-            Key::Password(Secret::new(b"correct horse")),
-        );
-        let raw = New {
-            join: &j,
-            name: "Loft",
-            ways: None,
-            auto: true,
-            transition: Some(true),
-        }
-        .xml()
-        .ok()
-        .unwrap();
-        let text = String::from_utf8(raw.bytes().to_vec()).unwrap();
-        assert_eq!(held(&text, "authentication"), "WPA3SAE");
-        assert_eq!(held(&text, "transitionMode"), "true");
-        assert!(xml_has_transition_mode(raw.bytes()));
-        assert_eq!(profile_name_from_xml(raw.bytes()).as_deref(), Some("Loft"));
-        let saved = Saved::read(&text).unwrap();
-        assert!(saved.is_for(&name(b"Loft")));
-        assert!(saved.security() == Some(Security::Wpa2Wpa3));
-
-        let plain = New {
-            join: &j,
-            name: "A & B <1>",
-            ways: None,
-            auto: true,
-            transition: None,
-        }
-        .xml()
-        .ok()
-        .unwrap();
-        assert!(!xml_has_transition_mode(plain.bytes()));
-        assert_eq!(
-            profile_name_from_xml(plain.bytes()).as_deref(),
-            Some("A & B <1>")
-        );
     }
 
     #[test]

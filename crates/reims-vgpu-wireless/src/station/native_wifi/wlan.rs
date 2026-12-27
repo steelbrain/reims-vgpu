@@ -7,9 +7,7 @@ use std::marker::PhantomData;
 use std::mem::{MaybeUninit, offset_of, size_of};
 use std::ops::Deref;
 use std::ptr::{NonNull, null, null_mut};
-use std::sync::{Arc, OnceLock};
-
-use parking_lot::Mutex;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{
     ERROR_MOD_NOT_FOUND, ERROR_NOT_ENOUGH_MEMORY, ERROR_PROC_NOT_FOUND, HANDLE,
@@ -34,12 +32,10 @@ use windows_sys::core::{BOOL, GUID, PCWSTR, PWSTR};
 
 use super::super::Secret;
 use super::Tell;
-use super::acts::{Acts, Runner, Task};
+use super::acts::{Acts, Task};
 use super::calls::{
-    Act, Adapter, Attempt, Calls, Code, Id, Link, Mode, NOT_CONNECTED, NOT_FOUND, Notice, Point,
-    is_gone,
+    Act, Adapter, Attempt, Calls, Code, Id, Link, Mode, NOT_FOUND, Notice, Point, is_gone,
 };
-use super::profile::{profile_name_from_xml, xml_has_transition_mode};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -124,12 +120,6 @@ functions! {
     connect c"WlanConnect" (
         HANDLE, *const GUID, *const WLAN_CONNECTION_PARAMETERS, Reserved
     ) -> u32;
-    set_profile c"WlanSetProfile" (
-        HANDLE, *const GUID, u32, PCWSTR, PCWSTR, BOOL, Reserved, *mut u32
-    ) -> u32;
-    delete_profile c"WlanDeleteProfile" (
-        HANDLE, *const GUID, PCWSTR, Reserved
-    ) -> u32;
     save_temporary_profile c"WlanSaveTemporaryProfile" (
         HANDLE, *const GUID, PCWSTR, PCWSTR, u32, BOOL, Reserved
     ) -> u32;
@@ -173,8 +163,6 @@ impl<T> Drop for Given<T> {
 /// An open handle to the service, whose notices go to `tell`.
 struct Service {
     acts: Acts,
-    /// Profiles this service itself created via `WlanSetProfile` and has not yet kept or deleted.
-    created: Arc<Mutex<Vec<(Id, String)>>>,
     functions: &'static Functions,
     handle: HANDLE,
     /// What the callback is called with: this one's own, from `Box::into_raw`.
@@ -197,18 +185,12 @@ fn open_handle(functions: &Functions) -> Result<HANDLE, Code> {
 /// Opens the service.
 pub(super) fn open(tell: &Tell) -> Result<Box<dyn Calls>, Code> {
     let functions = functions()?;
-    let created: Arc<Mutex<Vec<(Id, String)>>> = Arc::default();
-    let worker_created = Arc::clone(&created);
-    let acts = Acts::start(
-        move || WlanRunner::new(functions, worker_created),
-        tell.clone(),
-    )
-    .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+    let acts = Acts::start(move || carries_out(functions), tell.clone())
+        .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
     let handle = open_handle(functions)?;
     // From here on its drop closes the handle.
     let service = Service {
         acts,
-        created,
         functions,
         handle,
         tell: Box::into_raw(Box::new(tell.clone())),
@@ -263,106 +245,24 @@ impl Drop for Own {
 }
 
 /// What makes those calls, by a handle that is opened with the first, and anew once the service was
-/// gone. Serializes `WlanSetProfile` and `WlanDeleteProfile` on the worker thread so an aborted
-/// join can never race ahead of profile creation or delete a profile this service did not create.
-struct WlanRunner {
-    functions: &'static Functions,
-    own: Option<Own>,
-    created: Arc<Mutex<Vec<(Id, String)>>>,
-}
-
-impl WlanRunner {
-    fn new(functions: &'static Functions, created: Arc<Mutex<Vec<(Id, String)>>>) -> Self {
-        Self {
-            functions,
-            own: None,
-            created,
-        }
-    }
-
-    fn handle(&mut self) -> Result<HANDLE, Code> {
-        match &self.own {
-            Some(own) => Ok(own.0),
-            None => Ok(self
-                .own
-                .insert(Own(open_handle(self.functions)?, self.functions))
-                .0),
-        }
-    }
-
-    fn delete_created(&mut self, radio: Id, profile: &str) {
-        let was_ours = {
-            let mut created = self.created.lock();
-            if let Some(pos) = created
-                .iter()
-                .position(|(r, p)| *r == radio && p == profile)
-            {
-                created.swap_remove(pos);
-                true
-            } else {
-                false
-            }
+/// gone.
+fn carries_out(functions: &'static Functions) -> impl FnMut(Id, &Act) -> Result<(), Code> {
+    let mut own: Option<Own> = None;
+    move |radio, act| {
+        let handle = match &own {
+            Some(own) => own.0,
+            None => own.insert(Own(open_handle(functions)?, functions)).0,
         };
-        if !was_ours {
-            return;
-        }
-        let Ok(handle) = self.handle() else {
-            return;
-        };
-        let name = wide(profile);
-        // SAFETY: an open handle and a NUL-terminated profile name.
-        let rc =
-            unsafe { (self.functions.delete_profile)(handle, &guid(radio), name.as_ptr(), null()) };
-        if is_gone(rc) {
-            self.own = None;
-        }
-    }
-}
-
-impl Runner for WlanRunner {
-    fn act(&mut self, radio: Id, act: &Act) -> Result<(), Code> {
-        let handle = self.handle()?;
-        let result = carry_out(self.functions, handle, radio, act, &self.created);
+        let result = carry_out(functions, handle, radio, act);
         if result.is_err_and(is_gone) {
-            self.own = None;
+            own = None;
         }
         result
-    }
-
-    fn forget(&mut self, radio: Id, profile: &str) {
-        self.delete_created(radio, profile);
-    }
-
-    fn cleanup(&mut self) {
-        let leftover = std::mem::take(&mut *self.created.lock());
-        if leftover.is_empty() {
-            return;
-        }
-        let Ok(handle) = self.handle() else {
-            return;
-        };
-        for (radio, profile) in leftover {
-            let name = wide(&profile);
-            // SAFETY: an open handle and a NUL-terminated profile name.
-            let rc = unsafe {
-                (self.functions.delete_profile)(handle, &guid(radio), name.as_ptr(), null())
-            };
-            if is_gone(rc) {
-                self.own = None;
-                break;
-            }
-        }
     }
 }
 
 /// Has Windows do `act`.
-fn carry_out(
-    functions: &Functions,
-    handle: HANDLE,
-    radio: Id,
-    act: &Act,
-    created: &Mutex<Vec<(Id, String)>>,
-) -> Result<(), Code> {
+fn carry_out(functions: &Functions, handle: HANDLE, radio: Id, act: &Act) -> Result<(), Code> {
     let connect = |mode: WLAN_CONNECTION_MODE, profile: PCWSTR| {
         let parameters = WLAN_CONNECTION_PARAMETERS {
             wlanConnectionMode: mode,
@@ -375,85 +275,11 @@ fn carry_out(
         // SAFETY: an open handle; the parameters and the profile's text live over the call.
         done(unsafe { (functions.connect)(handle, &guid(radio), &parameters, null()) })
     };
-    let set_and_connect = |wide_xml: &Wide, profile_name: &str| -> Result<(), Code> {
-        let mut reason = 0u32;
-        // SAFETY: an open handle; `wide_xml` is NUL-terminated and live over the call.
-        // `bOverwrite = 0` prevents ever clobbering an existing Windows user profile.
-        let set_rc = unsafe {
-            (functions.set_profile)(
-                handle,
-                &guid(radio),
-                WLAN_PROFILE_USER,
-                wide_xml.as_ptr(),
-                null(),
-                0,
-                null(),
-                &mut reason,
-            )
-        };
-        if set_rc != 0 {
-            log::info!(
-                target: "reims_vgpu::station",
-                "station: WlanSetProfile returned err={set_rc} reason=0x{reason:x}"
-            );
-            return Err(set_rc);
-        }
-        {
-            let mut list = created.lock();
-            if !list.iter().any(|(r, p)| *r == radio && p == profile_name) {
-                list.push((radio, profile_name.to_owned()));
-            }
-        }
-        log::info!(
-            target: "reims_vgpu::station",
-            "station: connecting via WlanSetProfile user profile"
-        );
-        let name_wide = wide(profile_name);
-        let res = connect(wlan_connection_mode_profile, name_wide.as_ptr());
-        if res.is_err() {
-            // Immediately remove the profile we just created so a rejected connect never leaks it.
-            let mut list = created.lock();
-            if let Some(pos) = list
-                .iter()
-                .position(|(r, p)| *r == radio && p == profile_name)
-            {
-                list.swap_remove(pos);
-            }
-            drop(list);
-            // SAFETY: an open handle and a NUL-terminated profile name.
-            unsafe {
-                (functions.delete_profile)(handle, &guid(radio), name_wide.as_ptr(), null());
-            }
-        }
-        res
-    };
     match act {
         Act::By(profile) => connect(wlan_connection_mode_profile, wide(profile).as_ptr()),
         Act::ByNew(xml) => {
-            let wide_xml = Wide::new(xml);
-            let needs_user_profile = xml_has_transition_mode(xml.bytes());
-            if needs_user_profile {
-                if let Some(profile_name) = profile_name_from_xml(xml.bytes())
-                    && let Ok(()) = set_and_connect(&wide_xml, &profile_name)
-                {
-                    return Ok(());
-                }
-                return connect(wlan_connection_mode_temporary_profile, wide_xml.as_ptr());
-            }
-            // Prefer temporary profiles so failed joins never mutate Windows' profile store;
-            // only fall back to `WlanSetProfile(bOverwrite=0)` if Windows rejects the temp XML.
-            match connect(wlan_connection_mode_temporary_profile, wide_xml.as_ptr()) {
-                Ok(()) => Ok(()),
-                Err(temp_err) => {
-                    if !is_gone(temp_err)
-                        && let Some(profile_name) = profile_name_from_xml(xml.bytes())
-                        && let Ok(()) = set_and_connect(&wide_xml, &profile_name)
-                    {
-                        return Ok(());
-                    }
-                    Err(temp_err)
-                }
-            }
+            let xml = Wide::new(xml);
+            connect(wlan_connection_mode_temporary_profile, xml.as_ptr())
         }
         // SAFETY: an open handle.
         Act::End => done(unsafe { (functions.disconnect)(handle, &guid(radio), null()) }),
@@ -711,21 +537,10 @@ impl Calls for Service {
     }
 
     fn keep(&mut self, radio: Id, profile: &str) -> Result<(), Code> {
-        {
-            let mut created = self.created.lock();
-            if let Some(pos) = created
-                .iter()
-                .position(|(r, p)| *r == radio && p == profile)
-            {
-                // Already persisted via `WlanSetProfile`; mark kept so worker cleanup keeps it.
-                created.swap_remove(pos);
-                return Ok(());
-            }
-        }
         let name = wide(profile);
         // SAFETY: an open handle, a name that ends with a NUL, and no security descriptor, which is
         // Windows' own then. A profile that has the name is not written over.
-        let rc = unsafe {
+        done(unsafe {
             (self.functions.save_temporary_profile)(
                 self.handle,
                 &guid(radio),
@@ -735,21 +550,7 @@ impl Calls for Service {
                 0,
                 null(),
             )
-        };
-        // Tolerate `ERROR_NOT_FOUND` (1168), `ERROR_ALREADY_EXISTS` (183), and
-        // `ERROR_INVALID_STATE` (5023) if Windows already promoted/persisted the profile.
-        if rc == 0 || rc == NOT_FOUND || rc == 183 || rc == NOT_CONNECTED {
-            Ok(())
-        } else {
-            Err(rc)
-        }
-    }
-
-    fn forget(&mut self, radio: Id, profile: &str) -> Result<(), Code> {
-        // Serialized through `Acts` so deletion always runs strictly after any in-flight
-        // `WlanSetProfile` and only deletes profiles created by this service.
-        self.acts.forget(radio, profile);
-        Ok(())
+        })
     }
 }
 

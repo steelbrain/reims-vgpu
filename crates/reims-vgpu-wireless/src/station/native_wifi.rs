@@ -41,7 +41,14 @@
 //!
 //! A network the radio hears to take WPA2 and WPA3 is joined with the guest's password by the
 //! user's profile for either, and by a new one for WPA2, which opens it also where the radio has
-//! no WPA3. One that hears the network on 6 GHz has it, and the new profile is for WPA3.
+//! no WPA3. One that hears the network on 6 GHz has it, and the new profile is for WPA3. Where the
+//! new one for WPA2 fails for the key or the kind of security, a new one for WPA3 is tried in what
+//! is left of the join's time; where that fails too, a key that either try named is what the guest
+//! is told of. A network that has WPA3 alone is never tried by WPA2.
+//!
+//! Windows' list of profiles is never written before a join has come about: a new profile goes with
+//! the call that connects, so a join that fails, or a process that dies in one, leaves none there,
+//! and none has to be deleted.
 //!
 //! Which access point of the network to use, Windows chooses. It ends a radio's connection as it
 //! starts another. So a join that fails, or is given up, has the earlier connection made again; and
