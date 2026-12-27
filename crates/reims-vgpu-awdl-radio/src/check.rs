@@ -127,8 +127,8 @@ pub struct Stands {
 
 impl Stands {
     /// Whether it stands all these.
-    fn all(&self, uses: &[Use]) -> bool {
-        shown::keeps(&self.driver, uses)
+    fn all(&self, uses: &[Use], mhz: u32) -> bool {
+        shown::beside(&self.driver, uses, mhz)
     }
 
     /// Whether the link stays off it altogether.
@@ -162,12 +162,16 @@ struct Said {
 impl Said {
     /// Whether the link has a place there now.
     fn has_a_place(&self) -> bool {
-        !self.stands.stops() && self.place.is_ok() && self.stands.all(&self.uses)
+        !self.stands.stops()
+            && self
+                .place
+                .is_ok_and(|(_, mhz)| self.stands.all(&self.uses, mhz))
     }
 
     /// Whether it carries the link beside a connection on every band it has.
     fn keeps(&self) -> bool {
-        shown::on_each_of(&self.stands.driver, &self.bands) && self.stands.all(&self.uses)
+        shown::on_each_of(&self.stands.driver, &self.bands)
+            && shown::keeps(&self.stands.driver, &self.uses)
     }
 }
 
@@ -202,6 +206,9 @@ fn told(said: &[Said]) -> (String, bool) {
             names(shown(card))
         );
         (says, true)
+    } else if one(&|s| s.stands.driver == shown::AX200 && s.has_a_place()).is_some() {
+        let says = "This computer's Intel AX200 can carry AirDrop for a VM while idle or connected on channel 6 at 20 MHz.";
+        (says.into(), true)
     } else if one(&Said::has_a_place).is_some() {
         let says = "This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer \
                     doesn't use that card itself, for a connection or a hotspot.";
@@ -216,6 +223,9 @@ fn told(said: &[Said]) -> (String, bool) {
             names(shown(card))
         );
         (says, false)
+    } else if one(&|s| s.stands.driver == shown::AX200 && s.place.is_ok()).is_some() {
+        let says = "AirDrop for VMs is off while the Intel AX200 is in use outside channel 6 at 20 MHz or serves a hotspot.";
+        (says.into(), false)
     } else if let Some(card) = one(&|s| s.place.is_ok()) {
         let says = format!(
             "AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven't \
@@ -282,6 +292,7 @@ mod tests {
     /// uses for one on 6 GHz.
     fn card(channels: u32, place: Result<(u8, u32), No>, shown: bool, used: bool) -> Said {
         let six = Use {
+            twenty: true,
             connection: true,
             mhz: 6295,
         };
@@ -294,6 +305,22 @@ mod tests {
                 driver: if shown { "mac80211_hwsim" } else { "iwlmld" }.into(),
             },
         }
+    }
+
+    #[test]
+    fn the_ax200_reports_the_same_limit_the_service_applies() {
+        let mut its = card(2, PLACE, false, false);
+        its.stands.driver = shown::AX200.into();
+        its.uses.push(Use {
+            connection: true,
+            mhz: 2437,
+            twenty: true,
+        });
+        let (says, can) = told(std::slice::from_ref(&its));
+        assert!(can && says.contains("channel 6 at 20 MHz"));
+        its.uses[0].twenty = false;
+        let (says, can) = told(&[its]);
+        assert!(!can && says.contains("channel 6 at 20 MHz"));
     }
 
     #[test]
@@ -334,6 +361,7 @@ mod tests {
             let mut shown = card(2, PLACE, false, false);
             shown.stands.driver = "mac80211_hwsim".into();
             shown.uses = vec![Use {
+                twenty: true,
                 connection,
                 mhz: 2437,
             }];
@@ -371,7 +399,14 @@ mod tests {
         let on = |mhz: &[u32], connection| {
             let mut its = card(2, PLACE, false, false);
             its.stands.driver = shown::tests::SOME.into();
-            its.uses = mhz.iter().map(|&mhz| Use { connection, mhz }).collect();
+            its.uses = mhz
+                .iter()
+                .map(|&mhz| Use {
+                    connection,
+                    mhz,
+                    twenty: true,
+                })
+                .collect();
             told(&[its])
         };
         for (mhz, connection, can) in [

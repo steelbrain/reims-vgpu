@@ -154,14 +154,20 @@ On a Linux host, an Intel Mac VM with wireless on has AirDrop too, where your co
 can do it. There's nothing more to turn on. `reims-ctl show mac` says in its AirDrop line whether
 the VM has it, and if not, why.
 
-**AirDrop is off for now while your computer uses its Wi-Fi card itself**, for a connection or a
-hotspot. On one computer, whose Intel card uses the driver `iwlmld`, the card stopped when the VM's
-AirDrop was tried beside the computer's own connection, and the computer was off its Wi-Fi for some
-seconds. So AirDrop comes on beside your connection only once we've shown that a card's driver keeps
-one, also while the computer joins a network, and that's so for no driver yet. Intel's `iwlmvm` has
-passed the first half: on an Intel AX200 with firmware 77 on Linux 7.3.8, connections on 2.4 and
-5 GHz held for the 4 minutes that AirDrop's link was on the card beside them. We haven't tried a join
-beside the link with a real card.
+**On Linux, an Intel AX200 with `iwlmvm` can share one 2.4 GHz connection on channel 6
+at 20 MHz.** Leave the computer connected. The VM's direct link stays on channel 6.
+If the other device divides its time between that channel and another, transfers can
+slow down. In one test with the computer connected, a 1 MB file took about 6.3 seconds in
+each direction between a macOS VM and a MacBook. We used a test program over the direct
+link. This checks connectivity and tells us little about sustained AirDrop speed.
+
+If you already installed the sharing services, run
+`reims-ctl bluetooth-sharing install` again to update them.
+
+If the network changes channel or width, the VM gives up the direct link. A transfer
+can break off. The computer keeps its connection. Sharing on other channels, including
+5 GHz, and beside a hotspot stays off. On an Intel card using `iwlmld`, trying the
+link beside a connection took the computer off Wi-Fi for several seconds.
 
 **With a MediaTek card AirDrop is off for now, whether your computer uses the card or not.** That's
 any card whose driver's name begins with `mt76` or `mt79`, such as `mt7921e` or `mt7925e`, USB
@@ -170,14 +176,15 @@ network while AirDrop's link was on the card. It held up the computer's network 
 work again even after the computer was restarted. We don't know yet why. This doesn't affect Wi-Fi
 and Bluetooth in the VM.
 
-With any other card, do this to use AirDrop:
+If the card needs to be idle, you can use AirDrop when the computer is already on Ethernet
+and the card is free. To set that up manually:
 
 1. Connect your computer to the network by cable.
 2. Disconnect it from Wi-Fi, and turn off its hotspot. Leave Wi-Fi itself switched on.
 3. Wait a minute, then start the VM.
 
 The VM is then online over your computer's cable. Don't join a Wi-Fi network in the VM, as your
-computer's card would connect to it. When your computer connects to Wi-Fi while the VM runs, AirDrop
+computer's card would connect to it. When your computer needs the card for an unsupported connection, AirDrop
 in the VM stops, a file that was under way breaks off, and your connection goes on. Within about
 three minutes after you disconnect again, the VM has AirDrop back by itself.
 
@@ -213,17 +220,17 @@ the Bluetooth one, with one question and one password. If you have the Bluetooth
 from an earlier nightly can cut your computer off its Wi-Fi, so VMs you start no longer use it until
 you've renewed it.
 
-- The service tries your card once, for some seconds, while your computer doesn't use it, and once
-  more after AirDrop's link broke off. It never tries a MediaTek card. If the card can't do it, the
+- The service tries your card once, for some seconds, when it can carry the link, and once
+  more after AirDrop's link breaks off. It never tries a MediaTek card. If the card can't do it, the
   VM has Wi-Fi and Bluetooth without AirDrop.
-- If your card stops, or your computer loses its connection, right as AirDrop begins, the service
-  turns AirDrop off for that card for good, also after a restart or a new kernel. Leaving a network
-  yourself doesn't count. To try the card again, remove the services and install them again.
+- If your card stops when AirDrop begins, the service keeps AirDrop off that card even after
+  a restart or a new kernel. If a shared connection drops twice in an hour just as the link
+  starts, the service stops sharing it. Leaving a network yourself doesn't count. To try the card again, remove the services and install them again.
 - AirDrop needs a card whose Linux driver lets programs listen to other devices. The driver of
   Qualcomm's WCN6855 family, `ath11k`, doesn't, so a VM there has Wi-Fi and Bluetooth without
   AirDrop. We read this in the driver's source and haven't tried such a card.
 - One VM can use AirDrop at a time, so two VMs on one computer can't send to each other.
-- While a file goes to or from the VM, the link moves from channel 6 to where the other device
+- On an idle card the link can move from channel 6 to where the other device
   spends most of its time, channel 44 or 149. A third device that is only on channel 6 finds the VM
   again a few seconds after the transfer.
 - During a transfer the VM shows the networks your computer already knows about. Even a search

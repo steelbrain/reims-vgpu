@@ -420,6 +420,7 @@ mod tests {
             device: 0,
             on: vec![5180],
             parts: Vec::new(),
+            twenty: false,
             network: Name(name.into()),
         };
         let on = |name: &[u8]| [station(STATION, name)];
@@ -559,6 +560,7 @@ mod tests {
             device: 0,
             on: mhz.to_vec(),
             parts: Vec::new(),
+            twenty: false,
             network: Name::default(),
         };
         let to = |mhz| Sign::WillMove(10, Some(mhz));

@@ -9,20 +9,12 @@
 //! A run holds for the bands the connection was on: that Intel card stopped beside one on 6 GHz. And it
 //! holds for a connection alone, not for a hotspot of the computer's.
 //!
-//! No real card's driver is in (`SHOWN`). `iwlmvm` was near it, by one run on one card, an Intel AX200
-//! (firmware 77.563a6e92.0, Linux 7.3.8), which was connected all the while (measured): beside a
-//! network of 80 MHz on channel 149, and beside ones of 20 MHz on channels 1, 153 and 6, in 6 of 6
-//! tries of the card, 28 starts of the link and 48 moves of it between channels, 259 s together. The
-//! connection never went, and was silent for no half second. The run says nothing of
-//! - a connection that comes up while the link is on the card: each was there before it. A computer
-//!   that is connected goes from one access point of its network to another by itself, and nothing
-//!   tells of that before it begins, so the link would be beside its beginning ([`crate::joins`]). A
-//!   driver that is to come in is shown to stand that too;
-//! - another card of this driver, or other firmware;
-//! - a wide network on channels 36 to 48 or on 2.4 GHz;
-//! - a transfer: no other node was there to answer on the link.
-//!
-//! It is in where the crate is built with its feature `testkit`, for the run that is to show those.
+//! On the Intel AX200 with iwlmvm (firmware 77.563a6e92.0, Linux 7.3.8), a connection on
+//! channel 6 at 20 MHz stood beside the link in either order. Starting the link after the join,
+//! the host received all 650 ping replies. Joining with the link up, it received all 300.
+//! In both cases the listener received AWDL broadcasts (measured). A run on an existing
+//! connection on another channel says nothing about joining there. So this card shares just
+//! the one channel. The wider testkit entry below is for trials alone.
 //!
 //! Intel's Wi-Fi 7 cards aren't told as `iwlmvm`'s where it has one (`WIFI_7`).
 //!
@@ -132,6 +124,32 @@ pub struct Use {
     pub connection: bool,
     /// The channel's frequency.
     pub mhz: u32,
+    /// Whether the connection occupies exactly 20 MHz.
+    pub twenty: bool,
+}
+
+/// Only this part of the iwlmvm family has been tried in both orders.
+pub const AX200: &str = "iwlmvm-ax200";
+
+/// Whether any connection can stay on this card while the link is up.
+pub fn shares(driver: &str) -> bool {
+    driver == AX200 || !bands(driver).is_empty()
+}
+
+/// Whether the host and the direct link at `mhz` may share this card now.
+pub fn beside(driver: &str, uses: &[Use], mhz: u32) -> bool {
+    if driver == AX200 && !uses.is_empty() {
+        return mhz == 2437
+            && matches!(
+                uses,
+                [Use {
+                    connection: true,
+                    mhz: 2437,
+                    twenty: true
+                }]
+            );
+    }
+    keeps(driver, uses)
 }
 
 /// The bands on which `driver` was shown to keep a connection beside the link.
@@ -166,6 +184,9 @@ pub fn named(driver: &str, numbers: &str, loaded: impl Fn(&str) -> bool) -> Stri
     let parts = ["iwlmld", "iwlmvm", "iwldvm"];
     let part = (parts.into_iter()).find(|part| driver == "iwlwifi" && loaded(part));
     let part = part.filter(|part| *part != "iwlmvm" || !WIFI_7.contains(&numbers));
+    if part == Some("iwlmvm") && numbers == "0x8086:0x2723" {
+        return AX200.into();
+    }
     part.unwrap_or(driver).into()
 }
 
@@ -242,7 +263,13 @@ pub(crate) mod tests {
     #[test]
     fn a_driver_is_shown_for_connections_on_the_bands_of_its_run() {
         let uses = |mhz: &[u32], connection| -> Vec<Use> {
-            mhz.iter().map(|&mhz| Use { connection, mhz }).collect()
+            mhz.iter()
+                .map(|&mhz| Use {
+                    connection,
+                    mhz,
+                    twenty: true,
+                })
+                .collect()
         };
         for mhz in [&[2437][..], &[5220], &[5745, 6295], &[]] {
             assert!(keeps("mac80211_hwsim", &uses(mhz, true)), "{mhz:?}");
@@ -266,9 +293,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_the_ax200_shares_a_single_connection_on_channel_six() {
+        let on = Use {
+            connection: true,
+            mhz: 2437,
+            twenty: true,
+        };
+        assert!(beside(AX200, &[on], 2437));
+        assert!(beside(AX200, &[], 5745));
+        assert!(!beside(AX200, &[on], 5745));
+        assert!(!beside(AX200, &[on, on], 2437));
+        assert!(!beside(
+            AX200,
+            &[Use {
+                connection: false,
+                ..on
+            }],
+            2437
+        ));
+        assert!(!beside(
+            AX200,
+            &[Use {
+                twenty: false,
+                ..on
+            }],
+            2437
+        ));
+        for mhz in [2412, 2462, 5220, 5745, 6295] {
+            assert!(!beside(AX200, &[Use { mhz, ..on }], 2437));
+        }
+        for device in ["0x8086:0x272b", "0x8086:0x2725", ""] {
+            assert_ne!(named("iwlwifi", device, |m| m == "iwlmvm"), AX200);
+        }
+    }
+
+    #[test]
     fn intel_s_driver_goes_by_its_second_part() {
         let ax200 = "0x8086:0x2723";
-        assert_eq!(named("iwlwifi", ax200, |m| m == "iwlmvm"), "iwlmvm");
+        assert_eq!(named("iwlwifi", ax200, |m| m == "iwlmvm"), AX200);
         assert_eq!(named("iwlwifi", ax200, |m| m == "iwlmld"), "iwlmld");
         assert_eq!(named("iwlwifi", ax200, |_| false), "iwlwifi");
         assert_eq!(named("mt7921e", "0x14c3:0x0616", |_| true), "mt7921e");

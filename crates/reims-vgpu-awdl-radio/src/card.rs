@@ -315,6 +315,8 @@ pub struct Interface {
     pub on: Vec<u32>,
     /// The 20 MHz channels those are made of, each with the one it is a part of before it.
     pub parts: Vec<(u32, u32)>,
+    /// Whether the kernel explicitly reports a single 20 MHz channel.
+    pub twenty: bool,
     /// The network it is on, or that it makes.
     pub network: Name,
 }
@@ -330,6 +332,7 @@ impl Interface {
             device: 0,
             on: Vec::new(),
             parts: Vec::new(),
+            twenty: false,
             network: Name::default(),
         };
         // A connection over several links has a channel for each.
@@ -341,6 +344,9 @@ impl Interface {
         }
         for (kind, value) in read(message) {
             match kind {
+                attribute::CHANNEL_WIDTH => {
+                    i.twenty = matches!(number(value), Some(0 | 1)) && i.on.len() == 1;
+                }
                 attribute::WIPHY => i.card = number(value)?,
                 attribute::IFINDEX => i.index = number(value),
                 attribute::IFNAME => {
@@ -395,7 +401,12 @@ pub fn uses(card: &Card, interfaces: &[Interface]) -> Vec<Use> {
     let its = (interfaces.iter()).filter(|i| i.card == card.number && i.kind != LISTENER);
     let of = |i: &Interface| {
         let connection = i.kind == STATION;
-        let on = i.on.iter().map(move |&mhz| Use { connection, mhz });
+        let twenty = i.twenty;
+        let on = i.on.iter().map(move |&mhz| Use {
+            connection,
+            mhz,
+            twenty,
+        });
         on.collect::<Vec<_>>()
     };
     its.flat_map(of).collect()
@@ -719,6 +730,7 @@ mod tests {
             device: 0,
             on: on.to_vec(),
             parts: Vec::new(),
+            twenty: false,
             network: Name::default(),
         };
         let own = card.number;
@@ -730,7 +742,14 @@ mod tests {
         let hotspot = uses(&card, &[of(own, STATION, &[]), of(own, 3, &[2412])]);
         let connection = false;
         let mhz = 2412;
-        assert_eq!(hotspot, [Use { connection, mhz }]);
+        assert_eq!(
+            hotspot,
+            [Use {
+                connection,
+                mhz,
+                twenty: false
+            }]
+        );
         // No connection, another card's, and a program that listens.
         for none in [
             &[][..],
@@ -771,6 +790,7 @@ mod tests {
             device: 0,
             on: on.into(),
             parts: on.iter().map(|mhz| (*mhz, *mhz)).collect(),
+            twenty: false,
             network: Name::default(),
         }
     }
@@ -785,6 +805,18 @@ mod tests {
             .number(159, kind);
         let message = (centers.iter().zip(160..)).fold(message, |a, (c, n)| a.number(n, *c));
         Interface::read(message.bytes()).unwrap()
+    }
+
+    #[test]
+    fn only_an_explicit_twenty_mhz_channel_counts_for_sharing() {
+        for width in [0, 1] {
+            assert!(wide(width, 2437, &[2437]).twenty);
+        }
+        for width in [2, 3, 5, 13, 99] {
+            assert!(!wide(width, 2437, &[]).twenty);
+        }
+        let message = Attributes::default().number(1, 3).number(38, 2437);
+        assert!(!Interface::read(message.bytes()).unwrap().twenty);
     }
 
     #[test]

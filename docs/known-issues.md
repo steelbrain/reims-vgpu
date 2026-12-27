@@ -612,11 +612,10 @@ VM](wireless.md)):
   at a time. In macOS 12.7.6, 13.7.8, 14.8.9 and 14.8.10, a VM received files from a macOS 26 VM,
   but couldn't send it any ([AirDrop](wireless.md#airdrop)). `reims-ctl show` says whether a VM has
   it. The guest has to be discoverable by Everyone, unless it has an Apple Account.
-- AirDrop in a VM is off for now while your computer uses its Wi-Fi card itself, for a connection or a
-  hotspot. On one computer, whose Intel card uses the driver `iwlmld`, the card stopped when AirDrop
-  was tried beside the computer's connection, and the computer was off its Wi-Fi for some seconds. To
-  use AirDrop, connect your computer by cable, disconnect it from Wi-Fi, turn off its hotspot, and
-  start the VM a minute later ([AirDrop](wireless.md#airdrop)). Wi-Fi in the VM isn't affected.
+- Sharing a card with the computer's own Wi-Fi connection is limited to the Intel AX200
+  (`iwlmvm`) on channel 6 at 20 MHz. AirDrop stays off beside other connections and hotspots.
+  Run `reims-ctl bluetooth-sharing install` to renew the services after updating.
+  See [AirDrop](wireless.md#airdrop) for the limits and the setup with Ethernet.
 - With a MediaTek Wi-Fi card, AirDrop and AirPlay in a VM are off for now, whether your computer
   uses the card or not. That's any card whose driver's name begins with `mt76` or `mt79`, such as
   `mt7921e`, USB adapters included. In our test such a card stopped as the computer joined a network
@@ -624,9 +623,9 @@ VM](wireless.md)):
   after the computer was restarted. We don't know yet why. `reims-ctl show` says so for your card. If
   you installed AirDrop's service before, update `reims-ctl`: VMs you start then no longer use the
   earlier service. A VM that runs meanwhile does, so shut it down first.
-- A file that the VM sends or receives by AirDrop breaks off when your computer joins a Wi-Fi network,
-  and AirDrop stays off in the VM while your computer is connected there. Within about three
-  minutes after you disconnect, the VM has AirDrop again, and you can send the file once more.
+- Changing networks can interrupt a transfer. If the new connection can share the card,
+  or the card becomes free again, allow up to three minutes for AirDrop to return and
+  send the file again.
 - If AirDrop's service is from a nightly before 26 December 2026, your computer could lose its Wi-Fi
   as the service was installed and as a VM started. Update `reims-ctl`: VMs you start then no longer
   use that service. A VM that runs meanwhile does, so shut it down, or renew the service with

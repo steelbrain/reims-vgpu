@@ -354,6 +354,9 @@ Hung
 5
 
 [card]
+This computer's Intel AX200 can carry AirDrop for a VM while idle or connected on channel 6 at 20 MHz.
+This computer's Intel AX200 can carry AirDrop for a VM while idle or connected on channel 6 at 20 MHz. {off}
+AirDrop for VMs is off while the Intel AX200 is in use outside channel 6 at 20 MHz or serves a hotspot.
 This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.
 This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel.
 This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection. {off}

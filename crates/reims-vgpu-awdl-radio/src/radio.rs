@@ -374,6 +374,8 @@ pub struct Radio {
     /// The guest's address, which both have.
     pub address: Address,
     known: Vec<Known>,
+    /// When to check again for a silent listener beside the host connection.
+    listen_again: Option<u64>,
     /// How many nodes the card was told of.
     told: u64,
     new: Often,
@@ -471,6 +473,7 @@ impl Radio {
             up,
             address,
             known: Vec::new(),
+            listen_again: None,
             told: 0,
             new: Often::new(NEW, NEW_AT_ONCE),
             declines: Often::new(DECLINES, DECLINES_AT_ONCE),
@@ -669,6 +672,7 @@ impl Radio {
         self.at = at;
         self.up.begins();
         self.known.clear();
+        self.listen_again = None;
         (self.said, self.asks, self.mute) = (now, None, None);
         // Some cards start their clock again.
         self.stamp = Stamp::default();
@@ -817,6 +821,34 @@ impl Radio {
     /// Finds out whose addresses are no node's, where the computer's interfaces are `there`.
     pub fn look_around(&mut self, there: &[Interface]) {
         self.others = [self.wifi.networks(there), kernel::addresses(false)].concat();
+    }
+
+    /// On an AX200 already connected on channel 6, the listener received no broadcast
+    /// action frames for a minute in each of two trials. Registering a station brought
+    /// them in within a second both times, and they continued after its removal.
+    /// No frame goes to this address. Both commands run before the next guest request.
+    ///
+    /// # Errors
+    /// The kernel's when it cannot supply an address, add the station or remove it.
+    pub(crate) fn listen_beside(&mut self, now: u64) -> io::Result<()> {
+        if !self.connected
+            || self.away.is_some()
+            || self.at != (6, 2437)
+            || self.listen_again.is_some_and(|at| now < at)
+        {
+            return Ok(());
+        }
+        self.listen_again = Some(now.saturating_add(QUIET));
+        if !self.known.is_empty() || !self.near.now(now).is_empty() {
+            return Ok(());
+        }
+        let address = random()?;
+        if address == self.address || !gate::is_guests(address, &self.others) {
+            return Err(io::ErrorKind::AddrInUse.into());
+        }
+        let place = free(&self.known).ok_or(io::ErrorKind::StorageFull)?;
+        self.wifi.know(self.owner, address, place)?;
+        self.wifi.forget(self.owner, address)
     }
 
     /// Whether an address may be a node's of the link's.
@@ -1033,6 +1065,38 @@ mod tests {
             assert_eq!(why, (!goes).then_some(libc::ENETDOWN), "{flags}");
             assert_eq!(card.recv(&mut [0; 512]).is_ok(), goes, "{flags}");
         }
+    }
+
+    #[test]
+    fn listening_beside_a_connection_needs_one_station_but_no_recipient() {
+        let own = Address([2, 0, 0, 0, 0, 1]);
+        let mut radio = Radio::made_up(own, Address([2, 0, 0, 0, 0, 2]));
+        radio.known.clear();
+        radio.wifi.takes = true;
+        let given = radio.given();
+        radio.listen_beside(0).unwrap();
+        assert!(radio.known.is_empty());
+        radio.connected = true;
+        radio.at = (44, 5220);
+        radio.listen_beside(1).unwrap();
+        assert!(radio.known.is_empty());
+        radio.at = (6, 2437);
+        radio.listen_beside(2).unwrap();
+        radio.listen_beside(3).unwrap();
+        assert_eq!(given.try_iter().collect::<Vec<_>>(), [19, 20]);
+        assert!(radio.known.is_empty());
+        assert!(radio.near.now(4).is_empty());
+        radio.listen_beside(QUIET + 2).unwrap();
+        assert_eq!(given.try_iter().collect::<Vec<_>>(), [19, 20]);
+        let peer = Address([2, 0, 0, 0, 1, 1]);
+        radio.near.heard(peer, None, 2 * QUIET + 2);
+        radio.listen_beside(2 * QUIET + 2).unwrap();
+        assert!(given.try_recv().is_err());
+        radio.know(peer, 3 * QUIET).unwrap();
+        radio.listen_beside(3 * QUIET + 2).unwrap();
+        assert_eq!(given.try_iter().collect::<Vec<_>>(), [19]);
+        assert_eq!(radio.known[0].place, 1);
+        assert_eq!(radio.known[0].address, peer);
     }
 
     #[test]
@@ -1620,6 +1684,7 @@ mod tests {
             device: 0,
             on: vec![5220],
             parts: parts.iter().map(|part| (5220, *part)).collect(),
+            twenty: false,
             network: crate::card::Name::default(),
         };
         let links = [1, 2].map(|index| one(index, LISTENER, &[5220]));
