@@ -1657,13 +1657,14 @@ void test_held_destroys_change_nothing_seen()
 }
 
 // A texture over an IOSurface goes from the host at once, behind the destroys held before it: a
-// present of the surface waits for its destroy (RgfxResource's rgfxDestroysAtOnce).
+// present of the surface waits for its destroy (RgfxResource's rgfxDestroysAtOnce). A view of it,
+// by which no present finds the surface, is held as any other texture's destroy is.
 void test_surface_texture_destroys_go_at_once()
 {
 	KextFixture fx(true);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x400000, 0);
 	RgfxRegion region(mem.data(), mem.size());
-	uint64_t held = 0, over = 0;
+	uint64_t held = 0, over = 0, view = 0;
 	@autoreleasepool {
 		NSDictionary *props = @{
 			(id)kIOSurfaceWidth : @16,
@@ -1692,6 +1693,9 @@ void test_surface_texture_destroys_go_at_once()
 			                                    serializer:&fx.ser];
 			CHECK(b != nil && ![(RgfxResource *)b rgfxDestroysAtOnce]);
 			held = [(RgfxResource *)b rgfxObjId];
+			id<MTLTexture> v = [t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB];
+			CHECK(v != nil && ![(RgfxResource *)v rgfxDestroysAtOnce]);
+			view = [(RgfxResource *)v rgfxObjId];
 		}
 		drainRing(fx.ring);
 		t = nil;
@@ -1705,6 +1709,7 @@ void test_surface_texture_destroys_go_at_once()
 		return -1L;
 	};
 	CHECK(at(held) >= 0 && at(over) > at(held));
+	CHECK(at(view) >= 0 && at(over) > at(view));
 }
 
 // The device's count, which its currentAllocatedSize answers, as a Mac's (RgfxAllocationCount.hpp):

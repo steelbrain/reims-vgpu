@@ -2566,9 +2566,10 @@ RGFX_ANSWERS(NSUInteger, parentRelativeSlice, _parentSlice)
 RGFX_ANSWERS(id<MTLTexture>, parentTexture, _parent)
 RGFX_ANSWERS(IOSurfaceRef, iosurface, _parent != nil ? _parent.iosurface : nullptr)
 
-// A texture over an IOSurface, or a view of one, goes from the host at once: a present of the
-// surface shows the newest live texture the host names it by, waiting for its destroy.
-RGFX_ANSWERS(BOOL, rgfxDestroysAtOnce, self.iosurface != nullptr)
+// A texture over an IOSurface goes from the host at once: a present of the surface shows the newest
+// live texture the host names it by, waiting for its destroy. The host names none by a view of one,
+// so a view's destroy is held to go with others, as its create is, before its texture's.
+RGFX_ANSWERS(BOOL, rgfxDestroysAtOnce, _parent == nil && self.iosurface != nullptr)
 RGFX_ANSWERS(NSUInteger, iosurfacePlane, _parent != nil ? _parent.iosurfacePlane : 0)
 
 // A CAMetalLayer's drawable answers the layer's framebufferOnly, which the layer sets on the

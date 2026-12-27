@@ -2876,12 +2876,13 @@ first, and every answer the guest reads (a heap's `usedSize`, a new object's GPU
 address and resource id) is the one a posted destroy would give. A texture over
 an IOSurface goes at once, made and destroyed: a present of the surface, by any
 process, shows the newest live texture the host names it by, and waits for its
-create and its destroy. So do the creates that name a block
-(`BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES`), which the block's lane
-orders. Where the kext stops taking them (its ring stayed full 5 s, or the
-device stopped), the rest stay held, first: the process's next post retries
-them, under its own post's bound, and is refused only where they are refused
-again, as the full ring refuses it; a commit that finds a buffer still held
+create and its destroy. The host names a surface by no view of its texture, so a
+view's create and destroy are held as any other texture's. The creates that name
+a block (`BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES`), which the block's
+lane orders, go at once too. Where the kext stops taking them (its ring stayed
+full 5 s, or the device stopped), the rest stay held, first: the process's next
+post retries them, under its own post's bound, and is refused only where they are
+refused again, as the full ring refuses it; a commit that finds a buffer still held
 fails the command buffer, unposted, with `MTLCommandBufferErrorInternal`, as a
 GPU recovery's victim fails, as the buffer may name it; so does any message held
 but a destroy, each of the kinds above (a create the buffer may name, a Managed
