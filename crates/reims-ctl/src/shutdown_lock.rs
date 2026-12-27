@@ -59,6 +59,12 @@ use std::time::Duration;
 const LOOK: Duration = Duration::from_secs(10);
 
 /// How long macOS has to shut down where the session ends (the module doc).
+///
+/// **Measured** (2026-12-27, macOS 26.7.2 on KVM with 6 vCPUs and an Iris Xe, a systemd user manager
+/// ended by SIGTERM, one run each but the first): 8.2 and 9.3 s from the signal to QEMU's end with
+/// an idle desktop, and 17.5 s where Terminal asked about a running command, of which 10 s pass
+/// before the guest is told to shut down without asking. A longer time holds every shutdown of the
+/// computer whose guest does not answer for as long, and past [`MANAGER_IN`] it would be cut off.
 const LEAVE_IN: Duration = Duration::from_secs(30);
 
 /// How long systemd gives this process to end once it has told it to, whatever the host's default
