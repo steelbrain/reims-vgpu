@@ -3417,10 +3417,12 @@ of the host's video) it ends once the draw has finished. The surface's block
 waits for the draw to finish either way (`BLOCK_RELEASE`, below). The kext
 maps each `VBLANK`'s
 host time into the guest's `mach_absolute_time` by the clocks' offset
-(`guest/kext/src/RgfxVblankClock.hpp`): it reads the host's clock at each
+(`guest/kext/src/RgfxVblankClock.hpp`): it reads the host's clock at a
 `VBLANK`, `HOST_TIME_LO` between two reads of its own, and maps by the reading
 whose round trip bounds the offset closest, that bound widening by 50 ppm of
-the reading's age. (Inferred from the `VBLANK`s' delivery alone, the offset
+the reading's age. Each read of a register is an exit to the host, so it reads
+only once the bound has widened past 10 us, some seven times a second, or the
+held reading puts a refresh where it cannot be. (Inferred from the `VBLANK`s' delivery alone, the offset
 moved with it: under Safari's 1080p60 playback the display link's times sat 38
 to 76 us rms off a straight line, measured, against 0 idle.) A
 display pipe transaction completes with the time of the refresh it was
@@ -7219,7 +7221,7 @@ before that:
   and as its message goes on its ring: under the ring's lock, before `producer`
   is published, at `RGFX_GUEST_TIMES_POSTED_OFFSET` (64) of the message, or of
   the block the ring's reference names. The op, 32 bytes, goes first.
-- At each `VBLANK`'s reading of `HOST_TIME` the framebuffer writes ring 0's
+- At each `VBLANK` the framebuffer writes ring 0's
   `guest_clock_offset_ns`, the held reading's offset, then
   `guest_clock_bound_ns`, its bound (half the reading's round trip, widened by
   50 ppm of its age), with release. The host zeroes both at a reset.

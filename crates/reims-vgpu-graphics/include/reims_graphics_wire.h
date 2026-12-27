@@ -1429,7 +1429,7 @@
 // [`RGFX_OP_GUEST_TIMES`](crate::ops::RGFX_OP_GUEST_TIMES), the guest's clock as the buffer was
 // made, committed and published on its ring, and the kext keeps ring 0's
 // [`RgfxRingHeader::guest_clock_offset_ns`] and [`RgfxRingHeader::guest_clock_bound_ns`], the
-// guest's clock less the host's, from its reading of [`RGFX_REG_HOST_TIME_LO`] at each `VBLANK`.
+// guest's clock less the host's, from its readings of [`RGFX_REG_HOST_TIME_LO`], at each `VBLANK`.
 // The host splits the time from a buffer's making to its take into the guest's encode, the
 // guest's wait to post it, the wait behind the queue's buffer before it and the transport, for
 // its trace and its log; it changes nothing else the device does. Every host offers it.

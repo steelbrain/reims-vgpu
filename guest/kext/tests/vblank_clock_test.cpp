@@ -258,8 +258,65 @@ static void offsetForTheHost()
 	CHECK(RgfxVblankClock::headerBound(1ull << 40) == 0xffffffffu);
 }
 
+// When the host's clock is read (readingDue): at a VBLANK with no reading held, and again as the
+// held one's bound has widened past kReadBoundNs, a few times a second rather than at each refresh,
+// while the refreshes stay as near the true offset under a drift; at each VBLANK of a host with
+// longer round trips; and at once where a clock stood still or was set, until a reading holds.
+static void readsOfTheHostsClock()
+{
+	const uint64_t period = 16666667, bound = 3000;
+	RgfxVblankClock c;
+	uint64_t host = 1000000, reads = 0;
+	const auto refresh = [&](uint64_t n, uint64_t offset, uint64_t half) {
+		const uint64_t receipt = host + offset + 60000;
+		if (c.readingDue(host, receipt)) {
+			reads++;
+			readAt(c, host + 70000, offset, half);
+		}
+		const uint64_t t = c.vblank(n, host, receipt);
+		host += period;
+		return t;
+	};
+	uint64_t n = 1;
+	for (; n <= 600; n++) {
+		const uint64_t at = host, offset = kOffset + host * 45 / 1000000;
+		const uint64_t t = refresh(n, offset, bound);
+		CHECK(t <= at + offset && t + 8000 >= at + offset);
+	}
+	// 10 s at 60 Hz: a read each 140 ms, less than the 9th refresh after the one before.
+	CHECK(reads > 600 / 10 && reads <= 600 / 8);
+	// The guest's clock stood still for a second, or the host's did: the next VBLANK reads again,
+	// and the refreshes are right from then on.
+	for (const uint64_t jump : {kOffset - 1000000000ull, kOffset + 1000000000ull}) {
+		c = RgfxVblankClock();
+		refresh(n++, kOffset, bound);
+		reads = 0;
+		refresh(n++, kOffset, bound);
+		CHECK(reads == 0);
+		refresh(n++, jump, bound);
+		CHECK(reads == 1);
+		// Not as tight as the one held: due again until it holds.
+		for (int i = 0; i < 4; i++)
+			refresh(n++, jump, bound);
+		reads = 0;
+		const uint64_t at = host;
+		const uint64_t t = refresh(n++, jump, bound);
+		CHECK(reads == 0 && (jump < kOffset || t == at + jump));
+	}
+	// Round trips past the bound: read at each VBLANK. And one with no stamp of the host's.
+	c = RgfxVblankClock();
+	reads = 0;
+	for (int i = 0; i < 30; i++)
+		refresh(n++, kOffset, 40000);
+	CHECK(reads == 30);
+	c = RgfxVblankClock();
+	refresh(n++, kOffset, bound);
+	CHECK(!c.readingDue(host, host + kOffset + 60000) && c.readingDue(0, host + kOffset + 60000));
+}
+
 int main()
 {
+	readsOfTheHostsClock();
 	first();
 	neverBack();
 	shown();

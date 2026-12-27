@@ -690,6 +690,26 @@ int main()
 	check(rgfxQueueFlagsGranted(RGFX_QUEUE_COUNT, ~0ull) == 0,
 	      "a process asking for RGFX_QUEUE_COUNT is not granted it");
 
+	// The accelerator's copy of the word: each ask reads the device until one is kept, none after,
+	// and one kept again (at RESUMED) is what the next asks answer.
+	{
+		RgfxFeatureWordCopy copy;
+		int reads = 0;
+		uint64_t device = taken;
+		const auto read = [&] {
+			reads++;
+			return device;
+		};
+		check(!copy.kept() && copy.get(read) == taken && copy.get(read) == taken && reads == 2,
+		      "each ask reads the device before the copy is kept");
+		copy.keep(taken);
+		device = 0;
+		check(copy.kept() && copy.get(read) == taken && copy.get(read) == taken && reads == 2,
+		      "no ask reads the device once it is");
+		copy.keep(device);
+		check(copy.get(read) == 0 && reads == 2, "the copy kept again");
+	}
+
 	std::printf("features_test: OK (%d checks)\n", checks);
 	return 0;
 }

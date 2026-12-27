@@ -621,6 +621,17 @@ void RgfxAccelerator::writeRegister(UInt32 offset, UInt32 value)
 
 uint64_t RgfxAccelerator::featureWord() const
 {
+	return featureCopy.get([this] { return readFeatureWord(); });
+}
+
+void RgfxAccelerator::resumedOnHost()
+{
+	if (featureCopy.kept())
+		featureCopy.keep(readFeatureWord());
+}
+
+uint64_t RgfxAccelerator::readFeatureWord() const
+{
 	const uint64_t offered = (static_cast<uint64_t>(readRegister(RGFX_REG_FEATURES_HI)) << 32) |
 	                         readRegister(RGFX_REG_FEATURES_LO);
 	const uint64_t taken = (static_cast<uint64_t>(readRegister(RGFX_REG_DRIVER_FEATURES_HI)) << 32) |

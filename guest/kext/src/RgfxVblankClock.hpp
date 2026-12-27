@@ -8,11 +8,15 @@
 // differ by an offset, and each refresh maps to its host time + that offset: a refresh's time is
 // when it happened, not when its interrupt was taken.
 //
-// The kext reads the host's clock (HOST_TIME) between two reads of its own at each VBLANK
-// (reading): the offset lies within half that round trip of the reading's midpoint less the host's
+// The kext reads the host's clock (HOST_TIME) between two reads of its own at a VBLANK (reading):
+// the offset lies within half that round trip of the reading's midpoint less the host's
 // time, its bound. The clock maps by the reading of the least bound, a bound that widens by kAgePpm
-// of the reading's age, so a newer reading takes over within a few refreshes and a drift of the
-// clocks is followed. The offset is then the clocks' own, whatever the VBLANKs' delivery takes.
+// of the reading's age. The offset is then the clocks' own, whatever the VBLANKs' delivery takes.
+// Each read of the clock is an exit to the host, so it is read only where the held reading says too
+// little (readingDue): its widened bound has passed kReadBoundNs, some 8 refreshes at 60 Hz after
+// a reading of 3 us, so a drift of the clocks is followed; or it puts the refresh after its own
+// receipt or far before it, as where one of the clocks stood still or was set. A host whose round
+// trips are all longer than that is read at each VBLANK.
 //
 // No mapped time lies after its receipt, which a VBLANK before any reading maps to, and a mapped
 // time never goes back.
@@ -65,12 +69,32 @@ public:
 	// grid: VBLANKs that are on come a period apart.
 	static constexpr uint64_t kOffPeriods = 4;
 
+	// The widened bound past which a newer reading is taken: a hundredth of the millisecond spans
+	// that the host splits by the offset (design.md, "Guest times"). Refresh times under a host
+	// clock that NTP steers by 45 ppm (measured on one) then stay within 7 us of a straight line.
+	static constexpr uint64_t kReadBoundNs = 10000;
+	// How long after its refresh a VBLANK is still taken for a late one.
+	static constexpr uint64_t kLateNs = 5000000;
+
 	// The host's clock from HOST_TIME's three reads, HI, LO and HI again: the second HI where LO
 	// is below 2^31 (where LO wrapped between the HI reads, it did so before LO was read), else
 	// the first.
 	static uint64_t hostTime(uint32_t hi, uint32_t lo, uint32_t hiAgain)
 	{
 		return (static_cast<uint64_t>(lo < 0x80000000u ? hiAgain : hi) << 32) | lo;
+	}
+
+	// Whether the host's clock is to be read at the VBLANK stamped `hostNs` by the host (0: with no
+	// stamp), taken at `receipt`.
+	bool readingDue(uint64_t hostNs, uint64_t receipt) const
+	{
+		int64_t offset = 0;
+		uint64_t bound = 0;
+		if (!hostNs || !offsetAt(receipt, &offset, &bound) || receipt < readingAt_ ||
+		    bound > kReadBoundNs)
+			return true;
+		const uint64_t time = hostNs + static_cast<uint64_t>(offset);
+		return time > receipt + bound || receipt > time + kLateNs;
 	}
 
 	// A reading of the host's clock (HOST_TIME): `hostNs` read between the guest's `before` and

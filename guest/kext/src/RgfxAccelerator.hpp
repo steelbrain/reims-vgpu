@@ -55,6 +55,7 @@
 #include "RgfxDeferCarry.hpp"
 #include "RgfxDeviceName.hpp"
 #include "RgfxDoorbellPages.hpp"
+#include "RgfxFeatures.hpp"
 #include "RgfxMemorySize.hpp"
 #include "RgfxPoolBlocks.hpp"
 #include "RgfxRegionMapping.hpp"
@@ -705,8 +706,11 @@ public:
 	// `tail` (rgfxQueueTail: the RGFX_QUEUE_* flags sent and the queue's count) follows the
 	// QUEUE_CREATE where it holds a flag; with none, the message has no tail.
 	UInt32 openQueue(const RgfxQueueCreate &create, const RgfxQueueCreateFlags &tail);
-	// The device's feature word (kRgfxAccelMethodFeatures), read from its registers.
+	// The device's feature word (kRgfxAccelMethodFeatures): the copy kept as the first context
+	// opened (RgfxFeatureWordCopy), read from its registers before.
 	uint64_t featureWord() const;
+	// The VM was suspended and has come back: the copy, where one is kept, is read again.
+	void resumedOnHost();
 	// Feature bits 64 to 95 the framebuffer took (DRIVER_FEATURES_EXT), read from the register.
 	uint32_t featureExtTaken() const;
 	// tell of object `objId`'s OBJECT_DESTROY, a queue's among them.
@@ -789,6 +793,9 @@ private:
 	                     OSDictionary *properties, IOUserClient **handler);
 	UInt32 readRegister(UInt32 offset) const;
 	void writeRegister(UInt32 offset, UInt32 value);
+	// The feature word read from the device's registers, and its copy (featureWord).
+	uint64_t readFeatureWord() const;
+	RgfxFeatureWordCopy featureCopy;
 	// Starts the bundle's check (settleBundle); false where it cannot.
 	bool watchBundle();
 	// Tells the host, once a boot, what the settling connection found of the bundle (GUEST_BUNDLE,

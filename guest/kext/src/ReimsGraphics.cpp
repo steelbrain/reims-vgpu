@@ -1271,14 +1271,20 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// (RgfxVblank); the refresh's time is the stamp in the guest's clock.
 		UInt64 count = size >= 16 ? *reinterpret_cast<const volatile UInt64 *>(payload + 8) : 0;
 		UInt64 now = clockNs(mach_absolute_time());
-		// The host's clock, read between two of ours (RgfxVblankClock::reading): only LO's read
-		// is timed.
-		UInt32 hi = readRegister(RGFX_REG_HOST_TIME_HI);
-		UInt64 before = clockNs(mach_absolute_time());
-		UInt32 lo = readRegister(RGFX_REG_HOST_TIME_LO);
-		UInt64 after = clockNs(mach_absolute_time());
-		UInt32 hiAgain = readRegister(RGFX_REG_HOST_TIME_HI);
-		fb->vblankClock.reading(before, RgfxVblankClock::hostTime(hi, lo, hiAgain), after);
+		const UInt64 stamp =
+		    size >= 24 ? *reinterpret_cast<const volatile UInt64 *>(payload + 16) : 0;
+		// The host's clock, read between two of ours (RgfxVblankClock::reading) where the reading
+		// held no longer does (readingDue), as each register's read is an exit to the host: only
+		// LO's read is timed.
+		UInt64 after = now;
+		if (fb->vblankClock.readingDue(stamp, now)) {
+			UInt32 hi = readRegister(RGFX_REG_HOST_TIME_HI);
+			UInt64 before = clockNs(mach_absolute_time());
+			UInt32 lo = readRegister(RGFX_REG_HOST_TIME_LO);
+			after = clockNs(mach_absolute_time());
+			UInt32 hiAgain = readRegister(RGFX_REG_HOST_TIME_HI);
+			fb->vblankClock.reading(before, RgfxVblankClock::hostTime(hi, lo, hiAgain), after);
+		}
 		// The bundle stamps its command buffers (GUEST_TIMES): the held reading's offset and
 		// bound go in ring 0's header for the host: the offset, then the bound with release,
 		// which the host reads first.
@@ -1289,11 +1295,7 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 			store64(header + kRingGuestClockOffset, static_cast<UInt64>(offset));
 			store32(header + kRingGuestClockBound, RgfxVblankClock::headerBound(bound));
 		}
-		UInt64 time = clockAbsolute(
-		    size >= 24 ? fb->vblankClock.vblank(count,
-		                                        *reinterpret_cast<const volatile UInt64 *>(payload + 16),
-		                                        now)
-		               : now);
+		UInt64 time = clockAbsolute(size >= 24 ? fb->vblankClock.vblank(count, stamp, now) : now);
 		UInt64 next = clockAbsolute(size >= 24 ? fb->vblankClock.next()
 		                                       : now + RgfxVblankClock::kDefaultPeriodNs);
 		for (UInt32 i = 0; i < n; i++) {
@@ -1406,6 +1408,11 @@ void ReimsGraphics::resumed()
 	for (UInt32 i = 0; i < displays; i++)
 		fbs[i]->vblankClock.resumed();
 	releaseDisplays(fbs, displays);
+	// The host's features may be another's (RgfxFeatureWordCopy).
+	if (RgfxAccelerator *accelerator = copyAccelerator()) {
+		accelerator->resumedOnHost();
+		accelerator->release();
+	}
 	if (!gResumedCall)
 		gResumedCall = thread_call_allocate(setClockResumed, nullptr);
 	if (gResumedCall)

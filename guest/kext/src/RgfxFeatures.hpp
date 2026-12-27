@@ -97,6 +97,34 @@ inline uint64_t rgfxFeatureWord(uint64_t offered, uint64_t taken)
 	return (offered & kRgfxOfferedFeatures) | (taken & kRgfxCarriedFeatures);
 }
 
+// The accelerator's copy of the feature word, as each read of the word from the device's registers is
+// four exits to the host, and the word is asked at each block of pages a process wires. It is kept as
+// the first context opens, which the framebuffer's take precedes, and until then each ask reads
+// the registers (`read`). The host fixes the bits it took as the framebuffer says the driver is
+// ready, and clears them at a reset alone, which the guest starts again from. Bits 0 to 2 are the
+// host's offer, which another host may make otherwise after a suspension: kept again at RESUMED
+// (an x86-64 guest's; the accelerator holds bits 0 and 1 from the first context's open on
+// either guest). A GPU the host lost changes no feature.
+class RgfxFeatureWordCopy {
+public:
+	template <typename Read> uint64_t get(Read read) const
+	{
+		if (__atomic_load_n(&kept_, __ATOMIC_ACQUIRE))
+			return __atomic_load_n(&word_, __ATOMIC_RELAXED);
+		return read();
+	}
+	void keep(uint64_t word)
+	{
+		__atomic_store_n(&word_, word, __ATOMIC_RELAXED);
+		__atomic_store_n(&kept_, true, __ATOMIC_RELEASE);
+	}
+	bool kept() const { return __atomic_load_n(&kept_, __ATOMIC_ACQUIRE); }
+
+private:
+	uint64_t word_ = 0;
+	bool kept_ = false;
+};
+
 // The flags of `wanted` (RGFX_QUEUE_*) a queue gets, given the feature word: each one whose
 // feature was taken. A queue granted none is created without the flags tail.
 inline uint32_t rgfxQueueFlagsGranted(uint32_t wanted, uint64_t word)
