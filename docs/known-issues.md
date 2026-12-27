@@ -1051,15 +1051,25 @@ and asks the guest's GPU driver what each copy holds, which the driver can't tel
 program shows on the screen isn't affected. To get those draws in the capture, encode the indirect
 commands again in the frames you capture.
 
-## macOS 26 in an Intel Mac VM doesn't use a Bluetooth adapter given to it as a USB device
+## macOS 12 and 13 in an Intel Mac VM start their Bluetooth service over and over
+
+In an Intel Mac VM without wireless, the Bluetooth service of macOS 12 and 13, bluetoothd, looks for
+the chip of the Mac it takes itself to run on. It gives up after about 30 seconds and quits, and
+macOS starts it again, for as long as the guest runs. macOS shows Bluetooth as off. We've seen this on
+macOS 12.7.4 and 13.7.8.
+
+macOS 14, 15 and 26 no longer do it, as we tell their service that it runs in a VM. The service of 12
+and 13 doesn't ask. On macOS 26 the restarts now and then ended in a kernel panic that names
+bluetoothd, and macOS restarted. We know of no such panic on macOS 12 or 13.
+
+## Newer macOS in an Intel Mac VM doesn't use a Bluetooth adapter given to it as a USB device
 
 macOS in an Intel Mac VM has Bluetooth where you turn wireless on for the VM ([Wi-Fi and Bluetooth in
 a VM](wireless.md)), which works on Linux hosts for now. Given a Bluetooth adapter as a USB device
-instead, macOS 26.7.2 doesn't use it: its Bluetooth service, bluetoothd, looks for the chip of the
-Mac it takes itself to run on. It gives up after about 30 seconds and quits, and macOS starts it
-again, every 32 seconds for as long as the guest runs. We've tried it with the adapter QEMU emulates,
-not with one from a shop, and not with an older macOS. `reims-ctl usb NAME --remove` takes the
-adapter away. Without one, macOS shows Bluetooth as off, and the service stays quiet.
+instead, macOS 13.7.8, 15.7.9 and 26.7.2 don't use it, and their Bluetooth service starts over every
+32 seconds or so, as above. `reims-ctl usb NAME --remove` takes the adapter away. macOS 11.7.10 does
+use such an adapter. We've tried it with the adapter QEMU emulates, not with one from a shop, and
+not on macOS 12 and 14.
 
 ## The GPU has stopped
 

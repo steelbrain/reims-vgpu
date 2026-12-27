@@ -3473,7 +3473,9 @@ that what it shows is the change's:
   more reads `runs` in the guest's `sudo launchctl print
   system/com.apple.bluetoothd` at its end, and more than 2 fail it. In a VM
   without a Bluetooth adapter it started every 32 s until RgfxGate told it
-  that it runs in a VM ([lessons.md](lessons.md)).
+  that it runs in a VM ([lessons.md](lessons.md)). macOS 12's and 13's never
+  asks, and still does it (**measured**, 12.7.4 and 13.7.8), so the check
+  counts from macOS 14 on.
 - **Copies only.** A boot runs on an APFS clone, a copy or a `snapshot=on`
   overlay of the guest's disk, and a step that changes the guest's state (a
   `defaults write`, an app relaunched with new settings, a file written)

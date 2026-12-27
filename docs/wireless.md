@@ -136,9 +136,9 @@ expect.
 
 Don't give the VM your Bluetooth adapter as a USB device as well: while the VM runs, your computer
 can't use the adapter then, and there is none to share. `reims-ctl show mac` says so, with the
-command that takes it away. The USB device alone gives macOS no Wi-Fi without `--wireless`, and macOS
-26 in an Intel Mac VM no Bluetooth either ([known
-issues](known-issues.md#macos-26-in-an-intel-mac-vm-doesnt-use-a-bluetooth-adapter-given-to-it-as-a-usb-device)).
+command that takes it away. The USB device alone gives macOS no Wi-Fi without `--wireless`, and newer
+macOS in an Intel Mac VM no Bluetooth either ([known
+issues](known-issues.md#newer-macos-in-an-intel-mac-vm-doesnt-use-a-bluetooth-adapter-given-to-it-as-a-usb-device)).
 
 ```sh
 reims-ctl bluetooth-sharing           # whether the service is installed, and AirDrop's
