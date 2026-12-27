@@ -465,7 +465,9 @@ concurrent work.
   host**, a check's own included: one that failed under load runs once more
   alone before it counts, and passing alone, it is not a failure. A test
   process that died by a signal is one at once, whatever it does alone: load
-  makes a test late, and doesn't make it crash.
+  makes a test late, and doesn't make it crash. So is a red of the tests a
+  landing repeats on one card, up to 20 rounds of those it adds or changes (no
+  round starts after two minutes): each passed once there already.
 - **potluck is the only scheduler.** Every build, test, boot and copy on a
   machine shared with other projects is a potluck job, and what it asks for is
   the only lock and the only order: no permit, token, booking or fence beside
