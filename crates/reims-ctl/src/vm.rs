@@ -1113,7 +1113,8 @@ pub struct Q35 {
     /// made the VM's image new, as [`crate::opencore::OLD_IMAGE`] or
     /// [`crate::opencore::OLD_QCOW2`] by its format: the one file the next such renewal replaces,
     /// or removes where it keeps an image of the other format, while its bytes are these
-    /// ([`crate::opencore::renew_keeping`]).
+    /// ([`crate::opencore::renew_keeping`]). Two of them, a space between, while a renewal puts
+    /// another image there, and after one that was stopped at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencore_kept: Option<String>,
     /// OVMF's code and variables (copies in the VM's directory).

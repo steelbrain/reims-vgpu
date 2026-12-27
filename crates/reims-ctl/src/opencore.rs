@@ -1081,6 +1081,15 @@ fn renewal(
         let _ = steps::remove_file(&new);
         return Err(e);
     }
+    // Recorded before the old image goes to its kept name, beside what is recorded there: wherever
+    // this stops from here on, the next renewal knows the file there for a kept image.
+    if let Some(a) = &aside
+        && let Some(digest) = &a.digest
+        && let Err(e) = also_kept(vm, digest)
+    {
+        let _ = steps::remove_file(&new);
+        return Err(e);
+    }
     // An old image at the made image's path is kept before the new one replaces it, where it and
     // the file there are as they were checked: a write of the user's since is never replaced.
     if let Some(a) = aside.as_ref().filter(|a| matches!(a.keep, Keep::Linked)) {
@@ -1129,6 +1138,30 @@ fn renewal(
         s.push_str(&n);
     }
     Ok(s)
+}
+
+/// Records in the settings of `vm`, as they are now, that a file with the SHA-256 `digest` at a kept
+/// image's name is one a renewal kept, as those recorded there are.
+fn also_kept(vm: &mut Vm, digest: &str) -> Result<()> {
+    *vm = Vm::load(&vm.dir)?;
+    let Some(q) = vm.config.q35.as_mut() else {
+        return Ok(());
+    };
+    if is_kept(q.opencore_kept.as_deref(), digest) {
+        return Ok(());
+    }
+    let mut kept = q.opencore_kept.take().unwrap_or_default();
+    if !kept.is_empty() {
+        kept.push(' ');
+    }
+    kept.push_str(digest);
+    q.opencore_kept = Some(kept);
+    vm.save()
+}
+
+/// Whether `digest` is among the `recorded` ones of a VM's kept image.
+fn is_kept(recorded: Option<&str>, digest: &str) -> bool {
+    recorded.is_some_and(|kept| kept.split(' ').any(|k| k == digest))
 }
 
 /// Makes `image` of `format`, just put in the VM's directory, the image its settings name, and
@@ -1386,12 +1419,7 @@ fn old_image(
         // Read only where it is a regular file: a read of a FIFO or a device may never end.
         let kept_there = match steps::symlink_metadata(&at) {
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-            Ok(m) => {
-                m.is_file()
-                    && before
-                        .as_deref()
-                        .is_some_and(|k| sha256_of(&at).is_ok_and(|d| d == k))
-            }
+            Ok(m) => m.is_file() && sha256_of(&at).is_ok_and(|d| is_kept(before.as_deref(), &d)),
         };
         ensure!(
             kept_there,
@@ -1443,8 +1471,7 @@ fn keep_old(vm: &mut Vm, a: &OldImage, old: &Path) -> Result<String> {
                     paths::tilde(old)
                 ));
             }
-            // A renewal stopped before this save leaves the old image there, unrecorded, which
-            // the next renewal refuses, keeping it.
+            // The image that was kept there is gone.
             if let Some(q) = vm.config.q35.as_mut() {
                 q.opencore_kept = a.digest.clone();
             }
@@ -1452,10 +1479,10 @@ fn keep_old(vm: &mut Vm, a: &OldImage, old: &Path) -> Result<String> {
         }
         Keep::There | Keep::Linked => {}
     }
-    if let Some(before) = &a.before
+    if a.before.is_some()
         && steps::symlink_metadata(&a.other).is_ok_and(|m| m.is_file())
         && other_files(&a.other, &a.at)
-        && sha256_of(&a.other).is_ok_and(|d| d == *before)
+        && sha256_of(&a.other).is_ok_and(|d| is_kept(a.before.as_deref(), &d))
     {
         let _ = steps::remove_file(&a.other);
     }
@@ -3775,7 +3802,10 @@ pub(crate) mod tests {
         assert!(said.contains(&format!("stays at {named},")), "{said}");
         assert_eq!(std::fs::read(sub.join("opencore.img")).unwrap(), second);
         assert_eq!(std::fs::read(&kept).unwrap(), first);
-        assert_eq!(recorded(), first_kept);
+        // Beside it, the image that was to go there: a renewal stopped at the move may have moved
+        // it.
+        let both = recorded().unwrap();
+        assert!(both.split(' ').any(|d| Some(d) == first_kept.as_deref()));
 
         let third = raw_of(b"third");
         given_raw(&mut v, Path::new("opencore.img"), &third);
@@ -6481,10 +6511,15 @@ pub(crate) mod tests {
                         names()
                     ));
                 }
-                // The next start.
-                let warned = started(&mut v);
-                if guest_kexts_differ(&v) || !warned.is_empty() {
-                    bad.push(format!("{at}: the next start: {:?}: {warned}", names()));
+                // The next start, and one after another image of the user's.
+                for again in ["the next start", "a later one"] {
+                    if again == "a later one" {
+                        given(&mut v, "another", format);
+                    }
+                    let warned = started(&mut v);
+                    if guest_kexts_differ(&v) || !warned.is_empty() {
+                        bad.push(format!("{at}: {again}: {:?}: {warned}", names()));
+                    }
                 }
                 let left: Vec<_> = (names().into_iter())
                     .filter(|n| n.contains(".part") || n.contains(".new."))
