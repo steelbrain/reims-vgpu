@@ -1001,12 +1001,12 @@ impl Session {
         saved.wait_until(runtime, MonoTime::END).ok()?
     }
 
-    /// What it does.
     /// How long the session's guest waits for a coded picture, which a save writes.
     pub(crate) fn patience(&self) -> Patience {
         self.arrivals.patience()
     }
 
+    /// What it does.
     pub(crate) fn kind(&self) -> SessionKind {
         self.kind
     }
