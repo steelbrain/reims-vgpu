@@ -164,9 +164,10 @@ if [ "${1:-}" = --job ]; then
       rc=${PIPESTATUS[0]}
       if [ $rc = 0 ] && [ -n "$repeat" ]; then
         # Not nextest's --stress-count, whose exit code is the last round's (docs/lessons.md).
-        again=$SECONDS round=0
-        while [ $round -lt 20 ] && [ $((SECONDS - again)) -lt 120 ]; do
-          round=$((round + 1))
+        # No round starts that would end past two minutes, by the time the last one took.
+        again=$SECONDS round=0 started=$SECONDS
+        while [ $round -lt 20 ] && [ $((2 * SECONDS - started - again)) -le 120 ]; do
+          round=$((round + 1)) started=$SECONDS
           "${tests[@]}" --no-tests pass --status-level fail --final-status-level fail -E "$repeat" > target/repeat.log 2>&1 && continue
           rc=1
           said_skipped < target/repeat.log

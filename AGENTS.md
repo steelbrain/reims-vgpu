@@ -467,10 +467,11 @@ concurrent work.
   process that died by a signal is one at once, whatever it does alone: load
   makes a test late, and doesn't make it crash. So is a red of the tests a
   landing repeats on one card, up to 20 rounds of those it adds or changes (no
-  round starts after two minutes): each passed once there already. The lane
-  that owns the change mends it, in the test or in the code. Where the cause is
-  shown to lie outside both, as a lost card or a machine out of memory does,
-  whoever lands says so in the landing's record and repeats the run.
+  round starts that would end past two minutes): each passed once there
+  already. The lane that owns the change mends it, in the test or in the code.
+  Where the cause is shown to lie outside both, as a lost card or a machine
+  out of memory does, whoever lands says so in the landing's record and
+  repeats the run.
 - **potluck is the only scheduler.** Every build, test, boot and copy on a
   machine shared with other projects is a potluck job, and what it asks for is
   the only lock and the only order: no permit, token, booking or fence beside
