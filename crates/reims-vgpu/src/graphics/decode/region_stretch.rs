@@ -1,19 +1,20 @@
-//! The stretches of the device's region imported whole: every buffer over a block of the region
-//! (`BUFFER_OVER_HOST_MEMORY`) that lies inside one is a range of its one import.
+//! The region's memory imported whole, so that the objects over its blocks share imports: a stretch
+//! of it at a time, or a block at a time ([`Unit`]).
 //!
-//! Each of the guest's processes keeps a copy reserve, a buffer of 64 KiB over a block of its own
-//! (`guest/bundle/src/RgfxUploads.mm`), and the guest's kext gives the blocks out side by side. An
-//! import each is a cost at every command buffer: amdgpu takes each live import in every submission
-//! it is asked for, whichever the command buffer uses (**measured** on a Radeon 780M: 0.58 to
-//! 0.70 us an import a submission). So the first buffer in a stretch of [`STRETCH`] bytes has the
-//! platform import the stretch as a block it knows ([`ViewImports`]), and each buffer over bytes of
-//! it, that one too, is made at the import's address plus its offset, which takes no import. The
-//! buffers hold the stretch, and the platform frees its import once the last of them went.
+//! **Stretches.** Every buffer over a block of the region (`BUFFER_OVER_HOST_MEMORY`) that lies
+//! inside one stretch is a range of its one import. Each of the guest's processes keeps a copy
+//! reserve, a buffer of 64 KiB over a block of its own (`guest/bundle/src/RgfxUploads.mm`), and the
+//! guest's kext gives the blocks out side by side. An import each is a cost at every command
+//! buffer: amdgpu takes each live import in every submission it is asked for, whichever the command
+//! buffer uses (**measured** on a Radeon 780M: 0.58 to 0.70 us an import a submission). So the first
+//! buffer in a stretch of [`STRETCH`] bytes has the platform import the stretch as a block it knows
+//! ([`ViewImports`]), and each buffer over bytes of it, that one too, is made at the import's
+//! address plus its offset, which takes no import. The buffers hold the stretch, and the platform
+//! frees its import once the last of them went.
 //!
 //! - **What has none.** A buffer that no one stretch holds, one in the device's own part of the
-//!   region (its rings), and every one where an import may write its pages back
-//!   ([`crate::platform::ApiPlatform::imports_write_pages`]), as the guest writes the blocks beside
-//!   it meanwhile, or where the platform refuses the import: each has an import of its own.
+//!   region (its rings), a heap, a buffer with a GPU copy of its own, and one whose stretch the
+//!   platform refuses: each has an import of its own.
 //! - **What it costs.** The import pins the host memory of the whole stretch, 4 MiB at most, while
 //!   one buffer over it lives. A shader that reads past its buffer finds the region's bytes there,
 //!   as in a slab of the guest's pool.
@@ -21,49 +22,141 @@
 //!   it, whose create makes the stretch again at its address ahead of everything else
 //!   ([`super::imports`]); the others find it there. A create that a load gives another import is
 //!   made with that, in no stretch.
+//!
+//! **Blocks.** Where an import may write the first byte of each of its pages back as it found it
+//! ([`crate::platform::ApiPlatform::imports_write_pages`]), a write to such a byte while the import
+//! runs, by a CPU of the guest's or by the GPU through an earlier import, is lost. A stretch cannot
+//! be imported there: the guest writes the blocks beside the one asked about meanwhile. So the
+//! import is the kext's block (`BLOCK_GRANT`, `BLOCK_SHARE`), whole, and there is one for as long as
+//! anyone holds the block:
+//!
+//! - **Nobody writes the block while it is imported.** The first create over it makes the import,
+//!   and the guest's bundle writes the block's memory once that create is answered
+//!   (`RgfxSerializer::regionImported`). Another process that holds a shared block, a surface's copy,
+//!   does so too, so none of the block's holders writes it before the one import is made. (Each
+//!   clears the surface's writers before its create, which never lie at a page's first byte.)
+//! - **Every later create finds it**, in whichever process and over whichever bytes of the block:
+//!   buffers whose bytes overlap in part, a buffer over bytes a buffer's `contents` named, a
+//!   `Managed` buffer over its CPU copy and a heap are ranges of that import. A process that drew a
+//!   surface's last frame and let go of its texture may have the GPU write the block still, so the
+//!   import stays when its last object goes: until the block's `BLOCK_RELEASE`
+//!   ([`GraphicsDecoder::region_block_released`]), or its context's close where the block is no
+//!   shared one ([`GraphicsDecoder::region_context_closed`]). The kext gives the memory out again
+//!   once that is answered, which waits for the GPU's work in it.
+//! - **What has none.** An object in no block the kext gave a process, one the guest made read-only,
+//!   whose import is a copy that writes nothing back, and one whose block the platform refuses: each
+//!   has an import of its own.
+//! - **What it costs.** Nothing more than an import each: the bundle lays one object over most
+//!   blocks, which covers the block. The guest's create waits for it: 0.2 ms for 64 KiB, and for a
+//!   1080p or 4K surface's copy 0.4 to 5 ms at the median and up to 17 ms (**measured** on Windows
+//!   on a UHD 630, without the guest's own round trip). Each is counted with its time
+//!   ([`BLOCK_IMPORTS`]), and so are the objects the guest asks about ([`ASKED`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
-use reims_vgpu_graphics::wire::RGFX_ALLOCATIONS_OFFSET;
+use reims_vgpu_graphics::wire::{RGFX_ALLOCATIONS_OFFSET, RGFX_CONTEXT_ALLOCATIONS_OFFSET};
+use reims_vgpu_vulkan::answer::Timed;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::made_again::{self, ImportCapture};
+use reims_vgpu_vulkan::core::platform::os::Clock as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::values::{NilCause, PagesAccess};
 use reims_vgpu_vulkan::core::platform::{HostRange, Platform};
 
 use super::GraphicsDecoder;
-use super::surface_pages::known_import;
+use super::surface_pages::{READ_ONLY_OPTION, known_import};
 use super::unkept::Kind;
 use crate::platform::ViewImports;
 
 /// The bytes of a stretch, each at a multiple of them in the region, whose last may be shorter.
 const STRETCH: u64 = 4 << 20;
 
-/// The stretches live.
-pub(super) struct Stretches<P: Platform> {
-    /// What imports them; `None` where none is imported.
-    imports: Option<ViewImports<P>>,
-    /// The buffer over the whole of each, which holds its import, by its offset in the region.
-    live: BTreeMap<u64, Weak<P::Buffer>>,
+/// The blocks of the region imported, each once while held, the nanoseconds their imports took in
+/// all, and the longest: none where an import writes nothing.
+static BLOCK_IMPORTS: Timed = Timed::new(
+    "region-block-imports",
+    "region-block-import-ns",
+    "region-block-import-max-ns",
+);
+
+/// The objects over the region the guest asked about (`PAGES_BUFFER_ADDRESS`), whose answer its
+/// create waits for: each process's copy reserve on every host, and each slab of the region's; where
+/// an import may write its pages, the first object of every other block too.
+const ASKED: &str = "region-objects-asked";
+
+/// The guest asked about a buffer or heap over the region ([`ASKED`]).
+pub(super) fn asked_about() {
+    reims_vgpu_vulkan::answer::count_measure(ASKED);
 }
 
-impl<P: Platform> Default for Stretches<P> {
-    fn default() -> Self {
-        let live = BTreeMap::new();
-        Stretches {
-            imports: None,
-            live,
+/// What of the region one import covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unit {
+    /// A stretch of [`STRETCH`] bytes: an import writes nothing.
+    Stretch,
+    /// A block of the kext's: an import may write its pages.
+    Block,
+}
+
+impl Unit {
+    /// The one for a platform whose imports may write their pages where `writes`.
+    pub(crate) fn of(writes: bool) -> Unit {
+        match writes {
+            true => Unit::Block,
+            false => Unit::Stretch,
         }
     }
 }
 
-/// Where a buffer lies in a stretch, which it holds.
+/// What is made over a span of the region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Over {
+    /// A buffer whose GPU address is its bytes'.
+    Buffer,
+    /// A `Managed` buffer with a GPU copy of its own, at an address of its own.
+    CpuCopy,
+    /// A heap.
+    Heap,
+}
+
+/// A block of the kext's imported whole.
+struct Imported<P: Platform> {
+    /// Its offset in the region and its size.
+    span: (u64, u64),
+    /// Whether it is a shared block, which a `BLOCK_RELEASE` ends whoever closed before.
+    shared: bool,
+    /// The buffer over the whole of it, which holds its import.
+    buffer: Arc<P::Buffer>,
+}
+
+/// The region's imports live.
+pub(super) struct Stretches<P: Platform> {
+    /// What imports them, and what each covers; `None` where none is imported.
+    imports: Option<(ViewImports<P>, Unit)>,
+    /// The buffer over the whole of each stretch, which holds its import, by its offset in the
+    /// region.
+    live: BTreeMap<u64, Weak<P::Buffer>>,
+    /// The blocks, each until no one holds it.
+    blocks: Vec<Imported<P>>,
+}
+
+impl<P: Platform> Default for Stretches<P> {
+    fn default() -> Self {
+        Stretches {
+            imports: None,
+            live: BTreeMap::new(),
+            blocks: Vec::new(),
+        }
+    }
+}
+
+/// Where an object lies in an import of the region, which it holds.
 pub(super) struct Placed<P: Platform> {
-    /// Its GPU address.
-    pub(super) at: u64,
-    /// The buffer over the whole stretch.
-    _stretch: Arc<P::Buffer>,
+    /// The GPU address of its bytes, where that is the object's.
+    pub(super) at: Option<u64>,
+    /// The buffer over the whole import.
+    _whole: Arc<P::Buffer>,
 }
 
 /// The stretch of a region of `size` bytes that holds the `length` bytes at `at`: its offset and
@@ -75,74 +168,159 @@ fn stretch_of(size: u64, (at, length): (u64, u64)) -> Option<(u64, u64)> {
     (first >= RGFX_ALLOCATIONS_OFFSET && holds).then_some((first, len))
 }
 
+/// Whether the span `whole` holds all of `part`.
+fn covers(whole: (u64, u64), part: (u64, u64)) -> bool {
+    let end = |(at, length): (u64, u64)| at.saturating_add(length);
+    whole.0 <= part.0 && end(part) <= end(whole)
+}
+
 impl<P: Platform> GraphicsDecoder<P> {
-    /// The region's stretches are imported through `imports` from now on.
-    pub(crate) fn set_region_imports(&self, imports: ViewImports<P>) {
-        self.shared.region_stretches.lock().imports = Some(imports);
+    /// The region is imported through `imports` from now on, a `unit` at a time.
+    pub(crate) fn set_region_imports(&self, imports: ViewImports<P>, unit: Unit) {
+        self.shared.region_stretches.lock().imports = Some((imports, unit));
     }
 
-    /// Where a buffer over the `span` of the region, its offset and length, which the caller
-    /// checked lies in a block of the sender's, lies in its stretch, imported on `device` where it
-    /// is not; `None` where it is to have an import of its own. Err where a load gives the create
-    /// the stretch's import and it is not made there.
-    pub(super) fn region_stretch(
+    /// Where what `over` is, made with `options` over the `span` of the region, its offset and
+    /// length, which the caller checked lies in a block of the sender's, lies in the import of its
+    /// stretch or block, made on `device` where there is none; `None` where it is to have an import
+    /// of its own (the module doc). Err where a load gives the create that import and it is not made
+    /// there.
+    pub(super) fn region_import(
         &self,
         device: &P::Device,
         span: (u64, u64),
+        over: Over,
+        options: u64,
     ) -> Result<Option<Placed<P>>, NilCause> {
-        let Some((first, length)) = stretch_of(self.region.size(), span) else {
+        let mut stretches = self.shared.region_stretches.lock();
+        let Some((imports, unit)) = stretches.imports.clone() else {
+            return Ok(None);
+        };
+        let whole = match unit {
+            Unit::Stretch if over == Over::Buffer => stretch_of(self.region.size(), span),
+            Unit::Stretch => None,
+            Unit::Block if options & u64::from(READ_ONLY_OPTION) != 0 => None,
+            Unit::Block => (self.region.block_of(span.0, span.1))
+                .filter(|&(at, _)| at >= RGFX_CONTEXT_ALLOCATIONS_OFFSET),
+        };
+        let Some(whole) = whole else {
             return Ok(None);
         };
         let again = made_again::import_asked();
-        if again.is_some_and(|import| import.len != length) {
+        if again.is_some_and(|import| import.len != whole.1) {
             return Ok(None);
         }
-        let mut stretches = self.shared.region_stretches.lock();
-        let Some(imports) = stretches.imports.clone() else {
-            return Ok(None);
+        let live = match unit {
+            Unit::Stretch => (stretches.live.get(&whole.0).and_then(Weak::upgrade))
+                .map(|stretch| (whole.0, stretch)),
+            // An import of the memory made for a block before this one serves as well: the
+            // region's pages are the same ones as long as the region lives.
+            Unit::Block => (stretches.blocks.iter())
+                .find(|block| covers(block.span, whole))
+                .map(|block| (block.span.0, Arc::clone(&block.buffer))),
         };
-        let live = stretches.live.get(&first).and_then(Weak::upgrade);
-        let stretch = match live {
-            Some(stretch) => stretch,
+        let (first, buffer) = match live {
+            Some(live) => live,
             None => {
-                let keep = Arc::clone(&self.region);
-                // SAFETY: the stretch lies inside the region, which stays mapped until its last
-                // reference goes; the import holds one until the platform frees it, after the
-                // buffer.
-                let bytes = unsafe {
-                    let at = self.region.base().add(first as usize);
-                    HostRange::new(HostPtr::from_ptr(at), length)
-                };
-                let (then, access) = (Box::new(move || drop(keep)), PagesAccess::Writable);
-                let made = Kind::Region
-                    .making(|| known_import::<P>(&imports, device, bytes, access, then));
-                let Some((buffer, _)) = made else {
+                let clock = self.platform.clock();
+                let start = clock.now_mono();
+                let buffer = self.import_region(&imports, device, whole);
+                if unit == Unit::Block {
+                    let took = clock.now_mono().saturating_duration_since(start);
+                    BLOCK_IMPORTS.took(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
+                }
+                let Some(buffer) = buffer else {
                     return match again {
                         Some(_) => Err(NilCause::Memory),
                         None => Ok(None),
                     };
                 };
-                let stretch = Arc::new(buffer);
-                stretches.live.retain(|_, held| held.strong_count() > 0);
-                stretches.live.insert(first, Arc::downgrade(&stretch));
-                stretch
+                match unit {
+                    Unit::Stretch => {
+                        stretches.live.retain(|_, held| held.strong_count() > 0);
+                        stretches.live.insert(whole.0, Arc::downgrade(&buffer));
+                    }
+                    Unit::Block => stretches.blocks.push(Imported {
+                        span: whole,
+                        shared: self.region.is_shared(whole.0),
+                        buffer: Arc::clone(&buffer),
+                    }),
+                }
+                (whole.0, buffer)
             }
         };
         Ok(Some(Placed {
-            at: stretch.gpu_address() + (span.0 - first),
-            _stretch: stretch,
+            at: (over != Over::CpuCopy).then(|| buffer.gpu_address() + (span.0 - first)),
+            _whole: buffer,
         }))
     }
 
-    /// What takes the import of the stretch that holds GPU address `at` at its own again, where one
-    /// holds it and the platform gives it back.
-    pub(super) fn region_stretch_capture(&self, at: u64) -> Option<ImportCapture> {
+    /// The buffer over the `length` bytes of the region at `first`, imported on `device`; `None`
+    /// where the platform refuses it.
+    fn import_region(
+        &self,
+        imports: &ViewImports<P>,
+        device: &P::Device,
+        (first, length): (u64, u64),
+    ) -> Option<Arc<P::Buffer>> {
+        let keep = Arc::clone(&self.region);
+        // SAFETY: the bytes lie inside the region, which stays mapped until its last reference
+        // goes; the import holds one until the platform frees it, after the buffer.
+        let bytes = unsafe {
+            let at = self.region.base().add(first as usize);
+            HostRange::new(HostPtr::from_ptr(at), length)
+        };
+        let (then, access) = (Box::new(move || drop(keep)), PagesAccess::Writable);
+        let made = Kind::Region.making(|| known_import::<P>(imports, device, bytes, access, then));
+        made.map(|(buffer, _)| Arc::new(buffer))
+    }
+
+    /// The kext's block at `offset` is released, with no object left in it: its import goes, where
+    /// no block that someone holds lies in it. The release is answered once the GPU's work in the
+    /// block has finished.
+    pub(super) fn region_block_released(&self, offset: u64) {
+        self.region_blocks_go(|block| covers(block.span, (offset, 1)));
+    }
+
+    /// A context closed, its blocks no one's to name any more: the imports of those go. A shared
+    /// block's stays, as another process may hold the block by a `BLOCK_SHARE` not carried out yet
+    /// (`Region::revoke_context`): its release ends it.
+    pub(super) fn region_context_closed(&self) {
+        self.region_blocks_go(|block| !block.shared);
+    }
+
+    /// Lets go of the imports of the blocks that `may_go` and in which no one holds a block.
+    fn region_blocks_go(&self, may_go: impl Fn(&Imported<P>) -> bool) {
+        let mut stretches = self.shared.region_stretches.lock();
+        let held = |(at, length): (u64, u64)| self.region.any_held_in(at, length);
+        let goes = |block: &mut Imported<P>| may_go(block) && !held(block.span);
+        let gone: Vec<_> = stretches.blocks.extract_if(.., goes).collect();
+        // Their buffers' release runs the platform's code, with no lock of ours held.
+        drop(stretches);
+        drop(gone);
+    }
+
+    /// The device's reset: the kext grants its blocks afresh.
+    pub(super) fn region_reset(&self) {
+        let blocks = std::mem::take(&mut self.shared.region_stretches.lock().blocks);
+        drop(blocks);
+    }
+
+    /// What takes the import of the stretch or block that holds GPU address `at` at its own again,
+    /// where one holds it and the platform gives it back.
+    pub(super) fn region_import_capture(&self, at: u64) -> Option<ImportCapture> {
         let stretches = self.shared.region_stretches.lock();
         let live: Vec<_> = (stretches.live.values())
             .filter_map(Weak::upgrade)
+            .chain(
+                stretches
+                    .blocks
+                    .iter()
+                    .map(|block| Arc::clone(&block.buffer)),
+            )
             .collect();
         drop(stretches);
-        (live.iter().filter_map(|stretch| stretch.import_capture())).find(|made| made.holds(at, 1))
+        (live.iter().filter_map(|whole| whole.import_capture())).find(|made| made.holds(at, 1))
     }
 }
 
@@ -171,5 +349,167 @@ mod tests {
         assert_eq!(stretch_of(size, (3 * STRETCH, 0x2001)), None);
         assert_eq!(stretch_of(size, (STRETCH - 0x1000, 0x1000)), None);
         assert_eq!(stretch_of(size, (4 * STRETCH, 1)), None);
+    }
+
+    /// Writes to a block of the region on the Vulkan platform while objects are made over it.
+    mod while_made {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+        use reims_vgpu_graphics::region::Region;
+        use reims_vgpu_graphics::wire::{
+            RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+            RGFX_CMD_OBJECT_DESTROY, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
+            RgfxBufferOverHostMemory, RgfxHeapOverHostMemory, RgfxMsgHeader, RgfxObjectDestroy,
+        };
+        use reims_vgpu_vulkan::RtPlatform;
+        use zerocopy::IntoBytes as _;
+
+        use super::super::{GraphicsDecoder, Unit};
+        use crate::platform::ApiPlatform as _;
+
+        /// The kext's block, and its size.
+        const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+        const SIZE: u64 = 0x20_0000;
+
+        /// A `BUFFER_OVER_HOST_MEMORY` of `options` over the `length` bytes of the block at `at`.
+        fn buffer(obj_id: u64, at: u64, length: u64, options: u32) -> Vec<u8> {
+            let header = RgfxMsgHeader::of(
+                RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+                size_of::<RgfxBufferOverHostMemory>(),
+                0,
+            );
+            let create = RgfxBufferOverHostMemory {
+                header,
+                obj_id,
+                region_offset: BLOCK + at,
+                length,
+                options,
+                ..RgfxBufferOverHostMemory::default()
+            };
+            create.as_bytes().to_vec()
+        }
+
+        /// A Shared placement heap over the `size_bytes` of the block at `at`.
+        fn heap(obj_id: u64, at: u64, size_bytes: u64) -> Vec<u8> {
+            let header = RgfxMsgHeader::of(
+                RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+                size_of::<RgfxHeapOverHostMemory>(),
+                0,
+            );
+            let create = RgfxHeapOverHostMemory {
+                header,
+                obj_id,
+                region_offset: BLOCK + at,
+                size_bytes,
+                heap_type: 1,
+                ..RgfxHeapOverHostMemory::default()
+            };
+            create.as_bytes().to_vec()
+        }
+
+        fn destroy(obj_id: u64) -> Vec<u8> {
+            let header =
+                RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0);
+            let destroy = RgfxObjectDestroy { header, obj_id };
+            destroy.as_bytes().to_vec()
+        }
+
+        /// The byte of the block at `at`.
+        fn byte(region: &Region, at: u64) -> &AtomicU8 {
+            // SAFETY: the byte lies in the region, which outlives the borrow, and every access of
+            // the test's to it is atomic.
+            unsafe { AtomicU8::from_ptr(region.base().add((BLOCK + at) as usize)) }
+        }
+
+        /// Runs `make` while a thread writes the first byte of the pages at `pages`, one after the
+        /// other: how many it wrote, and how many it found at an older value than it wrote.
+        fn written_during(region: &Region, pages: &[u64], make: impl FnOnce()) -> (u64, u64) {
+            let (begun, stop) = (AtomicBool::new(false), AtomicBool::new(false));
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    let mut last: Vec<u8> = (pages.iter())
+                        .map(|&at| byte(region, at).load(Ordering::SeqCst))
+                        .collect();
+                    let (mut writes, mut lost) = (0, 0);
+                    loop {
+                        let ending = stop.load(Ordering::SeqCst);
+                        for (&at, last) in pages.iter().zip(&mut last) {
+                            let byte = byte(region, at);
+                            lost += u64::from(byte.load(Ordering::SeqCst) != *last);
+                            *last = last.wrapping_add(1);
+                            byte.store(*last, Ordering::SeqCst);
+                            writes += 1;
+                        }
+                        begun.store(true, Ordering::SeqCst);
+                        if ending {
+                            return (writes, lost);
+                        }
+                    }
+                });
+                while !begun.load(Ordering::SeqCst) {
+                    std::hint::spin_loop();
+                }
+                make();
+                stop.store(true, Ordering::SeqCst);
+                writer.join().unwrap()
+            })
+        }
+
+        /// Once a create over a block is answered, no other create over it undoes a write to it:
+        /// not a buffer over the same bytes, over some of them, or over bytes that only overlap
+        /// them, nor a `Managed` one or a heap, while the first buffer lives and once it is gone.
+        /// Where an import writes each page's first byte back (Windows, **measured** on a UHD 630),
+        /// a second import of the block's pages does undo them
+        #[test]
+        fn on_vulkan_no_create_over_a_block_undoes_a_write_to_it() {
+            let _pool = reims_vgpu_vulkan::core::work::Pool::here();
+            let platform = RtPlatform::process();
+            let device = platform.metal_device(None).unwrap();
+            let size = BLOCK + SIZE + RGFX_CURSOR_SPAN;
+            let region = Arc::new(crate::platform::test_region(&*platform, size as usize));
+            region.grant(1, BLOCK, SIZE);
+            let mut dec = GraphicsDecoder::new(Arc::clone(&platform), Arc::clone(&region));
+            let unit = Unit::of(platform.imports_write_pages());
+            dec.set_region_imports(platform.view_imports().unwrap(), unit);
+            let mut send = |message: &[u8]| {
+                assert_eq!(dec.decode(&device, message).unwrap(), Ok(()));
+            };
+            const HALF: u64 = 0x8_0000;
+            /// The creates of each kind, of which about one in four loses a write where each has an
+            /// import of its own (**measured** on Windows on a UHD 630).
+            const ROUNDS: u32 = 40;
+            // `MTLResourceStorageModeManaged`.
+            const MANAGED: u32 = 1 << 4;
+            let others = [
+                ("the same bytes", buffer(11, 0, 2 * HALF, 0)),
+                ("some of them", buffer(11, HALF, 0x1_0000, 0)),
+                ("bytes that overlap them", buffer(11, HALF, 2 * HALF, 0)),
+                ("a Managed buffer", buffer(11, HALF, 0x1_0000, MANAGED)),
+                ("a heap", heap(11, HALF, 0x1_0000)),
+            ];
+            for first_lives in [true, false] {
+                send(&buffer(10, 0, 2 * HALF, 0));
+                if !first_lives {
+                    send(&destroy(10));
+                }
+                for (what, other) in &others {
+                    let (mut writes, mut lost) = (0, 0);
+                    for _ in 0..ROUNDS {
+                        let (w, l) = written_during(&region, &[HALF], || send(other));
+                        send(&destroy(11));
+                        (writes, lost) = (writes + w, lost + l);
+                    }
+                    assert_eq!(
+                        lost, 0,
+                        "of {writes} writes in {ROUNDS} creates over {what}, the first buffer \
+                         living: {first_lives}"
+                    );
+                }
+                if first_lives {
+                    send(&destroy(10));
+                }
+            }
+        }
     }
 }

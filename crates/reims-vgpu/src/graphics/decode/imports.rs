@@ -104,9 +104,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 if entry.managed.is_some() && !(own_make && self.unified()) {
                     return;
                 }
-                // A stretch of the region is one import, which the first create of a buffer in it
-                // makes again, and those after it find.
-                let import = self.region_stretch_capture(at).or(import);
+                // A stretch or a block of the region is one import, which the first create of an
+                // object in it makes again, and those after it find.
+                let import = self.region_import_capture(at).or(import);
                 if let (Some(import), Some(maker)) = (import, maker)
                     && !views.iter().any(|&view| holds(view, at, 1))
                     && !own.values().any(|made: &ImportCapture| made.holds(at, 1))

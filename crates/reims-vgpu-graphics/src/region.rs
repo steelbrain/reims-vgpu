@@ -385,6 +385,18 @@ impl Region {
         (end <= at.saturating_add(held.size)).then_some((at, held.size))
     }
 
+    /// Whether any block that someone holds has a byte of the `len` bytes at `offset`.
+    pub fn any_held_in(&self, offset: u64, len: u64) -> bool {
+        let end = offset.saturating_add(len);
+        (self.blocks.lock().range(..end)).any(|(&at, held)| offset < at.saturating_add(held.size))
+    }
+
+    /// Whether the block at `offset` is a shared one (`BLOCK_SHARE`): the kext ends one by its
+    /// `BLOCK_RELEASE`, whoever closed before it.
+    pub fn is_shared(&self, offset: u64) -> bool {
+        (self.blocks.lock().get(&offset)).is_some_and(|held| held.shared)
+    }
+
     /// A copy of the `len` bytes at `offset`, where they lie in one block context `context`
     /// holds; the block cannot be revoked, and so given to another process, while it is copied.
     pub fn read_held(&self, context: u32, offset: u64, len: usize) -> Option<Vec<u8>> {
@@ -697,6 +709,11 @@ mod tests {
         assert_eq!(region.block_of(0x1_3000, 0x2000), None);
         assert_eq!(region.block_of(0x8000, 0x10), None);
         assert_eq!(region.block_of(u64::MAX, 2), None);
+        assert!(region.is_shared(0x2_0000) && !region.is_shared(0x1_0000));
+        assert!(!region.is_shared(0x2_1000), "no block starts there");
+        assert!(region.any_held_in(0x1_3fff, 1) && region.any_held_in(0x8000, 0x1_0000));
+        assert!(!region.any_held_in(0x1_4000, 0xc000) && !region.any_held_in(0x2_2000, 0x1000));
+        assert!(region.any_held_in(0, u64::MAX));
     }
 
     /// A region over memory it is given reads and writes that memory, and frees it, through its

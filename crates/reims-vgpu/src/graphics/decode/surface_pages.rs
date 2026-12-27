@@ -3437,8 +3437,11 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             return Some(answer(RGFX_STATUS_INVALID_ARGUMENT, 0));
         };
         let entry = self.entry(m.obj_id);
-        // A region buffer's the guest does not keep: its bundle asks the address of its copy
-        // reserve alone, to learn that the host made it.
+        if entry.and_then(super::tables::Entry::made_as) == Some(super::unkept::Kind::Region) {
+            super::region_stretch::asked_about();
+        }
+        // A region buffer's the guest does not keep: its bundle asks to learn that the host made it
+        // and, where an import may write its pages, that the import of its block is done.
         if let Some(entry) = entry
             && let Some(escape) = &entry.escape
             && (entry.managed.is_some() || escape.over() != super::escape::NoCopy::HostMemory)

@@ -300,6 +300,7 @@ use library::{Libraries, LibraryRef};
 pub(crate) use library::{LibraryJob, LibraryStart, MadeLibrary, complete, make_library};
 use managed::{STORAGE_MODE_MANAGED, storage_mode};
 pub(crate) use pipeline_key::PipelineKey;
+pub(crate) use region_stretch::Unit;
 use sequencer::Sequencer;
 pub(crate) use sequencer::Ticket;
 #[cfg(test)]
@@ -1299,7 +1300,7 @@ pub(crate) struct Shared<P: Platform> {
     /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]),
     /// under their lock, whose long holds are logged ([`surface_pages::ViewsLock`]).
     surface_views: surface_pages::ViewsLock<P>,
-    /// The region's stretches imported whole ([`region_stretch`]).
+    /// The region's stretches or blocks imported whole ([`region_stretch`]).
     region_stretches: Mutex<region_stretch::Stretches<P>>,
     /// The device's resets so far, the views' count ([`surface_pages::SurfaceViews::resets`]):
     /// raised under the views' lock at the reset, and read without it, Acquire, at a
@@ -3644,6 +3645,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         // What the host's video devices made of the block's memory goes with its life.
         drop(self.shared.block_lives.lock().remove(&offset));
+        // And so does the platform's import of it, which frees once the GPU's work in it ended.
+        self.region_block_released(offset);
         let worker = Arc::clone(&self.shared.let_go_worker);
         let let_go = Box::new(move |cache| worker.drop_later(offset, offset, cache));
         let region = Arc::clone(&self.shared.region);
@@ -4898,6 +4901,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             .map(|(_, life)| life)
             .collect();
         drop(lives);
+        self.region_context_closed();
         let libraries = self.shared.libraries.lock().ids_of(context);
         for id in libraries {
             if let Err(refusal) = refusals::refusing(|| self.forget_library(id)) {
@@ -5130,6 +5134,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             );
         }
         shared.surface_views.lock().reset();
+        self.region_reset();
         // And every life of a block of the region: the kext grants the blocks afresh, of other
         // sizes at the same offsets, and a life kept across would give a block granted after it
         // the identity of a mapping of another length, for which a device keeps its imports (an
@@ -5526,10 +5531,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // BUFFER_CREATE's is.
                 let pin = (m.gpu_address != 0).then_some(m.gpu_address);
                 let span = (m.region_offset, m.length);
-                let made = self.region_stretch(device, span).and_then(|stretch| {
-                    let options = m.options.into();
+                let options = m.options.into();
+                let whole = self.region_import(device, span, region_stretch::Over::Buffer, options);
+                let made = whole.and_then(|whole| {
                     unkept::Kind::Region
-                        .making(|| self.buffer_over_block(device, span, options, pin, stretch))
+                        .making(|| self.buffer_over_block(device, span, options, pin, whole))
                 });
                 let buffer = match made {
                     Ok(buffer) => buffer,
@@ -5617,7 +5623,23 @@ impl<P: Platform> GraphicsDecoder<P> {
                     )
                 };
                 let (region, span) = (Arc::clone(&self.region), (m.region_offset, length));
-                self.heap_over(device, &m, unkept::Kind::Region, bytes, region, span, None)
+                let options = m.options.into();
+                let whole = self.region_import(device, span, region_stretch::Over::Heap, options);
+                let whole = match whole {
+                    Ok(whole) => whole,
+                    Err(cause) => return Err(DecodeError::refused_for(cause).into()),
+                };
+                let at = whole.as_ref().and_then(|whole| whole.at);
+                let keep = (whole, region);
+                self.heap_over(
+                    device,
+                    &m,
+                    unkept::Kind::Region,
+                    (bytes, at),
+                    keep,
+                    span,
+                    None,
+                )
             }
             RGFX_CMD_HEAP_OVER_POOL => {
                 let m = message_of::<RgfxHeapOverHostMemory>(message)?;
@@ -5646,7 +5668,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // it, holds off.
                     let bytes = unsafe { HostRange::new(at, length) };
                     let (span, ram) = ((span, length), Some((at, length)));
-                    self.heap_over(device, &m, unkept::Kind::Pool, bytes, keep, span, ram)
+                    self.heap_over(
+                        device,
+                        &m,
+                        unkept::Kind::Pool,
+                        (bytes, None),
+                        keep,
+                        span,
+                        ram,
+                    )
                 });
                 made.unwrap_or_else(|| Err(DecodeError::BadReference.into()))
             }
@@ -6119,16 +6149,17 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Makes the heap `m` asks for over `bytes` of the guest's memory, of `kind`, and stores it over
-    /// the `span` they are, at `ram` where they are the guest's RAM ([`Self::heap_made`]). The
-    /// heap's deallocator holds `keep`, which keeps the bytes mapped, until the platform let go of
-    /// its import of them.
+    /// the `span` they are, at `ram` where they are the guest's RAM ([`Self::heap_made`]). Where a
+    /// block the platform knows holds the bytes, `at` is their GPU address in it, and the heap a
+    /// range of it, else at the guest's address where the platform keeps it. The heap's deallocator
+    /// holds `keep`, which keeps the bytes mapped, until the platform let go of its import of them.
     #[allow(clippy::too_many_arguments)] // the two creates' answers to where the bytes lie
     fn heap_over(
         &self,
         device: &P::Device,
         m: &RgfxHeapOverHostMemory,
         kind: unkept::Kind,
-        bytes: HostRange,
+        (bytes, at): (HostRange, Option<u64>),
         keep: impl Send + 'static,
         span: (u64, u64),
         ram: Option<(HostPtr, u64)>,
@@ -6137,6 +6168,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let desc = heap_desc(m.size_bytes, m.heap_type, m.options, pin);
         let made = kind.making(|| {
             let deallocator: NoCopyDeallocator = Box::new(move || drop(keep));
+            let desc = heap_desc(m.size_bytes, m.heap_type, m.options, at.or(pin));
             device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
         });
         self.heap_made(m.obj_id, &desc, kind, made, Some(span), ram)

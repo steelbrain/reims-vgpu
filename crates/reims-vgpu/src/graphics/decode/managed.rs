@@ -123,7 +123,7 @@ use zerocopy::IntoBytes as _;
 
 use super::super::copy_counts;
 use super::own_copy::{self, Pick, ReadBacks};
-use super::region_stretch::Placed;
+use super::region_stretch::{Over, Placed};
 use super::surface_pages::TEARDOWN;
 use super::tables::{Entry, GuestBytes};
 use super::worker::Worker;
@@ -452,7 +452,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// A no-copy buffer of `options` over the `length` bytes at region offset `at`, which the
     /// caller checked lie in a block of the sender's, at the guest's `pin` where it has one (a
     /// BUFFER_CREATE's alike): a `Shared` buffer, or a `Managed` one over its CPU copy. It keeps
-    /// the region mapped until the platform frees it. One with no pin is the range of `stretch`,
+    /// the region mapped until the platform frees it. One with no pin is the range of `whole`,
     /// where given, that its bytes are, and holds it ([`super::region_stretch`]). Where the
     /// platform makes none, what its nil was for ([`NilCause`]).
     pub(super) fn buffer_over_block(
@@ -461,9 +461,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         (at, length): (u64, u64),
         options: u64,
         pin: Option<u64>,
-        stretch: Option<Placed<P>>,
+        whole: Option<Placed<P>>,
     ) -> Result<P::Buffer, NilCause> {
-        let pin = pin.or(stretch.as_ref().map(|placed| placed.at));
+        let pin = pin.or(whole.as_ref().and_then(|placed| placed.at));
         let keep = std::sync::Arc::clone(&self.region);
         // SAFETY: the span lies inside the region (the caller checked), which stays mapped until
         // its last reference goes; the deallocator holds one until the platform frees the buffer.
@@ -480,7 +480,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             pin_block: self.pin_block(pin, length),
             contents: Some(bytes),
             no_copy: true,
-            deallocator: Some(Box::new(move |_, _| drop((stretch, keep)))),
+            deallocator: Some(Box::new(move |_, _| drop((whole, keep)))),
             zero_from: None,
         })
     }
@@ -498,12 +498,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         let kind = super::unkept::Kind::managed(self.unified());
         let span = (m.region_offset, m.length);
         // One with a GPU copy of its own has no address in its bytes' import.
-        let stretch = match self.unified() {
-            true => self.region_stretch(device, span),
-            false => Ok(None),
+        let over = match self.unified() {
+            true => Over::Buffer,
+            false => Over::CpuCopy,
         };
-        let made = stretch.and_then(|stretch| {
-            kind.making(|| self.buffer_over_block(device, span, options, pin, stretch))
+        let whole = self.region_import(device, span, over, options);
+        let made = whole.and_then(|whole| {
+            kind.making(|| self.buffer_over_block(device, span, options, pin, whole))
         });
         let buffer = match made {
             Ok(buffer) => buffer,

@@ -1612,6 +1612,68 @@ fn the_buffers_in_a_stretch_of_the_region_share_its_import_across_a_load() {
     assert_eq!(live(&vm), 0);
 }
 
+/// Where an import may write bytes of its pages back as it found them (a Windows host's), each block
+/// of the kext's is imported once, whole, for as long as someone holds it: every buffer and heap over
+/// it, of each process that holds it, is a range of that import, those whose bytes overlap in part
+/// among them, and a create after the last of them went finds it still. A shared block's goes at its
+/// release, whoever closed before, and any other's with its holder's close; blocks given out anew in
+/// memory still imported take no import of their own
+#[test]
+fn a_block_is_imported_once_while_held_where_imports_write() {
+    const SIZE: u64 = 0x1_0000;
+    crate::platform::fake_imports_write_pages();
+    let mut vm = Machine::booted();
+    let shared = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    let own = shared + 2 * SIZE;
+    let made = |vm: &Machine| vm.imports.made.load(Ordering::SeqCst);
+    let live = |vm: &Machine| vm.imports.live.lock().len();
+    let address = |vm: &Machine, id| vm.device.decoder_gpu_address(id);
+    vm.send(block_share(1, shared, SIZE, true));
+    vm.send(block_share(2, shared, SIZE, true));
+    let [first, overlaps, heap, again] = [obj(1, 10), obj(2, 10), obj(2, 11), obj(2, 12)];
+    vm.send(buffer_over_host_memory(first, shared, 0x3000));
+    vm.settled(1);
+    vm.send(buffer_over_host_memory(overlaps, shared + 0x1000, 0x4000));
+    vm.send(region_heap(heap, shared + 0x4000));
+    vm.settled(2);
+    let import = address(&vm, first).unwrap();
+    assert!(vm.address_of(first) == (RGFX_STATUS_OK, import));
+    assert_eq!(address(&vm, overlaps), Some(import + 0x1000));
+    assert_eq!(address(&vm, heap), Some(import + 0x4000));
+    assert_eq!((made(&vm), live(&vm)), (1, 1));
+
+    // The last object goes, and the first process with it: the block is the second's still.
+    for (context, id) in [(1, first), (2, overlaps), (2, heap)] {
+        vm.send(object_destroy(id));
+        vm.settled(context);
+    }
+    assert_eq!(vm.answered(context_close(1)), RGFX_STATUS_OK);
+    assert_eq!((made(&vm), live(&vm)), (1, 1));
+    vm.send(buffer_over_host_memory(again, shared, SIZE));
+    vm.settled(2);
+    assert_eq!((address(&vm, again), made(&vm)), (Some(import), 1));
+
+    // Its holder closes too, and the block's release, by whichever was last, ends the import.
+    vm.send(block_grant(3, own, SIZE));
+    vm.send(buffer_over_host_memory(obj(3, 10), own, SIZE));
+    vm.settled(3);
+    assert_eq!((made(&vm), live(&vm)), (2, 2));
+    assert_eq!(vm.answered(context_close(2)), RGFX_STATUS_OK);
+    assert_eq!(live(&vm), 2);
+    assert_eq!(vm.answered(block_release(2, shared, SIZE)), RGFX_STATUS_OK);
+    assert_eq!(live(&vm), 1);
+
+    // A part of a block given out anew before the import went lies in it, and keeps it.
+    vm.send(object_destroy(obj(3, 10)));
+    vm.send(block_grant(4, own, 0x4000));
+    vm.send(buffer_over_host_memory(obj(4, 10), own, 0x4000));
+    vm.settled(4);
+    assert_eq!(vm.answered(context_close(3)), RGFX_STATUS_OK);
+    assert_eq!((made(&vm), live(&vm)), (2, 1));
+    assert_eq!(vm.answered(context_close(4)), RGFX_STATUS_OK);
+    assert!(eventually(|| live(&vm) == 0));
+}
+
 /// Pages blocks of two processes over the same pages share one view and its import, and share it
 /// again after a load, which makes it once; one its process maps read-only keeps an import apart
 #[test]
@@ -1941,6 +2003,23 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
     vm.settled(1);
     let why = vm.refused();
     assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+    // Buffers and a heap over the region at the host's own addresses: a bundle that waits for a
+    // block's import asks about each, and holds none by it.
+    let mut vm = Machine::booted_elsewhere();
+    vm.send(block_grant(1, pages, 0x1_0000));
+    let [managed, heap] = [obj(1, 11), obj(1, 12)];
+    vm.send(buffer_over_host_memory(buffer, pages, 0x1000));
+    let bytes = buffer_over_host_memory(managed, pages + 0x1000, 0x1000);
+    let mut create = RgfxBufferOverHostMemory::read_from_bytes(&bytes).unwrap();
+    create.options = 1 << 4;
+    vm.send(create.as_bytes().to_vec());
+    vm.send(region_heap(heap, pages + 0x4000));
+    for id in [buffer, managed, heap] {
+        let at = vm.device.decoder_gpu_address(id).unwrap();
+        assert_eq!(vm.address_of(id), (RGFX_STATUS_OK, at));
+    }
+    vm.settled(1);
+    assert!(saved(&vm.device).is_ok());
     // A guest that takes the address in the block's answer holds it as long as the block.
     let mut vm = Machine::made(false, true, false).up(0, 0);
     assert_ne!(vm.pages_block(1, pages, &[(7, 2)], 0), 0);
