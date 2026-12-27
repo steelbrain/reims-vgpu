@@ -1408,7 +1408,7 @@ fn copy_vmapple(
     let of = || format!("can't make a VM of {}", paths::tilde(path));
     let theirs = Parts::of(path)?;
     let found = theirs.check().with_context(of)?;
-    let size = steps::metadata(&theirs.disk)?.len();
+    let size = theirs.disk_len()?;
     check_fits(
         &dir,
         size,
@@ -1454,7 +1454,7 @@ fn copy_parts(
 ) -> Result<(Vm, Option<String>)> {
     let ours = theirs.in_vm(dir);
     progress(&format!("copying {}", file_name(&theirs.disk)));
-    copy::image(&theirs.disk, &ours.disk, progress, cancel)?;
+    theirs.copy_disk(&ours.disk, progress, cancel)?;
     copy::file(&theirs.aux, &ours.aux, progress)?;
     for f in [&ours.disk, &ours.aux] {
         crate::os::make_writable(f)?;
@@ -6165,6 +6165,40 @@ esac
         }
         for f in &files {
             set_readonly(f, false);
+        }
+    }
+
+    /// A VM of UTM's whose disk is an ASIF image gets a raw disk that reads the same, and takes no
+    /// more room than its data.
+    #[test]
+    fn a_vm_of_utms_in_asif_gets_a_raw_disk() {
+        use reims_restore::import::testkit::Made;
+        use reims_restore::source::ReadAt as _;
+        let env = crate::testenv::Env::new("create-arm64-utm-asif");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let dir = env.root.join("Mac.utm");
+        crate::import::testkit::utm(&dir, &Made::default());
+        crate::import::testkit::make_sparse(&dir);
+        let mut steps = Vec::new();
+        let progress = &mut |s: &str| steps.push(s.to_string());
+        let spec = utm_spec(&env, &dir);
+        let vm = create_with(spec, arm64(), progress, &Fake::Large, &cancel).unwrap();
+        let done = format!("copying {}: 100% of ", crate::import::testkit::DISK);
+        assert!(steps.iter().any(|s| s.starts_with(&done)), "{steps:?}");
+        let image = dir.join("Data").join(crate::import::testkit::DISK);
+        let theirs = std::fs::File::open(image).unwrap();
+        let theirs = reims_restore::asif::Asif::open(theirs).unwrap();
+        let ours = std::fs::File::open(vm.dir.join(VMAPPLE_DISK)).unwrap();
+        assert_eq!(theirs.len(), ours.metadata().unwrap().len());
+        let ranges = theirs.ranges().unwrap();
+        let held: u64 = ranges.iter().map(|(a, b)| b - a).sum();
+        let data = copy::data_bytes(&vm.dir.join(VMAPPLE_DISK)).unwrap();
+        assert!(data <= held, "{data} bytes of data for {held}");
+        for (from, to) in ranges {
+            let (mut a, mut b) = (vec![0; (to - from) as usize], vec![1; (to - from) as usize]);
+            theirs.read_exact_at(from, &mut a).unwrap();
+            ours.read_exact_at(from, &mut b).unwrap();
+            assert!(a == b, "the bytes from {from} to {to}");
         }
     }
 

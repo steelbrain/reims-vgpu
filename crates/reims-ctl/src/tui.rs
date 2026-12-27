@@ -5483,8 +5483,8 @@ fn profile_label(p: Profile) -> &'static str {
 /// The arm64 form's choices of macOS: the newest that's supported (`latest`), by its name once
 /// Apple's catalog is read, first; then, newest first, the other releases to download
 /// (reims-restore's releases.rs), each by its build, and the IPSWs downloaded, each by its path;
-/// then an IPSW of the user's own (`path`), and another app's VM (`vm`). A release downloaded already is offered once, as
-/// downloaded, and one a create refuses to download isn't offered.
+/// then an IPSW of the user's own (`path`), and another app's VM (`vm`). A release downloaded
+/// already is offered once, as downloaded, and one a create refuses to download isn't offered.
 fn ipsw_options(
     catalog: Option<&Result<Vec<reims_restore::catalog::Entry>, String>>,
 ) -> Vec<(String, String)> {

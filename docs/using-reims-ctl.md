@@ -94,18 +94,21 @@ The interface's Create form has it too, as "A VM I have in UTM or a similar app"
 Finder" in the VM's menu shows where Mac.utm is. For another app, give a folder with the VM's three
 files, named `Disk.img`, `AuxiliaryStorage` and `MachineIdentifier`.
 
-First shut its macOS down from its Apple menu; a VM that is running or suspended is refused. It needs
-macOS 14 or later, with FileVault off, and a disk in the raw format. UTM 4.7 and later give a new VM
-on macOS 26 and later a disk in ASIF, Apple's sparse format, which reims-ctl can't read yet.
-reims-ctl also refuses a macOS that its display driver doesn't know yet, and names those it knows.
+First shut its macOS down from its Apple menu; a VM that is running or suspended is refused, and so is
+one that UTM keeps snapshots of. It needs macOS 14 or later, with FileVault off. reims-ctl also
+refuses a macOS that its display driver doesn't know yet, and names those it knows.
 
-Your VM in UTM is only read. The new one has copies of its files, which take no time and next to no
-space where both are on one APFS, btrfs or XFS disk; elsewhere the disk is copied in full. To macOS the
-two are one Mac, so don't run both at once with the same Apple Account.
+Your VM in UTM is only read. The new one has copies of its files. A raw disk takes no time and next to
+no space where both VMs are on one APFS, btrfs or XFS disk. Elsewhere, and where the disk is in ASIF,
+Apple's sparse format, which UTM 4.7 and later give a new VM on macOS 26 and later, what is on it is
+copied in full. To macOS the two are one Mac, so don't run both at once with the same Apple Account.
 
 To move such a VM to a newer macOS, update it in UTM and make a new VM of it, as `reims-ctl upgrade`
-doesn't take it yet. We have started copies of VMs with macOS 26.6.2 that was installed, not updated:
-whether one that was updated in UTM starts, we have not tried.
+doesn't take it yet.
+
+What we have tried is a VM with macOS 26.6.2 that Apple's framework had installed, in a folder like
+UTM's. We have not yet tried a VM made in UTM itself, or one whose macOS was updated there. If yours
+doesn't start, your VM in UTM is as it was, and we'd like to hear of it.
 
 ## Day to day
 

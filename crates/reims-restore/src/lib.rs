@@ -9,6 +9,7 @@
 pub mod aea;
 mod ahead;
 pub mod anchors;
+pub mod asif;
 // The file is not `aux.rs`: AUX is a device name Windows keeps, which no file there takes, so git
 // for Windows checks out no tree holding it.
 #[path = "aux_storage.rs"]

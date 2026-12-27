@@ -7,17 +7,21 @@
 //!
 //! The app's files are only read. The new VM has copies, a clone or reflink where the file system
 //! makes one ([`crate::copy`]), and they are checked again: what was copied while the VM ran is
-//! refused.
+//! refused. A disk in Apple's sparse format, ASIF ([`reims_restore::asif`]), which QEMU doesn't
+//! read, is copied out of it as a raw one.
 //!
 //! The machine identifier is the user's own: neither it nor its ECID is in a message or a log.
 
-use crate::paths;
+use crate::{copy, paths};
 use anyhow::{Context, Result, bail, ensure};
 use plist::{Dictionary, Value};
+use reims_restore::asif::{self, Asif};
 use reims_restore::import as framework;
+use reims_restore::source::ReadAt;
 use reims_restore::sys::steps;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// The parts of a VM.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,11 +76,34 @@ impl Parts {
     /// It doesn't, or nobody knows that it does.
     pub fn check(&self) -> Result<framework::Found> {
         let read = |p: &Path| format!("read {}", paths::tilde(p));
-        let disk = std::fs::File::open(&self.disk).with_context(|| read(&self.disk))?;
+        let disk = self.open()?;
         let aux = std::fs::read(&self.aux).with_context(|| read(&self.aux))?;
         let ecid = framework::ecid(&self.identifier)?;
-        let disk: Arc<dyn reims_restore::source::ReadAt> = Arc::new(disk);
         framework::check(&disk, &aux, ecid)
+    }
+
+    /// The disk, as the VM reads it.
+    fn open(&self) -> Result<Arc<dyn ReadAt>> {
+        open(&self.disk)
+    }
+
+    /// The disk's length, as the VM has it.
+    pub fn disk_len(&self) -> Result<u64> {
+        Ok(self.open()?.len())
+    }
+
+    /// Copies the disk to `to`, raw: a clone or reflink of a raw one where the file system makes
+    /// one ([`copy::image`]), and what an ASIF image holds.
+    pub fn copy_disk(
+        &self,
+        to: &Path,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        match sparse(&self.disk)? {
+            Some(disk) => copy::unpacked(&self.disk, &disk, to, progress, cancel),
+            None => copy::image(&self.disk, to, progress, cancel),
+        }
     }
 
     /// These parts in `dir`, the new VM's directory, under a restore's names.
@@ -158,8 +185,7 @@ fn of_utm(dir: &Path, settings: &Path) -> Result<Parts> {
     let mut with_macos = Vec::new();
     for d in &disks {
         check_format(d)?;
-        let disk = std::fs::File::open(d).with_context(|| paths::tilde(d))?;
-        if framework::has_macos(&disk) {
+        if framework::has_macos(&open(d)?) {
             with_macos.push(d.clone());
         }
     }
@@ -191,24 +217,46 @@ fn named(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-/// Refuses a disk that isn't one raw image: one of Apple's sparse format, qcow2, or one that UTM
-/// keeps snapshots of, whose newer parts are in files beside it, `<disk>.<name>.asif`.
-fn check_format(disk: &Path) -> Result<()> {
-    use std::io::Read;
-    let name = paths::file_name(disk);
-    let mut magic = Vec::new();
-    let f = std::fs::File::open(disk).with_context(|| format!("read its disk, {name}"))?;
-    f.take(4).read_to_end(&mut magic)?;
-    match &magic[..] {
-        b"shdw" => {
-            bail!(
-                "its disk is in Apple's sparse format, ASIF, which UTM 4.7 and later give a new VM on \
-             macOS 26 and later, and which reims-ctl can't read yet"
-            )
-        }
-        b"QFI\xfb" => bail!("its disk is a qcow2 image, which Apple silicon VMs don't start from"),
-        _ => {}
+/// The disk in `image`, raw or in Apple's sparse format, ASIF, which UTM 4.7 and later give a new
+/// VM on macOS 26 and later.
+fn open(image: &Path) -> Result<Arc<dyn ReadAt>> {
+    if let Some(disk) = sparse(image)? {
+        return Ok(Arc::new(disk));
     }
+    let file = std::fs::File::open(image);
+    Ok(Arc::new(file.with_context(|| {
+        format!("read {}", paths::tilde(image))
+    })?))
+}
+
+/// The disk in `image` where that is an ASIF image.
+fn sparse(image: &Path) -> Result<Option<Asif<std::fs::File>>> {
+    if magic(image)? != asif::MAGIC {
+        return Ok(None);
+    }
+    let disk = Asif::open(std::fs::File::open(image)?);
+    Ok(Some(disk.with_context(|| {
+        format!("read {}", paths::file_name(image))
+    })?))
+}
+
+/// The first four bytes of the disk's image `image`, or all of a shorter one.
+fn magic(image: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut magic = Vec::new();
+    let read = || format!("read its disk, {}", paths::file_name(image));
+    let f = std::fs::File::open(image).with_context(read)?;
+    f.take(4).read_to_end(&mut magic).with_context(read)?;
+    Ok(magic)
+}
+
+/// Refuses a disk that isn't in one image reims-ctl reads: a qcow2 one, or one that UTM keeps
+/// snapshots of, whose newer parts are in files beside it, `<disk>.<name>.asif`.
+fn check_format(disk: &Path) -> Result<()> {
+    if magic(disk)? == *b"QFI\xfb" {
+        bail!("its disk is a qcow2 image, which Apple silicon VMs don't start from");
+    }
+    let name = paths::file_name(disk);
     let beside = format!("{name}.");
     let layer = |f: &str| f.starts_with(&beside) && f.ends_with(".asif");
     let dir = disk.parent().context("its disk is in no folder")?;
@@ -258,6 +306,17 @@ pub(crate) mod testkit {
     pub(crate) fn set(dir: &Path, settings: Dictionary) {
         let file = dir.join(SETTINGS);
         Value::Dictionary(settings).to_file_binary(file).unwrap();
+    }
+
+    /// Makes the disk of UTM's VM `dir` an ASIF image of the same disk.
+    pub(crate) fn make_sparse(dir: &Path) {
+        let disk = dir.join(DATA).join(DISK);
+        let raw = dir.join("raw.img");
+        std::fs::rename(&disk, &raw).unwrap();
+        let data = copy::data_of(&raw).unwrap();
+        let file = std::fs::File::open(&raw).unwrap();
+        asif::testkit::write(&file, &data, &disk);
+        std::fs::remove_file(&raw).unwrap();
     }
 
     /// Makes UTM's VM `dir` of `made`, whose settings also have the installer's image it no longer
@@ -353,9 +412,9 @@ mod tests {
         says(&refused(&dir), "config.plist, can't be read");
     }
 
-    /// A disk that isn't one raw file is refused as what it is, before it is read as a disk.
+    /// A disk that isn't one image reims-ctl reads is refused as what it is.
     #[test]
-    fn a_disk_that_isnt_one_raw_file_is_refused() {
+    fn a_disk_that_isnt_one_image_is_refused() {
         let env = Env::new("import-format");
         let dir = env.root.join("Mac.utm");
         utm(&dir, &Made::default());
@@ -368,11 +427,7 @@ mod tests {
         says(&refused(&dir), "UTM keeps snapshots of it");
         std::fs::remove_file(&layer).unwrap();
         std::fs::write(&disk, b"shdw and more").unwrap();
-        let sparse = refused(&dir);
-        says(
-            &sparse,
-            "ASIF, which UTM 4.7 and later give a new VM on macOS 26",
-        );
+        says(&refused(&dir), "its header can't be read");
         std::fs::write(&disk, b"QFI\xfb and more").unwrap();
         says(&refused(&dir), "a qcow2 image");
         std::fs::remove_file(&disk).unwrap();

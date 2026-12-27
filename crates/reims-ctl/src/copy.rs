@@ -15,6 +15,8 @@ use crate::paths;
 use crate::reims_util::size;
 use crate::work::Paced;
 use anyhow::{Context, Result};
+use reims_restore::asif::Asif;
+use reims_restore::source::ReadAt;
 use reims_restore::sys::{APART, UNSUPPORTED, create, steps, synced};
 use std::fs::File;
 use std::io;
@@ -119,7 +121,19 @@ fn copy_with(
     };
     let _ = steps::remove_file(dst);
     let dir = dst.parent().unwrap_or(dst);
-    let (need, free) = (data_bytes(src)?, free(dir)?);
+    let need = data_bytes(src)?;
+    fits(src, need, dir, free(dir)?)?;
+    let why = Why::of(&refused, src, dst);
+    if need <= long {
+        return full_copy(src, dst, &why.short(), &mut |_| {}, cancel);
+    }
+    progress(&in_full(&paths::file_name(src), need, &why.note(src, dst)));
+    full_copy(src, dst, &why.short(), progress, cancel)
+}
+
+/// Refuses the copy of `src`, which holds `need` bytes of data, into `dir` with `free` bytes free,
+/// where they are too few.
+fn fits(src: &Path, need: u64, dir: &Path, free: u64) -> Result<()> {
     if need > free {
         anyhow::bail!(
             "not enough space to copy {}: it holds {} of data, and {} has {} free",
@@ -129,12 +143,7 @@ fn copy_with(
             size(free)
         );
     }
-    let why = Why::of(&refused, src, dst);
-    if need <= long {
-        return full_copy(src, dst, &why.short(), &mut |_| {}, cancel);
-    }
-    progress(&in_full(&paths::file_name(src), need, &why.note(src, dst)));
-    full_copy(src, dst, &why.short(), progress, cancel)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -196,9 +205,14 @@ pub fn reflinks_between(from: &Path, to: &Path) -> std::result::Result<(), Strin
 /// The bytes of `src` a full copy reads and writes: those of its parts that hold data, its holes
 /// left out.
 pub fn data_bytes(src: &Path) -> Result<u64> {
+    Ok(data_of(src)?.iter().map(|(a, b)| b - a).sum())
+}
+
+/// The parts of `src` that hold data, each its first byte and the one past its last.
+pub(crate) fn data_of(src: &Path) -> Result<Vec<(u64, u64)>> {
     let f = steps::open(src).with_context(|| format!("open {}", src.display()))?;
     let len = f.metadata()?.len();
-    Ok(data_ranges(&f, len).iter().map(|(a, b)| b - a).sum())
+    Ok(data_ranges(&f, len))
 }
 
 /// A full copy of `src` to `dst`, a file that does not exist yet, where no reflink is made, `why`
@@ -216,26 +230,61 @@ pub fn full_copy(
     let fail = || format!("could not copy {} to {}", src.display(), dst.display());
     let from = steps::open(src).with_context(fail)?;
     let len = from.metadata().with_context(fail)?.len();
+    let ranges = data_ranges(&from, len);
+    let what = format!("{} in full ({why})", paths::file_name(src));
+    written(src, &from, &from, &ranges, &what, dst, progress, cancel)
+}
+
+/// Makes `dst`, a file that does not exist yet, the disk `disk` that the ASIF image `src` holds,
+/// as [`full_copy`] copies one: refused before it writes anything where `dst`'s file system has
+/// less room than the disk has data.
+pub fn unpacked(
+    src: &Path,
+    disk: &Asif<File>,
+    dst: &Path,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let ranges = disk.ranges()?;
+    let dir = dst.parent().unwrap_or(dst);
+    let need = ranges.iter().map(|(a, b)| b - a).sum();
+    fits(src, need, dir, reims_restore::pipeline::free_space(dir)?)?;
+    let from = steps::open(src).with_context(|| format!("open {}", src.display()))?;
+    let what = paths::file_name(src);
+    written(src, &from, disk, &ranges, &what, dst, progress, cancel)
+}
+
+/// Makes `dst` a file with what `disk` has, the disk in the image `src`, `from`, whose `ranges` hold
+/// data. `what` names the copy as `progress` hears of it.
+#[allow(clippy::too_many_arguments)]
+fn written(
+    src: &Path,
+    from: &File,
+    disk: &dyn ReadAt,
+    ranges: &[(u64, u64)],
+    what: &str,
+    dst: &Path,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let fail = || format!("could not copy {} to {}", src.display(), dst.display());
+    let len = disk.len();
     let (to, sparse) = steps::step("create", dst)
-        .and_then(|()| create(&from, dst))
+        .and_then(|()| create(from, dst))
         .with_context(fail)?;
     if !sparse {
         progress(&no_holes(dst, len));
     }
-    let ranges = data_ranges(&from, len);
     let total: u64 = ranges.iter().map(|(a, b)| b - a).sum();
     let name = paths::file_name(src);
     let mut shown = Paced::default();
     let mut copied = |done: u64| {
         let pct = (done.min(total) * 100).checked_div(total).unwrap_or(100);
         if shown.due(pct, pct == 100) {
-            progress(&format!(
-                "copying {name} in full ({why}): {pct}% of {}",
-                size(total)
-            ));
+            progress(&format!("copying {what}: {pct}% of {}", size(total)));
         }
     };
-    let r = full(&from, &to, &ranges, len, &mut copied, cancel).and_then(|()| synced(&to));
+    let r = full(disk, &to, ranges, len, &mut copied, cancel).and_then(|()| synced(&to));
     drop(to);
     if let Err(e) = r {
         let _ = steps::remove_file(dst);
@@ -251,7 +300,7 @@ pub fn full_copy(
 /// bytes of the ranges are copied, from 0. Blocks of zeros are left holes, as `cp --sparse=always`
 /// leaves them. Once `cancel` is set, it stops with an error of kind `Interrupted`.
 fn full(
-    from: &File,
+    from: &dyn ReadAt,
     to: &File,
     ranges: &[(u64, u64)],
     len: u64,
@@ -269,7 +318,7 @@ fn full(
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
             }
             let n = ((end - at) as usize).min(buf.len());
-            from.read_exact_at(&mut buf[..n], at)?;
+            from.read_exact_at(at, &mut buf[..n])?;
             // Each run of blocks not all zeros, written at once.
             let mut run: Option<usize> = None;
             for (i, block) in buf[..n].chunks(BLOCK).enumerate() {

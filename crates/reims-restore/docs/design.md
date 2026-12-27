@@ -551,6 +551,10 @@ for what a start needs, and changes nothing:
   IPSW of is judged too;
 - the volume group has one macOS LocalPolicy, named by NVRAM's policy nonces, for the VM's ECID.
 
+A disk in ASIF, Apple's sparse format, reads as the raw disk it holds (`asif.rs`), and reims-ctl
+copies it out as one. Apple documents no such format: the module says how it was measured, and refuses
+what was not.
+
 An upgrade refuses such a VM: its container has a media keybag, which `apfs/src/keep.rs` would have to
 keep, blocks and owner, and macOS 14's Data volume has flags it doesn't know.
 
