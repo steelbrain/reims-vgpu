@@ -352,8 +352,10 @@ QueueTestHandle *handle(uint64_t objId)
 	return [[QueueTestHandle alloc] initWithObjId:objId device:nil serializer:nullptr];
 }
 
-// A queue over test rings, with or without a reader of its completion ring. The rings and the
-// serialiser are never freed: objects a test lets go may outlive it and post their destroys.
+// A queue over test rings, with or without a reader of its completion ring. The rings, the
+// serialiser and the reader are never freed: objects a test lets go may outlive it and its queue,
+// and post their destroys, or a shared event stop listening on the reader, which in a guest is
+// the device's.
 struct Queue {
 	TestRing &control = *new TestRing(0x10000);
 	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
@@ -378,8 +380,10 @@ struct Queue {
 		                                     maxCount:maxCount
 		                                       device:nil
 		                                   serializer:&ser];
-		if (reader)
+		if (reader) {
 			[queue adoptReplyReader:new RgfxReplyReader(completion.base(), completion.dataSize)];
+			new std::shared_ptr<RgfxReplyReader>([queue sharedReplyReader]);
+		}
 	}
 };
 
