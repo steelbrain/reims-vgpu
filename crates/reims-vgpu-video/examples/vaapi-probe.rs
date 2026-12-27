@@ -25,7 +25,9 @@ mod linux {
     use reims_vgpu_video::core::runtime::StdRuntime;
     use std::process::ExitCode;
 
-    use reims_vgpu_video::vaapi::{Display, ImportWrite, proc_filter_name, rt_format_names};
+    use reims_vgpu_video::vaapi::{
+        Display, Entrypoint, ImportWrite, proc_filter_name, rt_format_names,
+    };
 
     pub(crate) fn main() -> ExitCode {
         let mut nodes: Vec<String> = std::env::args().skip(1).collect();
@@ -142,8 +144,8 @@ mod linux {
                 }
                 Err(e) => print!(" surfaces=({e})"),
             }
-            if let Some(filters) = &c.proc_filters {
-                match filters {
+            if c.entrypoint == Entrypoint::VIDEO_PROC {
+                match display.proc_filters() {
                     Ok(list) => {
                         let names: Vec<String> = list
                             .iter()

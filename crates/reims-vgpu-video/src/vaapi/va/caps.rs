@@ -1,6 +1,5 @@
 //! What a VA driver says it can do: its profiles and entrypoints, and for
-//! each pair the render-target formats, sizes, surface formats and, for
-//! video processing, filters.
+//! each pair the render-target formats, sizes and surface formats.
 //!
 //! A display keeps the driver's first answer to each of these queries
 //! ([`Answers`]), and `Display::open` asks them all on the thread that
@@ -254,8 +253,6 @@ pub struct ConfigCapabilities {
     /// The surface attributes of a config of this pair, or the error
     /// making one gave.
     pub surfaces: Result<SurfaceCapabilities, String>,
-    /// For video processing, `vaQueryVideoProcFilters`.
-    pub proc_filters: Option<Result<Vec<i32>, String>>,
 }
 
 /// `vaQuerySurfaceAttributes` of one config.
@@ -531,9 +528,10 @@ impl Display {
     }
 
     /// Everything the driver reports: each profile's entrypoints with
-    /// their attributes, surface formats and filters, and the image
-    /// formats. Makes and destroys a config (and, for video processing, a
-    /// context) per pair.
+    /// their attributes and surface formats, and the image formats. Makes and
+    /// destroys a config per pair, and no context: a video-processing one makes
+    /// the driver's whole processor, which nothing here asks for
+    /// ([`Display::proc_filters`]).
     pub fn capabilities(&self) -> Result<Capabilities, Error> {
         let mut configs = Vec::new();
         for profile in self.profiles()? {
@@ -542,10 +540,6 @@ impl Display {
                 let surfaces = self
                     .surface_capabilities(profile, entrypoint)
                     .map_err(|e| e.to_string());
-                let proc_filters = (entrypoint == Entrypoint::VIDEO_PROC).then(|| {
-                    self.proc_filters(profile, entrypoint)
-                        .map_err(|e| e.to_string())
-                });
                 configs.push(ConfigCapabilities {
                     profile,
                     entrypoint,
@@ -558,7 +552,6 @@ impl Display {
                     max_ref_frames: values[6],
                     max_slices: values[7],
                     surfaces,
-                    proc_filters,
                 });
             }
         }
@@ -624,8 +617,12 @@ impl Display {
         Ok(caps)
     }
 
-    fn proc_filters(&self, profile: Profile, entrypoint: Entrypoint) -> Result<Vec<i32>, Error> {
-        let config = Config::new(self, profile, entrypoint, &mut [])?;
+    /// The driver's video-processing filters (`vaQueryVideoProcFilters`), as
+    /// `VAProcFilterType`s. It makes a video-processing context to ask, which
+    /// no device's open does: the arm uses no filter, and only the probe
+    /// (`examples/vaapi-probe.rs`) lists them.
+    pub fn proc_filters(&self) -> Result<Vec<i32>, Error> {
+        let config = Config::new(self, Profile::NONE, Entrypoint::VIDEO_PROC, &mut [])?;
         let context = Context::new(self, config, 1920, 1080, &mut [])?;
         // va_vpp.h: VAProcFilterCount entries are enough.
         let mut filters = vec![0; 16];
@@ -773,6 +770,12 @@ impl KeptContext {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many contexts this thread asked a driver for.
+    static MADE_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Context {
     /// A context on `config`, which it holds: a config of its own, or one
     /// it shares with other contexts.
@@ -783,6 +786,8 @@ impl Context {
         height: u32,
         render_targets: &mut [ffi::VASurfaceID],
     ) -> Result<Self, Error> {
+        #[cfg(test)]
+        MADE_HERE.with(|made| made.set(made.get() + 1));
         let config = config.into();
         let mut id = ffi::VA_INVALID_ID;
         let size = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
@@ -937,5 +942,30 @@ impl Drop for Context {
         // context's.
         #[cfg(windows)]
         drop(pool);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a device's open asks of the driver's capabilities makes no context, so it neither
+    /// waits for the driver to make a video processor nor meets what the driver does wrong there
+    /// (docs/video/bugs.md, U46). The probe's question makes one, and is answered.
+    #[test]
+    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    fn asking_what_the_driver_does_makes_no_context() {
+        let display = crate::vaapi::va::teardown::display();
+        let made = || MADE_HERE.with(std::cell::Cell::get);
+        let before = made();
+        let capabilities = display.capabilities().expect("the driver's capabilities");
+        assert_eq!(made(), before, "the capabilities made a context");
+        if capabilities
+            .find(Profile::NONE, Entrypoint::VIDEO_PROC)
+            .is_some()
+        {
+            display.proc_filters().expect("the driver's filters");
+            assert_eq!(made(), before + 1);
+        }
     }
 }

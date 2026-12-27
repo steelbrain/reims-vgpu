@@ -30,7 +30,6 @@ fn config(
             min_height: min.map(|m| m.1),
             ..SurfaceCapabilities::default()
         }),
-        proc_filters: None,
     }
 }
 
