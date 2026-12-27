@@ -16,9 +16,10 @@
 //! and its milliseconds; and last that every check is done. A check reads its answer in several ways where a fault can lie in one of
 //! them alone (a texture sampled by a kernel, by a draw, and copied out), and says which are right.
 //!
-//! **Bounds.** Every loop of a shader is bounded and every buffer is small, each check's work is
-//! a few milliseconds of the GPU's, so it can run beside a VM on the same GPU, and no check starts
-//! once [`LONGEST`] has passed. The first check that finds the device lost ends the run: its line
+//! **Bounds.** Every loop of a shader is bounded, every buffer is small but those of 353 MiB
+//! that the check of large pictures takes where the GPU has twice that to give ([`one_memory`]),
+//! and each check's work is a few milliseconds of the GPU's, so it can run beside a VM on the same
+//! GPU, and no check starts once [`LONGEST`] has passed. The first check that finds the device lost ends the run: its line
 //! says so. A check that never returns is the caller's to end.
 //!
 //! The checks are in the order they need each other: a wrong answer of the first ones explains
@@ -28,6 +29,8 @@
 //!   metal2vulkan's care, so it shows a fault of the driver that our own shaders are kept from;
 //!   and `driver-video-landing`, a fault that a VM's pictures are kept from ([`video`]).
 //! - `compute-...` ([`compute`]), `texture-...` ([`textures`]), `draw-...` ([`draws`]).
+//! - `texture-over-large-buffer` ([`one_memory`]): a picture of a photo's size, written as a
+//!   buffer and read as a texture over it, and the other way round, from the GPU's memory.
 //! - `half-...` ([`halves`]): half precision, whose answers are right within a few units in the
 //!   last place, as GPUs round them each in its own way.
 //! - `video-...` ([`video`]): streams of our own, whose every sample is known, decoded on the arm
@@ -39,6 +42,7 @@ mod display;
 mod draws;
 mod gpu;
 mod halves;
+mod one_memory;
 mod raw;
 mod textures;
 mod video;
@@ -332,6 +336,7 @@ fn checks() -> Vec<Check> {
     let mut checks = raw::checks();
     checks.extend(compute::checks());
     checks.extend(textures::checks());
+    checks.extend(one_memory::checks());
     checks.extend(draws::checks());
     checks.extend(halves::checks());
     checks.extend(display::checks());
