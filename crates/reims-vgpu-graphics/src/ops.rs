@@ -192,6 +192,10 @@ pub const RGFX_SURFACE_USE_WRITES: u32 = 1 << 0;
 /// copied into the pages: a fill would lose that buffer's writes. Set only by a guest that took
 /// [`RGFX_FEATURE_SURFACE_REFILL`](crate::wire::RGFX_FEATURE_SURFACE_REFILL).
 pub const RGFX_SURFACE_USE_REFILL: u32 = 1 << 1;
+/// [`RgfxOpSurfaceUse::flags`]: a residency set the command buffer or its queue holds names a
+/// texture over this surface, so a shader may read a shape of it indirectly without naming the
+/// texture's object id in the op stream.
+pub const RGFX_SURFACE_USE_RESIDENT: u32 = 1 << 2;
 
 /// The body of [`RGFX_OP_PIECES_BEFORE`].
 #[repr(C)]
@@ -213,8 +217,8 @@ pub struct RgfxOpSurfaceUse {
     pub block_offset: u64,
     /// The kext's count of the surface's read-write CPU locks when the buffer was committed.
     pub cpu_gen: u64,
-    /// `RGFX_SURFACE_USE_*`: [`RGFX_SURFACE_USE_WRITES`], [`RGFX_SURFACE_USE_REFILL`]. The host
-    /// ignores any other bit.
+    /// `RGFX_SURFACE_USE_*`: [`RGFX_SURFACE_USE_WRITES`], [`RGFX_SURFACE_USE_REFILL`],
+    /// [`RGFX_SURFACE_USE_RESIDENT`]. The host ignores any other bit.
     pub flags: u32,
     /// Zero.
     pub reserved_14: u32,

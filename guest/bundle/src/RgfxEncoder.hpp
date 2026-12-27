@@ -441,6 +441,18 @@ public:
 	}
 	/// The uses recorded so far, which the caller now holds.
 	std::vector<std::shared_ptr<void>> takeSurfaceUses() { return std::move(m_surfaceUses); }
+	/// Records that a residency set on the command buffer or its queue holds a texture over
+	/// `shadow`, so a shader may read it indirectly without naming the texture in the op stream.
+	void noteSurfaceResidentUse(std::shared_ptr<void> shadow)
+	{
+		if (m_surfaceResidentUses.empty() || m_surfaceResidentUses.back() != shadow)
+			m_surfaceResidentUses.push_back(std::move(shadow));
+	}
+	/// The residency-set surface uses recorded so far, which the caller now holds.
+	std::vector<std::shared_ptr<void>> takeSurfaceResidentUses()
+	{
+		return std::move(m_surfaceResidentUses);
+	}
 	/// Records that the command buffer runs a pipeline the host is not known to have compiled:
 	/// `compiled`, false as yet, or null where the caller cannot tell which it runs (an indirect
 	/// command buffer's), once for a run of the same one. Held until taken.
@@ -851,6 +863,7 @@ private:
 	uint64_t m_keepStamp;
 	std::vector<std::shared_ptr<void>> m_surfaceWrites;
 	std::vector<std::shared_ptr<void>> m_surfaceUses;
+	std::vector<std::shared_ptr<void>> m_surfaceResidentUses;
 	std::vector<std::shared_ptr<void>> m_surfaceSyncs;
 	std::vector<RgfxShadowUse> m_shadowUses;
 	std::vector<std::shared_ptr<std::atomic<bool>>> m_compiles;

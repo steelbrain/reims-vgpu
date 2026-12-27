@@ -173,6 +173,7 @@ use reims_vgpu_graphics::ops::blit::{
     RGFX_OP_BLIT_WAIT_FOR_FENCE, RgfxBlitOpSynchronizeResource, RgfxBlitOpSynchronizeTexture,
 };
 use reims_vgpu_graphics::ops::compute::{
+    RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT,
     RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RGFX_OP_COMPUTE_UPDATE_FENCE,
     RGFX_OP_COMPUTE_WAIT_FOR_FENCE,
 };
@@ -200,11 +201,11 @@ use reims_vgpu_graphics::ops::{
     RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_OPENGL_MODE,
     RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE,
     RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
-    RGFX_PASS_MAX_SAMPLE_POSITIONS, RGFX_RENDER_PASS_COLOR_OFFSET, RgfxCommandBuffer,
-    RgfxComputePassDesc, RgfxOpEvent, RgfxOpHeader, RgfxOpQueueBarrier, RgfxOpSurfaceUse,
-    RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassRateMap,
-    RgfxRenderPassSamplePositions, RgfxRenderPassVisibility, RgfxSurfaceOrderWait,
-    RgfxUploadWritten, ends_in_ask, op_group,
+    RGFX_PASS_MAX_SAMPLE_POSITIONS, RGFX_RENDER_PASS_COLOR_OFFSET, RGFX_SURFACE_USE_RESIDENT,
+    RgfxCommandBuffer, RgfxComputePassDesc, RgfxOpEvent, RgfxOpHeader, RgfxOpQueueBarrier,
+    RgfxOpSurfaceUse, RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc,
+    RgfxRenderPassRateMap, RgfxRenderPassSamplePositions, RgfxRenderPassVisibility,
+    RgfxSurfaceOrderWait, RgfxUploadWritten, ends_in_ask, op_group,
 };
 use reims_vgpu_graphics::trip;
 use reims_vgpu_graphics::wire::{
@@ -928,6 +929,9 @@ struct Walked<P: Platform> {
     outcome: RaiseResult<Result<(), DecodeError>>,
     /// The shapes the walk saw written ([`GraphicsDecoder::note_shape`]).
     shapes: Vec<(u64, ShapeRef)>,
+    /// The shapes, by block and id, whose whole extent was already copied into their cache's
+    /// buffer after their last write in this chunk ([`GraphicsDecoder::reconcile_shapes`]).
+    shapes_in_buffer: Vec<(u64, u64)>,
     /// The shapes, by block and id, whose views the walk named ([`GraphicsDecoder::note_named`]).
     named: Vec<(u64, u64)>,
     /// The blocks whose caches' buffers the walk named an object over
@@ -2891,14 +2895,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                 &mut cb,
                 &mut events,
                 &mut split,
-            )?,
+            ),
             None => match recorded {
-                Some(recorded) => {
-                    self.walk_after(recorded, ops, &mut cb, &mut events, &mut split)?
-                }
-                None => self.walk_ops(ops, &mut cb, &mut events, &mut split)?,
+                Some(recorded) => self.walk_after(recorded, ops, &mut cb, &mut events, &mut split),
+                None => self.walk_ops(ops, &mut cb, &mut events, &mut split),
             },
         };
+        if matches!(walked, Ok(Ok(()))) {
+            self.fill_behind(&cb);
+        } else {
+            // Parts of it may be committed: what they wrote is owed.
+            (self.surface_caches).owe_fills(&std::mem::take(&mut *self.shapes_behind.borrow_mut()));
+        }
+        let walked = walked?;
         // Its decodes that land by the host's own work, kept from now, before its commit raises
         // its queue's mark, for the buffers of other queues that come after it
         // ([`super::surface_order`], "A buffer named after a decode whose planes are not yet said
@@ -3059,6 +3068,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             // blocks whose caches' buffers it named objects over told first.
             Some(mut uses) => {
                 uses.saw_shapes_written(self.shapes_written.borrow_mut().drain(..));
+                let resident = self.resident_blocks.borrow();
+                let has_icb = self.has_icb.get();
+                uses.saw_shapes_in_buffer(
+                    (self.shapes_in_buffer.borrow_mut().drain(..))
+                        .filter(|(block, _)| !has_icb && !resident.contains(block)),
+                );
+                drop(resident);
                 uses.saw_named(self.shapes_named.borrow_mut().drain(..));
                 uses.saw_over_cache(self.over_caches.borrow_mut().drain(..));
                 self.surface_caches
@@ -4063,7 +4079,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         #[cfg(test)]
         (self.shared.walks_begun).fetch_add(1, Ordering::Relaxed);
         self.find_named(ops);
+        self.find_skippable(ops);
         self.shapes_written.borrow_mut().clear();
+        self.shapes_in_buffer.borrow_mut().clear();
+        self.shapes_behind.borrow_mut().clear();
         self.shapes_named.borrow_mut().clear();
         self.over_caches.borrow_mut().clear();
         self.failed.set(Failure::None);
@@ -4320,6 +4339,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             cb,
             outcome,
             shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
+            shapes_in_buffer: std::mem::take(&mut *self.shapes_in_buffer.borrow_mut()),
             named: std::mem::take(&mut *self.shapes_named.borrow_mut()),
             over: std::mem::take(&mut *self.over_caches.borrow_mut()),
             failure: self.failed.take(),
@@ -4427,6 +4447,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 cb: walked_into,
                 outcome,
                 shapes,
+                shapes_in_buffer,
                 named,
                 over,
                 failure,
@@ -4446,6 +4467,18 @@ impl<P: Platform> GraphicsDecoder<P> {
             // Its firsts follow those of the chunks before it, before any of it is committed.
             if let Some(names) = self.work_names.borrow().as_ref() {
                 names.note_firsts(compute, render);
+            }
+            {
+                let mut in_buf = self.shapes_in_buffer.borrow_mut();
+                for (block, shape) in &shapes {
+                    let id = shape.id();
+                    in_buf.retain(|&(b, sid)| !(b == *block && sid == id));
+                }
+                for pair in shapes_in_buffer {
+                    if !in_buf.contains(&pair) {
+                        in_buf.push(pair);
+                    }
+                }
             }
             self.shapes_written.borrow_mut().extend(shapes);
             let mut seen = self.shapes_named.borrow_mut();
@@ -4530,6 +4563,55 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
         }
         fault.outcome
+    }
+
+    /// Notes the large shapes none of whose views' ids lies anywhere in the op stream `ops` and
+    /// that cannot be reached indirectly through a residency set (`RGFX_SURFACE_USE_RESIDENT`) or
+    /// an indirect command buffer. Also records `resident_blocks` and `has_icb` for the walk's
+    /// finish so whole-extent write-back skipping stays conservative on blocks that may be written
+    /// indirectly. Ids are looked for at every four bytes, whatever op holds them, so
+    /// `useResource:` and any op of a kind unknown here still count; bytes that only look like an
+    /// id cost a copy, never a stale read.
+    fn find_skippable(&self, ops: &[u8]) {
+        let mut resident = self.resident_blocks.borrow_mut();
+        resident.clear();
+        let mut has_icb = false;
+        for (tag, body) in op_bodies(ops) {
+            match tag {
+                RGFX_OP_SURFACE_USE => {
+                    if let Ok((use_op, _)) = RgfxOpSurfaceUse::read_from_prefix(body)
+                        && use_op.flags & RGFX_SURFACE_USE_RESIDENT != 0
+                        && !resident.contains(&use_op.block_offset)
+                    {
+                        resident.push(use_op.block_offset);
+                    }
+                }
+                RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER
+                | RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT
+                | RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER
+                | RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT => {
+                    has_icb = true;
+                }
+                _ => {}
+            }
+        }
+        self.has_icb.set(has_icb);
+        let mut candidates = if has_icb {
+            Vec::new()
+        } else {
+            self.surface_caches.lazy_shapes()
+        };
+        if !candidates.is_empty() && !resident.is_empty() {
+            candidates.retain(|(block, _, _)| !resident.contains(block));
+        }
+        drop(resident);
+        if !candidates.is_empty() {
+            for at in ops.windows(8).step_by(4) {
+                let id = at.try_into().map_or(0, u64::from_le_bytes);
+                candidates.retain(|(_, _, views)| !views.contains(&id));
+            }
+        }
+        *self.skippable.borrow_mut() = candidates.into_iter().map(|(_, shape, _)| shape).collect();
     }
 
     /// Finds the first [`NAMES_AT_ONCE`] objects of the current context that the compute and
@@ -4680,7 +4762,35 @@ impl<P: Platform> GraphicsDecoder<P> {
         if written.is_empty() && over.is_empty() {
             return;
         }
-        self.fail(self.surface_caches.reconcile_shapes(cb, &written, &over));
+        let skippable = self.skippable.borrow();
+        let (failure, in_buffer, behind) =
+            (self.surface_caches).reconcile_shapes(cb, &written, &over, &skippable);
+        self.fail(failure);
+        let mut noted = self.shapes_behind.borrow_mut();
+        for pair in behind {
+            if !noted.contains(&pair) {
+                noted.push(pair);
+            }
+        }
+        drop(noted);
+        if !in_buffer.is_empty() {
+            let mut noted = self.shapes_in_buffer.borrow_mut();
+            for pair in in_buffer {
+                if !noted.contains(&pair) {
+                    noted.push(pair);
+                }
+            }
+        }
+    }
+
+    /// Copies into the shapes the walk left behind ([`Self::reconcile_shapes`]) their caches'
+    /// buffers, in `cb` with no encoder open: at the walk's end, and before each signal of an
+    /// event, behind which another command buffer or the display may read them.
+    fn fill_behind(&self, cb: &P::CommandBuffer) {
+        let behind = std::mem::take(&mut *self.shapes_behind.borrow_mut());
+        if !behind.is_empty() {
+            self.fail(self.surface_caches.fill_behind(cb, &behind));
+        }
     }
 
     /// [`Self::walk_ops`]'s walk, `encoder` the one it holds open, `split` where it may commit
@@ -4727,6 +4837,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // where a video op's hand-off lies among them ([`video::HandOff`]).
                     if event && RgfxOpEvent::read_from_prefix(body).is_ok() {
                         self.events_walked.set(self.events_walked.get() + 1);
+                    }
+                    if tag == RGFX_OP_SIGNAL_EVENT && encoder.is_none() {
+                        self.fill_behind(cb);
                     }
                     self.framing_op((tag, body, &ops[len..]), cb, encoder, events)?;
                     if tag == RGFX_OP_ENCODER_END {

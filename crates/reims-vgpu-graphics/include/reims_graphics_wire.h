@@ -273,6 +273,11 @@
 // [`RGFX_FEATURE_SURFACE_REFILL`](crate::wire::RGFX_FEATURE_SURFACE_REFILL).
 #define RGFX_SURFACE_USE_REFILL (1 << 1)
 
+// [`RgfxOpSurfaceUse::flags`]: a residency set the command buffer or its queue holds names a
+// texture over this surface, so a shader may read a shape of it indirectly without naming the
+// texture's object id in the op stream.
+#define RGFX_SURFACE_USE_RESIDENT (1 << 2)
+
 // Where a `COMMAND_BUFFER` message whose op stream starts with an [`RGFX_OP_GUEST_TIMES`] holds
 // its [`RgfxOpGuestTimes::posted_ns`]: the op's body's third field.
 #define RGFX_GUEST_TIMES_POSTED_OFFSET 64
@@ -6771,8 +6776,8 @@ typedef struct {
   uint64_t block_offset;
   // The kext's count of the surface's read-write CPU locks when the buffer was committed.
   uint64_t cpu_gen;
-  // `RGFX_SURFACE_USE_*`: [`RGFX_SURFACE_USE_WRITES`], [`RGFX_SURFACE_USE_REFILL`]. The host
-  // ignores any other bit.
+  // `RGFX_SURFACE_USE_*`: [`RGFX_SURFACE_USE_WRITES`], [`RGFX_SURFACE_USE_REFILL`],
+  // [`RGFX_SURFACE_USE_RESIDENT`]. The host ignores any other bit.
   uint32_t flags;
   // Zero.
   uint32_t reserved_14;

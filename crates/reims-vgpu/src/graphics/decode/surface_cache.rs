@@ -871,6 +871,14 @@ impl<P: Platform> SurfaceCache<P> {
     }
 }
 
+/// What [`Caches::reconcile_shapes`] did: how the command buffer fails, the shapes whose whole
+/// extent went into their cache's buffer, and those left behind a write over it, each by its block
+/// and id.
+type Reconciled = (Failure, Vec<(u64, u64)>, Vec<(u64, u64)>);
+
+/// [`SurfaceCaches`]' `lazy_fill_bytes` outside tests: a screen's shape, not an icon's.
+const LAZY_FILL_BYTES: u64 = 8 << 20;
+
 /// A guest texture, or a view of one, that lies over a device cache's buffer itself,
 /// not over a shape's image (one that took no shape, or one made over the buffer):
 /// its hold on the cache, which counts it live while its entry lives
@@ -3702,6 +3710,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// Whether a display holds a block ([`Caches::set_shown_over`]); `None` where no display
     /// shows the caches' surfaces.
     shown_over: Option<ShownOver>,
+    /// The bytes from which a shape a command buffer names no view of takes a write over the
+    /// buffer later ([`shapes`]' "Textures over the buffer").
+    lazy_fill_bytes: u64,
     /// The kind of memory every import of the pages for a shape in place lies in, where the
     /// platform names it before the import (`ApiPlatform::pages_memory_kind`,
     /// [`Caches::set_in_place`]): what the refusals in place are kept by.
@@ -3992,6 +4003,11 @@ struct Since {
     /// The shapes their walks saw written ([`SurfaceCaches::shapes_written`]), marked dirty once
     /// the copy is made, and referenced until then, so the bound drops none with its write.
     dirty: Vec<shapes::ShapeRef>,
+    /// The shapes their walks saw written whose whole extent was already copied into the cache's
+    /// buffer after their last write ([`SurfaceCaches::reconcile_shapes`]): once the copy is made,
+    /// their spans are recorded in [`SurfaceCache::changed`] unless the buffer lacks the pages,
+    /// where they are marked dirty instead.
+    in_buffer: Vec<shapes::ShapeRef>,
     /// The storage shapes their unseen writes were taken as ([`SurfaceCaches::unseen_writes`]),
     /// each taken so once the copy is made ([`shapes::ShapeTable::take_unseen`]), and referenced
     /// until then.
@@ -4163,6 +4179,7 @@ impl<P: Platform> SurfaceCaches<P> {
             shape_clock: 0,
             shape_now: None,
             shown_over: None,
+            lazy_fill_bytes: LAZY_FILL_BYTES,
             pages_memory: None,
             in_place_makes: (0, 0),
             known_refusals: VecDeque::new(),
@@ -5596,23 +5613,39 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// The command buffer whose counts among the caches' users are `counts` wrote the shapes
-    /// `written` its walk saw, each by its block: each is dirty from now, or, where the buffer was
+    /// `written` its walk saw, each by its block: each is dirty from now unless `in_buffer`
+    /// records that the command buffer already copied its whole extent into the cache's buffer
+    /// after its last write ([`Self::reconcile_shapes`]), or, where the buffer was
     /// counted after a deferred copy of the cache was asked, once that copy is made ([`Since`]),
     /// as the buffer's write follows it. A shape of a block it named no use of is dirty from now.
     /// The cache is written as a shape is, whatever its use named, so a download copies it out.
-    fn shapes_written(&mut self, counts: &[Count], written: &[(u64, shapes::ShapeRef)]) {
+    fn shapes_written(
+        &mut self,
+        counts: &[Count],
+        written: &[(u64, shapes::ShapeRef)],
+        in_buffer: &[(u64, u64)],
+    ) {
         for (block, shape) in written {
             if !counts.iter().any(|c| c.block == *block && c.writes)
                 && let Some(cache) = self.by_block.get_mut(block)
             {
                 cache.writers += 1;
             }
+            let already_in_buffer = in_buffer.contains(&(*block, shape.id()));
             let number = counts.iter().find(|c| c.block == *block).map(|c| c.number);
             if let Some(since) = number.and_then(|number| self.since_mut(*block, number)) {
-                since.dirty.push(shape.clone_ref());
+                if already_in_buffer {
+                    since.in_buffer.push(shape.clone_ref());
+                } else {
+                    since.dirty.push(shape.clone_ref());
+                }
                 since.written = true;
             } else if let Some(cache) = self.by_block.get_mut(block) {
-                cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
+                if already_in_buffer && !cache.lacks {
+                    cache.written = true;
+                } else {
+                    cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
+                }
             }
         }
     }
@@ -5705,17 +5738,19 @@ impl<P: Platform> SurfaceCaches<P> {
         cb: &P::CommandBuffer,
         block: u64,
         (written, over): (&[u64], &[std::ops::Range<u64>]),
+        (skippable, behind): (&[u64], &mut Vec<(u64, u64)>),
         failed: &mut Failure,
-    ) -> Vec<P::Texture> {
+    ) -> (Vec<P::Texture>, Vec<u64>) {
         let since = self.dirty_since(block);
         let Some(cache) = self.by_block.get_mut(&block) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let to_buffer = cache.unshaped_live();
         let keys: Vec<(u64, ShapeKey)> = (written.iter())
             .filter_map(|&id| Some((id, cache.shapes.iter().find(|s| s.id() == id)?.key)))
             .collect();
         let mut gone = Vec::new();
+        let mut in_buffer = Vec::new();
         let mut done: Vec<ShapeKey> = Vec::new();
         // Each plane once, from its shape noted last.
         for (at, &(source, key)) in keys.iter().enumerate().rev() {
@@ -5769,6 +5804,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 );
                 if to_buffer && copied.recorded() {
                     self.counts.shapes.unshaped_out += 1;
+                    if !cache.lacks {
+                        in_buffer.push(source);
+                    }
                 }
                 if !copied.recorded() {
                     *failed = (*failed).max(Failure::Internal);
@@ -5791,9 +5829,10 @@ impl<P: Platform> SurfaceCaches<P> {
             }
         }
         if !over.is_empty() {
-            gone.extend(self.take_unshaped_write(cb, block, over, &since, failed));
+            let skips = (skippable, behind);
+            gone.extend(self.take_unshaped_write(cb, block, over, &since, skips, failed));
         }
-        gone
+        (gone, in_buffer)
     }
 
     /// An encoder just ended in `cb` may have written the bytes `over` of the block at `block`'s
@@ -5814,6 +5853,7 @@ impl<P: Platform> SurfaceCaches<P> {
         block: u64,
         over: &[std::ops::Range<u64>],
         since: &[u64],
+        (skippable, behind): (&[u64], &mut Vec<(u64, u64)>),
         failed: &mut Failure,
     ) -> Vec<P::Texture> {
         let Some(cache) = self.by_block.get_mut(&block) else {
@@ -5827,8 +5867,17 @@ impl<P: Platform> SurfaceCaches<P> {
         let keep = |s: &shapes::Shape<P::Texture>| {
             s.plane || s.referenced() || s.dirty || since.contains(&s.id())
         };
+        // A clean shape no op of the buffer names takes the bytes once, after its writes
+        // ([`Self::fill_behind`]).
+        let later = |s: &shapes::Shape<P::Texture>| {
+            !s.dirty && !since.contains(&s.id()) && skippable.contains(&s.id())
+        };
+        for shape in (cache.shapes.iter()).filter(|s| overlaps(&s.key) && later(s)) {
+            behind.push((block, shape.id()));
+            reims_vgpu_vulkan::answer::count_kind(shapes::FILLS_LATER);
+        }
         let taking: Vec<u64> = (cache.shapes.iter())
-            .filter(|s| overlaps(&s.key) && keep(s))
+            .filter(|s| overlaps(&s.key) && keep(s) && !later(s))
             .map(|s| s.id())
             .collect();
         if !taking.is_empty() && !cache.copy_through(MemoryFor::Reconcile) {
@@ -7234,6 +7283,15 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.written |= since.written;
             for shape in since.dirty {
                 cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
+            }
+            for shape in since.in_buffer {
+                if cache.lacks {
+                    cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
+                } else if let Some(s) = cache.shapes.iter().find(|s| s.id() == shape.id()) {
+                    cache.changed.add(s.key.span());
+                } else {
+                    cache.changed = Changed::All;
+                }
             }
             for shape in since.unseen {
                 cache.shapes.take_unseen(shape.id());
@@ -9897,6 +9955,9 @@ pub(crate) struct Uses<P: Platform> {
     /// The shapes its walk saw written, each by its block, held until its finish marks them
     /// dirty ([`SurfaceCaches::shapes_written`]): a shape held so stays past the bound.
     shapes: Vec<(u64, shapes::ShapeRef)>,
+    /// The shapes, by block and id, whose whole extent was already copied into their cache's
+    /// buffer after their last write in this command buffer ([`Caches::reconcile_shapes`]).
+    shapes_in_buffer: Vec<(u64, u64)>,
     /// The shapes, by block and id, whose views its walk named ([`Self::saw_named`]).
     named: Vec<(u64, u64)>,
     /// The blocks whose caches' buffers its walk named an object over ([`Self::saw_over_cache`]).
@@ -9927,6 +9988,12 @@ impl<P: Platform> Uses<P> {
             self.seen.push(block);
             self.shapes.push((block, shape));
         }
+    }
+
+    /// The command buffer's walk already copied the whole extent of `in_buffer` (each by block
+    /// and shape id) into its cache's buffer after its last write ([`Caches::reconcile_shapes`]).
+    pub(crate) fn saw_shapes_in_buffer(&mut self, in_buffer: impl IntoIterator<Item = (u64, u64)>) {
+        self.shapes_in_buffer.extend(in_buffer);
     }
 
     /// The command buffer's walk named objects over the caches' buffers of `blocks` themselves,
@@ -11221,6 +11288,23 @@ impl<P: Platform> Caches<P> {
         (self.lock().by_block.get(&block)).map(|cache| cache.shapes.any_in_place())
     }
 
+    /// The shapes a command buffer that names none of their views may leave behind, each with its
+    /// block and those views' ids: large ones of the platform's own image that remember all of
+    /// them.
+    pub(crate) fn lazy_shapes(&self) -> Vec<(u64, u64, Vec<u64>)> {
+        let state = self.lock();
+        (state.by_block.iter())
+            .flat_map(|(&block, cache)| cache.shapes.iter().map(move |s| (block, s)))
+            .filter(|(_, s)| !s.plane && s.in_place.is_none() && s.bytes >= state.lazy_fill_bytes)
+            .filter_map(|(block, s)| Some((block, s.id(), s.views()?)))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_lazy_fill_bytes(&self, bytes: u64) {
+        self.lock().lazy_fill_bytes = bytes;
+    }
+
     /// The hold of a guest texture that lies over the buffer of the block
     /// at `block`'s cache itself, covering `span` of it, its usage letting a shader write it where
     /// `writes` ([`Unshaped`]); `None` where the block has no cache.
@@ -11363,7 +11447,8 @@ impl<P: Platform> Caches<P> {
         cb: &P::CommandBuffer,
         written: &[(u64, shapes::ShapeRef)],
         over: &[(u64, std::ops::Range<u64>)],
-    ) -> Failure {
+        skippable: &[u64],
+    ) -> Reconciled {
         let mut blocks: Vec<u64> = (written.iter().map(|(block, _)| *block))
             .chain(over.iter().map(|(block, _)| *block))
             .collect();
@@ -11384,6 +11469,7 @@ impl<P: Platform> Caches<P> {
             })
             .collect();
         let mut gone = Vec::new();
+        let (mut in_buffer, mut behind) = (Vec::new(), Vec::new());
         let mut failure = Failure::None;
         {
             let mut state = self.lock();
@@ -11402,7 +11488,13 @@ impl<P: Platform> Caches<P> {
                 state = self.lock();
             }
             for (block, ids, spans) in &by_block {
-                gone.extend(state.reconcile_shapes(cb, *block, (ids, spans), &mut failure));
+                let skips = (skippable, &mut behind);
+                let (dropped, whole) =
+                    state.reconcile_shapes(cb, *block, (ids, spans), skips, &mut failure);
+                gone.extend(dropped);
+                for id in whole {
+                    in_buffer.push((*block, id));
+                }
             }
         }
         if !gone.is_empty()
@@ -11414,7 +11506,59 @@ impl<P: Platform> Caches<P> {
                  release was refused: {refusal}"
             );
         }
+        (failure, in_buffer, behind)
+    }
+
+    /// Copies into each of the shapes `behind`, by block and id, its cache's buffer in `cb`, once
+    /// for all the writes over it since they were left behind ([`Self::reconcile_shapes`]). One
+    /// dirty by now holds a later write of its own, and keeps it. How the command buffer fails.
+    pub(crate) fn fill_behind(&self, cb: &P::CommandBuffer, behind: &[(u64, u64)]) -> Failure {
+        let mut state = self.lock();
+        let state = &mut *state;
+        let mut failure = Failure::None;
+        let mut blocks: Vec<u64> = behind.iter().map(|(block, _)| *block).collect();
+        blocks.sort_unstable();
+        blocks.dedup();
+        for block in blocks {
+            let Some(cache) = state.by_block.get_mut(&block) else {
+                continue;
+            };
+            let copied = shapes::fill_after::<P>(
+                cb,
+                &cache.device,
+                &mut cache.shapes,
+                |s| !s.dirty && behind.contains(&(block, s.id())),
+                state.fence.as_ref(),
+                &mut state.counts.shapes,
+            );
+            if !copied.recorded() {
+                failure = failure.max(Failure::Internal);
+                for shape in (cache.shapes.iter_mut()).filter(|s| behind.contains(&(block, s.id())))
+                {
+                    shape.owed = true;
+                }
+                copy_refused(
+                    Some(block),
+                    format_args!("a command buffer's writes over its cache's buffer"),
+                );
+            }
+        }
         failure
+    }
+
+    /// The shapes `behind`, by block and id, owe a fill: the command buffer that left them behind
+    /// ended without it.
+    pub(crate) fn owe_fills(&self, behind: &[(u64, u64)]) {
+        if behind.is_empty() {
+            return;
+        }
+        for shape in (self.lock().by_block.iter_mut())
+            .flat_map(|(block, cache)| cache.shapes.iter_mut().map(move |s| (*block, s)))
+            .filter(|(block, s)| behind.contains(&(*block, s.id())))
+            .map(|(_, s)| s)
+        {
+            shape.owed = true;
+        }
     }
 
     /// The device's reset is under way, on the thread that resets it, before it waits for the
@@ -11906,6 +12050,7 @@ impl<P: Platform> Caches<P> {
             follows: Vec::new(),
             seen: Vec::new(),
             shapes: Vec::new(),
+            shapes_in_buffer: Vec::new(),
             named: Vec::new(),
             over: Vec::new(),
             video,
@@ -12038,7 +12183,7 @@ impl<P: Platform> Caches<P> {
                 .map(|c| c.block)
                 .collect();
             state.unseen_writes(&uses.blocks, &unseen, uses.video, &uses.named);
-            state.shapes_written(&uses.blocks, &uses.shapes);
+            state.shapes_written(&uses.blocks, &uses.shapes, &uses.shapes_in_buffer);
             state.over_written(&uses.blocks, &uses.over);
             state.after(device, queue, cb, &uses.blocks)
         };
@@ -19627,6 +19772,21 @@ pub(super) mod tests {
         message
     }
 
+    /// A blit copy of texture `from`'s slices into `to`'s.
+    pub(crate) fn slices(from: u64, to: u64) -> (u16, Vec<u8>) {
+        use reims_vgpu_graphics::ops::blit::{
+            RGFX_OP_BLIT_COPY_TEXTURE_SLICES, RgfxBlitOpCopyTextureSlices,
+        };
+        let m = RgfxBlitOpCopyTextureSlices {
+            source_texture_obj_id: from,
+            destination_texture_obj_id: to,
+            slice_count: 1,
+            level_count: 1,
+            ..Default::default()
+        };
+        (RGFX_OP_BLIT_COPY_TEXTURE_SLICES, m.as_bytes().to_vec())
+    }
+
     /// A copy of a cache into its pages that the platform refuses leaves the cache as not copied:
     /// the download is answered refused, never done over the pages' older bytes, counted under its
     /// own code, and the next download copies the cache again and is answered done
@@ -22659,7 +22819,7 @@ pub(super) mod tests {
         let r = staged_for_shape(true);
         let (shape, _) = whole_shape(&r).unwrap();
         complete_staged(&r);
-        r.dec.caches().shapes_written(&[], &[(BLOCK, shape)]);
+        r.dec.caches().shapes_written(&[], &[(BLOCK, shape)], &[]);
         assert!(!r.dec.caches().owes_shape_fill(BLOCK));
         let queue = r.device.new_command_queue().unwrap();
         let cb = queue.command_buffer().unwrap();

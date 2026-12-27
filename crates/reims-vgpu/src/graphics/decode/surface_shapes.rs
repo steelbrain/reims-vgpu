@@ -518,9 +518,9 @@ mod tests {
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_generation, cache_id, complete_one,
         complete_round, complete_staged, copies, counted, download, download_answered,
         encoder_message, encoder_with, eventually, fail_one, fail_staged, failed, idle_pieces,
-        lock_while_read, pages_id, queues, ram_at, ram_bytes, reading, release, surface_texture,
-        surface_texture_as, surface_textures, surfaces_message, use_flagged, use_surfaces, ways,
-        write_buffer,
+        lock_while_read, pages_id, queues, ram_at, ram_bytes, reading, release, slices,
+        surface_texture, surface_texture_as, surface_textures, surfaces_message, use_flagged,
+        use_surfaces, ways, write_buffer,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, rig};
     #[cfg(unix)]
@@ -822,6 +822,123 @@ mod tests {
         let mark = r.p.call_log().mark();
         write(&mut r, 0x102, 30, (32, 8));
         assert_eq!(refreshed(&r.p.call_log().since(mark)), [(cache, 0, colour)]);
+    }
+
+    /// The message `message` of one command buffer over [`BLOCK`] with the ops of `then`, another
+    /// such, after its own.
+    fn then_ops(mut message: Vec<u8>, then: &[u8]) -> Vec<u8> {
+        use super::super::surface_cache::tests::surfaces_message;
+        use reims_vgpu_graphics::ops::RgfxCommandBuffer;
+        use zerocopy::{FromBytes as _, IntoBytes as _};
+        let ops = &then[surfaces_message(1, 1, &[(BLOCK, 0, true)], false).len()..];
+        message.extend_from_slice(ops);
+        let mut m = RgfxCommandBuffer::read_from_prefix(&message).unwrap().0;
+        m.header.size = message.len() as u32;
+        m.op_bytes += ops.len() as u64;
+        message[..size_of::<RgfxCommandBuffer>()].copy_from_slice(m.as_bytes());
+        message
+    }
+
+    /// `message` with a blit of texture `from`'s slices into `to`'s after its ops ([`then_ops`]).
+    fn then_blit(message: Vec<u8>, from: u64, to: u64) -> Vec<u8> {
+        use super::super::surface_cache::tests::encoder_message;
+        use reims_vgpu_graphics::ops::RGFX_OP_ENCODER_BEGIN_BLIT;
+        let blit = encoder_message(1, true, RGFX_OP_ENCODER_BEGIN_BLIT, &[slices(from, to)]);
+        then_ops(message, &blit)
+    }
+
+    /// The renders of a command buffer into a surface's texture over the buffer are copied into a
+    /// large shape no op of it names a view of once, after the last of them and in the same
+    /// command buffer, so a present that came before the walk finds the shape whole; where an op
+    /// names a view, each is copied at its encoder's end.
+    #[test]
+    fn a_shape_no_op_of_the_buffer_names_takes_its_writes_over_the_buffer_once() {
+        use super::super::surface_cache::tests::encoder_begin;
+        use reims_vgpu_graphics::ops::{
+            RGFX_OP_ENCODER_BEGIN_RENDER, RgfxRenderPassColorAttachment, RgfxRenderPassDesc,
+        };
+        use zerocopy::IntoBytes as _;
+
+        let mut r = shaped();
+        r.dec.surface_caches.set_lazy_fill_bytes(0);
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &xr10(5, 0, Some((2048, 128))))
+                .unwrap(),
+            Ok(())
+        );
+        let colour = texture_image(&mut r, 21, 80, (32, 8));
+        texture(&mut r, 22, 80, (16, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let pass = RgfxRenderPassDesc {
+            color_count: 1,
+            ..RgfxRenderPassDesc::default()
+        };
+        let attachment = RgfxRenderPassColorAttachment {
+            texture_obj_id: 30,
+            load_action: 2,  // Clear
+            store_action: 1, // Store
+            ..RgfxRenderPassColorAttachment::default()
+        };
+        let mut body = pass.as_bytes().to_vec();
+        body.extend_from_slice(attachment.as_bytes());
+        let render = |cb| encoder_begin(cb, true, (RGFX_OP_ENCODER_BEGIN_RENDER, &body), &[]);
+        let filled = |calls: &[Call]| fills(calls).iter().filter(|f| f.2 == colour).count();
+
+        let mark = r.p.call_log().mark();
+        let message = then_ops(render(0x101), &render(0x101));
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(filled(&calls), 1, "two writes, one copy, in their buffer");
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        assert_eq!(filled(&r.p.call_log().since(mark)), 0, "nothing was owed");
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        let twice = then_ops(render(0x103), &render(0x103));
+        let message = then_blit(twice, 21, 22);
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        assert_eq!(
+            filled(&r.p.call_log().since(mark)),
+            3,
+            "an op names the view: each render at once, and the blit's own write"
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        // Indirect reader through a residency set (RGFX_SURFACE_USE_RESIDENT): the op stream does
+        // not name view 21, yet each render refills `colour` immediately so a later encoder
+        // reading through an argument buffer sees the new pixels.
+        use reims_vgpu_graphics::ops::{
+            RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_RESIDENT, RGFX_SURFACE_USE_WRITES, RgfxOpHeader,
+            RgfxOpSurfaceUse,
+        };
+        use zerocopy::FromBytes as _;
+        let mut resident = then_ops(render(0x104), &render(0x104));
+        let use_off = size_of::<reims_vgpu_graphics::ops::RgfxCommandBuffer>();
+        let hdr = RgfxOpHeader::read_from_prefix(&resident[use_off..])
+            .unwrap()
+            .0;
+        assert_eq!(hdr.tag, RGFX_OP_SURFACE_USE);
+        let body_off = use_off + size_of::<RgfxOpHeader>();
+        let mut use_op = RgfxOpSurfaceUse::read_from_prefix(&resident[body_off..])
+            .unwrap()
+            .0;
+        assert_eq!(use_op.flags, RGFX_SURFACE_USE_WRITES);
+        use_op.flags |= RGFX_SURFACE_USE_RESIDENT;
+        resident[body_off..body_off + size_of::<RgfxOpSurfaceUse>()]
+            .copy_from_slice(use_op.as_bytes());
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.dec.decode(&r.device, &resident).unwrap(), Ok(()));
+        assert_eq!(
+            filled(&r.p.call_log().since(mark)),
+            2,
+            "residency set on the surface: each render refills immediately"
+        );
     }
 
     /// Each two-plane XR10 texture made over the buffer with its alpha bytes
@@ -3888,15 +4005,87 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 1);
         complete_staged(&r);
 
+        // Once the cache's buffer holds the pages (`!lacks`), an encoder's whole-extent copy into
+        // the buffer leaves the shape clean relative to it so the next command buffer does not
+        // write the same shape back again.
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        write(&mut r, 0x103, 21, (16, 4));
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 2);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x104, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert!(
+            written_back(&calls).is_empty(),
+            "whole-out already synced the buffer; no duplicate write-back"
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        // The cache is still marked written, so a download copies the buffer into the pages
+        // without copying the shape back again.
+        let mark = r.p.call_log().mark();
+        let downloaded = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert!(
+            written_back(&calls).is_empty(),
+            "still no duplicate write-back"
+        );
+        assert_eq!(copies(&calls).len(), 1, "buffer still copied out to pages");
+        complete_staged(&r);
+        assert!(downloaded.load(Ordering::SeqCst));
+
+        // When a command buffer's SURFACE_USE carries RGFX_SURFACE_USE_RESIDENT, a later dispatch
+        // in the same command buffer may write the shape indirectly through a residency-set
+        // argument buffer after the encoder's whole-extent copy; keep the shape dirty so the next
+        // buffer-backed reader copies its final contents back.
+        {
+            use reims_vgpu_graphics::ops::{
+                RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_RESIDENT, RgfxOpHeader, RgfxOpSurfaceUse,
+            };
+            use zerocopy::{FromBytes as _, IntoBytes as _};
+            let mut msg = encoder_message(
+                0x105,
+                true,
+                reims_vgpu_graphics::ops::RGFX_OP_ENCODER_BEGIN_BLIT,
+                &[write_op(21, (16, 4))],
+            );
+            let use_off = size_of::<reims_vgpu_graphics::ops::RgfxCommandBuffer>();
+            let hdr = RgfxOpHeader::read_from_prefix(&msg[use_off..]).unwrap().0;
+            assert_eq!(hdr.tag, RGFX_OP_SURFACE_USE);
+            let body_off = use_off + size_of::<RgfxOpHeader>();
+            let mut use_op = RgfxOpSurfaceUse::read_from_prefix(&msg[body_off..])
+                .unwrap()
+                .0;
+            use_op.flags |= RGFX_SURFACE_USE_RESIDENT;
+            msg[body_off..body_off + size_of::<RgfxOpSurfaceUse>()]
+                .copy_from_slice(use_op.as_bytes());
+            assert_eq!(r.dec.decode(&r.device, &msg).unwrap(), Ok(()));
+            assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 3);
+            r.p.world().complete_all(CompleteOn::Caller);
+
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x106, &[(BLOCK, 0, false)]);
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(
+                written_back(&calls),
+                [(a, cache, 0)],
+                "resident block keeps shape dirty so a later indirect write reaches the buffer"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+        }
+
         destroy(&mut r, 30);
         let mark = r.p.call_log().mark();
-        write(&mut r, 0x102, 21, (16, 4));
+        write(&mut r, 0x107, 21, (16, 4));
         let calls = r.p.call_log().since(mark);
         assert!(
             overlaps(&calls, &[a]).0.is_empty(),
             "no texture over the buffer"
         );
-        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 1);
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 3);
     }
 
     /// While a texture over the cache's buffer itself lives, a command buffer that uses the cache
