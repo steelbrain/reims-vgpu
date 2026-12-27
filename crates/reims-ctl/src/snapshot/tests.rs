@@ -1238,6 +1238,39 @@ fn an_arm64_vm_s_snapshot_keeps_its_auxiliary_storage() {
     assert_eq!(leftovers(&vm), Vec::<String>::new());
 }
 
+/// An arm64 VM's qcow2 disk is kept inside itself, as an x86-64 VM's is, and goes back with the
+/// small files.
+#[test]
+fn an_arm64_vms_qcow2_disk_goes_back_to_its_snapshot() {
+    let env = Env::new("snap-arm64-qcow2");
+    let Some(img) = qemu_img_for(&env, "an_arm64_vms_qcow2_disk_goes_back") else {
+        return;
+    };
+    let mut vm = arm64_vm(&env);
+    let raw = vm.disk();
+    vm.config.disk = "disk.qcow2".into();
+    vm.config.disk_format = ImageFormat::Qcow2;
+    let args = ["convert", "-f", "raw", "-O", "qcow2"].map(std::ffi::OsStr::new);
+    let disk = vm.disk();
+    run(
+        &img,
+        &[&args[..], &[raw.as_os_str(), disk.as_os_str()]].concat(),
+    );
+    vm.save().unwrap();
+    let before = read_qcow2(&img, &disk);
+    std::fs::write(vm.aux_trimmed(), b"nvram one").unwrap();
+    let cancel = AtomicBool::new(false);
+    let kept = take(&vm, Some("one"), &mut |_| {}, &cancel).unwrap();
+    assert_eq!(kept.disks[0].how, How::Internal);
+    write_qcow2(&img, &disk, b'b');
+    std::fs::write(vm.aux_trimmed(), b"nvram two").unwrap();
+    assert_ne!(read_qcow2(&img, &disk), before);
+    restore(&vm, "one", &mut |_| {}, &cancel).unwrap();
+    assert_eq!(read_qcow2(&img, &disk), before);
+    assert_eq!(std::fs::read(vm.aux_trimmed()).unwrap(), b"nvram one");
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
+}
+
 /// An arm64 VM whose first boot is left, with the restore's copies beside its disk, is refused a
 /// snapshot, which it could not start from once that boot is finished; nothing of one is made.
 #[test]

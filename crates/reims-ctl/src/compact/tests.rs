@@ -408,6 +408,46 @@ fn a_compaction_gives_space_back_and_keeps_the_disk_as_it_reads() {
     }
 }
 
+/// An arm64 VM's qcow2 disk, compacted, is a sound image whose macOS still reads.
+#[test]
+fn an_arm64_vms_compacted_disk_still_holds_its_macos() {
+    use reims_restore::{own_patches, pipeline::testkit};
+    let env = Env::new("compact-arm64");
+    let Some(img) = qemu_img_for(&env, "an_arm64_vms_compacted_disk") else {
+        return;
+    };
+    let mut vm = crate::snapshot::tests::arm64_vm(&env);
+    let raw = vm.disk();
+    let (t, n, _) = testkit::restore_for_eacs(&vm.dir);
+    own_patches::testkit::write(&raw, &t, n.group, true);
+    vm.config.disk = "disk.qcow2".into();
+    vm.config.disk_format = ImageFormat::Qcow2;
+    let disk = vm.disk();
+    qi(&img, "convert -f raw -O qcow2 @ @", &[&raw, &disk]);
+    let opts = format!(
+        "driver=qcow2,pass-discard-snapshot=off,file.filename={}",
+        disk.display()
+    );
+    // Each write of the same bytes goes to new clusters, as a snapshot holds the old ones.
+    for n in 0..4 {
+        qi(&img, &format!("snapshot -c {n} @"), &[&disk]);
+        let convert = "convert -n -t writeback -f raw -O qcow2 @ @";
+        qi(&img, convert, &[&raw, &disk]);
+    }
+    for n in 0..4 {
+        let delete = format!("snapshot --image-opts -d {n} @");
+        qi(&img, &delete, &[Path::new(&opts)]);
+    }
+    let sound = || qi(&img, "check -q -f qcow2 @", &[&disk]);
+    sound();
+    let (compacted, said) = compacting(&vm);
+    assert!(compacted.unwrap(), "{said:?}");
+    sound();
+    qi(&img, "compare -q -f raw -F qcow2 @ @", &[&raw, &disk]);
+    let read = crate::opencore::Disk::open(&disk, ImageFormat::Qcow2).unwrap();
+    assert!(own_patches::needed(std::sync::Arc::new(read)).unwrap());
+}
+
 /// A compaction of which one step is refused, or which is cut off at it, leaves the disk's file
 /// byte for byte as it was, says why, and the start goes on; or, once the copy took the disk's
 /// place, the disk reads as it did. No copy is left beside it, but by a cut, and the next start

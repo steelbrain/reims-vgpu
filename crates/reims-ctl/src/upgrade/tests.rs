@@ -306,6 +306,14 @@ fn what_cant_be_upgraded_is_refused_before_a_download() {
         ..works()
     };
     assert_eq!(refused(&vm, &encrypted), "FileVault is on");
+    let mut other = vm.clone();
+    other.config.disk = "disk.qcow2".into();
+    other.config.disk_format = crate::vm::ImageFormat::Qcow2;
+    let e = refused(&other, &works());
+    assert!(
+        e.contains("not the one reims-ctl made for it, disk.img"),
+        "{e}"
+    );
     use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
     for f in [EACS_ISC, EACS_AUX] {
         std::fs::write(vm.dir.join(f), b"before").unwrap();

@@ -3967,7 +3967,9 @@ once, so the firmware's drive reads through the guest's, which comes before it:
 On a Linux or a Windows host an image of version 3 takes the guest's TRIMs as an
 x86-64 VM's does (`discard=unmap,discard-no-unref=on`), and elsewhere it drops
 them. macOS 15.6.1 reached its login window under HVF from such a disk, and
-again after a reset (**measured**, 2026-12-27).
+again after a reset (**measured**, 2026-12-27). Its snapshots are kept inside
+the image, as an x86-64 VM's are; `reims-ctl upgrade` takes the raw disk alone,
+and says so.
 
 **Measured** on 2026-12-23 under HVF on an M3 Max, macOS 27.3 with its disk on
 APFS, one VM for each setting. TRIMs for 32 GiB came within 60 s of QEMU's
