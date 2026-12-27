@@ -131,14 +131,14 @@ get() {
   fi
   if [ -x "$dir/bin/reims-ctl-gui" ] && desktop; then
     case $lacks in
-      *"  - window: "*) say "Its window needs the package named above. Once that is installed, this opens it: $dir/bin/reims-ctl-gui" ;;
+      *"  - window: "*) say "Its window needs the package named above. Once that is installed, this opens it: $(typed "$dir/bin/reims-ctl-gui")" ;;
       *)
         say "Opening it. It's among your apps from now on"
         # On a Mac the app that doctor's run put there, whose name and icon the Dock then has: the
         # program alone gets the Dock's picture of a command. Another install's app stays closed.
         app=$HOME/Applications/reims-ctl.app
         if [ "$platform" != macos-arm64 ] ||
-          ! grep -qsF "'$dir/bin/reims-ctl-gui'" "$app/Contents/MacOS/reims-ctl" ||
+          ! grep -qsF "$(quoted "$dir/bin/reims-ctl-gui")" "$app/Contents/MacOS/reims-ctl" ||
           ! open "$app"; then
           "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
         fi
@@ -173,7 +173,7 @@ with_brew() {
 # Has a terminal start the reims-ctl at $ctl by its name, or says how; `run` is what to type for it.
 # Another reims-ctl keeps the name.
 by_name() {
-  run=$ctl
+  run=$(typed "$ctl")
   found=$(command -v reims-ctl) || found=''
   # What the file in ~/.local/bin starts, where that is one of this script's: a file and no link, as
   # a program on a Mac looks for its own folder beside the link that started it.
@@ -222,6 +222,17 @@ by_name() {
   else
     echo "  fish_add_path \"$dir/bin\""
   fi
+}
+
+# $1 as a shell's word between apostrophes, whatever letters it has.
+quoted() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# $1 as a person types it in a shell: quoted where the shell would not take it as it is.
+typed() {
+  case $1 in
+    *[!A-Za-z0-9/._+-]*) quoted "$1" ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 # Whether this shell can open a window: one over SSH can't.
