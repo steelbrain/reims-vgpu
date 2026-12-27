@@ -155,6 +155,9 @@ impl Lock {
     fn lost(&mut self) -> Option<String> {
         let status = self.0.try_wait().ok().flatten()?;
         let mut said = String::new();
+        // What it ran may be there still, `cat`, which ends with this input and holds the other end
+        // of what is read here.
+        drop(self.0.stdin.take());
         if let Some(mut err) = self.0.stderr.take() {
             let _ = err.read_to_string(&mut said);
         }
@@ -170,9 +173,13 @@ impl Lock {
 impl Drop for Lock {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
-        let _ = self.0.wait();
+        crate::ask::end_within(&mut self.0, LET_GO);
     }
 }
+
+/// How long the program has to end once its input has: it does in some milliseconds, and where the
+/// desktop's session manager stands still, macOS's own time to shut down runs meanwhile.
+const LET_GO: Duration = Duration::from_secs(2);
 
 /// What a wait of [`hold`]'s came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -518,6 +525,30 @@ mod tests {
         assert_eq!(end, Wait::Told, "it waits on without the lock");
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("/no/systemd-inhibit: "), "{said:?}");
+    }
+
+    /// A program that does not end with its input, as one whose session manager stands still, holds
+    /// up neither a paused guest's process nor its end, in whose time macOS has to shut down.
+    #[test]
+    fn a_lock_whose_program_never_ends_is_let_go_all_the_same() {
+        let began = Instant::now();
+        let looks = [Some(false), Some(true)];
+        let logs = ["held ", "held "];
+        let script = "echo held >> \"$0\"; exec sleep 60";
+        let (said, _) = held("lock-stuck", script, &looks, &logs);
+        assert_eq!(said, [""; 0]);
+        assert!(began.elapsed() < Duration::from_secs(30));
+    }
+
+    /// Where the program was ended and what it ran was not, which holds its streams, what it said
+    /// is told all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_whose_program_left_another_running_is_told() {
+        let script = "exec 3<&0; cat <&3 & echo gone >&2; exit 1";
+        let (said, _) = held("lock-left", script, &[Some(false); 3], &[]);
+        let gone = "reims-ctl: turning this computer off does not wait for macOS in kv-26: gone";
+        assert_eq!(said, [gone]);
     }
 
     /// With no lock to hold, as in Plasma, the process still waits for the session's end, asking
