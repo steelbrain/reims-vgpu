@@ -2,8 +2,8 @@
 //! VM's state until it is done with its disk, its firmware's variables, its OpenCore image or its
 //! settings. A start holds the VM until its QEMU answers, and a suspended VM's until its state is
 //! loaded; a suspend, a snapshot taken, restored, renamed or deleted, a new OpenCore image, an
-//! installer put in or taken out, a larger disk, a save of the settings, a copy of its disk for
-//! another VM and its delete hold it until they end.
+//! installer put in or taken out, a larger disk, a new name, a save of the settings, a copy of its
+//! disk for another VM and its delete hold it until they end.
 //!
 //! Without it two commands on one VM each looked only for a running QEMU, and met in what they
 //! wrote: two starts compacted its disk into one copy, and the first renamed the second's half of
@@ -661,6 +661,7 @@ pub(crate) mod tests {
             ),
             ("save", vm.save()),
             ("discard", crate::suspend::discard(&vm).map(drop)),
+            ("rename the VM", crate::rename::rename("t", "u").map(drop)),
             ("delete the VM", cli::delete_vm("t", false).map(drop)),
         ];
         for (what, r) in refused {

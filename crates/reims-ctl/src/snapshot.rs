@@ -461,7 +461,7 @@ fn others_off(vm: &Vm, what: &str) -> Result<()> {
         .collect();
     let on_ours = |other: &Vm| other.files().iter().any(|f| ours.contains(&paths::real(f)));
     let whether = format!("another VM runs on {name}'s files");
-    if let Some(other) = runtime::other_using(Some(name), &whether, |other| {
+    if let Some(other) = runtime::other_using(Some(&vm.dir), &whether, |other| {
         runtime::pid(other).is_some() && on_ours(other)
     })? {
         bail!("{other} is running on {name}'s files: shut it down first, then {what}");
@@ -1087,7 +1087,8 @@ fn mark_by_go_back(vm: &Vm, s: &Snapshot) -> Result<()> {
 fn settings_now(vm: &Vm, file: &Path, then: &str) -> Result<(String, VmConfig)> {
     let mut config: VmConfig =
         toml::from_str(then).with_context(|| format!("parse {}", file.display()))?;
-    config.name = vm.config.name.clone();
+    // An interface can have read `vm` before a rename.
+    config.name = Vm::load(&vm.dir).map_or_else(|_| vm.config.name.clone(), |now| now.config.name);
     if let (Some(t), Some(n)) = (&mut config.q35, &vm.config.q35) {
         t.installer = n.installer.clone();
     }

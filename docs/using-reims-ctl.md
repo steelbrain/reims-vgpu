@@ -103,6 +103,7 @@ reims-ctl suspend mac           # save it to disk with its open apps and end it;
 reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
 reims-ctl resize mac 256G       # make its disk larger, below
+reims-ctl rename mac work       # give it another name; it has to be shut down
 reims-ctl update-opencore mac --sip off   # turn off System Integrity Protection, below
 reims-ctl command mac           # a script that starts it as start does, with the QEMU command it runs; on Windows add -o mac.cmd
 reims-ctl screenshot mac        # save what its screen shows as a PNG

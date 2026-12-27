@@ -473,6 +473,12 @@ pub enum Cmd {
     /// Take the installer out of a VM; a running VM need not stop, and drops it at its next
     /// start
     Eject { name: String },
+    /// Give a VM that's shut down another name; its folder keeps the old one
+    Rename {
+        name: String,
+        /// Its new name
+        new_name: String,
+    },
     /// Make the disk of an x86-64 VM that's shut down larger
     #[command(after_help = resize_help())]
     Resize {
@@ -2091,6 +2097,9 @@ pub fn main(cli: Cli) -> Result<i32> {
             let mut vm = Registry::load()?.open(&name)?;
             println!("{}", set_installer(&mut vm, None, &mut |_| {})?);
         }
+        Cmd::Rename { name, new_name } => {
+            println!("{}", crate::rename::rename(&name, &new_name)?);
+        }
         Cmd::Resize { name, size } => {
             let vm = Registry::load()?.open(&name)?;
             println!("{}", crate::resize::resize(&vm, size)?);
@@ -2963,6 +2972,9 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
     // Read again: another reims-ctl may have put a VM on the list since.
     let mut notes = String::new();
     Registry::change(&mut |n| notes += &format!("\nnote: {n}"), |reg| {
+        if reg.find(name).is_none_or(|e| e.dir != entry.dir) {
+            bail!("the list of VMs changed meanwhile: try again");
+        }
         Ok(reg.remove(name))
     })?;
     let dir = paths::tilde(&entry.dir);
