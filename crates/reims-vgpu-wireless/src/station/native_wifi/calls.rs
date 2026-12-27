@@ -163,4 +163,8 @@ pub(super) trait Calls {
     fn act(&mut self, radio: Id, act: Act, number: u32);
     /// Saves the profile of the connection made by [`Act::ByNew`], for this user alone.
     fn keep(&mut self, radio: Id, profile: &str) -> Result<(), Code>;
+    /// Deletes a temporary user profile created by [`Act::ByNew`] after a failed join.
+    fn forget(&mut self, _radio: Id, _profile: &str) -> Result<(), Code> {
+        Ok(())
+    }
 }
