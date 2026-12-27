@@ -60,6 +60,7 @@ mod qmp;
 mod record;
 mod reims_util;
 mod release;
+mod rename;
 mod resize;
 mod restore;
 mod runtime;

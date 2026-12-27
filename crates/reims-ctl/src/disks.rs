@@ -798,7 +798,7 @@ pub fn check_start(vm: &Vm, host: Host) -> Result<()> {
         if claimed(&c.path) {
             let whether = format!("another VM runs on {}", c.path.display());
             let dev = block_dev(&c.path);
-            let other = crate::runtime::other_using(Some(vm.name()), &whether, |o| {
+            let other = crate::runtime::other_using(Some(&vm.dir), &whether, |o| {
                 let mut theirs = o.config.host_disks.iter();
                 theirs.any(|t| block_dev(&t.path) == dev) && crate::runtime::running(o)
             })?;

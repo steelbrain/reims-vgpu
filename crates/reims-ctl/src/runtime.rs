@@ -2332,7 +2332,7 @@ pub fn now_stamp(fmt: &str) -> String {
 fn running_on_disk(vm: &Vm) -> Result<Option<String>> {
     let whether = format!("another VM runs on {}'s disk", vm.name());
     let disk = real(&vm.disk());
-    other_using(Some(vm.name()), &whether, |other| {
+    other_using(Some(&vm.dir), &whether, |other| {
         real(&other.disk()) == disk && pid(other).is_some()
     })
 }
@@ -2405,24 +2405,25 @@ fn running_on_image(vm: &Vm) -> Result<Option<String>> {
     let Some(ours) = at(vm) else {
         return Ok(None);
     };
-    other_using(Some(vm.name()), &whether, |other| {
+    other_using(Some(&vm.dir), &whether, |other| {
         at(other).as_ref() == Some(&ours) && pid(other).is_some()
     })
 }
 
-/// The first VM in the list of VMs, but the one named `except`, for which `uses` holds, by the
-/// list's name: what a guard over a VM's files asks, which refuses where it can't tell. An error
-/// saying it can't tell `whether` where the list can't be read (a list that isn't there names
-/// none), or where no VM it reads is one and a VM whose settings don't read runs, its pid file
-/// naming a running QEMU: what that VM uses can't be known.
+/// The first VM in the list of VMs, but the one in the directory `except`, for which `uses` holds, by
+/// the list's name: what a guard over a VM's files asks, which refuses where it can't tell. By its
+/// directory, as a rename cut off leaves the list and the VM's settings with two names
+/// ([`crate::rename`]). An error saying it can't tell `whether` where the list can't be read (a list
+/// that isn't there names none), or where no VM it reads is one and a VM whose settings don't read
+/// runs, its pid file naming a running QEMU: what that VM uses can't be known.
 pub fn other_using(
-    except: Option<&str>,
+    except: Option<&Path>,
     whether: &str,
     uses: impl Fn(&Vm) -> bool,
 ) -> Result<Option<String>> {
     let reg = listed(whether)?;
     let mut unread = None;
-    for e in reg.vms.iter().filter(|e| Some(e.name.as_str()) != except) {
+    for e in reg.vms.iter().filter(|e| Some(e.dir.as_path()) != except) {
         match Vm::load(&e.dir) {
             Ok(other) if uses(&other) => return Ok(Some(e.name.clone())),
             Ok(_) => {}
@@ -2468,7 +2469,7 @@ pub fn other_suspended(
     ours: impl Fn(&Path) -> bool,
 ) -> Result<Option<Suspended>> {
     let reg = listed(whether)?;
-    let others = (reg.vms.iter()).filter(|e| e.name != vm.name());
+    let others = (reg.vms.iter()).filter(|e| e.dir != vm.dir);
     let mut unknown = None;
     for e in others.filter(|e| crate::suspend::saved_in(&e.dir)) {
         let settings = Vm::load(&e.dir);
