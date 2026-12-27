@@ -39,9 +39,9 @@
 //! UHD 630 on Windows neither (**measured**). KosmicKrisp's surface on macOS offers FIFO and
 //! IMMEDIATE alone, and it lists no such extension (**read from code**, Mesa 26.3.2).
 //!
-//! **FIFO_LATEST_READY in FIFO's place (measured**, 2026-12-27, a test program with this module's
-//! images and turns, not the library, in Wayland windows of compositors with no screen, on an RTX
-//! 5080 Laptop GPU, the host busy with other work**).** From the guest's frame to the screen, and
+//! **What FIFO_LATEST_READY gains and costs.** **Measured** 2026-12-27 with a test program that has
+//! this module's images and turns, not with the library, in Wayland windows of compositors with no
+//! screen, on an RTX 5080 Laptop GPU whose host was busy: from the guest's frame to the screen, and
 //! the frames shown a second, medians of 3 runs at 120 Hz and of 6 at 60 Hz, the guest drawing at
 //! the screen's rate:
 //!
