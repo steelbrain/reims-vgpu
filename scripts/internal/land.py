@@ -64,8 +64,8 @@ Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 not
 4 landed, and the Windows host's tests are red.
 
 Machines: git's configuration names those that a leg of each kind may take, one value each, in the order to
-try them, and a landing takes the first with room, leaving one that a queued job wants to itself where there
-is another:
+try them. A landing takes the first with room. Where none has any, the leg queues on each of them, and the
+first to start it runs it. One that a queued job wants to itself is left to that where there is another:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
 The kinds are linux; lints (a Linux machine with cbindgen); amd, nvidia, intel; conformance, a VA-API card for
@@ -547,6 +547,31 @@ def free(words, ram, nodes):
     return not any(want.get("gpu") == g["alias"] or g["id"].startswith(want.get("gpu", "-")) for g in busy)
 
 
+def machines_of(kind, repo):
+    """The words of each machine that git's configuration names for KIND, but one that a job as urgent as a
+    landing's has to itself or waits for so."""
+    choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
+    status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True).stdout
+    try:
+        status = json.loads(status)
+        alone = kept(status) | {n["facts"]["node"] for n in status["nodes"] if n["exclusive_job"]}
+    except (ValueError, KeyError):
+        return choices
+    return [c for c in choices if not any(f"node={n}" in c for n in alone)]
+
+
+def machine_of(job):
+    """The machine that a queued JOB of potluck's status is for, by its name or its workspace's."""
+    return job["spec"]["on"].get("node") or (job["spec"].get("workspace") or "").rpartition("-w")[0]
+
+
+def kept(status):
+    """The machines left to a job that waits to have one alone, if it is as urgent as a landing's: each job
+    that starts there meanwhile keeps it waiting, and behind one that holds the line none starts."""
+    return {machine_of(j) for j in status["queued"] if j["spec"]["priority"] >= 5
+            and (j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line"))}
+
+
 def place(kind, ram, repo, workspace=None):
     """(the words of a machine of KIND, whether it has RAM GiB and its GPU free now): the one WORKSPACE is
     on, where a step before made one; else of those git's configuration names the first with room, else, of
@@ -558,22 +583,16 @@ def place(kind, ram, repo, workspace=None):
         return (choices[0] if choices else KINDS.get(kind, "").split()), False
     status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True).stdout
 
-    def of(job):  # the machine it is for, by its name or its workspace's
-        return job["spec"]["on"].get("node") or (job["spec"].get("workspace") or "").rpartition("-w")[0]
-
     try:
         status = json.loads(status)
-        # A machine is left to a job that waits to have it alone, if it is as urgent as a landing's: each
-        # job that starts there meanwhile keeps it waiting, and behind one that holds the line none starts.
-        held = {of(j) for j in status["queued"] if j["spec"]["priority"] >= 5
-                and (j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line"))}
+        held = kept(status)
         nodes = {n["facts"]["node"]: {**n, "exclusive_job": n["exclusive_job"] or n["facts"]["node"] in held}
                  for n in status["nodes"] if n["alive"]}
         # What the jobs ahead of a landing's ask for, in the RAM of their machine.
         asked = dict.fromkeys(nodes, 0)
         for j in status["queued"]:
-            if of(j) in asked and j["spec"]["priority"] >= 5:
-                asked[of(j)] += j["spec"]["request"]["ram_mib"] / nodes[of(j)]["ram_capacity_mib"]
+            if machine_of(j) in asked and j["spec"]["priority"] >= 5:
+                asked[machine_of(j)] += j["spec"]["request"]["ram_mib"] / nodes[machine_of(j)]["ram_capacity_mib"]
     except (ValueError, KeyError):
         return choices[0], False
     for words in choices:
@@ -657,8 +676,6 @@ class Landing:
         text = shell((body or step.body).replace("$LAND_BASE", self.base))
         log = self.out / f"{tip[:12]}-{name}-{number}.log"
         again = f"-{int(time.time())}" if name in self.options.again else retry
-        key = (f"land-{tip[:12]}-{name}-{number}-{hashlib.sha256(' '.join([*words, text]).encode()).hexdigest()[:8]}"
-               f"{again}")
         (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
         carry = (driver(self.repo) if "mac-tests.sh build" in text else []) + [
             x for named in self.runtime for x in ("--carry", named)]
@@ -668,48 +685,34 @@ class Landing:
         qemu_img = git("config", "--get", "land.qemuimg", cwd=self.repo, check=False).stdout.strip()
         if qemu_img and name == "ctl-tests":
             carry += ["--env", f"REIMS_CTL_TEST_QEMU_IMG={qemu_img}"]
-        line = dispatch_line(leg, step, words) + [*extra, *carry] + ["--key", key, "--label", f"land={name}",
-                                                                "--", "bash", "-lc", text]
-        answer = log.with_suffix(".dispatch")
-        # dispatch returns once the job starts: its id is read from its output meanwhile.
-        with open(answer, "w") as f:
-            sent = subprocess.Popen(line, cwd=self.tree, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        job = None
-        while job is None:
-            found = re.search(r'"job": ?"([\w-]+)"', answer.read_text())
-            if found:
-                job = found.group(1)
-            elif sent.poll() is not None:
-                found = re.search(r'"job": ?"([\w-]+)"', answer.read_text())
-                if not found:
-                    log.write_text(answer.read_text())
-                    return 2, log, None
-            else:
-                time.sleep(1)
-        with self.lock:
-            self.live.add(job)
+
+        def send(words, copy=""):
+            key = hashlib.sha256(" ".join([*words, text]).encode()).hexdigest()[:8]
+            return self.send([*dispatch_line(leg, step, words), *extra, *carry,
+                              "--key", f"land-{tip[:12]}-{name}-{number}-{key}{again}", "--label", f"land={name}",
+                              "--", "bash", "-lc", text], log.with_suffix(f".dispatch{copy}"))
+
+        job, sent = send(words)
+        if not job:
+            log.write_text(log.with_suffix(".dispatch").read_text())
+            return 2, log, None
         say(f"{name}: job {job} ({' '.join(words)}{', step ' + str(number) if len(leg.steps) > 1 else ''})")
+        if number == 1 and self.waits(job):
+            job, words = self.first(name, {job: words}, leg.kind, send)
+            (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
         asked = told = time.time()
         while True:
             code = subprocess.run(["potluck", "wait", "-q", "--max-wait", "30s", job], capture_output=True,
                                   stdin=subprocess.DEVNULL).returncode
             if self.stopping.is_set():
-                subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+                self.drop(job)
                 code = 130
                 break
             if code != 3:
                 break
-            # One that still waits, while another machine has room, goes there.
-            if number == 1 and self.waits(job):
-                other, room = place(leg.kind, max(s.ram for s in leg.steps), self.repo)
-                if room and other != words:
-                    say(f"{name}: job {job} still waits, and {other[0]} has room")
-                    subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
-                    return self.job(name, number, leg, step, other, extra, body, retry)
             if time.time() - told > 900 and self.waits(job):
                 told = time.time()
-                why = re.findall(r"^(waits.*|first in line.*)$", self.why(job), re.M)
-                say(f"{name}: job {job} has waited {(told - asked) / 60:.0f} min: {'; '.join(why) or 'in the queue'}")
+                self.tell_wait(name, job, asked)
         with self.lock:
             self.live.discard(job)
         with open(log, "w") as f:
@@ -723,6 +726,66 @@ class Landing:
         sent.wait()
         found = re.search(r"^land: workspace (\S+)$", log.read_text(errors="replace"), re.M)
         return code, log, found.group(1) if found else None
+
+    def send(self, line, answer):
+        """(the id of the job that the dispatch LINE queues, or None, the dispatch's process)."""
+        # dispatch returns once the job starts: its id is read from its output, the file ANSWER, meanwhile.
+        with open(answer, "w") as f:
+            sent = subprocess.Popen(line, cwd=self.tree, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        while True:
+            ended = sent.poll() is not None
+            found = re.search(r'"job": ?"([\w-]+)"', answer.read_text())
+            if found:
+                with self.lock:
+                    self.live.add(found[1])
+                return found[1], sent
+            if ended:
+                return None, sent
+            time.sleep(1)
+
+    def first(self, name, copies, kind, send):
+        """(job, words) of the first job to start: that of COPIES ({job: words}), or one of those that SEND queues
+        on every other machine of KIND, as nobody knows which has room first. The rest are cancelled then."""
+        for n, other in enumerate(machines_of(kind, self.repo), 2):
+            if other not in copies.values() and not self.stopping.is_set():
+                job, _ = send(other, f"-{n}")
+                if job:
+                    copies[job] = other
+        if len(copies) > 1:
+            say(f"{name}: queued on {len(copies)} machines: {', '.join(f'{j} ({w[0]})' for j, w in copies.items())}")
+        asked = told = time.time()
+        while not self.stopping.is_set():
+            states = {job: self.state(job) for job in copies}
+            started = [job for job in copies if states[job] not in ("queued", "cancelled")]
+            if started or all(state == "cancelled" for state in states.values()):
+                break
+            if time.time() - told > 900:
+                told = time.time()
+                self.tell_wait(name, next(job for job in copies if states[job] == "queued"), asked)
+            time.sleep(3)
+        else:
+            started = []
+        job = (started or list(copies))[0]
+        for other in copies:
+            if other != job:
+                self.drop(other)
+        if started and len(copies) > 1:
+            say(f"{name}: {job} started ({copies[job][0]})")
+        return job, copies[job]
+
+    def drop(self, job):
+        subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+        with self.lock:
+            self.live.discard(job)
+
+    def tell_wait(self, name, job, asked):
+        why = re.findall(r"^(waits.*|first in line.*)$", self.why(job), re.M)
+        say(f"{name}: job {job} has waited {(time.time() - asked) / 60:.0f} min: {'; '.join(why) or 'in the queue'}")
+
+    def state(self, job):
+        """What `potluck why` calls JOB: queued, running, succeeded, cancelled and so on."""
+        found = re.match(rf"job {re.escape(job)} (?:is |was )?(\w+)", self.why(job))
+        return found[1] if found else "queued"  # its daemon did not answer
 
     def why(self, job):
         return subprocess.run(["potluck", "why", job], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout

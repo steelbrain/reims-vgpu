@@ -580,11 +580,18 @@ class Scripts(Origin):
 class Place(Origin):
     """The machine a job is sent to, of three that git's configuration names."""
 
+    def setUp(self):
+        super().setUp()
+        for n in range(3):
+            self.git("config", "--add", "land.linux", f"node=n{n}")
+
     def place(self, reserved, queued):
         """Its name, and whether it has room, with RESERVED of each one's 100 GiB in use and QUEUED (its number,
         GiB, priority, and whether it asks for the machine to itself)."""
-        for n in range(3):
-            self.git("config", "--add", "land.linux", f"node=n{n}")
+        words, room = self.asked(reserved, queued, lambda: land.place("linux", 8, self.main))
+        return words[0].removeprefix("node="), room
+
+    def asked(self, reserved, queued, ask):
         status = {"nodes": [{"alive": True, "exclusive_job": None, "gpus_busy": [], "ram_capacity_mib": 102400,
                              "ram_reserved_mib": ram * 1024, "facts": {"node": f"n{n}", "gpus": []}}
                             for n, ram in enumerate(reserved)],
@@ -594,8 +601,7 @@ class Place(Origin):
         said = types.SimpleNamespace(stdout=json.dumps(status))
         run = subprocess.run
         with mock.patch.object(subprocess, "run", lambda c, **k: said if c[0] == "potluck" else run(c, **k)):
-            words, room = land.place("linux", 8, self.main)
-        return words[0].removeprefix("node="), room
+            return ask()
 
     def test_the_first_with_room_takes_it(self):
         self.assertEqual(self.place([99, 90, 0], [(1, 50, 5, False)]), ("n1", True))
@@ -605,6 +611,10 @@ class Place(Origin):
         queued = [(n, ram, priority, False) for n, ram, priority in ((0, 18, 5), (1, 13, 5), (2, 6, 5), (2, 6, 5), (2, 90, 3))]
         self.assertEqual(self.place([99, 99, 99], queued), ("n2", False))
         self.assertEqual(self.place([99, 99, 99], []), ("n0", False))
+
+    def test_a_leg_queues_on_none_that_a_job_has_alone(self):
+        named = self.asked([99, 99, 99], [(1, 6, 5, True), (2, 6, 4, True)], lambda: land.machines_of("linux", self.main))
+        self.assertEqual(named, [["node=n0"], ["node=n2"]])
 
     def test_one_that_a_job_waits_to_have_alone_is_left_to_it(self):
         self.assertEqual(self.place([99, 99, 0], [(0, 60, 5, False), (1, 70, 5, False), (2, 1, 5, True)]), ("n0", False))
@@ -702,6 +712,32 @@ class Here(unittest.TestCase):
             self.assertFalse(alone())
         self.assertEqual(landing.job.call_count, 1)
         self.assertIn("a_refused_create_leaves_no_gpu_device_live by SIGSEGV\n    kernel: c_harness[7]: segfault at 0", said[0])
+
+    def test_a_leg_that_waits_queues_on_every_machine_and_the_first_to_start_it_runs_it(self):
+        landing, sent, at = self.landing(), [], iter([["queued"] * 3, ["queued", "running", "queued"]])
+        states = {}
+
+        def send(line, answer):
+            sent.append(line)
+            return f"a-{len(sent)}", mock.Mock()
+
+        def state(job):
+            if not states:
+                states.update(zip(("a-1", "a-2", "a-3"), next(at)))
+            return states.pop(job)
+
+        landing.send, landing.state, landing.waits = send, state, lambda job: True
+        machines = [[f"node=n{n}"] for n in range(3)]
+        with mock.patch.object(land, "machines_of", lambda *_: machines), mock.patch.object(time, "sleep"), \
+                mock.patch.object(land, "git", lambda *_, **__: types.SimpleNamespace(stdout="")):
+            leg = land.LEGS["ctl-lints"]
+            self.assertEqual(landing.job("ctl-lints", 1, leg, leg.steps[0], ["node=n0"])[0], 0)
+        self.assertEqual([line[line.index("--on") + 1] for line in sent], ["node=n0", "node=n1", "node=n2"])
+        self.assertEqual(len({line[line.index("--key") + 1] for line in sent}), 3)  # potluck joins jobs of one key
+        said = (self.root / "potluck.said").read_text().splitlines()
+        self.assertEqual([s for s in said if "cancel" in s], ["cancel a-1", "cancel a-3"])
+        self.assertIn("wait -q --max-wait 30s a-2", said)
+        self.assertEqual((self.root / f"{'0' * 12}-ctl-lints.on").read_text(), "node=n1")
 
     def test_a_red_that_passed_alone_is_green_for_a_second_call_too(self):
         script = f"echo ran >> '{self.root}/runs'; exit 1"
