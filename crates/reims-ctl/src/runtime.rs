@@ -4166,15 +4166,42 @@ pub fn end_with_session(vm: &Vm, within: Duration, progress: impl FnMut(&str)) -
 }
 
 /// Whether the running `vm` has no macOS up that could shut down: its graphics driver has not
-/// started ([`driver_started`]).
+/// started ([`driver_started`]), and no kernel runs ([`kernel_runs`]). The driver alone would not
+/// do: a macOS runs on without one that takes display changes where its OpenCore image holds
+/// drivers from before 2026-12-05 that a start could not replace, or where the driver did not
+/// start, and shuts down by the keys and the power button as any other. Where QEMU does not say
+/// whether a kernel runs, macOS counts as up: a power-off would lose what is unsaved in it.
 pub fn no_macos_yet(vm: &Vm) -> bool {
-    driver_started(vm) == Some(false)
+    driver_started(vm) == Some(false) && kernel_runs(vm) == Some(false)
+}
+
+/// Whether an operating system's kernel runs in the running x86-64 `vm`, by its first processor's
+/// interrupt table ([`kernels_table`]); None where QEMU does not say.
+fn kernel_runs(vm: &Vm) -> Option<bool> {
+    let mut q = qmp::Qmp::connect(&vm.qmp_socket(), PAUSE_WAIT).ok()?;
+    let asked = json!({ "command-line": "info registers" });
+    let said = q.execute("human-monitor-command", Some(asked)).ok()?;
+    kernels_table(said.as_str()?)
+}
+
+/// Whether the interrupt table that `registers`, QEMU's `info registers` of an x86-64 processor,
+/// has (`IDT=`, its base and its limit) is a kernel's: in the upper half of the address space,
+/// where macOS maps its kernel, and keeps the table while an app runs too. The firmware, OpenCore
+/// and macOS's boot loader run on the firmware's table, in the low 4 GiB.
+///
+/// **Measured** (2026-12-27, KVM, two looks a second): of macOS 26.7.2 with its drivers of
+/// 2026-11-07, 4 looks before its kernel had the low table and the 105 after them, to its end, the
+/// high one; a VM with an empty disk had the low one in all 50.
+fn kernels_table(registers: &str) -> Option<bool> {
+    let table = registers.lines().find_map(|l| l.strip_prefix("IDT="))?;
+    let base = u64::from_str_radix(table.split_whitespace().next()?, 16).ok()?;
+    Some(base >> 63 == 1)
 }
 
 /// Whether macOS's kernel has started the graphics driver in the running `vm`, which takes the
 /// display changes (reims-graphics-pci's `display-changes`) as it starts, and lets them go at a
 /// reset: before that the VM is at its firmware, OpenCore's picker or the kernel's start. Drivers
-/// from before that look as if they had not started. `None` where the device can't tell: an arm64
+/// from before that look as if they had not started ([`no_macos_yet`]). `None` where the device can't tell: an arm64
 /// VM's, whose displays have no connected state, VMware SVGA's, an older QEMU's, and a QEMU that
 /// does not answer.
 pub fn driver_started(vm: &Vm) -> Option<bool> {
@@ -7648,6 +7675,15 @@ mod tests {
         crate::vm::check_socket_path(&Path::new("/run").join("s.qmp")).unwrap();
     }
 
+    /// The tables of QEMU's `info registers` with macOS 26.7.2 at its desktop, as QEMU 11.2 writes
+    /// them.
+    const KERNEL_REGISTERS: &str =
+        "GDT=     fffff68380039000 00000097\r\nIDT=     fffff68380094000 00001000\r\n";
+
+    /// The same at the firmware.
+    const FIRMWARE_REGISTERS: &str =
+        "GDT=     00000000fffffeb0 0000003f\r\nIDT=     000000000081ef58 00000fff\r\n";
+
     /// The file a [`FakeQemu`]'s disk writes, which `query-block` names.
     const FULL_FILE: &str = "/vms/t/disk.qcow2";
 
@@ -7669,6 +7705,9 @@ mod tests {
         /// Whether macOS's graphics driver has started ([`no_macos_yet`]).
         #[cfg(unix)]
         driver: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Whether its kernel runs ([`kernel_runs`]).
+        #[cfg(unix)]
+        kernel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     #[cfg(unix)]
@@ -7727,6 +7766,8 @@ mod tests {
             let broke = broke_off.clone();
             let driver = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let started = driver.clone();
+            let kernel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let runs = kernel.clone();
             let asked = crate::testenv::fake_qmp(&vm.qmp_socket(), move |asked| {
                 let command = asked["execute"].as_str().unwrap_or_default();
                 if refused.contains(&command) {
@@ -7748,6 +7789,10 @@ mod tests {
                         Some("connected") => json!(1),
                         Some("display-changes") => json!(started.load(Ordering::SeqCst)),
                         _ => json!({}),
+                    },
+                    "human-monitor-command" => match runs.load(Ordering::SeqCst) {
+                        true => json!(KERNEL_REGISTERS),
+                        false => json!(FIRMWARE_REGISTERS),
                     },
                     "query-migrate" if writes.load(Ordering::SeqCst) => {
                         json!({ "status": "active" })
@@ -7787,6 +7832,8 @@ mod tests {
                 broke_off,
                 #[cfg(unix)]
                 driver,
+                #[cfg(unix)]
+                kernel,
             }
         }
 
@@ -8517,8 +8564,40 @@ mod tests {
 
         let f = FakeQemu::new("leave-firmware", "running", false);
         f.driver.store(false, Ordering::SeqCst);
+        f.kernel.store(false, Ordering::SeqCst);
         assert_eq!(end(&f, long), ["powered off"]);
         assert!(!f.commands().contains(&"send-key".to_owned()));
+    }
+
+    /// A macOS whose graphics driver takes no display changes, as those from before 2026-12-05, or
+    /// did not start, is asked to shut down at the session's end and given its time, as any other:
+    /// its kernel runs. So is one of which QEMU does not say whether it does.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_s_end_asks_a_macos_with_no_driver_to_shut_down() {
+        for (tag, refused) in [
+            ("leave-old-driver", &[] as &'static [&'static str]),
+            ("leave-no-registers", &["human-monitor-command"]),
+        ] {
+            let f = FakeQemu::refusing(tag, "running", false, refused);
+            f.driver.store(false, Ordering::SeqCst);
+            let mut steps = Vec::new();
+            let said = |s: &str| steps.push(s.to_string());
+            end_with_session(&f.vm, Duration::from_millis(600), said).unwrap();
+            assert_eq!(steps[0], KEYS_SENT, "{tag}");
+            assert_eq!(steps[steps.len() - 2..], [NO_SHUTDOWN, "powered off"]);
+        }
+    }
+
+    /// A kernel's interrupt table is told from the firmware's by where it lies, and an answer
+    /// without one tells nothing.
+    #[test]
+    fn a_kernel_is_known_by_its_interrupt_table() {
+        assert_eq!(kernels_table(KERNEL_REGISTERS), Some(true));
+        assert_eq!(kernels_table(FIRMWARE_REGISTERS), Some(false));
+        let reset = "GDT=     00000000 0000ffff\r\nIDT=     00000000 0000ffff\r\n";
+        assert_eq!(kernels_table(reset), Some(false));
+        assert_eq!(kernels_table(""), None);
     }
 
     /// A session that ends while a stop of the VM is under way, which waits for macOS as long as it
