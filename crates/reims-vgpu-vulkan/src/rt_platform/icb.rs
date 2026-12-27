@@ -18,13 +18,15 @@
 //!   answers nil, counted under its kind (`rt-refused-gap` for `Gap::IndirectCommandBuffers`, its
 //!   kind named in the boot diagnostics, `IndirectCommandBuffers-<kind>`, and in the first line of
 //!   each kind): `Extension` where rt runs no commands on the device at all, `CommandTypes` for no
-//!   type, a type past the four draws' and the two dispatches' (mesh draws) or draws beside
-//!   dispatches, its lines naming the
-//!   descriptor's types in hex (`command types 0x80`; `super::diag::TypedCause`),
+//!   type, a type past Metal's or dispatches beside draws, its lines naming the descriptor's types
+//!   in hex (`command types 0x21`; `super::diag::TypedCause`), `DrawsAndMeshDraws` for mesh draws
+//!   beside other draws, `MeshStages` for mesh draws on a device without the mesh stages,
 //!   `TessellationStages` for patch draws alone on a device whose executions do not run the
 //!   tessellation stages (a buffer of other draws too is refused at an execution of patches there),
 //!   `BindCount` past 31 vertex, fragment or kernel buffers, and `Capacity` for more commands than the
-//!   device runs in one execution. A buffer of no commands is made, as Metal makes one. A
+//!   device runs in one execution. A buffer of mesh draws alone is made, as every Mac measured makes
+//!   one, and stays without a draw: the guest's device makes no mesh pipeline state for one
+//!   (docs/accuracy-ledger.md). A buffer of no commands is made, as Metal makes one. A
 //!   descriptor of a resource index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil,
 //!   counted.
 //! - **Its memory.** Its records lie in a block the host took for them where a VM can be suspended

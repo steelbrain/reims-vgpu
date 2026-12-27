@@ -178,6 +178,9 @@ Among rt's gaps
 (`rt-refused-gap`), where a Mac makes it: a state whose mesh function takes threadgroup memory as
 an argument, an `NSError`. So is one whose `maxVertexAmplificationCount` is above 1, the
 translator's refusal.
+Mesh draws in an indirect command buffer, which rt runs since metal2vulkan afff7da761, are answered
+no, as on the AMD and Intel Macs: they are Apple9's (`IndirectMeshDraws`, `device_info.rs`), and need
+the guest's yes, the bundle's setters and draws, their wire records and decoding, and rt's calls.
 A dispatch whose stage-in region is read from a buffer
 (`setStageInRegionWithIndirectBuffer:indirectBufferOffset:`) reads it as its threads run, where
 Metal reads it before the first one does: only a kernel that writes the region its own dispatch
