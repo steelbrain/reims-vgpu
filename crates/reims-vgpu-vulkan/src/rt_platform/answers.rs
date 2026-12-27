@@ -46,9 +46,10 @@
 //!   (macOS 26.7.1, `oracle_caps`) and the M3 Max answer yes;
 //! - `programmableSamplePositionsSupported` is rt's (its
 //!   `Device::programmable_sample_positions_supported`): yes where the device lists
-//!   `VK_EXT_sample_locations` with Metal's grid of positions at every sample count it renders,
-//!   and no elsewhere, where rt refuses a pass's positions other than the defaults, as Metal
-//!   refuses them on a device that does not support them;
+//!   `VK_EXT_sample_locations` with Metal's grid of positions at every sample count it renders
+//!   and has unified image layouts (`unifiedImageLayouts`), without which no pass with a depth
+//!   attachment could take them, and no elsewhere, where rt refuses a pass's positions other than
+//!   the defaults, as Metal refuses them on a device that does not support them;
 //! - whether the guest's OpenGL renderer is given the settings that leave its provoking vertex, its
 //!   polygons drawn as points, its strips' restart index and its clip space's z to the driver
 //!   (`Flags`' `supports_gl_raster_modes`) is rt's: yes where it draws all four

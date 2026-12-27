@@ -431,9 +431,9 @@ fn texel_bytes(format: rt::PixelFormat) -> u64 {
 pub struct RecordedPassDescriptor;
 
 /// Whether rt refused a pass for its sample positions alone: rt builds no pass that sets other
-/// than the default ones and resolves its depth attachment, nor one that has a depth attachment on
-/// a device without unified image layouts (`Gap::RenderPass` of `SamplePositions`), and takes none
-/// on a device that has no programmable ones, nor more of them than the pass has samples
+/// than the default ones and resolves its depth attachment (`Gap::RenderPass` of
+/// `SamplePositions`), and takes none on a device that has no programmable ones, as one without
+/// unified image layouts, nor more of them than the pass has samples
 /// (`Refusal::SamplePositions`). Without them the pass is rt's, or refused for another cause.
 pub fn refuses_sample_positions(error: &rt::Error) -> bool {
     matches!(

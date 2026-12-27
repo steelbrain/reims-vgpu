@@ -5244,9 +5244,8 @@ mod tests {
     /// left edge runs down the middle of the target's column 1 covers in that column no sample of
     /// four in the pixel's left half, each of four in its right half, and some of the default
     /// ones, which the pixel's resolved colour tells. Counted nowhere. On a device that has no
-    /// programmable positions the pass renders at the default ones, counted. With a depth
-    /// attachment it renders at its own where the device's image layouts are unified, and
-    /// elsewhere at the default ones, counted.
+    /// programmable positions, as one without unified image layouts, the pass renders at the
+    /// default ones, counted. A pass with a depth attachment does the same.
     #[test]
     fn a_pass_renders_at_its_sample_positions_on_vulkan() {
         let platform = RtPlatform::new();

@@ -92,8 +92,9 @@ pub enum Unbuilt {
     /// encodes nothing.
     Blit,
     /// A render pass's sample positions, other than the default ones, where rt takes none of them:
-    /// in a pass with a depth attachment, on a device that has no programmable ones, or more of
-    /// them than the pass has samples (`super::descriptor`). The pass renders at the default ones.
+    /// in a pass that resolves its depth attachment, on a device that has no programmable ones, or
+    /// more of them than the pass has samples (`super::descriptor`). The pass renders at the
+    /// default ones.
     RenderPass,
     /// Rasterization rate maps, their descriptors and layers: rt has none. A layer's creation
     /// answers nil, and a descriptor keeps no layer.
