@@ -224,6 +224,8 @@ mod tests {
             "sent: 900 frames for one node, 899 acknowledged, 3 sent again, 390 Mbit/s and 92 us \
              each, 880 by 802.11n MCS 15 at 40 MHz, 20 by older rate 54",
             "data heard for the VM: 900 frames, 12 sent again",
+            "unread frames for the VM: 1 with another header, 2 short, 3 with broken elements, 4 \
+             long, 5 with another protocol",
             "what nodes near said of themselves: 40 frames, 0 sent again, 39 by older rate 6, 1 by \
              older rate 24",
         ] {

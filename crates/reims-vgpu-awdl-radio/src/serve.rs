@@ -176,6 +176,40 @@ impl std::fmt::Display for Counts {
     }
 }
 
+/// Frames for this VM that the link's reader could not take. Count the reasons
+/// separately from frames too large to pass to the guest at all.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Unread {
+    header: u64,
+    short: u64,
+    elements: u64,
+    long: u64,
+    protocol: u64,
+}
+
+impl Unread {
+    fn note(&mut self, why: frame::Refused) {
+        let count = match why {
+            frame::Refused::NotTheLinks => &mut self.header,
+            frame::Refused::Short => &mut self.short,
+            frame::Refused::Elements => &mut self.elements,
+            frame::Refused::Long => &mut self.long,
+            frame::Refused::Protocol => &mut self.protocol,
+        };
+        *count = count.saturating_add(1);
+    }
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} with another header, {} short, {} with broken elements, {} long, {} with another protocol",
+            self.header, self.short, self.elements, self.long, self.protocol
+        )
+    }
+}
+
 /// A meeting channel of a card's, and the host's connections on that card at the time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Spot {
@@ -224,6 +258,7 @@ struct InUse {
     stopped: u64,
     sent: Sent,
     came: Came,
+    unread: Unread,
     transfers: Transfers,
     /// The frames by which the nodes near find each other.
     presence: Came,
@@ -1852,6 +1887,7 @@ impl Service {
                 stopped: 0,
                 sent: Sent::default(),
                 came: Came::default(),
+                unread: Unread::default(),
                 transfers: Transfers::default(),
                 presence: Came::default(),
             };
@@ -2274,6 +2310,7 @@ impl Service {
                 flow,
                 sent,
                 came,
+                unread,
                 transfers,
                 presence,
                 ..
@@ -2331,6 +2368,9 @@ impl Service {
                             flow.data(now);
                             came.add(&got);
                             transfers.got(&got, now);
+                        }
+                        Err(why) if got.frame.get(4..10) == Some(&radio.address.0) => {
+                            unread.note(why);
                         }
                         _ => {}
                     }
@@ -2731,6 +2771,9 @@ impl Service {
         if used.came.frames > 0 {
             log::info!("data heard for the VM: {}", used.came);
         }
+        if used.unread != Unread::default() {
+            log::info!("unread frames for the VM: {}", used.unread);
+        }
         if used.presence.frames > 0 {
             log::info!("what nodes near said of themselves: {}", used.presence);
         }
@@ -2796,6 +2839,7 @@ mod tests {
         for end in [&ours, &guest] {
             end.set_nonblocking(true).unwrap();
         }
+        packets.set_nonblocking(true).unwrap();
         card.set_nonblocking(true).unwrap();
         let service = Service {
             given: Given {
@@ -2867,6 +2911,7 @@ mod tests {
             stopped: 0,
             sent: Sent::default(),
             came: Came::default(),
+            unread: Unread::default(),
             transfers: Transfers::default(),
             presence: Came::default(),
         }
@@ -2942,6 +2987,31 @@ mod tests {
         let mut buffer = [0; 512];
         let went = (0..6).map_while(|_| card.recv(&mut buffer).ok()).count();
         assert_eq!((went, service.counts.crowded), (5, 0));
+    }
+
+    #[test]
+    fn the_receiver_counts_unread_frames_only_for_its_guest() {
+        let (mut service, _guest, card) = service();
+        service.radio = Some(in_use());
+        let send = |bytes: &[u8]| {
+            let mut heard = vec![0, 0, 8, 0, 0, 0, 0, 0];
+            heard.extend_from_slice(bytes);
+            card.send(&heard).unwrap();
+        };
+        let mut data = frame::write_data(OWN, NODE, 3, &[0x60; 40]);
+        send(&data);
+        send(&data[..34]);
+        data[39] = 0;
+        send(&data);
+        data[4..10].copy_from_slice(&NODE.0);
+        send(&data);
+        service.hear();
+        let used = service.radio.as_ref().unwrap();
+        assert_eq!(used.came.frames, 1);
+        assert_eq!(
+            used.unread.to_string(),
+            "0 with another header, 1 short, 0 with broken elements, 0 long, 1 with another protocol"
+        );
     }
 
     #[test]

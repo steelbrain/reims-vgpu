@@ -156,10 +156,11 @@ the VM has it, and if not, why.
 
 **On Linux, an Intel AX200 with `iwlmvm` can share one 2.4 GHz connection on channel 6
 at 20 MHz.** Leave the computer connected. The VM's direct link stays on channel 6.
-If the other device divides its time between that channel and another, transfers can
-slow down. In one test with the computer connected, a 1 MB file took about 6.3 seconds in
-each direction between a macOS VM and a MacBook. We used a test program over the direct
-link. This checks connectivity and tells us little about sustained AirDrop speed.
+When the other device divides its time between channels, transfers can slow down.
+With the host connected, a test program sent 32 MB over the direct link in 218 seconds
+from a macOS 26.7.2 VM to a MacBook and 211 seconds the other way. Both copies matched
+the originals. That measures TCP throughput on the link (about 1.2 Mbit/s each way).
+AirDrop can use a different transport.
 
 If you already installed the sharing services, run
 `reims-ctl bluetooth-sharing install` again to update them.
@@ -248,9 +249,9 @@ you've renewed it.
   at the second VM start after you install the Bluetooth service. In a VM you install one of these
   in, or upgrade to it, it begins once you shut the VM down and start it again: a restart inside
   macOS isn't enough.
-- The one real device we've tried AirDrop with is an iPhone. It sent a photo to a macOS 26.7.2 VM over
-  an Intel Wi-Fi card. We haven't sent anything from a VM to a real iPhone, nor used AirDrop with a
-  real Mac.
+- An iPhone sent a photo to a macOS 26.7.2 VM over an Intel Wi-Fi card. We haven't
+  sent a file from a VM to an iPhone. A 2019 MacBook found the VM while the host
+  stayed on Wi-Fi, but a 32 MB AirDrop transfer to the VM timed out.
 - Open the other device's share screen once the VM is set to Everyone. The iPhone's didn't show the
   VM when it had been open before, and did once it was opened again.
 - The service may change your computer's network settings, which it needs to share the card. It

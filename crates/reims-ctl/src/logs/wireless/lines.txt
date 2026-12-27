@@ -228,6 +228,7 @@ sent: {n} frames for one node, {n} acknowledged, {n} sent again, {n} Mbit/s and 
 sent: {n} frames for one node, {n} acknowledged, {n} sent again, {n} Mbit/s and {n} us each
 data heard for the VM: {n} frames, {n} sent again, {rates}
 data heard for the VM: {n} frames, {n} sent again
+unread frames for the VM: {n} with another header, {n} short, {n} with broken elements, {n} long, {n} with another protocol
 what nodes near said of themselves: {n} frames, {n} sent again, {rates}
 what nodes near said of themselves: {n} frames, {n} sent again
 a node asks for block acknowledgement, which the direct link has none of
