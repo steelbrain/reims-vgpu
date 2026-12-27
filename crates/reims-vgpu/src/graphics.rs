@@ -5475,12 +5475,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     },
                     ..RgfxComplete::default()
                 };
-                poster.post(complete.as_bytes());
                 let ns = taken_at.map_or(0, |at| {
                     let waited = self.pool.now().saturating_duration_since(at).as_nanos();
                     u64::try_from(waited).unwrap_or(u64::MAX)
                 });
                 decode::count_create_answered(ns, made);
+                poster.post(complete.as_bytes());
             }
         });
     }
