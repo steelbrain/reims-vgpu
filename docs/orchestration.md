@@ -42,6 +42,12 @@ starts none.
   ([development.md](development.md), "CI"). Read its run when it ends. A red one
   is mended forward at once, before the next landing: `--push` refuses while
   master's newest ended run is red, but with `--fixes-ci`, for the mend.
+- **The Windows host's tests run behind the push**, and nothing waits for them, so
+  a red one is easily missed. The landing keeps a record that it owes them until
+  they end green. The next push is refused while such a run ended red, or never
+  ended, and nobody said why: read it, then name it with `--behind TIP=WHY`, what
+  it found and who mends it. The mend need not be in yet, so it holds nothing up.
+  Each later landing prints the reason, until such a run ends green.
 - **The disk is tidied after each push.** `land.py` runs
   `scripts/internal/tidy_disk.py`, which removes what is ours and over: cargo's
   checkouts of metal2vulkan that nothing names, our potluck workspaces whose

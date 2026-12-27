@@ -28,6 +28,8 @@ and moves origin's development and master to it.
    back. The main checkout's development follows where it is checked out and clean, tidy_disk.py removes
    what landings and lanes leave on this machine's disk and says what is left, and the Windows
    host's tests run after it, but where a later landing that runs them too comes before they begin.
+   Nothing waits for those, so a landing keeps a record that it owes them until they end green. The next
+   push is refused while a run ended red, or never ended, that nobody explained (--behind).
 
   --push        push once every leg is green; without it the landing ends there
   --boot CMD    a guest boot as a leg: CMD runs here with the shell, in the frozen tree, with
@@ -43,6 +45,10 @@ and moves origin's development and master to it.
                 where the tree to be pushed is not TIP's, and then the cheap ones always, and another where
                 the difference asks for it. The trees are compared after the last rebase
   --fixes-ci    this landing mends the red run on master, which otherwise stops a push
+  --behind TIP=WHY
+                the Windows host's tests behind the landing of TIP ended red, or never ended: say what they
+                found and who mends it. Kept beside that landing's logs, and printed by each later one until
+                such a run ends green
   --card KIND=ID/NODE
                 the tests on the GPUs of KIND run on that card alone, for a change that is about it
   --after TIP   stack on TIP, the tip of a landing still under way, and check now: the push waits until
@@ -1069,8 +1075,9 @@ def published(tree, plan):
             stop(f"{name}'s {commit[:12]} is not on {heads} of {url}: push it there first", 1)
 
 
-def push(main, tree, url):
-    """Whether development and master moved to TREE's HEAD; False where origin moved meanwhile."""
+def push(main, tree, url, owes=False):
+    """Whether development and master moved to TREE's HEAD; False where origin moved meanwhile. OWES: the Windows
+    host's tests are to run after it, which is noted as soon as origin has the tip."""
     tip = git("rev-parse", "HEAD", cwd=tree)
     r = git("push", "--atomic", "--no-tags", url, f"{tip}:refs/heads/development", f"{tip}:refs/heads/master",
             cwd=tree, check=False)
@@ -1080,6 +1087,8 @@ def push(main, tree, url):
         if "fetch first" in r.stderr or "non-fast-forward" in r.stderr:
             return False
         stop("the push was refused, and nothing moved", 1)
+    if owes:
+        owe(tree.parent, tip)
     if now != {"development": tip, "master": tip}:
         stop(f"after the push origin says {now}, not {tip}", 1)
     say(f"landed {tip}")
@@ -1101,6 +1110,72 @@ def tidy(main):
         say(f"disk: {e}")
 
 
+OWED, EXPLAINED = "windows-owed", "windows-explained"  # in a landing's directory: the tip, or why
+
+
+def owe(out, tip):
+    """Notes that the landing OUT owes the Windows host's tests at TIP: whatever ends the script, the note stays."""
+    (out / OWED).write_text(tip + "\n")
+
+
+def owed(main):
+    """(the landing's directory, its tip) of each landing that owes the Windows host's tests, the oldest first."""
+    notes = sorted((Path(main) / "target/land").glob(f"*/{OWED}"), key=lambda note: note.stat().st_mtime)
+    return [(note.parent, note.read_text().strip()) for note in notes]
+
+
+def holds(main, tip, commit):
+    """Whether TIP's history has COMMIT."""
+    return git("merge-base", "--is-ancestor", commit, tip, cwd=main, check=False).returncode == 0
+
+
+def settle(main, out):
+    """The landing OUT's run ended green, or was left to a later landing: it owes nothing. Green, it closes the
+    explained ones of the tips it holds too; one nobody explained stays, since a test that fails at times passes too."""
+    tip = (out / OWED).read_text().strip()
+    for other, at in owed(main):
+        if other == out or ((other / EXPLAINED).exists() and holds(main, tip, at)):
+            for name in (OWED, EXPLAINED):
+                (other / name).unlink(missing_ok=True)
+
+
+def behind(main):
+    """(tip, what became of it, why or None) of each landing whose Windows run ended red or never ended."""
+    found = []
+    for out, tip in owed(main):
+        with open(out / "lock", "a") as lock:
+            if not taken(lock):
+                continue  # it runs, or waits for its turn
+        log = out / "windows-tests.log"
+        lines = reds(log) if log.exists() else []
+        what = "\n".join(["not green: " + (str(log) if lines else "it never began"), *(f"    {x.strip()}" for x in lines)])
+        why = out / EXPLAINED
+        found.append((tip, what, why.read_text().strip() if why.exists() else None))
+    return found
+
+
+def explain(main, words):
+    """Keeps what --behind says of a landing's Windows run."""
+    for tip, _, why in (x.partition("=") for x in words):
+        named = [out for out, at in owed(main) if len(tip) >= 7 and at.startswith(tip)]
+        if not named or not why.strip():
+            stop(f"--behind {tip}: " + ("say why, --behind TIP=WHY" if named else "no landing here owes the Windows host's "
+                                        "tests at that tip"))
+        for out in named:
+            (out / EXPLAINED).write_text(why.strip() + "\n")
+
+
+def tell_behind(main, refuse):
+    """Says which Windows runs behind earlier landings are not green, and with REFUSE stops at one nobody explained."""
+    open_ones = behind(main)
+    for tip, what, why in open_ones:
+        say(f"the Windows host's tests behind {tip[:12]}: " + (f"explained: {why}" if why else what))
+    unsaid = [tip[:12] for tip, _, why in open_ones if not why]
+    if refuse and unsaid:
+        stop("read those runs, then say of each what it found and who mends it: "
+             + " ".join(f"--behind {tip}=WHY" for tip in unsaid))
+
+
 def windows(main, out, url):
     """The exit code of the Windows host's tests at the landed tip; None where a later landing replaced them.
     One landing's run at a time: it keeps its jobs' place in the queue to its end, however many land meanwhile.
@@ -1111,7 +1186,8 @@ def windows(main, out, url):
             head = remote_heads(url)["development"]
             if head != tip:
                 git("fetch", "-q", "--no-tags", url, head, cwd=main)
-                if Plan(main, tip, head).windows:
+                # One that lands with no such run of its own (--skip windows) replaces none.
+                if Plan(main, tip, head).windows and any(at != tip and holds(main, at, tip) for _, at in owed(main)):
                     return None
             try:
                 fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1162,7 +1238,7 @@ def main():
     p.add_argument("branches", nargs="*")
     for flag in ("--push", "--fixes-ci", "--dry-run"):
         p.add_argument(flag, action="store_true")
-    for flag in ("--boot", "--again", "--card", "--skip"):
+    for flag in ("--boot", "--again", "--card", "--skip", "--behind"):
         p.add_argument(flag, action="append", default=[])
     p.add_argument("--no-boot")
     p.add_argument("--no-guard")
@@ -1196,6 +1272,8 @@ def main():
     machines(repo)
     main_checkout = checkout(repo)
     url = git("remote", "get-url", "--push", "origin", cwd=main_checkout)
+    explain(main_checkout, o.behind)
+    tell_behind(main_checkout, refuse=o.push)
     if o.push and not o.fixes_ci:
         red = ci_is_red(url)
         if red:
@@ -1251,7 +1329,8 @@ def main():
                     return 0
                 if plan.pin:
                     published(tree, plan)
-                if push(main_checkout, tree, url):
+                owes = plan.windows and not any("windows-tests.sh" in command for command in o.boot)
+                if push(main_checkout, tree, url, owes):
                     tell_untested()
                     tidy(main_checkout)
                     break
@@ -1273,14 +1352,19 @@ def main():
         landing.cancel()
         say("stopped, its jobs cancelled")
         return 1
-    if not plan.windows or any("windows-tests.sh" in command for command in o.boot):
+    tell_behind(main_checkout, refuse=False)  # what ended red while this one ran
+    if not owes:
         remove(main_checkout, out)
         return 0
     say("the Windows host's tests")
     code = windows(main_checkout, out, url)
     remove(main_checkout, out)
+    if not code:
+        settle(main_checkout, out)
     say("the Windows host's tests: " + ("left to a later landing" if code is None else "green" if code == 0
                                         else f"RED, mend it forward, {out / 'windows-tests.log'}"))
+    if code:
+        print(*reds(out / "windows-tests.log"), sep="\n", flush=True)
     return 4 if code else 0
 
 

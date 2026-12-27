@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
 landing would run are noted instead. What runs again after a rebase, and where a job is sent. Whose Windows run
-comes next. Which fixes it refuses for want of a test or a guard. Which tests it repeats. That a push has the disk
+comes next, and what a push says of those that ended red or never ended. Which fixes it refuses for want of a test or a guard. Which tests it repeats. That a push has the disk
 tidied, and holds the landing meanwhile. And a leg's script run here: its jobs where the landing is stopped, and a
 second call beside it. xtask's tests run it."""
 
@@ -81,7 +81,7 @@ class Origin(unittest.TestCase):
         with open(lock) as f:
             return land.taken(f)
 
-    def land(self, *words, legs=None):
+    def land(self, *words, legs=None, windows=lambda *_: 0):
         """The exit code of land.py; self.runs has the legs of each of its rounds, self.said what it printed. LEGS
         stands in for each leg instead, where a test is about which of them a round runs."""
         self.runs, self.tidied, said = [], [], io.StringIO()
@@ -96,7 +96,7 @@ class Origin(unittest.TestCase):
         patches = [mock.patch.object(land, "tidy", self.tidy),
                    mock.patch.object(land.Landing, *(("run_leg", legs) if legs else ("run", run))),
                    mock.patch.object(land, "machines", lambda repo: None),
-                   mock.patch.object(land, "ci_is_red", lambda url: None), mock.patch.object(land, "windows", lambda *_: 0),
+                   mock.patch.object(land, "ci_is_red", lambda url: None), mock.patch.object(land, "windows", windows),
                    mock.patch.object(sys, "argv", ["land.py", *words])]
         at = os.getcwd()
         os.chdir(self.main)
@@ -408,6 +408,7 @@ class Windows(Origin):
         self.commit(name, {LIBRARY: f"// {name}\n", "scripts/internal/windows-tests.sh": f"{script}\n"})
         self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
         self.git("worktree", "add", "-q", "--detach", str(out / "tree"))
+        land.owe(out, self.git("rev-parse", "HEAD"))
         said = []
         thread = threading.Thread(target=lambda: said.append(land.windows(self.main, out, self.origin)), daemon=True)
         thread.start()
@@ -441,6 +442,91 @@ class Windows(Origin):
             first.join(20)
             second.join(20)
             self.assertEqual((one, two), ([0], [5]))
+
+    def test_a_landing_that_left_its_run_out_replaces_none(self):
+        with mock.patch.object(land, "TURN", 0.05):
+            first, one, out = self.begin("first", "while [ ! -e end ]; do sleep 0.05; done")
+            while not (out / "windows-tests.log").exists():
+                time.sleep(0.05)
+            second, two, _ = self.begin("second", "exit 5")
+            self.commit("third", {LIBRARY: "// third\n"})
+            self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+            time.sleep(0.3)
+            (out / "tree/end").touch()
+            first.join(20)
+            second.join(20)
+            self.assertEqual((one, two), ([0], [5]))
+
+
+class Behind(Origin):
+    """What a landing's Windows run, which ends after the push, leaves for the next one."""
+
+    def red(self, main, out, url):
+        (out / "windows-tests.log").write_text("     FAIL [   1.000s] (1/2) reims-vgpu tests::odd_width\n")
+        return 100
+
+    def end(self):
+        """The script's process ends, and lets go of its landings."""
+        while land.HELD:
+            land.HELD.pop().close()
+
+    def next(self, *words, **how):
+        """The answer for the next landing's push, by a process of its own."""
+        self.end()
+        self.count = getattr(self, "count", 0) + 1
+        self.commit("the next", {LIBRARY: f"// next {self.count}\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as self.refused:
+            try:
+                return self.land("--push", *words, "change", **how)
+            except SystemExit as e:
+                return e.code
+
+    def tip(self):
+        return self.git("ls-remote", self.origin, "development")[:12]
+
+    def test_a_red_run_stops_the_next_push_until_it_is_explained(self):
+        self.assertEqual(self.land("--push", "change", windows=self.red), 4)
+        self.assertIn("tests::odd_width", self.said)
+        red = self.tip()
+        self.assertEqual(self.next(), 2)
+        self.assertEqual((self.runs, self.tip()), ([], red))
+        self.assertIn(f"--behind {red}=WHY", self.refused.getvalue())
+        self.assertEqual(self.next("--behind", f"{red}="), 2)
+        self.assertEqual(self.next("--behind", f"{red}=its mend is this one", windows=self.red), 4)
+        self.assertIn("its mend is this one", self.said)
+
+    def test_a_green_run_closes_what_was_explained_and_nothing_else(self):
+        self.land("--push", "change", windows=self.red)
+        first = self.tip()
+        self.assertEqual(self.next("--behind", f"{first}=a lane has it"), 0)
+        self.assertEqual(self.next(), 0)
+        self.assertNotIn("a lane has it", self.said)
+        # One that went red while a later landing's run was on its way is not closed by that one's green.
+        def meanwhile(main, out, url):
+            other = self.main / "target/land/meanwhile"
+            other.mkdir()
+            land.owe(other, self.git("rev-parse", "HEAD"))
+            self.red(main, other, url)
+            return 0
+        self.assertEqual(self.next(windows=meanwhile), 0)
+        self.assertEqual(self.next(), 2)
+
+    def test_a_run_that_never_ended_is_red_and_one_that_runs_is_not(self):
+        def killed(*_):
+            raise SystemExit(130)
+        with self.assertRaises(SystemExit):
+            self.land("--push", "change", windows=killed)
+        self.assertEqual(land.behind(self.main), [])  # its process holds the landing still
+        self.assertEqual(self.next(), 2)
+        self.assertIn("it never began", self.said)
+
+    def test_a_landing_with_no_such_run_and_a_check_without_a_push_owe_nothing(self):
+        self.assertEqual(self.land("change"), 0)
+        self.assertEqual(self.land("--push", "--skip", "windows=no file of its", "change", windows=self.red), 0)
+        self.assertEqual(self.next(), 0)
+
+    def test_a_reason_for_a_tip_that_owes_nothing_is_refused(self):
+        self.assertEqual(self.next("--behind", "0123456789ab=nothing there"), 2)
 
 
 class Scripts(Origin):
