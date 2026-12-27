@@ -42,7 +42,7 @@ fn on_rt_texels_that_changed_are_counted_and_placed() {
                      256, one in row 71 column 1";
         assert!(said.starts_with(start), "{said}");
         // 144 / 64, 71 / 64, (144 + 2 * 71) / 128.
-        let texel = ": expected 0xff020102, got 0x5a5a5a5a (memory type ";
+        let texel = ": expected 0xff020102, got 0x5a5a5a5a (";
         assert!(said.contains(texel), "{said}");
     }
 }

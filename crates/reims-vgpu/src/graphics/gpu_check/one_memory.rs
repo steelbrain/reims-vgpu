@@ -95,6 +95,9 @@ struct Memory {
     height: u32,
     buffer: Buffer,
     texture: Option<Texture>,
+    /// Whether the texture reads and writes the buffer's bytes as they lie, and is no image of its
+    /// own that they are copied into and back; `None` where the platform can't tell.
+    in_place: Option<bool>,
 }
 
 impl Memory {
@@ -104,6 +107,7 @@ impl Memory {
             height,
             buffer: private(gpu, picture_bytes(height))?,
             texture: None,
+            in_place: None,
         })
     }
 
@@ -127,6 +131,7 @@ impl Memory {
         let texture = (self.buffer.new_texture(&desc, 0, u64::from(PITCH) * 4))
             .ok_or("the GPU makes no texture over a buffer of a picture's size")?;
         self.texture = Some(texture);
+        self.in_place = (self.buffer).texture_lies_in_place(&desc, 0, u64::from(PITCH) * 4);
         Ok(())
     }
 
@@ -369,11 +374,16 @@ impl Memories<'_> {
         ))
     }
 
-    /// `memory`'s type and its GPU address beside a small buffer's, which tell which of a driver's
-    /// mappings of its memory each lies in.
+    /// Whether `memory`'s texture lies in place, and the memory's type and its GPU address beside a
+    /// small buffer's, which tell which of a driver's mappings of its memory each lies in.
     fn addresses(&self, memory: &Memory) -> String {
         format!(
-            "memory type {}, at {:#x}, a small buffer at {:#x}",
+            "{}, memory type {}, at {:#x}, a small buffer at {:#x}",
+            match memory.in_place {
+                Some(true) => "in place",
+                Some(false) => "copied",
+                None => "in place or copied",
+            },
             self.gpu.device.rt().memory_types().private,
             memory.buffer.gpu_address(),
             self.small.gpu_address(),
