@@ -78,6 +78,7 @@ mod tests {
     use crate::snapshot::tests::x86_vm;
     use crate::testenv::Env;
     use crate::vm::CONFIG_FILE;
+    use reims_restore::sys::steps::Turns;
     use std::sync::atomic::AtomicBool;
 
     /// A renamed VM keeps its folder and every other setting, and going back to a snapshot taken
@@ -176,42 +177,51 @@ mod tests {
         refused("t", "work", "t is suspended, and its name can't change");
     }
 
-    /// When saving the list of VMs fails after `vm.toml` has already been written, `vm.toml` is
-    /// put back to the old name.
-    #[cfg(unix)]
+    /// Whichever step of a rename is refused, as on a full disk, it is made whole or leaves both
+    /// files byte for byte as they were. One cut off at any step, as by a kill, is finished by the
+    /// same command where it isn't made: no VM is lost, or on the list twice.
     #[test]
-    fn a_rename_the_list_refuses_leaves_the_old_name() {
-        use std::os::unix::fs::PermissionsExt;
-        let env = Env::new("rename-list-refused");
-        let vm = x86_vm(&env, None);
-        let config_dir = paths::config_dir();
-        let reg_file = paths::registry_file();
-        let vm_file = vm.dir.join(CONFIG_FILE);
-        // Keep the lock file in place so locking it succeeds while creating the temporary file
-        // for `vms.toml` beside it fails.
-        std::fs::write(reg_file.with_extension("lock"), "").unwrap();
-        let vm_before = std::fs::read(&vm_file).unwrap();
-        let reg_before = std::fs::read(&reg_file).unwrap();
-        let mode = |m| {
-            std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(m)).unwrap();
-        };
-        mode(0o500);
-        let probe = config_dir.join("probe");
-        let unwriteable = std::fs::File::create(&probe).is_err();
-        let result = if unwriteable {
-            Some(rename("t", "work"))
-        } else {
-            let _ = std::fs::remove_file(&probe);
-            None
-        };
-        mode(0o700);
-        let Some(result) = result else {
-            return;
-        };
-        let e = format!("{:#}", result.unwrap_err());
-        assert!(e.contains("vms.toml") && !e.contains("vms.lock"), "{e}");
-        assert_eq!(Vm::load(&vm.dir).unwrap().name(), "t");
-        assert_eq!(std::fs::read(&vm_file).unwrap(), vm_before);
-        assert_eq!(std::fs::read(&reg_file).unwrap(), reg_before);
+    fn a_rename_refused_or_cut_off_at_any_step_is_whole_or_can_be_run_again() {
+        for cut in [false, true] {
+            let env = std::cell::RefCell::new(None);
+            let files = || {
+                let read = |f: &std::path::Path| std::fs::read_to_string(f).unwrap();
+                let env = env.borrow();
+                let env: &Env = env.as_ref().unwrap();
+                let vm = env.root.join("vms").join("t").join(CONFIG_FILE);
+                (read(&vm), read(&paths::registry_file()))
+            };
+            let turns = Turns {
+                cut,
+                fails: None,
+                nth: 0,
+                of: 1,
+            };
+            let steps = turns.take(
+                |turn| {
+                    drop(env.take());
+                    let made = Env::new("rename-steps");
+                    x86_vm(&made, None);
+                    env.replace(Some(made));
+                    let before = files();
+                    (before, turn.run(|| rename("t", "work")))
+                },
+                |(before, answer), step| {
+                    let at = format!("{step}: {answer:?}");
+                    if answer.is_err() && !cut {
+                        assert_eq!(files(), before, "{at}");
+                        return;
+                    }
+                    if answer.is_err() && Registry::load().unwrap().find("work").is_none() {
+                        rename("t", "work").unwrap_or_else(|e| panic!("{at}: {e:#}"));
+                    }
+                    let reg = Registry::load().unwrap();
+                    assert_eq!(reg.vms.len(), 1, "{at}");
+                    assert_eq!(reg.open("work").unwrap().name(), "work", "{at}");
+                },
+            );
+            // The list's save is among them, after the settings'.
+            assert!(steps.iter().any(|s| s.contains(".vms.toml.")), "{steps:?}");
+        }
     }
 }
