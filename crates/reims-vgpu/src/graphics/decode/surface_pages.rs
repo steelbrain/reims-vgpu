@@ -36,7 +36,8 @@
 //!   cached or taken last at its back ([`cache`]), found by its runs' hash ([`runs_hash`]), so
 //!   however many views a guest sends again in turn, a working set within the bound is kept
 //!   whole. Of its views no block holds, the latest [`KEPT_IMPORTS`] (96) in that order keep the
-//!   runtime's import of their pages; past them a view's import is dropped and its mapping kept,
+//!   runtime's import of their pages, but a view whose pages were read once, which keeps none
+//!   ("Unchanging pages" below); past them a view's import is dropped and its mapping kept,
 //!   at the release that leaves the view unheld or at the age's next look once the buffers over
 //!   it have let it go, and a block that takes it imports its pages again, outside the views'
 //!   lock: a pages block's on its view's make, at a new address where the platform knows the
@@ -303,7 +304,8 @@
 //! block over the same runs takes the cached view at the same address and knows its import again,
 //! for its buffers to be pinned in; a block takes no cached view whose import the platform did not
 //! know. The import is forgotten for good as the view's import buffer goes: as the cache lets the
-//! view go, or drops its import past [`KEPT_IMPORTS`] (the module doc, "The cache"), or the device
+//! view go, or drops its import past [`KEPT_IMPORTS`] (the module doc, "The cache") or as one read
+//! once ("Unchanging pages" below), or the device
 //! resets. A later block over the same runs that takes a view whose import was dropped knows a new
 //! import of its own, at that import's address, which the block's address answers then; the
 //! address an earlier block's buffers were given reaches the pages no more once the platform frees
@@ -341,7 +343,15 @@
 //! copy once, at the import's make, with no compare at a commit (metal2vulkan-runtime's, its
 //! `copied` module's docs, "Unchanging pages"); the GPU's writes are dropped as a read-only block's
 //! are. Such a view is cached apart again: a block takes only a cached view whose import was asked
-//! as its own would be, so a view read once serves no block whose pages may change. A read-only
+//! as its own would be, so a view read once serves no block whose pages may change. The guest's
+//! word holds while the block lives: once it is released, the guest may give its pages to other
+//! memory. So a view read once keeps its import in the cache only while another live block holds
+//! it, and drops it as the last block goes ([`SurfaceViews::drop_read_once`]): a later block over
+//! the same runs takes the view with its mapping and reads the pages again. **Measured**
+//! 2026-12-26 on the M3 Max, a macOS 26.6.2 guest opening its Applications folder eight times with
+//! every CPU busy and such imports kept: later blocks took four of them, and each copy held other
+//! bytes than its pages by then. Two held the placeholder drawn on the page before, and those two
+//! apps' icons stayed placeholders until the window was closed. A read-only
 //! block not marked unchanging may carry why not (`RGFX_SURFACE_PAGES_WHY_SHIFT`), a diagnostic:
 //! the decoder counts the textures made over such blocks by it ([`whys`]).
 //!
@@ -1039,7 +1049,8 @@ struct Cached<P: Platform> {
     view: Arc<SurfaceView<P>>,
     import: Option<P::Buffer>,
     /// Its import was dropped as no block held it, past the latest [`KEPT_IMPORTS`] of those
-    /// that keep one (the module doc, "The cache"): a block that takes it imports its pages again.
+    /// that keep one (the module doc, "The cache"), or as one read once ("Unchanging pages"): a
+    /// block that takes it imports its pages again.
     dropped: bool,
     /// The import is a block the platform knows ([`ViewImports`]).
     known: bool,
@@ -1329,7 +1340,8 @@ pub(crate) struct Released<P: Platform> {
     /// What left the cache as the block's view went into it.
     _evicted: Vec<Cached<P>>,
     /// The imports of cached views no block holds dropped past the latest [`KEPT_IMPORTS`]
-    /// ([`SurfaceViews::imports_past_kept`]).
+    /// ([`SurfaceViews::imports_past_kept`]), and the block's view's where it was read once
+    /// ([`SurfaceViews::drop_read_once`]).
     _imports: Vec<(P::Buffer, Option<KnownSwitch>)>,
     /// The bytes of the views it may be the last hold of: the block's view where the cache keeps
     /// none of it, a pages block's view too large to cache, and what left the cache.
@@ -2697,6 +2709,7 @@ impl<P: Platform> SurfaceViews<P> {
         let mut private = self.private.remove(&offset);
         let by_runs = self.by_runs.remove(&offset);
         let mut evicted = Vec::new();
+        let mut read_once = None;
         // The views the release may be the last hold of, for the views' let-go worker's bound.
         let mut bytes = 0u64;
         if let Some(p) = private.as_mut()
@@ -2729,6 +2742,7 @@ impl<P: Platform> SurfaceViews<P> {
             if large {
                 bytes = bytes.saturating_add(made.length());
             }
+            let view = Arc::clone(&made);
             if cached || large {
                 p.view = Some((made, import));
             } else {
@@ -2739,9 +2753,11 @@ impl<P: Platform> SurfaceViews<P> {
                 let kinds = (p.known, access, p.switch.clone());
                 evicted = self.cache_view(p.runs.clone(), made, import, kinds);
             }
+            read_once = self.drop_read_once(&view);
         }
         let bytes = (evicted.iter()).fold(bytes, |b, c| b.saturating_add(c.view.length()));
-        let imports = self.imports_past_kept();
+        let mut imports = self.imports_past_kept();
+        imports.extend(read_once);
         self.cache.rise();
         let any = private.is_some() || by_runs.is_some() || !imports.is_empty();
         any.then_some(Released {
@@ -2765,12 +2781,16 @@ impl<P: Platform> SurfaceViews<P> {
             .filter_map(|at| self.private.remove(at))
             .collect();
         // A view one of them took from the cache stays there: its import forgotten for now, as at
-        // a release.
+        // a release, and dropped there where it was read once. The block still holds the import,
+        // so it goes with the block, with no lock held.
         for p in &gone {
             if p.known
                 && let (Some((view, _)), Some(switch)) = (&p.view, &p.switch)
             {
                 self.unknow_unless_held(view, switch);
+            }
+            if let Some((view, _)) = &p.view {
+                drop(self.drop_read_once(view));
             }
         }
         gone
@@ -2781,11 +2801,32 @@ impl<P: Platform> SurfaceViews<P> {
     /// takes the view (the module doc, "Pages blocks").
     #[track_caller]
     fn unknow_unless_held(&self, view: &Arc<SurfaceView<P>>, switch: &KnownSwitch) {
-        let held = (self.private.values())
-            .any(|p| p.known && (p.view.as_ref()).is_some_and(|(held, _)| Arc::ptr_eq(held, view)));
-        if !held {
+        if !self.held_known(view) {
             self.switched(switch, false);
         }
+    }
+
+    /// Whether a live pages block that knows its view's import holds `view`.
+    fn held_known(&self, view: &Arc<SurfaceView<P>>) -> bool {
+        (self.private.values())
+            .any(|p| p.known && (p.view.as_ref()).is_some_and(|(held, _)| Arc::ptr_eq(held, view)))
+    }
+
+    /// The import of `view`, taken out of the cache, where it was read once and no live pages
+    /// block holds the view any more: the guest may give the pages to other memory now, which the
+    /// next block over them must read (the module doc, "Unchanging pages"). The view stays, with
+    /// its mapping, as one whose import was dropped; the import is the caller's to let go of with
+    /// no lock held.
+    fn drop_read_once(
+        &mut self,
+        view: &Arc<SurfaceView<P>>,
+    ) -> Option<(P::Buffer, Option<KnownSwitch>)> {
+        let turn = self.cache.turn_of(view)?;
+        let once = matches!(self.cache.get(turn)?.access, PagesAccess::Unchanging { .. });
+        if !once || self.held_known(view) {
+            return None;
+        }
+        self.cache.drop_import(turn)
     }
 
     /// `switch` to `know` ([`KnownSwitch`]), under the views' lock: whether the import is known.
@@ -5538,9 +5579,10 @@ pub(super) mod tests {
 
     /// A pages block marked unchanging (`RGFX_SURFACE_PAGES_UNCHANGING`, pages that never change)
     /// has its view's known import asked as unchanging, copy-on-write where it is marked so, which
-    /// the platform reads once; its view, cached at its release, is taken by a
-    /// later block over the same runs that is marked the same, at the same address, and by no
-    /// block that is only read-only, which gets an import of its own. A block marked unchanging
+    /// the platform reads once. A later block over the same runs that is marked the same shares
+    /// the import while the first lives; once both went, by a release or their context's close, a
+    /// block over them takes the cached view and has its pages imported, so read, again. No block
+    /// that is only read-only takes the view: it gets an import of its own. A block marked unchanging
     /// and not read-only, or copy-on-write and not unchanging, is refused as an invalid argument
     #[test]
     fn an_unchanging_pages_block_s_view_is_asked_unchanging_and_taken_only_by_its_kind() {
@@ -5584,17 +5626,38 @@ pub(super) mod tests {
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
 
-        // The same kind over the same runs takes the cached view.
-        let again = BLOCK + 0x8000;
+        assert_eq!(
+            r.dec.views_of_surfaces().cache.kept().imports,
+            0,
+            "the cached view keeps no import: its pages may be another's now"
+        );
+
+        // The same kind over the same runs takes the cached view and reads its pages again.
+        let (again, beside) = (BLOCK + 0x8000, BLOCK + 0x20000);
         assert_eq!(
             r.pages_flagged(again, 0, &runs, 4 * page, cow),
             RGFX_STATUS_OK
         );
-        assert_eq!(r.dec.pages_address(&r.device, again), at, "the cached view");
-        assert_eq!(log.lock().len(), 1, "no import more");
+        let second = IMPORTS + 0x100_0000;
+        assert_eq!(r.dec.pages_address(&r.device, again), second);
+        assert_eq!(*log.lock(), [file_cow, file_cow], "imported again");
+        assert_eq!(r.dec.views_of_surfaces().counts().imports_again, 1);
+        // One beside it, while it lives, shares its import, which stays as the first goes.
+        assert_eq!(
+            r.pages_flagged(beside, 0, &runs, 4 * page, cow),
+            RGFX_STATUS_OK
+        );
+        assert_eq!(r.dec.pages_address(&r.device, beside), second, "shared");
         r.dec
             .block_released(&r.device, again, 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
+        assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 1, "held");
+        assert_eq!(log.lock().len(), 2, "no import more");
+        // Its context's close, with no release of the block, ends the guest's word as well.
+        r.dec.drop_context(&r.device, 0);
+        r.dec.flush_surfaces();
+        assert_eq!(r.dec.views_of_surfaces().len().1, 1, "the view stays");
+        assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 0, "closed");
 
         // A read-only block, and an unchanging one not copy-on-write, over the same runs: each an
         // import of its own.
@@ -5611,14 +5674,14 @@ pub(super) mod tests {
         let file_at = r.dec.pages_address(&r.device, file);
         assert_eq!(
             (plain_at, file_at),
-            (IMPORTS + 0x100_0000, IMPORTS + 0x200_0000)
+            (IMPORTS + 0x200_0000, IMPORTS + 0x300_0000)
         );
         let file_only = PagesAccess::Unchanging {
             copy_on_write: false,
         };
         assert_eq!(
             *log.lock(),
-            [file_cow, PagesAccess::ReadOnly, file_only],
+            [file_cow, file_cow, PagesAccess::ReadOnly, file_only],
             "each asked as its block"
         );
     }
@@ -7083,7 +7146,18 @@ pub(super) mod tests {
         dec: &mut GraphicsDecoder<reims_vgpu_vulkan::RtPlatform>,
         device: &<reims_vgpu_vulkan::RtPlatform as Platform>::Device,
         block: u64,
+        run: (u64, u64, u64),
+    ) {
+        rt_pages_flagged(dec, device, block, run, RGFX_SURFACE_PAGES_PRIVATE);
+    }
+
+    /// [`rt_pages_block`], marked `flags`.
+    fn rt_pages_flagged(
+        dec: &mut GraphicsDecoder<reims_vgpu_vulkan::RtPlatform>,
+        device: &<reims_vgpu_vulkan::RtPlatform as Platform>::Device,
+        block: u64,
         (first, pages, page): (u64, u64, u64),
+        flags: u32,
     ) {
         use reims_vgpu_graphics::wire::{RgfxPageRun, RgfxSurfacePages};
         let runs = [RgfxPageRun {
@@ -7099,8 +7173,159 @@ pub(super) mod tests {
             runs_offset: block + 0x1000,
             length: pages * page,
         };
-        let status = dec.surface_pages(device, &m, &runs, RGFX_SURFACE_PAGES_PRIVATE);
+        let status = dec.surface_pages(device, &m, &runs, flags);
         assert_eq!(status, RGFX_STATUS_OK);
+    }
+
+    /// On the rt platform, pages the guest marks unchanging are unchanging while their block
+    /// lives, and other memory's once it is released: a block marked so over pages that were
+    /// filled again since the last one's release holds the new bytes, whether it lies over the
+    /// same pages, fewer, more, or parts of two released blocks', and one over pages left as they
+    /// were holds those. A command buffer that used the released block and has yet to run reads
+    /// the bytes the block was made with. With the copy handed on, WindowServer
+    /// drew an app's icon from the last picture that lay on its page
+    #[test]
+    fn on_vulkan_an_unchanging_block_over_pages_filled_again_reads_the_new_bytes() {
+        use reims_vgpu_graphics::wire::RgfxBufferOverPages;
+        use reims_vgpu_vulkan::RtPlatform;
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+        use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+        use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
+        use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+
+        type Buffer = <RtPlatform as Platform>::Buffer;
+        const FLAGS: u32 = RGFX_SURFACE_PAGES_PRIVATE
+            | RGFX_SURFACE_PAGES_READ_ONLY
+            | RGFX_SURFACE_PAGES_UNCHANGING;
+        let (platform, device, ram, lease, mut dec, page) = rt_pages_rig(16);
+        let fill = |(first, pages): (u64, u64), byte: u8| {
+            let at = ram.at.wrapping_add((first * page).to_usize());
+            // SAFETY: pages of the test's own RAM, mapped while `ram` lives.
+            unsafe { std::ptr::write_bytes(at, byte, (pages * page).to_usize()) };
+        };
+        // The second for the command buffers that wait, which hold back their queue's later ones.
+        let queues = [0, 1].map(|_| device.new_command_queue().expect("a queue"));
+        // A command buffer that copies `buffer` out on the GPU, committed, waiting first for
+        // `event`'s 1 where given; and what it copies into.
+        let copy = |buffer: &Buffer, event: Option<EventRef<'_, RtPlatform>>| {
+            let queue = &queues[usize::from(event.is_some())];
+            let cb = queue.command_buffer().expect("a command buffer");
+            if event.is_some() {
+                cb.encode_wait(event, 1).expect("a wait");
+            }
+            let length = buffer.length();
+            let out = device.new_buffer_of_length(length, 0).expect("a buffer");
+            let e = cb.blit_encoder().expect("an encoder");
+            e.encode(BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(buffer),
+                source_offset: 0,
+                destination_buffer: Some(&out),
+                destination_offset: 0,
+                size: length,
+            })
+            .go_on();
+            e.encode(BlitCmd::EndEncoding).go_on();
+            cb.commit().expect("committed");
+            (cb, out)
+        };
+        // Each page's one byte in what a command buffer of `copy`'s copied, waited for.
+        let bytes = |(cb, out): (<RtPlatform as Platform>::CommandBuffer, Buffer)| {
+            cb.wait_until_completed();
+            assert!(cb.error().is_none(), "{:?}", cb.error());
+            // SAFETY: a Shared buffer's bytes, which no command uses any more.
+            let all = unsafe {
+                std::slice::from_raw_parts(out.contents().as_ptr::<u8>(), out.length().to_usize())
+            };
+            (all.chunks(page.to_usize()))
+                .map(|p| {
+                    assert!(p.iter().all(|&b| b == p[0]), "a page of two fills");
+                    p[0]
+                })
+                .collect::<Vec<u8>>()
+        };
+        // A block of `run` for id `id`, a buffer over it that `used` uses, and both let go of.
+        let mut block = |id: u64, (first, pages): (u64, u64), used: &mut dyn FnMut(&Buffer)| {
+            let block = BLOCK + id * 0x8000;
+            rt_pages_flagged(&mut dec, &device, block, (first, pages, page), FLAGS);
+            let over = RgfxBufferOverPages {
+                header: header(RGFX_CMD_BUFFER_OVER_PAGES),
+                obj_id: id,
+                gpu_address: dec.pages_address(&device, block),
+                block_offset: block,
+                block_size: 0x2000,
+                offset: 0,
+                length: pages * page,
+                options: READ_ONLY_OPTION,
+                reserved_44: 0,
+            };
+            assert_eq!(dec.decode(&device, over.as_bytes()).unwrap(), Ok(()));
+            match dec.object(id) {
+                Some(super::super::ObjHandle::Buffer(b)) => used(b),
+                _ => panic!("no buffer {id}"),
+            }
+            dec.end_message();
+            let destroy = RgfxObjectDestroy {
+                header: header(RGFX_CMD_OBJECT_DESTROY),
+                obj_id: id,
+            };
+            assert_eq!(dec.decode(&device, destroy.as_bytes()).unwrap(), Ok(()));
+            dec.end_message();
+            dec.block_released(&device, block, 0, || (), Box::new(|| ()), no_raise());
+            dec.flush_surfaces();
+        };
+        let a = (3, 2);
+        fill(a, 0x11);
+        let event = device.new_shared_event().expect("an event");
+        let mut first = None;
+        block(1, a, &mut |b| {
+            assert_eq!(bytes(copy(b, None)), [0x11; 2]);
+            // In flight until the event is signalled, past the block's release.
+            first = Some(copy(b, Some(EventRef::Shared(&event))));
+        });
+        let mut read = |id: u64, run: (u64, u64)| {
+            let mut read = Vec::new();
+            block(id, run, &mut |b| read = bytes(copy(b, None)));
+            read
+        };
+        // The same pages, filled again, while the first block's command buffer has yet to run.
+        fill(a, 0x22);
+        assert_eq!(read(2, a), [0x22; 2], "the same pages");
+        event.set_signaled_value(1);
+        assert_eq!(
+            bytes(first.expect("a command buffer")),
+            [0x11; 2],
+            "the first block's command buffer"
+        );
+        // Left as they were.
+        assert_eq!(read(3, a), [0x22; 2], "nothing changed");
+        // Fewer, and more.
+        fill(a, 0x33);
+        assert_eq!(read(4, (3, 1)), [0x33], "fewer pages");
+        fill((3, 3), 0x44);
+        assert_eq!(read(5, (3, 3)), [0x44; 3], "more pages");
+        // Parts of two released blocks'.
+        fill((5, 2), 0x55);
+        assert_eq!(read(6, (5, 2)), [0x55; 2]);
+        fill((4, 1), 0x66);
+        fill((5, 1), 0x77);
+        assert_eq!(read(7, (4, 2)), [0x66, 0x77], "of two blocks");
+        // Each of those runs once more, all filled again.
+        fill((0, 16), 0x88);
+        for (id, run) in [
+            (8, a),
+            (9, (3, 1)),
+            (10, (3, 3)),
+            (11, (5, 2)),
+            (12, (4, 2)),
+        ] {
+            assert_eq!(read(id, run), vec![0x88; run.1.to_usize()], "{run:?}");
+        }
+        drop(dec);
+        drop(lease);
+        drop(ram);
+        drop(platform);
     }
 
     /// On the rt platform, which knows each pages block's view's import as a block, the block's

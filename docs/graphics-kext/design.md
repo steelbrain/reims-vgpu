@@ -5678,7 +5678,10 @@ writable wires covers a page (`guest/kext/src/RgfxPagesBlock.hpp`), and the
 bundle then asks for a read-only block. The host copies an unchanging block's
 pages into its copy once and never compares them; it writes them again only
 after a command buffer that can write the copy, as Metal drops the GPU's writes
-there (`crates/reims-vgpu-vulkan/src/rt_platform/copied.rs`).
+there (`crates/reims-vgpu-vulkan/src/rt_platform/copied.rs`). The guest's word
+ends with the block's release: the pages may be other memory's then, so the host
+keeps no copy of them past it, and copies them again for a later block over the
+same pages.
 
 Memory that is neither takes a read-only block, with why not in the block's
 flags (`RGFX_PAGES_WHY_*`), a diagnostic the host counts its copies by.
