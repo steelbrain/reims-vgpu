@@ -285,14 +285,19 @@ fn a_saved_qemu_runs_on_and_uses_its_state_up() {
         let (dir, used) = (vm.dir.join(DIR), vm.dir.join(USED));
         let there = (dir.clone(), used.clone());
         let fake = Fake::new("sus-runs-on", move |command, _| {
-            assert!(!there.0.exists() && there.1.exists());
+            let used = !there.0.exists() && there.1.exists();
+            assert_eq!(command != "qmp_capabilities", used);
             let refused = command == "cont" && !runs;
             refused.then(|| Err("Permission denied".to_string()))
         });
         let ran = run_from(&dir, &vm, &mut fake.connect());
         assert_eq!(ran.is_ok(), runs, "{ran:?}");
         assert_eq!((saved(&vm), used.exists()), (!runs, runs));
-        let said: &[_] = if runs { &["cont"] } else { &["cont", "query-status"] };
+        let said: &[_] = if runs {
+            &["cont"]
+        } else {
+            &["cont", "query-status"]
+        };
         assert_eq!(fake.said(), said);
     }
 }
