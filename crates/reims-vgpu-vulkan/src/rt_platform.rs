@@ -137,7 +137,10 @@ use unbuilt::{RtRefusal, count_refusal, refuse};
 
 /// A reference to an object the rt platform made itself: `clone_ref` takes another, and the last
 /// one's drop frees the object. Its identity is its allocation's address.
-pub struct RtObj<T: Send + Sync + 'static>(ManuallyDrop<Arc<T>>, holders::Holder);
+pub struct RtObj<T: Send + Sync + 'static>(
+    ManuallyDrop<Arc<T>>,
+    #[expect(dead_code, reason = "held for its drop alone")] holders::Holder,
+);
 
 impl<T: Send + Sync + 'static> RtObj<T> {
     /// A new object holding `value`, with its one reference.
