@@ -42,13 +42,14 @@
 //!
 //! **A VM whose GPU is Automatic**, as a create leaves it, loads every driver, as the library is to
 //! choose among all the host's GPUs, but for one: NVIDIA's own, on an x86-64 Linux host with no GPU
-//! that driver can use ([`without_nvidia`]). There it takes 1.1 to 1.8 s to say that it has none, as
-//! it tries again and again to load its kernel module; each other driver installed on that host took
-//! 6 to 40 ms (**measured** 2026-12-27, `vulkaninfo --summary` with each manifest alone). Each start
-//! looks at the host's PCI devices anew, so a card added later is found at the next start, and
-//! nothing is remembered. The loader is told by `VK_LOADER_DRIVERS_DISABLE`, which it matches with
-//! the manifests' file names, from 1.3.234 on (**read** in its documentation); an older one loads
-//! every driver.
+//! of NVIDIA's but one vfio-pci holds for a VM ([`without_nvidia`]). There it takes 1.3 to 1.8 s to
+//! say that it has none, running its `nvidia-modprobe` six times; each other driver installed on
+//! that host took 6 to 40 ms (**measured** 2026-12-27, `vulkaninfo --summary` with each manifest
+//! alone). Each start looks at the host's PCI devices anew, so a card added later is found at the
+//! next start, and nothing is remembered. A GPU that sleeps counts and sleeps on (**measured**: nine
+//! suspended PCI devices stayed so, their active time unchanged, as these files of theirs were
+//! read). The loader is told by `VK_LOADER_DRIVERS_DISABLE`, which it matches with the manifests'
+//! file names, from 1.3.234 on (**read** in its documentation); an older one loads every driver.
 //!
 //! A window on a desktop another vendor's GPU draws presents from the pick too, and the window
 //! system carries each image across. Measured with the pick's driver alone: an RTX 3090's window
@@ -690,28 +691,39 @@ pub fn driver_at_start(vm: &crate::vm::Vm, host: Host) -> Option<PathBuf> {
 }
 
 /// The variable, and its value, that keeps the loader from NVIDIA's own driver, whose manifest is
-/// `nvidia_icd.json` or `nvidia_icd.x86_64.json`. Mesa's for the same GPUs is `nouveau_icd`.
+/// `nvidia_icd.json` or `nvidia_icd.x86_64.json`. Mesa's for the same GPUs, NVK, is `nouveau_icd`,
+/// and stays.
 pub const WITHOUT_NVIDIA: (&str, &str) = ("VK_LOADER_DRIVERS_DISABLE", "*nvidia*");
 
 /// Whether `vm`, as it starts on `host`, leaves its GPU to the library and NVIDIA's own driver has
-/// none to offer there ([`WITHOUT_NVIDIA`]; the module doc, "A VM whose GPU is Automatic"). Not
-/// where the VM's variables or the user's name drivers ([`names_drivers`]), nor off x86-64 Linux:
-/// on arm64 that driver has GPUs that are no PCI devices, and Windows lists the drivers of the GPUs
-/// it has.
+/// none to offer there ([`WITHOUT_NVIDIA`]; the module doc, "A VM whose GPU is Automatic").
 pub fn without_nvidia(vm: &crate::vm::Vm, host: Host) -> bool {
+    without_nvidia_in(vm, host, in_environment, Path::new("/"))
+}
+
+/// [`without_nvidia`] on a host whose files are under `root`, in an environment that has the
+/// variables `inherited` says. Not where the VM's variables or the user's name drivers or a GPU
+/// ([`names_drivers`]), nor off x86-64 Linux: on arm64 that driver has GPUs that are no PCI
+/// devices, and Windows lists the drivers of the GPUs it has.
+fn without_nvidia_in(
+    vm: &crate::vm::Vm,
+    host: Host,
+    inherited: impl Fn(&str) -> bool,
+    root: &Path,
+) -> bool {
     let c = &vm.config;
     let automatic = c.gpu.select.is_none() && c.gpu.driver_file.is_none() && c.gpu.pci.is_none();
     automatic
         && c.graphics().library()
         && c.profile.gpu_choice(host)
         && (host.os, host.arch) == (Os::Linux, Arch::X86_64)
-        && !names_drivers(|v| c.extra_env.contains_key(v), in_environment)
-        && no_nvidia_gpu(Path::new("/"))
+        && !names_drivers(|v| c.extra_env.contains_key(v) || inherited(v), |_| false)
+        && no_nvidia_gpu(root)
 }
 
-/// Whether the host under `root` has PCI devices and none is a GPU NVIDIA's own driver can use: one
-/// of NVIDIA's display controllers that its kernel module drives, or that none drives, as that
-/// driver may load the module. Another driver's, as nouveau's or vfio-pci's, is not that one's.
+/// Whether the host under `root` has PCI devices and none of them is a GPU of NVIDIA's, but for one
+/// that vfio-pci holds, to hand it to a VM. One that sleeps is among them, and reading these files
+/// does not wake it. With one held by any other driver, or by none, every driver is loaded.
 fn no_nvidia_gpu(root: &Path) -> bool {
     let Ok(devices) = std::fs::read_dir(root.join("sys/bus/pci/devices")) else {
         return false;
@@ -725,13 +737,11 @@ fn no_nvidia_gpu(root: &Path) -> bool {
             Err(_) => true,
         };
         any = true;
-        if !is("vendor", "0x10de") || !is("class", "0x03") {
-            continue;
-        }
-        let driver = std::fs::read_link(dir.join("driver")).ok();
-        let others = (driver.as_deref().and_then(Path::file_name)).is_some_and(|d| d != "nvidia");
-        if !others {
-            return false;
+        if is("vendor", "0x10de") && is("class", "0x03") {
+            let driver = std::fs::read_link(dir.join("driver")).ok();
+            if driver.as_deref().and_then(Path::file_name) != Some("vfio-pci".as_ref()) {
+                return false;
+            }
         }
     }
     any
@@ -899,48 +909,106 @@ mod tests {
         }
     }
 
-    /// NVIDIA's own driver is left out only where the host has no GPU it can use: with a card its
-    /// module drives, or none does yet, added since the last start or not, it is loaded, and so it is
-    /// where the host's PCI devices can't be told. A card another driver holds, and NVIDIA's sound
-    /// device, are none of its GPUs.
+    /// A host's PCI device `at` under `root`: its vendor, class and driver, as sysfs gives them.
+    #[cfg(unix)]
+    fn put_pci(root: &Path, at: &str, vendor: &str, class: &str, driver: Option<&str>) {
+        let dir = root.join("sys/bus/pci/devices").join(at);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("vendor"), format!("{vendor}\n")).unwrap();
+        std::fs::write(dir.join("class"), format!("{class}\n")).unwrap();
+        if let Some(d) = driver {
+            let to = format!("../../../bus/pci/drivers/{d}");
+            std::os::unix::fs::symlink(to, dir.join("driver")).unwrap();
+        }
+    }
+
+    /// NVIDIA's own driver is left out only where the host has no GPU of NVIDIA's but one held for
+    /// a VM: with a card its module drives, or that no driver does yet, it is loaded, and so it is
+    /// with one nouveau or nova drives, and where the host's PCI devices can't be told. NVIDIA's
+    /// sound device is no GPU.
     #[test]
     #[cfg(unix)]
     fn nvidias_driver_is_left_out_only_where_the_host_has_no_gpu_for_it() {
         let env = crate::testenv::Env::new("no-nvidia-gpu");
-        let devices = env.root.join("sys/bus/pci/devices");
-        let put = |at: &str, vendor: &str, class: &str, driver: Option<&str>| {
-            let dir = devices.join(at);
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("vendor"), format!("{vendor}\n")).unwrap();
-            std::fs::write(dir.join("class"), format!("{class}\n")).unwrap();
-            if let Some(d) = driver {
-                std::os::unix::fs::symlink(
-                    format!("../../../bus/pci/drivers/{d}"),
-                    dir.join("driver"),
-                )
-                .unwrap();
-            }
-        };
-        assert!(!no_nvidia_gpu(&env.root), "no sysfs");
-        std::fs::create_dir_all(&devices).unwrap();
-        assert!(!no_nvidia_gpu(&env.root), "no PCI devices");
-        put("0000:00:02.0", "0x8086", "0x030000", Some("i915"));
-        put("0000:01:00.1", "0x10de", "0x040300", Some("snd_hda_intel"));
-        assert!(no_nvidia_gpu(&env.root));
+        let root = &env.root;
+        assert!(!no_nvidia_gpu(root), "no sysfs");
+        std::fs::create_dir_all(root.join("sys/bus/pci/devices")).unwrap();
+        assert!(!no_nvidia_gpu(root), "no PCI devices");
+        put_pci(root, "0000:00:02.0", "0x8086", "0x030000", Some("i915"));
+        put_pci(
+            root,
+            "0000:01:00.1",
+            "0x10de",
+            "0x040300",
+            Some("snd_hda_intel"),
+        );
+        assert!(no_nvidia_gpu(root));
         for (class, driver, left_out) in [
             ("0x030000", Some("nvidia"), false),
             ("0x030200", Some("nvidia"), false),
             ("0x030000", None, false),
+            ("0x030000", Some("nouveau"), false),
+            ("0x030000", Some("NovaCore"), false),
             ("0x030000", Some("vfio-pci"), true),
-            ("0x030000", Some("nouveau"), true),
         ] {
-            put("0000:01:00.0", "0x10de", class, driver);
-            assert_eq!(no_nvidia_gpu(&env.root), left_out, "{class} {driver:?}");
+            put_pci(root, "0000:01:00.0", "0x10de", class, driver);
+            assert_eq!(no_nvidia_gpu(root), left_out, "{class} {driver:?}");
         }
-        // A second card, which its module drives.
-        put("0000:02:00.0", "0x10de", "0x030000", Some("nvidia"));
-        assert!(!no_nvidia_gpu(&env.root));
+        // One held for a VM beside one its module drives.
+        put_pci(root, "0000:02:00.0", "0x10de", "0x030000", Some("nvidia"));
+        assert!(!no_nvidia_gpu(root));
+        // Mesa's driver for NVIDIA's GPUs stays whatever the start leaves out.
+        let kept = "nouveau_icd.x86_64.json";
+        assert!(!kept.contains(WITHOUT_NVIDIA.1.trim_matches('*')));
+    }
+
+    /// A start leaves NVIDIA's driver out for a VM whose GPU is Automatic alone, on x86-64 Linux,
+    /// and not where the VM's variables or the user's name drivers or a GPU.
+    #[test]
+    #[cfg(unix)]
+    fn only_an_automatic_vm_with_nothing_named_leaves_nvidias_driver_out() {
+        let env = crate::testenv::Env::new("without-nvidia");
+        let root = &env.root;
+        put_pci(root, "0000:00:02.0", "0x8086", "0x030000", Some("i915"));
+        let on = |os, arch| Host { os, arch };
+        let linux = on(Os::Linux, Arch::X86_64);
+        let none = |_: &str| false;
+        let vm = crate::qemu::tests::q35_vm();
+        assert!(without_nvidia_in(&vm, linux, none, root));
+        for host in [on(Os::Linux, Arch::Aarch64), on(Os::Windows, Arch::X86_64)] {
+            assert!(!without_nvidia_in(&vm, host, none, root), "{host:?}");
+        }
+        for named in [
+            "VK_DRIVER_FILES",
+            "VK_ICD_FILENAMES",
+            "VK_LOADER_DRIVERS_DISABLE",
+            "MESA_VK_DEVICE_SELECT",
+            "DRI_PRIME",
+        ] {
+            assert!(
+                !without_nvidia_in(&vm, linux, |v| v == named, root),
+                "{named}"
+            );
+            let mut own = vm.clone();
+            own.config.extra_env.insert(named.into(), "x".into());
+            assert!(!without_nvidia_in(&own, linux, none, root), "{named}");
+        }
+        let gpus = [
+            crate::vm::Gpu {
+                select: Some("8086:a7a0".into()),
+                ..Default::default()
+            },
+            crate::vm::Gpu {
+                driver_file: Some("/icd/intel.json".into()),
+                ..Default::default()
+            },
+        ];
+        for gpu in gpus {
+            let mut picked = vm.clone();
+            picked.config.gpu = gpu;
+            assert!(!without_nvidia_in(&picked, linux, none, root));
+        }
     }
 
     /// The library's list says why no GPU can run a VM, and what a VM runs on instead: the words of
