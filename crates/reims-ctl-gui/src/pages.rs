@@ -194,6 +194,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         from("disk")(a);
     });
     add("18-create-own-ipsw", new("vmapple-arm64"), &from("path"));
+    add("18-create-own-vm", new("vmapple-arm64"), &from("vm"));
     let emptied = |a: &mut App| {
         step(Step::Size)(a);
         for key in ["cores", "disk_size"] {
@@ -1285,6 +1286,7 @@ mod tests {
             (X86_64, "installer", "installer", "Installer image"),
             (X86_64, "disk", "disk_path", "Disk image"),
             ("vmapple-arm64", "path", "ipsw", "IPSW"),
+            ("vmapple-arm64", "vm", "vm_folder", "VM to copy"),
         ] {
             for every in [false, true] {
                 let mut lacks = of(kind, source, every);

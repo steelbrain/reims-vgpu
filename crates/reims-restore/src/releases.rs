@@ -122,6 +122,21 @@ fn check_display_of(version: &str, driven: &[u32]) -> Result<Option<String>> {
     }
 }
 
+/// [`check_display`] for a macOS already on a disk, whose kernel says the size of its display class,
+/// `class`: one Apple serves no IPSW of, as 26.7.5, is known by it too. Where the kernel didn't say,
+/// what is known of `version`.
+pub fn check_display_class(version: &str, class: Option<u32>) -> Result<Option<String>> {
+    match class {
+        Some(size) if DRIVEN.contains(&size) => Ok(None),
+        Some(_) => bail!(
+            "macOS {version} isn't supported yet: with reims-vgpu's display driver, the VM's window \
+             would stay black. The newest ones that work are {}",
+            catalog::entry_names(&entries())
+        ),
+        None => check_display(version),
+    }
+}
+
 /// Whether macOS `version` is one the guest's display driver is known to show: what `latest` is
 /// chosen from ([`catalog::pick`]).
 pub fn works(version: &str) -> bool {

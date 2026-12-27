@@ -1300,6 +1300,8 @@ download:
   Apple menu.
 - a VM whose macOS keeps snapshots of its own disk, as Time Machine does. Delete them in Terminal
   with `tmutil deletelocalsnapshots /`.
+- a VM made of one you had in UTM (`create --disk Mac.utm`). Update that one in UTM, and
+  [make a new VM of it](using-reims-ctl.md#from-a-vm-you-have-in-utm).
 
 It takes the releases that Apple offers as an IPSW, which are fewer than Software Update's: of macOS
 26, the last is 26.6.2, so 26.7.5 is out of its reach.

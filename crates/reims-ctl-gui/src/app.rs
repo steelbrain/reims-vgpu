@@ -816,10 +816,17 @@ fn fits(screen: Size) -> bool {
 }
 
 /// Has the system's dialog ask for the path of the form's field `key`: a folder for a VM's
-/// storage, a file for the rest.
+/// storage or a VM to copy, a file for the rest. A Mac takes a folder of UTM's for a file.
 fn browse(key: &'static str) -> Task<Message> {
     let dialog = rfd::AsyncFileDialog::new();
-    if key == "dir" {
+    #[cfg(target_os = "macos")]
+    if key == "vm_folder" {
+        let asked = dialog.pick_file_or_folder();
+        return Task::perform(asked, move |f| {
+            Message::Browsed(key, f.map(|f| f.path().to_path_buf()))
+        });
+    }
+    if ["dir", "vm_folder"].contains(&key) {
         let asked = dialog.pick_folder();
         return Task::perform(asked, move |f| {
             Message::Browsed(key, f.map(|f| f.path().to_path_buf()))

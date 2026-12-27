@@ -17,8 +17,8 @@ const X86_64: &str = "q35-x86_64";
 
 /// What the first step asks beside the version: where macOS comes from, and the file that it does.
 const SOURCE: &[&str] = &["source", "installer", "disk_path", "disk_mode"];
-/// The file that an arm64 VM's list of versions asks for.
-const FILE: &[&str] = &["ipsw"];
+/// The file, or the folder, that an arm64 VM's list of versions asks for.
+const FILE: &[&str] = &["ipsw", "vm_folder"];
 /// The step's other options.
 const WAYS: &[&str] = &["installer_kind", "release"];
 

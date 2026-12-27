@@ -534,6 +534,26 @@ Refused are an encrypted Data volume, one with snapshots, a disk whose
 guest was not shut down (its block 0 is not the newest checkpoint), and any volume role, feature,
 flag or keybag entry not known here.
 
+## Taking over a VM of the framework's
+
+A VM that Virtualization.framework restored, as UTM's, starts on Ambrosia from copies of its disk and
+its auxiliary storage, with its ECID (`import.rs`) **[measured, 14.6.1 and 26.6.2]**. Nothing is
+signed anew: its tickets are for that ECID, and its LocalPolicy is signed with a key whose chain its
+kernel trusts, so it needs none of the kernel patches a restore's own keys do. `import::check` asks
+for what a start needs, and changes nothing:
+
+- the auxiliary storage has the framework's header, and the disk an iBoot system container and a main
+  container;
+- the main container was unmounted cleanly;
+- macOS is 14 or later, has its Data volume, and FileVault is off (not tried yet);
+- the kernel's display class, `IOMobileFramebufferLegacy`, has a size the guest's display driver
+  knows. The size is read from the code that registers the class, so a release that Apple serves no
+  IPSW of is judged too;
+- the volume group has one macOS LocalPolicy, named by NVRAM's policy nonces, for the VM's ECID.
+
+An upgrade refuses such a VM: its container has a media keybag, which `apfs/src/keep.rs` would have to
+keep, blocks and owner, and macOS 14's Data volume has flags it doesn't know.
+
 ## The ECID and the result
 
 The tool writes into the VM's directory `disk.img`, `aux.img`, `aux.img.trimmed`, and

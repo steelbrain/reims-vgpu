@@ -2983,13 +2983,25 @@ impl App {
                 )
                 .required()
                 .show_if("source", &["path"]),
+                Field::path(
+                    "vm_folder",
+                    "VM to copy",
+                    "",
+                    "The folder of a VM with macOS 14 or later that Apple's Virtualization framework \
+                     runs (Tab completes), such as UTM's Mac.utm. Shut it down first, with FileVault \
+                     off. Its files are copied, and stay as they are.",
+                )
+                .required()
+                .tip("UTM's Mac.utm, say. Shut it down first, with FileVault off.")
+                .show_if("source", &["vm"]),
                 Field::text(
                     "disk_size",
                     "Disk size",
                     &format_mib(create::DEFAULT_DISK_MIB),
                     DISK_SIZE_HELP,
                 )
-                .required(),
+                .required()
+                .hide_if("source", "vm"),
             ];
             fields.extend(place_fields(profile));
             let form = Form::new("New arm64 VM", "create", fields);
@@ -3701,18 +3713,26 @@ impl App {
                 s.opencore = opt_path("opencore");
             }
             Profile::VmappleArm64 => {
-                s.ipsw = Some(match f.choice("source").as_str() {
-                    "path" => opt_path("ipsw")
-                        .context("give the IPSW to restore")?
-                        .display()
-                        .to_string(),
-                    // latest, an earlier release's build, or the path of an IPSW downloaded
-                    // before
-                    other => other.to_string(),
-                });
-                s.disk = Some(DiskSource::New {
-                    size_mib: parse_size_mib(&f.text("disk_size")).context("disk size")?,
-                });
+                let source = f.choice("source");
+                if source == "vm" {
+                    s.disk = Some(DiskSource::Existing {
+                        path: opt_path("vm_folder").context("give the VM to copy")?,
+                        mode: ImportMode::Copy,
+                    });
+                } else {
+                    s.ipsw = Some(match source.as_str() {
+                        "path" => opt_path("ipsw")
+                            .context("give the IPSW to restore")?
+                            .display()
+                            .to_string(),
+                        // latest, an earlier release's build, or the path of an IPSW downloaded
+                        // before
+                        _ => source,
+                    });
+                    s.disk = Some(DiskSource::New {
+                        size_mib: parse_size_mib(&f.text("disk_size")).context("disk size")?,
+                    });
+                }
             }
         }
         if f.is_shown("graphics") {
@@ -5027,7 +5047,8 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               Esc closes it meanwhile, and it opens again if the create fails. On an arm64
               Mac or arm64 Linux, it makes an arm64 VM: from the current macOS or an earlier
               one, which reims-ctl downloads from Apple (15 to 26 GB) and keeps for the next,
-              or an IPSW you have, restored onto its new disk. On x86-64 Linux and Windows,
+              or an IPSW you have, restored onto its new disk, or as a copy of a VM you have in
+              UTM or a similar app. On x86-64 Linux and Windows,
               which run both, it asks which first; there an arm64 VM is emulated by TCG,
               several times slower
   s           start it. An x86-64 VM's About This Mac names this host's processor family,
@@ -5462,7 +5483,7 @@ fn profile_label(p: Profile) -> &'static str {
 /// The arm64 form's choices of macOS: the newest that's supported (`latest`), by its name once
 /// Apple's catalog is read, first; then, newest first, the other releases to download
 /// (reims-restore's releases.rs), each by its build, and the IPSWs downloaded, each by its path;
-/// then an IPSW of the user's own (`path`). A release downloaded already is offered once, as
+/// then an IPSW of the user's own (`path`), and another app's VM (`vm`). A release downloaded already is offered once, as
 /// downloaded, and one a create refuses to download isn't offered.
 fn ipsw_options(
     catalog: Option<&Result<Vec<reims_restore::catalog::Entry>, String>>,
@@ -5510,6 +5531,7 @@ fn ipsw_options(
     let mut v: Vec<(String, String)> = latest;
     v.extend(rest.into_iter().map(|r| r.2));
     v.push(("path".into(), "An IPSW of my own".into()));
+    v.push(("vm".into(), "A VM I have in UTM or a similar app".into()));
     v
 }
 
@@ -6055,6 +6077,7 @@ mod tests {
             let mut v: Vec<String> = first.iter().map(|s| s.to_string()).collect();
             v.extend_from_slice(rest);
             v.push("An IPSW of my own".into());
+            v.push("A VM I have in UTM or a similar app".into());
             v
         };
         assert_eq!(
@@ -6171,6 +6194,29 @@ mod tests {
         mac.ipsws_asked = true;
         press(&mut mac, [KeyCode::Char('n')]);
         assert_eq!(created(&mac).map(|c| c.0), Some(Profile::VmappleArm64));
+    }
+
+    /// An arm64 form that makes the VM of another app's asks for its folder, and for no disk size.
+    #[test]
+    fn the_arm64_form_takes_another_apps_vm() {
+        let _env = crate::testenv::Env::new("tui-another-apps-vm");
+        let mut app = App::with(Host {
+            os: Os::Mac,
+            arch: Arch::Aarch64,
+        });
+        app.ipsw_catalog = Some(Ok(Vec::new()));
+        app.open_create();
+        let mut f = form(&app).clone();
+        assert!(f.is_shown("disk_size") && !f.is_shown("vm_folder"));
+        f.choose("source", "vm");
+        assert!(!f.is_shown("disk_size") && f.is_shown("vm_folder"));
+        f.set_text("vm_folder", "/files/Mac.utm");
+        let spec = app.spec_from(Profile::VmappleArm64, &f).unwrap();
+        assert_eq!(spec.ipsw, None);
+        let Some(DiskSource::Existing { path, mode }) = spec.disk else {
+            panic!("{:?}", spec.disk);
+        };
+        assert_eq!((path, mode), ("/files/Mac.utm".into(), ImportMode::Copy));
     }
 
     /// The question before an update to a release names the releases followed, offers the others,
@@ -6512,6 +6558,7 @@ mod tests {
                     ("installer", ""),
                     ("disk", ""),
                     ("path", ""),
+                    ("vm", ""),
                 ] {
                     let mut f = opened.clone();
                     f.choose("source", source);
@@ -6555,7 +6602,7 @@ mod tests {
         }
         // What is asked for, by the choice that asks for it.
         assert!(
-            asked.iter().eq(["Disk image", "IPSW", "Installer image"]),
+            (asked.iter()).eq(["Disk image", "IPSW", "Installer image", "VM to copy"]),
             "{asked:?}"
         );
     }

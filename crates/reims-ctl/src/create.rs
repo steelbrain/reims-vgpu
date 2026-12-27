@@ -18,7 +18,9 @@
 //! own device. Its IPSW is found, and downloaded where it isn't here (ipsw.rs), before its
 //! directory is made; the restore checks the space it writes before it writes anything. An IPSW
 //! makes an arm64 VM on any host that runs one, so on Linux on x86-64, whose default is an x86-64
-//! VM, `--ipsw` picks it.
+//! VM, `--ipsw` picks it. Or it is another app's VM, as UTM's, that Apple's Virtualization framework
+//! runs, whose disk, auxiliary storage and machine identifier are copied (import.rs): a folder given
+//! as the disk picks that.
 //!
 //! A VM's directory on a FAT file system, which holds no file of 4 GiB or more, is refused for a
 //! disk that can grow past that, before any download or write, and so is a download that FAT
@@ -41,6 +43,7 @@ use crate::ask::{LIMIT, LONG, ask, ask_within};
 use crate::copy;
 use crate::gpu;
 use crate::host::{Host, Profile};
+use crate::import::Parts;
 use crate::install;
 use crate::ipsw;
 use crate::opencore::{self, Identity};
@@ -790,7 +793,7 @@ fn create_until(
     Registry::changeable()?;
     let profile = match spec.profile {
         Some(p) => p,
-        None if spec.ipsw.is_some() => Profile::VmappleArm64,
+        None if spec.ipsw.is_some() || another_apps(&spec).is_some() => Profile::VmappleArm64,
         None => host.default_profile().context(crate::host::UNSUPPORTED)?,
     };
     if !Profile::supported_on(host).contains(&profile) {
@@ -1237,6 +1240,15 @@ fn create_vmapple(
     // Held until the directory of a failed restore is gone, which the interface waits for as it
     // quits.
     let _busy = restore::RUNNING.one();
+    if let Some(DiskSource::Existing { path, mode }) = spec.disk.clone() {
+        if spec.ipsw.is_some() {
+            bail!(
+                "an arm64 VM is made from an IPSW or as a copy of another app's VM: give --ipsw or \
+                 --disk, not both"
+            );
+        }
+        return copy_vmapple(spec, asked, &path, mode, progress, cancel);
+    }
     let Some(want) = spec.ipsw.clone() else {
         bail!(
             "an arm64 VM is made from an IPSW: give one with --ipsw, or a macOS to download, such \
@@ -1244,11 +1256,8 @@ fn create_vmapple(
         );
     };
     let size_mib = match &spec.disk {
-        None => DEFAULT_DISK_MIB,
         Some(DiskSource::New { size_mib }) => *size_mib,
-        Some(DiskSource::Existing { .. }) => {
-            bail!("an arm64 VM's disk is a new one its IPSW is restored onto, not an existing one")
-        }
+        _ => DEFAULT_DISK_MIB,
     };
     if spec.macos.is_some() || spec.installer.is_some() || spec.opencore.is_some() {
         bail!(
@@ -1256,9 +1265,7 @@ fn create_vmapple(
              for x86-64 VMs"
         );
     }
-    if spec.graphics.is_some_and(|g| g != Graphics::ReimsVgpu) {
-        bail!("an arm64 VM runs on reims-vgpu's own device, with no choice of graphics");
-    }
+    refuse_graphics(&spec)?;
     let dir = spec.dir.clone().unwrap_or_else(|| default_dir(&spec.name));
     if let Some(vm) = finish_left(&spec.name, asked, &dir, progress)? {
         return Ok(vm);
@@ -1341,6 +1348,139 @@ fn create_vmapple(
             }
         });
     finish(&spec.name, asked, &dir, taken, result, progress)
+}
+
+/// Refuses another graphics device than an arm64 VM's one.
+fn refuse_graphics(spec: &Spec) -> Result<()> {
+    if spec.graphics.is_some_and(|g| g != Graphics::ReimsVgpu) {
+        bail!("an arm64 VM runs on reims-vgpu's own device, with no choice of graphics");
+    }
+    Ok(())
+}
+
+/// The folder given as the spec's disk, as another app's VM is ([`Parts`]).
+fn another_apps(spec: &Spec) -> Option<&Path> {
+    match &spec.disk {
+        Some(DiskSource::Existing { path, .. }) if steps::is_dir(path) => Some(path),
+        _ => None,
+    }
+}
+
+/// What a create says of a macOS taken over from another app, as macOS there may update itself.
+/// Whether it can here is not known, as it can't in a VM a restore made
+/// ([`crate::first_boot::NO_UPDATES`]).
+pub const UPDATE_THERE: &str = "turn off automatic updates in this macOS (System Settings, General, \
+                                Software Update): we have not tried updating it in this VM. For a \
+                                newer macOS, update the VM in the app it came from, and make a new \
+                                VM of it";
+
+/// Makes an arm64 VM of another app's VM at `path` ([`Parts`]): its disk and its auxiliary storage
+/// copied, with the ECID it has.
+fn copy_vmapple(
+    mut spec: Spec,
+    asked: &str,
+    path: &Path,
+    mode: ImportMode,
+    progress: &mut dyn FnMut(&str),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vm> {
+    if !steps::exists(path) {
+        bail!("{} does not exist", path.display());
+    }
+    if !steps::is_dir(path) {
+        bail!(
+            "an arm64 VM is not made from a disk alone, as macOS starts only with the files that \
+             belong to it: give the folder of the whole VM, such as Mac.utm"
+        );
+    }
+    if mode == ImportMode::InPlace {
+        bail!("another app's VM is copied, not used in place: leave out --disk-mode");
+    }
+    if spec.macos.is_some() || spec.installer.is_some() || spec.opencore.is_some() {
+        bail!("the VM has its macOS: a download, an installer and OpenCore are for x86-64 VMs");
+    }
+    refuse_graphics(&spec)?;
+    let dir = spec.dir.clone().unwrap_or_else(|| default_dir(&spec.name));
+    if let Some(vm) = finish_left(&spec.name, asked, &dir, progress)? {
+        return Ok(vm);
+    }
+    check_free(&dir)?;
+    let of = || format!("can't make a VM of {}", paths::tilde(path));
+    let theirs = Parts::of(path)?;
+    let found = theirs.check().with_context(of)?;
+    let size = steps::metadata(&theirs.disk)?.len();
+    check_fits(
+        &dir,
+        size,
+        &format!("the VM's disk is {}", gib(size)),
+        PUT_ELSEWHERE,
+    )?;
+    if let Some(note) = &found.note {
+        progress(note);
+    }
+    if !theirs.others.is_empty() {
+        progress(&format!(
+            "only the disk with macOS is copied, not {}",
+            theirs.others.join(", ")
+        ));
+    }
+    spec.mac = spec.mac.or(found.mac);
+    let _awake = crate::awake::hold();
+    let taken = claim(&dir, progress)?;
+    let made = copy_parts(&spec, &theirs, &dir, progress, cancel).map_err(|e| {
+        // Stopped, it is no failure to report.
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::anyhow!(
+                "the disk's copy was stopped, and {} was not made",
+                spec.name
+            )
+        } else {
+            e.context(of())
+        }
+    });
+    let vm = finish(&spec.name, asked, &dir, taken, made, progress)?;
+    progress(UPDATE_THERE);
+    Ok(vm)
+}
+
+/// The VM in `dir` of copies of `theirs`, which are checked again: the other app may have started
+/// its VM since they were looked at.
+fn copy_parts(
+    spec: &Spec,
+    theirs: &Parts,
+    dir: &Path,
+    progress: &mut dyn FnMut(&str),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(Vm, Option<String>)> {
+    let ours = theirs.in_vm(dir);
+    progress(&format!("copying {}", file_name(&theirs.disk)));
+    copy::image(&theirs.disk, &ours.disk, progress, cancel)?;
+    copy::file(&theirs.aux, &ours.aux, progress)?;
+    for f in [&ours.disk, &ours.aux] {
+        crate::os::make_writable(f)?;
+    }
+    let found = ours.check()?;
+    // An upgrade reads it, as a restore leaves it.
+    let identifier = dir.join(reims_restore::pipeline::MACHINE_IDENTIFIER);
+    crate::record::replace(&identifier, &ours.identifier)?;
+    let mut c = base_config(
+        spec,
+        Profile::VmappleArm64,
+        VMAPPLE_DISK.into(),
+        ImageFormat::Raw,
+    );
+    c.vmapple = Some(Vmapple {
+        aux: VMAPPLE_AUX.into(),
+        ecid: reims_restore::import::ecid(&ours.identifier)?,
+        serial: Some(crate::vm::random_serial()),
+    });
+    let macos = format!("{} ({})", found.version, found.build);
+    progress(&format!("the VM has macOS {macos}"));
+    let vm = Vm {
+        dir: dir.to_path_buf(),
+        config: c,
+    };
+    Ok((vm, Some(macos)))
 }
 
 /// Moves the log of the failed restore in `dir`, which goes, into the restore logs' directory
@@ -5925,6 +6065,185 @@ esac
         crate::runtime::preflight(&saved, mac).unwrap();
     }
 
+    /// The spec of a VM made of UTM's `dir`.
+    fn utm_spec(env: &crate::testenv::Env, dir: &Path) -> Spec {
+        Spec {
+            dir: Some(env.root.join("vms/t")),
+            disk: Some(DiskSource::Existing {
+                path: dir.to_path_buf(),
+                mode: ImportMode::Copy,
+            }),
+            ..Spec::new("t")
+        }
+    }
+
+    /// UTM's VM, given as the disk, makes an arm64 VM of its own on any host that runs one: with
+    /// UTM's ECID, the network address macOS knows, and copies of its disk and auxiliary storage that can be
+    /// written though the originals can't. Those are as they were, times and all, and no step says
+    /// the ECID.
+    #[test]
+    fn a_vm_of_utms_is_copied_and_left_as_it_was() {
+        use reims_restore::import::testkit::{ECID, Made};
+        let env = crate::testenv::Env::new("create-arm64-utm");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let dir = env.root.join("Mac.utm");
+        crate::import::testkit::utm(&dir, &Made::default());
+        let data = dir.join("Data");
+        let files = [
+            data.join(crate::import::testkit::DISK),
+            data.join("AuxiliaryStorage"),
+            dir.join("config.plist"),
+        ];
+        let set_readonly = |f: &Path, readonly| {
+            let mut mode = std::fs::metadata(f).unwrap().permissions();
+            mode.set_readonly(readonly);
+            std::fs::set_permissions(f, mode).unwrap();
+        };
+        let state = || {
+            files.each_ref().map(|f| {
+                let m = std::fs::metadata(f).unwrap();
+                (m.len(), m.modified().unwrap(), m.permissions().readonly())
+            })
+        };
+        let listed = || {
+            let names = [&dir, &data].map(|d| {
+                let mut names: Vec<_> = (std::fs::read_dir(d).unwrap())
+                    .map(|f| f.unwrap().file_name())
+                    .collect();
+                names.sort();
+                names
+            });
+            names.concat()
+        };
+        for f in &files {
+            set_readonly(f, true);
+        }
+        let (before, names) = (state(), listed());
+        let small = files[1..].iter().map(|f| std::fs::read(f).unwrap());
+        let small: Vec<Vec<u8>> = small.collect();
+        let linux = |arch| Host {
+            os: crate::host::Os::Linux,
+            arch,
+        };
+        for host in [arm64(), linux(crate::host::Arch::X86_64)] {
+            let mut steps = Vec::new();
+            let progress = &mut |s: &str| steps.push(s.to_string());
+            let spec = utm_spec(&env, &dir);
+            create_with(spec, host, progress, &Fake::Large, &cancel).unwrap();
+            let vm = Registry::load().unwrap().open("t").unwrap();
+            assert_eq!(vm.config.profile, Profile::VmappleArm64);
+            let apple = vm.config.vmapple.as_ref().unwrap();
+            assert_eq!(apple.ecid, ECID);
+            assert!(apple.serial.as_deref().unwrap().starts_with("REIMS"));
+            assert_eq!(vm.config.network.mac, "5a:94:ef:0a:0b:0c");
+            assert_eq!(vm.config.graphics, Some(Graphics::ReimsVgpu));
+            let has = |s: &str| steps.iter().any(|step| step == s);
+            assert!(has("the VM has macOS 26.6.2 (25G83)"), "{steps:?}");
+            assert!(has(UPDATE_THERE), "{steps:?}");
+            let said = steps.join("\n").to_lowercase();
+            for ecid in [format!("{ECID:x}"), ECID.to_string()] {
+                assert!(!said.contains(&ecid), "{steps:?}");
+            }
+            // Its parts are its own, which it writes, and macOS starts from them.
+            let ours = crate::import::Parts::of(&vm.dir).unwrap_err();
+            assert!(format!("{ours:#}").contains("already"), "{ours:#}");
+            for f in [VMAPPLE_DISK, VMAPPLE_AUX] {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).open(vm.dir.join(f)).unwrap();
+            }
+            assert_eq!(std::fs::read(vm.dir.join(VMAPPLE_AUX)).unwrap(), small[0]);
+            let identifier = vm.dir.join(reims_restore::pipeline::MACHINE_IDENTIFIER);
+            let identifier = std::fs::read(identifier).unwrap();
+            assert_eq!(reims_restore::import::ecid(&identifier).unwrap(), ECID);
+            let disk = std::fs::File::open(vm.dir.join(VMAPPLE_DISK)).unwrap();
+            assert!(!reims_restore::own_patches::needed(std::sync::Arc::new(disk)).unwrap());
+            assert_eq!((state(), listed()), (before, names.clone()));
+            for (f, was) in files[1..].iter().zip(&small) {
+                assert!(std::fs::read(f).unwrap() == *was, "{}", f.display());
+            }
+            crate::cli::delete_vm("t", false).unwrap();
+        }
+        for f in &files {
+            set_readonly(f, false);
+        }
+    }
+
+    /// What can't be made of another app's VM is refused before a file of the new one is written.
+    #[test]
+    fn a_vm_of_utms_that_cant_be_taken_leaves_nothing() {
+        use reims_restore::import::testkit::{Made, encrypt};
+        let env = crate::testenv::Env::new("create-arm64-utm-refused");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let dir = env.root.join("Mac.utm");
+        crate::import::testkit::utm(&dir, &Made::default());
+        let disk = dir.join("Data").join(crate::import::testkit::DISK);
+        let refused = |set: &dyn Fn(&mut Spec), says: &str| {
+            let mut spec = utm_spec(&env, &dir);
+            set(&mut spec);
+            let mut steps = Vec::new();
+            let progress = &mut |s: &str| steps.push(s.to_string());
+            let e = create_with(spec, arm64(), progress, &Fake::Large, &cancel).unwrap_err();
+            assert!(format!("{e:#}").contains(says), "{e:#}");
+            assert_eq!(steps, Vec::<String>::new());
+            assert!(!env.root.join("vms/t").exists());
+        };
+        let given = |path: &Path, mode| {
+            let path = path.to_path_buf();
+            Some(DiskSource::Existing { path, mode })
+        };
+        refused(
+            &|s| s.disk = given(&dir, ImportMode::InPlace),
+            "leave out --disk-mode",
+        );
+        refused(
+            &|s| {
+                s.profile = Some(Profile::VmappleArm64);
+                s.disk = given(&disk, ImportMode::Copy);
+            },
+            "give the folder of the whole VM, such as Mac.utm",
+        );
+        refused(
+            &|s| {
+                s.profile = Some(Profile::VmappleArm64);
+                s.disk = given(&dir.join("none"), ImportMode::Copy);
+            },
+            "does not exist",
+        );
+        refused(
+            &|s| s.installer = Some(disk.clone()),
+            "the VM has its macOS",
+        );
+        refused(
+            &|s| s.graphics = Some(Graphics::VmwareSvga),
+            "no choice of graphics",
+        );
+        encrypt(&disk);
+        refused(&|_| {}, "FileVault");
+    }
+
+    /// Another app's VM that starts between the look at it and its disk's copy is found out in the
+    /// copy, which goes.
+    #[test]
+    fn a_vm_of_utms_that_starts_while_it_is_copied_is_refused() {
+        use reims_restore::import::testkit::{Made, run};
+        let env = crate::testenv::Env::new("create-arm64-utm-starts");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let dir = env.root.join("Mac.utm");
+        crate::import::testkit::utm(&dir, &Made::default());
+        let disk = dir.join("Data").join(crate::import::testkit::DISK);
+        let progress = &mut |s: &str| {
+            if s.starts_with("copying ") && s.ends_with(crate::import::testkit::DISK) {
+                run(&disk);
+            }
+        };
+        let spec = utm_spec(&env, &dir);
+        let e = create_with(spec, arm64(), progress, &Fake::Large, &cancel).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("is running, or was not shut down"), "{e}");
+        assert!(!env.root.join("vms/t").exists());
+        assert!(Registry::load().unwrap().open("t").is_err());
+    }
+
     /// An arm64 Linux host whose CPU has no pointer authentication is refused before anything is
     /// downloaded or restored, and no VM is left; one that has it makes the VM.
     #[test]
@@ -6171,7 +6490,7 @@ esac
             }),
             ..arm64_spec(&env)
         });
-        assert!(e.contains("not an existing one"), "{e}");
+        assert!(e.contains("give --ipsw or --disk, not both"), "{e}");
         // An IPSW makes no x86-64 VM, and an Intel Mac runs no arm64 one.
         let x86 = Host {
             os: crate::host::Os::Linux,

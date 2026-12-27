@@ -63,8 +63,13 @@ pub fn needed(disk: Arc<dyn ReadAt>) -> Result<bool> {
 fn signed(disk: Arc<dyn ReadAt>) -> Result<Option<[Vec<u8>; 2]>> {
     let (at, len) = isc_range(&disk)?;
     let c = Container::open(disk, at, len).context("open the iBoot system container")?;
-    let v = isc_preboot(&c)?;
     let keys = anchors::Keys::project();
+    let policies = policies(&isc_preboot(&c)?)?;
+    Ok((policies.iter()).find_map(|(_, policy)| anchors::signed_with(policy, &keys)))
+}
+
+/// Every LocalPolicy in iSCPreboot, `v`: its path from the volume's root, and its bytes.
+pub(crate) fn policies(v: &Volume<'_>) -> Result<Vec<(String, Vec<u8>)>> {
     let mut inodes = BTreeMap::new();
     for (k, r) in v.fs_tree_records().context("read iSCPreboot")? {
         let (id, t) = fs::key_header(&k);
@@ -73,6 +78,7 @@ fn signed(disk: Arc<dyn ReadAt>) -> Result<Option<[Vec<u8>; 2]>> {
             inodes.insert(id, i);
         }
     }
+    let mut out = Vec::new();
     for (id, inode) in &inodes {
         let Some(path) = path_of(&inodes, *id) else {
             continue;
@@ -80,12 +86,10 @@ fn signed(disk: Arc<dyn ReadAt>) -> Result<Option<[Vec<u8>; 2]>> {
         let small = inode.dstream().is_some_and(|d| d.size <= MAX_POLICY);
         if path.contains("/LocalPolicy/") && !inode.is_dir() && small {
             let policy = v.read_file(&path).with_context(|| format!("read {path}"))?;
-            if let Some(found) = anchors::signed_with(&policy, &keys) {
-                return Ok(Some(found));
-            }
+            out.push((path, policy));
         }
     }
-    Ok(None)
+    Ok(out)
 }
 
 /// The bundle of the macOS on `disk`, a VM's disk as its guest reads it, made again: the patches
@@ -112,7 +116,7 @@ pub fn again(disk: Arc<dyn ReadAt>) -> Result<Vec<u8>> {
 
 /// The kernel collection that volume group `g` boots, personalized, from `preboot`: Ambrosia's own
 /// way to it.
-fn kernel(preboot: &Volume<'_>, g: &str) -> Result<Vec<u8>> {
+pub(crate) fn kernel(preboot: &Volume<'_>, g: &str) -> Result<Vec<u8>> {
     let active = preboot.read_file(&format!("{g}/boot/active"))?;
     let name = std::str::from_utf8(&active)?.trim_end_matches(['\0', '\n']);
     ensure!(

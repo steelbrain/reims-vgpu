@@ -245,6 +245,26 @@ fn accounted(
     Ok(())
 }
 
+/// Whether the guest whose main container `c` is was shut down: a clean unmount writes the newest
+/// superblock to block 0 too, so while its macOS runs, or where it ended with the VM, the two
+/// differ.
+///
+/// # Errors
+///
+/// A superblock doesn't read.
+pub fn shut_down(c: &Container) -> Result<bool> {
+    let zero = ObjHeader::parse(&c.read_block(0)?).xid;
+    Ok(zero == c.xid() && c.newest_xid()? == c.xid())
+}
+
+/// Whether the Data volume `d` is encrypted, as with FileVault on, or is being encrypted or
+/// decrypted. macOS 14's own flags ([`apfs::FS_0X100`]) don't tell.
+#[must_use]
+pub fn encrypted(d: &Volume<'_>) -> bool {
+    let plain = d.sb.fs_flags & apfs::FS_UNENCRYPTED != 0 || d.sb.fs_flags == apfs::FS_0X100;
+    !plain || d.sb.er_state_oid != 0
+}
+
 /// Reads what it takes to keep the Data volume of `c`, a guest's main container.
 ///
 /// # Errors
@@ -253,10 +273,9 @@ fn accounted(
 /// Data volume of its group, unencrypted and without snapshots, whose blocks all checks agree on:
 /// nothing may then be written.
 pub fn data(c: &Container) -> Result<Data> {
-    let (sb, zero) = (c.superblock_bytes()?, c.read_block(0)?);
+    let sb = c.superblock_bytes()?;
     let live = NxSuperblock::parse(&sb);
-    // A clean unmount writes the newest superblock to block 0 too.
-    if ObjHeader::parse(&zero).xid != c.xid() || c.newest_xid()? != c.xid() {
+    if !shut_down(c)? {
         return Err(not_kept(
             Why::Unclean,
             "a container that was not shut down cleanly: its first block is not its newest state",

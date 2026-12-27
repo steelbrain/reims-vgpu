@@ -21,6 +21,7 @@ pub mod gpt;
 pub mod http;
 pub mod image;
 pub mod img4;
+pub mod import;
 pub mod ipsw;
 pub mod kernelcache;
 pub mod manifest;

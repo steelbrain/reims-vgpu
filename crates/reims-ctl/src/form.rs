@@ -45,6 +45,8 @@ pub struct Field {
     pub unit: String,
     pub value: Value,
     pub show_if: Option<(&'static str, Vec<&'static str>)>,
+    /// The choice, and its option, that hide the field.
+    pub hide_if: Option<(&'static str, &'static str)>,
     /// The number past which a text field says more, and what ([`Field::note`]).
     pub over: Option<(u32, String)>,
     /// What the field names anew, where it does, and the names that can't have ([`Form::wrong`]).
@@ -138,6 +140,7 @@ impl Field {
                 path: false,
             },
             show_if: None,
+            hide_if: None,
             over: None,
             names: None,
             empty: None,
@@ -173,6 +176,7 @@ impl Field {
             unit: String::new(),
             value: Value::Choice { options, index },
             show_if: None,
+            hide_if: None,
             over: None,
             names: None,
             empty: None,
@@ -190,6 +194,7 @@ impl Field {
             unit: String::new(),
             value: Value::Toggle(on),
             show_if: None,
+            hide_if: None,
             over: None,
             names: None,
             empty: None,
@@ -282,6 +287,12 @@ impl Field {
         self.show_if = Some((key, values.to_vec()));
         self
     }
+
+    /// Hides the field while the choice `key` has `value`.
+    pub fn hide_if(mut self, key: &'static str, value: &'static str) -> Field {
+        self.hide_if = Some((key, value));
+        self
+    }
 }
 
 pub fn opts(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -328,6 +339,9 @@ impl Form {
     }
 
     fn shown(&self, i: usize) -> bool {
+        if (self.fields[i].hide_if).is_some_and(|(key, value)| self.choice(key) == value) {
+            return false;
+        }
         match &self.fields[i].show_if {
             None => true,
             Some((key, values)) => {

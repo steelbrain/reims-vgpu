@@ -1187,12 +1187,17 @@ fn create_examples_on(host: Host) -> String {
     # installed; one that would show no picture yet is refused, naming one to take. The VM's first
     # start runs its first boot, which makes macOS's Data volume and resets the VM, then finishes
     # it and starts it again on its own
-    reims-ctl create mac --ipsw {ipsw}",
+    reims-ctl create mac --ipsw {ipsw}
+
+    # A VM made in UTM with Apple's Virtualization framework: its disk is copied, at once where
+    # the file system makes clones, and UTM's own stays as it is
+    reims-ctl create mac --disk {utm}",
         installer = path("~/Downloads/BaseSystem.dmg"),
         old_disk = path("~/vms/old/disk.qcow2"),
         disk = path("~/vms/mac.qcow2"),
         opencore = path("~/vms/OpenCore.qcow2"),
         ipsw = path("~/Downloads/UniversalMac_14.5_23F79_Restore.ipsw"),
+        utm = path("~/VMs/Mac.utm"),
         earlier = reims_restore::catalog::sentence_list(
             &reims_restore::releases::RELEASES
                 .iter()
@@ -1687,7 +1692,9 @@ pub struct CreateArgs {
     /// An existing disk image: qcow2 or raw, or another format qemu-img reads (VDI, VMDK, VHD),
     /// which is converted to qcow2 in the VM's directory and left as it is. One over a backing
     /// file is copied with the images under it into one disk. An encrypted one is refused, and so
-    /// is one to convert that holds snapshots
+    /// is one to convert that holds snapshots. For an arm64 VM: the folder of a VM with macOS 14 or
+    /// later that Apple's Virtualization framework runs, such as UTM's Mac.utm, shut down and
+    /// without FileVault, whose files are copied
     #[arg(long, conflicts_with = "disk_size")]
     pub disk: Option<PathBuf>,
     /// How an existing disk is used: copy (instant, a reflink, where the disk and the VM's
