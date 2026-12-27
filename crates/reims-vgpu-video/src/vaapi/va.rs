@@ -40,8 +40,6 @@ mod hevc;
 mod host_memory;
 mod image;
 mod import_check;
-#[cfg(any(windows, test))]
-mod kept_device;
 mod learned;
 mod libva;
 #[cfg(any(windows, test))]

@@ -381,7 +381,7 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
   | one display kept, decoders made and ended on it beside the trial and after it | 264 | 0 |
   | one display kept, a decoder made as the trial's encoder ended | 321 | 0 |
 
-  Which of the driver's objects is read too late is not known, nor whose fault it is. Keeping the adapter's Direct3D 12 device from the first display on ([vaapi.md](vaapi.md), "An adapter's Direct3D 12 device is kept") did not stop it. Ours: the trial of the encoder runs in a process of its own ([devices.md](devices.md), "H.264 through Media Foundation"), and no display asks for a video processor as it opens. A VM opens one display and keeps it, as the last two rows do, and no VM is known to have met it; a guest's own encodes still run in the VM's process, beside that one display.
+  Which of the driver's objects is read too late is not known, nor whose fault it is. Keeping the adapter's Direct3D 12 device from the first display until the process exits did not stop it, and is left out again. Ours: the trial of the encoder runs in a process of its own ([devices.md](devices.md), "H.264 through Media Foundation"), and no display asks for a video processor as it opens. A VM opens one display and keeps it, as the last two rows do, and no VM is known to have met it; a guest's own encodes still run in the VM's process, beside that one display.
 
 ## Untested, or tested by unit tests only
 

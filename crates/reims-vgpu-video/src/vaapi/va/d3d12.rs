@@ -450,35 +450,29 @@ impl SharedTexture {
     }
 }
 
-/// The Direct3D 12 device on the DXGI adapter of `luid`, or on the default adapter for `None`: the
-/// one that lives, else a new one.
-pub(super) fn device_on(luid: Option<[u8; 8]>) -> Result<Com, String> {
-    let create_device = system_function("d3d12.dll", c"D3D12CreateDevice")?;
-    // SAFETY: the function is `D3D12CreateDevice` (d3d12.h).
-    let create_device =
-        unsafe { std::mem::transmute::<NonNull<c_void>, D3d12CreateDevice>(create_device) };
-    let adapter = match luid {
-        Some(luid) => Some(adapter_of(luid)?),
-        None => None,
-    };
-    let mut device = null_mut();
-    // SAFETY: the adapter is null or one DXGI made; the IID is ID3D12Device's.
-    let result = unsafe {
-        create_device(
-            adapter.as_ref().map_or(null_mut(), Com::raw),
-            D3D_FEATURE_LEVEL_11_0,
-            &IID_ID3D12_DEVICE,
-            &mut device,
-        )
-    };
-    Com::made("D3D12CreateDevice", result, device)
-}
-
 impl Device {
     /// The device on the DXGI adapter of `luid`, or on the default adapter for `None` (the one a
     /// display opened with no LUID decodes on: the first DXGI lists).
     pub(crate) fn new(luid: Option<[u8; 8]>) -> Result<Device, String> {
-        let device = device_on(luid)?;
+        let create_device = system_function("d3d12.dll", c"D3D12CreateDevice")?;
+        // SAFETY: the function is `D3D12CreateDevice` (d3d12.h).
+        let create_device =
+            unsafe { std::mem::transmute::<NonNull<c_void>, D3d12CreateDevice>(create_device) };
+        let adapter = match luid {
+            Some(luid) => Some(adapter_of(luid)?),
+            None => None,
+        };
+        let mut device = null_mut();
+        // SAFETY: the adapter is null or one DXGI made; the IID is ID3D12Device's.
+        let result = unsafe {
+            create_device(
+                adapter.as_ref().map_or(null_mut(), Com::raw),
+                D3D_FEATURE_LEVEL_11_0,
+                &IID_ID3D12_DEVICE,
+                &mut device,
+            )
+        };
+        let device = Com::made("D3D12CreateDevice", result, device)?;
         let listed = super::removed::Listed::new(super::removed::Kind::D3d12, luid, &device);
         Ok(Device {
             _listed: listed,
@@ -1159,27 +1153,25 @@ pub(crate) fn device_of(
 
 /// The references the default adapter's Direct3D 12 device has beside one of ours: the device
 /// `D3D12CreateDevice` answers while one lives (one a process and adapter), with what holds it,
-/// else a new one, with none. One more once a display opened on the adapter
-/// (`super::kept_device`). Tests only.
+/// else a new one, with none. Tests only.
 #[cfg(test)]
 pub(super) fn default_adapter_device_references() -> u32 {
     let device = Device::new(None).expect("a Direct3D 12 device");
     device.device.references_beside_ours()
 }
 
-/// [`default_adapter_device_references`] once they are no more than `kept` (the one the process
-/// keeps where a display opened, `super::kept_device`), or as they are 5 s on, for a test whose
-/// last release may be made on another thread (a display's `vaTerminate`, ordered behind its call
-/// thread's calls; the plane draws' end). Tests only.
+/// [`default_adapter_device_references`] once they are none, or as they are 5 s on, for a test
+/// whose last release may be made on another thread (a display's `vaTerminate`, ordered behind its
+/// call thread's calls; the plane draws' end). Tests only.
 #[cfg(test)]
-pub(super) fn default_adapter_device_references_once_let_go(kept: u32) -> u32 {
+pub(super) fn default_adapter_device_references_once_let_go() -> u32 {
     use crate::core::runtime::{Runtime as _, StdRuntime};
     // The tests' clock: std's, which the library does not read.
     let clock = StdRuntime;
     let start = clock.now();
     loop {
         let left = default_adapter_device_references();
-        if left <= kept || clock.elapsed_since(start) >= Duration::from_secs(5) {
+        if left == 0 || clock.elapsed_since(start) >= Duration::from_secs(5) {
             return left;
         }
         std::thread::sleep(Duration::from_millis(10));
