@@ -2204,8 +2204,8 @@ impl Registry {
     }
 
     /// Fails where the registry's lock can't be opened, so that no change of it can be made
-    /// ([`changing`]), with what mends that: asked before a create's download, which would
-    /// otherwise end in a VM that is on no list.
+    /// ([`changing`]), with what mends that, or where its disk has no room for a longer list: asked
+    /// before a create's download, which would otherwise end in a VM that is on no list.
     pub fn changeable() -> Result<()> {
         let path = paths::registry_file().with_extension("lock");
         std::fs::create_dir_all(paths::config_dir()).map_err(|e| unopened(&path, e))?;
@@ -2217,7 +2217,17 @@ impl Registry {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        Ok(())
+        // A list with one VM more, beside it: a full disk is told of here too.
+        let file = paths::registry_file();
+        let beside = crate::record::beside(&paths::real(&file));
+        let mut more = std::fs::read(&file).unwrap_or_default();
+        more.resize(more.len() + 4096, b'#');
+        let wrote = crate::record::private_file(&beside).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, &more)?;
+            reims_restore::sys::synced(&f)
+        });
+        let _ = reims_restore::sys::steps::remove_file(&beside);
+        wrote.with_context(|| format!("the list of VMs, {}, can't be written", paths::tilde(&file)))
     }
 
     fn change_within<T>(
@@ -3982,6 +3992,35 @@ pub(crate) mod tests {
             );
             assert!(said.ends_with(&mend), "{said}");
         }
+    }
+
+    /// A list of VMs that can't be written, as one on a full disk can't, is told of before a create
+    /// downloads: the look for it writes a longer one beside it, and leaves nothing.
+    #[test]
+    fn a_list_that_cannot_be_written_is_told_of_at_once() {
+        let env = crate::testenv::Env::new("registry-unwritable");
+        Registry::change(&mut |_| {}, |reg| reg.add("a", &env.root.join("a"))).unwrap();
+        let list = paths::registry_file();
+        let before = std::fs::read(&list).unwrap();
+        let names = || std::fs::read_dir(list.parent().unwrap()).unwrap().count();
+        Registry::changeable().unwrap();
+        let there = names();
+        let mut told = Vec::new();
+        reims_restore::sys::steps::refused_in_turn(
+            |turn| turn.run(Registry::changeable),
+            |answer, step| {
+                assert_eq!(std::fs::read(&list).unwrap(), before, "{step}");
+                if let Err(e) = answer {
+                    let e = format!("{e:#}");
+                    assert!(
+                        e.contains("the list of VMs") && names() == there,
+                        "{step}: {e}"
+                    );
+                    told.push(step.split(' ').next().unwrap().to_string());
+                }
+            },
+        );
+        assert_eq!(told, ["private_file", "sync"]);
     }
 
     /// A lock that can't be opened for a moment, as where a virus scanner holds it on Windows, ends
