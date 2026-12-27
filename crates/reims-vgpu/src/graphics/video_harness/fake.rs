@@ -352,9 +352,10 @@ fn rig_of(
     let host = host_of(Codec::Vp9, Arc::new(backend), Arc::clone(&runtime));
     let clock = Arc::clone(&p);
     let seen = std::cell::Cell::new(0);
+    let stepped = Arc::clone(&quiet);
     let step = move |horizon| {
         let mut moves = seen.get();
-        let step = quiet.step(&mut moves, horizon);
+        let step = stepped.step(&mut moves, horizon);
         seen.set(moves);
         if let Some(step) = step {
             clock.virtual_clock().advance(step);
@@ -364,6 +365,7 @@ fn rig_of(
         host,
         runtime,
         idle: Box::new(step),
+        quiet: Some(quiet),
         bytes: Box::new(FakeBytes(ram, Arc::clone(&p))),
         ram: RAM,
         page,

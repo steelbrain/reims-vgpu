@@ -75,6 +75,7 @@ fn rig(arm: Arm, codec: Codec) -> Option<(Rig, Box<dyn Any>)> {
         host,
         runtime,
         idle: Box::new(|_| {}),
+        quiet: None,
         bytes: Box::new(CardBytes(Rc::clone(&ram))),
         ram: RAM,
         page,

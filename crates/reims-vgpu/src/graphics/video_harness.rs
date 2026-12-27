@@ -37,9 +37,10 @@
 use std::fmt::Write as _;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Weak};
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use reims_vgpu_graphics::VtSurface;
@@ -390,8 +391,12 @@ pub(super) struct Rig {
     pub(super) host: Host,
     pub(super) runtime: Arc<dyn Runtime>,
     /// Run while the guest waits, each [`SLICE`] of real time, with the time it waits for where
-    /// it waits for one: a virtual clock's step ([`QuietClock`]); nothing on a real one.
+    /// it waits for one, and none where it waits for a message: a virtual clock's step
+    /// ([`QuietClock`]); nothing on a real one.
     pub(super) idle: Box<dyn Fn(Option<MonoTime>)>,
+    /// The virtual clock, which is told of what the guest tells the host
+    /// ([`QuietClock::telling`]); none on a real one.
+    pub(super) quiet: Option<Arc<QuietClock>>,
     pub(super) bytes: Box<dyn GuestBytes>,
     pub(super) ram: u64,
     /// The host's page, whole pages of which the surfaces' runs are.
@@ -430,8 +435,10 @@ pub(super) fn host_of(
 /// last began or ended, and the deadlines they wait for, for a rig to move the clock only while
 /// nothing moves on it ([`QuietClock::step`]). Every timed wait of the video crates and of the
 /// device's backend is a [`Runtime::wait_until`] of their runtime's, and every poll's pause a
-/// [`Runtime::sleep_until`].
+/// [`Runtime::sleep_until`]. It knows the sessions' threads too, which it starts: one that waits
+/// for nothing has work, however long a busy host gives it no processor.
 pub(super) struct QuietClock {
+    this: Weak<QuietClock>,
     inner: Arc<dyn Runtime>,
     waits: Mutex<Waits>,
 }
@@ -440,8 +447,78 @@ pub(super) struct QuietClock {
 #[derive(Default)]
 struct Waits {
     moves: u64,
-    deadlines: Vec<MonoTime>,
+    under_way: Vec<Wait>,
+    /// The sessions' threads that have not ended.
+    sessions: Vec<ThreadId>,
+    /// Those started, which are not among them yet.
+    starting: usize,
+    /// Those that wait for another thread, which waits for a time of the clock itself
+    /// ([`QuietClock::behind`]).
+    behind: Vec<ThreadId>,
 }
+
+/// A thread's wait or sleep until a deadline.
+struct Wait {
+    thread: ThreadId,
+    deadline: MonoTime,
+    /// What the guest told the host since it began, which may be what it waits for.
+    told: Option<Told>,
+}
+
+/// When the guest told the host something, for a wait under way.
+#[derive(Clone, Copy)]
+enum Told {
+    /// The wait began before it, and ends by it: the guest answers what a session asks alone, and
+    /// tells it of a frame as it waits for nothing.
+    Since,
+    /// The wait began as it was told, at this real time: it may end by it, or be the next one.
+    As(MonoTime),
+}
+
+/// How long, in real time, a wait that began as the guest told the host something may end by it.
+const TOLD_AS: Duration = Duration::from_millis(300);
+
+impl Waits {
+    /// Whether a session has work at `now`: its thread waits for nothing, or for a time that has
+    /// come, or was told something it has not looked at.
+    fn sessions_work(&self, now: MonoTime) -> bool {
+        let looks = |wait: &Wait| match wait.told {
+            None => false,
+            Some(Told::Since) => true,
+            Some(Told::As(at)) => StdRuntime.elapsed_since(at) < TOLD_AS,
+        };
+        let waits = |session: &ThreadId| {
+            self.behind.contains(session)
+                || (self.under_way.iter())
+                    .any(|wait| wait.thread == *session && wait.deadline > now && !looks(wait))
+        };
+        self.starting > 0 || !self.sessions.iter().all(waits)
+    }
+}
+
+/// A session's thread, among [`Waits::sessions`] until it ends.
+struct SessionThread(Arc<QuietClock>);
+
+impl SessionThread {
+    fn started(clock: Arc<QuietClock>) -> Self {
+        {
+            let mut waits = clock.waits.lock();
+            waits.starting -= 1;
+            waits.sessions.push(std::thread::current().id());
+        }
+        Self(clock)
+    }
+}
+
+impl Drop for SessionThread {
+    fn drop(&mut self) {
+        let this = std::thread::current().id();
+        self.0.waits.lock().sessions.retain(|&of| of != this);
+    }
+}
+
+/// The name of a decoder session's thread.
+const SESSIONS_THREAD: &str = "reims-vgpu-video.vt-decoder";
 
 /// The least virtual time a step moves the clock: a poll's pause (`DEVICE_WAIT`'s 1 ms) is then
 /// asked again each 50 ms, so that a wait of seconds takes a hundred steps or so.
@@ -450,7 +527,8 @@ const STEP: Duration = Duration::from_millis(50);
 impl QuietClock {
     /// `inner`, whose clock is virtual.
     pub(super) fn over(inner: Arc<dyn Runtime>) -> Arc<QuietClock> {
-        Arc::new(QuietClock {
+        Arc::new_cyclic(|this| QuietClock {
+            this: Weak::clone(this),
             inner,
             waits: Mutex::new(Waits::default()),
         })
@@ -458,20 +536,22 @@ impl QuietClock {
 
     /// How far to move the clock now, given its waits' count `seen` at the last step (updated):
     /// nothing where a wait began or ended since, or none waits for a deadline and the guest for
-    /// no time (`horizon`); else to the earliest of their deadlines and the horizon, at least
+    /// no time (`horizon`), or the guest waits for a message and a session has work, of which that
+    /// message comes; else to the earliest of their deadlines and the horizon, at least
     /// [`STEP`] on.
     pub(super) fn step(&self, seen: &mut u64, horizon: Option<MonoTime>) -> Option<Duration> {
-        let (moves, earliest) = {
+        let now = self.inner.now();
+        let (moves, earliest, works) = {
             let waits = self.waits.lock();
-            let earliest = (waits.deadlines.iter().copied())
+            let earliest = (waits.under_way.iter().map(|wait| wait.deadline))
                 .filter(|&d| d != MonoTime::END)
                 .min();
-            (waits.moves, earliest)
+            let works = horizon.is_none() && waits.sessions_work(now);
+            (waits.moves, earliest, works)
         };
-        if std::mem::replace(seen, moves) != moves {
+        if std::mem::replace(seen, moves) != moves || works {
             return None;
         }
-        let now = self.inner.now();
         let target = [earliest, horizon]
             .into_iter()
             .flatten()
@@ -480,26 +560,66 @@ impl QuietClock {
         Some(target.saturating_duration_since(now).max(STEP))
     }
 
+    /// Has the guest tell the host something, which `tell` does.
+    pub(super) fn telling<T>(&self, tell: impl FnOnce() -> T) -> T {
+        for wait in &mut self.waits.lock().under_way {
+            wait.told = Some(Told::Since);
+        }
+        let told = tell();
+        let now = StdRuntime.now();
+        for wait in &mut self.waits.lock().under_way {
+            wait.told.get_or_insert(Told::As(now));
+        }
+        told
+    }
+
+    /// Whether the thread `of` waits, by no wait of this runtime's, for this one, which waits for a
+    /// time of the clock itself: a session's thread for its device's GPU.
+    #[cfg(target_os = "linux")]
+    pub(super) fn behind(&self, of: ThreadId, waits: bool) {
+        let behind = &mut self.waits.lock().behind;
+        behind.retain(|&thread| thread != of);
+        if waits {
+            behind.push(of);
+        }
+    }
+
     /// A wait or a sleep until `deadline` begins: a move, and its deadline waited for.
     fn begins(&self, deadline: MonoTime) {
         let mut waits = self.waits.lock();
         waits.moves += 1;
-        waits.deadlines.push(deadline);
+        waits.under_way.push(Wait {
+            thread: std::thread::current().id(),
+            deadline,
+            told: None,
+        });
     }
 
-    /// A wait or a sleep until `deadline` ends: a move, and its deadline no longer waited for.
-    fn ends(&self, deadline: MonoTime) {
+    /// This thread's wait or sleep ends: a move, and its deadline no longer waited for.
+    fn ends(&self) {
         let mut waits = self.waits.lock();
         waits.moves += 1;
-        if let Some(at) = waits.deadlines.iter().position(|&d| d == deadline) {
-            waits.deadlines.swap_remove(at);
+        let this = std::thread::current().id();
+        if let Some(at) = waits.under_way.iter().position(|wait| wait.thread == this) {
+            waits.under_way.swap_remove(at);
         }
     }
 }
 
 impl Runtime for QuietClock {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-        self.inner.spawn(name, body)
+        let clock = (name == SESSIONS_THREAD)
+            .then(|| self.this.upgrade())
+            .flatten();
+        let Some(clock) = clock else {
+            return self.inner.spawn(name, body);
+        };
+        self.waits.lock().starting += 1;
+        let body = move || {
+            let _among = SessionThread::started(clock);
+            body();
+        };
+        self.inner.spawn(name, Box::new(body))
     }
 
     fn now(&self) -> MonoTime {
@@ -514,14 +634,14 @@ impl Runtime for QuietClock {
     ) -> TimedOut {
         self.begins(deadline);
         let timed_out = self.inner.wait_until(cv, rings, deadline);
-        self.ends(deadline);
+        self.ends();
         timed_out
     }
 
     fn sleep_until(&self, deadline: MonoTime) {
         self.begins(deadline);
         self.inner.sleep_until(deadline);
-        self.ends(deadline);
+        self.ends();
     }
 
     fn exit_step_at(&self, site: &'static std::panic::Location<'static>) -> Option<ExitStep> {
@@ -708,7 +828,12 @@ impl<'a> Guest<'a> {
         let surfaces = (lent.into_iter())
             .map(|s| Arc::new(GuestSurface::new(s)) as Arc<dyn LentSurface>)
             .collect();
-        (self.rig.host).deliver_lending(&bytes, surfaces, Some(Arc::clone(&self.link)))
+        let link = Some(Arc::clone(&self.link));
+        let deliver = || self.rig.host.deliver_lending(&bytes, surfaces, link);
+        match &self.rig.quiet {
+            Some(quiet) => quiet.telling(deliver),
+            None => deliver(),
+        }
     }
 
     /// The host's next message, waited for one [`SLICE`] where none is there. The wait is a sleep,
@@ -724,8 +849,9 @@ impl<'a> Guest<'a> {
         }
     }
 
-    /// The host's next message within [`MESSAGE_BOUND`] of real time, and by `until` on the run's
-    /// clock where there is one, recorded, the rig's clock stepped while none comes.
+    /// The host's next message within [`MESSAGE_BOUND`] of real time, recorded, the rig's clock
+    /// stepped while none comes. Where there is an `until`, by then on the run's clock, which is
+    /// not stepped: the message is one the session sends without a wait, or no more.
     fn next(&mut self, until: Option<MonoTime>) -> Option<(MonoTime, Vec<u8>)> {
         let real = StdRuntime;
         let started = real.now();
@@ -740,7 +866,9 @@ impl<'a> Guest<'a> {
                     if over || self.past_bounds(started) {
                         return None;
                     }
-                    (self.rig.idle)(None);
+                    if until.is_none() {
+                        (self.rig.idle)(None);
+                    }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => return None,
             }
