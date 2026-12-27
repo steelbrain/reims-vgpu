@@ -191,7 +191,8 @@ diskutil apfs resizeContainer $D 0
 1. The first finds the partition macOS is on and prints it, such as `disk0s2`. The number can change
    each time the VM starts.
 2. The second fits the disk's partition map to the new size. It warns that it might erase a small
-   partition, such as `disk0s1`. The VM doesn't start from that one: type `y` and press Return.
+   partition, such as `disk0s1`, which the VM doesn't start from. Type `y` and press Return. In our
+   test nothing on that partition changed.
 3. The third gives macOS all the space. It checks the disk first, and ends with "Finished APFS
    operation".
 
