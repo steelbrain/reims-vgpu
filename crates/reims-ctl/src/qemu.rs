@@ -4838,7 +4838,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let left_out = ("VK_LOADER_DRIVERS_DISABLE".into(), "*nvidia*".into());
-        assert_eq!(given(Gpu::default(), true), [left_out.clone()]);
+        assert_eq!(given(Gpu::default(), true), std::slice::from_ref(&left_out));
         assert!(given(Gpu::default(), false).is_empty());
         let by_ids = Gpu {
             select: Some("8086:a7a0".into()),
