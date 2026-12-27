@@ -139,7 +139,11 @@ use unbuilt::{RtRefusal, count_refusal, refuse};
 /// one's drop frees the object. Its identity is its allocation's address.
 pub struct RtObj<T: Send + Sync + 'static>(
     ManuallyDrop<Arc<T>>,
-    #[expect(dead_code, reason = "held for its drop alone")] holders::Holder,
+    #[cfg_attr(
+        debug_assertions,
+        expect(dead_code, reason = "held for its drop alone")
+    )]
+    holders::Holder,
 );
 
 impl<T: Send + Sync + 'static> RtObj<T> {
