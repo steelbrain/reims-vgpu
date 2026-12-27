@@ -170,7 +170,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use metal2vulkan::metal::{
-    CullMode, DepthClipMode, IndexType, PrimitiveType, TriangleFillMode, Winding,
+    BarrierScope, CullMode, DepthClipMode, IndexType, PrimitiveType, TriangleFillMode, Winding,
 };
 use metal2vulkan_runtime as rt;
 
@@ -739,7 +739,14 @@ impl RtRenderEncoder {
                 let range = super::icb::commands(execution_range)?;
                 e.execute_commands_in_buffer(indirect_command_buffer.rt(), range)?;
             }
-            RenderCmd::MemoryBarrierWithScope { .. } => e.memory_barrier()?,
+            // rt takes no stages: each barrier orders every stage.
+            RenderCmd::MemoryBarrierWithScope { scope, .. } => {
+                match u32::try_from(scope).map(BarrierScope::try_from) {
+                    Ok(Ok(scope)) => e.memory_barrier_with_scope(scope)?,
+                    // A scope Metal has no name for: a barrier over everything.
+                    _ => e.memory_barrier()?,
+                }
+            }
             RenderCmd::SetBlendColorRed {
                 red,
                 green,
@@ -5059,6 +5066,152 @@ mod tests {
         });
         let refused = made().render_encoder(&pass(resolve, Some(&larger)));
         assert!(refused.is_none(), "another size");
+    }
+
+    /// A draw that reads the two-plane texture its own pass renders, behind each barrier an app puts
+    /// between it and the draw before it: what the pass renders reaches the planes only as it ends,
+    /// so the draw reads what they held before the pass, but where the barrier orders it after what
+    /// the pass rendered. Then it is refused, and counted as rt's gap: behind a barrier of a scope
+    /// with render targets. A barrier of buffers or of textures lets it draw. The first draw fills
+    /// the target's top half, and the second, over the other half, writes the colour it reads there.
+    #[test]
+    fn a_barrier_of_nothing_a_pass_renders_leaves_its_planes_readable_on_vulkan() {
+        use crate::core::platform::types::MtlScissorRect;
+        use crate::core::platform::values::{SurfaceFacts, SurfacePlane};
+        const VERTEX: &[u8] = include_bytes!("../../../../tests/shaders/vert.metallib");
+        const FILL: &[u8] = include_bytes!("../../../../tests/shaders/frag.metallib");
+        const READ: &[u8] = include_bytes!("../../../../tests/shaders/render_ftex.metallib");
+        /// `MTLPixelFormatRGB8_444_2P`, red its Cr code, green its Y and blue its Cb.
+        const FORMAT: u64 = 542;
+        const SIDE: u64 = 8;
+        const ROW: u64 = 256;
+        const CHROMA_AT: u64 = SIDE * ROW;
+        const GAP: &str = "Draw-AttachmentRead-StoredPlane";
+        // `MTLBarrierScopeBuffers`, `Textures` and `RenderTargets`.
+        const BUFFERS: u64 = 1;
+        const TEXTURES: u64 = 2;
+        const TARGETS: u64 = 4;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let surface = shared(&device, &[0; 4096]);
+        let planar = platform.texture_descriptor(&TextureDesc {
+            pixel_format: FORMAT,
+            width: SIDE,
+            height: SIDE,
+            usage: 5,
+            ..TextureDesc::default()
+        });
+        let at = SurfacePlane {
+            plane: 0,
+            offset: 0,
+            bytes_per_row: ROW,
+            planar: true,
+            facts: Some(SurfaceFacts {
+                pixel_format: u32::from_be_bytes(*b"444v"),
+                plane_count: 2,
+                width: SIDE,
+                height: SIDE,
+                chroma_offset: CHROMA_AT,
+                chroma_bytes_per_row: ROW,
+                ycbcr_matrix: None,
+            }),
+        };
+        let Some(target) = surface.new_texture_over_surface_plane(&planar, at) else {
+            eprintln!("SKIPPED: the device holds no second-plane array");
+            return;
+        };
+        let vertex = function(&device, VERTEX, "tri_vert");
+        let state = |bytes, name| {
+            let fragment = function(&device, bytes, name);
+            let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
+            let color = ColorAttachmentDesc {
+                pixel_format: FORMAT,
+                ..ColorAttachmentDesc::default()
+            };
+            desc.fields.colors = vec![(0, color)];
+            let state = device.new_render_pipeline_state_full(&desc);
+            state.expect("a render state").expect("a render state")
+        };
+        let (fill, read) = (state(FILL, "tri_frag"), state(READ, "render_ftex"));
+        let sampler = device.new_sampler_state(&SamplerDesc::default());
+        let sampler = sampler.expect("a sampler state");
+
+        let stage_fragment = 2;
+        let scope = |scope| RenderCmd::MemoryBarrierWithScope {
+            scope,
+            after: stage_fragment,
+            before: stage_fragment,
+        };
+        let cases = [
+            ("buffers", scope(BUFFERS), false),
+            ("buffers and textures", scope(BUFFERS | TEXTURES), false),
+            ("render targets", scope(BUFFERS | TARGETS), true),
+            ("a scope with no name", scope(BUFFERS | 8), true),
+        ];
+        // Red 0.2, green 0.4, blue 0.8: the codes 51, 102 and 204.
+        let held = ClearColor {
+            red: 0.2,
+            green: 0.4,
+            blue: 0.8,
+            alpha: 1.0,
+        };
+        for (name, barrier, refused) in cases {
+            let made = || queue.command_buffer().expect("a command buffer");
+            let done = CommandBufferStatus::COMPLETED;
+            assert_eq!(run(&made(), &pass_cleared(&target, 2, held), vec![]), done);
+            let half = |y| RenderCmd::SetScissorRect {
+                rect: MtlScissorRect {
+                    x: 0,
+                    y,
+                    width: SIDE,
+                    height: SIDE / 2,
+                },
+            };
+            let draws = |state, y| {
+                let state = RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(state),
+                };
+                [state, half(y), RenderCmd::primitives(TRIANGLE, 0, 3)]
+            };
+            let binds = [
+                RenderCmd::SetFragmentTexture {
+                    texture: Some(&target),
+                    index: 0,
+                },
+                RenderCmd::SetSamplerStates {
+                    stage: RenderStage::Fragment,
+                    samplers: &[Some(&sampler)],
+                    range: NsRange::new(0, 1),
+                },
+            ];
+            let cmds = (draws(&fill, 0).into_iter())
+                .chain([barrier])
+                .chain(binds)
+                .chain(draws(&read, SIDE / 2))
+                .collect();
+            let before = crate::rt_platform::diag::gaps_named(GAP);
+            assert_eq!(run(&made(), &pass(&target, 1), cmds), done, "{name}");
+            let counted = crate::rt_platform::diag::gaps_named(GAP) - before;
+            assert_eq!(counted, u64::from(refused), "behind a barrier over {name}");
+            // SAFETY: a Shared buffer of 4096 bytes, which no command buffer uses now.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(surface.contents().as_ptr::<u8>(), 4096).to_vec()
+            };
+            let codes = |y: u64| {
+                let row = (y * ROW).to_usize();
+                let chroma = row + CHROMA_AT.to_usize();
+                [bytes[chroma + 1], bytes[row], bytes[chroma]]
+            };
+            // `tri_frag`'s 1, 0.5 and 0.25.
+            let near = codes(0)
+                .iter()
+                .zip([255u8, 128, 64])
+                .all(|(c, w)| c.abs_diff(w) <= 1);
+            assert!(near, "{name}: the first draw's half {:?}", codes(0));
+            assert_eq!(codes(SIDE - 1), [51, 102, 204], "{name}: the other half");
+        }
     }
 
     /// A pass renders at the sample positions its descriptor sets: of four samples, a triangle whose
