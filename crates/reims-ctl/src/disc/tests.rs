@@ -177,6 +177,25 @@ fn a_file_that_is_not_whole_is_refused() {
         let e = opened(&[pipe]).err().unwrap().to_string();
         assert!(e.ends_with("pipe is not a file"), "{e}");
     }
+    // Two files that a disc holds each, but FAT not the disc's image of both.
+    let large = [dir.join("a"), dir.join("b")];
+    for path in &large {
+        let f = File::create(path).unwrap();
+        let _ = reims_restore::sys::set_sparse(&f);
+        f.set_len(3 << 30).unwrap();
+    }
+    let two = opened(&large).unwrap();
+    let fat = crate::create::tests::on_file_system(&[(&dir, "FAT32")]);
+    let e = refuse_no_room(&two, &dir, u64::MAX)
+        .unwrap_err()
+        .to_string();
+    let why = "holds no file of 4 GB or more, and the disc of these files takes 6.5 GB: send fewer \
+               at a time";
+    assert!(e.ends_with(why), "{e}");
+    refuse_no_room(&two[..1], &dir, u64::MAX).unwrap();
+    drop(fat);
+    refuse_no_room(&two, &dir, u64::MAX).unwrap();
+    drop(two);
     let files = opened(std::slice::from_ref(&file)).unwrap();
     refuse_no_room(&files, &dir, 2 << 20).unwrap();
     let e = refuse_no_room(&files, &dir, 1 << 20)

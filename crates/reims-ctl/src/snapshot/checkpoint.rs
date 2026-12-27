@@ -64,6 +64,7 @@ fn ready(vm: &Vm, guest: &dyn Guest, times: u64) -> Result<u64> {
         );
         return Err(shut_down_first(vm, &why));
     }
+    suspend::fits(vm).map_err(|e| shut_down_first(vm, &e))?;
     let one = suspend::needs(vm) + take_copy(vm)?.map_or(0, |c| c.bytes);
     let free = guest.free()?;
     if one * times > free {

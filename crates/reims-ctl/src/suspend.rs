@@ -908,8 +908,18 @@ pub fn needs(vm: &Vm) -> u64 {
     vm.config.memory_mib.saturating_add(BESIDE_RAM_MIB) << 20
 }
 
-/// Refuses a suspend its disk has no room for, with `free` bytes free.
+/// Refuses to write a state of `vm` where its directory's file system may not hold a file that
+/// large.
+pub fn fits(vm: &Vm) -> Result<()> {
+    let (needs, name) = (needs(vm), vm.name());
+    let what = format!("the memory of {name} can take {} there", size(needs));
+    let then = format!("shut it down instead (reims-ctl stop {name})");
+    crate::create::check_fits(&vm.dir, needs, &what, &then)
+}
+
+/// Refuses a suspend its disk has no room for, with `free` bytes free, or can't hold ([`fits`]).
 fn room(vm: &Vm, free: u64) -> Result<()> {
+    fits(vm)?;
     let needs = needs(vm);
     if free < needs {
         bail!(

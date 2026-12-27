@@ -1388,7 +1388,7 @@ fn check_free(dir: &Path) -> Result<()> {
 
 /// The largest file a FAT file system holds: 4 GiB less a byte, as its directory entries give a
 /// file's length in 32 bits. exFAT's is 16 EiB.
-const FAT_LARGEST: u64 = u32::MAX as u64;
+pub const FAT_LARGEST: u64 = u32::MAX as u64;
 
 /// The least an offline installer's download takes, as the create form says ("13 to 20 GB",
 /// tui.rs): past what FAT holds in one file.
@@ -2701,7 +2701,7 @@ fn own_firmware(opencore: &Path) -> Result<(PathBuf, PathBuf)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[cfg(unix)]
     use std::time::Instant;
@@ -3320,14 +3320,14 @@ mod tests {
 
     /// Has each directory of `dirs`, and every one below it, on the file system the host names
     /// as given, for [`file_system`], until the guard returned drops.
-    fn on_file_system(dirs: &[(&Path, &str)]) -> GivenFileSystems {
+    pub(crate) fn on_file_system(dirs: &[(&Path, &str)]) -> GivenFileSystems {
         let given = dirs.iter().map(|(d, fs)| (d.to_path_buf(), fs.to_string()));
         FILE_SYSTEMS.with(|g| *g.borrow_mut() = given.collect());
         GivenFileSystems
     }
 
     /// Ends what [`on_file_system`] gave as it drops.
-    struct GivenFileSystems;
+    pub(crate) struct GivenFileSystems;
 
     impl Drop for GivenFileSystems {
         fn drop(&mut self) {

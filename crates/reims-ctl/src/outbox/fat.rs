@@ -14,8 +14,10 @@ use std::path::PathBuf;
 
 const SECTOR: usize = 512;
 pub const CLUSTER: usize = 64 * SECTOR;
-/// The disk's length, a file's 32 bits of it.
-pub const LONG: u64 = 1 << 32;
+/// The disk's length: a cluster less than 4 GiB, as a VM's directory can be on FAT itself, which
+/// holds no file of 4 GiB.
+pub const LONG: u64 = (1 << 32) - CLUSTER as u64;
+const _: () = assert!(LONG <= crate::create::FAT_LARGEST);
 /// The sectors before the first of the two tables, those of a table, and where the clusters start,
 /// on a whole one.
 const RESERVED: u64 = 64;
