@@ -30,6 +30,11 @@
 //! rate with each. MAILBOX goes first as it gives a replaced image back at once, where
 //! FIFO_LATEST_READY gives it back at the refresh.
 //!
+//! On Windows no device is opened with FIFO_LATEST_READY for now, so a window there presents with
+//! MAILBOX or FIFO as before: people there report that the desktop lost its smoothness, and until
+//! that is settled and the mode is measured there on an AMD GPU, whose windows alone it would
+//! change by what the drivers offer (below), the presents stay as they were.
+//!
 //! What the drivers offer: NVIDIA's for Linux both to a Wayland window, and to an X11 window
 //! FIFO_LATEST_READY and no MAILBOX (**measured**, an RTX 5080 Laptop GPU, NVIDIA 615.71.09,
 //! KWin's Wayland and Xwayland), and its own for Windows both (read from public reports, not run

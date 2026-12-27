@@ -33,7 +33,8 @@
 //! where the loader lists them, and the device the extension of present fences where it lists
 //! it and its instance extensions are on (`crate::os`'s `rt_instance_extensions` and
 //! `rt_present_fences`), those of a wait for a present to show (`PRESENT_WAIT`), and that of
-//! FIFO_LATEST_READY ([`FIFO_LATEST_READY`]), each where the device lists it with its feature;
+//! FIFO_LATEST_READY ([`FIFO_LATEST_READY`]), which is off on Windows for now
+//! ([`latest_ready_extension`]), each where the device lists it with its feature;
 //! `VK_KHR_surface` and `VK_KHR_swapchain` are rt's floor's. A display's window presents through a
 //! swapchain on the device (`super::swapchain`), which keeps the instance, and the device's DRM
 //! nodes tell its window whether the compositor composites on this GPU
@@ -1639,6 +1640,15 @@ const FIFO_LATEST_READY: [&std::ffi::CStr; 2] = [
     c"VK_EXT_present_mode_fifo_latest_ready",
 ];
 
+/// The extension of [`FIFO_LATEST_READY`] a device that `lists` its extensions is opened with:
+/// none on `windows` for now (`crate::swapchain`'s module doc, "Present mode").
+fn latest_ready_extension(
+    windows: bool,
+    lists: impl Fn(&std::ffi::CStr) -> bool,
+) -> Option<&'static std::ffi::CStr> {
+    (FIFO_LATEST_READY.into_iter()).find(|&name| !windows && lists(name))
+}
+
 /// `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR`, and `_EXT`, which is the same: ash has
 /// neither.
 #[repr(C)]
@@ -1715,7 +1725,7 @@ pub(crate) fn shared_options(
     let wanted = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
     let needs = |f: &vk::PhysicalDevicePresentWaitFeaturesKHR<'static>| f.present_wait == vk::TRUE;
     (options.extensions).push(rt::DeviceExtension::with_features(wait, wanted, needs));
-    if let Some(name) = FIFO_LATEST_READY.into_iter().find(|&name| lists(name)) {
+    if let Some(name) = latest_ready_extension(cfg!(windows), lists) {
         let wanted = FifoLatestReadyFeatures {
             present_mode_fifo_latest_ready: vk::TRUE,
             ..FifoLatestReadyFeatures::default()
@@ -2900,6 +2910,22 @@ fn identity_of(device: &RtObj<RtDevice>) -> IdentityCaps {
 mod tests {
     use super::*;
     use crate::core::platform::values::{OptionSet, TextureDesc};
+
+    /// A device is opened with FIFO_LATEST_READY's extension, the later name first, where it lists
+    /// one, and on Windows with none
+    #[test]
+    fn no_device_on_windows_is_opened_with_fifo_latest_ready() {
+        let [khr, ext] = FIFO_LATEST_READY;
+        for (listed, expected) in [
+            (vec![ext, khr], Some(khr)),
+            (vec![ext], Some(ext)),
+            (vec![], None),
+        ] {
+            let lists = |name: &std::ffi::CStr| listed.contains(&name);
+            assert_eq!(latest_ready_extension(false, lists), expected);
+            assert_eq!(latest_ready_extension(true, lists), None);
+        }
+    }
 
     /// On a GPU that shares the host's memory, a guest of 8 GiB is left 5 on a host of 16 and its
     /// own 8 from 19.2 on; never less than 3.25, but where its RAM is less, and its RAM where the

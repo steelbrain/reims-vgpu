@@ -1115,7 +1115,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu-graphics::device::tests::redraws::a_host_that_cannot_tell_has_the_scanout_redrawn_60_times_a_second`
 - It never tears and never makes the guest wait: MAILBOX with at least four
   images where the compositor offers it, else FIFO_LATEST_READY with as many
-  where the GPU's driver and the compositor both have it, else FIFO; the
+  where the GPU's driver and the compositor both have it (not on Windows for
+  now), else FIFO; the
   render thread alone waits for an image, and a window the compositor stops
   showing slows only its own drawing. With FIFO, where the GPU's driver tells when a present
   shows, two frames at most wait behind the one on the screen, and one once
@@ -1131,6 +1132,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu-vulkan::rt_platform::direct_window::a_frame_drawn_ahead_of_its_turn_has_the_other_texture_on_vulkan`,
   `test: reims-vgpu-vulkan::swapchain::mailbox_is_taken_where_offered_then_fifo_latest_ready_then_fifo`,
   `test: reims-vgpu-vulkan::rt_platform::swapchain::a_window_presents_with_fifo_latest_ready_on_vulkan`,
+  `test: reims-vgpu-vulkan::rt_platform::device::no_device_on_windows_is_opened_with_fifo_latest_ready`,
   `test: reims-vgpu-vulkan::swapchain::a_window_s_draws_take_turns_with_fifo_and_not_on_macos`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_draws_its_next_frame_as_the_last_one_shows`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_one_shows_late`,
