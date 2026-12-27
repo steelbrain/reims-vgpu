@@ -17,6 +17,7 @@ import threading
 import time
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -675,5 +676,22 @@ class Here(unittest.TestCase):
         self.assertEqual((self.root / "runs").read_text(), "ran\n")
 
 
+def side_by_side():
+    """The exit code of all tests, eight at a time, each in a process of its own: they wait more than they work, and
+    every landing's lints wait for them."""
+    tests = [test.id().removeprefix("__main__.") for group in unittest.defaultTestLoader.loadTestsFromModule(
+        sys.modules["__main__"]) for test in group]
+
+    def run(test):
+        return test, subprocess.run([sys.executable, __file__, test], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    with ThreadPoolExecutor(8) as pool:
+        failed = [(test, r) for test, r in pool.map(run, tests) if r.returncode]
+    for test, r in failed:
+        print(f"{test}: exit {r.returncode}\n{r.stdout}{r.stderr}")
+    print(f"{len(tests)} tests, {len(failed)} failed")
+    return 1 if failed or not tests else 0
+
+
 if __name__ == "__main__":
-    unittest.main()
+    sys.exit(side_by_side() if len(sys.argv) == 1 else unittest.main())
