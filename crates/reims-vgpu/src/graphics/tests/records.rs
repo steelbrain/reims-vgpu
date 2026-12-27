@@ -2009,24 +2009,32 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
     vm.settled(1);
     let why = vm.refused();
     assert!(why.contains("1 GPU object(s) (1 "), "{why}");
-    // Buffers and a heap over the region at the host's own addresses: a bundle that waits for a
-    // block's import asks about each, and holds none by it.
+    // A Shared buffer over the region at the host's own address: a bundle that waits for a block's
+    // import asks about it, and holds none by that.
     let mut vm = Machine::booted_elsewhere();
     vm.send(block_grant(1, pages, 0x1_0000));
-    let [managed, heap] = [obj(1, 11), obj(1, 12)];
     vm.send(buffer_over_host_memory(buffer, pages, 0x1000));
-    let bytes = buffer_over_host_memory(managed, pages + 0x1000, 0x1000);
-    let mut create = RgfxBufferOverHostMemory::read_from_bytes(&bytes).unwrap();
-    create.options = 1 << 4;
-    vm.send(create.as_bytes().to_vec());
-    vm.send(region_heap(heap, pages + 0x4000));
-    vm.settled(1);
-    for id in [buffer, managed, heap] {
-        let at = vm.device.decoder_gpu_address(id).unwrap();
-        assert_eq!(vm.address_of(id), (RGFX_STATUS_OK, at));
-    }
     vm.settled(1);
     vm.allowed();
+    assert_eq!(vm.address_of(buffer).0, RGFX_STATUS_OK);
+    vm.settled(1);
+    vm.allowed();
+    // A `Managed` one and a heap there refuse the save from their create on, and the ask changes
+    // nothing.
+    let bytes = buffer_over_host_memory(buffer, pages, 0x1000);
+    let mut managed = RgfxBufferOverHostMemory::read_from_bytes(&bytes).unwrap();
+    managed.options = 1 << 4;
+    for create in [managed.as_bytes().to_vec(), region_heap(buffer, pages)] {
+        let mut vm = Machine::booted_elsewhere();
+        vm.send(block_grant(1, pages, 0x1_0000));
+        vm.send(create);
+        vm.settled(1);
+        let why = vm.refused();
+        assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+        assert_eq!(vm.address_of(buffer).0, RGFX_STATUS_OK);
+        vm.settled(1);
+        assert_eq!(vm.refused(), why);
+    }
     // A guest that takes the address in the block's answer holds it as long as the block.
     let mut vm = Machine::made(false, true, false).up(0, 0);
     assert_ne!(vm.pages_block(1, pages, &[(7, 2)], 0), 0);
