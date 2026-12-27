@@ -611,26 +611,34 @@ mod tests {
         assert_eq!(named("none"), None);
     }
 
-    /// The operations whose steps a test refuses, or cuts off at each ([`super::share_turns`]), write
-    /// through [`reims_restore::sys::steps`] alone, so that a step added to one has its turn by
-    /// itself. A rename is refused elsewhere by clippy.toml.
+    /// The operations whose steps a test refuses, or cuts off at each ([`super::share_turns`]), write,
+    /// read and look through [`reims_restore::sys::steps`] alone, so that a step added to one of
+    /// these modules has its turn by itself. A rename is refused elsewhere by clippy.toml.
     #[test]
-    fn what_has_its_steps_refused_writes_through_them_alone() {
+    fn what_has_its_steps_refused_goes_through_them_alone() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let writes = [
-            "write",
-            "copy",
-            "hard_link",
-            "remove_file",
-            "remove_dir",
-            "remove_dir_all",
-            "create_dir",
-            "create_dir_all",
-            "set_permissions",
+        // Of what is read already, or renamed as clippy.toml has it.
+        let no_step = [
+            "std::fs::rename(",
+            "m.is_file()",
+            "file_type()?.is_dir()",
+            "steps::",
         ];
-        let writes = (writes.map(|w| format!("std::fs::{w}(")).into_iter())
-            .chain(["File::create(", "File::create_new("].map(str::to_owned))
-            .collect::<Vec<_>>();
+        let calls = [
+            "std::fs::",
+            "File::open(",
+            "File::create(",
+            "File::create_new(",
+            "OpenOptions::new(",
+            ".exists()",
+            ".is_file()",
+            ".is_dir()",
+            ".read_dir()",
+            ".read_link()",
+            ".canonicalize()",
+        ];
+        // The types of std::fs, which are no calls.
+        let types = ["File", "Metadata", "Permissions", "TryLockError"];
         let mut plain = Vec::new();
         for module in [
             "compact", "create", "migrate", "new_disk", "opencore", "upgrade",
@@ -642,7 +650,14 @@ mod tests {
             ];
             let end = own.iter().find_map(|m| text.find(m)).unwrap();
             for (n, line) in text[..end].lines().enumerate() {
-                if writes.iter().any(|w| line.contains(w)) {
+                let mut left = line.trim().to_string();
+                for allowed in no_step {
+                    left = left.replace(allowed, "");
+                }
+                for of in types {
+                    left = left.replace(&format!("std::fs::{of}"), of);
+                }
+                if !left.starts_with("//") && calls.iter().any(|c| left.contains(c)) {
                     plain.push(format!("{module}.rs:{}: {}", n + 1, line.trim()));
                 }
             }

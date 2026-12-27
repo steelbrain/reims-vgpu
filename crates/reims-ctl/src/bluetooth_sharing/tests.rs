@@ -895,7 +895,8 @@ enum Then {
     IsKilled,
 }
 
-/// The programs that the services' scripts run.
+/// The programs that the services' scripts run: one that is not here is not found in the tests
+/// ([`run_stopping`]), which fail until it is.
 const TOOLS: [&str; 12] = [
     "cat",
     "chmod",
@@ -930,7 +931,8 @@ fn run_stopping(
     // Of a pipe's two ends each counts its own runs, so that the commands are the same in every
     // run. In a pipe's end, a shell of its own, $$ is still the script's.
     let mut counted = format!(
-        "PATH=/usr/bin:/bin\n\
+        "PATH=/none\n\
+         host() {{ (PATH=/usr/bin:/bin; exec \"$@\") }}\n\
          step() {{\n\
          _nth=0\n\
          while [ -e {ran}/$1.$_nth ]; do _nth=$((_nth + 1)); done\n\
@@ -953,12 +955,12 @@ fn run_stopping(
                 "_verb=$1; shift; [ \"${{1-}}\" != --now ] || shift\n\
                  for _unit; do case $_verb:$_unit in\n\
                  enable:*.socket) [ -e {units}/$_unit ] && : >{listening}/$_unit || return 1 ;;\n\
-                 disable:*.socket | stop:*.socket) command rm -f {listening}/$_unit ;;\n\
+                 disable:*.socket | stop:*.socket) host rm -f {listening}/$_unit ;;\n\
                  esac; done",
                 units = word(&root.join("units")),
                 listening = word(&listening),
             ),
-            _ => format!("command {tool} \"$@\""),
+            _ => format!("host {tool} \"$@\""),
         };
         counted.push_str(&format!(
             "{tool}() {{\nstep {tool} || return 1\n{does}\n}}\n"

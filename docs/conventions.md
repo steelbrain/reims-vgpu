@@ -127,6 +127,17 @@ where core may use `unsafe` and which lints it denies.
   (`on_vulkan_rt_s_compressed_tiled_texture_is_refused_as_metal_s`). It is
   kept as it is: changing it is a deliberate change of behaviour
   ([AGENTS.md](../AGENTS.md), "Behaviour changes are deliberate").
+- **A new step of a create, a start's renewal, a migration, a compaction or an
+  upgrade**, a look at a file among them, has its turn by itself in the
+  tests that refuse each step, or cut the work off there: these modules of
+  reims-ctl reach files through `reims_restore::sys::steps` alone, and
+  `what_has_its_steps_refused_goes_through_them_alone` fails on a call that
+  doesn't. A step of the services' install or removal has its turn as a
+  command of their scripts, whose tests find no program that their list
+  doesn't have, and fail. Three things get no turn by themselves: a call in
+  another module that these use, a program they start, which takes a
+  `steps::step` of its own before it, and a read or write of a file that is
+  open.
 - **Comments** say why, in terms of what the guest or host observes ("the
   stamp is in guest memory before its interrupt"), and may name a test.
 - **A page in `docs/` says what is so**, with the last figure measured, its
