@@ -212,7 +212,7 @@ jobs:
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
         unit/test-reims-pool-asks
         unit/test-hid-keyboard unit/test-prealloc-collapse unit/test-file-quota unit/test-slirp-hold
-        unit/test-qcow2-compressed
+        unit/test-qcow2-compressed unit/test-discard
         unit/test-audio-volume unit/test-audio-silent unit/test-paaudio unit/test-pwaudio
         unit/test-vnc-display
         qtest/intel-hda-test qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test

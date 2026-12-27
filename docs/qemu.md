@@ -3084,8 +3084,17 @@ up to 256 ranges, and after each 256 MiB of one. macOS panics when a command has
 no answer after 43 s, and on a busy drive a TRIM of up to 2 GiB took longer. The
 ranges that are left keep their data and their space, and macOS TRIMs them again
 at its next start. So a TRIM has its answer in time where no 256 MiB takes the
-host's drive 33 s. In an image with no table there yet, that is up to three saves
-of the image's file.
+host's drive 33 s. Where the image has to make or copy a table for them, that is
+up to three saves of the image's file.
+
+A TRIM of clusters that the image has nothing for, in a range that reads as zeros
+already, changes nothing in the image (`discard_has_nothing_in`,
+`block/qcow2-cluster.c`). It used to make each L2 table that was missing there,
+or copy each one an internal snapshot shares, and to save the image's file two or
+three times for it with the image's lock held, while the guest's reads and writes
+waited. The range below a missing table has to read as zeros too: over a backing
+file with old data in it, the table is made as before, since the namespace
+promises zeros.
 
 macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on
