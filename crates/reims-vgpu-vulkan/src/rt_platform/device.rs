@@ -3611,6 +3611,8 @@ mod tests {
             .filter(|name| name.starts_with("m2v-"))
             .collect();
         named.sort_unstable();
+        // A thread the driver starts from one of them has its name until it sets one of its own.
+        named.dedup();
         let mut known = RUNTIME_THREADS;
         known.sort_unstable();
         assert_eq!(named, known);
