@@ -31,6 +31,8 @@ struct World {
     number: u32,
     profiles: Vec<(String, String)>,
     asked: Vec<String>,
+    /// Profiles passed to `Calls::forget` (kept separate from `asked` so existing tests match).
+    forgotten: Vec<String>,
     /// The XML of the last profile given with a connect.
     given: String,
     /// The calls that fail, by their names, and "all".
@@ -156,6 +158,11 @@ impl Calls for Service {
                 .insert(0, (profile.into(), world.given.clone()));
             Ok(())
         })
+    }
+
+    fn forget(&mut self, _: Id, profile: &str) -> Result<(), Code> {
+        self.0.lock().forgotten.push(profile.to_owned());
+        Ok(())
     }
 }
 
@@ -1624,4 +1631,140 @@ fn the_log_has_the_steps_of_a_join() {
     for (line, said) in lines.iter().zip(said) {
         assert!(line.ends_with(said), "{line}");
     }
+}
+
+/// A wrong password on a pure WPA2-only AP does not retry as WPA3-SAE transition mode, which
+/// would otherwise clobber `JoinFailure::Key` with `Security` or `Timeout`.
+#[test]
+fn pure_wpa2_wrong_password_does_not_retry_transition_mode() {
+    let mut played = Played::on(false);
+    played.world.lock().profiles.clear();
+    let password = Key::Password(Secret::new(b"wrong pass"));
+    played.join("Loft", Security::Wpa2, password);
+    assert_eq!(played.asked(), ["connect new"]);
+    played.started("Loft", "Loft", Mode::Given);
+    played.failed("Loft", "Loft", Mode::Given, KEY_REFUSED);
+    assert_eq!(played.reports(), ["join failed: key"]);
+    assert_eq!(
+        played.asked(),
+        NOTHING,
+        "must not retry WPA2-only AP as WPA3"
+    );
+    assert_eq!(played.world.lock().forgotten, vec!["Loft"]);
+}
+
+/// On a mixed WPA2/WPA3 AP, transition-mode fallback preserves an initial `Key` failure if the
+/// retry fails with `Security`/`Timeout`, and does not retry when completion reports `NotFound`
+/// despite an earlier `TryFailed(Key)`.
+#[test]
+fn wpa2_wpa3_transition_fallback_preserves_key_failure_and_ignores_not_found() {
+    // Case A: WPA2/WPA3 AP fails with Key on attempt 1 -> retries with transitionMode=true ->
+    // attempt 2 fails with NETWORK_NOT_COMPATIBLE (Security) -> guest still hears `key`!
+    let mut w = world(false);
+    w.points = vec![heard("Loft", &[2, 8])];
+    w.profiles.clear();
+    let mut played = Played::with(w);
+    played.join(
+        "Loft",
+        Security::Wpa3,
+        Key::Password(Secret::new(b"wrong pass")),
+    );
+    assert_eq!(played.asked(), ["connect new"]);
+    assert!(played.world.lock().given.contains(">WPA2PSK<"));
+    played.started("Loft", "Loft", Mode::Given);
+    played.failed("Loft", "Loft", Mode::Given, KEY_REFUSED);
+    assert_eq!(
+        played.asked(),
+        ["connect new"],
+        "retries transitionMode=true"
+    );
+    assert!(played.world.lock().given.contains(">WPA3SAE<"));
+    assert!(played.world.lock().given.contains("transitionMode"));
+    assert_eq!(played.reports(), NOTHING);
+    played.started("Loft", "Loft", Mode::Saved);
+    // 0x2_0001 = NETWORK_NOT_COMPATIBLE -> JoinFailure::Security
+    played.failed("Loft", "Loft", Mode::Saved, 0x2_0001);
+    assert_eq!(played.reports(), ["join failed: key"]);
+    assert_eq!(played.world.lock().forgotten, vec!["Loft", "Loft"]);
+
+    // Case B: TryFailed(Key) followed by Completed(NOT_VISIBLE = 0x2_8002) must report `not found`
+    // without retrying transition mode.
+    let mut w2 = world(false);
+    w2.points = vec![heard("Loft", &[2, 8])];
+    w2.profiles.clear();
+    let mut played = Played::with(w2);
+    played.join(
+        "Loft",
+        Security::Wpa3,
+        Key::Password(Secret::new(b"correct horse")),
+    );
+    assert_eq!(played.asked(), ["connect new"]);
+    played.started("Loft", "Loft", Mode::Given);
+    played.notice(Notice::TryFailed(attempt(
+        "Loft",
+        "Loft",
+        Mode::Given,
+        KEY_REFUSED,
+    )));
+    played.failed("Loft", "Loft", Mode::Given, 0x2_8002);
+    assert_eq!(
+        played.asked(),
+        NOTHING,
+        "AP vanished; do not retry transition"
+    );
+    assert_eq!(played.reports(), ["join failed: not found"]);
+    assert_eq!(played.world.lock().forgotten, vec!["Loft"]);
+}
+
+/// Every non-success abort path of a `Way::New` join calls `forget` so a `WlanSetProfile` user
+/// profile does not leak into Windows' profile store.
+#[test]
+fn new_profile_is_forgotten_on_every_abort_path() {
+    let start_new = |played: &mut Played| {
+        played.world.lock().profiles.clear();
+        played.world.lock().forgotten.clear();
+        played.join(
+            "Loft",
+            Security::Wpa2,
+            Key::Password(Secret::new(b"correct horse")),
+        );
+        let _ = played.asked();
+        let _ = played.reports();
+    };
+
+    // 1. give_up_join()
+    let mut played = Played::on(false);
+    start_new(&mut played);
+    played.give_up_join();
+    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "give_up_join");
+
+    // 2. leave()
+    let mut played = Played::on(false);
+    start_new(&mut played);
+    played.leave();
+    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "leave");
+
+    // 3. join() replacing an in-flight join
+    let mut played = Played::on(false);
+    start_new(&mut played);
+    played.join("Shed", Security::Open, Key::None);
+    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "replaced join");
+
+    // 4. started() host user picking another network
+    let mut played = Played::on(false);
+    start_new(&mut played);
+    played.started("Attic", "Attic", Mode::Saved);
+    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "host override");
+
+    // 5. acted() connect failure
+    let mut played = Played::on(false);
+    played.world.lock().profiles.clear();
+    played.world.lock().fails.insert("connect new", BAD_PROFILE);
+    played.join(
+        "Loft",
+        Security::Wpa2,
+        Key::Password(Secret::new(b"correct horse")),
+    );
+    assert_eq!(played.reports(), ["join failed: security"]);
+    assert_eq!(played.world.lock().forgotten, vec!["Loft"], "acted error");
 }

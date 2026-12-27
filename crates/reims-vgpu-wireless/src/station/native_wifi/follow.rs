@@ -69,6 +69,14 @@ const PSK_MISMATCH_SUSPECTED: u32 = 0x4_8014;
 /// Opens Windows' Wi-Fi service.
 pub(super) type Open = Box<dyn FnMut() -> Result<Box<dyn Calls>, Code>>;
 
+/// How a new profile handles WPA2/WPA3 transition-mode fallback on a mixed network.
+#[derive(Clone, Copy)]
+struct Fallback {
+    transition: Option<bool>,
+    allow_retry: bool,
+    prior_failure: Option<JoinFailure>,
+}
+
 /// What a join connects by.
 enum Way {
     /// The user's own profile.
@@ -89,13 +97,20 @@ struct Joining {
     ending: bool,
     /// Why a try of it failed.
     reason: u32,
+    /// Fallback `transitionMode` option to retry once if the first new-profile auth mode fails.
+    fallback_transition: Option<bool>,
+    /// Failure reported by the first attempt before retrying with `fallback_transition`.
+    prior_failure: Option<JoinFailure>,
 }
 
 impl Joining {
     fn is(&self, attempt: &Attempt) -> bool {
         match &self.way {
             Way::Saved(profile) => attempt.mode != Mode::Given && attempt.profile == *profile,
-            Way::New(_) => attempt.mode == Mode::Given && attempt.name == self.join.name.bytes(),
+            Way::New(profile) => {
+                (attempt.mode == Mode::Given && attempt.name == self.join.name.bytes())
+                    || (attempt.mode == Mode::Saved && attempt.profile == *profile)
+            }
         }
     }
 
@@ -289,7 +304,7 @@ impl Follower {
 
     /// The radio is gone, or the service, and all that ran on it.
     fn lose(&mut self) {
-        self.radio = None;
+        let old_radio = self.radio.take();
         self.earlier = None;
         self.back = None;
         self.hosts = None;
@@ -301,7 +316,12 @@ impl Follower {
         if self.scan.take().is_some() {
             self.report(Report::ScanFailed);
         }
-        if self.join.take().is_some() {
+        if let Some(joining) = self.join.take() {
+            if let (Some(calls), Some(radio), Way::New(profile)) =
+                (&mut self.calls, old_radio, &joining.way)
+            {
+                let _ = calls.forget(radio, profile);
+            }
             self.report(Report::JoinFailed(JoinFailure::Other));
         }
         self.down();
@@ -488,6 +508,19 @@ impl Follower {
         });
     }
 
+    /// Removes a temporary user profile after a failed or aborted join.
+    fn forget(&mut self, profile: &str, now: Instant) {
+        let _ = self.ask("removing a failed profile", now, |calls, radio| {
+            calls.forget(radio, profile)
+        });
+    }
+
+    fn forget_joining(&mut self, joining: &Joining, now: Instant) {
+        if let Way::New(profile) = &joining.way {
+            self.forget(profile, now);
+        }
+    }
+
     // What Windows tells.
 
     /// Takes a notice of the radio `radio`.
@@ -565,6 +598,7 @@ impl Follower {
         match doing {
             Some((_, Doing::Join)) => {
                 if let Some(joining) = self.join.take() {
+                    self.forget_joining(&joining, now);
                     self.refuse(unmade(code), joining.over, now);
                 }
             }
@@ -608,7 +642,9 @@ impl Follower {
             Some(_) if attempt.mode == Mode::Auto || self.is_ended(attempt, now) => return,
             // The host's user has chosen another network: theirs is the one that counts.
             Some(_) => {
-                self.join = None;
+                if let Some(joining) = self.join.take() {
+                    self.forget_joining(&joining, now);
+                }
                 self.report(Report::JoinFailed(JoinFailure::Other));
                 self.chosen = true;
             }
@@ -680,15 +716,42 @@ impl Follower {
         }
         // The user's profile may hold a key that is not the network's any more.
         let other = joining.by_another_key();
-        let joining = self.join.take_if(|_| other && failure == JoinFailure::Key);
+        let alt_transition = joining.fallback_transition;
+        let retry_saved = other && failure == JoinFailure::Key;
+        let retry_alt = !other
+            && alt_transition.is_some()
+            && matches!(failure, JoinFailure::Key | JoinFailure::Security)
+            && now < joining.due;
+        let joining = self.join.take_if(|_| retry_saved || retry_alt);
         let made = match joining {
-            Some(Joining { join, due, .. }) => self.make(join, due, false, now),
+            Some(Joining {
+                join,
+                due,
+                way,
+                fallback_transition,
+                ..
+            }) => {
+                if let Way::New(profile) = &way {
+                    self.forget(profile, now);
+                }
+                let fallback = Fallback {
+                    transition: if retry_alt { fallback_transition } else { None },
+                    allow_retry: retry_saved,
+                    prior_failure: if retry_alt { Some(failure) } else { None },
+                };
+                self.make_with(join, due, false, fallback, now)
+            }
             None => Err(failure),
         };
         if let Err(failure) = made {
-            self.join = None;
+            let reported = if let Some(joining) = self.join.take() {
+                self.forget_joining(&joining, now);
+                self.for_the_guest(&joining, failure)
+            } else {
+                failure
+            };
             self.misses = Some(now + HEARD_FOR);
-            self.report(Report::JoinFailed(failure));
+            self.report(Report::JoinFailed(reported));
             self.back(now);
         }
     }
@@ -866,6 +929,8 @@ impl Follower {
             started: false,
             ending: false,
             reason: SUCCESS,
+            fallback_transition: None,
+            prior_failure: None,
         });
         Ok(())
     }
@@ -891,9 +956,25 @@ impl Follower {
     /// Joins by a new profile with the guest's key.
     fn make(
         &mut self,
+        join: Join,
+        due: Instant,
+        over: bool,
+        now: Instant,
+    ) -> Result<(), JoinFailure> {
+        let fallback = Fallback {
+            transition: None,
+            allow_retry: true,
+            prior_failure: None,
+        };
+        self.make_with(join, due, over, fallback, now)
+    }
+
+    fn make_with(
+        &mut self,
         mut join: Join,
         due: Instant,
         over: bool,
+        fallback: Fallback,
         now: Instant,
     ) -> Result<(), JoinFailure> {
         let points = self.points(now).unwrap_or_default();
@@ -931,11 +1012,20 @@ impl Follower {
             .ask("its profiles", now, |calls, radio| calls.profiles(radio))
             .map_err(|_| JoinFailure::Other)?;
         let name = free_name(&join.name, &taken);
+        let has_password = matches!(join.key, Key::Password(_));
+        let initial_transition = fallback.transition.unwrap_or(false);
+        let fallback_transition =
+            if fallback.allow_retry && has_password && join.security == Security::Wpa2Wpa3 {
+                Some(!initial_transition)
+            } else {
+                None
+            };
         let xml = New {
             join: &join,
             name: &name,
             ways,
             auto,
+            transition: fallback.transition,
         }
         .xml()?;
         self.act(Act::ByNew(xml), Doing::Join)?;
@@ -947,6 +1037,8 @@ impl Follower {
             started: false,
             ending: false,
             reason: SUCCESS,
+            fallback_transition,
+            prior_failure: fallback.prior_failure,
         });
         Ok(())
     }
@@ -964,13 +1056,15 @@ impl Follower {
     fn fail(&mut self, failure: JoinFailure, now: Instant) {
         if let Some(joining) = self.join.take() {
             let failure = self.for_the_guest(&joining, failure);
+            self.forget_joining(&joining, now);
             self.report(Report::JoinFailed(failure));
             self.drop(joining, now);
         }
     }
 
     /// `failure` as the guest is to hear it. A key that was the user's profile's, and refused as the
-    /// join's time was over, says nothing of the guest's own.
+    /// join's time was over, says nothing of the guest's own. Likewise, if a transition-mode retry
+    /// fails with Security/Timeout after an initial `Key` failure, keep reporting `Key`.
     fn for_the_guest(&mut self, joining: &Joining, failure: JoinFailure) -> JoinFailure {
         match &joining.way {
             Way::Saved(profile) if failure == JoinFailure::Key && joining.by_another_key() => {
@@ -978,6 +1072,15 @@ impl Follower {
                     self.stale.push(profile.clone());
                 }
                 JoinFailure::Timeout
+            }
+            Way::New(_)
+                if joining.prior_failure == Some(JoinFailure::Key)
+                    && matches!(
+                        failure,
+                        JoinFailure::Security | JoinFailure::Timeout | JoinFailure::Other
+                    ) =>
+            {
+                JoinFailure::Key
             }
             _ => failure,
         }
@@ -1152,6 +1255,7 @@ impl Does for Follower {
         let before = self.join.take();
         let running = before.is_some() || self.back.take().is_some();
         if let Some(before) = before {
+            self.forget_joining(&before, now);
             self.ended = Some((before, now + ENDS_WITHIN));
         }
         if let Err(failure) = self.start(join, running, now) {
@@ -1161,6 +1265,7 @@ impl Does for Follower {
 
     fn give_up_join(&mut self, now: Instant) {
         if let Some(joining) = self.join.take() {
+            self.forget_joining(&joining, now);
             self.drop(joining, now);
         }
     }
@@ -1171,6 +1276,7 @@ impl Does for Follower {
         let joining = self.join.take();
         let running = joining.is_some() || self.back.take().is_some();
         if let Some(joining) = joining {
+            self.forget_joining(&joining, now);
             self.ended = Some((joining, now + ENDS_WITHIN));
         }
         self.earlier = None;
