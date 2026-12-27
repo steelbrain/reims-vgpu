@@ -1537,13 +1537,13 @@ pub fn link_dir(to: &Path, link: &Path) -> io::Result<()> {
         // The junction alone, not what it leads to.
         std::fs::remove_dir(link)?;
     }
-    let made = Command::new("cmd")
-        .raw_arg(format!(
-            "/d /c mklink /J \"{}\" \"{}\"",
-            link.display(),
-            to.display()
-        ))
-        .output()?;
+    let mut cmd = Command::new("cmd");
+    cmd.raw_arg(format!(
+        "/d /c mklink /J \"{}\" \"{}\"",
+        link.display(),
+        to.display()
+    ));
+    let made = crate::ask::ask(&mut cmd)?;
     if !made.status.success() {
         let why = String::from_utf8_lossy(&made.stderr);
         return Err(io::Error::other(why.trim().to_owned()));

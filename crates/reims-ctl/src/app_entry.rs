@@ -428,6 +428,13 @@ fn vm_text(name: &str, gui: &Path, icon: &str) -> Option<String> {
 /// nothing: GNOME by a mark, Xfce by the file's SHA-256. Best effort: without, they ask once.
 #[cfg(target_os = "linux")]
 fn trust(file: &Path) {
+    trust_by("gio".as_ref(), file, std::time::Duration::from_secs(5));
+}
+
+/// [`trust`], by the `gio` given, which may take up to `limit` for a mark and is asked twice: it
+/// asks a service of the desktop's, and one that does not answer has it stop there.
+#[cfg(target_os = "linux")]
+fn trust_by(gio: &Path, file: &Path, limit: std::time::Duration) {
     use sha2::Digest as _;
     let sum: String = std::fs::read(file)
         .map(sha2::Sha256::digest)
@@ -439,11 +446,12 @@ fn trust(file: &Path) {
         ("metadata::trusted", "true"),
         ("metadata::xfce-exe-checksum", &sum),
     ] {
-        let _ = std::process::Command::new("gio")
-            .args(["set".as_ref(), file.as_os_str()])
-            .args([key, value])
-            .stdin(std::process::Stdio::null())
-            .output();
+        let mut set = std::process::Command::new(gio);
+        set.args(["set".as_ref(), file.as_os_str()])
+            .args([key, value]);
+        if crate::ask::ask_within(&mut set, limit).is_err() {
+            return;
+        }
     }
 }
 
@@ -567,6 +575,22 @@ mod tests {
     use super::*;
 
     const SHOWN: Opens = Opens::Terminal { hidden: false };
+
+    /// A shortcut is made where the desktop's `gio` never ends, as where the service it asks stands
+    /// still: neither mark is waited for past its limit.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gio_that_never_ends_holds_no_shortcut() {
+        let env = crate::testenv::Env::new("entry-gio");
+        let asked = env.root.join("asked");
+        let script = format!("#!/bin/sh\necho >> '{}'\nexec sleep 60\n", asked.display());
+        let gio = crate::testenv::program(&env.root.join("gio"), &script);
+        let began = std::time::Instant::now();
+        trust_by(&gio, &asked, std::time::Duration::from_secs(2));
+        assert!(began.elapsed() < std::time::Duration::from_secs(30));
+        // Twice for the first mark, and not for the second.
+        assert_eq!(std::fs::read(&asked).unwrap(), b"\n\n");
+    }
 
     /// The entry a menu shows, in the Desktop Entry Specification's words.
     #[test]

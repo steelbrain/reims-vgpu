@@ -39,11 +39,9 @@ pub fn homebrew_page() -> Result<()> {
     if cfg!(test) {
         return Ok(());
     }
-    let ran = Command::new("/usr/bin/open")
-        .arg(crate::install::HOMEBREW_PAGE)
-        .status()
+    let ran = crate::ask::ask(Command::new("/usr/bin/open").arg(crate::install::HOMEBREW_PAGE))
         .context("run open")?;
-    if !ran.success() {
+    if !ran.status.success() {
         bail!("no browser opened {}", crate::install::HOMEBREW_PAGE);
     }
     Ok(())
@@ -120,12 +118,11 @@ fn run_line(line: &str) -> Result<()> {
     std::fs::write(&file, format!("#!/bin/sh\nrm -f \"$0\"\nclear\n{hold}\n"))
         .with_context(|| format!("write {}", file.display()))?;
     crate::os::set_mode(&file, 0o700)?;
-    let ran = Command::new("/usr/bin/open")
-        .args([OsString::from("-a"), "Terminal".into(), file.into()])
-        .status()
-        .context("run open")?;
-    if !ran.success() {
-        bail!("Terminal did not open ({ran})");
+    let mut open = Command::new("/usr/bin/open");
+    open.args([OsString::from("-a"), "Terminal".into(), file.into()]);
+    let ran = crate::ask::ask(&mut open).context("run open")?;
+    if !ran.status.success() {
+        bail!("Terminal did not open ({})", ran.status);
     }
     Ok(())
 }

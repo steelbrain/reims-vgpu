@@ -1269,7 +1269,7 @@ impl Packing {
     fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         // Where QEMU never connected, this ends the wait for it.
-        let _ = crate::os::UnixStream::connect(&self.socket);
+        let _ = crate::os::connect_within(&self.socket, QMP_WAIT);
     }
 
     fn joined(&mut self) -> Result<()> {
@@ -1301,7 +1301,7 @@ impl Unpacking {
         let file = std::fs::File::open(state)
             .with_context(|| format!("open {}", crate::paths::tilde(state)))?;
         let socket = vm.state_socket();
-        let qemu = crate::os::UnixStream::connect(&socket);
+        let qemu = crate::os::connect_within(&socket, QMP_WAIT);
         let _ = std::fs::remove_file(&socket);
         let mut qemu = qemu.context("connect to QEMU")?;
         crate::os::unless_closed(qemu.set_write_timeout(Some(packed::LOOK)))
