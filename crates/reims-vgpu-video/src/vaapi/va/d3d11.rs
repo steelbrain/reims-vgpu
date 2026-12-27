@@ -155,14 +155,17 @@
 //! `d3d11.h`, `d3d11_1.h`, `d3d11on12.h`, `dxgi.h` and `d3dcommon.h`, read 2026-11-19).
 
 use std::ffi::{CStr, c_void};
+use std::mem::ManuallyDrop;
+use std::ops::{Deref, DerefMut};
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::core::device_wait::{DEVICE_WAIT, poll_until};
-use crate::core::runtime::{MonoTime, Runtime};
+use crate::core::runtime::{MonoTime, Runtime, park_for_good};
 use crate::core::sync::{Condvar, Mutex};
+use crate::driver_order::{Owner, PROCESS};
 
 use super::d3d12::{
     Com, CommandQueueDesc, CreateEventW, DEVICE_CREATE_COMMAND_QUEUE, DEVICE_CREATE_FENCE,
@@ -444,12 +447,13 @@ fn formats(ten_bit: bool) -> Formats {
 /// picture's draw is recorded at a time; and, outside it, the devices again, which make a
 /// picture's targets, and the fence, which a draw waits for.
 pub struct PlaneDraw {
-    /// Shared with each pair of targets made, whose release flushes its contexts (module doc).
-    state: Arc<Mutex<State>>,
-    /// The flushes the pairs let go of share (module doc), shared with each pair made.
-    flushes: Arc<Flushes>,
+    // Before the state, whose last holder has the devices released (`Objects`).
     makers: Makers,
     fence: Com,
+    /// Shared with each pair of targets made, whose release flushes its contexts (module doc).
+    state: Arc<Mutex<Objects>>,
+    /// The flushes the pairs let go of share (module doc), shared with each pair made.
+    flushes: Arc<Flushes>,
     /// What each wait is bounded by (module doc, "When a wait fails").
     bound: Bound,
 }
@@ -531,7 +535,55 @@ enum Submitted {
     Query(String),
 }
 
-/// A [`PlaneDraw`]'s objects.
+/// The thread a [`PlaneDraw`]'s objects are released on ([`Objects`]).
+const END_THREAD: &str = "reims-vgpu.graphics-video-draws-end";
+
+/// A [`PlaneDraw`]'s objects, released on a thread of their own once the draws and every pair of
+/// targets are let go of, in the process's turn at the driver (`crate::driver_order`) and as a
+/// step of the host's exit gate. Whoever drops the draws last holds more than them: a graphics
+/// device's end drops them among its GPU's objects, and what waits for those would wait for
+/// Direct3D 11's too. **Measured** on a loaded Windows host (UHD Graphics 630, 2026-12-27): the
+/// end of the native device took seconds in its driver, and the release of the graphics device,
+/// which gives up after 5 s, waited for it.
+struct Objects {
+    state: ManuallyDrop<State>,
+    runtime: Arc<dyn Runtime>,
+}
+
+impl Deref for Objects {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+impl DerefMut for Objects {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+}
+
+impl Drop for Objects {
+    fn drop(&mut self) {
+        // SAFETY: taken once, here, and not read after.
+        let state = unsafe { ManuallyDrop::take(&mut self.state) };
+        let runtime = Arc::clone(&self.runtime);
+        // Where no thread starts, they are released here, as the body drops.
+        let _ = self.runtime.spawn(
+            END_THREAD,
+            Box::new(move || {
+                let Some(_step) = runtime.exit_step() else {
+                    park_for_good()
+                };
+                let _turn = PROCESS.turn(&*runtime, Owner::thread(), "the plane draws' end");
+                drop(state);
+            }),
+        );
+    }
+}
+
+/// What a [`PlaneDraw`] draws with.
 struct State {
     /// The places of its Direct3D 11 devices, the one over Direct3D 12 and the native one,
     /// among the devices a Vulkan device's loss asks why they were removed (`super::removed`):
@@ -630,7 +682,7 @@ pub struct PlaneTargets {
 /// The flushes of a [`PlaneDraw`]'s two immediate contexts, under its lock, as a pair of targets
 /// goes, once the pair's objects are released (module doc).
 struct Destroyed {
-    state: Arc<Mutex<State>>,
+    state: Arc<Mutex<Objects>>,
     flushes: Arc<Flushes>,
 }
 
@@ -645,7 +697,7 @@ impl Drop for Destroyed {
 /// Destroys what the caller released of `state`'s objects (module doc): asks for a flush and
 /// returns once one begun after its ask is done. One that runs already began before it, so it
 /// waits for the next, which it makes where no other caller waiting began it first.
-fn flush_released(state: &Mutex<State>, flushes: &Flushes) {
+fn flush_released(state: &Mutex<Objects>, flushes: &Flushes) {
     let mut owed = flushes.owed.lock();
     owed.asked += 1;
     let mine = owed.asked;
@@ -676,7 +728,7 @@ fn flush_released(state: &Mutex<State>, flushes: &Flushes) {
 /// What the draws do as a pool texture they opened goes (`SharedTexture::on_let_go`, module
 /// doc): let go of its open, under the lock, and flush it as a pair of targets let go is
 /// ([`flush_released`]); nothing once the draws' objects are gone.
-fn let_go_open(state: Weak<Mutex<State>>, flushes: Weak<Flushes>) -> LetGo {
+fn let_go_open(state: Weak<Mutex<Objects>>, flushes: Weak<Flushes>) -> LetGo {
     Box::new(move |life: &Weak<()>| {
         let (Some(state), Some(flushes)) = (state.upgrade(), flushes.upgrade()) else {
             return;
@@ -870,11 +922,15 @@ impl PlaneDraw {
         };
         let bound = Bound { runtime, hold };
         state.make_pipelines(&bound)?;
+        let objects = Objects {
+            state: ManuallyDrop::new(state),
+            runtime: Arc::clone(&bound.runtime),
+        };
         Ok(PlaneDraw {
-            state: Arc::new(Mutex::new(state)),
-            flushes: Arc::default(),
             makers,
             fence: waits,
+            state: Arc::new(Mutex::new(objects)),
+            flushes: Arc::default(),
             bound,
         })
     }

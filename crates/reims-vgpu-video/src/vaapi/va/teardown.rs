@@ -636,7 +636,7 @@ fn a_display_let_go_after_its_decodes_leaves_no_reference_on_the_adapters_device
     drop(decoder);
     drop(display);
     assert_eq!(
-        default_adapter_device_references_once_let_go(),
+        default_adapter_device_references_once_let_go(1),
         1,
         "the adapter's Direct3D 12 device, made once the display is let go of, has no reference \
          but ours and the one the process keeps"

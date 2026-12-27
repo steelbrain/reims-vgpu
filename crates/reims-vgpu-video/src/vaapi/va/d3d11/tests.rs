@@ -11,6 +11,7 @@ use std::time::Duration;
 use reims_vgpu_video_conformance::marks::{Ended, Marks};
 
 use crate::core::runtime::{MonoTime, Runtime as _, StdRuntime, virtual_time::VirtualRuntime};
+use crate::driver_order::{Owner, PROCESS};
 
 use super::super::d3d12::{
     Com, Device, Guid, Hresult, SharedTexture, check, default_adapter_device_references,
@@ -1320,10 +1321,37 @@ fn a_plane_draw_let_go_leaves_no_reference_on_the_adapters_device() {
     }
     drop(draw);
     assert_eq!(
-        default_adapter_device_references(),
+        default_adapter_device_references_once_let_go(0),
         0,
         "the adapter's Direct3D 12 device, made once the plane draws are let go of, has no \
          reference but ours"
+    );
+}
+
+/// The plane draws' devices are released apart from the thread that lets go of the draws, in the
+/// process's turn at the driver: while another has the turn, the drop returns with the devices
+/// still there, and they go once the turn is given back. A graphics device's end so waits for
+/// none of them ([`Objects`](super::Objects)). Run holding the GPU, on the default adapter.
+#[test]
+#[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
+fn the_draws_devices_end_apart_from_who_lets_go_of_them() {
+    let runtime = StdRuntime::shared();
+    let draw = PlaneDraw::new(None, Arc::clone(&runtime), HOLD).expect("the plane draws");
+    let to = draw.targets((64, 48), false).expect("the targets");
+    let turn = PROCESS
+        .turn(&*runtime, Owner::display(), "a test's hold")
+        .expect("the turn");
+    drop(draw);
+    drop(to);
+    assert!(
+        default_adapter_device_references() > 0,
+        "the draws' devices went on the thread that let go of them"
+    );
+    drop(turn);
+    assert_eq!(
+        default_adapter_device_references_once_let_go(0),
+        0,
+        "the draws' devices outlived their end's turn"
     );
 }
 
@@ -1383,7 +1411,7 @@ fn a_video_let_go_leaves_no_reference_on_the_adapters_device() {
     drop(draw);
     drop(display);
     assert_eq!(
-        default_adapter_device_references_once_let_go(),
+        default_adapter_device_references_once_let_go(1),
         1,
         "the adapter's Direct3D 12 device, made once the video is let go of, has no reference \
          but ours and the one the process keeps"

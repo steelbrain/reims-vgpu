@@ -1167,18 +1167,19 @@ pub(super) fn default_adapter_device_references() -> u32 {
     device.device.references_beside_ours()
 }
 
-/// [`default_adapter_device_references`] once they are no more than the one the process keeps
-/// (`super::kept_device`), or as they are 5 s on, for a test whose last release may be made on
-/// another thread (a display's `vaTerminate`, ordered behind its call thread's calls). Tests only.
+/// [`default_adapter_device_references`] once they are no more than `kept` (the one the process
+/// keeps where a display opened, `super::kept_device`), or as they are 5 s on, for a test whose
+/// last release may be made on another thread (a display's `vaTerminate`, ordered behind its call
+/// thread's calls; the plane draws' end). Tests only.
 #[cfg(test)]
-pub(super) fn default_adapter_device_references_once_let_go() -> u32 {
+pub(super) fn default_adapter_device_references_once_let_go(kept: u32) -> u32 {
     use crate::core::runtime::{Runtime as _, StdRuntime};
     // The tests' clock: std's, which the library does not read.
     let clock = StdRuntime;
     let start = clock.now();
     loop {
         let left = default_adapter_device_references();
-        if left <= 1 || clock.elapsed_since(start) >= Duration::from_secs(5) {
+        if left <= kept || clock.elapsed_since(start) >= Duration::from_secs(5) {
             return left;
         }
         std::thread::sleep(Duration::from_millis(10));

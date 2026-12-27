@@ -14,7 +14,8 @@
 //!   first picture, at which the driver makes the decoder;
 //! - the check of HEVC Main 10, whole;
 //! - the making and the ending of an H.264 encoder through Media Foundation, those of the trial of
-//!   the driver's encoder among them.
+//!   the driver's encoder among them;
+//! - the release of the Direct3D 11 devices a video's pictures were drawn with.
 //!
 //! A picture of a stream takes none, a trial's neither, so sessions code beside each other. What a teardown waits for
 //! beyond its turn, that no context lives, is `vaapi::va::lifecycle`'s. The HEVC encoder's trial
