@@ -13,7 +13,8 @@
 # in each card's job (`-E 'package(reims-vgpu-vulkan)'`, `--run-ignored only`). It runs from a clean
 # checkout, at its HEAD, prints each card's result and fails where the build or a card's tests did.
 # A test that lacks what it needs on a card says `skipped: ` and why, and passes: the result has how
-# many did, and the reasons.
+# many did, and the reasons. One whose process died by a signal is named with it, and with the kernel's
+# last lines on such deaths since the tests began.
 #
 # The archive goes from the build to the runs over network storage every Linux node mounts at the
 # same path (DIR/test-archives below), in a directory of the run's own, where it stays only until
@@ -64,11 +65,13 @@ while b := sys.stdin.buffer.read(1 << 20):
 }
 
 # said_skipped: nextest's output, run with --success-output immediate, without what the tests that
-# passed printed, and at its end how many of them said that they skipped themselves, by reason.
+# passed printed, and at its end how many of them said that they skipped themselves, by reason, and
+# which tests a signal ended.
 said_skipped() {
   awk '
     /^ +[A-Z][A-Z +0-9-]* \[/ { passed = $1 == "PASS" || $1 == "LEAK"; if (passed) print; test++; }
     /^(────| +Summary \[)/ { passed = 0 }
+    /^ +(SIG[A-Z]+|ABORT) \[/ { died[$1 ": " $(NF - 1) " " $NF] }
     !passed { print; fflush() }
     passed && (/^ +skipped: / || /: skipped$/) {
       sub(/^ +(skipped: )?/, ""); sub(/: skipped$/, "")
@@ -78,6 +81,7 @@ said_skipped() {
     END {
       if (tests) printf "test-archive: %d of the tests that passed skipped themselves\n", tests
       for (why in reasons) printf "test-archive: skipped by %d: %s\n", reasons[why], why
+      for (test in died) print "test-archive: died by " test
     }'
 }
 
@@ -148,12 +152,14 @@ if [ "${1:-}" = --job ]; then
       rm -rf target/tests && mkdir target/tests || exit 1
       say "GPU $id at $pci, profile $profile, $VK_DRIVER_FILES"
       zstd -dc "$file" | paced 50e6 | tar -x -C target/tests || die "unpacking the archive failed"
-      unpacked=$((SECONDS - copied))
+      unpacked=$((SECONDS - copied)) began=$(date +%s)
       cargo-nextest nextest run --cargo-metadata target/tests/target/nextest/cargo-metadata.json \
         --binaries-metadata target/tests/target/nextest/binaries-metadata.json \
         --target-dir-remap target/tests/target \
         --workspace-remap . --profile "$profile" --no-fail-fast --success-output immediate "$@" 2>&1 | said_skipped
       rc=${PIPESTATUS[0]}
+      [ $rc = 0 ] || journalctl -k -o cat --since "@$began" 2> /dev/null |
+        grep -aE 'segfault at|general protection|traps: |Out of memory: Killed' | tail -5 | sed 's/^/test-archive: kernel: /'
       say "tests exit $rc, copied in $copied s, unpacked in $unpacked s, ran in $((SECONDS - copied - unpacked)) s"
       exit $rc
       ;;
@@ -297,7 +303,7 @@ for card in "${cards[@]}"; do
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
     [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-6} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
-  sed -n 's/^test-archive: \(skipped by .*\)$/     \1/p' "$out/$name.log" 2> /dev/null
+  sed -n 's/^test-archive: \(\(skipped by\|died by\|kernel:\) .*\)$/     \1/p' "$out/$name.log" 2> /dev/null
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"
 done
 echo "$(($(date +%s) - start)) s in all"

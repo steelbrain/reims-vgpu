@@ -351,6 +351,12 @@ agents' and queues' included.
   QEMU's or a conformance case. Where none can hold it, the commit's message
   has a line `No test: <why>`; `land.py` refuses a fix with neither, and
   prints each reason.
+- **A fix keeps its kind from coming back.** The message of such a commit has
+  a line `Guard: <what>`: the type that can't hold the mistake, the lint that
+  refuses it, or the test or check that finds the next one, best in that
+  order. Where nothing cheap would, it is `Guard: none, <why>`. The line may
+  stand in a later commit of the branch. `land.py` refuses a fix without it,
+  and prints it.
 - **The window's features are a register.** What a display's window does
   for the person at the host is listed in
   `crates/reims-vgpu-window/features.md`, each entry with its guard: a named
@@ -457,7 +463,9 @@ concurrent work.
   itself adds. Contention under such a policy is the code's to fix.
 - **A GPU test can fail beside GPU work or heavy load elsewhere on the
   host**, a check's own included: one that failed under load runs once more
-  alone before it counts, and passing alone, it is not a failure.
+  alone before it counts, and passing alone, it is not a failure. A test
+  process that died by a signal is one at once, whatever it does alone: load
+  makes a test late, and doesn't make it crash.
 - **potluck is the only scheduler.** Every build, test, boot and copy on a
   machine shared with other projects is a potluck job, and what it asks for is
   the only lock and the only order: no permit, token, booking or fence beside

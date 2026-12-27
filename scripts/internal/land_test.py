@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
 landing would run are noted instead. What runs again after a rebase, and where a job is sent. Whose Windows
-run comes next. Which fixes it refuses for want of a test. That a push has the disk tidied, and holds the
-landing meanwhile. And a leg's script run here: its jobs where the landing is stopped, and a second call beside
+run comes next. Which fixes it refuses for want of a test or a guard. That a push has the disk
+tidied, and holds the landing meanwhile. And a leg's script run here: its jobs where the landing is stopped, and a second call beside
 it. xtask's tests run it."""
 
 import contextlib
@@ -181,8 +181,8 @@ class Tidied(Origin):
         self.assertIn("no python", said.getvalue())
 
 
-class Fixes(Origin):
-    """A `:bug:` commit of product code has a test in its branch, or says why not."""
+class FixBranch(Origin):
+    """A branch `fix` for a test's commits, which land.py refuses before any leg or lands."""
 
     def setUp(self):
         super().setUp()
@@ -200,6 +200,10 @@ class Fixes(Origin):
         self.assertEqual(self.land(*branches), 0)
         self.assertEqual(len(self.runs), 1)
         return self.said
+
+
+class Fixes(FixBranch):
+    """A `:bug:` commit of product code has a test in its branch, or says why not."""
 
     def test_a_fix_with_no_test_is_refused_by_name(self):
         self.commit(":bug: Give two", {LIBRARY: FIXED})
@@ -285,6 +289,58 @@ class Fixes(Origin):
                                 'fn g() {}\n#[cfg(test)]\nmod tests;\n')
         helper, test = [n for n in found if not found[n]], [n for n in found if found[n]]
         self.assertEqual((helper, test), ([3, 4, 5, 6], [9, 10, 11, 12, 13, 14, 16, 17]))
+
+
+class Guards(FixBranch):
+    """A `:bug:` commit of product code says what keeps its kind from coming back."""
+
+    RULE = {"AGENTS.md": "It has a line `Guard: <what>`.\n"}
+
+    def setUp(self):
+        super().setUp()
+        self.commit("The rule", self.RULE)
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+
+    def test_a_fix_that_names_no_guard_is_refused_by_name(self):
+        self.commit(":bug: Give two", {LIBRARY: WITH_TEST})
+        said = self.refused("fix")
+        self.assertIn(":bug: Give two", said)
+        self.assertIn("Guard: none, WHY", said)
+        self.git("commit", "-q", "--amend", "-m", ":bug: Give two\n\nGuard: none.")
+        self.refused("fix")
+
+    def test_a_guard_or_why_there_is_none_lands_and_is_told(self):
+        self.commit(":bug: Give two\n\nNo test: no host has it.\nGuard: the type Two, which\nholds nothing else.\n"
+                    "Co-Authored-By: A <a@example.invalid>", {LIBRARY: FIXED})
+        self.commit(":bug: Give three\n\nGuard: none, a typo.", {CTL: "fn three() {}\n"
+                                                                "#[test]\nfn t() {}\n"})
+        said = self.lands("fix")
+        self.assertIn("Give two\n    Guard: the type Two, which holds nothing else.\n", said)
+        self.assertIn("Give three\n    Guard: none, a typo.\n", said)
+        self.assertNotIn("No test: no host has it. Guard", said)
+
+    def test_a_later_commit_of_the_branch_may_say_it_and_an_earlier_may_not(self):
+        self.commit("a lint\n\nGuard: the lint.", {CTL: "// lint\n"})
+        self.commit(":bug: Give two", {LIBRARY: WITH_TEST})
+        self.refused("fix")
+        self.commit("another\n\nGuard: its test.", {CTL: "// more\n"})
+        self.assertIn("Guard: its test.", self.lands("fix"))
+
+    def test_a_fix_from_before_the_rule_needs_none_though_rebased_since(self):
+        self.commit(":bug: Give two", {LIBRARY: WITH_TEST})
+        self.git("commit", "-q", "--amend", "--no-edit", "--date=2020-01-01T00:00:00Z")
+        self.assertNotIn("Give two\n    ", self.lands("fix"))
+
+    def test_another_authors_fix_and_an_excused_one_are_told_and_land(self):
+        self.commit(":bug: Give two", {LIBRARY: WITH_TEST})
+        self.assertEqual(self.land("--no-guard", "it is night", "fix"), 0)
+        self.assertIn("Give two\n    no guard: it is night\n", self.said)
+        self.git("commit", "-q", "--amend", "--no-edit", "--author=A <a@example.invalid>")
+        self.assertIn("Give two\n    no guard: of another author\n", self.lands("fix"))
+
+    def test_a_fix_of_a_tool_needs_none(self):
+        self.commit(":bug: Mend a tool", {"scripts/internal/x.sh": "true\n"})
+        self.lands("fix")
 
 
 class ReachesCtl(Origin):
@@ -477,6 +533,24 @@ class Here(unittest.TestCase):
         second.join(30)
         self.assertEqual((first_codes, second_codes), ([0], [0]))
         self.assertEqual((self.root / "runs").read_text(), "ran\n")
+
+    def test_a_test_that_a_signal_ended_is_not_run_alone(self):
+        landing, log = self.landing(), self.root / "card.log"
+        landing.job = mock.Mock(return_value=(0, log, None))
+        late = "        FAIL [   1.204s] (  7/900) reims-vgpu graphics::tests::late\n"
+        died = "     SIGSEGV [   0.004s] (  8/900) reims-vgpu-c::c_harness a_refused_create_leaves_no_gpu_device_live\n"
+
+        def alone():
+            return landing.alone("cards", land.Leg("linux", []), [], "w1", log, str)
+
+        log.write_text(late)
+        self.assertTrue(alone())
+        log.write_text(late + died + "test-archive: kernel: c_harness[7]: segfault at 0\n")
+        said = []
+        with mock.patch.object(land, "say", said.append):
+            self.assertFalse(alone())
+        self.assertEqual(landing.job.call_count, 1)
+        self.assertIn("a_refused_create_leaves_no_gpu_device_live by SIGSEGV\n    kernel: c_harness[7]: segfault at 0", said[0])
 
     def test_a_red_that_passed_alone_is_green_for_a_second_call_too(self):
         script = f"echo ran >> '{self.root}/runs'; exit 1"

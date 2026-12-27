@@ -13,10 +13,13 @@ and moves origin's development and master to it.
 2. Plan: the changed paths give the legs (plan(), below), as AGENTS.md's "Checking a change" does.
    What GitHub's CI covers gets no leg: docs/development.md, "CI".
    A branch with a fix of product code, a `:bug:` commit, and no test added or changed in it is
-   refused, but where the fix's message has a line `No test: WHY`, which the landing prints.
+   refused, but where the fix's message has a line `No test: WHY`, which the landing prints. So is a
+   fix without a line that says what keeps its kind from coming back, `Guard: ...`, in its message or a
+   later commit's of its branch.
 3. The cheap legs run first, together. One red stops the landing there.
 4. The other legs run together. The first red cancels the rest. A GPU leg whose few failing tests
-   pass when run once more, by themselves on the card, is green.
+   pass when run once more, by themselves on the card, is green, but not where one's process died by a
+   signal: load makes a test late, and doesn't make it crash.
 5. Origin is read again. Where it moved, the tip is rebased, and a leg runs again only where what
    came in asks for it too. A leg both do not ask for keeps its result.
 6. With --push, development and master move to the tip in one push, without force, and are read
@@ -27,6 +30,8 @@ and moves origin's development and master to it.
   --push        push once every leg is green; without it the landing ends there
   --boot CMD    a guest boot as a leg: CMD runs here with the shell, in the frozen tree, with
                 LAND_TIP set, dispatches its own potluck job and passes with exit 0
+  --no-guard WHY
+                land fixes that name no guard: say why
   --no-boot WHY the plan asks for a boot and the change cannot alter what a guest sees: say why
   --skip LEG=WHY
                 the plan asks for LEG (or "windows", the Windows host's tests) and the change cannot
@@ -280,7 +285,7 @@ class Plan:
 
 
 # --------------------------------------------------------------------------------------------
-# A fix has its test (AGENTS.md, "Rules for changing code").
+# A fix has its test, and a guard against its kind (AGENTS.md, "Rules for changing code").
 
 PRODUCT = re.compile(r"^(crates|guest|firmware)/|^vendor/qemu$")
 # What a build writes, and the tools beside the product.
@@ -292,7 +297,10 @@ TEST_HELPERS = re.compile(r"(^|/)(testkit|testenv|test_[a-z0-9_]+)(/|\.rs$)")
 RUST_TEST = re.compile(r"^( *)#\[((?:[a-z_]+::)*test|cfg\((?:test|all\((?!.*not\(test\))(?:.*\W)?test\W.*"
                        r"|any\(test, feature = \"testkit\"\))\))\]$")
 FIX = re.compile(r"^(:bug:|\U0001f41b)")
-NO_TEST = re.compile(r"^No test: *(\S.*(?:\n.*\S.*)*)", re.M)
+# Each goes on to the end of its paragraph, or to the next of them or a trailer.
+SAID = r"^{}: *(\S.*(?:\n(?!No test:|Guard:|[A-Z][a-z]+(?:-[A-Za-z]+)+: ).*\S.*)*)"
+NO_TEST, GUARD = (re.compile(SAID.format(key), re.M) for key in ("No test", "Guard"))
+NO_GUARD = re.compile(r"none\W*$", re.I)
 
 
 def rust_tests(text):
@@ -367,15 +375,23 @@ def qemu(repo, old, new):
     return r.stdout.splitlines()
 
 
-def fixes_without_tests(repo, base, branches):
-    """The fixes of product code, `:bug:` commits, on the BRANCHES to land on BASE that no test holds: [(what to say of it,
-    whether its message says why)]. A test may stand in any commit of the fix's branch, but not in another's."""
+def own_commits(repo, base, branches):
+    """The commits that each of BRANCHES brings to BASE, in their order: [[(its name, its message, whether it changes product
+    code, whether it adds to a test)]]."""
     found, before = [], []
     for branch in branches:
         commits = git("rev-list", "--reverse", "--no-merges", "--right-only", "--cherry-pick", f"{base}...{branch}",
                       *(f"^{b}" for b in before), cwd=repo).split()
         before.append(branch)
-        seen = [(c, git("log", "-1", "--format=%B", c, cwd=repo), *changed(repo, c)) for c in commits]
+        found.append([(c, git("log", "-1", "--format=%B", c, cwd=repo), *changed(repo, c)) for c in commits])
+    return found
+
+
+def fixes_without_tests(branches):
+    """The fixes of product code, `:bug:` commits, among the own_commits() of BRANCHES that no test holds: [(what to say of
+    it, whether its message says why)]. A test may stand in any commit of the fix's branch, but not in another's."""
+    found = []
+    for seen in branches:
         tested = any(tests for _, _, _, tests in seen)
         for commit, message, product, _ in seen:
             subject, why = message.splitlines()[0] if message else "", NO_TEST.search(message)
@@ -385,9 +401,42 @@ def fixes_without_tests(repo, base, branches):
     return found
 
 
-def refuse_untested(repo, base, branches):
+def guards(repo, base, branches):
+    """The fixes of product code among the own_commits() of BRANCHES, each with what keeps its kind from coming back, by its
+    message or a later commit's of its branch, or None: [(the fix, that, whether a landing asks for it)]. It asks for none
+    of another author, whose pull request keeps its messages. A fix written before AGENTS.md on BASE had the rule, by the
+    author's date, which a rebase keeps, is left out."""
+    rule = git("log", "--reverse", "--format=%ct", "-S`Guard: ", base, "--", "AGENTS.md", cwd=repo).split()
+    if not rule:
+        return []
+    ours, found = re.search(r"<(.*)>", git("var", "GIT_AUTHOR_IDENT", cwd=repo))[1], []
+    for seen in branches:
+        for at, (commit, message, product, _) in enumerate(seen):
+            subject = message.splitlines()[0] if message else ""
+            if not (FIX.search(subject) and product):
+                continue
+            author, written = git("log", "-1", "--format=%ae %at", commit, cwd=repo).rsplit(" ", 1)
+            said = [" ".join(m[1].split()) for m in (GUARD.search(text) for _, text, _, _ in seen[at:]) if m]
+            said = [text for text in said if not NO_GUARD.match(text)]
+            if said or int(written) >= int(rule[0]):
+                found.append((f"{commit[:10]} {subject}", said[0] if said else None, author == ours))
+    return found
+
+
+def tell_guards(found, excuse):
+    """What a landing says of guards()' FOUND. A fix of ours without one stops it, but for an EXCUSE (--no-guard)."""
+    bare = [fix for fix, guard, ours in found if ours and not guard]
+    if bare and not excuse:
+        stop("a fix of product code says what keeps its kind from coming back, a type, a lint, a test or a check, in a line "
+             "`Guard: ...` or `Guard: none, WHY` of its message or a later commit's (AGENTS.md, \"Rules for changing "
+             "code\"), or --no-guard WHY:\n  " + "\n  ".join(bare))
+    for fix, guard, ours in found:
+        say(f"a fix: {fix}\n    " + (f"Guard: {guard}" if guard else f"no guard: {excuse if ours else 'of another author'}"))
+
+
+def refuse_untested(branches):
     """What a landing says of its fixes without a test; one whose message has no `No test: WHY` stops it."""
-    found = fixes_without_tests(repo, base, branches)
+    found = fixes_without_tests(branches)
     bare = [text for text, why in found if not why]
     if bare:
         stop("a fix of product code needs a test in its branch, or a line `No test: WHY` in its message (AGENTS.md, "
@@ -532,7 +581,9 @@ def archive_line(leg, repo, cards=()):
     return line + (["--", *leg.arguments] if leg.arguments else []), missing
 
 
-FAILED = re.compile(r"^\s+(?:TRY \d+ )?(?:FAIL|SIG[A-Z]+|ABORT|TIMEOUT) \[[^\]]*\] +(?:\( *\d+/\d+\) +)?(\S+) +(\S+)$", re.M)
+TEST = r"^\s+(?:TRY \d+ )?(?:{}) \[[^\]]*\] +(?:\( *\d+/\d+\) +)?(\S+) +(\S+)$"
+FAILED = re.compile(TEST.format("FAIL|SIG[A-Z]+|ABORT|TIMEOUT"), re.M)
+DIED = re.compile(TEST.format("(?P<signal>SIG[A-Z]+|ABORT)"), re.M)
 
 
 # kache refusing to compile a unit at all, which the job sent again does not meet: 2 of 9 builds of the docs in
@@ -636,7 +687,14 @@ class Landing:
     def alone(self, name, leg, words, workspace, log, body):
         """Whether the tests that failed in LOG pass run once more, by BODY, by themselves on the card. The rest of
         the machine is not held: on one that builds share, that waited over an hour."""
-        failed = sorted(set(FAILED.findall(log.read_text(errors="replace"))))
+        text = log.read_text(errors="replace")
+        died = sorted({f"{m[3]} by {m['signal']}" for m in DIED.finditer(text)})
+        if died:
+            told = re.findall(r"^test-archive: (kernel: .*)$", text, re.M)
+            say("\n    ".join([f"{name}: a test's process died, which no load does, so nothing runs again: {', '.join(died)}",
+                               *told]))
+            return False
+        failed = sorted(set(FAILED.findall(text)))
         if not (0 < len(failed) <= 10):
             return False
         say(f"{name}: {len(failed)} failed, run once more alone: {', '.join(t for _, t in failed)}")
@@ -1072,6 +1130,7 @@ def main():
     for flag in ("--boot", "--again", "--card", "--skip"):
         p.add_argument(flag, action="append", default=[])
     p.add_argument("--no-boot")
+    p.add_argument("--no-guard")
     p.add_argument("--after")
     p.add_argument("--checked")
     p.add_argument("--range")
@@ -1091,8 +1150,12 @@ def main():
         for base, tip in pairs:
             print(f"== {base}..{tip}")
             Plan(repo, base, tip).show(repo)
-            for text, why in fixes_without_tests(repo, base, [tip]):
+            own = own_commits(repo, base, [tip])
+            for text, why in fixes_without_tests(own):
                 print(f"\na fix without a test{'' if why else ', which stops a landing'}: {text}")
+            for fix, guard, ours in guards(repo, base, own):
+                print(f"\na fix{'' if guard or not ours else ' without a guard, which stops a landing'}: {fix}\n    "
+                      + (f"Guard: {guard}" if guard else "no guard"))
         return 0
 
     machines(repo)
@@ -1111,7 +1174,9 @@ def main():
     say(f"frozen: {landing.head()} on {base[:12]}, {out}")
     plan = Plan(tree, base, landing.head())
     refuse_skip(tree, plan)
-    untested = refuse_untested(main_checkout, base, [git("rev-parse", b, cwd=repo) for b in o.branches])
+    own = own_commits(main_checkout, base, [git("rev-parse", b, cwd=repo) for b in o.branches])
+    untested = refuse_untested(own)
+    tell_guards(guards(main_checkout, base, own), o.no_guard)
     if plan.boots and not o.boot and not o.no_boot and "boot" not in done:
         stop(f"the change asks for a guest's boot ({'; '.join(plan.boots)}): --boot CMD, or --no-boot WHY")
     if o.no_boot:
