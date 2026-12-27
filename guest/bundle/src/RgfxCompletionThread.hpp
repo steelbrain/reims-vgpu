@@ -13,6 +13,12 @@
  * sleep at once and none is lost. It runs no handler, so a handler that waits holds back no
  * other queue's completions, and the host never waits on it for room on a ring.
  *
+ * The thread runs at user-interactive QoS. The queue on which Metal hears from its driver that a
+ * buffer completed has that class too (measured on an M3 Max: base priority 37, where a thread
+ * with no class has 31), and nothing raises the thread for those that wait on what it takes: a
+ * semaphore or a condition variable names no owner to the kernel. It works for as long as it
+ * takes to hand the records over, then sleeps.
+ *
  * While the thread drives a reader, it is the reader's only consumer: a command buffer's
  * waitUntilCompleted blocks until the buffer's record has run on its queue's completion
  * queue, and pumps the ring itself only once the thread was destroyed.

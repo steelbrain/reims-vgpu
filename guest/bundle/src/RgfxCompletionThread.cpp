@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <pthread.h>
 #include <thread>
 #include <vector>
 
@@ -117,6 +118,11 @@ bool RgfxCompletionThread::running() const
 void RgfxCompletionThread::run(std::shared_ptr<Shared> shared)
 {
 	t_onCompletionThread = true;
+#if defined(__APPLE__)
+	// As Metal's own notification queue: below the threads that wait on it, a busy guest would
+	// hold every completion back (RgfxCompletionThread.hpp).
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 	uint64_t seen = 0;
 	for (;;) {
 		// Every ring drained, then armed and looked at again: a record published before the

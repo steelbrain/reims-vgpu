@@ -6871,8 +6871,11 @@ one completion thread in the bundle. It sleeps in the kext (user-client selector
 `0x107`, an interruptible wait on a per-client wake count it passes back), and
 each pass it drains every queue's ring, arms it, fences and looks again. A
 completion posted while it works shows in the count or in its last look, so none
-is missed and nothing polls. The thread takes each command buffer's records
-whether or not anything waits, and runs no handler. At a `CB_SUBMITTED` or
+is missed and nothing polls. The thread runs at user-interactive QoS, as the
+queue does on which Metal hears from its driver (measured on the M3 Max): the
+kernel cannot raise it for the threads that wait on it, so a lower class would
+have a busy guest's other threads hold completions back. It takes each command
+buffer's records whether or not anything waits, and runs no handler. At a `CB_SUBMITTED` or
 `CB_SCHEDULED` the buffer is submitted there, and at its `CB_COMPLETE` what the
 host is done with goes back: the message's block and the inline bytes' chunks.
 The rest runs on the queue's completion queue, in ring order: the dispatch queue `setCompletionQueue:` gave (WindowServer sets one), or
