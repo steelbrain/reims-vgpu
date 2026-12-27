@@ -716,7 +716,7 @@ pub fn held_names() -> Vec<String> {
     dirs.flatten()
         .filter(|d| {
             steps::read_dir(d.path()).is_ok_and(|mut held| held.next().is_some())
-                && !d.path().join(CREATING).exists()
+                && !steps::exists(d.path().join(CREATING))
         })
         .filter_map(|d| d.file_name().into_string().ok())
         .collect()
@@ -1159,7 +1159,7 @@ fn finish_left(
     dir: &Path,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Option<Vm>> {
-    if !dir.join(CONFIG_FILE).is_file() {
+    if !steps::is_file(dir.join(CONFIG_FILE)) {
         return Ok(None);
     }
     let Some(marker) = left_by_interrupted(dir) else {
@@ -1178,7 +1178,11 @@ fn finish_left(
         )
     };
     let trimmed = vm.aux_trimmed();
-    if let Some(gone) = vm.files().iter().find(|f| **f != trimmed && !f.is_file()) {
+    if let Some(gone) = vm
+        .files()
+        .iter()
+        .find(|f| **f != trimmed && !steps::is_file(f))
+    {
         bail!(
             "{}, and its {} is not there, so it can't be used: delete that folder, and create \
              {name} again",
@@ -1348,7 +1352,7 @@ fn create_vmapple(
 )]
 fn keep_restore_log(dir: &Path, name: &str) -> Option<PathBuf> {
     let log = dir.join(restore::LOG);
-    if !log.is_file() {
+    if !steps::is_file(&log) {
         return None;
     }
     let to = restore::logs_dir().join(name);
@@ -1384,7 +1388,7 @@ fn make_vmapple(
     };
     let restored = restorer.restore(&request, progress, cancel)?;
     for f in [VMAPPLE_DISK, VMAPPLE_AUX] {
-        if !dir.join(f).is_file() {
+        if !steps::is_file(dir.join(f)) {
             bail!("the restore left no {f} in {}", dir.display());
         }
     }
@@ -1471,11 +1475,7 @@ fn left_and_locked(
     dir: &Path,
     mut lock: impl FnMut(&std::fs::File) -> std::io::Result<bool>,
 ) -> Option<std::fs::File> {
-    let marker = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(dir.join(CREATING))
-        .ok()?;
+    let marker = steps::open_rw(dir.join(CREATING)).ok()?;
     let taken = lock(&marker);
     matches!(taken, Ok(true)).then_some(marker)
 }
@@ -1503,7 +1503,7 @@ fn leftover(dir: &Path) -> Result<Option<std::fs::File>> {
 /// Where the registry can't be read, it may name it, and `dir` is taken to hold one, said with
 /// the read's error; a registry that doesn't exist (a host's first create) names none.
 fn vm_in(dir: &Path) -> Option<String> {
-    if std::fs::symlink_metadata(dir.join(CONFIG_FILE)).is_ok() {
+    if steps::symlink_metadata(dir.join(CONFIG_FILE)).is_ok() {
         return Some(format!("it holds a VM, its {CONFIG_FILE}"));
     }
     match listed_as(dir) {
@@ -1528,7 +1528,7 @@ fn listed_as(dir: &Path) -> Result<Option<String>> {
 /// Refuses `dir` for a new VM where it holds anything but what an interrupted create left,
 /// which [`claim`] removes.
 fn check_free(dir: &Path) -> Result<()> {
-    if !dir.exists() || steps::read_dir(dir)?.next().is_none() || leftover(dir)?.is_some() {
+    if !steps::exists(dir) || steps::read_dir(dir)?.next().is_none() || leftover(dir)?.is_some() {
         return Ok(());
     }
     Err(not_empty(dir))
@@ -1593,7 +1593,7 @@ fn file_system(dir: &Path) -> Option<String> {
     if let Some(fs) = tests::given_file_system(dir) {
         return Some(fs);
     }
-    copy::file_system_of(dir.ancestors().find(|p| p.exists())?)
+    copy::file_system_of(dir.ancestors().find(|p| steps::exists(p))?)
 }
 
 /// Refuses `dir` for a VM whose disk can grow past what its file system holds in a file
@@ -1639,7 +1639,7 @@ fn check_disk_fits(spec: &Spec, dir: &Path, foreign: Option<&Foreign>) -> Result
             path,
             mode: ImportMode::Copy,
         }) => {
-            let len = std::fs::metadata(path)
+            let len = steps::metadata(path)
                 .with_context(|| format!("read {}", path.display()))?
                 .len();
             let format = ImageFormat::detect(path)?;
@@ -1675,7 +1675,7 @@ pub fn check_image_fits(path: &Path, format: ImageFormat) -> Result<()> {
     }
     let (Some(dir), Ok(m), Ok(guest)) = (
         path.parent(),
-        std::fs::metadata(path),
+        steps::metadata(path),
         format.guest_bytes(path),
     ) else {
         return Ok(());
@@ -2014,7 +2014,7 @@ fn not_empty(dir: &Path) -> anyhow::Error {
 fn make_dir(dir: &Path) -> std::io::Result<bool> {
     let made = |d: &Path| match crate::os::create_private_dir(d) {
         Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && d.is_dir() => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && steps::is_dir(d) => Ok(false),
         Err(e) => Err(e),
     };
     let vms = paths::default_vms_dir();
@@ -2187,7 +2187,7 @@ fn image_beside(disk: &Path) -> Option<PathBuf> {
     ["opencore.qcow2", "opencore.img"]
         .into_iter()
         .map(|n| dir.join(n))
-        .find(|p| p.is_file())
+        .find(|p| steps::is_file(p))
 }
 
 /// The Mac macOS on an existing disk ran on, where the create is given no image: the image beside
@@ -2526,16 +2526,16 @@ fn import_disk(
 /// Refuses a disk to give a VM that is no file: a folder, as another program's VM is, a device, or
 /// nothing.
 fn check_disk_file(path: &Path) -> Result<()> {
-    if path.is_dir() {
+    if steps::is_dir(path) {
         bail!(
             "the disk {} is a folder: give the disk image in it",
             path.display()
         );
     }
-    if !path.exists() {
+    if !steps::exists(path) {
         bail!("the disk {} does not exist", path.display());
     }
-    if !path.is_file() {
+    if !steps::is_file(path) {
         bail!("the disk {} is no file: give a disk image", path.display());
     }
     Ok(())
@@ -2546,12 +2546,13 @@ fn check_disk_file(path: &Path) -> Result<()> {
 /// which QEMU reads as the raw image an installer is.
 pub fn check_installer(path: &Path) -> Result<()> {
     let p = path.display();
-    if !path.exists() {
+    if !steps::exists(path) {
         bail!("the installer {p} does not exist");
     }
     let mut magic = Vec::new();
-    if !path.is_dir() {
-        std::fs::File::open(path)
+    let folder = steps::is_dir(path);
+    if !folder {
+        steps::open(path)
             .and_then(|f| f.take(4).read_to_end(&mut magic))
             .with_context(|| format!("open {p}"))?;
     }
@@ -2566,7 +2567,7 @@ pub fn check_installer(path: &Path) -> Result<()> {
         }
         b"xar!" => "a package",
         b"PK\x03\x04" => "a zip archive",
-        _ if !path.is_dir() => return Ok(()),
+        _ if !folder => return Ok(()),
         _ if path.extension().is_some_and(|e| e == "app") => "an app",
         _ => "a folder",
     };
@@ -2583,7 +2584,7 @@ pub const INSTALLER_COPY: &str = "installer.img";
 /// 512-byte trailer starting `koly`. A read/write DMG (UDRW) has none: it is a raw image.
 pub fn is_dmg(p: &Path) -> Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(p).with_context(|| format!("open {}", p.display()))?;
+    let mut f = steps::open(p).with_context(|| format!("open {}", p.display()))?;
     let len = f.metadata()?.len();
     if len < 512 {
         return Ok(false);
@@ -2673,7 +2674,7 @@ fn installer_part(dir: &Path) -> PathBuf {
 /// within the last day stays: another reims-ctl may be writing it, and takes minutes.
 pub fn tidy_installer_part(dir: &Path) {
     let part = installer_part(dir);
-    let written = std::fs::metadata(&part).and_then(|m| m.modified());
+    let written = steps::metadata(&part).and_then(|m| m.modified());
     let old = |t: std::time::SystemTime| t.elapsed().is_ok_and(|e| e.as_secs() > 24 * 60 * 60);
     if written.is_ok_and(old) {
         let _ = steps::remove_file(&part);
@@ -2840,12 +2841,12 @@ fn raw_size(img: &Path, src: &Path) -> Option<u64> {
 pub fn firmware_beside(opencore: &Path) -> Option<(PathBuf, PathBuf)> {
     let dir = opencore.parent()?;
     let (code, vars) = (dir.join("OVMF_CODE.fd"), dir.join("OVMF_VARS.fd"));
-    (code.is_file() && vars.is_file()).then_some((code, vars))
+    (steps::is_file(&code) && steps::is_file(&vars)).then_some((code, vars))
 }
 
 /// The OVMF beside `opencore`, an OpenCore image of the user's, or why there is none.
 fn own_firmware(opencore: &Path) -> Result<(PathBuf, PathBuf)> {
-    if !opencore.is_file() {
+    if !steps::is_file(opencore) {
         bail!("the OpenCore image {} does not exist", opencore.display());
     }
     firmware_beside(opencore).with_context(|| {

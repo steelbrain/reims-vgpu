@@ -1356,7 +1356,7 @@ fn old_image_at(vm: &Vm, old: &Path, format: ImageFormat) -> Result<(Option<Path
         return Ok((Some(from), vm.dir.join(kept_name(format))));
     }
     // A link's target, named as the link names it.
-    let at = match std::fs::read_link(old) {
+    let at = match steps::read_link(old) {
         Ok(target) if link => old.parent().unwrap_or(Path::new("")).join(target),
         _ => old.to_path_buf(),
     };
@@ -1510,7 +1510,7 @@ pub fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
 fn sha256_of(p: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let mut f = File::open(p).with_context(|| format!("read {}", p.display()))?;
+    let mut f = steps::open(p).with_context(|| format!("read {}", p.display()))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -1869,12 +1869,7 @@ impl Disk {
     /// The image at `path`, open for [`Disk::write`] too. A qcow2 image with internal snapshots
     /// is refused: a cluster a snapshot shares would change in the snapshot as well.
     fn open_rw(path: &Path, format: ImageFormat) -> Result<Disk> {
-        let file = steps::step("open_rw", path)
-            .and_then(|()| {
-                let mut o = std::fs::OpenOptions::new();
-                o.read(true).write(true).open(path)
-            })
-            .with_context(|| format!("open {}", path.display()))?;
+        let file = steps::open_rw(path).with_context(|| format!("open {}", path.display()))?;
         let disk = Disk::of(file, format)?;
         if let Disk::Qcow2(q) = &disk {
             ensure!(q.snapshots == 0, "a qcow2 image with snapshots");

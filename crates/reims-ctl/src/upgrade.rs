@@ -206,7 +206,7 @@ pub fn run(
     let copy = match snapshot::take_copy(vm)? {
         Some(c) => {
             let (total, rest) = match &found {
-                ipsw::Found::Here(p) => (p.metadata().map_or(0, |m| m.len()), 0),
+                ipsw::Found::Here(p) => (steps::metadata(p).map_or(0, |m| m.len()), 0),
                 ipsw::Found::Download { total, have, .. } => (*total, total.saturating_sub(*have)),
             };
             let need = rest + restore::space_needed(total) + c.bytes;

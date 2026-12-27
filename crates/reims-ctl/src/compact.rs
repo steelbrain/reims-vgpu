@@ -149,7 +149,7 @@ fn copy_of(disk: &Path) -> PathBuf {
 /// by a reims-ctl that named each `<its name>.compacting`.
 fn left_copies(disk: &Path) -> Vec<PathBuf> {
     let name = disk.file_name().unwrap_or_default().to_string_lossy();
-    let entries = disk.parent().and_then(|d| std::fs::read_dir(d).ok());
+    let entries = disk.parent().and_then(|d| steps::read_dir(d).ok());
     let mut left: Vec<PathBuf> = (entries.into_iter().flatten().flatten())
         .filter(|e| {
             let file = e.file_name();
@@ -304,7 +304,7 @@ fn took(d: Duration) -> String {
 
 /// Removes `copy`, a copy of a VM's disk an earlier start left, saying so.
 fn remove_left_copy(copy: &Path, progress: &mut dyn FnMut(&str)) {
-    let Ok(m) = std::fs::symlink_metadata(copy) else {
+    let Ok(m) = steps::symlink_metadata(copy) else {
         return;
     };
     let name = copy.file_name().unwrap_or_default().to_string_lossy();
@@ -528,7 +528,7 @@ struct Place {
 impl Place {
     fn of(vm: &Vm, disk: &Path, private: bool) -> Place {
         let dir = disk.parent().unwrap_or(Path::new("."));
-        let meta = std::fs::symlink_metadata(disk);
+        let meta = steps::symlink_metadata(disk);
         Place {
             path: disk.to_path_buf(),
             own: crate::snapshot::own(vm, &vm.config.disk).is_some(),

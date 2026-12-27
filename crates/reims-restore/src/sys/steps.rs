@@ -67,6 +67,13 @@ pub fn read_to_string(file: impl AsRef<Path>) -> io::Result<String> {
     std::fs::read_to_string(file)
 }
 
+/// [`std::fs::read`].
+pub fn read(file: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    let file = file.as_ref();
+    step("read", file)?;
+    std::fs::read(file)
+}
+
 /// [`std::fs::metadata`].
 pub fn metadata(file: impl AsRef<Path>) -> io::Result<Metadata> {
     let file = file.as_ref();
@@ -79,6 +86,31 @@ pub fn symlink_metadata(file: impl AsRef<Path>) -> io::Result<Metadata> {
     let file = file.as_ref();
     step("symlink_metadata", file)?;
     std::fs::symlink_metadata(file)
+}
+
+/// [`Path::is_file`]: no where the look fails.
+pub fn is_file(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    step("is_file", path).is_ok() && path.is_file()
+}
+
+/// [`Path::is_dir`]: no where the look fails.
+pub fn is_dir(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    step("is_dir", path).is_ok() && path.is_dir()
+}
+
+/// [`Path::exists`]: no where the look fails.
+pub fn exists(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    step("exists", path).is_ok() && path.exists()
+}
+
+/// [`std::fs::read_link`].
+pub fn read_link(link: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let link = link.as_ref();
+    step("read_link", link)?;
+    std::fs::read_link(link)
 }
 
 /// [`std::fs::read_dir`].
@@ -128,6 +160,13 @@ pub fn create_new(file: impl AsRef<Path>) -> io::Result<File> {
     let file = file.as_ref();
     step("create_new", file)?;
     File::create_new(file)
+}
+
+/// `file`, which is there, open to read and to write.
+pub fn open_rw(file: impl AsRef<Path>) -> io::Result<File> {
+    let file = file.as_ref();
+    step("open_rw", file)?;
+    File::options().read(true).write(true).open(file)
 }
 
 /// `file`, which is there, open to write.

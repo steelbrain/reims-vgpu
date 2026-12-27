@@ -183,7 +183,7 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
     )?;
     let check = gpu_check::report(vm, host);
     zip.add(&format!("{prefix}/gpu-check.txt"), check.as_bytes())?;
-    if let Ok(t) = std::fs::read(vm.dir.join(crate::vm::CONFIG_FILE)) {
+    if let Ok(t) = steps::read(vm.dir.join(crate::vm::CONFIG_FILE)) {
         zip.add(&format!("{prefix}/vm.toml"), &t)?;
     }
     if let Ok(inv) = runtime::invocation_for_print(vm, host, false) {
@@ -378,14 +378,14 @@ const PACING_LINE: &str = "reims-vgpu: pacing ";
 
 /// How long the file at `log` is now; 0 where there is none.
 fn log_len(log: &Path) -> u64 {
-    std::fs::metadata(log).map_or(0, |m| m.len())
+    steps::metadata(log).map_or(0, |m| m.len())
 }
 
 /// What the file at `log` holds from byte `at` on, at most [`LOG_CAP`] bytes; from its start
 /// where it is shorter, as after a rotation.
 fn log_since(log: &Path, at: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(log) else {
+    let Ok(mut f) = steps::open(log) else {
         return String::new();
     };
     let at = if log_len(log) < at { 0 } else { at };
