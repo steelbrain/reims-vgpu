@@ -238,16 +238,17 @@ device offers the guest no `VT_MESSAGES`. The x86-64 kext publishes the service 
 **What macOS 14 gets.** AV1 at 8 and 10 bits, up to the host decoder's size, in every program:
 QuickTime Player, AVFoundation's players and readers, thumbnails, exports and Safari, where none
 opened such a video before. A program that opens the service keeps AppleGVA's decoders and encoders
-beside the paravirtual AV1 decoder, so H.264, HEVC and HEIC go the way they went, to the same
-pictures. **Measured** on macOS 14.8.10, 2026-12-26, on a Radeon 780M (job 153411), an RX 7900 XTX
-(152961 and 153068) and an RTX 5080 (152348):
-- `AVAssetReader` read 300 of 300 pictures of 1080p AV1 at 228 to 282 a second, and of 3840x2160 at
-  111 and 115 on the RX 7900 XTX; without the service it failed −11833, −12906 beneath it.
+beside the paravirtual AV1 decoder, so H.264, HEVC and HEIC go the way they went. **Measured** on
+macOS 14.8.10, 2026-12-26, with AV1 alone listed on an Iris Xe (job 153805) and a Radeon 780M
+(153411), and without the service on an RX 7900 XTX (152961 and 153068) and an RTX 5080 (152348):
+- `AVAssetReader` read 300 of 300 pictures of 1080p AV1 at 315 a second and of 3840x2160 at 152 and
+  168 on the Iris Xe; without the service it failed −11833, −12906 beneath it.
 - Safari played 1080p30 AV1 with no frame dropped. Its GPU process's sandbox profile allows the
   service on macOS 14 and 15 with no condition (**read** in 14.8.10's and 15.8.5's).
 - Streams of H.264 (320x240, 1080p interlaced, 4K, High 10) and HEVC (Main, Main 10 at 4K, 4:2:2 and
   4:4:4), and encodes of both from six pixel formats, low latency among them, took hardware or
-  software as they do without the service, and each decoded picture's checksum was the same.
+  software as they did without the service. Each decoded picture's checksum was the same, and so was
+  the size of a HEIC `sips` wrote.
 
 macOS 14 uses the host's H.264, HEVC and encoders over AppleGVA's where they are listed too, which
 gains such a program nothing, so they are not.
