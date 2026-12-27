@@ -44,7 +44,8 @@ and moves origin's development and master to it.
   --checked TIP every leg of an earlier call, without --push, was green at TIP: a leg it ran runs again only
                 where the tree to be pushed is not TIP's, and then the cheap ones always, and another where
                 the difference asks for it. The trees are compared after the last rebase
-  --fixes-ci    this landing mends the red run on master, which otherwise stops a push
+  --fixes-ci    this landing mends the red run on master, which otherwise stops a push. Once it landed, that run
+                stops none after it: they need not wait for the mend's own run
   --behind TIP=WHY
                 the Windows host's tests behind the landing of TIP ended red, or never ended: say what they
                 found and who mends it. Kept beside that landing's logs, and printed by each later one until
@@ -1045,6 +1046,19 @@ def refuse_skip(tree, plan):
              "Put that commit before the code's, or leave the mark out")
 
 
+MENDS = "mends-ci"  # in the directory of a landing with --fixes-ci, once it landed: its tip
+
+
+def mended_by(main, red):
+    """The tip of a landing with --fixes-ci whose mend the red run at the commit RED did not have; None where none
+    landed since."""
+    for note in (Path(main) / "target/land").glob(f"*/{MENDS}"):
+        tip = note.read_text().strip()
+        if tip != red and holds(main, tip, red):
+            return tip
+    return None
+
+
 def ci_is_red(url):
     """The newest ended run of GitHub's CI on master, where it is red."""
     repo = re.sub(r"^.*github\.com[:/]|\.git$", "", url)
@@ -1280,7 +1294,10 @@ def main():
     tell_behind(main_checkout, refuse=o.push)
     if o.push and not o.fixes_ci:
         red = ci_is_red(url)
-        if red:
+        mend = red and mended_by(main_checkout, red["headSha"])
+        if mend:
+            say(f"GitHub's CI is red at {red['headSha'][:12]} ({red['url']}): mended by {mend[:12]}, which landed since")
+        elif red:
             stop(f"GitHub's CI is red at {red['headSha'][:12]} ({red['url']}): mend it first (--fixes-ci for that landing)")
     after = git("rev-parse", "--verify", f"{o.after}^{{commit}}", cwd=main_checkout) if o.after else None
     checked = git("rev-parse", "--verify", f"{o.checked}^{{commit}}", cwd=main_checkout) if o.checked else None
@@ -1335,6 +1352,8 @@ def main():
                     published(tree, plan)
                 owes = plan.windows and not any("windows-tests.sh" in command for command in o.boot)
                 if push(main_checkout, tree, url, owes):
+                    if o.fixes_ci:
+                        (out / MENDS).write_text(landing.head() + "\n")
                     tell_untested()
                     tidy(main_checkout)
                     break

@@ -41,7 +41,9 @@ starts none.
 - **After the push, GitHub's CI** runs what the landing left to it
   ([development.md](development.md), "CI"). Read its run when it ends. A red one
   is mended forward at once, before the next landing: `--push` refuses while
-  master's newest ended run is red, but with `--fixes-ci`, for the mend.
+  master's newest ended run is red, but with `--fixes-ci`, for the mend. Once
+  the mend has landed, that run stops no push, and nothing waits for the mend's
+  own run: the newest tip's run covers both.
 - **The Windows host's tests run behind the push**, and nothing waits for them, so
   a red one is easily missed. The landing keeps a record that it owes them until
   they end green. The next push is refused while such a run ended red, or never

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """land.py's --checked: what runs again before a push, on an origin of two commits. No job is sent: the legs a
 landing would run are noted instead. What runs again after a rebase, and where a job is sent. Whose Windows run
-comes next, and what a push says of those that ended red or never ended. Which fixes it refuses for want of a test or a guard. Which tests it repeats. That a push has the disk
+comes next, and what a push says of those that ended red or never ended. When a red run of GitHub's stops one. Which fixes it refuses for want of a test or a guard. Which tests it repeats. That a push has the disk
 tidied, and holds the landing meanwhile. And a leg's script run here: its jobs where the landing is stopped, and a
 second call beside it. xtask's tests run it."""
 
@@ -53,7 +53,7 @@ class Origin(unittest.TestCase):
         self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
         self.git("checkout", "-q", "-b", "change")
         self.commit("a change", {LIBRARY: "// changed\n"})
-        self.runs, self.during = [], None
+        self.runs, self.during, self.red_run = [], None, None
 
     def git(self, *words, cwd=None):
         return subprocess.run(["git", *words], cwd=cwd or self.main, check=True, capture_output=True,
@@ -97,7 +97,7 @@ class Origin(unittest.TestCase):
         patches = [mock.patch.object(land, "tidy", self.tidy),
                    mock.patch.object(land.Landing, *(("run_leg", legs) if legs else ("run", run))),
                    mock.patch.object(land, "machines", lambda repo: None),
-                   mock.patch.object(land, "ci_is_red", lambda url: None), mock.patch.object(land, "windows", windows),
+                   mock.patch.object(land, "ci_is_red", lambda url: self.red_run), mock.patch.object(land, "windows", windows),
                    mock.patch.object(sys, "argv", ["land.py", *words])]
         at = os.getcwd()
         os.chdir(self.main)
@@ -457,6 +457,43 @@ class Windows(Origin):
             first.join(20)
             second.join(20)
             self.assertEqual((one, two), ([0], [5]))
+
+
+class RedRun(Origin):
+    """A red run of GitHub's CI on master, and the pushes after it."""
+
+    def at(self, commit):
+        self.red_run = {"headSha": commit, "url": "the run"}
+
+    def push(self, *words):
+        """The answer for a push of one more change, and origin's tip after it."""
+        self.count = getattr(self, "count", 0) + 1
+        self.commit("the next", {LIBRARY: f"// next {self.count}\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = self.land("--push", *words, "change")
+            except SystemExit as e:
+                code = e.code
+        return code, self.git("ls-remote", self.origin, "development").split()[0]
+
+    def test_it_stops_a_push_until_its_mend_landed(self):
+        red = self.git("rev-parse", "origin/development")
+        self.at(red)
+        self.assertEqual(self.push(), (2, red))
+        code, mend = self.push("--fixes-ci")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.push()[0], 0)  # though the newest ended run is the old one still
+        self.assertIn(f"mended by {mend[:12]}", self.said)
+
+    def test_one_that_has_the_mend_stops_a_push_again(self):
+        self.at(self.git("rev-parse", "origin/development"))
+        _, mend = self.push("--fixes-ci")
+        self.at(mend)
+        self.assertEqual(self.push(), (2, mend))
+        code, later = self.push("--fixes-ci")
+        self.assertEqual(code, 0)
+        self.at(later)
+        self.assertEqual(self.push(), (2, later))
 
 
 class Behind(Origin):
