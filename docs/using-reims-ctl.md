@@ -102,6 +102,7 @@ reims-ctl list                  # the VMs and whether they run
 reims-ctl suspend mac           # save it to disk with its open apps and end it; start brings it back
 reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
+reims-ctl resize mac 256G       # make its disk larger, below
 reims-ctl update-opencore mac --sip off   # turn off System Integrity Protection, below
 reims-ctl command mac           # a script that starts it as start does, with the QEMU command it runs; on Windows add -o mac.cmd
 reims-ctl screenshot mac        # save what its screen shows as a PNG
@@ -117,6 +118,10 @@ reims-ctl update                # see install.md, "Update"
 `--sip on` turns it on again, each from the next start of a VM that is shut down. While it's off,
 macOS no longer protects its own files and processes from programs with administrator rights,
 malware among them. `reims-ctl show mac` says so while it's off.
+
+`reims-ctl resize mac 256G` makes the disk of an x86-64 VM that is shut down larger; a disk can't be
+made smaller. macOS uses the new space once you run three commands in the VM's Terminal, which
+`resize` prints. A snapshot taken before keeps the old size, and restoring it brings that back.
 
 On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluetooth, and AirDrop
 and AirPlay to the VM where the Wi-Fi card can do them and, for now, your computer doesn't use that

@@ -106,7 +106,7 @@ pub(super) fn filled(fill: u8) -> Vec<u8> {
 /// An x86-64 VM `t` in the registry, on a qcow2 disk filled with `a` where `img` makes one, else
 /// on a raw one, with its OVMF variables and OpenCore image (any bytes: a snapshot reads none
 /// of them).
-pub(super) fn x86_vm(env: &Env, img: Option<&Path>) -> Vm {
+pub(crate) fn x86_vm(env: &Env, img: Option<&Path>) -> Vm {
     let dir = env.root.join("vms").join("t");
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = crate::vm::tests::x86_64_config();

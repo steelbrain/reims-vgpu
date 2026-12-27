@@ -57,6 +57,7 @@ mod qmp;
 mod record;
 mod reims_util;
 mod release;
+mod resize;
 mod restore;
 mod runtime;
 mod screen;
