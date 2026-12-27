@@ -1620,8 +1620,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   pixel to a screen pixel has its cursor at its own pixels, not half as
   large again); its pixels its own at a whole scale up, and averaged by area
   at any other, so no row or column of it is dropped or drawn wider than the
-  next; hidden when the guest hides its own; the host's arrow over the bars
-  and the title bar. Where the guest's
+  next; without its clear margins on Windows, X11 and a Wayland screen at 100%,
+  so macOS' arrow for a 2x screen, an image of 56 x 80 pixels, is at most 64 a
+  side, as much as some displays show themselves with no wait for the
+  compositor; an enlarged pointer keeps its size; hidden when the guest hides
+  its own; the host's arrow over the bars and the title bar. Where the guest's
   cursor position changes with no pointer move of the window's in the second
   before, the window draws the cursor into the image where the guest puts it,
   and hides the host's over the image, as on macOS, its changes alone at most
@@ -1631,6 +1634,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: sdl::cursor::a_glyph_at_a_whole_scale_keeps_its_pixels`,
   `test: sdl::cursor::a_glyph_between_whole_scales_is_averaged_by_area`,
   `test: sdl::cursor::a_short_or_empty_glyph`,
+  `test: sdl::cursor::a_cursor_s_clear_margins_go`,
   `test: handle::a_cursor_the_guest_moves_on_its_own_is_the_window_s_to_draw`,
   `test: reims-vgpu::graphics::tests::the_window_draws_the_cursor_the_guest_moves_on_its_own`,
   `test: reims-vgpu::graphics::sink::on_vulkan_the_cursor_s_pass_blends_the_glyph_over_the_frame`,

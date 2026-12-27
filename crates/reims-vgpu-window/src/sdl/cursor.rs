@@ -18,6 +18,22 @@
 //! screen, the glyph keeps its own pixels and their hard edges, and at any other each of its rows
 //! and columns counts the same, where the nearest pixel alone would drop some or draw some wider
 //! than others, and leave its edges jagged.
+//!
+//! **The clear margins go** where the image is one in pixels ([`Image::trimmed`]). A display shows
+//! the host's cursor itself, on a plane of its own that follows the hand at once, only up to a
+//! size of its own: 64 pixels a side on AMD's newest (DCN 3.2 and 4.01, `max_cursor_size` in the
+//! display code AMD publishes), 256 on others. Past it Windows draws the cursor into the desktop's
+//! image, which then follows the compositor's frames. macOS' images are mostly margin: its arrow
+//! on a 2× screen is 56 × 80 pixels, of which 29 × 43 are not clear (**measured** on macOS 27).
+//!
+//! **A still cursor on Windows.** SDL 3.4.22 hands Windows every colour cursor as an animated
+//! cursor's file of one frame (read from its code, `WIN_CreateAnimatedCursorInternal`). Windows
+//! makes a plain still one of it. **Measured** 2026-12-26 on Windows 11 26H2, an Intel UHD 630,
+//! with cursors SDL made (potluck job 157687), and against `CreateIconIndirect`'s with a file of
+//! the same layout (job 157107): each has one step and no rate, where a file of two frames has two
+//! steps; and Desktop Duplication reports each as a pointer apart from the desktop's image up to
+//! 256 pixels a side, its shape sent once and never again while it moves, and none past that. So
+//! the window makes no cursor of its own beside SDL's.
 
 use sdl3_sys::everything::{
     SDL_AddSurfaceAlternateImage, SDL_CreateColorCursor, SDL_CreateSurface, SDL_Cursor,
@@ -104,9 +120,13 @@ fn build(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<Cursor> {
         points_per_pixel,
     );
     let (points, pixels) = images(size.size, density);
-    let base = surface(glyph, points)?;
+    let mut image = Image::new(glyph, points, size.hot_spot)?;
+    if pixels.is_none() {
+        image = image.trimmed();
+    }
+    let base = surface(&image.rgba, image.size)?;
     if let Some(pixels) = pixels
-        && let Some(alternate) = surface(glyph, pixels)
+        && let Some(alternate) = resample(glyph, pixels).and_then(|rgba| surface(&rgba, pixels))
     {
         // SAFETY: both surfaces are live; SDL takes a reference to the alternate.
         unsafe {
@@ -114,18 +134,63 @@ fn build(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<Cursor> {
             SDL_DestroySurface(alternate);
         }
     }
-    let hot = |v: f64, extent: u32| (v.round() as i32).clamp(0, extent.saturating_sub(1) as i32);
+    let hot = |v: u32| i32::try_from(v).unwrap_or(0);
     // SAFETY: `base` is a live RGBA surface; SDL copies what it needs into the cursor.
     let cursor = unsafe {
-        let cursor = SDL_CreateColorCursor(
-            base,
-            hot(size.hot_spot.0, points.0),
-            hot(size.hot_spot.1, points.1),
-        );
+        let cursor = SDL_CreateColorCursor(base, hot(image.hot.0), hot(image.hot.1));
         SDL_DestroySurface(base);
         cursor
     };
     (!cursor.is_null()).then_some(Cursor(cursor))
+}
+
+/// A cursor's image, with its hot spot.
+#[derive(Debug, PartialEq, Eq)]
+struct Image {
+    /// `size.1` rows of `size.0 * 4` RGBA bytes.
+    rgba: Vec<u8>,
+    /// Pixels wide, then high.
+    size: (u32, u32),
+    /// The hot spot's pixel.
+    hot: (u32, u32),
+}
+
+impl Image {
+    /// `glyph` resampled to `size`, its hot spot `hot` from the image's top left, held on the
+    /// image; `None` for a glyph with no pixels.
+    fn new(glyph: &Glyph, size: (u32, u32), hot: (f64, f64)) -> Option<Image> {
+        let on = |v: f64, extent: u32| (v.round().max(0.0) as u32).min(extent.saturating_sub(1));
+        Some(Image {
+            rgba: resample(glyph, size)?,
+            size,
+            hot: (on(hot.0, size.0), on(hot.1, size.1)),
+        })
+    }
+
+    /// The image without its clear margins: the least of it that holds every pixel that is not
+    /// clear, and the hot spot. It looks the same over the same point (the module doc).
+    fn trimmed(self) -> Image {
+        let row = self.size.0 as usize * 4;
+        let (mut from, mut to) = (self.hot, self.hot);
+        for (y, line) in (0..).zip(self.rgba.chunks_exact(row)) {
+            for (x, px) in (0..).zip(line.as_chunks::<4>().0) {
+                if px[3] != 0 {
+                    from = (from.0.min(x), from.1.min(y));
+                    to = (to.0.max(x), to.1.max(y));
+                }
+            }
+        }
+        let columns = from.0 as usize * 4..(to.0 as usize + 1) * 4;
+        let rows = from.1 as usize..=to.1 as usize;
+        Image {
+            rgba: rows
+                .flat_map(|y| &self.rgba[y * row..][columns.clone()])
+                .copied()
+                .collect(),
+            size: (to.0 - from.0 + 1, to.1 - from.1 + 1),
+            hot: (self.hot.0 - from.0, self.hot.1 - from.1),
+        }
+    }
 }
 
 /// The pixels of the images SDL takes for a cursor of `size` in SDL's sizes, on a window of
@@ -140,10 +205,8 @@ fn images(size: (f64, f64), density: f64) -> ((u32, u32), Option<(u32, u32)>) {
     (base, alternate)
 }
 
-/// An RGBA surface of `size` pixels holding `glyph` resampled to it, or `None` for a glyph with
-/// no pixels, or where SDL makes no surface.
-fn surface(glyph: &Glyph, size: (u32, u32)) -> Option<*mut SDL_Surface> {
-    let pixels = resample(glyph, size)?;
+/// An RGBA surface of `size` pixels holding `pixels`, or `None` where SDL makes no surface.
+fn surface(pixels: &[u8], size: (u32, u32)) -> Option<*mut SDL_Surface> {
     let (width, height) = (i32::try_from(size.0).ok()?, i32::try_from(size.1).ok()?);
     // SAFETY: a valid size and format.
     let surface = unsafe { SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32) };
@@ -315,6 +378,48 @@ mod tests {
         assert_eq!(handed(1440.0, (1440, 900), 1.0), ((32, 32), None));
         // No pixels to speak of, or no density known: one pixel a side, and no alternate.
         assert_eq!(images((0.2, f64::NAN), f64::NAN), ((1, 1), None));
+    }
+
+    /// macOS' arrow for a 2× screen, 56 × 80 pixels mostly of clear margin, goes to SDL as the
+    /// 29 × 43 it draws, small enough for a display that shows no cursor above 64 pixels a side
+    /// itself, with the hot spot on the same pixel of the arrow. A hot spot off the drawn pixels
+    /// stays on the image, and a glyph all clear is one pixel
+    #[test]
+    fn a_cursor_s_clear_margins_go() {
+        let drawn = |x: u32, y: u32| (4..33).contains(&x) && (5..48).contains(&y);
+        let arrow = Glyph {
+            width: 56,
+            height: 80,
+            hot_spot: (10, 11),
+            rgba: (0..80)
+                .flat_map(|y| (0..56).map(move |x| (x, y)))
+                .flat_map(|(x, y)| [x as u8, y as u8, 0, u8::from(drawn(x, y))])
+                .collect(),
+        };
+        let whole = Image::new(&arrow, (56, 80), (10.0, 11.0)).unwrap();
+        let trimmed = whole.trimmed();
+        assert_eq!((trimmed.size, trimmed.hot), ((29, 43), (6, 6)));
+        let pixels: Vec<u8> = (5..48)
+            .flat_map(|y| (4..33).flat_map(move |x| [x, y, 0, 1]))
+            .collect();
+        assert_eq!(trimmed.rgba, pixels);
+
+        let image = |hot: (f64, f64)| Image::new(&glyph(), (2, 2), hot).unwrap();
+        assert_eq!(image((9.0, 1.0)).hot, (1, 1), "held on the image");
+        assert_eq!(image((1.0, 1.0)).trimmed(), image((1.0, 1.0)));
+        let dot = Glyph {
+            rgba: [[0; 4], [7, 8, 9, 255], [0; 4], [0; 4]].concat(),
+            ..glyph()
+        };
+        let at = |hot| Image::new(&dot, (2, 2), hot).unwrap().trimmed();
+        assert_eq!((at((1.0, 0.0)).size, at((1.0, 0.0)).hot), ((1, 1), (0, 0)));
+        assert_eq!((at((1.0, 1.0)).size, at((1.0, 1.0)).hot), ((1, 2), (0, 1)));
+        let clear = Glyph {
+            rgba: vec![0; 16],
+            ..glyph()
+        };
+        let clear = Image::new(&clear, (2, 2), (1.0, 1.0)).unwrap().trimmed();
+        assert_eq!((clear.size, clear.hot), ((1, 1), (0, 0)));
     }
 
     /// A glyph short of its bytes is transparent where they run out; one with no pixels is none
