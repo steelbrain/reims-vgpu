@@ -1924,20 +1924,9 @@ pub struct GraphicsDecoder<P: Platform> {
     /// its block and once, each held until the buffer's finish marks it dirty
     /// ([`Self::note_shape`]).
     shapes_written: RefCell<Vec<(u64, surface_cache::shapes::ShapeRef)>>,
-    /// The large shapes no op of the command buffer being walked names a view of
-    /// ([`Self::find_skippable`]); empty on a handle that began no walk of a whole buffer.
-    skippable: RefCell<Vec<u64>>,
-    /// The shapes, by block and id, that writes over their caches' buffers in the command buffer
-    /// being walked left behind, copied together later in it ([`Self::fill_behind`]).
-    shapes_behind: RefCell<Vec<(u64, u64)>>,
     /// The shapes, by block and id, whose whole extent was already copied into their cache's
     /// buffer after their last write in the command buffer being walked ([`Self::reconcile_shapes`]).
     shapes_in_buffer: RefCell<Vec<(u64, u64)>>,
-    /// The blocks whose `SURFACE_USE` in the command buffer being walked carried
-    /// `RGFX_SURFACE_USE_RESIDENT` (residency-set indirect access).
-    resident_blocks: RefCell<Vec<u64>>,
-    /// Whether the command buffer being walked executes an indirect command buffer.
-    has_icb: Cell<bool>,
     /// The shapes, each by its block and id, whose views the command buffer being walked named so
     /// far, written or not, each once ([`Self::note_shape`], [`Self::note_slot_shape`]): a write
     /// the walk did not see is not taken as one of these, whose access the walk judged
@@ -2311,8 +2300,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             recording: record::Recording::default(),
             shapes_written: RefCell::new(Vec::new()),
             shapes_in_buffer: RefCell::new(Vec::new()),
-            resident_blocks: RefCell::new(Vec::new()),
-            has_icb: Cell::new(false),
             shapes_named: RefCell::new(Vec::new()),
             over_caches: RefCell::new(Vec::new()),
             failed: Cell::new(Failure::None),
@@ -2320,8 +2307,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             encoder_shapes: RefCell::new(Vec::new()),
             encoder_unshaped: RefCell::new(Vec::new()),
             slot_shapes: RefCell::new(Vec::new()),
-            skippable: RefCell::new(Vec::new()),
-            shapes_behind: RefCell::new(Vec::new()),
             slot_pipeline: Cell::new(0),
             slot_addresses: RefCell::new(Vec::new()),
             in_blit: Cell::new(false),
@@ -6223,9 +6208,6 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// Stores `entry` under `obj_id`, in place of what the id named.
     fn store(&self, obj_id: u64, entry: Entry<P>) {
-        if let Some(used) = &entry.shape {
-            used.reference.note_view(obj_id);
-        }
         self.forget_library(obj_id);
         self.put(obj_id, entry);
     }
