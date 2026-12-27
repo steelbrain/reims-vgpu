@@ -906,6 +906,28 @@ fn at_no_point(shell: &Shell) -> At {
     }
 }
 
+/// Installs a native Win32 hardware cursor state on `shell`'s window (`WM_SETCURSOR` bypass).
+/// Must be called BEFORE dropping any retired previous `HCURSOR` handle.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_native_cursor(
+    shell: &Shell,
+    handle: Option<usize>,
+    hidden: bool,
+    apply_now: bool,
+) {
+    use super::super::windows::{NativeCursor, handle_of, set_window_cursor};
+    let next = if hidden {
+        NativeCursor::Hidden
+    } else if let Some(h) = handle {
+        NativeCursor::Handle(h)
+    } else {
+        NativeCursor::Sdl
+    };
+    // SAFETY: `shell.sdl` is an open SDL window on this UI thread; `handle` (when `Some`) is
+    // kept alive in `shell.cursor` until replaced or forgotten in `destroy`.
+    unsafe { set_window_cursor(handle_of(shell.sdl), next, apply_now) };
+}
+
 /// The guest showed or hid its cursor: the input may let go of the pointer driving the guest's
 /// mouse ([`input::Input::cursor_changed`]).
 pub(crate) fn cursor_changed(shell: &mut Shell) {
@@ -1091,6 +1113,18 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
                 );
                 shell.input.lock_refused();
                 apply_hold(shell);
+            } else {
+                #[cfg(target_os = "windows")]
+                if crate::sdl::cursor::native_cursor_enabled() {
+                    // SAFETY: SDL's window is open on this UI thread; hides client cursor while locked.
+                    unsafe {
+                        super::super::windows::set_window_cursor(
+                            super::super::windows::handle_of(shell.sdl),
+                            super::super::windows::NativeCursor::Hidden,
+                            true,
+                        );
+                    }
+                }
             }
         }
         Hold::Unlock(point) => {
@@ -1601,13 +1635,20 @@ pub(crate) fn close(shell: &mut Shell) -> bool {
     false
 }
 
-/// The window goes: nothing of this side's stays. On Windows the window's shape is forgotten
-/// (`super::super::windows::forget_shape`).
+/// The window goes: nothing of this side's stays. On Windows the window's native cursor state and
+/// shape are forgotten (`super::super::windows::forget_cursor`, `forget_shape`).
 pub(crate) fn destroy(shell: Shell) {
     drag_in_remove(&shell);
     #[cfg(target_os = "windows")]
-    // SAFETY: the window is SDL's, open still, on this thread.
-    super::super::windows::forget_shape(unsafe { super::super::windows::handle_of(shell.sdl) });
+    {
+        // SAFETY: the window is SDL's, open still, on this thread; forget our native cursor
+        // override BEFORE `shell` (and its `CursorCache`) drops and destroys its `HCURSOR`.
+        let hwnd = unsafe { super::super::windows::handle_of(shell.sdl) };
+        // SAFETY: `hwnd` is owned by this thread.
+        unsafe { super::super::windows::forget_cursor(hwnd) };
+        super::super::windows::forget_shape(hwnd);
+        drop(shell);
+    }
     #[cfg(not(target_os = "windows"))]
     drop(shell);
 }
