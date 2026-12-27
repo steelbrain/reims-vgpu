@@ -10,7 +10,8 @@ use std::ptr::{NonNull, null, null_mut};
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_MOD_NOT_FOUND, ERROR_NOT_ENOUGH_MEMORY, ERROR_PROC_NOT_FOUND, HANDLE,
+    ERROR_INVALID_HANDLE, ERROR_MOD_NOT_FOUND, ERROR_NOT_ENOUGH_MEMORY, ERROR_PROC_NOT_FOUND,
+    HANDLE,
 };
 use windows_sys::Win32::NetworkManagement::WiFi::{
     DOT11_BSS_TYPE, DOT11_SSID, L2_NOTIFICATION_DATA, WLAN_API_VERSION_2_0, WLAN_BSS_ENTRY,
@@ -164,7 +165,7 @@ impl<T> Drop for Given<T> {
 struct Service {
     acts: Acts,
     functions: &'static Functions,
-    handle: HANDLE,
+    handle: NonNull<c_void>,
     /// What the callback is called with: this one's own, from `Box::into_raw`.
     tell: *mut Tell,
     /// It stays on the thread it is opened on.
@@ -172,14 +173,14 @@ struct Service {
 }
 
 /// A handle to the service, for its caller to close.
-fn open_handle(functions: &Functions) -> Result<HANDLE, Code> {
+fn open_handle(functions: &Functions) -> Result<NonNull<c_void>, Code> {
     let mut handle = null_mut();
     let mut version = 0;
     // SAFETY: the out-pointers are to live locals.
     done(unsafe {
         (functions.open_handle)(WLAN_API_VERSION_2_0, null(), &mut version, &mut handle)
     })?;
-    Ok(handle)
+    NonNull::new(handle).ok_or(ERROR_INVALID_HANDLE)
 }
 
 /// Opens the service.
@@ -201,7 +202,7 @@ pub(super) fn open(tell: &Tell) -> Result<Box<dyn Calls>, Code> {
     // SAFETY: an open handle, and a context that lives until the handle is closed.
     done(unsafe {
         (functions.register_notification)(
-            handle,
+            handle.as_ptr(),
             WLAN_NOTIFICATION_SOURCE_ACM,
             0,
             Some(told),
@@ -220,7 +221,7 @@ impl Drop for Service {
         // is gone. So nothing has the context any more as it is freed.
         unsafe {
             (self.functions.register_notification)(
-                self.handle,
+                self.handle.as_ptr(),
                 WLAN_NOTIFICATION_SOURCE_NONE,
                 0,
                 None,
@@ -228,19 +229,19 @@ impl Drop for Service {
                 null(),
                 null_mut(),
             );
-            (self.functions.close_handle)(self.handle, null());
+            (self.functions.close_handle)(self.handle.as_ptr(), null());
             drop(Box::from_raw(self.tell));
         }
     }
 }
 
 /// A handle for the calls that may wait: the thread that makes them has its own.
-struct Own(HANDLE, &'static Functions);
+struct Own(NonNull<c_void>, &'static Functions);
 
 impl Drop for Own {
     fn drop(&mut self) {
         // SAFETY: an open handle, not used again.
-        unsafe { (self.1.close_handle)(self.0, null()) };
+        unsafe { (self.1.close_handle)(self.0.as_ptr(), null()) };
     }
 }
 
@@ -253,7 +254,7 @@ fn carries_out(functions: &'static Functions) -> impl FnMut(Id, &Act) -> Result<
             Some(own) => own.0,
             None => own.insert(Own(open_handle(functions)?, functions)).0,
         };
-        let result = carry_out(functions, handle, radio, act);
+        let result = carry_out(functions, handle.as_ptr(), radio, act);
         if result.is_err_and(is_gone) {
             own = None;
         }
@@ -388,7 +389,7 @@ impl Service {
         // kind may be null.
         done(unsafe {
             (self.functions.query_interface)(
-                self.handle,
+                self.handle.as_ptr(),
                 &guid(radio),
                 opcode,
                 null(),
@@ -410,7 +411,7 @@ impl Calls for Service {
     fn adapters(&mut self) -> Result<Vec<Adapter>, Code> {
         let mut list = null_mut();
         // SAFETY: an open handle, and a live out-pointer.
-        done(unsafe { (self.functions.enum_interfaces)(self.handle, null(), &mut list) })?;
+        done(unsafe { (self.functions.enum_interfaces)(self.handle.as_ptr(), null(), &mut list) })?;
         let list = Given::new(list, self.functions)?;
         // SAFETY: a list the DLL gave, with as many interfaces as it says.
         let infos: Vec<WLAN_INTERFACE_INFO> = unsafe {
@@ -429,7 +430,9 @@ impl Calls for Service {
         let name = name.map(ssid);
         let name = name.as_ref().map_or(null(), std::ptr::from_ref);
         // SAFETY: an open handle; the name is null or lives over the call.
-        done(unsafe { (self.functions.scan)(self.handle, &guid(radio), name, null(), null()) })
+        done(unsafe {
+            (self.functions.scan)(self.handle.as_ptr(), &guid(radio), name, null(), null())
+        })
     }
 
     fn points(&mut self, radio: Id) -> Result<Vec<Point>, Code> {
@@ -438,7 +441,7 @@ impl Calls for Service {
         // whichever security.
         done(unsafe {
             (self.functions.get_network_bss_list)(
-                self.handle,
+                self.handle.as_ptr(),
                 &guid(radio),
                 null(),
                 dot11_BSS_type_infrastructure,
@@ -487,7 +490,7 @@ impl Calls for Service {
         let mut list = null_mut();
         // SAFETY: an open handle, and a live out-pointer.
         done(unsafe {
-            (self.functions.get_profile_list)(self.handle, &guid(radio), null(), &mut list)
+            (self.functions.get_profile_list)(self.handle.as_ptr(), &guid(radio), null(), &mut list)
         })?;
         let list = Given::new(list, self.functions)?;
         // SAFETY: a list the DLL gave, with as many profiles as it says.
@@ -511,7 +514,7 @@ impl Calls for Service {
         // one for the access may be null.
         done(unsafe {
             (self.functions.get_profile)(
-                self.handle,
+                self.handle.as_ptr(),
                 &guid(radio),
                 name.as_ptr(),
                 null(),
@@ -542,7 +545,7 @@ impl Calls for Service {
         // Windows' own then. A profile that has the name is not written over.
         done(unsafe {
             (self.functions.save_temporary_profile)(
-                self.handle,
+                self.handle.as_ptr(),
                 &guid(radio),
                 name.as_ptr(),
                 null(),

@@ -2,10 +2,9 @@
 //! that makes it: Windows' drivers offer no headless surface.
 
 use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::{NonNull, null, null_mut};
 
 use ash::vk;
-use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
@@ -14,7 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 /// A popup window of the system's `STATIC` class, with no border, so that its surface's size is
 /// its own. Destroyed as it is dropped, on its thread.
-pub(crate) struct HiddenWindow(HWND);
+pub(crate) struct HiddenWindow(NonNull<c_void>);
 
 impl HiddenWindow {
     /// One of `size` pixels.
@@ -36,7 +35,9 @@ impl HiddenWindow {
                 null::<c_void>(),
             )
         };
-        assert!(!window.is_null(), "{}", std::io::Error::last_os_error());
+        let Some(window) = NonNull::new(window) else {
+            panic!("{}", std::io::Error::last_os_error());
+        };
         HiddenWindow(window)
     }
 
@@ -44,13 +45,13 @@ impl HiddenWindow {
     pub(crate) fn fit(&self, size: (i32, i32)) {
         let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
         // SAFETY: the window is live and this thread's.
-        let sized = unsafe { SetWindowPos(self.0, null_mut(), 0, 0, size.0, size.1, flags) };
+        let sized = unsafe { SetWindowPos(self.handle(), null_mut(), 0, 0, size.0, size.1, flags) };
         assert_ne!(sized, 0, "{}", std::io::Error::last_os_error());
     }
 
     /// Its handle.
     pub(crate) fn handle(&self) -> *mut c_void {
-        self.0
+        self.0.as_ptr()
     }
 
     /// What a Vulkan surface over it is made from.
@@ -59,13 +60,13 @@ impl HiddenWindow {
         let module = unsafe { GetModuleHandleW(null()) };
         vk::Win32SurfaceCreateInfoKHR::default()
             .hinstance(module as vk::HINSTANCE)
-            .hwnd(self.0 as vk::HWND)
+            .hwnd(self.handle() as vk::HWND)
     }
 }
 
 impl Drop for HiddenWindow {
     fn drop(&mut self) {
         // SAFETY: the window is live and this thread's, and its surface is gone.
-        unsafe { DestroyWindow(self.0) };
+        unsafe { DestroyWindow(self.handle()) };
     }
 }

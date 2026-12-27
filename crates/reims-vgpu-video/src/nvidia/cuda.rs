@@ -18,6 +18,7 @@ pub(crate) mod ffi;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::path::Path;
+use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
 use crate::nvidia::dl::{self, Library};
@@ -435,7 +436,7 @@ impl Drop for Gpu {
 /// whether all of it has run, without waiting (`crate::nvidia::wait`).
 pub(crate) struct Stream {
     gpu: Arc<Gpu>,
-    handle: ffi::CUstream,
+    handle: NonNull<c_void>,
 }
 
 // SAFETY: a stream is not bound to a thread: each call that takes it pushes
@@ -455,6 +456,8 @@ impl Stream {
         cuda.check("cuStreamCreate", unsafe {
             (cuda.f.cuStreamCreate)(&raw mut handle, ffi::CU_STREAM_NON_BLOCKING)
         })?;
+        let handle = NonNull::new(handle)
+            .ok_or_else(|| Error::Unsupported("cuStreamCreate gave no stream".to_owned()))?;
         Ok(Self {
             gpu: Arc::clone(gpu),
             handle,
@@ -463,7 +466,7 @@ impl Stream {
 
     /// The handle, to queue work on, with its GPU's context current.
     pub(crate) fn raw(&self) -> ffi::CUstream {
-        self.handle
+        self.handle.as_ptr()
     }
 
     /// Whether everything queued on it has run (`cuStreamQuery`): `Ok(false)`
@@ -473,7 +476,7 @@ impl Stream {
         let _current = self.gpu.push()?;
         // SAFETY: a live stream of the GPU's context, current on this
         // thread.
-        match unsafe { (cuda.f.cuStreamQuery)(self.handle) } {
+        match unsafe { (cuda.f.cuStreamQuery)(self.raw()) } {
             ffi::CUDA_ERROR_NOT_READY => Ok(false),
             result => cuda.check("cuStreamQuery", result).map(|()| true),
         }
@@ -491,7 +494,7 @@ impl Drop for Stream {
         // on it runs, and the driver frees the stream after it (the
         // driver API's reference, `cuStreamDestroy`): the call does not
         // wait for it.
-        let result = unsafe { (cuda.f.cuStreamDestroy_v2)(self.handle) };
+        let result = unsafe { (cuda.f.cuStreamDestroy_v2)(self.raw()) };
         if let Err(e) = cuda.check("cuStreamDestroy", result) {
             log::warn!(kind:% = e; "{e}");
         }
@@ -502,7 +505,7 @@ impl Drop for Stream {
 /// drops.
 pub(crate) struct Pinned {
     gpu: Arc<Gpu>,
-    at: *mut u8,
+    at: NonNull<u8>,
     len: usize,
 }
 
@@ -521,18 +524,18 @@ impl Pinned {
         cuda.check("cuMemHostAlloc", unsafe {
             (cuda.f.cuMemHostAlloc)(&raw mut at, len, 0)
         })?;
-        if at.is_null() {
+        let Some(at) = NonNull::new(at.cast::<u8>()) else {
             return Err(Error::Unsupported(
                 "cuMemHostAlloc gave no memory".to_owned(),
             ));
-        }
+        };
         // CUDA's memory comes uninitialised, and `bytes` lends it as bytes:
         // zeroed once, so that every byte is one before any is read.
         // SAFETY: `len` bytes CUDA allocated, writable and not yet lent.
-        unsafe { std::ptr::write_bytes(at.cast::<u8>(), 0, len) };
+        unsafe { std::ptr::write_bytes(at.as_ptr(), 0, len) };
         Ok(Self {
             gpu: Arc::clone(gpu),
-            at: at.cast::<u8>(),
+            at,
             len,
         })
     }
@@ -540,14 +543,14 @@ impl Pinned {
     pub(crate) fn bytes(&self) -> &[u8] {
         // SAFETY: `len` bytes CUDA allocated, initialised by `new`, alive
         // until the drop, and written only through `bytes_mut`'s borrow.
-        unsafe { std::slice::from_raw_parts(self.at, self.len) }
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
     }
 
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: as above; `&mut self` makes this the only borrow. The
         // GPU's copies into it run inside that borrow (as
         // `nvdec::decoder`'s read backs make them).
-        unsafe { std::slice::from_raw_parts_mut(self.at, self.len) }
+        unsafe { std::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
     }
 }
 
@@ -558,7 +561,7 @@ impl Drop for Pinned {
             return;
         };
         // SAFETY: allocated by cuMemHostAlloc, freed once.
-        let result = unsafe { (cuda.f.cuMemFreeHost)(self.at.cast::<c_void>()) };
+        let result = unsafe { (cuda.f.cuMemFreeHost)(self.at.as_ptr().cast::<c_void>()) };
         if let Err(e) = cuda.check("cuMemFreeHost", result) {
             log::warn!(kind:% = e; "{e}");
         }

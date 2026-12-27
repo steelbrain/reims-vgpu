@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
+use std::ptr::NonNull;
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 
 mod link;
@@ -333,7 +334,7 @@ pub fn may_read_write(p: &Path) -> bool {
 }
 
 /// A process, open for what it was opened for until it drops.
-struct Process(windows_sys::Win32::Foundation::HANDLE);
+struct Process(NonNull<std::ffi::c_void>);
 
 impl Process {
     fn open(pid: i32, access: u32) -> io::Result<Process> {
@@ -343,11 +344,9 @@ impl Process {
         }
         // SAFETY: OpenProcess has no preconditions; a null handle is its failure.
         let h = unsafe { OpenProcess(access, 0, pid as u32) };
-        if h.is_null() {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(Process(h))
-        }
+        NonNull::new(h)
+            .map(Process)
+            .ok_or_else(io::Error::last_os_error)
     }
 
     /// Whether it has ended, for a process opened with `PROCESS_SYNCHRONIZE`.
@@ -355,14 +354,14 @@ impl Process {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
         // SAFETY: the handle is open; a wait of 0 ms only reads its state.
-        unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+        unsafe { WaitForSingleObject(self.0.as_ptr(), 0) == WAIT_OBJECT_0 }
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
         // SAFETY: the handle is this Process's own, closed once.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0.as_ptr()) };
     }
 }
 
@@ -442,7 +441,7 @@ pub fn cmdline(pid: i32) -> Option<Vec<u8>> {
     // SAFETY: a query into no buffer, which writes only `len`.
     unsafe {
         NtQueryInformationProcess(
-            p.0,
+            p.0.as_ptr(),
             ProcessCommandLineInformation,
             std::ptr::null_mut(),
             0,
@@ -456,7 +455,7 @@ pub fn cmdline(pid: i32) -> Option<Vec<u8>> {
     // SAFETY: buf holds `len` bytes or more, aligned for a UNICODE_STRING.
     let status = unsafe {
         NtQueryInformationProcess(
-            p.0,
+            p.0.as_ptr(),
             ProcessCommandLineInformation,
             buf.as_mut_ptr().cast(),
             (buf.len() * 8) as u32,
@@ -508,8 +507,10 @@ pub fn may_be_qemu(pid: i32) -> bool {
     let mut buf = vec![0u16; 32_768];
     let mut size = buf.len() as u32;
     // SAFETY: buf holds `size` UTF-16 units, which the call sets to the path's length.
-    if unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size) }
-        == 0
+    let process = p.0.as_ptr();
+    if unsafe {
+        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size)
+    } == 0
     {
         return false;
     }
@@ -591,7 +592,7 @@ impl Detached {
     /// Whether `pid` may be its pid: it is, or Windows does not tell its own.
     pub fn may_be(&self, pid: i32) -> bool {
         // SAFETY: the handle is open.
-        let own = unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.0.0) };
+        let own = unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.0.0.as_ptr()) };
         own == 0 || own == pid as u32
     }
 }
@@ -685,7 +686,9 @@ fn create_process(
     unsafe { CloseHandle(pi.hThread) };
     drop(list);
     // Its process handle, with every access, closed once where the Process drops.
-    Ok(Process(pi.hProcess))
+    NonNull::new(pi.hProcess)
+        .map(Process)
+        .ok_or_else(|| io::Error::other("CreateProcessW gave no process"))
 }
 
 /// `cmd`'s program and arguments as a command line, NUL-terminated, written as std's `Command`
@@ -815,7 +818,7 @@ fn terminate(p: &Held) {
         // Its pid is no other process's while it is held.
         raise_low_threads(p.pid as u32);
         // SAFETY: the handle is open with PROCESS_TERMINATE.
-        unsafe { TerminateProcess(process.0, 1) };
+        unsafe { TerminateProcess(process.0.as_ptr(), 1) };
     }
 }
 
@@ -1229,7 +1232,7 @@ pub fn desktop_shown() -> bool {
 }
 
 /// A registry key, open to read until it drops.
-struct Key(windows_sys::Win32::System::Registry::HKEY);
+struct Key(NonNull<std::ffi::c_void>);
 
 impl Key {
     /// `path` under `HKEY_LOCAL_MACHINE`.
@@ -1254,7 +1257,7 @@ impl Key {
         let mut key = std::ptr::null_mut();
         // SAFETY: path is NUL-terminated, and the call fills `key`.
         let r = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ, &mut key) };
-        (r == 0).then(|| Key(key))
+        NonNull::new(key).filter(|_| r == 0).map(Key)
     }
 
     /// The names of its subkeys.
@@ -1267,7 +1270,7 @@ impl Key {
             // SAFETY: name holds `len` UTF-16 units; the rest is left out.
             let r = unsafe {
                 RegEnumKeyExW(
-                    self.0,
+                    self.0.as_ptr(),
                     i,
                     name.as_mut_ptr(),
                     &mut len,
@@ -1296,7 +1299,7 @@ impl Key {
         // SAFETY: sub and value are NUL-terminated; data holds `size` bytes.
         let r = unsafe {
             RegGetValueW(
-                self.0,
+                self.0.as_ptr(),
                 sub.as_ptr(),
                 value.as_ptr(),
                 RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ,
@@ -1326,7 +1329,7 @@ impl Key {
             // SAFETY: name holds `len` UTF-16 units and data `size` bytes.
             let r = unsafe {
                 RegEnumValueW(
-                    self.0,
+                    self.0.as_ptr(),
                     i,
                     name.as_mut_ptr(),
                     &mut len,
@@ -1354,7 +1357,7 @@ impl Key {
 impl Drop for Key {
     fn drop(&mut self) {
         // SAFETY: the key is this Key's own, closed once.
-        unsafe { windows_sys::Win32::System::Registry::RegCloseKey(self.0) };
+        unsafe { windows_sys::Win32::System::Registry::RegCloseKey(self.0.as_ptr()) };
     }
 }
 

@@ -35,6 +35,8 @@
 //! 256 pixels a side, its shape sent once and never again while it moves, and none past that. So
 //! the window makes no cursor of its own beside SDL's.
 
+use std::ptr::NonNull;
+
 use sdl3_sys::everything::{
     SDL_AddSurfaceAlternateImage, SDL_CreateColorCursor, SDL_CreateSurface, SDL_Cursor,
     SDL_DestroyCursor, SDL_DestroySurface, SDL_PIXELFORMAT_RGBA32, SDL_Surface,
@@ -45,12 +47,12 @@ use crate::handle::Glyph;
 
 /// A cursor SDL made, destroyed with this.
 #[derive(Debug)]
-pub(crate) struct Cursor(*mut SDL_Cursor);
+pub(crate) struct Cursor(NonNull<SDL_Cursor>);
 
 impl Cursor {
     /// SDL's cursor.
     pub(crate) fn raw(&self) -> *mut SDL_Cursor {
-        self.0
+        self.0.as_ptr()
     }
 }
 
@@ -58,7 +60,7 @@ impl Drop for Cursor {
     fn drop(&mut self) {
         // SAFETY: the cursor is SDL's, made on the UI thread, where this runs; SDL falls back to
         // its default cursor where this one is set.
-        unsafe { SDL_DestroyCursor(self.0) };
+        unsafe { SDL_DestroyCursor(self.0.as_ptr()) };
     }
 }
 
@@ -141,7 +143,7 @@ fn build(glyph: &Glyph, points_per_pixel: f64, density: f64) -> Option<Cursor> {
         SDL_DestroySurface(base);
         cursor
     };
-    (!cursor.is_null()).then(|| Cursor(cursor))
+    NonNull::new(cursor).map(Cursor)
 }
 
 /// A cursor's image, with its hot spot.

@@ -1,10 +1,12 @@
 //! A helper's watch on Windows: its private commit, a Job Object that ends it with the library's
 //! process, an exception's end, and the host's memory and CPUs.
 
+use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus};
+use std::ptr::NonNull;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, NTSTATUS, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT,
@@ -147,7 +149,7 @@ pub(super) fn no_core_files() -> io::Result<()> {
 /// library's, closes: at the end of the watch, or of the library's process.
 #[derive(Debug)]
 pub(super) struct Watched {
-    job: HANDLE,
+    job: NonNull<c_void>,
     /// The child's handle, which outlives the watch (`run_watched` drops the watch first).
     process: HANDLE,
 }
@@ -156,9 +158,7 @@ impl Watched {
     pub(super) fn new(child: &Child) -> io::Result<Watched> {
         // SAFETY: no attributes, and no name: a new job.
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if job.is_null() {
-            return Err(io::Error::last_os_error());
-        }
+        let job = NonNull::new(job).ok_or_else(io::Error::last_os_error)?;
         let watched = Watched {
             job,
             process: child.as_raw_handle(),
@@ -171,7 +171,7 @@ impl Watched {
         // SAFETY: the job is ours, and `limits` is the class's struct, of `size` bytes.
         let set = unsafe {
             SetInformationJobObject(
-                job,
+                job.as_ptr(),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size,
@@ -181,7 +181,7 @@ impl Watched {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the job is ours, and the process handle the child's, which is open.
-        if unsafe { AssignProcessToJobObject(job, watched.process) } == 0 {
+        if unsafe { AssignProcessToJobObject(job.as_ptr(), watched.process) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(watched)
@@ -214,7 +214,7 @@ impl Drop for Watched {
     /// Closes the job: a process still in it ends.
     fn drop(&mut self) {
         // SAFETY: the job handle is ours, closed once.
-        unsafe { CloseHandle(self.job) };
+        unsafe { CloseHandle(self.job.as_ptr()) };
     }
 }
 

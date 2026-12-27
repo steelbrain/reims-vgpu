@@ -16,6 +16,7 @@ use crate::usb::{HostDevice, class_kind, port_order};
 use std::ffi::{OsStr, c_int, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
@@ -366,13 +367,13 @@ fn read_kinds(lib: &Libusb, dev: *mut c_void, vendor: u16, product: u16) -> Vec<
 }
 
 /// An open registry key, closed when dropped.
-struct RegKey(HKEY);
+struct RegKey(NonNull<c_void>);
 
 impl Drop for RegKey {
     fn drop(&mut self) {
         // SAFETY: `self.0` was opened by `RegOpenKeyExW`.
         unsafe {
-            RegCloseKey(self.0);
+            RegCloseKey(self.0.as_ptr());
         }
     }
 }
@@ -383,7 +384,7 @@ fn reg_open(root: HKEY, subkey: &str) -> Option<RegKey> {
     let mut h: HKEY = std::ptr::null_mut();
     // SAFETY: `w` is NUL-terminated UTF-16; `h` receives the opened handle.
     let rc = unsafe { RegOpenKeyExW(root, w.as_ptr(), 0, KEY_READ, &mut h) };
-    (rc == ERROR_SUCCESS && !h.is_null()).then(|| RegKey(h))
+    NonNull::new(h).filter(|_| rc == ERROR_SUCCESS).map(RegKey)
 }
 
 /// The names of `key`'s subkeys.
@@ -396,7 +397,7 @@ fn reg_subkeys(key: &RegKey) -> Vec<String> {
         // SAFETY: `buf` holds `len` UTF-16 code units; `key.0` is valid.
         let rc = unsafe {
             RegEnumKeyExW(
-                key.0,
+                key.0.as_ptr(),
                 idx,
                 buf.as_mut_ptr(),
                 &mut len,
@@ -424,7 +425,7 @@ fn reg_string(key: &RegKey, value: &str) -> Option<String> {
     // SAFETY: `w` is NUL-terminated UTF-16 and `buf` is writable for `bytes` bytes.
     let rc = unsafe {
         RegQueryValueExW(
-            key.0,
+            key.0.as_ptr(),
             w.as_ptr(),
             std::ptr::null_mut(),
             &mut kind,
@@ -507,7 +508,7 @@ fn device_name(vendor: u16, product: u16) -> String {
                 fallback_phantom =
                     pnp::product_string(&dev_id, false).filter(|s| !is_generic_usb_name(s));
             }
-            if let Some(ik) = reg_open(dev_key.0, &inst) {
+            if let Some(ik) = reg_open(dev_key.0.as_ptr(), &inst) {
                 if fallback_friendly.is_none() {
                     fallback_friendly = reg_string(&ik, "FriendlyName")
                         .filter(|s| !is_generic_device_desc(s))
@@ -535,7 +536,7 @@ fn device_name(vendor: u16, product: u16) -> String {
             continue;
         };
         for inst in reg_subkeys(&mi_key) {
-            let Some(ik) = reg_open(mi_key.0, &inst) else {
+            let Some(ik) = reg_open(mi_key.0.as_ptr(), &inst) else {
                 continue;
             };
             for field in ["FriendlyName", "DeviceDesc"] {
@@ -565,7 +566,7 @@ fn has_libusb_driver(vendor: u16, product: u16) -> bool {
         return false;
     };
     for inst in reg_subkeys(&dev_key) {
-        if let Some(ik) = reg_open(dev_key.0, &inst)
+        if let Some(ik) = reg_open(dev_key.0.as_ptr(), &inst)
             && let Some(svc) = reg_string(&ik, "Service")
         {
             let low = svc.to_ascii_lowercase();
