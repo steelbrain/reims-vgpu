@@ -2979,7 +2979,7 @@ impl App {
                     "disk_size",
                     "Disk size",
                     &format_mib(create::DEFAULT_DISK_MIB),
-                    DISK_SIZE_HELP,
+                    ARM64_DISK_SIZE_HELP,
                 )
                 .required(),
             ];
@@ -4655,8 +4655,11 @@ const SSH_PORT_TIP: &str = "A port on 127.0.0.1 forwarded to the guest's SSH (Re
 const INSTALLER_TIP: &str = "A raw image, or a DMG, converted to a raw image in the VM's directory. Once \
                              macOS is installed, empty this to eject it.";
 
-const DISK_SIZE_HELP: &str = "The most the new disk can grow to, which can't be changed later. It takes \
-                              only what macOS writes.";
+const DISK_SIZE_HELP: &str = "The most the new disk can grow to. It takes only what macOS writes, and \
+                              reims-ctl resize makes it larger later.";
+/// For an arm64 VM, whose disk `reims-ctl resize` refuses.
+const ARM64_DISK_SIZE_HELP: &str = "The most the new disk can grow to, which can't be changed later. It \
+                                    takes only what macOS writes.";
 
 /// The graphics choice of a VM, at `current`.
 fn graphics_field(current: Graphics) -> Field {
