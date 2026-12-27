@@ -157,10 +157,14 @@ the VM has it, and if not, why.
 **On Linux, an Intel AX200 with `iwlmvm` can share one 2.4 GHz connection on channel 6
 at 20 MHz.** Leave the computer connected. The VM's direct link stays on channel 6.
 When the other device divides its time between channels, transfers can slow down.
-With the host connected, a test program sent 32 MB over the direct link in 218 seconds
-from a macOS 26.7.2 VM to a MacBook and 211 seconds the other way. Both copies matched
-the originals. That measures TCP throughput on the link (about 1.2 Mbit/s each way).
-AirDrop can use a different transport.
+With the host connected this way, a MacBook sent 32 MB by AirDrop to a macOS 26.7.2
+VM in 226 seconds (1.13 Mbit/s). That was the upload alone. The file's checksum
+matched. Another VM ran on the same host during part of the test. We haven't tested
+AirDrop from the VM to a MacBook.
+
+In a separate test, a program sent 32 MB over TCP on the direct link in 218 seconds
+from the VM to the MacBook and 211 seconds the other way. Both copies matched the
+originals.
 
 If you already installed the sharing services, run
 `reims-ctl bluetooth-sharing install` again to update them.
@@ -250,10 +254,7 @@ you've renewed it.
   in, or upgrade to it, it begins once you shut the VM down and start it again: a restart inside
   macOS isn't enough.
 - An iPhone sent a photo to a macOS 26.7.2 VM over an Intel Wi-Fi card. We haven't
-  sent a file from a VM to an iPhone. A MacBook sent 32 MB by AirDrop to a
-  macOS 26.7.2 VM while the Linux host stayed connected on the AX200 as above.
-  The file's checksum matched. We haven't tested AirDrop in the other direction
-  with a MacBook.
+  sent a file from a VM to an iPhone.
 - Open the other device's share screen once the VM is set to Everyone. The iPhone's didn't show the
   VM when it had been open before, and did once it was opened again.
 - The service may change your computer's network settings, which it needs to share the card. It
