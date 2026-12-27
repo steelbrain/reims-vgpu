@@ -53,6 +53,16 @@ need_share() {
     die "$here has no network share mounted at $share, over which the archive travels"
 }
 
+# paced BYTES_PER_S: its standard input to its standard output, no faster than that.
+paced() {
+  python3 -Ic 'import sys, time
+rate, start, n = float(sys.argv[1]), time.time(), 0
+while b := sys.stdin.buffer.read(1 << 20):
+    sys.stdout.buffer.write(b)
+    n += len(b)
+    time.sleep(max(0, start + n / rate - time.time()))' "$1"
+}
+
 # said_skipped: nextest's output, run with --success-output immediate, without what the tests that
 # passed printed, and at its end how many of them said that they skipped themselves, by reason.
 said_skipped() {
@@ -137,8 +147,7 @@ if [ "${1:-}" = --job ]; then
       # write of that size has all of them wait for up to a minute.
       rm -rf target/tests && mkdir target/tests || exit 1
       say "GPU $id at $pci, profile $profile, $VK_DRIVER_FILES"
-      command -v pv > /dev/null || die "$here has no pv, which paces the unpacking"
-      zstd -dc "$file" | pv -q -L 50000000 | tar -x -C target/tests || die "unpacking the archive failed"
+      zstd -dc "$file" | paced 50e6 | tar -x -C target/tests || die "unpacking the archive failed"
       unpacked=$((SECONDS - copied))
       cargo-nextest nextest run --cargo-metadata target/tests/target/nextest/cargo-metadata.json \
         --binaries-metadata target/tests/target/nextest/binaries-metadata.json \
