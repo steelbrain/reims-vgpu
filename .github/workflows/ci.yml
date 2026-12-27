@@ -223,9 +223,10 @@ jobs:
       # The fork's tests that build on Linux: unit tests under tests/unit, and qtests under
       # tests/qtest, which run against this build's qemu-system-x86_64. audio-pipewire-test starts
       # PipeWire daemons of its own, from the pipewire package below. qos-test holds the tests of
-      # QEMU's devices, of which the nvme device's run. usb-host-test, and usb-hcd-xhci-test's cases
-      # of a passed-through device, load tests/qtest/fake-libusb.so in libusb's place. sync-write-test
-      # runs a small arm64 guest, on qemu-system-aarch64, and holds QEMU's threads with ptrace().
+      # QEMU's devices, of which the nvme device's run and virtio-blk's stop-iothread. usb-host-test,
+      # and usb-hcd-xhci-test's cases of a passed-through device, load tests/qtest/fake-libusb.so in
+      # libusb's place. sync-write-test runs a small arm64 guest, on qemu-system-aarch64, and holds
+      # QEMU's threads with ptrace().
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
@@ -349,8 +350,11 @@ jobs:
             export QTEST_QEMU_BINARY=./qemu-system-x86_64
             if [ "$t" = qtest/sync-write-test ]; then QTEST_QEMU_BINARY=./qemu-system-aarch64; fi
             if [ "$t" = qtest/qos-test ]; then
-              for c in $("./tests/$t" -l | sed -n 's,^# \(/.*/nvme/nvme-tests/.*\),\1,p'); do cases+=(-p "$c"); done
-              [ ${#cases[@]} -gt 0 ] || { echo "::error::$t lists no nvme case"; failed+=("$t"); continue; }
+              for want in 'nvme/nvme-tests/.*' 'virtio-blk-pci-tests/stop-iothread'; do
+                n=${#cases[@]}
+                for c in $("./tests/$t" -l | sed -n "s,^# \\(/.*/$want\\)\$,\\1,p"); do cases+=(-p "$c"); done
+                [ ${#cases[@]} -gt "$n" ] || { echo "::error::$t lists no $want"; failed+=("$t"); continue 2; }
+              done
             fi
             for try in 1 2; do
               rc=0
