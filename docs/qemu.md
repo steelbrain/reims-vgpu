@@ -3202,6 +3202,20 @@ A command that is slow and does end is answered as before: only one that waits
 Linux 5.16, which can't move the TSC, the VM does not stand still, and macOS
 panics as before. WHPX's part is measured on an Intel host only.
 
+**A save with a command under way.** A save stops the VM, looks for the last time
+at which of its memory changed, gives the disk up and then asks the devices for
+their state. So the controller finishes its commands in that stop and writes
+their answers there (`nvme_settle`, `hw/nvme/ctrl.c`, by
+`vm_add_settle_notifier`, `system/runstate.h`), for a VM that `reims-ctl
+suspend` paused before too. A TRIM ends after its piece under way, and every
+other command runs to its end. In a VM that stands still the controller takes no
+new command: the resume does. A write that the full disk of the host holds until
+the resume is not waited for, and QEMU refuses the save. A pause alone waits for
+the requests that the disk has, as before. QEMU's own controller finishes its
+commands only as it saves its state, by when a TRIM of several ranges either had
+its answer lost, which the loaded guest waited for, or ended QEMU by an
+assertion.
+
 macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on
 AHCI.

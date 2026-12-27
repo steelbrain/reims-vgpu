@@ -363,7 +363,7 @@ jobs:
             fi
             for try in 1 2; do
               rc=0
-              # The longest takes 75 s, on KVM or without it.
+              # The longest, qos-test, takes two minutes, on KVM or without it.
               timeout 300 "./tests/$t" --tap -k "${cases[@]}" > "$out" 2>&1 || rc=$?
               cat "$out"
               # The runner is a VM itself, and its KVM at times refuses to enter a guest's vCPU
