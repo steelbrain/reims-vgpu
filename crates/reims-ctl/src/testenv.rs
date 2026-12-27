@@ -548,7 +548,9 @@ pub fn program(path: &Path, script: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    use super::qemu_img_among;
 
     /// The tags of the tests' own temporary directories in `text`, each with its line: the tag of
     /// each [`super::Env`] and [`super::SocketDir`], and of each directory a test names
