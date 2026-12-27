@@ -1325,6 +1325,19 @@ starts QEMU in a systemd user scope of its own, `reims-ctl-NAME.scope`
   the disk 31% of the time, which no weight helps. The start logs the
   cgroup's `cpu.weight` in the VM's `logs/qemu.log`, or a warning where the
   user's systemd manager has no CPU controller to give it.
+- **What a weight leaves.** A guest's window stops while its vCPUs stand ready
+  and no processor of the host runs them. **Measured** on a hybrid processor of
+  24 threads with an RTX 5080, macOS 15.8.5 with 8 vCPUs opening Google Chrome
+  for the first time, 2026-12-26, over eight boots in windows of 5 s: with the
+  vCPUs waiting under 15% of the time that they ran or waited, the window stood
+  for 0.4 to 1.1% of it; at 45 to 60% for 21 to 28%, and above that for 40 to
+  41%. Each job beside the VM had a cgroup of its own, so weights divided the
+  processors and QEMU's nice 9 did not. At weight 2500, with 19 to 21 of the 24
+  processors busy beside QEMU, the vCPUs of two boots still waited 46 and 53%
+  of the time, though they ran on only about 2.4 processors. **Unknown**: why
+  that weight does not get them a processor sooner. Two arms of a comparison
+  are alike only at the same such wait: `/proc/PID/task/TID/schedstat` has each
+  vCPU's time run and time waited.
 - **What does not help.** The device's threads are idle in a stall. Fewer
   vCPUs: 4 for 8 still left gaps of 365 ms and cost the guest nearly half its
   throughput on an idle host. KVM's pause filter never acts in it, and is a
