@@ -1691,7 +1691,7 @@ mod tests {
         Buffer as _, Heap as _, Library as _, RenderPipeline as _, Texture as _,
     };
     use crate::core::platform::types::{
-        ClearColor, CommandBufferStatus, MtlSamplePosition, MtlSize, NsRange,
+        ClearColor, CommandBufferStatus, MtlOrigin, MtlSamplePosition, MtlSize, NsRange,
         VertexAmplificationViewMapping,
     };
     use crate::core::platform::values::IcbDesc;
@@ -2312,6 +2312,114 @@ mod tests {
                 })
                 .count();
             assert_eq!(wrong, 0, "pixels of {samples} samples each");
+        }
+    }
+
+    /// On the GPU the test holds: new stencil textures that a pass clears to 0 read 0, where white
+    /// colour textures lay before them and other stencil textures before those, all released. An
+    /// NVIDIA card (Turing, driver 620.85.02) reads such a stencil as 128, 130 and 132 where a
+    /// stencil texture's memory held an opaque white texture after an earlier stencil texture, so
+    /// macOS 26's icons, drawn through stencils, lost blocks of their pictures. rt keeps the
+    /// memory of depth and stencil textures apart from that of the others.
+    #[test]
+    fn new_stencils_where_white_textures_lay_read_their_clear_on_vulkan() {
+        const SIDE: u64 = 256;
+        const BYTES: u64 = SIDE * SIDE;
+        const TEXTURES: usize = 8;
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().expect("a Vulkan device");
+        let queue = device.new_command_queue().expect("a command queue");
+        let color = function(&device, COLOR, "render_color");
+        let white = vdesc_state_with(&device, &color, 12, |desc| {
+            // `MTLPixelFormatR8Unorm`.
+            desc.colors[0].1.pixel_format = 10;
+        });
+        let triangle = shared(&device, &vertices(&[[255; 4]]));
+        // `TEXTURES` new Private ones, of `ShaderRead` and `RenderTarget`, and for a colour format
+        // `ShaderWrite` too.
+        let textures = |pixel_format, usage| -> Vec<RtObj<RtTexture>> {
+            let desc = platform.texture_descriptor(&TextureDesc {
+                pixel_format,
+                width: SIDE,
+                height: SIDE,
+                usage,
+                resource_options: Some(2 << 4),
+                ..TextureDesc::default()
+            });
+            let new = || device.new_texture(&desc).expect("a target");
+            (0..TEXTURES).map(|_| new()).collect()
+        };
+        let cleared = |stencils: &[RtObj<RtTexture>]| {
+            for stencil in stencils {
+                let made = queue.command_buffer().expect("a command buffer");
+                let pass = RenderPassDesc {
+                    // A `Clear` load to 0.
+                    stencil: Some(AttachmentDesc {
+                        store_action: 1,
+                        ..AttachmentDesc::stencil(stencil)
+                    }),
+                    ..RenderPassDesc::default()
+                };
+                assert_eq!(run(&made, &pass, vec![]), CommandBufferStatus::COMPLETED);
+            }
+        };
+        // `MTLPixelFormatStencil8` is 253.
+        for round in 0..4 {
+            cleared(&textures(253, 5));
+            for target in &textures(10, 7) {
+                let made = queue.command_buffer().expect("a command buffer");
+                let pass = RenderPassDesc::of_color(AttachmentDesc {
+                    load_action: 2,
+                    store_action: 1,
+                    ..AttachmentDesc::color(target)
+                });
+                let draw = vec![
+                    RenderCmd::SetRenderPipelineState {
+                        pipeline_state: Some(&white),
+                    },
+                    RenderCmd::SetVertexBuffer {
+                        buffer: Some(&triangle),
+                        offset: 0,
+                        index: 0,
+                    },
+                    RenderCmd::Draw(Draw {
+                        primitive_type: TRIANGLE,
+                        vertices: Vertices::Run { start: 0, count: 3 },
+                        instances: Instances::One,
+                    }),
+                ];
+                assert_eq!(run(&made, &pass, draw), CommandBufferStatus::COMPLETED);
+            }
+            let stencils = textures(253, 5);
+            cleared(&stencils);
+            for (nth, stencil) in stencils.iter().enumerate() {
+                let read = device.new_buffer_of_length(BYTES, 0).expect("a buffer");
+                let made = queue.command_buffer().expect("a command buffer");
+                let blit = made.blit_encoder().expect("a blit encoder");
+                let copy = BlitCmd::CopyTextureToBuffer {
+                    source_texture: Some(stencil),
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::new(0, 0, 0),
+                    source_size: MtlSize::new(SIDE, SIDE, 1),
+                    destination_buffer: Some(&read),
+                    destination_offset: 0,
+                    destination_bytes_per_row: SIDE,
+                    destination_bytes_per_image: BYTES,
+                    options: None,
+                };
+                assert_eq!(blit.encode(copy), Encoded::RECORDED);
+                assert_eq!(blit.encode(BlitCmd::EndEncoding), Encoded::RECORDED);
+                assert_eq!(made.commit(), Ok(()));
+                made.wait_until_completed();
+                assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
+                // SAFETY: a Shared buffer of `BYTES` bytes, read after the command buffer completed.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(read.contents().as_ptr::<u8>(), BYTES as usize)
+                };
+                let wrong = bytes.iter().filter(|&&byte| byte != 0).count();
+                assert_eq!(wrong, 0, "bytes of stencil {nth} of round {round}");
+            }
         }
     }
 
