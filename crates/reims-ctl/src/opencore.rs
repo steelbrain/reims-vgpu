@@ -1310,29 +1310,32 @@ fn look(p: &Path) -> Look {
 /// The entry of `old`, an image of `vm`'s of `format`, where it is a file in the VM's directory,
 /// which a renewal keeps there under the name for its format ([`kept_name`]); None for one outside
 /// it or a link, whose file stays where it is. And where it is then.
-fn old_image_at(vm: &Vm, old: &Path, format: ImageFormat) -> (Option<PathBuf>, PathBuf) {
-    // Compared as a made image's old one is ([`renewal`]): links, '.' and '..' resolved.
-    let from = steps::canonicalize(&vm.dir)
-        .ok()
-        .and_then(|dir| Some((entry(old)?, dir)))
-        .filter(|(e, dir)| e.starts_with(dir))
-        .map(|(e, _)| e);
-    let link = steps::symlink_metadata(old).is_ok_and(|m| m.is_symlink());
-    if let Some(from) = from.filter(|_| !link) {
-        return (Some(from), vm.dir.join(kept_name(format)));
+fn old_image_at(vm: &Vm, old: &Path, format: ImageFormat) -> Result<(Option<PathBuf>, PathBuf)> {
+    // Compared as a made image's old one is ([`renewal`]): links, '.' and '..' resolved. A folder
+    // that can't be asked is no other folder: an image taken for one outside the VM's is not kept.
+    let read = |p: &Path| format!("read where {} is", paths::tilde(p));
+    let dir = steps::canonicalize(&vm.dir).with_context(|| read(&vm.dir))?;
+    let link = steps::symlink_metadata(old)
+        .with_context(|| read(old))?
+        .is_symlink();
+    let from = entry(old).with_context(|| read(old))?;
+    if from.starts_with(dir) && !link {
+        return Ok((Some(from), vm.dir.join(kept_name(format))));
     }
     // A link's target, named as the link names it.
     let at = match std::fs::read_link(old) {
         Ok(target) if link => old.parent().unwrap_or(Path::new("")).join(target),
         _ => old.to_path_buf(),
     };
-    (None, at)
+    Ok((None, at))
 }
 
 /// Where a renewal that keeps `vm`'s OpenCore image leaves it ([`renew_keeping`]).
 pub fn kept_at(vm: &Vm) -> Option<PathBuf> {
     let q = vm.config.q35.as_ref()?;
-    Some(old_image_at(vm, &vm.path(&q.opencore), q.opencore_format).1)
+    old_image_at(vm, &vm.path(&q.opencore), q.opencore_format)
+        .ok()
+        .map(|(_, at)| at)
 }
 
 /// Where [`renew_keeping`] leaves `old`, `name`'s image of `format`, when it makes the VM a new
@@ -1359,7 +1362,7 @@ fn old_image(
         ImageFormat::Raw => OLD_QCOW2,
         ImageFormat::Qcow2 => OLD_IMAGE,
     });
-    let (from, at) = old_image_at(vm, old, format);
+    let (from, at) = old_image_at(vm, old, format).map_err(refused)?;
     let Some(from) = from else {
         return Ok(OldImage {
             keep: Keep::Stays,
@@ -1370,17 +1373,19 @@ fn old_image(
             looks: (None, None),
         });
     };
-    tell_apart(name, old, image, "where a renewal writes its new image").map_err(refused)?;
-    tell_apart(name, old, &at, "where a renewal keeps the old one").map_err(refused)?;
+    let is_the_made_one =
+        tell_apart(name, old, image, "where a renewal writes its new image").map_err(refused)?;
+    let is_the_kept_one =
+        tell_apart(name, old, &at, "where a renewal keeps the old one").map_err(refused)?;
     // Before either is read, so a write since shows.
     let looks = (look(old), look(&at));
     let digest = Some(sha256_of(old).map_err(refused)?);
-    let keep = if same_file(old, &at) {
+    let keep = if is_the_kept_one {
         Keep::There
     } else {
         // Read only where it is a regular file: a read of a FIFO or a device may never end.
         let kept_there = match steps::symlink_metadata(&at) {
-            Err(_) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
             Ok(m) => {
                 m.is_file()
                     && before
@@ -1397,7 +1402,7 @@ fn old_image(
                 paths::tilde(old)
             ))
         );
-        if same_file(old, image) {
+        if is_the_made_one {
             Keep::Linked
         } else {
             Keep::Moved(from)
@@ -1736,9 +1741,8 @@ fn other_files(a: &Path, b: &Path) -> bool {
 /// writes and removes on a failure: where it is, and where `old`'s identity can't be read, or
 /// `at`'s while it names a file ([`tell_apart`]).
 fn refuse_at(name: &str, old: &Path, at: &Path) -> Result<()> {
-    tell_apart(name, old, at, "where a renewal writes its new image")?;
     ensure!(
-        steps::symlink_metadata(at).is_err() || !same_file(old, at),
+        !tell_apart(name, old, at, "where a renewal writes its new image")?,
         "{name}'s OpenCore image is {}, where a renewal writes its new image: move it, and name \
          it where it is in the VM's settings",
         paths::tilde(at)
@@ -1746,20 +1750,21 @@ fn refuse_at(name: &str, old: &Path, at: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Refuses where `old`'s identity can't be read, or `at`'s while it names a file ([`identity`]):
-/// which file each is can't be told then. `what` says what `at` is.
-fn tell_apart(name: &str, old: &Path, at: &Path, what: &str) -> Result<()> {
+/// Whether `old` and `at` are one file ([`identity`]). Refuses where `old`'s identity can't be read,
+/// or `at`'s while it names a file, or may: which file each is can't be told then. `what` says what
+/// `at` is.
+fn tell_apart(name: &str, old: &Path, at: &Path, what: &str) -> Result<bool> {
     let ids = (identity(old), identity(at));
-    let there = steps::symlink_metadata(at).is_ok();
+    let none = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     ensure!(
-        ids.0.is_some() && (!there || ids.1.is_some()),
+        ids.0.is_some() && (ids.1.is_some() || steps::symlink_metadata(at).is_err_and(none)),
         "reims-ctl can't tell {name}'s OpenCore image, {}, from {}, {what}: it can't read which \
          file {} is",
         paths::tilde(old),
         paths::tilde(at),
         paths::tilde(if ids.0.is_none() { old } else { at })
     );
-    Ok(())
+    Ok(ids.0 == ids.1)
 }
 
 /// Renames `from` over `to`. Windows refuses a rename over a read-only file, as an image given
@@ -1778,7 +1783,7 @@ fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     let renamed = crate::os::rename_held(from, to, crate::os::HELD_FILE);
     if let (Err(_), Some(perm)) = (&renamed, read_only) {
-        let _ = std::fs::set_permissions(to, perm);
+        let _ = steps::set_permissions(to, perm);
     }
     renamed
 }
@@ -2598,6 +2603,7 @@ fn be64(b: &[u8], o: usize) -> u64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use reims_restore::sys::steps::Turns;
     use std::cell::Cell;
 
     thread_local! {
@@ -6390,4 +6396,109 @@ pub(crate) mod tests {
         assert_eq!(read(), Some(0));
         assert!(said.last().unwrap().contains("to OpenCore"), "{said:?}");
     }
+
+    /// What a start's renewal leaves of a VM where a step of it is refused, or a kill cuts it off
+    /// there: settings that name a whole image, the old or the new, the image the user gave
+    /// wherever a new one was to replace it, and nothing in the way of the next start, which has the
+    /// VM's image be this reims-ctl's and leaves none of a renewal's own files.
+    fn a_renewal_refused_or_cut_off_at_any_step_leaves_an_image_that_boots(turns: Turns) {
+        // An entry that loads a kext on every Darwin version is one a merge can't take.
+        let kexts = |old: &str| match old {
+            "merged" => set_entries(),
+            _ => enabled("A.kext") + &enabled("B.kext"),
+        };
+        let image = |old: &str, build: &str| image_loading(&kexts(old), build.as_bytes(), &[]);
+        let mut bad = Vec::new();
+        for (old, format, kept_before) in [
+            ("merged", ImageFormat::Raw, None),
+            ("raw", ImageFormat::Raw, Some(ImageFormat::Raw)),
+            ("qcow2", ImageFormat::Qcow2, Some(ImageFormat::Raw)),
+        ] {
+            let bytes = |build: &str, format: ImageFormat| match format {
+                ImageFormat::Raw => image(old, build),
+                ImageFormat::Qcow2 => qcow2(&image(old, build)),
+            };
+            // `v` given an image of `format` of its own, as an older reims-ctl's or the user's.
+            let given = |v: &mut Vm, build: &str, format: ImageFormat| {
+                let named = match format {
+                    ImageFormat::Raw => "opencore.img",
+                    ImageFormat::Qcow2 => "opencore.qcow2",
+                };
+                std::fs::write(v.dir.join(named), bytes(build, format)).unwrap();
+                *v = Vm::load(&v.dir).unwrap();
+                let q = v.config.q35.as_mut().unwrap();
+                q.opencore = named.into();
+                q.opencore_format = format;
+                v.save().unwrap();
+            };
+            let started = |v: &mut Vm| crate::runtime::prepare(v, &mut |_| {}).join("\n");
+            let env = std::cell::RefCell::new(None);
+            let run = |turn: &steps::Turn| {
+                drop(env.take());
+                let made = crate::testenv::Env::new("renewal-steps");
+                let dir = made.root.join("vm");
+                std::fs::create_dir_all(&dir).unwrap();
+                let (mut v, _) = older_set_vm(&made, &dir, &bytes("first", ImageFormat::Raw));
+                std::fs::remove_file(dir.join("opencore.img")).unwrap();
+                if let Some(before) = kept_before {
+                    given(&mut v, "kept before", before);
+                    assert_eq!(started(&mut v), "");
+                }
+                given(&mut v, "the old", format);
+                env.replace(Some(made));
+                let warned = turn.run(|| started(&mut v));
+                (dir, warned)
+            };
+            let look = |(dir, warned): (PathBuf, String), step: &str| {
+                let at = format!("{old}, {kept_before:?} kept before, {step}");
+                let names = || -> Vec<String> {
+                    let there = std::fs::read_dir(&dir).unwrap();
+                    there
+                        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                        .collect()
+                };
+                let holds = |bytes: &[u8]| {
+                    (names().iter()).any(|n| std::fs::read(dir.join(n)).is_ok_and(|b| b == bytes))
+                };
+                let mut v = match Vm::load(&dir) {
+                    Ok(v) => v,
+                    Err(e) => return bad.push(format!("{at}: {e:#}")),
+                };
+                let q = v.config.q35.clone().unwrap();
+                let named = std::fs::read(v.path(&q.opencore)).unwrap_or_default();
+                let theirs = bytes("the old", format);
+                let new = !guest_kexts_differ(&v)
+                    && Config::read(&v.path(&q.opencore), q.opencore_format).is_ok();
+                if named != theirs && !new {
+                    bad.push(format!(
+                        "{at}: no whole image is named, {:?}: {warned}",
+                        names()
+                    ));
+                }
+                if old != "merged" && !holds(&theirs) {
+                    bad.push(format!(
+                        "{at}: the old image is lost, {:?}: {warned}",
+                        names()
+                    ));
+                }
+                // The next start.
+                let warned = started(&mut v);
+                if guest_kexts_differ(&v) || !warned.is_empty() {
+                    bad.push(format!("{at}: the next start: {:?}: {warned}", names()));
+                }
+                let left: Vec<_> = (names().into_iter())
+                    .filter(|n| n.contains(".part") || n.contains(".new."))
+                    .collect();
+                if !left.is_empty() {
+                    bad.push(format!("{at}: left {left:?}"));
+                }
+            };
+            let steps = turns.take(run, look);
+            assert!(steps.len() * turns.of > 15, "{old}: {steps:#?}");
+        }
+        assert!(bad.is_empty(), "{} findings: {bad:#?}", bad.len());
+    }
+    crate::testenv::share_turns!(
+        a_renewal_refused_or_cut_off_at_any_step_leaves_an_image_that_boots
+    );
 }
