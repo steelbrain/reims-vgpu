@@ -32,7 +32,8 @@
 //! **Its window system.** The instance enables the OS's surface extensions and present fences'
 //! where the loader lists them, and the device the extension of present fences where it lists
 //! it and its instance extensions are on (`crate::os`'s `rt_instance_extensions` and
-//! `rt_present_fences`), and those of a wait for a present to show (`PRESENT_WAIT`);
+//! `rt_present_fences`), those of a wait for a present to show (`PRESENT_WAIT`), and that of
+//! FIFO_LATEST_READY ([`FIFO_LATEST_READY`]), each where the device lists it with its feature;
 //! `VK_KHR_surface` and `VK_KHR_swapchain` are rt's floor's. A display's window presents through a
 //! swapchain on the device (`super::swapchain`), which keeps the instance, and the device's DRM
 //! nodes tell its window whether the compositor composites on this GPU
@@ -880,7 +881,7 @@ pub struct RtDevice {
     present_fences: bool,
     /// Whether it enabled the extensions of a wait for a present to show (the module's docs).
     present_wait: bool,
-    /// Whether it enabled `VK_KHR_present_mode_fifo_latest_ready` or `_EXT` with its feature.
+    /// Whether it enabled one of [`FIFO_LATEST_READY`].
     fifo_latest_ready: bool,
     /// Where its GPU lies on the host.
     host_gpu: HostGpu,
@@ -1044,8 +1045,8 @@ impl RtDevice {
         self.present_wait
     }
 
-    /// Whether the device enabled `VK_KHR_present_mode_fifo_latest_ready` (or `_EXT`) and its
-    /// `presentModeFifoLatestReady` feature.
+    /// Whether a swapchain of the device may present with FIFO_LATEST_READY, where its surface
+    /// offers it (`crate::swapchain`'s module doc, "Present mode").
     pub fn has_fifo_latest_ready(&self) -> bool {
         self.fifo_latest_ready
     }
@@ -1341,7 +1342,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         |name: &std::ffi::CStr| (device.extensions().iter()).any(|n| n.as_c_str() == name);
     let present_fences = fences.is_some_and(enabled);
     let present_wait = crate::os::PRESENT_WAIT.into_iter().all(enabled);
-    let fifo_latest_ready = FIFO_LATEST_READY_EXTENSIONS.into_iter().any(enabled);
+    let fifo_latest_ready = FIFO_LATEST_READY.into_iter().any(enabled);
     // The process's latest device (the module's docs), the one before it folded first.
     follow(device.counters());
     // Its gauges in the log, where the log asks for them (`super::gauge_log`).
@@ -1631,58 +1632,52 @@ fn memory_flags(flags: vk::MemoryPropertyFlags) -> String {
     parts.join(" | ")
 }
 
-/// The device extensions that offer `VK_PRESENT_MODE_FIFO_LATEST_READY_KHR`, preferred first:
-/// the ratified KHR extension, else its EXT precursor (identical binary ABI and enum values).
-const FIFO_LATEST_READY_EXTENSIONS: [&std::ffi::CStr; 2] = [
+/// The device extensions of FIFO_LATEST_READY (`crate::swapchain`'s module doc, "Present mode"),
+/// preferred first: the second is the first's precursor, with the same names and values.
+const FIFO_LATEST_READY: [&std::ffi::CStr; 2] = [
     c"VK_KHR_present_mode_fifo_latest_ready",
     c"VK_EXT_present_mode_fifo_latest_ready",
 ];
 
-/// `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR` / `_EXT` (`sType = 1000361000`), which
-/// ash 0.38.0+1.3.281 predates. Identical binary layout for both KHR and EXT extensions.
+/// `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR`, and `_EXT`, which is the same: ash has
+/// neither.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct PhysicalDevicePresentModeFifoLatestReadyFeatures {
-    /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR`.
+struct FifoLatestReadyFeatures {
+    /// [`FifoLatestReadyFeatures::STRUCTURE_TYPE`].
     s_type: vk::StructureType,
-    /// `pNext` chain pointer (always null when stored; populated transiently during Vulkan calls).
+    /// The next structure of the chain; null but during a call of Vulkan's.
     p_next: *mut std::ffi::c_void,
-    /// Whether `VK_PRESENT_MODE_FIFO_LATEST_READY_KHR` is supported / enabled.
+    /// `presentModeFifoLatestReady`.
     present_mode_fifo_latest_ready: vk::Bool32,
 }
 
-// SAFETY: `p_next` is always null whenever this structure is stored or moved across threads,
-// matching `ash::vk::PhysicalDevicePresentWaitFeaturesKHR<'static>`.
-unsafe impl Send for PhysicalDevicePresentModeFifoLatestReadyFeatures {}
-// SAFETY: as above; `p_next` is null in shared immutable templates.
-unsafe impl Sync for PhysicalDevicePresentModeFifoLatestReadyFeatures {}
+// SAFETY: `p_next` is null wherever a value is kept, so a thread that gets one reads no memory of
+// another's through it.
+unsafe impl Send for FifoLatestReadyFeatures {}
+// SAFETY: as above.
+unsafe impl Sync for FifoLatestReadyFeatures {}
 
-impl Default for PhysicalDevicePresentModeFifoLatestReadyFeatures {
+impl Default for FifoLatestReadyFeatures {
     fn default() -> Self {
         Self {
-            s_type: vk::StructureType::from_raw(1_000_361_000),
+            s_type: <Self as vk::TaggedStructure>::STRUCTURE_TYPE,
             p_next: std::ptr::null_mut(),
             present_mode_fifo_latest_ready: vk::FALSE,
         }
     }
 }
 
-// SAFETY: `s_type` equals `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR`
-// and the leading `(s_type, p_next)` header matches Vulkan's `VkBaseOutStructure` ABI.
-unsafe impl vk::TaggedStructure for PhysicalDevicePresentModeFifoLatestReadyFeatures {
+// SAFETY: the value is the structure's in Vulkan's registry, and its first two members are those
+// every structure begins with.
+unsafe impl vk::TaggedStructure for FifoLatestReadyFeatures {
     const STRUCTURE_TYPE: vk::StructureType = vk::StructureType::from_raw(1_000_361_000);
 }
 
-// SAFETY: per Vulkan spec, `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR` extends
-// `VkPhysicalDeviceFeatures2`.
-unsafe impl vk::ExtendsPhysicalDeviceFeatures2
-    for PhysicalDevicePresentModeFifoLatestReadyFeatures
-{
-}
-
-// SAFETY: per Vulkan spec, `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR` extends
-// `VkDeviceCreateInfo`.
-unsafe impl vk::ExtendsDeviceCreateInfo for PhysicalDevicePresentModeFifoLatestReadyFeatures {}
+// SAFETY: Vulkan's registry has the structure extend `VkPhysicalDeviceFeatures2`.
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for FifoLatestReadyFeatures {}
+// SAFETY: and `VkDeviceCreateInfo`.
+unsafe impl vk::ExtendsDeviceCreateInfo for FifoLatestReadyFeatures {}
 
 /// The options a device on `physical`, one of `instance`'s, is opened with both in the VM's
 /// process ([`open`]) and in a stage's helper (`super::stage::helper_main`), where rt takes the
@@ -1720,16 +1715,12 @@ pub(crate) fn shared_options(
     let wanted = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
     let needs = |f: &vk::PhysicalDevicePresentWaitFeaturesKHR<'static>| f.present_wait == vk::TRUE;
     (options.extensions).push(rt::DeviceExtension::with_features(wait, wanted, needs));
-    if crate::swapchain::fifo_latest_ready_enabled()
-        && let Some(name) = FIFO_LATEST_READY_EXTENSIONS.into_iter().find(|&n| lists(n))
-    {
-        let wanted = PhysicalDevicePresentModeFifoLatestReadyFeatures {
+    if let Some(name) = FIFO_LATEST_READY.into_iter().find(|&name| lists(name)) {
+        let wanted = FifoLatestReadyFeatures {
             present_mode_fifo_latest_ready: vk::TRUE,
-            ..Default::default()
+            ..FifoLatestReadyFeatures::default()
         };
-        let needs = |f: &PhysicalDevicePresentModeFifoLatestReadyFeatures| {
-            f.present_mode_fifo_latest_ready == vk::TRUE
-        };
+        let needs = |f: &FifoLatestReadyFeatures| f.present_mode_fifo_latest_ready == vk::TRUE;
         (options.extensions).push(rt::DeviceExtension::with_features(name, wanted, needs));
     }
     (options, fences)
