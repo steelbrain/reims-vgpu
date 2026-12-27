@@ -293,6 +293,10 @@ counts! {
     "rt-early-passes-vertex-address" early_passes_vertex_address;
     "rt-early-passes-execution" early_passes_execution;
     "rt-early-passes-remembered" early_passes_remembered;
+    // The render passes that began with no wait at all, as they share nothing with those before
+    // them, of every encoder's: compute, blit and render.
+    "rt-passes-apart" passes_apart;
+    "rt-passes" passes;
     "rt-unread-texture-declarations" unread_texture_declarations, degrades;
     "rt-sparse-binds" sparse_binds;
     "rt-attachment-read-copies" attachment_read_copies, degrades;
