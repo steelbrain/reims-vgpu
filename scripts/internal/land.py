@@ -135,7 +135,7 @@ LEGS = {
     "ctl-lints": Leg("linux", [Step("scripts/internal/mac-lints.sh ctl", 25, 6)], cheap=True),
     "ctl-tests": Leg("linux", [Step("\n".join(
         f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL),
-        30, 8)]),
+        30, 10)]),
     "tests-mac": Leg("mac", [
         Step("scripts/internal/mac-tests.sh build", 40, 7),
         Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
