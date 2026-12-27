@@ -13125,7 +13125,8 @@ impl<P: Platform> Caches<P> {
                 Some((_, event, value, _)) => {
                     drop(st);
                     let slice = u64::try_from(FILL_WAIT_SLICE.as_millis()).unwrap_or(u64::MAX);
-                    event.wait_until_signaled_value(value, slice);
+                    // Whether it ended, the next turn looks.
+                    let _ = event.wait_until_signaled_value(value, slice);
                     st = self.lock();
                 }
                 None => st.wait_for(&self.moved, FILL_WAIT_SLICE),

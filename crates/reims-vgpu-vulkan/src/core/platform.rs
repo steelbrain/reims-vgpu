@@ -188,6 +188,7 @@ pub trait Platform: Sized + Send + Sync + 'static {
     /// with `_exit`, running no exit handler, the driver's included (on NVIDIA's driver an exit
     /// with a device live can end in `SIGSEGV` in the driver's exit handler). The caller keeps
     /// the first answer, and makes no later call.
+    #[must_use]
     fn quiesce(&self, bound: std::time::Duration) -> bool;
 }
 

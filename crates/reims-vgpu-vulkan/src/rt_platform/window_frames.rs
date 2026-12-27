@@ -72,6 +72,7 @@ impl WindowFrames {
     /// Whether an encode of `encode` nanoseconds begun during the wait for `early`'s texture ends
     /// the frame sooner ([`RtSwapchain::behind`]): never through Direct3D, whose texture is there
     /// once taken.
+    #[must_use]
     pub fn behind(&self, early: &Early, encode: u64) -> bool {
         match self {
             WindowFrames::Swapchain(frames) => frames.behind(early, encode),
@@ -118,6 +119,7 @@ impl WindowFrames {
 
     /// Has `command_buffer` hand `frame` over once it has run ([`RtSwapchain::encode_ready`]);
     /// through Direct3D it has nothing to encode, as the present waits for its end.
+    #[must_use]
     pub fn encode_ready(&self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
         match self {
             WindowFrames::Swapchain(frames) => frames.encode_ready(frame, command_buffer),

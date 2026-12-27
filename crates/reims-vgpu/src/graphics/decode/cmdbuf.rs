@@ -7152,7 +7152,7 @@ pub(super) mod tests {
         drop(plain);
         let (device, mut dec, before) = made(true);
         let session = dec.require_video_session(40).unwrap();
-        session.session().restore(&[7, 9]);
+        assert!(session.session().restore(&[7, 9]));
         let values = dec.export_live_values(&device, &[]).unwrap();
         assert_eq!(values.video_sessions, [(40, vec![7, 9])]);
         assert_eq!(dec.decode(&device, encode().as_bytes()).unwrap(), Ok(()));

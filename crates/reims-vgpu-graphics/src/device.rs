@@ -3873,6 +3873,7 @@ impl Drop for Device {
 
 /// What a post into the completion ring did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
 enum Post {
     /// Published, and the interrupt raised where the guest had armed the ring.
     Done,

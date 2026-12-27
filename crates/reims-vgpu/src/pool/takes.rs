@@ -225,6 +225,7 @@ pub(super) fn import_carves(carves: &mut BTreeMap<u64, Carve>, snap: &[super::Po
 
 /// What came of a give ([`PoolLedger::give`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
 pub(crate) enum Give {
     /// The block is going, to be freed under this name.
     Given(CarveRef),
@@ -887,6 +888,7 @@ impl State {
     }
 
     /// Whether bytes may wait for the zeroer: a piece it zeroes has some pending.
+    #[must_use]
     fn zero_waiting(&self) -> bool {
         let top = self.headroom_top();
         (self.pieces.iter()).any(|(&at, p)| p.zero_pending && zeroes_ahead(at, p, top))

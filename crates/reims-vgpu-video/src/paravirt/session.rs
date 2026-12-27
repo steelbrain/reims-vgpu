@@ -58,6 +58,7 @@ pub trait LentSurface: Send + Sync + std::fmt::Debug {
 /// The way the host's messages reach the guest's VideoToolbox, from any thread.
 pub trait Link: Send + Sync {
     /// Sends `message`, a `vtpv` message or a `rels` box; false where it was not sent.
+    #[must_use]
     fn send(&self, message: &[u8]) -> bool;
 
     /// Counts one more of the degradation of code `code` a session met (`super::MESSAGE_UNREAD`,

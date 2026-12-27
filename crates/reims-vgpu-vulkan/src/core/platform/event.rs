@@ -13,6 +13,7 @@ pub trait SharedEvent<P: Platform>: Handle {
     /// (5000 ms). `false` on timeout (measured: `NO` for an unsignalled value after 10 ms). Blocks
     /// the calling thread; the fake runs it on the virtual clock. No path reaches it under a
     /// handler: a raise inside it dies at the send.
+    #[must_use]
     fn wait_until_signaled_value(&self, value: u64, milliseconds: u64) -> bool;
     /// sel: notifyListener:atValue:block:
     /// `block` runs once on `listener`'s thread (Metal's: the listener's dispatch queue), once the

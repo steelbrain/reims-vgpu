@@ -214,6 +214,7 @@ pub(crate) trait Landing: Send + Sync {
     /// Whether the session signalled the decode's value.
     fn over(&self) -> bool;
     /// Waits on the CPU, at most `milliseconds`, for the value; whether it came.
+    #[must_use]
     fn wait(&self, milliseconds: u64) -> bool;
     /// The value the session signals.
     fn value(&self) -> u64;

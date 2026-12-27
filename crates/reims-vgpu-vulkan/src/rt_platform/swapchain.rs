@@ -774,6 +774,7 @@ impl RtSwapchain {
     /// Waits for the draw's turn ([`Turn`]), where the window's draws do ([`takes_turns`]), in the
     /// window system in calls of at most [`TAKE_NS`], as [`take_image`]: whether it came, and the
     /// device is not lost. The wait counts as the window system's ([`RtSwapchain::behind`]).
+    #[must_use]
     fn wait_turn(&mut self) -> bool {
         let (Some(api), Some(chain)) = (&self.present_wait, &self.chain) else {
             return true;
@@ -836,6 +837,7 @@ impl RtSwapchain {
     /// `early`'s image, ends the frame sooner: the window is behind the screen, and the compositor
     /// still holds the image (the module doc, "Behind the screen"). An error of the fence's is the
     /// wait's to answer.
+    #[must_use]
     pub fn behind(&self, early: &Early, encode: u64) -> bool {
         // SAFETY: the fence is live.
         let signalled = || unsafe { self.vk.get_fence_status(self.fence) };
@@ -980,6 +982,7 @@ impl RtSwapchain {
     /// Has `command_buffer` present `frame`'s image once its commands have run, signalling the
     /// image's semaphore (rt's `present_drawable`), after what it encoded and before its commit:
     /// false where rt refuses it, counted.
+    #[must_use]
     pub fn encode_ready(&self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
         let Some(image) = self.image(frame.index()) else {
             return false;
@@ -1411,6 +1414,7 @@ impl RtSwapchain {
     /// takes those that signalled as complete ([`RtSwapchain::poll_fences`]): whether present
     /// `last`, and so every one before it, is known complete then. False where the device has no
     /// present fences and it is not known.
+    #[must_use]
     fn wait_fences(&mut self, last: u64) -> bool {
         let Some(fences) = &self.fences else {
             return self.presents.done(last);

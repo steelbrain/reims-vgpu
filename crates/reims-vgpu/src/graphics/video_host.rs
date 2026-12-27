@@ -2747,6 +2747,7 @@ impl<P: Platform> Lander<P> {
 
     /// Waits until every picture before `value` is signalled, and answers whether a failure is
     /// carried past them ([`Order::carried`]), taking it.
+    #[must_use]
     fn wait_for_earlier(&self, value: u64) -> bool {
         self.wait_for_those_before(value);
         std::mem::take(&mut self.order.lock().carried)

@@ -199,6 +199,7 @@ pub trait Unfinished: Send {
     /// question, asked on [`Lingering`]'s thread. `false` while the answer
     /// says nothing of the device's writes, an error's included, so that
     /// nothing the device may still write is let go.
+    #[must_use]
     fn finished(&mut self) -> bool;
 
     /// Whether the work may still write memory its keeper was lent, which

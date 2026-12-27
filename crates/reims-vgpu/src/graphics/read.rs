@@ -65,7 +65,7 @@ use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
+use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -74,6 +74,7 @@ use reims_vgpu_window::PixelRect;
 
 use super::fault_walk::{HostObject, name_role};
 use super::sink::{Open, ScanoutDraw, end_blit};
+use super::video_host::ended;
 use super::{Presented, Shown};
 use crate::entry::{self, no_catch};
 use crate::error::Error;
@@ -463,16 +464,19 @@ impl<P: ApiPlatform> DisplayRead<P> {
                     return None;
                 }
                 no_catch(command_buffer.commit());
-                command_buffer.wait_until_completed();
+                let ran = ended::<P>(&command_buffer, "the read-back's draw");
                 // The draw has read the surface's block.
                 drop(hold);
-                Some(Some(command_buffer.status()))
+                Some(Some(ran))
             })
             .ok_or(Error::Metal)?;
         match drawn {
             None => Ok(false),
-            Some(status) if status == CommandBufferStatus::ERROR => Err(Error::Gpu),
-            Some(_) => Ok(true),
+            Some(Ok(())) => Ok(true),
+            Some(Err(why)) => {
+                log::debug!("{why}");
+                Err(Error::Gpu)
+            }
         }
     }
 

@@ -191,6 +191,7 @@ impl VirtualClock {
 
     /// Blocks (in real time, up to `real_timeout`) until at least `n` threads are blocked in a
     /// clock wait: a test's way to know a thread reached core's wait before advancing time.
+    #[must_use]
     pub fn wait_for_waiters(&self, n: usize, real_timeout: Duration) -> bool {
         let mut left = real_timeout;
         loop {

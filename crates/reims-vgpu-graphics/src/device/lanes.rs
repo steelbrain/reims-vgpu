@@ -761,6 +761,7 @@ pub(super) struct Lanes {
 
 /// What [`Lanes::hand`] asks of its caller.
 #[derive(Debug, PartialEq, Eq)]
+#[must_use]
 pub(super) enum Hand {
     /// Nothing: the lane has a thread, or was given one that waited for a lane.
     Served,

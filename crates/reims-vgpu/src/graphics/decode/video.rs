@@ -573,6 +573,7 @@ pub trait GraphicsVideoSession<P: Platform>: Send + Sync {
 
     /// Goes on as the session that answered `saved` would, before the session's first work;
     /// false where it cannot.
+    #[must_use]
     fn restore(&self, _saved: &[u8]) -> bool {
         false
     }

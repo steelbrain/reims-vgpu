@@ -463,6 +463,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// its writes to host memory done, stopping nothing. False where work is still under way then
     /// (a command buffer that waits for an event the guest has not signalled among it), or where
     /// the device is lost. True at once on a platform whose work ends as it is submitted.
+    #[must_use]
     fn wait_idle(&self, _within: std::time::Duration) -> bool {
         true
     }
@@ -480,6 +481,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     }
 
     /// Restores a non-shared `MTLEvent`'s timeline value across host process restart.
+    #[must_use]
     fn event_restore_signaled_value(&self, _event: &P::Event, _value: u64) -> bool {
         true
     }
@@ -509,6 +511,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     }
 
     /// Restores the contents of a standalone GPU buffer from snapshot bytes.
+    #[must_use]
     fn write_standalone_buffer(&self, _buffer: &P::Buffer, _data: &[u8]) -> bool {
         false
     }
