@@ -795,7 +795,8 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 // (rgfxSubmitBatchOut), says how many went: all of them, but where a run met
 // a ring that stayed full or a device that stopped. With a queue, its producer and the publish's
 // flags in, the queue's ring is published after them once all went, and the second output says
-// whether it was (RgfxQueuePublish.hpp).
+// whether it was (RgfxQueuePublish.hpp), the surfaces the buffer writes named after it where the
+// call has them.
 IOReturn RgfxAcceleratorUserClient::submitBatchMethod(IOExternalMethodArguments *a)
 {
 	IOLockLock(listLock);
@@ -804,7 +805,7 @@ IOReturn RgfxAcceleratorUserClient::submitBatchMethod(IOExternalMethodArguments 
 	IOLockUnlock(listLock);
 	// An inline struct in, in kernel memory already: whole messages back to back.
 	const UInt64 size = a->structureInputSize;
-	const bool publishes = a->scalarInputCount == 3;
+	const bool publishes = a->scalarInputCount >= 3;
 	if (!open || a->structureInputDescriptor || !a->structureInput || size == 0 ||
 	    size > kRgfxSubmitBatchBytes ||
 	    (publishes && (a->scalarInput[2] & ~static_cast<uint64_t>(kRgfxPublishFlags)) != 0))
@@ -884,11 +885,15 @@ IOReturn RgfxAcceleratorUserClient::submitBatchMethod(IOExternalMethodArguments 
 	// The queue's buffer after every message, as the bundle would publish it once the call
 	// returned; none where any message did not go, which the bundle then decides on.
 	if (publishes) {
-		a->scalarOutput[1] =
-		    r == kIOReturnSuccess && done == count &&
-		            publishQueue(a->scalarInput[0], a->scalarInput[1], a->scalarInput[2])
-		        ? 1
-		        : 0;
+		const UInt64 *in = a->scalarInput;
+		const bool published =
+		    r == kIOReturnSuccess && done == count && publishQueue(in[0], in[1], in[2]);
+		a->scalarOutput[1] = published ? 1 : 0;
+		// The surfaces the buffer writes, named as surfaceWritesMethod names them, before its
+		// commit returns: the queue is the client's, as its ring is.
+		if (published && a->scalarInputCount > 4)
+			owner->noteSurfaceWrites(this, task, in[0], in[3], in + 4,
+			                         (a->scalarInputCount - 4) / 2);
 	}
 	a->scalarOutput[0] = rgfxSubmitBatchOut(done, owner->memoryRoom());
 	return kIOReturnSuccess;

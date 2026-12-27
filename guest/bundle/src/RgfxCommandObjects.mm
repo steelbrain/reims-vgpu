@@ -70,6 +70,7 @@
 // (kRgfxKextFeatureGpuTime). Defined here, with the wrappers the unit tests link too.
 std::atomic<uint64_t> gRgfxGpuNsPending{0};
 
+#include "../../kext/src/RgfxUserClientABI.hpp" // kRgfxPublishWrites
 #include "RgfxCommitOrder.hpp"
 #include "RgfxPieces.hpp"
 #include "RgfxCompletionThread.hpp"
@@ -3249,6 +3250,21 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	const bool held = [queue rgfxHeldBuffers] > 0 || ![self rgfxWaitsMet];
 	if (held)
 		[queue rgfxNoteHeld];
+	// The surfaces it writes, all in place, go to the kext with its publish, where the kext makes
+	// that (rgfxNameAccesses): one call where two were made. A copy's go in a call of their own
+	// after its post, as the copy records the seed the kext's naming gave its surface. The naming
+	// is under `_namedLock` as rgfxNameAccesses' is, so none reaches the kext after the retire of
+	// a buffer that completes meanwhile (rgfxWriteBackAndRetire:).
+	std::vector<uint64_t> writeWords;
+	std::unique_lock<std::mutex> naming(_namedLock, std::defer_lock);
+	if (!held && via.control != nullptr && writesRegion != nullptr && _writesInPlace) {
+		writeWords = rgfxIOSurfaceWriteWords(writesRegion, written);
+		if (writeWords.size() <= 2 * kRgfxPublishWrites) {
+			via.writes = writeWords.data();
+			via.writeCount = static_cast<uint32_t>(writeWords.size() / 2);
+			naming.lock();
+		}
+	}
 	// The seqno the buffer's completion was expected at, forgotten where it never went.
 	uint64_t expectedAt = 0;
 	std::function<void(uint64_t)> expectAt = expect;
@@ -3260,6 +3276,9 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	bool posted = heldPosted && writesPosted &&
 	              _encoder->finish(&_seqno, whileWaiting, expectAt, outOfLine ? &_body : nullptr,
 	                               via.control != nullptr ? &via : nullptr);
+	if (naming.owns_lock() && !via.named)
+		naming.unlock();
+	via.writeCount = 0;
 	// A held message the kext refused: the buffer came off its ring, and its completion is expected
 	// no more.
 	const auto noteRefused = [&] {
@@ -3324,13 +3343,16 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	}
 	if (posted) {
 		{
-			std::lock_guard<std::mutex> g(_namedLock);
+			if (!naming.owns_lock())
+				naming.lock();
+			_writesNamed.store(via.named, std::memory_order_release);
 			if (!_namedGone) {
 				_namedWrites = std::move(written);
 				_namedReads = std::move(read);
 				_namedOrder = std::move(order);
 				_namedRegion = writesRegion;
 			}
+			naming.unlock();
 		}
 		if (!held)
 			[self rgfxNameAccesses];
@@ -3590,7 +3612,8 @@ RGFX_ANSWERS(BOOL, rgfxWaitsMet, [self rgfxWaitsMetBefore:_eventWaits.size()])
 // another queue posted after it that uses the surface runs after it where one of the two writes
 // it (rgfxIOSurfaceNameOrder); and its writes to the kext, so a CPU lock of a surface it writes
 // waits for it, as Metal's does once the buffer is submitted. At its post, before the commit
-// returns, or, held, once it is posted and scheduled.
+// returns, or, held, once it is posted and scheduled. The kext may have its writes already, from
+// the call that published it.
 - (void)rgfxNameAccesses
 {
 	RgfxCommandQueue *queue = _queue;
@@ -3601,8 +3624,11 @@ RGFX_ANSWERS(BOOL, rgfxWaitsMet, [self rgfxWaitsMetBefore:_eventWaits.size()])
 	if (!_namedReads.empty())
 		rgfxIOSurfaceNoteRead(_namedReads, queue, queueId, _seqno, _namedOrder);
 	if (_namedRegion != nullptr) {
-		rgfxIOSurfaceWritesPosted(_namedRegion, _namedWrites, queueId, _seqno);
-		_writesNamed.store(true, std::memory_order_release);
+		// Named already where the kext published the buffer with them (rgfxPost).
+		if (!_writesNamed.load(std::memory_order_acquire)) {
+			rgfxIOSurfaceWritesPosted(_namedRegion, _namedWrites, queueId, _seqno);
+			_writesNamed.store(true, std::memory_order_release);
+		}
 	}
 	const uint32_t was = _surfaceSlots.fetch_or(kRgfxSlotsNamed, std::memory_order_acq_rel);
 	if ((was & kRgfxSlotsHeld) != 0)

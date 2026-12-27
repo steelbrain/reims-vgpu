@@ -2606,14 +2606,12 @@ RgfxRegion *rgfxIOSurfaceWritesRegion(const std::vector<std::shared_ptr<void>> &
 	return nullptr;
 }
 
-void rgfxIOSurfaceWritesPosted(RgfxRegion *region, const std::vector<std::shared_ptr<void>> &writes,
-                               uint64_t queueObjId, uint64_t seqno)
+// The surfaces of `writes` with shared blocks in `region`, each once: a process's own block names
+// no surface the kext knows, and no other process reads it.
+static std::vector<RgfxSurfaceShadow *>
+rgfxSharedWrites(RgfxRegion *region, const std::vector<std::shared_ptr<void>> &writes)
 {
-	// Two words a surface: its shared block and its IOSurfaceID. A process's own block names no
-	// surface the kext knows, and no other process reads it.
 	std::vector<RgfxSurfaceShadow *> named;
-	std::vector<uint64_t> words;
-	words.reserve(writes.size() * 2);
 	for (const auto &w : writes) {
 		auto *s = static_cast<RgfxSurfaceShadow *>(w.get());
 		if (!s->shared || s->region != region ||
@@ -2621,9 +2619,32 @@ void rgfxIOSurfaceWritesPosted(RgfxRegion *region, const std::vector<std::shared
 			continue;
 		}
 		named.push_back(s);
+	}
+	return named;
+}
+
+static std::vector<uint64_t> rgfxWriteWords(const std::vector<RgfxSurfaceShadow *> &named)
+{
+	std::vector<uint64_t> words;
+	words.reserve(named.size() * 2);
+	for (const RgfxSurfaceShadow *s : named) {
 		words.push_back(s->block.offset);
 		words.push_back(s->surfaceId);
 	}
+	return words;
+}
+
+std::vector<uint64_t> rgfxIOSurfaceWriteWords(RgfxRegion *region,
+                                              const std::vector<std::shared_ptr<void>> &writes)
+{
+	return rgfxWriteWords(rgfxSharedWrites(region, writes));
+}
+
+void rgfxIOSurfaceWritesPosted(RgfxRegion *region, const std::vector<std::shared_ptr<void>> &writes,
+                               uint64_t queueObjId, uint64_t seqno)
+{
+	const std::vector<RgfxSurfaceShadow *> named = rgfxSharedWrites(region, writes);
+	const std::vector<uint64_t> words = rgfxWriteWords(named);
 	region->noteSurfaceWrites(queueObjId, seqno, words.data(),
 	                          static_cast<uint32_t>(words.size() / 2));
 	// The kext moved each surface's seed for the GPU's write, which a copy holds: the copy now

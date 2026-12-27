@@ -96,12 +96,17 @@ typedef uint32_t (*RgfxForwardBatch)(void *context, const void *messages, uint32
 /// A command queue's publish the kext makes after the held messages it posts (the accelerator's
 /// SubmitBatch with its publish): the queue, its submission ring's new producer, whether its
 /// command buffer is one the host answers at the doorbell (rung for a walking ring too), and
-/// whether that doorbell names RGFX_DOORBELL_ASKS.
+/// whether that doorbell names RGFX_DOORBELL_ASKS; and the buffer's seqno with the `writeCount`
+/// surfaces it writes, two words each at `writes` (RgfxRegion::noteSurfaceWrites), which the kext
+/// names once it has published.
 struct RgfxQueuePublish {
 	uint64_t queue;
 	uint64_t producer;
 	bool answered;
 	bool asks;
+	uint64_t seqno;
+	const uint64_t *writes;
+	uint32_t writeCount;
 };
 
 /// Hands `bytes` bytes of held messages to the kext as RgfxForwardBatch does, and with them
@@ -134,6 +139,11 @@ struct RgfxPublishVia {
 	RgfxRingWriter *control = nullptr;
 	uint64_t queue = 0;
 	bool refused = false;
+	/// The surfaces the buffer writes, for the publish to name (RgfxQueuePublish::writes), at most
+	/// kRgfxPublishWrites; `named` is set where the route published the buffer, and named them.
+	const uint64_t *writes = nullptr;
+	uint32_t writeCount = 0;
+	bool named = false;
 };
 
 /// How long a message RgfxRingWriter::postLater() holds waits at most for others to go with it:

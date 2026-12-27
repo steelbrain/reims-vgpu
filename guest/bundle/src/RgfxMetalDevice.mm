@@ -358,20 +358,25 @@ uint32_t rgfxKextSubmitBatch(void *context, const void *messages, uint32_t bytes
 
 // The control ring's batch with a queue's publish after it (RgfxRingWriter::setBatchPublish):
 // SubmitBatch with the queue, its producer and the publish's flags in, the kext publishing once it
-// posted every message (RgfxQueuePublish.hpp): how many it posted, `*out_published` whether it
-// published.
+// posted every message (RgfxQueuePublish.hpp), the surfaces its buffer writes named after it: how
+// many it posted, `*out_published` whether it published.
 uint32_t rgfxKextSubmitBatchPublish(void *context, const void *messages, uint32_t bytes,
                                     const RgfxQueuePublish &publish, bool *out_published)
 {
 	RgfxKextLink *link = static_cast<RgfxKextLink *>(context);
-	const uint64_t in[3] = {publish.queue, publish.producer,
-	                        (publish.answered ? uint64_t(kRgfxPublishAnswered) : 0) |
-	                            (publish.asks ? uint64_t(kRgfxPublishAsks) : 0)};
+	uint64_t in[4 + 2 * kRgfxPublishWrites] = {
+	    publish.queue, publish.producer,
+	    (publish.answered ? uint64_t(kRgfxPublishAnswered) : 0) |
+	        (publish.asks ? uint64_t(kRgfxPublishAsks) : 0),
+	    publish.seqno};
+	const uint32_t writes = std::min<uint32_t>(publish.writeCount, kRgfxPublishWrites);
+	std::copy_n(publish.writes, 2 * writes, in + 4);
 	uint64_t out[2] = {};
 	uint32_t outCount = 2;
 	*out_published = false;
-	if (IOConnectCallMethod(link->conn, kRgfxAccelMethodSubmitBatch, in, 3, messages, bytes, out,
-	                        &outCount, nullptr, nullptr) != KERN_SUCCESS ||
+	if (IOConnectCallMethod(link->conn, kRgfxAccelMethodSubmitBatch, in,
+	                        writes != 0 ? 4 + 2 * writes : 3, messages, bytes, out, &outCount,
+	                        nullptr, nullptr) != KERN_SUCCESS ||
 	    outCount != 2)
 		return 0;
 	*out_published = out[1] == 1;

@@ -458,6 +458,16 @@ static void callCounts()
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodQueueCreate, 7, 1));
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodQueueCreate, 6, 2));
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSubmit, 2, 1));
+	// A publish with the surfaces its buffer writes: its seqno, and two words for each of 1 to 6,
+	// the most scalars a call has.
+	for (unsigned writes = 1; writes <= kRgfxPublishWrites; writes++) {
+		CHECK(rgfxAccelCallTakes(kRgfxAccelMethodSubmitBatch, 4 + 2 * writes, 2));
+		CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSubmitBatch, 5 + 2 * writes, 2));
+		CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSubmitBatch, 4 + 2 * writes, 1));
+	}
+	CHECK(4 + 2 * kRgfxPublishWrites == 16);
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSubmitBatch, 4, 2));
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSubmitBatch, 18, 2));
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSurfaceBlock, 5, 4));
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSharedEventTokenExport, 4, 2));
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodSharedEventTokenImport, 4, 1));

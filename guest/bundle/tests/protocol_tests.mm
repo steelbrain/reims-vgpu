@@ -22,6 +22,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -38,6 +39,7 @@
 #import "RgfxFunctionTable.h"
 #import "RgfxHeap.h"
 #import "RgfxIndirectCommandBuffer.h"
+#import "RgfxIOSurface.h"
 #import "RgfxInterop.h"
 #import "RgfxBlockCall.h"
 #import "RgfxLibrary.h"
@@ -1868,7 +1870,7 @@ void test_commit_behind_an_untaken_write_fails()
 // `direct`'s ring, and once every one went it publishes the queue's ring after them by the kext's
 // own rule (RgfxQueuePublish.hpp), as the kext does. Every call and doorbell goes in `calls`: B a
 // batch, P a batch with a publish, D a doorbell the bundle rang through the kext, K one the kext
-// rang in the publish; `heldAtPublish` is what the control ring held as the kext published.
+// rang in the publish, N the surfaces its buffer writes named after it; `heldAtPublish` is what the control ring held as the kext published.
 struct PublishingKext {
 	RgfxRingWriter *direct;
 	TestRing *control;
@@ -1880,6 +1882,13 @@ struct PublishingKext {
 	// At most this many messages of a call are posted, the rest refused, as where the control ring
 	// fills.
 	uint32_t takes = UINT32_MAX;
+	// False where the kext keeps no header of the queue's ring: it posts, and publishes nothing.
+	bool keepsHeader = true;
+	// The seqno and the writes of the last buffer the kext published with its writes named.
+	uint64_t namedSeqno = 0;
+	// Run once, in the next call that publishes, between the publish and the naming.
+	std::function<void()> published = nullptr;
+	std::vector<uint64_t> named = {};
 	// Run once, at the next batch call with a publish, before it posts: the bundle's held messages
 	// are locked for the call then.
 	std::function<void()> once = nullptr;
@@ -1944,13 +1953,20 @@ struct PublishingKext {
 		}
 		const uint32_t posted = kext->post(messages, bytes);
 		*out_published = false;
-		if (posted == count) {
+		if (posted == count && kext->keepsHeader) {
 			kext->heldAtPublish = kext->control->producer();
 			Header h{kext->submit};
 			const uint64_t flags = (publish.answered ? kRgfxPublishAnswered : 0) |
 			                       (publish.asks ? kRgfxPublishAsks : 0);
 			if (rgfxQueuePublish(h, kQueueRing, publish.producer, flags, &kext->word))
 				kext->calls += 'K';
+			if (std::function<void()> then = std::exchange(kext->published, nullptr))
+				then();
+			if (publish.writeCount != 0) {
+				kext->calls += 'N';
+				kext->namedSeqno = publish.seqno;
+				kext->named.assign(publish.writes, publish.writes + 2 * publish.writeCount);
+			}
 			*out_published = true;
 		}
 		return posted;
@@ -2374,6 +2390,272 @@ void test_commit_counts_only_the_held_it_posted()
 		uint64_t obj = 0;
 		std::memcpy(&obj, bytes.data() + sizeof(h), sizeof(obj));
 		CHECK(obj == made.obj_id);
+	}
+}
+
+// The process's four chunks of resource ids, for the textures a test makes.
+bool fourIdChunks(void *context, uint64_t *first)
+{
+	int *calls = static_cast<int *>(context);
+	const int n = (*calls)++;
+	if (n >= 4)
+		return false;
+	*first = 1 + (16 + static_cast<uint64_t>(n)) * RGFX_RESOURCE_ID_SMALL_CHUNK;
+	return true;
+}
+
+// A command buffer that writes surfaces, all in place, and goes behind held messages has its
+// writes named to the kext in the call that publishes it, and by no call of its own; its completion
+// retires them, and where it comes before that call returns, after the naming. One with nothing held names them by the call
+// after its post, as does one the kext posts the held for and does not publish, one that writes a
+// copy of a surface, whose view records the seed the naming gave, and, once it is scheduled, one
+// held behind an event.
+void test_a_publish_names_the_surfaces_its_buffer_writes()
+{
+	struct Source {
+		uint32_t inPlaceId = 0;
+		std::vector<uint64_t> named; // each call's seqno, block and surface
+		std::mutex lock;
+		std::vector<uint64_t> retired; // each retire's seqno
+		std::vector<uint64_t> seen()
+		{
+			std::lock_guard<std::mutex> hold(lock);
+			return retired;
+		}
+		void clear()
+		{
+			std::lock_guard<std::mutex> hold(lock);
+			retired.clear();
+			named.clear();
+		}
+		static RgfxRegion::PagesAnswer pages(void *c, const void *, uint64_t, uint64_t,
+		                                     uint32_t surfaceId, bool,
+		                                     const RgfxSurfacePagesLayout *, uint64_t *offset,
+		                                     uint64_t *serial, bool *fresh, bool *cached)
+		{
+			if (surfaceId != static_cast<Source *>(c)->inPlaceId)
+				return RgfxRegion::kPagesRefused;
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+			*serial = 9;
+			*fresh = true;
+			*cached = false;
+			return RgfxRegion::kPagesGiven;
+		}
+		static bool acquire(void *, const void *, uint64_t, uint64_t, uint64_t *offset,
+		                    uint64_t *serial, bool *fresh)
+		{
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x60000;
+			*serial = 10;
+			*fresh = true;
+			return true;
+		}
+		static void release(void *, uint64_t) {}
+		static void writes(void *c, uint64_t, uint64_t seqno, const uint64_t *words, uint32_t count)
+		{
+			Source *src = static_cast<Source *>(c);
+			src->named.push_back(seqno);
+			src->named.insert(src->named.end(), words, words + 2 * count);
+		}
+		static void retire(void *c, uint64_t, uint64_t seqno)
+		{
+			Source *src = static_cast<Source *>(c);
+			std::lock_guard<std::mutex> hold(src->lock);
+			src->retired.push_back(seqno);
+		}
+	};
+	// Never freed (OUTLIVING QUEUES).
+	TestRing &control = *new TestRing(0x8000);
+	RgfxRingWriter &direct = *new RgfxRingWriter(control.base(), control.dataSize,
+	                                             RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+	TestRing &submit = *new TestRing(0x8000);
+	PublishingKext &kext = *new PublishingKext{&direct, &control, &submit, false, {}, 0, 0};
+	RgfxRingWriter &writer = *new RgfxRingWriter(&PublishingKext::submitOne, &kext, 0x4000);
+	writer.setBatch(&PublishingKext::batch, 4096, 600ull * 1000000000);
+	writer.setBatchPublish(&PublishingKext::batchPublish);
+	RgfxIdSpace &ids = *new RgfxIdSpace();
+	ids.setResourceIdSource(&fourIdChunks, new int(0));
+	RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
+	RgfxRingWriter &submitWriter =
+	    *new RgfxRingWriter(submit.base(), submit.dataSize, PublishingKext::kQueueRing,
+	                        &PublishingKext::doorbell, &kext);
+	TestRing &completion = *new TestRing(0x8000);
+	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
+	Source &src = *new Source();
+	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
+	region.setSurfacePagesSource(&Source::pages, 16, &src);
+	region.setSurfaceWriteSource(&Source::writes, &Source::retire, &src);
+	control.setConsumerIdle(1);
+	submit.setConsumerIdle(RGFX_CONSUMER_ASLEEP);
+	@autoreleasepool {
+		RgfxCommandQueue *queue = nil;
+		@autoreleasepool {
+			queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
+			                                 submitOffset:PublishingKext::kQueueRing
+			                               completeOffset:0
+			                             completeDataSize:0
+			                                          ids:&ids
+			                                     maxCount:0
+			                                       device:nil
+			                                   serializer:&ser];
+		}
+		CHECK(queue != nil);
+		queue.replyReader = &reader;
+		queue.region = &region;
+		(void)expectQueueCreate(control);
+		NSDictionary *props = @{
+			(id)kIOSurfaceWidth : @16,
+			(id)kIOSurfaceHeight : @16,
+			(id)kIOSurfaceBytesPerElement : @4,
+			(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('BGRA')),
+		};
+		IOSurfaceRef inPlace = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+		IOSurfaceRef copied = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+		CHECK(inPlace != nullptr && copied != nullptr);
+		src.inPlaceId = IOSurfaceGetID(inPlace);
+		auto over = [&](IOSurfaceRef surface) {
+			MTLTextureDescriptor *td =
+			    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+			                                                       width:16
+			                                                      height:16
+			                                                   mipmapped:NO];
+			td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+			return [RgfxIOSurfaceTexture textureWithDescriptor:td
+			                                        iosurface:surface
+			                                            plane:0
+			                                           region:&region
+			                                           device:nil
+			                                       serializer:&ser];
+		};
+		id<MTLTexture> placed = over(inPlace);
+		id<MTLTexture> copy = over(copied);
+		CHECK(placed != nil && copy != nil);
+		const std::vector<uint64_t> words = {RGFX_ALLOCATIONS_OFFSET + 0x40000,
+		                                     IOSurfaceGetID(inPlace)};
+		const std::vector<uint64_t> copyWords = {RGFX_ALLOCATIONS_OFFSET + 0x60000,
+		                                         IOSurfaceGetID(copied)};
+		auto called = [](uint64_t seqno, const std::vector<uint64_t> &pair) {
+			return std::vector<uint64_t>({seqno, pair[0], pair[1]});
+		};
+		CHECK(ser.postHeldCreates());
+		drainRing(control);
+		auto draw = [&](id<MTLTexture> t) {
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+			rp.colorAttachments[0].texture = t;
+			rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+			rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+			[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+			return cb;
+		};
+		// Commits `cb`, behind a held destroy where `behind`: its seqno.
+		auto commit = [&](id<MTLCommandBuffer> cb, bool behind) {
+			CHECK(ser.postHeldCreates());
+			if (behind)
+				CHECK(ser.destroy(0x101));
+			kext.calls.clear();
+			kext.named.clear();
+			src.clear();
+			[cb commit];
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+			return h.seqno;
+		};
+		auto complete = [&](id<MTLCommandBuffer> cb, uint64_t seqno) {
+			RgfxCbComplete done = {};
+			done.header.type = RGFX_EVT_CB_COMPLETE;
+			done.header.size = sizeof(done);
+			done.header.seqno = seqno;
+			done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+			done.status = RGFX_CB_OK;
+			CHECK(completion.postFromHost(&done, sizeof(done)));
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusCompleted);
+			CHECK(src.seen() == std::vector<uint64_t>({seqno}));
+		};
+
+		// Behind a held message: named in the call that publishes it, and by no other.
+		id<MTLCommandBuffer> cb = draw(placed);
+		uint64_t seqno = commit(cb, true);
+		CHECK(kext.calls == "PKN");
+		CHECK(kext.namedSeqno == seqno && kext.named == words);
+		CHECK(src.named.empty());
+		complete(cb, seqno);
+
+		// Completed between the kext's publish and its naming: the retire waits for the naming.
+		cb = draw(placed);
+		std::thread taker;
+		bool early = true;
+		kext.published = [&] {
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+			seqno = h.seqno;
+			RgfxCbComplete done = {};
+			done.header.type = RGFX_EVT_CB_COMPLETE;
+			done.header.size = sizeof(done);
+			done.header.seqno = seqno;
+			done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+			done.status = RGFX_CB_OK;
+			CHECK(completion.postFromHost(&done, sizeof(done)));
+			taker = std::thread([&] { reader.pump(); });
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			early = !src.seen().empty();
+		};
+		CHECK(ser.destroy(0x101));
+		kext.calls.clear();
+		src.clear();
+		[cb commit];
+		CHECK(kext.calls == "PKN" && kext.namedSeqno == seqno);
+		taker.join();
+		[cb waitUntilCompleted];
+		CHECK(!early);
+		CHECK(src.seen() == std::vector<uint64_t>({seqno}));
+		CHECK(src.named.empty());
+
+		// Nothing held: by a call after its post.
+		cb = draw(placed);
+		seqno = commit(cb, false);
+		CHECK(kext.calls == "D" && kext.named.empty());
+		CHECK(src.named == called(seqno, words));
+		complete(cb, seqno);
+
+		// The kext posts the held and does not publish: the bundle does both.
+		kext.keepsHeader = false;
+		cb = draw(placed);
+		seqno = commit(cb, true);
+		CHECK(kext.calls == "PD" && kext.named.empty());
+		CHECK(src.named == called(seqno, words));
+		complete(cb, seqno);
+		kext.keepsHeader = true;
+
+		// A copy of a surface: after its post, whether or not a write in place goes with it.
+		cb = draw(copy);
+		seqno = commit(cb, true);
+		CHECK(kext.calls == "PK" && kext.named.empty());
+		CHECK(src.named == called(seqno, copyWords));
+		complete(cb, seqno);
+
+		// Held behind an event: not at its post.
+		RgfxSharedEvent *gate = [RgfxSharedEvent sharedEventWithInitialValue:0
+		                                                              device:nil
+		                                                          serializer:&ser];
+		CHECK(gate != nil);
+		cb = [queue commandBuffer];
+		[cb encodeWaitForEvent:gate value:1];
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = placed;
+		rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+		seqno = commit(cb, true);
+		CHECK(kext.calls == "PK" && kext.named.empty());
+		CHECK(src.named.empty());
+		complete(cb, seqno);
+		CFRelease(inPlace);
+		CFRelease(copied);
 	}
 }
 
@@ -5270,6 +5552,7 @@ void rgfxProtocolTests(const char *self)
 	test_commit_behind_an_untaken_write_fails();
 	test_commit_hands_its_publish_to_the_held();
 	test_a_buffer_held_on_one_thread_goes_before_a_commit_on_another();
+	test_a_publish_names_the_surfaces_its_buffer_writes();
 	rgfxRunFairShare(self, "--protocol-fair-share", "commit-counts-only-the-held-it-posted");
 	test_doorbell_page_rings_at_its_first_byte();
 	test_render_barriers();

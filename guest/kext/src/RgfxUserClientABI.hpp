@@ -107,6 +107,10 @@ enum {
 	// ring after them and rings its doorbell as the bundle's own publish would; the second output
 	// says whether it did (0 where any message was not posted, or the queue is not one whose ring
 	// header the kext keeps: the bundle then publishes the buffer itself, or fails it).
+	// With a fourth and two more for each of at most kRgfxPublishWrites surfaces: the buffer's
+	// seqno, then each surface it writes, its shared block's region offset and its IOSurfaceID,
+	// named as kRgfxAccelMethodSurfaceWrites names them once the kext has published the buffer;
+	// none is named where it did not.
 	kRgfxAccelMethodSubmitBatch = 5,
 	// The answers to the client's deferred creates and awaits (Submit's kRgfxSubmitDeferred) the
 	// device has given (kRgfxKextFeatureDeferredAnswers): in the seqno of one to wait for first
@@ -607,6 +611,10 @@ enum {
 	kRgfxSurfaceWritersOffset = 32,
 };
 
+// The most surfaces a queue's publish names (SubmitBatch's): the scalars one call has room for,
+// 16, less the publish's three and the buffer's seqno, two a surface.
+enum { kRgfxPublishWrites = 6 };
+
 // Whether the kext's context methods take a call of `selector` with `ins` scalars in and `outs`
 // out: the counts this bundle calls it with, and those of the released bundles a process may still
 // load beside this kext, whose replacement found no room on the guest's disk. A call with other
@@ -639,7 +647,9 @@ static inline int rgfxAccelCallTakes(unsigned selector, unsigned ins, unsigned o
 	case kRgfxAccelMethodSubmit:
 		return ins <= 1 ? outs == 1 : ins == 1 + kRgfxSubmitKeyWords && outs == 2;
 	case kRgfxAccelMethodSubmitBatch:
-		return ins == 0 ? outs == 1 : ins == 3 && outs == 2;
+		return ins == 0 ? outs == 1
+		                : outs == 2 && (ins == 3 || (ins >= 6 && ins <= 4 + 2 * kRgfxPublishWrites &&
+		                                             ins % 2 == 0));
 	case kRgfxAccelMethodTakeAnswers:
 		return ins == 1 && outs == 1;
 	case kRgfxAccelMethodWaitCompletions:

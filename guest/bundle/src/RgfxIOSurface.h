@@ -466,6 +466,11 @@ private:
 /// completion (rgfxIOSurfaceRetire) whether or not the naming came first.
 RgfxRegion *_Nullable rgfxIOSurfaceWritesRegion(const std::vector<std::shared_ptr<void>> &writes);
 
+/// The words that name the surfaces `writes` writes, those with shared blocks in `region`, to the
+/// kext (RgfxRegion::noteSurfaceWrites), each once: its block and its IOSurfaceID.
+std::vector<uint64_t> rgfxIOSurfaceWriteWords(RgfxRegion *_Nonnull region,
+                                              const std::vector<std::shared_ptr<void>> &writes);
+
 /// Once a command buffer is posted at seqno `seqno` on queue `queueObjId`, and, held, scheduled
 /// (RgfxCmdBuffer's rgfxNameAccesses): names the surfaces
 /// it writes, those with shared blocks in `region`, to the kext once each. A CPU lock of one of

@@ -2970,6 +2970,10 @@ and the bundle takes the buffer off its ring unseen (its seqno the next
 buffer's, its completion's handlers dropped) and fails it as above; with only
 destroys left, the bundle publishes the buffer itself. The buffer's posted time
 (`GUEST_TIMES`) is stamped before the call, not just before the producer moves.
+A buffer that writes surfaces, at most six and all in place, hands them over
+with its publish, its seqno and two words each, and the kext names them (selector
+0x10c's naming, "CPU locks") once it has published the buffer, so its commit
+makes no call for them.
 
 **A waiter looks for its answer.** A lifecycle message the kext waits for
 (`postLifecycle`: a heap texture's size, a library's lookup, a surface's pages)
@@ -4898,10 +4902,11 @@ surface's pages hold the host's device cache (Decided 14, "The device cache").
 A command buffer that writes surfaces' shared blocks is named to the kext
 after it is posted and before its commit returns (selector 0x10c: the queue,
 the buffer's seqno, and a pair of the block's offset and the surface's
-IOSurfaceID for each surface), and its completion retires the queue's writes
-up to it once any copy is written back (selector 9). Only a holder of a
-block names it, only for one of its own queues, and the kext keeps a block's
-surface only where the surface's memory holds the block's pages, so no
+IOSurfaceID for each surface), or in the call by which the kext publishes it ("A
+commit behind held messages is one call"), and its completion retires the
+queue's writes up to it once any copy is written back (selector 9). Only a
+holder of a block names it, only for one of its own queues, and the kext keeps a
+block's surface only where the surface's memory holds the block's pages, so no
 process makes another's locks wait (§14, "CPU locks").
 
 **Processes map only their own.** No process maps the region whole: it holds

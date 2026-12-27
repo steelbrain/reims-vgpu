@@ -557,9 +557,11 @@ bool RgfxRingWriter::tryPost(uint32_t type, const void *message, uint32_t size, 
 		// The held messages go first, and the kext publishes this ring after them, as below: one
 		// call where two were made (the held, then the doorbell).
 		const RgfxQueuePublish publish = {via->queue, m_produced, answered,
-		                                  answered && m_doorbellAsks};
+		                                  answered && m_doorbellAsks, seqno, via->writes,
+		                                  via->writeCount};
 		switch (via->control->flushPublishing(publish, RGFX_CMD_OBJECT_DESTROY)) {
 		case RgfxHeldPublish::kPublished:
+			via->named = via->writeCount != 0;
 			if (out_seqno)
 				*out_seqno = seqno;
 			return true;
