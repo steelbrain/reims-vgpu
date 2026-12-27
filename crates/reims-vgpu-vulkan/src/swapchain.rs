@@ -68,7 +68,9 @@
 //! Xwayland, no screen), on the same GPU, the host's load under 7, in three rounds of 25 s of each
 //! mode by turns: FIFO showed 58.9 frames a second in each round, with 18, 19 and 16 gaps of more
 //! than 25 ms, and FIFO_LATEST_READY 58.9, 58.8 and 58.9, with 16, 19 and 17. It left out one frame
-//! a round at most.
+//! a round at most. The page gives no more: its box stands still for two or three
+//! frames each time it turns round, every 1.57 s, which makes 58.9 pictures a second and 16 gaps in
+//! 25 s by its own arithmetic.
 //!
 //! **The queue in FIFO.** FIFO shows every frame presented, in order, one a refresh. A window that
 //! draws faster than the screen would keep every image the swapchain has queued, so each frame
