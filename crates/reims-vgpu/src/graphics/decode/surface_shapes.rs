@@ -3888,15 +3888,44 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 1);
         complete_staged(&r);
 
+        // Once the cache's buffer holds the pages (`!lacks`), an encoder's whole-extent copy into
+        // the buffer leaves the shape clean relative to it so the next command buffer does not
+        // write the same shape back again.
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        write(&mut r, 0x103, 21, (16, 4));
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 2);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x104, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert!(
+            written_back(&calls).is_empty(),
+            "whole-out already synced the buffer; no duplicate write-back"
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        // The cache is still marked written, so a download copies the buffer into the pages
+        // without copying the shape back again.
+        let mark = r.p.call_log().mark();
+        let downloaded = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert!(written_back(&calls).is_empty(), "still no duplicate write-back");
+        assert_eq!(copies(&calls).len(), 1, "buffer still copied out to pages");
+        complete_staged(&r);
+        assert!(downloaded.load(Ordering::SeqCst));
+
         destroy(&mut r, 30);
         let mark = r.p.call_log().mark();
-        write(&mut r, 0x102, 21, (16, 4));
+        write(&mut r, 0x105, 21, (16, 4));
         let calls = r.p.call_log().since(mark);
         assert!(
             overlaps(&calls, &[a]).0.is_empty(),
             "no texture over the buffer"
         );
-        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 1);
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 2);
     }
 
     /// While a texture over the cache's buffer itself lives, a command buffer that uses the cache

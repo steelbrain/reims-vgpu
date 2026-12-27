@@ -3992,6 +3992,11 @@ struct Since {
     /// The shapes their walks saw written ([`SurfaceCaches::shapes_written`]), marked dirty once
     /// the copy is made, and referenced until then, so the bound drops none with its write.
     dirty: Vec<shapes::ShapeRef>,
+    /// The shapes their walks saw written whose whole extent was already copied into the cache's
+    /// buffer after their last write ([`SurfaceCaches::reconcile_shapes`]): once the copy is made,
+    /// their spans are recorded in [`SurfaceCache::changed`] unless the buffer lacks the pages,
+    /// where they are marked dirty instead.
+    in_buffer: Vec<shapes::ShapeRef>,
     /// The storage shapes their unseen writes were taken as ([`SurfaceCaches::unseen_writes`]),
     /// each taken so once the copy is made ([`shapes::ShapeTable::take_unseen`]), and referenced
     /// until then.
@@ -5596,23 +5601,39 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// The command buffer whose counts among the caches' users are `counts` wrote the shapes
-    /// `written` its walk saw, each by its block: each is dirty from now, or, where the buffer was
+    /// `written` its walk saw, each by its block: each is dirty from now unless `in_buffer`
+    /// records that the command buffer already copied its whole extent into the cache's buffer
+    /// after its last write ([`Self::reconcile_shapes`]), or, where the buffer was
     /// counted after a deferred copy of the cache was asked, once that copy is made ([`Since`]),
     /// as the buffer's write follows it. A shape of a block it named no use of is dirty from now.
     /// The cache is written as a shape is, whatever its use named, so a download copies it out.
-    fn shapes_written(&mut self, counts: &[Count], written: &[(u64, shapes::ShapeRef)]) {
+    fn shapes_written(
+        &mut self,
+        counts: &[Count],
+        written: &[(u64, shapes::ShapeRef)],
+        in_buffer: &[(u64, u64)],
+    ) {
         for (block, shape) in written {
             if !counts.iter().any(|c| c.block == *block && c.writes)
                 && let Some(cache) = self.by_block.get_mut(block)
             {
                 cache.writers += 1;
             }
+            let already_in_buffer = in_buffer.contains(&(*block, shape.id()));
             let number = counts.iter().find(|c| c.block == *block).map(|c| c.number);
             if let Some(since) = number.and_then(|number| self.since_mut(*block, number)) {
-                since.dirty.push(shape.clone_ref());
+                if already_in_buffer {
+                    since.in_buffer.push(shape.clone_ref());
+                } else {
+                    since.dirty.push(shape.clone_ref());
+                }
                 since.written = true;
             } else if let Some(cache) = self.by_block.get_mut(block) {
-                cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
+                if already_in_buffer && !cache.lacks {
+                    cache.written = true;
+                } else {
+                    cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
+                }
             }
         }
     }
@@ -5706,16 +5727,17 @@ impl<P: Platform> SurfaceCaches<P> {
         block: u64,
         (written, over): (&[u64], &[std::ops::Range<u64>]),
         failed: &mut Failure,
-    ) -> Vec<P::Texture> {
+    ) -> (Vec<P::Texture>, Vec<u64>) {
         let since = self.dirty_since(block);
         let Some(cache) = self.by_block.get_mut(&block) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let to_buffer = cache.unshaped_live();
         let keys: Vec<(u64, ShapeKey)> = (written.iter())
             .filter_map(|&id| Some((id, cache.shapes.iter().find(|s| s.id() == id)?.key)))
             .collect();
         let mut gone = Vec::new();
+        let mut in_buffer = Vec::new();
         let mut done: Vec<ShapeKey> = Vec::new();
         // Each plane once, from its shape noted last.
         for (at, &(source, key)) in keys.iter().enumerate().rev() {
@@ -5769,6 +5791,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 );
                 if to_buffer && copied.recorded() {
                     self.counts.shapes.unshaped_out += 1;
+                    if !cache.lacks {
+                        in_buffer.push(source);
+                    }
                 }
                 if !copied.recorded() {
                     *failed = (*failed).max(Failure::Internal);
@@ -5793,7 +5818,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if !over.is_empty() {
             gone.extend(self.take_unshaped_write(cb, block, over, &since, failed));
         }
-        gone
+        (gone, in_buffer)
     }
 
     /// An encoder just ended in `cb` may have written the bytes `over` of the block at `block`'s
@@ -7234,6 +7259,15 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.written |= since.written;
             for shape in since.dirty {
                 cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
+            }
+            for shape in since.in_buffer {
+                if cache.lacks {
+                    cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
+                } else if let Some(s) = cache.shapes.iter().find(|s| s.id() == shape.id()) {
+                    cache.changed.add(s.key.span());
+                } else {
+                    cache.changed = Changed::All;
+                }
             }
             for shape in since.unseen {
                 cache.shapes.take_unseen(shape.id());
@@ -9897,6 +9931,9 @@ pub(crate) struct Uses<P: Platform> {
     /// The shapes its walk saw written, each by its block, held until its finish marks them
     /// dirty ([`SurfaceCaches::shapes_written`]): a shape held so stays past the bound.
     shapes: Vec<(u64, shapes::ShapeRef)>,
+    /// The shapes, by block and id, whose whole extent was already copied into their cache's
+    /// buffer after their last write in this command buffer ([`Caches::reconcile_shapes`]).
+    shapes_in_buffer: Vec<(u64, u64)>,
     /// The shapes, by block and id, whose views its walk named ([`Self::saw_named`]).
     named: Vec<(u64, u64)>,
     /// The blocks whose caches' buffers its walk named an object over ([`Self::saw_over_cache`]).
@@ -9927,6 +9964,12 @@ impl<P: Platform> Uses<P> {
             self.seen.push(block);
             self.shapes.push((block, shape));
         }
+    }
+
+    /// The command buffer's walk already copied the whole extent of `in_buffer` (each by block
+    /// and shape id) into its cache's buffer after its last write ([`Caches::reconcile_shapes`]).
+    pub(crate) fn saw_shapes_in_buffer(&mut self, in_buffer: impl IntoIterator<Item = (u64, u64)>) {
+        self.shapes_in_buffer.extend(in_buffer);
     }
 
     /// The command buffer's walk named objects over the caches' buffers of `blocks` themselves,
@@ -11363,7 +11406,7 @@ impl<P: Platform> Caches<P> {
         cb: &P::CommandBuffer,
         written: &[(u64, shapes::ShapeRef)],
         over: &[(u64, std::ops::Range<u64>)],
-    ) -> Failure {
+    ) -> (Failure, Vec<(u64, u64)>) {
         let mut blocks: Vec<u64> = (written.iter().map(|(block, _)| *block))
             .chain(over.iter().map(|(block, _)| *block))
             .collect();
@@ -11384,6 +11427,7 @@ impl<P: Platform> Caches<P> {
             })
             .collect();
         let mut gone = Vec::new();
+        let mut in_buffer = Vec::new();
         let mut failure = Failure::None;
         {
             let mut state = self.lock();
@@ -11402,7 +11446,12 @@ impl<P: Platform> Caches<P> {
                 state = self.lock();
             }
             for (block, ids, spans) in &by_block {
-                gone.extend(state.reconcile_shapes(cb, *block, (ids, spans), &mut failure));
+                let (dropped, whole) =
+                    state.reconcile_shapes(cb, *block, (ids, spans), &mut failure);
+                gone.extend(dropped);
+                for id in whole {
+                    in_buffer.push((*block, id));
+                }
             }
         }
         if !gone.is_empty()
@@ -11414,7 +11463,7 @@ impl<P: Platform> Caches<P> {
                  release was refused: {refusal}"
             );
         }
-        failure
+        (failure, in_buffer)
     }
 
     /// The device's reset is under way, on the thread that resets it, before it waits for the
@@ -11906,6 +11955,7 @@ impl<P: Platform> Caches<P> {
             follows: Vec::new(),
             seen: Vec::new(),
             shapes: Vec::new(),
+            shapes_in_buffer: Vec::new(),
             named: Vec::new(),
             over: Vec::new(),
             video,
@@ -12038,7 +12088,7 @@ impl<P: Platform> Caches<P> {
                 .map(|c| c.block)
                 .collect();
             state.unseen_writes(&uses.blocks, &unseen, uses.video, &uses.named);
-            state.shapes_written(&uses.blocks, &uses.shapes);
+            state.shapes_written(&uses.blocks, &uses.shapes, &uses.shapes_in_buffer);
             state.over_written(&uses.blocks, &uses.over);
             state.after(device, queue, cb, &uses.blocks)
         };
@@ -22659,7 +22709,7 @@ pub(super) mod tests {
         let r = staged_for_shape(true);
         let (shape, _) = whole_shape(&r).unwrap();
         complete_staged(&r);
-        r.dec.caches().shapes_written(&[], &[(BLOCK, shape)]);
+        r.dec.caches().shapes_written(&[], &[(BLOCK, shape)], &[]);
         assert!(!r.dec.caches().owes_shape_fill(BLOCK));
         let queue = r.device.new_command_queue().unwrap();
         let cb = queue.command_buffer().unwrap();

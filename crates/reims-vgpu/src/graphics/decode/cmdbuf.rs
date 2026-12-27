@@ -928,6 +928,9 @@ struct Walked<P: Platform> {
     outcome: RaiseResult<Result<(), DecodeError>>,
     /// The shapes the walk saw written ([`GraphicsDecoder::note_shape`]).
     shapes: Vec<(u64, ShapeRef)>,
+    /// The shapes, by block and id, whose whole extent was already copied into their cache's
+    /// buffer after their last write in this chunk ([`GraphicsDecoder::reconcile_shapes`]).
+    shapes_in_buffer: Vec<(u64, u64)>,
     /// The shapes, by block and id, whose views the walk named ([`GraphicsDecoder::note_named`]).
     named: Vec<(u64, u64)>,
     /// The blocks whose caches' buffers the walk named an object over
@@ -3059,6 +3062,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             // blocks whose caches' buffers it named objects over told first.
             Some(mut uses) => {
                 uses.saw_shapes_written(self.shapes_written.borrow_mut().drain(..));
+                uses.saw_shapes_in_buffer(self.shapes_in_buffer.borrow_mut().drain(..));
                 uses.saw_named(self.shapes_named.borrow_mut().drain(..));
                 uses.saw_over_cache(self.over_caches.borrow_mut().drain(..));
                 self.surface_caches
@@ -4064,6 +4068,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         (self.shared.walks_begun).fetch_add(1, Ordering::Relaxed);
         self.find_named(ops);
         self.shapes_written.borrow_mut().clear();
+        self.shapes_in_buffer.borrow_mut().clear();
         self.shapes_named.borrow_mut().clear();
         self.over_caches.borrow_mut().clear();
         self.failed.set(Failure::None);
@@ -4320,6 +4325,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             cb,
             outcome,
             shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
+            shapes_in_buffer: std::mem::take(&mut *self.shapes_in_buffer.borrow_mut()),
             named: std::mem::take(&mut *self.shapes_named.borrow_mut()),
             over: std::mem::take(&mut *self.over_caches.borrow_mut()),
             failure: self.failed.take(),
@@ -4427,6 +4433,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 cb: walked_into,
                 outcome,
                 shapes,
+                shapes_in_buffer,
                 named,
                 over,
                 failure,
@@ -4446,6 +4453,18 @@ impl<P: Platform> GraphicsDecoder<P> {
             // Its firsts follow those of the chunks before it, before any of it is committed.
             if let Some(names) = self.work_names.borrow().as_ref() {
                 names.note_firsts(compute, render);
+            }
+            {
+                let mut in_buf = self.shapes_in_buffer.borrow_mut();
+                for (block, shape) in &shapes {
+                    let id = shape.id();
+                    in_buf.retain(|&(b, sid)| !(b == *block && sid == id));
+                }
+                for pair in shapes_in_buffer {
+                    if !in_buf.contains(&pair) {
+                        in_buf.push(pair);
+                    }
+                }
             }
             self.shapes_written.borrow_mut().extend(shapes);
             let mut seen = self.shapes_named.borrow_mut();
@@ -4680,7 +4699,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         if written.is_empty() && over.is_empty() {
             return;
         }
-        self.fail(self.surface_caches.reconcile_shapes(cb, &written, &over));
+        let (failure, in_buffer) = self.surface_caches.reconcile_shapes(cb, &written, &over);
+        self.fail(failure);
+        if !in_buffer.is_empty() {
+            let mut noted = self.shapes_in_buffer.borrow_mut();
+            for pair in in_buffer {
+                if !noted.contains(&pair) {
+                    noted.push(pair);
+                }
+            }
+        }
     }
 
     /// [`Self::walk_ops`]'s walk, `encoder` the one it holds open, `split` where it may commit

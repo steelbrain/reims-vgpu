@@ -1923,6 +1923,9 @@ pub struct GraphicsDecoder<P: Platform> {
     /// its block and once, each held until the buffer's finish marks it dirty
     /// ([`Self::note_shape`]).
     shapes_written: RefCell<Vec<(u64, surface_cache::shapes::ShapeRef)>>,
+    /// The shapes, by block and id, whose whole extent was already copied into their cache's
+    /// buffer after their last write in the command buffer being walked ([`Self::reconcile_shapes`]).
+    shapes_in_buffer: RefCell<Vec<(u64, u64)>>,
     /// The shapes, each by its block and id, whose views the command buffer being walked named so
     /// far, written or not, each once ([`Self::note_shape`], [`Self::note_slot_shape`]): a write
     /// the walk did not see is not taken as one of these, whose access the walk judged
@@ -2295,6 +2298,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             recent: Recent::new(),
             recording: record::Recording::default(),
             shapes_written: RefCell::new(Vec::new()),
+            shapes_in_buffer: RefCell::new(Vec::new()),
             shapes_named: RefCell::new(Vec::new()),
             over_caches: RefCell::new(Vec::new()),
             failed: Cell::new(Failure::None),
@@ -8581,6 +8585,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         {
             noted.push((used.block, used.reference.clone_ref()));
         }
+        self.shapes_in_buffer
+            .borrow_mut()
+            .retain(|&(block, sid)| !(block == used.block && sid == id));
         let mut encoder = self.encoder_shapes.borrow_mut();
         if let Some(at) = encoder.iter().position(|(_, s)| s.id() == id) {
             let again = encoder.remove(at);

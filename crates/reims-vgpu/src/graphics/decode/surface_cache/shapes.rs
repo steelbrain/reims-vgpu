@@ -164,8 +164,9 @@
 //! own, takes them from the buffer, after those copies, and the others go
 //! (`SurfaceCaches::take_unshaped_write`, counted [`ShapeCounts::unshaped_in`]). A shape and such
 //! a texture written in one encoder keep the shape's write where both wrote. The copies cost
-//! only a cache a texture over its buffer holds; a shape written so is still marked dirty, and
-//! the next command buffer's begin copies it into the buffer again.
+//! only a cache a texture over its buffer holds; a shape whose whole extent was already copied
+//! into the buffer at its last writer encoder's end is left clean relative to the buffer so the
+//! next command buffer's begin does not copy it into the buffer again.
 //!
 //! **Fills.** A new shape owes its fill from the buffer. The first use of the surface, or present
 //! of it, that finds a shape owing one makes a fill of the shapes alone on the transfer queue,
