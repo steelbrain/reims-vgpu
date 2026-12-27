@@ -260,6 +260,9 @@ pub struct Ctx {
     /// ([`crate::gpu::driver_at_start`]); None where it loads every driver, and for a GPU named by
     /// its manifest alone, which its settings name.
     pub gpu_driver: Option<PathBuf>,
+    /// Whether QEMU's loader leaves NVIDIA's own driver out for a VM whose GPU is Automatic
+    /// ([`crate::gpu::without_nvidia`]).
+    pub without_nvidia: bool,
     /// What an arm64 VM boots on; None for an x86-64 VM.
     pub arm64: Option<Arm64Boot>,
     /// The version in the header of the VM's system disk, where it is a qcow2 image
@@ -427,6 +430,9 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
             if let Some(id) = c.gpu.device_id {
                 env.push(("VK_LOADER_DEVICE_ID_FILTER".into(), format!("{id:#06x}")));
             }
+        } else if ctx.without_nvidia {
+            let (k, v) = crate::gpu::WITHOUT_NVIDIA;
+            env.push((k.into(), v.into()));
         }
         if let Some(pci) = dri_prime {
             env.push(("DRI_PRIME".into(), pci));
@@ -1890,6 +1896,7 @@ pub(crate) mod tests {
             headless: false,
             graphics_rom: "/d/firmware/ReimsGraphics-0123456789abcdef.rom".into(),
             gpu_driver: None,
+            without_nvidia: false,
             arm64: None,
             disk_qcow2_version: Some(3),
             disk_counts_lazily: false,
@@ -4811,6 +4818,39 @@ pub(crate) mod tests {
         assert!(has(&inv.args, &["-serial", "file:/vms/t/logs/serial.log"]));
         assert!(has(&inv.args, &["-msg", "timestamp=on"]));
         assert!(!inv.unset.contains(&"REIMS_VGPU_LOG".to_string()));
+    }
+
+    /// A VM whose GPU is Automatic loads every driver but NVIDIA's own where the start found the
+    /// host has no GPU for it, and names no GPU then either, so that the library still chooses; one
+    /// whose GPU is picked, by its IDs or its manifest, is not told so.
+    #[test]
+    fn an_automatic_vm_leaves_out_nvidias_driver_where_it_has_no_gpu() {
+        let given = |gpu: Gpu, without_nvidia: bool| -> Vec<(String, String)> {
+            let mut vm = q35_vm();
+            vm.config.gpu = gpu;
+            let ctx = Ctx {
+                without_nvidia,
+                ..ctx(linux())
+            };
+            let env = invocation(&vm, &ctx).unwrap().env.into_iter();
+            let vulkans = ["VK_", "MESA_VK_", "DRI_PRIME"];
+            env.filter(|(k, _)| vulkans.iter().any(|v| k.starts_with(v)))
+                .collect()
+        };
+        let left_out = ("VK_LOADER_DRIVERS_DISABLE".into(), "*nvidia*".into());
+        assert_eq!(given(Gpu::default(), true), [left_out.clone()]);
+        assert!(given(Gpu::default(), false).is_empty());
+        let by_ids = Gpu {
+            select: Some("8086:a7a0".into()),
+            ..Gpu::default()
+        };
+        let by_manifest = Gpu {
+            driver_file: Some("/icd/intel.json".into()),
+            ..Gpu::default()
+        };
+        for picked in [by_ids, by_manifest] {
+            assert!(!given(picked, true).contains(&left_out));
+        }
     }
 
     /// On arm64 Linux QEMU's environment turns on the option Honeykrisp, Mesa's driver for Apple's

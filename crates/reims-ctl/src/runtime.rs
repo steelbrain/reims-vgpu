@@ -1959,11 +1959,12 @@ fn context(vm: &Vm, host: Host, asked: AskedDriver) -> Result<Ctx> {
     Ok(Ctx {
         webcam: crate::webcam::take(vm, host),
         gpu_driver: asked.answer(vm),
+        without_nvidia: crate::gpu::without_nvidia(vm, host),
         ..ctx
     })
 }
 
-/// [`context`] with no GPU driver found ([`Ctx::gpu_driver`]).
+/// [`context`] with every GPU driver loaded ([`Ctx::gpu_driver`], [`Ctx::without_nvidia`]).
 fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     let qemu = crate::install::qemu_binary(vm.config.profile)?;
     let backends = crate::install::audio_backends(&qemu);
@@ -2058,6 +2059,7 @@ fn context_of(
         headless: false,
         graphics_rom: rom,
         gpu_driver: None,
+        without_nvidia: false,
         arm64: (vm.config.profile == Profile::VmappleArm64).then(|| qemu::Arm64Boot {
             ambrosia: crate::ambrosia::path(),
             bundle,
@@ -3418,8 +3420,8 @@ fn bring_back(
 /// Runs `inv`, a QEMU command of `vm`'s, and waits until it answers QMP: its pid, and what the
 /// start says of how it was launched ([`launch_note`]), of the memory it leaves the host
 /// ([`short_host_note`]) and of sound nobody hears ([`qemu::unheard_note`]). A start Windows refused the VM's RAM runs once more after a wait
-/// ([`retry_after`]), and one limited to its GPU's own Vulkan driver, on which the library opened
-/// no GPU, once more with every driver ([`every_driver_after`]).
+/// ([`retry_after`]), and one that did not load every Vulkan driver, on which the library opened no
+/// GPU, once more with every driver ([`every_driver_after`]).
 /// `left_copy` is [`Ready::left_copy`]. Where another QEMU runs the VM first
 /// ([`CameUp::Another`]), as one a script of `reims-ctl command` runs, which holds the VM from no
 /// start ([`crate::hold`]), the start is refused and names it: the pid returned is one this start
@@ -3533,10 +3535,10 @@ fn run_qemu(
                     return Err(e);
                 }
                 let log = said_last(&vm.qemu_log(), 15);
-                if let Some(every) = every_driver_after(&log, ctx.gpu_driver.as_deref(), &inv) {
+                if let Some(every) = every_driver_after(&log, ctx, &inv) {
                     let line = format!(
-                        "the VM's GPU is not one the graphics library can use: {AGAIN} with every \
-                         Vulkan driver loaded, so that it can take another GPU"
+                        "the graphics library found no GPU it can use: {AGAIN} with every Vulkan \
+                         driver loaded, so that it can take another GPU"
                     );
                     progress(&line);
                     log_again(vm, &line);
@@ -3915,15 +3917,18 @@ fn log_again(vm: &Vm, line: &str) {
     }
 }
 
-/// `inv`, a start's command that loads the Vulkan driver `own` alone ([`Ctx::gpu_driver`]), with
-/// every driver loaded, where `log`, the tail of QEMU's log of that start, shows the library opened
-/// no GPU: the VM's GPU does not meet what the library asks of one, which reims-ctl cannot tell, and
-/// no other GPU was there to take, as the library takes one where every driver is loaded. None for
-/// a command that already loads every driver, or drivers the VM or the user names.
-pub fn every_driver_after(log: &str, own: Option<&Path>, inv: &Invocation) -> Option<Invocation> {
-    let own = own?.to_string_lossy();
+/// `inv`, a start's command that `ctx` has load one Vulkan driver alone ([`Ctx::gpu_driver`]) or
+/// all but NVIDIA's ([`Ctx::without_nvidia`]), with every driver loaded, where `log`, the tail of
+/// QEMU's log of that start, shows the library opened no GPU: the VM's GPU does not meet what the
+/// library asks of one, which reims-ctl cannot tell, and no other GPU was there to take, as the
+/// library takes one where every driver is loaded. None for a command that already loads every
+/// driver, or drivers the VM or the user names.
+pub fn every_driver_after(log: &str, ctx: &Ctx, inv: &Invocation) -> Option<Invocation> {
+    let own = ctx.gpu_driver.as_deref().map(Path::to_string_lossy);
     let limits = |(k, v): &(String, String)| {
-        ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"].contains(&k.as_str()) && *v == own
+        let alone = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"].contains(&k.as_str());
+        (alone && own.as_deref() == Some(v.as_str()))
+            || (ctx.without_nvidia && (k.as_str(), v.as_str()) == crate::gpu::WITHOUT_NVIDIA)
     };
     if !log.contains(NO_GPU_OPENED) || !inv.env.iter().any(limits) {
         return None;
@@ -6483,14 +6488,22 @@ mod tests {
     /// the library opened no GPU: a GPU below what the library asks of one is passed over for
     /// another then, as before a start limited the loader. The GPU stays named, its other
     /// variables too; the second try, another error, and drivers the VM or the user names get no
-    /// more tries.
+    /// more tries. So does a start that left NVIDIA's driver out.
     #[test]
     fn a_start_whose_gpu_the_library_cannot_use_loads_every_driver() {
         let log = "2026-12-23T08:00:00.1Z reims-vgpu: MTLCreateSystemDefaultDevice: \
                    metal2vulkan-runtime refused it (AMD Radeon 780M Graphics: Vulkan 1.1); refused \
                    (rt-refused-no-device), the first of its kind\n\
                    qemu-system-x86_64: -device reims-graphics-pci: no device";
-        let own = Path::new("/icd/radeon.json");
+        let linux = Host {
+            os: Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let own = Ctx {
+            gpu_driver: Some("/icd/radeon.json".into()),
+            ..qemu::tests::ctx(linux)
+        };
+        let all = qemu::tests::ctx(linux);
         let var = |k: &str, v: &str| (k.to_string(), v.to_string());
         let pick = var("MESA_VK_DEVICE_SELECT", "1002:1900");
         let of = |env: &[(String, String)]| Invocation {
@@ -6505,19 +6518,29 @@ mod tests {
             var("VK_DRIVER_FILES", "/icd/radeon.json"),
             var("VK_ICD_FILENAMES", "/icd/radeon.json"),
         ]);
-        let every = every_driver_after(log, Some(own), &limited).unwrap();
+        let every = every_driver_after(log, &own, &limited).unwrap();
         assert_eq!(every.env, std::slice::from_ref(&pick));
         assert_eq!(
             (&every.program, &every.args),
             (&limited.program, &limited.args)
         );
 
-        assert!(every_driver_after(log, Some(own), &every).is_none());
-        assert!(every_driver_after(log, None, &limited).is_none());
+        assert!(every_driver_after(log, &own, &every).is_none());
+        assert!(every_driver_after(log, &all, &limited).is_none());
         let users = of(&[pick, var("VK_DRIVER_FILES", "/icd/users.json")]);
-        assert!(every_driver_after(log, Some(own), &users).is_none());
+        assert!(every_driver_after(log, &own, &users).is_none());
+        let but_nvidia = var(crate::gpu::WITHOUT_NVIDIA.0, crate::gpu::WITHOUT_NVIDIA.1);
+        let left_out = Ctx {
+            without_nvidia: true,
+            ..qemu::tests::ctx(linux)
+        };
+        let started = of(&[var("A", "b"), but_nvidia]);
+        let every = every_driver_after(log, &left_out, &started).unwrap();
+        assert_eq!(every.env, [var("A", "b")]);
+        assert!(every_driver_after(log, &left_out, &every).is_none());
+        assert!(every_driver_after(log, &all, &started).is_none());
         let other = "qemu-system-x86_64: -device reims-graphics-pci: no memory";
-        assert!(every_driver_after(other, Some(own), &limited).is_none());
+        assert!(every_driver_after(other, &own, &limited).is_none());
     }
 
     /// A start whose library opened no GPU, or found no Vulkan driver, says in plain words that the
@@ -7533,7 +7556,7 @@ mod tests {
         assert_eq!(stop_reason(&twice).as_deref(), Some(killed));
         // Between a start's two tries: the start goes on, with no word of a crash.
         for line in [
-            "the VM's GPU is not one the graphics library can use: starting it once more with",
+            "the graphics library found no GPU it can use: starting it once more with",
             "Windows did not give the VM its RAM: starting it once more in 10 s",
         ] {
             assert_eq!(why(&format!("an error\nreims-ctl: {line}\n")), None);
