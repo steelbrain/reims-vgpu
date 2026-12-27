@@ -2904,6 +2904,7 @@ fn offer_usb_rules(devices: Vec<crate::usb::HostDevice>) -> Vec<crate::usb::Host
 
 /// On a terminal, offers to write 0 to MGLRU's thrashing guard, `file`, with sudo; then how to
 /// keep it at 0, or to turn it off where it is not. Without a terminal it only tells.
+#[expect(clippy::disallowed_methods, reason = "a person answers sudo")]
 fn offer_min_ttl_off(file: &Path) -> String {
     use std::io::IsTerminal;
     let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();

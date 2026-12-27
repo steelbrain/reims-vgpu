@@ -607,6 +607,7 @@ fn run(tx: &Sender<Event>, rx: &Receiver<Event>, mut sink: Sink) {
             at_close = None;
         }
         let event = match desk.reads_after() {
+            #[expect(clippy::disallowed_methods, reason = "a person's next word")]
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(t) => rx.recv_timeout(t),
         };

@@ -1238,6 +1238,7 @@ impl Packing {
         let stop = Arc::new(AtomicBool::new(false));
         let (count, stopped, at) = (Arc::clone(&written), Arc::clone(&stop), socket.clone());
         let thread = std::thread::spawn(move || {
+            #[expect(clippy::disallowed_methods, reason = "`stop` ends it")]
             let qemu = listener.incoming().next().context("no connection")?;
             let _ = std::fs::remove_file(at);
             let mut qemu = qemu.context("QEMU's connection")?;

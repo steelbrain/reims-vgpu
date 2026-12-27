@@ -848,9 +848,7 @@ pub fn run_keeping(cmd: &mut Command, limit: Duration, most: usize) -> Limited {
             }
             waited => {
                 let _ = child.kill();
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
+                crate::ask::reap(child);
                 break match waited {
                     Err(e) => End::Failed(e),
                     _ => End::TimedOut(limit),

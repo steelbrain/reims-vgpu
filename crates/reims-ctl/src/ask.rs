@@ -12,7 +12,8 @@
 //! the error says which program did not answer.
 //!
 //! A program that does a user's work, as `qemu-img convert` or a build, is no question and has no
-//! limit.
+//! limit. Clippy refuses every wait that has none (clippy.toml), so each of those says at its place
+//! why it may take as long as it takes.
 
 use crate::logs::{End, run_keeping};
 use std::io::{Error, ErrorKind, Result};
@@ -80,6 +81,13 @@ pub fn end_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
         ended(child, Duration::from_secs(1));
     }
     status
+}
+
+/// Takes the end of `child` on a thread of its own, however late it comes, so that it is left
+/// behind as no zombie.
+pub fn reap(mut child: Child) {
+    #[expect(clippy::disallowed_methods, reason = "nothing waits for the thread")]
+    std::thread::spawn(move || child.wait());
 }
 
 #[cfg(test)]

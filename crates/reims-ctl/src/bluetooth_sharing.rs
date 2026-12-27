@@ -1200,7 +1200,7 @@ fn put_there(parts: &[Part], programs: &[&Path], asks: Asks) -> Result<()> {
         Asks::Window => by_the_desktop("pkexec".as_ref(), &script, from),
     };
     // It ended as its reader did.
-    let _ = read.wait();
+    crate::ask::end_within(&mut read, std::time::Duration::from_secs(1));
     done
 }
 
@@ -1283,6 +1283,7 @@ const WHAT_FOR: &str = "reims-ctl updates your VMs' services";
 /// Runs the shell script `script` as root by polkit's `pkexec`, with `input` as its standard input:
 /// the desktop asks for the password in a window of its own. pkexec never asks on the terminal this
 /// was started from, which the user need not see.
+#[expect(clippy::disallowed_methods, reason = "a person answers it")]
 fn by_the_desktop(pkexec: &Path, script: &str, input: Stdio) -> Result<()> {
     let mut asked = Command::new(pkexec);
     asked

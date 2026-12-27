@@ -42,5 +42,5 @@ pub fn hidden() {
         unsafe { SetStdHandle(std, std::ptr::null_mut()) };
     }
     drop(holder.stdin.take());
-    let _ = holder.wait();
+    crate::ask::end_within(&mut holder, Duration::from_secs(1));
 }

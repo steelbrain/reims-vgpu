@@ -1196,6 +1196,7 @@ pub fn run_in_terminal(mut cmd: Command) -> io::Result<ExitStatus> {
     // SAFETY: handled is a function for the process's life, removed again below.
     unsafe { SetConsoleCtrlHandler(Some(handled), 1) };
     let modes = keep_console_modes();
+    #[expect(clippy::disallowed_methods, reason = "a person ends it")]
     let status = cmd.status();
     drop(modes);
     // SAFETY: as above.

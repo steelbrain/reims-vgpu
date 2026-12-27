@@ -691,6 +691,7 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<Detach
         });
     }
     let mut child = cmd.spawn()?;
+    #[expect(clippy::disallowed_methods, reason = "it forks and ends")]
     let _ = child.wait();
     // Its pid is in the pipe once the first child has exited; with this end closed, a pipe it
     // wrote nothing to reads empty.
@@ -877,6 +878,7 @@ pub fn run_in_terminal(mut cmd: Command) -> io::Result<ExitStatus> {
             libc::signal(libc::SIGQUIT, libc::SIG_IGN),
         )
     };
+    #[expect(clippy::disallowed_methods, reason = "a person ends it")]
     let status = cmd.status();
     unsafe {
         libc::signal(libc::SIGINT, int);

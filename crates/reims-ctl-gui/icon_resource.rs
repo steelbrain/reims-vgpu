@@ -6,6 +6,7 @@ use std::process::Command;
 
 /// The object file in `out` that holds the PNG at `icon`, 256 pixels wide and high, as the
 /// program's icon.
+#[expect(clippy::disallowed_methods, reason = "a build waits for its tools")]
 pub fn object(icon: &Path, out: &Path) -> Result<PathBuf, String> {
     let png = std::fs::read(icon).map_err(|e| format!("{}: {e}", icon.display()))?;
     // An .ico of one picture: the header, then its entry, where 0 is 256 pixels, then the PNG.

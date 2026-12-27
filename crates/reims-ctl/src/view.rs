@@ -934,6 +934,7 @@ fn qmp_thread(c: Capture) {
     let _ = c.done.send(());
 }
 
+#[expect(clippy::disallowed_methods, reason = "it ends with the interface")]
 fn encoder_thread(sh: Arc<Shared>, proto: Protocol, rx: Receiver<Option<Frame>>, ui: Sender<Ui>) {
     let mut frame: Option<Frame> = None;
     let mut turn = 0;

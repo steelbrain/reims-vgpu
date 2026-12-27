@@ -1,6 +1,7 @@
 //! The program as it is run, with a stand-in for the window's: a shell script, which Windows would
 //! not start, and there it would show its message in a box.
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods, reason = "a test's")]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;

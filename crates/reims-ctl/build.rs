@@ -17,6 +17,8 @@
 //! - reims-ctl's build stamp, the commit its checkout is at (`src/build_stamp.rs`), and its
 //!   version, that commit's (`src/build_version.rs`).
 
+#![allow(clippy::disallowed_methods, reason = "a build waits for its tools")]
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;

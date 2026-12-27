@@ -94,12 +94,11 @@ fn open(ctl: &std::path::Path, args: &[&str]) -> Result<()> {
     let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
     let has = |name: &str| dirs.iter().any(|d| d.join(name).is_file());
     let (name, all) = command(ctl, args, has).context("none is installed that reims-ctl knows")?;
-    let mut child = Command::new(name)
+    let child = Command::new(name)
         .args(all)
         .spawn()
         .with_context(|| format!("run {name}"))?;
-    // Reaped once it closes.
-    std::thread::spawn(move || child.wait());
+    crate::ask::reap(child);
     Ok(())
 }
 

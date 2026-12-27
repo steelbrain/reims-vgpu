@@ -347,12 +347,12 @@ fn answer(command: &mut Command, wait: Duration) -> Answer {
     let until = Instant::now() + wait;
     while matches!(child.try_wait(), Ok(None)) {
         if Instant::now() > until {
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::ask::end_within(&mut child, Duration::ZERO);
             return Answer::Late;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+    #[expect(clippy::disallowed_methods, reason = "it has ended")]
     match child.wait_with_output() {
         Ok(o) if o.status.success() => Answer::Said(String::from_utf8_lossy(&o.stdout).into()),
         _ => Answer::Failed,

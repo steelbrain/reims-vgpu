@@ -1757,8 +1757,7 @@ impl Server {
             let said = std::fs::read(&path).unwrap_or_default();
             *self.doing.lock().unwrap() = last_line(&said);
             if began.elapsed() >= limit || stop() {
-                let _ = child.kill();
-                let _ = child.wait();
+                crate::ask::end_within(&mut child, Duration::ZERO);
                 break None;
             }
             std::thread::sleep(Duration::from_millis(50));

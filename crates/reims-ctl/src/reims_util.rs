@@ -149,6 +149,7 @@ pub fn version(bin: &Path) -> Option<String> {
 /// reims-ctl into, building afresh in the cache directory from `repo`, the reims-vgpu checkout,
 /// whose rust-toolchain.toml picks the toolchain. One from another commit or source is replaced,
 /// and one at [`REV`] is left as it is (the module doc).
+#[expect(clippy::disallowed_methods, reason = "a build")]
 pub fn install(repo: &Path) -> Result<()> {
     let cargo = which(CARGO_FILE)
         .or_else(|| {
@@ -565,6 +566,10 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
 }
 
 /// [`run`], with `no_network` telling whether the computer has none.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a download, whose own requests have limits"
+)]
 fn run_on(
     args: &[&OsStr],
     progress: &mut dyn FnMut(&str),
@@ -616,8 +621,7 @@ fn run_on(
             Event::Note { message } => {
                 if offline.gives_up(&message, no_network) {
                     // What it has of the file stays, and the next run goes on from there.
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    crate::ask::end_within(&mut child, std::time::Duration::ZERO);
                     let what = if step.is_empty() { "reims-util" } else { &step };
                     bail!("{what}: this computer has no network connection");
                 }
@@ -734,6 +738,7 @@ struct Lock {
     _file: std::fs::File,
 }
 
+#[expect(clippy::disallowed_methods, reason = "told, and a download takes long")]
 fn lock(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Lock> {
     let path = dir.join(".lock");
     let f = std::fs::OpenOptions::new()

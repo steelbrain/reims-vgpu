@@ -495,6 +495,10 @@ fn qemu_img(profile: Profile, op: &str, tag: &str, disk: &Path) -> Result<()> {
         bail!("qemu-img failed on {}, as the test asked", disk.display());
     }
     let img = install::qemu_img(profile)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ended early, it leaves half a change"
+    )]
     let out = Command::new(&img)
         .args(["snapshot", "-q", "-f", "qcow2", op, tag])
         .arg(disk)
@@ -636,6 +640,10 @@ fn is_upgrade(dir: &Path) -> bool {
 /// it freed, to say; None where it freed nothing, or qemu-img's check did not run.
 fn reclaim(profile: Profile, disk: &Path) -> Option<String> {
     let img = install::qemu_img(profile).ok()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ended early, it leaves half a change"
+    )]
     let out = Command::new(&img)
         .args(["check", "--output=json", "-r", "leaks", "-f", "qcow2"])
         .arg(disk)

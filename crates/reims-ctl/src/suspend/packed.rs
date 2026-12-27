@@ -151,6 +151,10 @@ fn read_pieces(
 ) -> Result<u64> {
     let mut bytes = 0;
     for index in 0.. {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it ends with the threads that pack"
+        )]
         let mut piece = spares.recv().context("no thread packs any more")?;
         piece.resize(PIECE, 0);
         let mut have = 0;
@@ -197,6 +201,10 @@ fn pack_pieces(
 ) {
     let Ok(mut pack) = packer() else { return };
     loop {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it ends with the thread that reads"
+        )]
         let next = reads.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok((index, piece)) = next else { return };
         let frame = pack(index, &piece);

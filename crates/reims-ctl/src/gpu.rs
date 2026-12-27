@@ -573,7 +573,7 @@ fn said_by(mut child: std::process::Child, wait: std::time::Duration) -> Option<
     if said.is_none() {
         let _ = child.kill();
     }
-    std::thread::spawn(move || child.wait());
+    crate::ask::reap(child);
     said
 }
 

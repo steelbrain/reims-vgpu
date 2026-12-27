@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// What `git -C <dir> <args>` writes on its stdout, where it runs and succeeds.
+#[expect(clippy::disallowed_methods, reason = "a build waits for its tools")]
 pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")

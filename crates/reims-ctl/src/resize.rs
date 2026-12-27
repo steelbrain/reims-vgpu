@@ -88,6 +88,10 @@ pub fn resize(vm: &Vm, size_mib: u64) -> Result<String> {
         "its disk can't grow there",
     )?;
     let img = install::qemu_img(vm.config.profile)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ended early, it leaves half a change"
+    )]
     let out = Command::new(&img)
         .args(["resize", "-q", "-f", format.as_str()])
         .arg(&disk)

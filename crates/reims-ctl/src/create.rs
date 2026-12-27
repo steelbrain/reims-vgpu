@@ -2561,6 +2561,10 @@ fn convert_dmg(
 /// with its image still in the host's memory, so the image is written to its disk before this says
 /// it is there: a person can delete the original at once.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a disk's conversion, which `go` ends"
+)]
 pub(crate) fn convert_told(
     img: &Path,
     args: &[&str],

@@ -324,6 +324,7 @@ fn unpack(tree: &Tree, archive: &Path, version: &str, work: &Path, host: &Host) 
         Some(root) if cfg!(windows) => PathBuf::from(root).join(r"System32\tar.exe"),
         _ => "tar".into(),
     };
+    #[expect(clippy::disallowed_methods, reason = "it unpacks the release")]
     let out = Command::new(tar)
         .env_remove("TAR_OPTIONS")
         .args(["--no-same-owner", "-x", "-f"])

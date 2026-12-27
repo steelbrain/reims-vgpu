@@ -120,8 +120,7 @@ impl Drop for Awake {
         if let Some(mut child) = self.held.take() {
             // Its input ends first: a command it ran ends by that.
             drop(child.stdin.take());
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::ask::end_within(&mut child, std::time::Duration::ZERO);
         }
         #[cfg(windows)]
         if self.before != 0 {

@@ -20,6 +20,7 @@ pub fn connect_within(
     path: &std::path::Path,
     _timeout: std::time::Duration,
 ) -> std::io::Result<UnixStream> {
+    #[allow(clippy::disallowed_methods, reason = "it does not wait")]
     UnixStream::connect(path)
 }
 

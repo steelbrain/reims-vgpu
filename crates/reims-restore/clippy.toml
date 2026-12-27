@@ -1,8 +1,22 @@
 # reims-restore's own: the repository root's bans (architecture 17.4) are the library's, whose
 # threads, locks and clocks come from its platform. reims-restore links nothing of the library.
 #
-# Tests are let off (each crate's root).
+# Tests are let off (each crate's root). What may wait without end, as a person's own work, says why
+# at its place, in an #[expect]'s reason.
 
 disallowed-methods = [
     { path = "std::fs::rename", reason = "a power cut leaves an empty file, or none: use sys::rename" },
+    { path = "std::process::Command::output", reason = "it may wait for ever" },
+    { path = "std::process::Command::status", reason = "it may wait for ever" },
+    { path = "std::process::Child::wait", reason = "it may wait for ever" },
+    { path = "std::process::Child::wait_with_output", reason = "it may wait for ever" },
+    { path = "std::os::unix::net::UnixStream::connect", reason = "it may wait for ever", allow-invalid = true },
+    { path = "std::net::TcpStream::connect", reason = "it may wait for ever: use connect_timeout" },
+    { path = "std::os::unix::net::UnixListener::accept", reason = "it may wait for ever", allow-invalid = true },
+    { path = "std::os::unix::net::UnixListener::incoming", reason = "it may wait for ever", allow-invalid = true },
+    { path = "std::net::TcpListener::accept", reason = "it may wait for ever" },
+    { path = "std::net::TcpListener::incoming", reason = "it may wait for ever" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "it may wait for ever: use recv_timeout" },
+    { path = "std::fs::File::lock", reason = "it may wait for ever" },
+    { path = "std::fs::File::lock_shared", reason = "it may wait for ever" },
 ]
