@@ -177,6 +177,32 @@ mod tests {
         refused("t", "work", "t is suspended, and its name can't change");
     }
 
+    /// The guards over a VM's files take no list entry of its own directory for another VM, one that
+    /// names it through a link or, on Windows, in another case among them.
+    #[test]
+    fn no_guard_takes_another_path_to_the_vm_for_another_vm() {
+        let env = Env::new("rename-same-dir");
+        let vm = x86_vm(&env, None);
+        #[cfg(unix)]
+        let again = {
+            let link = env.root.join("link");
+            std::os::unix::fs::symlink(&vm.dir, &link).unwrap();
+            link
+        };
+        #[cfg(windows)]
+        let again = std::path::PathBuf::from(vm.dir.to_str().unwrap().to_uppercase());
+        assert_ne!(again, vm.dir);
+        Registry::change(&mut |_| {}, |reg| reg.add("again", &again)).unwrap();
+        let another =
+            |except: Option<&std::path::Path>| runtime::other_using(except, "w", |_| true).unwrap();
+        assert!(another(None).is_some());
+        assert_eq!(another(Some(&vm.dir)), None);
+        assert_eq!(another(Some(&again)), None);
+        crate::suspend::suspended_on(&vm.dir, &[vm.disk()]);
+        let other = runtime::other_suspended(&vm, "w", |_| true).unwrap();
+        assert!(other.is_none());
+    }
+
     /// Whichever step of a rename is refused, as on a full disk, it is made whole or leaves both
     /// files byte for byte as they were. One cut off at any step, as by a kill, is finished by the
     /// same command where it isn't made: no VM is lost, or on the list twice.

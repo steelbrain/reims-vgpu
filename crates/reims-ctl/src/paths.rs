@@ -24,6 +24,7 @@
 //! in Windows' own form, `\` between their parts: those reims-ctl makes, those a variable above
 //! or the user gives it ([`native`]), and those it prints with the home as `~` ([`tilde`]).
 
+use reims_restore::sys::steps;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -282,6 +283,12 @@ pub fn absolute(p: &str) -> PathBuf {
 /// `p` with its links resolved, or as it is where it can't be.
 pub fn real(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Whether `a` and `b` are one directory: by their paths alone where either is not there, as two
+/// on a drive that is not plugged in.
+pub fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || steps::canonicalize(a).is_ok_and(|a| steps::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// The file name of `p`, for display; empty where it has none.

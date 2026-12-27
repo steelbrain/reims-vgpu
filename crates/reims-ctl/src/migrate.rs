@@ -34,7 +34,7 @@
 //!   start.
 
 use crate::gpu::GpuInfo;
-use crate::paths;
+use crate::paths::{self, same_dir};
 use crate::vm::{CONFIG_FILE, Registry, Vm};
 use anyhow::{Context, Result};
 use reims_restore::sys::steps;
@@ -379,12 +379,6 @@ pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
              start"
         ));
     }
-}
-
-/// Whether `a` and `b` are one directory: by their paths alone where either is not there, as two
-/// on a drive that is not plugged in.
-fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || steps::canonicalize(a).is_ok_and(|a| steps::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// Carries out migration `n`'s `plan` on `vm`: the line telling what happened, or None where
