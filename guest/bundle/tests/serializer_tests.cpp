@@ -60,6 +60,7 @@
 #include "reims_graphics_wire.h"
 #include "rgfx_argument_reply.hpp"
 #include "rgfx_long_wait_writer.hpp"
+#include "rgfx_standing_log.hpp"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing, expectMessage
 
 void rgfxSlabTests();
@@ -2552,6 +2553,41 @@ void test_ring_room_sleeps_count_for_the_line()
 	CHECK(z.note(1, false, 0, 500));
 	CHECK(!z.note(1, false, 1, 500));
 	CHECK(z.unlogged());
+}
+
+// A post that waited for room goes on while the log stands: the room line, which comes with a
+// writer's first sleep, is written on the reports' queue (rgfxLogReport), not on the posting
+// thread. (It was, and a post of WindowServer's main thread stood with the log.)
+void test_ring_room_line_holds_no_post()
+{
+	constexpr uint32_t kData = 0x1000;
+	TestRing ring(kData);
+	RgfxRingWriter writer(ring.base(), kData, 1, TestRing::doorbell, nullptr);
+	uint8_t msg[256] = {};
+	while (writer.tryPost(RGFX_CMD_COMMAND_BUFFER, msg, sizeof(msg), nullptr)) {
+	}
+	const uint64_t full = ring.producer();
+	const int held = StandingLog::held.load();
+	StandingLog::at = "room: ";
+	std::atomic<bool> posted{false};
+	std::thread poster([&] {
+		writer.post(RGFX_CMD_COMMAND_BUFFER, msg, sizeof(msg), nullptr);
+		posted = true;
+	});
+	// The host takes everything once the post has slept, as its line says.
+	for (int i = 0; i < 5000 && StandingLog::held.load() == held; i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	const bool stood = StandingLog::held.load() != held;
+	__atomic_store_n(reinterpret_cast<uint64_t *>(ring.mem.data() +
+	                                              __builtin_offsetof(RgfxRingHeader, consumer)),
+	                 full, __ATOMIC_RELEASE);
+	for (int i = 0; i < 5000 && !posted; i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	const bool wentOn = posted;
+	StandingLog::at = nullptr;
+	poster.join();
+	CHECK(stood);
+	CHECK(wentOn);
 }
 
 // Blocks of a plain buffer standing in for the device region, as a queue's pool hands them out
@@ -8096,6 +8132,7 @@ int main(int argc, char **argv)
 	test_waiting_writes_past_the_caps_are_lost();
 	test_the_stop_ends_the_waiting_writes();
 	test_ring_room_sleeps_count_for_the_line();
+	test_ring_room_line_holds_no_post();
 	test_command_buffer_encoder();
 	test_command_buffer_storage();
 	test_command_buffer_stores();

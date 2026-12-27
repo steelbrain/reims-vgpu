@@ -67,6 +67,7 @@
 #import "RgfxUploads.h"
 
 #include "RgfxCommitOrder.hpp"
+#include "rgfx_standing_log.hpp"
 #include "RgfxTextureUploads.hpp"
 #include "RgfxHeapSizes.hpp"
 #include "RgfxSlabs.hpp"
@@ -28656,6 +28657,85 @@ void test_iosurface_cached()
 	rgfxIOSurfaceKeepFlush(); // nothing kept outlives the test's region
 }
 
+// How far the test has moved the bundle's clock of uptime (clock_gettime_nsec_np) ahead, which
+// this binary's own function reads for the sources in it.
+static std::atomic<uint64_t> g_uptimeAhead{0};
+extern "C" uint64_t clock_gettime_nsec_np(clockid_t clock)
+{
+	static const auto next = reinterpret_cast<decltype(&clock_gettime_nsec_np)>(
+	    dlsym(RTLD_NEXT, "clock_gettime_nsec_np"));
+	return next(clock) + (clock == CLOCK_UPTIME_RAW ? g_uptimeAhead.load() : 0);
+}
+
+// The making of a surface's view goes on while the log stands: the line of the copies and the
+// views, which comes with one of them once a minute, is written on the reports' queue
+// (rgfxLogReport), not on the thread that makes the view. (It was, and WindowServer's main thread
+// stood with the log.)
+void test_iosurface_copies_line_holds_no_view()
+{
+	Fixture fx;
+	int calls = 0;
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	struct Source {
+		static RgfxRegion::PagesAnswer pages(void *, const void *, uint64_t, uint64_t, uint32_t,
+		                                     bool, const RgfxSurfacePagesLayout *,
+		                                     uint64_t *offset, uint64_t *serial, bool *fresh,
+		                                     bool *cached)
+		{
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+			*serial = 1;
+			*fresh = true;
+			*cached = false;
+			return RgfxRegion::kPagesGiven;
+		}
+		static void release(void *, uint64_t) {}
+	} src;
+	region.setSurfaceSource(nullptr, &Source::release, &src);
+	region.setSurfacePagesSource(&Source::pages, 16, &src);
+	NSDictionary *props = @{
+		(id)kIOSurfaceWidth : @16,
+		(id)kIOSurfaceHeight : @16,
+		(id)kIOSurfaceBytesPerElement : @4,
+		(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('BGRA')),
+	};
+	MTLTextureDescriptor *td =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                      width:16 height:16 mipmapped:NO];
+	auto view = [&] {
+		IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+		bool made = false;
+		@autoreleasepool {
+			made = [RgfxIOSurfaceTexture textureWithDescriptor:td
+			                                         iosurface:s
+			                                             plane:0
+			                                            region:&region
+			                                            device:nil
+			                                        serializer:&fx.ser] != nil;
+		}
+		CFRelease(s);
+		return made;
+	};
+	rgfxIOSurfaceKeepFlush();
+	CHECK(view()); // the minute counts from here at the latest
+	g_uptimeAhead += 61ull * NSEC_PER_SEC;
+	const int held = StandingLog::held.load();
+	StandingLog::at = "surface copies";
+	std::atomic<int> made{-1};
+	std::thread maker([&] { made = view() ? 1 : 0; });
+	for (int i = 0; i < 5000 && (made.load() == -1 || StandingLog::held.load() == held); i++)
+		usleep(1000);
+	const int answer = made.load();
+	const bool stood = StandingLog::held.load() != held;
+	StandingLog::at = nullptr;
+	maker.join();
+	CHECK(stood);
+	CHECK(answer == 1);
+	rgfxIOSurfaceKeepFlush(); // nothing kept outlives the test's region
+	drainRing(fx.ring);
+}
+
 // A texture newTextureWithDescriptor:iosurface:plane: cannot make is nil, as Metal answers one,
 // and never silently: each cause logs one "RGFX:" line per surface, however often it is asked.
 // A surface whose view is refused in place and that has no room for a copy names the checks that
@@ -29260,6 +29340,7 @@ int main(int argc, char **argv)
 		test_iosurface_keep();
 		test_iosurface_keep_adaptive();
 		test_iosurface_pages_looked_at_once();
+		test_iosurface_copies_line_holds_no_view();
 		test_iosurface_in_place_fallback();
 		test_iosurface_cache_every_alignment();
 		test_iosurface_unpadded_rows_in_place();

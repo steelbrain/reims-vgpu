@@ -575,22 +575,34 @@ void reportCopies(uint64_t now)
 	const bool fallback = gCacheEvery.load(std::memory_order_relaxed) &&
 	                      ca + cu + cr + cn + cun + ch !=
 	                          forAlignment + unsupported + refused + noRoom + uncached + byHost;
-	// The process's id and name are the log's own.
-	os_log_with_type(rgfxLog(), fallback ? OS_LOG_TYPE_DEFAULT : OS_LOG_TYPE_INFO,
-	                 "RGFX: surface copies, %.1f s, unlock seeds %{public}s: %llu uploads %.1f MiB "
-	                 "%.2f ms (%llu mid-write, %llu synced again at the unlock, %llu asks for it), "
-	                 "%llu write-backs %.1f MiB %.2f ms; views made: %llu in place (%llu cached), "
-	                 "copies %llu for alignment, %llu unsupported, %llu refused by the kext, %llu "
-	                 "with no room in the kext, %llu asked uncached where every surface is cached, "
-	                 "%llu refused by the device; copy blocks: %llu shared, %llu own; cached "
-	                 "surfaces: %llu named mid-write, %llu filled again at the unlock, %llu asks "
-	                 "for it",
-	                 (now - last) / 1e9, seeds > 0 ? "on" : seeds == 0 ? "off" : "unknown",
-	                 uc - upCount, (ub - upBytes) / 1048576.0, (un - upNs) / 1e6, um - upMidWrite,
-	                 ul - syncsAtUnlock, ua - unlockAsks, wc - wbCount, (wb - wbBytes) / 1048576.0,
-	                 (wn - wbNs) / 1e6, ip - inPlace, cc - cached, ca - forAlignment,
-	                 cu - unsupported, cr - refused, cn - noRoom, cun - uncached, ch - byHost,
-	                 cs - shared, co - own, nm - namedMidWrite, rf - refills, ra - refillAsks);
+	// What came since the last line, read here: the line is written on the reports' queue, not on
+	// the thread that made the copy or the view (rgfxLogReport).
+	const double seconds = (now - last) / 1e9;
+	const uint64_t ups = uc - upCount, upSize = ub - upBytes, upTime = un - upNs,
+	               midWrite = um - upMidWrite, synced = ul - syncsAtUnlock, asks = ua - unlockAsks,
+	               wbs = wc - wbCount, wbSize = wb - wbBytes, wbTime = wn - wbNs,
+	               places = ip - inPlace, caches = cc - cached, aligned = ca - forAlignment,
+	               unsup = cu - unsupported, kextRefused = cr - refused, roomless = cn - noRoom,
+	               askedUncached = cun - uncached, hostRefused = ch - byHost, sharedBlocks = cs - shared,
+	               ownBlocks = co - own, named = nm - namedMidWrite, filled = rf - refills,
+	               fillAsks = ra - refillAsks;
+	rgfxLogReport(^{
+		// The process's id and name are the log's own.
+		os_log_with_type(rgfxLog(), fallback ? OS_LOG_TYPE_DEFAULT : OS_LOG_TYPE_INFO,
+		                 "RGFX: surface copies, %.1f s, unlock seeds %{public}s: %llu uploads %.1f "
+		                 "MiB %.2f ms (%llu mid-write, %llu synced again at the unlock, %llu asks "
+		                 "for it), %llu write-backs %.1f MiB %.2f ms; views made: %llu in place "
+		                 "(%llu cached), copies %llu for alignment, %llu unsupported, %llu refused "
+		                 "by the kext, %llu with no room in the kext, %llu asked uncached where "
+		                 "every surface is cached, %llu refused by the device; copy blocks: %llu "
+		                 "shared, %llu own; cached surfaces: %llu named mid-write, %llu filled "
+		                 "again at the unlock, %llu asks for it",
+		                 seconds, seeds > 0 ? "on" : seeds == 0 ? "off" : "unknown", ups,
+		                 upSize / 1048576.0, upTime / 1e6, midWrite, synced, asks, wbs,
+		                 wbSize / 1048576.0, wbTime / 1e6, places, caches, aligned, unsup,
+		                 kextRefused, roomless, askedUncached, hostRefused, sharedBlocks, ownBlocks,
+		                 named, filled, fillAsks);
+	});
 	last = now;
 	upCount = uc, upBytes = ub, upNs = un, upMidWrite = um, syncsAtUnlock = ul, unlockAsks = ua;
 	wbCount = wc, wbBytes = wb, wbNs = wn;

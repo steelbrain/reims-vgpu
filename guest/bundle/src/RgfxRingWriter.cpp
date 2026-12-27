@@ -491,10 +491,16 @@ void RgfxRingWriter::noteSleep(std::chrono::steady_clock::time_point from, bool 
 
 void RgfxRingWriter::logSleeps(const RgfxRingRoomSleeps &seen) const
 {
-	os_log(rgfxLog(),
-	       "RGFX: ring %u room: %llu sleeps (%llu ended by a SUBMIT_ROOM record), %llu us asleep "
-	       "in all, %llu us at most",
-	       m_ringId, seen.sleeps, seen.woken, seen.sleptNs / 1000, seen.mostNs / 1000);
+	const uint32_t ring = m_ringId;
+	const RgfxRingRoomSleeps s = seen;
+	// The first comes with a post that waited for room: the post goes on, whatever the log waits
+	// for.
+	rgfxLogReport(^{
+		os_log(rgfxLog(),
+		       "RGFX: ring %u room: %llu sleeps (%llu ended by a SUBMIT_ROOM record), %llu us "
+		       "asleep in all, %llu us at most",
+		       ring, s.sleeps, s.woken, s.sleptNs / 1000, s.mostNs / 1000);
+	});
 }
 
 bool RgfxRingWriter::tryPost(uint32_t type, const void *message, uint32_t size, uint64_t *out_seqno,

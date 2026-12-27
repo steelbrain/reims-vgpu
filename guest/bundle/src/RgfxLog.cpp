@@ -16,6 +16,15 @@ os_log_t rgfxLog()
 	return log;
 }
 
+void rgfxLogReport(dispatch_block_t write)
+{
+	// Never released, as the log object: a report may come while the process exits.
+	static dispatch_queue_t queue = dispatch_queue_create(
+	    "com.reims.rgfx.log-reports",
+	    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+	dispatch_async(queue, write);
+}
+
 bool rgfxLogToStderr()
 {
 	struct stat st;
