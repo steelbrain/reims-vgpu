@@ -9,7 +9,8 @@
 //!   longer. On an RTX 5080 a retained context changed no such load's clocks. A load that leaves the
 //!   GPU idle most of the time is the other way round, as the context holds the clocks up: 0.166 ms
 //!   a command buffer beside it and 0.42 to 0.67 ms without it on the RTX 3090, 0.348 and 0.512 ms
-//!   on the RTX 2080. Without it such a load has the clocks a native host gives it.
+//!   on the RTX 2080. A guest's desktop is such a load, so the graphics device's arm holds a lease
+//!   for its whole life (reims-vgpu's `graphics::nvidia`), and the context goes with the arm.
 //! - **Opened** as the first lease is taken, on a thread of its own: the retain took 0.09 to
 //!   0.3 s on those GPUs, and up to 0.7 s on a busy host. What needs the GPU waits for it
 //!   ([`Lease::gpu`]): a session's first decode, or an encoder's make. A thread that others wait
