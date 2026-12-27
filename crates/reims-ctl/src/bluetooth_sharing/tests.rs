@@ -1121,6 +1121,47 @@ fn an_install_stopped_at_any_command_leaves_whole_services(old: &str, then: Then
     assert!(bad.is_empty(), "{} findings: {bad:#?}", bad.len());
 }
 
+/// What an install couldn't put back stays in its copy through a next one that fails before it has
+/// all of its own files, and goes with one that ends well.
+#[test]
+fn the_last_copy_of_a_file_stays_until_an_install_ends() {
+    let env = crate::testenv::Env::new("services-last-copy");
+    let files = files(&env.root);
+    let carried = env.root.join("carried");
+    let install = |bytes: &str, stops: &[(At, Then)]| {
+        fs::write(&carried, bytes).unwrap();
+        let from = Stdio::from(fs::File::open(&carried).unwrap());
+        let script = install_script(&[files.bluetooth_part(1000, 4)]);
+        run_stopping(&env.root, &script, from, stops)
+    };
+    let at = |tool: &str, nth| At {
+        tool: tool.into(),
+        nth,
+    };
+    let copy = files.bluetooth.program.with_extension("old");
+    assert!(install("old1", &[]).0 && !copy.exists());
+    let (_, _, commands) = install("old1", &[]);
+    let last = |tool: &str| commands.iter().filter(|c| c.tool == tool).count();
+    // The first move back fails, that of the program.
+    let undone = [
+        (at("systemctl", last("systemctl") - 1), Then::Fails),
+        (at("mv", last("mv")), Then::Fails),
+    ];
+    let (done, said, _) = install("new1", &undone);
+    assert!(
+        !done && said.contains(&copy.display().to_string()),
+        "{said}"
+    );
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "old1");
+    let (done, said, _) = install("new2", &[(at("chmod", 0), Then::Fails)]);
+    assert!(
+        !done && said.contains("before it changed anything"),
+        "{said}"
+    );
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "old1");
+    assert!(install("new3", &[]).0 && !copy.exists());
+}
+
 /// [`an_install_stopped_at_any_command_leaves_whole_services`], over each of what may be there.
 mod an_install_stopped_at_any_command {
     use super::{Then, an_install_stopped_at_any_command_leaves_whole_services as stopped};

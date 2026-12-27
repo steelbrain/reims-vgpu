@@ -843,7 +843,7 @@ fn install_script(parts: &[Part]) -> String {
     let mut script = format!(
         "set -eu\n\
          umask 022\n\
-         begun= kept=\n\
+         copied= begun= kept=\n\
          finish() {{\n\
          r=$?\n\
          trap - EXIT\n\
@@ -860,14 +860,14 @@ fn install_script(parts: &[Part]) -> String {
          elif [ $r != 0 ]; then\n\
          echo 'The install failed before it changed anything.' >&2\n\
          fi\n\
-         [ -n \"$kept\" ] || rm -f{old}\n\
+         [ -z \"$copied\" ] || [ -n \"$kept\" ] || rm -f{old}\n\
          rm -f {all}{new}\n\
          exit $r\n\
          }}\n\
          trap finish EXIT\n\
          trap 'exit 1' HUP INT TERM\n\
          mkdir -p {folder}\n\
-         rm -f{new}{old}\n\
+         rm -f{new}\n\
          cat >{all}\n\
          [ $(wc -c <{all}) -eq {size} ]\n"
     );
@@ -888,7 +888,9 @@ fn install_script(parts: &[Part]) -> String {
         ));
         first += p.size;
     }
-    script.push_str(&format!("rm -f {all}\n"));
+    // The copies that are there may be the last ones of an install that couldn't put them back: they
+    // stay until this one's files are whole beside them.
+    script.push_str(&format!("rm -f {all}\ncopied=yes\nrm -f{old}\n"));
     script.push_str(&lines(&|f| format!("[ ! -e {f} ] || cp -p {f} {f}.old\n")));
     script.push_str("begun=yes\n");
     script.push_str(&own(&|_, unit, both| {
