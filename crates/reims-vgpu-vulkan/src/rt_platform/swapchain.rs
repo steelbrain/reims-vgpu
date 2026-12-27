@@ -1085,13 +1085,13 @@ impl RtSwapchain {
         }
         let api = &self.swapchain_api;
         let counted = window_times::on();
-        let mailbox = shows_newest(self.mode);
+        let mode = present_mode_name(self.mode);
         let mut called = 0;
         let mut call_returned = 0;
         let mut held = None;
         let present = |queue: vk::Queue| {
             called = trace::now();
-            let call = present_call::begin(mailbox);
+            let call = present_call::begin(mode);
             // SAFETY: the present is the only call on rt's presenting queue, inside its lock; the
             // image was taken from this swapchain and its semaphore's signal is submitted, as its
             // command buffer is scheduled. A fence is chained only where the device enabled

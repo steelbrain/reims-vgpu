@@ -10460,9 +10460,9 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 5)]);
     guest.send(&device, present_surface(0x77));
     presents_waiting(&device, 1);
-    present_call::say_returned(present_call::begin(false).end());
+    present_call::say_returned(present_call::begin("FIFO").end());
     let began = reims_vgpu_graphics::trip::now_ns();
-    let call = present_call::begin(false);
+    let call = present_call::begin("FIFO_LATEST_READY");
     std::thread::sleep(Duration::from_millis(1000));
     let early = said();
     // Where the host let the test stand meanwhile, a line by now is right.
@@ -10472,7 +10472,7 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     );
     assert!(eventually(|| !said().is_empty()), "said while it is held");
     present_call::say_returned(call.end());
-    let call = present_call::begin(true);
+    let call = present_call::begin("MAILBOX");
     std::thread::sleep(Duration::from_millis(2500));
     present_call::say_returned(call.end());
     logging::clear_hook();
@@ -10481,7 +10481,10 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     assert!((lines.iter()).all(|(level, _)| *level == log::Level::Info));
     let held = seconds_after(&lines[0].1, "the window system holds a window's frame for ");
     assert!(
-        held >= 2.0 && lines[0].1.contains("vkQueuePresentKHR with FIFO: "),
+        held >= 2.0
+            && lines[0]
+                .1
+                .contains("vkQueuePresentKHR with FIFO_LATEST_READY: "),
         "{lines:?}"
     );
     let took = seconds_after(

@@ -11,9 +11,10 @@
 //! next is of a call begun [`SAID_EVERY`] later at the earliest, so a driver that holds every
 //! frame does not fill the log.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::core::sync::Mutex;
 use crate::core::trace;
 
 /// How long the call runs before it is said.
@@ -26,8 +27,8 @@ const SAID_EVERY: Duration = Duration::from_secs(60);
 static BEGAN: AtomicU64 = AtomicU64::new(0);
 /// [`BEGAN`] of the last call that returned.
 static RETURNED: AtomicU64 = AtomicU64::new(0);
-/// Whether the last call's swapchain presents with MAILBOX (else FIFO).
-static MAILBOX: AtomicBool = AtomicBool::new(false);
+/// The name of the present mode of the last call's swapchain.
+static MODE: Mutex<&str> = Mutex::new("");
 /// [`BEGAN`] of the last call said.
 static SAID: AtomicU64 = AtomicU64::new(0);
 
@@ -44,10 +45,10 @@ fn seconds(ns: u64) -> f64 {
 #[derive(Debug)]
 pub struct Call(u64);
 
-/// A call begins now, on a swapchain that presents with MAILBOX (`mailbox`), else FIFO.
-pub fn begin(mailbox: bool) -> Call {
+/// A call begins now, on a swapchain whose present mode is named `mode`.
+pub fn begin(mode: &'static str) -> Call {
     let now = trace::now();
-    MAILBOX.store(mailbox, Ordering::Relaxed);
+    *MODE.lock() = mode;
     BEGAN.store(now, Ordering::Release);
     Call(now)
 }
@@ -87,11 +88,7 @@ pub fn say_standing() {
     {
         return;
     }
-    let mode = if MAILBOX.load(Ordering::Relaxed) {
-        "MAILBOX"
-    } else {
-        "FIFO"
-    };
+    let mode = *MODE.lock();
     log::info!(
         target: "reims_vgpu::graphics",
         "the window system holds a window's frame for {:.1} s so far, in vkQueuePresentKHR with \
