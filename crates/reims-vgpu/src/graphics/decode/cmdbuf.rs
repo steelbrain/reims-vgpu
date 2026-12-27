@@ -130,6 +130,22 @@
 //! host (car 12, `submit_probe`), 0.26 ms of it from the take (11-03). Any other buffer gets it at
 //! its commit, behind an order on the GPU ([`Line`]), or at its scheduling.
 //!
+//! **At the platform's scheduling, not its submission.** The runtime can also run a handler as a
+//! buffer is submitted, on its submit thread (`add_submitted_handler`), about 13,600 instructions
+//! and one context switch cheaper a buffer (counted by metal2vulkan on a Radeon 780M). At 1,000
+//! buffers a second that is well under 1% of a core, and the records stay where they are, as the
+//! two points differ. The runtime runs a scheduled handler even while it holds the buffer back
+//! because its queue has no room; it submits that buffer only once an earlier one completes.
+//! - A buffer that waits for an event or a compile, and one behind it, would let its queue go, and
+//!   post the `CB_SUBMITTED` its process waits for, up to a completion late. The stand-in of one
+//!   that waits holds its queue too.
+//! - One with a scheduled handler or waiter (`SCHEDULED_WANTED`, a present's handler among them)
+//!   would run it as late.
+//! - Any other could post there, but an app that reads its status would find it `Committed` for
+//!   longer, and a queue's records, posted from two threads, would need an order between them.
+//!
+//! The runtime also drops a submitted handler unrun where the buffer ends before its submission.
+//!
 //! **Two kinds of failure.** A message or op that will not parse structurally — a
 //! short message, a bad `len`, an op body too short for a header — is a protocol
 //! error, reported as a [`DecodeError`] and the work abandoned. A structurally

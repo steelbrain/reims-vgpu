@@ -1848,7 +1848,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     }
 
     /// Run first of the scheduled handlers, on rt's completion thread once the command buffer is
-    /// scheduled: rt fixes its place in its queue's order at the commit.
+    /// scheduled: rt fixes its place in its queue's order at the commit. Not rt's submitted
+    /// handler, which runs later where the queue has no room: the guest's records may not wait for
+    /// that (reims-vgpu's `graphics::decode::cmdbuf`, "At the platform's scheduling").
     fn add_submission_handler(&self, block: ScheduledHandler) {
         let handler = scheduled(block);
         self.hold("addSubmissionHandler", |h| &mut h.submission, handler);
