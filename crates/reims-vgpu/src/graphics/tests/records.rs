@@ -544,6 +544,12 @@ impl Machine {
         on
     }
 
+    /// Saves the device, which nothing refuses.
+    fn allowed(&self) {
+        let refused = saved(&self.device).err();
+        assert_eq!(refused.as_ref().map(Refused::why), None, "a save refused");
+    }
+
     /// The save's refusal.
     fn refused(&self) -> String {
         saved(&self.device).unwrap_err().why().to_owned()
@@ -1984,7 +1990,7 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
         vm.pages_block(1, pages, &[(7, 2)], 0);
         vm.send(buffer_over_block(&vm, buffer, pages, 0));
         vm.settled(1);
-        assert!(saved(&vm.device).is_ok());
+        vm.allowed();
         hold(&mut vm);
         vm.settled(1);
         let why = vm.refused();
@@ -2020,7 +2026,7 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
         assert_eq!(vm.address_of(id), (RGFX_STATUS_OK, at));
     }
     vm.settled(1);
-    assert!(saved(&vm.device).is_ok());
+    vm.allowed();
     // A guest that takes the address in the block's answer holds it as long as the block.
     let mut vm = Machine::made(false, true, false).up(0, 0);
     assert_ne!(vm.pages_block(1, pages, &[(7, 2)], 0), 0);
