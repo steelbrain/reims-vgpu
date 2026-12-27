@@ -1066,9 +1066,9 @@ bluetoothd, and macOS restarted. We know of no such panic on macOS 12 or 13.
 
 macOS in an Intel Mac VM has Bluetooth where you turn wireless on for the VM ([Wi-Fi and Bluetooth in
 a VM](wireless.md)), which works on Linux hosts for now. Given a Bluetooth adapter as a USB device
-instead, macOS 13.7.8, 15.7.9 and 26.7.2 don't use it. macOS 11.7.10 does. `reims-ctl usb NAME
---remove` takes the adapter away. We've tried it with the adapter QEMU emulates, not with one from a
-shop, and not on macOS 12 and 14.
+instead, macOS 13.7.8, 14.8.9, 15.7.9 and 26.7.2 don't use it. macOS 11.7.10 does. `reims-ctl usb
+NAME --remove` takes the adapter away. We've tried it with the adapter QEMU emulates, not with one
+from a shop, and not on macOS 12.
 
 ## The GPU has stopped
 
