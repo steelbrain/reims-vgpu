@@ -981,7 +981,13 @@ fn a_network_of_both_is_tried_by_wpa3_too() {
         with.profiles.retain(|(name, _)| name != "Loft");
         let mut played = Played::with(with);
         played.reports();
-        played.join("Loft", Security::Wpa3, password());
+        // As the guest asks for it, which does WPA3 where the network has it.
+        let asks = if ways.contains(&8) {
+            Security::Wpa3
+        } else {
+            Security::Wpa2
+        };
+        played.join("Loft", asks, password());
         played.started("Loft", "Loft", Mode::Given);
         played
     };
