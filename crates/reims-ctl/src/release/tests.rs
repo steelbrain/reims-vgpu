@@ -111,10 +111,9 @@ fn packed(dir: &Path, name: &str) -> BTreeMap<String, Vec<u8>> {
     };
     let made = std::process::Command::new(tar)
         .env("COPYFILE_DISABLE", "1")
-        .arg("-C")
-        .arg(dir)
+        .current_dir(dir)
         .arg("-czf")
-        .arg(&archive)
+        .arg(format!("{name}.tar.gz"))
         .arg(name)
         .status();
     assert!(made.unwrap().success());
@@ -162,9 +161,10 @@ fn lay_out(root: &Path, version: &str, committed: &str) {
     );
 }
 
-/// An archive of [`OLD`] unpacked at `env`, with a file of the user's own in it.
+/// An archive of [`OLD`] unpacked at `env`, with a file of the user's own in it, in a folder whose
+/// name has a letter that most of Windows' code pages lack.
 fn unpacked(env: &Env) -> Tree {
-    let root = env.root.join("reims");
+    let root = env.root.join("Łuk's reims");
     lay_out(&root, OLD, "2026-12-14T03:00:00Z");
     std::fs::write(root.join("notes.txt"), "mine").unwrap();
     tree_at(&root, OLD)
