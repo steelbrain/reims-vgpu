@@ -643,7 +643,7 @@ fn run_from(dir: &Path, vm: &Vm, q: &mut Qmp) -> Result<()> {
     let used = vm.dir.join(USED);
     let _ = steps::remove_dir_all(&used);
     steps::rename(dir, &used)?;
-    if let Err(e) = q.execute("cont", None) {
+    if let Err(e) = q.cont() {
         steps::rename(&used, dir)?;
         return Err(e);
     }
@@ -1081,7 +1081,7 @@ fn turned_off(vm: &Vm, socket: &Path, gone: &dyn Fn() -> bool) -> anyhow::Error 
     }
     let runs_on = || -> Result<()> {
         let mut q = Qmp::connect(socket, END_WAIT)?;
-        q.execute("cont", None)?;
+        q.cont()?;
         crate::usb::put_back(vm, &mut q);
         Ok(())
     };
@@ -1124,8 +1124,8 @@ fn save(
     if given_up {
         return Err(GivenUp.into());
     }
-    match q.execute("cont", None) {
-        Ok(_) => Err(runs_on_for(name, &format!("{why:#}"))),
+    match q.cont() {
+        Ok(()) => Err(runs_on_for(name, &format!("{why:#}"))),
         Err(_) if gone() => Err(anyhow!(
             "{name} is off, and its save was not finished: QEMU ended while it wrote it{}. What was \
              unsaved in its open apps is lost; reims-ctl start {name} boots it",

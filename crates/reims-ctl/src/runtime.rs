@@ -451,7 +451,7 @@ fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
     if cut_off {
         crate::suspend::end_cut_off(&mut q)?;
     }
-    q.execute("cont", None)?;
+    q.cont()?;
     if cut_off {
         crate::suspend::clear_cut_off(vm, &mut q);
     }

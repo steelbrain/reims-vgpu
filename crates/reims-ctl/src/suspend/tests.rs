@@ -539,6 +539,47 @@ fn a_save_refused_at_any_step_lets_the_guest_run_on_or_is_whole() {
     assert_eq!(bad, Vec::<String>::new());
 }
 
+/// A load ends in one of two ways too: the guest runs, its state used up, or it never ran, and the
+/// VM's every file is as it was, for the next start to try again.
+#[test]
+fn a_load_refused_at_any_step_keeps_the_state_or_uses_it_up() {
+    let mut bad = Vec::new();
+    let steps = steps::refused_in_turn(
+        |turn| {
+            let env = Env::new("suspend-load-refused");
+            let (vm, _, answer) = suspended(&env, "sus-lr", json!({ "status": "completed" }));
+            answer.unwrap();
+            let was = files_of(&vm.dir);
+            let mut runs = false;
+            let fake = Fake::new("sus-lr-load", move |command, _| match command {
+                "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+                "query-status" => Some(Ok(json!({ "running": runs }))),
+                "cont" => {
+                    runs = true;
+                    None
+                }
+                _ => None,
+            });
+            let mut q = fake.connect();
+            let answer = turn.run(|| open(&vm).and_then(|s| s.load_on(&mut q, &vm, &[&GO])));
+            (env, vm, was, fake, answer)
+        },
+        |(_env, vm, was, fake, answer), step| {
+            let said = fake.said();
+            let ran = said.iter().any(|c| c == "cont");
+            let whole = match &answer {
+                Ok(()) => ran && !saved(&vm),
+                Err(_) => !ran && files_of(&vm.dir) == was,
+            };
+            if !whole {
+                bad.push(format!("{step}: {answer:?}, QEMU was told {said:?}"));
+            }
+        },
+    );
+    assert!(steps.len() > 5, "{steps:#?}");
+    assert_eq!(bad, Vec::<String>::new());
+}
+
 /// The state of a suspended VM that a snapshot keeps comes back whole, or the VM says that it
 /// can't be brought back: never a state that a start takes for another. Once more, with nothing
 /// refused, it ends as it would have.

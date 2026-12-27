@@ -195,6 +195,19 @@ impl Qmp {
         self.execute("qom-set", Some(set)).map(drop)
     }
 
+    /// Lets the guest run. Where `cont` fails, as by an answer that never came, QEMU is asked
+    /// whether the guest runs all the same: an error says that it does not, or that QEMU answers
+    /// nothing.
+    pub fn cont(&mut self) -> Result<()> {
+        let Err(e) = self.execute("cont", None) else {
+            return Ok(());
+        };
+        match self.execute("query-status", None) {
+            Ok(status) if status["running"] == true => Ok(()),
+            _ => Err(e),
+        }
+    }
+
     /// Runs `command`: its answer, by the `id` QEMU gives back with it. One that comes after its
     /// own command's timeout is the next command's no more, and is left out.
     pub fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value> {
