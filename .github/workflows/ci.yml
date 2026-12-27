@@ -165,7 +165,7 @@ jobs:
       # rustfmt, clippy, clippy for x86_64-pc-windows-gnullvm and the tests, in each of reims-ctl's
       # three workspaces. The tests run once here, as on a person's computer that is unlike a
       # runner, with a home directory and a language that shell scripts and paths trip over
-      # (.github/odd-host.sh); a landing runs them plain in the lab.
+      # (.github/odd-host.sh); a landing runs them in the lab with the folder's name alone so.
       - name: make check-ctl
         run: make check-ctl CTL_UNDER=.github/odd-host.sh
       # The tests of a VM's own files, its snapshots and its suspend, on a FAT disk, as an external

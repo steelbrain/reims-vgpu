@@ -323,8 +323,9 @@ does not hold the next run for long, a job ends at about three times the time it
 reims-ctl's tests run there as on a person's computer that is unlike a runner, by
 `.github/odd-host.sh`: the home directory and the one for temporary files, which holds the tests'
 VMs, are in a folder whose name has a space, an apostrophe and letters outside ASCII, `SHELL` is not
-set, and the language is Turkish, whose decimal point is a comma. A landing runs them plain in the
-lab, so each run finds what the other can't. `make check-ctl CTL_UNDER=.github/odd-host.sh` runs
+set, and the language is Turkish, whose decimal point is a comma. A landing runs them in the lab with
+such a folder for temporary files and the rest of the host as it is, so each run finds what the
+other can't. `make check-ctl CTL_UNDER=.github/odd-host.sh` runs
 them so by hand. The Linux job then runs the tests of a VM's own files, its snapshots and its
 suspend, with the VMs on a FAT disk (`.github/fat-disk.sh`), as an external drive's is, which has no
 links, holes, sockets or permissions. A test of those modules that makes one of them itself is left

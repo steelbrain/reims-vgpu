@@ -148,8 +148,11 @@ LEGS = {
         f"{RUSTDOC} --features {DOC_FEATURES} --target {WINDOWS}",
         20, 5)], cheap=True),
     "ctl-lints": Leg("linux", [Step("scripts/internal/mac-lints.sh ctl", 25, 6)], cheap=True),
-    "ctl-tests": Leg("linux", [Step("\n".join(
-        f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL),
+    # The tests' files are in a folder with a space, an apostrophe and letters outside ASCII in its name, as a
+    # person's may be, and as in GitHub's runs of them (.github/odd-host.sh).
+    "ctl-tests": Leg("linux", [Step("\n".join([
+        'export TMPDIR="${TMPDIR:?}/Zoë Łuk\'s VMs"; mkdir -p "$TMPDIR"',
+        *(f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL)]),
         30, 10)]),
     "tests-mac": Leg("mac", [
         Step("scripts/internal/mac-tests.sh build", 40, 7),
