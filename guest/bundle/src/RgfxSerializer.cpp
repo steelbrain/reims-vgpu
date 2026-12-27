@@ -428,7 +428,7 @@ RgfxCreated RgfxSerializer::createHeapOverHostMemory(uint64_t size_bytes, uint32
 	msg.options = RgfxHostResourceOptions(options);
 	msg.heap_type = heap_type;
 	post(RGFX_CMD_HEAP_OVER_HOST_MEMORY, msg, out);
-	return out;
+	return regionImported(out);
 }
 
 RgfxCreated RgfxSerializer::createHeapOverHostMemoryAtHostAddress(uint64_t size_bytes,
@@ -550,6 +550,14 @@ RgfxCreated RgfxSerializer::madeOrNone(const RgfxCreated &created, RgfxPagesAnsw
 	return RgfxCreated{};
 }
 
+RgfxCreated RgfxSerializer::regionImported(const RgfxCreated &created)
+{
+	if (m_pagesLater)
+		return created; // an import there writes nothing
+	RgfxPagesAnswer answer = {};
+	return madeOrNone(created, &answer);
+}
+
 RgfxCreated RgfxSerializer::asTold(const RgfxCreated &created, uint64_t bytes)
 {
 	bytes = std::max<uint64_t>(bytes, 1);
@@ -569,6 +577,18 @@ RgfxCreated RgfxSerializer::asTold(const RgfxCreated &created, uint64_t bytes)
 
 RgfxCreated RgfxSerializer::createBufferOverHostMemory(uint64_t length, uint32_t options,
                                                        uint64_t region_offset, uint64_t align)
+{
+	return regionImported(postBufferOverHostMemory(length, options, region_offset, align));
+}
+
+RgfxCreated RgfxSerializer::createBufferOverImportedMemory(uint64_t length, uint32_t options,
+                                                           uint64_t region_offset)
+{
+	return postBufferOverHostMemory(length, options, region_offset, kDefaultAddressAlign);
+}
+
+RgfxCreated RgfxSerializer::postBufferOverHostMemory(uint64_t length, uint32_t options,
+                                                     uint64_t region_offset, uint64_t align)
 {
 	RgfxCreated out = {};
 	// No address left for it: no object, as Metal answers one it cannot place.
@@ -601,7 +621,7 @@ RgfxCreated RgfxSerializer::createBufferOverHostMemoryAtHostAddress(uint64_t len
 	msg.length = length;
 	msg.options = RgfxHostResourceOptions(options);
 	post(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, msg, out);
-	return out;
+	return regionImported(out);
 }
 
 RgfxCreated RgfxSerializer::createBufferOverSurfacePages(uint64_t length, uint32_t options,

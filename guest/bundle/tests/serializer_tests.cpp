@@ -1277,6 +1277,78 @@ void test_heap_over_host_memory_at_the_host_s_address()
 	CHECK(ids.allocAddress(0x1000, 1) == 0);
 }
 
+// Where the host does not say that its imports write nothing (IMPORT_ADDRESSES_LATER, setPagesLater),
+// as a Windows host's do, whose import undoes a write of the process's to the memory, each create of
+// a buffer or a heap over the region waits until the host has carried it out: it asks of the object
+// (PAGES_BUFFER_ADDRESS), after the create went, before its caller has it. One the host refused is
+// no object, its id destroyed and its pick given back; where no answer comes the object is as it
+// was. A host whose imports write nothing is asked nothing.
+void test_a_create_over_the_region_waits_for_its_import()
+{
+	TestRing ring(0x8000);
+	ring.setConsumerIdle(1);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	// Room for one pick, which each refused object gives back for the next.
+	RgfxIdSpace ids(RGFX_CONTEXT_VA_BASE, RgfxIdSpace::addressSpan(0x4000));
+	RgfxSerializer ser(writer, ids);
+	PagesAddressAsker asker;
+	ser.setAsker(&PagesAddressAsker::ask, &asker);
+	struct Create {
+		const char *name;
+		uint32_t type;
+		std::function<RgfxCreated()> make;
+	};
+	const Create creates[] = {
+		{"a buffer", RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+		 [&] { return ser.createBufferOverHostMemory(0x4000, 0, 0x40000); }},
+		{"a buffer at the host's address", RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+		 [&] { return ser.createBufferOverHostMemoryAtHostAddress(0x4000, 0, 0x40000); }},
+		{"a heap", RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+		 [&] { return ser.createHeapOverHostMemory(0x4000, 0, 1, 0x40000); }},
+	};
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	auto posted = [&](uint32_t type) {
+		RgfxObjId id = 0;
+		CHECK(ring.next(&h, &bytes) && h.type == type);
+		// Each message's object's id follows its header.
+		std::memcpy(&id, bytes.data() + sizeof(RgfxMsgHeader), sizeof(id));
+		return id;
+	};
+	for (const Create &create : creates) {
+		asker.asked.clear();
+		asker.answers = true;
+		asker.status = RGFX_STATUS_REFUSED;
+		RgfxCreated none = create.make();
+		CHECK(none.obj_id == 0 && !none.posted && none.gpu_address == 0);
+		const RgfxObjId refused = posted(create.type);
+		CHECK(asker.asked.size() == 1 && asker.asked[0].obj_id == refused);
+		CHECK(posted(RGFX_CMD_OBJECT_DESTROY) == refused && !ring.next(&h, &bytes));
+		for (int way = 0; way < 3; way++) {
+			ser.setPagesLater(way == 2);
+			asker.status = RGFX_STATUS_OK;
+			asker.answers = way == 0;
+			asker.asked.clear();
+			RgfxCreated made = create.make();
+			if (!made.posted || made.obj_id == 0)
+				std::fprintf(stderr, "%s, way %d: not made\n", create.name, way);
+			CHECK(made.posted && made.obj_id != 0 && posted(create.type) == made.obj_id);
+			CHECK(asker.asked.size() == (way == 2 ? 0u : 1u));
+			CHECK(way == 2 || asker.asked[0].obj_id == made.obj_id);
+			CHECK(!ring.next(&h, &bytes));
+			if (made.gpu_address != 0)
+				ser.releaseAddress(made.gpu_address);
+		}
+		ser.setPagesLater(false);
+	}
+	// Over bytes of a block that an object made imported (its `contents`), nothing is asked.
+	asker.asked.clear();
+	RgfxCreated over = ser.createBufferOverImportedMemory(0x1000, 0, 0x41000);
+	CHECK(over.posted && posted(RGFX_CMD_BUFFER_OVER_HOST_MEMORY) == over.obj_id);
+	CHECK(asker.asked.empty());
+}
+
 // A buffer over a pages block the host answered before its view had an address
 // (createBufferOverPagesLater, RGFX_FEATURE_IMPORT_ADDRESSES_LATER) picks no address: its message
 // names 0 and the pointer's offset, for the host to place it, and the answer's address is 0; one
@@ -8130,6 +8202,7 @@ int main(int argc, char **argv)
 	test_concurrent_compilation_task_count();
 	test_host_resource_options();
 	test_buffer_over_pages_at_the_host_s_address();
+	test_a_create_over_the_region_waits_for_its_import();
 	test_buffer_over_pages_at_the_host_s_address_later();
 	test_heap_over_host_memory_at_the_host_s_address();
 	test_a_buffer_over_pages_asks_whether_it_was_made_where_a_copy_would_not_fit();

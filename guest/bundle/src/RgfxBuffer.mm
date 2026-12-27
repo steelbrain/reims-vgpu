@@ -344,8 +344,25 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	if (serializer == nullptr) {
 		return nil; // a buffer must have a route to the host
 	}
-	RgfxCreated created = serializer->createBufferOverHostMemory(
-	    length, static_cast<uint32_t>(options), regionOffset);
+	return [RgfxBuffer bufferOfCreated:serializer->createBufferOverHostMemory(
+	                                       length, static_cast<uint32_t>(options), regionOffset)
+	                          contents:contents
+	                            length:length
+	                           options:options
+	                       deallocator:deallocator
+	                            device:device
+	                        serializer:serializer];
+}
+
+// The buffer over the region that `created` made at a pick of the process's; nil where it is none.
++ (instancetype)bufferOfCreated:(RgfxCreated)created
+                       contents:(void *)contents
+                         length:(NSUInteger)length
+                        options:(MTLResourceOptions)options
+                    deallocator:(void (^)(void))deallocator
+                         device:(id<MTLDevice>)device
+                     serializer:(RgfxSerializer *)serializer
+{
 	if (created.obj_id == 0) {
 		return nil; // no GPU address left for it
 	}
@@ -533,13 +550,16 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 		void (^done)(void) = nil;
 		if (appDeallocator != nil)
 			done = ^{ appDeallocator(pointer, length); };
-		RgfxBuffer *placed = [RgfxBuffer bufferOverHostMemoryWithContents:pointer
-		                                                     regionOffset:region->offsetOf(pointer)
-		                                                           length:length
-		                                                          options:options
-		                                                      deallocator:done
-		                                                           device:device
-		                                                       serializer:serializer];
+		// They are the contents of a buffer or heap over the block, imported with it.
+		RgfxBuffer *placed = [RgfxBuffer
+		    bufferOfCreated:serializer->createBufferOverImportedMemory(
+		                        length, static_cast<uint32_t>(options), region->offsetOf(pointer))
+		           contents:pointer
+		             length:length
+		            options:options
+		        deallocator:done
+		             device:device
+		         serializer:serializer];
 		rgfxOwesEscapeNote(placed, options);
 		return placed;
 	}

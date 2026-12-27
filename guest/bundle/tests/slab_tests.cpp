@@ -1070,8 +1070,9 @@ void test_region_slab_source_at_the_host_s_address_later()
 // slab of the region lies at the host's address all the same where the host answers it (THE
 // HOST'S ADDRESSES): its HEAP_OVER_HOST_MEMORY names 0 and the create asks the heap's address,
 // its buffers at it plus their offsets. Where the host gives no address, the heap it made is
-// destroyed and the slab's heap lies at a pick of the process's, as with no asker set; where
-// the host refused the heap, the slab is none, as Metal's newHeap is nil.
+// destroyed and the slab's heap lies at a pick of the process's, as with no asker set, and is asked
+// about too, as the slab's memory is written once the host has imported it; where the host refused
+// the heap, the slab is none, as Metal's newHeap is nil.
 void test_region_slab_source_at_the_host_s_address()
 {
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 16 * kMiB, 0xee);
@@ -1109,14 +1110,14 @@ void test_region_slab_source_at_the_host_s_address()
 	RgfxSlabs::Range big;
 	CHECK(slabs.take(3 * kMiB, kShared, 0, &big) && big.offset == 0 && big.slab != a.slab);
 	auto unanswered = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
-	CHECK(unanswered.gpu_address == 0 && host.asked.size() == 2 &&
-	      host.asked.back() == unanswered.obj_id);
+	CHECK(unanswered.gpu_address == 0 && host.asked.size() == 3 &&
+	      host.asked[1] == unanswered.obj_id);
 	CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id ==
 	      unanswered.obj_id);
 	auto picked = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
 	CHECK(picked.gpu_address != 0 && picked.obj_id != unanswered.obj_id &&
 	      picked.region_offset == unanswered.region_offset && picked.size_bytes >= 3 * kMiB);
-	CHECK(host.asked.size() == 2);
+	CHECK(host.asked.back() == picked.obj_id);
 	RgfxSlabSource::Made madeBig;
 	CHECK(slabs.makeBuffer(big, 3 * kMiB, kShared, &madeBig));
 	auto bigAt = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
@@ -1140,7 +1141,7 @@ void test_region_slab_source_at_the_host_s_address()
 		refusedDestroys += h.type == RGFX_CMD_OBJECT_DESTROY;
 	}
 	CHECK(refusedHeaps != 0 && refusedDestroys == refusedHeaps);
-	CHECK(host.asked.size() == 2 + static_cast<size_t>(refusedHeaps));
+	CHECK(host.asked.size() == 3 + static_cast<size_t>(refusedHeaps));
 	host.refuses = false;
 
 	for (RgfxSlabs::Range *r : {&a, &big})

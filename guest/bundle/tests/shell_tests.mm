@@ -19110,6 +19110,7 @@ void test_managed_texture_asks_the_host_its_place()
 		}
 	} host;
 	fx.ser.setAsker(&Host::ask, &host);
+	fx.ser.setPagesLater(true); // the host answers the place alone
 	CHECK(!fx.ser.asksManagedPlace());
 	fx.ser.setAsksManagedPlace(true);
 	const uint8_t pixel[4] = {1, 2, 3, 4};
@@ -19353,6 +19354,7 @@ void test_managed_target_answers_the_id_of_a_view()
 		    return true;
 	    },
 	    &asked);
+	fx.ser.setPagesLater(true); // no ask of the buffer over its bytes
 	@autoreleasepool {
 		RgfxUnifiedAnswerDevice *device = [RgfxUnifiedAnswerDevice new];
 		device.unified = YES;
@@ -22097,6 +22099,7 @@ void test_memoryless_heap_textures_take_none_of_the_heap()
 	for (const MTLStorageMode storage : {MTLStorageModePrivate, MTLStorageModeShared}) {
 		Fixture fx;
 		fx.ser.setAsker(&askTextureSizeCounted, nullptr);
+		fx.ser.setPagesLater(true); // no ask of the heap's own
 		g_textureSizeAsks = 0;
 		MTLHeapDescriptor *d = [MTLHeapDescriptor new];
 		d.size = sizeof(bytes);
@@ -24141,6 +24144,71 @@ void test_iosurface_cpu_access_in_the_texture_s_format()
 		drainRing(fx.ring);
 	}
 	drainRing(fx.ring);
+	CFRelease(s);
+}
+
+// A surface's copy block is written once the host has imported its memory, where the host does not
+// say that its imports write nothing (a Windows host's undoes what is written meanwhile): as the
+// host is asked of the block's buffer, the block holds none of the surface's pixels, and the
+// texture made has them.
+void test_iosurface_copy_is_written_once_its_block_is_imported()
+{
+	Fixture fx;
+	int calls = 0;
+	fx.ids.setResourceIdSource(&fourChunks, &calls);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	SurfaceBlockAt src{RGFX_ALLOCATIONS_OFFSET + 0x40000};
+	region.setSurfaceSource(&SurfaceBlockAt::acquire, &SurfaceBlockAt::release, &src);
+	struct Import {
+		const uint8_t *block;
+		size_t size;
+		int asked = 0, written = 0;
+		static bool ask(void *context, const void *message, uint32_t size, void *reply,
+		                uint32_t capacity, uint32_t *reply_size)
+		{
+			auto *self = static_cast<Import *>(context);
+			RgfxPagesBufferAddress m = {};
+			CHECK(size == sizeof(m));
+			std::memcpy(&m, message, sizeof(m));
+			CHECK(m.header.type == RGFX_CMD_PAGES_BUFFER_ADDRESS);
+			self->asked++;
+			for (size_t i = 0; i < self->size; i++)
+				self->written += self->block[i] != 0;
+			RgfxPagesAnswer answer = {};
+			answer.header = {RGFX_EVT_COMPLETE, sizeof(answer), m.header.seqno};
+			answer.status = RGFX_STATUS_OK;
+			answer.gpu_address = 1ull << 45;
+			CHECK(capacity >= sizeof(answer));
+			std::memcpy(reply, &answer, sizeof(answer));
+			*reply_size = sizeof(answer);
+			return true;
+		}
+	} import{mem.data() + src.offset, 0x2000};
+	fx.ser.setAsker(&Import::ask, &import);
+	CHECK(!fx.ser.pagesLater());
+	IOSurfaceRef s = filledBgraSurface(16, 16);
+	@autoreleasepool {
+		MTLTextureDescriptor *td =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                      width:16
+		                                                     height:16
+		                                                  mipmapped:NO];
+		CHECK([RgfxIOSurfaceTexture textureWithDescriptor:td
+		                                       iosurface:s
+		                                           plane:0
+		                                          region:&region
+		                                          device:nil
+		                                      serializer:&fx.ser] != nil);
+		CHECK(import.asked == 1 && import.written == 0);
+		// Row 1 of the copy, whose rows are 256 bytes apart.
+		CHECK(import.block[256 + 3] == 7 + 3);
+	}
+	rgfxIOSurfaceKeepFlush();
+	drainRing(fx.ring);
+	fx.ser.setAsker(nullptr, nullptr);
 	CFRelease(s);
 }
 
@@ -29374,6 +29442,7 @@ int main(int argc, char **argv)
 		test_iosurface_texture_waits_for_a_view_being_made();
 		test_iosurface_texture_made_during_another_view_s_ask();
 		test_iosurface_cpu_access_in_the_texture_s_format();
+		test_iosurface_copy_is_written_once_its_block_is_imported();
 		test_iosurface_block_compressed_textures_are_made();
 		test_iosurface_writers();
 		test_iosurface_order();

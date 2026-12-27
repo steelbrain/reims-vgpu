@@ -360,10 +360,12 @@ const char *RgfxCopyReserve::make()
 	                                                        device:m_device
 	                                                    serializer:m_serializer];
 	if (buffer == nil)
-		return "the buffer's create went nowhere (the kext refused its post, or the ring had no room)";
+		return "the buffer's create went nowhere (the kext refused its post, or the ring had no "
+		       "room), or the host refused it";
 	// The host answers the buffer's address once it has carried the create out: none where it
-	// refused it, whose uses it would drop.
-	if (m_serializer->pagesBufferAddress([buffer rgfxObjId]) == 0)
+	// refused it, whose uses it would drop. Where the create itself waited for that, it made none
+	// then (RgfxSerializer::regionImported).
+	if (m_serializer->pagesLater() && m_serializer->pagesBufferAddress([buffer rgfxObjId]) == 0)
 		return "the host refused the buffer over its block";
 	m_buffer = buffer;
 	return nullptr;

@@ -5331,6 +5331,23 @@ that waits for its answer would close it, at the cost the known creates remove.
 `*_OVER_HOST_MEMORY` map guest region blocks (Shared) and the host builds a
 placement heap/buffer over them.
 
+**A block is written once its import is made.** A Windows host's import of
+memory by its pointer writes the first byte of each 4 KiB page back as it found
+it, so a write to that byte meanwhile is lost, the CPU's or the GPU's (measured
+on an Intel UHD 630, with Vulkan alone; that Windows' kernel does it, and so
+for every driver, is supposed). Such a host offers no
+`IMPORT_ADDRESSES_LATER`. There:
+- the bundle's creates over the region return once the host has carried them
+  out (`RgfxSerializer::regionImported`, by `PAGES_BUFFER_ADDRESS`), so nothing
+  of the process's writes a surface's copy, an upload chunk, a Managed
+  texture's CPU copy or a heap before. A buffer over bytes of another object's
+  waits for nothing, its import made with that object, and another host is
+  asked nothing;
+- the host imports a block whole, once, for as long as someone holds it, and
+  every buffer and heap over it, in whichever process, is a range of that
+  import (`crates/reims-vgpu/src/graphics/decode/region_stretch.rs`). So no
+  process's create undoes what another, or the GPU, wrote.
+
 **Shared and Managed buffers lie in slabs** (`guest/bundle/src/RgfxSlabs.hpp`).
 A device buffer of either mode takes whole 4 KiB pages of a slab, a region
 block the bundle holds, so its create and its free call neither the kext nor

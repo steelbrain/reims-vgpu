@@ -1061,11 +1061,13 @@ std::vector<RgfxBufferOverHostMemory> regionBuffersPosted(TestRing &ring)
 
 // A device's copy reserve is made as it starts: one block of 64 KiB of the region, a buffer over
 // it at the host's own address (the create names none, so no address of the context's goes to
-// it), and the host asked whether it made it. A copy uses it with no take of anything and posts
-// nothing.
-void test_copy_reserve_is_made_at_the_start()
+// it), and the host asked once whether it made it: by the create, where it waits for the block's
+// import, else, where the host took IMPORT_ADDRESSES_LATER (`later`), by the reserve. A copy uses it
+// with no take of anything and posts nothing.
+void test_copy_reserve_is_made_at_the_start(bool later)
 {
 	Fixture fx;
+	fx.ser.setPagesLater(later);
 	ReserveAsks asks;
 	fx.ser.setAsker(&ReserveAsks::ask, &asks);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
@@ -1099,9 +1101,10 @@ void test_copy_reserve_is_made_at_the_start()
 // Where the host refuses the reserve's buffer at the start, the device still starts, and the first
 // copy that needs the reserve makes it once more, the same way, asked again, over the same block;
 // made then, the copy runs.
-void test_copy_reserve_refused_at_the_start_is_made_at_need()
+void test_copy_reserve_refused_at_the_start_is_made_at_need(bool later)
 {
 	Fixture fx;
+	fx.ser.setPagesLater(later);
 	ReserveAsks asks;
 	asks.refuse = 1;
 	fx.ser.setAsker(&ReserveAsks::ask, &asks);
@@ -1166,8 +1169,10 @@ int rgfxPoolLessCase(const char *name)
 	    {"fullwide", test_full_pool_get_bytes_of_wide_rows},
 	    {"fullpastlen", test_full_pool_past_the_length_arrives},
 	    {"fulltiled", test_full_pool_tiled_level_arrives},
-	    {"reserve", test_copy_reserve_is_made_at_the_start},
-	    {"reserveneed", test_copy_reserve_refused_at_the_start_is_made_at_need},
+	    {"reserve", [] { test_copy_reserve_is_made_at_the_start(false); }},
+	    {"reservelater", [] { test_copy_reserve_is_made_at_the_start(true); }},
+	    {"reserveneed", [] { test_copy_reserve_refused_at_the_start_is_made_at_need(false); }},
+	    {"reserveneedlater", [] { test_copy_reserve_refused_at_the_start_is_made_at_need(true); }},
 	};
 	for (const auto &[n, run] : cases) {
 		if (std::strcmp(n, name) == 0) {
@@ -1194,6 +1199,8 @@ void rgfxPoolLessTests()
 	test_full_pool_get_bytes_of_wide_rows();
 	test_full_pool_past_the_length_arrives();
 	test_full_pool_tiled_level_arrives();
-	test_copy_reserve_is_made_at_the_start();
-	test_copy_reserve_refused_at_the_start_is_made_at_need();
+	for (bool later : {false, true}) {
+		test_copy_reserve_is_made_at_the_start(later);
+		test_copy_reserve_refused_at_the_start_is_made_at_need(later);
+	}
 }
