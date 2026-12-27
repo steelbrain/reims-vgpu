@@ -254,7 +254,7 @@ impl Takes {
             return Ok(());
         }
         // Another commit that names one of them waits, and finds it named.
-        let _naming = device.tiled_takes().lock();
+        let _naming = device.tiled_takes();
         let (mut taken, mut named) = (Vec::new(), Vec::new());
         for tiled in noted {
             if tiled.stale.swap(false, Ordering::AcqRel) {

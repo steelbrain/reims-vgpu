@@ -2230,6 +2230,7 @@ fn released(
     let then = Arc::clone(then);
     let live = Live::of(path);
     Box::new(move || {
+        let _running = InRelease::begin();
         let _live = live;
         if !matches!(path, LivePath::Copy) {
             crate::answer::count_measure(IMPORTS_FREED);
@@ -2247,6 +2248,32 @@ fn released(
             then();
         }
     })
+}
+
+thread_local! {
+    /// How many imports' releases run on this thread, one inside another ([`InRelease`]).
+    static IN_RELEASES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// An import's release runs on this thread while it lives ([`released`]).
+struct InRelease;
+
+impl InRelease {
+    fn begin() -> InRelease {
+        IN_RELEASES.set(IN_RELEASES.get() + 1);
+        InRelease
+    }
+}
+
+impl Drop for InRelease {
+    fn drop(&mut self) {
+        IN_RELEASES.set(IN_RELEASES.get() - 1);
+    }
+}
+
+/// Whether an import's release runs on this thread: what a lock no release may take checks.
+pub(super) fn in_a_release() -> bool {
+    IN_RELEASES.get() > 0
 }
 
 /// [`released`] for a dma-buf's import, given the host's mappings it forgets its block from and
@@ -3952,6 +3979,28 @@ mod tests {
         LIVE_IMPORTS.fetch_add(1, Ordering::Relaxed);
         pages();
         assert_eq!(freed(), (freed_before.0 + 1, freed_before.1 + 3072));
+    }
+
+    /// What an import's release runs is known to run in one, on its thread until it returns: a
+    /// lock no release may take is refused there (`RtDevice::tiled_takes`)
+    #[test]
+    fn what_a_release_runs_is_known_to_run_in_one() {
+        let seen = Arc::new(AtomicBool::new(false));
+        let saw = Arc::clone(&seen);
+        let then: Box<dyn FnOnce() + Send> =
+            Box::new(move || saw.store(in_a_release(), Ordering::Relaxed));
+        let release = released(
+            IMPORTS_UNNAMED,
+            &Arc::new(Mutex::new(Some(then))),
+            None,
+            (LivePath::Copy, 4096),
+        );
+        assert!(!in_a_release());
+        // As rt's import, which the release counts off.
+        LIVE_IMPORTS.fetch_add(1, Ordering::Relaxed);
+        release();
+        assert!(seen.load(Ordering::Relaxed));
+        assert!(!in_a_release());
     }
 
     /// A buffer's options: Shared, Private and Managed, Metal's default hazard tracking answered

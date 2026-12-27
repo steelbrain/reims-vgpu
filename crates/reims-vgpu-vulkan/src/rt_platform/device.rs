@@ -895,6 +895,9 @@ pub struct RtDevice {
     /// The merges its command buffers owe the guest's pages (`super::owed_merges`).
     owed_merges: Arc<OwedMerges>,
     /// Held while a commit takes the bytes of its tiled textures (`super::tiled`'s `Takes::take`).
+    /// No import's release may take it, nor a no-copy buffer's or heap's deallocator, which run in
+    /// one: a commit that maps a guest's pages for a take has rt free what it was given back while
+    /// it holds this (core's `Platform::free_given_back`), and the releases run on its thread.
     tiled_takes: crate::core::sync::Mutex<()>,
     /// Its heaps' budgets looked at while it lives (`super::heaps`).
     _heaps: Option<super::heaps::Watch>,
@@ -922,9 +925,14 @@ impl RtDevice {
         &self.owed_merges
     }
 
-    /// Held while a commit takes the bytes of its tiled textures (`super::tiled`).
-    pub(super) fn tiled_takes(&self) -> &crate::core::sync::Mutex<()> {
-        &self.tiled_takes
+    /// The hold of a commit that takes the bytes of its tiled textures (`super::tiled`), until it
+    /// drops. Never taken in an import's release, which a debug build checks (the field says why).
+    pub(super) fn tiled_takes(&self) -> crate::core::sync::MutexGuard<'_, ()> {
+        debug_assert!(
+            !super::buffer::in_a_release(),
+            "an import's release takes the lock a commit frees imports under"
+        );
+        self.tiled_takes.lock()
     }
 
     /// rt's device.
