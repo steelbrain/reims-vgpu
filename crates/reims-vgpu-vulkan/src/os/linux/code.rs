@@ -121,6 +121,7 @@ use std::fs::File;
 use std::io::{Error, Result};
 use std::ops::Range;
 use std::os::unix::fs::FileExt as _;
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -388,13 +389,14 @@ fn write_back(at: usize, protection: &str, memory: &File) -> Result<usize> {
     Ok(kept)
 }
 
-/// A library that stays loaded while this lives.
-struct Held(*mut c_void);
+/// A library that stays loaded while this lives. There is none without a library: `dlclose` of a null
+/// handle ends the process.
+struct Held(NonNull<c_void>);
 
 impl Drop for Held {
     fn drop(&mut self) {
         // SAFETY: the handle dlopen gave ([`hold`]).
-        unsafe { libc::dlclose(self.0) };
+        unsafe { libc::dlclose(self.0.as_ptr()) };
     }
 }
 
@@ -403,7 +405,7 @@ fn hold(path: &str) -> Option<Held> {
     let name = CString::new(path).ok()?;
     // SAFETY: a file's name: the call holds the library where it is loaded, and loads none.
     let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOLOAD | libc::RTLD_NOW) };
-    (!library.is_null()).then_some(Held(library))
+    NonNull::new(library).map(Held)
 }
 
 /// The files in `maps`, which `/proc/self/maps` had, of the library that holds `at` and, where it is
@@ -753,6 +755,13 @@ mod tests {
         assert_eq!(mapping_of(code), ("r-xp".to_owned(), None));
         eprintln!("kept, now a panic");
         a_function_that_panics();
+    }
+
+    /// A library that went while the thread was at it is not held, and the process runs on: the GPU's
+    /// driver, where the GPU device goes just after it was made.
+    #[test]
+    fn a_library_that_went_is_not_held() {
+        assert!(hold("/lib/went-meanwhile.so").is_none());
     }
 
     /// A library's copied code runs, its unload unmaps the copy, and it loads again.
