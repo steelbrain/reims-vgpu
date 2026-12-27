@@ -16949,6 +16949,9 @@ fn on_vulkan_a_presented_surface_at_an_odd_width_reads_row_for_row() {
             &device,
             buffer_over_host_memory(obj(1, 10 + 2 * n), at, length),
         );
+        // The buffer's import may write the first byte of a page back as it found it
+        // (`ApiPlatform::imports_write_pages`), so the pixels come after it.
+        carried_out_of(&device, &mut guest, 1);
         // SAFETY: the surface lies in the block just granted, in the device's region.
         unsafe {
             let base = device.region_base().add(at as usize);
