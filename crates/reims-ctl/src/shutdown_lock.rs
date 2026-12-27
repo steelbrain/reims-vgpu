@@ -568,9 +568,10 @@ mod tests {
         /// as an SSH login's.
         fn start(dir: &std::path::Path) -> Result<Manager, String> {
             use std::os::unix::process::CommandExt;
-            let systemd = ["/usr/lib/systemd/systemd", "/lib/systemd/systemd"]
+            let lib = ["/usr/lib/systemd", "/lib/systemd"]
+                .map(std::path::Path::new)
                 .into_iter()
-                .find(|s| std::path::Path::new(s).exists())
+                .find(|lib| lib.join("systemd").exists())
                 .ok_or("no systemd here")?;
             let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
             let own = own.lines().find_map(|l| l.strip_prefix("0::"));
@@ -581,21 +582,9 @@ mod tests {
 
             let units = dir.join("units");
             std::fs::create_dir_all(&units).unwrap();
-            for (unit, text) in [
-                ("test.target", ""),
-                ("shutdown.target", "DefaultDependencies=no\n"),
-                (
-                    "exit.target",
-                    "DefaultDependencies=no\nRequires=systemd-exit.service\n\
-                     After=systemd-exit.service\n",
-                ),
-                (
-                    "systemd-exit.service",
-                    "DefaultDependencies=no\nRequires=shutdown.target\nAfter=shutdown.target\n\
-                     SuccessAction=exit-force\n[Service]\nType=oneshot\nExecStart=true\n",
-                ),
-            ] {
-                std::fs::write(units.join(unit), format!("[Unit]\n{text}")).unwrap();
+            std::fs::write(units.join("test.target"), "[Unit]\n").unwrap();
+            for unit in ["exit.target", "shutdown.target", "systemd-exit.service"] {
+                std::fs::copy(lib.join("user").join(unit), units.join(unit)).unwrap();
             }
             // The host's own drop-ins are read too, and the last by name counts.
             let conf = dir.join("config/systemd/user.conf.d");
@@ -610,7 +599,7 @@ mod tests {
             let log = std::fs::File::create(dir.join("manager.log")).unwrap();
             let procs =
                 std::ffi::CString::new(format!("{}/cgroup.procs", cgroup.display())).unwrap();
-            let mut cmd = Command::new(systemd);
+            let mut cmd = Command::new(lib.join("systemd"));
             cmd.args(["--user", "--unit=test.target", "--log-target=console"])
                 .env("XDG_RUNTIME_DIR", &runtime)
                 .env("XDG_CONFIG_HOME", dir.join("config"))
@@ -634,7 +623,7 @@ mod tests {
                 Ok(run) => run,
                 Err(e) => {
                     let _ = std::fs::remove_dir(&cgroup);
-                    return Err(format!("{systemd}: {e}"));
+                    return Err(format!("systemd: {e}"));
                 }
             };
             Ok(Manager {
@@ -696,13 +685,15 @@ mod tests {
     fn a_low_default_of_systemd_s_leaves_macos_its_time() {
         use crate::qemu::Invocation;
         use crate::runtime::{Launch, UserManager, in_scope, launched, scope_unit};
-        let env = crate::testenv::Env::new("stop-limit");
-        let mut manager = match Manager::start(&env.root) {
+        // No other test's stand-ins are on PATH meanwhile.
+        let _env = crate::testenv::Env::new("stop-limit");
+        let dir = crate::testenv::SocketDir::new("stop-limit-run");
+        let mut manager = match Manager::start(&dir.0) {
             Ok(m) => m,
             Err(why) => return eprintln!("skipped: {why}"),
         };
         let systemd_run = UserManager::current().systemd_run;
-        let log = || std::fs::read_to_string(env.root.join("manager.log")).unwrap_or_default();
+        let log = || std::fs::read_to_string(dir.0.join("manager.log")).unwrap_or_default();
         let asked = Instant::now();
         while manager.systemctl(&["is-active", "test.target"]) != "active" {
             let ended = manager.run.try_wait().unwrap();
@@ -713,7 +704,7 @@ mod tests {
         let default = manager.systemctl(&["show", "--property=DefaultTimeoutStopUSec"]);
         assert_eq!(default, "DefaultTimeoutStopUSec=1s");
 
-        let ends = env.root.join("ends");
+        let ends = dir.0.join("ends");
         let read = || std::fs::read_to_string(&ends).unwrap_or_default();
         let stand_in = |name: &str| Invocation {
             program: "sh".into(),
