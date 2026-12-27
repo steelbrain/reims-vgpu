@@ -1233,17 +1233,20 @@ fn a_take_waits_for_no_write_of_the_log() {
     const ANSWERED: &str = "the take is answered";
     if std::env::var_os(CHILD).is_some() {
         reims_vgpu_vulkan::core::logging::init();
-        // Far past what a pipe holds. Its thread is not waited for: one that wrote it itself would
-        // stand until the parent reads.
+        // Far past what a pipe holds. The log has it once the thread's call returns, which is
+        // waited for but not without end: one that wrote it itself would stand until the parent
+        // reads.
+        let line = format!("{}\n", "x".repeat(4 << 20));
+        let (logged, taken) = std::sync::mpsc::channel();
         #[expect(
             clippy::disallowed_methods,
             reason = "a test's thread, which only logs"
         )]
-        std::thread::spawn(|| {
-            let line = format!("{}\n", "x".repeat(4 << 20));
+        std::thread::spawn(move || {
             reims_vgpu_vulkan::core::logging::write_stderr(&line);
+            let _ = logged.send(());
         });
-        std::thread::sleep(Duration::from_millis(100));
+        let _ = taken.recv_timeout(Duration::from_secs(2));
         let host = Arc::new(Host::default());
         let (pool, _, ledger) = live_pool(&host, LONG);
         let calls = host.calls().len();
