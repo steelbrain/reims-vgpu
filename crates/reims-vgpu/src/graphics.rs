@@ -121,7 +121,6 @@ use reims_vgpu_graphics::wire::{
     RgfxCommandBufferPiece, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup,
     RgfxMsgHeader, RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
     RgfxScheduledAsk, RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
-    RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
@@ -174,10 +173,10 @@ use crate::graphics::decode::surface_pages::PagesOf;
 use crate::graphics::decode::worker::{Job, Settle, Unsettled, Worker};
 use crate::graphics::decode::{
     AheadSinks, Begun, CacheImports, CompiledPipeline, CompletionSink, DecodeError, Decoders,
-    DrainAnswer, FinishedSink, GraphicsDecoder, IMPORT_WAIT, LetGoAfter, LibraryJob, LibraryStart,
-    MadeLibrary, PipelineJob, PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks,
-    SubmittedSink, SurfacePresent, Then, WantedSink, compile_refusing, complete, make_library,
-    refused_reply, refusing,
+    DrainAnswer, EncodeEntry, FinishedSink, GraphicsDecoder, IMPORT_WAIT, LetGoAfter, LibraryJob,
+    LibraryStart, MadeLibrary, PipelineJob, PipelineReply, ReflectionSink, ScheduledSink,
+    SignalSink, Sinks, SubmittedSink, SurfacePresent, Then, WantedSink, compile_refusing, complete,
+    make_library, refused_reply, refusing,
 };
 use crate::graphics::device_info::device_info;
 use crate::graphics::fault_walk::HostObject;
@@ -1257,12 +1256,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     }
                 }));
                 region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
-                // A codec the video finds later, once: the thread that found it adds its entry.
+                // A codec the video finds later: the thread that found it adds its entry, or takes
+                // it out where the video finds the codec gone.
                 let into = Arc::downgrade(&region);
                 // The one codec an arm finds later is an H.264 encoder.
-                encodes_h264 |= video.on_later_codec(Box::new(move |codec, encode| {
+                encodes_h264 |= video.on_later_codec(Box::new(move |found| {
                     if let Some(region) = into.upgrade() {
-                        add_video_codec(&region, caps, codec, encode);
+                        set_later_codec(&region, caps, found);
                     }
                 }));
                 // VideoToolbox's decoders are listed where the arm lands their pictures in the
@@ -9075,17 +9075,18 @@ fn encodes_ordinary_h264(caps: &RgfxVideoCaps) -> bool {
         })
 }
 
-/// Adds `codec`, with what an encode of it takes beyond it, to the video caps `written` in
-/// `region`: its entry first, and then the count that has a guest read it, as a guest may read the
-/// caps meanwhile. Nothing where the caps list the codec already, as those answered since it was
-/// found do, or are full.
-fn add_video_codec(
-    region: &Region,
-    written: RgfxVideoCaps,
-    codec: &RgfxVideoCodecCaps,
-    encode: &RgfxVideoEncodeCaps,
-) {
+/// Has the video caps in `region` list `found` behind those `written` as the video opened, or
+/// them alone for `None`: an entry comes before the count that has a guest read it, and goes after
+/// it, as a guest may read the caps meanwhile. Nothing where the caps written list the codec
+/// already or are full.
+fn set_later_codec(region: &Region, written: RgfxVideoCaps, found: Option<&EncodeEntry>) {
     let mut caps = written;
+    let Some((codec, encode)) = found else {
+        let count = std::mem::offset_of!(RgfxVideoCaps, codec_count) as u64;
+        region.write(RGFX_VIDEO_CAPS_OFFSET + count, caps.codec_count.as_bytes());
+        region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
+        return;
+    };
     let index = caps.codec_count as usize;
     let listed = (caps.codecs.iter().take(index))
         .any(|c| (c.codec, c.direction) == (codec.codec, codec.direction));

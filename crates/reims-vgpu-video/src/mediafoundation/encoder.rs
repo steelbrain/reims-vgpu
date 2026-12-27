@@ -696,6 +696,15 @@ const FRAME: Duration = Duration::from_nanos(33_333_333);
 /// The smallest pictures asked about, the smallest first.
 const SMALLEST: [[u32; 2]; 4] = [[64, 64], [128, 96], [176, 144], [320, 240]];
 
+/// Whether the driver of the DXGI adapter of `luid` gives Windows an H.264 encoder, by its name
+/// alone, with none made: `Err` with why where it does not.
+pub fn listed(luid: [u8; 8]) -> Result<(), String> {
+    let encoders = Api::get()?.h264_encoders(luid)?;
+    (!encoders.is_empty())
+        .then_some(())
+        .ok_or_else(|| "the GPU's driver gives Windows no H.264 encoder".to_owned())
+}
+
 /// What the H.264 encoder of the DXGI adapter of `luid` does, so that no guest is told of an
 /// encoder that does not do what its video driver asks of one: `Err` with why where it does not
 /// (module doc). The profiles and sizes are those the encoder says it takes; what it does with a QP

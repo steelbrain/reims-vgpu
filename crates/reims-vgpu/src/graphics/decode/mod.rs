@@ -267,6 +267,7 @@ mod views_let_go;
 mod work;
 pub(crate) mod worker;
 
+pub(crate) use video::EncodeEntry;
 #[cfg(windows)]
 pub(crate) use video::LaterCodec;
 pub(crate) use video::RegionMemory;

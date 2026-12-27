@@ -1,7 +1,7 @@
 //! A trial of something a GPU's driver lists and no one has seen it do, run so that the worst it
 //! can do is done once: when it runs, what is kept of it, and when it never runs again. The trial
-//! itself is a process of its own ([`Start`]); `tried_hevc` is its one user, on Windows. The module
-//! names no driver and calls none, so its tests run on every host.
+//! itself is a process of its own ([`Start`]); `tried_hevc` is its one user, on Windows, but for
+//! [`Kept`], which `graphics::media_foundation` keeps its trial's verdict in too. The module names no driver and calls none, so its tests run on every host.
 //!
 //! A driver asked for what it cannot do may stop the GPU, and Windows then resets it for every
 //! process: the VM's own device may be lost too, though the trial ran in another process.
@@ -52,7 +52,7 @@ const HEADER: &str = "reims-vgpu trial 1";
 
 /// What is kept of a trial.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum State {
+pub(in crate::graphics) enum State {
     /// Nothing for this driver, Mesa's version and trial: it may be tried.
     New,
     /// A try was begun on this driver and never finished.
@@ -66,7 +66,7 @@ pub(super) enum State {
 /// Where a trial's marker and verdict are kept: two files of a driver's in the library's cache
 /// directory.
 #[derive(Clone, Debug)]
-pub(super) struct Kept {
+pub(in crate::graphics) struct Kept {
     marker: PathBuf,
     verdict: PathBuf,
     /// The lines of a verdict's file that say what it is of.
@@ -76,7 +76,7 @@ pub(super) struct Kept {
 impl Kept {
     /// The trial `what` of `driver`, a name that changes with the driver's version and the GPU, for
     /// `trial`, all else its verdict is kept by, in `dir`.
-    pub(super) fn new(dir: &Path, what: &str, driver: &str, trial: &str) -> Self {
+    pub(in crate::graphics) fn new(dir: &Path, what: &str, driver: &str, trial: &str) -> Self {
         let line = |s: &str| s.replace(['\n', '\r'], " ");
         let (driver, trial) = (line(driver), line(trial));
         let file = |kind: &str| dir.join(format!("{what}-{:016x}.{kind}", fnv(&driver)));
@@ -88,7 +88,7 @@ impl Kept {
     }
 
     /// What is kept.
-    pub(super) fn state(&self) -> State {
+    pub(in crate::graphics) fn state(&self) -> State {
         // A marker that cannot be asked after counts as one.
         if !matches!(self.marker.try_exists(), Ok(false)) {
             return State::Unfinished;
@@ -127,15 +127,32 @@ impl Kept {
 
     /// Keeps the finished try's verdict, and then lets its marker go.
     fn end(&self, verdict: &Result<String, String>) -> std::io::Result<()> {
+        self.keep(verdict)?;
+        std::fs::remove_file(&self.marker)
+    }
+
+    /// Keeps `verdict`, of a trial with no marker (`graphics::media_foundation`) too.
+    pub(in crate::graphics) fn keep(
+        &self,
+        verdict: &Result<String, String>,
+    ) -> std::io::Result<()> {
         let said = match verdict {
             Ok(said) => format!("passed {said}"),
             Err(why) => format!("failed {why}"),
         };
         let text = format!("{}{}\n", self.of, said.replace(['\n', '\r'], " "));
+        if let Some(dir) = self.verdict.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         let beside = (self.verdict).with_extension(format!("verdict.{}", std::process::id()));
         std::fs::write(&beside, text)?;
-        std::fs::rename(&beside, &self.verdict)?;
-        std::fs::remove_file(&self.marker)
+        std::fs::rename(&beside, &self.verdict)
+    }
+
+    /// Lets go of a verdict that no longer holds.
+    #[cfg(any(windows, test))]
+    pub(in crate::graphics) fn forget(&self) {
+        let _ = std::fs::remove_file(&self.verdict);
     }
 
     /// Lets the marker go of a try whose process never started.

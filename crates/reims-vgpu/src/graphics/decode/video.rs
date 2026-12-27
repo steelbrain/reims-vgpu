@@ -150,8 +150,12 @@ impl<P: Platform> HandOff<P> {
 /// surface (`surface_cache::exported`'s module doc). Counted per decode op.
 const LANDING_BUFFER_CODE: &str = "video-landing-buffer";
 
-/// Who is told of a codec found later ([`GraphicsVideo::on_later_codec`]).
-pub type LaterCodec = Box<dyn FnOnce(&RgfxVideoCodecCaps, &RgfxVideoEncodeCaps) + Send>;
+/// An encode codec, and what an encode of it takes beyond it.
+pub type EncodeEntry = (RgfxVideoCodecCaps, RgfxVideoEncodeCaps);
+
+/// Who is told of a codec found later, and of none where it is found gone
+/// ([`GraphicsVideo::on_later_codec`]).
+pub type LaterCodec = Box<dyn Fn(Option<&EncodeEntry>) + Send>;
 
 /// The device caches the host's video writes by its own GPU work through an import
 /// ([`GraphicsVideo::imports_device_caches`]).
@@ -189,11 +193,12 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
     fn encode_caps(&self, _codec: &RgfxVideoCodecCaps) -> RgfxVideoEncodeCaps {
         RgfxVideoEncodeCaps::default()
     }
-    /// Has `found` called once, from any thread, with an encode codec the hardware is found to
-    /// have after [`Self::caps`] was answered at the video's open, and with what an encode of it
-    /// takes beyond it ([`Self::encode_caps`]); from then on [`Self::session`] answers it. Whether
-    /// it may still be called, or has been: an arm that knows its codecs as it opens, the default,
-    /// never calls it.
+    /// Has `found` called, from any thread, with the one encode codec that [`Self::caps`] does not
+    /// list as it is not known for good, and with what an encode of it takes beyond it
+    /// ([`Self::encode_caps`]): from then on [`Self::session`] answers it. It is called again where
+    /// the hardware is found to do otherwise, with none where it has no such codec, and
+    /// [`Self::session`] then answers none. Whether it may still be called with one, or has been:
+    /// an arm that knows its codecs as it opens, the default, never calls it.
     fn on_later_codec(&self, _found: LaterCodec) -> bool {
         false
     }

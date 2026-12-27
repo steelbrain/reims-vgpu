@@ -3,16 +3,20 @@
 //! beside the VA-API arm's decoders (`super::vaapi`), whose driver there has no encoder the
 //! device's frames reach.
 //!
-//! - **Which hosts have it** is found by trying ([`Encoders::begin`]): once the video opened, the
+//! - **Which hosts have it** is found by trying ([`Encoders::begin`]): as the video opens, the
 //!   library's helper program ([`work_of`]) codes a few pictures of ours on the driver's encoder
 //!   and reads what came out. In a process of its own the trial shares no instance of the driver
 //!   with the VM's decodes, and a driver that crashes or hangs in it ends the helper alone; where
-//!   the helper program is not beside the host's executable there is no trial and no encoder. The
-//!   device's making does not wait for it. It runs once a process and adapter, and each later
-//!   device there has its answer. Where the encoder does what a guest asks, its entry is given to the device
-//!   ([`Encoders::on_found`]), which adds it to the caps in the region, before a guest's kext reads
-//!   them, once, as its kernel starts; where it does not, the host encodes nothing, as before, and
-//!   the log says why. A guest restored from a snapshot may ask for a session as the trial runs:
+//!   the helper program is not beside the host's executable there is no trial. The device's making
+//!   does not wait for it. It runs once a process and adapter, and each later device there has its
+//!   answer.
+//! - **An encoder that passed is answered at once from the next start on** ([`Kept`]), for the same
+//!   GPU, driver version and trial: a guest reads the caps once, as its kernel starts, and on a
+//!   busy host a trial may take longer than that. The trial runs all the same, and where the driver
+//!   has no encoder any more, the entry is taken out of the caps ([`settle`]).
+//! - **What a guest is told**: where the encoder does what a guest asks, its entry is given to the
+//!   device ([`Encoders::on_found`]), which adds it to the caps in the region; where it does not,
+//!   the host encodes nothing, as before, and the log says why. A guest restored from a snapshot may ask for a session as the trial runs:
 //!   the session waits for it.
 //! - **What it answers**: H.264 of the profiles the trial passed, from NV12, up to the largest
 //!   picture the encoder takes, at a constant QP: AppleGVA's own rate control picks each picture's.
@@ -45,17 +49,18 @@ use reims_vgpu_graphics::ops::video::{
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, RGFX_VIDEO_ENCODE_CAP_REORDERED,
-    RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{Plane, Profile};
 use reims_vgpu_video::core::runtime::{Bell, Runtime, StdRuntime};
-use reims_vgpu_video::mediafoundation::{Encoder, Layers, Speed, Support, support};
+use reims_vgpu_video::mediafoundation::{Encoder, Layers, Speed, Support, listed, support};
+use reims_vgpu_video::vaapi::adapter_driver;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::os::{HelperProcess, HelperWork, ask_helper};
 
-use super::decode::{GraphicsVideoSession, LaterCodec};
-use super::vaapi::settings_of;
+use super::decode::{EncodeEntry, GraphicsVideoSession, LaterCodec};
+use super::vaapi::{Kept, State, checks_directory, settings_of};
 use super::video_host::{
     BackendError, EncodeChecks, EncodeFrame, Encoded, FrameSource, HostEncodeSession, HostEncoder,
     Limits, MadeEncoder, SourcePlane, encode_entry, encode_profile, source_format, wire_profile,
@@ -84,17 +89,38 @@ const PROFILES: [Profile; 3] = [
     Profile::H264High,
 ];
 
+/// What a trial answers where the driver gives Windows no encoder, before why.
+const NONE: &str = "none ";
+
+/// The trial's name in its verdict's file.
+const FILE: &str = "h264-encode";
+
+/// The trial's number, which a verdict is kept by beside the driver's version. **Raise it** with a
+/// change of what a trial asks, holds an encoder to or answers: no verdict of another then counts.
+const TRIAL: &str = "trial 1";
+
 /// What the trial found so far.
 #[derive(Default)]
 struct Trial {
-    /// Whether a device had it begun ([`Encoders::begin`]).
+    /// Whether a device had it begun ([`Encoders::open`]).
     begun: bool,
-    /// `None` while it runs; then the encoder's, or that the host has none.
+    /// `None` while nothing is known; then the encoder's, or that the host has none.
     answer: Option<Option<Arc<Support>>>,
     /// The helper program's work on it, which is cancelled as this drops.
     work: Option<HelperWork>,
-    /// Who is told of an encoder found.
+    /// Who is told of the encoder, each time the answer changes.
     told: Vec<LaterCodec>,
+}
+
+/// What a trial's process answered.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    /// The encoder passed.
+    Encoder(Support),
+    /// The driver gives Windows none, with why.
+    Gone(String),
+    /// Neither is shown, with why: it was too slow or did wrong, or the process did not end well.
+    Unshown(String),
 }
 
 /// A trial, and what is rung once it answers.
@@ -125,20 +151,31 @@ pub(super) struct Encoders {
 }
 
 impl Encoders {
-    /// The encoder of the adapter of `luid`, tried from [`Self::begin`] on.
+    /// The encoder of the adapter of `luid`, whose trial begins here where no device of the
+    /// process had it begun.
     pub(super) fn open(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Self {
         static TRIALS: LazyLock<Trials> = LazyLock::new(Trials::default);
-        Self {
+        let encoders = Self {
             luid,
             runtime: Arc::clone(runtime),
             trial: TRIALS.of(luid),
-        }
+        };
+        encoders.begin(kept(luid));
+        encoders
     }
 
-    /// Starts its trial in the helper program, where no device of the process has.
-    pub(super) fn begin(&self) {
+    /// Starts its trial in the helper program, where no device of the process has. An encoder
+    /// that passed on this driver before, by `kept`, is answered before it.
+    fn begin(&self, kept: Option<Kept>) {
         if std::mem::replace(&mut self.trial.0.lock().begun, true) {
             return;
+        }
+        if let Some(found) = kept.as_ref().and_then(passed_before) {
+            log::info!(
+                "hardware video: {NAME}: H.264 encode on {}, as its last trial found",
+                found.name
+            );
+            answer(&self.trial, Some(found));
         }
         let (clock, start) = (Arc::clone(&self.runtime), self.runtime.now());
         let answered = Arc::clone(&self.trial);
@@ -149,9 +186,12 @@ impl Encoders {
             let Some(_step) = clock.exit_step() else {
                 return;
             };
-            let found = said.and_then(|said| found_of(&said));
+            let found = match said {
+                Ok(said) => found_of(&said),
+                Err(why) => Found::Unshown(why),
+            };
             match &found {
-                Ok(found) => log::info!(
+                Found::Encoder(found) => log::info!(
                     "hardware video: {NAME}: H.264 encode on {}: {:?}, {}x{} to {}x{}, {:.1} ms \
                      for a picture of 1920x1080, tried in {took:.0} ms",
                     found.name,
@@ -162,29 +202,25 @@ impl Encoders {
                     found.max_size[1],
                     found.picture.as_secs_f64() * 1e3,
                 ),
-                Err(why) => log::info!(
-                    "hardware video: no H.264 encode through {NAME}: {why}; tried in {took:.0} ms"
+                Found::Gone(why) | Found::Unshown(why) => log::info!(
+                    "hardware video: {NAME}: its H.264 encoder did not pass: {why}; tried in \
+                     {took:.0} ms"
                 ),
             }
-            answer(&answered, found.ok());
+            settle(&answered, kept.as_ref(), found);
         });
         match asked {
             Ok(work) => self.trial.0.lock().work = Some(work),
             Err(why) => {
                 log::warn!("hardware video: no H.264 encode through {NAME}: not tried: {why}");
-                answer(&self.trial, None);
+                settle(&self.trial, None, Found::Unshown(why));
             }
         }
     }
 
-    /// The encoder's entry and what an encode takes beyond it, where the trial has passed.
-    pub(super) fn entry(&self) -> Option<(RgfxVideoCodecCaps, RgfxVideoEncodeCaps)> {
-        let trial = self.trial.0.lock();
-        trial.answer.as_ref()?.as_deref().map(entry_of)
-    }
-
-    /// Has `told` called with the entry once the trial passes, on its thread, or now where it has;
-    /// never where the host has no encoder. Whether the trial has not found it to have none.
+    /// Has `told` called with the entry once an encoder is known, on the trial's thread, or now
+    /// where it is, and with none where it is found gone. Whether the host is not known to have no
+    /// encoder.
     pub(super) fn on_found(&self, told: LaterCodec) -> bool {
         tell(&self.trial.0, told)
     }
@@ -235,9 +271,12 @@ fn luid_of(arg: &OsStr) -> Option<[u8; 8]> {
 /// `Err` where the answer could not be written.
 pub(crate) fn work_of(arg: &OsStr, _: &HelperProcess) -> Option<Result<(), String>> {
     let luid = luid_of(arg)?;
-    let said = match support(luid, &StdRuntime::shared()) {
-        Ok(found) => said_of(&found),
-        Err(why) => why,
+    let said = match listed(luid) {
+        Ok(()) => match support(luid, &StdRuntime::shared()) {
+            Ok(found) => said_of(&found),
+            Err(why) => why,
+        },
+        Err(why) => format!("{NONE}{why}"),
     };
     let mut out = std::io::stdout().lock();
     let written = writeln!(out, "{said}").and_then(|()| out.flush());
@@ -256,68 +295,115 @@ fn said_of(found: &Support) -> String {
     format!("{PASSED}{min_width} {min_height} {max_width} {max_height} {nanos} {profiles} {name}")
 }
 
-/// What a trial found, of what its process `said`: `Err` with why there is no encoder.
-fn found_of(said: &str) -> Result<Support, String> {
+/// What a trial found, of what its process `said`.
+fn found_of(said: &str) -> Found {
     let said = said.trim();
-    let passed = said.strip_prefix(PASSED).ok_or(said)?;
-    let read = || {
-        let mut words = passed.splitn(7, ' ');
-        let mut number = || words.next()?.parse::<u32>().ok();
-        let (min_size, max_size) = ([number()?, number()?], [number()?, number()?]);
-        let picture = Duration::from_nanos(words.next()?.parse().ok()?);
-        let places = words.next()?;
-        let profiles: Vec<Profile> = (PROFILES.into_iter().zip('0'..))
-            .filter(|(_, place)| places.contains(*place))
-            .map(|(profile, _)| profile)
-            .collect();
-        (!profiles.is_empty()).then_some(())?;
-        Some(Support {
-            // None is left of an encoder with no name.
-            name: words.next().unwrap_or_default().to_owned(),
-            profiles,
-            min_size,
-            max_size,
-            picture,
-        })
-    };
-    read().ok_or_else(|| format!("its trial's answer is not read: {passed}"))
+    if let Some(why) = said.strip_prefix(NONE) {
+        return Found::Gone(why.to_owned());
+    }
+    match said.strip_prefix(PASSED).map(support_of) {
+        Some(Some(found)) => Found::Encoder(found),
+        Some(None) => Found::Unshown(format!("its trial's answer is not read: {said}")),
+        None => Found::Unshown(said.to_owned()),
+    }
 }
 
-/// Tells `told` of the encoder `trial` found, now or once it has, and answers whether it has or
-/// still may ([`Encoders::on_found`]).
+/// The encoder [`said_of`] told in the words after [`PASSED`]; `None` where they are not its.
+fn support_of(passed: &str) -> Option<Support> {
+    let mut words = passed.splitn(7, ' ');
+    let mut number = || words.next()?.parse::<u32>().ok();
+    let (min_size, max_size) = ([number()?, number()?], [number()?, number()?]);
+    let picture = Duration::from_nanos(words.next()?.parse().ok()?);
+    let places = words.next()?;
+    let profiles: Vec<Profile> = (PROFILES.into_iter().zip('0'..))
+        .filter(|(_, place)| places.contains(*place))
+        .map(|(profile, _)| profile)
+        .collect();
+    (!profiles.is_empty()).then_some(())?;
+    Some(Support {
+        // None is left of an encoder with no name.
+        name: words.next().unwrap_or_default().to_owned(),
+        profiles,
+        min_size,
+        max_size,
+        picture,
+    })
+}
+
+/// Where the verdict on the adapter of `luid` is kept, by its GPU and its driver's version; `None`
+/// where the host names no cache directory or no version.
+fn kept(luid: [u8; 8]) -> Option<Kept> {
+    let driver = adapter_driver(luid).ok()?;
+    Some(Kept::new(&checks_directory()?, FILE, &driver, TRIAL))
+}
+
+/// The encoder `kept` says passed.
+fn passed_before(kept: &Kept) -> Option<Support> {
+    match kept.state() {
+        State::Passed(said) => support_of(&said),
+        State::New | State::Unfinished | State::Failed(_) => None,
+    }
+}
+
+/// Takes what a trial found: an encoder is kept for the next start, which then answers it at once,
+/// and one gone is let go of. Where neither is shown, as on a host too busy for its encoder to be
+/// quick enough, one that passed before stands: the driver is the same.
+fn settle(trial: &(Mutex<Trial>, Bell), kept: Option<&Kept>, found: Found) {
+    match found {
+        Found::Encoder(found) => {
+            let said = said_of(&found);
+            let said = said.strip_prefix(PASSED).unwrap_or(&said);
+            if let Some(Err(e)) = kept.map(|kept| kept.keep(&Ok(said.to_owned()))) {
+                log::info!("hardware video: {NAME}: the trial's verdict is not kept: {e}");
+            }
+            answer(trial, Some(found));
+        }
+        Found::Gone(_) => {
+            if let Some(kept) = kept {
+                kept.forget();
+            }
+            answer(trial, None);
+        }
+        Found::Unshown(_) => {
+            if trial.0.lock().answer.is_none() {
+                answer(trial, None);
+            }
+        }
+    }
+}
+
+/// Has `told` told of the encoder `trial` knows, now and at each change, and answers whether there
+/// is one or still may be ([`Encoders::on_found`]).
 fn tell(trial: &Mutex<Trial>, told: LaterCodec) -> bool {
     let mut trial = trial.lock();
     match &trial.answer {
-        None => trial.told.push(told),
-        Some(Some(found)) => {
-            let (codec, encode) = entry_of(found);
-            drop(trial);
-            told(&codec, &encode);
-        }
+        None => {}
+        // Under the lock, so that no older answer is told after a newer one.
+        Some(Some(found)) => told(Some(&entry_of(found))),
         Some(None) => return false,
     }
+    trial.told.push(told);
     true
 }
 
-/// Gives the trial's answer, and tells who asked of an encoder found.
+/// Gives the trial's answer, and tells who asked where it is another than before.
 fn answer(trial: &(Mutex<Trial>, Bell), found: Option<Support>) {
     let found = found.map(Arc::new);
-    let told = {
+    {
         let mut trial = trial.0.lock();
-        trial.answer = Some(found.clone());
-        std::mem::take(&mut trial.told)
-    };
-    trial.1.ring();
-    if let Some(found) = found {
-        let (codec, encode) = entry_of(&found);
-        for told in told {
-            told(&codec, &encode);
+        let entry = found.as_deref().map(entry_of);
+        let before = trial.answer.replace(found).flatten();
+        if before.as_deref().map(entry_of) != entry {
+            for told in &trial.told {
+                told(entry.as_ref());
+            }
         }
     }
+    trial.1.ring();
 }
 
 /// The caps entry of an encoder found to do `found`, and what an encode of it takes beyond it.
-fn entry_of(found: &Support) -> (RgfxVideoCodecCaps, RgfxVideoEncodeCaps) {
+fn entry_of(found: &Support) -> EncodeEntry {
     let mut entries = Vec::new();
     let entry = encode_entry(&mut entries, RGFX_VIDEO_CODEC_H264, 1);
     for &profile in &found.profiles {
@@ -510,34 +596,87 @@ fn plane(p: &SourcePlane) -> Result<Plane<'_>, BackendError> {
 mod tests {
     use super::*;
 
-    /// Whoever asks of an encoder is told of it once, as it is found or at once where it was, and
-    /// hears whether there may be one: no, where the trial has found none.
+    fn found_encoder() -> Support {
+        Support {
+            name: "An H.264 Encoder MFT".to_owned(),
+            profiles: vec![Profile::H264Main, Profile::H264High],
+            min_size: [64, 96],
+            max_size: [4096, 2304],
+            picture: Duration::from_nanos(4_123_456),
+        }
+    }
+
+    /// Whether each telling was of an encoder, as asked of `trial`, and what the ask answered.
+    fn asked(trial: &Mutex<Trial>) -> (Arc<Mutex<Vec<bool>>>, bool) {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let to = Arc::clone(&told);
+        let may = tell(
+            trial,
+            Box::new(move |found| to.lock().push(found.is_some())),
+        );
+        (told, may)
+    }
+
+    /// Whoever asks of an encoder is told of it as it is found, or at once where it was, and hears
+    /// whether there may be one: no, and never told, where the trial has found none.
     #[test]
     fn an_encoder_is_awaited_until_the_trial_finds_none() {
-        let support = || Support {
-            name: String::new(),
-            profiles: vec![Profile::H264Main],
-            min_size: [64, 64],
-            max_size: [1920, 1200],
-            picture: Duration::ZERO,
-        };
         let trial = (Mutex::new(Trial::default()), Bell::new());
-        let count = Arc::new(Mutex::new(0));
-        let ask = || {
-            let count = Arc::clone(&count);
-            tell(&trial.0, Box::new(move |_, _| *count.lock() += 1))
-        };
-        assert!(ask());
-        assert_eq!(*count.lock(), 0);
-        answer(&trial, Some(support()));
-        assert_eq!(*count.lock(), 1);
-        assert!(ask());
-        assert_eq!(*count.lock(), 2);
+        let (first, may) = asked(&trial.0);
+        assert!(may && first.lock().is_empty());
+        settle(&trial, None, Found::Encoder(found_encoder()));
+        assert_eq!(*first.lock(), [true]);
+        let (second, may) = asked(&trial.0);
+        assert!(may);
+        assert_eq!(
+            (&*first.lock(), &*second.lock()),
+            (&vec![true], &vec![true])
+        );
 
-        let trial = (Mutex::new(Trial::default()), Bell::new());
-        assert!(tell(&trial.0, Box::new(|_, _| panic!("found none"))));
-        answer(&trial, None);
-        assert!(!tell(&trial.0, Box::new(|_, _| panic!("found none"))));
+        for found in [Found::Gone(String::new()), Found::Unshown(String::new())] {
+            let trial = (Mutex::new(Trial::default()), Bell::new());
+            let (told, may) = asked(&trial.0);
+            assert!(may);
+            settle(&trial, None, found);
+            assert!(told.lock().is_empty() && !asked(&trial.0).1);
+        }
+    }
+
+    /// An encoder that passed is kept, and the next start answers it before its own trial has. That
+    /// trial then leaves it as it is, whether it passes again or shows nothing, as on a host too
+    /// busy; and where the driver has the encoder no more, whoever was told of it is told so, no
+    /// session is made on it, and the start after it knows of none.
+    #[test]
+    fn an_encoder_that_passed_is_answered_at_once_and_taken_back_where_it_is_gone() {
+        let name = format!("rvg-h264-kept-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let kept = Kept::new(&dir, FILE, "a driver 1.0", TRIAL);
+        assert_eq!(passed_before(&kept), None);
+        let first = (Mutex::new(Trial::default()), Bell::new());
+        settle(&first, Some(&kept), Found::Encoder(found_encoder()));
+        assert_eq!(passed_before(&kept), Some(found_encoder()));
+        // Another driver's is not this one's, nor another trial's.
+        for other in [
+            Kept::new(&dir, FILE, "a driver 1.1", TRIAL),
+            Kept::new(&dir, FILE, "a driver 1.0", "trial 0"),
+        ] {
+            assert_eq!(passed_before(&other), None);
+        }
+
+        let next = (Mutex::new(Trial::default()), Bell::new());
+        answer(&next, passed_before(&kept));
+        let (told, may) = asked(&next.0);
+        assert!(may);
+        assert_eq!(*told.lock(), [true]);
+        settle(&next, Some(&kept), Found::Unshown("too slow".to_owned()));
+        settle(&next, Some(&kept), Found::Encoder(found_encoder()));
+        assert_eq!(*told.lock(), [true]);
+        assert!(next.0.lock().answer.as_ref().unwrap().is_some());
+        settle(&next, Some(&kept), Found::Gone("none listed".to_owned()));
+        assert_eq!(*told.lock(), [true, false]);
+        assert!(next.0.lock().answer.as_ref().unwrap().is_none());
+        assert_eq!(passed_before(&kept), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The helper's argument names its adapter, and no other argument is taken for one.
@@ -551,28 +690,24 @@ mod tests {
     }
 
     /// What the helper says of an encoder is read back as it was, and nothing else is taken for an
-    /// encoder: a refusal's words come back as why there is none.
+    /// encoder: other words come back as why, and as an encoder gone only where they say so.
     #[test]
     fn a_trials_answer_is_read_as_it_was_found() {
-        let mut found = Support {
-            name: "An H.264 Encoder MFT".to_owned(),
-            profiles: vec![Profile::H264Main, Profile::H264High],
-            min_size: [64, 96],
-            max_size: [4096, 2304],
-            picture: Duration::from_nanos(4_123_456),
-        };
+        let mut found = found_encoder();
         for name in ["An H.264 Encoder MFT", ""] {
             found.name = name.to_owned();
-            assert_eq!(found_of(&said_of(&found)), Ok(found.clone()));
+            assert_eq!(found_of(&said_of(&found)), Found::Encoder(found.clone()));
         }
-        assert_eq!(found_of("no encoder\r\n"), Err("no encoder".to_owned()));
+        let why = || "no encoder".to_owned();
+        assert_eq!(found_of("none no encoder\r\n"), Found::Gone(why()));
+        assert_eq!(found_of("no encoder\r\n"), Found::Unshown(why()));
         for said in [
             "",
             "passed ",
             "passed 64 64 1920 1080 5  A",
             "passed 64 64 1920",
         ] {
-            assert!(found_of(said).is_err(), "{said}");
+            assert!(matches!(found_of(said), Found::Unshown(_)), "{said}");
         }
     }
 
@@ -592,7 +727,7 @@ mod tests {
             trial: SharedTrial::default(),
         };
         let start = runtime.now();
-        encoders.begin();
+        encoders.begin(None);
         let deadline = runtime.deadline_in(TRIAL_MOST);
         let (trial, answered) = &*encoders.trial;
         let found = answered.wait_until(&*runtime, deadline, || trial.lock().answer.clone());

@@ -150,7 +150,7 @@ impl TriedHevc {
 }
 
 /// Where the host's checks of its driver are kept.
-fn checks_directory() -> Option<PathBuf> {
+pub(in crate::graphics) fn checks_directory() -> Option<PathBuf> {
     Some(reims_vgpu_vulkan::os::cache_directory()?.join("device-checks"))
 }
 

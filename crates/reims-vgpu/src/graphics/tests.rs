@@ -17251,7 +17251,9 @@ fn an_encoder_of_ordinary_h264_lists_a_rate_control() {
 }
 
 /// A codec the video finds after its caps are written is added behind them, once, however often
-/// it is told, and nothing else of the caps changes; past the last slot it is dropped.
+/// it is told, and nothing else of the caps changes; past the last slot it is dropped. Found gone,
+/// the caps are as they were written: a guest that reads them then is told of no encoder, as on a
+/// host that never had one.
 #[test]
 fn a_codec_found_later_is_added_to_the_written_caps() {
     let region = Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap();
@@ -17272,22 +17274,27 @@ fn a_codec_found_later_is_added_to_the_written_caps() {
         rate_controls: 1,
         ..RgfxVideoEncodeCaps::default()
     };
-    add_video_codec(&region, written, &codec, &encode);
+    set_later_codec(&region, written, Some(&(codec, encode)));
     let mut want = written;
     want.codec_count = 2;
     want.codecs[1] = codec;
     want.encode[1] = encode;
     assert_eq!(read(), want);
 
-    // Caps answered since the codec was found list it already.
-    add_video_codec(&region, want, &codec, &encode);
+    set_later_codec(&region, written, None);
+    assert_eq!(read(), written);
+    set_later_codec(&region, written, Some(&(codec, encode)));
+    assert_eq!(read(), want);
+
+    // Caps that list the codec already.
+    set_later_codec(&region, want, Some(&(codec, encode)));
     assert_eq!(read(), want);
 
     let full = RgfxVideoCaps {
         codec_count: RGFX_VIDEO_CAPS_CODECS as u32,
         ..written
     };
-    add_video_codec(&region, full, &codec, &encode);
+    set_later_codec(&region, full, Some(&(codec, encode)));
     assert_eq!(read(), want);
 }
 

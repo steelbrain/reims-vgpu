@@ -835,7 +835,29 @@ runtime device's DXGI adapter, from NV12, whatever its vendor
 - **The trial's process** is `reims-vgpu-compile`, as the HEVC encoder's above, for 60 s at the
   longest: the trial shares no instance of the driver with the guest's decodes, and a driver that
   crashes or hangs in it ends that process alone ([bugs.md](bugs.md), U46). Where the program is not
-  beside the host's executable there is no trial and no encoder, and the log says so.
+  beside the host's executable there is no trial, and the log says so.
+- **An encoder that passed is offered at once from the next start on**, for the same GPU, driver's
+  version and trial: what it was found to do is kept in the library's cache directory, under
+  `device-checks`, as the HEVC encoder's verdict is. The guest's kext reads
+  the caps once, as it starts, 13 to 15 s after the video opens (**measured**, two starts of macOS
+  26.7.2 on a UHD Graphics 630 on a quiet host, 2026-12-25). An encoder that is known later than that
+  is missing until macOS restarts: the kext hides AppleGVA's H.264 encoder, and apps encode H.264 in
+  software (**read**, `publishVideoCodecs`, `guest/kext/src/RgfxAccelerator.cpp`). How long after the
+  video began to open the encoder was known, on the same GPU and a busy host, 14 starts of each kind
+  (**measured**, 2026-12-27):
+
+  | the start | from | to | the middle | past 13.2 s |
+  |---|---|---|---|---|
+  | the trial in the VM's process, as it was | 1.3 s | 17.2 s | 8.9 s | 5 of 14 |
+  | the trial in its own, the first start | 3.4 s | 26.0 s | 7.1 s | 3 of 14 |
+  | a later start, with a kept answer | 0.3 s | 10.2 s | 2.0 s | 0 of 14 |
+
+  The trial runs at each start all the same. One
+  that shows nothing, as where the encoder was too slow on a busy host, leaves an encoder that
+  passed before as it is. Where the driver gives Windows no H.264 encoder any more, the entry is
+  taken out of the caps again and the kept answer with it: in a guest's process that starts after
+  that, the video driver refuses an H.264 encode as it is created, as on a host that never had an
+  encoder, and VideoToolbox codes it in software for a client that allows it.
 - **The entry** lists the profiles that passed and NV12, at a constant QP, for ordinary sessions
   and low-latency ones. A bitrate an app asks reaches the encoder as a QP a picture, which
   AppleGVA's rate control picks from the sizes that came out.

@@ -289,7 +289,7 @@ fn a_try_that_never_finished_is_never_repeated_for_its_driver() {
 }
 
 /// A verdict is its driver's, Mesa's version's and its trial's: any other is tried anew, one that
-/// failed too.
+/// failed too, and so is one let go.
 #[test]
 fn a_verdict_is_kept_by_driver_mesa_and_trial() {
     let dir = Dir::new("verdict");
@@ -313,6 +313,8 @@ fn a_verdict_is_kept_by_driver_mesa_and_trial() {
             assert_eq!(of(driver, trial).state(), State::New, "{driver}, {trial}");
         }
     }
+    first.forget();
+    assert_eq!(first.state(), State::New, "a verdict let go");
 }
 
 /// A run that follows one that lost its GPU device tries nothing, nor does one that lost its own;
