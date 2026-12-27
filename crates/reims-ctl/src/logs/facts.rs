@@ -8,7 +8,16 @@
 //! - **passed-through PCI devices** ([`passed_through`]): what the devices are that the VM's extra
 //!   arguments give it, which their addresses there don't tell. QEMU maps the VM's whole memory for
 //!   them, the GPU's memory that reims-vgpu lends the guest among it, so what they are, their IOMMU
-//!   group and how much memory QEMU may lock decide whether it can.
+//!   group and how much memory QEMU may lock decide whether it can;
+//! - **memory** ([`memory`]), on a Linux host: whether Linux takes files out of memory, whose next
+//!   read then waits for the disk and a VM with it. Linux does so where memory is short, and with
+//!   gigabytes free where a program asks for a huge page there is none of and `defrag` has that wake
+//!   the reclaim (`defer+madvise`, which some distributions set);
+//! - **processors** ([`processors`]), on a Linux host: whether other programs keep the host's
+//!   processors from the guest's, which stutters while they wait, and QEMU's nice value, which some
+//!   distributions raise by a rule of their own;
+//! - **the VM's disk** ([`disk`]), on a Linux host: which file system its image is on, as each writes
+//!   and flushes in its own way, and a network drive's waits are the network's.
 //!
 //! None holds an address of the host's network, nor a path: of a name server its kind alone, of a
 //! file where it lies in words.
@@ -226,6 +235,131 @@ pub(super) fn passed_through(root: &Path, commands: &[String]) -> Option<String>
     Some(lines.join("\n"))
 }
 
+/// How the host under `root` gives out huge pages, its free memory, and what it has taken out of
+/// memory since it started: of `/proc/vmstat` the reclaim by programs that had to wait for it
+/// (`allocstall`, all zones together, and `pgsteal_direct`), that by the kernel's own thread
+/// (`kswapd`), the huge pages asked for at a first touch and refused, and the files' pages read
+/// again after they were taken.
+pub(super) fn memory(root: &Path) -> String {
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
+    // The kernel has the setting in force in brackets among the others.
+    let set = |file: &str| {
+        let all = read(&format!("sys/kernel/mm/transparent_hugepage/{file}"));
+        let set = (all.split_once('[')).and_then(|(_, rest)| rest.split_once(']'));
+        set.map_or("not said".to_owned(), |(set, _)| set.to_owned())
+    };
+    let meminfo = read("proc/meminfo");
+    let mib = |name: &str| {
+        let kib = (meminfo.lines())
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok());
+        kib.map_or("unknown".to_owned(), |kib| format!("{} MiB", kib / 1024))
+    };
+    let vmstat = read("proc/vmstat");
+    // allocstall has a counter a zone, which come as one.
+    let counted = |name: &str| {
+        let of_it = (vmstat.lines())
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(counter, _)| {
+                *counter == name || counter.starts_with("allocstall_") && name == "allocstall"
+            })
+            .filter_map(|(_, n)| n.trim().parse::<u64>().ok());
+        match of_it.reduce(|sum, n| sum.saturating_add(n)) {
+            Some(n) => format!("{name} {n}"),
+            None => format!("{name} not counted"),
+        }
+    };
+    let up = read("proc/uptime");
+    let up = up.split('.').next().and_then(|s| s.parse::<u64>().ok());
+    let up = up.map_or("since this host started:".to_owned(), |s| {
+        format!("since this host started, {} min ago:", s / 60)
+    });
+    let counters = [
+        "allocstall",
+        "pgsteal_direct",
+        "pgsteal_kswapd",
+        "pgscan_kswapd",
+        "thp_fault_alloc",
+        "thp_fault_fallback",
+        "workingset_refault_file",
+    ];
+    format!(
+        "transparent_hugepage: enabled {}, defrag {}, shmem_enabled {}\n\
+         memory: {} free and {} available of {}; swap: {} free of {}\n\
+         {up}\n{}",
+        set("enabled"),
+        set("defrag"),
+        set("shmem_enabled"),
+        mib("MemFree"),
+        mib("MemAvailable"),
+        mib("MemTotal"),
+        mib("SwapFree"),
+        mib("SwapTotal"),
+        counters.map(counted).join("\n")
+    )
+}
+
+/// How far the host's processors are in demand, by the kernel under `root` (the share of the last
+/// 10, 60 and 300 s in which a program waited for one, and the load), and of the running QEMU `pid`
+/// its nice value and how long the guest's processors ran and waited for one of the host's since
+/// the VM started.
+pub(super) fn processors(root: &Path, pid: Option<i32>) -> String {
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
+    let pressure = read("proc/pressure/cpu");
+    let pressure = (pressure.lines())
+        .find_map(|line| line.strip_prefix("some "))
+        .and_then(|line| line.split(" total=").next())
+        .unwrap_or("not counted");
+    let load = read("proc/loadavg");
+    let load: Vec<&str> = load.split_whitespace().take(3).collect();
+    let mut told = format!("pressure: {pressure}\nload: {}", load.join(" "));
+    let Some(pid) = pid else {
+        return told;
+    };
+    // A thread's name may hold spaces and brackets; what follows the last bracket is field 3 on,
+    // and the nice value field 19.
+    let stat = read(&format!("proc/{pid}/stat"));
+    let nice = (stat.rsplit_once(')')).and_then(|(_, rest)| rest.split_whitespace().nth(16));
+    let tasks = std::fs::read_dir(root.join(format!("proc/{pid}/task")));
+    let guests: Vec<[u64; 2]> = (tasks.into_iter().flatten().flatten())
+        .map(|task| format!("proc/{pid}/task/{}", task.file_name().display()))
+        .filter(|task| read(&format!("{task}/comm")).trim_end().ends_with("/KVM"))
+        .filter_map(|task| {
+            let times = read(&format!("{task}/schedstat"));
+            let mut times = times.split_whitespace().map(|ns| ns.parse::<u64>().ok());
+            Some([times.next()??, times.next()??])
+        })
+        .collect();
+    let seconds = |i: usize| guests.iter().map(|times| times[i]).sum::<u64>() / 1_000_000_000;
+    told += &format!("\nQEMU: nice {}", nice.unwrap_or("not said"));
+    if !guests.is_empty() {
+        told += &format!(
+            "; the guest's {} processors ran {} s and waited {} s for one of the host's",
+            guests.len(),
+            seconds(0),
+            seconds(1)
+        );
+    }
+    told
+}
+
+/// What a disk's image is on: `file_system`, as the host names it ([`crate::copy::file_system_of`]),
+/// and whether that is a network's.
+pub(super) fn disk(file_system: Option<&str>) -> String {
+    let network = |name: &str| {
+        ["nfs", "cifs", "smb", "9p", "ceph", "afs", "gluster"]
+            .iter()
+            .any(|n| name.starts_with(n))
+            || ["fuse.sshfs", "fuse.glusterfs", "fuse.rclone", "fuse.ceph"].contains(&name)
+    };
+    match file_system {
+        Some("devtmpfs") => "a drive of its own".into(),
+        Some(name) if network(name) => format!("on {name}, a network drive"),
+        Some(name) => format!("on {name}"),
+        None => "the host does not say what it is on".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +415,96 @@ mod tests {
             "/etc/resolv.conf: a resolver on this computer\n\
              systemd-resolved asks: a private address, as a router's"
         );
+    }
+
+    /// The settings in force are the bracketed ones, the zones' allocstall counters come as one,
+    /// and what a kernel has not is said to be missing.
+    #[test]
+    fn a_host_s_reclaim_is_told_with_the_huge_page_settings_that_drive_it() {
+        let env = crate::testenv::Env::new("facts-memory");
+        let write = |file: &str, text: &str| {
+            let file = env.root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let huge = "sys/kernel/mm/transparent_hugepage";
+        write(&format!("{huge}/enabled"), "[always] madvise never\n");
+        write(
+            &format!("{huge}/defrag"),
+            "always defer [defer+madvise] madvise never\n",
+        );
+        write(
+            "proc/meminfo",
+            "MemTotal:       32768000 kB\nMemFree:        14336000 kB\n\
+             MemAvailable:   16384000 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n",
+        );
+        write("proc/uptime", "7260.51 90000.12\n");
+        write(
+            "proc/vmstat",
+            "allocstall_dma 0\nallocstall_normal 40\nallocstall_movable 2\npgsteal_kswapd 1207000\n\
+             pgsteal_direct 7\npgscan_kswapd 1300000\nthp_fault_alloc 900\nthp_fault_fallback 800\n\
+             thp_fault_fallback_charge 3\n",
+        );
+        assert_eq!(
+            memory(&env.root),
+            "transparent_hugepage: enabled always, defrag defer+madvise, shmem_enabled not said\n\
+             memory: 14000 MiB free and 16000 MiB available of 32000 MiB; swap: 0 MiB free of 0 MiB\n\
+             since this host started, 121 min ago:\n\
+             allocstall 42\npgsteal_direct 7\npgsteal_kswapd 1207000\npgscan_kswapd 1300000\n\
+             thp_fault_alloc 900\nthp_fault_fallback 800\nworkingset_refault_file not counted"
+        );
+    }
+
+    /// A guest that stutters as other programs hold the host's processors shows it in the report:
+    /// its own processors' waits, counted over its threads alone, and QEMU's nice value.
+    #[test]
+    fn the_guest_s_waits_for_a_processor_are_told_with_qemu_s_nice_value() {
+        let env = crate::testenv::Env::new("facts-processors");
+        let write = |file: &str, text: &str| {
+            let file = env.root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        assert_eq!(processors(&env.root, None), "pressure: not counted\nload: ");
+        write(
+            "proc/pressure/cpu",
+            "some avg10=39.35 avg60=25.00 avg300=15.67 total=148125251090\n\
+             full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+        );
+        write("proc/loadavg", "39.64 31.89 35.71 26/1707 2044391\n");
+        let host = "pressure: avg10=39.35 avg60=25.00 avg300=15.67\nload: 39.64 31.89 35.71";
+        assert_eq!(processors(&env.root, None), host);
+        write(
+            "proc/7/stat",
+            "7 (qemu (a) b) S 1 7 7 0 -1 4194560 1 0 0 0 5 6 0 0 29 9 40 0 100 200 300\n",
+        );
+        for (task, name, times) in [
+            (7, "qemu-system-x86", "900000000000 800000000000 5"),
+            (8, "CPU 0/KVM", "1500000000000 60700000000 5"),
+            (9, "CPU 1/KVM", "20000000000 10300000000 5"),
+        ] {
+            write(&format!("proc/7/task/{task}/comm"), &format!("{name}\n"));
+            write(
+                &format!("proc/7/task/{task}/schedstat"),
+                &format!("{times}\n"),
+            );
+        }
+        assert_eq!(
+            processors(&env.root, Some(7)),
+            format!(
+                "{host}\nQEMU: nice 9; the guest's 2 processors ran 1520 s and waited 71 s for one \
+                 of the host's"
+            )
+        );
+    }
+
+    #[test]
+    fn a_disk_on_the_network_is_told_from_one_of_the_host_s() {
+        assert_eq!(disk(Some("btrfs")), "on btrfs");
+        assert_eq!(disk(Some("nfs4")), "on nfs4, a network drive");
+        assert_eq!(disk(Some("fuse.sshfs")), "on fuse.sshfs, a network drive");
+        assert_eq!(disk(Some("devtmpfs")), "a drive of its own");
+        assert_eq!(disk(None), "the host does not say what it is on");
     }
 
     #[test]

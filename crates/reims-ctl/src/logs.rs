@@ -18,9 +18,11 @@
 //! display-resets.txt holds Windows' own record of display driver resets and GPU engine hangs
 //! around the VM's last run, and of its own stops since ([`resets`]); on a Linux host, what its
 //! kernel said of GPU faults then, as far as the user may read it ([`kernel`]). system.txt says
-//! too which firmware the VM boots, what kind of address the host's name servers have, and what
-//! the PCI devices are that the VM is given ([`facts`]). gpu-check.txt says whether the
-//! host's GPU and driver answer right, checked by the VM's own QEMU ([`mod@gpu_check`]).
+//! too which firmware the VM boots, what kind of address the host's name servers have, what the PCI
+//! devices are that the VM is given, and on a Linux host what it has taken out of memory, how far
+//! its processors are in demand and what file system the VM's disk is on ([`facts`]). gpu-check.txt
+//! says whether the host's GPU and driver answer right, checked by the VM's own QEMU
+//! ([`mod@gpu_check`]).
 //! guest-panic.txt, where there is one, is the text of the last panic of its kernel that an x86-64
 //! VM's macOS left in the firmware's variables ([`crate::firmware_vars::last_panic`]). wireless.txt says how the
 //! VM's Wi-Fi, Bluetooth and AirDrop stand, and holds no name or address ([`mod@wireless`]). Every
@@ -157,6 +159,15 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
     let system = system
         + &facts_sections(&[
             ("firmware", facts::firmware(vm)),
+            (
+                "processors",
+                (host.os == Os::Linux).then(|| facts::processors(Path::new("/"), running)),
+            ),
+            (
+                "the VM's disk",
+                (host.os == Os::Linux)
+                    .then(|| facts::disk(crate::copy::file_system_of(&vm.disk()).as_deref())),
+            ),
             (
                 "passed-through PCI devices",
                 facts::passed_through(Path::new("/"), &commands).filter(|_| host.os == Os::Linux),
@@ -1060,6 +1071,7 @@ fn system_info(
                     "grep -m1 'model name' /proc/cpuinfo; echo \"threads: $(nproc)\"; grep MemTotal /proc/meminfo",
                 ),
             );
+            section("memory", facts::memory(Path::new("/")));
             section(
                 "pci display devices",
                 sh("lspci -nnk 2>/dev/null | grep -A3 -iE 'vga|3d|display'"),
@@ -2422,6 +2434,20 @@ Graphics/Displays:
         } {
             let line = crate::testenv::stand_in_line(tool);
             assert!(contains_bytes(system, line.as_bytes()), "{tool}");
+        }
+        // What a Linux host takes out of memory, how its processors are used, and what the VM's disk
+        // is on.
+        for section in [
+            "memory\ntransparent_hugepage: ",
+            "processors\npressure: ",
+            "the VM's disk\n",
+        ] {
+            let section = format!("\n== {section}");
+            assert_eq!(
+                contains_bytes(system, section.as_bytes()),
+                Host::current().os == Os::Linux,
+                "{section}"
+            );
         }
         // Where this host can run the VM, and so has a command for it.
         assert_eq!(
