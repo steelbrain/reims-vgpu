@@ -429,9 +429,12 @@ impl Files {
         const LISTENS: &str = "00010000";
         let listeners = std::fs::read_to_string(&self.listeners).unwrap_or_default();
         listeners.lines().any(|line| {
-            // Num RefCount Protocol Flags Type St Inode Path
-            let mut fields = line.split_whitespace();
-            fields.nth(3) == Some(LISTENS) && fields.nth(3).map(Path::new) == Some(socket)
+            // Num RefCount Protocol Flags Type St Inode Path, which alone can hold a space
+            let Some(rest) = socket.to_str().and_then(|s| line.strip_suffix(s)) else {
+                return false;
+            };
+            let fields: Vec<_> = rest.split_whitespace().collect();
+            fields.len() == 7 && fields[3] == LISTENS && rest.ends_with(' ')
         })
     }
 

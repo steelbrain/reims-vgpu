@@ -3647,26 +3647,26 @@ pub(crate) mod tests {
             asked: env.root.join("asked"),
         };
         let script = r#"#!/bin/sh
-printf '%s\n' "$@" >> 'ASKED'
+printf '%s\n' "$@" >> ASKED
 case "$1" in
 info)
-  if [ "$2" = --backing-chain ] && [ -f 'MISSING' ]; then cat 'MISSING' >&2; exit 1; fi
-  [ -f 'INFO' ] && cat 'INFO' ;;
-measure) [ -f 'MEASURE' ] && printf '{"required": %s}\n' "$(cat 'MEASURE')" ;;
+  if [ "$2" = --backing-chain ] && [ -f MISSING ]; then cat MISSING >&2; exit 1; fi
+  [ -f INFO ] && cat INFO ;;
+measure) [ -f MEASURE ] && printf '{"required": %s}\n' "$(cat MEASURE)" ;;
 convert)
   eval "dst=\${$#}"
   printf 'QFI\373' > "$dst"
   printf '    (0.00/100%%)\r'
-  [ -f 'HOLD' ] && exec sleep 60
+  [ -f HOLD ] && exec sleep 60
   printf '    (50.00/100%%)\r    (100.00/100%%)\r\n' ;;
 *) exit 1 ;;
 esac
 "#
-        .replace("ASKED", &q.asked.display().to_string())
-        .replace("INFO", &q.info.display().to_string())
-        .replace("MEASURE", &q.measure.display().to_string())
-        .replace("HOLD", &q.hold.display().to_string())
-        .replace("MISSING", &q.missing.display().to_string());
+        .replace("ASKED", &crate::testenv::sh(&q.asked))
+        .replace("INFO", &crate::testenv::sh(&q.info))
+        .replace("MEASURE", &crate::testenv::sh(&q.measure))
+        .replace("HOLD", &crate::testenv::sh(&q.hold))
+        .replace("MISSING", &crate::testenv::sh(&q.missing));
         crate::testenv::program(&q.img, &script);
         env.set("REIMS_CTL_QEMU", bin.join("qemu-system-x86_64"));
         q
@@ -4334,7 +4334,9 @@ esac
             dmg.display()
         );
         let step = r#"{"event":"step","message":"Downloading macOS"}"#;
-        crate::testenv::program(&util, &format!("#!/bin/sh\necho '{step}'\necho '{done}'\n"));
+        // The image's path is in it, whatever letters that has.
+        let done = crate::qemu::quote(&done);
+        crate::testenv::program(&util, &format!("#!/bin/sh\necho '{step}'\necho {done}\n"));
         env.set("REIMS_CTL_UTIL", &util);
         let disk = env.root.join("disk.qcow2");
         std::fs::write(&disk, b"QFI\xfb").unwrap();

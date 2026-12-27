@@ -3091,7 +3091,13 @@ chmod +x {0}/bin/"$program"
             let first = format!("{root_s}/bin:{start}");
             let said = note(false, &[("CARGO_INSTALL_ROOT", root_s)], ctl_s, &first);
             let _ = std::fs::remove_dir_all(&root);
-            assert_eq!(said, (checked(ctl_s), String::new()));
+            // As bash quotes it, where its letters need that.
+            let typed = std::process::Command::new("bash")
+                .args(["-c", "printf %q \"$1\"", "bash", ctl_s])
+                .output()
+                .unwrap();
+            let typed = String::from_utf8(typed.stdout).unwrap();
+            assert_eq!(said, (checked(&typed), String::new()));
         }
 
         let window = "Check this host, in a new PowerShell or Windows Terminal window:\n";
