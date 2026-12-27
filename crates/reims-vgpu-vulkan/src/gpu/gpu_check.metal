@@ -107,6 +107,35 @@ kernel void chain_step(const device uint *in [[buffer(0)]], device uint *out [[b
     out[i] = in[(i * 17 + 1) % count] * 3 + i;
 }
 
+struct Pattern {
+    uint pitch;
+    uint kind;
+};
+
+static uint3 pattern_color(uint kind, uint2 at) {
+    if (kind == 0) {
+        return uint3(at.x * 3, at.y * 5, at.x ^ at.y) & 255;
+    }
+    return uint3(10, 20, 30);
+}
+
+static uint pattern_texel(uint kind, uint2 at) {
+    if (kind == 3) {
+        return (at.x * 0x9e3779b1u ^ at.y) * 0x85ebca77u;
+    }
+    uint3 c = pattern_color(kind, at);
+    return c.r | c.g << 8 | c.b << 16 | 0xff000000u;
+}
+
+// One store of a word that one of three branches works out: mixed bits of the place for kind 3, a
+// colour for the others. The returns inside the branches are what a compiler can lose the store
+// over, so they stay as they are.
+kernel void store_after_branches(device uint *texels [[buffer(0)]],
+                                 constant Pattern &of [[buffer(1)]],
+                                 uint2 at [[thread_position_in_grid]]) {
+    texels[at.y * of.pitch + at.x] = pattern_texel(of.kind, at);
+}
+
 // a * b + c by SIMD-group matrices, and the same with a scaled identity for b.
 kernel void simdgroup_matrices(const device float *fa [[buffer(0)]],
                                const device float *fb [[buffer(1)]],

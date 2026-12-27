@@ -252,13 +252,13 @@ threads' CPU time; `reims-ctl report` calls it twice, 10 s apart.
 `rvg_check_gpu` tells whether the host's GPU and its driver answer right: some thirty small pieces
 of work whose every answer is known, on the platform a device runs on and the GPU the library picks
 for the process. SPIR-V of our own that loops over a load after its own store, kernels with atomics,
-threadgroup memory and two dispatches in order, a noisy and a flat picture in each kind of texture,
-a photo-sized picture written as a buffer and read as the texture over it, and the other way round,
-draws with depth, blending and a resolve, half-precision arithmetic of the kinds an app icon's
-drawing is made of, H.264 and HEVC streams of ours through the video decoder a VM takes, each
-picture read back in every way a guest reads one, and a surface through the display's own draw. It
-writes the library's build, the GPU and its driver, its memory's heaps and types, then a line a
-check, on stdout:
+threadgroup memory, two dispatches in order and a store after branches, a noisy and a flat picture
+in each kind of texture, a photo-sized picture written as a buffer and read as the texture over it,
+and the other way round, draws with depth, blending and a resolve, half-precision arithmetic of the
+kinds an app icon's drawing is made of, H.264 and HEVC streams of ours through the video decoder a
+VM takes, each picture read back in every way a guest reads one, and a surface through the display's
+own draw. It writes the library's build, the GPU and its driver, its memory's heaps and types, then
+a line a check, on stdout:
 
 ```
 compute-atomics: right (2 ms)

@@ -99,10 +99,21 @@ fn a_line_tells_what_did_not_run_from_what_failed() {
     assert_eq!(verdict(&[note(), note()]), "c: at 0x10; c: at 0x10");
 }
 
+/// The faults a test host's driver is known to have: the check that shows one, what the GPU's line
+/// holds on such a host, and what the check's line ends in there. A user's line says them as any
+/// other. One that turns right fails the test below until it leaves the list, so none outlives its
+/// fault.
+const KNOWN: [(&str, [&str; 2], &str); 1] = [(
+    "compute-store-after-branches",
+    ["(10de:1e87)", "driver 620.85.02"],
+    "of 4096 words not written, first at 1; right: colours",
+)];
+
 /// Every check on the host's device: it is right or says why it did not run, and one altered word
 /// of any of its answers turns its line to `wrong`, naming the word: of its halves, one that is a
 /// NaN, or twice or half of its number. A `driver-` check may be
-/// wrong: it shows the driver as it is, which the library's own shaders are kept from.
+/// wrong: it shows the driver as it is, which the library's own shaders are kept from. So may one in
+/// [`KNOWN`], as it says there.
 #[test]
 fn on_rt_every_check_is_right_and_one_altered_word_shows() {
     let platform = crate::rt_test_end::platform();
@@ -117,6 +128,16 @@ fn on_rt_every_check_is_right_and_one_altered_word_shows() {
         println!("{name}: {said}");
         assert!(!gpu.lost(), "{name}: the device was lost: {said}");
         if name.starts_with("driver-") {
+            continue;
+        }
+        let known = KNOWN
+            .iter()
+            .find(|(check, on, _)| *check == name && on.iter().all(|on| gpu.names().contains(on)));
+        if let Some((_, _, fault)) = known {
+            assert!(
+                said.starts_with("wrong") && said.ends_with(fault),
+                "{name}: no longer the fault KNOWN has of this GPU: {said}"
+            );
             continue;
         }
         if said.starts_with("wrong") {
