@@ -2619,6 +2619,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 from.memory(unsafe { std::slice::from_raw_parts_mut(scanouts, length) })?;
             }
 
+            // What the device gave back since its start may lie at the address of a block until
+            // the platform frees it (an import tried and given back, `pool::HostMemoryBlocks`).
+            control.platform.free_given_back();
             // The guest's blocks first, before the device takes anything else of the GPU, which
             // could lie at the address of one ([`GraphicsConfig::loads_snapshot`]).
             match (&self.pool, &snap.shared_pool) {

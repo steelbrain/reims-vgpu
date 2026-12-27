@@ -471,6 +471,11 @@ pub trait BlockSource: Send + Sync {
     /// freed.
     fn release_block(&self, block: BlockId) -> Result<(), BlockError>;
 
+    /// Has the source's device free at once, on this thread, what it was given back and frees
+    /// later (core's `Platform::free_given_back`), the imports of its blocks' bytes among it,
+    /// whose keeps ([`PieceKeep`]) go with them. Called with no lock of the pool's held.
+    fn free_given_back(&self) {}
+
     /// What this source's captures ([`Self::capture_block`]) mean something to, the GPU, its
     /// driver and this build: a source whose [`ReplayIdentity::bytes`] are the same can take a
     /// captured block again at its GPU address. Err: why, for a user, where this source takes no
@@ -2046,6 +2051,9 @@ impl Shared {
     /// ([`Pool::close`] took it out of the state before), and a hold's or a keep's drop finds its
     /// piece gone.
     fn give_all_back(&self, source: Arc<dyn BlockSource>) {
+        // An import given back keeps its piece until the platform frees it, which it does up to a
+        // second later of its own.
+        source.free_given_back();
         let (blocks, all) = self.take_all_out();
         for block in blocks {
             if let Err(e) = source.release_block(block) {

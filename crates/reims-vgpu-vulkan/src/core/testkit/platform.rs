@@ -236,6 +236,11 @@ impl Platform for FakePlatform {
         &self.threads
     }
 
+    /// The deallocators that run late run now ([`World::run_late_deallocators`]).
+    fn free_given_back(&self) -> usize {
+        self.world.run_late_deallocators()
+    }
+
     /// Closes the world's stage fills, as the rt platform closes its live device's: a dispatch
     /// held on one is refused at once, and none starts. Nothing runs on a GPU: nothing else to
     /// stop, and true.

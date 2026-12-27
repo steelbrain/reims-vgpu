@@ -168,6 +168,16 @@ pub trait Platform: Sized + Send + Sync + 'static {
     /// Every OS thread core creates (D35).
     fn threads(&self) -> &dyn Threads;
 
+    // The platform's own memory.
+    /// No Metal counterpart: frees at once, on the calling thread, what the platform's GPU device
+    /// was given back and frees later, once no GPU work uses it: the imports of the host's memory
+    /// among it, each of whose deallocators ([`device::NoCopyDeallocator`]) then runs on this
+    /// thread. For a caller that waits for what a deallocator lets go of. A deallocator another
+    /// thread runs meanwhile may still run as this returns. Called with no lock held that a
+    /// deallocator takes, and never from one. Answers how many of the device's allocations it
+    /// freed: 0 where no device was made.
+    fn free_given_back(&self) -> usize;
+
     // The process's exit.
     /// No Metal counterpart: stops what the platform runs on its GPU devices, its threads and
     /// their GPU work, for a process about to exit, and answers whether it may then call `exit`.

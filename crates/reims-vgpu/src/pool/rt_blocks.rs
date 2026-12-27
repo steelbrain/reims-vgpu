@@ -160,6 +160,11 @@ impl BlockSource for RtBlocks {
         self.hand_out(class, block)
     }
 
+    /// rt's `Device::free_given_back`.
+    fn free_given_back(&self) {
+        self.device.rt().free_given_back();
+    }
+
     /// rt's identity (`Device::replay_identity`: its build, the GPU and the driver), then this
     /// library's commit, as a snapshot holds more than rt's blocks; refused on a device rt takes no
     /// block again on (`Device::buffer_device_address_capture_replay`), and off Linux, where no VM

@@ -149,6 +149,11 @@ impl BlockSource for HostMemoryBlocks {
         self.known.forget(handle.id);
         (self.device.rt().release_block(handle)).map_err(|_| BlockError::NotHeld)
     }
+
+    /// rt's `Device::free_given_back`.
+    fn free_given_back(&self) {
+        self.device.rt().free_given_back();
+    }
 }
 
 impl Drop for HostMemoryBlocks {

@@ -582,6 +582,17 @@ impl Platform for RtPlatform {
         &self.threads
     }
 
+    /// rt's `Device::free_given_back` of the process's device, where one was made: rt frees an
+    /// import given back at a moment no command buffer records and no submission is due, up to a
+    /// second later, as a driver may hold the device's submissions for the whole of a free.
+    fn free_given_back(&self) -> usize {
+        let made = match self.device.lock().as_ref() {
+            Some(Ok(device)) => Some(device.clone_ref()),
+            Some(Err(_)) | None => None,
+        };
+        made.map_or(0, |device| device.rt().free_given_back())
+    }
+
     /// The library's threads first, then rt's: closes the live device's stage fills
     /// ([`stage`]), so that a dispatch held on one is refused at once, its helper killed, and none
     /// starts; closes the exit gate ahead of the exit, so that a thread of the library's parks at

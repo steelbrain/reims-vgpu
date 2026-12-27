@@ -18894,6 +18894,32 @@ fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
     assert_eq!(refused("snapshot load refused"), 1, "{lines:?}");
 }
 
+/// A load has the platform free what it was given back and has yet to free, whose GPU addresses
+/// the snapshot's blocks may need
+#[test]
+fn a_load_has_the_imports_given_back_freed() {
+    use reims_vgpu_vulkan::core::host::HostPtr;
+    use reims_vgpu_vulkan::core::platform::HostRange;
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let bytes = saved(&device).unwrap();
+
+    let (loader, platform) = headless_on(&raised);
+    platform.world().run_deallocators_late();
+    let mut memory = vec![0u64; 512];
+    let freed = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&freed);
+    // SAFETY: the memory outlives the buffer and its deallocator, which runs below at the latest.
+    let host = unsafe { HostRange::new(HostPtr::from_ptr(memory.as_mut_ptr()), 4096) };
+    let free = Box::new(move || done.store(true, Ordering::SeqCst));
+    let made = (platform.device()).new_buffer_over_host_memory(host, 0, Some(free));
+    drop(made.expect("a buffer over the memory"));
+    assert!(!freed.load(Ordering::SeqCst));
+    assert_eq!(kind(loaded(&loader, &bytes)), Ok(()));
+    assert!(freed.load(Ordering::SeqCst));
+}
+
 /// `device`'s snapshot, whole.
 pub(super) fn saved<P: ApiPlatform>(device: &GraphicsDevice<P>) -> Result<Vec<u8>, Refused> {
     let mut bytes = Vec::new();

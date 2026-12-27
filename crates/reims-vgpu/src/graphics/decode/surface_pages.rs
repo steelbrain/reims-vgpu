@@ -124,10 +124,12 @@
 //! dma-bufs first, then copy (the runtime's import) or leave the picture to the CPU's copy (the
 //! video device's). The let-go views' mappings are torn down where their last holds go
 //! ([`Cached::let_go_now`]): on the surface
-//! worker where nothing else holds them, else on the runtime's thread that frees their import or
-//! the thread that drops a device's import of them, and the view waits for that room,
+//! worker where nothing else holds them, their imports freed there too
+//! ([`Platform::free_given_back`]), else on the runtime's thread that frees an import still in use
+//! or the thread that drops a device's import of them, and the view waits for that room,
 //! [`ROOM_WAIT`] at most, before it is mapped; a pages block's
-//! view alike. So a view a block needs is not mapped another way while an unheld one that the room
+//! view alike. Imports given back earlier and not yet freed go before any cached view does.
+//! So a view a block needs is not mapped another way while an unheld one that the room
 //! holds no better holds the room. **Measured** 2026-11-07 on an RTX 5080 Laptop
 //! (`vm.max_map_count` 65,530), an 8 GiB x86-64 macOS 26 guest decoding 1080p H.264, 4K HEVC and
 //! 1080p H.264 into views, before views were let go of for room: 31 views made and none taken from
@@ -1083,9 +1085,10 @@ impl<P: Platform> Cached<P> {
     /// Lets go of the view and its import, to make room ([`SurfaceViews::make_room_for`]), with
     /// the view's mapping torn down where its last hold goes rather than on the views' let-go
     /// worker:
-    /// here, where the platform frees the import at once and no device's import of the view's
-    /// memory holds it; else on the runtime's thread that frees the import once the command
-    /// buffers that use it completed, or on the thread that drops a device's import as the
+    /// here, where the platform frees the import as it is asked to ([`Platform::free_given_back`])
+    /// and no device's import of the view's memory holds it; else on the runtime's thread that
+    /// frees the import, once the command buffers that use it completed where it was still in
+    /// use, or on the thread that drops a device's import as the
     /// view's life ends (a CUDA registration's reaper). The view being made waits for the room
     /// on a surface worker's thread, which none of those needs.
     fn let_go_now(self) {
@@ -1842,33 +1845,40 @@ impl<P: Platform> SurfaceViews<P> {
 
     /// Room in `platform`'s mappings for a view of `runs` runs of `bytes` bytes, made before the
     /// view is (the module doc): where the room the platform answers is less than the most the
-    /// view adds, a mapping a run and one at each end, cached views no block holds that the room
-    /// holds no better ([`Self::make_room`]) let go of on this thread, a surface worker's, until
-    /// the mappings they hold ([`HostVm::view_mappings`]) cover what it lacks; none where they
-    /// would not.
+    /// view adds, a mapping a run and one at each end, first the imports the platform was given
+    /// back and has yet to free go ([`Platform::free_given_back`]), as each keeps its view's
+    /// mapping; then, where the room is still less, cached views no block holds that the room
+    /// holds no better ([`Self::make_room`]) are let go of on this thread, a surface worker's,
+    /// until the mappings they hold ([`HostVm::view_mappings`]) cover what it lacks; none where
+    /// they would not.
     ///
     /// [`HostVm::view_mappings`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::view_mappings
     fn make_room_for(views: &ViewsLock<P>, platform: &P, runs: usize, bytes: u64) {
         let needed = runs.to_u64().saturating_add(2);
         let vm = platform.vm();
-        let Some(room) = vm.view_room().filter(|&room| room < needed) else {
+        let short_of = || vm.view_room().filter(|&room| room < needed);
+        if short_of().is_none() {
+            return;
+        }
+        let freed = platform.free_given_back();
+        let Some(room) = short_of() else {
             return;
         };
         let held = |view: &SurfaceView<P>| vm.view_mappings(view.base, view.length).unwrap_or(0);
         let evicted = views.lock().make_room(needed - room, (bytes, needed), held);
-        if evicted.is_empty() {
+        if evicted.is_empty() && freed == 0 {
             return;
         }
         for cached in evicted {
             cached.let_go_now();
         }
-        // Their mappings go here, or a little later on the threads that hold them last.
+        // The platform frees their imports later of its own, past the wait below.
+        platform.free_given_back();
+        // Their mappings went here, or go a little later on the threads that hold them last.
         // Mapped with the room there is where the wait ends first.
-        let _ = polled(ROOM_WAIT, ROOM_WAIT_STEP, || {
-            match vm.view_room().is_none_or(|room| room >= needed) {
-                true => Ok(()),
-                false => Err(()),
-            }
+        let _ = polled(ROOM_WAIT, ROOM_WAIT_STEP, || match short_of() {
+            None => Ok(()),
+            Some(_) => Err(()),
         });
     }
 
@@ -3910,6 +3920,82 @@ pub(super) mod tests {
         assert!(r.ram.read(RAM + 2 * page, &mut got));
         assert_eq!(&got[..5], b"first");
         assert_eq!(&got[8..], b"second");
+    }
+
+    /// Where the platform frees an import well after its last holder went, a view being made that
+    /// lacks the room has it free those of the cached views let go of for it at once, so their
+    /// mappings go before the view is mapped
+    #[test]
+    fn a_view_short_of_room_has_the_imports_let_go_of_for_it_freed_at_once() {
+        use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
+        let mut r = rig(64);
+        let page = r.page;
+        let vm = r.p.fake_vm().clone();
+        vm.set_view_budget(Some(1 << 20));
+        let base = (1 << 20) - vm.view_room().expect("a budget");
+        vm.set_view_budget(Some(base + 5));
+        r.p.world().run_deallocators_late();
+        let mut unheld = Vec::new();
+        for i in 0..2 {
+            let at = BLOCK + i * 0x8000;
+            let runs = [(4 * i, 1), (4 * i + 2, 1)];
+            assert_eq!(r.app_pages(at, &runs, 2 * page), RGFX_STATUS_OK);
+            unheld.push(Arc::downgrade(&r.private_view(at)));
+            r.dec
+                .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
+        }
+        r.dec.flush_surfaces();
+        assert!(unheld.iter().all(|v| v.upgrade().is_some()), "cached");
+        assert_eq!(vm.view_room(), Some(1));
+
+        // Three runs of two pages, five mappings, four past the room: both views go.
+        let mark = r.p.call_log().mark();
+        let runs = [(20, 2), (23, 2), (26, 2)];
+        assert_eq!(
+            r.app_pages(BLOCK + 2 * 0x8000, &runs, 6 * page),
+            RGFX_STATUS_OK
+        );
+        let sels = r.p.call_log().sels_since(mark);
+        let made_at = (sels.iter().position(|&s| s == "mach_vm_allocate")).expect("a view made");
+        let torn_down = (sels[..made_at].iter())
+            .filter(|&&s| s == "mach_vm_deallocate")
+            .count();
+        assert_eq!(torn_down, 2, "both before it is mapped");
+        assert!(unheld.iter().all(|v| v.upgrade().is_none()), "both went");
+        assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 2);
+    }
+
+    /// The import of a view that left the cache before, which the platform has yet to free, is
+    /// freed for a view being made that lacks the room, though no cached view could give it any
+    #[test]
+    fn a_view_short_of_room_has_an_import_let_go_of_before_freed() {
+        let mut r = rig(64);
+        let page = r.page;
+        (r.dec.views_of_surfaces()).set_cache_bounds(2 * page, KEPT_IMPORTS);
+        r.p.world().run_deallocators_late();
+        // The first leaves the cache as the second is released, past the cache's bytes.
+        let mut left = Vec::new();
+        for i in 0..2 {
+            let at = BLOCK + i * 0x8000;
+            let runs = [(4 * i, 1), (4 * i + 2, 1)];
+            assert_eq!(r.app_pages(at, &runs, 2 * page), RGFX_STATUS_OK);
+            left.push(Arc::downgrade(&r.private_view(at)));
+            r.dec
+                .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
+        }
+        r.dec.flush_surfaces();
+        assert!(left[0].upgrade().is_some(), "held by its import alone");
+        let block = BLOCK + 2 * 0x8000;
+        // With room, nothing is asked of the platform.
+        assert_eq!(r.app_pages(block, &[(10, 1)], page), RGFX_STATUS_OK);
+        assert!(left[0].upgrade().is_some());
+
+        // One run of a page: fewer bytes a mapping than the cached view, which stays.
+        r.p.fake_vm().set_view_room(Some(0));
+        let block = BLOCK + 3 * 0x8000;
+        assert_eq!(r.app_pages(block, &[(12, 1)], page), RGFX_STATUS_OK);
+        assert!(left[0].upgrade().is_none(), "its import freed");
+        assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 0);
     }
 
     /// No cached view is let go of at a release for room, whatever room the platform answers for
