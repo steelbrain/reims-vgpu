@@ -224,7 +224,8 @@ jobs:
       # tests/qtest, which run against this build's qemu-system-x86_64. audio-pipewire-test starts
       # PipeWire daemons of its own, from the pipewire package below. qos-test holds the tests of
       # QEMU's devices, of which the nvme device's run. usb-host-test, and usb-hcd-xhci-test's cases
-      # of a passed-through device, load tests/qtest/fake-libusb.so in libusb's place.
+      # of a passed-through device, load tests/qtest/fake-libusb.so in libusb's place. sync-write-test
+      # runs a small arm64 guest, on qemu-system-aarch64, and holds QEMU's threads with ptrace().
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
@@ -237,7 +238,7 @@ jobs:
         qtest/usb-host-test
         qtest/audio-pipewire-test qtest/reims-wlan-test qtest/save-shutdown-test
         qtest/display-screendump-test qtest/pflash-cfi01-test qtest/bios-tables-test
-        qtest/qos-test
+        qtest/qos-test qtest/sync-write-test
     steps:
       # vendor/qemu alone, at its gitlink, from the fork's public repository; none of QEMU's own
       # submodules.
@@ -319,8 +320,9 @@ jobs:
       - *rust-cache
       - *fetch-crates
       # The library's dist tree, then qemu-system-x86_64 with reims-graphics-pci linked on it.
+      # Its configure takes the arm64 guests' QEMU in too, which the tests below build.
       - name: make qemu
-        run: make qemu
+        run: make qemu QEMU_CONFIGURE=--target-list=x86_64-softmmu,aarch64-softmmu
       # Each kind of command reims-ctl starts an x86-64 VM with, on this QEMU, the guest standing
       # still, and its client on QEMU's socket. The runner has /dev/kvm, for root's group alone.
       - name: reims-ctl's commands on this QEMU
@@ -335,9 +337,8 @@ jobs:
         run: |
           ulimit -c 0
           cd build/qemu
-          export QTEST_QEMU_BINARY=./qemu-system-x86_64
           export QTEST_FAKE_LIBUSB="$PWD/tests/qtest/fake-libusb.so"
-          targets=(tests/qtest/fake-libusb.so)
+          targets=(tests/qtest/fake-libusb.so qemu-system-aarch64)
           for t in $FORK_TESTS; do targets+=("tests/$t"); done
           ninja "${targets[@]}"
           failed=()
@@ -345,6 +346,8 @@ jobs:
           for t in $FORK_TESTS; do
             echo "::group::$t"
             cases=()
+            export QTEST_QEMU_BINARY=./qemu-system-x86_64
+            if [ "$t" = qtest/sync-write-test ]; then QTEST_QEMU_BINARY=./qemu-system-aarch64; fi
             if [ "$t" = qtest/qos-test ]; then
               for c in $("./tests/$t" -l | sed -n 's,^# \(/.*/nvme/nvme-tests/.*\),\1,p'); do cases+=(-p "$c"); done
               [ ${#cases[@]} -gt 0 ] || { echo "::error::$t lists no nvme case"; failed+=("$t"); continue; }
