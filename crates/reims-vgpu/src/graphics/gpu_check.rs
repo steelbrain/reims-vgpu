@@ -31,6 +31,8 @@
 //! - `compute-...` ([`compute`]), `texture-...` ([`textures`]), `draw-...` ([`draws`]).
 //! - `texture-over-large-buffer` ([`one_memory`]): a picture of a photo's size, written as a
 //!   buffer and read as a texture over it, and the other way round, from the GPU's memory.
+//! - `texture-over-imported-buffer` ([`one_memory`]): the same in memory the GPU exported and took
+//!   back, on Linux. It says what it finds and is never wrong: no guest's picture lies so.
 //! - `half-...` ([`halves`]): half precision, whose answers are right within a few units in the
 //!   last place, as GPUs round them each in its own way.
 //! - `video-...` ([`video`]): streams of our own, whose every sample is known, decoded on the arm
@@ -281,7 +283,7 @@ impl Expected {
 }
 
 /// What a check says after its name: `right`; `wrong: ` with each way that is wrong or failed, and
-/// the ways that are right; or `not run: ` and why; and last each note.
+/// the ways that are right; or `not run: ` and why; and last each note, or the notes alone.
 fn verdict(reads: &[Read]) -> String {
     let (mut right, mut wrong, mut not_run) = (Vec::new(), Vec::new(), Vec::new());
     let mut notes = String::new();
@@ -319,8 +321,10 @@ fn verdict(reads: &[Read]) -> String {
         said
     } else if !right.is_empty() {
         "right".to_owned()
-    } else {
+    } else if !not_run.is_empty() {
         return format!("not run: {}{notes}", not_run.join("; "));
+    } else {
+        return notes.trim_start_matches("; ").to_owned();
     };
     if !not_run.is_empty() {
         let _ = write!(said, "; not run: {}", not_run.join("; "));

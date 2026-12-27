@@ -266,13 +266,15 @@ texture-bc7: wrong: noise, tiled, copied out: 3 of 16384 words, first at 512: ex
 draw-reads-its-target: not run: the pipeline of add_fragment was refused (0 ms)
 ```
 
-A check's name is written before the check runs, so one that crashes the process or hangs is the last
-name there. No check starts once the ones before it took 20 s, and the first to lose the device ends
-the run. The photo-sized picture's takes 447 MiB of the GPU's memory for its time, and doesn't run
-where the process may hold less than twice that. The checks are in `reims-vgpu`'s
-`graphics::gpu_check`. A host calls it in a process of its own, with a limit on its time: QEMU does
-for `-object reims-gpu-check,id=check`, before it makes a machine, and exits (0 where every check
-that ran was right, else 1). `reims-ctl report` runs the VM's QEMU so and puts what it wrote into the
+`texture-over-imported-buffer` only says what it finds, for whoever looks into a wrong
+`texture-over-large-buffer`, and counts neither as right nor as wrong. A check's name is written
+before the check runs, so one that crashes the process or hangs is the last name there. No check
+starts once the ones before it took 20 s, and the first to lose the device ends the run. The
+photo-sized picture's takes 447 MiB of the GPU's memory for its time, and doesn't run where the
+process may hold less than twice that. The checks are in `reims-vgpu`'s `graphics::gpu_check`. A
+host calls it in a process of its own, with a limit on its time: QEMU does for
+`-object reims-gpu-check,id=check`, before it makes a machine, and exits (0 where every check that
+ran was right, else 1). `reims-ctl report` runs the VM's QEMU so and puts what it wrote into the
 zip's gpu-check.txt.
 
 ### The GPU's line

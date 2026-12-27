@@ -169,6 +169,28 @@ pub(super) fn deferred(
     buffer::deferred_exportable(device, sel, length, raw, export)
 }
 
+/// A Private buffer of `length` bytes, undefined ones, in memory `device` exports as a dma-buf and
+/// imports again: the memory another API's would be, which a driver may lay out otherwise than its
+/// own. For the GPU check (reims-vgpu's `graphics::gpu_check`); nothing of a guest's lies in one.
+/// `Err` says what rt refused of it.
+#[cfg(target_os = "linux")]
+pub fn imported_back(
+    device: &RtObj<RtDevice>,
+    length: u64,
+    options: u64,
+) -> Result<RtObj<RtBuffer>, String> {
+    let answered = buffer::private_options(options).ok_or("the options are not Private ones")?;
+    let rt = device.rt();
+    let (exported, export) = (rt.new_exported_block(rt::ExportHandle::DmaBuf, length))
+        .map_err(|error| format!("no export: {error}"))?;
+    (exported.wait_until_ready()).map_err(|error| format!("the export's ready wait: {error}"))?;
+    let (imported, _) = (rt.import_dma_buf((export.handle, export.size), export.size, None))
+        .map_err(|error| format!("no import: {error}"))?;
+    let made = (rt.new_buffer(imported.id, 0, length, None))
+        .map_err(|error| format!("no buffer in the import: {error}"))?;
+    Ok(buffer::buffer(device, made, answered))
+}
+
 /// How a deferred buffer's memory is exported as it is made ([`deferred`]): what [`memory`] takes
 /// beside its length.
 pub(super) struct DeferredExport {

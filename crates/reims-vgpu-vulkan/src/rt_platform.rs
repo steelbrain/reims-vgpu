@@ -120,6 +120,8 @@ pub use command::RtCommandBuffer;
 pub use compute::RtComputeEncoder;
 pub use descriptor::{RateMapFields, RecordedPassDescriptor, TextureFields};
 pub use device::RtDevice;
+#[cfg(target_os = "linux")]
+pub use export::imported_back;
 pub use function_table::{RtFunctionHandle, RtFunctionTable};
 pub use heap::RtHeap;
 pub use icb::{RtIcb, RtIndirectComputeCommand, RtIndirectRenderCommand};

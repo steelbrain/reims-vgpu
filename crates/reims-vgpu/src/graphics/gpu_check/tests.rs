@@ -96,6 +96,7 @@ fn a_line_tells_what_did_not_run_from_what_failed() {
         verdict(&[note(), none("", NoWords::Wrong("5 texels".to_owned()))]),
         "wrong: 5 texels; c: at 0x10"
     );
+    assert_eq!(verdict(&[note(), note()]), "c: at 0x10; c: at 0x10");
 }
 
 /// Every check on the host's device: it is right or says why it did not run, and one altered word

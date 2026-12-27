@@ -1465,7 +1465,7 @@ fn made(
 }
 
 /// The buffer's handle, of rt's buffer `rt` answering `options`.
-fn buffer(device: &RtObj<RtDevice>, rt: rt::Buffer, options: u64) -> RtObj<RtBuffer> {
+pub(super) fn buffer(device: &RtObj<RtDevice>, rt: rt::Buffer, options: u64) -> RtObj<RtBuffer> {
     buffer_of(device, rt, options, None, None)
 }
 

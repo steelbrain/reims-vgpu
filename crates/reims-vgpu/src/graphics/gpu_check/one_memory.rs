@@ -69,9 +69,15 @@ const LISTED: usize = 8;
 const SMALL: u64 = 4 << 20;
 
 pub(super) fn checks() -> Vec<Check> {
-    vec![Check::new("texture-over-large-buffer", |gpu| {
-        Memories::new(gpu)?.check()
-    })]
+    vec![
+        Check::new("texture-over-large-buffer", |gpu| {
+            Memories::new(gpu)?.check()
+        }),
+        Check::new("texture-over-imported-buffer", |gpu| {
+            // Work that fails in such memory is no fault of the GPU's a guest meets either.
+            (Memories::new(gpu)?.imported()).map_err(|why| NoWords::NotRun(why.to_string()))
+        }),
+    ]
 }
 
 /// The side a kernel takes a memory by.
@@ -249,6 +255,43 @@ impl Memories<'_> {
         self.blur(&next)?;
         reads.push(self.read(&next, BLURRED, Side::Buffer, "blurred".to_owned())?);
         Ok(())
+    }
+
+    /// The first two passes in memory the GPU exports as a dma-buf and takes back, which its driver
+    /// may keep as it is where it compresses its own. No picture of a guest's needs the answer, so
+    /// the line says it as notes, which never turn it wrong.
+    #[cfg(target_os = "linux")]
+    fn imported(&self) -> Answer {
+        let length = picture_bytes(HEIGHT);
+        let mut memory = Memory {
+            height: HEIGHT,
+            buffer: reims_vgpu_vulkan::rt_platform::imported_back(
+                &self.gpu.device,
+                length,
+                PRIVATE,
+            )?,
+            texture: None,
+            in_place: None,
+        };
+        memory.lay_texture(self.gpu)?;
+        let mut notes = Vec::new();
+        for (picture, from, to) in [
+            (SLOW, Side::Buffer, Side::Texture),
+            (ONE_COLOR, Side::Texture, Side::Buffer),
+        ] {
+            self.write(&memory, picture, from)?;
+            let read = self.read(&memory, picture, to, String::new())?;
+            let way = format!("{} to {}", from.name(), to.name());
+            notes.push(Read::note(way, super::verdict(&[read])));
+        }
+        notes.push(Read::note("", self.addresses(&memory)));
+        Ok(notes)
+    }
+
+    /// Only Linux's drivers export a dma-buf.
+    #[cfg(not(target_os = "linux"))]
+    fn imported(&self) -> Answer {
+        Err("this system has no dma-buf".into())
     }
 
     /// `picture`'s facts, as the kernels take them.
