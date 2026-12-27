@@ -374,7 +374,7 @@ pub struct Radio {
     /// The guest's address, which both have.
     pub address: Address,
     known: Vec<Known>,
-    /// When to check again for a silent listener beside the host connection.
+    /// When to check again for a silent listener on channel 6.
     listen_again: Option<u64>,
     /// How many nodes the card was told of.
     told: u64,
@@ -826,13 +826,15 @@ impl Radio {
     /// On an AX200 already connected on channel 6, the listener received no broadcast
     /// action frames for a minute in each of two trials. Registering a station brought
     /// them in within a second both times, and they continued after its removal.
-    /// No frame goes to this address. Both commands run before the next guest request.
+    /// With the host off Wi-Fi, six of ten starts heard no broadcasts from a Mac
+    /// for eleven seconds. With a station registered and removed, all ten heard it
+    /// in the first second. No frame goes to this address. Both commands run
+    /// before the next guest request.
     ///
     /// # Errors
     /// The kernel's when it cannot supply an address, add the station or remove it.
     pub(crate) fn listen_beside(&mut self, now: u64) -> io::Result<()> {
-        if !self.connected
-            || self.away.is_some()
+        if self.away.is_some()
             || self.at != (6, 2437)
             || self.listen_again.is_some_and(|at| now < at)
         {
@@ -1068,17 +1070,35 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_ax200_needs_a_station_to_start_hearing_on_six_too() {
+        let own = Address([2, 0, 0, 0, 0, 1]);
+        let mut radio = Radio::made_up(own, Address([2, 0, 0, 0, 0, 2]));
+        radio.known.clear();
+        radio.wifi.takes = true;
+        let given = radio.given();
+        assert!(!radio.connected);
+        radio.listen_beside(0).unwrap();
+        radio.listen_beside(1).unwrap();
+        assert_eq!(given.try_iter().collect::<Vec<_>>(), [19, 20]);
+        assert!(radio.known.is_empty());
+        // When the host loses a connection, leave the radio alone until it settles.
+        radio.connected = true;
+        radio.away = Some(QUIET);
+        radio.listen_beside(QUIET).unwrap();
+        assert!(given.try_recv().is_err());
+    }
+
+    #[test]
     fn listening_beside_a_connection_needs_one_station_but_no_recipient() {
         let own = Address([2, 0, 0, 0, 0, 1]);
         let mut radio = Radio::made_up(own, Address([2, 0, 0, 0, 0, 2]));
         radio.known.clear();
         radio.wifi.takes = true;
         let given = radio.given();
-        radio.listen_beside(0).unwrap();
-        assert!(radio.known.is_empty());
         radio.connected = true;
         radio.at = (44, 5220);
         radio.listen_beside(1).unwrap();
+        assert!(given.try_recv().is_err());
         assert!(radio.known.is_empty());
         radio.at = (6, 2437);
         radio.listen_beside(2).unwrap();

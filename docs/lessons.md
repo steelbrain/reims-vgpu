@@ -288,9 +288,11 @@ The other 10 were upkeep of the build and the releases.
   on channel 6 at 20 MHz, the direct link heard zero broadcast AWDL action frames in each of two
   minutes with no peer registered. Registering one temporary station brought in 105 and 110 frames
   in the next eight seconds, and the listener heard 112 and 101 in the eight seconds after removal
-  (**measured**, Linux 7.3.8, `iwlmvm`, firmware 77.563a6e92.0). Starting the link before the
-  connection did not reproduce the silence. Test both orders and count frames from the first
-  second. Waiting for a real peer to appear before registering one can leave both devices waiting.
+  (**measured**, Linux 7.3.8, `iwlmvm`, firmware 77.563a6e92.0). When the host was off Wi-Fi,
+  six of ten fresh links heard no announcements from a Mac in eleven seconds. Only one
+  heard it in the first second. With a station registered and removed, all ten heard it in
+  the first second (**measured**). Test both orders and an idle card. Count frames from the
+  first second. Waiting for a real peer to appear can leave both devices waiting.
   `Radio::listen_beside` adds and removes a fresh local address without sending it a frame. In two
   starts with the service, the listener heard 13 and 16 frames in the first second.
 - Linux refuses what a packet socket sends past the interface's MTU and an Ethernet header, `EMSGSIZE`, and counts the radiotap header in. The direct link's listener, a monitor interface, started with 1500, so no packet of a VM's over 1,464 bytes reached the Wi-Fi card, while everything shorter did. In a run on real cards every frame of a 5 MB AirDrop file that got lost was such a one, and the file failed; but with the same limit on a made-up air the file came. macOS's QUIC sends full-size packets from the first one on, and gives them up only after a run of losses, by its own log after 18.5 s on a connection with a round trip of 63 ms and after 1.4 s on one with 20 ms. On the cards it hadn't within the 50 s after which macOS gave the file up. Why isn't known: a longer round trip was the guess, but the next run on the same cards measured 37 ms. In that run, with an MTU of 2304 on the listener, no frame was refused and the file came, 32 s after the click. The log said once that the kernel didn't take a frame, not how long it was. The tests sent 1,400 bytes, and the made-up air has no kernel's interface in it. The listener has an MTU of 2304 now, and the tests send the longest frame and one a byte longer. To spot the next one: test a path at the longest its ends allow, over the real interface, and have the log say the errno and the length of what was refused. And give a suspected cause alone to a copy of the failed run before calling it the cause.
