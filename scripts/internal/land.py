@@ -118,7 +118,7 @@ class Archive:
 
 # In the order they are printed.
 LEGS = {
-    # The lints of the crates the change reaches (xtask/src/since.rs), for Linux and Windows, and xtask's
+    # The lints of the crates the change reaches (xtask/src/since.rs), for both Linux targets and Windows, and xtask's
     # tests, which hold the docs and the records to the code.
     "lints": Leg("lints", [Step(
         "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask",

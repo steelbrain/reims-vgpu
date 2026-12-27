@@ -171,8 +171,8 @@ fn cargo_with(args: &[&str], env: &[(&str, &Path)]) -> Res<bool> {
     Ok(status.success())
 }
 
-/// Clippy over every crate and target kind for `target`, another OS than the host's: every file of
-/// that OS, type-checked with no host of it, as build scripts run here and nothing links. Adds the
+/// Clippy over every crate and target kind for `target`, another than the host's: every file of its
+/// OS and processor, type-checked with no host of it, as build scripts run here and nothing links. Adds the
 /// target to the toolchain first, which lists none (rust-toolchain.toml); rustup downloads one it
 /// has not once. `packages` are [`Packages::args`]'. `env` is added to Cargo's environment.
 fn cross_clippy(target: &str, packages: &[&str], env: &[(&str, &Path)]) -> Res<bool> {
@@ -214,25 +214,35 @@ fn make(args: &[&str]) -> Res<bool> {
     Ok(status.success())
 }
 
-/// The Linux the library ships for, which a Mac type-checks.
-const LINUX_TARGET: &str = "x86_64-unknown-linux-gnu";
+/// The Linux targets the library ships for, each with its processor and the variable jemalloc's
+/// build script (`tikv-jemalloc-sys`, the C API's allocator on Linux) reads for it as a library to
+/// link in place of the one it builds. Every host type-checks those that aren't its own, but
+/// Windows: a C `char` is an i8 on x86-64 and a u8 on arm64, so code can build on one of them
+/// alone. The check sets the variable to an empty archive ([`empty_archive`]), as the host has no C
+/// toolchain for the target to build jemalloc with, and nothing links.
+const LINUX_TARGETS: [(&str, &str, &str); 2] = [
+    (
+        "x86_64-unknown-linux-gnu",
+        "x86_64",
+        "X86_64_UNKNOWN_LINUX_GNU_JEMALLOC_OVERRIDE",
+    ),
+    (
+        "aarch64-unknown-linux-gnu",
+        "aarch64",
+        "AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_OVERRIDE",
+    ),
+];
 
 /// The Windows the library ships for, which every other OS type-checks.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnullvm";
 
-/// The feature another OS's target is type-checked with ([`LINUX_TARGET`] on a Mac,
-/// [`WINDOWS_TARGET`] off Windows): SDL's sources left unbuilt, as the host has no C toolchain for
-/// that target and nothing links.
+/// The feature another host's target is type-checked with ([`LINUX_TARGETS`] and
+/// [`WINDOWS_TARGET`]): SDL's sources left unbuilt, as the host has no C toolchain for that target
+/// and nothing links.
 const CROSS_CHECK_FEATURES: &str = "reims-vgpu-window/sdl-no-link";
 
-/// The variable jemalloc's build script (`tikv-jemalloc-sys`, the C API's allocator on
-/// [`LINUX_TARGET`]) reads for that target as a library to link in place of the one it builds. A
-/// Mac's type-check of Linux sets it to an empty archive ([`empty_archive`]), as the Mac has no
-/// Linux C toolchain to build jemalloc with and nothing links.
-const LINUX_JEMALLOC_OVERRIDE: &str = "X86_64_UNKNOWN_LINUX_GNU_JEMALLOC_OVERRIDE";
-
 /// An archive with no members, `libjemalloc.a` under the target directory, written for
-/// [`LINUX_JEMALLOC_OVERRIDE`].
+/// [`LINUX_TARGETS`]' variables.
 fn empty_archive() -> Res<std::path::PathBuf> {
     let dir = tools::target_dir(&mut tools::System)?.join("linux-check");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -413,12 +423,16 @@ fn cmd_check(args: &[String]) -> Res<bool> {
             let cross = cross.args();
             let more = ["--all-targets", "--all-features", "--", "-D", "warnings"];
             ok &= cargo(&[&["clippy"], &packages[..], &more].concat())?;
-            if cfg!(target_os = "macos") {
-                let jemalloc = empty_archive()?;
-                let env = [(LINUX_JEMALLOC_OVERRIDE, jemalloc.as_path())];
-                ok &= cross_clippy(LINUX_TARGET, &cross, &env)?;
-            }
             if !cfg!(target_os = "windows") {
+                let jemalloc = empty_archive()?;
+                for (target, arch, jemalloc_override) in LINUX_TARGETS {
+                    // The host's own was linted above.
+                    if cfg!(target_os = "linux") && arch == std::env::consts::ARCH {
+                        continue;
+                    }
+                    let env = [(jemalloc_override, jemalloc.as_path())];
+                    ok &= cross_clippy(target, &cross, &env)?;
+                }
                 // Nothing else here builds for Windows, which links no jemalloc.
                 ok &= cross_clippy(WINDOWS_TARGET, &cross, &[])?;
             }

@@ -66,7 +66,7 @@ scripts/internal/           what developing the project runs
                             that asks for no GPU is shown none
                             (dispatch_test.py is its test, as land.py's)
   mac-lints.sh              clippy and rustdoc for the Mac, and reims-ctl's
-                            lints for the Mac and Windows, on Linux
+                            lints for the Mac, Windows and arm64 Linux, on Linux
   conformance.sh            the video decoders' conformance suite in a job,
                             its streams kept between runs
   mac-tests.sh              the library's tests on a Mac's GPU, in land.py's
@@ -685,8 +685,9 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 | `metallibs` | the Vulkan platform's metallibs and their record, `metallibs.toml`, compiled on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which every build takes them from, but a Mac's where a shader's source changed since |
 | `check` | the paths', the testkit's and README.md's checks, `header --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--lints` runs every step but the tests, and `--tests` the tests alone; `--since REV` lints and tests only the crates a change reaches (below) |
 
-`cargo xtask check` tests with the testkit features, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
-and on the Mac and on Linux the Windows target, `x86_64-pc-windows-gnullvm`; it adds both to the
+`cargo xtask check` tests with the testkit features, and lints with every feature too. On a Mac and on Linux it also
+clippy-checks the Linux targets that are not the host's own, of `x86_64-unknown-linux-gnu` and
+`aarch64-unknown-linux-gnu`, and the Windows target, `x86_64-pc-windows-gnullvm`; it adds them to the
 toolchain itself (`rustup target add`), as `rust-toolchain.toml` lists none, so that an install from
 source downloads its own host's standard library alone. Its cargo steps run in the environment it was started in,
 incremental as cargo's dev and test profiles are, so a check run again after a fix rebuilds what
@@ -694,7 +695,7 @@ the fix changed.
 
 `cargo xtask check --since REV` is the check while a change is being made; the whole one runs once,
 on the batch that lands. It takes the files changed since the branch left REV, uncommitted and new
-ones among them, and runs clippy (for this host, Linux and Windows, as the whole check does) and the
+ones among them, and runs clippy (for this host, both Linux targets and Windows, as the whole check does) and the
 tests for the crates they are in, the crates that depend on those, and the crates that read them:
 sources name files of other crates and of `guest/`, `tests/` and `docs/`, and
 `xtask/src/since.rs` finds the names. It prints each crate with the reason. A change to a
@@ -892,8 +893,8 @@ each with its reasons in [architecture.md](architecture.md) 2.3.
 
 ### Features
 
-- `reims-vgpu-window/sdl-no-link`: SDL left unbuilt, for the Linux and Windows targets' clippy on
-  another OS.
+- `reims-vgpu-window/sdl-no-link`: SDL left unbuilt, for the clippy of a Linux or Windows target
+  that isn't the host's own.
 - `reims-vgpu-vulkan/testkit`: `core::testkit` for other crates' tests.
 - `reims-vgpu/testkit`: the same, through the public crate, and each handle's core object.
 

@@ -157,7 +157,9 @@ The table's notes:
 1. "A boot is the only check", below, says why and how.
 2. "The video crates' checks", below.
 3. `vt-check.sh` checks the hardware decoders against ffmpeg's MD5s.
-4. `cargo xtask check` on the Mac or Linux clippy-checks the Windows target.
+4. `cargo xtask check` on the Mac or Linux clippy-checks the Windows target,
+   and the Linux targets that are not the host's own (arm64 Linux among them,
+   where C's `char` is unsigned).
    `windows-tests.sh` runs two potluck jobs on the mini: the build, which
    starts from the mini's kept base build (`MINIBASE=0` builds from
    nothing), then the tests holding its UHD 630 (`--gpu 8086:3e9b`; the
@@ -176,9 +178,9 @@ The table's notes:
    `AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar`; where
    `x86_64-w64-mingw32-gcc` is not on the PATH, a Linux host's among them,
    the target says so and fails. `scripts/internal/mac-lints.sh ctl` runs the
-   target on Linux for Linux, Windows and the Mac, with a compiler that makes
-   empty objects in MinGW's place and the Mac's, as clippy and rustdoc link
-   nothing.
+   target on Linux for x86-64 and arm64 Linux, Windows and the Mac, with a
+   compiler that makes empty objects in the other targets' place, as clippy
+   and rustdoc link nothing.
 6. The install and boot run before the landing on each Linux and Mac host the
    change touches. On Windows they run after it ("Landing work"), and the
    lane's request to land says "not run: Windows".

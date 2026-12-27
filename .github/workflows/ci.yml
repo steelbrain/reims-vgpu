@@ -104,7 +104,7 @@ jobs:
           . .github/retry.sh
           retry cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
       # The lab's check: the lints, the records of the prebuilt ROM and kext sets, rustfmt, clippy
-      # (Linux and x86_64-pc-windows-gnullvm) and the tests. No core
+      # (x86-64 and arm64 Linux, x86_64-pc-windows-gnullvm) and the tests. No core
       # dumps: the death tests crash on purpose (AGENTS.md, "The video crates' checks").
       - name: cargo xtask check
         run: |

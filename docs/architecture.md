@@ -967,10 +967,11 @@ differ only by case), the testkit manifest check (D50), `header --check` (11.2),
 the prebuilt records' checks (the option ROM's and the guest's kext set's), `cargo fmt --check`,
 `clippy -D warnings` over every target with every feature, and `cargo nextest run --workspace
 --no-fail-fast` (each test in its own process, in the order `.config/nextest.toml` sets), with the
-testkits, which the crates' dev-dependencies turn on. On a Mac the check also runs clippy for
-`x86_64-unknown-linux-gnu`, which type-checks every Linux file with SDL left unbuilt. On the Mac
-and on Linux it runs clippy for `x86_64-pc-windows-gnullvm` too, the Windows the library ships for,
-which type-checks every Windows file the same way.
+testkits, which the crates' dev-dependencies turn on. On a Mac and on Linux the check also runs
+clippy for the Linux targets that are not the host's own, of `x86_64-unknown-linux-gnu` and
+`aarch64-unknown-linux-gnu`, which type-checks every Linux file with SDL left unbuilt (C's `char` is
+signed on the first and unsigned on the second), and for `x86_64-pc-windows-gnullvm`, the Windows
+the library ships for, which type-checks every Windows file the same way.
 
 With `--since REV`, clippy and the tests take only the crates the changes since REV reach
 ([development.md](development.md), "Build and test"), and the rest runs as it does without.
