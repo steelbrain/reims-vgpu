@@ -1374,6 +1374,10 @@ pub const UPDATE_THERE: &str = "turn off automatic updates in this macOS (System
                                 newer macOS, update the VM in the app it came from, and make a new \
                                 VM of it";
 
+/// What a create says where the disk doesn't tell the network address its macOS had.
+const NEW_ADDRESS: &str =
+    "the VM gets a new network address, as its disk doesn't say which one it had";
+
 /// Makes an arm64 VM of another app's VM at `path` ([`Parts`]): its disk and its auxiliary storage
 /// copied, with the ECID it has.
 fn copy_vmapple(
@@ -1425,6 +1429,9 @@ fn copy_vmapple(
         ));
     }
     spec.mac = spec.mac.or(found.mac);
+    if spec.mac.is_none() {
+        progress(NEW_ADDRESS);
+    }
     let _awake = crate::awake::hold();
     let taken = claim(&dir, progress)?;
     let made = copy_parts(&spec, &theirs, &dir, progress, cancel).map_err(|e| {
@@ -6139,7 +6146,7 @@ esac
             assert_eq!(vm.config.graphics, Some(Graphics::ReimsVgpu));
             let has = |s: &str| steps.iter().any(|step| step == s);
             assert!(has("the VM has macOS 26.6.2 (25G83)"), "{steps:?}");
-            assert!(has(UPDATE_THERE), "{steps:?}");
+            assert!(has(UPDATE_THERE) && !has(NEW_ADDRESS), "{steps:?}");
             let said = steps.join("\n").to_lowercase();
             for ecid in [format!("{ECID:x}"), ECID.to_string()] {
                 assert!(!said.contains(&ecid), "{steps:?}");
@@ -6165,6 +6172,33 @@ esac
         }
         for f in &files {
             set_readonly(f, false);
+        }
+    }
+
+    /// A copied VM whose disk tells no network address gets one of reims-ctl's, and the create says
+    /// so; one whose address was given gets that, and nothing is said of it.
+    #[test]
+    fn a_vm_of_utms_without_a_known_address_gets_a_new_one() {
+        use reims_restore::import::testkit::Made;
+        let env = crate::testenv::Env::new("create-arm64-utm-mac");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let dir = env.root.join("Mac.utm");
+        let made = Made {
+            mac: None,
+            ..Made::default()
+        };
+        crate::import::testkit::utm(&dir, &made);
+        for given in [None, Some("52:54:00:01:02:03")] {
+            let mut spec = utm_spec(&env, &dir);
+            spec.mac = given.map(String::from);
+            let mut steps = Vec::new();
+            let progress = &mut |s: &str| steps.push(s.to_string());
+            let vm = create_with(spec, arm64(), progress, &Fake::Large, &cancel).unwrap();
+            let mac = vm.config.network.mac;
+            assert_eq!(given.is_none(), steps.iter().any(|s| s == NEW_ADDRESS));
+            assert!(mac.starts_with("52:54:00:"), "{mac}");
+            assert!(given.is_none_or(|g| g == mac), "{mac}");
+            crate::cli::delete_vm("t", false).unwrap();
         }
     }
 

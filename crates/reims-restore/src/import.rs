@@ -69,9 +69,9 @@ const DISPLAY: [&str; 2] = [
 pub struct Found {
     pub version: String,
     pub build: String,
-    /// The address of the network card that its network settings are for, `5a:94:ef:01:02:03`.
-    /// With another one, macOS has a card without settings, and no network until somebody adds it
-    /// in System Settings **\[measured, a 26.6.2 guest\]**.
+    /// The address of the network card that its network settings are for, `5a:94:ef:01:02:03`, for
+    /// the VM to keep: macOS knows a card by it. `None` where the disk names no such card, or one
+    /// with an address that no card has.
     pub mac: Option<String>,
     /// What to tell the user first, where nobody knows whether its window shows a picture.
     pub note: Option<String>,
@@ -145,7 +145,9 @@ fn mac_of(data: &Volume<'_>) -> Option<String> {
         .filter_map(plist::Value::as_dictionary)
         .find(own)?;
     let mac: [u8; 6] = card.get("IOMACAddress")?.as_data()?.try_into().ok()?;
-    Some(mac.map(|b| format!("{b:02x}")).join(":"))
+    // Not a group's address, whose first byte is odd, and not none at all.
+    let one_cards = mac[0] & 1 == 0 && mac != [0; 6];
+    one_cards.then(|| mac.map(|b| format!("{b:02x}")).join(":"))
 }
 
 /// The size of the display class in `kernel`, a kernel collection as Preboot has it.
@@ -211,6 +213,8 @@ pub mod testkit {
         /// How many macOS LocalPolicies its volume group has.
         pub policies: u8,
         pub started: bool,
+        /// The address of its network card, `None` where macOS has seen none.
+        pub mac: Option<[u8; 6]>,
         pub ecid: u64,
     }
 
@@ -221,6 +225,7 @@ pub mod testkit {
                 display: Some(0x1af8),
                 policies: 1,
                 started: true,
+                mac: Some(MAC),
                 ecid: ECID,
             }
         }
@@ -351,7 +356,10 @@ pub mod testkit {
             let mut card = plist::Dictionary::new();
             card.insert("BSD Name".into(), "en0".into());
             card.insert("IOBuiltin".into(), true.into());
-            card.insert("IOMACAddress".into(), plist::Value::Data(MAC.to_vec()));
+            let mac = made.mac.map(|m| plist::Value::Data(m.to_vec()));
+            if let Some(mac) = mac {
+                card.insert("IOMACAddress".into(), mac);
+            }
             let mut other = card.clone();
             other.insert("IOBuiltin".into(), false.into());
             other.insert("IOMACAddress".into(), plist::Value::Data(vec![2; 6]));
@@ -530,6 +538,23 @@ mod tests {
             ..made()
         };
         holds(&refused(silent), "macOS 99.1 is newer than");
+    }
+
+    /// A disk whose macOS names no address, or one no card has, is taken without one.
+    #[test]
+    fn an_address_no_card_has_is_none() {
+        for mac in [
+            None,
+            Some([0; 6]),
+            Some([0x01, 0, 0x5e, 1, 2, 3]),
+            Some([0xff; 6]),
+        ] {
+            let made = Made {
+                mac,
+                ..Made::default()
+            };
+            assert_eq!(Vm::new(&made).check(ECID).unwrap().mac, None, "{mac:?}");
+        }
     }
 
     /// The display class decides, not the table of releases Apple serves: 26.7.5 is in none.
