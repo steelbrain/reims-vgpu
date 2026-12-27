@@ -585,7 +585,9 @@ impl Files {
     }
 
     /// The shell script that takes the services out, as root, those of which something is there.
-    /// The sockets stop first, which would start the services again.
+    /// The sockets stop first, which would start the services again. Their units go last, by which
+    /// reims-ctl knows that there is something to take out ([`Files::is_installed`]): a removal that
+    /// ends half way is ended by the next.
     fn remove_script(&self) -> String {
         let mut services = vec![&self.bluetooth, &self.airdrop];
         services.retain(|s| s.is_there());
@@ -594,23 +596,31 @@ impl Files {
             kept.extend(self.airdrop_kept.iter().map(|p| quoted(p)));
         }
         let files: Vec<_> = (services.iter())
-            .flat_map(|s| [&s.socket_unit, &s.service_unit, &s.program])
+            .flat_map(|s| [&s.program, &s.service_unit])
             .map(|p| quoted(p))
             .collect();
+        let sockets: Vec<_> = services.iter().map(|s| quoted(&s.socket_unit)).collect();
         format!(
             "set -eu\n\
              systemctl disable --now {} || :\n\
              systemctl stop {} || :\n\
-             rm -f -- {}\n\
              rm -rf -- {}\n\
              {}\
-             systemctl daemon-reload\n",
+             rm -f -- {}\n\
+             rm -f -- {}\n\
+             systemctl daemon-reload || :\n",
             units(&services, &["socket"]),
             units(&services, &["service"]),
-            files.join(" "),
             kept.join(" "),
-            services.iter().map(|s| s.leave_run()).collect::<String>()
+            services.iter().map(|s| s.leave_run()).collect::<String>(),
+            files.join(" "),
+            sockets.join(" "),
         )
+    }
+
+    /// Whether there is anything for a removal to take out.
+    fn is_installed(&self) -> bool {
+        self.state() != State::NotInstalled || self.airdrop_there().is_some()
     }
 
     /// AirDrop's service, where any of it is installed.
@@ -1212,7 +1222,7 @@ pub fn remove(host: Host) -> Result<String> {
     refuse_elsewhere(host)?;
     let files = Files::host();
     let airdrop = files.airdrop_there().is_some();
-    if files.state() == State::NotInstalled && !airdrop {
+    if !files.is_installed() {
         return Ok("The Bluetooth sharing service is not installed".into());
     }
     if airdrop {

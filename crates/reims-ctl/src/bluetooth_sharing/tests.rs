@@ -879,3 +879,193 @@ fn other_hosts_have_no_service() {
     assert_eq!(remove(host).unwrap_err().to_string(), ONLY_LINUX);
     assert_eq!(status(host), ONLY_LINUX);
 }
+
+/// A command of a script's that a test has fail, or has the script killed at: the `nth` time the
+/// script runs `tool`, from 0.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct At {
+    tool: String,
+    nth: usize,
+}
+
+/// What becomes of a script at the command [`At`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    Fails,
+    IsKilled,
+}
+
+/// The programs that the services' scripts run.
+const TOOLS: [&str; 12] = [
+    "cat",
+    "chmod",
+    "cp",
+    "head",
+    "mkdir",
+    "mv",
+    "restorecon",
+    "rm",
+    "rmdir",
+    "systemctl",
+    "tail",
+    "wc",
+];
+
+/// Runs `script` as the user in `root`, the commands of `stops` failing or having it killed. A
+/// function of its shell stands before each program, counts its runs, and has the host's do the
+/// work, but for systemctl, which keeps the sockets it was told to have listen as files in
+/// `root/listening`, and restorecon, which does nothing. Whether the script ended well, what it
+/// said, and the commands it ran.
+fn run_stopping(
+    root: &Path,
+    script: &str,
+    input: Stdio,
+    stops: &[(At, Then)],
+) -> (bool, String, Vec<At>) {
+    let word = crate::testenv::sh;
+    let (ran, listening) = (root.join("steps-ran"), root.join("listening"));
+    let _ = fs::remove_dir_all(&ran);
+    fs::create_dir_all(&ran).unwrap();
+    fs::create_dir_all(&listening).unwrap();
+    // Of a pipe's two ends each counts its own runs, so that the commands are the same in every
+    // run. In a pipe's end, a shell of its own, $$ is still the script's.
+    let mut counted = format!(
+        "PATH=/usr/bin:/bin\n\
+         step() {{\n\
+         _nth=0\n\
+         while [ -e {ran}/$1.$_nth ]; do _nth=$((_nth + 1)); done\n\
+         : >{ran}/$1.$_nth\n\
+         case $1.$_nth in\n",
+        ran = word(&ran)
+    );
+    for (At { tool, nth }, then) in stops {
+        let ends = match then {
+            Then::Fails => "return 1",
+            Then::IsKilled => "kill -9 $$; exit 1",
+        };
+        counted.push_str(&format!("{tool}.{nth}) {ends} ;;\n"));
+    }
+    counted.push_str("esac\n}\n");
+    for tool in TOOLS {
+        let does = match tool {
+            "restorecon" => ":".into(),
+            "systemctl" => format!(
+                "_verb=$1; shift; [ \"${{1-}}\" != --now ] || shift\n\
+                 for _unit; do case $_verb:$_unit in\n\
+                 enable:*.socket) [ -e {units}/$_unit ] && : >{listening}/$_unit || return 1 ;;\n\
+                 disable:*.socket | stop:*.socket) command rm -f {listening}/$_unit ;;\n\
+                 esac; done",
+                units = word(&root.join("units")),
+                listening = word(&listening),
+            ),
+            _ => format!("command {tool} \"$@\""),
+        };
+        counted.push_str(&format!(
+            "{tool}() {{\nstep {tool} || return 1\n{does}\n}}\n"
+        ));
+    }
+    let out = Command::new("/bin/sh")
+        .args(["-c", &format!("{counted}{script}")])
+        .stdin(input)
+        .output()
+        .unwrap();
+    let mut commands = Vec::new();
+    for tool in TOOLS {
+        let nths = (0..).take_while(|nth| ran.join(format!("{tool}.{nth}")).exists());
+        let tool = tool.to_string();
+        commands.extend(nths.map(|nth| At {
+            tool: tool.clone(),
+            nth,
+        }));
+    }
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.success(), said, commands)
+}
+
+/// What a host has of the services: each file, by its path, with what it holds, those an install
+/// puts beside them among them, and the sockets that listen.
+type There = Vec<(PathBuf, String)>;
+
+/// The folders [`There`] is of.
+fn folders(root: &Path, files: &Files) -> [PathBuf; 3] {
+    let programs = files.bluetooth.program.parent().unwrap().to_path_buf();
+    [programs, root.join("units"), root.join("listening")]
+}
+
+/// What `files`' host has.
+fn there(root: &Path, files: &Files) -> There {
+    let mut there = Vec::new();
+    for folder in folders(root, files) {
+        for entry in fs::read_dir(folder).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            let holds = fs::read_to_string(&path).unwrap();
+            there.push((path, holds));
+        }
+    }
+    there.sort();
+    there
+}
+
+/// `there`, for a test's words: each file's name and the start of what it holds.
+fn shown(there: &There) -> Vec<String> {
+    let start = |held: &str| held.chars().take(5).collect::<String>();
+    (there.iter())
+        .map(|(p, held)| format!("{} {:?}", crate::paths::file_name(p), start(held)))
+        .collect()
+}
+
+/// A removal of the services stopped at any of its commands is ended by the next, as reims-ctl says
+/// where one fails: nothing of them stays that reims-ctl then says is not installed.
+#[test]
+fn a_removal_stopped_at_any_command_is_ended_by_the_next() {
+    let host = || {
+        let env = crate::testenv::Env::new("services-removal");
+        let files = files(&env.root);
+        let carried = env.root.join("carried");
+        fs::write(&carried, "one1two2").unwrap();
+        let from = Stdio::from(fs::File::open(&carried).unwrap());
+        let script = install_script(&[files.bluetooth_part(1000, 4), files.airdrop_part(1000, 4)]);
+        assert!(run_stopping(&env.root, &script, from, &[]).0);
+        fs::write(files.state.join("classic-keys"), "").unwrap();
+        fs::create_dir_all(&files.airdrop_kept[0]).unwrap();
+        (env, files)
+    };
+    let gone = |env: &crate::testenv::Env, files: &Files| {
+        let kept = [&files.state, &files.airdrop_kept[0]];
+        there(&env.root, files).is_empty() && !kept.iter().any(|k| k.exists())
+    };
+    let (env, files) = host();
+    let (done, said, commands) =
+        run_stopping(&env.root, &files.remove_script(), Stdio::null(), &[]);
+    assert!(done && gone(&env, &files), "{said}");
+    drop((env, files));
+    let stopping = At {
+        tool: "systemctl".into(),
+        nth: 0,
+    };
+    let mut bad = Vec::new();
+    for then in [Then::Fails, Then::IsKilled] {
+        for command in &commands {
+            let (env, files) = host();
+            let stops = [(command.clone(), then)];
+            let first = run_stopping(&env.root, &files.remove_script(), Stdio::null(), &stops);
+            // As [`remove`] looks.
+            let there_still = files.is_installed();
+            if there_still {
+                run_stopping(&env.root, &files.remove_script(), Stdio::null(), &[]);
+            }
+            // The sockets that systemctl was to stop and couldn't, as it says itself, run nothing
+            // any more, and go with the next start of the host.
+            if *command == stopping && then == Then::Fails {
+                let _ = fs::remove_dir_all(env.root.join("listening"));
+            }
+            if !gone(&env, &files) {
+                let left = shown(&there(&env.root, &files));
+                bad.push(format!(
+                    "{stops:?}: {first:?}: said there: {there_still}, {left:?}"
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} findings: {bad:#?}", bad.len());
+}
