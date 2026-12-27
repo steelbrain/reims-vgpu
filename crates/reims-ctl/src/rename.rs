@@ -68,7 +68,8 @@ pub fn rename(name: &str, new: &str) -> Result<String> {
     Ok(format!(
         "{name} is now {new}. Its folder stays {shown}{taken}. What was made for {name} doesn't \
          find it any more: make a desktop shortcut or a script again, and put {new} in the \
-         settings of an AI client that uses it{notes}"
+         settings of an AI client that uses it. If another VM is ever named {name}, an old shortcut \
+         starts that one{notes}"
     ))
 }
 
@@ -92,6 +93,8 @@ mod tests {
         let said = rename("t", "work").unwrap();
         let start = format!("t is now work. Its folder stays {}", paths::tilde(&vm.dir));
         assert!(said.starts_with(&start), "{said}");
+        let old = "If another VM is ever named t, an old shortcut starts that one";
+        assert!(said.ends_with(old), "{said}");
         let reg = Registry::load().unwrap();
         assert!(reg.find("t").is_none());
         let renamed = reg.open("work").unwrap();
