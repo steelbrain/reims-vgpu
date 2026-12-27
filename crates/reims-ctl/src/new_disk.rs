@@ -24,6 +24,10 @@ const ENTRIES: usize = CLUSTER / 8;
 /// An L1 or L2 entry's flag: what it points to is the image's alone.
 const COPIED: u64 = 1 << 63;
 
+/// The largest disk QEMU opens an image of such clusters of, 2 PiB: its L1 table has at most 32 MiB
+/// (QEMU's block/qcow2.h, QCOW_MAX_L1_SIZE).
+pub const LARGEST: u64 = (32 << 20) / 8 * (CLUSTER * ENTRIES) as u64;
+
 /// Makes the new file `path`, a qcow2 image of a disk of `size` bytes, ready for a macOS
 /// installer, or empty where it is of no size it can be made ready in
 /// ([`reims_restore::erased::SIZES`]).

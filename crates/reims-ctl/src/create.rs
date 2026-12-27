@@ -1621,6 +1621,13 @@ fn check_disk_fits(spec: &Spec, dir: &Path, foreign: Option<&Foreign>) -> Result
     match &spec.disk {
         Some(DiskSource::New { size_mib }) => {
             let size = *size_mib << 20;
+            if size > crate::new_disk::LARGEST {
+                bail!(
+                    "a {} disk is too large: the largest QEMU opens is {}",
+                    gib(size),
+                    gib(crate::new_disk::LARGEST)
+                );
+            }
             check_fits(
                 dir,
                 size,
@@ -5742,6 +5749,24 @@ esac
             assert_eq!(steps, Vec::<String>::new());
             assert!(!env.root.join("vms/t").exists());
         }
+    }
+
+    /// A create refuses a new disk larger than QEMU opens, and not the largest it does.
+    #[test]
+    fn a_create_refuses_a_disk_larger_than_qemu_opens() {
+        let env = crate::testenv::Env::new("create-size");
+        let asked = |size_mib| {
+            let spec = Spec {
+                disk: Some(DiskSource::New { size_mib }),
+                ..arm64_spec(&env)
+            };
+            let fits = check_disk_fits(&spec, &env.root.join("vms/t"), None);
+            fits.map_err(|e| e.to_string()).is_err_and(|e| {
+                e.ends_with(" disk is too large: the largest QEMU opens is 2097152 GB")
+            })
+        };
+        assert!(!asked(2 << 30));
+        assert!(asked((2 << 30) + 1) && asked(900_000 << 20));
     }
 
     /// A create with less memory than the macOS installer starts with is refused before the
