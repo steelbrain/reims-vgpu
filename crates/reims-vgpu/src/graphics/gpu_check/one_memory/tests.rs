@@ -46,3 +46,18 @@ fn on_rt_texels_that_changed_are_counted_and_placed() {
         assert!(said.contains(texel), "{said}");
     }
 }
+
+/// A small card, or one whose memory other programs hold, is asked for nothing, and the line says
+/// why; the check never takes more than half of what the process may hold.
+#[test]
+fn too_little_card_memory_is_said_and_asked_for_nothing() {
+    assert!(fits(ROOM).is_ok());
+    assert!(fits(ROOM - 1).is_err());
+    let why = fits(TAKEN)
+        .expect_err("half of what it asks for")
+        .to_string();
+    assert_eq!(
+        why,
+        "not run: too little free card memory: 446 MiB, and the check asks for 893 MiB"
+    );
+}

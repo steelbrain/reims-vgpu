@@ -48,6 +48,8 @@ const TAKEN: u64 = picture_bytes(FRESH[0])
     + SMALL;
 /// The bytes of the GPU's own memory without which the check doesn't run: twice what it takes.
 const ROOM: u64 = 2 * TAKEN;
+/// Why the check does not run on a small card, or on one whose memory other programs hold.
+const LITTLE: &str = "too little free card memory";
 
 /// `MTLPixelFormatRGBA8Unorm`.
 const RGBA8_UNORM: u64 = 70;
@@ -140,7 +142,20 @@ impl Memory {
 /// A buffer of `length` bytes of the GPU's own memory.
 fn private(gpu: &Gpu, length: u64) -> Result<Buffer, NoWords> {
     (gpu.device.new_buffer_of_length(length, PRIVATE))
-        .ok_or_else(|| format!("the GPU refused {} MiB of its memory", length >> 20).into())
+        .ok_or_else(|| format!("{LITTLE}: the GPU refused {} MiB of it", length >> 20).into())
+}
+
+/// Whether the check may run where the process may hold `room` bytes of the GPU's own memory.
+fn fits(room: u64) -> Result<(), NoWords> {
+    if room >= ROOM {
+        return Ok(());
+    }
+    Err(format!(
+        "{LITTLE}: {} MiB, and the check asks for {} MiB",
+        room >> 20,
+        ROOM >> 20
+    )
+    .into())
 }
 
 /// What the check works in.
@@ -154,21 +169,22 @@ struct Memories<'a> {
 
 impl Memories<'_> {
     fn new(gpu: &Gpu) -> Result<Memories<'_>, NoWords> {
-        let room = gpu.device.own_memory_budget();
-        if room < ROOM {
-            return Err(format!(
-                "the GPU has {} MiB of its own memory for this, less than {} MiB",
-                room >> 20,
-                ROOM >> 20
-            )
-            .into());
-        }
+        fits(gpu.device.own_memory_budget())?;
         Ok(Memories {
             gpu,
             picture: Memory::new(gpu, HEIGHT)?,
             elsewhere: private(gpu, ELSEWHERE)?,
             small: private(gpu, SMALL)?,
         })
+    }
+
+    /// The passes' answers. Where the GPU refuses memory on the way, what was read before stands.
+    fn check(&self) -> Answer {
+        let mut reads = Vec::new();
+        if let Err(why) = self.passes(&mut reads) {
+            reads.push(Read::none("", why));
+        }
+        Ok(reads)
     }
 
     /// A slow picture written and read once in fresh memory, each way with a buffer of its own,
@@ -179,8 +195,7 @@ impl Memories<'_> {
     /// both ways, the texture made first; one written before its texture is made; and one in the
     /// memory a buffer before it had. Then what a photo's blur does: the picture written as a
     /// buffer, blurred from its texture into another's, and read as that one's buffer.
-    fn check(&self) -> Answer {
-        let mut reads = Vec::new();
+    fn passes(&self, reads: &mut Vec<Read>) -> Result<(), NoWords> {
         for (height, (from, to)) in FRESH
             .into_iter()
             .zip([(Side::Buffer, Side::Texture), (Side::Texture, Side::Buffer)])
@@ -228,7 +243,7 @@ impl Memories<'_> {
         self.leave_the_cache()?;
         self.blur(&next)?;
         reads.push(self.read(&next, BLURRED, Side::Buffer, "blurred".to_owned())?);
-        Ok(reads)
+        Ok(())
     }
 
     /// `picture`'s facts, as the kernels take them.
