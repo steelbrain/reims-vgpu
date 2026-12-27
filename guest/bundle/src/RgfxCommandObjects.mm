@@ -1660,7 +1660,7 @@ RGFX_ANSWERS(BOOL, rgfxPresents, _presents.load(std::memory_order_acquire))
 	if (slotted)
 		[self rgfxTakeSlot];
 	RgfxQueueWaits *waits = [self rgfxWaits];
-	const bool waited = waits != nullptr && waits->makes(RgfxQueueWaits::now());
+	const bool waited = waits != nullptr && waits->makes();
 	uint64_t cbObjId = _ids->allocObjId();
 	RgfxCmdBuffer *cb = [RgfxCmdBuffer commandBufferForQueue:self
 	                                                    ring:_submitRing

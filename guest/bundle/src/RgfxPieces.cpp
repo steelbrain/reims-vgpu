@@ -147,19 +147,22 @@ RgfxQueueWaits::Now RgfxQueueWaits::now()
 	Now at;
 	pthread_threadid_np(nullptr, &at.thread);
 	at.wall = wall();
+	at.ran = ran(at.wall);
+	return at;
+}
+
+uint64_t RgfxQueueWaits::ran(uint64_t at)
+{
 	thread_basic_info_data_t info = {};
 	mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
 	if (thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO,
-	                reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS) {
-		at.ran = at.wall; // as if it never slept: no pieces
-		return at;
-	}
+	                reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS)
+		return at; // as if it never slept: no pieces
 	const auto ns = [](const time_value_t &t) {
 		return static_cast<uint64_t>(t.seconds) * 1000000000 +
 		       static_cast<uint64_t>(t.microseconds) * 1000;
 	};
-	at.ran = ns(info.user_time) + ns(info.system_time);
-	return at;
+	return ns(info.user_time) + ns(info.system_time);
 }
 
 void RgfxQueueWaits::committed(const Now &at)
@@ -176,18 +179,35 @@ void RgfxQueueWaits::completes(uint64_t wall)
 	m_completedAt = std::max(m_completedAt, wall);
 }
 
-bool RgfxQueueWaits::makes(const Now &at)
+bool RgfxQueueWaits::makes(uint64_t thread, uint64_t wall, uint64_t (*ran)(uint64_t wall))
 {
-	std::lock_guard<std::mutex> hold(m_lock);
-	uint64_t waited = 0;
-	if (at.thread == m_left.thread) {
-		const uint64_t wall = at.wall - m_left.wall, ran = at.ran - m_left.ran;
-		const uint64_t slept = wall > ran ? wall - ran : 0;
-		if (m_completed != m_completedThen && slept >= kWaitNs && slept > ran &&
-		    at.wall <= m_completedAt + ran + kWakeNs)
-			waited = std::min(slept, kMostNs);
-		m_left.thread = 0;
+	Now left;
+	uint64_t completedAt = 0;
+	bool look = false;
+	{
+		std::lock_guard<std::mutex> hold(m_lock);
+		if (thread == m_left.thread) {
+			left = m_left;
+			completedAt = m_completedAt;
+			look = m_completed != m_completedThen && wall - left.wall >= kWaitNs;
+			m_left.thread = 0;
+		}
 	}
+	uint64_t waited = 0;
+	if (look) {
+		const uint64_t passed = wall - left.wall, worked = ran(wall) - left.ran;
+		const uint64_t slept = passed > worked ? passed - worked : 0;
+		if (slept >= kWaitNs && slept > worked && wall <= completedAt + worked + kWakeNs)
+			waited = std::min(slept, kMostNs);
+	}
+	std::lock_guard<std::mutex> hold(m_lock);
 	m_mean = m_mean - m_mean / kLately + waited / kLately;
 	return m_mean >= kWorthNs;
+}
+
+bool RgfxQueueWaits::makes()
+{
+	uint64_t thread = 0;
+	pthread_threadid_np(nullptr, &thread);
+	return makes(thread, wall(), &RgfxQueueWaits::ran);
 }

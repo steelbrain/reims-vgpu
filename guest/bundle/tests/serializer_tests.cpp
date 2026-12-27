@@ -4044,32 +4044,46 @@ void test_abandoned_pieces()
 // The app waited for a queue's GPU work where, from a commit's return to the next buffer made on the
 // same thread, a buffer of the queue finished, the thread slept 0.1 ms or more, and longer than it
 // ran, and it went on within 0.2 ms of that completion. A queue whose buffers wait 40 us on average
-// sends pieces, and no longer once they do not.
+// sends pieces, and no longer once they do not. The CPU time of a buffer's make is read, a kernel
+// call, only where a buffer of the queue finished and 0.1 ms passed since the commit's return.
 void test_queue_waits()
 {
 	using Waits = RgfxQueueWaits;
+	// What a make's thread ran for, and how often it was asked.
+	static uint64_t ranNow = 0;
+	static int asked = 0;
+	const auto ranRead = [](uint64_t) { return asked++, ranNow; };
+	const auto makes = [&ranRead](Waits &waits, uint64_t thread, uint64_t wall, uint64_t ran) {
+		ranNow = ran;
+		return waits.makes(thread, wall, ranRead);
+	};
 	// Whether the next buffer sends pieces after a commit on thread 1, a buffer finished `before`
 	// ns before the next is made (none where it is 0), and `slept` and `ran` ns on `thread`.
 	uint64_t clock = 1000000000;
-	const auto next = [&clock](Waits &waits, uint64_t before, uint64_t slept, uint64_t ran,
-	                           uint64_t thread = 1) {
+	const auto next = [&clock, &makes](Waits &waits, uint64_t before, uint64_t slept, uint64_t ran,
+	                                   uint64_t thread = 1) {
 		const uint64_t start = clock, end = start + slept + ran;
 		clock = end + 1000;
 		waits.committed({.thread = 1, .wall = start, .ran = 700});
 		if (before != 0)
 			waits.completes(end - before);
-		return waits.makes({.thread = thread, .wall = end, .ran = 700 + ran});
+		return makes(waits, thread, end, 700 + ran);
 	};
 	constexpr uint64_t kLong = 2 * Waits::kLately * Waits::kWorthNs; // worth pieces at once
 	Waits none;
-	CHECK(!none.makes({.thread = 1, .wall = 1 << 30, .ran = 1}));
-	CHECK(!next(none, 0, kLong, 20000));                      // the host finished nothing
-	CHECK(!next(none, 30000, Waits::kWaitNs - 1, 20000));     // too short
+	CHECK(!makes(none, 1, 1 << 30, 1));
+	CHECK(!next(none, 0, kLong, 20000)); // the host finished nothing
+	CHECK(!next(none, 30000, Waits::kWaitNs - 1, 0)); // too short
+	CHECK(asked == 0);
+	CHECK(!next(none, 30000, Waits::kWaitNs - 1, 20000)); // it slept too short
+	CHECK(asked == 1);
 	CHECK(!next(none, 30000, kLong, kLong));                  // it ran as long
 	CHECK(!next(none, Waits::kWakeNs + 20001, kLong, 20000)); // it slept on after the completion
-	CHECK(!next(none, 30000, kLong, 20000, 2));               // another thread
+	CHECK(asked == 3);
+	CHECK(!next(none, 30000, kLong, 20000, 2)); // another thread
+	CHECK(asked == 3);
 	// The thread's own next buffer, made after another thread's, still tells.
-	CHECK(none.makes({.thread = 1, .wall = clock, .ran = 20700}));
+	CHECK(makes(none, 1, clock, 20700));
 	Waits one;
 	CHECK(next(one, Waits::kWakeNs + 20000, kLong, 20000));
 	// Short waits each time are not worth it, nor are long ones now and then.
@@ -4101,7 +4115,7 @@ void test_queue_waits()
 		real.committed(Waits::now());
 		usleep(8000);
 		real.completes(Waits::wall());
-		sends = real.makes(Waits::now());
+		sends = real.makes();
 	}
 	CHECK(sends);
 }
