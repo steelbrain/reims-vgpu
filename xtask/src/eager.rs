@@ -86,7 +86,11 @@ impl<'a> Source<'a> {
 
     /// The directory of its crate, `crates/NAME`, or its first directory.
     fn package(&self) -> &str {
-        let depth = if self.path.starts_with("crates/") { 2 } else { 1 };
+        let depth = if self.path.starts_with("crates/") {
+            2
+        } else {
+            1
+        };
         let end = self.path.match_indices('/').nth(depth - 1);
         end.map_or(self.path, |(end, _)| &self.path[..=end])
     }
@@ -224,7 +228,8 @@ mod tests {
         built_to_drop(&files.iter().map(own).collect::<Vec<_>>()).errors
     }
 
-    const HELD: &str = "struct Held(*mut c_void);\nimpl Drop for Held {\n    fn drop(&mut self) {}\n}\n";
+    const HELD: &str =
+        "struct Held(*mut c_void);\nimpl Drop for Held {\n    fn drop(&mut self) {}\n}\n";
 
     /// The slip that closed a null library, and its kin, are refused where they stand.
     #[test]
@@ -243,10 +248,14 @@ mod tests {
             assert!(said[0].starts_with("crates/a/src/x.rs:"), "{}", said[0]);
             assert!(said[0].contains("`Held`"), "{}", said[0]);
         }
-        let own = format!("{HELD}impl Held {{\n    fn new(p: P) -> Option<Self> {{\n        ok.then_some(Self(p))\n    }}\n}}\n");
+        let own = format!(
+            "{HELD}impl Held {{\n    fn new(p: P) -> Option<Self> {{\n        ok.then_some(Self(p))\n    }}\n}}\n"
+        );
         assert_eq!(
             said(&[("a/src/x.rs", &own)]),
-            ["crates/a/src/x.rs:7: `then_some` builds its `Held` even where it does not take it, and drops it there: use `then`"]
+            [
+                "crates/a/src/x.rs:7: `then_some` builds its `Held` even where it does not take it, and drops it there: use `then`"
+            ]
         );
         let generic = format!(
             "{HELD}impl<T: Target> Drop for Held<T> {{\n    fn f() {{\n        ok.then_some(Self {{ p }})\n    }}\n}}\n"
@@ -270,13 +279,21 @@ mod tests {
             "found.ok_or(')').map(|f| Held(f))",
         ] {
             let text = format!("{HELD}\nfn hold(p: *mut c_void) {{\n    {value}\n}}\n");
-            assert_eq!(said(&[("a/src/x.rs", &text)]), Vec::<String>::new(), "{value}");
+            assert_eq!(
+                said(&[("a/src/x.rs", &text)]),
+                Vec::<String>::new(),
+                "{value}"
+            );
         }
         let plain = "struct Held(u32);\nfn f() {\n    ok.then_some(Held(1))\n}\n";
         assert!(said(&[("a/src/x.rs", plain), ("a/src/y.rs", HELD)]).is_empty());
         assert!(said(&[("a/src/x.rs", plain), ("b/src/y.rs", HELD)]).is_empty());
         let of_module = "fn f() {\n    ok.then_some(plain::Held(1))\n}\n";
-        let files = [("a/src/x.rs", of_module), ("a/src/plain.rs", "struct Held(u32);\n"), ("a/src/y.rs", HELD)];
+        let files = [
+            ("a/src/x.rs", of_module),
+            ("a/src/plain.rs", "struct Held(u32);\n"),
+            ("a/src/y.rs", HELD),
+        ];
         assert!(said(&files).is_empty());
     }
 }
