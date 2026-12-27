@@ -4,17 +4,18 @@
 # commit changed. In MSYS2's bash, in the job's workspace:
 #
 #   scripts/internal/mini-base.sh seed [--nv]   before the job's build
+#   scripts/internal/mini-base.sh built         after a build that passed: that it is of this commit
 #   scripts/internal/mini-base.sh publish       in the base's refresh job, once its builds passed
 #   scripts/internal/mini-base.sh show          the base a job would copy
 #   scripts/internal/mini-base.sh failed        after a build that failed: says it was seeded
 #
 # The base is a potluck workspace of this repository that a refresh job built at development,
-# held, and named in P:\rvg-minibase\current (`publish`, which also copies this script to
-# P:\rvg-minibase\bin for trees without it). Each refresh builds in a new workspace and publishes
-# it last, and nothing builds in a published base again: the refresh job is the base's one writer,
-# a job only reads the base while it copies it and builds in its own copy, and potluck's leases are
-# the only lock. The harness that dispatches the refreshes keeps the current and the previous base
-# held.
+# held, and named in P:\rvg-minibase\2\current (`publish`). A tree from before the 2, whose seed
+# marked nothing as changed and so built the base's code for its own, finds no base. Each refresh
+# builds in a new workspace and publishes it last, and nothing builds in a published base again: the
+# refresh job is the base's one writer, a job only reads the base while it copies it and builds in
+# its own copy, and potluck's leases are the only lock. The harness that dispatches the refreshes
+# keeps the current and the previous base held.
 #
 # seed copies the base's target/, and with --nv the trees the harness's install-ctl.sh jobs keep
 # under nv/ (cache/reims-ctl/ctl-target, cargo, qemu-clone), with their files' timestamps. Cargo
@@ -22,7 +23,8 @@
 # mtimes, so seed then makes the copy right for this commit:
 # - every tracked file and directory unchanged since the base's commit gets one old mtime, and
 #   every changed, added or removed path (and the directories above it) now: cargo rebuilds what
-#   changed and nothing else;
+#   changed and nothing else. seed then looks at every file's mark again, and where one is wrong it
+#   removes the copy and fails, and the job with it;
 # - a package with a unit whose fingerprint names the base's workspace loses all its units in that
 #   tree (reims-ctl's build script names guest/prebuilt by its absolute path: kept, it would read
 #   the base's kexts), as does each package of this tree whose source bakes in a path cargo sets
@@ -42,12 +44,22 @@
 # seed does nothing where MINIBASE=0, where target/ already holds files (an advanced workspace
 # builds in place), where no base is published, where this tree does not hold the base's commit,
 # or where the base built through another compiler wrapper (kache) than this job, and says so; it
-# prints what it copied, dropped and rewrote, and writes it to target/minibase.seeded. failed, which a job runs after its build or tests failed, prints where
-# the workspace's target/ came from (nothing, where it was not seeded) and that MINIBASE=0 builds
-# it again without the seed, so a lane can tell a seed's fault from a compile error.
+# prints what it copied, dropped and rewrote, and writes it to target/minibase.seeded.
+#
+# built, which a job runs once its build passed, looks at what the compiler read, by its own lists: a
+# file that differs from the base's, and that a unit in target/ was compiled from, has to have been
+# read by a unit compiled since the seed. Where one was not, the build is of the base's code, and
+# built fails, and the job with it.
+#
+# failed, which a job runs after its build or tests failed, prints where the workspace's target/ came
+# from (nothing, where it was not seeded) and that MINIBASE=0 builds it again without the seed, so a
+# lane can tell a seed's fault from a compile error.
 set -u
+# Windows' own find and sort come first on a job's PATH there, and take none of these options.
+find() { /usr/bin/find "$@"; }
+sort() { /usr/bin/sort "$@"; }
 
-dir=/p/rvg-minibase
+dir=${MINIBASE_DIR:-/p/rvg-minibase/2} # another in this script's test
 old=200001010000 # the mtime of what did not change, older than any build
 
 say() { echo "mini-base: $*"; }
@@ -80,6 +92,57 @@ baking_packages() {
       awk '/^\[package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^name *=/ { gsub(/^name *= *"|".*$/, ""); print; exit }' "$d/Cargo.toml"
     done | sort -u
 }
+
+# files [FILE]: of the paths it reads, those that are files, and newer than FILE where that is named.
+files() {
+  local f
+  while IFS= read -r f; do
+    if [ -f "$f" ] && [ ! -L "$f" ] && { [ $# = 0 ] || [ "$f" -nt "$1" ]; }; then echo "$f"; fi
+  done
+}
+
+# differ COMMIT: this tree's files that differ from COMMIT's.
+differ() { git -c core.quotepath=off diff --no-renames --name-only "$1" | files; }
+
+# The files that the units were compiled from whose fingerprint/invoked.timestamp, which cargo writes
+# as it calls the compiler, find's test "$@" takes: rustc's lists (out/*.d), a path a line.
+read_by_units() {
+  find target -path '*/build/*/fingerprint/invoked.timestamp' "$@" | while IFS= read -r f; do
+    cat "${f%/fingerprint/*}"/out/*.d 2>/dev/null
+  done | tr '\\' '/' | sed -E 's/:( |$)/ /' | tr ' \r' '\n\n' | grep . | sort -u
+}
+
+built() (
+  set -o pipefail
+  seeded=target/minibase.seeded
+  [ -f $seeded ] || return 0
+  bc=$(field commit $seeded) list=target/minibase.read
+  differ "$bc" > $list.differ && read_by_units -type f > $list.all &&
+    read_by_units -newer $seeded > $list.new || true # none is compiled where nothing differs
+  if ! grep -q '^crates/.*\.rs$' $list.all; then
+    say "RED: rustc's lists of what it read are not where they were, so nobody can tell whose code this is"
+    return 1
+  fi
+  stale=$(grep -xFf $list.differ $list.all | grep -vxFf $list.new | grep . )
+  [ -z "$stale" ] && { say "of the $(grep -c . $list.differ) files that differ from the base's, every one that the build reads was compiled again"; rm -f $list.*; return 0; }
+  say "RED: this build has the base's code: it did not compile these again, which differ:"
+  echo "$stale" | head -10
+  return 1
+)
+
+# marks_right COMMIT: whether the files marked as changed are those that git finds to differ from
+# COMMIT. A job whose seed marks too few builds and tests the base's code, and is green for it.
+marks_right() (
+  set -o pipefail
+  list=target/minibase.marks
+  touch -m -t 200001010100 "$list.old" &&
+    differ "$1" > "$list.differ" &&
+    git -c core.quotepath=off ls-files | files "$list.old" > "$list.marked" &&
+    cmp -s "$list.differ" "$list.marked" && rm -f "$list.old" "$list.differ" "$list.marked" && return
+  say "RED: $(grep -c . "$list.differ") files differ from the base's commit ${1:0:10}, and $(grep -c . "$list.marked") are marked as changed, not the same ones. Nothing is built from the copy. The first:"
+  diff "$list.differ" "$list.marked" | grep '^[<>]' | head -10
+  return 1
+)
 
 seed() {
   local nv=0
@@ -122,9 +185,11 @@ seed() {
   git ls-files -z | xargs -0 touch -c -m -t $old
   find . \( -path ./.git -o -path ./target -o -path ./nv -o -path ./vendor/qemu \) -prune -o -type d -print0 |
     xargs -0 touch -c -m -t $old
-  changed=$({ git diff --no-renames --name-only "$bc" HEAD; git diff --no-renames --name-only HEAD; } | sort -u)
+  # A name outside ASCII as it is, and not in quotes, which no file has.
+  changed=$(git -c core.quotepath=off diff --no-renames --name-only "$bc")
   [ -n "$changed" ] && echo "$changed" | awk '{ print; while (sub(/\/[^\/]*$/, "")) print }' | sort -u |
     tr '\n' '\0' | xargs -0 touch -c -m
+  marks_right "$bc" || { rm -rf target; return 1; }
 
   # Units that name the base, or bake in a path: their packages go.
   local t drop=() f p
@@ -202,9 +267,7 @@ publish() {
     echo "nv=$([ -d nv/cargo ] && echo 1 || echo 0)"
     echo "made=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   } > target/minibase.env || return 1
-  mkdir -p "$dir/bin" || return 1
-  cp -f "${BASH_SOURCE[0]}" "$dir/bin/mini-base.sh.new" && mv -f "$dir/bin/mini-base.sh.new" "$dir/bin/mini-base.sh" ||
-    say "could not copy this script to $dir/bin"
+  mkdir -p "$dir" || return 1
   if [ -f "$dir/current" ]; then
     cp -f "$dir/current" "$dir/previous.new" && mv -f "$dir/previous.new" "$dir/previous"
   fi
@@ -223,8 +286,9 @@ main() {
     seed) shift; seed "$@" ;;
     publish) publish ;;
     show) cat "$dir/current" 2> /dev/null || say "no base is published" ;;
+    built) built ;;
     failed) failed ;;
-    *) echo "usage: mini-base.sh seed [--nv] | publish | show | failed" >&2; return 2 ;;
+    *) echo "usage: mini-base.sh seed [--nv] | built | publish | show | failed" >&2; return 2 ;;
   esac
 }
 main "$@"

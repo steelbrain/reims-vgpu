@@ -99,9 +99,10 @@ if [ -n "$job" ]; then
   start=$(date +%s)
   case $job in
     build)
-      bash scripts/internal/mini-base.sh seed
       rm -f "$built"
-      cargo nextest run --target "$target" "${args[@]}" --no-run && git rev-parse HEAD > "$built"
+      bash scripts/internal/mini-base.sh seed || exit 1
+      cargo nextest run --target "$target" "${args[@]}" --no-run &&
+        bash scripts/internal/mini-base.sh built && git rev-parse HEAD > "$built"
       ;;
     test)
       [ -n "${POTLUCK_GPUS:-}" ] || { echo "windows-tests: the tests' job holds no GPU" >&2; exit 1; }

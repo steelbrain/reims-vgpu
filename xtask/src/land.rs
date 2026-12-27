@@ -1,6 +1,7 @@
 //! The tests of `scripts/internal/land.py`, which lands finished branches, `dispatch.sh`, which sends
-//! its jobs, `tidy_disk.py`, which cleans up after them, and `dev-env.sh`, which their builds run in:
-//! `land_test.py`, `dispatch_test.py`, `tidy_disk_test.py` and `dev_env_test.py` beside them.
+//! its jobs, `tidy_disk.py`, which cleans up after them, `dev-env.sh`, which their builds run in, and
+//! `mini-base.sh`, which the Windows ones start from: `land_test.py`, `dispatch_test.py`,
+//! `tidy_disk_test.py`, `dev_env_test.py` and `mini_base_test.py` beside them.
 
 use std::{io, process::Command};
 
@@ -29,6 +30,12 @@ fn a_tidied_disk_keeps_what_is_needed() -> io::Result<()> {
 #[test]
 fn a_build_keeps_to_the_machines_store() -> io::Result<()> {
     passes("dev_env_test.py")
+}
+
+/// A Windows build that starts from a kept one builds each file again that differs from it, or fails.
+#[test]
+fn a_seeded_build_is_of_its_own_code() -> io::Result<()> {
+    passes("mini_base_test.py")
 }
 
 /// The Python test `name` of the scripts passes.
