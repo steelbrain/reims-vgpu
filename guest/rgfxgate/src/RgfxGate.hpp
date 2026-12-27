@@ -68,6 +68,9 @@ void addFreeOrder(OSDictionary *props);
 // Answers kern.hv_vmm_present 1 to what looks for a macOS update and prepares it, where the VM's
 // OpenCore image hides the VM from every process (RgfxGateVmPresent.cpp).
 void installVmPresent();
+// Whether the boot arguments have bluetoothd open a USB adapter (rgfx_bluetool.h), as in a VM that
+// is lent the host's Bluetooth. x86-64 alone.
+bool bootNamesUsbAdapter();
 
 // Keeps the kernel's time one for all CPUs where the host no longer keeps the vCPUs' TSCs together
 // (RgfxGateClock.cpp). Logs what it found and did to Graft's log.

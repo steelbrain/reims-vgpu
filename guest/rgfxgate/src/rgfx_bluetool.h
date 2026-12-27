@@ -30,25 +30,6 @@ static const char kRgfxBluetoolSkip[] = "Written by ai.aneesiqbal.RgfxGate: this
 // The line's bytes, without the string's terminator.
 static const size_t kRgfxBluetoolSkipSize = sizeof(kRgfxBluetoolSkip) - 1;
 
-// Whether the kernel's boot arguments `args`, separated by white space, hold
-// `name`, alone or as name=value.
-static inline bool rgfx_has_boot_arg(const char *args, const char *name) {
-	if (args == NULL || name == NULL || name[0] == '\0')
-		return false;
-	const size_t len = strlen(name);
-	bool start = true;
-	for (const char *p = args; *p != '\0'; p++) {
-		const bool space = *p == ' ' || *p == '\t';
-		if (start && !space && strncmp(p, name, len) == 0) {
-			const char end = p[len];
-			if (end == '\0' || end == '=' || end == ' ' || end == '\t')
-				return true;
-		}
-		start = space;
-	}
-	return false;
-}
-
 // What a boot does with the file.
 enum RgfxBluetoolSkip {
 	kRgfxBluetoolSkipLeave,

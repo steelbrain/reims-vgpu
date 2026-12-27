@@ -1,8 +1,7 @@
-// Native tests of the file kept for BlueTool (src/rgfx_bluetool.h): the boot
-// argument is found as a whole word, with or without a value, and nowhere else;
-// the file is written only where it is wanted and missing, and taken away only
-// where it is not wanted and holds our line; and the kext looks before the
-// bundle's install, which can take seconds, as bluetoothd starts meanwhile.
+// Native tests of the file kept for BlueTool (src/rgfx_bluetool.h): it is
+// written only where it is wanted and missing, and taken away only where it is
+// not wanted and holds our line; and the kext looks before the bundle's install,
+// which can take seconds, as bluetoothd starts meanwhile.
 // Build and run with `make test`.
 #include "rgfx_bluetool.h"
 
@@ -19,26 +18,9 @@ void check(bool ok, const char *what) {
 		std::exit(1);
 	}
 }
-
-bool has(const char *args) { return rgfx_has_boot_arg(args, RGFX_BLUETOOL_BOOT_ARG); }
 } // namespace
 
 int main() {
-	// --- the boot argument ------------------------------------------------------
-	check(has("bt-transport-override=0"), "alone, with a value");
-	check(has("bt-transport-override"), "alone, without one");
-	check(has("-v keepsyms=1 bt-transport-override=0"), "last");
-	check(has("bt-transport-override=0 -v"), "first");
-	check(has("-v  \tbt-transport-override -x"), "after more than one space");
-	check(!has(""), "no arguments");
-	check(!has(nullptr), "arguments not read");
-	check(!has("-v keepsyms=1"), "other arguments");
-	check(!has("not-bt-transport-override=0"), "the end of another name");
-	check(!has("bt-transport-override-2=0"), "the start of another name");
-	check(!has("bt-transport"), "a part of the name");
-	check(!has("log=bt-transport-override=0"), "inside a value");
-	check(!rgfx_has_boot_arg("a b", ""), "no name");
-
 	// --- the verdict --------------------------------------------------------------
 	const uint8_t *ours = reinterpret_cast<const uint8_t *>(kRgfxBluetoolSkip);
 	const size_t size = kRgfxBluetoolSkipSize;

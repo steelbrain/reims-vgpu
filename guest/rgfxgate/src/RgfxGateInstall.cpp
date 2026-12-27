@@ -1127,11 +1127,6 @@ static void watchDataVolumes(uint64_t last) {
 // it comes too late, Bluetooth is off in this boot and on from the next. x86-64
 // alone: an arm64 guest has no such adapter.
 static void keepBluetoolSkip() {
-	char args[1024]; // the kernel's limit, BOOT_LINE_LENGTH
-	size_t len = sizeof(args) - 1;
-	if (sysctlbyname("kern.bootargs", args, &len, nullptr, 0) != 0)
-		return;
-	args[len < sizeof(args) ? len : sizeof(args) - 1] = '\0';
 	vfs_context_t ctx = vfs_context_create(nullptr);
 	if (ctx == nullptr)
 		return;
@@ -1146,7 +1141,7 @@ static void keepBluetoolSkip() {
 	const bool exists = vnode_lookup(RGFX_BLUETOOL_SKIP_PATH, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) == 0;
 	if (exists)
 		vnode_put(vp);
-	const bool wanted = rgfx_has_boot_arg(args, RGFX_BLUETOOL_BOOT_ARG);
+	const bool wanted = rgfxgate::bootNamesUsbAdapter();
 	size_t size = 0;
 	uint8_t *file = exists && !wanted ? readFile(RGFX_BLUETOOL_SKIP_PATH, size, kRgfxBluetoolSkipSize) : nullptr;
 	const RgfxBluetoolSkip verdict = rgfx_bluetool_skip_verdict(wanted, exists, file, size);
