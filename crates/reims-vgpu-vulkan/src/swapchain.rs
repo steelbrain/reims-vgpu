@@ -63,6 +63,13 @@
 //! where FIFO left out almost none. When an X11 window's frame reaches the screen is not measured:
 //! the driver's answer to `vkWaitForPresentKHR` comes before that there.
 //!
+//! On a quiet host the two modes show the same at 60 Hz. **Measured** 2026-12-27 with the library
+//! itself, a guest's page that moves at 60 Hz in a borderless X11 window of 3840x2160 (KWin's
+//! Xwayland, no screen), on the same GPU, the host's load under 7, in three rounds of 25 s of each
+//! mode by turns: FIFO showed 58.9 frames a second in each round, with 18, 19 and 16 gaps of more
+//! than 25 ms, and FIFO_LATEST_READY 58.9, 58.8 and 58.9, with 16, 19 and 17. It left out one frame
+//! a round at most.
+//!
 //! **The queue in FIFO.** FIFO shows every frame presented, in order, one a refresh. A window that
 //! draws faster than the screen would keep every image the swapchain has queued, so each frame
 //! would be drawn that many refreshes before it shows; and a present made while the queue is full
