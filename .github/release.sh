@@ -976,10 +976,8 @@ routes() { # ARCHIVE PLATFORM VERSION STAGE
   # staged install skipped them, and the staged install's QEMU, which install-ctl.sh records.
   unset REIMS_VGPU_VERSION
   export REIMS_INSTALL_SKIP_HOST_CHECKS=1 XDG_DATA_HOME CARGO_INSTALL_ROOT XDG_CACHE_HOME
-  # With no SHELL, as a desktop starts a program, and in Turkish, whose decimal point is a comma,
-  # where the system has it (.github/odd-host.sh).
+  # With no SHELL, as a desktop starts a program.
   unset SHELL
-  if locale -a 2>/dev/null | grep -qiE '^tr_TR\.utf-?8$'; then export LC_ALL=tr_TR.UTF-8; fi
   XDG_DATA_HOME=$(native "$stage/data")
   CARGO_INSTALL_ROOT=$(native "$dir/cargo")
   # install-ctl.sh with a cache of its own, so it builds reims-ctl from nothing.
