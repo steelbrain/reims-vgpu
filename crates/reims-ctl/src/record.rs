@@ -18,6 +18,7 @@
 //! two processes or two threads, the last rename leaves its whole text, never a mix of the two.
 
 use anyhow::{Context, Result};
+use reims_restore::sys::steps;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
@@ -110,7 +111,7 @@ pub fn beside(place: &Path) -> PathBuf {
 /// The file beside it is removed where the write or the rename fails. Where `file` is a link, as
 /// to a person's own repository of settings, it stays one, and the file it leads to is written.
 pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    replace_through(file, bytes, |tmp| std::fs::File::create(tmp))
+    replace_through(file, bytes, |tmp| steps::create(tmp))
 }
 
 /// [`replace`], with a file that its user alone may read and write.
@@ -120,7 +121,7 @@ pub fn replace_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// A new file at `path` that its user alone may read and write.
 pub fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    reims_restore::sys::steps::step("private_file", path)?;
+    steps::step("private_file", path)?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -140,7 +141,7 @@ fn replace_through(
         .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
         .and_then(|()| crate::os::rename_held(&tmp, file, crate::os::HELD_FILE));
     if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = steps::remove_file(&tmp);
     }
     written
 }

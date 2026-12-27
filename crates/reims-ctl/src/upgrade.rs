@@ -15,6 +15,7 @@ use crate::snapshot;
 use crate::vm::{ImageFormat, Vm};
 use crate::{create, ipsw, paths};
 use anyhow::{Context, Result, anyhow, bail};
+use reims_restore::sys::steps;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -159,7 +160,7 @@ fn check_copy(vm: &Vm, free: u64, need: u64, copy: u64) -> Result<()> {
 
 /// Removes what an upgrade of `vm` that was killed left in its directory, where none runs.
 pub fn tidy(vm: &Vm) {
-    let _ = std::fs::remove_dir_all(vm.dir.join(BUILDING));
+    let _ = steps::remove_dir_all(vm.dir.join(BUILDING));
 }
 
 /// Upgrades the macOS of the stopped arm64 `vm` to the one of the IPSW `want` names (ipsw.rs), once

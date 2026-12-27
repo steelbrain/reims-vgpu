@@ -73,6 +73,35 @@ impl Env {
     }
 }
 
+/// The tests that take `$test`'s steps between them, each refused in its turn, or the operation cut
+/// off at it: in processes of their own under nextest, as one alone takes a minute. With the name
+/// of a step that `fails`, more of them cut it off as it undoes itself after that one.
+macro_rules! share_turns {
+    ($test:ident $(, $fails:literal)?) => {
+        crate::testenv::share_turns!($test:
+            first false None, 0, second false None, 1, third false None, 2, fourth false None, 3,
+            cut_first true None, 0, cut_second true None, 1, cut_third true None, 2,
+            cut_fourth true None, 3 $(,
+            undo_first true Some($fails), 0, undo_second true Some($fails), 1,
+            undo_third true Some($fails), 2, undo_fourth true Some($fails), 3)?);
+    };
+    ($test:ident: $($name:ident $cut:literal $fails:expr, $nth:literal),*) => {
+        mod $test {
+            $(#[test]
+            fn $name() {
+                let turns = reims_restore::sys::steps::Turns {
+                    cut: $cut,
+                    fails: $fails,
+                    nth: $nth,
+                    of: 4,
+                };
+                super::$test(turns);
+            })*
+        }
+    };
+}
+pub(crate) use share_turns;
+
 /// The programs on PATH that reims-ctl asks of the host's hardware, but for `vulkaninfo`, whose
 /// name a test gives a report (logs.rs): of its GPUs and displays, `nvidia-smi` through NVIDIA's
 /// driver, `nmcli` and `iw` of its Wi-Fi, `bluetoothctl` and `busctl` of its Bluetooth, and

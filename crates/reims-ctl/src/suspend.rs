@@ -47,7 +47,7 @@ use crate::runtime;
 use crate::vm::Vm;
 use crate::work::{Count, Counted};
 use anyhow::{Context, Result, anyhow, bail};
-use reims_restore::sys::{steps, sync_dir, synced};
+use reims_restore::sys::{self, steps, sync_dir, synced};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -642,9 +642,9 @@ fn let_go_of_kept(vm: &Vm, runs_on_kept: bool) {
 fn run_from(dir: &Path, vm: &Vm, q: &mut Qmp) -> Result<()> {
     let used = vm.dir.join(USED);
     let _ = steps::remove_dir_all(&used);
-    steps::rename(dir, &used)?;
+    sys::rename(dir, &used)?;
     if let Err(e) = q.cont() {
-        steps::rename(&used, dir)?;
+        sys::rename(&used, dir)?;
         return Err(e);
     }
     Ok(())
@@ -1211,7 +1211,7 @@ fn save_stopped(
         synced(&f)
     })?;
     let _ = sync_dir(part);
-    steps::rename(part, vm.dir.join(DIR))?;
+    sys::rename(part, &vm.dir.join(DIR))?;
     Ok(())
 }
 
@@ -1564,7 +1564,7 @@ fn link_tree(from: &Path, to: &Path) -> Result<()> {
                 continue;
             }
             crate::copy::file(&src.with_file_name(target), &dst, &mut |_| {})?;
-        } else if std::fs::hard_link(&src, &dst).is_err() {
+        } else if steps::hard_link(&src, &dst).is_err() {
             crate::copy::file(&src, &dst, &mut |_| {})?;
             // As the link would have it, which tells the build from another ([`same_build`]).
             if let Ok(changed) = e.metadata().and_then(|m| m.modified())
@@ -1714,7 +1714,7 @@ pub fn put_in(vm: &Vm, from: &Path) -> Result<()> {
     let mut r = read_in(from)?;
     r.changing = true;
     write_record(&part.join(RECORD), &r)?;
-    steps::rename(&part, vm.dir.join(DIR))?;
+    sys::rename(&part, &vm.dir.join(DIR))?;
     Ok(())
 }
 

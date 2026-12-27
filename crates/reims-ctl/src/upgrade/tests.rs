@@ -4,6 +4,7 @@ use crate::snapshot::tests::{arm64_vm, leftovers, raw_image};
 use crate::testenv::Env;
 use reims_restore::catalog::Entry;
 use reims_restore::pipeline::{AUX_TRIMMED, CONFIG, DISK};
+use reims_restore::sys::steps::Turns;
 use std::cell::Cell;
 use std::sync::atomic::Ordering::SeqCst;
 
@@ -320,3 +321,42 @@ fn an_upgrade_cut_off_as_it_goes_in_is_finished_by_its_restore() {
         assert_eq!(holds(&vm), old(), "{at}");
     }
 }
+
+/// An upgrade of which one step is refused, or which is cut off at it, leaves the VM as it was, or
+/// says that its restore is to be run, which finishes it: never a VM that is some of each and
+/// starts so. The next upgrade of one that is as it was ends whole.
+fn an_upgrade_refused_or_cut_off_at_any_step_leaves_no_mix(turns: Turns) {
+    let mut bad = Vec::new();
+    let env = std::cell::RefCell::new(None);
+    let run = |turn: &steps::Turn| {
+        drop(env.take());
+        let made = Env::new("upgrade-steps");
+        let vm = vm(&made);
+        env.replace(Some(made));
+        let answer = turn.run(|| upgrade(&vm, &works()));
+        (vm, answer)
+    };
+    let look = |(vm, answer): (Vm, Result<Option<String>>), step: &str| {
+        let going = snapshot::list(&vm).unwrap().into_iter().find(|s| s.upgrade);
+        if let Some(why) = snapshot::cut_off(&vm) {
+            let name = going.map(|s| s.name).unwrap_or_default();
+            let cancel = AtomicBool::new(false);
+            let ended = snapshot::restore(&vm, &name, &mut |_| {}, &cancel);
+            if ended.is_err() || holds(&vm) != new() {
+                bad.push(format!("{step}: {why}: {ended:?}, {:?}", holds(&vm)));
+            }
+        } else if holds(&vm) != if answer.is_ok() { new() } else { old() } {
+            bad.push(format!("{step}: {answer:?}, {:?}", holds(&vm)));
+        }
+        if holds(&vm) == old() {
+            let again = upgrade(&vm, &works());
+            if again.is_err() || holds(&vm) != new() {
+                bad.push(format!("{step}, again: {again:?}, {:?}", holds(&vm)));
+            }
+        }
+    };
+    let steps = turns.take(run, look);
+    assert!(steps.len() * turns.of > 30, "{steps:#?}");
+    assert_eq!(bad, Vec::<String>::new());
+}
+crate::testenv::share_turns!(an_upgrade_refused_or_cut_off_at_any_step_leaves_no_mix);

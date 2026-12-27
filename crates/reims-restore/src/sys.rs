@@ -28,6 +28,10 @@ pub mod syncs;
 /// where that is refused, with `fsync`.
 pub fn synced(f: &File) -> io::Result<()> {
     steps::step("sync", "")?;
+    #[cfg(any(test, feature = "testkit"))]
+    if steps::unsynced() {
+        return Ok(());
+    }
     sync_all(f)?;
     #[cfg(any(test, feature = "testkit"))]
     syncs::note(f);
@@ -44,6 +48,7 @@ pub fn synced(f: &File) -> io::Result<()> {
 /// it, which a program that runs, a read-only file and one held by another program give nobody.
 #[expect(clippy::disallowed_methods, reason = "with the syncs it lacks")]
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    steps::step("rename", from)?;
     if from.symlink_metadata()?.is_file()
         && let Ok(file) = File::options().read(true).write(cfg!(windows)).open(from)
     {

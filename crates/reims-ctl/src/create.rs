@@ -2576,6 +2576,7 @@ pub(crate) fn convert_told(
     go: &dyn Fn() -> bool,
 ) -> Result<()> {
     use std::sync::mpsc::RecvTimeoutError;
+    reims_restore::sys::steps::step("qemu-img convert", src)?;
     let mut cmd = Command::new(img);
     cmd.args(args)
         .arg(src)

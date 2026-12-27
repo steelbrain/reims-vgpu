@@ -1,11 +1,10 @@
 use super::*;
 use crate::testenv::{Env, qemu_img_for, run_qemu_img};
+use reims_restore::sys::steps::Turns;
 use std::cell::Cell;
 use std::ffi::OsStr;
 
 thread_local! {
-    /// The step at which a test has a compaction fail ([`failing`]).
-    pub(super) static FAIL: Cell<Option<Step>> = const { Cell::new(None) };
     /// A stand-in for the file system's count of a file's unshared bytes ([`private_bytes`]).
     pub(super) static PRIVATE: Cell<Option<Unshared>> = const { Cell::new(None) };
     /// The file system a test's disk is on ([`file_system_of`]): one that makes no clones, unless
@@ -409,33 +408,58 @@ fn a_compaction_gives_space_back_and_keeps_the_disk_as_it_reads() {
     }
 }
 
-/// A compaction that fails at any step after qemu-img wrote its copy leaves the disk's file
-/// byte for byte as it was and no copy beside it, says why, and the start goes on.
-#[test]
-fn a_failed_compaction_leaves_the_disk_byte_identical_and_no_copy() {
-    let env = Env::new("compact-fails");
-    let Some(img) = qemu_img_for(&env, "a_failed_compaction_leaves") else {
+/// A compaction of which one step is refused, or which is cut off at it, leaves the disk's file
+/// byte for byte as it was, says why, and the start goes on; or, once the copy took the disk's
+/// place, the disk reads as it did. No copy is left beside it, but by a cut, and the next start
+/// removes that.
+fn a_compaction_refused_or_cut_off_at_any_step_leaves_the_disk_whole(turns: Turns) {
+    let env = Env::new("compact-refused");
+    let Some(img) = qemu_img_for(&env, "a_compaction_refused_or_cut_off") else {
         return;
     };
-    for step in [Step::Converted, Step::Renaming] {
-        let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
-        let disk = vm.disk();
-        let file = std::fs::read(&disk).unwrap();
-        FAIL.with(|f| f.set(Some(step)));
-        let (compacted, said) = compacting(&vm);
-        FAIL.with(|f| f.set(None));
-        assert!(!compacted.unwrap(), "{step:?}");
-        let now = std::fs::read(&disk).unwrap();
-        assert!(now == file, "{step:?}: the disk changed");
-        assert!(left_copies(&disk).is_empty(), "{step:?}: a copy is left");
-        assert_eq!(
-            said.last().unwrap(),
-            "its disk was not compacted (failed here, as the test asked); it starts on its disk \
-             as it was",
-            "{step:?}"
+    let reads = |disk: &Path| {
+        let raw = disk.with_extension("raw");
+        let args = ["convert", "-f", "qcow2", "-O", "raw"].map(OsStr::new);
+        run_qemu_img(
+            &img,
+            &[&args[..], &[disk.as_os_str(), raw.as_os_str()]].concat(),
         );
-    }
+        let read = std::fs::read(&raw).unwrap();
+        std::fs::remove_file(raw).unwrap();
+        read
+    };
+    let run = |turn: &steps::Turn| {
+        let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+        let was = (std::fs::read(vm.disk()).unwrap(), reads(&vm.disk()));
+        let (compacted, said) = turn.run(|| compacting(&vm));
+        (vm, was, compacted, said)
+    };
+    type Left = (Vm, (Vec<u8>, Vec<u8>), Result<bool>, Vec<String>);
+    let mut bad = Vec::new();
+    let look = |(vm, (file, held), compacted, said): Left, step: &str| {
+        let disk = vm.disk();
+        let same = std::fs::read(&disk).unwrap() == file;
+        let left = !left_copies(&disk).is_empty();
+        let whole = match compacted {
+            Ok(true) => !same,
+            Ok(false) => same && said.last().is_some_and(|s| s.contains("disk as it was")),
+            Err(_) => false,
+        };
+        if !whole || reads(&disk) != held || (left && !turns.cut) {
+            bad.push(format!(
+                "{step}: {compacted:?}, {said:?}, the file the same {same}, {left}"
+            ));
+        }
+        let (again, said) = compacting(&vm);
+        if again.is_err() || !left_copies(&disk).is_empty() || reads(&disk) != held {
+            bad.push(format!("{step}, the next start: {again:?}, {said:?}"));
+        }
+    };
+    let steps = turns.take(run, look);
+    assert!(steps.len() * turns.of > 2, "{steps:#?}");
+    assert_eq!(bad, Vec::<String>::new());
 }
+crate::testenv::share_turns!(a_compaction_refused_or_cut_off_at_any_step_leaves_the_disk_whole);
 
 /// A compaction given up (the first Ctrl-C), before qemu-img starts or once it has written the
 /// whole copy, leaves the disk's file byte for byte as it was and no copy beside it, says so, and

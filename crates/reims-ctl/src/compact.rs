@@ -55,6 +55,7 @@ use crate::reims_util::size;
 use crate::vm::{ImageFormat, Vm};
 use crate::work::Count;
 use anyhow::{Context, Result, bail};
+use reims_restore::sys::steps;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -632,25 +633,6 @@ fn skip(info: &Info, place: &Place, sizes: Sizes) -> Option<Skip> {
     })
 }
 
-/// Where a test has a compaction fail ([`tests::FAIL`]).
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
-    /// Once qemu-img wrote the copy, which was synced.
-    Converted,
-    /// Just before the rename.
-    Renaming,
-}
-
-/// Fails here where the test asked it to ([`tests::FAIL`]).
-#[cfg(test)]
-fn failing(step: Step) -> Result<()> {
-    if tests::FAIL.with(|f| f.get()) == Some(step) {
-        bail!("failed here, as the test asked");
-    }
-    Ok(())
-}
-
 /// Writes `disk` to its copy ([`copy_of`]) with qemu-img at `img`, as an image of the same
 /// `options`, syncs the copy and renames it over `disk`; where any step fails, `until` ends it, or
 /// `disk` was written or replaced meanwhile, removes the copy and leaves `disk` as it is.
@@ -664,7 +646,7 @@ fn write_copy(
     let disk = std::path::absolute(disk)?;
     let copy = copy_of(&disk);
     if let Err(e) = copy_and_rename(img, &disk, &copy, options, progress, until) {
-        let _ = std::fs::remove_file(&copy);
+        let _ = steps::remove_file(&copy);
         return Err(e);
     }
     Ok(())
@@ -679,7 +661,7 @@ fn copy_and_rename(
     progress: &mut dyn FnMut(&str),
     until: &Until,
 ) -> Result<()> {
-    let before = std::fs::metadata(disk).with_context(|| format!("read {}", disk.display()))?;
+    let before = steps::metadata(disk).with_context(|| format!("read {}", disk.display()))?;
     let file = crate::os::file_id(disk, &before);
     let args = ["convert", "-p", "-f", "qcow2", "-O", "qcow2", "-o", options];
     crate::create::convert_told(
@@ -692,17 +674,14 @@ fn copy_and_rename(
         progress,
         &|| until.go(),
     )?;
-    #[cfg(test)]
-    failing(Step::Converted)?;
-    std::fs::set_permissions(copy, before.permissions())
+    steps::step("set_permissions", copy)
+        .and_then(|()| std::fs::set_permissions(copy, before.permissions()))
         .with_context(|| format!("set the permissions of {}", copy.display()))?;
-    #[cfg(test)]
-    failing(Step::Renaming)?;
     if !until.go() {
         bail!("stopped");
     }
     // Last before the rename: what another wrote or put there meanwhile stays.
-    let now = std::fs::metadata(disk).with_context(|| format!("read {}", disk.display()))?;
+    let now = steps::metadata(disk).with_context(|| format!("read {}", disk.display()))?;
     if now.len() != before.len()
         || now.modified().ok() != before.modified().ok()
         || crate::os::file_id(disk, &now) != file

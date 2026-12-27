@@ -15,7 +15,7 @@ use crate::paths;
 use crate::reims_util::size;
 use crate::work::Paced;
 use anyhow::{Context, Result};
-use reims_restore::sys::{APART, UNSUPPORTED, clone, create, synced};
+use reims_restore::sys::{APART, UNSUPPORTED, create, steps, synced};
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -76,6 +76,12 @@ pub fn in_full(name: &str, bytes: u64, why: &str) -> String {
     )
 }
 
+/// [`reims_restore::sys::clone`], a step of the copy's.
+fn clone(src: &Path, dst: &Path) -> io::Result<()> {
+    steps::step("clone", src)?;
+    reims_restore::sys::clone(src, dst)
+}
+
 /// [`image`], where a full copy of more than `long` bytes of data is told.
 fn copy(
     src: &Path,
@@ -111,7 +117,7 @@ fn copy_with(
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
-    let _ = std::fs::remove_file(dst);
+    let _ = steps::remove_file(dst);
     let dir = dst.parent().unwrap_or(dst);
     let (need, free) = (data_bytes(src)?, free(dir)?);
     if need > free {
@@ -169,7 +175,7 @@ pub fn reflink(src: &Path, dst: &Path) -> std::result::Result<(), String> {
     match clone(src, dst) {
         Ok(()) => Ok(()),
         Err(e) => {
-            let _ = std::fs::remove_file(dst);
+            let _ = steps::remove_file(dst);
             Err(Why::of(&e, src, dst).short())
         }
     }
@@ -182,15 +188,15 @@ pub fn reflinks_between(from: &Path, to: &Path) -> std::result::Result<(), Strin
     let (a, b) = (from.join(&tag), to.join(format!("{tag}.copy")));
     std::fs::write(&a, b"reflink").map_err(|e| format!("could not write {}: {e}", a.display()))?;
     let r = reflink(&a, &b);
-    let _ = std::fs::remove_file(&a);
-    let _ = std::fs::remove_file(&b);
+    let _ = steps::remove_file(&a);
+    let _ = steps::remove_file(&b);
     r
 }
 
 /// The bytes of `src` a full copy reads and writes: those of its parts that hold data, its holes
 /// left out.
 pub fn data_bytes(src: &Path) -> Result<u64> {
-    let f = File::open(src).with_context(|| format!("open {}", src.display()))?;
+    let f = steps::open(src).with_context(|| format!("open {}", src.display()))?;
     let len = f.metadata()?.len();
     Ok(data_ranges(&f, len).iter().map(|(a, b)| b - a).sum())
 }
@@ -208,9 +214,11 @@ pub fn full_copy(
     cancel: &AtomicBool,
 ) -> Result<()> {
     let fail = || format!("could not copy {} to {}", src.display(), dst.display());
-    let from = File::open(src).with_context(fail)?;
+    let from = steps::open(src).with_context(fail)?;
     let len = from.metadata().with_context(fail)?.len();
-    let (to, sparse) = create(&from, dst).with_context(fail)?;
+    let (to, sparse) = steps::step("create", dst)
+        .and_then(|()| create(&from, dst))
+        .with_context(fail)?;
     if !sparse {
         progress(&no_holes(dst, len));
     }
@@ -230,7 +238,7 @@ pub fn full_copy(
     let r = full(&from, &to, &ranges, len, &mut copied, cancel).and_then(|()| synced(&to));
     drop(to);
     if let Err(e) = r {
-        let _ = std::fs::remove_file(dst);
+        let _ = steps::remove_file(dst);
         if e.kind() == io::ErrorKind::Interrupted {
             anyhow::bail!("the copy of {name} was stopped");
         }

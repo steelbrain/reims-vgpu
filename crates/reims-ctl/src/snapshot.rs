@@ -55,7 +55,7 @@ use crate::runtime;
 use crate::vm::{CONFIG_FILE, ImageFormat, Vm, VmConfig};
 use crate::work::Count;
 use anyhow::{Context, Result, bail};
-use reims_restore::sys::synced;
+use reims_restore::sys::{steps, synced};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -494,6 +494,7 @@ fn qemu_img(profile: Profile, op: &str, tag: &str, disk: &Path) -> Result<()> {
     {
         bail!("qemu-img failed on {}, as the test asked", disk.display());
     }
+    steps::step(&format!("qemu-img snapshot {op}"), disk)?;
     let img = install::qemu_img(profile)?;
     #[expect(
         clippy::disallowed_methods,
@@ -577,7 +578,7 @@ fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
                 let dir = e.path().is_dir();
                 if name.starts_with('.') || (dir && !restoring && is_upgrade(&e.path())) {
                     if dir {
-                        cut |= std::fs::remove_dir_all(e.path()).is_ok();
+                        cut |= steps::remove_dir_all(e.path()).is_ok();
                     }
                 } else if dir {
                     kept.push(name);
@@ -704,7 +705,7 @@ fn keep_raw_with(
         for (from, to) in pairs {
             check_cancel(cancel)?;
             if let Some(d) = to.parent() {
-                std::fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
+                steps::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
             }
             match reflink(from, to) {
                 Ok(()) => {
@@ -747,7 +748,7 @@ fn keep_raw_with(
     })();
     if r.is_err() {
         for f in made {
-            let _ = std::fs::remove_file(f);
+            let _ = steps::remove_file(f);
         }
     }
     r
@@ -766,7 +767,7 @@ pub fn take_copy(vm: &Vm) -> Result<Option<FullCopy>> {
         return Ok(None);
     }
     let root = vm.dir.join(DIR);
-    std::fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
+    steps::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
     let mut copy = FullCopy {
         bytes: 0,
         line: String::new(),
@@ -901,7 +902,7 @@ fn take_parts(
     tidy(vm, p, progress);
     let id = new_id();
     let root = vm.dir.join(DIR);
-    std::fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
+    steps::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
     let part = root.join(format!(".{id}.part"));
     let mut tagged = Vec::new();
     let r = take_into(
@@ -927,7 +928,7 @@ fn take_parts(
             for d in &tagged {
                 let _ = qemu_img(vm.config.profile, "-d", &tag(&id), d);
             }
-            let _ = std::fs::remove_dir_all(&part);
+            let _ = steps::remove_dir_all(&part);
             if cancel.load(Ordering::SeqCst) {
                 bail!(
                     "the snapshot was stopped, and {} is as it was, with no new snapshot",
@@ -954,7 +955,7 @@ fn take_into(
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<Snapshot> {
-    std::fs::create_dir_all(part).with_context(|| format!("create {}", part.display()))?;
+    steps::create_dir_all(part).with_context(|| format!("create {}", part.display()))?;
     // Each copy is on the disk before the record that names it.
     let settings = vm.dir.join(CONFIG_FILE);
     copy::file(&settings, &part.join(CONFIG_FILE), progress)?;
@@ -968,7 +969,7 @@ fn take_into(
         }
         let dst = part.join("files").join(rel);
         if let Some(d) = dst.parent() {
-            std::fs::create_dir_all(d)?;
+            steps::create_dir_all(d)?;
         }
         copy::file(&src, &dst, progress)?;
         files.push(rel.clone());
@@ -1161,9 +1162,7 @@ fn write_journal(vm: &Vm, j: &Journal) -> Result<()> {
 
 /// Syncs a file's data to the disk.
 fn sync_file(p: &Path) -> Result<()> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(p)
+    steps::open_to_write(p)
         .and_then(|h| synced(&h))
         .with_context(|| format!("sync {}", p.display()))
 }
@@ -1259,7 +1258,7 @@ impl Changes {
                 let _ = qemu_img(self.profile, "-d", UNDO, d);
             }
             for n in &self.new {
-                let _ = std::fs::remove_file(n);
+                let _ = steps::remove_file(n);
             }
         }
         failed
@@ -1389,7 +1388,7 @@ pub fn restore(
         crate::suspend::settle(vm)?;
     }
     if s.upgrade {
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = steps::remove_dir_all(&d);
     }
     Ok(done)
 }
@@ -1411,7 +1410,7 @@ fn fresh(
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<()> {
-    std::fs::create_dir_all(vm.dir.join(DIR))
+    steps::create_dir_all(vm.dir.join(DIR))
         .with_context(|| format!("make {}", vm.dir.join(DIR).display()))?;
     write_journal(vm, j)?;
     let mut c = Changes {
@@ -1443,7 +1442,7 @@ fn fresh(
                 e
             };
             if failed.is_empty() {
-                let _ = std::fs::remove_file(journal_file(vm));
+                let _ = steps::remove_file(journal_file(vm));
                 Err(e.context(format!("{} is as it was", vm.name())))
             } else {
                 // Run again, the restore starts over from the VM's files as they are.
@@ -1476,7 +1475,7 @@ fn forward(
     // a reims-ctl that did not write it to the disk before the snapshot was listed.
     for f in &s.files {
         let kept = d.join("files").join(f);
-        if std::fs::metadata(&kept).is_ok_and(|m| m.len() == 0) {
+        if steps::metadata(&kept).is_ok_and(|m| m.len() == 0) {
             bail!(
                 "the snapshot's copy of {} is empty, as a power cut soon after the snapshot was \
                  taken can leave it, so the snapshot can't be restored",
@@ -1508,13 +1507,13 @@ fn forward(
     } else {
         for (_, to) in &pairs {
             // One a restore that stopped left, which a clone would not replace.
-            let _ = std::fs::remove_file(to);
+            let _ = steps::remove_file(to);
             c.new.push(to.clone());
         }
         keep_raw(&pairs, progress, cancel)?;
         for (from, to) in &small {
             check_cancel(cancel)?;
-            let _ = std::fs::remove_file(to);
+            let _ = steps::remove_file(to);
             c.new.push(to.clone());
             copy::file(from, to, progress)?;
         }
@@ -1574,7 +1573,7 @@ fn forward(
     write_journal(vm, j)?;
     let live = vm.dir.join(CONFIG_FILE);
     let old = beside(&live, OLD);
-    std::fs::copy(&live, &old).with_context(|| format!("copy {}", live.display()))?;
+    steps::copy(&live, &old).with_context(|| format!("copy {}", live.display()))?;
     c.moved.push((live.clone(), old));
     write_whole(&live, settings)?;
     cut("settings")?;
@@ -1643,7 +1642,7 @@ fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
         .chain(s.absent.iter().map(PathBuf::as_path))
         .chain([Path::new(CONFIG_FILE)])
     {
-        let _ = std::fs::remove_file(beside(&vm.dir.join(rel), OLD));
+        let _ = steps::remove_file(beside(&vm.dir.join(rel), OLD));
     }
     for disk in internal(vm, s) {
         if tags(&disk)?.iter().any(|t| t == UNDO) {
@@ -1651,7 +1650,7 @@ fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
         }
     }
     if let Some(r) = &j.replaced {
-        let _ = std::fs::remove_file(vm.dir.join(r));
+        let _ = steps::remove_file(vm.dir.join(r));
     }
     if s.memory && unfit(vm, s).is_none() {
         crate::suspend::put_in(vm, &dir_of(vm, &s.id).join(MEMORY))?;
@@ -1660,7 +1659,7 @@ fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
         crate::migrate::defer(&vm.dir)?;
     }
     cut("finish")?;
-    std::fs::remove_file(journal_file(vm))
+    steps::remove_file(journal_file(vm))
         .with_context(|| format!("remove {}", journal_file(vm).display()))
 }
 
@@ -1696,10 +1695,10 @@ fn keep_bundles(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
         if live.exists() {
             let to = d.join("files").join(&rel);
             if let Some(p) = to.parent() {
-                std::fs::create_dir_all(p).with_context(|| format!("create {}", p.display()))?;
+                steps::create_dir_all(p).with_context(|| format!("create {}", p.display()))?;
             }
             // One a run of this that was cut off left.
-            let _ = std::fs::remove_file(&to);
+            let _ = steps::remove_file(&to);
             copy::file(&live, &to, progress)?;
             with.files.push(rel.clone());
         } else {
@@ -1742,7 +1741,7 @@ pub fn put_upgrade(
             .chain((files.iter()).map(|(from, rel)| (*from, part.join("files").join(rel))));
         for (from, to) in moves {
             if let Some(p) = to.parent() {
-                std::fs::create_dir_all(p).with_context(|| format!("create {}", p.display()))?;
+                steps::create_dir_all(p).with_context(|| format!("create {}", p.display()))?;
             }
             move_file(&built.join(from), &to).with_context(|| format!("move {from}"))?;
         }
@@ -1780,8 +1779,8 @@ pub fn put_upgrade(
     })();
     // While the journal is there, what is left of them is that restore's to finish with.
     if !journal_file(vm).exists() {
-        let _ = std::fs::remove_dir_all(&part);
-        let _ = std::fs::remove_dir_all(dir_of(vm, &id));
+        let _ = steps::remove_dir_all(&part);
+        let _ = steps::remove_dir_all(dir_of(vm, &id));
     }
     r
 }
@@ -1850,7 +1849,7 @@ pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<Str
     for f in &inside {
         qemu_img(vm.config.profile, "-d", &tag(&s.id), f)?;
     }
-    std::fs::remove_dir_all(&going).with_context(|| format!("remove {}", going.display()))?;
+    steps::remove_dir_all(&going).with_context(|| format!("remove {}", going.display()))?;
     tidy(vm, &parts(vm), progress);
     let freed = if held.unknown {
         String::new()
@@ -1895,7 +1894,7 @@ pub fn let_go(vm: &Vm, s: &Snapshot) -> Result<()> {
             Some(serde_json::json!({ "device": device, "name": tag })),
         )?;
     }
-    std::fs::remove_dir_all(&going).with_context(|| format!("remove {}", going.display()))
+    steps::remove_dir_all(&going).with_context(|| format!("remove {}", going.display()))
 }
 
 #[cfg(test)]
