@@ -250,8 +250,10 @@ you've renewed it.
   in, or upgrade to it, it begins once you shut the VM down and start it again: a restart inside
   macOS isn't enough.
 - An iPhone sent a photo to a macOS 26.7.2 VM over an Intel Wi-Fi card. We haven't
-  sent a file from a VM to an iPhone. A 2019 MacBook found the VM while the host
-  stayed on Wi-Fi, but a 32 MB AirDrop transfer to the VM timed out.
+  sent a file from a VM to an iPhone. A MacBook sent 32 MB by AirDrop to a
+  macOS 26.7.2 VM while the Linux host stayed connected on the AX200 as above.
+  The file's checksum matched. We haven't tested AirDrop in the other direction
+  with a MacBook.
 - Open the other device's share screen once the VM is set to Everyone. The iPhone's didn't show the
   VM when it had been open before, and did once it was opened again.
 - The service may change your computer's network settings, which it needs to share the card. It
