@@ -28,7 +28,8 @@ pub fn of(said: &str) -> Vec<String> {
         }
     };
     for (i, line) in said.lines().map(str::trim).enumerate() {
-        if i > 0 && (line.starts_with("echo '") || line.starts_with("sudo ")) {
+        let own = ["echo '", "printf '", "sudo "];
+        if i > 0 && own.iter().any(|c| line.starts_with(c)) {
             add(line);
             continue;
         }

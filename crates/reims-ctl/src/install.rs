@@ -60,19 +60,13 @@ pub fn install_again_with(tool: &str) -> String {
     }
 }
 
-/// What a message tells the user to do where the host lacks the udev rules that
-/// scripts/install-ctl.sh writes: [`UDEV_RULE_FILE`](crate::usb::UDEV_RULE_FILE).
-#[cfg(not(windows))]
-pub fn add_udev_rules() -> String {
-    udev_rules(&source())
-}
-
 /// How this reims-ctl was installed; from a checkout where that can't be read.
 pub fn source() -> Source {
     Source::here().unwrap_or(Source::Checkout)
 }
 
-fn install_again(source: &Source) -> String {
+/// What mends an install of `source`.
+pub(crate) fn install_again(source: &Source) -> String {
     match source {
         Source::Checkout => format!("run {INSTALL_SCRIPT} in your reims-vgpu checkout"),
         Source::Archive(tree) => format!(
@@ -83,18 +77,6 @@ fn install_again(source: &Source) -> String {
         Source::System(..) | Source::Package(_) => {
             "reinstall this system's reims-vgpu package".into()
         }
-    }
-}
-
-#[cfg(any(not(windows), test))]
-fn udev_rules(source: &Source) -> String {
-    match source {
-        Source::Checkout => install_again(source),
-        _ => format!(
-            "put the two udev rules that reims-ctl usb --help shows in {}, as root, and plug the \
-             device in again",
-            crate::usb::UDEV_RULE_FILE
-        ),
     }
 }
 
@@ -907,7 +889,7 @@ pub fn packages_note(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testenv::{bash, between, repo_file, script_function};
 
@@ -1241,40 +1223,44 @@ mod tests {
     }
 
     /// What mends an install is what made it: the script in a checkout alone, a new copy of an
-    /// archive's folder, a package's reinstall; and where no script writes the udev rules, the
-    /// user is told to.
+    /// archive's folder, a package's reinstall.
     #[test]
     fn a_broken_install_s_user_is_sent_to_what_installed_it() {
+        let [archive, system, package] = prebuilt_sources();
+        let Source::Archive(tree) = &archive else {
+            unreachable!()
+        };
+        let replace = format!(
+            "replace {} with a new copy of its archive \
+             (https://github.com/steelbrain/reims-vgpu/releases)",
+            tree.root.display()
+        );
+        let script = format!("run {INSTALL_SCRIPT} in your reims-vgpu checkout");
+        assert_eq!(install_again(&Source::Checkout), script);
+        assert_eq!(install_again(&archive), replace);
+        for source in [archive, system, package] {
+            let said = install_again(&source);
+            assert!(!said.contains("checkout"), "{said}");
+            assert!(!said.contains("install-ctl.sh"), "{said}");
+        }
+    }
+
+    /// One of each way a reims-ctl is installed that built nothing: an archive, a package that
+    /// follows the releases, and one its system's updates alone replace.
+    pub(crate) fn prebuilt_sources() -> [Source; 3] {
         let package = Packaged {
             update: "sudo pacman -Syu".into(),
             channels: None,
         };
-        // As this host writes a path, which is how a user is shown it.
-        let root = paths::native("/opt/reims-vgpu".into());
-        let replace = format!(
-            "replace {} with a new copy of its archive \
-             (https://github.com/steelbrain/reims-vgpu/releases)",
-            root.display()
-        );
         let archive = Source::Archive(crate::release::archive::Tree {
-            root,
+            // As this host writes a path, which is how a user is shown it.
+            root: paths::native("/opt/reims-vgpu".into()),
             version: crate::release::VERSION.into(),
             platform: "linux-x86_64".into(),
             committed: None,
         });
-        let script = format!("run {INSTALL_SCRIPT} in your reims-vgpu checkout");
-        assert_eq!(install_again(&Source::Checkout), script);
-        assert_eq!(udev_rules(&Source::Checkout), script);
-        assert_eq!(install_again(&archive), replace);
         let system = Source::System(package.clone(), "/usr/lib/x/channel".into());
-        for source in [archive, system, Source::Package(package)] {
-            for said in [install_again(&source), udev_rules(&source)] {
-                assert!(!said.contains("checkout"), "{said}");
-                assert!(!said.contains("install-ctl.sh"), "{said}");
-            }
-            let rules = udev_rules(&source);
-            assert!(rules.contains(crate::usb::UDEV_RULE_FILE), "{rules}");
-        }
+        [archive, system, Source::Package(package)]
     }
 
     /// What the test of [`take_qemu`] runs as a QEMU: this test binary, copied into a build, idling here.

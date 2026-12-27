@@ -437,6 +437,13 @@ fn usb(d: &str, ok: bool) -> Words {
         .and_then(|d| d.split_once("): "))
     {
         let n = which.split_once(" (").map_or(which, |(n, _)| n);
+        // The command that adds the udev rule.
+        if let Some((_, command)) = fix.split_once('\n') {
+            return only(&format!(
+                "This account may not open {n}, so a VM can't have them. To allow it, run this:\n\
+                 {command}"
+            ));
+        }
         let fix = sentence(fix);
         if commands(&fix).is_empty() {
             let more = format!("This account may not open them. {fix}");

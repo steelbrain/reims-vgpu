@@ -47,6 +47,10 @@
 use crate::disks::HostDisk;
 use crate::host::{Host, Os, Profile};
 #[cfg(not(windows))]
+use crate::install::install_again;
+#[cfg(not(windows))]
+use crate::update::Source;
+#[cfg(not(windows))]
 use crate::vm::parse_usb_port;
 use crate::vm::{UsbDevice, Vm};
 use crate::words::Words;
@@ -85,6 +89,93 @@ pub const UDEV_RULE: &str = r#"SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATT
 /// guest given an iPhone: with a rule for its serial number that takes back both, usbmuxd never
 /// started, and the guest drove the iPhone (docs/qemu.md, "arm64 guests: USB passthrough").
 pub const UDEV_HOLD_RULE: &str = r#"SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{USBMUX_SUPPORTED}=="1", ATTR{serial}=="?*", TEST=="/run/user/*/reims-ctl/usb-hold/$attr{serial}", ENV{SYSTEMD_WANTS}="", ENV{USBMUX_SUPPORTED}="""#;
+
+/// Which of the install's two rules [`UDEV_RULE_FILE`]'s `text` lacks: both where it holds
+/// neither, and [`UDEV_HOLD_RULE`] where an older install wrote it.
+#[cfg(not(windows))]
+fn rules_lacking(text: &str) -> Vec<&'static str> {
+    let has = |rule: &str| text.lines().any(|l| l == rule);
+    let mut rules = vec![UDEV_RULE, UDEV_HOLD_RULE];
+    rules.retain(|r| !has(r));
+    rules
+}
+
+/// The command that adds what [`UDEV_RULE_FILE`], which holds `text`, lacks of the install's rules
+/// ([`rules_lacking`]) below what it holds, and applies them to the devices plugged in, as
+/// scripts/install-ctl.sh does; None where it lacks none.
+#[cfg(not(windows))]
+fn rules_command(text: &str) -> Option<String> {
+    let rules = rules_lacking(text);
+    if rules.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<_> = rules.iter().map(|r| format!("'{r}'")).collect();
+    // A last line that doesn't end would run on into the first rule.
+    if !text.is_empty() && !text.ends_with('\n') {
+        lines.insert(0, "''".into());
+    }
+    Some(format!(
+        "printf '%s\\n' {} | sudo tee -a {UDEV_RULE_FILE} >/dev/null && sudo udevadm control \
+         --reload && sudo udevadm trigger --subsystem-match=usb && sudo udevadm settle",
+        lines.join(" ")
+    ))
+}
+
+/// What [`UDEV_RULE_FILE`] holds on this host; nothing where it isn't there.
+#[cfg(not(windows))]
+fn rules_here() -> String {
+    std::fs::read_to_string(UDEV_RULE_FILE).unwrap_or_default()
+}
+
+/// What adds the udev rules this host lacks, in a line, in the way this reims-ctl was installed:
+/// the script, which a checkout alone has, or `reims-ctl usb`, which offers to run
+/// [`rules_command`].
+#[cfg(not(windows))]
+fn add_rules(source: &Source) -> String {
+    match source {
+        Source::Checkout => install_again(source),
+        _ => "run reims-ctl usb, which offers to add it".into(),
+    }
+}
+
+/// `said`, which ends in [`add_rules`], as a whole sentence, or, where no script adds the rules,
+/// with the command that does ([`rules_command`]) on a line of its own.
+#[cfg(not(windows))]
+fn with_command(said: String, source: &Source, text: &str) -> String {
+    match rules_command(text) {
+        Some(command) if !matches!(source, Source::Checkout) => {
+            format!("{said}, or run this:\n  {command}")
+        }
+        _ => said,
+    }
+}
+
+/// `said` as a sentence: with a stop, but where a command ends it, which a stop would change.
+pub fn stopped(said: String) -> String {
+    match said.contains('\n') {
+        true => said,
+        false => format!("{said}."),
+    }
+}
+
+/// The command that adds the udev rules ([`rules_command`]) where one of `devices`, this host's,
+/// needs one that is missing: a device this user can't open, but for one that holds a disk the
+/// host uses, or an iOS device on a host whose usbmuxd takes those.
+#[cfg(not(windows))]
+pub fn rules_wanted(devices: &[HostDevice]) -> Option<String> {
+    rules_for(devices, &rules_here(), usbmuxd_installed())
+}
+
+#[cfg(not(windows))]
+fn rules_for(devices: &[HostDevice], text: &str, muxd: bool) -> Option<String> {
+    let lacking = rules_lacking(text);
+    let closed = |d: &HostDevice| !d.usable() && d.holds().is_none();
+    let wanted = lacking.contains(&UDEV_RULE) && devices.iter().any(closed)
+        || lacking.contains(&UDEV_HOLD_RULE)
+            && muxd
+            && devices.iter().any(|d| never_reset(d.vendor, d.product));
+    wanted.then(|| rules_command(text)).flatten()
+}
 
 /// Where Linux lists the host's USB devices, and lsusb's names for them.
 #[cfg(not(windows))]
@@ -1018,32 +1109,26 @@ fn held_line(shown: &str, ios: bool, usbmuxd: bool, hold: bool) -> String {
     )
 }
 
-/// Whether the install's rule file holds [`UDEV_HOLD_RULE`]: one an older install wrote has
-/// [`UDEV_RULE`] alone.
-#[cfg(not(windows))]
-fn hold_rule_in(file: &Path) -> bool {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    text.lines().any(|l| l == UDEV_HOLD_RULE)
-}
-
 /// The line that tells, of an iOS device of `chosen` on a Linux host whose usbmuxd takes such
-/// devices (`muxd`), what the VM given it does to this host's own tools for it, where no other
-/// program holds it now ([`held_line`] says that). With the install's [`UDEV_HOLD_RULE`]
-/// (`hold`), the host's tools lose it while the VM runs, and get it back only as it is plugged
-/// in again: its marker goes as the VM stops, but nothing tells udev of the device again until
-/// it comes back. Without it, usbmuxd takes the device and the guest can't use it, which an
-/// update of the install's rule ends.
+/// devices (`muxd`), what the VM given it does to this host's own tools for it. With the install's
+/// [`UDEV_HOLD_RULE`] in the rule file's `text`, the host's tools lose it while the VM runs, and
+/// get it back only as it is plugged in again: its marker goes as the VM stops, but nothing tells
+/// udev of the device again until it comes back; not said while another program holds it, which
+/// [`held_line`] tells. Without the rule, usbmuxd takes the device and the guest can't use it,
+/// until a reims-ctl installed from `source` has the rule added ([`add_rules`]).
 #[cfg(not(windows))]
 fn host_notes(
     chosen: &[&UsbDevice],
     devices: &[HostDevice],
     muxd: bool,
-    hold: bool,
+    source: &Source,
+    text: &str,
 ) -> Vec<String> {
     if !muxd {
         return Vec::new();
     }
-    let free = |u: &UsbDevice| !devices.iter().any(|d| d.is(u) && d.held);
+    let hold = !rules_lacking(text).contains(&UDEV_HOLD_RULE);
+    let told = |u: &UsbDevice| !(hold && devices.iter().any(|d| d.is(u) && d.held));
     let line = |u: &UsbDevice| {
         let shown = shown(u);
         if hold {
@@ -1053,16 +1138,16 @@ fn host_notes(
                  the VM stops."
             )
         } else {
-            format!(
+            let said = format!(
                 "This host's usbmuxd takes USB device {shown} as it's plugged in, and the guest \
-                 then can't use it: {}, for the udev rule that keeps usbmuxd off it while the VM \
-                 runs.",
-                crate::install::add_udev_rules()
-            )
+                 then can't use it, as no udev rule keeps usbmuxd off it while the VM runs: {}",
+                add_rules(source)
+            );
+            stopped(with_command(said, source, text))
         }
     };
     let mut out = Vec::new();
-    for u in chosen.iter().filter(|u| is_ios(u) && free(u)) {
+    for u in chosen.iter().filter(|u| is_ios(u) && told(u)) {
         out.push(line(u));
     }
     out
@@ -1074,9 +1159,14 @@ fn host_notes_here(chosen: &[&UsbDevice], devices: &[HostDevice]) -> Vec<String>
     if !chosen.iter().any(|u| is_ios(u)) {
         return Vec::new();
     }
-    let muxd = USBMUXD_RULES.iter().any(|f| Path::new(f).exists());
-    let hold = hold_rule_in(Path::new(UDEV_RULE_FILE));
-    host_notes(chosen, devices, muxd, hold)
+    let source = crate::install::source();
+    host_notes(chosen, devices, usbmuxd_installed(), &source, &rules_here())
+}
+
+/// Whether this host has usbmuxd's udev rule, which has it take each iOS device plugged in.
+#[cfg(not(windows))]
+fn usbmuxd_installed() -> bool {
+    USBMUXD_RULES.iter().any(|f| Path::new(f).exists())
 }
 
 /// Whether `u` is one of Apple's iOS devices ([`never_reset`]).
@@ -1390,7 +1480,7 @@ fn kept_from_guest(chosen: &[&UsbDevice], devices: &[HostDevice], qemu_holds: bo
             chosen,
             devices,
             || runs(Path::new(PROC), "usbmuxd"),
-            || hold_rule_in(Path::new(UDEV_RULE_FILE)),
+            || !rules_lacking(&rules_here()).contains(&UDEV_HOLD_RULE),
         )
     }
 }
@@ -1674,43 +1764,75 @@ pub fn check_start(vm: &Vm) -> Result<()> {
     refuse_in_use_here(&chosen)
 }
 
-/// Why `d` can't be opened, and what lets QEMU open it.
+/// Why `d` can't be opened, and what lets QEMU open it, in a line ([`fix_in_a_line`]).
 pub fn unusable(d: &HostDevice) -> String {
+    closed(d, &fix_in_a_line())
+}
+
+/// Why `d` can't be opened, and the `fix` that lets QEMU open it.
+fn closed(d: &HostDevice, fix: &str) -> String {
     #[cfg(windows)]
     {
-        format!("{} ({}) can't be opened: {}", d.name, d.id(), fix())
+        format!("{} ({}) can't be opened: {fix}", d.name, d.id())
     }
     #[cfg(not(windows))]
     {
-        format!("you can't open {}: {}", d.file().display(), fix())
+        format!("you can't open {}: {fix}", d.file().display())
     }
 }
 
 /// What lets QEMU, as this user, open USB devices: UsbDk or WinUSB on Windows; on Linux, the udev
-/// rule the install adds or the kvm group it gives them to.
+/// rule the install adds, with the command that adds it on a line of its own where no checkout's
+/// script does, or the kvm group the rule gives them to.
 pub fn fix() -> String {
+    #[cfg(windows)]
+    {
+        fix_in_a_line()
+    }
+    #[cfg(not(windows))]
+    {
+        fix_with(&crate::install::source(), &rules_here())
+    }
+}
+
+/// [`fix`] in a line, without the command, for a sentence that goes on.
+pub fn fix_in_a_line() -> String {
     #[cfg(windows)]
     {
         "install UsbDk, or give the device the WinUSB driver with Zadig".into()
     }
     #[cfg(not(windows))]
     {
-        fix_with(Path::new(UDEV_RULE_FILE).exists())
+        fix_line(&crate::install::source(), &rules_here())
     }
 }
 
-/// [`fix`] on a Unix host, whose udev rule is there where `rule`.
+/// [`fix`] on a Unix host whose rule file holds `text`, for a reims-ctl installed from `source`.
 #[cfg(not(windows))]
-fn fix_with(rule: bool) -> String {
-    if rule {
-        "the udev rule reims-ctl's install added gives USB devices to the kvm group and to whoever \
-         is at this host's screen: add yourself to kvm (sudo usermod -aG kvm $USER) and log in again"
-            .into()
-    } else {
+pub(crate) fn fix_with(source: &Source, text: &str) -> String {
+    let said = fix_line(source, text);
+    match rules_lacking(text).contains(&UDEV_RULE) {
+        true => with_command(said, source, text),
+        false => said,
+    }
+}
+
+/// [`fix_with`], in a line.
+#[cfg(not(windows))]
+fn fix_line(source: &Source, text: &str) -> String {
+    if rules_lacking(text).contains(&UDEV_RULE) {
+        let help = match source {
+            Source::Checkout => " (reims-ctl usb --help shows it)",
+            _ => "",
+        };
         format!(
-            "no udev rule gives you this host's USB devices (reims-ctl usb --help shows it): {}",
-            crate::install::add_udev_rules()
+            "no udev rule gives you this host's USB devices{help}: {}",
+            add_rules(source)
         )
+    } else {
+        "reims-ctl's udev rule gives USB devices to the kvm group and to whoever is at this host's \
+         screen: add yourself to kvm (sudo usermod -aG kvm $USER) and log in again"
+            .into()
     }
 }
 
@@ -1736,7 +1858,10 @@ pub fn problems(vm: &Vm) -> Vec<String> {
             )),
             Some(d) if !d.usable() => p.push(match d.holds() {
                 Some(k) => format!("{}.", in_use_why(d, k)),
-                None => format!("USB device {name} can't be the guest's: {}.", unusable(d)),
+                None => stopped(format!(
+                    "USB device {name} can't be the guest's: {}",
+                    closed(d, &fix())
+                )),
             }),
             Some(_) => {}
         }
@@ -3197,8 +3322,7 @@ mod tests {
     }
 
     /// An iOS device chosen on Linux keeps its serial number with it, in its `[[usb]]` table, and
-    /// any other device none; whether the install's rule file has the line that keeps usbmuxd off
-    /// it is read from the file.
+    /// any other device none.
     #[cfg(unix)]
     #[test]
     fn an_ios_device_is_chosen_with_its_serial_number() {
@@ -3221,21 +3345,13 @@ mod tests {
             ),
             "{text}"
         );
-        let s = Sysfs::new("rule-lines");
-        let file = s.0.join("70-reims-ctl-usb.rules");
-        assert!(!hold_rule_in(&file));
-        std::fs::write(&file, format!("# reims-ctl\n{UDEV_RULE}\n")).unwrap();
-        assert!(!hold_rule_in(&file));
-        let both = format!("# reims-ctl\n{UDEV_RULE}\n{UDEV_HOLD_RULE}\n");
-        std::fs::write(&file, both).unwrap();
-        assert!(hold_rule_in(&file));
     }
 
     /// On a host whose usbmuxd takes Apple's iOS devices, a VM given one is told what that does
     /// to the host's own tools for it, where nothing holds it now: with the install's line, that
-    /// they lose it while the VM runs; without it, that usbmuxd takes it, which another install
-    /// ends. A host without usbmuxd, a held device, which `held_line` speaks for, and every other
-    /// device get nothing.
+    /// they lose it while the VM runs, but of a held device, which `held_line` speaks for; without
+    /// it, that usbmuxd takes it, held already or not, and what adds the rule. A host without
+    /// usbmuxd and every other device get nothing.
     #[cfg(unix)]
     #[test]
     fn a_vm_given_an_ios_device_is_told_what_the_host_keeps_of_it() {
@@ -3246,8 +3362,12 @@ mod tests {
             dev("1-2", "05ac:12a8", "iPhone"),
             dev("1-3", "1050:0407", "YubiKey"),
         ];
+        let (from, both) = (
+            &Source::Checkout,
+            format!("{UDEV_RULE}\n{UDEV_HOLD_RULE}\n"),
+        );
         assert_eq!(
-            host_notes(&chosen, &devices, true, true),
+            host_notes(&chosen, &devices, true, from, &both),
             [
                 "While the VM runs, this host's usbmuxd leaves USB device iPhone (05ac:12a8) to \
                  the guest, so this host's own tools for it don't see it until you plug it in \
@@ -3255,29 +3375,134 @@ mod tests {
             ]
         );
         assert_eq!(
-            host_notes(&chosen, &devices, true, false),
+            host_notes(&chosen, &devices, true, from, UDEV_RULE),
             [
                 "This host's usbmuxd takes USB device iPhone (05ac:12a8) as it's plugged in, and \
-                 the guest then can't use it: run scripts/install-ctl.sh in your reims-vgpu \
-                 checkout, for the udev rule that keeps usbmuxd off it while the VM runs."
+                 the guest then can't use it, as no udev rule keeps usbmuxd off it while the VM \
+                 runs: run scripts/install-ctl.sh in your reims-vgpu checkout."
             ]
         );
-        assert!(host_notes(&chosen, &devices, false, true).is_empty());
+        // An older file, with the first rule alone, gets the second.
+        let old = format!("{UDEV_RULE}\n");
+        let command = rules_command(&old).unwrap();
+        assert!(command.starts_with(&format!("printf '%s\\n' '{UDEV_HOLD_RULE}' | sudo tee -a ")));
+        for source in crate::install::tests::prebuilt_sources() {
+            let said = host_notes(&chosen, &devices, true, &source, &old);
+            assert_eq!(
+                said,
+                [format!(
+                    "This host's usbmuxd takes USB device iPhone (05ac:12a8) as it's plugged in, \
+                     and the guest then can't use it, as no udev rule keeps usbmuxd off it while \
+                     the VM runs: run reims-ctl usb, which offers to add it, or run this:\n  \
+                     {command}"
+                )]
+            );
+            assert_eq!(crate::commands::of(&said[0]), [command.as_str()]);
+        }
+        assert!(host_notes(&chosen, &devices, false, from, &both).is_empty());
         devices[0].held = true;
-        assert!(host_notes(&chosen, &devices, true, true).is_empty());
+        assert!(host_notes(&chosen, &devices, true, from, &both).is_empty());
+        assert_eq!(
+            host_notes(&chosen, &devices, true, from, UDEV_RULE).len(),
+            1
+        );
     }
 
-    /// A user the udev rule is missing for is sent to the script that writes it, not to `reims-ctl
-    /// update`, which builds nothing and writes no rule where the install is current.
+    /// A user the udev rule is missing for is told what adds it where their reims-ctl came from:
+    /// in a checkout the script that writes it, not `reims-ctl update`, which builds nothing and
+    /// writes no rule where the install is current; with an archive or a system's package, which
+    /// have no script, `reims-ctl usb`, which offers to, and the whole command, to copy.
     #[cfg(not(windows))]
     #[test]
-    fn a_missing_udev_rule_names_the_script_that_writes_it() {
-        assert_eq!(
-            fix_with(false),
-            "no udev rule gives you this host's USB devices (reims-ctl usb --help shows it): run \
-             scripts/install-ctl.sh in your reims-vgpu checkout"
-        );
-        assert!(fix_with(true).contains("add yourself to kvm"));
+    fn a_missing_udev_rule_names_what_adds_it_for_each_install() {
+        let script = "no udev rule gives you this host's USB devices (reims-ctl usb --help shows \
+                      it): run scripts/install-ctl.sh in your reims-vgpu checkout";
+        assert_eq!(fix_with(&Source::Checkout, ""), script);
+        assert_eq!(fix_line(&Source::Checkout, ""), script);
+        let command = rules_command("").unwrap();
+        for source in crate::install::tests::prebuilt_sources() {
+            let line = fix_line(&source, "");
+            assert_eq!(
+                line,
+                "no udev rule gives you this host's USB devices: run reims-ctl usb, which offers to \
+                 add it"
+            );
+            let said = fix_with(&source, "");
+            assert_eq!(said, format!("{line}, or run this:\n  {command}"));
+            assert_eq!(crate::commands::of(&said), [command.as_str()]);
+            // The rule is there, and the user is neither at the screen nor in its group.
+            let join = fix_with(&source, UDEV_RULE);
+            assert_eq!(
+                crate::commands::of(&join),
+                ["sudo usermod -aG kvm $USER"],
+                "{join}"
+            );
+        }
+        let one = "a device".to_string();
+        assert_eq!(stopped(one.clone()), "a device.");
+        assert_eq!(stopped(format!("{one}\n  sudo x")), "a device\n  sudo x");
+    }
+
+    /// The command that adds the udev rules, run by the shell with a file in place of the host's
+    /// and no root, leaves the file with both rules, each once and whole, and what else it held;
+    /// then there is none to run.
+    #[cfg(unix)]
+    #[test]
+    fn the_command_adds_the_udev_rules_a_file_lacks() {
+        let own = "# mine\nSUBSYSTEM==\"tty\", MODE=\"0666\"";
+        for (at, before) in [
+            String::new(),
+            format!("{UDEV_RULE}\n"),
+            format!("{own}\n"),
+            own.to_string(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let s = Sysfs::new(&format!("rules-command-{at}"));
+            let file = s.0.join("rules");
+            std::fs::write(&file, &before).unwrap();
+            let command = rules_command(&before).unwrap();
+            let (writes, applies) = command.split_once(" && ").unwrap();
+            assert_eq!(
+                applies,
+                "sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb && \
+                 sudo udevadm settle"
+            );
+            let quoted = format!("'{}'", file.display());
+            let run = writes
+                .replace("sudo tee", "tee")
+                .replace(UDEV_RULE_FILE, &quoted);
+            let ran = std::process::Command::new("sh").args(["-c", &run]).status();
+            assert!(ran.unwrap().success(), "{run}");
+            let after = std::fs::read_to_string(&file).unwrap();
+            assert!(after.starts_with(&before), "{after}");
+            for rule in [UDEV_RULE, UDEV_HOLD_RULE] {
+                assert_eq!(after.lines().filter(|l| *l == rule).count(), 1, "{after}");
+            }
+            for line in before.lines() {
+                assert!(after.lines().any(|l| l == line), "{after}");
+            }
+            assert_eq!(rules_command(&after), None);
+        }
+    }
+
+    /// `reims-ctl usb` offers to add the rules where a device needs one the file lacks: one this
+    /// user can't open, or an iOS device usbmuxd takes. No other host is asked.
+    #[cfg(unix)]
+    #[test]
+    fn the_udev_rules_are_offered_where_a_device_needs_one() {
+        let both = format!("{UDEV_RULE}\n{UDEV_HOLD_RULE}\n");
+        // Neither's file is there, so this user can't open it.
+        let key = [dev("9-3", "1050:0407", "YubiKey")];
+        let phone = [dev("9-2", "05ac:12a8", "iPhone")];
+        assert_eq!(rules_for(&key, "", false), rules_command(""));
+        assert!(rules_for(&key, "", false).is_some());
+        assert_eq!(rules_for(&key, UDEV_RULE, true), None);
+        assert!(rules_for(&phone, UDEV_RULE, true).is_some());
+        assert_eq!(rules_for(&phone, UDEV_RULE, false), None);
+        assert_eq!(rules_for(&phone, &both, true), None);
+        assert_eq!(rules_for(&[], "", true), None);
     }
 
     #[test]

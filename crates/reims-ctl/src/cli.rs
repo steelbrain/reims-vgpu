@@ -1045,8 +1045,8 @@ whose Windows driver is WinUSB, libusbK or libusb0, which Zadig can give it.
 
 On Linux, QEMU opens the device's file in /dev/bus/usb, which only root may write unless a udev rule \
 says otherwise. The one in {file} gives USB devices other than hubs to the kvm group and to the \
-user at this host's screen. scripts/install-ctl.sh adds that file where you install from a \
-checkout; with a prebuilt archive, add it yourself, as root:
+user at this host's screen. Where it's missing and you can't open a device, reims-ctl usb offers to \
+add the file with sudo; scripts/install-ctl.sh does too where you install from a checkout:
 
   {rule}
 
@@ -1060,7 +1060,8 @@ until you plug it in again after the VM stops:
 
   {hold}
 
-In a checkout, scripts/install-ctl.sh --remove-usb-rule removes the file.",
+To take the rules back, delete the file ({remove}); in a checkout, scripts/install-ctl.sh \
+--remove-usb-rule does.",
         x86 = crate::usb::devices_max(Profile::Q35X86_64),
         arm = crate::usb::devices_max(Profile::VmappleArm64),
         free = crate::usb::FREE_AT_START,
@@ -1068,6 +1069,7 @@ In a checkout, scripts/install-ctl.sh --remove-usb-rule removes the file.",
         rule = whole(crate::usb::UDEV_RULE),
         join = whole("sudo usermod -aG kvm $USER"),
         hold = whole(crate::usb::UDEV_HOLD_RULE),
+        remove = whole(&format!("sudo rm {}", crate::usb::UDEV_RULE_FILE)),
     )
 }
 
@@ -2847,6 +2849,36 @@ fn confirm(question: &str) -> bool {
     std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
 }
 
+/// Where one of `devices`, this host's USB devices, needs a udev rule the host lacks
+/// ([`crate::usb::rules_wanted`]), offers on a terminal to add it with sudo, as
+/// scripts/install-ctl.sh does, and gives the devices as they are then; the command that adds it is
+/// told where it isn't added, and without a terminal.
+#[cfg(not(windows))]
+fn offer_usb_rules(devices: Vec<crate::usb::HostDevice>) -> Vec<crate::usb::HostDevice> {
+    use std::io::IsTerminal;
+    let Some(command) = crate::usb::rules_wanted(&devices) else {
+        return devices;
+    };
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let yes = terminal
+        && confirm(&format!(
+            "Add reims-ctl's udev rules to {} with sudo? They let the kvm group, and you at this \
+             host's screen, give VMs its USB devices other than hubs, and keep usbmuxd off an \
+             iPhone or iPad while a VM given it runs.",
+            crate::usb::UDEV_RULE_FILE
+        ));
+    if yes {
+        let mut sh = std::process::Command::new("sh");
+        match update::run_on_console(sh.args(["-c", &command])) {
+            Ok(s) if s.success() => return crate::usb::host_devices(),
+            Ok(_) => eprintln!("warning: the udev rules weren't added"),
+            Err(e) => eprintln!("warning: the udev rules weren't added: {e}"),
+        }
+    }
+    eprintln!("To add reims-ctl's udev rules for USB devices yourself, run this:\n  {command}");
+    devices
+}
+
 /// On a terminal, offers to write 0 to MGLRU's thrashing guard, `file`, with sudo; then how to
 /// keep it at 0, or to turn it off where it is not. Without a terminal it only tells.
 fn offer_min_ttl_off(file: &Path) -> String {
@@ -3923,6 +3955,8 @@ fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String], yes: b
         bail!("{why}");
     }
     let devices = usb::host_devices();
+    #[cfg(not(windows))]
+    let devices = offer_usb_rules(devices);
     // Why none is listed, where QEMU's libusb, which lists them on Windows, can't be loaded.
     let unlisted = devices.is_empty().then(usb::unlisted).flatten();
     let Some(name) = name else {

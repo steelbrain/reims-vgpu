@@ -490,6 +490,45 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
     has(&windows, "USB devices", usb);
     let more = &windows.iter().find(|c| c.said == usb).unwrap().more;
     assert_eq!(more, "This account may not open them. Install UsbDk.");
+    // With no udev rule, a release's user copies the command that adds it, and a checkout's runs
+    // its script.
+    #[cfg(not(windows))]
+    {
+        use crate::{commands, update::Source};
+        let usb = |source: &Source| {
+            let fix = usb::fix_with(source, "");
+            let line = format!(
+                "ok   usb: you can't open 1 of the 1 device plugged in (/dev/bus/usb/003/003): \
+                 {fix}"
+            );
+            (samples::checks(Os::Linux, &[&line]).remove(0), fix)
+        };
+        for source in crate::install::tests::prebuilt_sources() {
+            let (check, fix) = usb(&source);
+            assert_eq!(
+                check.said,
+                "This account may not open 1 of the 1 device plugged in, so a VM can't have them. \
+                 To allow it, run this:"
+            );
+            assert_eq!(check.run, commands::of(&fix));
+            assert_eq!(check.run.len(), 1, "{fix}");
+            // Below the list of USB devices, the command is as whole.
+            let hint = plain(&fix);
+            assert_eq!(commands::of(&hint), check.run);
+            assert_eq!(
+                sentence(&hint),
+                "no udev rule gives you this computer's USB devices: to add it, run this:"
+            );
+        }
+        let (check, _) = usb(&Source::Checkout);
+        assert!(
+            check
+                .more
+                .contains("run scripts/install-ctl.sh in your reims-vgpu checkout"),
+            "{}",
+            check.more
+        );
+    }
     let of = |line: &str| {
         let mut c = samples::checks(Os::Linux, &[line]);
         assert_eq!(c.len(), 1, "{line}");

@@ -122,6 +122,12 @@ On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluet
 and AirPlay to the VM where the Wi-Fi card can do them and, for now, your computer doesn't use that
 card itself. On a Windows host, an x86-64 VM can use your PC's Wi-Fi. See [wireless.md](wireless.md).
 
+On a Linux or Windows host, a VM can use your computer's USB devices: `reims-ctl usb` lists them, and
+`reims-ctl usb mac --add NUMBER` gives the VM one. Linux lets only root use most of them until a udev
+rule says otherwise. `scripts/install-ctl.sh` offers to add that rule where you build from a
+checkout; with a downloaded release or a system package, `reims-ctl usb` does, and shows the command
+to run yourself. `reims-ctl usb --help` says the rest.
+
 A VM can use a USB webcam of a Linux host's, a laptop's built-in one too where it is a USB device.
 It is off by default. `reims-ctl webcams` lists the webcams, and `reims-ctl set mac --webcam default`
 gives the VM the first one that is free, or `--webcam` with a number of the list that one. While the

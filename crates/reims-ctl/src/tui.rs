@@ -5313,7 +5313,12 @@ fn usb_view(
     // guard refuses whatever its driver.
     let closed = (rows.iter().filter_map(|r| r.device.as_ref()))
         .any(|d| !d.usable() && d.holds().is_none())
-        .then(|| format!("A VM can't use what you can't open: {}.", usb::fix()));
+        .then(|| {
+            usb::stopped(format!(
+                "A VM can't use what you can't open: {}",
+                usb::fix()
+            ))
+        });
     GivenView {
         title: format!("{vm}: USB devices"),
         intro: format!(
@@ -5421,7 +5426,8 @@ fn draw_given(f: &mut Frame, area: Rect, v: GivenView, choice: Option<usize>) {
     let yellow = Style::new().fg(Color::Yellow);
     let why = choice.and_then(|i| v.rows.get(i)?.why.as_ref());
     lines.extend(why.map(|w| Line::from(w.joined(" ")).style(yellow)));
-    lines.extend(v.hints.into_iter().map(|h| Line::from(h).style(yellow)));
+    let hints = v.hints.iter().flat_map(|h| h.lines());
+    lines.extend(hints.map(|h| Line::from(h.to_string()).style(yellow)));
     lines.push(Line::from(v.keys).dim());
     let chosen = first_row + choice.unwrap_or(0);
     list_popup(f, area, width, inner_w, &v.title, lines, chosen);

@@ -1942,6 +1942,10 @@ const COMMANDS: &[(&str, &str)] = &[
     (" (reims-ctl resume {}, or R in the interface)", ""),
     (" (reims-ctl stop {} --force)", ""),
     (
+        "run reims-ctl usb, which offers to add it, or run this:",
+        "to add it, run this:",
+    ),
+    (
         "reims-ctl doctor says why",
         "This computer, at the left, says why",
     ),

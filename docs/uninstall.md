@@ -28,8 +28,8 @@ On Linux, if you let VMs share this computer's Bluetooth, run `reims-ctl bluetoo
 before you delete `reims-ctl`: it takes out the system service that did it, and AirDrop's with it.
 
 On Linux, `scripts/install-ctl.sh --remove-usb-rule` removes the rule that let VMs use this
-computer's USB devices; run it before you delete the clone. With a prebuilt archive, if you wrote
-that rule yourself, delete it: `sudo rm /etc/udev/rules.d/70-reims-ctl-usb.rules`. If you gave a VM
+computer's USB devices; run it before you delete the clone. With a prebuilt archive, if you added
+that rule, delete it: `sudo rm /etc/udev/rules.d/70-reims-ctl-usb.rules`. If you gave a VM
 one of this computer's disks and added the rule `reims-ctl` showed you for it, delete that rule
 too, or the disk stays yours to write: `sudo rm /etc/udev/rules.d/71-reims-ctl-disk-*.rules`.
 Delete `/etc/tmpfiles.d/reims-ctl-min-ttl.conf` if you added it. On Windows, `~` is your user
