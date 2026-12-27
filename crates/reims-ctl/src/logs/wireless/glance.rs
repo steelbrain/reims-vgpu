@@ -59,8 +59,8 @@ pub(super) fn glance(vm: &Vm, os: Os, host: &Host, running: bool) -> String {
     says.join("\n")
 }
 
-/// What a VM is told of the Bluetooth adapters its settings give it as USB devices: macOS then has
-/// that one.
+/// What a VM is told of the Bluetooth adapters its settings give it as USB devices: macOS 11 uses
+/// one, and 13, 15 and 26 don't (docs/known-issues.md).
 fn usb_bluetooth(vm: &Vm) -> Vec<String> {
     let chosen = &vm.config.usb;
     if chosen.is_empty() {
@@ -75,8 +75,8 @@ fn usb_bluetooth(vm: &Vm) -> Vec<String> {
     ids.map(|(vendor, product)| {
         format!(
             "the VM is given the Bluetooth adapter {vendor:04x}:{product:04x} as a USB device: \
-             macOS's Bluetooth is that one, not the one this computer shares, and the VM has this \
-             computer's Wi-Fi only with wireless on"
+             macOS 11 uses it, newer macOS doesn't, and this computer can't share it while the VM \
+             runs. The VM has Wi-Fi and Bluetooth of this computer's only with wireless on"
         )
     })
     .collect()

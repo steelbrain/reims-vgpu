@@ -514,9 +514,9 @@ fn no_name_or_address_is_in_any_file_of_the_zip() {
         "  its Wi-Fi backend: iwd, by its settings; wpa_supplicant runs: no, iwd runs: no",
         "  it manages the Wi-Fi card: yes",
         "the guest's Wi-Fi driver used the card in the last start: yes",
-        "the VM is given the Bluetooth adapter 8087:0026 as a USB device: macOS's Bluetooth is \
-         that one, not the one this computer shares, and the VM has this computer's Wi-Fi only with \
-         wireless on",
+        "the VM is given the Bluetooth adapter 8087:0026 as a USB device: macOS 11 uses it, newer \
+         macOS doesn't, and this computer can't share it while the VM runs. The VM has Wi-Fi and \
+         Bluetooth of this computer's only with wireless on",
         "  it lets this session join networks: yes; look for networks: not known",
         "  it lets this session save networks for its user: not known; for everyone: not known",
         "Wi-Fi card 1: PCI 14c3:0616, driver mt7921e",
