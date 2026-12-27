@@ -45,6 +45,8 @@
 //! new one for WPA2 fails for the key or the kind of security, a new one for WPA3 is tried in what
 //! is left of the join's time; where that fails too, a key that either try named is what the guest
 //! is told of. A network that has WPA3 alone is never tried by WPA2.
+//! That Windows takes a profile for WPA3 with the call that connects is documented and was not seen:
+//! the joins on a real Windows were of WPA2, and those by WPA3 are the tests' own alone.
 //!
 //! Windows' list of profiles is never written before a join has come about: a new profile goes with
 //! the call that connects, so a join that fails, or a process that dies in one, leaves none there,
