@@ -20,15 +20,17 @@
 //! with it rt can read a drawable as an input attachment of the pass that renders it, where the
 //! device has no attachment feedback loop, rather than through an image of its own.
 //!
-//! **Present mode.** Never one that tears, and never one that makes the guest wait: MAILBOX
-//! where the surface offers it, with at least four images, so that taking an image rarely waits
-//! for the compositor to give one back; else FIFO ([`present_mode`]), with at least three, or on
-//! Windows two ([`images_for`]). Either way a frame faster than the screen replaces or queues
-//! behind the one before: the window shows up to the screen's rate. FIFO_LATEST_READY
-//! (`VK_EXT_present_mode_fifo_latest_ready`) is not asked for: it would serve only a surface
-//! without MAILBOX, and every surface measured offers MAILBOX (an RTX 5080 Laptop GPU's NVIDIA
-//! driver under KWin). KosmicKrisp's surface on macOS offers FIFO and IMMEDIATE alone, and it
-//! lists no such extension (**read from code**, Mesa 26.3.2).
+//! **Present mode.** Never one that tears, and never one that makes the guest wait: on Windows,
+//! `FIFO_LATEST_READY` (`VK_KHR_present_mode_fifo_latest_ready` / `_EXT`) where both the device
+//! and surface offer it — because it is explicitly VSync-synchronized and keeps latest-frame
+//! replacement under driver-enforced VSync and G-SYNC/VRR — else MAILBOX, else FIFO
+//! ([`choose_present_mode`]). On Linux and macOS, MAILBOX where the surface offers it, else
+//! `FIFO_LATEST_READY` on FIFO-only surfaces that support it, else FIFO. Latest-frame modes
+//! (`MAILBOX` and `FIFO_LATEST_READY`) ask for at least four images so taking an image rarely
+//! waits for the compositor to give one back; FIFO asks for at least three, or on Windows two
+//! ([`images_for`]). Setting `REIMS_VGPU_FIFO_LATEST_READY=0` disables the extension cleanly.
+//! KosmicKrisp's surface on macOS offers FIFO and IMMEDIATE alone, and lists no such extension
+//! (**read from code**, Mesa 26.3.2).
 //!
 //! **The queue in FIFO.** FIFO shows every frame presented, in order, one a refresh. A window that
 //! draws faster than the screen would keep every image the swapchain has queued, so each frame
@@ -713,11 +715,120 @@ pub(crate) fn takes_turns(mode: vk::PresentModeKHR, waits: bool) -> bool {
     mode == vk::PresentModeKHR::FIFO && waits && crate::os::SHORT_WAITS
 }
 
+/// `VK_PRESENT_MODE_FIFO_LATEST_READY_KHR` / `_EXT` (`1000361000`), which ash 0.38.0+1.3.281
+/// predates. VSync-synchronized FIFO queue that skips stale intermediate ready frames at VBlank
+/// and presents the latest ready frame without tearing.
+pub(crate) const FIFO_LATEST_READY: vk::PresentModeKHR =
+    vk::PresentModeKHR::from_raw(1_000_361_000);
+
+/// Whether `VK_KHR/EXT_present_mode_fifo_latest_ready` is allowed (`REIMS_VGPU_FIFO_LATEST_READY`,
+/// default ON; set to `0`/`false`/`off`/`no` to disable extension enablement and fall back cleanly
+/// to classic `MAILBOX` / `FIFO`).
+pub(crate) fn fifo_latest_ready_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        fifo_latest_ready_enabled_from(
+            std::env::var("REIMS_VGPU_FIFO_LATEST_READY")
+                .ok()
+                .as_deref(),
+        )
+    })
+}
+
+/// Pure parser for `REIMS_VGPU_FIFO_LATEST_READY`: defaults to `true`, disabled on
+/// `0`/`false`/`off`/`no` (case-insensitive).
+fn fifo_latest_ready_enabled_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        let v = v.trim();
+        v == "0"
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("no")
+    })
+}
+
+/// Whether `mode` supersedes older queued frames with the latest ready frame at VBlank
+/// (`MAILBOX` or `FIFO_LATEST_READY`), benefiting from 4 swapchain images.
+pub(crate) fn is_latest_frame_mode(mode: vk::PresentModeKHR) -> bool {
+    mode == vk::PresentModeKHR::MAILBOX || mode == FIFO_LATEST_READY
+}
+
+/// Human-readable Vulkan present mode name for logs (ash's enum omits `Debug`).
+pub(crate) fn present_mode_name(mode: vk::PresentModeKHR) -> &'static str {
+    if mode == FIFO_LATEST_READY {
+        "FIFO_LATEST_READY"
+    } else if mode == vk::PresentModeKHR::MAILBOX {
+        "MAILBOX"
+    } else {
+        "FIFO"
+    }
+}
+
 /// The present mode of a swapchain over a surface offering `modes` (the module doc): MAILBOX
 /// where offered, else FIFO, which every surface offers.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
-    if modes.contains(&vk::PresentModeKHR::MAILBOX) {
+    choose_present_mode_with(modes, false, false, None)
+}
+
+/// Selects a tear-free present mode across all Vulkan drivers:
+/// - Honors optional `REIMS_VGPU_PRESENT_MODE` (`fifo_latest_ready`, `mailbox`, `fifo`) when the
+///   requested mode is supported by both device and surface.
+/// - On Windows (`prefer_fifo_latest_ready = true`), prefers `FIFO_LATEST_READY` when enabled on
+///   the device and offered by the surface, because it is explicitly VSync-synchronized (so
+///   driver-enforced global VSync does not silently downgrade it to sequential FIFO queue lag
+///   while preserving G-SYNC/VRR and latest-frame semantics), falling back to `MAILBOX` then `FIFO`.
+/// - Elsewhere, prefers `MAILBOX`, then `FIFO_LATEST_READY` (for FIFO-only compositors that
+///   support it), then `FIFO`.
+pub(crate) fn choose_present_mode(
+    modes: &[vk::PresentModeKHR],
+    has_fifo_latest_ready: bool,
+    prefer_fifo_latest_ready: bool,
+) -> vk::PresentModeKHR {
+    let override_mode = std::env::var("REIMS_VGPU_PRESENT_MODE").ok();
+    choose_present_mode_with(
+        modes,
+        has_fifo_latest_ready && fifo_latest_ready_enabled(),
+        prefer_fifo_latest_ready,
+        override_mode.as_deref(),
+    )
+}
+
+/// Pure implementation of [`choose_present_mode`] for deterministic unit testing.
+fn choose_present_mode_with(
+    modes: &[vk::PresentModeKHR],
+    has_fifo_latest_ready: bool,
+    prefer_fifo_latest_ready: bool,
+    override_mode: Option<&str>,
+) -> vk::PresentModeKHR {
+    let offers_latest_ready = has_fifo_latest_ready && modes.contains(&FIFO_LATEST_READY);
+    let offers_mailbox = modes.contains(&vk::PresentModeKHR::MAILBOX);
+    if let Some(requested) = override_mode.map(str::trim) {
+        if requested.eq_ignore_ascii_case("fifo") {
+            return vk::PresentModeKHR::FIFO;
+        }
+        if requested.eq_ignore_ascii_case("mailbox") && offers_mailbox {
+            return vk::PresentModeKHR::MAILBOX;
+        }
+        if (requested.eq_ignore_ascii_case("fifo_latest_ready")
+            || requested.eq_ignore_ascii_case("latest_ready"))
+            && offers_latest_ready
+        {
+            return FIFO_LATEST_READY;
+        }
+    }
+    if prefer_fifo_latest_ready {
+        if offers_latest_ready {
+            FIFO_LATEST_READY
+        } else if offers_mailbox {
+            vk::PresentModeKHR::MAILBOX
+        } else {
+            vk::PresentModeKHR::FIFO
+        }
+    } else if offers_mailbox {
         vk::PresentModeKHR::MAILBOX
+    } else if offers_latest_ready {
+        FIFO_LATEST_READY
     } else {
         vk::PresentModeKHR::FIFO
     }
@@ -862,6 +973,91 @@ mod tests {
         assert!(present_mode(&[M::IMMEDIATE, M::FIFO, M::MAILBOX]) == M::MAILBOX);
         assert!(present_mode(&[M::FIFO, M::FIFO_RELAXED, M::IMMEDIATE]) == M::FIFO);
         assert!(present_mode(&[M::FIFO]) == M::FIFO);
+    }
+
+    /// `choose_present_mode_with` selects `FIFO_LATEST_READY` only when the device feature is
+    /// enabled and the surface offers it, preferring it on Windows and as a FIFO-surface upgrade
+    /// elsewhere, and honoring explicit env overrides safely.
+    #[test]
+    fn fifo_latest_ready_is_selected_when_device_and_surface_offer_it() {
+        use vk::PresentModeKHR as M;
+        let all = [M::FIFO, M::MAILBOX, FIFO_LATEST_READY, M::IMMEDIATE];
+        let fifo_plus_lr = [M::FIFO, FIFO_LATEST_READY];
+
+        // Windows prefers FIFO_LATEST_READY when both device feature and surface support it.
+        assert_eq!(
+            choose_present_mode_with(&all, true, true, None).as_raw(),
+            FIFO_LATEST_READY.as_raw()
+        );
+        // Without the device feature enabled, never pick FIFO_LATEST_READY even if listed.
+        assert_eq!(
+            choose_present_mode_with(&all, false, true, None).as_raw(),
+            M::MAILBOX.as_raw()
+        );
+        assert_eq!(
+            choose_present_mode_with(&fifo_plus_lr, false, true, None).as_raw(),
+            M::FIFO.as_raw()
+        );
+
+        // Non-Windows prefers MAILBOX when offered, upgrading FIFO-only surfaces to FIFO_LATEST_READY.
+        assert_eq!(
+            choose_present_mode_with(&all, true, false, None).as_raw(),
+            M::MAILBOX.as_raw()
+        );
+        assert_eq!(
+            choose_present_mode_with(&fifo_plus_lr, true, false, None).as_raw(),
+            FIFO_LATEST_READY.as_raw()
+        );
+
+        // Explicit overrides work when supported and safely fall back when unavailable.
+        assert_eq!(
+            choose_present_mode_with(&all, true, true, Some("mailbox")).as_raw(),
+            M::MAILBOX.as_raw()
+        );
+        assert_eq!(
+            choose_present_mode_with(&all, true, true, Some("fifo")).as_raw(),
+            M::FIFO.as_raw()
+        );
+        assert_eq!(
+            choose_present_mode_with(&all, true, false, Some("fifo_latest_ready")).as_raw(),
+            FIFO_LATEST_READY.as_raw()
+        );
+        assert_eq!(
+            choose_present_mode_with(&fifo_plus_lr, false, true, Some("fifo_latest_ready"))
+                .as_raw(),
+            M::FIFO.as_raw()
+        );
+    }
+
+    /// `REIMS_VGPU_FIFO_LATEST_READY` kill-switch defaults ON, disables cleanly on
+    /// `0`/`false`/`off`/`no` (case-insensitive), and falls back to `MAILBOX`/`FIFO`.
+    #[test]
+    fn fifo_latest_ready_kill_switch_parses_and_falls_back_cleanly() {
+        use vk::PresentModeKHR as M;
+        assert!(fifo_latest_ready_enabled_from(None));
+        assert!(fifo_latest_ready_enabled_from(Some("")));
+        assert!(fifo_latest_ready_enabled_from(Some("1")));
+        assert!(fifo_latest_ready_enabled_from(Some("true")));
+        assert!(fifo_latest_ready_enabled_from(Some("on")));
+        for off in [
+            "0", " 0 ", "false", "FALSE", "False", "off", "OFF", "no", "NO",
+        ] {
+            assert!(
+                !fifo_latest_ready_enabled_from(Some(off)),
+                "expected {off:?} to disable FIFO_LATEST_READY"
+            );
+        }
+        let all = [M::FIFO, M::MAILBOX, FIFO_LATEST_READY];
+        let fifo_plus_lr = [M::FIFO, FIFO_LATEST_READY];
+        let enabled = fifo_latest_ready_enabled_from(Some("0"));
+        assert_eq!(
+            choose_present_mode_with(&all, enabled, true, None).as_raw(),
+            M::MAILBOX.as_raw()
+        );
+        assert_eq!(
+            choose_present_mode_with(&fifo_plus_lr, enabled, true, None).as_raw(),
+            M::FIFO.as_raw()
+        );
     }
 
     /// The images take the input attachment usage where the surface lists it, and not where it
