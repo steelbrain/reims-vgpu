@@ -3970,6 +3970,9 @@ fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String], yes: b
         for (i, r) in usb::rows(&[], &devices).iter().enumerate() {
             println!("{}", usb_line(i, None, r, &devices));
         }
+        if let Some(why) = usb::below_list(&devices) {
+            println!("{why}");
+        }
         println!("Give a VM one with: reims-ctl usb NAME --add NUMBER");
         return Ok(());
     };
@@ -4041,6 +4044,9 @@ fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String], yes: b
     }
     for (i, r) in rows.iter().enumerate() {
         println!("{}", usb_line(i, Some(r.chosen.is_some()), r, &devices));
+    }
+    if let Some(why) = usb::below_list(&devices) {
+        println!("{why}");
     }
     if add.is_empty() && remove.is_empty() {
         println!(

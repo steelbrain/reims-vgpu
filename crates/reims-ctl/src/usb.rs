@@ -151,7 +151,7 @@ fn with_command(said: String, source: &Source, text: &str) -> String {
 }
 
 /// `said` as a sentence: with a stop, but where a command ends it, which a stop would change.
-pub fn stopped(said: String) -> String {
+fn stopped(said: String) -> String {
     match said.contains('\n') {
         true => said,
         false => format!("{said}."),
@@ -1792,6 +1792,43 @@ pub fn fix() -> String {
     #[cfg(not(windows))]
     {
         fix_with(&crate::install::source(), &rules_here())
+    }
+}
+
+/// Why a VM can't have those of `devices` that this user can't open, and the [`fix`]; None where
+/// they can open each, but for one that holds a disk the host uses, which the guard refuses
+/// whatever its driver.
+pub fn closed_note<'a>(devices: impl IntoIterator<Item = &'a HostDevice>) -> Option<String> {
+    closed_with(devices, fix)
+}
+
+fn closed_with<'a>(
+    devices: impl IntoIterator<Item = &'a HostDevice>,
+    fix: impl FnOnce() -> String,
+) -> Option<String> {
+    let mut devices = devices.into_iter();
+    (devices.any(|d| !d.usable() && d.holds().is_none()))
+        .then(|| stopped(format!("A VM can't use what you can't open: {}", fix())))
+}
+
+/// What `reims-ctl usb` says below its list of `devices`, this host's: [`closed_note`], but where
+/// the udev rule is missing, as it has just offered to add that.
+pub fn below_list(devices: &[HostDevice]) -> Option<String> {
+    #[cfg(windows)]
+    {
+        closed_note(devices)
+    }
+    #[cfg(not(windows))]
+    {
+        below_list_of(devices, &crate::install::source(), &rules_here())
+    }
+}
+
+#[cfg(not(windows))]
+fn below_list_of(devices: &[HostDevice], source: &Source, text: &str) -> Option<String> {
+    match rules_lacking(text).contains(&UDEV_RULE) {
+        true => None,
+        false => closed_with(devices, || fix_with(source, text)),
     }
 }
 
@@ -3441,6 +3478,33 @@ mod tests {
         let one = "a device".to_string();
         assert_eq!(stopped(one.clone()), "a device.");
         assert_eq!(stopped(format!("{one}\n  sudo x")), "a device\n  sudo x");
+    }
+
+    /// With the udev rule there, someone who still can't open a device, as over SSH and not in the
+    /// rule's group, reads below `reims-ctl usb`'s list why, with the command, in doctor's words;
+    /// and nothing there where the rule is missing, which it has just offered to add, or where
+    /// they can open each.
+    #[cfg(unix)]
+    #[test]
+    fn the_usb_list_says_why_a_device_stays_closed_with_the_udev_rule_there() {
+        // Its file isn't there, so this user can't open it.
+        let closed = [dev("9-3", "1050:0407", "YubiKey")];
+        for source in crate::install::tests::prebuilt_sources() {
+            let said = below_list_of(&closed, &source, UDEV_RULE).unwrap();
+            let doctors = fix_with(&source, UDEV_RULE);
+            assert_eq!(
+                said,
+                format!("A VM can't use what you can't open: {doctors}.")
+            );
+            assert!(
+                said.ends_with(
+                    "add yourself to kvm (sudo usermod -aG kvm $USER) and log in again."
+                ),
+                "{said}"
+            );
+            assert_eq!(below_list_of(&closed, &source, ""), None);
+            assert_eq!(below_list_of(&[], &source, UDEV_RULE), None);
+        }
     }
 
     /// The command that adds the udev rules, run by the shell with a file in place of the host's

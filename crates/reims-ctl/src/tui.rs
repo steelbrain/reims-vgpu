@@ -5309,16 +5309,7 @@ fn usb_view(
     let has = rows.iter().filter(|r| r.chosen.is_some()).count();
     // Why none is listed, where QEMU's libusb, which lists them on Windows, can't be loaded.
     let unlisted = devices.is_empty().then(usb::unlisted).flatten();
-    // The hint is for devices QEMU can't open, not for one holding a disk the host uses, which the
-    // guard refuses whatever its driver.
-    let closed = (rows.iter().filter_map(|r| r.device.as_ref()))
-        .any(|d| !d.usable() && d.holds().is_none())
-        .then(|| {
-            usb::stopped(format!(
-                "A VM can't use what you can't open: {}",
-                usb::fix()
-            ))
-        });
+    let closed = usb::closed_note(rows.iter().filter_map(|r| r.device.as_ref()));
     GivenView {
         title: format!("{vm}: USB devices"),
         intro: format!(
