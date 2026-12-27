@@ -880,6 +880,8 @@ pub struct RtDevice {
     present_fences: bool,
     /// Whether it enabled the extensions of a wait for a present to show (the module's docs).
     present_wait: bool,
+    /// Whether it enabled `VK_KHR_present_mode_fifo_latest_ready` or `_EXT` with its feature.
+    fifo_latest_ready: bool,
     /// Where its GPU lies on the host.
     host_gpu: HostGpu,
     /// Its loss as its command buffers see it (`super::command`'s docs, "What a completed handler
@@ -1040,6 +1042,12 @@ impl RtDevice {
     /// `presentWait`).
     pub fn has_present_wait(&self) -> bool {
         self.present_wait
+    }
+
+    /// Whether the device enabled `VK_KHR_present_mode_fifo_latest_ready` (or `_EXT`) and its
+    /// `presentModeFifoLatestReady` feature.
+    pub fn has_fifo_latest_ready(&self) -> bool {
+        self.fifo_latest_ready
     }
 
     /// How many command buffers it was given so far, the platform's own among them.
@@ -1333,6 +1341,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         |name: &std::ffi::CStr| (device.extensions().iter()).any(|n| n.as_c_str() == name);
     let present_fences = fences.is_some_and(enabled);
     let present_wait = crate::os::PRESENT_WAIT.into_iter().all(enabled);
+    let fifo_latest_ready = FIFO_LATEST_READY_EXTENSIONS.into_iter().any(enabled);
     // The process's latest device (the module's docs), the one before it folded first.
     follow(device.counters());
     // Its gauges in the log, where the log asks for them (`super::gauge_log`).
@@ -1361,7 +1370,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         target: TARGET,
         "the rt platform's device: {} ({:04x}:{:04x}), driver {driver}, registry ID {:#x}; \
          instance extensions {:?}; device extensions {:?}; present fences: {present_fences}; \
-         buffer alignment {}",
+         fifo latest ready: {fifo_latest_ready}; buffer alignment {}",
         facts.name,
         facts.vendor_id,
         facts.device_id,
@@ -1428,6 +1437,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         drm,
         present_fences,
         present_wait,
+        fifo_latest_ready,
         host_gpu,
         loss,
         stage_fills,
@@ -1621,6 +1631,59 @@ fn memory_flags(flags: vk::MemoryPropertyFlags) -> String {
     parts.join(" | ")
 }
 
+/// The device extensions that offer `VK_PRESENT_MODE_FIFO_LATEST_READY_KHR`, preferred first:
+/// the ratified KHR extension, else its EXT precursor (identical binary ABI and enum values).
+const FIFO_LATEST_READY_EXTENSIONS: [&std::ffi::CStr; 2] = [
+    c"VK_KHR_present_mode_fifo_latest_ready",
+    c"VK_EXT_present_mode_fifo_latest_ready",
+];
+
+/// `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR` / `_EXT` (`sType = 1000361000`), which
+/// ash 0.38.0+1.3.281 predates. Identical binary layout for both KHR and EXT extensions.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PhysicalDevicePresentModeFifoLatestReadyFeatures {
+    /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR`.
+    s_type: vk::StructureType,
+    /// `pNext` chain pointer (always null when stored; populated transiently during Vulkan calls).
+    p_next: *mut std::ffi::c_void,
+    /// Whether `VK_PRESENT_MODE_FIFO_LATEST_READY_KHR` is supported / enabled.
+    present_mode_fifo_latest_ready: vk::Bool32,
+}
+
+// SAFETY: `p_next` is always null whenever this structure is stored or moved across threads,
+// matching `ash::vk::PhysicalDevicePresentWaitFeaturesKHR<'static>`.
+unsafe impl Send for PhysicalDevicePresentModeFifoLatestReadyFeatures {}
+// SAFETY: as above; `p_next` is null in shared immutable templates.
+unsafe impl Sync for PhysicalDevicePresentModeFifoLatestReadyFeatures {}
+
+impl Default for PhysicalDevicePresentModeFifoLatestReadyFeatures {
+    fn default() -> Self {
+        Self {
+            s_type: vk::StructureType::from_raw(1_000_361_000),
+            p_next: std::ptr::null_mut(),
+            present_mode_fifo_latest_ready: vk::FALSE,
+        }
+    }
+}
+
+// SAFETY: `s_type` equals `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR`
+// and the leading `(s_type, p_next)` header matches Vulkan's `VkBaseOutStructure` ABI.
+unsafe impl vk::TaggedStructure for PhysicalDevicePresentModeFifoLatestReadyFeatures {
+    const STRUCTURE_TYPE: vk::StructureType = vk::StructureType::from_raw(1_000_361_000);
+}
+
+// SAFETY: per Vulkan spec, `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR` extends
+// `VkPhysicalDeviceFeatures2`.
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2
+    for PhysicalDevicePresentModeFifoLatestReadyFeatures
+{
+}
+
+// SAFETY: per Vulkan spec, `VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR` extends
+// `VkDeviceCreateInfo`.
+unsafe impl vk::ExtendsDeviceCreateInfo for PhysicalDevicePresentModeFifoLatestReadyFeatures {}
+
 /// The options a device on `physical`, one of `instance`'s, is opened with both in the VM's
 /// process ([`open`]) and in a stage's helper (`super::stage::helper_main`), where rt takes the
 /// helper's compile only from a device that enabled what the VM's did (its `StageFill::Enables`
@@ -1657,6 +1720,18 @@ pub(crate) fn shared_options(
     let wanted = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
     let needs = |f: &vk::PhysicalDevicePresentWaitFeaturesKHR<'static>| f.present_wait == vk::TRUE;
     (options.extensions).push(rt::DeviceExtension::with_features(wait, wanted, needs));
+    if crate::swapchain::fifo_latest_ready_enabled()
+        && let Some(name) = FIFO_LATEST_READY_EXTENSIONS.into_iter().find(|&n| lists(n))
+    {
+        let wanted = PhysicalDevicePresentModeFifoLatestReadyFeatures {
+            present_mode_fifo_latest_ready: vk::TRUE,
+            ..Default::default()
+        };
+        let needs = |f: &PhysicalDevicePresentModeFifoLatestReadyFeatures| {
+            f.present_mode_fifo_latest_ready == vk::TRUE
+        };
+        (options.extensions).push(rt::DeviceExtension::with_features(name, wanted, needs));
+    }
     (options, fences)
 }
 

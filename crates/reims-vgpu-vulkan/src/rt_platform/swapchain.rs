@@ -139,8 +139,9 @@ use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
     Acquired, COLOR_SPACE, END_WAIT_NS, Early, Fences, Frame, Present, Presents, RETIRED, Refused,
-    Refusing, Remaking, TAKE_NS, Turn, Unmade, WAIT_NS, WSI, WindowSystem, extent_for, format_of,
-    image_usage, images_for, present_mode, refused, remake, take_image, takes_turns,
+    Refusing, Remaking, TAKE_NS, Turn, Unmade, WAIT_NS, WSI, WindowSystem, choose_present_mode,
+    extent_for, format_of, image_usage, images_for, is_latest_frame_mode, present_mode_name,
+    refused, remake, take_image, takes_turns,
 };
 
 use super::RtObj;
@@ -486,7 +487,11 @@ impl RtSwapchain {
         let modes =
             unsafe { surface_api.get_physical_device_surface_present_modes(physical, surface) }
                 .map_err(|e| destroy(refused("vkGetPhysicalDeviceSurfacePresentModesKHR", e)))?;
-        let mode = present_mode(&modes);
+        let mode = choose_present_mode(
+            &modes,
+            device.has_fifo_latest_ready(),
+            cfg!(target_os = "windows"),
+        );
         // SAFETY: a valid create info, on rt's live device.
         let fence = unsafe { vk.create_fence(&vk::FenceCreateInfo::default(), None) }
             .map_err(|e| destroy(refused("vkCreateFence", e)))?;
@@ -1089,7 +1094,7 @@ impl RtSwapchain {
         }
         let api = &self.swapchain_api;
         let counted = window_times::on();
-        let mailbox = self.mode == vk::PresentModeKHR::MAILBOX;
+        let mailbox = is_latest_frame_mode(self.mode);
         let mut called = 0;
         let mut call_returned = 0;
         let mut held = None;
@@ -1499,7 +1504,7 @@ impl RtSwapchain {
                 "the window's surface has no pixels for now".to_owned(),
             ))
         })?;
-        let count = images_for(&caps, self.is_mailbox(), cfg!(windows));
+        let count = images_for(&caps, is_latest_frame_mode(self.mode), cfg!(windows));
         let usage = image_usage(&caps);
         let alpha = if (caps.supported_composite_alpha).contains(vk::CompositeAlphaFlagsKHR::OPAQUE)
         {
@@ -1538,8 +1543,7 @@ impl RtSwapchain {
         let told = (count, images.len());
         if self.told != Some(told) {
             self.told = Some(told);
-            // One of the two modes `present_mode` picks, by name: ash builds its enums without `Debug`.
-            let mode = if self.is_mailbox() { "MAILBOX" } else { "FIFO" };
+            let mode = present_mode_name(self.mode);
             log::info!(
                 target: TARGET,
                 "a window's swapchain presents with {mode}, {} images ({count} asked for)",
@@ -1836,11 +1840,7 @@ mod tests {
             .map(|(_, _, line)| line)
             .collect();
         let images = (swapchain.chain.as_ref()).map_or(0, |c| c.images.len());
-        let mode = if swapchain.is_mailbox() {
-            "MAILBOX"
-        } else {
-            "FIFO"
-        };
+        let mode = present_mode_name(swapchain.mode);
         let start = format!("a window's swapchain presents with {mode}, {images} images (");
         assert!(
             told.len() == 1 && told[0].starts_with(&start) && told[0].ends_with(" asked for)"),
@@ -2410,7 +2410,7 @@ mod tests {
         let Some((_platform, device, mut swapchain)) = over_headless() else {
             return;
         };
-        let fifo = !swapchain.is_mailbox();
+        let fifo = swapchain.mode == vk::PresentModeKHR::FIFO;
         assert_eq!(
             swapchain.present_wait.is_some(),
             fifo && device.has_present_wait() && crate::os::SHORT_WAITS
@@ -3008,5 +3008,49 @@ mod tests {
             .each_ref()
             .map(|n| n.load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(counted, [3, 3], "surfaces made, destroyed");
+    }
+
+    /// On a live Vulkan GPU whose driver enables `VK_KHR/EXT_present_mode_fifo_latest_ready` and
+    /// offers `FIFO_LATEST_READY` on a window surface, the swapchain selects `FIFO_LATEST_READY`
+    /// on Windows and acquires/presents frames cleanly with zero refusals.
+    #[test]
+    fn fifo_latest_ready_presents_on_vulkan_window() {
+        let before = refusals();
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let Some((_stage, surface)) = Stage::new(&device, (128, 96)) else {
+            return;
+        };
+        let (entry, instance) = device.instance().raw();
+        let surface_api = khr::surface::Instance::new(entry, instance);
+        // SAFETY: live physical device and surface of the same instance.
+        let offered = unsafe {
+            surface_api.get_physical_device_surface_present_modes(
+                device.rt().raw().physical_device,
+                surface,
+            )
+        }
+        .unwrap_or_default();
+        // SAFETY: `surface` is live and owned by this test until passed into `RtSwapchain::new`.
+        let mut swapchain = unsafe { RtSwapchain::new(&device, surface) }.expect("swapchain");
+        if cfg!(target_os = "windows")
+            && device.has_fifo_latest_ready()
+            && offered.contains(&crate::swapchain::FIFO_LATEST_READY)
+            && std::env::var_os("REIMS_VGPU_PRESENT_MODE").is_none()
+        {
+            assert_eq!(
+                swapchain.mode.as_raw(),
+                crate::swapchain::FIFO_LATEST_READY.as_raw(),
+                "Windows should pick FIFO_LATEST_READY when both device and surface offer it"
+            );
+        }
+        for _ in 0..4 {
+            let frame = take(&mut swapchain, (128, 96));
+            let made = clear_and_commit(&device, &swapchain, frame);
+            assert_eq!(swapchain.present(frame, &made), Present::Taken);
+        }
+        drop(swapchain);
+        assert!(!device.is_lost());
+        assert_eq!(refusals(), before);
     }
 }
