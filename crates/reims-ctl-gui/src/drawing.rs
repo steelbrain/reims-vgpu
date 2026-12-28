@@ -10,7 +10,10 @@ use iced::theme::Mode;
 use iced::{Background, Border, Color, Event, Gradient, Point, Rectangle, Size, Vector, gradient};
 use iced_test::renderer::graphics::{Viewport, damage};
 use iced_test::runtime::{UserInterface, user_interface::Cache};
-use iced_tiny_skia::{Layer, Renderer, window::compositor::regions};
+use iced_tiny_skia::{
+    Layer, Renderer,
+    window::compositor::{damaged, regions},
+};
 use reims_ctl::desktop::samples;
 
 const HD: Rectangle = Rectangle::new(Point::ORIGIN, Size::new(1920.0, 1080.0));
@@ -51,6 +54,24 @@ fn changes_are_joined_where_that_costs_less() {
     assert!(regions(vec![at(0.0, 2000.0, 9.0, 9.0)], HD).is_empty());
     let line = at(5.0, 5.0, 0.5, 9.0);
     assert_eq!(regions(vec![line], HD), [line]);
+}
+
+/// A frame in which nothing changed tells Wayland of one pixel, as KWin can keep the buffer before
+/// one it is told nothing of, for which the window then waits without end.
+#[test]
+fn a_frame_with_no_change_names_a_pixel() {
+    let named = |changes, scale| -> Vec<_> {
+        let rects = damaged(changes, scale, Size::new(1904, 1258)).into_iter();
+        rects
+            .map(|r| (r.x, r.y, r.width.get(), r.height.get()))
+            .collect()
+    };
+    assert_eq!(named(vec![], 1.7), [(0, 0, 1, 1)]);
+    // Nor is a change out of the window nothing.
+    assert_eq!(named(vec![at(0.0, 2000.0, 9.0, 9.0)], 1.0), [(0, 0, 1, 1)]);
+    // Where something changed, that alone is named.
+    let field = at(10.0, 20.0, 30.0, 40.0);
+    assert_eq!(named(vec![field], 1.0), [(10, 20, 30, 40)]);
 }
 
 /// The regions the window draws as the wheel turns one step over the page of `app`, and how many
