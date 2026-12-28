@@ -10,9 +10,7 @@
  */
 
 #include "RgfxPointerDevice.hpp"
-#if !RGFX_GUEST_ARM64
 #include "RgfxTrackpadDevice.hpp"
-#endif
 
 IOReturn RgfxPointerDevice::configureReport(IOReportChannelList *channels,
                                             IOReportConfigureAction action, void *result,
@@ -27,7 +25,6 @@ IOReturn RgfxPointerDevice::updateReport(IOReportChannelList *channels, IOReport
 	return IOHIDDevice::updateReport(channels, action, result, destination);
 }
 
-#if !RGFX_GUEST_ARM64
 IOReturn RgfxTrackpadDevice::configureReport(IOReportChannelList *channels,
                                              IOReportConfigureAction action, void *result,
                                              void *destination)
@@ -41,4 +38,3 @@ IOReturn RgfxTrackpadDevice::updateReport(IOReportChannelList *channels,
 {
 	return IOHIDDevice::updateReport(channels, action, result, destination);
 }
-#endif

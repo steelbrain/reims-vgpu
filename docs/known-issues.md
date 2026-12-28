@@ -999,9 +999,9 @@ macOS 26.7.2, at 3840x2160 for 2x and at 1920x1080 for 1x.
 On an Apple silicon guest the pointer grows to its full size at 2x too, as macOS draws a large one
 itself. We checked that on macOS 27.3, at 3840x2160.
 
-## Touchpad gestures don't reach Intel Mac guests from every host
+## Touchpad gestures don't reach the guest from every host
 
-On Windows 11, a precision touchpad's two-finger gestures reach an x86-64 macOS guest as they would
+On Windows 11, a precision touchpad's two-finger gestures reach a macOS guest as they would
 from a Mac's own trackpad: pages stretch and coast, you zoom by pinching and turn by twisting, and a
 sideways swipe goes back and forward in Safari. The guest's Trackpad settings apply. While
 the VM's window has the keyboard, gestures of three and four fingers go to macOS too, for Mission
@@ -1020,9 +1020,10 @@ pinched over the window since the guest started; we haven't tried that with a re
 sideways scrolls sideways but doesn't go back or forward in Safari or Chrome: use the browser's
 buttons, or Command-[ and Command-].
 
-An Apple silicon (arm64) guest on a Linux host, Wayland included, learns only how far your fingers
-move: when you lift them, scrolling stops at once, and pages don't stretch past their edge. On a Mac
-host it coasts and stretches.
+An Apple silicon (arm64) guest on a Linux host zooms by a pinch the same way, but of a swipe it learns
+only how far your fingers move, under Wayland too: when you lift them, scrolling stops at once, and
+pages don't stretch past their edge. On a Mac host it coasts and stretches, but pinching does nothing
+yet.
 
 Where the guest learns no more than the distance, the VM's window tells a touchpad from a mouse wheel
 by its steps: a wheel turns by whole lines, and fingers move by parts of one. If every step of a swipe

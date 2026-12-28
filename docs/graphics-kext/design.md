@@ -4489,8 +4489,8 @@ instead:
   up, after each start, the kext sends `SCROLL_DEVICES` (11) naming it
   (`RGFX_SCROLL_DEVICE_WHEEL`), and hands each `SCROLL` (0x106, `RgfxScroll`) to
   it as reports of at most 127 notches each way, with the buttons its last
-  `POINTER_MOTION` left held. The arm64e kext sends none: vmapple's tablet
-  scrolls smoothly and sideways.
+  `POINTER_MOTION` left held. The arm64e kext names its trackpad alone ("The
+  guest's trackpad"): vmapple's tablet scrolls smoothly and sideways.
 - **The guest's precise scroller.** Beside the mouse the x86-64 kext starts
   "Reims vGPU Scroller" (product 0x5248): the mouse's descriptor and reports,
   with a physical range on the wheel and pan against their logical -127 to 127,
@@ -4650,9 +4650,10 @@ instead:
   never sends one leaves no fingers resting in the guest; the next scroll
   begins another gesture. Once it has sent one, fingers rest as long as they
   like.
-- **Compatibility.** A guest that does not send `SCROLL_DEVICES` (the arm64e
-  kext, a kext built before it, the option ROM, Ambrosia's module) is sent no
-  `SCROLL`, and its scrolling reaches the tablet as before. One that sends it
+- **Compatibility.** A guest that does not send `SCROLL_DEVICES` (a kext built
+  before it, the option ROM, Ambrosia's module), or names a trackpad alone (the
+  arm64e kext), is sent no `SCROLL`, and its scrolling reaches the tablet as
+  before. One that sends it
   without `RGFX_SCROLL_DEVICE_GLIDE` (a kext built before the glide) is sent
   `SCROLL`: whole notches, and distances with no phase. One that names
   `_GLIDE` without `RGFX_SCROLL_DEVICE_PHASES` gets its glides, no phase and no
@@ -4666,13 +4667,15 @@ A gesture is more than its scrolling: macOS follows a sideways swipe through a
 browser's history, zooms by a pinch and turns by a twist, and each app asks it
 how far the fingers have come. It works all of that out from where the fingers
 are. So where the host tells the window that ("When the fingers lift" has which
-hosts do), an x86-64 guest gets a trackpad of its own with those fingers on it,
-and macOS makes of them what it makes of a real one's, by the guest's own
+hosts do), the guest gets a trackpad of its own with those fingers on it, and
+macOS makes of them what it makes of a real one's, by the guest's own
 settings.
-- **The device.** The x86-64 kext's `RgfxTrackpadDevice` is an `IOHIDDevice`
+- **The device.** The kext's `RgfxTrackpadDevice` is an `IOHIDDevice`
   named "Reims vGPU Trackpad" with the numbers of Apple's Magic Trackpad 2
   (vendor 0x05AC, product 0x0265), by which macOS's own driver takes it
-  (`AppleMultitouchTrackpadHIDEventDriver`). `RgfxTrackpad.hpp` has its
+  (`AppleMultitouchTrackpadHIDEventDriver`, which the kernels of arm64 VMs have
+  too: read from those of macOS 14.6.1, 15.6.1, 26.0 and 27.3.1).
+  `RgfxTrackpad.hpp` has its
   descriptor, the feature reports the driver asks for and the report that
   holds the fingers, and says where each number comes from. Its surface is 160
   by 114 mm.
@@ -4736,8 +4739,21 @@ settings.
   finger on the guest's trackpad for half a second: macOS stops at once, and
   makes no click of a touch that long with tapping to click on (measured, from
   0.4 s).
+- **One movement, one way.** The window decides for each of the touchpad's
+  movements, as it begins, whether its fingers go to the guest's trackpad or its
+  distance scrolls the guest, and Windows sends a window that takes a gesture's
+  fingers no scroll of it. An arm64 guest's scrolling is vmapple's tablet's, not
+  the kext's: the kext names its trackpad alone, so the device refuses the
+  window's scroll and the window sends it to the tablet, and no scroll and no
+  finger goes both ways.
+- **No finger left behind.** A guest that starts again has a new trackpad with
+  none on it, and the device forgets at the guest's reset what it owed the last
+  one. A VM that comes back from a suspension has lost the window whose lift
+  would have come, so the kext lifts every finger at `RESUMED` ("The resume").
+  An arm64 VM can't be suspended, and is told no `RESUMED`: it needs one for
+  this too before it can be.
 - **Compatibility.** A guest that does not name `RGFX_SCROLL_DEVICE_TOUCHES`
-  (every kext built before it, and the arm64e one) is sent no `TOUCHES`: the
+  (every kext built before it) is sent no `TOUCHES`: the
   window leaves the touchpad's gesture to Windows, whose wheel messages scroll
   the guest as before. A host built before it reads the flags it knows, and the
   kext makes no trackpad.

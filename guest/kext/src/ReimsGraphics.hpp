@@ -883,6 +883,16 @@ private:
 	void startPointerDevice();
 	void stopPointerDevice();
 	void pointerMotion(const volatile UInt8 *payload, UInt32 size);
+	// The guest's trackpad (RgfxTrackpadDevice.hpp), on which handleEvent's TOUCHES puts the fingers
+	// of a gesture on the host's touchpad, on the work loop. The first TOUCHES has the thread call
+	// make it, off the work loop, which its start would hold; the call comes once more, to see
+	// whether macOS's driver took it (makeTrackpad). The call is made with the mouse; both go with it.
+	RgfxTrackpadDevice *trackpadDevice;
+	thread_call_t trackpadCall;
+	bool trackpadAsked;
+	void pointerTouches(const volatile UInt8 *payload, UInt32 size);
+	void nameScrollDevices(bool trackpad);
+	static void makeTrackpad(thread_call_param_t framebuffer, thread_call_param_t);
 #if defined(__x86_64__)
 	// The x86-64 kext's precise scroller beside the mouse (RgfxPointerDevice.hpp), made and
 	// stopped with it and stored as it is; and handleEvent's SCROLL and SCROLL_STEP, which hand
@@ -895,16 +905,6 @@ private:
 	bool pointerGlides();
 	void pointerGlide();
 	void endPointerGlide();
-	// The guest's trackpad (RgfxTrackpadDevice.hpp), on which handleEvent's TOUCHES puts the fingers
-	// of a gesture on the host's touchpad, on the work loop. The first TOUCHES has the thread call
-	// make it, off the work loop, which its start would hold; the call comes once more, to see
-	// whether macOS's driver took it (makeTrackpad). The call is made with the mouse; both go with it.
-	RgfxTrackpadDevice *trackpadDevice;
-	thread_call_t trackpadCall;
-	bool trackpadAsked;
-	void pointerTouches(const volatile UInt8 *payload, UInt32 size);
-	void nameScrollDevices(bool trackpad);
-	static void makeTrackpad(thread_call_param_t framebuffer, thread_call_param_t);
 	// The hidden cursor's place (RgfxHiddenCursor.hpp, ReimsGraphicsPointer.cpp), display 0's
 	// alone: each driven display's cursor as the last MOVE_CURSOR of it left it and the place of
 	// its hidden cursor last reported (hiddenCursors, by drivenIndex), and the looks at them

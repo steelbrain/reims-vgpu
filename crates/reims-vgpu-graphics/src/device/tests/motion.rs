@@ -1366,9 +1366,53 @@ fn fingers_go_to_a_guest_with_a_trackpad_alone() {
     assert!(on.iter().all(|f| f.2 == RGFX_TOUCH_HALF_HEIGHT));
     assert!(link.touches(&[], 0));
     assert_eq!(touched(&mut rig), vec![]);
+    assert!(link.touches(&fingers(2, 0), 0));
+    touched(&mut rig);
     rig.device
         .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
     assert!(!link.takes_touches(), "none named since the reset");
+    assert!(!link.touches(&fingers(2, 1), 0));
+}
+
+/// A guest whose own devices are a trackpad alone, an arm64 one, gets the fingers and none of the
+/// scrolling, which the host's tablet carries: the device refuses it, so the window sends it there
+#[test]
+fn a_guest_of_a_trackpad_alone_scrolls_by_the_tablet() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    moved(&mut rig, scroll_devices(RGFX_SCROLL_DEVICE_TOUCHES));
+    let link = rig.device.pointer_link();
+    assert!(!link.scroll(turned((1, 0))));
+    assert!(!link.scroll(swiped((256, 0))));
+    link.end_glide();
+    assert!(link.touches(&fingers(2, 3), 0));
+    assert_eq!(touched(&mut rig), vec![(0, 0, 3), (1, 100, 3)]);
+    assert!(rig.quiet_for(100), "the fingers alone");
+}
+
+/// A guest that starts again while fingers are on its trackpad hears of none of them: not of those
+/// owed to it before its reset, and of the host's touchpad alone once it has a trackpad again
+#[test]
+fn a_guest_that_starts_again_has_no_finger_down() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    let named = scroll_devices(ALL_SCROLL_DEVICES | RGFX_SCROLL_DEVICE_TOUCHES);
+    moved(&mut rig, named.clone());
+    assert!(link.has_touchpad());
+    rig.refresh();
+    assert_eq!(touched(&mut rig), vec![]);
+    assert!(link.touches(&fingers(2, 5), 0));
+    assert_eq!(touched(&mut rig).len(), 2);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    assert!(!link.touches(&fingers(2, 6), 0), "no trackpad yet");
+    moved(&mut rig, named);
+    rig.refresh();
+    assert_eq!(touched(&mut rig), vec![], "the touchpad's word, no finger");
+    assert!(rig.quiet_for(100));
 }
 
 /// A host with a touchpad has the guest make its trackpad before the first gesture, by a `TOUCHES` of

@@ -2587,8 +2587,8 @@ pub struct RgfxPointerMotion {
 /// [`RGFX_EVT_SCROLL`] and no longer to the host's own pointing device (QEMU's USB tablet, which
 /// has no sideways wheel), until the next reset or a `SCROLL_DEVICES` of none
 /// (docs/graphics-kext/design.md, "Scrolling"). The x86-64 kext sends it once its mouse
-/// ([`RGFX_FEATURE_POINTER_MOTION`]) is up; the arm64e kext, whose tablet scrolls smoothly and
-/// sideways, sends none.
+/// ([`RGFX_FEATURE_POINTER_MOTION`]) is up; so does the arm64e kext, whose tablet scrolls smoothly
+/// and sideways, with its trackpad alone ([`RGFX_SCROLL_DEVICE_TOUCHES`]).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,

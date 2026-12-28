@@ -1721,6 +1721,34 @@ mod tests {
         assert!(older_s.take_touched().is_empty(), "no trackpad");
     }
 
+    /// Over a guest with a trackpad whose scrolling is the host's tablet's (an arm64 one), each of
+    /// the touchpad's movements goes one way alone: a scroll to the tablet, a pinch and a gesture's
+    /// fingers to the trackpad
+    #[test]
+    fn no_movement_reaches_both_the_tablet_and_the_trackpad() {
+        let (mouse, mut input) = with_a_touchpad();
+        *mouse.scrolled.lock() = None;
+        let over = at((10.0, 10.0));
+        input.moved(&over);
+        input.take();
+        let scrolls = |input: &mut Input| {
+            let sent = input.take();
+            sent.iter()
+                .filter(|s| matches!(s, ToHost::Scroll(_)))
+                .count()
+        };
+        input.wheel(fingers(1.0, 0), &over);
+        input.wheel(fingers(1.0, 10), &over);
+        assert_eq!(scrolls(&mut input), 2);
+        input.fingers_lifted(20_000_000);
+        assert!(mouse.take_touched().is_empty(), "a scroll");
+        input.pinch_begins(&over, 1);
+        input.pinched(1.5, 2);
+        input.lift_fingers();
+        assert_eq!(scrolls(&mut input), 0, "a pinch");
+        assert_eq!(mouse.take_touched().last(), Some(&vec![]));
+    }
+
     /// A gesture of the shell's goes to the guest's trackpad as the shell's keys go to the guest: while
     /// the window has the keyboard, until the release chord, wherever the pointer is
     #[test]
