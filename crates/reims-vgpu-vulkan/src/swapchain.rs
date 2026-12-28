@@ -76,7 +76,7 @@
 //! and in such a window, nothing else running on the host: Safari's window on macOS 26.7.2 dragged
 //! level at a steady speed, two boots of each mode with five drags of 12 s, by turns, and one boot
 //! in a native Wayland window. So FIFO_LATEST_READY against FIFO is known here from one card, under
-//! XWayland at 60 Hz alone. macOS made 60.0 frames a second throughout, with no gap of more than
+//! XWayland alone, at 60 Hz and at 240 Hz (below). macOS made 60.0 frames a second throughout, with no gap of more than
 //! 25 ms. A new place is a refresh that showed a newer frame of macOS's than the one before it; the
 //! window draws for the pointer alone too, so its own frames say less. Which frame each draw
 //! carried is worked out from the times of both, not read from pictures:
@@ -95,6 +95,19 @@
 //! next; in the three drags with no gap on Wayland it came 14 ms before. The guest's refresh is not
 //! in step with the screen's and drifts by milliseconds within a drag. FIFO's frames also reached
 //! the compositor about 40 ms after their present in nine drags of ten, the mode's within 1 ms.
+//!
+//! At 240 Hz FIFO loses more. **Measured** 2026-12-28 on the same GPU and guest, the same drag, in
+//! X11 windows of 3840x2160 under mutter's Xwayland with no screen: one boot of each mode, both at
+//! once on a host that ran nothing else, five drags of 12 s each:
+//!
+//! | the window presents with, at 240 Hz (mutter) | macOS's frames a second | new places a second | gaps over 25 ms in 59 s | the window's own frames a second, gaps |
+//! |---|---|---|---|---|
+//! | FIFO_LATEST_READY, X11 | 218.6 | 214.2 | 2 | 236.2; 1 |
+//! | FIFO, X11 | 221.7 | 163.0 | none | 239.8; none |
+//!
+//! FIFO's window showed a frame at every refresh, yet 20 to 30 % of macOS's frames never reached the
+//! screen in each of the five drags, against 1 to 6 % with FIFO_LATEST_READY. FIFO's frames reached
+//! the compositor 7 to 10 ms after their present at each drag's median, the mode's within 1 ms.
 //!
 //! **The queue in FIFO.** FIFO shows every frame presented, in order, one a refresh. A window that
 //! draws faster than the screen would keep every image the swapchain has queued, so each frame
