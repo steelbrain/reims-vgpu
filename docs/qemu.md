@@ -2226,6 +2226,18 @@ stalled for the call's length whenever another endpoint of the device was
 streaming. macOS also sends Set Latency Tolerance Value around each stream,
 which `qemu-xhci` carries out.
 
+macOS numbers the bus's frames by the controller's frame counter (MFINDEX, 14
+bits, 2.048 s) and the events of its wraps. It allows for an event it hasn't
+handled yet only while the counter is below 16 (**read from code**). So
+`qemu-xhci` posts a wrap's event before a read shows the wrapped count, and
+after one that came late holds the count a read gives below 16 for a
+millisecond (`/xhci/pci/mfindex-wrap` in tests/qtest/usb-hcd-xhci-test.c).
+Until 2026-12-28 the event came as late as the main loop was, and macOS took
+the frame for one of two seconds ago. **Measured** in a 26.7.2 guest with
+`usb-audio` and that event 5 ms late on purpose: 3 of 12 streams of 10 s lost
+45 to 57 % of their sound, with gaps of up to 2.5 s; with the mend none of 33
+lost more than 10 %.
+
 **A USB camera.** macOS queues an isochronous TD that crosses a page as an
 Isoch TRB with ISP and Chain, then a Normal TRB with ISP and IOC, and waits for
 the Normal TRB's event after a short packet. `qemu-xhci` posts both
