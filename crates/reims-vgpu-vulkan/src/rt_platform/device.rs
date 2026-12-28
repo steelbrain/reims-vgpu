@@ -1238,26 +1238,20 @@ fn device_line(
         .join("\t")
 }
 
-/// What a host whose GPU shares its memory keeps of it for itself, beside a sixteenth of it, past a
-/// VM's RAM and what the VM's device holds ([`limit_beside_the_guest`]); `reims-vgpu` keeps as much
-/// of every host's where it copies a program's pages (`graphics::decode::surface_pages::copy_room`).
-const HOST_S_OWN: u64 = 2 << 30;
-
 /// The least of the host's memory a device whose GPU shares it may hold for a guest of as much RAM
 /// ([`limit_beside_the_guest`]): past the most a guest's work was seen to hold, 3.19 GiB, in
 /// Geekbench's OpenCL run.
 const DEVICE_S_LEAST: u64 = 13 << 28;
 
 /// The most memory a device whose GPU shares the host's `host` bytes may hold for a guest of
-/// `guest_ram` bytes: what the guest's RAM, [`HOST_S_OWN`] and a sixteenth of the host's leave, in
+/// `guest_ram` bytes: what the guest's RAM and the host's own ([`crate::os::kept_for_host`]) leave, in
 /// whole MiB, at least [`DEVICE_S_LEAST`], and at most the guest's RAM. On a host of 16 GiB a guest of 8 has 5.
 /// The guest's RAM where the OS does not say what the host has. All the device holds counts there,
 /// its Private memory and textures too (rt's `DeviceOptions::host_memory_limit`).
 fn limit_beside_the_guest(guest_ram: u64, host: Option<u64>) -> u64 {
     host.map_or(guest_ram, |host| {
-        let left = (host.saturating_sub(guest_ram))
-            .saturating_sub(HOST_S_OWN)
-            .saturating_sub(host >> 4);
+        let left =
+            (host.saturating_sub(guest_ram)).saturating_sub(crate::os::kept_for_host(Some(host)));
         (left >> 20 << 20).max(DEVICE_S_LEAST).min(guest_ram)
     })
 }

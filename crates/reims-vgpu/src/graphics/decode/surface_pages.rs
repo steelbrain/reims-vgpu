@@ -6154,13 +6154,17 @@ pub(super) mod tests {
 
     /// A large read-only pages block marked refusable is refused for want of memory, with nothing
     /// made, where the host would be left less than its own beside the copies already owed, the
-    /// blocks named and not yet copied among them; a small one, one not marked, and one whose copy
+    /// blocks named and not yet copied among them, or its GPU's device less of what it may hold
+    /// there; a small one, one not marked, and one whose copy
     /// the cache keeps are never. The refusal lets go of the copies the cache keeps for no block. One
     /// marked refusable and not read-only is an invalid argument
     #[test]
     fn a_large_read_only_block_is_refused_where_the_host_has_no_room_for_its_copy() {
-        use copy_room::{CopyRoom, LEAST};
+        use copy_room::{CopyRoom, DEVICE_KEEPS, LEAST};
         const IMPORTS: u64 = 0x6_0000_0000;
+        thread_local! {
+            static DEVICE_ROOM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+        }
         const KEEP: u64 = 2 << 30;
         let page = rig(1).page;
         let large = LEAST / page;
@@ -6177,7 +6181,7 @@ pub(super) mod tests {
             let free = Arc::clone(&free);
             Arc::new(move || Some(free.load(Ordering::Relaxed)))
         };
-        (r.dec).set_copy_room(CopyRoom::new(host(), host(), KEEP));
+        (r.dec).set_copy_room(CopyRoom::new(host(), host(), KEEP), |_| DEVICE_ROOM.get());
         let read_only = RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY;
         let refusable = read_only | RGFX_SURFACE_PAGES_REFUSABLE;
         let block = |n: u64| BLOCK + n * 0x8000;
@@ -6242,6 +6246,19 @@ pub(super) mod tests {
             RGFX_STATUS_NO_MEMORY
         );
         assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 0);
+
+        // With all the host's memory free, the GPU's device has room beside the two owed and the
+        // small one's page, or not, by a byte.
+        free.store(64 << 30, Ordering::Relaxed);
+        let fits = DEVICE_KEEPS + 3 * LEAST + page;
+        for (room, status) in [(fits - 1, RGFX_STATUS_NO_MEMORY), (fits, RGFX_STATUS_OK)] {
+            DEVICE_ROOM.set(Some(room));
+            assert_eq!(
+                r.pages_flagged(block(5), 0, &of(2), LEAST, refusable),
+                status,
+                "the device may hold {room} more"
+            );
+        }
     }
 
     /// A `BUFFER_OVER_PAGES` longer than the device's `maxBufferLength`, which the bundle's

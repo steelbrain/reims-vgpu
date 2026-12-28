@@ -1307,7 +1307,10 @@ pub(crate) struct Shared<P: Platform> {
     surface_views: surface_pages::ViewsLock<P>,
     /// The host's room for its copies of read-only pages, where the device has it asked
     /// ([`GraphicsDecoder::set_copy_room`]); without it, no block is refused for want of room.
-    copy_room: OnceLock<surface_pages::copy_room::CopyRoom>,
+    copy_room: OnceLock<(
+        surface_pages::copy_room::CopyRoom,
+        fn(&P::Device) -> Option<u64>,
+    )>,
     /// The region's stretches or blocks imported whole ([`region_stretch`]).
     region_stretches: Mutex<region_stretch::Stretches<P>>,
     /// The device's resets so far, the views' count ([`surface_pages::SurfaceViews::resets`]):
@@ -2969,28 +2972,39 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// `room` is asked for the host's copy of each large read-only pages block the guest can do
     /// without ([`RGFX_SURFACE_PAGES_REFUSABLE`]), and refuses one it has no room for. Set once, at
-    /// the device's make.
-    pub(crate) fn set_copy_room(&self, room: surface_pages::copy_room::CopyRoom) {
+    /// the device's make. `device_room` says what the device may still hold of the host's memory
+    /// (`ApiPlatform::memory_room`), of which the copies are a part.
+    pub(crate) fn set_copy_room(
+        &self,
+        room: surface_pages::copy_room::CopyRoom,
+        device_room: fn(&P::Device) -> Option<u64>,
+    ) {
         // A second is the caller's mistake, and the first stands.
-        let _ = self.shared.copy_room.set(room);
+        let _ = self.shared.copy_room.set((room, device_room));
     }
 
-    /// Whether the host has room for its copy of the read-only pages block `pages` names by
-    /// `runs`, its process mapping them as `access`: the views' cache's copy, where it keeps one, or
-    /// one of its own ([`surface_pages::copy_room`]).
+    /// Whether the host, and what `device` may hold of its memory, have room for the copy of the
+    /// read-only pages block `pages` names by `runs`, its process mapping them as `access`: the
+    /// views' cache's copy, where it keeps one, or one of its own ([`surface_pages::copy_room`]).
     fn has_copy_room(
         &self,
+        device: &P::Device,
         pages: &RgfxSurfacePages,
         runs: &[RgfxPageRun],
         access: PagesAccess,
     ) -> bool {
-        let Some(room) = self.shared.copy_room.get() else {
+        let Some((room, device_room)) = self.shared.copy_room.get() else {
             return true;
         };
         let views = &self.shared.surface_views;
         pages.length < surface_pages::copy_room::LEAST
             || (views.lock()).keeps_copy(&self.platform, pages, runs, access)
-            || room.take(pages.length, self.platform.clock().now_mono(), views)
+            || room.take(
+                pages.length,
+                self.platform.clock().now_mono(),
+                device_room(device),
+                views,
+            )
     }
 
     /// Carries out the `SURFACE_PAGES` `settle` began: the view of `runs` for the block `pages`
@@ -3222,7 +3236,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             );
             return Some(RGFX_STATUS_INVALID_ARGUMENT);
         }
-        if refusable && !self.has_copy_room(pages, runs, access) {
+        if refusable && !self.has_copy_room(device, pages, runs, access) {
             return Some(RGFX_STATUS_NO_MEMORY);
         }
         // A cached block's own layout lays out its cache.

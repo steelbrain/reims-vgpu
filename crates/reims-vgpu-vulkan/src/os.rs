@@ -37,6 +37,13 @@ pub fn free_memory() -> Option<u64> {
 pub fn host_memory() -> Option<u64> {
     compile_helper::host_memory()
 }
+/// What a VM leaves a host of `host` bytes of memory for itself, past the guest's RAM: 2 GiB and a
+/// sixteenth, or 2 GiB where the OS does not say. The one figure of what a device whose GPU shares
+/// the host's memory may hold (`rt_platform::device`) and of the host's copies of a program's pages
+/// (`reims-vgpu`'s `graphics::decode::surface_pages::copy_room`).
+pub fn kept_for_host(host: Option<u64>) -> u64 {
+    (2 << 30) + (host.unwrap_or(0) >> 4)
+}
 /// The longest a pipeline compile's helper process may run, its time cap: also the most the
 /// device's reset waits for the GPU work committed before it (`reims-vgpu`'s graphics device's
 /// settle).

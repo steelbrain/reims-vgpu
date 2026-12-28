@@ -5968,9 +5968,10 @@ each such block `RGFX_SURFACE_PAGES_REFUSABLE`, but WindowServer's, where the
 device offers `PAGES_NO_MEMORY`. The host answers one of 16 MiB or more
 `RGFX_STATUS_NO_MEMORY` where its copy would leave the host less than 2 GiB and a
 sixteenth of its memory, past the guest's RAM not touched yet and the copies it
-owes for blocks named before
-(`crates/reims-vgpu/src/graphics/decode/surface_pages/copy_room.rs`), and lets go
-of the copies it keeps for no block. The kext then answers the bundle
+owes for blocks named before, or less than 1 GiB of what the VM's GPU may hold of
+the host's memory, at most as much as the guest's RAM
+(`crates/reims-vgpu/src/graphics/decode/surface_pages/copy_room.rs`). It then
+lets go of the copies it keeps for no block. The kext answers the bundle
 `kIOReturnCannotWire`, the bundle asks again for up to 2 s, and the app's buffer
 is nil, as where the guest itself has too little memory left to wire. While the
 host stays short, the process's next buffers are asked for once each, with no
