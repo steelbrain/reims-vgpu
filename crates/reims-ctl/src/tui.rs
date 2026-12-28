@@ -6216,7 +6216,10 @@ mod tests {
         let Some(DiskSource::Existing { path, mode }) = spec.disk else {
             panic!("{:?}", spec.disk);
         };
-        assert_eq!((path, mode), ("/files/Mac.utm".into(), ImportMode::Copy));
+        assert_eq!(
+            (path, mode),
+            (paths::absolute("/files/Mac.utm"), ImportMode::Copy)
+        );
     }
 
     /// The question before an update to a release names the releases followed, offers the others,
