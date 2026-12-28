@@ -1841,8 +1841,15 @@ idle host:
   and as much soon after: its working set was 8.8 and 8.9 GiB as the Dock
   showed, against 7.0 and 7.6 GiB without, and 30 s later 9.4 GiB against 9.3
   and 9.5 GiB.
-- **What it leaves.** It takes 8 GiB at most, nothing below 1 MiB, and nothing
-  once less than a quarter of the host's memory is available. The firmware's
+- **All of a larger guest's too.** macOS starts with its RAM's top and goes on
+  to pages it has not used yet. With 8 of its 16 GiB taken ahead, a macOS
+  26.7.2 guest had touched 2.5 GiB of the rest as it took its first
+  connection, 5.1 as its Dock started, 7.3 GiB 30 s later and 7.7 with
+  Safari's first start, and no more after it (measured 2026-12-28, one boot,
+  by which of the RAM's pages were in QEMU's working set). It had 9 GiB free
+  by its own count. So no size of RAM is left to the guest's touch.
+- **What it leaves.** Nothing below 1 MiB is taken, and nothing once less than
+  a quarter of the host's memory is available. The firmware's
   writes of the chipset's memory attributes have QEMU unmap the low RAM and
   map it again, which drops what was backed, so a range that is mapped again
   is taken anew. The `reims_graphics_prefault_ram` trace says how much was

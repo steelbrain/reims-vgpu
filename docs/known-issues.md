@@ -729,9 +729,9 @@ RAM. An app that asks for more can take more, so leave your host at least that m
 give the VM.
 
 The VM's own RAM isn't given back while the VM runs, even when macOS frees it. On a Linux host QEMU
-holds all of it from the start. On a Windows host it takes up to 8 GiB of it within seconds of the
-start, and beyond that what macOS has used so far; on a Mac it holds all that macOS has used so
-far. Shut the VM down to get it back.
+holds all of it from the start. On a Windows host it takes all of it within seconds of the start, or,
+once only a quarter of the computer's memory is free, what macOS has used so far; on a Mac it holds
+all that macOS has used so far. Shut the VM down to get it back.
 
 ## An app can pause when it asks for a lot of graphics memory at once
 
