@@ -282,6 +282,9 @@ $(MEMBERS_TESTBIN): tests/protocol_members_tests.mm $(MK)
 # objects lack, or answer otherwise than Metal's, fails here. It needs a Mac with a Metal device,
 # and runs no GPU work.
 
+# The stages of the mesh pipeline whose creates its case `refusals` has refused; never committed.
+$(eval $(call METALLIB,pipeline_refusals,tests,metal3.1,14.0))
+
 $(TOOLS_TESTBIN): $(CORE_OBJ_ARCH) tests/metal_tools_tests.mm $(HEADERS) $(TESTHEADERS) $(MK)
 	@mkdir -p $(@D)
 	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) -I tests $(CORE_OBJ_ARCH) \
@@ -317,7 +320,7 @@ $(VIDEO_DRIVER_TESTBIN): $(VIDEO_DRIVER_TESTOBJS) tests/video_driver_tests.cpp $
 TEST_LIBS = $(CI_KERNEL) $(AIR_REFLECTED) $(patsubst %,$(BUILD)/%.metallib,air_arguments \
 	air_arguments_old air_arguments_11 oracle_reflection oracle_overlap oracle_fnreflect \
 	stage_attributes predicated_arguments undecided_locations stitchable stitch_constants patch \
-	stage_in_oracle oracle_bundle_ds program_scope annotations)
+	stage_in_oracle oracle_bundle_ds program_scope annotations pipeline_refusals)
 
 test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TESTBIN) \
 	$(MEMBERS_TESTBIN) $(TOOLS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) \
@@ -352,7 +355,8 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 	arch -$(ARCH) $(INHERIT_TESTBIN) $(BUNDLEBIN)
 	arch -$(ARCH) $(MEMBERS_TESTBIN) $(BUNDLEBIN) tests/protocol_members.txt \
 		tests/protocol_members_releases.txt src
-	arch -$(ARCH) $(TOOLS_TESTBIN) $(BUNDLEBIN) ../../tests/shaders
+	RGFX_PIPELINE_REFUSALS=$(BUILD)/pipeline_refusals.metallib \
+		arch -$(ARCH) $(TOOLS_TESTBIN) $(BUNDLEBIN) ../../tests/shaders
 	arch -$(ARCH) $(VIDEO_TESTBIN)
 	arch -$(ARCH) $(VIDEO_H265_TESTBIN)
 	arch -$(ARCH) $(VIDEO_DRIVER_TESTBIN)

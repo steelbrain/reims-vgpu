@@ -6,7 +6,8 @@
 // soon as Xcode's scheme turns a tool on.
 //   metal_tools_tests BUNDLE SHADERS
 //     BUNDLE is the bundle of the test's own architecture, SHADERS the directory of the
-//     repository's test metallibs (tests/shaders).
+//     repository's test metallibs (tests/shaders). RGFX_PIPELINE_REFUSALS is the metallib of
+//     tests/pipeline_refusals.metal.
 // Metal makes and wraps the device itself, as in a guest. The test finds this Mac's GPU driver and
 // runs itself again, a process a case (`--case NAME DRIVER CLASS BUNDLE SHADERS`), with the
 // variables that turn the tools on. The case answers the driver's initWithAcceleratorPort: with a
@@ -20,6 +21,8 @@
 //   capturable  the workload with the capture layer loaded and no capture under way
 //   capture     a capture of the workload to a .gputrace document
 //   both        the same with the validation layer too
+//   refusals    every creator of a pipeline state, with a device that makes the pipeline, refuses
+//               it, and takes no create: with no tool on
 // A case that ends otherwise than it should, or not within kSeconds, fails, with its output.
 // Where this Mac has no Metal device, or its Metal wraps none for a tool, the test says so and
 // fails: it checked nothing.
@@ -39,8 +42,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -57,6 +62,30 @@
 #include "rgfx_test_ring.hpp" // CHECK
 
 extern char **environ;
+
+// The creators no header declares, by the types Metal's own have.
+@protocol UndeclaredCreators
+- (id)newRenderPipelineStateWithMeshDescriptor:(id)descriptor error:(NSError **)error;
+- (void)newRenderPipelineStateWithMeshDescriptor:(id)descriptor
+                               completionHandler:(void (^)(id, NSError *))handler;
+- (id)newComputePipelineStateWithDescriptor:(id)descriptor error:(NSError **)error;
+- (void)newComputePipelineStateWithDescriptor:(id)descriptor
+                            completionHandler:(void (^)(id, NSError *))handler;
+- (id)newRenderPipelineStateWithTileDescriptor:(id)descriptor error:(NSError **)error;
+- (void)newRenderPipelineStateWithTileDescriptor:(id)descriptor
+                               completionHandler:(void (^)(id, NSError *))handler;
+- (void)newPrecompiledComputePipelineStateWithDescriptor:(id)descriptor
+                                                 options:(MTLPipelineOption)options
+                                           pipelineCache:(id)cache
+                                       completionHandler:(void (^)(id, id, NSError *))handler;
+- (void)newPrecompiledRenderPipelineStateWithDescriptor:(id)descriptor
+                                                options:(MTLPipelineOption)options
+                                          pipelineCache:(id)cache
+                                      completionHandler:(void (^)(id, id, NSError *))handler;
+- (id)newComputePipelineStateWithImageFilterFunctionsSPI:(NSArray *)functions
+                                 imageFilterFunctionInfo:(const void *)info
+                                                   error:(NSError **)error;
+@end
 
 namespace {
 
@@ -178,6 +207,14 @@ void runHost()
 // What the host answers a library's create.
 std::atomic<uint32_t> g_libraryStatus{RGFX_STATUS_OK};
 
+// What becomes of a pipeline's create.
+enum class Host {
+	Makes,   // answered as a pipeline made
+	Refuses, // answered as one the device refused, as a translation it does not make is
+	Stopped, // not sent: the kext takes no message of a device that has stopped
+};
+std::atomic<Host> g_host{Host::Makes};
+
 // The control ring's messages: a queue's rings are kept, a pipeline's create answered, and every
 // other create taken, a library's answered g_libraryStatus.
 bool takeControl(void *, const void *message, uint32_t, uint64_t *seqno, uint32_t *status)
@@ -191,23 +228,31 @@ bool takeControl(void *, const void *message, uint32_t, uint64_t *seqno, uint32_
 	if (header.type == RGFX_CMD_LIBRARY_CREATE && status != nullptr)
 		*status = g_libraryStatus;
 	const bool compute = header.type == RGFX_CMD_COMPUTE_PIPELINE_CREATE;
+	const bool mesh = header.type == RGFX_CMD_MESH_RENDER_PIPELINE_CREATE;
+	const bool pipeline = compute || mesh || header.type == RGFX_CMD_RENDER_PIPELINE_CREATE;
+	if (pipeline && g_host == Host::Stopped)
+		return false;
 	if (header.type == RGFX_CMD_QUEUE_CREATE) {
 		RgfxQueueCreate create;
 		std::memcpy(&create, message, sizeof(create));
 		std::lock_guard<std::mutex> hold(g_lock);
 		g_queues.push_back({create.submit_offset, create.complete_offset, create.submit_data_size,
 		                    create.complete_data_size});
-	} else if (compute || header.type == RGFX_CMD_RENDER_PIPELINE_CREATE) {
+	} else if (pipeline) {
 		RgfxPipelineReflection made = {};
 		made.header.type = RGFX_EVT_PIPELINE_REFLECTION;
 		made.header.size = sizeof(made);
 		made.header.seqno = *seqno;
-		// Both creates name the pipeline first.
+		// Each create names the pipeline first.
 		std::memcpy(&made.obj_id, static_cast<const uint8_t *>(message) + sizeof(header),
 		            sizeof(made.obj_id));
+		if (g_host == Host::Refuses)
+			made.status = RGFX_PIPELINE_REFUSED;
 		made.max_total_threads_per_threadgroup = 1024;
 		made.thread_execution_width = 32;
-		made.kind = compute ? RGFX_PIPELINE_KIND_COMPUTE : RGFX_PIPELINE_KIND_RENDER;
+		made.kind = compute ? RGFX_PIPELINE_KIND_COMPUTE
+		            : mesh  ? RGFX_PIPELINE_KIND_MESH
+		                    : RGFX_PIPELINE_KIND_RENDER;
 		made.flags = RGFX_PIPELINE_REFLECT_SUPPORT_ICB; // whether asked or not: more than an app needs
 		g_replies->deliver(reinterpret_cast<const uint8_t *>(&made), sizeof(made));
 	}
@@ -266,7 +311,8 @@ id makeDevice()
 
 	RgfxCaps &caps = ivar<RgfxCaps>(device, "_caps");
 	CHECK(caps.load(deviceInfo()));
-	const uint64_t features[3] = {RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS, 0, kRgfxSelectorMap};
+	const uint64_t features[3] = {
+	    RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS | RGFX_FEATURE_MESH_PIPELINES, 0, kRgfxSelectorMap};
 	CHECK(caps.takeFeatures(0, 3, features));
 	RgfxIdSpace &ids = ivar<RgfxIdSpace>(device, "_ids");
 	ids.setBases(1ull << RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_UNIT);
@@ -630,6 +676,338 @@ void runLibraryErrors(id<MTLDevice> device)
 	g_libraryStatus = RGFX_STATUS_OK;
 }
 
+// --- the refusals of every creator of a pipeline state -------------------------------------
+
+// What one creator answered: `calls` how often its handler ran, 1 for a creator that returns its
+// answer. Kept to the case's end, as a handler called again is what `calls` is there to show.
+struct Answer {
+	std::atomic<int> calls{0};
+	id state;
+	NSError *error;
+	id reflection;
+
+	void take(id made, NSError *why, id reflected)
+	{
+		state = made;
+		error = why;
+		reflection = reflected;
+		calls++;
+	}
+};
+
+// A creator of the device's by its selector, a call of it, and whether the device is asked for the
+// pipeline the call names.
+struct Creator {
+	const char *selector;
+	bool makes;
+	std::function<void(Answer *)> call;
+};
+
+std::vector<Creator> creators(id<MTLDevice> device, NSString *shaders)
+{
+	const id<UndeclaredCreators> spi = (id<UndeclaredCreators>)device;
+	const id<MTLFunction> kernel = function(device, shaders, @"compute_add.metallib", @"add_one");
+	const char *stages = getenv("RGFX_PIPELINE_REFUSALS");
+	CHECK(stages != nullptr);
+	NSString *meshFile = @(stages).lastPathComponent;
+	NSString *meshShaders = @(stages).stringByDeletingLastPathComponent;
+
+	MTLComputePipelineDescriptor *compute = [MTLComputePipelineDescriptor new];
+	compute.computeFunction = kernel;
+	MTLRenderPipelineDescriptor *render = [MTLRenderPipelineDescriptor new];
+	render.vertexFunction = function(device, shaders, @"vert.metallib", @"tri_vert");
+	render.fragmentFunction = function(device, shaders, @"frag.metallib", @"tri_frag");
+	render.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	MTLMeshRenderPipelineDescriptor *mesh = [MTLMeshRenderPipelineDescriptor new];
+	mesh.objectFunction = function(device, meshShaders, meshFile, @"refused_object");
+	mesh.meshFunction = function(device, meshShaders, meshFile, @"refused_mesh");
+	mesh.fragmentFunction = function(device, meshShaders, meshFile, @"refused_fragment");
+	mesh.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	MTLTileRenderPipelineDescriptor *tile = [MTLTileRenderPipelineDescriptor new];
+	tile.tileFunction = kernel;
+	tile.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+
+	// Archives: one that has the pipelines, whose hit is no answer of the device's, and one that has
+	// none. No archive takes a mesh pipeline (RgfxBinaryArchive.mm).
+	NSError *error = nil;
+	MTLBinaryArchiveDescriptor *empty = [MTLBinaryArchiveDescriptor new];
+	id<MTLBinaryArchive> full = [device newBinaryArchiveWithDescriptor:empty error:&error];
+	id<MTLBinaryArchive> bare = [device newBinaryArchiveWithDescriptor:empty error:&error];
+	CHECK(full != nil && bare != nil);
+	CHECK([full addComputePipelineFunctionsWithDescriptor:compute error:&error]);
+	CHECK([full addRenderPipelineFunctionsWithDescriptor:render error:&error]);
+
+	const MTLPipelineOption reflect =
+	    MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo;
+	const MTLPipelineOption onlyArchived = reflect | MTLPipelineOptionFailOnBinaryArchiveMiss;
+	std::vector<Creator> all = {
+	    {"newComputePipelineStateWithFunction:error:", true,
+	     [=](Answer *a) {
+		     NSError *why = nil;
+		     id made = [device newComputePipelineStateWithFunction:kernel error:&why];
+		     a->take(made, why, nil);
+	     }},
+	    {"newComputePipelineStateWithFunction:options:reflection:error:", true,
+	     [=](Answer *a) {
+		     NSError *why = nil;
+		     MTLComputePipelineReflection *reflection = nil;
+		     id made = [device newComputePipelineStateWithFunction:kernel
+		                                                   options:reflect
+		                                                reflection:&reflection
+		                                                     error:&why];
+		     a->take(made, why, reflection);
+	     }},
+	    {"newComputePipelineStateWithFunction:completionHandler:", true,
+	     [=](Answer *a) {
+		     [device newComputePipelineStateWithFunction:kernel
+		                               completionHandler:^(id made, NSError *why) { a->take(made, why, nil); }];
+	     }},
+	    {"newComputePipelineStateWithFunction:options:completionHandler:", true,
+	     [=](Answer *a) {
+		     [device newComputePipelineStateWithFunction:kernel
+		                                         options:reflect
+		                               completionHandler:^(id made, id reflection, NSError *why) {
+			                               a->take(made, why, reflection);
+		                               }];
+	     }},
+	    {"newRenderPipelineStateWithDescriptor:error:", true,
+	     [=](Answer *a) {
+		     NSError *why = nil;
+		     id made = [device newRenderPipelineStateWithDescriptor:render error:&why];
+		     a->take(made, why, nil);
+	     }},
+	    {"newRenderPipelineStateWithDescriptor:completionHandler:", true,
+	     [=](Answer *a) {
+		     [device newRenderPipelineStateWithDescriptor:render
+		                                completionHandler:^(id made, NSError *why) { a->take(made, why, nil); }];
+	     }},
+	    {"newComputePipelineStateWithDescriptor:error:", true,
+	     [=](Answer *a) {
+		     NSError *why = nil;
+		     id made = [spi newComputePipelineStateWithDescriptor:compute error:&why];
+		     a->take(made, why, nil);
+	     }},
+	    {"newComputePipelineStateWithDescriptor:completionHandler:", true,
+	     [=](Answer *a) {
+		     [spi newComputePipelineStateWithDescriptor:compute
+		                              completionHandler:^(id made, NSError *why) { a->take(made, why, nil); }];
+	     }},
+	    {"newRenderPipelineStateWithMeshDescriptor:error:", true,
+	     [=](Answer *a) {
+		     NSError *why = nil;
+		     id made = [spi newRenderPipelineStateWithMeshDescriptor:mesh error:&why];
+		     a->take(made, why, nil);
+	     }},
+	    {"newRenderPipelineStateWithMeshDescriptor:completionHandler:", true,
+	     [=](Answer *a) {
+		     [spi newRenderPipelineStateWithMeshDescriptor:mesh
+		                                 completionHandler:^(id made, NSError *why) { a->take(made, why, nil); }];
+	     }},
+	    {"newRenderPipelineStateWithTileDescriptor:error:", false,
+	     [=](Answer *a) {
+		     NSError *why = nil;
+		     id made = [spi newRenderPipelineStateWithTileDescriptor:tile error:&why];
+		     a->take(made, why, nil);
+	     }},
+	    {"newRenderPipelineStateWithTileDescriptor:completionHandler:", false,
+	     [=](Answer *a) {
+		     [spi newRenderPipelineStateWithTileDescriptor:tile
+		                                 completionHandler:^(id made, NSError *why) { a->take(made, why, nil); }];
+	     }},
+	    {"newRenderPipelineStateWithTileDescriptor:options:reflection:error:", false,
+	     [=](Answer *a) {
+		     NSError *why = nil;
+		     MTLRenderPipelineReflection *reflection = nil;
+		     id made = [device newRenderPipelineStateWithTileDescriptor:tile
+		                                                        options:reflect
+		                                                     reflection:&reflection
+		                                                          error:&why];
+		     a->take(made, why, reflection);
+	     }},
+	    {"newRenderPipelineStateWithTileDescriptor:options:completionHandler:", false,
+	     [=](Answer *a) {
+		     [device newRenderPipelineStateWithTileDescriptor:tile
+		                                              options:reflect
+		                                    completionHandler:^(id made, id reflection, NSError *why) {
+			                                    a->take(made, why, reflection);
+		                                    }];
+	     }},
+	    {"newComputePipelineStateWithImageFilterFunctionsSPI:imageFilterFunctionInfo:error:", false,
+	     [=](Answer *a) {
+		     // Of functions Core Image's linker takes none of: a link it makes becomes the create of
+		     // newComputePipelineStateWithFunction:error:.
+		     NSError *why = nil;
+		     id made = [spi newComputePipelineStateWithImageFilterFunctionsSPI:@[]
+		                                               imageFilterFunctionInfo:nullptr
+		                                                                 error:&why];
+		     a->take(made, why, nil);
+	     }},
+	};
+	// The forms with options: of a descriptor that names no archive, of one whose archive has the
+	// pipeline, and of one whose archive lacks it, which makes none whatever the device would do.
+	for (id<MTLBinaryArchive> archive : {(id<MTLBinaryArchive>)nil, full, bare}) {
+		const bool makes = archive != bare;
+		const MTLPipelineOption options = archive == nil ? reflect : onlyArchived;
+		const MTLPipelineOption meshOptions = archive == bare ? onlyArchived : reflect;
+		MTLComputePipelineDescriptor *c = [compute copy];
+		MTLRenderPipelineDescriptor *r = [render copy];
+		MTLMeshRenderPipelineDescriptor *m = [mesh copy];
+		if (archive != nil) {
+			c.binaryArchives = @[ archive ];
+			r.binaryArchives = @[ archive ];
+			m.binaryArchives = @[ archive ];
+		}
+		const std::vector<Creator> forms = {
+		    {"newComputePipelineStateWithDescriptor:options:reflection:error:", makes,
+		     [=](Answer *a) {
+			     NSError *why = nil;
+			     MTLComputePipelineReflection *reflection = nil;
+			     id made = [device newComputePipelineStateWithDescriptor:c
+			                                                     options:options
+			                                                  reflection:&reflection
+			                                                       error:&why];
+			     a->take(made, why, reflection);
+		     }},
+		    {"newComputePipelineStateWithDescriptor:options:completionHandler:", makes,
+		     [=](Answer *a) {
+			     [device newComputePipelineStateWithDescriptor:c
+			                                           options:options
+			                                 completionHandler:^(id made, id reflection, NSError *why) {
+				                                 a->take(made, why, reflection);
+			                                 }];
+		     }},
+		    {"newRenderPipelineStateWithDescriptor:options:reflection:error:", makes,
+		     [=](Answer *a) {
+			     NSError *why = nil;
+			     MTLRenderPipelineReflection *reflection = nil;
+			     id made = [device newRenderPipelineStateWithDescriptor:r
+			                                                    options:options
+			                                                 reflection:&reflection
+			                                                      error:&why];
+			     a->take(made, why, reflection);
+		     }},
+		    {"newRenderPipelineStateWithDescriptor:options:completionHandler:", makes,
+		     [=](Answer *a) {
+			     [device newRenderPipelineStateWithDescriptor:r
+			                                          options:options
+			                                completionHandler:^(id made, id reflection, NSError *why) {
+				                                a->take(made, why, reflection);
+			                                }];
+		     }},
+		    {"newRenderPipelineStateWithMeshDescriptor:options:reflection:error:", makes,
+		     [=](Answer *a) {
+			     NSError *why = nil;
+			     MTLRenderPipelineReflection *reflection = nil;
+			     id made = [device newRenderPipelineStateWithMeshDescriptor:m
+			                                                        options:meshOptions
+			                                                     reflection:&reflection
+			                                                          error:&why];
+			     a->take(made, why, reflection);
+		     }},
+		    {"newRenderPipelineStateWithMeshDescriptor:options:completionHandler:", makes,
+		     [=](Answer *a) {
+			     [device newRenderPipelineStateWithMeshDescriptor:m
+			                                              options:meshOptions
+			                                    completionHandler:^(id made, id reflection, NSError *why) {
+				                                    a->take(made, why, reflection);
+			                                    }];
+		     }},
+		    {"newPrecompiledComputePipelineStateWithDescriptor:options:pipelineCache:completionHandler:", makes,
+		     [=](Answer *a) {
+			     [spi newPrecompiledComputePipelineStateWithDescriptor:c
+			                                                   options:options
+			                                             pipelineCache:nil
+			                                         completionHandler:^(id made, id reflection, NSError *why) {
+				                                         a->take(made, why, reflection);
+			                                         }];
+		     }},
+		    {"newPrecompiledRenderPipelineStateWithDescriptor:options:pipelineCache:completionHandler:", makes,
+		     [=](Answer *a) {
+			     [spi newPrecompiledRenderPipelineStateWithDescriptor:r
+			                                                  options:options
+			                                            pipelineCache:nil
+			                                        completionHandler:^(id made, id reflection, NSError *why) {
+				                                        a->take(made, why, reflection);
+			                                        }];
+		     }},
+		};
+		all.insert(all.end(), forms.begin(), forms.end());
+	}
+	return all;
+}
+
+// Every way an app can ask the device for a pipeline state answers a refusal as Metal does: no
+// state, no reflection, an error that says why, and the handler called, once. An app given neither
+// a state nor an error waits for ever or goes on without its pipeline, and one called twice frees
+// what it holds twice.
+void runPipelineRefusals(id<MTLDevice> device, NSString *shaders)
+{
+	const std::vector<Creator> all = creators(device, shaders);
+
+	// A creator the device gains is one of them, or fails here.
+	std::set<std::string> known, has;
+	for (const Creator &c : all)
+		known.insert(c.selector);
+	unsigned count = 0;
+	Method *methods = class_copyMethodList(object_getClass(device), &count);
+	for (unsigned i = 0; i < count; i++) {
+		const std::string name = sel_getName(method_getName(methods[i]));
+		if (name.compare(0, 3, "new") == 0 && name.find("PipelineStateWith") != std::string::npos)
+			has.insert(name);
+	}
+	std::free(methods);
+	for (const std::string &name : has) {
+		if (known.count(name) == 0)
+			std::fprintf(stderr, "metal_tools_tests: no call of -%s here\n", name.c_str());
+	}
+	CHECK(known == has);
+
+	const struct {
+		const char *name;
+		Host host;
+		NSInteger code; // RgfxMetalErrorCode's
+	} hosts[] = {
+	    {"makes it", Host::Makes, 0},
+	    {"refuses it", Host::Refuses, 5},
+	    {"has stopped", Host::Stopped, 2},
+	};
+	int failed = 0;
+	for (const auto &h : hosts) {
+		g_host = h.host;
+		std::vector<std::unique_ptr<Answer>> answers;
+		for (const Creator &c : all) {
+			answers.push_back(std::make_unique<Answer>());
+			@autoreleasepool {
+				c.call(answers.back().get());
+			}
+			while (answers.back()->calls == 0) // the case's alarm ends one never called
+				usleep(200);
+		}
+		usleep(200'000); // for a second call
+		int wrong = 0;
+		for (size_t i = 0; i < all.size(); i++) {
+			const Creator &c = all[i];
+			const Answer &a = *answers[i];
+			const bool made = c.makes && h.host == Host::Makes;
+			bool same = a.calls == 1 && (a.state != nil) == made && (a.error == nil) == made;
+			if (!made)
+				same = same && a.reflection == nil && a.error.localizedDescription.length != 0;
+			if (h.host != Host::Makes && c.makes)
+				same = same && [a.error.domain isEqualToString:@"RgfxMetalErrorDomain"] && a.error.code == h.code;
+			if (same)
+				continue;
+			wrong++;
+			std::fprintf(stderr, "metal_tools_tests: where the device %s, -%s: %d calls, %s state, %s\n", h.name,
+			             c.selector, a.calls.load(), a.state != nil ? "a" : "no",
+			             a.error.description.UTF8String ?: "no error");
+		}
+		std::printf("  where the device %s: %zu creators, %d wrong\n", h.name, all.size(), wrong);
+		failed += wrong;
+	}
+	CHECK(failed == 0);
+	g_host = Host::Makes;
+}
+
 // One case, in its own process: main's `--case NAME DRIVER CLASS BUNDLE SHADERS`.
 int runCase(const std::string &name, const char *driver, const char *driverClass, const char *bundle,
             NSString *shaders)
@@ -650,7 +1028,12 @@ int runCase(const std::string &name, const char *driver, const char *driverClass
 	const bool wrapped = [(id)device class] != objc_getClass("RgfxMetalDevice");
 	std::printf("  the device: %s\n", object_getClassName(device));
 	CHECK(made == 1);
-	CHECK(wrapped == (name != "plain"));
+	CHECK(wrapped == (name != "plain" && name != "refusals"));
+	if (name == "refusals") {
+		runPipelineRefusals(device, shaders);
+		std::fflush(nullptr);
+		_exit(0);
+	}
 
 	const bool captures = name == "capture" || name == "both";
 	NSURL *document = nil;
@@ -745,6 +1128,7 @@ int main(int argc, char **argv)
 		    {"capturable", {"MTL_CAPTURE_ENABLED=1"}},
 		    {"capture", {"MTL_CAPTURE_ENABLED=1"}},
 		    {"both", {"MTL_CAPTURE_ENABLED=1", "MTL_DEBUG_LAYER=1"}},
+		    {"refusals", {}},
 		};
 		int failures = 0;
 		for (const Case &c : cases)
