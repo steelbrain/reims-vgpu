@@ -709,6 +709,12 @@ them"). The Shared pool's pieces need none: they are the GPU driver's memory,
 which khugepaged can't take. The prealloc's own collapse stays, as no vCPU or
 device uses the RAM yet.
 
+QEMU gives the advice to every block it maps from a shared file as it makes it
+(`qemu_ram_kept_from_khugepaged`, `system/physmem.c`): any memory backend's,
+the machine's other memory with `aux-ram-share=on`, and what another process
+shares with it. A postcopy's destination leaves such blocks alone when it turns
+huge pages on again. `reims-ctl` starts no VM of the last two kinds.
+
 **Measured** on Linux 7.3.1 (64 MiB of a memfd, `shmem_enabled` `advise`):
 after the advice every huge page is still there, KVM maps all of them at 2 MiB,
 and khugepaged may no longer take the mapping. Two things are lost: a huge page

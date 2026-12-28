@@ -343,6 +343,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           ulimit -c 0
+          # ram-settle-test's postcopy, whose page faults the kernel takes too: root's alone.
+          sudo chmod a+rw /dev/userfaultfd
           cd build/qemu
           export QTEST_FAKE_LIBUSB="$PWD/tests/qtest/fake-libusb.so"
           targets=(tests/qtest/fake-libusb.so qemu-system-aarch64)
