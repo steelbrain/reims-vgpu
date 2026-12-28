@@ -21,6 +21,8 @@ struct Fake<'a> {
     runs_on: bool,
     /// The arguments of its QEMU.
     args: Vec<String>,
+    /// Whether its suspend is refused, as its graphics or a device of the host's can.
+    refuses: bool,
 }
 
 impl<'a> Fake<'a> {
@@ -35,6 +37,7 @@ impl<'a> Fake<'a> {
             stops: None,
             runs_on: true,
             args: Vec::new(),
+            refuses: false,
         }
     }
 }
@@ -56,8 +59,13 @@ impl Guest for Fake<'_> {
         Ok(self.free)
     }
 
-    fn suspend(&mut self, _: &mut dyn FnMut(&str)) -> Result<()> {
+    fn suspend(&mut self, progress: &mut dyn FnMut(&str)) -> Result<()> {
         assert!(self.up);
+        if self.refuses {
+            progress(BUSY);
+            bail!("its graphics can't be saved");
+        }
+        progress(suspend::SAVING);
         leave_with(self.vm, self.memory);
         self.up = false;
         if let Some(stop) = self.stops {
@@ -96,6 +104,9 @@ impl Guest for Fake<'_> {
         super::super::delete(self.vm, &s.name, &mut |_| {}).map(drop)
     }
 }
+
+/// What a suspend can say before it is refused.
+const BUSY: &str = "the VM is busy: trying again for up to 20 seconds";
 
 /// No Ctrl-C.
 static GO: AtomicBool = AtomicBool::new(false);
@@ -160,6 +171,37 @@ fn a_vm_goes_back_to_what_was_open_then_and_forth_again() {
     assert_eq!(guest.back, ["a letter", "a letter, longer"]);
     assert_eq!(disk(&vm), filled(b'b'));
     assert_eq!(names(&vm).len(), 3, "the one it went back to stays");
+}
+
+/// A snapshot of a running VM, and a way back, say that they keep it as it is once its save begins,
+/// and not where the suspend is refused
+#[test]
+fn a_snapshot_says_that_it_begins_once_nothing_refuses_it() {
+    let env = Env::new("checkpoint-begins");
+    let vm = x86_vm(&env, None);
+    one_then_more(&vm, "open");
+    let mut guest = Fake::new(&vm, "open");
+    for refuses in [true, false] {
+        guest.refuses = refuses;
+        for (back, begins) in [
+            (false, "taking a snapshot of it as it runs: "),
+            (true, "keeping it as it is now first, "),
+        ] {
+            let mut said = Vec::new();
+            let say = &mut |l: &str| said.push(l.to_string());
+            let refused = match back {
+                false => take_running(&vm, Some("two"), &mut guest, say, &GO).is_err(),
+                true => go_back(&vm, "one", &mut guest, say, &GO).is_err(),
+            };
+            assert_eq!(refused, refuses, "{begins}");
+            if refuses {
+                assert_eq!(said, [BUSY], "{begins}");
+            } else {
+                assert!(said[0].starts_with(begins), "{said:?}");
+                assert_eq!(said[1], suspend::SAVING);
+            }
+        }
+    }
 }
 
 /// Of the presents that ways back kept, the newest stays, and one that got a name of its own. The

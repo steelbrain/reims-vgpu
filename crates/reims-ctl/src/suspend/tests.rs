@@ -458,10 +458,13 @@ fn what_would_throw_a_save_away_is_refused_before_the_guest_stops() {
         let mut record = record(vm);
         record.program = vm.disk();
         record.args = args.to_vec();
-        let answer = save(&mut fake.connect(), vm, record, &mut |_| {}, &GO, &|| false);
+        let mut told = Vec::new();
+        let tell = &mut |line: &str| told.push(line.to_owned());
+        let answer = save(&mut fake.connect(), vm, record, tell, &GO, &|| false);
         (
             answer.map_err(|e| format!("{e:#}")),
             fake.said.lock().unwrap().split_off(1),
+            told,
         )
     };
     for (kind, vm, args) in each_kind(&env) {
@@ -470,18 +473,20 @@ fn what_would_throw_a_save_away_is_refused_before_the_guest_stops() {
         for f in &named {
             let aside = f.with_extension("aside");
             std::fs::rename(f, &aside).unwrap();
-            let (answer, said) = tries(&vm, &args);
+            let (answer, said, told) = tries(&vm, &args);
             let why = answer.unwrap_err();
             assert!(
                 why.starts_with("t was not suspended, and runs on: "),
                 "{kind}: {why}"
             );
             assert_eq!(said, Vec::<String>::new(), "{kind}: {}", f.display());
+            assert_eq!(told, Vec::<String>::new(), "{kind}: {}", f.display());
             assert!(!vm.dir.join(PART).exists() && !saved(&vm), "{kind}");
             std::fs::rename(&aside, f).unwrap();
         }
-        let (answer, said) = tries(&vm, &args);
+        let (answer, said, told) = tries(&vm, &args);
         assert_eq!(answer, Ok(()), "{kind}");
+        assert_eq!(told[0], SAVING, "{kind}");
         assert_eq!(said.first().map(String::as_str), Some("stop"), "{kind}");
         let held = open(&vm).unwrap().record.files;
         // Nor does what QEMU never reads keep it from coming back.

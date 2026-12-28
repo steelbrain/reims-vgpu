@@ -2509,9 +2509,9 @@ fn make_q35(
     // The disk.
     let (disk, disk_format) = match spec.disk.clone() {
         Some(DiskSource::New { size_mib }) => {
-            progress("creating the disk");
             // With no QEMU here the VM would not start.
             install::qemu_img(Profile::Q35X86_64)?;
+            progress("creating the disk");
             crate::new_disk::make(&dir.join("disk.qcow2"), size_mib << 20)?;
             (PathBuf::from("disk.qcow2"), ImageFormat::Qcow2)
         }
@@ -6766,6 +6766,29 @@ esac
             Making::Restored => unreachable!(),
         }
         (spec, linux_x86_64())
+    }
+
+    /// A create says that it makes the disk once it does, and not where no QEMU is installed
+    #[test]
+    fn a_create_with_no_qemu_does_not_say_that_it_makes_the_disk() {
+        for there in [true, false] {
+            let env = crate::testenv::Env::new("create-no-qemu");
+            let (spec, host) = spec_of(Making::New, &env);
+            if !there {
+                for img in ["qemu-img", "qemu-img.exe"] {
+                    std::fs::remove_file(env.root.join("bin").join(img)).unwrap();
+                }
+            }
+            let mut said = Vec::new();
+            let say = &mut |s: &str| said.push(s.to_string());
+            let made = create_with(spec, host, say, &Fake::Succeeds, &false.into());
+            assert_eq!(made.is_ok(), there);
+            assert_eq!(
+                said.iter().any(|s| s == "creating the disk"),
+                there,
+                "{said:?}"
+            );
+        }
     }
 
     /// What is wrong with the VM `t`, which a create ended with in `dir`: None where it is on the

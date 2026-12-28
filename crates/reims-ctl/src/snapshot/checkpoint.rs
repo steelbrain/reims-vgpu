@@ -103,16 +103,19 @@ pub fn take_running(
     // Room for the way back too, which keeps the present first.
     let one = ready(vm, guest, 2)?;
     let name = new_name(vm, name)?;
-    progress(&format!(
-        "taking a snapshot of it as it runs: it stands still until its memory is on \
-         the disk, and the snapshot takes up to {}",
+    let begins = format!(
+        "taking a snapshot of it as it runs: it stands still until its memory is on the disk, and \
+         the snapshot takes up to {}",
         size(one)
-    ));
+    );
     let mut taken = Err(anyhow!("the snapshot was not taken"));
     let runs = guest
-        .suspend_while(progress, &mut |progress| {
-            taken = take_suspended(vm, &name, progress, cancel);
-        })
+        .suspend_while(
+            &mut suspend::once_it_saves(begins, progress),
+            &mut |progress| {
+                taken = take_suspended(vm, &name, progress, cancel);
+            },
+        )
         .map_err(|e| shut_down_first(vm, &e))?;
     // What a Ctrl-C ended is over: the start is not to end with it.
     cancel.store(false, Ordering::SeqCst);
@@ -159,10 +162,8 @@ pub fn go_back(
     let ran = guest.runs();
     let present = if ran {
         ready(vm, guest, 1)?;
-        progress(&format!(
-            "keeping it as it is now first, as the snapshot {now:?}"
-        ));
-        guest.suspend(progress)?;
+        let begins = format!("keeping it as it is now first, as the snapshot {now:?}");
+        guest.suspend(&mut suspend::once_it_saves(begins, progress))?;
         take_suspended(vm, &now, progress, cancel)
     } else if suspend::saved(vm) {
         take_suspended(vm, &now, progress, cancel)
