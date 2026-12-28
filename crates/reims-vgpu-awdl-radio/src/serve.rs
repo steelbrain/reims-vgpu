@@ -2023,6 +2023,12 @@ impl Service {
         let Some(to) = may.iter().copied().find(|(c, _)| *c == channel) else {
             return;
         };
+        // A move that can't share the current connection would ask the kernel for
+        // the same list on every turn. Events and the regular look keep it up to date.
+        // Before an allowed move, go() still checks for a join and a new connection.
+        if !used.stays(&card::uses(&used.card, &self.there), to.1) {
+            return;
+        }
         let slots = |channel| used.follow.slots(channel, now).unwrap_or(0);
         let (there, here) = (slots(channel), slots(from));
         // A move holds the card for longer than a look at the events does.
@@ -4116,6 +4122,46 @@ mod tests {
             goes_from(fails(ErrorKind::TimedOut), is_in(true), &[], vec![]);
         assert!(!given.contains(&STOPS) && says.is_empty());
         assert!(service.guests[0].has_radio && service.radio.is_some());
+    }
+
+    /// With nobody heard on 149 for three seconds, a card that may leave that channel
+    /// looks on 6. The AX200 beside a connection cannot go there. It must not ask the
+    /// kernel about a join on each turn of the service while it waits for a node.
+    #[test]
+    fn the_ax200_waits_on_149_without_polling_the_host_for_a_move_to_six() {
+        let (mut service, _ends, _kernel) = beside_a_good_card();
+        let used = service.radio.as_mut().unwrap();
+        used.seat = Some(Seat::made_up(shown::AX200));
+        used.card = Card::made_up(2, &[2437, 5745]);
+        used.card.number = 7;
+        *used.radio.card() = used.card.clone();
+        used.radio.takes_all(|_| {});
+        assert_eq!(
+            used.radio.go((149, 5745), 0, || false).0.unwrap(),
+            Some(true)
+        );
+        used.first = 5745;
+        used.follow = Follow::new(149);
+        used.channels = Channels::ALL.and_moves();
+        let mut there = connected();
+        for interface in &mut there {
+            interface.on = vec![5745];
+        }
+        there[2].twenty = true;
+        used.radio
+            .lists()
+            .extend((0..6).map(|_| lists(there.clone())));
+        service.joined.push_back(is_in(true));
+        service.joined.push_back(is_in(true));
+        service.look(true);
+        assert_eq!(left(&mut service), Some(5));
+        service.follow();
+        service.start = service.start.checked_sub(Duration::from_secs(4)).unwrap();
+        for _ in 0..2 {
+            service.follow();
+        }
+        assert_eq!(left(&mut service), Some(5));
+        assert_eq!(service.radio.unwrap().radio.at(), (149, 5745));
     }
 
     #[test]
