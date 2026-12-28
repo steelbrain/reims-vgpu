@@ -197,6 +197,11 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// them, whose own object is the Managed buffer over its copy.
 - (BOOL)rgfxOverPagesItself;
 
+/// Whether the buffer is a Managed one over the app's own pages (bufferOverPagesOf): a texture over
+/// it is posted as any, and its create then asks whether the host made it
+/// (RgfxSerializer::createTextureFromBuffer). NO for one over a shadow of the app's bytes.
+- (BOOL)rgfxManagedOverPages;
+
 /// Designated initialiser: wraps an already-created host buffer. `objId` and
 /// `gpuAddress` are the guest-picked values the create returned; `length` and
 /// `options` are the buffer's. Allocates the CPU-visible backing `contents` vends,

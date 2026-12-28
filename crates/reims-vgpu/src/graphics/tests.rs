@@ -15073,6 +15073,81 @@ fn a_texture_over_a_pages_buffer_the_platform_refuses_is_answered_refused() {
     assert!(guest.quiet_for(50), "nothing more answered");
 }
 
+/// A texture over a `Managed` buffer over a pages buffer is not answered; the guest's bundle asks
+/// for it right behind its create (`PAGES_BUFFER_ADDRESS`), and that is answered only once the
+/// platform's make of the texture returned, `OK`, or `REFUSED` where it made none. The make may
+/// copy the pages' bytes out and back, so the guest's thread writes them only after it
+#[test]
+fn an_ask_behind_a_texture_over_managed_pages_is_answered_once_it_is_made() {
+    use reims_vgpu_graphics::wire::{RGFX_CMD_MANAGED_BUFFER_CREATE, RgfxManagedBufferCreate};
+    use reims_vgpu_vulkan::core::testkit::Step;
+
+    let (device, platform, _ram, page) =
+        surface_device_taking_ext(8, 0, None, |_| RGFX_FEATURE_EXT_SURFACE_HOLD);
+    let mut guest = Guest::new(&device);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, resource_id_chunk(1, 0));
+    let mut pages = surface_pages(&device, page, &[(5, 2), (1, 1)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(&device, pages);
+    let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
+    assert_eq!(answer, (guest.seqno, RGFX_STATUS_OK));
+    guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
+    let managed = RgfxManagedBufferCreate {
+        header: RgfxMsgHeader::of(RGFX_CMD_MANAGED_BUFFER_CREATE, 0, 0),
+        obj_id: obj(1, 12),
+        gpu_address: 0,
+        cpu_buffer_obj_id: obj(1, 11),
+        length: 3 * page,
+        options: 1 << 4,
+        reserved_34: 0,
+    };
+    guest.send(&device, managed.as_bytes().to_vec());
+
+    let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
+    let ask_behind = |guest: &mut Guest, texture: u64, index: u64| {
+        let mut over = RgfxTextureFromBuffer::read_from_bytes(&texture_from_buffer(
+            texture,
+            index,
+            obj(1, 12),
+        ))
+        .unwrap();
+        over.desc = RgfxTextureDescriptor {
+            width: 16,
+            height: 16,
+            ..create.desc
+        };
+        guest.send(&device, over.as_bytes().to_vec());
+        let ask = RgfxPagesBufferAddress {
+            header: RgfxMsgHeader::of(RGFX_CMD_PAGES_BUFFER_ADDRESS, 0, 0),
+            obj_id: texture,
+        };
+        guest.send(&device, ask.as_bytes().to_vec());
+    };
+    let answer = |guest: &mut Guest| {
+        let answer = RgfxPagesAnswer::read_from_bytes(&guest.event().expect("an answer")).unwrap();
+        (answer.header.seqno, answer.status, answer.gpu_address)
+    };
+    let make = "newTextureWithDescriptor:offset:bytesPerRow:";
+    let held = HeldCall::new();
+    (platform.faults()).at("MTLBuffer", make, 0, Fault::Hold(held.clone()));
+    ask_behind(&mut guest, obj(1, 13), 1);
+    assert!(held.reached(Duration::from_secs(10)), "the make begun");
+    assert!(guest.quiet_for(50), "nothing answered while it is made");
+    held.open();
+    assert_eq!(answer(&mut guest), (guest.seqno, RGFX_STATUS_OK, 0));
+    platform.script().push(make, Step::Nil);
+    ask_behind(&mut guest, obj(1, 14), 2);
+    assert_eq!(answer(&mut guest), (guest.seqno, RGFX_STATUS_REFUSED, 0));
+    assert!(guest.quiet_for(50), "nothing more answered");
+}
+
 /// Two `BUFFER_OVER_PAGES` over one pages block, as the guest sends for two no-copy buffers over
 /// the same bytes (Apple's OpenCL makes one over its staging pages at each write), lie in
 /// its one view: the view and its import are made once, and a buffer over the view for each. The

@@ -8079,6 +8079,97 @@ pub(super) mod tests {
         drop(platform);
     }
 
+    /// On the rt platform, a texture over a `Managed` buffer over a pages buffer is made once its
+    /// create was carried out: where the make copies the bytes under it out and back, as a device
+    /// of one memory's does that lays an image out in memory it took by its address, a CPU write
+    /// after that is kept. The guest's bundle asks for the texture behind its create and its
+    /// thread waits for the answer, so its own writes are such. It copies on lavapipe, on
+    /// KosmicKrisp and on Intel's integrated GPUs, and on no discrete one or RADV's: the test
+    /// says which it met
+    #[test]
+    fn on_vulkan_a_write_after_a_texture_over_managed_pages_was_made_is_kept() {
+        use reims_vgpu_graphics::wire::{
+            RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RgfxBufferOverPages,
+            RgfxManagedBufferCreate, RgfxTextureDescriptor, RgfxTextureFromBuffer,
+        };
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+        use reims_vgpu_vulkan::rt_platform::device::restoring_makes_now;
+
+        const MAKES: u64 = 40;
+        // Texels a side: its rows are as far apart as they are long, as an image in place needs.
+        const SIDE: u32 = 64;
+        let (platform, device, ram, lease, mut dec, page) = rt_pages_rig(8);
+        device.reserve_resource_indices(0, &(1..=MAKES).collect::<Vec<u64>>());
+        dec.hold_resource_ids(0, 0);
+        rt_pages_block(&mut dec, &device, BLOCK, (2, 4, page));
+        let over = RgfxBufferOverPages {
+            header: header(RGFX_CMD_BUFFER_OVER_PAGES),
+            obj_id: 10,
+            gpu_address: 0,
+            block_offset: BLOCK,
+            block_size: 0x2000,
+            offset: 0,
+            length: 4 * page,
+            options: 0,
+            reserved_44: 0,
+        };
+        assert_eq!(dec.decode(&device, over.as_bytes()).unwrap(), Ok(()));
+        dec.end_message();
+        let managed = RgfxManagedBufferCreate {
+            header: header(RGFX_CMD_MANAGED_BUFFER_CREATE),
+            obj_id: 11,
+            gpu_address: 0,
+            cpu_buffer_obj_id: 10,
+            length: 4 * page,
+            options: 1 << 4,
+            reserved_34: 0,
+        };
+        assert_eq!(dec.decode(&device, managed.as_bytes()).unwrap(), Ok(()));
+        dec.end_message();
+
+        // The last word of the texture's bytes, which a copy back would write last.
+        let word = (4 * SIDE * SIDE - 8) as usize;
+        let at = (ram.at.wrapping_add((2 * page).to_usize() + word)).cast::<u64>();
+        let before = restoring_makes_now().unwrap_or(0);
+        for n in 1..=MAKES {
+            let create = RgfxTextureFromBuffer {
+                header: header(RGFX_CMD_TEXTURE_FROM_BUFFER),
+                obj_id: 100 + n,
+                resource_id: n,
+                buffer_obj_id: 11,
+                offset: 0,
+                bytes_per_row: 4 * u64::from(SIDE),
+                desc: RgfxTextureDescriptor {
+                    texture_type: 2,
+                    pixel_format: 80,
+                    width: SIDE,
+                    height: SIDE,
+                    depth: 1,
+                    mipmap_level_count: 1,
+                    sample_count: 1,
+                    array_length: 1,
+                    usage: 1,
+                    ..RgfxTextureDescriptor::default()
+                },
+            };
+            assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
+            // SAFETY: a word of the test's own RAM, mapped while `ram` lives.
+            unsafe { at.write_volatile(n) };
+            dec.end_message();
+            // Past the copy's own time, were it still under way.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            // SAFETY: as above.
+            assert_eq!(unsafe { at.read_volatile() }, n, "the write after make {n}");
+        }
+        let copied = restoring_makes_now().unwrap_or(0) - before;
+        eprintln!("{copied} of {MAKES} makes copied the bytes under them out and back");
+        drop(dec);
+        drop(lease);
+        drop(ram);
+        drop(platform);
+    }
+
     /// On the rt platform, with no view no block holds keeping its import ([`KEPT_IMPORTS`] set
     /// to 0 here), a released pages block's view drops its import by the age's next look and
     /// keeps its mapping; a block made again over the same runs at once, while rt may still hold the

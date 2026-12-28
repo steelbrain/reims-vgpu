@@ -1554,20 +1554,22 @@ bool rgfxShadersReadBorders(void)
 	// Over a buffer over the app's own pages, the create returns once the device made the
 	// texture, where the kext takes such creates answered: a make over pages may copy their bytes
 	// out and back, and the app's writes after the create are its own (RgfxRingWriter::
-	// tryPostAnswered).
-	const bool answered =
-	    [buffer isKindOfClass:[RgfxBuffer class]] && [(RgfxBuffer *)buffer rgfxOverPagesItself];
+	// tryPostAnswered). The device answers no create over a Managed buffer over pages, whose bytes
+	// a make may copy the same: that create asks for the texture behind it.
+	const bool own = [buffer isKindOfClass:[RgfxBuffer class]];
+	const bool answered = own && [(RgfxBuffer *)buffer rgfxOverPagesItself];
+	const bool asked = own && [(RgfxBuffer *)buffer rgfxManagedOverPages];
 	RgfxTextureFromBufferCreator named = {};
 	named.creator = creator;
 	named.descriptor_storage_mode = static_cast<uint16_t>(askedStorage);
 	named.flags = [buffer heap] != nil ? RGFX_TEXTURE_CREATOR_IN_HEAP : 0;
 	RgfxCreated created =
 	    linear ? serializer->createLinearTextureFromBuffer([buffer rgfxObjId], offset, bytesPerRow,
-	                                                       bytesPerImage, desc, answered)
+	                                                       bytesPerImage, desc, answered, asked)
 	           : serializer->createTextureFromBuffer([buffer rgfxObjId], offset, bytesPerRow, desc,
-	                                                 named, answered);
+	                                                 named, answered, asked);
 	if (created.resource_id == 0) {
-		return nil;
+		return nil; // no id left for it, or asked for and refused by the device
 	}
 	if (serializer->refused(created))
 		return nil; // the device never got it

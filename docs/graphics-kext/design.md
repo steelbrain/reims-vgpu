@@ -2151,7 +2151,11 @@ only where no negotiation can carry it.
     ring before the context's `CONTEXT_CLOSE`: the host answers it from the
     context's objects, and past the close would find no buffer to answer it
     by, the creating thread then waiting until its process ends.
-    A texture over a Managed buffer over pages is not answered.
+    A texture over a Managed buffer over pages is not answered: the bundle
+    posts it as any and asks for the texture behind it
+    (`PAGES_BUFFER_ADDRESS`), which the host answers once it carried the create
+    out, `REFUSED` where it made nothing. So its creating thread waits for the
+    make too, on any host that answers creates over pages.
   The hold leaves a write to the pages inside the span by a guest thread
   holding no read-write lock, or by another thread during an answered create,
   and a write by anything but the guest's CPUs (another device's DMA): such

@@ -279,7 +279,7 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	RgfxRegion *_pagesRegion;
 	uint64_t _pagesBlock;
 	// YES where the buffer itself is the one a BUFFER_OVER_PAGES made over the block: a Shared
-	// one, not a Managed one over its copy (rgfxOverPagesItself).
+	// one, not a Managed one over its copy (rgfxOverPagesItself, rgfxManagedOverPages).
 	BOOL _overPagesItself;
 	// YES for the buffer newBufferWithBytesNoCopy: makes (bufferWithBytesNoCopy), over the
 	// caller's bytes, which stays NonVolatile (setPurgeableState:).
@@ -1030,6 +1030,7 @@ RGFX_RESOURCE_SPI
 }
 
 RGFX_ANSWERS(BOOL, rgfxOverPagesItself, _pagesRegion != nullptr && _overPagesItself)
+RGFX_ANSWERS(BOOL, rgfxManagedOverPages, _pagesRegion != nullptr && !_overPagesItself)
 
 - (uint64_t)rgfxRangeObjId
 {

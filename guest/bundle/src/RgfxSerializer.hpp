@@ -708,11 +708,16 @@ public:
 	/// route, which returns once the device made it, where the route has one
 	/// (RgfxRingWriter::tryPostAnswered): `status` is then its COMPLETE's, RGFX_STATUS_OK where
 	/// the device made it and RGFX_STATUS_REFUSED where it did not, or kRgfxNoAnswer where none
-	/// came back. Posted unanswered, `status` stays RGFX_STATUS_OK.
+	/// came back. Posted unanswered, `status` stays RGFX_STATUS_OK. `asked` (a Managed buffer over
+	/// pages, a texture over which the device answers no create of) posts it as any, then asks
+	/// whether the device made it (PAGES_BUFFER_ADDRESS), which it answers once it carried the
+	/// create out, so this returns no sooner either: one it refused is no object, every field 0.
+	/// It asks only where the control ring has an answered route: elsewhere no make writes the
+	/// pages.
 	RgfxCreated createTextureFromBuffer(RgfxObjId buffer, uint64_t offset, uint64_t bytes_per_row,
 	                                    const RgfxTextureDescriptor &desc,
 	                                    const RgfxTextureFromBufferCreator &creator,
-	                                    bool answered = false);
+	                                    bool answered = false, bool asked = false);
 
 	/// A texture of shape `desc` that other processes may open by its handle
 	/// (RGFX_CMD_SHARED_TEXTURE_CREATE, newSharedTextureWithDescriptor:): the host makes its
@@ -732,7 +737,7 @@ public:
 	RgfxCreated createLinearTextureFromBuffer(RgfxObjId buffer, uint64_t offset,
 	                                          uint64_t bytes_per_row, uint64_t bytes_per_image,
 	                                          const RgfxTextureDescriptor &desc,
-	                                          bool answered = false);
+	                                          bool answered = false, bool asked = false);
 
 	/// A texture of shape `desc` over plane `plane` of the IOSurface `iosurface_id`,
 	/// lying over the buffer `buffer` (this process's copy of the surface) from
@@ -1068,6 +1073,9 @@ private:
 	// its id destroyed, its pick and resource id given back. `*answer` is the host's
 	// (askAddress), its type 0 where none came.
 	RgfxCreated madeOrNone(const RgfxCreated &created, RgfxPagesAnswer *answer);
+	// `created`, a texture over a Managed buffer over pages where `asked`, once the device made it
+	// (createTextureFromBuffer's `asked`).
+	RgfxCreated madeOverPages(const RgfxCreated &created, bool asked);
 	// `created`, a buffer or heap over a block of the region, once the block's memory may be
 	// written. A Windows host's import of memory writes the first byte of each of its pages back as
 	// it found it there, so a byte the process writes meanwhile is lost: where the host does not
