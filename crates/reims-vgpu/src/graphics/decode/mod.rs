@@ -2950,6 +2950,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.surface_views.lock().set_view_imports(imports);
     }
 
+    /// Optional zero-remap scattered multi-run import path for read-only and unchanging pages
+    /// blocks ([`crate::platform::ViewRunImports`]).
+    pub(crate) fn set_view_run_imports(&self, imports: crate::platform::ViewRunImports<P>) {
+        self.shared
+            .surface_views
+            .lock()
+            .set_view_run_imports(imports);
+    }
+
     /// Carries out the `SURFACE_PAGES` `settle` began: the view of `runs` for the block `pages`
     /// names, which its `BUFFER_OVER_SURFACE_PAGES` buffers lie over, with a buffer over it on
     /// `device` that holds its import: [`RGFX_STATUS_OK`], else [`RGFX_STATUS_REFUSED`] with

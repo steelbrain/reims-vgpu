@@ -103,6 +103,12 @@ impl ApiPlatform for RtPlatform {
         Some(Arc::new(import_view))
     }
 
+    /// rt's zero-remap import of a pages block's host RAM runs directly into a known Shared copy
+    /// block ([`import_view_runs`]).
+    fn view_run_imports(&self) -> Option<ViewRunImports<RtPlatform>> {
+        Some(Arc::new(import_view_runs))
+    }
+
     /// On Windows, where the first byte of each page a driver imports by its pointer is read and
     /// written back, at every import of it (**measured** on an Intel GPU, with Vulkan alone;
     /// `graphics::decode::surface_cache::shapes`, "The hold"). That it is Windows' kernel, as it
@@ -291,6 +297,35 @@ fn import_view(
     let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
     let imported = rt_platform::import_known(device, sel, first, length, access, then);
     let (block, _, at) = imported?;
+    let (forget, switch) = known_view_controls(device, block, at);
+    Some((at, forget, switch))
+}
+
+/// rt's zero-remap import of guest RAM runs `runs` (`length` bytes total) directly into a known
+/// Shared copy block (`rt_platform::import_known_runs`).
+fn import_view_runs(
+    device: &<RtPlatform as Platform>::Device,
+    runs: &[(HostPtr, u64)],
+    length: u64,
+    access: PagesAccess,
+    then: Box<dyn FnOnce() + Send>,
+) -> Option<ViewRunImport> {
+    let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
+    // SAFETY: `SurfaceView::new_scattered` holds `Lease` until `then` runs, keeping every run in
+    // guest RAM mapped readable (and writable when `!access.read_only()`) for the import's life.
+    let imported =
+        unsafe { rt_platform::import_known_runs(device, sel, runs, length, access, then) };
+    let (block, copy_ptr, at) = imported?;
+    let (forget, switch) = known_view_controls(device, block, at);
+    Some((at, copy_ptr, forget, switch))
+}
+
+/// Builds the `forget` closure and [`KnownSwitch`] for a known view import `block` at `at`.
+fn known_view_controls(
+    device: &<RtPlatform as Platform>::Device,
+    block: rt_platform::RtBlock,
+    at: u64,
+) -> (Box<dyn FnOnce() + Send>, KnownSwitch) {
     let (known, id) = (device.known_blocks().clone(), block.id);
     drop(block);
     // The block's handle while it is forgotten for now, to know it again by.
@@ -315,7 +350,7 @@ fn import_view(
             },
         }
     });
-    Some((at, forget, switch))
+    (forget, switch)
 }
 
 /// rt's refusal of a shape's image in place for `why`, its rows `bytes_per_row` apart: kept for
