@@ -238,18 +238,31 @@ struct VaCalls<'a> {
     turn: Option<Turn>,
 }
 
+impl VaCalls<'_> {
+    /// `result` of one of the picture's calls, by which the display learns that the driver lost
+    /// its contexts (`super::losses`).
+    fn noted(&self, result: Result<(), Error>) -> Result<(), Error> {
+        self.display.noted(self.context.era, result)
+    }
+}
+
 impl PictureCalls<Buffer<'_>> for VaCalls<'_> {
     fn begin(&mut self) -> Result<(), Error> {
         if !self.context.is_ended() {
             self.turn = self.display.turn(FIRST_PICTURE).ok();
         }
         let (display, context, target) = (self.display, self.context.id, self.target);
-        check(
+        #[cfg(test)]
+        if let Some(status) = super::losses::tests::refused_begin() {
+            return self.noted(check("vaBeginPicture", status));
+        }
+        let begun = check(
             "vaBeginPicture",
             // SAFETY: the context and the surface are this display's, alive for the
             // call: their owners outlive it.
             display.call(|raw| unsafe { ffi::vaBeginPicture(raw, context, target) })?,
-        )
+        );
+        self.noted(begun)
     }
 
     fn render(&mut self, group: &[&Buffer<'_>]) -> Result<(), Error> {
@@ -257,7 +270,7 @@ impl PictureCalls<Buffer<'_>> for VaCalls<'_> {
         let mut ids: Vec<ffi::VABufferID> = group.iter().map(|b| b.id).collect();
         let count = i32::try_from(ids.len())
             .map_err(|_| Error::Unsupported("over 2 Gi buffers in a render".into()))?;
-        check(
+        let rendered = check(
             "vaRenderPicture",
             // SAFETY: `ids` holds `count` IDs of this display's live buffers,
             // borrowed until the picture's renders return, so past `vaEndPicture`.
@@ -266,13 +279,14 @@ impl PictureCalls<Buffer<'_>> for VaCalls<'_> {
             self.display.call(|raw| unsafe {
                 ffi::vaRenderPicture(raw, context, ids.as_mut_ptr(), count)
             })?,
-        )
+        );
+        self.noted(rendered)
     }
 
     fn end(&mut self) -> Result<(), Error> {
         let context = self.context.id;
         let turn = self.turn.take();
-        if self.context.first_end() && self.decoder {
+        let ended = if self.context.first_end() && self.decoder {
             self.display.wait_call(
                 FIRST_PICTURE,
                 move |raw| {
@@ -289,7 +303,8 @@ impl PictureCalls<Buffer<'_>> for VaCalls<'_> {
             self.display
                 .call(|raw| unsafe { ffi::vaEndPicture(raw, context) })
         }
-        .and_then(|status| check("vaEndPicture", status))
+        .and_then(|status| check("vaEndPicture", status));
+        self.noted(ended)
     }
 }
 

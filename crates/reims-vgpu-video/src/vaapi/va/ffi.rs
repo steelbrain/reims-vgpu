@@ -40,6 +40,9 @@ pub(crate) type VAProcFilterType = c_int;
 pub(crate) type VAMessageCallback = Option<unsafe extern "C" fn(*mut c_void, *const c_char)>;
 
 pub(crate) const VA_STATUS_SUCCESS: VAStatus = 0;
+/// `VA_STATUS_ERROR_INVALID_CONTEXT`: a picture's calls on a context the driver has not, or lost
+/// at a reset of the GPU (`super::losses`).
+pub(crate) const VA_STATUS_ERROR_INVALID_CONTEXT: VAStatus = 0x05;
 /// `VA_STATUS_ERROR_TIMEDOUT`: `vaSyncSurface2` and `vaSyncBuffer`'s
 /// answer for work not done within their timeout.
 pub(crate) const VA_STATUS_ERROR_TIMEDOUT: VAStatus = 0x26;
@@ -1110,6 +1113,7 @@ mod tests {
         constants!(
             out,
             VA_STATUS_SUCCESS,
+            VA_STATUS_ERROR_INVALID_CONTEXT,
             VA_STATUS_ERROR_TIMEDOUT,
             VA_STATUS_ERROR_UNIMPLEMENTED,
             VA_INVALID_ID,

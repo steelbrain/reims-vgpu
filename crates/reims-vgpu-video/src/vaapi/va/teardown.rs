@@ -90,51 +90,10 @@ impl Stream {
                 samples,
             });
         }
-        let listed = encoder_support(display);
-        let profiles = [
-            Profile::H264High,
-            Profile::H264Main,
-            Profile::H264ConstrainedBaseline,
-        ]
-        .into_iter()
-        .filter(|profile| listed.iter().any(|s| s.profile == *profile))
-        .collect::<Vec<_>>();
-        if profiles.is_empty() {
-            eprintln!(
-                "not run: RVG_VA_H264 names no stream, and the driver lists no encode entrypoint \
-                 for H.264"
-            );
-            return None;
-        }
-        let mut encoder = (profiles.into_iter())
-            .find_map(|profile| {
-                let mut settings = EncoderSettings::new(profile, SIZE.0, SIZE.1);
-                settings.allow_frame_reordering = false;
-                VideoEncoder::new(display, settings).ok()
-            })
-            .expect("an encoder of an H.264 profile the driver lists");
+        let mut encoder = encoder(display)?;
         let mut samples = Vec::new();
         for n in 0..FRAMES {
-            let bytes = noise(n);
-            let row = SIZE.0 as usize;
-            let (luma, chroma) = bytes.split_at(row * SIZE.1 as usize);
-            let input = InputFrame {
-                planes: [
-                    Plane {
-                        data: luma,
-                        bytes_per_row: row,
-                    },
-                    Plane {
-                        data: chroma,
-                        bytes_per_row: row,
-                    },
-                ],
-                pts: i64::try_from(n).unwrap() * 3000,
-                duration: 3000,
-                force_key_frame: false,
-                id: n,
-            };
-            let coded = encoder.encode(&input).expect("a frame taken");
+            let coded = encoder.encode(&input(&noise(n), n)).expect("a frame taken");
             samples.extend(coded.into_iter().map(|c| c.expect("a sample").data));
         }
         samples.extend(
@@ -177,8 +136,52 @@ impl Stream {
     }
 }
 
+/// An encoder of frames at [`SIZE`] by the driver's first H.264 profile that makes one, no frame
+/// reordered; `None`, said on stderr, where the driver lists none ([`Stream::new`]).
+pub(super) fn encoder(display: &Display) -> Option<VideoEncoder> {
+    let listed = encoder_support(display);
+    let profiles = [
+        Profile::H264High,
+        Profile::H264Main,
+        Profile::H264ConstrainedBaseline,
+    ]
+    .into_iter()
+    .filter(|profile| listed.iter().any(|s| s.profile == *profile))
+    .collect::<Vec<_>>();
+    if profiles.is_empty() {
+        eprintln!(
+            "not run: RVG_VA_H264 names no stream, and the driver lists no encode entrypoint for \
+             H.264"
+        );
+        return None;
+    }
+    let made = (profiles.into_iter()).find_map(|profile| {
+        let mut settings = EncoderSettings::new(profile, SIZE.0, SIZE.1);
+        settings.allow_frame_reordering = false;
+        VideoEncoder::new(display, settings).ok()
+    });
+    Some(made.expect("an encoder of an H.264 profile the driver lists"))
+}
+
+/// Frame `n` of a stream at [`SIZE`], its samples `bytes`, to encode.
+pub(super) fn input(bytes: &[u8], n: u64) -> InputFrame<'_> {
+    let row = SIZE.0 as usize;
+    let (luma, chroma) = bytes.split_at(row * SIZE.1 as usize);
+    let plane = |data| Plane {
+        data,
+        bytes_per_row: row,
+    };
+    InputFrame {
+        planes: [plane(luma), plane(chroma)],
+        pts: i64::try_from(n).unwrap() * 3000,
+        duration: 3000,
+        force_key_frame: false,
+        id: n,
+    }
+}
+
 /// Frame `n` of noise at [`SIZE`], NV12.
-fn noise(n: u64) -> Vec<u8> {
+pub(super) fn noise(n: u64) -> Vec<u8> {
     let len = SIZE.0 as usize * SIZE.1 as usize * 3 / 2;
     let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ n.wrapping_mul(0x2545_f491_4f6c_dd1d);
     (0..len)

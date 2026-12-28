@@ -17,6 +17,7 @@ use crate::core::sync::MutexGuard;
 use super::display::{Display, Error, Teardown, check};
 use super::ffi;
 use super::ffi::encode as enc;
+use super::losses::Era;
 use super::surface::{SurfaceFormat, SurfacePool, made_with_context};
 
 /// A `VAProfile`. Drivers may report profiles newer than this crate, so
@@ -699,6 +700,8 @@ impl Drop for Config {
 pub(crate) struct Context {
     display: Display,
     pub(crate) id: ffi::VAContextID,
+    /// When it was made: once past, the driver has lost it (`super::losses`).
+    pub(super) era: Era,
     /// Held so that the config outlives the context: it drops after
     /// [`Context`]'s `drop` has destroyed the context. Read on Windows alone, where a decoder's
     /// context kept takes it along.
@@ -789,6 +792,7 @@ impl Context {
         #[cfg(test)]
         MADE_HERE.with(|made| made.set(made.get() + 1));
         let config = config.into();
+        let era = display.era();
         let mut id = ffi::VA_INVALID_ID;
         let size = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
         let count = i32::try_from(render_targets.len()).unwrap_or(0);
@@ -814,6 +818,7 @@ impl Context {
         Ok(Self {
             display: display.clone_ref(),
             id,
+            era,
             config,
             ended: AtomicBool::new(false),
             #[cfg(windows)]
@@ -865,11 +870,14 @@ impl Context {
             references,
         };
         #[cfg(windows)]
+        let era = display.era();
+        #[cfg(windows)]
         if let Some(kept) = display.take_context(&shape) {
             let pool = kept.pool.clone();
             let context = Self {
                 display: display.clone_ref(),
                 id: kept.id,
+                era,
                 config: kept.config,
                 ended: AtomicBool::new(kept.ended),
                 decoder: Some((shape, kept.pool)),
@@ -893,6 +901,11 @@ impl Context {
             context.decoder = Some((shape, pool.clone()));
         }
         Ok((context, pool))
+    }
+
+    /// Whether the driver has lost the context (`super::losses`): each call on it fails.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.display.is_past(self.era)
     }
 
     /// Whether a picture of the context was ended ([`Self::first_end`]).
@@ -929,7 +942,7 @@ impl Drop for Context {
                 });
                 return;
             }
-            // A stalled pool's: destroyed, as no decoder decodes into the pool again.
+            // A stalled or lost pool's: destroyed, as no decoder decodes into the pool again.
             decoder => decoder.map(|(_, pool)| pool),
         };
         // SAFETY: made by vaCreateContext on this display, destroyed once,

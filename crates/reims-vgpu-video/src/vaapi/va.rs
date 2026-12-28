@@ -44,6 +44,7 @@ mod learned;
 mod libva;
 #[cfg(any(windows, test))]
 mod lifecycle;
+mod losses;
 mod main10_check;
 mod readback;
 #[cfg(windows)]

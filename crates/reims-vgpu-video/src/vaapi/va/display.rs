@@ -28,6 +28,7 @@ use super::import_check::{ImportWrite, ImportWrites};
 use super::learned::Learned;
 #[cfg(windows)]
 use super::lifecycle::{Destroy, Driver, Line};
+use super::losses::{Era, Losses};
 use super::main10_check::LearnedMain10;
 use super::surface::SurfaceFormat;
 
@@ -68,6 +69,9 @@ pub enum Error {
     /// of the same decoder or encoder (`super::wait`): which,
     /// in words.
     Stalled(String),
+    /// The driver lost the decoder's context and its pictures, as at a reset of the GPU
+    /// (`super::losses`).
+    Lost,
 }
 
 impl std::fmt::Display for Error {
@@ -92,6 +96,7 @@ impl std::fmt::Display for Error {
             Self::OutOfSurfaces => write!(f, "every decode surface is held"),
             Self::PlaneTooSmall(plane) => write!(f, "the {plane} plane is too small"),
             Self::Stalled(what) => write!(f, "the GPU did not finish {what}"),
+            Self::Lost => write!(f, "the GPU was reset, and the picture lost"),
         }
     }
 }
@@ -187,6 +192,8 @@ struct DisplayInner {
     /// Its driver calls, and the thread that makes those that may wait for
     /// the GPU.
     calls: Arc<Calls>,
+    /// How many times the driver lost its contexts (`super::losses`).
+    losses: Losses,
     /// On Windows, the display among the process's turns at the driver ([`DRIVER`]).
     #[cfg(windows)]
     line: Line,
@@ -450,6 +457,7 @@ impl Display {
                 #[cfg(windows)]
                 line: Line::new(owner, Arc::clone(&calls)),
                 calls,
+                losses: Losses::default(),
                 version: (major, minor),
                 vendor,
                 path,
@@ -487,6 +495,24 @@ impl Display {
     /// Whether `other` is a handle to this display.
     pub(crate) fn is_same(&self, other: &Display) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// The era of what is made on the display from now on, read before it is made
+    /// (`super::losses`).
+    pub(crate) fn era(&self) -> Era {
+        self.inner.losses.era()
+    }
+
+    /// Whether the driver lost what was made in `era`.
+    pub(crate) fn is_past(&self, era: Era) -> bool {
+        self.inner.losses.is_past(era)
+    }
+
+    /// `result`, of a call on what was made in `era`, which is past from now on where the driver
+    /// answered so.
+    pub(crate) fn noted<T>(&self, era: Era, result: Result<T, Error>) -> Result<T, Error> {
+        self.inner.losses.note(era, &result);
+        result
     }
 
     /// The runtime it was opened on.
@@ -729,11 +755,11 @@ impl Display {
     }
 
     /// A decoder's context of `shape` kept on the display ([`Display::context_let_go`]), whose
-    /// pool has not stalled since, taken back and counted live.
+    /// pool neither stalled nor was lost since, taken back and counted live.
     #[cfg(windows)]
     pub(crate) fn take_context(&self, shape: &ContextShape) -> Option<KeptContext> {
         DRIVER.take(|kept| {
-            self.is_same(kept.display()) && kept.shape == *shape && !kept.pool.is_stalled()
+            self.is_same(kept.display()) && kept.shape == *shape && kept.pool.is_usable()
         })
     }
 }

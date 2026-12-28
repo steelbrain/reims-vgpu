@@ -114,7 +114,7 @@ use crate::core::device_memory::{DeviceImports, DeviceMemory, GuestTarget, Targe
 #[cfg(unix)]
 use crate::core::device_memory::{DmaBufError, SurfaceDmaBuf};
 use crate::core::runtime::MonoTime;
-use crate::core::sync::Mutex;
+use crate::core::sync::{Mutex, MutexGuard};
 use crate::video_delay::{self, Delay, Point};
 
 use super::caps::{Config, Context, Entrypoint, Profile};
@@ -215,21 +215,33 @@ fn keep_last<T>(kept: &mut VecDeque<Arc<T>>, item: &Arc<T>, most: usize) -> Vec<
 /// A video-processing context on no surface, which runs into any import of its
 /// frame size.
 struct SharedContext {
-    context: Context,
-    /// One import's runs issued at a time: a context takes one picture at a
+    /// The frame size it is for.
+    size: (u32, u32),
+    /// Held as an import's runs are issued: a context takes one picture at a
     /// time, and the imports sharing it may run at once.
-    issue: Mutex<()>,
+    context: Mutex<Context>,
 }
 
 impl SharedContext {
     /// A context for frames of `size`.
-    fn new(display: &Display, (width, height): (u32, u32)) -> Result<Self, Error> {
-        let context = Config::new(display, Profile::NONE, Entrypoint::VIDEO_PROC, &mut [])
-            .and_then(|config| Context::new(display, config, width, height, &mut []))?;
-        Ok(Self {
-            context,
-            issue: Mutex::new(()),
-        })
+    fn new(display: &Display, size: (u32, u32)) -> Result<Self, Error> {
+        let context = Mutex::new(Self::made(display, size)?);
+        Ok(Self { size, context })
+    }
+
+    fn made(display: &Display, (width, height): (u32, u32)) -> Result<Context, Error> {
+        Config::new(display, Profile::NONE, Entrypoint::VIDEO_PROC, &mut [])
+            .and_then(|config| Context::new(display, config, width, height, &mut []))
+    }
+
+    /// The context, for an import's runs to be issued on: another in its place where the driver
+    /// lost it (`super::losses`), which the imports of guest buffers outlive.
+    fn to_issue_on(&self, display: &Display) -> Result<MutexGuard<'_, Context>, Error> {
+        let mut context = self.context.lock();
+        if context.is_lost() {
+            *context = Self::made(display, self.size)?;
+        }
+        Ok(context)
     }
 }
 
@@ -815,11 +827,11 @@ impl GuestImport {
             return Err(Error::Unsupported("an import with no context".into()));
         };
         let _running = self.running.lock();
-        let issue = shared.issue.lock();
+        let context = shared.to_issue_on(&self.display)?;
         let mut failed = None;
         let mut issued = 0;
         for strip in &self.strips {
-            let issued_now = self.issue(&shared.context, strip, source, (x, y), width);
+            let issued_now = self.issue(&context, strip, source, (x, y), width);
             #[cfg(test)]
             tests::note(if issued_now.is_ok() {
                 "issued"
@@ -832,7 +844,7 @@ impl GuestImport {
             }
             issued += 1;
         }
-        drop(issue);
+        drop(context);
         let issued = &self.strips[..issued];
         if failed.is_none() {
             between();
@@ -1988,6 +2000,20 @@ mod tests {
             "the size's next import takes its kept context"
         );
         check("an import on the size's kept context", &again, &a);
+        // Its run meets a reset of the GPU (`super::losses`), and the next runs on another context.
+        super::super::losses::tests::lose_at_the_next_picture();
+        let columns = u16::try_from(frame.rect.width).expect("columns");
+        let due = || wait::deadline(&display);
+        let met = again.run(
+            frame.surface.id(),
+            0,
+            0,
+            columns,
+            (&due, Delay::none()),
+            || {},
+        );
+        assert!(matches!(met, Err(Error::Va { .. })), "{met:?}");
+        check("an import whose context was lost", &again, &a);
         drop((again, first));
         let before = drm_memory();
         // Imports of as many other sizes as are kept push the size's context out.

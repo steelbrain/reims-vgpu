@@ -22,6 +22,10 @@
 //! stream's next picture that may start afresh
 //! ([`SurfacePool::late_work_done`]).
 //!
+//! A pool whose display lost its contexts since, as at a reset of the GPU (`super::losses`), is
+//! lost: it lends no surface, and each of its frames fails, as a wait for one the driver never
+//! decoded answers as for one it did. Its decoder makes another at the same pictures.
+//!
 //! On Windows a pool's surfaces are Direct3D 12 textures of ours that the
 //! driver takes as their resources (`shared_surfaces`, `super::d3d12`), so
 //! that the plane draws can read what decodes into them; where the adapter's
@@ -42,6 +46,7 @@ use super::d3d12::{CopyError, SharedTexture};
 use super::display::{Display, Error, Teardown, check};
 use super::ffi;
 use super::image::{self, Image};
+use super::losses::Era;
 use super::readback::{self, ReadbackTimes, Staging, copy_rect};
 use super::target::{Target, TargetFormat, TargetShape};
 use super::vpp_ffi as vpp;
@@ -219,6 +224,8 @@ pub(crate) struct SurfacePool {
 
 struct PoolInner {
     display: Display,
+    /// When it was made: once past, the pool is lost (module docs).
+    era: Era,
     format: SurfaceFormat,
     /// The bits of the samples its surfaces hold: `format`'s depth, or fewer where a stream of
     /// fewer bits decodes into surfaces of a wider format ([`SurfacePool::new_of_depth`]).
@@ -345,6 +352,7 @@ impl SurfacePool {
         count: usize,
     ) -> Result<Self, Error> {
         let inner = Arc::new(PoolInner {
+            era: display.era(),
             display: display.clone_ref(),
             format,
             bits: bits.min(format.bit_depth()),
@@ -385,10 +393,10 @@ impl SurfacePool {
     }
 
     /// A free surface, making one more when none is free (`PoolState::take_or_make`); none from
-    /// a stalled pool. On Linux a surface past those the pool keeps free is destroyed
+    /// a stalled or lost pool. On Linux a surface past those the pool keeps free is destroyed
     /// (`KEPT_FREE`): the one free the longest, so that no work of the GPU's still reads it.
     pub(crate) fn get(&self) -> Result<Surface, Error> {
-        self.inner.stalled()?;
+        self.inner.usable()?;
         let inner = &self.inner;
         let id = inner.state.lock().take_or_make(|made_before| {
             #[cfg(unix)]
@@ -423,14 +431,14 @@ impl SurfacePool {
     }
 
     /// `target` lent as a surface of the pool, a decode's picture: `None` where it is not of the
-    /// pool's display, format and size, or the pool is stalled.
+    /// pool's display, format and size, or the pool is stalled or lost.
     pub(crate) fn lend_target(&self, target: Target) -> Option<Surface> {
         let inner = &self.inner;
         let shape = target.shape();
         let fits = target.is_on(&inner.display)
             && TargetFormat::of(inner.format) == Some(shape.format)
             && shape.coded == (inner.width, inner.height)
-            && inner.stalled().is_ok();
+            && inner.usable().is_ok();
         fits.then(|| Surface {
             id: target.id(),
             pool: Arc::clone(inner),
@@ -453,20 +461,25 @@ impl SurfacePool {
         self.inner.late_work_done.load(Ordering::Acquire)
     }
 
-    /// Whether the pool is stalled (module docs).
+    /// Whether the pool is lost (module docs).
+    pub(crate) fn is_lost(&self) -> bool {
+        self.inner.unlost().is_err()
+    }
+
+    /// Whether a decoder may decode into the pool: neither stalled nor lost (module docs).
     #[cfg(windows)]
-    pub(crate) fn is_stalled(&self) -> bool {
-        self.inner.stalled.get().is_some()
+    pub(crate) fn is_usable(&self) -> bool {
+        self.inner.usable().is_ok()
     }
 
     /// Readies the pool to be kept with its decoder's context for a decoder of its shape
-    /// (`Context`'s drop): `false`, with nothing done, where it is stalled, which no decoder is
+    /// (`Context`'s drop): `false`, with nothing done, where it is stalled or lost, which no decoder is
     /// to decode into again; else `true`, its video-processing context let go first, which as a
     /// context living on the display would keep what is kept there from ever being destroyed
     /// (`Display::release_teardown`).
     #[cfg(windows)]
     pub(crate) fn ready_to_keep(&self) -> bool {
-        if self.is_stalled() {
+        if !self.is_usable() {
             return false;
         }
         let processing = self.inner.processing.lock().take();
@@ -944,11 +957,11 @@ impl Surface {
     }
 
     /// Waits for the surface's decode to finish, until `deadline`: past it
-    /// the pool is stalled, and a stalled pool's surfaces fail at once. A
+    /// the pool is stalled, and a stalled or lost pool's surfaces fail at once. A
     /// target's decode that may still be running is kept then
     /// ([`keep_stalled_target`]).
     pub(crate) fn sync_by(&self, deadline: MonoTime) -> Result<(), Error> {
-        let (synced, decoding) = match self.pool.stalled() {
+        let (synced, decoding) = match self.pool.usable() {
             Err(error) => (Err(error), Delay::none()),
             Ok(()) => {
                 // A test's slow decode ([`Point::DecodeWait`]): none in any other build.
@@ -963,6 +976,9 @@ impl Surface {
                 if let Err(Error::Stalled(what)) = &synced {
                     PoolInner::stall_delayed(&self.pool, what, decoding);
                 }
+                // A loss met by another picture meanwhile makes this wait answer success.
+                let synced =
+                    (self.display().noted(self.pool.era, synced)).and_then(|()| self.pool.unlost());
                 (synced, decoding)
             }
         };
@@ -995,7 +1011,9 @@ impl Surface {
         let started = self.display().runtime().now();
         self.sync_by(deadline)?;
         let read = self.read_back_synced(self.display().runtime().elapsed_since(started), deadline);
-        self.stalled_if(read)
+        let read = self.stalled_if(read)?;
+        // Read back over a loss its own copy met, its picture may never have been decoded.
+        self.pool.unlost().map(|()| read)
     }
 
     /// [`Surface::read_back`] of a surface whose decode took `wait`, its
@@ -1165,8 +1183,17 @@ fn keep_stalled_target<T: Clone>(
 }
 
 impl PoolInner {
-    /// `Err` where the pool is stalled (module docs).
-    fn stalled(&self) -> Result<(), Error> {
+    /// `Err` where the pool is lost (module docs).
+    fn unlost(&self) -> Result<(), Error> {
+        match self.display.is_past(self.era) {
+            true => Err(Error::Lost),
+            false => Ok(()),
+        }
+    }
+
+    /// `Err` where the pool is stalled or lost (module docs).
+    fn usable(&self) -> Result<(), Error> {
+        self.unlost()?;
         match self.stalled.get() {
             Some(what) => Err(Error::Stalled(format!(
                 "{what}, of an earlier frame of the pool"

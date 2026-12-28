@@ -93,9 +93,10 @@ impl Session {
 }
 
 /// Lets go of `session` where its pool stalled and the GPU was since found
-/// done with it, and whether it did: an accelerator's `renew`.
+/// done with it, or where the driver lost it (`super::losses`), and whether
+/// it did: an accelerator's `renew`.
 pub(super) fn renew(session: &mut Option<Session>) -> bool {
-    session.take_if(|s| s.pool.late_work_done()).is_some()
+    (session.take_if(|s| s.pool.late_work_done() || s.pool.is_lost())).is_some()
 }
 
 /// The largest picture a driver's decoder of a profile takes, on each side it

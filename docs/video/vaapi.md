@@ -999,6 +999,20 @@ next picture that may start afresh, as NVDEC's does ([nvidia.md](nvidia.md),
 "Waiting for the GPU"), and an encoder another session at its next frame,
 which is an IDR picture (`Accelerator::renew`, `src/codec/encode/encoder.rs`).
 
+**A reset of the GPU** ends a process that decodes on radeonsi up to Mesa
+26.3. From 27.0 on the driver is to answer it, by what its development branch
+does (read from code on 2026-12-27, not measured): the picture whose
+`vaEndPicture` meets the reset fails with `VA_STATUS_ERROR_INVALID_CONTEXT`,
+and so does each later call on any context the display had. Those are lost
+together, whichever session met the reset (`src/vaapi/va/losses.rs`): each
+picture of theirs not yet read fails, as `vaSyncSurface2` answers success for
+one the driver never decoded, and each session opens anew at its next picture
+that may start afresh, or an encoder at its next frame. Where the driver makes
+no new context either, that picture fails as it does on a host whose driver
+makes none, and the pictures after it try again. A picture waited for between
+the reset and the `vaEndPicture` that finds it can't be told from a decoded
+one.
+
 **What the waits answer**, measured on the RX 7900 XTX and the Radeon 780M
 (radeonsi, Mesa 26.2.4, libva 2.24.1, 2026-10-25), the questions asked
 again and again before each of ffmpeg n9.0.2's own syncs by a library of
