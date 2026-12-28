@@ -846,10 +846,9 @@ fn a_decoder_maps_one_picture_at_a_time() {
     assert_eq!(MAPPED.lock().1, 1, "one frame mapped at a time");
 }
 
-/// The public stream path on a leased GPU. Keep the two real decoders
-/// checked out while the worker fills the pool. A new stream must take a
-/// spare and yield the very same pixels as the two freshly made decoders.
-#[cfg(windows)]
+/// Two streams of one small shape on a leased GPU, both decoders in use, have spares made
+/// (`nvdec::decoder`'s `reserve`), and the next stream takes one and decodes to the pictures it
+/// has on a decoder made for it.
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_burst_of_leased_decoders_takes_spares_with_identical_pixels() {
@@ -878,22 +877,34 @@ fn a_burst_of_leased_decoders_takes_spares_with_identical_pixels() {
             8,
         );
         let leased = || AnnexBDecoder::new(GpuSource::from(owner.lease()), codec, &runtime);
-        let mut first = leased();
-        let expected = picture_md5s(&mut first, &input);
+        let expected = picture_md5s(&mut leased(), &input);
         assert!(!expected.is_empty());
-        let mut second = leased();
-        assert_eq!(picture_md5s(&mut second, &input), expected);
-        let limit = runtime.deadline_in(Duration::from_secs(10));
-        while spare_count(&gpu) < 4 && runtime.now() < limit {
-            runtime.sleep_until(runtime.deadline_in(Duration::from_millis(5)));
+        destroy_kept();
+        let started = || {
+            let mut decoder = leased();
+            (decoder.parameter_sets(&input.0)).expect("the parameter sets");
+            drop(decoder.decode(&input.1[0]).expect("the first picture"));
+            decoder
+        };
+        // Two streams start one after the other. On a host so busy that they are no run, more than
+        // a second apart, two more do.
+        let mut streams = Vec::new();
+        for _ in 0..10 {
+            streams.extend([started(), started()]);
+            let limit = runtime.deadline_in(Duration::from_secs(3));
+            while spare_count(&gpu) < 4 && runtime.now() < limit {
+                runtime.sleep_until(runtime.deadline_in(Duration::from_millis(5)));
+            }
+            if spare_count(&gpu) == 4 {
+                break;
+            }
         }
         assert_eq!(spare_count(&gpu), 4, "{profile:?}");
         let taken = TAKEN.load(Ordering::Relaxed);
         let mut third = leased();
         assert_eq!(picture_md5s(&mut third, &input), expected);
         assert_eq!(TAKEN.load(Ordering::Relaxed), taken + 1);
-        assert_eq!(spare_count(&gpu), 3);
-        drop((first, second, third));
+        drop((streams, third));
         destroy_kept();
     }
 }

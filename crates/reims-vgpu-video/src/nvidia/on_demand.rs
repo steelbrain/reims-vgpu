@@ -27,7 +27,7 @@
 //! - **A limit.** A session a guest's app keeps open without using it, a paused video's, holds its
 //!   lease, and with it the context and the GPU's clocks.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::core::runtime::{Bell, MonoTime, Runtime, park_for_good};
@@ -350,10 +350,9 @@ impl<T: Send + Sync + 'static> Lease<T> {
         }
     }
 
-    /// Whether this GPU still belongs to a running host. An optional worker
-    /// makes no new decoders when only the outstanding leases remain.
-    #[cfg(windows)]
-    pub(crate) fn has_owner(&self) -> bool {
+    /// Whether the [`OnDemand`] it was taken of is still there: without it the context goes with
+    /// the last lease.
+    fn has_owner(&self) -> bool {
         !self.shared.state.lock().gone
     }
 
@@ -414,6 +413,32 @@ impl<T: Send + Sync + 'static> Drop for Lease<T> {
         drop(gone);
         if watch {
             shared.watch();
+        }
+    }
+}
+
+/// Runs `work` up to `times` times on the open GPU of `lease`, each with its number, until it
+/// answers `false`: a thread's work that no session waits for, each time a step of the exit gate
+/// ([`Runtime::exit_step_at`]). It ends where the session's lease, or the GPU's owner, went, and a
+/// lease is held for each run alone, so that the work keeps the context open no longer than the one
+/// run a session's end finds it in; what a run left on the GPU goes with the context, after it
+/// ([`OnDemand::new`]'s `before_let_go`).
+pub(crate) fn optional_work<T: Send + Sync + 'static>(
+    runtime: &dyn Runtime,
+    lease: &Weak<Lease<T>>,
+    times: usize,
+    mut work: impl FnMut(usize, &Arc<T>) -> bool,
+) {
+    for n in 0..times {
+        let Some(_step) = runtime.exit_step() else {
+            park_for_good()
+        };
+        let Some(lease) = lease.upgrade().filter(|lease| lease.has_owner()) else {
+            return;
+        };
+        let Ok(gpu) = lease.gpu() else { return };
+        if !work(n, &gpu) {
+            return;
         }
     }
 }

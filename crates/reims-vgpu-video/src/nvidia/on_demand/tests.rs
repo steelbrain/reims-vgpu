@@ -230,12 +230,126 @@ fn a_context_goes_with_its_owner_or_with_the_last_lease_after_it() {
     assert_eq!(host.open.load(Ordering::SeqCst), 0, "idle");
     let gpu = on_demand(&host, hour, |_| {});
     let lease = gpu.lease();
-    #[cfg(windows)]
     assert!(lease.has_owner());
     drop(gpu);
-    #[cfg(windows)]
     assert!(!lease.has_owner());
     assert!(lease.gpu().is_ok(), "held by a session");
     drop(lease);
     assert_eq!(host.open.load(Ordering::SeqCst), 0, "its last lease");
+}
+
+/// A runtime whose exit began: it gives no step.
+struct Exiting;
+
+impl Runtime for Exiting {
+    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        StdRuntime.spawn(name, body)
+    }
+
+    fn now(&self) -> MonoTime {
+        StdRuntime.now()
+    }
+
+    fn wait_until(
+        &self,
+        cv: &crate::core::sync::Condvar,
+        rings: &mut crate::core::sync::MutexGuard<'_, crate::core::runtime::Rings>,
+        deadline: MonoTime,
+    ) -> crate::core::runtime::TimedOut {
+        StdRuntime.wait_until(cv, rings, deadline)
+    }
+
+    fn sleep_until(&self, deadline: MonoTime) {
+        StdRuntime.sleep_until(deadline);
+    }
+
+    fn exit_step_at(
+        &self,
+        _site: &'static std::panic::Location<'static>,
+    ) -> Option<crate::core::runtime::ExitStep> {
+        None
+    }
+}
+
+/// How many times [`optional_work`] ran its work on `lease`, asked to run it four times, each run
+/// answering `more`.
+fn runs(lease: &Weak<Lease<Fake>>, more: bool) -> usize {
+    let mut runs = 0;
+    optional_work(&StdRuntime, lease, 4, |n, _| {
+        assert_eq!(n, runs);
+        runs += 1;
+        more
+    });
+    runs
+}
+
+/// Work no session waits for runs as often as it is asked to, or until it answers that no more is
+/// wanted, and not at all once the session went or the GPU's owner did.
+#[test]
+fn optional_work_ends_with_the_session_and_with_the_owner() {
+    let host = Arc::new(Host::default());
+    let gpu = on_demand(&host, Duration::from_secs(3600), |_| {});
+    let lease = gpu.lease();
+    assert_eq!(runs(&Arc::downgrade(&lease), true), 4);
+    assert_eq!(runs(&Arc::downgrade(&lease), false), 1);
+    let session = Arc::downgrade(&lease);
+    drop(lease);
+    assert_eq!(runs(&session, true), 0, "the session went");
+    let lease = gpu.lease();
+    drop(gpu);
+    assert_eq!(runs(&Arc::downgrade(&lease), true), 0, "the owner went");
+    drop(lease);
+    assert_eq!(host.open.load(Ordering::SeqCst), 0);
+}
+
+/// Once the process's exit began, the thread of such work parks before it runs any.
+#[test]
+fn optional_work_makes_no_call_once_the_exit_began() {
+    let host = Arc::new(Host::default());
+    let gpu = on_demand(&host, Duration::from_secs(3600), |_| {});
+    let lease = gpu.lease();
+    let session = Arc::downgrade(&lease);
+    let (ran, runs) = mpsc::channel();
+    // Parked for good: the test's process ends beside it, as a host's does.
+    let started = StdRuntime.spawn(
+        "test-optional-work",
+        Box::new(move || {
+            optional_work(&Exiting, &session, 4, |_, _| ran.send(()).is_ok());
+        }),
+    );
+    assert!(started.is_ok());
+    assert_eq!(
+        runs.recv_timeout(Duration::from_millis(200)),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "neither run nor returned"
+    );
+}
+
+/// A session that ends while such work runs leaves the context open until that run is over and no
+/// longer: no other run starts, and what the run left on the GPU goes with the context.
+#[test]
+fn a_context_goes_after_the_run_its_session_ended_in_with_what_it_left() {
+    let host = Arc::new(Host::default());
+    let pool: Arc<Mutex<Vec<Arc<Fake>>>> = Arc::default();
+    let emptied = Arc::clone(&pool);
+    let gpu = on_demand(&host, SHORT, move |_| emptied.lock().clear());
+    let lease = gpu.lease();
+    lease.gpu().expect("open");
+    let session = Arc::downgrade(&lease);
+    let mut session_lease = Some(lease);
+    let mut runs = 0;
+    optional_work(&StdRuntime, &session, 4, |_, made_on| {
+        session_lease = None;
+        std::thread::sleep(SHORT * 3);
+        assert_eq!(host.open.load(Ordering::SeqCst), 1, "open for the run");
+        pool.lock().push(Arc::clone(made_on));
+        runs += 1;
+        true
+    });
+    assert_eq!(runs, 1);
+    assert!(
+        eventually(|| host.open.load(Ordering::SeqCst) == 0),
+        "let go"
+    );
+    assert!(pool.lock().is_empty());
 }

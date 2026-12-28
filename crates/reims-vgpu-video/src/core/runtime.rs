@@ -82,10 +82,14 @@ pub trait Runtime: Send + Sync {
     /// asked for, or ends the process.
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
-    /// Start optional work only on a host with a fallible thread launcher.
-    #[cfg(windows)]
-    fn try_spawn_video_spare(&self, _body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::Unsupported.into())
+    /// [`Runtime::spawn`] for work nothing needs, whose start may fail with no harm: `Err` where no
+    /// thread starts, on every runtime.
+    fn spawn_optional(
+        &self,
+        name: &'static str,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> std::io::Result<()> {
+        self.spawn(name, body)
     }
 
     /// Now, on the monotonic clock, which counts the time the host sleeps.

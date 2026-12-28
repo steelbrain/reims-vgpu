@@ -93,6 +93,8 @@
 //! them, the one kept longest destroyed first past it, and the rest stay until
 //! their GPU's idle context is let go (`crate::nvidia::on_demand`): a kept
 //! decoder costs its memory, and holds its GPU's context open.
+//! A run of short streams has a few more made ahead, which are kept with them
+//! ([`reserve`]).
 //!
 //! **Its waits are bounded** (`crate::nvidia::wait`). A picture's decode is asked
 //! after with `cuvidGetDecodeStatus` until it is no longer in progress,
@@ -359,7 +361,6 @@ impl Drop for Inner {
         // SAFETY: the stream is taken once, here, as the decoder goes.
         let stream = unsafe { ManuallyDrop::take(&mut self.stream) };
         let made = Made {
-            #[cfg(windows)]
             spare: false,
             gpu: Arc::clone(&self.gpu),
             nvdec: self.nvdec,
@@ -382,7 +383,7 @@ impl Drop for Inner {
 /// A decoder's handle, with what a decoder taking it needs: kept as its last
 /// user goes ([`keep`]), or destroyed.
 struct Made {
-    #[cfg(windows)]
+    /// Whether it was made ahead of any stream and none took it yet ([`reserve`]).
     spare: bool,
     gpu: Arc<Gpu>,
     nvdec: &'static Nvdec,
@@ -475,8 +476,8 @@ pub(crate) static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 #[cfg(test)]
 pub(crate) static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Spares still available on this exact device, for the hardware test.
-#[cfg(all(windows, test))]
+/// The spares kept on `gpu`, for a test of the hardware.
+#[cfg(test)]
 pub(crate) fn spare_count(gpu: &Gpu) -> usize {
     KEPT.lock()
         .iter()
@@ -490,21 +491,41 @@ pub(crate) fn destroy_kept() {
     destroy_kept_where(|_| true);
 }
 
-/// Destroys every decoder kept on `gpu`, each of which holds its context.
-pub(crate) fn destroy_kept_on(gpu: &Gpu) {
-    destroy_kept_where(|made| made.gpu.context() == gpu.context());
+/// Destroys every decoder kept on `gpu`, each of which holds its context: whether there was one.
+pub(crate) fn destroy_kept_on(gpu: &Gpu) -> bool {
+    destroy_kept_where(|made| made.gpu.context() == gpu.context())
 }
 
-fn destroy_kept_where(goes: impl Fn(&Made) -> bool) {
+/// What `make` makes, tried once more where it fails and `empty` then gave up something kept: a
+/// kept decoder, a spare one above all, never costs a stream its own on a GPU short of memory.
+fn make_in_room<T>(
+    mut make: impl FnMut() -> Result<T, Error>,
+    empty: impl FnOnce() -> bool,
+) -> Result<T, Error> {
+    match make() {
+        Err(e) if empty() => {
+            log::warn!(
+                kind:% = e;
+                "an NVDEC decoder is made again, the kept ones destroyed: {e}"
+            );
+            make()
+        }
+        made => made,
+    }
+}
+
+fn destroy_kept_where(goes: impl Fn(&Made) -> bool) -> bool {
     let gone: Vec<Made> = {
         let mut kept = KEPT.lock();
         let (gone, stay) = kept.drain(..).partition(goes);
         *kept = stay;
         gone
     };
+    let any = !gone.is_empty();
     for made in gone {
         made.destroy();
     }
+    any
 }
 
 /// The bytes of `spec`'s decode surfaces: 4:2:0's, 4:2:2's or 4:4:4's samples, at one byte
@@ -596,8 +617,8 @@ fn over_budget(bytes: &[u64], budget: u64) -> usize {
         .count()
 }
 
-/// Keeps the returned decoder. Evict unused spares first, then the oldest
-/// decoders of real streams until the pool fits its budget.
+/// Keeps `made`, and destroys kept decoders past the budget: the spares, which lie first
+/// ([`reserve`]), then the ones longest kept.
 fn keep(made: Made) {
     let gone: Vec<Made> = {
         let mut kept = KEPT.lock();
@@ -635,7 +656,6 @@ fn pick_on_gpu(
     pick(on_gpu.iter().map(|&(_, spec)| spec), want).map(|at| on_gpu[at].0)
 }
 
-#[cfg(windows)]
 mod reserve;
 
 /// An NVDEC decoder.
@@ -712,7 +732,6 @@ impl Decoder {
                 Ok(()) => {
                     #[cfg(test)]
                     TAKEN.fetch_add(1, Ordering::Relaxed);
-                    #[cfg(windows)]
                     reserve::requested(&source, &gpu, *spec, output);
                     return Ok(Self::of(made, size, source));
                 }
@@ -723,15 +742,18 @@ impl Decoder {
                 }
             }
         }
-        let made = Self::make(gpu, nvdec, spec, output)?;
-        #[cfg(windows)]
+        let made = make_in_room(
+            || Self::make(&gpu, nvdec, spec, output),
+            || destroy_kept_on(&gpu),
+        )?;
         reserve::requested(&source, &made.gpu, *spec, output);
         Ok(Self::of(made, (spec.width, spec.height), source))
     }
 
-    /// Make a fresh decoder for an already checked format and specification.
+    /// Makes a decoder for `spec`, which NVDEC said it decodes into `output` ([`Decoder::new`]).
+    /// No lock of the crate's is held for it.
     fn make(
-        gpu: Arc<Gpu>,
+        gpu: &Arc<Gpu>,
         nvdec: &'static Nvdec,
         spec: &DecoderSpec,
         output: SurfaceFormat,
@@ -756,7 +778,7 @@ impl Decoder {
         info.ulTargetWidth = width;
         info.ulTargetHeight = height;
         info.ulNumOutputSurfaces = OUTPUT_SURFACES;
-        let stream = Stream::new(&gpu)?;
+        let stream = Stream::new(gpu)?;
         let mut handle: CUvideodecoder = std::ptr::null_mut();
         {
             let _current = gpu.push()?;
@@ -768,9 +790,8 @@ impl Decoder {
         MADE.fetch_add(1, Ordering::Relaxed);
         let size = (spec.width, spec.height);
         Ok(Made {
-            #[cfg(windows)]
             spare: false,
-            gpu,
+            gpu: Arc::clone(gpu),
             nvdec,
             spec: DecoderSpec { surfaces, ..*spec },
             output,
@@ -785,8 +806,7 @@ impl Decoder {
     /// was had from.
     fn of(made: Made, size: (u32, u32), source: GpuSource) -> Self {
         let Made {
-            #[cfg(windows)]
-                spare: _,
+            spare: _,
             gpu,
             nvdec,
             spec,
@@ -2607,6 +2627,37 @@ pub(crate) mod tests {
             None,
             "none on its GPU"
         );
+    }
+
+    /// A stream's decoder that can't be made is tried once more with the kept ones destroyed, where
+    /// there were any, so that a spare never costs a stream its own; one that is made leaves them.
+    #[test]
+    fn a_decoder_that_does_not_fit_beside_the_kept_ones_is_made_without_them() {
+        let make = |kept: &Cell<usize>, needs_all: bool| {
+            let tries = Cell::new(0);
+            let made = make_in_room(
+                || {
+                    tries.set(tries.get() + 1);
+                    if needs_all && kept.get() != 0 {
+                        return Err(Error::Unsupported("no memory".to_owned()));
+                    }
+                    Ok(())
+                },
+                || kept.replace(0) != 0,
+            );
+            (made.is_ok(), tries.get(), kept.get())
+        };
+        assert_eq!(make(&Cell::new(4), false), (true, 1, 4));
+        assert_eq!(make(&Cell::new(4), true), (true, 2, 0));
+        let tries = Cell::new(0);
+        let failed: Result<(), Error> = make_in_room(
+            || {
+                tries.set(tries.get() + 1);
+                Err(Error::OutOfSurfaces)
+            },
+            || false,
+        );
+        assert_eq!((failed, tries.get()), (Err(Error::OutOfSurfaces), 1));
     }
 
     /// Past the budget, the decoders kept longest go first, until the rest fit; a decoder alone

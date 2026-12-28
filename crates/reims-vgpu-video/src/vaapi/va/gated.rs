@@ -53,11 +53,6 @@ impl Runtime for GatedRuntime {
         StdRuntime.spawn(name, body)
     }
 
-    #[cfg(windows)]
-    fn try_spawn_video_spare(&self, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-        self.spawn("test-nvdec-spare", body)
-    }
-
     fn now(&self) -> MonoTime {
         StdRuntime.now()
     }

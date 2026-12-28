@@ -57,9 +57,13 @@ impl<P: Platform> Runtime for PlatformRuntime<P> {
         Ok(())
     }
 
-    #[cfg(windows)]
-    fn try_spawn_video_spare(&self, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-        crate::singleton::spawn_off_wake_path("reims-vgpu-video.nvdec-spare", body).map(drop)
+    /// Not one of the platform's, which ends the process where none starts.
+    fn spawn_optional(
+        &self,
+        name: &'static str,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> std::io::Result<()> {
+        crate::singleton::spawn_off_wake_path(name, body).map(drop)
     }
 
     fn now(&self) -> MonoTime {
