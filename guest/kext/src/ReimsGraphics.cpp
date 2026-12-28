@@ -1493,9 +1493,9 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		resumed();
 #if defined(__x86_64__)
 		endPointerGlide();
+#endif
 		if (RgfxTrackpadDevice *trackpad = __atomic_load_n(&trackpadDevice, __ATOMIC_ACQUIRE))
 			trackpad->lift();
-#endif
 		return;
 	default:
 		// The creates' and queries' answers, a POOL_TAKE's POOL_BLOCK, a PRIVATE_TAKE's

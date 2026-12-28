@@ -4763,9 +4763,8 @@ settings.
 - **No finger left behind.** A guest that starts again has a new trackpad with
   none on it, and the device forgets at the guest's reset what it owed the last
   one. A VM that comes back from a suspension has lost the window whose lift
-  would have come, so the kext lifts every finger at `RESUMED` ("The resume").
-  An arm64 VM can't be suspended, and is told no `RESUMED`: it needs one for
-  this too before it can be.
+  would have come, so the kext lifts every finger at `RESUMED` ("The resume"),
+  on an arm64 guest too, where only a stop or the host's sleep sends one so far.
 - **Compatibility.** A guest that does not name `RGFX_SCROLL_DEVICE_TOUCHES`
   (every kext built before it) is sent no `TOUCHES`: the
   window leaves the touchpad's gesture to Windows, whose wheel messages scroll
