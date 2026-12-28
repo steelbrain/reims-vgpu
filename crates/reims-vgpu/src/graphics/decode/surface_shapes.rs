@@ -3961,14 +3961,11 @@ mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
     }
 
-    /// A whole-extent reconcile whose written span was cleared by a deferred full refill running
-    /// before its command buffer finishes still records that span in `cache.changed` at finish,
-    /// so a staged download copies the written bytes out instead of skipping them.
-    #[test]
-    fn a_deferred_refill_before_finish_does_not_drop_a_reconciled_shapes_changed_span() {
+    /// A rig whose cache's buffer holds its pages and has a texture over it, with a shape over
+    /// texture 21, which a command buffer's encoder copies whole into the buffer as it writes it.
+    fn shaped_in_buffer() -> Rig {
         let mut r = shaped_staged();
-        let cache = cache_id(&r);
-        let _a = texture_image(&mut r, 21, 80, (32, 8));
+        texture_image(&mut r, 21, 80, (32, 8));
         over_buffer(&mut r, 30, (32, 8));
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
         complete_staged(&r);
@@ -3977,57 +3974,105 @@ mod tests {
         use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
         complete_staged(&r);
         assert!(!r.dec.caches().lacks(BLOCK));
+        r
+    }
 
+    /// A command buffer of a second queue writes the shape of [`shaped_in_buffer`] behind a copy
+    /// of the cache that waits for one of a first queue, whose finish has the copy made: before
+    /// the writer finishes, or, where `writer_first`, after. The copy is a fill for the writer's
+    /// use, of a newer generation, or the download `before` asks once the first command buffer
+    /// has begun. The bytes a staged download then copies out of the cache, each by (offset,
+    /// length).
+    fn written_behind_a_copy(
+        writer_first: bool,
+        generation: u64,
+        before: impl FnOnce(&Rig),
+    ) -> Vec<(u64, u64)> {
+        let r = shaped_in_buffer();
+        let cache = cache_id(&r);
         let queue = r.device.new_command_queue().unwrap();
         let other = r.device.new_command_queue().unwrap();
-        let writes_gen0 = [RgfxOpSurfaceUse {
-            flags: RGFX_SURFACE_USE_WRITES,
-            ..reading(BLOCK, 0)[0]
-        }];
-        let writes_gen1 = [RgfxOpSurfaceUse {
-            flags: RGFX_SURFACE_USE_WRITES,
-            ..reading(BLOCK, 1)[0]
-        }];
-
-        // Queue 1 holds an earlier command buffer open so queue 2's newer generation defers its
-        // full refill.
+        let writes = |generation| {
+            [RgfxOpSurfaceUse {
+                flags: RGFX_SURFACE_USE_WRITES,
+                ..reading(BLOCK, generation)[0]
+            }]
+        };
+        let caches = &r.dec.surface_caches;
         let first = queue.command_buffer().unwrap();
-        let (_, first_uses) = (r.dec.surface_caches)
-            .before(&r.device, &first, &writes_gen0, &NO_REACH)
+        let (_, first_uses) = caches
+            .before(&r.device, &first, &writes(0), &NO_REACH)
             .unwrap();
-
+        before(&r);
         let writer = other.command_buffer().unwrap();
-        let (waits, writer_uses) = (r.dec.surface_caches)
-            .before(&r.device, &writer, &writes_gen1, &NO_REACH)
+        let (waits, writer_uses) = caches
+            .before(&r.device, &writer, &writes(generation), &NO_REACH)
             .unwrap();
-        assert!(waits, "the newer generation's refill is deferred");
+        assert!(waits, "the writer's work follows the copy on the GPU");
         let mut writer_uses = writer_uses.unwrap();
         let shape = {
             let entry = r.dec.entry(21).unwrap();
             entry.shape.as_ref().unwrap().reference.clone_ref()
         };
-        writer_uses.saw_shapes_written([(BLOCK, shape.clone_ref())]);
-        writer_uses.saw_shapes_in_buffer([(BLOCK, shape.id())]);
+        let written = [(BLOCK, shape.clone_ref())];
+        let (failure, in_buffer) = caches.reconcile_shapes(&writer, &written, &[]);
+        assert_eq!(failure, surface_cache::Failure::None);
+        assert_eq!(in_buffer, [(BLOCK, shape.id())]);
+        writer_uses.saw_shapes_written(written);
+        writer_uses.saw_shapes_in_buffer(in_buffer);
 
-        // Finishing `first` runs the deferred full refill, which clears `cache.changed` and
-        // retires the deferred entry before `writer` finishes.
-        (r.dec.surface_caches)
-            .finish(&r.device, 1, &first, first_uses.unwrap(), || first.commit())
-            .unwrap();
-        complete_staged(&r);
-
-        // Now `writer` finishes on the immediate `already_in_buffer && !cache.lacks` path.
-        (r.dec.surface_caches)
-            .finish(&r.device, 2, &writer, writer_uses, || writer.commit())
-            .unwrap();
+        let mut finishes = [(1, first, first_uses.unwrap()), (2, writer, writer_uses)];
+        if writer_first {
+            finishes.reverse();
+        }
+        for (queue, cb, uses) in finishes {
+            caches
+                .finish(&r.device, queue, &cb, uses, || cb.commit())
+                .unwrap();
+            if !writer_first {
+                complete_staged(&r);
+            }
+        }
         complete_staged(&r);
 
         let (back, out) = staged_download(&r, cache, 0x33);
-        assert!(back.is_empty(), "shape was already reconciled into buffer");
-        assert!(
-            !out.is_empty(),
-            "staged download must still copy the reconciled shape's span out"
-        );
+        assert!(back.is_empty(), "the buffer has the shape's write already");
+        let copied = out.iter().map(|&(_, from, _, length)| (from, length));
+        copied.collect()
+    }
+
+    /// A shape's write that its encoder's end copied into the cache's buffer goes out with the
+    /// next download, though a fill or a download asked before its command buffer was made during
+    /// its walk, or after its finish, and emptied the record of what the buffer holds past the
+    /// pages.
+    #[test]
+    fn a_copy_asked_before_a_writer_leaves_its_write_for_the_next_download() {
+        let shape = [(0, 1024)];
+        let download = |r: &Rig| {
+            let done = download(r, BLOCK);
+            assert!(!done.load(Ordering::SeqCst), "it waits for the first");
+        };
+        for writer_first in [false, true] {
+            let fill = written_behind_a_copy(writer_first, 1, |_| ());
+            assert_eq!(fill, shape, "a fill, the writer first: {writer_first}");
+            let out = written_behind_a_copy(writer_first, 0, download);
+            assert_eq!(out, shape, "a download, the writer first: {writer_first}");
+        }
+    }
+
+    /// A download copies such a write out once: the next one finds nothing to copy.
+    #[test]
+    fn a_shapes_write_in_the_buffer_goes_out_once() {
+        let mut r = shaped_in_buffer();
+        let cache = cache_id(&r);
+        staged_download(&r, cache, 0x22);
+        write(&mut r, 0x103, 21, (16, 4));
+        complete_staged(&r);
+        let (back, out) = staged_download(&r, cache, 0x33);
+        assert!(back.is_empty());
+        let copied: Vec<_> = (out.iter()).map(|c| (c.1, c.3)).collect();
+        assert_eq!(copied, [(0, 1024)], "the shape's bytes alone");
+        assert_eq!(staged_download(&r, cache, 0x44), (vec![], vec![]));
     }
 
     /// While a texture over the cache's buffer itself lives, a command buffer that uses the cache

@@ -324,7 +324,10 @@
 //!   encoded: a shape's write-back before a download or a fill ([`shapes::write_back`]), the
 //!   shape's whole extent at its place, and a copy of a shape's overlap into the shapes that share
 //!   it, which goes through the buffer ([`shapes::copy_overlaps`]), its source's extent. A copy
-//!   encoded between the cache and its named pages, either way, empties the record. The record is
+//!   encoded between the cache and its named pages, either way, empties the record. One asked
+//!   before a command buffer may be encoded during that one's walk, and runs before it on the GPU:
+//!   the range of a shape its walk copied into the buffer, and which stays clean, is marked again
+//!   as it finishes ([`SurfaceCache::wrote_in_buffer`]). The record is
 //!   whole, and the copy moves every texel as before, wherever the host cannot name the bytes:
 //!   from the cache's make to its first copy with its pages named, where its pages may hold a
 //!   byte of the guest's then (every cache's but a fresh deferred block's, whose pages read zero
@@ -1272,6 +1275,25 @@ impl<P: Platform> SurfaceCache<P> {
     fn wrote_shapes(&mut self, ids: &[u64]) {
         for shape in self.shapes.iter().filter(|s| ids.contains(&s.id())) {
             self.changed.add(shape.key.span());
+        }
+    }
+
+    /// The shape `id` was written by a command buffer that copied its whole extent into the
+    /// cache's buffer after its last write ([`SurfaceCaches::reconcile_shapes`]): the cache is
+    /// written, and those bytes may differ from the pages', any where the shape is gone. The walk
+    /// that copied them recorded them too, but a copy asked before the command buffer and made
+    /// during its walk, a fill or one into the pages, emptied that record ([`Self::changed`]),
+    /// though the buffer's work runs after it on the GPU. Where the buffer lacks the pages, the
+    /// shape is written as one that is not in it ([`Self::shape_written`]), counted in `counts`.
+    fn wrote_in_buffer(&mut self, id: u64, counts: &mut shapes::ShapeCounts) {
+        if self.lacks {
+            self.written |= self.shape_written(id, counts);
+            return;
+        }
+        self.written = true;
+        match self.shapes.iter().find(|s| s.id() == id) {
+            Some(shape) => self.changed.add(shape.key.span()),
+            None => self.changed = Changed::All,
         }
     }
 
@@ -5629,13 +5651,8 @@ impl<P: Platform> SurfaceCaches<P> {
                 }
                 since.written = true;
             } else if let Some(cache) = self.by_block.get_mut(block) {
-                if already_in_buffer && !cache.lacks {
-                    if let Some(s) = cache.shapes.iter().find(|s| s.id() == shape.id()) {
-                        cache.changed.add(s.key.span());
-                    } else {
-                        cache.changed = Changed::All;
-                    }
-                    cache.written = true;
+                if already_in_buffer {
+                    cache.wrote_in_buffer(shape.id(), &mut self.counts.shapes);
                 } else {
                     cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
                 }
@@ -7268,13 +7285,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
             }
             for shape in since.in_buffer {
-                if cache.lacks {
-                    cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
-                } else if let Some(s) = cache.shapes.iter().find(|s| s.id() == shape.id()) {
-                    cache.changed.add(s.key.span());
-                } else {
-                    cache.changed = Changed::All;
-                }
+                cache.wrote_in_buffer(shape.id(), &mut self.counts.shapes);
             }
             for shape in since.unseen {
                 cache.shapes.take_unseen(shape.id());
