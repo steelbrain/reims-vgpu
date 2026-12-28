@@ -386,6 +386,30 @@ fn a_failed_save_whose_guest_does_not_run_on_says_the_way_on() {
     }
 }
 
+/// A file an argument names by its whole path is found as the host writes one, its commas doubled, and
+/// one from the directory QEMU runs in is not
+#[test]
+fn a_file_is_named_from_the_hosts_root() {
+    let named = |value: &str| file_named(&format!("if=none,file={value},format=raw"), "file");
+    let at = |path: &str| Some(PathBuf::from(path));
+    assert_eq!(named("/vms/a,,b/disk.img"), at("/vms/a,b/disk.img"));
+    for relative in ["disk.img", "vms/disk.img", ""] {
+        assert_eq!(named(relative), None, "{relative}");
+    }
+    if cfg!(windows) {
+        for whole in [
+            r"C:\vms\disk.img",
+            "C:/vms/disk.img",
+            r"\\?\C:\vms\disk.img",
+            r"\\nas\vms\disk.img",
+        ] {
+            assert_eq!(named(whole), at(whole));
+        }
+        assert_eq!(named(r"C:\vms\a,,b.img"), at(r"C:\vms\a,b.img"));
+        assert_eq!(named("C:disk.img"), None);
+    }
+}
+
 /// The VMs a user can have, each in a directory of its own with the files that kind has, and what its
 /// QEMU runs on: an x86-64 one, macOS's or a Linux's, whose files are the same; an arm64 one that
 /// reims-ctl restored; one from another app, whose macOS needs no patches of ours; and one whose

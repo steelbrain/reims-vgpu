@@ -1493,12 +1493,12 @@ fn beside_build(args: &[String], at: usize) -> Option<(std::ops::Range<usize>, P
     (!path.is_empty()).then(|| (named, PathBuf::from(path.replace(",,", ","))))
 }
 
-/// The file option `key` of `arg`, a QEMU option's, names by its whole path.
+/// The file option `key` of `arg`, a QEMU option's, names by its whole path: from the root, on Windows
+/// from a drive's or a share's.
 fn file_named(arg: &str, key: &str) -> Option<PathBuf> {
     let (_, value) = option_value(arg, key)?;
-    value
-        .starts_with('/')
-        .then(|| PathBuf::from(value.replace(",,", ",")))
+    let path = PathBuf::from(value.replace(",,", ","));
+    path.has_root().then_some(path)
 }
 
 /// Keeps the QEMU at `exe`, whose command has `args`, in [`QEMU`] of the VM's directory `dir`,
@@ -1595,6 +1595,7 @@ fn moved(arg: &str, from: &Path, to: &Path) -> String {
     // The path an argument's value begins with, up to its next option.
     let mut out = String::with_capacity(arg.len());
     let mut rest = arg;
+    // `/` alone: only Linux keeps a QEMU ([`running_command`]).
     while let Some(slash) = rest.find('/') {
         let begins = slash == 0 || rest[..slash].ends_with(['=', ':', ',']);
         let (before, at) = rest.split_at(slash);
