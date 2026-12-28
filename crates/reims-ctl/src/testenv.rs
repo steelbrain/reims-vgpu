@@ -702,6 +702,45 @@ mod tests {
         assert!(plain.is_empty(), "no steps: {plain:#?}");
     }
 
+    /// No path is told by a `/` alone, which begins and parts none of Windows's own: `has_root`,
+    /// `is_absolute` and `std::path::is_separator` know the host's. Where a `/` is right, as for a file
+    /// of Linux's own, a comment before the line says so, beginning with "`/` alone: "
+    #[test]
+    fn no_path_is_told_by_a_slash_alone() {
+        fn files(dir: &Path, found: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+                match e.path() {
+                    p if p.is_dir() => files(&p, found),
+                    p if p.extension().is_some_and(|x| x == "rs") => found.push(p),
+                    _ => {}
+                }
+            }
+        }
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut sources = Vec::new();
+        for src in ["src", "../reims-ctl-gui/src"] {
+            files(&here.join(src), &mut sources);
+        }
+        let slash = |call: &str| [format!("{call}('/')"), format!("{call}(['/', ' '])")];
+        let told: Vec<String> = ["starts_with", "find"]
+            .iter()
+            .flat_map(|c| slash(c))
+            .collect();
+        let mut alone = Vec::new();
+        for file in sources {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let own = text.find("mod tests {\n").unwrap_or(text.len());
+            let mut before = "";
+            for (n, line) in text[..own].lines().enumerate() {
+                if told.iter().any(|t| line.contains(t)) && !before.contains("// `/` alone: ") {
+                    alone.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
+                }
+                before = line;
+            }
+        }
+        assert!(alone.is_empty(), "{alone:#?}");
+    }
+
     /// A stand-in program's script with a path by hand in it is refused on every host, not only
     /// where that path has a space or an apostrophe.
     #[test]

@@ -818,8 +818,9 @@ impl Form {
                     }
                     KeyCode::Char('w') if ctrl => {
                         let b = byte(text, *cursor);
-                        let head = text[..b].trim_end_matches('/');
-                        let cut = head.rfind(['/', ' ']).map(|i| i + 1).unwrap_or(0);
+                        let sep = std::path::is_separator;
+                        let head = text[..b].trim_end_matches(sep);
+                        let cut = head.rfind(|c| sep(c) || c == ' ').map_or(0, |i| i + 1);
                         text.replace_range(cut..b, "");
                         *cursor = text[..cut].chars().count();
                     }
@@ -1615,6 +1616,26 @@ mod tests {
             form.handle_key(KeyEvent::new(KeyCode::Char(c), held));
         }
         assert_eq!(form.text("iso"), r"C:\@");
+    }
+
+    /// Control and W take the last name of a path away and leave the rest, as the host parts its
+    /// paths, and a word of any other text
+    #[test]
+    fn control_w_takes_a_path_s_last_name() {
+        let after = |text: &str| {
+            let mut form = Form::new("t", "save", vec![Field::path("iso", "Image", text, "")]);
+            form.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+            form.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+            form.text("iso")
+        };
+        assert_eq!(after("/vms/mac/disk.img"), "/vms/mac/");
+        assert_eq!(after("/vms/mac/"), "/vms/");
+        assert_eq!(after("two words"), "two");
+        let left = match cfg!(windows) {
+            true => r"C:\vms\",
+            false => "",
+        };
+        assert_eq!(after(r"C:\vms\disk.img"), left);
     }
 
     #[test]

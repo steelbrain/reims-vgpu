@@ -369,6 +369,7 @@ fn parse_mountinfo(text: &str, stat: impl Fn(&Path) -> Option<Dev>) -> Vec<(Opti
             let point = PathBuf::from(unescape(f.get(4)?));
             let source = unescape(f.get(sep + 2)?);
             let own = parse_dev(f.get(2)?).filter(|d| d.0 != 0);
+            // `/` alone: Linux's mounts.
             let dev = if source.starts_with('/') {
                 stat(Path::new(&source)).or(own)
             } else {
