@@ -740,6 +740,12 @@ Terminal:
 log show --last boot --predicate 'eventMessage CONTAINS "makes no buffer over"'
 ```
 
+The host's memory can run short too. Where a program lays a buffer over a file it reads, as many a
+language model's weights are, QEMU keeps a copy of the buffer in the host's memory, on top of the
+VM's RAM. A buffer of 16 MB or more isn't made where its copy would leave the host less than 2 GB
+and a sixteenth of its memory, and the VM's log then has a line with `gets no buffer`. Close
+programs on the host, or give the VM less memory, and start the program again.
+
 ## Preview and Quick Look quit when they show a 3D model on an Apple silicon guest
 
 On an Apple silicon (arm64) guest running macOS 27, opening a 3D model, such as a `.usdz` file, in

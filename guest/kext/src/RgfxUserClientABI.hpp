@@ -83,7 +83,9 @@ enum {
 	// for a why with writable or unchanging memory, and for memory named a sole holder's that is
 	// not named unchanging alone; kIOReturnNotPermitted for memory named a sole holder's whose pages
 	// a writable block of the kext's covers, or while a block of writable memory is being made;
-	// kIOReturnCannotWire for memory to be wired already (kRgfxPagesWiredAlready) that is not;
+	// kIOReturnCannotWire for memory to be wired already (kRgfxPagesWiredAlready) that is not, and
+	// for read-only memory whose copy the host has no memory for (RGFX_STATUS_NO_MEMORY), which it
+	// may have a while later;
 	// kIOReturnNoSpace or kIOReturnNoResources where the region or the kext's table has no room
 	// for the block.
 	kRgfxAccelMethodPagesBlock = 4,

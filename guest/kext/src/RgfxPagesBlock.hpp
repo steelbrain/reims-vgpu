@@ -164,6 +164,18 @@ inline RgfxPagesWiring rgfxPagesWiring(uint64_t how, uint64_t word)
 	        soleHolder};
 }
 
+// The flags a pages block's SURFACE_PAGES carries: its wiring's (`flags`, rgfxPagesWiring), and for
+// read-only memory RGFX_SURFACE_PAGES_REFUSABLE, with which the host, that reads such pages through
+// a copy, answers RGFX_STATUS_NO_MEMORY rather than run out of memory for it, where the device
+// offers PAGES_NO_MEMORY in FEATURES_EXT (`featuresExt`): a host that does not know the flag refuses
+// the block. Not for WindowServer's (`windowServer`), which draws every program's windows.
+inline uint32_t rgfxPagesFlagsSent(uint32_t flags, bool windowServer, uint32_t featuresExt)
+{
+	const bool refusable = (flags & RGFX_SURFACE_PAGES_READ_ONLY) != 0 && !windowServer &&
+	                       (featuresExt & RGFX_FEATURE_EXT_PAGES_NO_MEMORY) != 0;
+	return refusable ? flags | RGFX_SURFACE_PAGES_REFUSABLE : flags;
+}
+
 // The whole pages of `page` (a power of two) that hold the `length` bytes at `address`: false
 // where the range is empty, wraps, or covers more than kRgfxPagesBlockMaxBytes.
 inline bool rgfxPagesRange(uint64_t address, uint64_t length, uint64_t page, RgfxPagesRange *r)

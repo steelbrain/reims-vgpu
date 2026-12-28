@@ -752,7 +752,9 @@ bool rgfxRoomToWire(uint64_t length)
 // makes none, for any reason, and the memory then takes a shadow; but where the guest has too
 // little memory left to wire, the kext is asked for a block of memory that is wired already alone
 // (kRgfxPagesWiredAlready), as another process's over memory both share is, and where it makes
-// none, the app's buffer is nil.
+// none, the app's buffer is nil. It is nil too where the kext answers that the host has no memory
+// for its copy of read-only memory (kIOReturnCannotWire), five times over 2 s: the copies of
+// buffers let go of, and of a process that ended, go back once the host's GPU has let go of them.
 bool rgfxKextPagesBlock(void *context, const void *address, uint64_t length, uint32_t how,
                         uint64_t *offset, uint64_t *size, uint64_t *gpuAddress)
 {
@@ -761,11 +763,17 @@ bool rgfxKextPagesBlock(void *context, const void *address, uint64_t length, uin
 	uint64_t in[3] = {reinterpret_cast<uintptr_t>(address), length,
 	                  how | (room ? 0u : static_cast<uint32_t>(kRgfxPagesWiredAlready))};
 	uint64_t out[3] = {};
-	uint32_t outCount = 3;
-	kern_return_t kr =
-	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodPagesBlock, in, 3, out, &outCount);
+	uint32_t outCount = 0;
+	kern_return_t kr = KERN_FAILURE;
+	for (int asks = 1;; asks++) {
+		outCount = 3;
+		kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodPagesBlock, in, 3, out, &outCount);
+		if (kr != kIOReturnCannotWire || !room || asks == 5)
+			break;
+		usleep(500000);
+	}
 	if (kr != KERN_SUCCESS || outCount != 3) {
-		*size = room ? 0 : RgfxRegion::kPagesCannotWire;
+		*size = room && kr != kIOReturnCannotWire ? 0 : RgfxRegion::kPagesCannotWire;
 		return false;
 	}
 	*offset = out[0];

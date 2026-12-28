@@ -166,6 +166,19 @@ int main()
 	for (uint64_t word : {pagesWord, readOnlyWord})
 		check(rgfxPagesWiring(kRgfxPagesUnchanging, word).access == RgfxPagesAccess::kRefused,
 		      "unchanging memory makes no block where the host did not take UNCHANGING_PAGES");
+	// The host may refuse read-only memory's block, which it copies, for want of memory, where it
+	// says so in FEATURES_EXT: every process's but WindowServer's; writable memory's never.
+	const uint32_t noMemory = RGFX_FEATURE_EXT_PAGES_NO_MEMORY;
+	for (uint32_t flags : {readOnly, file.flags, cow.flags}) {
+		check(rgfxPagesFlagsSent(flags, false, noMemory) == (flags | RGFX_SURFACE_PAGES_REFUSABLE),
+		      "a program's read-only memory is marked refusable");
+		check(rgfxPagesFlagsSent(flags, true, noMemory) == flags, "WindowServer's is not");
+		check(rgfxPagesFlagsSent(flags, false, ~noMemory) == flags,
+		      "nor any on a host that does not know the mark");
+	}
+	check(rgfxPagesFlagsSent(RGFX_SURFACE_PAGES_PRIVATE, false, noMemory) ==
+	          RGFX_SURFACE_PAGES_PRIVATE,
+	      "writable memory is never refusable");
 	// Why read-only memory is not unchanging: carried on in the block's flags where the host
 	// took UNCHANGING_PAGES, any value of the four bits, and dropped where it did not.
 	for (uint64_t why : {uint64_t{RGFX_PAGES_WHY_SHADOWED}, uint64_t{RGFX_PAGES_WHY_REFUSED},

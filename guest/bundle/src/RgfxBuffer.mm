@@ -593,14 +593,14 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 		                                         serializer:serializer];
 		if (inPlace != nil)
 			return inPlace;
-		// The guest has too little memory left to wire: nil, as Metal answers a buffer it cannot
-		// place. A shadow would take the bytes again.
+		// The guest has too little memory left to wire, or the host too little for its copy: nil,
+		// as Metal answers a buffer it cannot place. A shadow would take the bytes again.
 		if (cannotWire) {
 			static std::atomic<bool> logged;
 			if (!logged.exchange(true))
 				rgfxLogLine(@"RgfxBuffer: Metal makes no buffer over %lu MiB of the program's memory: "
-				             "too little of this Mac's memory would be left unwired (the process's "
-				             "first)",
+				             "too little of this Mac's memory would be left unwired, or of its host's "
+				             "for a copy (the process's first)",
 				            static_cast<unsigned long>(length >> 20));
 			return nil;
 		}
@@ -656,7 +656,8 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 // A no-copy buffer over the app's own pages (bufferWithBytesNoCopy): a pages block of them, and a
 // buffer over its view at the pointer's offset in its page, which keeps the block until the host
 // has dropped the buffer. Nil where the kext gives no block, or the device never got a create;
-// `*cannotWire` is set where the guest has too little memory left to wire (RgfxWireRoom.hpp).
+// `*cannotWire` is set where the guest has too little memory left to wire (RgfxWireRoom.hpp), or
+// the host too little for its copy of read-only memory (RGFX_STATUS_NO_MEMORY).
 // A Managed one is a Managed buffer whose CPU copy is a Shared one over the view
 // (MANAGED_BUFFER_CREATE), which the host makes two copies where its GPU has memory of its own,
 // as Metal keeps the AMD 5300M's no-copy Managed buffer (its GPU sees a CPU write only after a

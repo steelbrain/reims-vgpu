@@ -313,7 +313,8 @@ RgfxRegion::Block RgfxRegion::acquirePages(const void *address, uint64_t length,
 			                     &gpuAddress);
 			why = RGFX_PAGES_WHY_REFUSED;
 		}
-		if (!given) {
+		// No memory for the block under one name is none under the other.
+		if (!given && size != kPagesCannotWire) {
 			const uint32_t readOnly = how | (why << kPagesWhyShift);
 			given = m_pagesBlock(m_pagesBlockContext, address, length, readOnly, &offset, &size,
 			                     &gpuAddress);

@@ -3591,7 +3591,8 @@ IOReturn RgfxAccelerator::pagesBlock(RgfxAcceleratorUserClient *client, UInt32 c
 		md->release();
 		return kIOReturnNotPermitted;
 	}
-	return pagesBlockOver(client, context, md, range.length, md, offset, size, wiring.flags,
+	return pagesBlockOver(client, context, md, range.length, md, offset, size,
+	                      rgfxPagesFlagsSent(wiring.flags, client->isWindowServer(), featureExt()),
 	                      gpuAddress, writableMake);
 }
 
@@ -3710,7 +3711,8 @@ IOReturn RgfxAccelerator::pagesBlockOver(RgfxAcceleratorUserClient *client, UInt
 			own->release();
 	}
 	UInt64 viewAddress = 0;
-	IOReturn r = written ? postPages(context, at, bytes, at, length, count, flags, nullptr,
+	UInt32 status = RGFX_STATUS_OK;
+	IOReturn r = written ? postPages(context, at, bytes, at, length, count, flags, &status,
 	                                 nullptr, &viewAddress)
 	                     : kIOReturnUnsupported;
 	// The device has no view of a block it never heard of, or refused: the block goes back as if
@@ -3725,7 +3727,7 @@ IOReturn RgfxAccelerator::pagesBlockOver(RgfxAcceleratorUserClient *client, UInt
 		}
 		IOLockUnlock(contextLock);
 		unwire(dropped);
-		return kIOReturnUnsupported;
+		return status == RGFX_STATUS_NO_MEMORY ? kIOReturnCannotWire : kIOReturnUnsupported;
 	}
 	if (r == kIOReturnSuccess)
 		r = tellBlock(RGFX_CMD_BLOCK_GRANT, context, at, bytes);

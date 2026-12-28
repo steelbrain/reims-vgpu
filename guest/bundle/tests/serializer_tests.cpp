@@ -7790,7 +7790,8 @@ void test_file_pages_classify()
 // that is neither is asked read-only with why not in the bits from kPagesWhyShift: a private
 // mapping as mmap makes it (writable max protection) and one written before its maximum
 // protection lost write (shadowed), whose GPU's pages hold the process's bytes. Memory whose
-// unchanging block the kext refused is asked again read-only, why RGFX_PAGES_WHY_REFUSED. Writable
+// unchanging block the kext refused is asked again read-only, why RGFX_PAGES_WHY_REFUSED, but where
+// there was no memory for it. Writable
 // memory is not classified, and without setUnchangingPages nothing is. Anonymous memory whose
 // maximum protection has no write is named unchanging and copy-on-write with a copy pending on its
 // own object, the GPU's pages the copy's bytes, and is read-only, why not a file, where the
@@ -7816,7 +7817,7 @@ void test_region_unchanging_file_pages()
 		};
 		std::vector<Ask> asked;
 		uint64_t next = RGFX_ALLOCATIONS_OFFSET + 0x10000;
-		bool refuseUnchanging = false;
+		bool refuseUnchanging = false, noMemory = false;
 		static bool block(void *c, const void *address, uint64_t length, uint32_t how,
 		                  uint64_t *offset, uint64_t *size, uint64_t *gpuAddress)
 		{
@@ -7834,7 +7835,9 @@ void test_region_unchanging_file_pages()
 			                                VM_PROT_READ | MAP_MEM_VM_SHARE, &ask.held,
 			                                MACH_PORT_NULL) == KERN_SUCCESS);
 			s->asked.push_back(std::move(ask));
-			if (s->refuseUnchanging && (how & RgfxRegion::kPagesUnchanging) != 0)
+			if (s->noMemory)
+				*size = RgfxRegion::kPagesCannotWire;
+			if (s->noMemory || (s->refuseUnchanging && (how & RgfxRegion::kPagesUnchanging) != 0))
 				return false;
 			*offset = s->next;
 			*size = 0x4000;
@@ -7926,6 +7929,14 @@ void test_region_unchanging_file_pages()
 	      src.asked[5].how == (RGFX_PAGES_WHY_REFUSED << shift) &&
 	      src.asked[4].address == shared + into && src.asked[5].address == shared + into);
 	src.refuseUnchanging = false;
+
+	// No memory for the unchanging block, of the guest's or its host's: not asked again.
+	src.noMemory = true;
+	RgfxRegion::Block none =
+	    region.acquirePages(shared + into, length, false, RgfxRegion::kPagesOwn);
+	CHECK(!none.ok && none.cannotWire && src.asked.size() == 7);
+	src.noMemory = false;
+	src.asked.pop_back();
 
 	// Writable memory is asked writable.
 	std::vector<uint8_t> heap(4 * page, 0x33);
