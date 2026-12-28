@@ -616,19 +616,11 @@ pub(crate) mod tests {
             mouse
         }
         /// [`Self::scrolling`], its guest with a trackpad too.
-        #[cfg_attr(
-            target_os = "macos",
-            allow(dead_code, reason = "a Mac's window puts no fingers on the trackpad")
-        )]
         pub(crate) fn with_a_trackpad() -> Mouse {
             let mouse = Mouse::scrolling();
             *mouse.touched.lock() = Some(Vec::new());
             mouse
         }
-        #[cfg_attr(
-            target_os = "macos",
-            allow(dead_code, reason = "a Mac's window puts no fingers on the trackpad")
-        )]
         pub(crate) fn take_touched(&self) -> Touched {
             self.touched
                 .lock()

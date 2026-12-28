@@ -4707,7 +4707,8 @@ settings.
   has a trackpad, so the kext makes it only for a host that has a touchpad: at
   the first `TOUCHES`, one of no finger, which the window has sent as the
   pointer first moves over it, on Linux once a touchpad has scrolled or
-  pinched there (`PointerLink::has_touchpad`), and which each start of the
+  pinched there, on a Mac once fingers have rested, pinched or twisted there
+  (`PointerLink::has_touchpad`), and which each start of the
   guest gets again. Windows is asked for its touchpads as the window opens: the
   first gesture on one plugged in later scrolls by the wheel, and has the guest
   make its trackpad. The device then stays until the guest's next start. Where
@@ -4725,7 +4726,9 @@ settings.
   (Wayland's `zwp_pointer_gesture_pinch_v1`, the X server's
   `XI_GesturePinchUpdate`, both by SDL): the window puts two fingers of its
   own in the middle of the trackpad and moves them apart and together by as
-  much (`touch::apart`).
+  much (`touch::apart`). AppKit tells a Mac's window of a pinch and of a twist
+  (`magnifyWithEvent:`, `rotateWithEvent:`), and the two fingers turn as far
+  too (`touch::Turning`).
 - **Linux's sideways swipe** stays a scroll ("Scrolling"), though on this
   trackpad it could go back in a browser, as macOS then sets how far it
   scrolls. Fingers on this trackpad scroll 170 points for 30 mm in 1.5 s, 230

@@ -935,9 +935,17 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   scroll and not where they are.
   `test: native::sdl_thread::input::a_pinch_over_the_image_is_two_fingers_on_the_guest_s_trackpad`,
   `test: touch::a_pinch_s_fingers_stay_on_the_trackpad`, `manual` (a touchpad on a Linux host)
+- On a Mac, a pinch and a twist that begin over the image are two fingers on the same trackpad, as far
+  apart and as far around each other as the Mac's have come, also where the pointer leaves the image.
+  Scrolling goes to the guest's tablet as before. The window losing the keyboard lifts them.
+  `test: native::macos::input::a_pinch_and_a_twist_are_the_guest_s_trackpad_s`,
+  `test: native::macos::input::the_guest_hears_of_a_trackpad_by_its_fingers`,
+  `test: native::macos::view::the_view_takes_the_trackpad_s_events`,
+  `test: touch::a_pinch_and_a_twist_are_one_gesture`,
+  `test: touch::turned_fingers_stay_on_the_trackpad`, `manual` (a trackpad on a Mac)
 - The guest has that trackpad, and its settings a Trackpad page, only where the
-  host has a touchpad: a precision touchpad on Windows, and on Linux one that has scrolled or pinched
-  over the window.
+  host has a touchpad: a precision touchpad on Windows, on Linux one that has scrolled or pinched
+  over the window, and on a Mac one that fingers rested on, pinched or twisted on there.
   `test: native::sdl_thread::input::the_guest_hears_once_of_the_host_s_touchpad`,
   `test: reims-vgpu-graphics::device::tests::motion::a_host_s_touchpad_has_the_guest_make_its_trackpad`
 - Where the scroller is not up, a touchpad turns the mouse's wheel one notch

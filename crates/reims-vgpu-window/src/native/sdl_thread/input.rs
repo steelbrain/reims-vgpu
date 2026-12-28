@@ -107,7 +107,7 @@ use crate::input::Guest;
 pub(crate) use crate::input::{At, ToHost};
 use crate::keys::{CAPS_LOCK, KeyEvent, Modifiers, USAGE_CAPS_LOCK};
 use crate::scroll::POINTS_PER_LINE;
-use crate::touch;
+use crate::touch::{self, Touchpad};
 
 /// What the window does after an event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,18 +211,6 @@ fn fixed(points: f64) -> i32 {
     }
 }
 
-/// What the guest knows of a touchpad of the host's ([`Input::found_touchpad`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Touchpad {
-    /// The host has none, or the window does not know of one yet.
-    #[default]
-    None,
-    /// It has one, and the guest does not know.
-    Found,
-    /// The guest knows.
-    Told,
-}
-
 /// One window's input decisions (the module doc).
 #[derive(Default)]
 pub(crate) struct Input {
@@ -309,9 +297,7 @@ impl Input {
     /// The host has a touchpad: the guest is told as the pointer next moves over the window, and
     /// makes its trackpad ([`PointerMotion::has_touchpad`]).
     fn found_touchpad(&mut self) {
-        if self.touchpad == Touchpad::None {
-            self.touchpad = Touchpad::Found;
-        }
+        self.touchpad.found();
     }
 
     /// Whether a drag has gone past the image's edge.
@@ -404,12 +390,7 @@ impl Input {
     /// The pointer moved ([`Guest::moved`]). A place SDL reports while the pointer is locked is
     /// SDL's own (the lock's warp): the pointer's moves are [`Self::moved_by`]'s.
     pub(crate) fn moved(&mut self, at: &At) {
-        if self.touchpad == Touchpad::Found
-            && let Some(motion) = &self.guest.motion
-            && motion.has_touchpad()
-        {
-            self.touchpad = Touchpad::Told;
-        }
+        self.touchpad.tell(self.guest.motion.as_deref());
         if !self.is_elsewhere() {
             self.guest.moved(at, self.focused);
         }

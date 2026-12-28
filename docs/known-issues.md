@@ -1022,8 +1022,9 @@ buttons, or Command-[ and Command-].
 
 An Apple silicon (arm64) guest on a Linux host zooms by a pinch the same way, but of a swipe it learns
 only how far your fingers move, under Wayland too: when you lift them, scrolling stops at once, and
-pages don't stretch past their edge. On a Mac host it coasts and stretches, but pinching does nothing
-yet.
+pages don't stretch past their edge. On a Mac host it coasts and stretches, and you zoom by pinching
+and turn by twisting, once two fingers have rested on the trackpad over the window since the guest
+started. We haven't tried the Mac's pinch and twist with a real trackpad yet.
 
 Where the guest learns no more than the distance, the VM's window tells a touchpad from a mouse wheel
 by its steps: a wheel turns by whole lines, and fingers move by parts of one. If every step of a swipe

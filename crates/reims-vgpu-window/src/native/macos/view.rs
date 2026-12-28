@@ -218,6 +218,18 @@ define_class!(
             self.mouse(event, InputState::scroll_wheel);
         }
 
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify(&self, event: &NSEvent) {
+            let _env = enter_ours();
+            self.mouse(event, InputState::magnified);
+        }
+
+        #[unsafe(method(rotateWithEvent:))]
+        fn rotate(&self, event: &NSEvent) {
+            let _env = enter_ours();
+            self.mouse(event, InputState::rotated);
+        }
+
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             let _env = enter_ours();
@@ -716,6 +728,7 @@ fn ns_rect(rect: Rect) -> NSRect {
 
 #[cfg(test)]
 mod tests {
+    use objc2::{ClassType, sel};
     use objc2_metal::MTLPixelFormat;
 
     use super::*;
@@ -728,5 +741,19 @@ mod tests {
         assert!(!layer.framebufferOnly());
         assert_eq!(layer.pixelFormat(), MTLPixelFormat::BGRA8Unorm);
         assert!(layer.isOpaque());
+    }
+
+    /// The view answers the trackpad's events itself, by the names AppKit sends them under
+    #[test]
+    fn the_view_takes_the_trackpad_s_events() {
+        for sel in [
+            sel!(scrollWheel:),
+            sel!(magnifyWithEvent:),
+            sel!(rotateWithEvent:),
+        ] {
+            let ours = DisplayView::class().instance_method(sel).unwrap();
+            let appkit = NSResponder::class().instance_method(sel).unwrap();
+            assert!(!std::ptr::eq(ours, appkit), "{sel}");
+        }
     }
 }

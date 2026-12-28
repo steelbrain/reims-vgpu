@@ -39,6 +39,12 @@
 //!   the image goes to its end, momentum included ([`crate::scroll`]). Where the guest's own
 //!   devices take scrolling ([`crate::PointerMotion::scrolled`]), each event goes to them
 //!   instead, a precise device's (a trackpad's, momentum included) with its distance in points.
+//! - **A pinch and a twist** of the Mac's trackpad that begin over the image, where the guest has a
+//!   trackpad ([`crate::PointerMotion::touched`]): two fingers there that come as far apart and
+//!   turn as far ([`crate::touch`]), so macOS makes of them what the guest's settings say. AppKit
+//!   tells a window of these as it does of scrolling, and tells of the two apart, so nothing goes
+//!   both ways. The guest makes its trackpad once the window has seen fingers rest on the Mac's, or
+//!   a pinch or a twist, which is then lost.
 //! - **Keys** by position ([`crate::keymap`]), one down and one up each: the host's repeats are
 //!   dropped, since the guest repeats a held key itself. A key, or a click sent to the guest,
 //!   that AppKit reports with a modifier the window did not see change (one pressed before the
@@ -83,6 +89,7 @@ use crate::keys::{
     KeyEvent, Modifiers,
 };
 use crate::scroll::{self, Gesture, Scroll, ScrollInput};
+use crate::touch::{Touchpad, Turn, Turning};
 
 // CoreGraphics' own, which objc2-core-graphics binds only with its `libc` feature.
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -191,6 +198,10 @@ struct InputLogic {
     scroll: Scroll,
     /// Which smooth scrolling events go to the guest.
     gesture: Gesture,
+    /// What the guest knows of a trackpad of this Mac's.
+    touchpad: Touchpad,
+    /// The pinch and the twist whose fingers are on the guest's trackpad.
+    turning: Turning,
 }
 
 impl InputLogic {
@@ -224,6 +235,7 @@ impl InputLogic {
     /// The pointer moved, or dragged, by `by`, its device's unaccelerated counts: driving the
     /// guest's mouse by them, else to where it is ([`Guest::moved`]).
     fn moved(&mut self, by: (f64, f64), cx: &ViewContext) {
+        self.touchpad.tell(self.guest.motion.as_deref());
         if self.guest.game.is_on() {
             self.guest.drive(by, &cx.at);
         } else {
@@ -235,6 +247,10 @@ impl InputLogic {
     /// the pointer's position where the pointer is over the image, with its notches. An event of
     /// no phase, no distance and no notch is not sent.
     fn scrolled(&mut self, input: ScrollInput, cx: &ViewContext) {
+        // Fingers that rest and may yet scroll are a trackpad's.
+        if input.phase == ScrollPhase::MayBegin {
+            self.touchpad.found();
+        }
         if self.guest.game.is_on() && !input.precise {
             // A mouse's wheel, while the pointer drives the guest's mouse: its notches go there.
             let (dy, _dx) = self.scroll.feed(input);
@@ -266,6 +282,38 @@ impl InputLogic {
         }
         if !self.guest_scrolls(event.notches, input) {
             self.guest.out.push(ToHost::Scroll(event));
+        }
+    }
+
+    /// Two fingers on the Mac's trackpad moved apart, together or about each other by `by` at
+    /// `time_us`: over the image, a guest with a trackpad gets two fingers there that do as much,
+    /// from the gesture's beginning to its end, wherever the pointer goes. AppKit scrolls nothing
+    /// by such a gesture, and the scrolling it tells of goes on as [`Self::scrolled`] has it.
+    fn turned(&mut self, by: Turn, phase: ScrollPhase, time_us: u32, cx: &ViewContext) {
+        self.touchpad.found();
+        self.touchpad.tell(self.guest.motion.as_deref());
+        if !self.turning.is_on() {
+            let Some((point, mode)) = cx.at.over_image() else {
+                return;
+            };
+            let takes = (self.guest.motion.as_ref()).is_some_and(|motion| motion.takes_touches());
+            if phase != ScrollPhase::Began || self.guest.is_locked() || !takes {
+                return;
+            }
+            self.guest.place(point, cx.at.image, mode);
+        }
+        if let (Some(fingers), Some(motion)) = (self.turning.moved(by, phase), &self.guest.motion) {
+            motion.touched(&fingers, time_us);
+        }
+    }
+
+    /// The fingers of a pinch or a twist under way lift from the guest's trackpad, whatever they do
+    /// on the Mac's after it.
+    fn lift_fingers(&mut self) {
+        if std::mem::take(&mut self.turning).is_on()
+            && let Some(motion) = &self.guest.motion
+        {
+            motion.touched(&[], 0);
         }
     }
 
@@ -376,9 +424,16 @@ impl InputLogic {
     /// The window stopped being key, or is closing: every key and button held is lifted, and the
     /// host's pointer let go ([`Guest::let_go`]).
     fn let_go(&mut self) {
+        self.lift_fingers();
         self.downs.clear();
         self.guest.let_go();
     }
+}
+
+/// An event's time, `seconds` since the Mac started, in microseconds, wrapping, and never 0, which
+/// says none.
+fn micros(seconds: f64) -> u32 {
+    ((seconds * 1e6) as u64 as u32).max(1)
 }
 
 /// `event.type`.
@@ -627,6 +682,25 @@ impl InputState {
     /// The wheel or a trackpad scrolled (`scrollWheel:`).
     pub(crate) fn scroll_wheel(&mut self, event: &NSEvent, cx: &ViewContext) {
         self.logic.scrolled(scroll_input(event), cx);
+        self.finish();
+    }
+
+    /// Two fingers on the trackpad moved apart or together (`magnifyWithEvent:`).
+    pub(crate) fn magnified(&mut self, event: &NSEvent, cx: &ViewContext) {
+        let by = msg::get("magnification", || event.magnification());
+        self.turned(event, Turn::Apart(by), cx);
+    }
+
+    /// Two fingers on the trackpad turned about each other (`rotateWithEvent:`).
+    pub(crate) fn rotated(&mut self, event: &NSEvent, cx: &ViewContext) {
+        let by = msg::get("rotation", || event.rotation());
+        self.turned(event, Turn::Around(f64::from(by)), cx);
+    }
+
+    fn turned(&mut self, event: &NSEvent, by: Turn, cx: &ViewContext) {
+        let phase = scroll_phase(msg::get("phase", || event.phase()));
+        let time = msg::get("timestamp", || event.timestamp());
+        self.logic.turned(by, phase, micros(time), cx);
         self.finish();
     }
 
@@ -1044,6 +1118,85 @@ mod tests {
                 fine(-640, P::None, M::Began),
             ]
         );
+    }
+
+    /// A pinch and a twist that begin over the image are two fingers on the guest's trackpad, from the
+    /// first's beginning to the last's end, wherever the pointer goes; a window that loses the
+    /// keyboard lifts them. None of it scrolls, and a scroll touches nothing
+    #[test]
+    fn a_pinch_and_a_twist_are_the_guest_s_trackpad_s() {
+        use ScrollPhase as P;
+        let mouse = Arc::new(Mouse::with_a_trackpad());
+        *mouse.scrolled.lock() = None;
+        let mut logic = InputLogic::new(false);
+        logic.guest = Guest::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
+        let (over, off) = (at((580.0, 350.0)), at((20.0, 350.0)));
+        let places = |mouse: &Mouse| -> Vec<Vec<(i32, i32)>> {
+            let touched = mouse.take_touched();
+            let on = |f: &Vec<crate::GuestTouch>| f.iter().map(|f| (f.x, f.y)).collect();
+            touched.iter().map(on).collect()
+        };
+        logic.turned(Turn::Apart(0.0), P::Began, 1, &off);
+        logic.turned(Turn::Apart(1.0), P::Changed, 2, &over);
+        assert_eq!(
+            places(&mouse),
+            Vec::<Vec<(i32, i32)>>::new(),
+            "off the image"
+        );
+        logic.turned(Turn::Apart(0.0), P::Began, 1, &over);
+        logic.turned(Turn::Apart(0.5), P::Changed, 2, &off);
+        logic.turned(Turn::Around(0.0), P::Began, 3, &off);
+        logic.turned(Turn::Around(90.0), P::Changed, 4, &off);
+        logic.turned(Turn::Apart(0.0), P::Ended, 5, &off);
+        logic.turned(Turn::Around(0.0), P::Ended, 6, &off);
+        logic.turned(Turn::Around(5.0), P::Changed, 7, &off);
+        let level = vec![(-3000, 0), (3000, 0)];
+        let upright = vec![(0, -3000), (0, 3000)];
+        assert_eq!(
+            places(&mouse),
+            [
+                vec![(-2000, 0), (2000, 0)],
+                level.clone(),
+                level,
+                upright.clone(),
+                upright,
+                vec![]
+            ]
+        );
+        assert_eq!(sent(&mut logic), vec![pointer(960, 600, 0)], "no scroll");
+        logic.turned(Turn::Around(0.0), P::Began, 8, &over);
+        logic.let_go();
+        assert_eq!(places(&mouse).last(), Some(&vec![]));
+        logic.scrolled(swipe(6.0, P::Began, MomentumPhase::None), &over);
+        assert!(places(&mouse).is_empty(), "a scroll");
+        assert_eq!(sent(&mut logic).len(), 1, "to the tablet");
+    }
+
+    /// The guest hears of the Mac's trackpad once fingers rest on it, pinch or twist, and as the
+    /// pointer moves until its device is there; a wheel and a mouse's scrolling say nothing of one
+    #[test]
+    fn the_guest_hears_of_a_trackpad_by_its_fingers() {
+        use ScrollPhase as P;
+        let told = |mouse: &Mouse| (mouse.told_touchpad).load(std::sync::atomic::Ordering::Relaxed);
+        let over = at((580.0, 350.0));
+        for by in [None, Some(Turn::Apart(0.0)), Some(Turn::Around(0.0))] {
+            let mouse = Arc::new(Mouse::with_a_trackpad());
+            let mut logic = InputLogic::new(false);
+            logic.guest =
+                Guest::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
+            logic.scrolled(ScrollInput::default(), &over);
+            logic.scrolled(swipe(6.0, P::Began, MomentumPhase::None), &over);
+            logic.moved((1.0, 1.0), &over);
+            assert_eq!(told(&mouse), 0);
+            match by {
+                Some(by) => logic.turned(by, P::Began, 1, &over),
+                None => logic.scrolled(swipe(0.0, P::MayBegin, MomentumPhase::None), &over),
+            }
+            for _ in 0..3 {
+                logic.moved((1.0, 1.0), &over);
+            }
+            assert_eq!(told(&mouse), 2, "until the device is there");
+        }
     }
 
     /// Smooth scrolling sends each event of a gesture begun over the image with its phases,

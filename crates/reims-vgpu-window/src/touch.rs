@@ -23,7 +23,9 @@
 
 use std::collections::VecDeque;
 
-use crate::config::GuestTouch;
+#[cfg(any(target_os = "macos", test))]
+use crate::config::ScrollPhase;
+use crate::config::{GuestTouch, PointerMotion};
 
 /// Half the guest's trackpad's width, in 1/100 mm (the wire's `RGFX_TOUCH_HALF_WIDTH`).
 pub const HALF_WIDTH: i32 = 8000;
@@ -45,18 +47,120 @@ pub(crate) const REST_MS: u32 = 500;
 
 /// How far apart a pinch's fingers begin on the guest's trackpad where the host tells only by how
 /// much they have come apart ([`apart`]): it can go to four times that and an eighth of it.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 const PINCH: f64 = 4000.0;
+
+/// What the guest knows of a touchpad of the host's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Touchpad {
+    /// The host has none, or the window does not know of one yet.
+    #[default]
+    None,
+    /// It has one, and the guest does not know.
+    Found,
+    /// The guest knows.
+    Told,
+}
+
+impl Touchpad {
+    /// The host has a touchpad: the guest is told as the pointer next moves over the window
+    /// ([`Self::tell`]).
+    pub(crate) fn found(&mut self) {
+        if *self == Touchpad::None {
+            *self = Touchpad::Found;
+        }
+    }
+
+    /// Tells the guest of a touchpad found, which makes its trackpad then
+    /// ([`PointerMotion::has_touchpad`]), once its device is there to hear it.
+    pub(crate) fn tell(&mut self, motion: Option<&dyn PointerMotion>) {
+        if *self == Touchpad::Found && motion.is_some_and(PointerMotion::has_touchpad) {
+            *self = Touchpad::Told;
+        }
+    }
+}
 
 /// The two fingers of a pinch that are `scale` times as far apart as they began. macOS zooms by about
 /// how many times farther apart its trackpad's fingers are: 2.3 times where they went to 2.4 times as
 /// far (measured, 14.8.9).
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn apart(scale: f64) -> [GuestTouch; 2] {
-    let half = f64::from(HALF_WIDTH);
+    turned(scale, 0.0)
+}
+
+/// [`apart`]'s two fingers, turned by `degrees` against the clock about the trackpad's middle since
+/// they began beside each other. As far apart as they would leave the trackpad, they stay at its edge.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn turned(scale: f64, degrees: f64) -> [GuestTouch; 2] {
+    let (up, right) = if degrees.is_finite() { degrees } else { 0.0 }
+        .to_radians()
+        .sin_cos();
+    let edge = (f64::from(HALF_WIDTH) / right.abs()).min(f64::from(HALF_HEIGHT) / up.abs());
     // A scale that is no number is none.
-    let half = (PINCH / 2.0 * scale.max(0.0)).clamp(PINCH / 16.0, half) as i32;
-    [(1, -half), (2, half)].map(|(finger, x)| GuestTouch { finger, x, y: 0 })
+    let half = (PINCH / 2.0 * scale.max(0.0)).clamp(PINCH / 16.0, edge);
+    [(1, -half), (2, half)].map(|(finger, out)| GuestTouch {
+        finger,
+        x: (out * right).round() as i32,
+        y: (out * up).round() as i32,
+    })
+}
+
+/// How the two fingers of a gesture moved, as AppKit tells a window of a Mac's trackpad: not where
+/// they are, but since its last event.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Turn {
+    /// Apart, by this part of how far apart they were: below 0 together (`magnification`).
+    Apart(f64),
+    /// About each other, by these degrees against the clock (`rotation`).
+    Around(f64),
+}
+
+/// A pinch, a twist or both at once of the host's touchpad's fingers, as AppKit tells of them, each
+/// with a beginning and an end: two fingers on the guest's trackpad from the first's to the last's.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Turning {
+    /// Whether a pinch and a twist are under way.
+    pinches: bool,
+    twists: bool,
+    /// How many times as far apart as they began, less one, and how far they turned, in degrees.
+    grown: f64,
+    around: f64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Turning {
+    /// Whether the guest has the fingers on its trackpad.
+    pub(crate) fn is_on(&self) -> bool {
+        self.pinches || self.twists
+    }
+
+    /// The fingers moved by `by`, in `phase`: where the guest is to have them, none where they
+    /// lifted, and nothing for a movement whose beginning was not the guest's.
+    pub(crate) fn moved(&mut self, by: Turn, phase: ScrollPhase) -> Option<Vec<GuestTouch>> {
+        let one = match by {
+            Turn::Apart(_) => &mut self.pinches,
+            Turn::Around(_) => &mut self.twists,
+        };
+        match phase {
+            ScrollPhase::Began => *one = true,
+            ScrollPhase::Changed if *one => {}
+            ScrollPhase::Ended | ScrollPhase::Cancelled if *one => {
+                *one = false;
+                if !self.is_on() {
+                    *self = Turning::default();
+                    return Some(Vec::new());
+                }
+            }
+            _ => return None,
+        }
+        match by {
+            Turn::Apart(part) => self.grown = (1.0 + self.grown) * (1.0 + part) - 1.0,
+            Turn::Around(degrees) => self.around += degrees,
+        }
+        Some(turned(1.0 + self.grown, self.around).to_vec())
+    }
 }
 
 /// How far back the speed the fingers lifted at looks, in microseconds, and how long before it the
@@ -199,6 +303,49 @@ mod tests {
 
     fn places(told: &[GuestTouch]) -> Vec<(u32, i32, i32)> {
         told.iter().map(|t| (t.finger, t.x, t.y)).collect()
+    }
+
+    /// Fingers that turn go around the trackpad's middle against the clock, as far apart as they are,
+    /// and stay on it however far apart they come
+    #[test]
+    fn turned_fingers_stay_on_the_trackpad() {
+        assert_eq!(places(&turned(1.0, 90.0)), [(1, 0, -2000), (2, 0, 2000)]);
+        assert_eq!(places(&turned(2.0, -90.0)), [(1, 0, 4000), (2, 0, -4000)]);
+        assert_eq!(places(&turned(1.0, 180.0)), [(1, 2000, 0), (2, -2000, 0)]);
+        for degrees in 0..360 {
+            for scale in [0.0, 1.0, 9.0, f64::INFINITY, f64::NAN] {
+                let on = turned(scale, f64::from(degrees));
+                assert!(
+                    on.iter()
+                        .all(|f| f.x.abs() <= HALF_WIDTH && f.y.abs() <= HALF_HEIGHT),
+                    "{degrees} {on:?}"
+                );
+                assert_ne!((on[0].x, on[0].y), (on[1].x, on[1].y));
+            }
+        }
+        assert_eq!(turned(1.0, f64::NAN), apart(1.0));
+    }
+
+    /// A pinch and a twist told apart are one gesture, from the first's beginning to the last's end,
+    /// each event's share taken from where the fingers were; one whose beginning was missed, or
+    /// that was told of nothing, is none
+    #[test]
+    fn a_pinch_and_a_twist_are_one_gesture() {
+        use ScrollPhase as P;
+        let mut turning = Turning::default();
+        assert_eq!(turning.moved(Turn::Apart(1.0), P::Changed), None);
+        assert_eq!(turning.moved(Turn::Around(1.0), P::Ended), None);
+        assert_eq!(turning.moved(Turn::Apart(1.0), P::None), None);
+        assert!(!turning.is_on());
+        turning.moved(Turn::Around(0.0), P::Began).unwrap();
+        assert_eq!(turning.moved(Turn::Apart(1.0), P::Changed), None);
+        turning.moved(Turn::Apart(0.5), P::Began).unwrap();
+        turning.moved(Turn::Around(60.0), P::Changed).unwrap();
+        turning.moved(Turn::Around(30.0), P::Ended).unwrap();
+        let on = turning.moved(Turn::Apart(1.0), P::Changed).unwrap();
+        assert_eq!(places(&on), [(1, 0, -5700), (2, 0, 5700)]);
+        assert_eq!(turning.moved(Turn::Apart(0.0), P::Cancelled), Some(vec![]));
+        assert_eq!(turning, Turning::default());
     }
 
     /// Fingers move as far on the guest's trackpad as on the host's touchpad, up on the one as on
