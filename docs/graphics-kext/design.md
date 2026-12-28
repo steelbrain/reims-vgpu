@@ -4361,7 +4361,16 @@ So the guest gets a mouse of its own, whose motion has no edge:
   pixel each 8 ms, and up to 199 ms into a quick one. So a hide that began
   within 2 s of a key that types (no modifier, Escape or function key, and
   neither Command nor Control held) settles for 1 s, in which the pointer has to
-  move and the guest to answer. Buttons and a mouse wheel's notches go to the
+  move and the guest to answer. macOS hides the hardware cursor as well where the
+  person shakes the pointer to find it, and draws a large one into the picture:
+  the arm64e kext sees the swap of a game's hide, a layer 1 without a surface
+  (read, macOS 27.0.1). Measured on an arm64 macOS 27.3 guest: the hide comes at
+  the shake's tenth turn, in 6 of 25 shakes, and the cursor is back 0.3 s after
+  the last turn at the latest; on an x86-64 26.7.2 one none of 20 shakes hid it.
+  The window therefore counts the pointer's turns, as macOS
+  does (`crates/reims-vgpu-window/src/shake.rs`): a hide that began in a shake, or
+  within 2 s after, settles only once the shake is over, and then for the same
+  1 s. Buttons and a mouse wheel's notches go to the
   guest's mouse too. At the guest's next show of its cursor the pointer is the
   tablet's again; the release chord, losing the keyboard and closing end the
   lock as well, and so does a guest that takes nothing off the ring for 5 s

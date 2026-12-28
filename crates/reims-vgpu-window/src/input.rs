@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use reims_vgpu_vulkan::core::platform::os::Clock as _;
+use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::os::OsClock;
 
 use crate::beyond::{Back, Beyond, Hold, point_of};
@@ -353,6 +353,11 @@ impl Guest {
     /// image only in a drag ([`grab::pointer_outside_image`]). A place said while the pointer is
     /// held still is not the person's, and moves nothing.
     pub(crate) fn moved(&mut self, at: &At, keyboard: bool) {
+        self.moved_at(at, keyboard, OsClock::new().now_mono());
+    }
+
+    /// [`Self::moved`], at `now`.
+    fn moved_at(&mut self, at: &At, keyboard: bool, now: MonoTime) {
         if self.is_locked() {
             return;
         }
@@ -360,11 +365,12 @@ impl Guest {
             return;
         };
         let over = geometry::contains(at.image, point);
+        self.game.swept(point, now);
         if keyboard
             && over
             && !self.stands
             && let Some(motion) = self.motion.clone()
-            && let Some(hold) = self.game.begin(motion.as_ref(), point)
+            && let Some(hold) = self.game.begin_at(motion.as_ref(), point, now)
         {
             self.hold = Some(hold);
             return;
@@ -543,6 +549,7 @@ pub(crate) mod tests {
     use crate::game::SETTLE_NS;
     use crate::game::tests::Mouse;
     use crate::keys::FLAG_COMMAND;
+    use crate::shake::tests::sweep;
 
     /// A 100×50 image at the window's origin, a 200×100 guest mode, the pointer at `point`.
     fn at(point: (f64, f64)) -> At {
@@ -1082,6 +1089,28 @@ pub(crate) mod tests {
             }
         }
         drove
+    }
+
+    /// The person shakes the pointer to find it, and the guest hides its cursor for the large one it
+    /// draws: every place goes to the tablet, and nothing to the guest's mouse, for as long as the
+    /// shake lasts
+    #[test]
+    fn a_shaken_pointer_stays_the_tablet_s() {
+        let mouse = Arc::new(Mouse::default());
+        let mut input = linked(Some(Arc::clone(&mouse)));
+        for ms in 0..5_000 {
+            if ms >= 1_000 {
+                mouse.hide_for((ms - 1_000) * 1_000_000);
+            }
+            let now = MonoTime::from_nanos((1_000 + ms) * 1_000_000);
+            input.moved_at(&at(sweep(ms, 50.0, 100)), true, now);
+            assert_eq!(input.take_hold(), None, "{ms} ms");
+        }
+        mouse.show();
+        input.cursor_changed(&at((30.0, 25.0)));
+        assert_eq!(input.take_hold(), None, "the pointer was never held");
+        assert_eq!(mouse.take(), vec![]);
+        assert_eq!(sent(&mut input).last(), Some(&pointer(41, 50, 0)));
     }
 
     /// The person types, the guest hides its cursor for it and takes nothing for 5.6 s, the mouse

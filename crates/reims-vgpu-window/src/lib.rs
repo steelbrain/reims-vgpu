@@ -89,6 +89,7 @@ mod pace;
 mod present;
 pub mod screens;
 pub mod scroll;
+mod shake;
 mod surface;
 #[cfg_attr(
     target_os = "macos",

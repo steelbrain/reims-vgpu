@@ -615,8 +615,13 @@ Unset or unparsable values give the defaults below.
   modifier, Escape or function key, and neither Command nor Control held)
   waits for 1 s of moving and answering, as an emulated guest shows the cursor
   typing hid up to 646 ms into a slow move, so a game that hides the cursor at
-  such a key gets the pointer a second of motion later; a hide while the guest
-  has yet to show the cursor on the display a crossing moves it to counts from
+  such a key gets the pointer a second of motion later; a hide that began while
+  the person shook the pointer to and fro or round, or within 2 s after, waits
+  until the shake is over and then as long as after a key, since macOS hides
+  its cursor too where it draws a large one for a person who shakes the mouse
+  to find it: so a game that hides the pointer right after a hard shake gets
+  it about a second later, and its camera turns by the absolute pointer until
+  then; a hide while the guest has yet to show the cursor on the display a crossing moves it to counts from
   a second after the crossing began), as a game does that turns its camera by
   the mouse's motion, the pointer drives the guest's own mouse
   (`POINTER_MOTION`, docs/graphics-kext/design.md, "A pointer for games"), so
@@ -677,6 +682,13 @@ Unset or unparsable values give the defaults below.
   `test: game::a_guest_that_stops_answering_has_the_pointer_let_go`,
   `test: game::a_hide_typing_began_waits_for_longer`,
   `test: game::a_game_begun_by_a_key_locks_after_the_longer_settle`,
+  `test: game::a_hide_in_a_shake_drives_nothing`,
+  `test: game::a_game_begun_in_or_after_a_shake_locks_after_the_longer_settle`,
+  `test: game::a_hide_no_shake_began_locks_after_the_settle`,
+  `test: shake::a_quick_sweep_or_circle_is_a_shake`,
+  `test: shake::slow_turns_and_trembling_are_no_shake`,
+  `test: shake::a_shake_ends_and_its_hides_with_it`,
+  `test: input::a_shaken_pointer_stays_the_tablet_s`,
   `test: input::a_key_that_types_makes_the_hide_after_it_wait`,
   `test: input::a_guest_gone_for_seconds_after_typing_takes_no_pointer`,
   `test: input::a_guest_gone_for_seconds_in_a_lock_gives_the_pointer_back`,
@@ -712,7 +724,8 @@ Unset or unparsable values give the defaults below.
   `manual` (a game, or a probe that hides the cursor and reads its deltas:
   the camera turns past the image's edge; a drag on the desktop lands where
   the pointer is; typing in TextEdit hides the cursor, and the next move
-  shows it under the host's pointer, the guest's mouse never driven; in an
+  shows it under the host's pointer, the guest's mouse never driven; the mouse
+  shaken over the desktop shows macOS's large pointer, which follows it; in an
   x86-64 guest, the moves during a system recording and a Screen Sharing
   session move the guest's cursor, the guest's mouse never driven)
 
