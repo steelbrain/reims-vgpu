@@ -6,8 +6,7 @@
 //! - **The descriptor** is rt's of core's values: the kernel as its function was made
 //!   (`super::library`), the linked functions as theirs were, the stage-input descriptor, and the
 //!   descriptor's numbers, a value past rt's word held at the word's maximum, which rt refuses as
-//!   Metal refuses a value past its limit. A state for indirect command buffers is made as any
-//!   other, but rt makes no indirect command buffer of dispatches to name it from (`super::icb`).
+//!   Metal refuses a value past its limit.
 //!   Every refusal is the creator's `NSError`, counted under its kind. A kernel made unspecialized
 //!   (`newFunctionWithName:`) that declares function constants is refused before rt compiles it
 //!   (`rt-refused-metal`): Metal's creation ends the process at it.
@@ -25,10 +24,13 @@
 //!   refused (`rt-refused-limit`).
 //! - **Its answers.** `maxTotalThreadsPerThreadgroup`, `staticThreadgroupMemoryLength`,
 //!   `threadExecutionWidth` (32, the SIMD-group width rt runs every kernel's SIMD groups at),
-//!   `supportIndirectCommandBuffers` (the descriptor's) are rt's. `gpuResourceID` and
-//!   `resourceIndex` are 0, as Metal's are for a state without indirect command buffer support,
-//!   and for a state with it, whose ID only an indirect command buffer of dispatches would take;
-//!   and `uniqueIdentifier` is one of a process-wide count from 1, where Metal's is an address
+//!   `supportIndirectCommandBuffers` (the descriptor's) are rt's, and so are
+//!   `gpuResourceID` and `resourceIndex`, one number: a kernel gives a command of an indirect
+//!   command buffer its state by it. It is of one process-wide count with the render states',
+//!   and 0 for a state without indirect command buffer support, both as Metal's. A state made
+//!   again as a suspended VM comes back has the number it had ([`identified`]), which the guest's
+//!   argument buffers hold.
+//!   `uniqueIdentifier` is one of a process-wide count from 1, where Metal's is an address
 //!   that differs from run to run. Function handles and visible function tables are rt's
 //!   (`super::function_table`).
 //! - **Its slots' writes.** Whether the kernel may write the texture bound at a slot is rt's
@@ -434,10 +436,11 @@ fn make(
     let notes = rt.precision_notes();
     super::precision::noted(sel, notes.iter().copied());
     let written = written_slots(rt.texture_accesses());
+    let unique_identifier = identified(device, |id| rt.set_gpu_resource_id(id));
     Ok(RtObj::new(RtComputePipeline {
         rt,
         lease,
-        unique_identifier: next_identifier(),
+        unique_identifier,
         written,
         fills: Arc::clone(device.stage_fills()),
         kernel,
@@ -466,6 +469,22 @@ pub(super) fn writes(written: &[u32], index: u64) -> bool {
 pub(super) fn next_identifier() -> u64 {
     crate::core::platform::made_again::take_unique_identifier()
         .unwrap_or_else(|| NEXT_IDENTIFIER.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The [`next_identifier`] for a state just made of `device`. A state made again has the
+/// `gpuResourceID` it had too, where the guest holds one, which `give` gives it: a refusal is
+/// counted, and the load finds that the state answers another number.
+pub(super) fn identified(
+    device: &RtObj<RtDevice>,
+    give: impl FnOnce(rt::PipelineStateId) -> Result<(), rt::PipelineStateIdRefused>,
+) -> u64 {
+    let identifier = next_identifier();
+    if let Some(id) = device.take_pipeline_id(identifier)
+        && let Err(refused) = give(id)
+    {
+        rt_refused("setGpuResourceID", &refused.error());
+    }
+    identifier
 }
 
 /// The `uniqueIdentifier` the next state takes.
@@ -518,6 +537,11 @@ impl<'a> Taking<'a> {
         Ok(indices)
     }
 
+    /// The device it takes them of.
+    pub(super) fn device(&self) -> &'a RtObj<RtDevice> {
+        self.device
+    }
+
     /// Gives back the indices it took: rt's answer is not kept.
     pub(super) fn give_back(self) {
         drop(self.lease());
@@ -554,9 +578,12 @@ impl<'a> Taking<'a> {
 }
 
 impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
-    /// 0: rt makes no indirect command buffer of dispatches, whose commands would take the ID.
+    /// rt's number, which a kernel gives an indirect command by: one of the process's, no other
+    /// state's, compute or render, and 0, Metal's, without `supportIndirectCommandBuffers`. rt runs
+    /// an execution of commands whose states a kernel may have set once under each live state it
+    /// was asked the number of.
     fn gpu_resource_id(&self) -> u64 {
-        crate::recorder::resource_id(self, || 0)
+        crate::recorder::resource_id(self, || self.rt.gpu_resource_id())
     }
 
     /// rt's handle of `function` among the functions the kernel links in `functions` or
@@ -618,9 +645,9 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         u64::from(self.rt.max_total_threads_per_threadgroup())
     }
 
-    /// 0, as [`gpu_resource_id`](Self::gpu_resource_id).
+    /// [`gpu_resource_id`](Self::gpu_resource_id)'s value, as Metal's.
     fn resource_index(&self) -> u64 {
-        0
+        self.rt.gpu_resource_id()
     }
 
     fn static_threadgroup_memory_length(&self) -> u64 {

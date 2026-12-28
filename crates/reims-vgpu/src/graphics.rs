@@ -2826,6 +2826,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     "a number of one of the guest's sampler states is taken".to_owned(),
                 ));
             }
+            let states: Vec<(u64, u64)> = (snap.live_records.iter())
+                .filter_map(|record| match record.number() {
+                    Some(Number::UniqueIdentifier(id)) => Some((id, record.numbers[1])),
+                    _ => None,
+                })
+                .filter(|&(_, resource_id)| resource_id != 0)
+                .collect();
+            if !control.device.hold_pipeline_ids(&states) {
+                return Err(Refused::load(
+                    Error::HostResources,
+                    "a number of one of the guest's pipeline states is taken".to_owned(),
+                ));
+            }
             (control.device).unique_identifiers_from(snap.next_identifier);
             let video = self.awaits.video.lock().take();
             if let Some(video) = video {

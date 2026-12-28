@@ -771,6 +771,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         self.world().hold_indices(Space::SAMPLER, &indices)
     }
 
+    fn hold_pipeline_ids(&self, numbers: &[(u64, u64)]) -> bool {
+        self.world().hold_pipeline_ids(numbers);
+        true
+    }
+
     fn next_unique_identifier(&self) -> u64 {
         self.world().unique_so_far()
     }

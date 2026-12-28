@@ -27,6 +27,7 @@
 use std::any::{Any, TypeId};
 use std::borrow::BorrowMut;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -1068,6 +1069,8 @@ pub struct World {
     this: Weak<World>,
     next_id: AtomicU64,
     next_unique: AtomicU64,
+    /// The `gpuResourceID`s held for pipeline states made again, by their `uniqueIdentifier`s.
+    pipeline_ids: Mutex<BTreeMap<u64, u64>>,
     gpu_va: Mutex<u64>,
     indices: Mutex<Indices>,
     registry: Mutex<Vec<Weak<FakeObj>>>,
@@ -1235,6 +1238,7 @@ impl World {
             this: this.clone(),
             next_id: AtomicU64::new(1),
             next_unique: AtomicU64::new(1),
+            pipeline_ids: Mutex::new(BTreeMap::new()),
             gpu_va: Mutex::new(GPU_VA_BASE),
             indices: Mutex::new(Indices::default()),
             registry: Mutex::new(Vec::new()),
@@ -1785,6 +1789,17 @@ impl World {
     /// Ends the hold of index `index` of `space`: whether it was held.
     pub fn let_index_go(&self, space: Space, index: u64) -> bool {
         self.indices.lock().reserved.remove(&(space, index))
+    }
+
+    /// Holds `numbers` for pipeline states made again, each a `uniqueIdentifier` and the
+    /// `gpuResourceID` of the state it is given to.
+    pub fn hold_pipeline_ids(&self, numbers: &[(u64, u64)]) {
+        (self.pipeline_ids.lock()).extend(numbers.iter().copied());
+    }
+
+    /// The `gpuResourceID` held for the pipeline state made again at `unique`, once.
+    pub fn let_pipeline_id_go(&self, unique: u64) -> Option<u64> {
+        self.pipeline_ids.lock().remove(&unique)
     }
 
     /// Makes every later `commit` complete at once (status Completed), running the handlers as

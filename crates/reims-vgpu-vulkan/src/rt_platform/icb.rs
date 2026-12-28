@@ -40,11 +40,12 @@
 //!   it is tagged with (`super::fault`), and a load sets them again ([`keep_again`]) ahead of the
 //!   records' bytes, whose copy is of a command buffer committed after those calls and so replaces
 //!   what they wrote of the records. A command may hold a state its guest let go of, which nothing
-//!   makes again: that save is refused. Of a dispatch it is the pipeline state, the buffers'
-//!   strides, the threadgroup memory lengths, the imageblock's size, the barrier and the dispatch
-//!   itself, of which rt keeps the threadgroup's size and whether its grid ends in a partial one. A
-//!   save is refused too where a kernel gave a command a threadgroup memory length it found as it
-//!   ran, which rt can't read back (`IndirectCommandBuffers-EncodedSizes`).
+//!   makes again, or a dispatch the number of one, given by a kernel: that save is refused. Of a
+//!   dispatch it is the pipeline state, the buffers' strides, the threadgroup memory lengths, the
+//!   imageblock's size, the barrier and the dispatch itself, of which rt keeps the threadgroup's
+//!   size and whether its grid ends in a partial one. A save is refused too where a kernel gave a
+//!   command a threadgroup memory length it found as it ran, which rt can't read back
+//!   (`IndirectCommandBuffers-EncodedSizes`).
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
@@ -488,14 +489,17 @@ fn state_id(id: Option<u64>, lives: impl FnOnce(u64) -> bool) -> Result<u64, Str
         return Ok(0);
     };
     if !lives(id) {
-        return Err(
-            "An app holds recorded GPU commands that run with a pipeline it has let go of, which \
-             a resumed VM could not make again. Quit the app that runs them, such as a game, and \
-             suspend the VM again"
-                .to_owned(),
-        );
+        return Err(let_go());
     }
     Ok(id)
+}
+
+/// Why a save is refused that has a command of a pipeline state the guest let go of.
+fn let_go() -> String {
+    "An app holds recorded GPU commands that run with a pipeline it has let go of, which a \
+     resumed VM could not make again. Quit the app that runs them, such as a game, and suspend \
+     the VM again"
+        .to_owned()
 }
 
 /// `values`, or none where each is 0.
@@ -571,6 +575,11 @@ fn kept_of_dispatch(
     live: &LiveStates<'_, RtPlatform>,
 ) -> Result<KeptCommands, String> {
     let state = record.compute_pipeline_state.as_ref();
+    // A kernel gave it the number of a state that is gone. It runs nothing, but in the resumed VM
+    // another state could have the number.
+    if state.is_none() && record.compute_pipeline_state_id != 0 {
+        return Err(let_go());
+    }
     let id = state_id(state.map(rt::ComputePipelineState::tag), |id| {
         (live.compute)(id).is_some_and(|live| state.is_some_and(|state| live.rt().is(state)))
     })?;

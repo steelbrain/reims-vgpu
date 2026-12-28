@@ -2533,17 +2533,18 @@ did.
   error. The M3 Max and the 5300M hand a new state the lowest free ID, the 630 a new one.
 - **A state released before the write, its ID taken by none** *(class 2)*. The M3 Max and the 630
   run it; the 5300M times the command buffer out.
+- **Which states have an ID** (`oracle_icb Apple ids`, 12-28, job 190943, the M3 Max alone, 2 runs).
+  Two render and two compute states made with `supportIndirectCommandBuffers` answer 1 and 2, and 4
+  and 5, a third render state between them: the two kinds share one count. One of each made without
+  answers 0, as the mesh states without it do on all three GPUs. Ours does the same *(class 3)*.
 
-What our stack does (metal2vulkan d9236a8a11, v0.2.0): a record the GPU wrote runs the program of
-the state that held the ID as the GPU last could write the buffer's records, released since or not:
-the device keeps the program of each freed ID's last holder while an indirect command buffer of it
-lives, and a buffer the GPU may write takes those at its first such write, so the second shape is
-every Mac's. In the first shape x runs and the command buffer completes, the M3 Max's and the 630's
-answer *(class 2)*, unannounced. The record tells a pipeline a kernel wrote from one the CPU set, so
-the fourth shape runs y, the ID's last holder, and the fifth x, every Mac's answer, both
-unannounced. Still relayed (`released-command-state`), the command running nothing, no Mac's answer
-*(class 4)*: a state released while no indirect command buffer of the device lived, or past its
-ID's last four holders. Until 11-14 the process ended there.
+What our stack does (read from metal2vulkan's code): a kernel's command names its state by the
+state's `gpuResourceID`, and an execution looks for that number among the live states whose number
+the guest was given; the runtime keeps no freed state's program. So in the first two shapes the
+command runs nothing and its command buffer completes, no Mac's answer *(class 4)*. In the third
+shape y has a number of its own, as on the 630, and x is not found either. A state the CPU set lives
+as long as its command does, so the fourth and fifth shapes run x, the 630's answers. None of it is
+announced.
 
 ## Q44: an indirect command buffer made with `MTLResourceOptions` bit 24
 

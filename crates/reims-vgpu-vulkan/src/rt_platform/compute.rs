@@ -750,6 +750,101 @@ mod tests {
         }
     }
 
+    /// A kernel gives indirect commands their pipeline states by the states' `gpuResourceID`s, which
+    /// it reads of an argument buffer, and each command runs the state it was given. Each state made
+    /// for indirect command buffers answers a number of its own, one state's always the same, and a
+    /// state made without answers 0, as Metal's. Where rt makes no indirect command buffer on the
+    /// device, the test prints so and stops.
+    #[test]
+    fn a_kernel_gives_indirect_dispatches_their_states_on_vulkan() {
+        use crate::core::platform::icb::IndirectCommandBuffer as _;
+        use crate::core::platform::resource::ComputePipeline as _;
+        use crate::core::platform::values::IcbDesc;
+        const STATES: &[u8] = include_bytes!("../../../../tests/shaders/icb_states.metallib");
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(STATES);
+        let library = library.expect("a metallib").expect("a library");
+        let state = |name: &str, indirect: bool| -> RtObj<RtComputePipeline> {
+            let kernel = library.new_function(name).expect("a kernel of the table");
+            let mut desc = FullComputePipelineDesc::new(&kernel);
+            desc.fields.support_indirect_command_buffers = indirect;
+            let made = device.new_compute_pipeline_state_full(&desc);
+            made.expect("a compute state").expect("a compute state")
+        };
+        let (add, mul) = (state("icb_add", true), state("icb_mul", true));
+        let encode = state("icb_set_states", false);
+        let ids = [add.gpu_resource_id(), mul.gpu_resource_id()];
+        assert!(ids[0] != 0 && ids[1] != 0 && ids[0] != ids[1], "{ids:?}");
+        assert_eq!(ids, [add.gpu_resource_id(), mul.gpu_resource_id()]);
+        assert_eq!(ids, [add.resource_index(), mul.resource_index()]);
+        assert_eq!((encode.gpu_resource_id(), encode.resource_index()), (0, 0));
+
+        let desc = IcbDesc {
+            command_types: 1 << 6, // MTLIndirectCommandTypeConcurrentDispatchThreads
+            max_kernel_buffer_bind_count: 2,
+            ..IcbDesc::default()
+        };
+        let Some(icb) = device.new_indirect_command_buffer(&desc, 4, 0) else {
+            println!("rt makes no indirect command buffer on this device");
+            return;
+        };
+        let holding = |bytes: &[u8]| {
+            let made = device.new_buffer_of_length(bytes.len().to_u64(), 0);
+            let made = made.expect("a buffer");
+            // SAFETY: the Shared buffer's contents are mapped, as long as `bytes`.
+            unsafe {
+                let at = made.contents().as_ptr::<u8>();
+                at.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            }
+            made
+        };
+        let held = [icb.gpu_resource_id(), ids[0], ids[1]].map(u64::to_le_bytes);
+        let held = holding(held.as_flattened());
+        let input = holding([7u32, 8, 9, 10].map(u32::to_le_bytes).as_flattened());
+        let out = holding(&[0; 64]);
+        let refused = || counted(RtRefusal::Refused.code()) + counted(RtRefusal::Gap.code());
+        let before = refused();
+        let written = [Some(ResourceRef::Icb(&icb))];
+        let bound = [Some(&held), Some(&input), Some(&out)];
+        let encoding = vec![
+            ComputeCmd::SetComputePipelineState {
+                state: Some(&encode),
+            },
+            bind(&bound),
+            ComputeCmd::UseResources {
+                resources: &written,
+                usage: 2, // MTLResourceUsageWrite
+            },
+            threads(4),
+        ];
+        let done = CommandBufferStatus::COMPLETED;
+        assert_eq!(run(&queue, None, encoding), done);
+        let used = [
+            Some(ResourceRef::Buffer(&input)),
+            Some(ResourceRef::Buffer(&out)),
+        ];
+        let executing = vec![
+            ComputeCmd::UseResources {
+                resources: &used,
+                usage: 3, // MTLResourceUsageRead | Write
+            },
+            ComputeCmd::ExecuteCommandsInBuffer {
+                indirect_command_buffer: &icb,
+                execution_range: NsRange::new(0, 4),
+            },
+        ];
+        let concurrent = ComputePassDesc {
+            dispatch_type: Some(1),
+        };
+        assert_eq!(run(&queue, Some(&concurrent), executing), done);
+        assert_eq!(refused(), before);
+        let (sum, product) = ([12, 13, 14, 15], [21, 24, 27, 30]);
+        assert_eq!(words(&out, 16), [sum, product, sum, product].concat());
+    }
+
     /// The dispatches a buffer's commands hold run as the CPU encoded them, with the encoder's
     /// pipeline state and buffers or their own, over a range the CPU gives and one a buffer holds:
     /// by threadgroups and by threads, one with a barrier after what those before it wrote. A

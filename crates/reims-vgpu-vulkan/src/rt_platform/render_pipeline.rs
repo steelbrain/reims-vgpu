@@ -39,11 +39,12 @@
 //!   measurement on an M3 Max and an M4). The object and mesh stages' maxima and execution widths
 //!   are rt's: a mesh state's are Metal's, a stage's threads held to the device's limit of its
 //!   Vulkan stage, below Metal's 1024 on some; 0 for a stage the state has none of, and for every
-//!   one of a vertex function's state. `gpuResourceID` and `resourceIndex` are 0.
-//!   `supportIndirectCommandBuffers` is rt's, the descriptor's. `uniqueIdentifier` is one of
-//!   the compute states' count. `imageblockSampleLength` is rt's: the colour attachments' texels
-//!   as Metal packs them. Where rt refuses it (`Gap::ImageblockLength`: a colour format with no measured place in Metal's
-//!   record), the answer is 0, counted (`rt-refused-gap`).
+//!   one of a vertex function's state. `gpuResourceID` and `resourceIndex` are rt's,
+//!   as a compute state's. `supportIndirectCommandBuffers` is rt's, the descriptor's.
+//!   `uniqueIdentifier` is one of the compute states' count. `imageblockSampleLength` is rt's: the
+//!   colour attachments' texels as Metal packs them. Where rt refuses it (`Gap::ImageblockLength`:
+//!   a colour format with no measured place in Metal's record), the answer is 0, counted
+//!   (`rt-refused-gap`).
 //! - **Its slots' writes** are its functions' own, as a compute state's are its kernel's (rt's
 //!   interface of each, `texture_accesses`). A state writes no slot of a stage it has no function
 //!   of, and none has a tile function.
@@ -73,7 +74,7 @@ use crate::core::trace;
 
 use super::device::RtDevice;
 use super::pipeline::{
-    Lease, Taking, linked_functions, next_identifier, specialized, writes, written_slots,
+    Lease, Taking, identified, linked_functions, specialized, writes, written_slots,
 };
 use super::state::value;
 use super::unbuilt::{
@@ -799,9 +800,11 @@ fn state(
     } else {
         Vec::new()
     };
+    let device = taking.device();
     let (rt, lease) = naming_functions(named, || taking.made(sel, made))?;
     super::precision::noted(sel, rt.precision_notes());
     let written = |stage| written_slots(rt.texture_accesses(stage));
+    let unique_identifier = identified(device, |id| rt.set_gpu_resource_id(id));
     Ok(RtObj::new(RtRenderPipeline {
         vertex_written: written(rt::Stage::Vertex),
         fragment_written: written(rt::Stage::Fragment),
@@ -809,7 +812,7 @@ fn state(
         mesh_written: written(rt::Stage::Mesh),
         rt,
         lease,
-        unique_identifier: next_identifier(),
+        unique_identifier,
         mesh: shape.mesh,
         raster: shape.raster,
         formats: shape.formats,
@@ -819,10 +822,10 @@ fn state(
 }
 
 impl RenderPipeline for RtObj<RtRenderPipeline> {
-    /// 0: rt's indirect commands set no pipeline state of their own (`super::icb`), so no shader
-    /// reaches a state through it.
+    /// rt's number, as a compute state's. No function gives a command a render state by it yet:
+    /// rt refuses `render_command`'s `set_render_pipeline_state`.
     fn gpu_resource_id(&self) -> u64 {
-        crate::recorder::resource_id(self, || 0)
+        crate::recorder::resource_id(self, || self.rt.gpu_resource_id())
     }
 
     /// rt's answer; 0 where rt refuses it, counted (`rt_refused`).
@@ -866,9 +869,9 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
         self.rt.max_total_threadgroups_per_mesh_grid().into()
     }
 
-    /// 0, as [`gpu_resource_id`](Self::gpu_resource_id).
+    /// [`gpu_resource_id`](Self::gpu_resource_id)'s value, as Metal's.
     fn resource_index(&self) -> u64 {
-        0
+        self.rt.gpu_resource_id()
     }
 
     fn support_indirect_command_buffers(&self) -> bool {

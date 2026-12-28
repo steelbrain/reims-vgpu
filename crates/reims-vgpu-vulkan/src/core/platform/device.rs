@@ -494,6 +494,14 @@ pub trait GpuDevice<P: Platform>: Handle {
         true
     }
 
+    /// Keeps `numbers` for the pipeline states made again ([`made_again`](super::made_again)): a
+    /// suspended guest's, each the `uniqueIdentifier` a state had and its `gpuResourceID`, which
+    /// the guest's argument buffers hold and no other state takes. The state made at the first
+    /// has the second. False where one of the second is taken, or is none of the platform's own.
+    fn hold_pipeline_ids(&self, _numbers: &[(u64, u64)]) -> bool {
+        true
+    }
+
     /// The `uniqueIdentifier` the process's next pipeline state takes.
     fn next_unique_identifier(&self) -> u64 {
         0

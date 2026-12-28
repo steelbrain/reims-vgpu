@@ -52,6 +52,7 @@
 //! Nanoseconds are each thread's own, so where calls overlap their sum passes the time that went
 //! by.
 
+use std::collections::BTreeMap;
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
@@ -895,6 +896,9 @@ pub struct RtDevice {
     sampler_indices: OwnIndices,
     /// The sampler indices its pipeline states' samplers hold.
     numbering: Numbering,
+    /// The `gpuResourceID`s held for its pipeline states made again, by the `uniqueIdentifier`
+    /// each had (`super::pipeline`).
+    pipeline_ids: crate::core::sync::Mutex<BTreeMap<u64, rt::PipelineStateId>>,
     /// The platform's shaders as its library, read at the first ask (`super::library`).
     shaders: OnceLock<RtObj<RtLibrary>>,
     /// The blocks it knows by address, which pinned buffers and heaps inside them are ranges of.
@@ -1029,6 +1033,11 @@ impl RtDevice {
     /// The sampler indices of the platform's own.
     pub fn sampler_indices(&self) -> &OwnIndices {
         &self.sampler_indices
+    }
+
+    /// The `gpuResourceID` held for the pipeline state made again at `unique_identifier`, once.
+    pub(super) fn take_pipeline_id(&self, unique_identifier: u64) -> Option<rt::PipelineStateId> {
+        self.pipeline_ids.lock().remove(&unique_identifier)
     }
 
     /// The sampler indices its pipeline states' samplers hold.
@@ -1483,6 +1492,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         indices: OwnIndices::new(rt::IndexClass::Texture, order()),
         sampler_indices: OwnIndices::new(rt::IndexClass::Sampler, order()),
         numbering: Numbering::default(),
+        pipeline_ids: crate::core::sync::Mutex::new(BTreeMap::new()),
         shaders: OnceLock::new(),
         known,
         instance,
@@ -2786,6 +2796,22 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
 
     fn hold_sampler_indices(&self, indices: &[u32]) -> bool {
         self.sampler_indices().hold(indices)
+    }
+
+    /// rt's grant of them.
+    fn hold_pipeline_ids(&self, numbers: &[(u64, u64)]) -> bool {
+        let (made_at, ids): (Vec<u64>, Vec<u64>) = numbers.iter().copied().unzip();
+        match self.rt().grant_pipeline_state_ids(&ids) {
+            Ok(granted) => {
+                let held = made_at.into_iter().zip(granted);
+                self.pipeline_ids.lock().extend(held);
+                true
+            }
+            Err(error) => {
+                rt_refused("Device::grant_pipeline_state_ids", &error);
+                false
+            }
+        }
     }
 
     /// The pipeline states' process-wide count's (`super::pipeline`).

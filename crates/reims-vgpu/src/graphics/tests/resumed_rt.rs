@@ -7,6 +7,7 @@ use reims_vgpu_graphics::icb::*;
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, ResourceRef};
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
+use reims_vgpu_vulkan::core::platform::icb::IndirectCommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -63,6 +64,20 @@ const EVERY: u64 = PRIVATE + 12;
 const BLUES: u64 = PRIVATE + 13;
 const ICB: u64 = PRIVATE + 14;
 
+/// The objects of the test of commands a kernel gives their pipelines: the library of [`STATES`]
+/// and the pipelines of its kernels: the one that encodes, the two it gives the commands, and one
+/// more of the first's kernel, made after the resume.
+const KERNELS: u64 = PRIVATE + 15;
+const ENCODE: u64 = PRIVATE + 16;
+const ADDS: u64 = PRIVATE + 17;
+const MULTIPLIES: u64 = PRIVATE + 18;
+const ANOTHER: u64 = PRIVATE + 19;
+
+/// Where of the Private buffer that kernel's argument buffer lies, and the four words each command
+/// it encodes writes.
+const HELD: u64 = 0x300;
+const GIVEN: [u64; 4] = [0x700, 0x710, 0x720, 0x730];
+
 /// `render_vbuf`, which takes each vertex's position from vertex buffer 0 and its colour from
 /// buffer 1, and `render_color`, which returns that colour.
 const VBUF: &[u8] = include_bytes!("../../../../../tests/shaders/render_vbuf.metallib");
@@ -73,6 +88,10 @@ const COLOR: &[u8] = include_bytes!("../../../../../tests/shaders/render_color.m
 /// 0, through threadgroup memory 0.
 const ADD: &[u8] = include_bytes!("../../../../../tests/shaders/compute_add.metallib");
 const TGMEM: &[u8] = include_bytes!("../../../../../tests/shaders/compute_tgmem.metallib");
+
+/// `icb_set_states`, which gives four commands `icb_add` and `icb_mul` by turns: the words of its
+/// input plus five, and times three.
+const STATES: &[u8] = include_bytes!("../../../../../tests/shaders/icb_states.metallib");
 
 /// What the indirect commands read of the Private buffer: a line through the second of a target's
 /// four rows of texels, one through its third, a triangle over all of it, and the colours green and
@@ -113,6 +132,22 @@ fn multisample_texture(resource_id: u64) -> Vec<u8> {
     (create.desc.texture_type, create.desc.sample_count) = (4, 4);
     create.desc.options = 2 << 4;
     create.as_bytes().to_vec()
+}
+
+/// A `COMPUTE_PIPELINE_CREATE` of pipeline `obj_id` of the kernel `name` of `library`.
+fn compute_pipeline(obj_id: u64, library: u64, name: &str, flags: u32) -> Vec<u8> {
+    let create = RgfxComputePipelineCreate {
+        header: RgfxMsgHeader::of(RGFX_CMD_COMPUTE_PIPELINE_CREATE, 0, 0),
+        obj_id,
+        function_library_obj_id: library,
+        name_offset: size_of::<RgfxComputePipelineCreate>() as u32,
+        name_len: name.len() as u32,
+        flags,
+        ..RgfxComputePipelineCreate::default()
+    };
+    let mut create = [create.as_bytes(), name.as_bytes()].concat();
+    create.resize(create.len().next_multiple_of(8), 0);
+    create
 }
 
 /// Whether `rt` gives an import of the guest's pages back at its GPU address.
@@ -378,7 +413,78 @@ impl Vm {
             m.max_vertex_amplification_count = 1;
             m.flags = RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED | RGFX_RENDER_PIPELINE_SUPPORT_ICB;
         }));
-        expect_reflection(&mut self.guest, obj_id, RGFX_PIPELINE_OK);
+        self.numbered(obj_id);
+    }
+
+    /// The answer to the create of pipeline `obj_id`, made for indirect command buffers: made, with
+    /// the `gpuResourceID` a kernel gives a command its state by, which it answers.
+    fn numbered(&mut self, obj_id: u64) -> u64 {
+        let answer = next_event(&mut self.guest, RGFX_EVT_PIPELINE_REFLECTION);
+        let answer = RgfxPipelineReflection::read_from_bytes(&answer).unwrap();
+        assert_eq!((answer.obj_id, answer.status), (obj_id, RGFX_PIPELINE_OK));
+        assert_ne!(answer.gpu_resource_id, 0);
+        answer.gpu_resource_id
+    }
+
+    /// Makes the library [`KERNELS`] and its pipelines, and writes what [`ENCODE`]'s kernel reads
+    /// at [`HELD`] of the Private buffer: the indirect command buffer and the two pipelines it
+    /// gives the commands, by their numbers.
+    fn states_by_number(&mut self) {
+        let create = keyed_library_create(KERNELS, STATES, None);
+        let status = answered(&self.device, &mut self.guest, create);
+        assert_eq!(status, RGFX_STATUS_OK);
+        self.send(compute_pipeline(ENCODE, KERNELS, "icb_set_states", 0));
+        expect_reflection(&mut self.guest, ENCODE, RGFX_PIPELINE_OK);
+        let icb = self.device.control.decoder().live_icb(ICB).unwrap();
+        let mut held = [icb.gpu_resource_id(), 0, 0];
+        for (at, (pipeline, name)) in [(ADDS, "icb_add"), (MULTIPLIES, "icb_mul")]
+            .into_iter()
+            .enumerate()
+        {
+            let flags = RGFX_COMPUTE_PIPELINE_SUPPORT_ICB;
+            self.send(compute_pipeline(pipeline, KERNELS, name, flags));
+            held[at + 1] = self.numbered(pipeline);
+        }
+        self.write(PRIVATE, HELD, held.as_bytes());
+    }
+
+    /// Runs `icb_set_states`, which gives each command of [`ICB`] a pipeline by the number at
+    /// [`HELD`], the words at [`INDICES`] and four words of the output at [`GIVEN`].
+    fn gives_states(&self) {
+        let gpu = self.platform.metal_device(None).unwrap();
+        let (icb, encode) = {
+            let decoder = self.device.control.decoder();
+            let encode = decoder.live_compute_pipeline(ENCODE);
+            (decoder.live_icb(ICB).unwrap(), encode.unwrap())
+        };
+        let queue = gpu.new_command_queue().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let pass = cb.compute_encoder().unwrap();
+        let buffer = self.buffer(PRIVATE);
+        for command in [
+            ComputeCmd::SetComputePipelineState {
+                state: Some(&encode),
+            },
+            ComputeCmd::SetBuffers {
+                buffers: &[Some(&buffer); 3],
+                offsets: &[HELD, INDICES, GIVEN[0]],
+                range: NsRange::new(0, 3),
+            },
+            ComputeCmd::UseResources {
+                resources: &[Some(ResourceRef::Icb(&icb))],
+                usage: 2,
+            },
+            ComputeCmd::DispatchThreads {
+                threads_per_grid: MtlSize::new(4, 1, 1),
+                threads_per_threadgroup: MtlSize::new(4, 1, 1),
+            },
+            ComputeCmd::EndEncoding,
+        ] {
+            pass.encode(command).go_on();
+        }
+        cb.commit().unwrap();
+        cb.wait_until_completed();
+        assert_eq!(cb.error(), None);
     }
 
     /// Makes what the tests' indirect commands draw with: the scene ([`SCENE`]) in the Private
@@ -478,19 +584,9 @@ impl Vm {
             let create = keyed_library_create(library, bytes, None);
             let status = answered(&self.device, &mut self.guest, create);
             assert_eq!(status, RGFX_STATUS_OK);
-            let create = RgfxComputePipelineCreate {
-                header: RgfxMsgHeader::of(RGFX_CMD_COMPUTE_PIPELINE_CREATE, 0, 0),
-                obj_id: pipeline,
-                function_library_obj_id: library,
-                name_offset: size_of::<RgfxComputePipelineCreate>() as u32,
-                name_len: name.len() as u32,
-                flags: RGFX_COMPUTE_PIPELINE_SUPPORT_ICB,
-                ..RgfxComputePipelineCreate::default()
-            };
-            let mut create = [create.as_bytes(), name.as_bytes()].concat();
-            create.resize(create.len().next_multiple_of(8), 0);
-            self.send(create);
-            expect_reflection(&mut self.guest, pipeline, RGFX_PIPELINE_OK);
+            let flags = RGFX_COMPUTE_PIPELINE_SUPPORT_ICB;
+            self.send(compute_pipeline(pipeline, library, name, flags));
+            self.numbered(pipeline);
         }
         let create = RgfxIcbCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_ICB_CREATE, 0, 0),
@@ -1070,4 +1166,49 @@ fn on_vulkan_a_resumed_guest_s_indirect_dispatches_run_again() {
     vm.send(object_destroy(ICB));
     vm.settled();
     vm.resumed(&ram);
+}
+
+/// On the Vulkan platform, an app's kernel gives indirect dispatches their pipelines by the numbers
+/// the app wrote into an argument buffer, and a resumed VM's pipelines have the numbers theirs had:
+/// the commands run as before, and so do those the kernel gives their pipelines again from the same
+/// bytes. A pipeline made after the resume has a number of its own. Commands that name one the guest
+/// let go of run nothing, and refuse the save. Nothing is checked on a device that gives no address again,
+/// or that makes no such buffer.
+#[test]
+fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
+    let ram = unused_ram();
+    let Some((mut vm, ..)) = Vm::begun(&ram) else {
+        return;
+    };
+    if !vm.dispatches_indirectly() {
+        return;
+    }
+    vm.states_by_number();
+    vm.gives_states();
+    let (sum, product) = ([12, 13, 14, 15], [21, 24, 27, 30]);
+    let ran = [sum, product, sum, product];
+    assert_eq!(vm.dispatched(GIVEN), ran);
+    let numbers = |vm: &Vm| [ADDS, MULTIPLIES].map(|id| vm.device.control.decoder().numbers_of(id));
+    let before = numbers(&vm);
+    for _ in 0..2 {
+        vm = vm.resumed(&ram);
+        assert_eq!(numbers(&vm), before);
+        assert_eq!(vm.dispatched(GIVEN), ran, "as they were given");
+        vm.gives_states();
+        assert_eq!(vm.dispatched(GIVEN), ran, "given again");
+    }
+
+    let flags = RGFX_COMPUTE_PIPELINE_SUPPORT_ICB;
+    vm.send(compute_pipeline(ANOTHER, KERNELS, "icb_add", flags));
+    let own = vm.numbered(ANOTHER);
+    assert!(before.iter().all(|&[_, id]| id != own), "{before:?}, {own}");
+    vm.write(PRIVATE, HELD + 8, own.as_bytes());
+    vm.gives_states();
+    assert_eq!(vm.dispatched(GIVEN), ran, "the new one in the first's place");
+    vm.send(object_destroy(ANOTHER));
+    vm.settled();
+    let none = [0; 4];
+    assert_eq!(vm.dispatched(GIVEN), [none, product, none, product]);
+    let refused = saved(&vm.device).unwrap_err();
+    assert!(refused.why().contains("let go of"), "{}", refused.why());
 }

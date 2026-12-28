@@ -204,15 +204,18 @@ impl<K: Kind> Fk<K> {
 
 /// A fresh common state: fresh identifiers, and an index in `space` when given. A
 /// texture given its index answers it as its `gpuResourceID`, so one made again at it answers the
-/// same.
+/// same, and a pipeline state made again answers the one held for it
+/// ([`World::hold_pipeline_ids`]).
 pub fn common(w: &Arc<World>, index: Option<(Space, Option<u64>)>) -> ResourceCommon {
+    let again = made_again::take_unique_identifier();
     ResourceCommon {
         index: index.map(|(s, forced)| w.alloc_index(s, forced)),
-        unique_id: made_again::take_unique_identifier().unwrap_or_else(|| w.next_unique()),
+        unique_id: again.unwrap_or_else(|| w.next_unique()),
         gpu_resource_id: {
             let fresh = w.next_unique();
             let given = index.and_then(|(s, given)| given.filter(|_| s == Space::TEXTURE));
-            given.unwrap_or(fresh)
+            let held = again.and_then(|id| w.let_pipeline_id_go(id));
+            given.or(held).unwrap_or(fresh)
         },
         label: None,
     }

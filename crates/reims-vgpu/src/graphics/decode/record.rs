@@ -357,8 +357,8 @@ pub(super) fn is_create(kind: u32) -> bool {
 /// The numbers the guest read of `entry`'s object that the platform picked, which an object made
 /// again has to answer: a buffer's or heap's GPU address, a texture's, an indirect command
 /// buffer's or a visible function table's `gpuResourceID`, a sampler state's `gpuResourceID` and
-/// resource index, and a pipeline state's `uniqueIdentifier`. 0 where there is none, and for a
-/// buffer over an IOSurface, whose address the guest is not told.
+/// resource index, and a pipeline state's `uniqueIdentifier` and `gpuResourceID`. 0 where there is
+/// none, and for a buffer over an IOSurface, whose address the guest is not told.
 pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
     match &entry.handle {
         ObjHandle::Buffer(_) if entry.over_view => [0, 0],
@@ -374,15 +374,20 @@ pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
         ObjHandle::Sampler(sampler) => [sampler.gpu_resource_id(), sampler.resource_index()],
         ObjHandle::Icb(icb) => [icb.gpu_resource_id(), 0],
         ObjHandle::FunctionTable(table) => [table.gpu_resource_id(), 0],
-        ObjHandle::RenderPipeline(pipeline) => [pipeline.unique_identifier(), 0],
-        ObjHandle::ComputePipeline(pipeline) => [pipeline.unique_identifier(), 0],
+        ObjHandle::RenderPipeline(pipeline) => {
+            [pipeline.unique_identifier(), pipeline.gpu_resource_id()]
+        }
+        ObjHandle::ComputePipeline(pipeline) => {
+            [pipeline.unique_identifier(), pipeline.gpu_resource_id()]
+        }
         _ => [0, 0],
     }
 }
 
 /// The number the replay of a create of type `kind` gives the object it makes, of the `numbers`
 /// the guest read of the first ([`numbers`]): those the platform picks and the message does not
-/// carry.
+/// carry. The platform knows a pipeline state's `gpuResourceID` by its `uniqueIdentifier`
+/// (`GpuDevice::hold_pipeline_ids`).
 pub(crate) fn number_of(kind: u32, numbers: [u64; 2]) -> Option<Number> {
     match kind {
         RGFX_CMD_SAMPLER_CREATE => u32::try_from(numbers[1]).ok().map(Number::SamplerIndex),

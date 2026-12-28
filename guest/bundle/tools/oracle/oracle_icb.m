@@ -28,6 +28,8 @@
 //   freedstate  a compute command a kernel encodes naming a state the program released, by the ID
 //               its argument buffer holds: before the write, after it, with a state made since,
 //               and over a state the CPU set (the kernel writing the state or the buffers alone)
+//   ids         the gpuResourceID of two compute and two render states made for indirect command
+//               buffers, and of one of each made without
 //   resets      what a command's reset and resetWithRange: keep of a command's pipeline state
 //   spi         what a render and a compute command answer to Metal's indirect command SPI
 //               (MTLIndirectRenderCommandSPI, MTLIndirectComputeCommandSPI) fresh, once encoded
@@ -1840,6 +1842,21 @@ static void case_freed(void)
 // What a command's reset and a buffer's resetWithRange: keep: commands 0 and 1 are encoded whole,
 // command 0 reset by its reset, command 1 by resetWithRange {1,1}; then each is given its
 // buffers and its draw or dispatch again, no pipeline state, and executed with none on the encoder.
+// ---- ids -------------------------------------------------------------------------------------
+
+static void case_ids(void)
+{
+	printf("ids: gpuResourceID of states made with supportIndirectCommandBuffers, then without:\n");
+	id<MTLComputePipelineState> compute = cpso("icb_add", NO);
+	id<MTLRenderPipelineState> render = rpso("icb_vs", 0, NO);
+	printf("  compute: %llu %llu, then %llu\n", (unsigned long long)gAdd.gpuResourceID._impl,
+	       (unsigned long long)gMul.gpuResourceID._impl,
+	       (unsigned long long)compute.gpuResourceID._impl);
+	printf("  render: %llu %llu, then %llu\n", (unsigned long long)gDraw.gpuResourceID._impl,
+	       (unsigned long long)gPatch.gpuResourceID._impl,
+	       (unsigned long long)render.gpuResourceID._impl);
+}
+
 // ---- freedstate ------------------------------------------------------------------------------
 
 // One state of icb_add (out 2 + 3 = 5), icb_mul (2 * 3 = 6) or neither (2) per shape, of a compute
@@ -2287,6 +2304,8 @@ static int run_case(int argc, char **argv)
 		case_timing();
 	else if (!strcmp(argv[0], "freed"))
 		case_freed();
+	else if (!strcmp(argv[0], "ids"))
+		case_ids();
 	else if (!strcmp(argv[0], "freedstate"))
 		case_freedstate();
 	else if (!strcmp(argv[0], "resets"))
@@ -2358,7 +2377,7 @@ int main(int argc, char **argv)
 	const BOOL validate = getenv("ORACLE_VALIDATE") && *getenv("ORACLE_VALIDATE") == '1';
 	static const char *const all[] = {"info",   "types",   "limits", "descriptor", "setters",
 	                                  "render", "patches", "ranges", "reset",      "order",
-	                                  "compute", "gpu",    "residency", "timing", "freed",      "freedstate", "resets", "spi"};
+	                                  "compute", "gpu",    "residency", "timing", "freed",      "freedstate", "ids", "resets", "spi"};
 	for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
 		if (argc > 2 && strcmp(argv[2], all[i]))
 			continue;
