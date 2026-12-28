@@ -40,7 +40,8 @@ prints (`where.exe reims-ctl` on Windows).
 | `record` | records the screen to a new file, up to a minute, without sound. `do` can record its steps too |
 | `vm_logs` | the end of a VM's log, with your user name, home folder, addresses and serial numbers replaced |
 
-Checkpoints and `suspend_vm` work for Intel Mac guests on Linux with an AMD or Intel GPU, and
+Checkpoints and `suspend_vm` work on Linux with an AMD or Intel GPU, for Intel Mac guests and, on an
+x86-64 computer, for arm64 guests, and
 [known issues](known-issues.md#some-vms-cant-be-suspended) lists what can keep a VM from being
 saved. The VM stands still while a checkpoint is taken: 11 to 13 seconds, measured, for one with 6 GB
 of memory and little open. A slow disk, or one that other programs keep busy, makes it longer: up to
