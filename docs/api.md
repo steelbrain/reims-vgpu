@@ -154,7 +154,7 @@ hot-unplug, and their RAM is a shared mapping, which KSM does not merge.
 | inside | may call |
 |---|---|
 | `raise_interrupt` | `rvg_status_message` and the `rvg_graphics_device_*` functions, except the release of its own device |
-| `route_doorbell` | nothing |
+| `route_doorbell`, `guest_sets_clock` | nothing |
 | `cursor_glyph`, `cursor_show`, `cursor_move` | every function: the library never waits for the display thread |
 | a window callback (`pointer`, `key`, `close`, `scroll`, `resume`) | every function; it must not block (section 5) |
 

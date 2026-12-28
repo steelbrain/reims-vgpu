@@ -49,7 +49,7 @@ pub(crate) fn clock_line(set: bool) -> String {
     } else {
         format!(
             "{CLOCK_NOT_SET}the guest's graphics driver didn't find the step macOS's kernel takes \
-             at a wake, so macOS's clock is behind by the time the VM stood still\n"
+             at a wake, so macOS's clock may be behind by the time the VM stood still\n"
         )
     }
 }

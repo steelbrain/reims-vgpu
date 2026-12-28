@@ -828,6 +828,14 @@ private:
 	void stopDisplayPower();
 	static bool wranglerPublished(void *target, void *refCon, IOService *wrangler,
 	                              IONotifier *notifier);
+#if defined(__arm64e__)
+	// The host's word that this guest sets its clock itself (RgfxResumed.hpp), at RgfxGate's
+	// publication, whose notification is under stateLock.
+	IONotifier *gateNotifier;
+	void startClock();
+	void stopClock();
+	static bool gatePublished(void *target, void *refCon, IOService *gate, IONotifier *notifier);
+#endif
 	static IOReturn wranglerMessage(void *target, void *refCon, UInt32 type, IOService *wrangler,
 	                                void *argument, vm_size_t size);
 

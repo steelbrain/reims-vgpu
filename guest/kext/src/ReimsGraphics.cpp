@@ -1580,6 +1580,53 @@ void ReimsGraphics::tellClock(bool set)
 	writeRegister(RGFX_REG_GUEST_CLOCK, rgfxGuestClockWord(set));
 }
 
+#if defined(__arm64e__)
+// Has RgfxGate asked, once its service is there, whether it can set the clock at a RESUMED. The
+// device's own start calls it after its last reset, as a reset has the host forget the word.
+void ReimsGraphics::startClock()
+{
+	OSDictionary *matching = serviceMatching("RgfxGate");
+	IONotifier *notifier = matching ? addMatchingNotification(gIOFirstPublishNotification, matching,
+	                                                          gatePublished, this)
+	                                : nullptr;
+	OSSafeReleaseNULL(matching);
+	if (!notifier) {
+		IOLog("ReimsGraphics: no notification of RgfxGate: the host counts the time the VM stands "
+		      "still\n");
+		return;
+	}
+	IOLockLock(stateLock);
+	gateNotifier = notifier;
+	IOLockUnlock(stateLock);
+}
+
+// The remove waits for the handler where it runs.
+void ReimsGraphics::stopClock()
+{
+	IOLockLock(stateLock);
+	IONotifier *notifier = gateNotifier;
+	gateNotifier = nullptr;
+	IOLockUnlock(stateLock);
+	if (notifier)
+		notifier->remove();
+}
+
+// Tells the host that this guest sets its clock itself (RgfxResumed.hpp).
+bool ReimsGraphics::gatePublished(void *target, void *, IOService *gate, IONotifier *)
+{
+	ReimsGraphics *self = static_cast<ReimsGraphics *>(target);
+	const IOReturn can = gate->callPlatformFunction(kRgfxSetsClockFunction, false, nullptr, nullptr,
+	                                                nullptr, nullptr);
+	const bool says = rgfxSaysItSetsClock(can == kIOReturnSuccess,
+	                                      self->readRegister(RGFX_REG_DRIVER_FEATURES_EXT));
+	if (says)
+		self->writeRegister(RGFX_REG_GUEST_CLOCK, RGFX_GUEST_CLOCK_SETS);
+	IOLog("ReimsGraphics: the clock is %s after a stop of the VM (0x%x)\n",
+	      says ? "set by this guest" : "the host's to keep", can);
+	return true;
+}
+#endif
+
 // The host asked the guest to shut down: the first request of a boot, where the kext took
 // STOP_REQUEST, publishes an RgfxStopRequestService under this framebuffer, display 0's, whose
 // rings the event came on; launchd then runs the job RgfxGate wrote, macOS's own
@@ -2497,6 +2544,9 @@ bool ReimsGraphics::start(IOService *provider)
 	displayCount = 0;
 	refreshes = {};
 	wranglerNotifier = nullptr;
+#if defined(__arm64e__)
+	gateNotifier = nullptr;
+#endif
 	wranglerInterest = nullptr;
 	// The device is lit from its reset (design.md, "The display's sleep").
 	panelWanted = true;
@@ -2723,6 +2773,7 @@ bool ReimsGraphics::start(IOService *provider)
 
 	startDisplayPower();
 #if defined(__arm64e__)
+	startClock();
 	// Where the heads start too, the class's start holds this display's registration, and each
 	// head's start its own, until the heads have started or the hold is due, and the release
 	// registers them on a thread call that keeps processes' reads waiting until they have matched
@@ -2767,6 +2818,9 @@ bool ReimsGraphics::start(IOService *provider)
 fail:
 	__atomic_store_n(&started, false, __ATOMIC_RELEASE);
 	stopDisplayPower();
+#if defined(__arm64e__)
+	stopClock();
+#endif
 #if defined(__x86_64__)
 	// The PAT keeps its entry 2 write-back; no wake reapplies it once the kext's code may go.
 	rgfxPatStopWatching();
@@ -2838,6 +2892,9 @@ void ReimsGraphics::stop(IOService *provider)
 #endif
 	stopHeads();
 	stopDisplayPower();
+#if defined(__arm64e__)
+	stopClock();
+#endif
 #if defined(__x86_64__)
 	rgfxPatStopWatching();
 #endif

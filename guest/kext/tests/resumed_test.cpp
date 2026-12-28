@@ -71,6 +71,25 @@ int main()
 	check(holds(gate, std::string("kResumedFunction = \"") + kRgfxResumedFunction + "\";"),
 	      "RgfxGate names the function the same");
 
+	// The host is told that the guest sets its clock where it can and hears of each stop, after
+	// the start's own reset, and by a notification that is gone before the stop's.
+	check(holds(gate, std::string("kSetsClockFunction = \"") + kRgfxSetsClockFunction + "\";"),
+	      "RgfxGate names the question the same");
+	check(rgfxSaysItSetsClock(true, RGFX_FEATURE_EXT_RESUMED) &&
+	          !rgfxSaysItSetsClock(false, RGFX_FEATURE_EXT_RESUMED) &&
+	          !rgfxSaysItSetsClock(true, ~RGFX_FEATURE_EXT_RESUMED),
+	      "no word from a guest that can't, or isn't told");
+	const size_t published = kext.find("bool ReimsGraphics::gatePublished(");
+	const std::string word = upTo(kext, published, "\n}\n");
+	check(published != std::string::npos &&
+	          holds(word, "callPlatformFunction(kRgfxSetsClockFunction,") &&
+	          word.find("if (says)") < word.find("RGFX_GUEST_CLOCK_SETS"),
+	      "the word follows RgfxGate's answer");
+	const size_t starts = kext.find("\tstartClock();");
+	check(starts != std::string::npos &&
+	          starts > kext.find("RGFX_REG_STATUS, RGFX_STATUS_DRIVER_READY"),
+	      "the word comes after the driver is ready");
+
 	std::printf("resumed_test: ok\n");
 	return 0;
 }

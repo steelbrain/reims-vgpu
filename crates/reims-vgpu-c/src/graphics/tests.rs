@@ -16,6 +16,7 @@ fn callbacks() -> RvgGraphicsCallbacks {
         pool_add: None,
         pool_remove: None,
         scanout_written: None,
+        guest_sets_clock: None,
     }
 }
 
@@ -975,6 +976,42 @@ fn a_resumed_guest_is_told_at_each_call_where_it_took_resumed() {
             assert_eq!(posted, told, "takes {takes:#x}");
         }
     }
+}
+
+/// The host hears whether the guest sets its clock itself, with its own ctx: true as the guest's
+/// driver says so, false at a reset.
+#[test]
+fn the_host_hears_that_the_guest_sets_its_clock() {
+    use reims_vgpu_graphics::wire::{RGFX_GUEST_CLOCK_SETS, RGFX_REG_GUEST_CLOCK};
+    use std::sync::Mutex;
+
+    unsafe extern "C-unwind" fn heard(ctx: *mut c_void, sets: bool) {
+        // SAFETY: the test's own ctx, which outlives its device.
+        unsafe { &*ctx.cast::<Mutex<Vec<bool>>>() }
+            .lock()
+            .unwrap()
+            .push(sets);
+    }
+    let said = Mutex::new(Vec::new());
+    let cb = RvgGraphicsCallbacks {
+        ctx: (&raw const said).cast_mut().cast(),
+        guest_sets_clock: Some(heard),
+        ..callbacks()
+    };
+    let c = config(&cb);
+    let mut device = std::ptr::null_mut();
+    // SAFETY: a live config and out-pointer; then a live device up to its release.
+    unsafe {
+        assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
+        rvg_graphics_device_mmio_write_taking(
+            device,
+            RGFX_REG_GUEST_CLOCK.into(),
+            RGFX_GUEST_CLOCK_SETS,
+        );
+        rvg_graphics_device_reset(device);
+        rvg_graphics_device_release(device);
+    }
+    assert_eq!(*said.lock().unwrap(), [true, false]);
 }
 
 /// Every host offers the wire's `STOP_REQUEST` (`FEATURES_EXT` bit 5), and a request reaches only

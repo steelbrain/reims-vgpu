@@ -313,6 +313,14 @@ pub type GraphicsRouteDoorbellFn =
 /// second.
 pub type ScanoutWrittenFn = Arc<dyn Fn(u32, Option<(u64, u64)>) -> bool + Send + Sync>;
 
+/// `(sets)`: whether the guest sets its wall clock itself at each `RESUMED`
+/// ([`GraphicsDevice::resumed`]) from now on: true as its kext says so, false as the kext says
+/// otherwise and at each reset, whatever the last call said. A load of a saved VM calls nothing: what
+/// the guest had said comes with the host's own state. Called on the host's thread inside
+/// [`GraphicsDevice::mmio_write_taking`] or [`GraphicsDevice::reset`], with no lock of the device's
+/// held; it must not wait for a lock the host holds around that call.
+pub type GuestSetsClockFn = Arc<dyn Fn(bool) + Send + Sync>;
+
 /// Whether the device offers `DOORBELL_ASKS`, on which it routes its queues' plain doorbells to
 /// the host ([`GraphicsCallbacks::route_doorbell`]): where the host gives the route function, on
 /// Linux, whose eventfds the queues' threads sleep on and KVM's `ioeventfd` writes. A host on
@@ -378,6 +386,9 @@ pub struct GraphicsCallbacks {
     /// ([`ScanoutWrittenFn`]). Without it, every refresh draws the scanout again while the window
     /// shows it, at most 60 times a second.
     pub scanout_written: Option<ScanoutWrittenFn>,
+    /// Whether the guest sets its wall clock itself ([`GuestSetsClockFn`]). Without it the guest is
+    /// told of every stop all the same.
+    pub guest_sets_clock: Option<GuestSetsClockFn>,
 }
 
 /// A graphics device's config.
@@ -7419,6 +7430,12 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn guest_clock(&self, set: bool) {
         guest_drivers::write(&guest_drivers::clock_line(set));
+    }
+
+    fn guest_sets_clock(&self, sets: bool) {
+        if let Some(f) = &self.callbacks.guest_sets_clock {
+            f(sets);
+        }
     }
 
     fn route_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32, bell: RawDoorbell) -> bool {

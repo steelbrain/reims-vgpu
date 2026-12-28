@@ -1915,7 +1915,7 @@ sit in BAR0 from 0x800.
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
 | 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below); a write is ignored |
 | 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken ("Negotiated features", below); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
-| 0x060 | `GUEST_CLOCK` | WO | whether the kext set the guest's clock at the last `RESUMED`: 1 where it did, 2 where it found no way to ("The resume", below); reads 0, and a host that does not know it ignores the write |
+| 0x060 | `GUEST_CLOCK` | WO | whether the kext set the guest's clock at the last `RESUMED`: 1 where it did, 2 where it found no way to; and 3, once a start, from an arm64 kext that sets it at each one ("The resume", below); reads 0, and a host that does not know it ignores the write |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -4821,16 +4821,23 @@ the clock its firmware keeps. The resume does the same:
   any doubt it logs one line, and the clock is left alone. There the function
   takes what the VM's clock chip (`kern.monotonicclock_usecs`) has gained on
   the time counter as time asleep, to the microsecond.
-- **Where an arm64 guest's counter stands still.** Under TCG it follows the
-  VM's virtual clock, which stands still over a suspend, a stop and the host's
-  sleep. It is not moved on by that time instead, as the guest's waits follow
-  it too: Safari ends a WebGL page whose wait for its GPU process passes 15
-  seconds by that clock (read from WebKit's source). Under HVF the counter
-  follows `mach_continuous_time`, which counts the host's sleep, and runs on
-  while the VM is stopped (`target/arm/hvf/hvf.c`); under KVM the host's
-  counter runs on through a sleep, and `vmapple` keeps KVM's from standing
-  still at a stop (`kvm-no-adjvtime`). A guest under either is told all the
-  same, and finds no time to add.
+- **The arm64 guest's word.** An arm64 guest's waits follow the counter its
+  clock follows: Safari ends a WebGL page whose wait for its GPU process passes
+  15 seconds by it (read from WebKit's source). So a counter that counts a stop
+  keeps the clock right and may cost the page, and one that stands still is
+  right only for a guest that sets its clock. The arm64e kext says which it is:
+  where RgfxGate found the kernel's step and the driver took `RESUMED`, it writes
+  3 into `GUEST_CLOCK` once RgfxGate's service is there, after the start's reset.
+  The library tells the host (`guest_sets_clock`), and QEMU keeps it in one
+  place, which every accelerator reads (`system/guest-clock.h`). It is taken back
+  at each reset of the device and at a 2, and a saved VM carries it. A guest that
+  says nothing, which macOS's installer and Recovery, a guest without the kext
+  and one of another system do, keeps a counter that counts the time under HVF
+  and KVM.
+- **Once, not twice.** For a guest that said it, the counter goes on from the
+  stop, and HVF does not move it on at a Mac's wake: moved on after the guest was
+  told, it would have the clock ahead by the whole sleep. What stands still where
+  is in [qemu.md](../qemu.md), "arm64 guests: the clock".
 
 ## The stop request
 

@@ -514,6 +514,24 @@ typedef bool (*RvgGraphicsScanoutWrittenFn)(void *ctx,
                                             uint64_t offset,
                                             uint64_t length);
 
+// `guest_sets_clock(ctx, sets)`: whether the guest sets its wall clock itself each time it is told
+// that time passed which its clock may not have counted (rvg_graphics_device_resumed), from now on.
+// True as the guest's graphics driver says so, which an arm64 macOS guest's does once a start,
+// where it found the step macOS's kernel takes at a wake; false as the driver says otherwise, and at
+// each reset, whatever the last call said. For such a guest the host keeps the guest's CPU counter
+// from counting the time the VM was stopped or the host slept: the guest's waits are by that counter
+// too, and time counted by both is counted twice. Every other guest's counter counts that time, as
+// nothing else puts its clock right.
+//
+// rvg_graphics_device_snapshot_load calls nothing: the host saves what the guest last said with the
+// VM's own state.
+//
+// Thread: the host's own, inside rvg_graphics_device_mmio_write_taking or
+// rvg_graphics_device_reset, with no lock of the library's held. It may wait for a lock (QEMU's BQL),
+// but not for one the host holds around that call. May call: nothing of the library's. Without it
+// the guest is told of the time all the same.
+typedef void (*RvgGraphicsGuestSetsClockFn)(void *ctx, bool sets);
+
 // The graphics device's callbacks.
 //
 // The cursor's three tell the host the guest's cursor on each of the device's displays, which
@@ -551,6 +569,8 @@ typedef struct {
   // Whether the guest wrote a display's scanout since the last call, from the host's dirty
   // log. Without it every refresh draws the scanout again while the window shows it.
   RvgGraphicsScanoutWrittenFn scanout_written;
+  // Whether the guest sets its wall clock itself after a stop and after the host's sleep.
+  RvgGraphicsGuestSetsClockFn guest_sets_clock;
 } RvgGraphicsCallbacks;
 
 // `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's
@@ -1264,6 +1284,7 @@ uint32_t rvg_graphics_device_mmio_read(RvgGraphicsDevice *device, uint64_t offse
 // every earlier message carried out (each lock tried, nothing allocated); else the control thread
 // takes it. What the guest sees is the same either way but for when the event comes. On any
 // thread, the vCPU's included. Calls back: raise_interrupt, as above; and on the calling thread
+// guest_sets_clock, as the guest's driver says so and at a STATUS write of 0, and
 // route_doorbell, dropping the routes of the queues a STATUS write of 0 ends, and those on a
 // doorbell page a DOORBELL_PAGE_BIND write binds to another context.
 //
@@ -1334,8 +1355,8 @@ RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, void *even
 // Called inside raise_interrupt, it is the one reset that waits for none of that work,
 // which may then write the guest's memory after it returns: the raise's thread may hold those
 // locks, and the work it raises for began before the reset and ends only once this returns. QEMU's
-// raise_interrupt never resets the device. Calls back: route_doorbell, on the calling thread,
-// dropping the routes of the queues it ends; no other callback.
+// raise_interrupt never resets the device. Calls back, on the calling thread: guest_sets_clock with
+// false, and route_doorbell, dropping the routes of the queues it ends; no other callback.
 //
 // # Safety
 // `device` is a live graphics device handle.

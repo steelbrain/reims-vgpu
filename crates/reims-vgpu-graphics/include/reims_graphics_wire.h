@@ -1980,18 +1980,26 @@
 // Used with no take. Every host offers it.
 #define RGFX_FEATURE_EXT_PAGES_NO_MEMORY (1 << 15)
 
-// `GUEST_CLOCK`, WO: how the guest's kext came through the last [`RGFX_EVT_RESUMED`], so the host
-// can tell its user that macOS's clock is behind: [`RGFX_GUEST_CLOCK_SET`] or
-// [`RGFX_GUEST_CLOCK_NOT_SET`]. It reads 0. As [`RGFX_REG_GUEST_BUNDLE`], it needs no feature: a
-// host that does not know it ignores the write.
+// `GUEST_CLOCK`, WO: what the guest's kext does at a [`RGFX_EVT_RESUMED`]. An arm64 guest's kext
+// writes [`RGFX_GUEST_CLOCK_SETS`] once a start, so the host knows that the guest makes up for time
+// its counter does not count; and each kext writes [`RGFX_GUEST_CLOCK_SET`] or
+// [`RGFX_GUEST_CLOCK_NOT_SET`] after each such event, so the host can tell its user where macOS's
+// clock may be behind. It reads 0. As [`RGFX_REG_GUEST_BUNDLE`], it needs no feature: a host that
+// does not know the register or a value ignores the write.
 #define RGFX_REG_GUEST_CLOCK 96
 
 // A [`RGFX_REG_GUEST_CLOCK`] value: the kernel's step at a wake ran, so the wall clock is right.
 #define RGFX_GUEST_CLOCK_SET 1
 
 // A [`RGFX_REG_GUEST_CLOCK`] value: the kext found no such step, so the wall clock is behind by the
-// time the guest's counter did not count.
+// time the guest's counter did not count. It takes [`RGFX_GUEST_CLOCK_SETS`] back.
 #define RGFX_GUEST_CLOCK_NOT_SET 2
+
+// A [`RGFX_REG_GUEST_CLOCK`] value: the kext found the kernel's step at a wake and takes it at each
+// [`RGFX_EVT_RESUMED`] from now on, until the device's next reset. The host then need not have the
+// guest's counter count the time the VM was stopped, or the host slept, and must not where it tells
+// the guest of it: the guest would count that time twice.
+#define RGFX_GUEST_CLOCK_SETS 3
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.

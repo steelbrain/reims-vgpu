@@ -7917,12 +7917,13 @@ fn a_refused_private_take_reads_no_block() {
 
 /// A host that records what the device tells it of the guest's drivers: how many drivers left at
 /// `VERSION` ([`Host::guest_driver_left`]), each `GUEST_BUNDLE` ([`Host::guest_bundle`]) and each
-/// `GUEST_CLOCK` ([`Host::guest_clock`]).
+/// `GUEST_CLOCK` ([`Host::guest_clock`], [`Host::guest_sets_clock`]).
 #[derive(Clone, Default)]
 struct DriversHost {
     left: Arc<AtomicU32>,
     bundles: Arc<Mutex<Vec<GuestBundle>>>,
     clocks: Arc<Mutex<Vec<bool>>>,
+    sets_clock: Arc<Mutex<Vec<bool>>>,
 }
 
 impl Host for DriversHost {
@@ -7935,6 +7936,9 @@ impl Host for DriversHost {
     }
     fn guest_clock(&self, set: bool) {
         self.clocks.lock().push(set);
+    }
+    fn guest_sets_clock(&self, sets: bool) {
+        self.sets_clock.lock().push(sets);
     }
 }
 
@@ -8088,10 +8092,36 @@ fn guest_clock_tells_the_host_whether_the_clock_was_set() {
         0,
         RGFX_GUEST_CLOCK_SET,
         RGFX_GUEST_CLOCK_SET,
-        3,
+        RGFX_GUEST_CLOCK_SETS,
+        4,
     ] {
         rig.device.mmio_write(RGFX_REG_GUEST_CLOCK.into(), value);
     }
     assert_eq!(*host.clocks.lock(), [false, true, true]);
     assert_eq!(rig.device.mmio_read(RGFX_REG_GUEST_CLOCK.into()), 0);
+}
+
+/// The host is told that the guest sets its clock itself where the guest says so, and no longer at
+/// each reset, the guest's own and the host's, and where the guest found its clock not set: a guest
+/// that says nothing after a restart is one whose clock the host's counter has to keep right.
+#[test]
+fn a_guest_sets_its_clock_from_its_word_until_a_reset() {
+    let host = DriversHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    let told = |write: &dyn Fn()| {
+        host.sets_clock.lock().clear();
+        write();
+        host.sets_clock.lock().clone()
+    };
+    let write = |register: u32, value| rig.device.mmio_write(register.into(), value);
+    let says = || write(RGFX_REG_GUEST_CLOCK, RGFX_GUEST_CLOCK_SETS);
+    assert_eq!(told(&says), [true]);
+    let set = || write(RGFX_REG_GUEST_CLOCK, RGFX_GUEST_CLOCK_SET);
+    assert_eq!(told(&set), [false; 0], "one step taken changes nothing");
+    assert_eq!(told(&|| rig.device.reset()), [false]);
+    assert_eq!(told(&says), [true]);
+    assert_eq!(told(&|| write(RGFX_REG_STATUS, RGFX_STATUS_RESET)), [false]);
+    assert_eq!(told(&says), [true]);
+    let not_set = || write(RGFX_REG_GUEST_CLOCK, RGFX_GUEST_CLOCK_NOT_SET);
+    assert_eq!(told(&not_set), [false]);
 }

@@ -1119,6 +1119,16 @@ pub trait Host: Send + Sync + 'static {
     fn guest_clock(&self, set: bool) {
         let _ = set;
     }
+
+    /// Whether the guest sets its wall clock itself at each `RESUMED` from now on: true where its
+    /// kext wrote [`RGFX_GUEST_CLOCK_SETS`] to `GUEST_CLOCK`, false where it wrote
+    /// [`RGFX_GUEST_CLOCK_NOT_SET`], and at each reset, whatever the last call said. Called on the
+    /// writing thread, inside the write, or on the thread of a [`Device::reset`], with no lock of the
+    /// device's held; it may wait for a lock the host holds while it calls the device, but at a
+    /// reset not for one the host holds around that. The default does nothing.
+    fn guest_sets_clock(&self, sets: bool) {
+        let _ = sets;
+    }
 }
 
 /// How long after its make a ring-0 answer given through a [`CompleteAnswer`], a [`PoolAnswer`] or
@@ -3336,7 +3346,8 @@ impl Device {
     /// `DOORBELL_PAGE_BIND` binds a doorbell page to a context where the driver took
     /// [`RGFX_FEATURE_DOORBELL_PAGES`]; `GUEST_BUNDLE` tells the host what the accelerator found
     /// of its Metal bundle ([`Host::guest_bundle`]), and `GUEST_CLOCK` whether the kext set its
-    /// clock ([`Host::guest_clock`]). Other values and offsets are ignored. A reset
+    /// clock ([`Host::guest_clock`]) or sets it from now on ([`Host::guest_sets_clock`]). Other
+    /// values and offsets are ignored. A reset
     /// waits for the message the control thread is taking from the ring, and for the host's settle
     /// of the GPU work committed before it
     /// ([`Host::reset_settles`]); no write waits for the host's decoder.
@@ -3353,7 +3364,11 @@ impl Device {
                 self.shared.host.guest_clock(true);
             }
             RGFX_REG_GUEST_CLOCK if value == RGFX_GUEST_CLOCK_NOT_SET => {
+                self.shared.host.guest_sets_clock(false);
                 self.shared.host.guest_clock(false);
+            }
+            RGFX_REG_GUEST_CLOCK if value == RGFX_GUEST_CLOCK_SETS => {
+                self.shared.host.guest_sets_clock(true);
             }
             RGFX_REG_DRIVER_FEATURES_LO => self.shared.take_driver_features(0, value),
             RGFX_REG_DRIVER_FEATURES_HI => self.shared.take_driver_features(32, value),
@@ -4675,6 +4690,8 @@ impl Shared {
         self.driver_features.store(0, Ordering::Release);
         self.driver_features_ext.store(0, Ordering::Release);
         self.stop_asked.store(0, Ordering::Release);
+        // Until the next driver says so: a guest that restarts may be another system.
+        self.host.guest_sets_clock(false);
         self.region.close_tail();
         self.version_watch.reset();
         // No page is any context's: the kext binds them again as its contexts open.

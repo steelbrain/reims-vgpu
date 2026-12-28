@@ -37,6 +37,13 @@ constexpr const char *kGpuStatFunction = "rgfx-gpu-stat-update";
 // (kRgfxResumedFunction, RgfxResumed.hpp).
 constexpr const char *kResumedFunction = "rgfx-resumed";
 
+#if defined(__arm64e__)
+// The platform function ReimsGraphics calls on this service at an arm64 guest's start, with no
+// parameters: whether kResumedFunction sets the wall clock. ReimsGraphics names it the same
+// (kRgfxSetsClockFunction, RgfxResumed.hpp).
+constexpr const char *kSetsClockFunction = "rgfx-sets-clock";
+#endif
+
 using t_ml_gpu_stat_update = void (*)(uint64_t);
 
 // ml_gpu_stat_update, once looked up (lookUpGpuStat); null where it was not, or not found. Kept
@@ -159,8 +166,10 @@ class RgfxGate : public IOService {
 
 public:
     // Registered, so ReimsGraphics finds the service (IOService::copyMatchingService) to charge
-    // GPU time through it (callPlatformFunction). Nothing matches on RgfxGate, and it has no user
-    // client: registering opens nothing to a process.
+    // GPU time through it (callPlatformFunction), and is told of it at an arm64 guest's start. The
+    // client's initialization is over by then: it runs in the kext's start routine, before any
+    // service of the kext's is made. Nothing matches on RgfxGate, and it has no user client:
+    // registering opens nothing to a process.
     bool start(IOService *provider) override
     {
         if (!IOService::start(provider))
@@ -172,7 +181,8 @@ public:
     // kGpuStatFunction: charges param1 nanoseconds of GPU time to the calling thread, where the
     // client found ml_gpu_stat_update; kIOReturnUnsupported where it did not. kResumedFunction:
     // sets the wall clock (wakeCalendar); kIOReturnUnsupported where the kernel's function is not
-    // found. Every other name goes to IOService's.
+    // found. kSetsClockFunction: whether kResumedFunction does, with nothing set. Every other name
+    // goes to IOService's.
     IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1,
                                   void *param2, void *param3, void *param4) override
     {
@@ -185,6 +195,11 @@ public:
         }
         if (functionName && functionName->isEqualTo(kResumedFunction))
             return wakeCalendar() ? kIOReturnSuccess : kIOReturnUnsupported;
+#if defined(__arm64e__)
+        if (functionName && functionName->isEqualTo(kSetsClockFunction))
+            return __atomic_load_n(&gWakeCalendar, __ATOMIC_ACQUIRE) ? kIOReturnSuccess
+                                                                     : kIOReturnUnsupported;
+#endif
         return IOService::callPlatformFunction(functionName, waitForFunction, param1, param2,
                                                param3, param4);
     }
