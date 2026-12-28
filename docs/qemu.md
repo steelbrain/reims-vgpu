@@ -2503,6 +2503,32 @@ the volume and the mute come back with it (`/xhci/pci/usb-audio/save`;
 **measured** in the same guest, whose player went on by itself). The up to
 32 ms of sound that wait in the device are lost.
 
+**Why the output isn't a USB card.** A `usb-audio` device was tried as the
+output card of new x86-64 VMs, with 24 ms of sound in hand before it plays, and
+is not used. It brings a sound out sooner, but a film's sound further from its
+picture. **Measured** 2026-12-28 on a Linux host with an Iris Xe, in a 26.7.2
+guest, against the virtio device, one run of each:
+
+| | virtio | USB |
+|---|---|---|
+| a click, heard after the moment macOS says (median of 20) | 112 ms | 59 ms |
+| a film's beep in QuickTime Player, after its flash (median of 41) | -21 ms | 70 ms |
+| that offset, from the film's first third to its last | -4 ms | -20 ms |
+
+The limits set before the run were an offset at most 20 ms further from zero
+than the virtio device's, and at most 10 ms of drift. On the virtio device, a
+film with its sound 120 ms late read back as 124 ms later. The flashes come
+from pictures of the display and the beeps from the host's sound server, which
+can place both devices' beeps up to 21 ms off zero, the same for both. Why the
+film's offset doesn't follow the clicks' is not known.
+
+macOS reported a latency of 50 frames for the USB card though the card's
+descriptors gave a `bDelay` of 45 ms, so a USB card can't tell macOS its delay
+that way. Neither device lost sound beside `reims-ctl view` (30 s) or an agent's
+pictures (20 s). With less in hand on the USB card, two tones beside a compile
+had four breaks in all on each, and no silence, and playing cost 24 % of a core
+on the USB card and 15 % on the virtio device.
+
 **A VM needs an output device.** Without one, a Media Source stream with an
 audio track fails in Safari with `MEDIA_ERR_DECODE` within 0.1 s of its first
 data, muted or not, so YouTube shows "An error occurred"; a video-only stream

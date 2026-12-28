@@ -310,11 +310,14 @@ reading the picture, it can read part of the next one.
 
 ## Sound comes after video
 
-On a Linux host you hear a VM's sound about 0.12 s after the moment macOS in the VM says it plays,
-so a video player in the guest shows each frame about 0.12 s before its sound. That is 20 clicks
-measured in one VM on one host, before the delay of the host's own speakers or headset. On a Windows
-host it should be about 0.16 s: we haven't measured it whole, only that sound waits about 0.04 s
-longer in QEMU there.
+On a Linux host you hear a VM's sound about 0.12 s after the moment macOS in the VM says it plays.
+That is 20 clicks measured in one VM on one host, before the delay of the host's own speakers or
+headset. On a Windows host it should be about 0.16 s: we haven't measured it whole, only that sound
+waits about 0.04 s longer in QEMU there.
+
+A video player that goes by what macOS says shows each frame that much before its sound. QuickTime
+Player did better: in a test film on one Linux host, picture and sound were within about 0.05 s of
+each other. We haven't measured other players.
 
 On a host that is often late, with a game or a build beside the VM, QEMU keeps more of the sound in
 hand after each time it ran out, and the wait grows with it: by up to 0.09 s on a Linux host, until
