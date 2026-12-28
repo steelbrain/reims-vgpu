@@ -564,6 +564,106 @@ fn owed_motion_joins_and_a_press_never_does() {
     assert!(rig.quiet_for(100), "nothing more");
 }
 
+/// A rig whose guest took `POINTER_MOTION`, hides its cursor and has its `VBLANK` on.
+fn hidden_rig() -> Rig {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let seqno = rig.send(vblank(1));
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    moved(&mut rig, cursor_of(0, 1, 1, false));
+    rig
+}
+
+/// The types of the events the guest takes now.
+fn types_now(rig: &mut Rig) -> Vec<u32> {
+    std::iter::from_fn(|| rig.event_now())
+        .map(|event| RgfxMsgHeader::read_from_prefix(&event).unwrap().0.r#type)
+        .collect()
+}
+
+/// However fast and long a mouse moves while the guest takes nothing, the control completion ring
+/// keeps its room: [`POINTER_POSTED_MAX`] motions lie there, the later ones of the same buttons
+/// are owed as one, a press and a release each stay their own, and each `VBLANK` goes. The guest
+/// that takes again gets every count moved, the press and the release where they were
+#[test]
+fn a_mouse_never_fills_the_ring_of_a_guest_that_takes_nothing() {
+    let mut rig = hidden_rig();
+    let link = rig.device.pointer_link();
+    // 4 s of a mouse at 1,000 Hz: 125 KiB of events, for the 32 KiB ring.
+    let refreshes = 240;
+    for n in 0..4000 {
+        assert!(link.motion(1, -1, 0, 0));
+        if n % 1000 == 999 {
+            assert!(link.motion(0, 0, 0, RGFX_POINTER_BUTTON_LEFT));
+            assert!(link.motion(0, 0, 0, 0));
+        }
+        if n * refreshes / 4000 != (n + 1) * refreshes / 4000 {
+            rig.refresh();
+        }
+    }
+    assert_eq!(*rig.degraded.lock(), [], "the ring had room for all of it");
+    let untaken = rig.device.shared.completion.lock().untaken_types(rig.region());
+    assert_eq!(
+        untaken,
+        [
+            (RGFX_EVT_VBLANK, refreshes),
+            (RGFX_EVT_POINTER_MOTION, POINTER_POSTED_MAX as u32)
+        ]
+    );
+    let (mut right, mut down, mut edges, mut buttons) = (0, 0, Vec::new(), 0);
+    while edges.len() < 8 || right < 4000 {
+        let Some(event) = rig.event_now() else {
+            rig.refresh();
+            continue;
+        };
+        let (header, _) = RgfxMsgHeader::read_from_prefix(&event).unwrap();
+        if header.r#type != RGFX_EVT_POINTER_MOTION {
+            continue;
+        }
+        let m = RgfxPointerMotion::read_from_bytes(&event).unwrap();
+        (right, down) = (right + m.dx, down + m.dy);
+        if m.buttons != buttons {
+            edges.push((right, m.buttons));
+            buttons = m.buttons;
+        }
+    }
+    let left = RGFX_POINTER_BUTTON_LEFT;
+    // A release's event takes the motion of the same buttons made after it.
+    let pressed: Vec<i32> = (edges.iter())
+        .filter(|&&(_, buttons)| buttons == left)
+        .map(|&(at, _)| at)
+        .collect();
+    assert_eq!(pressed, [1000, 2000, 3000, 4000]);
+    assert_eq!((right, down, buttons), (4000, -4000, 0));
+}
+
+/// Scrolling, a look at the hidden cursor's place and a crossing share the motion's bound: each
+/// is the host's pointer's
+#[test]
+fn every_event_of_the_pointer_s_is_bounded() {
+    let mut rig = hidden_rig();
+    moved(&mut rig, scroll_devices(ALL_SCROLL_DEVICES));
+    let link = rig.device.pointer_link();
+    for n in 0..200u32 {
+        // Each a step of its own: a gesture's begin or end joins no other.
+        let phase = [RGFX_SCROLL_PHASE_BEGAN, RGFX_SCROLL_PHASE_ENDED][(n % 2) as usize];
+        assert!(link.scroll(ScrollStep {
+            phase,
+            ..swiped((1, 0))
+        }));
+    }
+    let look = sized(&event_header(RGFX_EVT_POINTER_LOOK));
+    let shared = &rig.device.shared;
+    let epoch = shared.epoch.load(Ordering::SeqCst);
+    assert_eq!(
+        shared.post_from_pointer(&look, epoch, false),
+        Post::NoRoom,
+        "no room for a look beside them"
+    );
+    assert_eq!(types_now(&mut rig).len(), POINTER_POSTED_MAX);
+    assert_eq!(*rig.degraded.lock(), []);
+}
+
 /// The line of a full ring names what the guest has yet to take, the three most common types each
 /// with its number and the others with one
 #[test]

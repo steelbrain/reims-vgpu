@@ -673,6 +673,7 @@ Unset or unparsable values give the defaults below.
   `test: reims-vgpu-graphics::device::tests::motion::a_guest_that_did_not_take_pointer_motion_gets_none`,
   `test: reims-vgpu-graphics::device::tests::motion::the_cursor_is_hidden_once_every_display_it_sees_hides_it`,
   `test: reims-vgpu-graphics::device::tests::motion::owed_motion_joins_and_a_press_never_does`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_mouse_never_fills_the_ring_of_a_guest_that_takes_nothing`,
   `test: reims-vgpu-graphics::device::tests::motion::a_hide_whose_cursor_follows_the_tablet_is_a_games`,
   `test: reims-vgpu-graphics::device::tests::motion::a_hide_whose_cursor_stays_put_under_the_tablet_is_no_games`,
   `test: reims-vgpu-graphics::device::tests::motion::a_guest_that_reports_no_hidden_places_hides_as_before`,

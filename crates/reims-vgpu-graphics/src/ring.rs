@@ -605,6 +605,11 @@ pub(crate) enum Posted {
     Broken(Broken),
 }
 
+/// Whether a guest's count of `taken` bytes has reached `count`, a count of the host's.
+pub(crate) fn reached(taken: u64, count: u64) -> bool {
+    taken.wrapping_sub(count).cast_signed() >= 0
+}
+
 /// The host's end of a completion ring: it writes what the guest reads.
 #[derive(Debug)]
 pub(crate) struct Producer {
@@ -1438,6 +1443,7 @@ mod tests {
             .atomic_u64(CONSUMER)
             .store(u64::MAX, Ordering::Release);
         assert_eq!(producer.untaken_types(&region), [], "a count out of reach");
+        assert!(reached(24, 24) && reached(48, 24) && !reached(0, 24));
     }
 
     /// An unarmed ring raises nothing; an armed one raises while a record is not taken, and is

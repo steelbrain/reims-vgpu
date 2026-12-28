@@ -4316,11 +4316,16 @@ So the guest gets a mouse of its own, whose motion has no edge:
   `POINTER_OVER`, so that hide, counted as a game's, drove the guest's mouse in
   the middle of captured drags across displays. A window's motion
   (`PointerLink::motion`) is owed as a `POINTER_MOTION` and posted at once;
-  while the completion ring is held, full or behind answers handed over, the
-  owed wait in order for the next refresh, a motion of the same buttons joining
-  the last owed and a change of buttons owed after it, so a press or a release
-  is never merged into a move; past 64 owed, the last takes the new buttons. A
-  reset forgets the hidden cursor and the owed motion.
+  while the completion ring is held, full or behind answers handed over, or
+  the guest has yet to take 32 events of the pointer's, the owed wait in
+  order for the next refresh, a motion of the same buttons joining the last
+  owed and a change of buttons owed after it, so a press or a release is
+  never merged into a move; past 64 owed, the last takes the new buttons. The
+  32 count every event the pointer makes (`POINTER_MOTION`, `SCROLL`,
+  `SCROLL_STEP`, `POINTER_LOOK`, `POINTER_OVER`), so a mouse that reports
+  1,000 times a second leaves the 32 KiB ring's room to the answers and
+  `VBLANK`s of a guest that takes nothing for a while. A reset forgets the
+  hidden cursor and the owed motion.
 - **The window.** While it has the keyboard and the pointer is over its image, a
   hide's first move goes to the tablet, as while the guest shows its cursor.
   Once the guest's cursor has stayed hidden for 50 ms past that move, the

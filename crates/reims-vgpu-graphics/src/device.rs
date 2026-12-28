@@ -302,7 +302,7 @@ use crate::display::{
 };
 use crate::ops::{RGFX_COMMAND_BUFFER_OPS_OFFSET, RgfxCommandBuffer, ends_in_ask};
 use crate::region::Region;
-use crate::ring::{Consumer, Message, Posted, Producer, RingAt, sized};
+use crate::ring::{Consumer, Message, Posted, Producer, RingAt, reached, sized};
 use crate::snapshot::{
     DeviceSnapshot, DisplayPointerSnapshot, DisplaySnapshot, PointerSnapshot, QueueSnapshot,
 };
@@ -1341,6 +1341,10 @@ pub(crate) struct Shared {
     control_full_since: AtomicU64,
     /// The `VBLANK`s dropped in that spell.
     control_full_dropped: AtomicU64,
+    /// The control completion ring's count through the last message posted, written with the ring
+    /// held: what the guest has to take for it to have taken a message posted before
+    /// ([`Shared::post_from_pointer`]).
+    control_posted: AtomicU64,
     /// The VideoToolbox ring ([`RGFX_FEATURE_VT_RING`]), held while a host message is written
     /// into it and its `VT_RING` posted, so the `VT_RING`s go out in the order of their counts.
     /// Taken before the control completion ring's locks, never while one is held.
@@ -1519,6 +1523,13 @@ struct HiddenPlace {
 /// buttons are.
 const MOTION_OWED_MAX: usize = 64;
 
+/// The most events of the host's pointer posted and not taken by the guest
+/// ([`Shared::post_from_pointer`]): 32 `POINTER_MOTION`s are 1 KiB of the 32 KiB control completion
+/// ring, and 32 ms of a mouse that reports 1,000 times a second. Past them, what the pointer does
+/// is owed and joined as while the ring has no room, so a guest that takes nothing for a while
+/// keeps its ring's room for its answers and `VBLANK`s, however long and fast the mouse moves.
+const POINTER_POSTED_MAX: usize = 32;
+
 /// What `POINTER_OVER` follows ([`Shared::pointer_at`]): the display the guest's cursor last
 /// showed on, what the guest was told, the displays' places in the guest's desktop, and where a
 /// drag's pointer that went past its window's edge is ([`Away`]), each of one reset count. A
@@ -1569,6 +1580,9 @@ struct Pointer {
     /// another thread, full, or behind answers handed over goes at the next motion or the next
     /// refresh of any display ([`Shared::pointer_motion`]).
     motion: VecDeque<RgfxPointerMotion>,
+    /// The control completion ring's count through each event of the pointer's posted and not seen
+    /// taken, oldest first, about [`POINTER_POSTED_MAX`] at most.
+    posted: VecDeque<u64>,
     /// The guest's devices that scroll, as its last `SCROLL_DEVICES` named them
     /// (`RGFX_SCROLL_DEVICE_*`).
     scroll_devices: u32,
@@ -1773,6 +1787,14 @@ pub struct Spot {
 }
 
 impl Pointer {
+    /// How many events of the pointer's are posted and not taken, the guest's count at `taken`.
+    fn untaken(&mut self, taken: u64) -> usize {
+        while self.posted.front().is_some_and(|&at| reached(taken, at)) {
+            self.posted.pop_front();
+        }
+        self.posted.len()
+    }
+
     /// The state of reset count `epoch`: made new where it is of an earlier one.
     fn at(&mut self, epoch: u64) -> &mut Pointer {
         if self.epoch != epoch {
@@ -1812,6 +1834,7 @@ impl Pointer {
                     looked_at: _,
                 },
             motion: _,
+            posted: _,
             scroll_devices,
             scroll: _,
             glides_until: _,
@@ -2065,8 +2088,9 @@ impl PointerLink {
     /// The host's pointing device moved by (`dx`, `dy`) of its counts, turned its wheel `wheel`
     /// notches up, and holds the `RGFX_POINTER_BUTTON_*` `buttons` after it: where the guest took
     /// [`RGFX_FEATURE_POINTER_MOTION`], it is sent `POINTER_MOTION` ([`RgfxPointerMotion`]).
-    /// Waits for no other thread: motion that finds the ring held or full joins the next of the
-    /// same buttons, and goes with it, or at the next refresh. Whether the guest takes it: false,
+    /// Waits for no other thread: motion that finds the ring held or full, or
+    /// [`POINTER_POSTED_MAX`] events of the pointer's not taken yet, joins the next of the same
+    /// buttons, and goes with it, or at the next refresh. Whether the guest takes it: false,
     /// and nothing sent, where the guest did not take the feature or is not started, and once the
     /// device has ended.
     pub fn motion(&self, dx: i32, dy: i32, wheel: i32, buttons: u32) -> bool {
@@ -2719,6 +2743,7 @@ impl Device {
             control_full: AtomicBool::new(false),
             control_full_since: AtomicU64::new(0),
             control_full_dropped: AtomicU64::new(0),
+            control_posted: AtomicU64::new(0),
             vt_ring: Mutex::new(vt_ring),
             vt_full: AtomicBool::new(false),
             control_handed: Mutex::new(Handed::default()),
@@ -4738,8 +4763,9 @@ impl Shared {
     /// a hide that has not shown its hidden cursor following the tablet, it is sent
     /// `POINTER_LOOK` ([`RgfxPointerLook`]), one at most every [`LOOK_EVERY_NS`]: it reads where
     /// its hidden cursor goes for a while, and reports each new place. Waits for no other thread:
-    /// one that finds the ring held, full or behind answers handed over is not sent, and the
-    /// next move sends it.
+    /// one that finds the ring held, full or behind answers handed over, or too many of the
+    /// pointer's events not taken ([`Self::post_from_pointer`]), is not sent, and the next move
+    /// sends it.
     pub(crate) fn look_at_hidden(&self, id: u32) {
         if !self.driver_took(RGFX_FEATURE_POINTER_MOTION) || !self.started() {
             return;
@@ -4769,7 +4795,7 @@ impl Shared {
             display: id,
             reserved_14: 0,
         };
-        if matches!(self.post_event(&sized(&look), epoch, false), Post::Done) {
+        if self.post_from_pointer(&sized(&look), epoch, false) == Post::Done {
             let mut pointer = self.pointer.lock();
             let pointer = pointer.at(epoch);
             if pointer.hidden_since.is_some() {
@@ -4834,6 +4860,23 @@ impl Shared {
         self.post_motion(epoch, false);
         self.wake_for_pointer();
         true
+    }
+
+    /// Posts `message`, an event the host's pointer makes, as [`Self::post_event`] does. It finds
+    /// no room while the guest has yet to take [`POINTER_POSTED_MAX`] of them: a pointer makes
+    /// events as fast as the host's device reports, and the ring's room is for the guest's
+    /// answers and `VBLANK`s first. Every event the pointer makes goes through here.
+    fn post_from_pointer(&self, message: &[u8], epoch: u64, wait: bool) -> Post {
+        let taken = COMPLETE.taken(&self.region);
+        if self.pointer.lock().at(epoch).untaken(taken) >= POINTER_POSTED_MAX {
+            return Post::NoRoom;
+        }
+        let post = self.post_event(message, epoch, wait);
+        if post == Post::Done {
+            let through = self.control_posted.load(Ordering::Acquire);
+            self.pointer.lock().at(epoch).posted.push_back(through);
+        }
+        post
     }
 
     /// `SCROLL_DEVICES`: the guest's devices that scroll are `devices` until the next reset.
@@ -4933,7 +4976,7 @@ impl Shared {
     }
 
     /// Posts the `POINTER_MOTION`s owed at reset count `epoch`, oldest first, waiting for the
-    /// ring held elsewhere and for room where `wait`; stops at the first not posted, which stays
+    /// ring held elsewhere where `wait` ([`Self::post_from_pointer`]); stops at the first not posted, which stays
     /// owed with those after it, as does one that finds answers handed over before it. Where
     /// another thread posts them, it leaves them to it: that thread posts all it finds, and the
     /// next refresh any it did not.
@@ -4950,7 +4993,7 @@ impl Shared {
                 return;
             }
             if !matches!(
-                self.post_event(&sized(&event), epoch, wait),
+                self.post_from_pointer(&sized(&event), epoch, wait),
                 Post::Done | Post::Dropped
             ) {
                 return;
@@ -4989,9 +5032,9 @@ impl Shared {
                 return;
             }
             let posted = if glides {
-                self.post_event(&sized(&scroll_step_event(&step)), epoch, wait)
+                self.post_from_pointer(&sized(&scroll_step_event(&step)), epoch, wait)
             } else {
-                self.post_event(&sized(&scroll_event(&step)), epoch, wait)
+                self.post_from_pointer(&sized(&scroll_event(&step)), epoch, wait)
             };
             if !matches!(posted, Post::Done | Post::Dropped) {
                 return;
@@ -5138,7 +5181,7 @@ impl Shared {
         if self.control_handing.load(Ordering::Acquire) {
             return;
         }
-        let post = self.post_event(&sized(&event), epoch, wait);
+        let post = self.post_from_pointer(&sized(&event), epoch, wait);
         if matches!(post, Post::Done | Post::Dropped) {
             let mut pointer = self.pointer.lock();
             let pointer = pointer.at(epoch);
@@ -5738,6 +5781,8 @@ impl Shared {
         let mut full_ended = None;
         let raise = match completion.post(&self.region, message) {
             Posted::Yes { raise } => {
+                self.control_posted
+                    .store(completion.produced(), Ordering::Release);
                 self.control_full.store(false, Ordering::Relaxed);
                 let since = self.control_full_since.load(Ordering::Relaxed);
                 if tells && since != 0 {
