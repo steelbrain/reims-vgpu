@@ -40,7 +40,12 @@
 //! ([`Game::release`]), so a button held across either switch is never left down. The wheel's
 //! notches go to the guest's mouse while it is driven ([`Game::wheel`]).
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use reims_vgpu_vulkan::answer::{Counter, Most};
+use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::counted_warn;
+use reims_vgpu_vulkan::os::OsClock;
 
 use crate::beyond::Hold;
 use crate::config::PointerMotion;
@@ -65,15 +70,76 @@ pub const SETTLE_NS: u64 = 50_000_000;
 /// taken nothing for 5 s stands still whole, and holds a pointer the person sees nothing of.
 pub const UNANSWERED_NS: u64 = 5_000_000_000;
 
-/// How many times the pointer was let go of a guest that took nothing for [`UNANSWERED_NS`].
+/// How many times the pointer began to drive a guest's mouse.
+static LOCKS: Counter = Counter::new("pointer-locks");
+
+/// The longest it drove one without a break, in nanoseconds.
+static LONGEST_LOCK: Most = Most::new("pointer-lock-max-ns");
+
+/// How many times it was let go of a guest that took nothing for [`UNANSWERED_NS`].
 const UNANSWERED_CODE: &str = "pointer-lock-unanswered";
+
+/// The first locks of a process, each logged as it begins and ends; the later ones are counted
+/// alone, as a game may show and hide its cursor all the time.
+const LOCKS_LOGGED: u64 = 10;
+
+/// The locks of the process so far, for [`LOCKS_LOGGED`].
+static LOCKS_BEGUN: AtomicU64 = AtomicU64::new(0);
+
+/// The host's pointer held while it drives the guest's mouse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lock {
+    /// Where it was held as it began, in the window's points.
+    at: (f64, f64),
+    /// When.
+    began: MonoTime,
+    /// Whether its beginning was logged, and its end is to be ([`LOCKS_LOGGED`]).
+    logged: bool,
+}
+
+impl Lock {
+    /// Begins at `at`, the guest's cursor hidden for `hidden` nanoseconds.
+    fn begin(at: (f64, f64), hidden: u64) -> Lock {
+        LOCKS.count();
+        let nth = LOCKS_BEGUN.fetch_add(1, Ordering::Relaxed);
+        let logged = nth < LOCKS_LOGGED;
+        if logged {
+            log::info!(
+                "the pointer drives the guest's mouse, its cursor hidden for {:.0} ms{}",
+                hidden as f64 / 1e6,
+                if nth + 1 == LOCKS_LOGGED {
+                    " (the last time logged; the later ones are counted: pointer-locks)"
+                } else {
+                    ""
+                }
+            );
+        }
+        Lock {
+            at,
+            began: OsClock::new().now_mono(),
+            logged,
+        }
+    }
+
+    /// Ends, for `why`: where the pointer was held.
+    fn end(self, why: &str) -> (f64, f64) {
+        let took = (OsClock::new().now_mono()).saturating_duration_since(self.began);
+        LONGEST_LOCK.told(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
+        if self.logged {
+            log::info!(
+                "the pointer let go of the guest's mouse after {:.1} s: {why}",
+                took.as_secs_f64()
+            );
+        }
+        self.at
+    }
+}
 
 /// The host's pointer driving the guest's mouse, or not (the module doc).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Game {
-    /// Where the host's pointer was held as it began, in the window's points, while it drives the
-    /// guest's mouse.
-    held: Option<(f64, f64)>,
+    /// The host's pointer held, while it drives the guest's mouse.
+    held: Option<Lock>,
     /// The `BUTTON_*` buttons that went down through the guest's mouse and have not come up.
     buttons: u32,
     /// The motion's parts below a count, not sent yet.
@@ -135,7 +201,7 @@ impl Game {
         if hidden.saturating_sub(first) < SETTLE_NS || !motion.settled() {
             return None;
         }
-        self.held = Some(point);
+        self.held = Some(Lock::begin(point, hidden));
         self.rest = (0.0, 0.0);
         self.first_move = None;
         Some(Hold::Raw)
@@ -187,7 +253,7 @@ impl Game {
                 UNANSWERED_NS / 1_000_000_000
             );
             let held = self.held.take()?;
-            return Some(Hold::Unlock(held));
+            return Some(Hold::Unlock(held.end("the guest stands still")));
         }
         self.shown(motion, cursor)
     }
@@ -206,7 +272,7 @@ impl Game {
         if hidden.is_some() {
             return None;
         }
-        let held = self.held.take()?;
+        let held = self.held.take()?.end("the guest shows its cursor");
         Some(Hold::Unlock(cursor.unwrap_or(held)))
     }
 
@@ -264,17 +330,22 @@ impl Game {
     /// again, the host's pointer let go where it was held, a refused lock may be tried again, and
     /// a hide counts from its next first move. `None` where it did not drive the mouse.
     pub fn end(&mut self) -> Option<Hold> {
+        self.end_for("the window lost the keyboard, stands or ends")
+    }
+
+    /// [`Self::end`], for `why`.
+    fn end_for(&mut self, why: &str) -> Option<Hold> {
         self.refused = false;
         self.first_move = None;
         let held = self.held.take()?;
-        Some(Hold::Unlock(held))
+        Some(Hold::Unlock(held.end(why)))
     }
 
     /// The person pressed the release chord: as [`Self::end`], and where the pointer drove the
     /// guest's `motion`, the rest of that hide is the tablet's, with the keyboard regained or not,
     /// until the guest shows its cursor ([`Self::begin`]).
     pub fn released(&mut self, motion: Option<&dyn PointerMotion>) -> Option<Hold> {
-        let hold = self.end()?;
+        let hold = self.end_for("the person pressed the release chord")?;
         self.released_hide = motion.and_then(PointerMotion::hidden_for);
         Some(hold)
     }
@@ -284,13 +355,13 @@ impl Game {
     pub fn refused(&mut self) -> Option<Hold> {
         let held = self.held.take()?;
         self.refused = true;
-        Some(Hold::Unlock(held))
+        Some(Hold::Unlock(held.end("the OS refused the lock")))
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32};
 
     use reims_vgpu_vulkan::answer::counted;
     use reims_vgpu_vulkan::core::sync::Mutex;
@@ -512,6 +583,24 @@ pub(crate) mod tests {
         mouse.unanswered.store(0, Ordering::Relaxed);
         assert_eq!(game.begin(&mouse, (5.0, 5.0)), Some(Hold::Raw));
         assert_eq!(game.moved(&mouse, (1.0, 0.0), None), None);
+    }
+
+    /// Each lock is counted, and the longest one's time; a process logs its first
+    /// [`LOCKS_LOGGED`] alone
+    #[test]
+    fn locks_are_counted_and_the_first_logged() {
+        let mouse = Mouse::default();
+        let mut game = Game::new();
+        let before = counted("pointer-locks");
+        for _ in 0..=LOCKS_LOGGED {
+            assert_eq!(begun(&mut game, &mouse, (3.0, 4.0)), Some(Hold::Raw));
+            mouse.show();
+            assert!(game.shown(&mouse, None).is_some());
+        }
+        assert!(counted("pointer-locks") > before + LOCKS_LOGGED);
+        assert!(counted("pointer-lock-max-ns") > 0);
+        assert_eq!(begun(&mut game, &mouse, (3.0, 4.0)), Some(Hold::Raw));
+        assert!(!game.held.unwrap().logged, "past the first");
     }
 
     /// A hide that reads shorter than it did at the hide's first move is a later hide, the

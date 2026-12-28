@@ -656,7 +656,11 @@ Unset or unparsable values give the defaults below.
   drives the guest's mouse as before. A guest that takes nothing for 5 s while
   the pointer drives its mouse has the pointer let go where it was held, so a
   guest that has stopped keeps nobody's mouse; a shorter hitch does not, and
-  once the guest answers again the same hide drives its mouse again. A guest that took nothing is counted (`pointer-lock-unanswered`). On the desktop, and with a guest whose kext
+  once the guest answers again the same hide drives its mouse again. The log
+  says when each of the first ten locks of a run began and ended and why, and
+  the counts how many there were (`pointer-locks`), the longest one's time
+  (`pointer-lock-max-ns`) and how many a guest that took nothing lost
+  (`pointer-lock-unanswered`). On the desktop, and with a guest whose kext
   does not take `POINTER_MOTION` (one built before it, the option ROM,
   Ambrosia's module), the pointer is the absolute one only.
   `test: game::the_guest_s_mouse_is_driven_once_its_cursor_stays_hidden`,
@@ -664,6 +668,7 @@ Unset or unparsable values give the defaults below.
   `test: game::a_new_hide_starts_the_count_over`,
   `test: game::a_guest_that_stands_still_at_the_first_move_gets_no_lock`,
   `test: game::a_guest_that_stops_answering_has_the_pointer_let_go`,
+  `test: game::locks_are_counted_and_the_first_logged`,
   `test: game::the_person_s_release_leaves_the_rest_of_that_hide_to_the_tablet`,
   `test: game::moves_go_to_the_guest_s_mouse_until_it_shows_its_cursor`,
   `test: game::a_button_comes_up_by_the_route_it_went_down_by`,

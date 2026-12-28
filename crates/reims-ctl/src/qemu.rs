@@ -30,8 +30,8 @@
 //!   drives HDA, not virtio sound, and x86-64 macOS 26 has no HDA driver, so the guest's only
 //!   output is the virtio device;
 //! - the library's log (`REIMS_VGPU_LOG`) in QEMU's: with logs on at their level, with the
-//!   serial console and timestamps; with logs off its warnings, its GPU's name and
-//!   its check of NVIDIA's video ([`LOGS_OFF`]).
+//!   serial console and timestamps; with logs off its warnings, its GPU's name, its
+//!   check of NVIDIA's video and the first times a game took the pointer ([`LOGS_OFF`]).
 //!
 //! On Windows the machine runs on WHPX, the Windows Hypervisor Platform, and its RAM is shared
 //! memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which reims-vgpu's QEMU makes a
@@ -487,10 +487,13 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
 
 /// `REIMS_VGPU_LOG` with logs off: the library's warnings, which GPU it picked and, on an NVIDIA
 /// GPU, its driver's version and whether decoded pictures are read right on it, a few lines a
-/// start, into QEMU's log beside QEMU's own errors. The pick is what `show` names
+/// start, and when each of the first ten locks of the host's pointer by a game began and ended,
+/// so a report of a pointer that would not leave the window says whether one held it, into
+/// QEMU's log beside QEMU's own errors. The pick is what `show` names
 /// ([`crate::runtime::picked_gpu`]).
 const LOGS_OFF: &str = "warn,reims_vgpu_vulkan::device_choice=info,\
-                        reims_vgpu::graphics::nvidia::landing_check=info";
+                        reims_vgpu::graphics::nvidia::landing_check=info,\
+                        reims_vgpu_window::game=info";
 
 /// A VM's RAM of `mem`, QEMU's size, where its library needs it shared: what the machine's
 /// options name it by, and the object that makes it. A shared memfd on Linux
@@ -3221,8 +3224,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// With logs off the library still logs its warnings, its pick of a GPU and its check of
-    /// NVIDIA's video; with logs on, at their level.
+    /// With logs off the library still logs its warnings, its pick of a GPU, its check of
+    /// NVIDIA's video and a game's locks of the pointer; with logs on, at their level.
     #[test]
     fn the_librarys_warnings_are_logged_with_logs_off() {
         let mut vm = q35_vm();
@@ -3236,7 +3239,8 @@ pub(crate) mod tests {
         assert_eq!(
             level(&vm),
             "warn,reims_vgpu_vulkan::device_choice=info,\
-             reims_vgpu::graphics::nvidia::landing_check=info"
+             reims_vgpu::graphics::nvidia::landing_check=info,\
+             reims_vgpu_window::game=info"
         );
         vm.config.logs = Logs {
             enabled: true,
