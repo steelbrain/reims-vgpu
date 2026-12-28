@@ -152,18 +152,24 @@ thread_local! {
     static IN_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f` with every [`file()`] on this thread a full copy, as on ext4: what it gives, and what
-/// it wrote to the disk ([`syncs::watch`]).
+/// Runs `f` with every copy on this thread a full one, as on ext4.
+#[cfg(test)]
+pub(crate) fn all_in_full<T>(f: impl FnOnce() -> T) -> T {
+    IN_FULL.with(|full| full.set(true));
+    let out = f();
+    IN_FULL.with(|full| full.set(false));
+    out
+}
+
+/// Runs `f` with every copy on this thread a full one ([`all_in_full`]): what it gives, and what it
+/// wrote to the disk ([`syncs::watch`]).
 ///
 /// [`syncs::watch`]: reims_restore::sys::syncs::watch
 #[cfg(test)]
 pub(crate) fn without_reflinks<T>(
     f: impl FnOnce() -> T,
 ) -> (T, Vec<reims_restore::sys::syncs::Synced>) {
-    IN_FULL.with(|full| full.set(true));
-    let out = reims_restore::sys::syncs::watch(f);
-    IN_FULL.with(|full| full.set(false));
-    out
+    all_in_full(|| reims_restore::sys::syncs::watch(f))
 }
 
 /// What a long full copy to `dst`, `len` bytes long, says where its file system keeps no sparse
@@ -339,7 +345,7 @@ fn full(
             copied(done);
         }
     }
-    to.set_len(len)
+    reims_restore::sys::set_len(to, len)
 }
 
 /// Why a copy is no reflink, from the file system's refusal of one.
@@ -452,6 +458,41 @@ mod tests {
         d
     }
 
+    /// Nothing makes a file longer but `reims_restore::sys::set_len`, the tests included: a file
+    /// made long without it takes its whole length on NTFS, where a disk of 32 GiB fills a drive,
+    /// and nothing shows it on another file system.
+    #[test]
+    fn files_are_made_long_with_holes() {
+        const CALL: &str = concat!(".set", "_len(");
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut dirs: Vec<PathBuf> = ["reims-ctl", "reims-ctl-gui", "reims-restore"]
+            .map(|c| crates.join(c))
+            .into();
+        let (mut read, mut found) = (0, Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    if !path.ends_with("target") {
+                        dirs.push(path);
+                    }
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    read += 1;
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let calls = text.lines().filter(|l| l.contains(CALL));
+                    let name = paths::file_name(&path);
+                    found.extend(calls.map(|l| format!("{name}: {}", l.trim())));
+                }
+            }
+        }
+        assert!(read > 100, "{read} files");
+        found.sort();
+        // The one that marks the file first, and one that empties a file.
+        let known = [("release.rs", "0)?;"), ("sys.rs", "len)")];
+        let known = known.map(|(name, rest)| format!("{name}: file{CALL}{rest}"));
+        assert_eq!(found, known, "use reims_restore::sys::set_len");
+    }
+
     /// A copy is on the disk whole once made, a reflink where the file system makes one, and a
     /// full copy: what names it after that names no empty file once the power was cut.
     #[test]
@@ -473,14 +514,11 @@ mod tests {
     /// A file of `len` bytes: data at 0, a run of zeros, then a hole to the end.
     fn sparse_file(p: &Path, len: u64) -> Vec<u8> {
         let f = File::create(p).unwrap();
-        // As QEMU's own images and reims-ctl's copies are there.
-        #[cfg(windows)]
-        reims_restore::sys::set_sparse(&f).unwrap();
+        reims_restore::sys::set_len(&f, len).unwrap();
         let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 + 1) as u8).collect();
         f.write_all_at(&data, 0).unwrap();
         f.write_all_at(&[0u8; 65536], data.len() as u64).unwrap();
         f.write_all_at(b"tail", len / 2).unwrap();
-        f.set_len(len).unwrap();
         crate::os::set_mode(p, 0o640).unwrap();
         std::fs::read(p).unwrap()
     }

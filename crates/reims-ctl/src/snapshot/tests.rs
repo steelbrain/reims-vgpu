@@ -38,7 +38,7 @@ pub(crate) fn raw_image(p: &Path, fill: u8) {
     use crate::os::FileExt;
     let f = std::fs::File::create(p).unwrap();
     f.write_all_at(&vec![fill; 2 * MIB as usize], 0).unwrap();
-    f.set_len(4 * MIB).unwrap();
+    reims_restore::sys::set_len(&f, 4 * MIB).unwrap();
 }
 
 /// Writes `fill` over the first 2 MiB of the qcow2 disk `disk`, through qemu-img, which keeps
@@ -883,7 +883,7 @@ fn leak_a_cluster(disk: &Path) {
     let block = u64::from_be_bytes(e);
     let index = f.metadata().unwrap().len().div_ceil(cluster);
     assert!(index < cluster / bytes, "past the first refcount block");
-    f.set_len((index + 1) * cluster).unwrap();
+    reims_restore::sys::set_len(&f, (index + 1) * cluster).unwrap();
     let mut one = vec![0u8; bytes as usize];
     *one.last_mut().unwrap() = 1;
     f.write_all_at(&one, block + index * bytes).unwrap();
@@ -1120,8 +1120,8 @@ fn a_raw_disk_where_no_reflink_is_made_is_copied_in_full_or_refused() {
         use crate::os::FileExt;
         let f = std::fs::File::create(p).unwrap();
         f.write_all_at(&vec![7u8; 3 * MIB as usize], 0).unwrap();
+        reims_restore::sys::set_len(&f, 64 * MIB).unwrap();
         f.write_all_at(b"tail", 60 * MIB).unwrap();
-        f.set_len(64 * MIB).unwrap();
     }
     let none = |_: &Path, _: &Path| -> std::result::Result<(), String> {
         Err("tmpfs makes no reflinks".to_string())

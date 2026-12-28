@@ -215,7 +215,7 @@ pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
     }
     let cluster = cluster_size(src)?;
     let len = from.metadata()?.len();
-    to.set_len(len)?;
+    super::set_len(&to, len)?;
     let mut at = 0;
     while at < len {
         let count = (len - at).min(CLONE_CHUNK).next_multiple_of(cluster);

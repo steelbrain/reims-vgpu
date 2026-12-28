@@ -26,7 +26,7 @@ fn main() -> Result<()> {
     check_disk(size)?;
     let table = Table::layout(size)?;
     let mut disk = OpenOptions::new().write(true).create_new(true).open(path)?;
-    disk.set_len(size)?;
+    reims_restore::sys::set_len(&disk, size)?;
     table.write(&mut disk)?;
 
     let item = |path: String, kind, mode| Item {

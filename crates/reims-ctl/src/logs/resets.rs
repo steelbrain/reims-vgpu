@@ -687,7 +687,7 @@ mod tests {
             ("WATCHDOG-20261211-0900.dmp", 5, AT - 86_000 * s),
         ] {
             let f = std::fs::File::create(dir.join(name)).unwrap();
-            f.set_len(len).unwrap();
+            reims_restore::sys::set_len(&f, len).unwrap();
             f.set_modified(at(t)).unwrap();
         }
         let listed = watchdog(&dir, &w);

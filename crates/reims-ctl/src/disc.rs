@@ -314,9 +314,7 @@ fn refuse_no_room(files: &[Sent], dir: &Path, free: u64) -> Result<()> {
 /// the file system keeps one.
 fn blank(path: &Path) -> std::io::Result<File> {
     let file = File::create(path)?;
-    // One that keeps none has to have the space, or says so next.
-    let _ = reims_restore::sys::set_sparse(&file);
-    file.set_len(DVD)?;
+    reims_restore::sys::set_len(&file, DVD)?;
     Ok(file)
 }
 

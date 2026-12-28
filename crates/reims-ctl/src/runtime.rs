@@ -5235,7 +5235,7 @@ mod tests {
             ("host-disk", 1024),
         ] {
             let f = std::fs::File::create(dir.join(file)).unwrap();
-            f.set_len(kib << 10).unwrap();
+            reims_restore::sys::set_len(&f, kib << 10).unwrap();
         }
         let mut config = crate::vm::tests::x86_64_config();
         config.memory_mib = 512;
@@ -9925,7 +9925,7 @@ mod tests {
         };
         let raw = |name: &str, bytes: u64| {
             let f = std::fs::File::create(env.root.join(name)).unwrap();
-            f.set_len(bytes).unwrap();
+            reims_restore::sys::set_len(&f, bytes).unwrap();
         };
         let config = r#"
             name = "t"

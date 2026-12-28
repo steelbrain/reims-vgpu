@@ -468,11 +468,12 @@ mod tests {
         let image = Image::new();
         write(&disk, &disk.data(), &image.0);
         let file = File::options().write(true).open(&image.0).unwrap();
-        file.set_len(file.metadata().unwrap().len() - 512).unwrap();
+        let len = file.metadata().unwrap().len();
+        crate::sys::set_len(&file, len - 512).unwrap();
         let read = image.open().unwrap();
         read.read_exact_at(CHUNK, &mut [0; 4096 - 512]).unwrap();
         assert!(read.read_exact_at(CHUNK, &mut [0; 4096]).is_err());
-        file.set_len(2 * CHUNK - 1).unwrap();
+        crate::sys::set_len(&file, 2 * CHUNK - 1).unwrap();
         assert!(image.open().is_err());
     }
 

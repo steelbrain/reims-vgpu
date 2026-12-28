@@ -231,6 +231,10 @@ pub mod testkit {
         }
     }
 
+    /// The length of a made-up VM's disk, nearly the least that has room for the three partitions:
+    /// a copy on Windows reads all of it.
+    pub const LEN: u64 = 7 << 30;
+
     /// The address of a made-up VM's network card.
     pub const MAC: [u8; 6] = [0x5a, 0x94, 0xef, 0xa, 0xb, 0xc];
 
@@ -278,12 +282,12 @@ pub mod testkit {
         out
     }
 
-    /// Writes `made`'s disk as `disk`, 32 GiB and nearly all of it a hole, and its auxiliary storage
+    /// Writes `made`'s disk as `disk`, [`LEN`] bytes and nearly all of them a hole, and its auxiliary storage
     /// as `aux`.
     pub fn write(disk: &Path, aux_storage: &Path, made: &Made) {
-        let table = Table::layout(pipeline::MIN_DISK).unwrap();
+        let table = Table::layout(LEN).unwrap();
         let f = std::fs::File::create(disk).unwrap();
-        f.set_len(pipeline::MIN_DISK).unwrap();
+        crate::sys::set_len(&f, LEN).unwrap();
         table.write(&mut &f).unwrap();
         let group = Uuid::from_u128(0xbf30_4653);
         let nonces = Nvram {
@@ -381,13 +385,13 @@ pub mod testkit {
     /// Leaves `disk` as a running macOS does: the superblock in block 0 is an older one than the
     /// newest checkpoint's.
     pub fn run(disk: &Path) {
-        let at = Table::layout(pipeline::MIN_DISK).unwrap().main().offset();
+        let at = Table::layout(LEN).unwrap().main().offset();
         change(disk, at, |b| b[16] -= 1);
     }
 
     /// Leaves the Data volume of `disk` encrypted, as FileVault does.
     pub fn encrypt(disk: &Path) {
-        let at = Table::layout(pipeline::MIN_DISK).unwrap().main().offset();
+        let at = Table::layout(LEN).unwrap().main().offset();
         let file = std::fs::File::open(disk).unwrap();
         let mut b = [0; 4096];
         let block = (0..1 << 16).map(|n| at + n * 4096).find(|at| {
@@ -575,7 +579,7 @@ mod tests {
         assert!(has(&vm.disk()));
         // The table's own header and its copy at the disk's end.
         write_at(&vm.disk(), 512, &[0; 512]);
-        write_at(&vm.disk(), pipeline::MIN_DISK - 512, &[0; 512]);
+        write_at(&vm.disk(), LEN - 512, &[0; 512]);
         assert!(!has(&vm.disk()));
         holds(&vm.refused(), NO_MACOS);
         std::fs::write(vm.disk(), b"no disk").unwrap();

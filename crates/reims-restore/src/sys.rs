@@ -1,7 +1,7 @@
 //! What the restore asks the host's OS where Unix (`unix.rs`) and Windows (`windows.rs`) differ:
 //! the space free on a file system, clones of a file ([`clone`]), and sparse files, whose ranges
 //! never written take no space: the disk images the restore makes are, and NTFS makes a file
-//! sparse only when asked ([`set_sparse`]). reims-ctl's copies of an image use the clones and the
+//! sparse only when asked, which [`set_len`] does. reims-ctl's copies of an image use the clones and the
 //! sparse files too, and each writes what is to outlast a power cut to the disk with [`synced`].
 //! Positioned reads and writes are reims-apfs's [`reims_apfs::file_at::FileAt`].
 
@@ -23,6 +23,15 @@ pub mod steps;
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub mod syncs;
+
+/// Makes `file`, open for writing, `len` bytes long. What that adds is a hole, which reads as zeros
+/// and takes no space, where the file system keeps holes: NTFS does only in a file marked sparse,
+/// and fills any other with zeros up to each write past what it holds. One that keeps none has to
+/// have the space.
+pub fn set_len(file: &File, len: u64) -> io::Result<()> {
+    let _ = set_sparse(file);
+    file.set_len(len)
+}
 
 /// Writes the file or directory `f` to the disk it is on, as [`File::sync_all`] does, and on macOS
 /// where that is refused, with `fsync`.

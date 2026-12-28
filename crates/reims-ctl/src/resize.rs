@@ -213,9 +213,9 @@ mod tests {
             .write(true)
             .open(vm.disk())
             .unwrap();
-        odd.set_len((4 << 20) + 512).unwrap();
+        reims_restore::sys::set_len(&odd, (4 << 20) + 512).unwrap();
         refused(&vm, 4, "is 5 MB, and it only grows: 4 MB would");
-        odd.set_len(4 << 20).unwrap();
+        reims_restore::sys::set_len(&odd, 4 << 20).unwrap();
         {
             let _other = crate::hold::tests::by_another(&vm, "starting it");
             refused(&vm, 8, "is busy");

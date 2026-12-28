@@ -255,10 +255,8 @@ pub(crate) mod tests {
     /// Writes at `path` a raw disk holding a GPT, one APFS partition, and in it `vols`.
     fn disk(path: &Path, vols: &[Vol]) {
         let _ = std::fs::remove_file(path);
-        std::fs::File::create(path)
-            .unwrap()
-            .set_len(START + LEN)
-            .unwrap();
+        let file = std::fs::File::create(path).unwrap();
+        reims_restore::sys::set_len(&file, START + LEN).unwrap();
         let mut gpt = vec![0u8; 1024];
         let mut put = |at: usize, bytes: &[u8]| gpt[at..at + bytes.len()].copy_from_slice(bytes);
         put(0, b"EFI PART");

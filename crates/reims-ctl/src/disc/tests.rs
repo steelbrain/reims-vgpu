@@ -181,8 +181,7 @@ fn a_file_that_is_not_whole_is_refused() {
     let large = [dir.join("a"), dir.join("b")];
     for path in &large {
         let f = File::create(path).unwrap();
-        let _ = reims_restore::sys::set_sparse(&f);
-        f.set_len(3 << 30).unwrap();
+        reims_restore::sys::set_len(&f, 3 << 30).unwrap();
     }
     let two = opened(&large).unwrap();
     let fat = crate::create::tests::on_file_system(&[(&dir, "FAT32")]);

@@ -72,8 +72,7 @@ fn extract(path: &Path, component: &str, out: &Path, apfs: bool) -> Result<()> {
         .create_new(true)
         .open(out)
         .with_context(|| format!("create {}", out.display()))?;
-    let _ = reims_restore::sys::set_sparse(&f);
-    f.set_len(src.len())?;
+    reims_restore::sys::set_len(&f, src.len())?;
     let mut buf = vec![0u8; 8 << 20];
     let mut off = 0u64;
     let mut next = 0u64;

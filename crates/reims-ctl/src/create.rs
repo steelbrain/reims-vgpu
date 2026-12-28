@@ -5734,10 +5734,8 @@ esac
             }
             let path = crate::ipsw::dir().join(e.file_name());
             std::fs::create_dir_all(crate::ipsw::dir()).unwrap();
-            std::fs::File::create(&path)
-                .unwrap()
-                .set_len(1 << 20)
-                .unwrap();
+            let ipsw = std::fs::File::create(&path).unwrap();
+            reims_restore::sys::set_len(&ipsw, 1 << 20).unwrap();
             progress("Downloading macOS 27.2.1 (26B131): 100%");
             Ok(path)
         }
@@ -5799,10 +5797,8 @@ esac
     /// An arm64 spec, with an IPSW that exists.
     fn arm64_spec(env: &crate::testenv::Env) -> Spec {
         let ipsw = env.root.join("UniversalMac_27.2.1_26B131_Restore.ipsw");
-        std::fs::File::create(&ipsw)
-            .unwrap()
-            .set_len(1 << 20)
-            .unwrap();
+        let file = std::fs::File::create(&ipsw).unwrap();
+        reims_restore::sys::set_len(&file, 1 << 20).unwrap();
         Spec {
             dir: Some(env.root.join("vms/t")),
             ipsw: Some(ipsw.display().to_string()),
@@ -6084,6 +6080,28 @@ esac
         }
     }
 
+    /// The copy of a VM of UTM's has its disk's holes also where the host's file system makes no
+    /// clones, as NTFS and ext4 make none.
+    #[test]
+    fn a_vm_of_utms_copied_in_full_keeps_its_holes() {
+        let env = crate::testenv::Env::new("create-arm64-utm-holes");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let dir = env.root.join("Mac.utm");
+        crate::import::testkit::utm(&dir, &reims_restore::import::testkit::Made::default());
+        let progress = &mut |_: &str| {};
+        let make = || {
+            create_with(
+                utm_spec(&env, &dir),
+                arm64(),
+                progress,
+                &Fake::Large,
+                &cancel,
+            )
+        };
+        let vm = copy::all_in_full(make).unwrap();
+        crate::import::testkit::has_holes(&vm.dir.join(VMAPPLE_DISK));
+    }
+
     /// UTM's VM, given as the disk, makes an arm64 VM of its own on any host that runs one: with
     /// UTM's ECID, the network address macOS knows, and copies of its disk and auxiliary storage that can be
     /// written though the originals can't. Those are as they were, times and all, and no step says
@@ -6151,6 +6169,7 @@ esac
             for ecid in [format!("{ECID:x}"), ECID.to_string()] {
                 assert!(!said.contains(&ecid), "{steps:?}");
             }
+            crate::import::testkit::has_holes(&vm.dir.join(VMAPPLE_DISK));
             // Its parts are its own, which it writes, and macOS starts from them.
             let ours = crate::import::Parts::of(&vm.dir).unwrap_err();
             assert!(format!("{ours:#}").contains("already"), "{ours:#}");
@@ -6228,6 +6247,7 @@ esac
         let held: u64 = ranges.iter().map(|(a, b)| b - a).sum();
         let data = copy::data_bytes(&vm.dir.join(VMAPPLE_DISK)).unwrap();
         assert!(data <= held, "{data} bytes of data for {held}");
+        crate::import::testkit::has_holes(&vm.dir.join(VMAPPLE_DISK));
         for (from, to) in ranges {
             let (mut a, mut b) = (vec![0; (to - from) as usize], vec![1; (to - from) as usize]);
             theirs.read_exact_at(from, &mut a).unwrap();

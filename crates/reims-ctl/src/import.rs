@@ -278,6 +278,15 @@ pub(crate) mod testkit {
     /// The file name UTM gives a disk.
     pub(crate) const DISK: &str = "5F0E6C1A-0000-4000-8000-000000000001.img";
 
+    /// More than the data of a made-up VM's disk takes, and far less than the disk's 32 GiB.
+    pub(crate) const ROOM: u64 = 256 << 20;
+
+    /// Refuses a disk of 32 GiB whose holes take space.
+    pub(crate) fn has_holes(disk: &Path) {
+        let taken = crate::os::bytes_on_disk(disk).unwrap();
+        assert!(taken < ROOM, "{} takes {taken} bytes", disk.display());
+    }
+
     /// UTM's settings of a VM with the disks `drives`, each its name and whether it is only read.
     pub(crate) fn settings(drives: &[(&str, bool)]) -> Dictionary {
         let dict = |entries: &[(&str, Value)]| {
@@ -325,6 +334,7 @@ pub(crate) mod testkit {
         let data = dir.join(DATA);
         std::fs::create_dir_all(&data).unwrap();
         write(&data.join(DISK), &data.join("AuxiliaryStorage"), made);
+        has_holes(&data.join(DISK));
         set(dir, settings(&[(DISK, false), ("installer.iso", true)]));
     }
 }
