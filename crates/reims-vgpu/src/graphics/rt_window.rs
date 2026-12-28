@@ -83,7 +83,9 @@
 //!
 //! **When a frame was drawn and shown** is kept for the display's record of late frames
 //! (`super::late_frames`), once its draw has ended and the driver has told of its showing, where it
-//! does ([`Unsettled`]).
+//! does ([`Unsettled`]). Under Wayland the compositor is asked when each present of the swapchain's
+//! shows, for the same record: right before its `vkQueuePresentKHR`, whose commit the ask is for
+//! (`reims_vgpu_window::PresentTimes`), its answers taken at the next frame's.
 //!
 //! **A frame's GPU time** is counted for the host's summary where it counts the window's times
 //! (`reims_vgpu_vulkan::rt_platform::window_times`): a completed handler of the frame's command
@@ -107,7 +109,8 @@ use reims_vgpu_vulkan::rt_platform::window_frames::WindowFrames;
 use reims_vgpu_vulkan::rt_platform::window_times;
 use reims_vgpu_vulkan::swapchain::{Acquired, Present, Refused};
 use reims_vgpu_window::{
-    Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, Presenter, VulkanTarget, WindowSystem,
+    Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, PresentTimes, Presenter, Screened,
+    VulkanTarget, WindowSystem,
 };
 
 use super::late_frames::{Points, Route};
@@ -235,6 +238,8 @@ impl FrameSink for RtScanoutSink {
                 unsettled: VecDeque::new(),
                 routed_for: None,
                 here,
+                times: target.present_times(),
+                said: (None, Vec::new()),
                 #[cfg(windows)]
                 asked_at: None,
                 #[cfg(windows)]
@@ -343,6 +348,10 @@ struct RtPresenter {
     routed_for: Option<(u64, u32)>,
     /// Whether the window is composited on rt's device, where that is known.
     here: Option<bool>,
+    /// What the compositor says of the presents, where the window system tells; what it said last,
+    /// and whether it was known to tell then.
+    times: Option<Box<dyn PresentTimes>>,
+    said: (Option<bool>, Vec<Screened>),
     /// The drawable's size at the last draw: another has the GPU's driver asked again how it shows
     /// a window, where its last answer could not be read, and Windows which screen the window is on
     /// (the module doc, "Windows").
@@ -403,6 +412,22 @@ impl RtPresenter {
         });
     }
 
+    /// Tells the display's record of late frames what the compositor said of the window's presents
+    /// since the last frame.
+    fn hear(&mut self) {
+        let Some(times) = &mut self.times else {
+            return;
+        };
+        let (told, said) = &mut self.said;
+        said.clear();
+        times.take(&mut |screened| said.push(screened));
+        let tells = times.tells();
+        if !said.is_empty() || *told != tells {
+            *told = tells;
+            self.draw.late().screened(tells, said);
+        }
+    }
+
     /// The window showed the guest's present `latest` first in the frame whose other times
     /// `points` has: it is told to the display's record of late frames once its times are known, as
     /// are those before it whose times came meanwhile.
@@ -417,6 +442,10 @@ impl RtPresenter {
             return;
         };
         self.tell_route();
+        if self.times.is_some() {
+            let waited = points.submitted.saturating_sub(last.taken);
+            self.draw.late().asked(latest, waited);
+        }
         self.unsettled.push_back(Unsettled {
             points: Points {
                 first,
@@ -637,7 +666,20 @@ impl RtPresenter {
                 };
             };
             let committed = trace::now();
-            let presented = self.frames.present(frame, &command_buffer);
+            self.hear();
+            let (times, mut asked) = (&mut self.times, false);
+            // When the present's commit shows, asked of the compositor right before it.
+            let mut ask = || {
+                asked =
+                    (times.as_mut().zip(latest)).is_some_and(|(times, latest)| times.ask(latest));
+            };
+            let presented = (self.frames).present(frame, &command_buffer, &mut ask);
+            if let Some(times) = &mut self.times
+                && asked
+                && presented != Present::Taken
+            {
+                times.take_back();
+            }
             let made = trace::now();
             drop(unshown);
             match presented {

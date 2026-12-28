@@ -112,6 +112,15 @@ impl VulkanTarget for Target {
         // than the presenter that holds the plane.
         unsafe { super::super::direct_plane(self.0) }
     }
+
+    /// What the compositor says of the presents over SDL's window's Wayland surface
+    /// (`super::super::present_times`), none on X11; dropped with the presenter that holds it, as
+    /// the plane is.
+    #[cfg(target_os = "linux")]
+    fn present_times(&self) -> Option<Box<dyn crate::PresentTimes>> {
+        // SAFETY: as the plane's.
+        unsafe { super::super::present_times(self.0) }
+    }
 }
 
 impl surface::Target for Target {

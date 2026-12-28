@@ -5,7 +5,8 @@
 //! render thread asks for (`compositor_device`), the rates a screen's DRM connector lists, which a
 //! borderless window's screen takes where SDL lists its own rate alone (`connectors`), a plane
 //! over a Wayland window that the compositor shows a presented surface's own buffer on (`plane`,
-//! on the timelines of `syncobj`), which a window's render thread asks for (`direct_plane`), where a
+//! on the timelines of `syncobj`), which a window's render thread asks for (`direct_plane`), when a
+//! Wayland compositor showed the window's frames (`presentation`, `present_times`), where a
 //! touchpad's scrolling is in its gesture on Wayland (`fingers`) and on an X server
 //! (`x11_fingers`), files dragged into and out of a window on an X server (`x11_dnd`) or a
 //! Wayland compositor (`wayland_dnd`), and Linux's names for the release chord's keys in the
@@ -15,6 +16,7 @@ mod connectors;
 mod feedback;
 mod fingers;
 mod plane;
+mod presentation;
 mod syncobj;
 mod wayland_dnd;
 mod winsys;
@@ -27,6 +29,7 @@ pub(super) use connectors::connector_rates;
 pub(super) use feedback::main_device_of as compositor_device;
 pub(super) use fingers::listen as listen_to_fingers;
 pub(super) use plane::plane_of as direct_plane;
+pub(super) use presentation::times_of as present_times;
 pub(super) use wayland_dnd::{
     event as wayland_dnd_event, install as wayland_dnd_install, pass as wayland_dnd_pass,
     remove as wayland_dnd_remove, wait as wayland_dnd_wait,

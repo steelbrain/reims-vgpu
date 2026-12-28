@@ -58,6 +58,10 @@ use super::feedback::{
 };
 use sdl3_sys::everything::SDL_Window;
 
+use super::presentation::{
+    PRESENT_FEEDBACK, PRESENTATION, PRESENTATION_FEEDBACK, PRESENTATION_VERSION, PRESENTATIONS_MAX,
+    PresentationListener, PresentedListener, clock_now, presented_at,
+};
 use super::syncobj::{Timeline, render_node_of};
 use crate::direct::{
     BufferId, DirectPlane, Feedback, Fourcc, MAX_PLANES, PlaneLayout, Presented, Tranche,
@@ -66,23 +70,23 @@ use crate::direct::{
 /// The calls of libwayland-client the plane makes beyond the feedback's read's ([`Client`], which
 /// it reaches through these), and the core protocol's interfaces it makes objects of, the
 /// library's own.
-struct Calls {
+pub(super) struct Calls {
     client: &'static Client,
-    dispatch_queue_pending: DispatchQueuePending,
-    flush: Flush,
+    pub(super) dispatch_queue_pending: DispatchQueuePending,
+    pub(super) flush: Flush,
     compositor: *const Interface,
     subcompositor: *const Interface,
     subsurface: *const Interface,
     surface: *const Interface,
     region: *const Interface,
     buffer: *const Interface,
-    callback: *const Interface,
+    pub(super) callback: *const Interface,
 }
 
 /// `wl_display_dispatch_queue_pending`.
-type DispatchQueuePending = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+pub(super) type DispatchQueuePending = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
 /// `wl_display_flush`.
-type Flush = unsafe extern "C" fn(*mut c_void) -> c_int;
+pub(super) type Flush = unsafe extern "C" fn(*mut c_void) -> c_int;
 
 // SAFETY: function pointers and the library's own interfaces, never written.
 unsafe impl Send for Calls {}
@@ -98,7 +102,7 @@ impl std::ops::Deref for Calls {
 }
 
 /// The plane's calls, looked up once: `None` where the library or any call is missing.
-fn calls() -> Option<&'static Calls> {
+pub(super) fn calls() -> Option<&'static Calls> {
     static CALLS: OnceLock<Option<Calls>> = OnceLock::new();
     CALLS
         .get_or_init(|| {
@@ -129,7 +133,7 @@ fn calls() -> Option<&'static Calls> {
 }
 
 /// `wl_display.sync`'s opcode.
-const SYNC: u32 = 0;
+pub(super) const SYNC: u32 = 0;
 
 /// The highest version of `wl_compositor` bound: 4 gives the surface's `damage_buffer`.
 const COMPOSITOR_VERSION: u32 = 4;
@@ -166,16 +170,6 @@ const CREATE_PARAMS: u32 = 1;
 /// `zwp_linux_buffer_params_v1`'s `add` and `create`.
 const PARAMS_ADD: u32 = 1;
 const PARAMS_CREATE: u32 = 2;
-/// `wp_presentation.feedback`'s opcode.
-const PRESENT_FEEDBACK: u32 = 1;
-
-/// The version of `wp_presentation` bound: 1, whose `presented` gives the time the plane reads.
-const PRESENTATION_VERSION: u32 = 1;
-
-/// The most presentation feedbacks the plane keeps waiting for their answers: a show past them
-/// asks none, so a compositor that answers none holds no more.
-const PRESENTATIONS_MAX: usize = 16;
-
 /// `wp_viewporter`'s requests.
 static VIEWPORTER_METHODS: Table<[Message; 2]> = Table([
     Message {
@@ -319,73 +313,6 @@ static SYNCOBJ_SURFACE: Table<Interface> = Table(Interface {
     events: std::ptr::null(),
 });
 
-/// `wp_presentation`'s requests.
-static PRESENTATION_METHODS: Table<[Message; 2]> = Table([
-    Message {
-        name: c"destroy".as_ptr(),
-        signature: c"".as_ptr(),
-        types: NO_TYPES.0.as_ptr(),
-    },
-    Message {
-        name: c"feedback".as_ptr(),
-        signature: c"on".as_ptr(),
-        types: PRESENT_FEEDBACK_TYPES.0.as_ptr(),
-    },
-]);
-
-/// `feedback`'s argument types: the surface (any), and the new feedback.
-static PRESENT_FEEDBACK_TYPES: Table<[*const Interface; 2]> =
-    Table([std::ptr::null(), &raw const PRESENTATION_FEEDBACK.0]);
-
-/// `wp_presentation`'s one event.
-static PRESENTATION_EVENTS: Table<[Message; 1]> = Table([Message {
-    name: c"clock_id".as_ptr(),
-    signature: c"u".as_ptr(),
-    types: NO_TYPES.0.as_ptr(),
-}]);
-
-/// `wp_presentation`.
-static PRESENTATION: Table<Interface> = Table(Interface {
-    name: c"wp_presentation".as_ptr(),
-    version: PRESENTATION_VERSION as c_int,
-    method_count: 2,
-    methods: PRESENTATION_METHODS.0.as_ptr(),
-    event_count: 1,
-    events: PRESENTATION_EVENTS.0.as_ptr(),
-});
-
-/// `wp_presentation_feedback`'s events.
-static PRESENTATION_FEEDBACK_EVENTS: Table<[Message; 3]> = Table([
-    Message {
-        name: c"sync_output".as_ptr(),
-        signature: c"o".as_ptr(),
-        types: NO_TYPES.0.as_ptr(),
-    },
-    Message {
-        name: c"presented".as_ptr(),
-        signature: c"uuuuuuu".as_ptr(),
-        types: PRESENTED_TYPES.0.as_ptr(),
-    },
-    Message {
-        name: c"discarded".as_ptr(),
-        signature: c"".as_ptr(),
-        types: NO_TYPES.0.as_ptr(),
-    },
-]);
-
-/// `presented`'s argument types: seven numbers.
-static PRESENTED_TYPES: Table<[*const Interface; 7]> = Table([std::ptr::null(); 7]);
-
-/// `wp_presentation_feedback`, which has no request.
-static PRESENTATION_FEEDBACK: Table<Interface> = Table(Interface {
-    name: c"wp_presentation_feedback".as_ptr(),
-    version: PRESENTATION_VERSION as c_int,
-    method_count: 0,
-    methods: std::ptr::null(),
-    event_count: 3,
-    events: PRESENTATION_FEEDBACK_EVENTS.0.as_ptr(),
-});
-
 /// `zwp_linux_buffer_params_v1`'s requests made: `destroy`, `add` and `create`.
 static PARAMS_METHODS: Table<[Message; 3]> = Table([
     Message {
@@ -451,8 +378,8 @@ struct Globals {
 
 /// `wl_callback_listener`.
 #[repr(C)]
-struct CallbackListener {
-    done: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
+pub(super) struct CallbackListener {
+    pub(super) done: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
 }
 
 /// The `sync` asked after the registry is done.
@@ -531,32 +458,6 @@ impl Events {
     }
 }
 
-/// The time `presented` gives, in nanoseconds: its seconds' high and low words, and its
-/// nanoseconds.
-fn presented_at(sec_hi: u32, sec_lo: u32, nsec: u32) -> u64 {
-    let seconds = (u64::from(sec_hi) << 32) | u64::from(sec_lo);
-    (seconds.saturating_mul(1_000_000_000)).saturating_add(u64::from(nsec))
-}
-
-/// The time on `clock`, a `clockid_t` the compositor named, in nanoseconds; `None` where it cannot
-/// be read.
-fn clock_now(clock: u32) -> Option<u64> {
-    let id = libc::clockid_t::try_from(clock).ok()?;
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: a timespec of our own, written by the call.
-    if unsafe { libc::clock_gettime(id, &mut now) } != 0 {
-        return None;
-    }
-    let (seconds, nanos) = (
-        u64::try_from(now.tv_sec).ok()?,
-        u64::try_from(now.tv_nsec).ok()?,
-    );
-    Some(seconds.saturating_mul(1_000_000_000).saturating_add(nanos))
-}
-
 /// The compositor's answer to an import, which its params' listener writes.
 #[derive(Default)]
 struct Answer {
@@ -579,20 +480,6 @@ struct FeedbackListener {
     tranche_target_device: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Array),
     tranche_formats: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Array),
     tranche_flags: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
-}
-
-/// `wp_presentation_listener`.
-#[repr(C)]
-struct PresentationListener {
-    clock_id: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
-}
-
-/// `wp_presentation_feedback_listener`.
-#[repr(C)]
-struct PresentedListener {
-    sync_output: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
-    presented: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, u32, u32, u32),
-    discarded: unsafe extern "C" fn(*mut c_void, *mut c_void),
 }
 
 /// `zwp_linux_buffer_params_v1_listener`.
@@ -2103,7 +1990,10 @@ impl Drop for Made {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::presentation::{
+        PRESENTATION_EVENTS, PRESENTATION_FEEDBACK_EVENTS, PRESENTATION_METHODS,
+    };
     use super::*;
 
     /// The name of a message.
@@ -2341,7 +2231,7 @@ mod tests {
     }
 
     /// An argument of an event the far end writes.
-    enum Wire<'a> {
+    pub(in super::super) enum Wire<'a> {
         /// A `uint`.
         U(u32),
         /// A `string`.
@@ -2354,21 +2244,23 @@ mod tests {
     /// the compositor, reading the plane's requests off a socket and writing its events by hand.
     /// It passes no file, so a format table, a dma-buf's import and a syncobj's are out of its
     /// reach.
-    struct FarEnd {
+    pub(in super::super) struct FarEnd {
         /// The compositor's end of the socket pair.
         end: std::os::unix::net::UnixStream,
         /// The connection over the other end.
-        display: *mut c_void,
+        pub(in super::super) display: *mut c_void,
         calls: FarCalls,
         /// The objects the requests made, by id, as the test names them.
         names: std::collections::HashMap<u32, String>,
         /// Bytes read and not yet a whole request.
         read: Vec<u8>,
+        /// The presentation feedbacks asked for, by id.
+        asks: Vec<u32>,
     }
 
     impl FarEnd {
         /// A connection over a socket pair, nothing sent on it yet.
-        fn new() -> FarEnd {
+        pub(in super::super) fn new() -> FarEnd {
             use std::os::fd::IntoRawFd as _;
             let (near, end) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
             end.set_nonblocking(true).expect("non-blocking");
@@ -2382,13 +2274,26 @@ mod tests {
                 calls,
                 names: std::collections::HashMap::from([(1, "display".to_owned())]),
                 read: Vec::new(),
+                asks: Vec::new(),
             }
+        }
+
+        /// The presentation feedbacks asked for so far, by id, in their order.
+        pub(in super::super) fn asks(&self) -> Vec<u32> {
+            self.asks.clone()
+        }
+
+        /// Sends what was asked of the connection, as a frame's present does.
+        pub(in super::super) fn flush(&self) {
+            let client = calls().expect("libwayland-client's calls");
+            // SAFETY: the live connection.
+            unsafe { (client.flush)(self.display) };
         }
 
         /// An object of the connection's own to stand for SDL's window's surface as the plane's
         /// parent: a request carries only its object's id. It is a sync's callback, never
         /// answered, on the connection's default queue.
-        fn parent(&mut self) -> *mut c_void {
+        pub(in super::super) fn parent(&mut self) -> *mut c_void {
             let client = calls().expect("libwayland-client's calls");
             let mut args = [Argument {
                 o: std::ptr::null_mut(),
@@ -2416,7 +2321,7 @@ mod tests {
 
         /// The requests sent so far, each as its object's name and its opcode; each object a
         /// request makes is named as the test knows it, a global by its interface.
-        fn requests(&mut self) -> Vec<(String, u32)> {
+        pub(in super::super) fn requests(&mut self) -> Vec<(String, u32)> {
             use std::io::Read as _;
             let mut buf = [0_u8; 4096];
             loop {
@@ -2465,6 +2370,10 @@ mod tests {
                     ("zwp_linux_dmabuf_v1", GET_SURFACE_FEEDBACK) => {
                         Some((args[0], "feedback".to_owned()))
                     }
+                    ("wp_presentation", PRESENT_FEEDBACK) => {
+                        self.asks.push(args[1]);
+                        None
+                    }
                     _ => None,
                 };
                 if let Some((id, made)) = made {
@@ -2476,7 +2385,7 @@ mod tests {
         }
 
         /// The id of the object the test names `name`.
-        fn id(&self, name: &str) -> u32 {
+        pub(in super::super) fn id(&self, name: &str) -> u32 {
             (self.names.iter())
                 .find(|(_, n)| n.as_str() == name)
                 .map(|(id, _)| *id)
@@ -2484,7 +2393,7 @@ mod tests {
         }
 
         /// Writes event `opcode` of object `object` with `args`.
-        fn event(&mut self, object: u32, opcode: u32, args: &[Wire<'_>]) {
+        pub(in super::super) fn event(&mut self, object: u32, opcode: u32, args: &[Wire<'_>]) {
             use std::io::Write as _;
             let mut body = Vec::new();
             let pad = |body: &mut Vec<u8>| body.resize(body.len().next_multiple_of(4), 0);
@@ -2513,7 +2422,7 @@ mod tests {
 
         /// Reads what the far end wrote into the connection's queues, as SDL's reads do for the
         /// plane in a window; the plane's own calls dispatch its queue.
-        fn pump(&self) {
+        pub(in super::super) fn pump(&self) {
             // SAFETY: the live connection; its default queue holds nothing, and the events were
             // written before, so the read does not wait.
             unsafe {
@@ -2722,8 +2631,7 @@ mod tests {
 
     /// A presented commit counts its time from its commit on the presentation clock; a
     /// discarded one, and an answer of a feedback the plane does not hold, count nothing; an
-    /// answered feedback is held no more. The time `presented` gives is its seconds' words and
-    /// its nanoseconds, and a clock the compositor names is read where it is one
+    /// answered feedback is held no more
     #[test]
     fn a_present_counts_its_time_from_its_commit_and_a_discard_counts_nothing() {
         let [a, b, c] = [8, 16, 24].map(std::ptr::without_provenance_mut::<c_void>);
@@ -2744,10 +2652,6 @@ mod tests {
                 longest: 4_000,
             }
         );
-        assert_eq!(presented_at(1, 2, 3), ((1 << 32) | 2) * 1_000_000_000 + 3);
-        assert_eq!(presented_at(u32::MAX, u32::MAX, 5), u64::MAX);
-        assert!(clock_now(libc::CLOCK_MONOTONIC as u32).is_some());
-        assert_eq!(clock_now(u32::MAX), None);
     }
 
     /// The feedback events of a feedback listing the table's entries `indices`, on the GPU at

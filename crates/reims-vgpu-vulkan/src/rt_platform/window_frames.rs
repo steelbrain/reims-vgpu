@@ -158,10 +158,16 @@ impl WindowFrames {
     }
 
     /// Presents `frame`, which `command_buffer` drew ([`RtSwapchain::present`],
-    /// `DirectWindow::present`).
-    pub fn present(&mut self, frame: Frame, command_buffer: &RtCommandBuffer) -> Present {
+    /// `DirectWindow::present`), `before` called right before the swapchain's present, on this
+    /// thread ([`RtSwapchain::present_after`]); not through Direct3D.
+    pub fn present(
+        &mut self,
+        frame: Frame,
+        command_buffer: &RtCommandBuffer,
+        before: &mut dyn FnMut(),
+    ) -> Present {
         match self {
-            WindowFrames::Swapchain(frames) => frames.present(frame, command_buffer),
+            WindowFrames::Swapchain(frames) => frames.present_after(frame, command_buffer, before),
             #[cfg(windows)]
             WindowFrames::Direct(frames) => frames.present(command_buffer),
         }

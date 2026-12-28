@@ -1060,6 +1060,18 @@ impl RtSwapchain {
     /// commit), the image kept for the next draw, or where rt's device is lost, as it is before
     /// any frame ends with rt's error naming a lost device (the module doc, "A lost device").
     pub fn present(&mut self, frame: Frame, command_buffer: &RtCommandBuffer) -> Present {
+        self.present_after(frame, command_buffer, &mut || {})
+    }
+
+    /// [`RtSwapchain::present`], `before` called right before its `vkQueuePresentKHR`, with rt's
+    /// lock of the presenting queue held: what a caller asks the window system of the commit the
+    /// call makes. Not called where no present is made.
+    pub fn present_after(
+        &mut self,
+        frame: Frame,
+        command_buffer: &RtCommandBuffer,
+        before: &mut dyn FnMut(),
+    ) -> Present {
         let raw = command_buffer.rt().clone();
         if matches!(
             raw.status(),
@@ -1139,6 +1151,7 @@ impl RtSwapchain {
         let mut call_returned = 0;
         let mut held = None;
         let present = |queue: vk::Queue| {
+            before();
             called = trace::now();
             let call = present_call::begin(mode);
             // SAFETY: the present is the only call on rt's presenting queue, inside its lock; the

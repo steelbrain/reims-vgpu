@@ -49,10 +49,12 @@
 //! FIFO_LATEST_READY), a frame presented before the screen took the one before it replaces it, and
 //! no driver says so. The frames presented less than [`CLOSE`] of a screen's refresh after the one
 //! before are counted apart: the closer the two, the likelier that the first was never seen, and
-//! the sum of that likelihood is about how many were lost.
+//! the sum of that likelihood is about how many were lost. Under Wayland the compositor says it of
+//! each picture where it lists `wp_presentation`, in any present mode, and a line of its own has
+//! that in the estimate's place ([`pictures`]).
 //!
 //! **What it writes** ([`write()`]): at a host's ask for the counts, before the pacing line, a line
-//! for each display that showed frames, and the late frames since the ask before, [`PER_LINE`] to a
+//! for each display that showed frames, the pictures' line where there is one, and the late frames since the ask before, [`PER_LINE`] to a
 //! line, each by how long before the line it was shown, how long after the frame before, the stage
 //! and what it took more, and what ran meanwhile. Its first line says how regular they come: the
 //! late frames less than [`HITCH`] apart are one hitch, and where most hitches come after much the
@@ -65,8 +67,10 @@
 //! frames late by the same stage, [`HELD`] or more apart, is one of them.
 //!
 //! **Its cost**: no thread, no wait and no line while the guest draws. A frame reads the clock five
-//! times and its command buffer's status and GPU times, and takes two uncontended locks. On the
-//! window's render thread, after the frame is presented.
+//! times and its command buffer's status and GPU times, and takes two uncontended locks, four where
+//! the compositor tells of pictures. On the window's render thread, after the frame is presented.
+
+mod pictures;
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -77,6 +81,9 @@ use reims_vgpu_vulkan::answer::count_measure_by;
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::overlap::{self, Met};
+use reims_vgpu_window::Screened;
+
+use self::pictures::Pictures;
 
 /// The code of the frames judged, late or not (the module doc). No degradation.
 pub(crate) const FRAMES_CODE: &str = "late-frame-of";
@@ -295,6 +302,8 @@ struct Record {
     dropped: u64,
     /// The late frames the lines had.
     written: u64,
+    /// What the compositor says of the pictures.
+    pictures: Pictures,
 }
 
 impl Record {
@@ -328,6 +337,9 @@ impl Record {
         self.frames += 1;
         self.uncounted += 1;
         self.plane += u64::from(points.plane);
+        if points.plane {
+            self.pictures.elsewhere();
+        }
         if self.uncounted == COUNTED_BY {
             count_measure_by(FRAMES_CODE, COUNTED_BY);
             self.uncounted = 0;
@@ -415,6 +427,15 @@ impl Record {
         Some(self.count(late))
     }
 
+    /// The compositor said `said` of the window's frames.
+    fn screened(&mut self, said: &[Screened]) {
+        let refresh = self.refresh();
+        let pace = self.pace().filter(|pace| pace * 10 <= refresh * SLOWEST);
+        for &said in said {
+            self.pictures.said(said, pace, self.route.screen);
+        }
+    }
+
     /// Counts and keeps `late`; its stage.
     fn count(&mut self, late: Late) -> Stage {
         let stage = late.stage;
@@ -448,6 +469,7 @@ impl Record {
             return Vec::new();
         }
         let mut lines = vec![self.summary(display)];
+        lines.extend(self.pictures.line(display));
         let had = self.dropped + self.kept.len().to_u64();
         let new = had.saturating_sub(self.written).to_usize();
         self.written = had;
@@ -521,7 +543,10 @@ impl Record {
             "; shown as the driver told for {} of them, else as the present was made",
             self.told
         );
-        if route.newest {
+        if self.pictures.tells == Some(false) {
+            out.push_str("; the compositor tells of no picture: it lists no wp_presentation");
+        }
+        if route.newest && self.pictures.tells != Some(true) {
             let _ = write!(
                 out,
                 "; two within a refresh: {} of {}, of which the screen may show the second alone: \
@@ -679,6 +704,19 @@ impl LateFrames {
     /// The window's frames go to the screen by `route` from now on.
     pub(crate) fn route(&self, route: Route) {
         self.record.lock().route = route;
+    }
+
+    /// The window presents the guest's present `picture` first now, `waited` nanoseconds after it
+    /// came, the compositor asked when it shows.
+    pub(crate) fn asked(&self, picture: u64, waited: u64) {
+        self.record.lock().pictures.presented(picture, waited);
+    }
+
+    /// The compositor tells of the window's presents or not, and said `said` of them.
+    pub(crate) fn screened(&self, tells: Option<bool>, said: &[Screened]) {
+        let mut record = self.record.lock();
+        record.pictures.tells = tells;
+        record.screened(said);
     }
 
     /// The window showed a new frame of the guest's (the module doc).
@@ -1008,8 +1046,38 @@ mod tests {
         let close = "; two within a refresh: 50 of 100, of which the screen may show the second \
                      alone: about 20 never seen\n";
         assert!(summary.ends_with(close), "{summary}");
-        record.route.newest = false;
+        // The compositor's own count takes the estimate's place, and one that has none is named.
+        record.pictures.tells = Some(false);
+        let untold = record.summary(0);
+        let none = "; the compositor tells of no picture: it lists no wp_presentation";
+        assert!(untold.ends_with(&format!("{none}{close}")), "{untold}");
+        record.pictures.tells = Some(true);
         assert!(!record.summary(0).contains("two within"));
+        (record.route.newest, record.pictures.tells) = (false, None);
+        assert!(!record.summary(0).contains("two within"));
+    }
+
+    /// What the compositor said is on a line of its own after the summary, judged by the guest's
+    /// pace: here a guest at each refresh, one picture of whose thirty was discarded
+    #[test]
+    fn the_compositor_s_word_has_a_line_of_its_own() {
+        let mut record = record(HZ60, HZ60);
+        let now = steady(&mut record, HZ60, HZ60, 31);
+        record.pictures.tells = Some(true);
+        let said: Vec<Screened> = (1..=31)
+            .map(|picture| Screened {
+                picture,
+                asked: picture * HZ60,
+                shown: (picture != 7).then_some(((picture + 1) * HZ60, HZ60)),
+            })
+            .collect();
+        record.screened(&said);
+        let lines = record.lines(2, now);
+        assert_eq!(lines.len(), 2);
+        let word = "reims-vgpu: pictures of display 2 since the last ask, as the compositor says: 30 \
+                    shown and 1 discarded; 1 of 30 refreshes had nothing new";
+        assert!(lines[1].starts_with(word), "{}", lines[1]);
+        assert_eq!(record.lines(2, now).len(), 1, "none since");
     }
 
     /// What a frame costs the window's thread: its record, with nothing late

@@ -266,14 +266,27 @@ where core may use `unsafe` and which lints it denies.
     KiB, the longest 2.0 ms`.
 
     Where the screen shows the newest frame alone (MAILBOX,
-    FIFO_LATEST_READY) the first line also says how many frames were
-    presented within a refresh of the one before, and about how many were
-    never seen: no driver tells. A draw's wait for a render pipeline another
-    thread is still finishing is not named, as the runtime counts those only
-    in all (`rt-first-use-unfinished-waits`). The counts line has the late
-    frames by stage too (`late-frame-<stage>`), and the frames judged, in
-    steps of 256 (`late-frame-of`), so the log of a VM that has ended has
-    them.
+    FIFO_LATEST_READY) no driver tells which frames it showed. Under Wayland
+    the compositor does, for any present mode, where it lists
+    `wp_presentation`, and a line of its own has that since the ask before:
+    `reims-vgpu: pictures of display 0 since the last ask, as the compositor
+    says: 75 shown and 24 discarded; 24 of 98 refreshes had nothing new while
+    the guest drew steadily; a refresh is 60.00 Hz; from the present to the
+    screen 10.0 ms in the middle, 10.0 ms at most; from the guest's present
+    to the screen, in ms: 13x25 14x50`. The last part is a distribution: 25
+    pictures took 13 ms and 50 took 14, in whole milliseconds, 100 or more in
+    one place. Where it lies says at what phase the guest draws to the
+    screen, and two heaps a refresh apart are pictures that come just as the
+    compositor takes its frame. The pictures on the window's plane are not
+    among them. Elsewhere the first line says how many frames were presented
+    within a refresh of the one before, and about how many of them were never
+    seen, and it says so where a compositor lists no `wp_presentation`.
+
+    A draw's wait for a render pipeline another thread is still finishing is
+    not named, as the runtime counts those only in all
+    (`rt-first-use-unfinished-waits`). The counts line has the late frames by
+    stage too (`late-frame-<stage>`), and the frames judged, in steps of 256
+    (`late-frame-of`), so the log of a VM that has ended has them.
   - No line at info or above fires per present, frame, draw, command
     buffer, ring message, interrupt or other per-event path: such a line is
     debug or trace, under a target of its own where a tool counts it
