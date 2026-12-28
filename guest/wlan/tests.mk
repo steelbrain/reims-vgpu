@@ -2,9 +2,11 @@
 # program a tests/*_test.cpp, with the release the kext is for in RWLN_MACOS, and RWLN_TEST_ARM64E
 # where it is for arm64. A test that reads the
 # kext's sources finds them at RWLN_SRC. tests/layouts_check.py reads what Graft recorded of the
-# built kext's classes.
+# built kext's classes. A division by 0 ends a test, as it ends an x86-64 guest: an arm64 Mac answers 0
+# to one.
 
 TEST_CXX = xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRWLN_SRC="$(CURDIR)/src"' \
+	-fsanitize=integer-divide-by-zero -fsanitize-trap=integer-divide-by-zero \
 	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(AWDL),-DRWLN_AWDL=1) $(if $(filter arm64e,$(ARCH_NAME)),-DRWLN_TEST_ARM64E) -Isrc -I$(WIRE)
 TEST_DEPS = $(HEADERS) $(WIRE)/reims_wlan_wire_sizes.h src/Info.plist tests/check.hpp tests/source.hpp Makefile \
 	tests.mk

@@ -737,6 +737,7 @@ inline void rwlnPutBeacons(void *data, uint32_t beacons)
 // How many beacons a network sends in `ms` milliseconds, at least one.
 inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
 {
+	// Not 0: `1024ull * (interval ? interval : 100)`.
 	const uint64_t beacons = ms * 1000 / (1024ull * (interval ? interval : 100));
 	return beacons == 0 ? 1 : beacons > 10000 ? 10000 : static_cast<uint32_t>(beacons);
 }

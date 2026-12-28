@@ -834,6 +834,7 @@ void ReimsGraphics::publishMobileDisplay(uint32_t withheld)
 		putDictionary(attributes, "DefaultWhitePoint", colorPoint(kRgfxDisplayWhite));
 		attributes->setObject("DefaultColorSpaceIsSRGB", kOSBooleanTrue);
 		attributes->setObject("SupportsPQEOTF", kOSBooleanFalse);
+		// Not 0: `native.height`, asked here.
 		if (native.width && native.height) {
 			putNumber(attributes, "MaxHorizontalImageSize",
 			          (rgfxDisplayMillimetres(native.width, scale) + 9) / 10);

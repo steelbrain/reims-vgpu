@@ -54,6 +54,7 @@ struct RwlnProducer {
 		return count - used;
 	}
 
+	// Not 0: `count`, as begin() is given a ring's.
 	// The slot to fill, where room() says there is one; filled() then passes it on, not yet seen
 	// by the device.
 	uint32_t slot() const { return next % count; }
@@ -129,6 +130,7 @@ struct RwlnConsumer {
 		return filled;
 	}
 
+	// Not 0: `count`, as begin() is given a ring's.
 	// The next filled slot and its length, read once and no longer than the buffer.
 	uint32_t slot() const { return next % count; }
 	uint32_t length() const

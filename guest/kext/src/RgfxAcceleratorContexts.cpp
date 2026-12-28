@@ -1147,6 +1147,7 @@ bool RgfxAccelerator::startContexts()
 		// taken away, its drivers stopped and their clients gone).
 		retain();
 		__atomic_store_n(&contextLock, lock, __ATOMIC_RELEASE);
+		// Not 0: `contextUnits`, 1 at least (rgfxContextUnitsFor).
 		IOLog("RgfxAccelerator: blocks 0x%llx-0x%llx, %u contexts of %u GiB of GPU addresses "
 		      "(maxBufferLength %llu MiB), surfaces %s, deferred blocks' budget %llu MiB; "
 		      "WindowServer's reserve: %u of %u entries, %llu MiB\n",

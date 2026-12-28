@@ -177,6 +177,7 @@ struct RgfxDisplayPlaces {
 // The size the guess gives a display of `mode`: its pixels at 1x, half of them above 1x.
 inline void rgfxPlaceGuessSize(const RgfxPlaceMode &mode, int32_t *width, int32_t *height)
 {
+	// Not 0: `s`, 1 or 2.
 	const uint32_t s = mode.scale > 120 ? 2 : 1;
 	*width = static_cast<int32_t>(mode.width / s ? mode.width / s : 1);
 	*height = static_cast<int32_t>(mode.height / s ? mode.height / s : 1);
@@ -229,6 +230,7 @@ inline void rgfxPlacesFit(RgfxDisplayPlaces *places, const RgfxPlaceMode *modes)
 // rectangle spans `span` points from `corner`.
 inline int64_t rgfxPlacePoint(int64_t corner, int64_t span, int64_t pixels, int64_t pixel)
 {
+	// Not 0: `pixels`, a side of a display that is driven, as its callers ask.
 	return corner + pixel * span / pixels;
 }
 
@@ -238,6 +240,7 @@ inline int64_t rgfxPlacePoint(int64_t corner, int64_t span, int64_t pixels, int6
 // last pixel or the one before it at any size up to 2x.
 inline bool rgfxPlaceInside(int64_t span, int64_t pixels, int64_t pixel)
 {
+	// Not 0: `pixels`, a side of a display that is driven, as its callers ask.
 	const int64_t at = pixel * span / pixels;
 	return pixel >= 2 && pixel <= pixels - 3 && at >= 1 && at <= span - 2;
 }
@@ -266,6 +269,7 @@ inline bool rgfxPlacesLanded(RgfxDisplayPlaces *places, uint32_t display,
 	if (p.state == RgfxPlaceState::none || !p.width || !p.height || aimed.maxx <= aimed.minx ||
 	    aimed.maxy <= aimed.miny)
 		return false;
+	// Not 0: `pixels[a]`, asked above.
 	const int64_t pixels[2] = {p.width, p.height};
 	const int64_t posted[2] = {landing.gx, landing.gy};
 	const int64_t pixel[2] = {landing.lx, landing.ly};
@@ -289,6 +293,7 @@ inline bool rgfxPlacesLanded(RgfxDisplayPlaces *places, uint32_t display,
 		const int64_t apart = pixel[a] - before[a];
 		const int64_t moved = posted[a] - beforeAt[a];
 		if (rgfxPlaceAbs(apart) >= kRgfxPlaceSpan && (moved > 0) == (apart > 0) && moved != 0) {
+			// Not 0: `apart * 2`, kRgfxPlaceSpan at least, and `pixels[a] * 2`.
 			const int64_t sized = (moved * pixels[a] * 2 + apart) / (apart * 2);
 			const int b = 1 - a;
 			const int64_t sizedOther = (sized * pixels[b] * 2 + pixels[a]) / (pixels[a] * 2);
@@ -516,6 +521,7 @@ inline int64_t rgfxPlaceHeld(int64_t corner, int64_t span, int64_t pixels, int64
 			*by = at - (span - 1);
 		at = span - 1;
 	}
+	// Not 0: `span`, as its callers ask.
 	return at * pixels / span;
 }
 
@@ -561,6 +567,7 @@ inline RgfxCrossingStep rgfxCrossingLanded(RgfxDisplayPlaces *places, RgfxCrossi
 	int64_t by = 0;
 	const int64_t hx = rgfxPlaceHeld(p.rect.minx, spanX, p.width, c->gx, &past, &by);
 	const int64_t hy = rgfxPlaceHeld(p.rect.miny, spanY, p.height, c->gy, &past, &by);
+	// Not 0: `spanX` and `spanY`, asked above.
 	if (rgfxPlaceAbs(x - hx) > 1 + p.width / spanX || rgfxPlaceAbs(y - hy) > 1 + p.height / spanY)
 		return RgfxCrossingStep::none;
 	if (c->held)
@@ -615,6 +622,7 @@ inline bool rgfxCrossingShownAt(const RgfxDisplayPlaces &places, const RgfxCross
 	int64_t by = 0;
 	const int64_t hx = rgfxPlaceHeld(r.minx, spanX, p.width, c.gx, past, &by);
 	const int64_t hy = rgfxPlaceHeld(r.miny, spanY, p.height, c.gy, past, &by);
+	// Not 0: `spanX` and `spanY`, asked above.
 	return rgfxPlaceAbs(shown.x - hx) <= 1 + p.width / spanX &&
 	       rgfxPlaceAbs(shown.y - hy) <= 1 + p.height / spanY;
 }

@@ -1306,6 +1306,7 @@ void ReimsWlanInterface::clearSecret()
 {
 	if (!secretKept || !device->request.isPast(secretSlot))
 		return;
+	// Not 0: `device->request.count`, as a secret went into a slot of the ring.
 	rwlnClear(device->requestBuffer(secretSlot % device->request.count), sizeof(RwlJoin));
 	secretKept = false;
 }

@@ -133,6 +133,7 @@ public:
 		if (have_ && time <= time_)
 			time = time_ + 1;
 		if (have_ && !fresh_ && count > count_ && hostNs > hostNs_) {
+			// Not 0: `count - count_`, asked above.
 			// A gap outside a display's rates (10 to 1000 Hz) is not taken.
 			uint64_t gap = (hostNs - hostNs_) / (count - count_);
 			if (gap >= kMinPeriodNs && gap <= kMaxPeriodNs)
@@ -182,6 +183,7 @@ public:
 	// time: that, where it would be.
 	uint64_t shownAt(uint64_t now, bool rest = false)
 	{
+		// Not 0: `period_`, 1/60 s at first, and kMinPeriodNs at least.
 		uint64_t time = now;
 		if (have_ && now >= receipt_) {
 			const uint64_t since = now - receipt_;

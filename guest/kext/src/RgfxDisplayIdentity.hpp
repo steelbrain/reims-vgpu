@@ -53,7 +53,7 @@ constexpr bool rgfxDisplayHighDensity(uint32_t scale120ths)
 // pixels per inch, rounded to nearest.
 constexpr uint32_t rgfxDisplayMillimetres(uint32_t pixels, uint32_t scale120ths)
 {
-	// At least 1, and in 64 bits, so that no scale the host may say wraps it to 0.
+	// Not 0: `perInch * 10`, 10 at least, and in 64 bits, so no scale the host may say wraps it.
 	const uint64_t perInch = rgfxDisplayPixelsPerInch(scale120ths);
 	return static_cast<uint32_t>((uint64_t{pixels} * 254 + perInch * 5) / (perInch * 10));
 }

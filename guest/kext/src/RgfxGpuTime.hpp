@@ -61,6 +61,7 @@ constexpr uint32_t rgfxGpuUtilization(uint64_t busyNs, uint64_t wallNs)
 		return 100;
 	// busyNs < wallNs here: the product overflows only past UINT64_MAX / 100 ns (about 5.8 years),
 	// where the share is taken from the wall time's hundredths instead.
+	// Not 0: `wallNs`, asked above, and `wallNs / 100`, as it is over UINT64_MAX / 100 here.
 	if (busyNs <= UINT64_MAX / 100)
 		return static_cast<uint32_t>(busyNs * 100 / wallNs);
 	return static_cast<uint32_t>(busyNs / (wallNs / 100));

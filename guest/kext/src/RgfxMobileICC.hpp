@@ -712,6 +712,7 @@ inline int64_t rgfxICCUserAt(const RgfxICCCurve &c, int64_t x)
 	// A gamma under 1/64 has no 1/g the powers here take.
 	if (c.type != kRgfxICCCurveType2 || c.p[2] != 0 || c.p[0] < kRgfxQ32One / 64)
 		return rgfxICCCurveAt(c, x);
+	// Not 0: `c.p[0]`, asked above.
 	const int64_t inverse =
 	    static_cast<int64_t>(UINT64_MAX / static_cast<uint64_t>(c.p[0]));
 	const __int128 v = static_cast<__int128>(rgfxQ32Pow(c.p[1], inverse)) *
@@ -757,6 +758,7 @@ inline bool rgfxICCUserTableTake(RgfxICCState *state, uint32_t mask, const uint3
 		if (!rgfxFloatBitsToQ32(table[i], &v))
 			return false;
 	rgfxICCUserSet(&state->user, mask, [=](uint32_t k) {
+		// Not 0: `steps`, the table's.
 		constexpr int64_t steps = kRgfxICCUserEntries - 1;
 		const uint32_t place = k * (entries - 1), i = place / steps;
 		const int64_t part = place % steps;

@@ -172,6 +172,7 @@ public:
 
 		// A reused low slot may hold a later reply. Keep the earliest replies in
 		// order, at most as many as would fit at the shortest reply's length.
+		// Not 0: `shortest`, as each answer holds its header (answer).
 		const uint32_t limit = capacity / shortest;
 		auto seq = [&](uint32_t i) {
 			return __atomic_load_n(&m_slots[i].seqno, __ATOMIC_ACQUIRE);

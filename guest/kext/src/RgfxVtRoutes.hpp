@@ -203,6 +203,7 @@ static inline uint32_t rgfxVtSurfaceRunsRoom(uint32_t count, const RgfxVtLent *l
 		        uint64_t(rgfxVtSurfaceRuns(lent[i].record)) * sizeof(RgfxPageRun);
 	if (used >= max)
 		return 0;
+	// Not 0: `uint64_t(after) + 1`, in 64 bits.
 	const uint64_t share = (max - used) / (uint64_t(after) + 1);
 	if (share <= sizeof(RgfxVtSurface))
 		return 0;

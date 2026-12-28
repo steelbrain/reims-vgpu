@@ -57,6 +57,7 @@ void masterBus(IOPCIDevice *device, bool on)
 
 constexpr bool fits(const RwlnSide::Shape *shapes, uint32_t ring, uint32_t most)
 {
+	// Not 0: `shapes[ring].size`, asked before; and a constant, worked out as this is built.
 	return shapes[ring].size >= most && shapes[ring].size <= kPage &&
 	       buffersAt(shapes, ring) % shapes[ring].size == 0;
 }

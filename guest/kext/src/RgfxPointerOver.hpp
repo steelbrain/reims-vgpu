@@ -98,6 +98,7 @@ inline bool rgfxPointerGlobal(const RgfxGlobalRect &rect, uint32_t width, uint32
 	const int64_t spanY = static_cast<int64_t>(rect.maxy) - rect.miny;
 	if (width == 0 || height == 0 || spanX <= 0 || spanY <= 0)
 		return false;
+	// Not 0: `pixels`, asked above.
 	auto place = [](int64_t at, int64_t pixels, int64_t span) {
 		if (at < 0)
 			at = 0;

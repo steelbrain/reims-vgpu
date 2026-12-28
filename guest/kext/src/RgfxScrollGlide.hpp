@@ -44,6 +44,7 @@ constexpr int32_t between(int32_t x, const int32_t (&xs)[N], const int32_t (&ys)
 {
 	if (x <= xs[0])
 		return ys[0];
+	// Not 0: `xs[i] - xs[i - 1]`, as `xs` rises.
 	for (size_t i = 1; i < N; i++)
 		if (x <= xs[i])
 			return ys[i - 1] + static_cast<int32_t>(int64_t(ys[i] - ys[i - 1]) * (x - xs[i - 1]) /
@@ -123,6 +124,7 @@ public:
 			return (up ? 1 : -1) * static_cast<int32_t>(most) * 10 * kRgfxGlideUnit;
 		if (mean >= kSlowMs)
 			return (up ? 1 : -1) * kRgfxGlideUnit;
+		// Not 0: `most`, as there is a notch, and `least`.
 		int32_t steady[sizeof(kSpeeds) / sizeof(kSpeeds[0])];
 		for (size_t i = 0; i < sizeof(steady) / sizeof(steady[0]); i++)
 			steady[i] = between(mean, kSteadyMs, kSteady[i]);
@@ -245,6 +247,7 @@ private:
 	// `distance`'s units along the glide, up to a whole number of `by`; 0 where it is behind.
 	int64_t whole(int64_t distance, int64_t by) const
 	{
+		// Not 0: `size`, as `by` is 1 or more.
 		const int64_t along = sign * distance, size = by * kRgfxGlideUnit;
 		return along > 0 ? (along + size - 1) / size * by : 0;
 	}
@@ -278,6 +281,7 @@ inline int64_t rgfxCoastPart(uint64_t ns)
 {
 	const int64_t x = static_cast<int64_t>((ns << 16) / kRgfxCoastNs);
 	int64_t term = x, part = 0;
+	// Not 0: `n`, 2 to 7.
 	for (int64_t n = 2; n < 8; n++) {
 		part += term;
 		term = -(term * x >> 16) / n;
