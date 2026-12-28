@@ -11,6 +11,19 @@
 #include "RgfxSerializer.hpp" // RgfxSerializer, RgfxSamplerParams
 #include "RgfxLog.hpp"
 
+#include <algorithm>
+
+// The raw value of `filter`. Metal's undeclared cubic filter, 2, goes as the linear one from an
+// arm64 guest: an Apple GPU filters it cubically, and CoreAnimation enlarges layers by it on one,
+// but the host takes the nearest texel for it, as an x86 Mac does.
+static uint32_t rgfxFilterOf(MTLSamplerMinMagFilter filter)
+{
+#if defined(__arm64__)
+	filter = std::min(filter, MTLSamplerMinMagFilterLinear);
+#endif
+	return static_cast<uint32_t>(filter);
+}
+
 // Each enum is carried as its Metal raw value; the LOD clamps and bias travel as floats (the
 // serialiser stores their bits); the three booleans pack into `flags`. lodBias and reductionMode
 // are Metal's defaults, 0 and weighted average, where the descriptor has neither (before macOS 26).
@@ -19,8 +32,8 @@ RgfxSamplerParams RgfxSamplerParamsOf(MTLSamplerDescriptor *d)
 	static const BOOL hasLodBias = [d respondsToSelector:@selector(lodBias)];
 	static const BOOL hasReduction = [d respondsToSelector:@selector(reductionMode)];
 	RgfxSamplerParams out = {};
-	out.min_filter = static_cast<uint32_t>(d.minFilter);
-	out.mag_filter = static_cast<uint32_t>(d.magFilter);
+	out.min_filter = rgfxFilterOf(d.minFilter);
+	out.mag_filter = rgfxFilterOf(d.magFilter);
 	out.mip_filter = static_cast<uint32_t>(d.mipFilter);
 	out.s_address_mode = static_cast<uint32_t>(d.sAddressMode);
 	out.t_address_mode = static_cast<uint32_t>(d.tAddressMode);

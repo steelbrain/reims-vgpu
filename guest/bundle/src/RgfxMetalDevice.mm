@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "RgfxAllocationCount.hpp"
+#include "RgfxCallerImage.hpp"
 #include "RgfxCommitOrder.hpp"
 #include "RgfxTextureUploads.hpp"
 #include "RgfxCompletionThread.hpp"
@@ -690,10 +691,19 @@ static_assert(RgfxRegion::kPagesWritable == kRgfxPagesWritable &&
                   RgfxRegion::kPagesWhyShift == kRgfxPagesWhyShift,
               "the region's pages block ways are the kext's");
 
+// Whether this process is WindowServer, which draws every program's windows.
+bool rgfxInWindowServer()
+{
+	static const bool is = [] {
+		const char *name = getprogname();
+		return name != nullptr && strcmp(name, "WindowServer") == 0;
+	}();
+	return is;
+}
+
 // Whether the guest has room to wire `length` more bytes (RgfxWireRoom.hpp), waiting up to 2 s for
 // it: the pages of a buffer let go of, or of a process that ended, are unwired once the device has
-// let go of them. True where the kernel gives no count. WindowServer, which draws every program's
-// windows, always has room.
+// let go of them. True where the kernel gives no count. WindowServer always has room.
 bool rgfxRoomToWire(uint64_t length)
 {
 	static RgfxWireRoom &room = *new RgfxWireRoom(); // never destroyed
@@ -702,11 +712,7 @@ bool rgfxRoomToWire(uint64_t length)
 		size_t size = sizeof(bytes);
 		return sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0 ? bytes : 0;
 	}();
-	static const bool windowServer = [] {
-		const char *name = getprogname();
-		return name != nullptr && strcmp(name, "WindowServer") == 0;
-	}();
-	if (length < RgfxWireRoom::kLarge || memory == 0 || windowServer)
+	if (length < RgfxWireRoom::kLarge || memory == 0 || rgfxInWindowServer())
 		return true;
 	static const mach_port_t host = mach_host_self();
 	for (int waits = 0;; waits++) {
@@ -2012,8 +2018,39 @@ RGFX_ANSWERS(BOOL, supportsPrimitiveMotionBlur,
 RGFX_ANSWERS(BOOL, supportsPlacementSparse,
              _caps.identityFlag(kRgfxIdentitySupportsPlacementSparse))
 
+#if defined(__arm64__)
+// Metal's table of formats, by the symbol at or below its code (measured: macOS 27.3.1).
+static bool rgfxIsFormatTable(const char *, const char *symbol)
+{
+	return symbol != nullptr && strstr(symbol, "MTLPixelFormatGetInfo") != nullptr;
+}
+
+static bool rgfxIsCoreAnimation(const char *path, const char *)
+{
+	static const char kFramework[] = "/System/Library/Frameworks/QuartzCore.framework/";
+	return path != nullptr && strncmp(path, kFramework, sizeof(kFramework) - 1) == 0;
+}
+
+// Whether the code at `caller` asks for `family` as WindowServer looks what layers it can draw. It
+// draws one of BGR10_XR or BGRA10_XR, which apps are told they can give theirs
+// (supportsExtendedXR10Formats), only on an Apple GPU: CoreAnimation asks for Apple2, and Metal's
+// table of formats, which it reads, for each family that has them. Told no, it leaves the layer
+// out, and the app's window stays empty (measured: macOS 27.3.1). All else is told the host's
+// families, WindowServer's other questions too, as they say what a GPU's shaders can do.
+static bool rgfxAsksOfLayers(MTLGPUFamily family, const void *caller)
+{
+	return family >= MTLGPUFamilyApple1 && family <= MTLGPUFamilyApple7 && rgfxInWindowServer() &&
+	       (rgfxCalledBy<rgfxIsFormatTable>(caller) ||
+	        (family == MTLGPUFamilyApple2 && rgfxCalledBy<rgfxIsCoreAnimation>(caller)));
+}
+#endif
+
 - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
 {
+#if defined(__arm64__)
+	if (rgfxAsksOfLayers(gpuFamily, __builtin_return_address(0)))
+		return YES;
+#endif
 	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info
 	// bit the host reports among them; any other value names no family, and is no.
 	return _caps.supportsFamily(static_cast<int64_t>(gpuFamily));
@@ -2023,6 +2060,11 @@ RGFX_ANSWERS(BOOL, supportsPlacementSparse,
 // In an arm64 guest, Metal's rules are an Apple GPU's (RgfxAppleRulesDevice): textures, over a
 // surface too, views, Shared heaps and linear alignments (rgfxAppleGPU; dgpu-oracle.md, Q34).
 RGFX_ANSWERS(BOOL, rgfxAppleRules, YES)
+
+// As Apple's GPUs answer, and the host makes the formats. Photos gives its layer one on a Display P3
+// screen without asking, and CoreAnimation ends a process that does so on a GPU without them
+// (measured: macOS 27.3.1).
+RGFX_ANSWERS(BOOL, supportsExtendedXR10Formats, YES)
 #endif
 
 - (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet

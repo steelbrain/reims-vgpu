@@ -5801,6 +5801,16 @@ void test_sampler_routing()
 		CHECK(bias == desc.lodBias && whole.ext.reduction_mode == (uint32_t)desc.reductionMode);
 	else
 		CHECK(bias == 0.0f && whole.ext.reduction_mode == 0);
+
+	// Metal's undeclared cubic filter (rgfxFilterOf).
+	desc.minFilter = desc.magFilter = static_cast<MTLSamplerMinMagFilter>(2);
+	const RgfxSamplerParams cubic = RgfxSamplerParamsOf(desc);
+#if defined(__arm64__)
+	const uint32_t filter = MTLSamplerMinMagFilterLinear;
+#else
+	const uint32_t filter = 2;
+#endif
+	CHECK(cubic.min_filter == filter && cubic.mag_filter == filter);
 }
 
 // A depth/stencil wrapper's create routes an RGFX_CMD_DEPTH_STENCIL_CREATE,
