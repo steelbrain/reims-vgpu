@@ -75,9 +75,9 @@ pub(crate) fn large_codes(why: u8) -> (&'static str, &'static str) {
 /// The whys, a bit each, whose first large block [`note_block`] logged.
 static BLOCKS_LOGGED: AtomicU16 = AtomicU16::new(0);
 
-/// Counts a read-only pages block of `bytes` that is not unchanging, `why` not, where it has
-/// [`LARGE`] bytes or more ([`large_codes`]); the first of each why is logged.
-pub(crate) fn note_block(why: u8, bytes: u64) {
+/// Counts a read-only pages block of `bytes` in `runs` page runs that is not unchanging, `why`
+/// not, where it has [`LARGE`] bytes or more ([`large_codes`]); the first of each why is logged.
+pub(crate) fn note_block(why: u8, bytes: u64, runs: usize) {
     if bytes < LARGE {
         return;
     }
@@ -89,8 +89,9 @@ pub(crate) fn note_block(why: u8, bytes: u64) {
     let bit = 1 << (why & 15);
     if BLOCKS_LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
         log::info!(
-            "a read-only pages block of {} KiB not unchanging (why {why}, {}): the host reads it \
-             through a copy; those of {} KiB or more are counted as {blocks}, their KiB as {kib}",
+            "a read-only pages block of {} KiB in {runs} page runs not unchanging (why {why}, {}): \
+             the host reads it through a copy; those of {} KiB or more are counted as {blocks}, \
+             their KiB as {kib}",
             bytes / 1024,
             name(why),
             LARGE / 1024

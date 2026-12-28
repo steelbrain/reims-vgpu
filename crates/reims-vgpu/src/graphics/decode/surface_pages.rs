@@ -1767,7 +1767,7 @@ impl<P: Platform> SurfaceViews<P> {
                 };
                 let why = match access {
                     PagesAccess::ReadOnly => {
-                        copied = Some((why, pages.length));
+                        copied = Some((why, pages.length, runs.len()));
                         why
                     }
                     PagesAccess::Writable | PagesAccess::Unchanging { .. } => 0,
@@ -1798,8 +1798,8 @@ impl<P: Platform> SurfaceViews<P> {
         };
         drop(v);
         drop(old);
-        if let Some((why, bytes)) = copied {
-            whys::note_block(why, bytes);
+        if let Some((why, bytes, runs)) = copied {
+            whys::note_block(why, bytes, runs);
         }
         Some(made)
     }
