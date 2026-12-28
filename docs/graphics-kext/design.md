@@ -5978,6 +5978,30 @@ host stays short, the process's next buffers are asked for once each, with no
 wait, until the host makes one (`RgfxCopyAsks`, `RgfxWireRoom.hpp`). The host
 counts the refusals (`read-only-pages-no-memory`) and logs the first.
 
+**Why such a file is copied, not read in place** (decided 2026-12-28). A block
+over a file on a writable volume could be imported as it lies and copied only
+where a shader may write it or keeps its address. No kind of GPU gains enough by
+it. A 256 MiB file lay in 16,400 to 46,500 runs of an x86-64 macOS 26 guest's
+pages (**measured**), and programs ask for gigabytes:
+- NVIDIA (RTX 2080, **measured**): a submission costs the same with none and with
+  1 GiB imported in 196,608 runs, 2 µs to submit and 40 µs to its fence. But an
+  import by pointer takes a kernel mapping a run. A quarter of a
+  `vm.max_map_count` of 1,048,576, the most to be taken with QEMU's own maps at
+  stake, holds 1.4 to 4 GiB of such files, and of the kernel's default of 65,530
+  0.1 to 0.25 GiB. The rest would be copied as now.
+- Intel (Iris Xe, **measured**): a submission costs 0.5 µs more for each import,
+  whatever its bytes and runs. It imports by pointer as well, within the same
+  mappings.
+- AMD: the pages go in as dma-bufs of at most 1,024 runs, each 0.55 µs a
+  submission (`crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs`), so 8 GiB cost
+  each submission 0.3 to 0.8 ms.
+
+The mappings themselves slow nothing (**measured** up to 900,000 of them: page
+faults, maps and unmaps as with none, 0.4 s more at the exit); only their limit
+counts. Against those gigabytes stand a check in the kext that the process may
+write the file, a copy forced wherever a buffer's address can leave, and the
+guest's files open to a GPU write where either is wrong.
+
 **Import addresses.** Where the guest took `IMPORT_ADDRESSES` (feature bit
 61), a no-copy buffer over a pages block lies at the GPU address the host
 gives the block's view, rather than at a pick in the context's range. Every
