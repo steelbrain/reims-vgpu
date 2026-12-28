@@ -1772,6 +1772,25 @@ pub(crate) fn shared_options(
         let needs = |f: &FifoLatestReadyFeatures| f.present_mode_fifo_latest_ready == vk::TRUE;
         (options.extensions).push(rt::DeviceExtension::with_features(name, wanted, needs));
     }
+    #[cfg(windows)]
+    {
+        // SAFETY: the instance listed the device and is alive.
+        let properties = unsafe { raw.get_physical_device_properties(physical.raw()) };
+        let name = (properties.device_name_as_c_str())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // NVIDIA 528.24 GRID (Tesla P*, 10de:1bb3) corrupts the host heap (0xc0000374) while
+        // lowering OpQuantizeToF16 (steelbrain/metal2vulkan#154). REIMS_VGPU_NO_QUANTIZE_TO_F16
+        // overrides the automatic choice for A/B.
+        let affected = properties.vendor_id == 0x10DE
+            && properties.driver_version >= 0x8406_0000
+            && name.starts_with("Tesla P");
+        let asked = std::env::var("REIMS_VGPU_NO_QUANTIZE_TO_F16").ok().map(|v| v == "1");
+        options.no_quantize_to_f16 = asked.unwrap_or(affected);
+        if options.no_quantize_to_f16 {
+            eprintln!("{name}: OpQuantizeToF16 is neutralized in emitted shader modules on this driver");
+        }
+    }
     (options, fences)
 }
 
