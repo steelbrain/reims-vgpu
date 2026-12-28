@@ -982,14 +982,13 @@ fn a_resumed_guest_is_told_at_each_call_where_it_took_resumed() {
 /// driver says so, false at a reset.
 #[test]
 fn the_host_hears_that_the_guest_sets_its_clock() {
+    use parking_lot::Mutex;
     use reims_vgpu_graphics::wire::{RGFX_GUEST_CLOCK_SETS, RGFX_REG_GUEST_CLOCK};
-    use std::sync::Mutex;
 
     unsafe extern "C-unwind" fn heard(ctx: *mut c_void, sets: bool) {
         // SAFETY: the test's own ctx, which outlives its device.
         unsafe { &*ctx.cast::<Mutex<Vec<bool>>>() }
             .lock()
-            .unwrap()
             .push(sets);
     }
     let said = Mutex::new(Vec::<bool>::new());
@@ -1011,7 +1010,7 @@ fn the_host_hears_that_the_guest_sets_its_clock() {
         rvg_graphics_device_reset(device);
         rvg_graphics_device_release(device);
     }
-    assert_eq!(*said.lock().unwrap(), [true, false]);
+    assert_eq!(*said.lock(), [true, false]);
 }
 
 /// Every host offers the wire's `STOP_REQUEST` (`FEATURES_EXT` bit 5), and a request reaches only
