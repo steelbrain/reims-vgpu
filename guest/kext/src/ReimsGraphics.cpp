@@ -1508,12 +1508,19 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 }
 
 namespace {
+// The display whose RESUMED setClockResumed answers next, held until it has; the last of several.
+ReimsGraphics *gResumedDisplay = nullptr;
+
 // Has RgfxGate set the wall clock from the machine's clock, once (RgfxResumed.hpp), logs how long
 // that took, as the read of the machine's clock may wait for it, and tells the host whether it was
-// set through the display it was entered for, `display`, which the call holds. On the kernel's
-// thread-call thread, with no lock of the kext's held.
-void setClockResumed(thread_call_param_t, thread_call_param_t display)
+// set through gResumedDisplay. On the kernel's thread-call thread, with no lock of the kext's held.
+void setClockResumed(thread_call_param_t, thread_call_param_t)
 {
+	// Taken before the clock is set: a RESUMED that comes later enters the call again. None where a
+	// run that was still going took the display of the RESUMED this one was entered for.
+	ReimsGraphics *told = __atomic_exchange_n(&gResumedDisplay, nullptr, __ATOMIC_ACQ_REL);
+	if (!told)
+		return;
 	OSDictionary *match = IOService::serviceMatching("RgfxGate");
 	IOService *gate = match ? IOService::copyMatchingService(match) : nullptr;
 	OSSafeReleaseNULL(match);
@@ -1531,7 +1538,6 @@ void setClockResumed(thread_call_param_t, thread_call_param_t display)
 		IOLog("ReimsGraphics: the VM was suspended and has come back: the clock was not set (0x%x), "
 		      "and is behind until the time service sets it\n",
 		      set);
-	ReimsGraphics *told = static_cast<ReimsGraphics *>(display);
 	told->tellClock(set == kIOReturnSuccess);
 	told->release();
 }
@@ -1559,10 +1565,10 @@ void ReimsGraphics::resumed()
 	if (!gResumedCall)
 		gResumedCall = thread_call_allocate(setClockResumed, nullptr);
 	if (gResumedCall) {
-		// One already entered holds its display and answers for both.
 		retain();
-		if (thread_call_enter1(gResumedCall, this))
-			release();
+		if (ReimsGraphics *before = __atomic_exchange_n(&gResumedDisplay, this, __ATOMIC_ACQ_REL))
+			before->release();
+		thread_call_enter(gResumedCall);
 	} else
 		IOLog("ReimsGraphics: the VM was suspended and has come back: no thread call to set the "
 		      "clock\n");

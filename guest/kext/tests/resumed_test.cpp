@@ -48,14 +48,19 @@ int main()
 	const size_t handler = kext.find("void ReimsGraphics::resumed()");
 	const size_t ask = kext.find("callPlatformFunction(kRgfxResumedFunction,");
 	const size_t call = kext.find("void setClockResumed(");
-	check(handler != std::string::npos && holds(upTo(kext, handler, "\n}\n"), "thread_call_enter1("),
+	check(handler != std::string::npos && holds(upTo(kext, handler, "\n}\n"), "thread_call_enter("),
 	      "the handler enters a thread call");
+	const std::string enters = upTo(kext, handler, "\n}\n");
+	check(enters.find("&gResumedDisplay, this") < enters.find("thread_call_enter("),
+	      "the call finds its display");
 	check(call != std::string::npos && ask > call && ask < handler &&
 	          kext.find("callPlatformFunction(kRgfxResumedFunction,", ask + 1) ==
 	              std::string::npos,
 	      "the thread call alone asks RgfxGate");
 	// The host is told how it went, whichever way it went.
 	const std::string asked = upTo(kext, call, "\n}\n");
+	check(asked.find("&gResumedDisplay, nullptr") < asked.find("serviceMatching("),
+	      "the display is taken before the clock is set");
 	check(asked.rfind("tellClock(set == kIOReturnSuccess);") > asked.rfind("IOLog("),
 	      "the thread call tells the host after its last branch");
 	check(rgfxGuestClockWord(true) == RGFX_GUEST_CLOCK_SET &&
