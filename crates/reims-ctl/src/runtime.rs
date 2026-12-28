@@ -1723,6 +1723,114 @@ struct LogRead {
     said: GuestDrivers,
 }
 
+// Only lines with one of these ASCII strings can change GuestDrivers. Lossy UTF-8
+// decoding can neither create nor remove one. Keep take's priority within a line.
+const DRIVER_TAGS: [&str; 11] = [
+    "----",
+    DRIVERS_LEFT,
+    WINDOW_STOPPED,
+    DESKTOP_ENDED,
+    GPU_LOST,
+    DRIVER_UPDATED,
+    NOT_ASKED_FOR,
+    DRAWS_ON_CPU,
+    GPU_IS,
+    BUNDLE_NOT_USED,
+    BUNDLE_USED,
+];
+
+impl LogRead {
+    // Stop at the last complete line. Even after a short read or an error, a
+    // subsequent read starts at the first byte of any unfinished line.
+    fn scan(&mut self, mut source: impl Read, buf: &mut [u8]) {
+        use memchr::{memchr, memmem::Finder, memrchr};
+
+        static TAGS: std::sync::OnceLock<Vec<Finder<'static>>> = std::sync::OnceLock::new();
+        let tags = TAGS.get_or_init(|| {
+            DRIVER_TAGS
+                .iter()
+                .map(|s| Finder::new(s.as_bytes()))
+                .collect()
+        });
+        let mut at = self.at;
+        let mut hits = Vec::new();
+        let mut pending = Vec::new();
+        let mut tagged = false;
+        loop {
+            let n = match source.read(buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let block = &buf[..n];
+            let whole = memrchr(b'\n', block).map_or(0, |last| last + 1);
+            let (mut lines, tail) = block.split_at(whole);
+            if whole != 0 {
+                if !pending.is_empty() {
+                    let first = memchr(b'\n', lines).unwrap();
+                    pending.extend_from_slice(&lines[..first]);
+                    self.take_line(&pending);
+                    pending.clear();
+                    tagged = false;
+                    lines = &lines[first + 1..];
+                }
+                // A handful of hits even in a large block of tracing. Look for
+                // them on bytes, then visit each matching line once, in order.
+                hits.clear();
+                for tag in tags {
+                    hits.extend(tag.find_iter(lines));
+                }
+                hits.sort_unstable();
+                let mut next = 0;
+                for &hit in &hits {
+                    if hit < next {
+                        continue;
+                    }
+                    let start = memrchr(b'\n', &lines[next..hit]).map_or(next, |p| next + p + 1);
+                    let end = hit + memchr(b'\n', &lines[hit..]).unwrap();
+                    self.take_line(&lines[start..end]);
+                    next = end + 1;
+                }
+                self.at = at + whole as u64;
+            }
+            at += n as u64;
+            pending.extend_from_slice(tail);
+            if pending.len() > 64 * 1024 && !tagged {
+                tagged = tags.iter().any(|tag| tag.find(&pending).is_some());
+                if !tagged {
+                    shorten_untagged(&mut pending);
+                }
+            }
+        }
+    }
+
+    fn take_line(&mut self, bytes: &[u8]) {
+        // As str::lines, remove exactly one CR before LF.
+        self.said.take(&String::from_utf8_lossy(
+            bytes.strip_suffix(b"\r").unwrap_or(bytes),
+        ));
+    }
+}
+
+// An arbitrarily long line of noise needs only the suffix where a tag may
+// straddle reads. Remember whether the discarded prefix was all whitespace
+// for the trimmed run separator. Never cut inside a valid UTF-8 character.
+fn shorten_untagged(bytes: &mut Vec<u8>) {
+    let longest = DRIVER_TAGS.iter().map(|s| s.len()).max().unwrap();
+    let mut cut = bytes.len() - longest;
+    for _ in 0..3 {
+        if bytes[cut] & 0xc0 != 0x80 {
+            break;
+        }
+        cut -= 1;
+    }
+    let blank = std::str::from_utf8(&bytes[..cut]).is_ok_and(|s| s.trim().is_empty());
+    bytes[0] = if blank { b' ' } else { b'!' };
+    bytes.copy_within(cut.., 1);
+    bytes.truncate(bytes.len() - cut + 1);
+}
+
 static LOG_READS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, LogRead>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
@@ -1754,13 +1862,9 @@ fn guest_drivers_in(path: &Path) -> GuestDrivers {
         };
     }
     if read.at < len && f.seek(SeekFrom::Start(read.at)).is_ok() {
-        let mut buf = Vec::new();
-        let _ = (&mut f).take(len - read.at).read_to_end(&mut buf);
-        let whole = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-        for line in String::from_utf8_lossy(&buf[..whole]).lines() {
-            read.said.take(line);
-        }
-        read.at += whole as u64;
+        let remaining = len - read.at;
+        let mut buf = vec![0; remaining.min(256 * 1024) as usize];
+        read.scan(f.take(remaining), &mut buf);
     }
     read.said.clone()
 }
@@ -5915,6 +6019,69 @@ mod tests {
         assert_eq!(said_last(&log, 1), fatal, "the library's own end");
         std::fs::write(&log, "2026-12-22T14:04:34.4Z reims-vgpu INFO a: b\n").unwrap();
         assert!(said_last(&log, 15).ends_with("a: b"), "all there is");
+    }
+
+    // Reference is the old parser, including its rule for an unterminated tail.
+    fn check_driver_scan(bytes: &[u8], widths: &[usize]) {
+        let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1);
+        let expected = guest_drivers_said(&String::from_utf8_lossy(&bytes[..whole]));
+        for &width in widths {
+            let mut read = LogRead {
+                head: vec![],
+                at: 17,
+                said: GuestDrivers::default(),
+            };
+            read.scan(bytes, &mut vec![0; width]);
+            assert_eq!(read.at, 17 + whole as u64, "width {width}");
+            assert_eq!(read.said, expected, "width {width}");
+        }
+    }
+
+    #[test]
+    fn driver_scan_preserves_priority_and_complete_lines_at_every_boundary() {
+        let mut log = Vec::new();
+        for line in [
+            format!("  {DRIVERS_LEFT}unavailable"),
+            format!("{WINDOW_STOPPED}one"),
+            GPU_LOST.to_string(),
+            DRIVER_UPDATED.to_string(),
+            format!("{NOT_ASKED_FOR}a{RUNS_ON}b"),
+            format!("{DRAWS_ON_CPU}{CPU_RUNS_ON}software"),
+            format!("{GPU_IS}0, one: automatic"),
+            format!("{BUNDLE_NOT_USED}old \t"),
+            BUNDLE_USED.to_string(),
+            format!("{BUNDLE_NOT_USED}again"),
+            format!("{BUNDLE_USED} {BUNDLE_NOT_USED}still absent"),
+            format!("{GPU_IS}0, two: user{NAMED}x)"),
+            NOT_ASKED_FOR.to_string(),
+            DRAWS_ON_CPU.to_string(),
+            "prefix ----".into(),
+            "\u{2003}----\u{a0}".into(),
+            format!("{BUNDLE_NOT_USED}ignored {DESKTOP_ENDED}"),
+            format!("{GPU_LOST} precedes {DRIVERS_LEFT}"),
+        ] {
+            log.extend_from_slice(line.as_bytes());
+            log.extend_from_slice(b"\r\n");
+            check_driver_scan(&log, &[1, 7, 31, 64, 4096]);
+        }
+        log.extend_from_slice(b"\xffreims-vgpu: guest bundle not used: a\xffb\r\n----");
+        check_driver_scan(&log, &[1, 9, 13, 4096]);
+    }
+
+    #[test]
+    fn driver_scan_handles_long_lines_and_split_utf8() {
+        let noise = "x".repeat(700_000);
+        let blank = "\u{2003}".repeat(150_000);
+        let mut log = format!("{DRIVERS_LEFT}x\n{noise}----\n{blank}----\n");
+        check_driver_scan(log.as_bytes(), &[4093, 131_071, 262_144]);
+        log.push_str(&format!(
+            "{noise}{BUNDLE_NOT_USED}{blank}details\n{noise}----\r\n"
+        ));
+        log.push_str(&format!("{noise}{GPU_LOST}"));
+        check_driver_scan(log.as_bytes(), &[4093, 131_071, 262_144]);
+        let mut suffix = vec![b'x'; 262_144];
+        shorten_untagged(&mut suffix);
+        assert!(suffix.len() < 128);
     }
 
     /// The log is read from where the last read ended, a line QEMU is still writing left for the
