@@ -1220,6 +1220,11 @@ fn machine_identifier(ecid: u64) -> Value {
 pub mod testkit {
     use super::*;
 
+    /// The length of the tests' own disks, nearly the least that has room for the three
+    /// partitions, and less than a restore's ([`MIN_DISK`]): on Windows a copy, and qemu-img, read
+    /// all of it, holes too.
+    pub const LEN: u64 = 7 << 30;
+
     /// Writes `b` at `at` in the file `p`.
     pub fn write_at(p: &Path, at: u64, b: &[u8]) {
         use reims_apfs::file_at::FileAt as _;
@@ -1421,9 +1426,9 @@ pub mod testkit {
     /// `vm.toml`'s neighbours a restore writes. Returns the table, NVRAM and the trimmed
     /// auxiliary storage.
     pub fn restore_for_eacs(d: &Path) -> (Table, Nvram, Vec<u8>) {
-        let table = Table::layout(MIN_DISK).unwrap();
+        let table = Table::layout(LEN).unwrap();
         let f = Files::new(d);
-        f.make(MIN_DISK).unwrap();
+        f.make(LEN).unwrap();
         table
             .write(&mut OpenOptions::new().write(true).open(f.part(DISK)).unwrap())
             .unwrap();

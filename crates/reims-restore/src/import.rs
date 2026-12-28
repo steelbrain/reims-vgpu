@@ -202,7 +202,7 @@ pub mod testkit {
     use crate::anchors::testkit::{guest_chain, key};
     use crate::aux::Nvram;
     use crate::gpt::Table;
-    use crate::pipeline::testkit::{Vol, write_at, write_container_at};
+    use crate::pipeline::testkit::{LEN, Vol, write_at, write_container_at};
     use std::path::Path;
 
     /// What a made-up VM is.
@@ -230,10 +230,6 @@ pub mod testkit {
             }
         }
     }
-
-    /// The length of a made-up VM's disk, nearly the least that has room for the three partitions:
-    /// a copy on Windows reads all of it.
-    pub const LEN: u64 = 7 << 30;
 
     /// The address of a made-up VM's network card.
     pub const MAC: [u8; 6] = [0x5a, 0x94, 0xef, 0xa, 0xb, 0xc];
@@ -282,8 +278,8 @@ pub mod testkit {
         out
     }
 
-    /// Writes `made`'s disk as `disk`, [`LEN`] bytes and nearly all of them a hole, and its auxiliary storage
-    /// as `aux`.
+    /// Writes `made`'s disk as `disk`, [`LEN`] bytes long and nearly all a hole, and its auxiliary
+    /// storage as `aux`.
     pub fn write(disk: &Path, aux_storage: &Path, made: &Made) {
         let table = Table::layout(LEN).unwrap();
         let f = std::fs::File::create(disk).unwrap();
@@ -418,7 +414,7 @@ pub mod testkit {
 mod tests {
     use super::testkit::*;
     use super::*;
-    use crate::pipeline::testkit::write_at;
+    use crate::pipeline::testkit::{LEN, write_at};
     use std::path::{Path, PathBuf};
 
     /// A made-up VM's folder, removed when the test ends.
