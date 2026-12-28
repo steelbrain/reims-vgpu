@@ -19078,8 +19078,9 @@ void test_managed_texture_reads_on_unified_memory()
 // the host (MANAGED_TEXTURE_PLACE, naming the texture), whose answer every later read keeps. Over
 // its copy, both reads are the CPU copy; two copies, a getBytes: is the GPU's copy, on the device,
 // and virtualAddress NULL; with no answer they are as for two copies, and the next read asks
-// again. The create and replaceRegion: ask nothing, and neither does any read of a texture of
-// another shape or on a GPU of its own memory.
+// again. The create asks nothing, nor replaceRegion: where no make copies a texture's bytes back
+// (test_a_texture_over_bytes_the_cpu_writes_is_made_before_they_are), and neither does any read of a
+// texture of another shape or on a GPU of its own memory.
 void test_managed_texture_asks_the_host_its_place()
 {
 	Fixture fx;
@@ -19779,7 +19780,8 @@ static void expectAddressNote(TestRing &ring, RgfxBuffer *buffer)
 // A texture over such a buffer is posted to wait for the device's answer (RgfxTexture's
 // rgfxTextureWithDescriptor:buffer:, where the kext took the hold) exactly where the buffer is
 // the one its BUFFER_OVER_PAGES made (rgfxOverPagesItself), Shared or read-only, and over no
-// Managed one, its shadow's or one over a BUFFER_OVER_PAGES' buffer, nor one never over pages: the
+// Managed one, its shadow's or one over a BUFFER_OVER_PAGES' buffer (whose create asks for the
+// texture behind it instead), nor one never over pages: the
 // host answers exactly those (the_creates_answered_are_those_over_a_buffer_over_pages_alone in
 // crates/reims-vgpu/src/graphics/decode/managed.rs), and the kext waits for the answer with no
 // deadline, so were the two rules to differ, the creating thread would wait for good.
@@ -19843,7 +19845,7 @@ void test_no_copy_buffers_in_place()
 		auto create = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		CHECK(create.obj_id == b.rgfxObjId && create.length == 0x14000);
 		// The buffer its BUFFER_OVER_PAGES made: a texture over it is posted to wait for its answer.
-		CHECK([b rgfxOverPagesItself]);
+		CHECK([b rgfxOverPagesItself] && ![b rgfxAsksOfTextures]);
 		CHECK(create.block_offset == pages.offset && create.block_size == pages.size);
 		CHECK(create.offset == 0x123 && create.gpu_address == b.gpuAddress);
 		CHECK(b.gpuAddress % 0x1000 == 0x123 && b.gpuAddress >= RGFX_CONTEXT_VA_BASE);
@@ -19888,8 +19890,9 @@ void test_no_copy_buffers_in_place()
 		    expectMessage<RgfxManagedBufferCreateWhole>(f.control, RGFX_CMD_MANAGED_BUFFER_CREATE);
 		const RgfxManagedBufferCreate &made = madeWhole.create;
 		// A Managed buffer over the BUFFER_OVER_PAGES' buffer, of its own id: no texture over it
-		// waits for an answer, which the host gives for none.
-		CHECK(![managed rgfxOverPagesItself]);
+		// is posted answered, which the host answers none of; its create asks for it behind it
+		// (test_a_texture_over_bytes_the_cpu_writes_is_made_before_they_are).
+		CHECK(![managed rgfxOverPagesItself] && [managed rgfxAsksOfTextures]);
 		CHECK(made.obj_id == managed.rgfxObjId && made.cpu_buffer_obj_id == over.obj_id &&
 		      made.length == 0x2000);
 		// The app's own bytes: nothing said of them.
@@ -20185,6 +20188,216 @@ void test_a_texture_over_pages_the_device_refuses_is_nil()
 	CHECK(made != nil && (id)made.buffer == (id)b);
 	CHECK(a.of(RGFX_CMD_TEXTURE_FROM_BUFFER).size() == creates + 2);
 	CHECK(a.of(RGFX_CMD_OBJECT_DESTROY).size() == destroys + 1);
+	}
+	}
+	vm_deallocate(mach_task_self(), app, 0x40000);
+}
+
+// A texture over a buffer whose bytes the CPU writes is back only once the device made it: over a
+// Managed no-copy buffer over pages, and over a Shared or a Managed one of Metal's own memory, its
+// create, whichever form it takes, is posted unanswered, since the device answers none over these,
+// and then asks for the texture (PAGES_BUFFER_ADDRESS), which the device answers once it carried
+// the create out. A make in place may copy the bytes out and back, so a write the app made between
+// the two copies was lost, and one the app made of memory it freed and another allocation took.
+// One the device refused is nil, its id destroyed. A texture buffer's make copies nothing, and the
+// CPU writes no Private buffer: neither asks. A Managed texture, which the device may lay over its
+// CPU copy, asks its place at the first replaceRegion:, before the copy is written. Where the kext
+// offers no answered route (setAnswered), whose host copies nothing back, none asks.
+void test_a_texture_over_bytes_the_cpu_writes_is_made_before_they_are()
+{
+	vm_address_t app = 0;
+	CHECK(vm_allocate(mach_task_self(), &app, 0x40000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
+	for (const bool routed : {true, false}) {
+	@autoreleasepool {
+	static const uint8_t kPixel[4] = {0xd7, 0x4c, 0x91, 0x2e}; // bytes no message holds
+	struct Asked {
+		Answering &a;
+		uint32_t status = RGFX_STATUS_OK;
+		// The object asked for, and the type and object of the message posted last before it.
+		std::vector<std::array<uint64_t, 3>> asked;
+		// The textures whose place was asked, and the memory their CPU copies lie in, where no
+		// texel is written yet as it is (null where the write asks nothing, and a later read does).
+		std::vector<uint64_t> placed;
+		const std::vector<uint8_t> *memory = nullptr;
+		static bool ask(void *context, const void *message, uint32_t size, void *reply,
+		                uint32_t, uint32_t *replySize)
+		{
+			Asked *self = static_cast<Asked *>(context);
+			RgfxPagesBufferAddress m = {};
+			CHECK(size == sizeof(m));
+			std::memcpy(&m, message, sizeof(m));
+			if (m.header.type == RGFX_CMD_MANAGED_TEXTURE_PLACE) {
+				CHECK(self->memory == nullptr ||
+				      std::search(self->memory->begin(), self->memory->end(), kPixel,
+				                  std::end(kPixel)) == self->memory->end());
+				self->placed.push_back(m.obj_id);
+				RgfxComplete place = {};
+				place.header = {RGFX_EVT_COMPLETE, sizeof(place), 1};
+				std::memcpy(reply, &place, sizeof(place));
+				*replySize = sizeof(place);
+				return true;
+			}
+			CHECK(m.header.type == RGFX_CMD_PAGES_BUFFER_ADDRESS && !self->a.messages.empty());
+			RgfxObjectDestroy last = {}; // any message's header and object
+			std::memcpy(&last, self->a.messages.back().data(), sizeof(last));
+			self->asked.push_back({m.obj_id, last.header.type, last.obj_id});
+			RgfxPagesAnswer answer = {};
+			answer.header = {RGFX_EVT_COMPLETE, sizeof(answer), 1};
+			answer.status = self->status;
+			// A slab's heap over the region lies where the host answers.
+			answer.gpu_address = 0x600000000000 + 0x10000000 * self->asked.size();
+			std::memcpy(reply, &answer, sizeof(answer));
+			*replySize = sizeof(answer);
+			return true;
+		}
+	};
+	Answering a;
+	Asked asker{a, RGFX_STATUS_OK, {}, {}, nullptr};
+	if (routed)
+		a.control.setAnswered(&Answering::forward);
+	a.ser.setAsker(&Asked::ask, &asker);
+	a.ser.setPagesLater(true); // the region's own creates ask nothing
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x4000000, 0xff);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	RgfxRegionSlabSource slabSource(region, a.ser);
+	RgfxSlabs slabs(slabSource);
+	struct Pages {
+		static bool block(void *, const void *, uint64_t, uint32_t, uint64_t *offset,
+		                  uint64_t *size, uint64_t *gpuAddress)
+		{
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x3f00000; // past the slabs' blocks
+			*size = 0x1000;
+			*gpuAddress = 0;
+			return true;
+		}
+	};
+	region.setPagesBlockSource(&Pages::block, nullptr);
+	// The buffers and their textures go before the region they lie in.
+	@autoreleasepool {
+	auto noCopy = [&](MTLResourceOptions options) {
+		return [RgfxBuffer bufferWithBytesNoCopy:reinterpret_cast<void *>(app)
+		                                  length:0x10000
+		                                 options:options
+		                             deallocator:nil
+		                               maxLength:0
+		                                  region:&region
+		                                   slabs:&slabs
+		                                  device:nil
+		                              serializer:&a.ser];
+	};
+	RgfxBuffer *managed = noCopy(MTLResourceStorageModeManaged);
+	RgfxBuffer *shared = noCopy(MTLResourceStorageModeShared);
+	CHECK([managed rgfxAsksOfTextures] && [shared rgfxOverPagesItself]);
+	auto ofMetal = [&](MTLResourceOptions options) {
+		return [RgfxBuffer bufferForDeviceWithLength:0x10000
+		                                     options:options
+		                                       bytes:nullptr
+		                                   maxLength:0
+		                                       slabs:&slabs
+		                                      device:nil
+		                                  serializer:&a.ser];
+	};
+	auto described = [](MTLStorageMode storage) {
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:16
+		                                                      height:16
+		                                                   mipmapped:NO];
+		desc.storageMode = storage;
+		desc.usage = MTLTextureUsageShaderRead;
+		return desc;
+	};
+	MTLTextureDescriptor *desc = described(MTLStorageModeManaged);
+	auto made = [&](RgfxBuffer *over, bool linear) -> id<MTLTexture> {
+		desc.storageMode = [over storageMode];
+		return linear ? [(id<RgfxMetalBufferInternals>)over
+		                    newLinearTextureWithDescriptor:desc
+		                                            offset:0
+		                                       bytesPerRow:256
+		                                     bytesPerImage:0x1000]
+		              : [over newTextureWithDescriptor:desc offset:0 bytesPerRow:256];
+	};
+	RgfxBuffer *metalShared = ofMetal(MTLResourceStorageModeShared);
+	RgfxBuffer *metalManaged = ofMetal(MTLResourceStorageModeManaged);
+	CHECK(metalShared != nil && metalManaged != nil);
+	for (RgfxBuffer *over in @[ managed, metalShared, metalManaged ])
+	for (const bool linear : {false, true}) {
+		const uint32_t type =
+		    linear ? RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER : RGFX_CMD_TEXTURE_FROM_BUFFER;
+		asker.asked.clear();
+		asker.status = RGFX_STATUS_OK;
+		id<MTLTexture> texture = made(over, linear);
+		CHECK(texture != nil && (id)texture.buffer == (id)over);
+		if (!routed) {
+			CHECK(asker.asked.empty());
+			continue;
+		}
+		// Asked for once, right behind its own create.
+		const uint64_t id = [(RgfxTexture *)texture rgfxObjId];
+		CHECK(asker.asked.size() == 1 && asker.asked[0][0] == id);
+		CHECK(asker.asked[0][1] == type && asker.asked[0][2] == id);
+		// Refused by the device: nil, and the id's destroy follows.
+		const size_t destroys = a.of(RGFX_CMD_OBJECT_DESTROY).size();
+		asker.status = RGFX_STATUS_REFUSED;
+		CHECK(made(over, linear) == nil && asker.asked.size() == 2);
+		std::vector<std::vector<uint8_t>> gone = a.of(RGFX_CMD_OBJECT_DESTROY);
+		CHECK(gone.size() == destroys + 1);
+		RgfxObjectDestroy destroy = {};
+		std::memcpy(&destroy, gone.back().data(), sizeof(destroy));
+		CHECK(destroy.obj_id == asker.asked[1][0]);
+	}
+	// Over the Shared one the create's own answer says so: nothing is asked.
+	asker.asked.clear();
+	CHECK([shared newTextureWithDescriptor:described(MTLStorageModeShared)
+	                                offset:0
+	                           bytesPerRow:256] != nil);
+	CHECK(asker.asked.empty());
+	// Nor for a texture buffer, whose make copies nothing, nor over a buffer no CPU writes.
+	asker.status = RGFX_STATUS_OK;
+	MTLTextureDescriptor *texels =
+	    [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+	                                                           width:64
+	                                                 resourceOptions:MTLResourceStorageModeShared
+	                                                           usage:MTLTextureUsageShaderRead];
+	RgfxBuffer *words = ofMetal(MTLResourceStorageModeShared);
+	RgfxBuffer *gpuOnly = ofMetal(MTLResourceStorageModePrivate);
+	CHECK(words != nil && gpuOnly != nil);
+	asker.asked.clear();
+	CHECK([words newTextureWithDescriptor:texels offset:0 bytesPerRow:256] != nil);
+	CHECK(made(gpuOnly, false) != nil && asker.asked.empty());
+
+	// A Managed texture: its create asks nothing, its first replaceRegion: its place, once.
+	a.ser.setAsksManagedPlace(true);
+	RgfxUnifiedAnswerDevice *unified = [RgfxUnifiedAnswerDevice new];
+	unified.unified = YES;
+	RgfxTexture *laid = [RgfxTexture managedTextureWithDescriptor:described(MTLStorageModeManaged)
+	                                                       region:&region
+	                                                        slabs:&slabs
+	                                                       device:(id<MTLDevice>)unified
+	                                                   serializer:&a.ser];
+	CHECK(laid != nil && asker.placed.empty());
+	RgfxManagedTextureCreate create = {};
+	std::memcpy(&create, a.of(RGFX_CMD_MANAGED_TEXTURE_CREATE).back().data(), sizeof(create));
+	CHECK(create.obj_id == laid.rgfxObjId);
+	asker.memory = routed ? &mem : nullptr;
+	for (int write = 0; write < 2; ++write) {
+		[laid replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+		        mipmapLevel:0
+		          withBytes:kPixel
+		        bytesPerRow:4];
+		if (routed)
+			CHECK(asker.placed == std::vector<uint64_t>{laid.rgfxObjId});
+		else
+			CHECK(asker.placed.empty());
+		CHECK(a.of(RGFX_CMD_TEXTURE_REPLACE_REGION).size() == size_t(write + 1));
+	}
+	const uint8_t *copy = static_cast<const uint8_t *>(
+	    [(id<RgfxMetalTextureInternals>)laid virtualAddress]);
+	CHECK(copy != nullptr && std::memcmp(copy, kPixel, 4) == 0);
+	a.ser.setAsksManagedPlace(false);
+	}
 	}
 	}
 	vm_deallocate(mach_task_self(), app, 0x40000);
@@ -29379,6 +29592,7 @@ int main(int argc, char **argv)
 		test_no_copy_buffers_past_max_buffer_length_are_nil();
 		test_no_copy_buffers_in_place();
 		test_a_texture_over_pages_the_device_refuses_is_nil();
+		test_a_texture_over_bytes_the_cpu_writes_is_made_before_they_are();
 		test_a_no_copy_buffer_the_guest_has_no_memory_for_is_nil();
 		test_no_copy_buffers_over_the_same_bytes_share_a_block();
 		test_no_copy_buffers_lie_at_the_host_s_address();

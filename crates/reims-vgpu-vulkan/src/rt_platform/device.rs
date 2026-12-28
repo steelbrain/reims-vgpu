@@ -813,6 +813,14 @@ pub fn over_copy_kinds_now() -> Option<Vec<String>> {
     Some((counters.over_copy_kinds(0).iter().map(line_of_kind)).collect())
 }
 
+/// How many makes of the process's device so far copied the bytes under an image in place out and
+/// back (`rt-restoring-makes`), for a test that says whether its device does; `None` before a
+/// device is made.
+#[cfg(any(test, feature = "testkit"))]
+pub fn restoring_makes_now() -> Option<u64> {
+    metrics().map(|m| m.restoring_makes)
+}
+
 /// rt's metrics of the process's device now (`super::diag`); `None` before it is made.
 pub(super) fn metrics() -> Option<rt::Metrics> {
     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())

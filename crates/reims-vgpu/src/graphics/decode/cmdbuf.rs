@@ -6974,14 +6974,16 @@ pub(super) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_video_session_reads_the_driver_s_libraries_ahead() {
-        let (p, mut dec) = setup();
-        let device = p.device();
-        let library = reims_vgpu_video::library_pages::testkit::DriverLibrary::loaded();
-        dec.set_video(Arc::new(FakeVideo(Arc::default(), p.device())));
-        library.take_back();
-        let create = video_session_create(40);
-        assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
-        assert!(library.comes_in());
+        use reims_vgpu_video::library_pages::testkit::DriverLibrary;
+
+        assert!(DriverLibrary::is_read_in(|library| {
+            let (p, mut dec) = setup();
+            let device = p.device();
+            dec.set_video(Arc::new(FakeVideo(Arc::default(), p.device())));
+            library.take_back();
+            let create = video_session_create(40);
+            assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
+        }));
     }
 
     /// A video session's `OBJECT_DESTROY` lets it go on the video worker: the session ends there,

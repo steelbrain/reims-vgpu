@@ -442,11 +442,31 @@ pub mod testkit {
         }
 
         /// Whether all its pages come into memory within ten seconds, none of them used.
-        pub fn comes_in(&self) -> bool {
-            (0..1000).any(|_| {
+        fn comes_in(&self) -> bool {
+            let all_in = (0..1000).any(|_| {
                 std::thread::sleep(Duration::from_millis(10));
                 let (held, all) = self.held();
                 held == all
+            });
+            if !all_in {
+                let ((held, all), kept) = (self.held(), self.is_kept());
+                println!("{held} of {all} pages came in, all kept as in use: {kept}");
+            }
+            all_in
+        }
+
+        /// Whether `ask` has the pages of a library read in that were in use and that the host took
+        /// back. `ask` is given the library with its pages in use, calls [`Self::take_back`] and
+        /// then has them read.
+        ///
+        /// The kernel takes such a read as an advice: one short of memory leaves out pages of it,
+        /// and may have taken some back before they were kept as in use. So up to three libraries
+        /// are asked for, one after another, and one that comes in whole is enough.
+        pub fn is_read_in(mut ask: impl FnMut(&Self)) -> bool {
+            (0..3).any(|_| {
+                let library = Self::loaded();
+                ask(&library);
+                library.comes_in()
             })
         }
     }
@@ -467,11 +487,11 @@ mod tests {
     /// by one call, which uses none of them.
     #[test]
     fn a_driver_library_s_used_pages_the_host_took_back_are_read_in() {
-        let library = testkit::DriverLibrary::loaded();
-        remember_used();
-        library.take_back();
-        read_ahead(&StdRuntime::shared());
-        assert!(library.comes_in());
+        assert!(testkit::DriverLibrary::is_read_in(|library| {
+            remember_used();
+            library.take_back();
+            read_ahead(&StdRuntime::shared());
+        }));
     }
 
     /// Pages of a driver's library that are the process's own are not read ahead: the file has

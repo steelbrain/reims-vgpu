@@ -8079,6 +8079,157 @@ pub(super) mod tests {
         drop(platform);
     }
 
+    /// On the rt platform, a texture over bytes the guest's CPU writes is made once its create was
+    /// carried out: where the make copies those bytes out and back, as a device of one memory's
+    /// does that lays an image out in memory it took by its address, a CPU write after that is
+    /// kept. So for each kind of such a texture: over a `Managed` buffer over a pages buffer, over
+    /// a `Shared` and a `Managed` buffer over the region's memory, as Metal's own buffers lie, and
+    /// a `Managed` texture over its CPU copy there. The guest's bundle asks for each behind its
+    /// create, or before the first write of its copy, and its thread waits for the answer, so its
+    /// own writes come after the make. It copies on lavapipe, on KosmicKrisp and on Intel's
+    /// integrated GPUs, and on no discrete one or RADV's: the test says how many makes did
+    #[test]
+    fn on_vulkan_a_write_after_a_texture_over_bytes_the_cpu_writes_was_made_is_kept() {
+        use reims_vgpu_graphics::wire::{
+            RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_MANAGED_BUFFER_CREATE,
+            RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
+            RGFX_MANAGED_TEXTURE_LINEAR, RgfxBufferOverHostMemory, RgfxBufferOverPages,
+            RgfxManagedBufferCreate, RgfxManagedTextureCreate, RgfxTextureDescriptor,
+            RgfxTextureFromBuffer,
+        };
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+        use reims_vgpu_vulkan::rt_platform::device::restoring_makes_now;
+
+        const MAKES: u64 = 20;
+        // Texels a side: its rows are as far apart as they are long, as an image in place needs.
+        const SIDE: u32 = 64;
+        const MANAGED: u32 = 1 << 4;
+        let (platform, device, ram, lease, mut dec, page) = rt_pages_rig(8);
+        device.reserve_resource_indices(0, &(1..=MAKES).collect::<Vec<u64>>());
+        dec.hold_resource_ids(0, 0);
+        dec.set_unified_memory(device.identity_caps().flags.has_unified_memory == Some(true));
+        rt_pages_block(&mut dec, &device, BLOCK, (2, 4, page));
+        let send = |dec: &mut GraphicsDecoder<_>, message: &[u8]| {
+            assert_eq!(dec.decode(&device, message).unwrap(), Ok(()));
+        };
+        let over = RgfxBufferOverPages {
+            header: header(RGFX_CMD_BUFFER_OVER_PAGES),
+            obj_id: 10,
+            gpu_address: 0,
+            block_offset: BLOCK,
+            block_size: 0x2000,
+            offset: 0,
+            length: 4 * page,
+            options: 0,
+            reserved_44: 0,
+        };
+        send(&mut dec, over.as_bytes());
+        dec.end_message();
+        let in_region = BLOCK + 0x1_0000;
+        let over = RgfxBufferOverHostMemory {
+            header: header(RGFX_CMD_BUFFER_OVER_HOST_MEMORY),
+            obj_id: 20,
+            region_offset: in_region,
+            length: 0x4000,
+            ..RgfxBufferOverHostMemory::default()
+        };
+        send(&mut dec, over.as_bytes());
+        dec.end_message();
+        for (obj_id, cpu_buffer_obj_id) in [(11, 10), (21, 20)] {
+            let managed = RgfxManagedBufferCreate {
+                header: header(RGFX_CMD_MANAGED_BUFFER_CREATE),
+                obj_id,
+                gpu_address: 0,
+                cpu_buffer_obj_id,
+                length: 0x4000,
+                options: MANAGED,
+                reserved_34: 0,
+            };
+            send(&mut dec, managed.as_bytes());
+            dec.end_message();
+        }
+
+        // The last word of the texture's bytes, which a copy back would write last.
+        let word = (4 * SIDE * SIDE - 8) as usize;
+        let of_pages = ram.at.wrapping_add((2 * page).to_usize() + word);
+        let of_region = (dec.region.base()).wrapping_add(in_region.to_usize() + word);
+        let desc = RgfxTextureDescriptor {
+            texture_type: 2,
+            pixel_format: 80,
+            width: SIDE,
+            height: SIDE,
+            depth: 1,
+            mipmap_level_count: 1,
+            sample_count: 1,
+            array_length: 1,
+            usage: 1,
+            ..RgfxTextureDescriptor::default()
+        };
+        for (kind, buffer, laid, at) in [
+            ("a Managed buffer over pages", 11, false, of_pages),
+            ("a Shared buffer over the region", 20, false, of_region),
+            ("a Managed buffer over the region", 21, false, of_region),
+            ("a Managed texture's CPU copy", 20, true, of_region),
+        ] {
+            let at = at.cast::<u64>();
+            let before = restoring_makes_now().unwrap_or(0);
+            for n in 1..=MAKES {
+                let obj_id = 100 + n;
+                if laid {
+                    let create = RgfxManagedTextureCreate {
+                        header: header(RGFX_CMD_MANAGED_TEXTURE_CREATE),
+                        obj_id,
+                        gpu_address: 0,
+                        resource_id: n,
+                        cpu_buffer_obj_id: buffer,
+                        bytes_per_block: 4,
+                        block_width: 1,
+                        block_height: 1,
+                        flags: RGFX_MANAGED_TEXTURE_LINEAR,
+                        desc: RgfxTextureDescriptor {
+                            options: MANAGED,
+                            ..desc
+                        },
+                    };
+                    send(&mut dec, create.as_bytes());
+                } else {
+                    let create = RgfxTextureFromBuffer {
+                        header: header(RGFX_CMD_TEXTURE_FROM_BUFFER),
+                        obj_id,
+                        resource_id: n,
+                        buffer_obj_id: buffer,
+                        offset: 0,
+                        bytes_per_row: 4 * u64::from(SIDE),
+                        desc,
+                    };
+                    send(&mut dec, create.as_bytes());
+                }
+                // SAFETY: a word of the test's own RAM, mapped while `ram` lives, or of the
+                // region, which `dec` holds; no command writes either.
+                unsafe { at.write_volatile(n) };
+                dec.end_message();
+                // Past the copy's own time, were it still under way.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                // SAFETY: as above.
+                let read = unsafe { at.read_volatile() };
+                assert_eq!(read, n, "{kind}: the write after make {n}");
+                let destroy = RgfxObjectDestroy {
+                    header: header(RGFX_CMD_OBJECT_DESTROY),
+                    obj_id,
+                };
+                send(&mut dec, destroy.as_bytes());
+                dec.end_message();
+            }
+            let copied = restoring_makes_now().unwrap_or(0) - before;
+            eprintln!("over {kind}: {copied} of {MAKES} makes copied the bytes out and back");
+        }
+        drop(dec);
+        drop(lease);
+        drop(ram);
+        drop(platform);
+    }
+
     /// On the rt platform, with no view no block holds keeping its import ([`KEPT_IMPORTS`] set
     /// to 0 here), a released pages block's view drops its import by the age's next look and
     /// keeps its mapping; a block made again over the same runs at once, while rt may still hold the
