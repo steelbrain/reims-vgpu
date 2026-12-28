@@ -1180,11 +1180,12 @@ fn finish_left(
             paths::tilde(dir)
         )
     };
-    let trimmed = vm.aux_trimmed();
+    // Its start makes these where they are gone and its macOS needs them, and not every VM has them.
+    let made_at_a_start = [vm.aux_trimmed(), vm.ambrosia_config()];
     if let Some(gone) = vm
         .files()
         .iter()
-        .find(|f| **f != trimmed && !steps::is_file(f))
+        .find(|f| !made_at_a_start.contains(f) && !steps::is_file(f))
     {
         bail!(
             "{}, and its {} is not there, so it can't be used: delete that folder, and create \
@@ -6992,6 +6993,40 @@ esac
         (listed.is_err() || marked).then(|| format!("{listed:?}, marked: {marked}"))
     }
 
+    /// An arm64 VM that a stopped create made is put on the list without a configuration of its own
+    /// for the firmware: a copy of another app's VM never has one, and the start of a restored one
+    /// makes it again
+    #[test]
+    fn an_arm64_vm_a_stopped_create_made_is_listed_without_its_configuration() {
+        for copied in [true, false] {
+            let env = crate::testenv::Env::new("create-finished-arm64");
+            let (dir, spec, host) = if copied {
+                let theirs = env.root.join("Mac.utm");
+                crate::import::testkit::utm(
+                    &theirs,
+                    &reims_restore::import::testkit::Made::default(),
+                );
+                let spec = utm_spec(&env, &theirs);
+                create_with(
+                    spec.clone(),
+                    arm64(),
+                    &mut |_| {},
+                    &Fake::Fails,
+                    &false.into(),
+                )
+                .unwrap();
+                (unlist(&spec, None), spec, arm64())
+            } else {
+                let made = made_and_not_listed(Making::Restored, &env);
+                std::fs::remove_file(made.0.join("config.cpio")).unwrap();
+                made
+            };
+            assert!(!dir.join("config.cpio").exists());
+            create_with(spec, host, &mut |_| {}, &Fake::Fails, &false.into()).unwrap();
+            assert_eq!(wrong_with_its_files(&dir), None);
+        }
+    }
+
     /// A VM that a stopped create made and one of whose files is gone since is not put on the list:
     /// the refusal names the file.
     #[test]
@@ -7000,7 +7035,6 @@ esac
             (Making::Copied, "disk.img"),
             (Making::Copied, "OVMF_CODE.fd"),
             (Making::Restored, "aux.img"),
-            (Making::Restored, "config.cpio"),
         ] {
             let env = crate::testenv::Env::new("create-unfinished");
             let (dir, spec, host) = made_and_not_listed(making, &env);
