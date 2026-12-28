@@ -377,7 +377,7 @@ mod tests {
             headers: vec![("Content-Range".into(), "bytes 0-0/100".into())],
             body: vec![0],
             cut: Some(0),
-            hold: Some(Duration::from_secs(2)),
+            hold: Some(crate::test_server::HELD),
         });
         let (_server, tss) = tss(|_, body| (200, sign(body)));
         let r = ask_within(

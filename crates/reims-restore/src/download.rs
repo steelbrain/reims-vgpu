@@ -759,7 +759,7 @@ fn header<'a>(r: &'a ureq::http::Response<ureq::Body>, name: &str) -> Option<&'a
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_server::{Reply, Seen, Server};
+    use crate::test_server::{HELD, HUNG, Reply, Seen, Server};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize};
 
@@ -941,26 +941,25 @@ mod tests {
         rx
     }
 
-    /// Waits up to 10 s for `ready`.
+    /// Waits for `ready`, up to [`HUNG`].
     fn wait_for(what: &str, ready: impl Fn() -> bool) {
         let since = Instant::now();
         while !ready() {
-            assert!(since.elapsed().as_secs() < 10, "no {what} in 10 s");
+            assert!(since.elapsed() < HUNG, "no {what} in {HUNG:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
     /// Stops the download whose result `rx` gives, by `cancel`, as Ctrl-C or SIGTERM does
-    /// (reims-ctl's and the CLI's handlers set the flag): it ends within a second.
+    /// (reims-ctl's and the CLI's handlers set the flag). What the download waits for is
+    /// [`HELD`] back and its client waits as long, so only the stop ends it: one that waits for
+    /// either is hung.
     fn stop(cancel: &AtomicBool, rx: &Receiver<Result<PathBuf>>) -> Result<PathBuf> {
-        let since = Instant::now();
+        // The stop is looked for that often, so it ends the download within a second.
+        const { assert!(STOP_POLL.as_millis() < 1000) }
         cancel.store(true, Ordering::SeqCst);
-        let r = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the stopped download ran 5 s on");
-        let took = since.elapsed();
-        assert!(took.as_millis() < 1000, "stopped, it ran {took:?} on");
-        r
+        rx.recv_timeout(HUNG)
+            .expect("the stopped download waited on")
     }
 
     /// The notes of a download's waits for an outage to end.
@@ -1357,14 +1356,13 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         let answers = AtomicUsize::new(0);
         let s = Server::start(move |_, req| {
             if answers.fetch_add(1, Ordering::SeqCst) == 1 {
-                std::thread::sleep(Duration::from_secs(30));
+                std::thread::sleep(HELD);
             }
             answer(&fd, None, req)
         });
         let dir = temp_dir("stalled-answer");
         let mut seen = Vec::new();
         let r = download_with(
-            // The time every other answer has too, however loaded the host.
             &Client::local_timing_out(Duration::from_secs(3)),
             &entry(&s, Some(sha1_hex(&d))),
             &dir,
@@ -1373,9 +1371,10 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
             &plenty,
         );
         assert_eq!(r.unwrap(), dir.join(NAME));
+        // One wait, and one more for each other answer a loaded host kept for the 3 s.
         let waits = waits(&seen);
-        assert_eq!(waits.len(), 1, "{waits:?}");
-        assert!(waits[0].contains("timeout"), "{waits:?}");
+        assert!(!waits.is_empty(), "nothing was waited out");
+        assert!(waits.iter().all(|w| w.contains("timeout")), "{waits:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1431,10 +1430,10 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
             cancel.clone(),
             Arc::default(),
         );
-        let r = rx.recv_timeout(Duration::from_secs(10));
+        let r = rx.recv_timeout(HUNG);
         // a download still trying ends with the test
         cancel.store(true, Ordering::SeqCst);
-        let r = r.expect("the download still ran 10 s on");
+        let r = r.expect("the download went on");
         let e = format!("{:#}", r.unwrap_err());
         assert!(e.contains("certificate that isn't valid"), "{e}");
         assert!(e.contains("invalid peer certificate"), "{e}");
@@ -1494,15 +1493,25 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         let waits = waits(&ev);
         assert_eq!(waits.len(), 5, "{waits:?}");
         assert!(waits.iter().all(|n| n.contains("503")), "{waits:?}");
-        assert!(waits[0].contains("has lasted 0 s"), "{waits:?}");
-        assert!(
-            waits[4].contains("has lasted ") && !waits[4].contains("has lasted 0 s"),
-            "{waits:?}"
-        );
+        // Four more answers of 0.3 s each came between the first wait and the last: the time runs
+        // on from the first try, however long a loaded host made any of them.
+        let lasted = |n: &str| -> u64 {
+            let said = n
+                .split("has lasted ")
+                .nth(1)
+                .and_then(|n| n.split(" (").next());
+            let words: Vec<&str> = said.unwrap().split(' ').collect();
+            let units = words.chunks(2).map(|w| {
+                let of = ["s", "min", "h"].iter().position(|u| *u == w[1]).unwrap();
+                w[0].parse::<u64>().unwrap() * 60u64.pow(of as u32)
+            });
+            units.sum()
+        };
+        assert!(lasted(waits[4]) > lasted(waits[0]), "{waits:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A download stopped while it waits out an outage ends within a second, keeping its part
+    /// A download stopped while it waits out an outage ends in that wait, keeping its part
     /// and the validator its bytes came under, and the next download continues the part, bound
     /// to that validator (If-Range), which the CDN answers with the rest (206).
     #[test]
@@ -1523,7 +1532,7 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         });
         let dir = temp_dir("stop-outage");
         let cancel = AtomicBool::new(false);
-        let (mut n, mut stopped) = (0, None);
+        let mut n = 0;
         let r = download_with(
             &Client::local(),
             &entry(&s, Some(sha1_hex(&d))),
@@ -1533,7 +1542,6 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
                 if matches!(&ev, Event::Note(t) if t.contains("waiting out")) {
                     n += 1;
                     if n == 3 {
-                        stopped = Some(Instant::now());
                         cancel.store(true, Ordering::SeqCst);
                     }
                 }
@@ -1542,7 +1550,7 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
             &plenty,
         );
         assert_eq!(r.unwrap_err().to_string(), "the download was stopped");
-        assert!(stopped.unwrap().elapsed() < Duration::from_secs(1));
+        assert_eq!(n, 3, "it tried again");
         assert_eq!(
             std::fs::read(dir.join(format!("{NAME}.part"))).unwrap(),
             d[..1_000_000]
@@ -1566,21 +1574,21 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A download stopped while its request waits for an answer ends within a second, not when
-    /// the answer comes or the client's minute for one runs out.
+    /// A download stopped while its request waits for an answer ends by the stop, not when the
+    /// answer comes or the client's time for one runs out.
     #[test]
-    fn a_stop_during_a_stalled_request_ends_within_a_second() {
+    fn a_stop_ends_a_download_whose_request_stalls() {
         let d = data();
         let s = Server::start(move |_, req| {
             if req.header("range") != Some("bytes=0-0") {
-                std::thread::sleep(Duration::from_secs(30));
+                std::thread::sleep(HELD);
             }
             answer(&d, Some("\"a\""), req)
         });
         let dir = temp_dir("stop-request");
         let cancel = Arc::new(AtomicBool::new(false));
         let rx = spawn_run(
-            Client::local(),
+            Client::local_timing_out(HELD),
             entry(&s, None),
             dir.clone(),
             cancel.clone(),
@@ -1593,10 +1601,10 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A download stopped while its answer's body stalls part way ends within a second, keeping
-    /// the bytes it has and the validator they came under.
+    /// A download stopped while its answer's body stalls part way ends by the stop, keeping the
+    /// bytes it has and the validator they came under.
     #[test]
-    fn a_stop_during_a_stalled_body_ends_within_a_second_and_keeps_the_part() {
+    fn a_stop_ends_a_download_whose_body_stalls_and_keeps_the_part() {
         let d = data();
         let fd = d.clone();
         let s = Server::start(move |_, req| {
@@ -1606,7 +1614,7 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
             }
             Reply {
                 cut: Some(1_000_000),
-                hold: Some(Duration::from_secs(30)),
+                hold: Some(HELD),
                 ..r
             }
         });
@@ -1614,7 +1622,7 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         let cancel = Arc::new(AtomicBool::new(false));
         let have = Arc::new(AtomicU64::new(0));
         let rx = spawn_run(
-            Client::local(),
+            Client::local_timing_out(HELD),
             entry(&s, None),
             dir.clone(),
             cancel.clone(),

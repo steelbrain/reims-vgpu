@@ -231,7 +231,7 @@ mod tests {
 
     /// Waits until segments `keys` were decoded ahead, and none is wanted or under way.
     fn decoded(a: &Ahead, done: &Mutex<Vec<u32>>, keys: &[u32]) {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + crate::test_server::HUNG;
         loop {
             let st = a.shared.lock();
             let idle = st.wanted.is_empty() && st.kept.iter().all(|(_, d)| d.is_some());

@@ -7,6 +7,14 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// How long a test waits for something another thread does before it takes it for hung: far past
+/// what any load of the host makes of it, so only a fault reaches it.
+pub const HUNG: Duration = Duration::from_secs(120);
+
+/// How long an answer that must not come within its test is held back: past [`HUNG`], so what
+/// waited for it is told as hung. The test process ends long before.
+pub const HELD: Duration = Duration::from_secs(3600);
+
 /// An answer: its status, headers and body, where the body is cut off by closing the
 /// connection (a download that drops part way), and how long the connection is held open after
 /// what is sent, the rest of the body never coming (a download that stalls part way).
