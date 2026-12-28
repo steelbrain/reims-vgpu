@@ -986,6 +986,9 @@ UInt32 ReimsGraphics::postKept(ReimsGraphics *fb)
 		return fb->tryPost(RGFX_CMD_SET_DISPLAY_RATE, &m, sizeof(m), nullptr);
 	}));
 #if defined(__arm64e__)
+	did |= served(rgfxPostKept(fb->keptScanout, [fb](const RgfxSetScanout &m) {
+		return fb->tryPost(RGFX_CMD_SET_SCANOUT, &m, sizeof(m), nullptr);
+	}));
 	did |= served(rgfxPostKept(fb->keptPresent, [fb](const Present &p) {
 		return fb->sendPresent(p, &fb->mobilePresentSeqno);
 	}));
@@ -2064,6 +2067,19 @@ void ReimsGraphics::clearBootScreen()
 	const UInt64 largest = largestScanout;
 	// A mode that moves the picture blanks it as it ends (layBootPicture).
 	const bool ours = bootPicture.goes();
+#if defined(__arm64e__)
+	// The host learns the mode's rows now that it reads none of them (holdScanout).
+	if (bootScanoutHeld) {
+		bootScanoutHeld = false;
+		IOSimpleLockLock(device->keptLock);
+		const bool posted = rgfxPostOrKeep(keptScanout, bootScanout, [this](const RgfxSetScanout &m) {
+			return tryPost(RGFX_CMD_SET_SCANOUT, &m, sizeof(m), nullptr);
+		});
+		IOSimpleLockUnlock(device->keptLock);
+		if (!posted)
+			kickWorkLoop();
+	}
+#endif
 	IOLockUnlock(stateLock);
 	if (!ours)
 		return;
@@ -2202,6 +2218,27 @@ void ReimsGraphics::setDisplayRate(UInt32 refreshMhz)
 		kickWorkLoop();
 }
 
+#if defined(__arm64e__)
+// Whether the host is told the scanout `s` only once the display shows a surface: while it shows the
+// boot screen, whose rows the kernel's console goes on drawing in (RgfxBootPicture::waits). Else the
+// caller sends it, and none before it is sent any more.
+bool ReimsGraphics::holdScanout(const RgfxSetScanout &s, const RgfxRows &rows)
+{
+	IOLockLock(stateLock);
+	bootScanoutHeld = bootPicture.waits(rows);
+	bootScanout = s;
+	const bool held = bootScanoutHeld;
+	IOSimpleLockLock(device->keptLock);
+	keptScanout = {};
+	IOSimpleLockUnlock(device->keptLock);
+	IOLockUnlock(stateLock);
+	if (held)
+		IOLog("ReimsGraphics: display %u: the boot screen keeps its rows till a surface is shown\n",
+		      displayId);
+	return held;
+}
+#endif
+
 IOReturn ReimsGraphics::setScanout(const Mode &mode)
 {
 	UInt32 stride = strideFor(mode.width);
@@ -2215,12 +2252,19 @@ IOReturn ReimsGraphics::setScanout(const Mode &mode)
 	s.stride = stride;
 	s.offset = own.offset;
 	const RgfxRows rows = {mode.width, mode.height, stride};
-	BootPictureMove move;
-	liftBootPicture(rows, &move);
-	IOReturn r = command(RGFX_CMD_SET_SCANOUT, &s, sizeof(s));
-	layBootPicture(r == kIOReturnSuccess, &move);
-	if (r != kIOReturnSuccess)
-		return r;
+#if defined(__arm64e__)
+	const bool held = holdScanout(s, rows);
+#else
+	const bool held = false;
+#endif
+	if (!held) {
+		BootPictureMove move;
+		liftBootPicture(rows, &move);
+		const IOReturn r = command(RGFX_CMD_SET_SCANOUT, &s, sizeof(s));
+		layBootPicture(r == kIOReturnSuccess, &move);
+		if (r != kIOReturnSuccess)
+			return r;
+	}
 	// Where the host took DISPLAY_RATE, it lists each size again at its screen's other rates, and
 	// runs the display's refreshes at the rate of the mode set; a host that did not lists one rate.
 	if (displayRateTaken)
@@ -2680,10 +2724,8 @@ bool ReimsGraphics::start(IOService *provider)
 	// The device is ours and its rings are up: contexts may open from here, as the class's start
 	// can register the framebuffer and WindowServer open it before it returns.
 	__atomic_store_n(&started, true, __ATOMIC_RELEASE);
-#if defined(__x86_64__)
-	// The mode IOFramebuffer sets first moves it, where the firmware's was another.
+	// The display's first mode moves it, or waits for it, where the firmware's was another.
 	bootPicture.boots(bootConsole, scanoutLimit());
-#endif
 	if (super::start(provider)) {
 #if defined(__arm64e__)
 		// A change of the modes since startMobile published them.

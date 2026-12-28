@@ -229,6 +229,30 @@ void kextsOrder()
 	          std::string::npos,
 	      "the boot screen's clear and a move agree on who blanks");
 }
+
+// An arm64 guest's display starts while the kernel's console draws in the firmware's rows: the
+// host keeps those until the display shows a surface, and learns the mode's after.
+void consolesRows()
+{
+	const RgfxRows small = rowsOf(1024, 768), large = rowsOf(1920, 1008);
+	RgfxBootPicture p = bootedAt(small, large.bytes());
+	check(p.waits(large) && p.waits(large), "a mode of other rows waits, and so does the next");
+	check(!p.waits(small), "one of the console's own does not");
+	check(p.goes() && !p.waits(large), "and none waits once a surface is shown");
+	check(!RgfxBootPicture{}.waits(large), "nor where the display shows no boot screen");
+	const std::string src = source("ReimsGraphics.cpp");
+	const std::string set = body(src, "IOReturn ReimsGraphics::setScanout(");
+	const size_t hold = set.find("holdScanout("), asked = set.find("if (!held)"),
+	             told = set.find("RGFX_CMD_SET_SCANOUT");
+	check(hold != std::string::npos && told != std::string::npos && hold < asked && asked < told,
+	      "a mode that waits is not told to the host");
+	const std::string clear = body(src, "void ReimsGraphics::clearBootScreen(");
+	check(clear.find("bootPicture.goes()") < clear.find("RGFX_CMD_SET_SCANOUT") &&
+	          clear.find("RGFX_CMD_SET_SCANOUT") != std::string::npos,
+	      "it is told once a surface is shown");
+	check(body(src, "UInt32 ReimsGraphics::postKept(").find("fb->keptScanout") != std::string::npos,
+	      "and again where the ring was full");
+}
 } // namespace
 
 int main()
@@ -238,6 +262,7 @@ int main()
 	whoBlanks();
 	noPicture();
 	kextsOrder();
+	consolesRows();
 	std::printf("boot_picture_test: %d checks passed\n", checks);
 	return 0;
 }

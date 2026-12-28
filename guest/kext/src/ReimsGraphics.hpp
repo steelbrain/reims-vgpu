@@ -631,6 +631,9 @@ private:
 	IOMemoryMap *mapRoom(UInt64 offset, UInt64 length) const;
 	IOReturn setScanout(const Mode &mode);
 	void setDisplayRate(UInt32 refreshMhz);
+#if defined(__arm64e__)
+	bool holdScanout(const RgfxSetScanout &s, const RgfxRows &rows);
+#endif
 	// The boot screen in the scanout, black, once the display first shows a surface (handleEvent).
 	void clearBootScreen();
 	// The boot screen's picture, out of the scanout before a mode lays it out anew, and back into
@@ -802,6 +805,12 @@ private:
 #if defined(__arm64e__)
 	// And its present (presentOrKeep).
 	RgfxKeptPost<Present> keptPresent;
+	// The scanout of a mode set while the display shows the boot screen, which the host is told once
+	// it shows a surface (holdScanout, clearBootScreen; under stateLock), and then the one that found
+	// no room.
+	RgfxSetScanout bootScanout;
+	bool bootScanoutHeld;
+	RgfxKeptPost<RgfxSetScanout> keptScanout;
 #endif
 
 	// The display's panel (RgfxDisplayPower.hpp): on x86-64, the notification of the display

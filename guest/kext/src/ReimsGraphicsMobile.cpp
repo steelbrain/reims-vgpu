@@ -218,6 +218,8 @@ bool ReimsGraphics::startMobile()
 {
 	mobilePresentSeqno = 0;
 	keptPresent = {};
+	bootScanoutHeld = false;
+	keptScanout = {};
 	mobileTransaction = 0;
 	mobileSwapShowing = nullptr;
 	mobileVblanks = RgfxVblankRest();

@@ -3595,10 +3595,21 @@ reims-vgpu-window's `geometry::fit`), blanks the scanout, sends `SET_SCANOUT`,
 and copies the picture back. The display reads the picture, black, and the
 picture again. So does a mode WindowServer sets before it draws. Nothing else
 draws meanwhile, as IOFramebuffer has the kernel's console let go of the screen
-before the open, and gives it the new rows after. The first present of a surface
-ends this: the picture under it is blanked (`clearBootScreen`). The option ROM
-can't follow the window instead: macOS takes its one mode and framebuffer before
-the kernel starts. An arm64 guest's kext moves no picture yet.
+before the open, and gives it the new rows after. So a verbose boot's text is
+whole up to its last line, and the kernel writes none after the open (filmed on
+macOS 26.7.2); a panic's message in the few seconds from there to WindowServer's
+first frame was not seen. The first present of a surface ends this: the picture
+under it is blanked (`clearBootScreen`). The option ROM can't follow the window
+instead: macOS takes its one mode and framebuffer before the kernel starts.
+
+An arm64 guest's display starts, and sets its mode, long before WindowServer,
+and no one takes the screen from the kernel's console then, whose rows stay the
+boot arguments'. Its kext moves nothing: while the display shows the boot screen
+it keeps a mode with other rows to itself (`holdScanout`), so picture and
+console stay whole, and sends the `SET_SCANOUT` once the display shows a surface
+(`clearBootScreen`). Nothing but that console draws in an arm64 guest's scanout:
+WindowServer's frames are its swaps' surfaces, on the accelerator and in software
+alike, so a guest that shows none needs no other rows.
 
 **QEMU's console.** `reims-graphics-pci`'s QEMU console carries the window's
 input, and shows what the display shows: at each of its updates the device asks

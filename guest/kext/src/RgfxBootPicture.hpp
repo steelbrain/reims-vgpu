@@ -15,6 +15,11 @@
 // before it enables the controller, and hands it the new rows after (IOFramebuffer::newUserClient,
 // open and findConsole, read from IOGraphics' open source; initialize_screen, from xnu's).
 //
+// An arm64 guest's kext moves nothing. Its display starts long before WindowServer, and no one takes
+// the screen from the kernel's console then, whose rows stay the boot arguments'. So the host keeps
+// the firmware's rows, which picture and console are both in, until the display shows a surface
+// (waits).
+//
 // Header-only and free of the kernel's headers, so its native test (tests/boot_picture_test.cpp)
 // builds it as the kext does.
 //
@@ -205,6 +210,11 @@ struct RgfxBootPicture {
 		moving = went = false;
 		return blank;
 	}
+
+	// An arm64 guest's display starts, and its mode has rows `to`: whether the host is told them
+	// only once the display shows a surface, as the kernel's console draws in the firmware's rows
+	// until then.
+	bool waits(const RgfxRows &to) const { return held && !(rows == to); }
 
 	// The display shows a surface, and the picture under it is to be blanked: whether by the
 	// caller, now, or by the move under way.
