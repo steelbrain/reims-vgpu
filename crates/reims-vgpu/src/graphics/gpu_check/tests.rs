@@ -106,7 +106,8 @@ fn a_line_tells_what_did_not_run_from_what_failed() {
 const KNOWN: [(&str, [&str; 2], &str); 1] = [(
     "compute-store-after-branches",
     ["(10de:1e87)", "driver 620.85.02"],
-    "of 4096 words not written, first at 1; right: colours",
+    // Both ways with mixed bits are wrong: one that turns right would stand here too.
+    "; right: colours, colours in a loop",
 )];
 
 /// Every check on the host's device: it is right or says why it did not run, and one altered word

@@ -136,6 +136,18 @@ kernel void store_after_branches(device uint *texels [[buffer(0)]],
     texels[at.y * of.pitch + at.x] = pattern_texel(of.kind, at);
 }
 
+// The same in a loop of four trips, each with a store of its own at a place that the trip before
+// left: a trip that takes one branch leaves the others' values of that trip empty.
+kernel void store_after_branches_in_a_loop(device uint *texels [[buffer(0)]],
+                                           constant Pattern &of [[buffer(1)]],
+                                           uint2 at [[thread_position_in_grid]]) {
+    uint2 p = at & 31;
+    for (uint r = 0; r < 4; r++) {
+        texels[((31 - p.y) * 32 + 31 - p.x) * 4 + r] = pattern_texel(of.kind, p);
+        p = (p.yx + r) & 31;
+    }
+}
+
 // a * b + c by SIMD-group matrices, and the same with a scaled identity for b.
 kernel void simdgroup_matrices(const device float *fa [[buffer(0)]],
                                const device float *fb [[buffer(1)]],

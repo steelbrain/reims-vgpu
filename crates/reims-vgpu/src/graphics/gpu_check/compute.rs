@@ -2,6 +2,7 @@
 //! dispatches that read what the one before them wrote, SIMD-group matrices, and a store that a
 //! driver's compiler loses.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
@@ -176,41 +177,61 @@ fn dispatch_order(gpu: &Gpu) -> Answer {
     Ok(reads)
 }
 
-/// One store of a word that one of the kernel's branches works out. The compiler of NVIDIA's Linux
-/// driver 620.85.02 loses the store on a Turing GPU where the branch mixes the place's bits, of 4032
-/// words of 4096, and keeps it where the word is a colour (measured).
+/// A store of a word that one of the kernel's branches works out: one a thread, and one in each of
+/// four trips of a loop. The compiler of NVIDIA's Linux driver 620.85.02 loses the store on a Turing
+/// GPU where the branch mixes the place's bits, of 4032 words of 4096 where a thread stores one and of
+/// 3968 in the loop, and keeps it where the word is a colour (measured). A compiler may lose the one
+/// and keep the other.
 fn store_after_branches(gpu: &Gpu) -> Answer {
-    const SIDE: u32 = 64;
     const MIXED: u32 = 3;
     const COLORS: u32 = 0;
-    let mixed = |x: u32, y: u32| (x.wrapping_mul(0x9e37_79b1) ^ y).wrapping_mul(0x85eb_ca77);
-    let color = |x: u32, y: u32| {
-        0xff00_0000 | ((x ^ y) & 255) << 16 | ((y * 5) & 255) << 8 | ((x * 3) & 255)
+    let texel = |kind: u32, (x, y): (u32, u32)| {
+        if kind == MIXED {
+            (x.wrapping_mul(0x9e37_79b1) ^ y).wrapping_mul(0x85eb_ca77)
+        } else {
+            0xff00_0000 | ((x ^ y) & 255) << 16 | ((y * 5) & 255) << 8 | ((x * 3) & 255)
+        }
     };
     let mut reads = Vec::new();
-    for (way, kind) in [("mixed bits", MIXED), ("colours", COLORS)] {
-        let expected: Vec<u32> = (0..SIDE * SIDE)
-            .map(|i| (i % SIDE, i / SIDE))
-            .map(|(x, y)| {
-                if kind == MIXED {
-                    mixed(x, y)
-                } else {
-                    color(x, y)
+    for (way, kernel, side, kind) in [
+        ("mixed bits", "store_after_branches", 64, MIXED),
+        ("colours", "store_after_branches", 64, COLORS),
+        (
+            "mixed bits in a loop",
+            "store_after_branches_in_a_loop",
+            32,
+            MIXED,
+        ),
+        (
+            "colours in a loop",
+            "store_after_branches_in_a_loop",
+            32,
+            COLORS,
+        ),
+    ] {
+        let threads = (0..side * side).map(|i| (i % side, i / side));
+        let expected: Vec<u32> = if side == 64 {
+            threads.map(|at| texel(kind, at)).collect()
+        } else {
+            // Each trip stores at the place the one before it left, every place once a trip.
+            let mut words = BTreeMap::new();
+            for (mut x, mut y) in threads {
+                for trip in 0..4 {
+                    let place = ((31 - y) * 32 + 31 - x) * 4 + trip;
+                    words.insert(place, texel(kind, (x, y)));
+                    (x, y) = ((y + trip) & 31, (x + trip) & 31);
                 }
-            })
-            .collect();
+            }
+            words.into_values().collect()
+        };
         let output = gpu.words(&vec![OLD; expected.len()])?;
-        let of = gpu.words(&[SIDE, kind])?;
+        let of = gpu.words(&[side, kind])?;
         let bound = Bound {
             buffers: &[(0, &output), (1, &of)],
             ..Bound::default()
         };
-        let threads = MtlSize::new(u64::from(SIDE), u64::from(SIDE), 1);
-        gpu.run_kernel(
-            "store_after_branches",
-            &bound,
-            (threads, MtlSize::new(16, 16, 1)),
-        )?;
+        let threads = MtlSize::new(u64::from(side), u64::from(side), 1);
+        gpu.run_kernel(kernel, &bound, (threads, MtlSize::new(16, 16, 1)))?;
         let got = gpu.read(&output, expected.len());
         reads.push(stored(way, expected, got));
     }
