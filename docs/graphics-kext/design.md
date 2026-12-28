@@ -4720,6 +4720,12 @@ settings.
   `XI_GesturePinchUpdate`, both by SDL): the window puts two fingers of its
   own in the middle of the trackpad and moves them apart and together by as
   much (`touch::apart`).
+- **Linux's sideways swipe** stays a scroll ("Scrolling"), though on this
+  trackpad it could go back in a browser, as macOS then sets how far it
+  scrolls. Fingers on this trackpad scroll 170 points for 30 mm in 1.5 s, 230
+  in 0.6 s, 530 in 0.25 s and 2300 in 0.1 s, the coast included (measured,
+  26.7.2). Linux's scrolling gives 350 points for them at any speed (worked
+  out from libinput's scale), so a slow swipe would go half as far as it does.
 - **Coasting.** macOS coasts on from the gesture by itself, until a finger
   touches the trackpad. The host's window knows how long that is from the speed
   the fingers lifted at (`Gesture::coast`, from times measured on 11.7.11, 14.8.9

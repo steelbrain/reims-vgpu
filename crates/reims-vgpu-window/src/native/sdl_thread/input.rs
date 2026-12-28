@@ -33,6 +33,11 @@
 //!   guest gets them as one gesture, with its beginning and its end, and coasts on from the speed
 //!   they lifted at ([`Swipe`]), which either leaves to its client. A key or a button down cancels
 //!   a gesture under way and ends the coast; the pointer leaving the window ends it with none.
+//!   Such a scroll doesn't go to the guest's trackpad ([`crate::PointerMotion::touched`]), though a
+//!   sideways one could then go back in a browser: there macOS sets its speed, and a slow swipe
+//!   would scroll half as far. 30 mm in 1.5 s scrolls 170 points on the guest's trackpad (measured,
+//!   26.7.2), and 350 this way at any speed (worked out from libinput's scale). Only a pinch, which
+//!   nothing else carries, goes to the trackpad (`Input::pinch_begins`).
 //! - **Keys** by position ([`super::keymap`]), one down and one up each: the host's repeats are
 //!   dropped, since the guest repeats a held key itself. With no menu of the host's to drive,
 //!   every key goes to the guest while the window has the keyboard, and the window holds the
