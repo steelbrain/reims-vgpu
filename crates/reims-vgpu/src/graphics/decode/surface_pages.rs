@@ -363,6 +363,10 @@
 //! the decoder counts the textures made over such blocks, and such blocks of 16 MiB or more, by it
 //! ([`whys`]).
 //!
+//! The copy of a read-only block, unchanging or not, takes as much of the host's memory as the
+//! block is long. One of 16 MiB or more that its guest can do without
+//! (`RGFX_SURFACE_PAGES_REFUSABLE`) is refused where the host has no room for it ([`copy_room`]).
+//!
 //! **One import a view.** Each pages block's view is one import of its own. On
 //! metal2vulkan-runtime's platform, where the guest took `IMPORT_ADDRESSES`, it is made at the
 //! block's `SURFACE_PAGES` answer ("Addresses the host gives"); else at the block's first
@@ -1195,6 +1199,34 @@ const ROOM_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// How long it sleeps between two looks at the room.
 const ROOM_WAIT_STEP: std::time::Duration = std::time::Duration::from_micros(200);
+
+/// The views as the host's room for copies asks them ([`copy_room`]): the imports of read-only
+/// blocks' views, each a copy of its pages.
+impl<P: Platform> copy_room::Unheld for ViewsLock<P> {
+    fn owed(&self) -> u64 {
+        (self.lock().private.values())
+            .filter(|p| p.access.read_only() && p.view.is_none())
+            .map(|p| p.length)
+            .sum()
+    }
+
+    fn let_go(&self) {
+        let mut v = self.lock();
+        let copies: Vec<cache::Turn> = (v.cache.imported())
+            .filter(|(_, c)| c.idle() && c.access.read_only())
+            .map(|(turn, _)| turn)
+            .collect();
+        let dropped: Vec<_> = (copies.into_iter())
+            .filter_map(|turn| v.cache.drop_import(turn))
+            .collect();
+        v.counts.imports_dropped += dropped.len().to_u64();
+        let worker = Arc::clone(&v.teardown);
+        drop(v);
+        if !dropped.is_empty() {
+            worker.drop_later_unbounded(AGED, 0, dropped);
+        }
+    }
+}
 
 /// A pages block (the module doc): its runs, and the view its `BUFFER_OVER_PAGES` buffers lie
 /// over.
@@ -2658,6 +2690,21 @@ impl<P: Platform> SurfaceViews<P> {
         kept.is_none().then(|| PagesOf::runs(&runs))
     }
 
+    /// Whether the cache keeps the copy a read-only block over `runs`, its process mapping them as
+    /// `access`, takes ([`Self::take_cached`]), so the block needs none of its own.
+    pub(crate) fn keeps_copy(
+        &self,
+        platform: &P,
+        pages: &RgfxSurfacePages,
+        runs: &[RgfxPageRun],
+        access: PagesAccess,
+    ) -> bool {
+        self.checked_runs(platform, pages, runs).is_ok_and(|runs| {
+            let kept = |c: &Cached<P>| c.known && c.import.is_some() && c.access == access;
+            self.cache.find(&runs, runs_hash(&runs), kept).is_some()
+        })
+    }
+
     /// The contexts whose GPU work may write the guest's pages through a pages block's import, each
     /// once: those of the live blocks that hold one, but the read-only blocks', whose buffers drop
     /// the GPU's writes; where `over` is given, only of the blocks with a page in it.
@@ -3915,6 +3962,7 @@ pub(crate) fn count_create_answered(ns: u64, made: bool) {
 }
 
 pub(crate) mod cache;
+pub(crate) mod copy_room;
 #[cfg(test)]
 pub(in crate::graphics) mod guest_ram;
 pub(super) mod saved;
@@ -3929,12 +3977,12 @@ pub(super) mod tests {
         RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_FROM_BUFFER,
         RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
         RGFX_PAGES_WHY_SHADOWED, RGFX_PAGES_WHY_WRITABLE_VOLUME, RGFX_STATUS_INVALID_ARGUMENT,
-        RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_SURFACE_PAGES_CACHED,
+        RGFX_STATUS_NO_MEMORY, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_SURFACE_PAGES_CACHED,
         RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_DEFERRED, RGFX_SURFACE_PAGES_PRIVATE,
-        RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_SHIFT,
-        RgfxBufferOverHostMemory, RgfxManagedBufferCreate, RgfxMsgHeader, RgfxObjectDestroy,
-        RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout, RgfxTextureDescriptor,
-        RgfxTextureFromBuffer,
+        RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_REFUSABLE, RGFX_SURFACE_PAGES_UNCHANGING,
+        RGFX_SURFACE_PAGES_WHY_SHIFT, RgfxBufferOverHostMemory, RgfxManagedBufferCreate,
+        RgfxMsgHeader, RgfxObjectDestroy, RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout,
+        RgfxTextureDescriptor, RgfxTextureFromBuffer,
     };
     use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, GuestRam};
@@ -6102,6 +6150,98 @@ pub(super) mod tests {
             [file_cow, file_cow, PagesAccess::ReadOnly, file_only],
             "each asked as its block"
         );
+    }
+
+    /// A large read-only pages block marked refusable is refused for want of memory, with nothing
+    /// made, where the host would be left less than its own beside the copies already owed, the
+    /// blocks named and not yet copied among them; a small one, one not marked, and one whose copy
+    /// the cache keeps are never. The refusal lets go of the copies the cache keeps for no block. One
+    /// marked refusable and not read-only is an invalid argument
+    #[test]
+    fn a_large_read_only_block_is_refused_where_the_host_has_no_room_for_its_copy() {
+        use copy_room::{CopyRoom, LEAST};
+        const IMPORTS: u64 = 0x6_0000_0000;
+        const KEEP: u64 = 2 << 30;
+        let page = rig(1).page;
+        let large = LEAST / page;
+        let mut r = rig(4 * large);
+        let made = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&made);
+        let imports: ViewImports<FakePlatform> = Arc::new(move |_, _, _, _, then| {
+            let at = IMPORTS + count.fetch_add(1, Ordering::Relaxed) * 0x1000_0000;
+            Some((at, then, crate::platform::fake_known_switch()))
+        });
+        r.dec.set_view_imports(imports);
+        let free = Arc::new(AtomicU64::new(KEEP + 2 * LEAST));
+        let host = Arc::clone(&free);
+        r.dec.set_copy_room(CopyRoom::new(
+            Arc::new(move || Some(host.load(Ordering::Relaxed))),
+            KEEP,
+        ));
+        let read_only = RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY;
+        let refusable = read_only | RGFX_SURFACE_PAGES_REFUSABLE;
+        let block = |n: u64| BLOCK + n * 0x8000;
+        assert_eq!(
+            r.pages_flagged(
+                BLOCK,
+                0,
+                &[(0, 1)],
+                page,
+                RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_REFUSABLE
+            ),
+            RGFX_STATUS_INVALID_ARGUMENT
+        );
+
+        // Two have room, the first copied and the second owed, and no third.
+        let of = |n: u64| [(n * large, large)];
+        assert_eq!(
+            r.pages_flagged(block(0), 0, &of(0), LEAST, refusable),
+            RGFX_STATUS_OK
+        );
+        assert_ne!(r.dec.pages_address(&r.device, block(0)), 0);
+        free.fetch_sub(LEAST, Ordering::Relaxed);
+        assert_eq!(
+            r.pages_flagged(block(1), 0, &of(1), LEAST, refusable),
+            RGFX_STATUS_OK
+        );
+        assert_eq!(
+            r.pages_flagged(block(2), 0, &of(2), LEAST, refusable),
+            RGFX_STATUS_NO_MEMORY,
+            "the host keeps its own"
+        );
+        assert!(!r.dec.views_of_surfaces().private.contains_key(&block(2)));
+        assert_eq!(
+            r.pages_flagged(block(2), 0, &[(2 * large, 1)], page, refusable),
+            RGFX_STATUS_OK,
+            "a small one"
+        );
+        assert_eq!(
+            r.pages_flagged(block(3), 0, &of(3), LEAST, read_only),
+            RGFX_STATUS_OK,
+            "one the guest can't do without"
+        );
+
+        // The first's copy, kept once its block went, serves a block over the same pages; once
+        // that one went too, the next refusal lets go of it.
+        let release = |r: &Rig, at| {
+            (r.dec).block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
+            r.dec.flush_surfaces();
+        };
+        release(&r, block(0));
+        assert_eq!(
+            r.pages_flagged(block(4), 0, &of(0), LEAST, refusable),
+            RGFX_STATUS_OK,
+            "the cache keeps its copy"
+        );
+        assert_ne!(r.dec.pages_address(&r.device, block(4)), 0);
+        assert_eq!(made.load(Ordering::Relaxed), 1, "no copy more");
+        release(&r, block(4));
+        assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 1);
+        assert_eq!(
+            r.pages_flagged(block(5), 0, &of(2), LEAST, refusable),
+            RGFX_STATUS_NO_MEMORY
+        );
+        assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 0);
     }
 
     /// A `BUFFER_OVER_PAGES` longer than the device's `maxBufferLength`, which the bundle's

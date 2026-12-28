@@ -2458,6 +2458,8 @@ only where no negotiation can carry it.
   a barrier over what its own pass renders where it reads that through an image
   the pass's end copies into the planes, so by kinds alone it would refuse one
   whose barrier is over another texture.
+- Bit 79, `PAGES_NO_MEMORY`: "The host's memory for its copies", below. The
+  kexts use it with no word to the bundle.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed
@@ -5957,6 +5959,21 @@ same pages.
 
 Memory that is neither takes a read-only block, with why not in the block's
 flags (`RGFX_PAGES_WHY_*`), a diagnostic the host counts its copies by.
+
+**The host's memory for its copies.** The host's copy of a read-only block, one
+of unchanging pages too, is as long as the block, in memory beside the guest's.
+A program that lays buffers over gigabytes of files, as one that runs a language
+model does, takes as many of the host's, which would run out. So the kext marks
+each such block `RGFX_SURFACE_PAGES_REFUSABLE`, but WindowServer's, where the
+device offers `PAGES_NO_MEMORY`. The host answers one of 16 MiB or more
+`RGFX_STATUS_NO_MEMORY` where its copy would leave the host less than 2 GiB and a
+sixteenth of its memory, past the guest's RAM not touched yet and the copies it
+owes for blocks named before
+(`crates/reims-vgpu/src/graphics/decode/surface_pages/copy_room.rs`), and lets go
+of the copies it keeps for no block. The kext then answers the bundle
+`kIOReturnCannotWire`, the bundle asks again for up to 2 s, and the app's buffer
+is nil, as where the guest itself has too little memory left to wire. The host
+counts the refusals (`read-only-pages-no-memory`) and logs the first.
 
 **Import addresses.** Where the guest took `IMPORT_ADDRESSES` (feature bit
 61), a no-copy buffer over a pages block lies at the GPU address the host

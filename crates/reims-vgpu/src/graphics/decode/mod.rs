@@ -65,6 +65,8 @@
 //!   caches' users until its commit returns; a download with nothing to copy is answered under
 //!   it. A view's mapping and import are made with
 //!   neither held ([`surface_pages::SurfaceViews::surface_pages`]).
+//! - `copy_room` ([`surface_pages::copy_room::CopyRoom`]), the host's room for copies of read-only
+//!   pages, while a `SURFACE_PAGES` has the host read it; before `surface_views`.
 //! - `unsettled` ([`worker::Unsettled`]), the blocks whose `SURFACE_PAGES` the surface
 //!   worker has yet to carry out, or whose view, made after its answer, the views worker has yet
 //!   to make, taken alone; a message that names one waits for it holding no
@@ -138,26 +140,27 @@ use reims_vgpu_graphics::wire::{
     RGFX_RENDER_PIPELINE_PRIVATE_STATE, RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED,
     RGFX_RENDER_PIPELINE_SUPPORT_ICB, RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE,
     RGFX_RESOURCE_ID_LIMIT, RGFX_RESOURCE_ID_SMALL_CHUNK, RGFX_RESOURCE_ID_SMALL_CHUNKS,
-    RGFX_SAMPLER_CREATE_EXT_OFFSET, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK,
-    RGFX_STATUS_REFUSED, RGFX_SURFACE_FACTS_OFFSET, RGFX_SURFACE_NO_WRITERS,
+    RGFX_SAMPLER_CREATE_EXT_OFFSET, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NO_MEMORY,
+    RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_SURFACE_FACTS_OFFSET, RGFX_SURFACE_NO_WRITERS,
     RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_COPY_ON_WRITE,
     RGFX_SURFACE_PAGES_DEFERRED, RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY,
-    RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_MASK, RGFX_YCBCR_MATRIX_DCI_P3,
-    RGFX_YCBCR_MATRIX_ITU_R_601_4, RGFX_YCBCR_MATRIX_ITU_R_709_2, RGFX_YCBCR_MATRIX_ITU_R_2020,
-    RGFX_YCBCR_MATRIX_NONE, RGFX_YCBCR_MATRIX_OTHER, RGFX_YCBCR_MATRIX_P3_D65,
-    RGFX_YCBCR_MATRIX_SMPTE_240M_1995, RgfxBufferAtOffset, RgfxBufferCreate,
-    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled,
-    RgfxCbSubmitted, RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate,
-    RgfxEventSignalled, RgfxFunctionConstant, RgfxHeapCreate, RgfxHeapOverHostMemory,
-    RgfxHeapTextureSizeAndAlign, RgfxLinearTextureFromBuffer, RgfxLinkedFunction,
-    RgfxMeshPipelineReflection, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
-    RgfxObjectDestroy, RgfxPageRun, RgfxPipelineReflection, RgfxQueueCreate, RgfxQueueCreateFlags,
-    RgfxRenderPipelineCreate, RgfxRenderPipelinePrivateState, RgfxResourceIdChunk,
-    RgfxSamplerCreate, RgfxSamplerCreateExt, RgfxSamplerState, RgfxSharedEventCreate,
-    RgfxSharedEventSetValue, RgfxSizeAndAlign, RgfxStencilDescriptor, RgfxSurfaceFacts,
-    RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxSurfaceWriter, RgfxSurfaceWriters,
-    RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureDidModifyData, RgfxTextureFromBuffer,
-    RgfxTextureFromIOSurface, RgfxVertexAttribute, RgfxVertexBufferLayout, RgfxVideoSessionCreate,
+    RGFX_SURFACE_PAGES_REFUSABLE, RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_MASK,
+    RGFX_YCBCR_MATRIX_DCI_P3, RGFX_YCBCR_MATRIX_ITU_R_601_4, RGFX_YCBCR_MATRIX_ITU_R_709_2,
+    RGFX_YCBCR_MATRIX_ITU_R_2020, RGFX_YCBCR_MATRIX_NONE, RGFX_YCBCR_MATRIX_OTHER,
+    RGFX_YCBCR_MATRIX_P3_D65, RGFX_YCBCR_MATRIX_SMPTE_240M_1995, RgfxBufferAtOffset,
+    RgfxBufferCreate, RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxCbComplete,
+    RgfxCbScheduled, RgfxCbSubmitted, RgfxColorAttachmentDesc, RgfxComputePipelineCreate,
+    RgfxDepthStencilCreate, RgfxEventSignalled, RgfxFunctionConstant, RgfxHeapCreate,
+    RgfxHeapOverHostMemory, RgfxHeapTextureSizeAndAlign, RgfxLinearTextureFromBuffer,
+    RgfxLinkedFunction, RgfxMeshPipelineReflection, RgfxMeshRenderPipelineCreate, RgfxMsgHeader,
+    RgfxObjectCreate, RgfxObjectDestroy, RgfxPageRun, RgfxPipelineReflection, RgfxQueueCreate,
+    RgfxQueueCreateFlags, RgfxRenderPipelineCreate, RgfxRenderPipelinePrivateState,
+    RgfxResourceIdChunk, RgfxSamplerCreate, RgfxSamplerCreateExt, RgfxSamplerState,
+    RgfxSharedEventCreate, RgfxSharedEventSetValue, RgfxSizeAndAlign, RgfxStencilDescriptor,
+    RgfxSurfaceFacts, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxSurfaceWriter,
+    RgfxSurfaceWriters, RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureDidModifyData,
+    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxVertexAttribute, RgfxVertexBufferLayout,
+    RgfxVideoSessionCreate,
 };
 use reims_vgpu_video::core::device_memory::{DeviceMemory, MemoryLife};
 use reims_vgpu_vulkan::answer::{Most, Timed};
@@ -201,7 +204,8 @@ const SURFACE_PAGES_FLAGS: u32 = RGFX_SURFACE_PAGES_CACHED
     | RGFX_SURFACE_PAGES_READ_ONLY
     | RGFX_SURFACE_PAGES_UNCHANGING
     | RGFX_SURFACE_PAGES_COPY_ON_WRITE
-    | RGFX_SURFACE_PAGES_WHY_MASK;
+    | RGFX_SURFACE_PAGES_WHY_MASK
+    | RGFX_SURFACE_PAGES_REFUSABLE;
 
 /// Where a heap over a block of the Shared pool lies, as its entry's span names it: this plus its
 /// offset in the pool ([`RGFX_CMD_HEAP_OVER_POOL`]). Past any offset in the region, so no region
@@ -1301,6 +1305,9 @@ pub(crate) struct Shared<P: Platform> {
     /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]),
     /// under their lock, whose long holds are logged ([`surface_pages::ViewsLock`]).
     surface_views: surface_pages::ViewsLock<P>,
+    /// The host's room for its copies of read-only pages, where the device has it asked
+    /// ([`GraphicsDecoder::set_copy_room`]); without it, no block is refused for want of room.
+    copy_room: OnceLock<surface_pages::copy_room::CopyRoom>,
     /// The region's stretches or blocks imported whole ([`region_stretch`]).
     region_stretches: Mutex<region_stretch::Stretches<P>>,
     /// The device's resets so far, the views' count ([`surface_pages::SurfaceViews::resets`]):
@@ -2188,6 +2195,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ),
                 Arc::clone(&views_now),
             ),
+            copy_room: OnceLock::new(),
             region_stretches: Mutex::default(),
             views_resets,
             guest_memory: OnceLock::new(),
@@ -2959,6 +2967,32 @@ impl<P: Platform> GraphicsDecoder<P> {
             .set_view_run_imports(imports);
     }
 
+    /// `room` is asked for the host's copy of each large read-only pages block the guest can do
+    /// without ([`RGFX_SURFACE_PAGES_REFUSABLE`]), and refuses one it has no room for. Set once, at
+    /// the device's make.
+    pub(crate) fn set_copy_room(&self, room: surface_pages::copy_room::CopyRoom) {
+        // A second is the caller's mistake, and the first stands.
+        let _ = self.shared.copy_room.set(room);
+    }
+
+    /// Whether the host has room for its copy of the read-only pages block `pages` names by
+    /// `runs`, its process mapping them as `access`: the views' cache's copy, where it keeps one, or
+    /// one of its own ([`surface_pages::copy_room`]).
+    fn has_copy_room(
+        &self,
+        pages: &RgfxSurfacePages,
+        runs: &[RgfxPageRun],
+        access: PagesAccess,
+    ) -> bool {
+        let Some(room) = self.shared.copy_room.get() else {
+            return true;
+        };
+        let views = &self.shared.surface_views;
+        pages.length < surface_pages::copy_room::LEAST
+            || (views.lock()).keeps_copy(&self.platform, pages, runs, access)
+            || room.take(pages.length, self.platform.clock().now_mono(), views)
+    }
+
     /// Carries out the `SURFACE_PAGES` `settle` began: the view of `runs` for the block `pages`
     /// names, which its `BUFFER_OVER_SURFACE_PAGES` buffers lie over, with a buffer over it on
     /// `device` that holds its import: [`RGFX_STATUS_OK`], else [`RGFX_STATUS_REFUSED`] with
@@ -2972,7 +3006,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// a block of pages that never change, which the platform's known import reads once,
     /// [`RGFX_SURFACE_PAGES_COPY_ON_WRITE`] saying the process maps them copy-on-write (one
     /// marked unchanging and not read-only, or copy-on-write and not unchanging, is
-    /// [`RGFX_STATUS_INVALID_ARGUMENT`]); else
+    /// [`RGFX_STATUS_INVALID_ARGUMENT`]), and one marked [`RGFX_SURFACE_PAGES_REFUSABLE`] with it
+    /// a block the guest can do without: [`RGFX_STATUS_NO_MEMORY`], with nothing made, where the
+    /// host has no room for its copy of the pages ([`surface_pages::copy_room`]; one so marked and
+    /// not read-only is [`RGFX_STATUS_INVALID_ARGUMENT`]); else
     /// one marked [`RGFX_SURFACE_PAGES_CACHED`] may be given a device cache, and with it one
     /// marked [`RGFX_SURFACE_PAGES_DEFERRED`] or [`RGFX_SURFACE_PAGES_ATTACH`] is a deferred
     /// block or its pages ([`Self::deferred_surface_pages`]); and one with a flag outside
@@ -3174,6 +3211,20 @@ impl<P: Platform> GraphicsDecoder<P> {
             (true, false) => PagesAccess::ReadOnly,
             (true, true) => PagesAccess::Unchanging { copy_on_write },
         };
+        // Only a read-only block's pages are copied, so only one of those is refused for want of
+        // memory.
+        let refusable = flags & RGFX_SURFACE_PAGES_REFUSABLE != 0;
+        if refusable && !read_only {
+            log::warn!(
+                "the IOSurface block at {:#x}: marked refusable with flags {flags:#x}, which are no \
+                 read-only pages': refused",
+                pages.block_offset
+            );
+            return Some(RGFX_STATUS_INVALID_ARGUMENT);
+        }
+        if refusable && !self.has_copy_room(pages, runs, access) {
+            return Some(RGFX_STATUS_NO_MEMORY);
+        }
         // A cached block's own layout lays out its cache.
         let carried = match layout {
             Some(layout) if cached && !private => {

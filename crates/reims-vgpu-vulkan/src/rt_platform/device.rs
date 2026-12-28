@@ -1239,7 +1239,8 @@ fn device_line(
 }
 
 /// What a host whose GPU shares its memory keeps of it for itself, beside a sixteenth of it, past a
-/// VM's RAM and what the VM's device holds ([`limit_beside_the_guest`]).
+/// VM's RAM and what the VM's device holds ([`limit_beside_the_guest`]); `reims-vgpu` keeps as much
+/// of every host's where it copies a program's pages (`graphics::decode::surface_pages::copy_room`).
 const HOST_S_OWN: u64 = 2 << 30;
 
 /// The least of the host's memory a device whose GPU shares it may hold for a guest of as much RAM

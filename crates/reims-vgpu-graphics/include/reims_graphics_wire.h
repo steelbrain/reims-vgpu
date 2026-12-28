@@ -1755,8 +1755,8 @@
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`],
-// [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`], [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`] and
-// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`] where the host offers them; 0 from a host older than
+// [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`], [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`],
+// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`] and [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`] where the host offers them; 0 from a host older than
 // it, as at any offset a host does not know. A write is ignored. Bit 1 is offered by no host:
 // hosts built before the hold word left the block's header offered `SURFACE_HOLD` there, with the
 // word in the header, and kexts built before it take it; a write of it takes nothing, so such a
@@ -1973,6 +1973,12 @@
 // one over other textures. A guest without it sends a barrier of the resources' kinds as scopes,
 // render targets among them for any texture. Used with no take. Every host offers it.
 #define RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES (1 << 14)
+
+// `FEATURES_EXT` bit 15, feature bit 79, `PAGES_NO_MEMORY`: a read-only pages block's
+// `SURFACE_PAGES` may carry [`RGFX_SURFACE_PAGES_REFUSABLE`], and is then answered
+// [`RGFX_STATUS_NO_MEMORY`] where the host has too little memory left for its copy of the pages.
+// Used with no take. Every host offers it.
+#define RGFX_FEATURE_EXT_PAGES_NO_MEMORY (1 << 15)
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
@@ -2317,6 +2323,11 @@
 // work begun before the loss may still write what the guest lets go of. Nothing tells when it no
 // longer does, so the guest keeps it all from use, its pages wired, until the VM restarts.
 #define RGFX_STATUS_LOST 7
+
+// `COMPLETE`'s status, of a `SURFACE_PAGES` with [`RGFX_SURFACE_PAGES_REFUSABLE`]: the host has too
+// little memory left for its copy of the pages; nothing was done. It may have some later, as
+// blocks are released.
+#define RGFX_STATUS_NO_MEMORY 8
 
 // Scanout pixels: 32-bit BGRA8, `kIO32BGRAPixelFormat`, the one format there is.
 #define RGFX_SCANOUT_BYTES_PER_PIXEL 4
@@ -3488,6 +3499,14 @@
 // [`RGFX_SURFACE_PAGES_WHY_SHIFT`]: the pages were unchanging, and the kext refused the block so
 // marked.
 #define RGFX_PAGES_WHY_REFUSED 8
+
+// [`RgfxSurfacePagesCache::flags`], with [`RGFX_SURFACE_PAGES_READ_ONLY`], where the host offers
+// [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`]: the guest can do without the block, its process getting no
+// buffer, so the host answers [`RGFX_STATUS_NO_MEMORY`] rather than run out of memory for its copy
+// of the pages. The kext marks every process's blocks so but WindowServer's, which draws every
+// program's windows. One without [`RGFX_SURFACE_PAGES_READ_ONLY`] is
+// [`RGFX_STATUS_INVALID_ARGUMENT`].
+#define RGFX_SURFACE_PAGES_REFUSABLE (1 << 12)
 
 // Where a `SURFACE_PAGES` message's [`RgfxSurfacePagesLayout`] starts: right after its
 // [`RgfxSurfacePagesCache`].

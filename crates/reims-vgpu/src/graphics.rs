@@ -91,9 +91,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES,
     RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES, RGFX_FEATURE_EXT_DISPLAY_RATE,
     RGFX_FEATURE_EXT_MANAGED_OWN_COPY, RGFX_FEATURE_EXT_MANAGED_PLACE,
-    RGFX_FEATURE_EXT_PIPELINE_AWAIT, RGFX_FEATURE_EXT_QUEUE_COUNT,
-    RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES, RGFX_FEATURE_EXT_RESUMED,
-    RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
+    RGFX_FEATURE_EXT_PAGES_NO_MEMORY, RGFX_FEATURE_EXT_PIPELINE_AWAIT,
+    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES,
+    RGFX_FEATURE_EXT_RESUMED, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
     RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HOST_TIME,
     RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES, RGFX_FEATURE_IMPORT_ADDRESSES,
@@ -170,7 +170,7 @@ use crate::graphics::decode::answers::Answer;
 use crate::graphics::decode::early::EarlyBuffers;
 use crate::graphics::decode::prepass::{Ahead, Prepass, WalkEnd};
 use crate::graphics::decode::shares::ListenSink;
-use crate::graphics::decode::surface_pages::PagesOf;
+use crate::graphics::decode::surface_pages::{PagesOf, copy_room};
 use crate::graphics::decode::worker::{Job, Settle, Unsettled, Worker};
 use crate::graphics::decode::{
     AheadSinks, Begun, CacheImports, CompiledPipeline, CompletionSink, DecodeError, Decoders,
@@ -1151,6 +1151,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             if let Some(run_imports) = platform.view_run_imports() {
                 decoder.set_view_run_imports(run_imports);
             }
+            // The host's copies of a program's read-only pages leave it memory of its own.
+            decoder.set_copy_room(copy_room::CopyRoom::new(
+                Arc::new(reims_vgpu_vulkan::os::free_memory_beside_guest),
+                copy_room::kept(reims_vgpu_vulkan::os::host_memory()),
+            ));
             // Each texture over a device cache is a view of its shape's image, the platform's
             // (`ApiPlatform::shape_image`, `decode::surface_shapes`).
             let in_place = Arc::clone(&platform);
@@ -1399,6 +1404,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_EXT_PIPELINE_AWAIT
                 | RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES
                 | RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES
+                | RGFX_FEATURE_EXT_PAGES_NO_MEMORY
                 | managed_features(unified_memory)
                 // A device of one memory may make an image in place over the guest's
                 // pages it imports by copying the bytes out and back, so it offers the hold that

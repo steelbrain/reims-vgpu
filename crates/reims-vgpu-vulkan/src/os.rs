@@ -28,6 +28,10 @@ pub(crate) mod compile_helper;
 pub fn free_memory_beside_guest() -> Option<u64> {
     compile_helper::room_of_host()
 }
+/// The host's physical memory, in bytes; `None` where the OS does not say.
+pub fn host_memory() -> Option<u64> {
+    compile_helper::host_memory()
+}
 /// The longest a pipeline compile's helper process may run, its time cap: also the most the
 /// device's reset waits for the GPU work committed before it (`reims-vgpu`'s graphics device's
 /// settle).
