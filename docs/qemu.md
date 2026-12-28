@@ -683,13 +683,22 @@ did not show the memfd's bytes, and never did again until they were freed. Of
 first touched by a read, then written and collapsed, lost its write each time;
 one first touched by a write, as the prealloc touches the RAM, lost none.
 
-khugepaged breaks such dma-bufs without any `MADV_COLLAPSE` too. **Measured**
-with a test on an AMD host, on Linux 7.3.1 in a small VM, with khugepaged's
-scan at its fastest and 64 MiB of shared memory: 6 of 27,477 dma-bufs no longer
-showed the memory, while khugepaged moved 246 blocks. No write was lost, in 32
-million rounds of a vCPU's and 349 million of a process's, with 710 and 919
-blocks collapsed beside them. That is a stress loop, and says nothing of how
-often it happens in use. No loss in a macOS VM is traced to it.
+khugepaged does both without any `MADV_COLLAPSE`. **Measured** with tests on
+Linux 7.3.1 in small VMs, with khugepaged's scan at its fastest:
+- dma-bufs, on an AMD host, over 64 MiB of shared memory: 6 of 27,477 no longer
+  showed the memory, while khugepaged moved 246 blocks;
+- a process's writes, on an Intel host, in a VM that swapped to compressed
+  memory: 86 lost, once, all in one 2 MiB block at one time, in 58 million
+  rounds with 775 blocks collapsed beside them. The pages showed what had stood
+  there 2 to 8 writes earlier. Three more such runs lost none, one on the Intel
+  host (49 million rounds) and two on the AMD one (164 and 186 million);
+- a vCPU's writes: none lost, in any run.
+
+That the writes went by the lost dirty bit (`1f54708f40b8`) is read from the
+kernel's source, and not proven. Without the guard below, guest memory that
+QEMU writes itself, such as what a disk read brings, could turn old again on a
+host that swaps. These are stress loops, and say nothing of how often it
+happens in use. No loss in a macOS VM is traced to it.
 
 The RAM, the region and the displays' scanouts take `MADV_NOHUGEPAGE` there,
 which refuses khugepaged whatever `shmem_enabled` says (without either advice
