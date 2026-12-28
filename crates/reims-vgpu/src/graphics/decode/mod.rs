@@ -1235,6 +1235,10 @@ impl<P: Platform> TableWalk<P> {
     }
 }
 
+/// The bytes a device may still hold of the host's memory (`ApiPlatform::memory_room`), `None` where
+/// it has no limit.
+type DeviceRoom<P> = fn(&<P as Platform>::Device) -> Option<u64>;
+
 /// What the decoder keeps for every context, behind locks of its own (the module doc's list).
 pub(crate) struct Shared<P: Platform> {
     /// The platform whose device the decoder drives, held for the descriptor builders
@@ -1307,10 +1311,7 @@ pub(crate) struct Shared<P: Platform> {
     surface_views: surface_pages::ViewsLock<P>,
     /// The host's room for its copies of read-only pages, where the device has it asked
     /// ([`GraphicsDecoder::set_copy_room`]); without it, no block is refused for want of room.
-    copy_room: OnceLock<(
-        surface_pages::copy_room::CopyRoom,
-        fn(&P::Device) -> Option<u64>,
-    )>,
+    copy_room: OnceLock<(surface_pages::copy_room::CopyRoom, DeviceRoom<P>)>,
     /// The region's stretches or blocks imported whole ([`region_stretch`]).
     region_stretches: Mutex<region_stretch::Stretches<P>>,
     /// The device's resets so far, the views' count ([`surface_pages::SurfaceViews::resets`]):
@@ -2977,7 +2978,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     pub(crate) fn set_copy_room(
         &self,
         room: surface_pages::copy_room::CopyRoom,
-        device_room: fn(&P::Device) -> Option<u64>,
+        device_room: DeviceRoom<P>,
     ) {
         // A second is the caller's mistake, and the first stands.
         let _ = self.shared.copy_room.set((room, device_room));
