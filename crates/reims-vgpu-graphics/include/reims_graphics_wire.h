@@ -2281,6 +2281,11 @@
 // notches glide.
 #define RGFX_EVT_SCROLL_STEP 266
 
+// Event `TOUCHES` ([`RgfxTouches`]), sent only to a guest whose devices since its last start
+// ([`RGFX_CMD_SCROLL_DEVICES`]) take it ([`RGFX_SCROLL_DEVICE_TOUCHES`]): where the fingers of a
+// gesture on the host's touchpad are now, for the guest's own trackpad.
+#define RGFX_EVT_TOUCHES 267
+
 // `COMPLETE`'s status: the command was done.
 #define RGFX_STATUS_OK 0
 
@@ -3255,6 +3260,11 @@
 // other guest.
 #define RGFX_SCROLL_DEVICE_PHASES (1 << 3)
 
+// [`RgfxScrollDevices`]'s `devices`: the guest has a trackpad of its own to put fingers on
+// ([`RGFX_EVT_TOUCHES`]), which macOS reads its gestures from. A host built before it reads the
+// other bits alone.
+#define RGFX_SCROLL_DEVICE_TOUCHES (1 << 4)
+
 // [`RgfxScrollStep`]'s `flags`: the notches glide, over a few of the guest's frames; without it
 // they turn the guest's wheel whole, at once.
 #define RGFX_SCROLL_STEP_GLIDE (1 << 0)
@@ -3285,6 +3295,15 @@
 
 // [`RgfxScrollStep`]'s `phase`: the fingers lifted without scrolling.
 #define RGFX_SCROLL_PHASE_CANCELLED 5
+
+// The most fingers a [`RgfxTouches`] holds.
+#define RGFX_TOUCHES_MAX 5
+
+// Half the width of the trackpad [`RgfxTouch`]'s `x` lies on, in 1/100 mm.
+#define RGFX_TOUCH_HALF_WIDTH 8000
+
+// Half its height, in 1/100 mm.
+#define RGFX_TOUCH_HALF_HEIGHT 5700
 
 // [`RgfxPointerOver`]'s `buttons`: the left button held.
 #define RGFX_POINTER_BUTTON_LEFT (1 << 0)
@@ -8343,6 +8362,37 @@ typedef struct {
   // [`RGFX_TEXTURE_VIEW_SWIZZLE`]; 0 without it.
   uint32_t swizzle;
 } RgfxTextureView;
+
+// One finger of a [`RgfxTouches`].
+typedef struct {
+  // Which finger it is: the same from its touch to its lift, and no other's of the event.
+  uint32_t finger;
+  // Its place right of the trackpad's middle, in 1/100 mm, within
+  // [`RGFX_TOUCH_HALF_WIDTH`] of it.
+  int32_t x;
+  // Its place above the middle (away from the person), within [`RGFX_TOUCH_HALF_HEIGHT`].
+  int32_t y;
+} RgfxTouch;
+
+// `TOUCHES`: every finger on the guest's trackpad at the host's time `time_us`, `count` of them in
+// `fingers`. A finger of the last `TOUCHES` that this one leaves out has lifted, and
+// one it did not have has touched. The host sends the fingers of gestures alone, two or more, so
+// they never move the guest's pointer, and one with no finger at each gesture's end. One that
+// finds the ring held or full waits for the next refresh, and a later one of the same fingers
+// takes its place (docs/graphics-kext/design.md, "The guest's trackpad").
+typedef struct {
+  // [`RGFX_EVT_TOUCHES`], `seqno` 0.
+  RgfxMsgHeader header;
+  // The fingers in `fingers`, at most [`RGFX_TOUCHES_MAX`]; those past them are 0.
+  uint32_t count;
+  // When they were there, on a clock of the host's in microseconds, wrapping, so that the guest's
+  // trackpad tells of them as far apart in time; 0 where the host does not say.
+  uint32_t time_us;
+  // The fingers.
+  RgfxTouch fingers[RGFX_TOUCHES_MAX];
+  // 0.
+  uint32_t reserved_54;
+} RgfxTouches;
 
 // One `Managed` buffer an [`RGFX_OP_UPLOADS_WRITTEN`] names, and the bytes its command buffer
 // wrote there from its start.

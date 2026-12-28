@@ -293,6 +293,8 @@ include = [
     "RgfxTextureFromIOSurface",
     "RgfxTextureReplaceRegion",
     "RgfxTextureView",
+    "RgfxTouch",
+    "RgfxTouches",
     "RgfxUploadWritten",
     "RgfxVblank",
     "RgfxVertexAttribute",

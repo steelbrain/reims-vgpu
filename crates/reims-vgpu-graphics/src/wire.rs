@@ -1200,6 +1200,10 @@ pub const RGFX_EVT_RESUMED: u32 = 0x109;
 /// host's wheel or trackpad scrolled, with where it is in its gesture and whether a wheel's
 /// notches glide.
 pub const RGFX_EVT_SCROLL_STEP: u32 = 0x10a;
+/// Event `TOUCHES` ([`RgfxTouches`]), sent only to a guest whose devices since its last start
+/// ([`RGFX_CMD_SCROLL_DEVICES`]) take it ([`RGFX_SCROLL_DEVICE_TOUCHES`]): where the fingers of a
+/// gesture on the host's touchpad are now, for the guest's own trackpad.
+pub const RGFX_EVT_TOUCHES: u32 = 0x10b;
 
 /// `COMPLETE`'s status: the command was done.
 pub const RGFX_STATUS_OK: u32 = 0;
@@ -2644,6 +2648,10 @@ pub const RGFX_SCROLL_DEVICE_GLIDE: u32 = 1 << 2;
 /// ([`RgfxScrollStep`]'s `phase` and `momentum`, and [`RGFX_SCROLL_STEP_COAST`]), which reach no
 /// other guest.
 pub const RGFX_SCROLL_DEVICE_PHASES: u32 = 1 << 3;
+/// [`RgfxScrollDevices`]'s `devices`: the guest has a trackpad of its own to put fingers on
+/// ([`RGFX_EVT_TOUCHES`]), which macOS reads its gestures from. A host built before it reads the
+/// other bits alone.
+pub const RGFX_SCROLL_DEVICE_TOUCHES: u32 = 1 << 4;
 
 /// [`RgfxScrollStep`]'s `flags`: the notches glide, over a few of the guest's frames; without it
 /// they turn the guest's wheel whole, at once.
@@ -2727,6 +2735,52 @@ pub struct RgfxScrollStep {
     pub reserved_2c: u32,
 }
 
+/// The most fingers a [`RgfxTouches`] holds.
+pub const RGFX_TOUCHES_MAX: u32 = 5;
+/// Half the width of the trackpad [`RgfxTouch`]'s `x` lies on, in 1/100 mm.
+pub const RGFX_TOUCH_HALF_WIDTH: i32 = 8000;
+/// Half its height, in 1/100 mm.
+pub const RGFX_TOUCH_HALF_HEIGHT: i32 = 5700;
+
+/// One finger of a [`RgfxTouches`].
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxTouch {
+    /// Which finger it is: the same from its touch to its lift, and no other's of the event.
+    pub finger: u32,
+    /// Its place right of the trackpad's middle, in 1/100 mm, within
+    /// [`RGFX_TOUCH_HALF_WIDTH`] of it.
+    pub x: i32,
+    /// Its place above the middle (away from the person), within [`RGFX_TOUCH_HALF_HEIGHT`].
+    pub y: i32,
+}
+
+/// `TOUCHES`: every finger on the guest's trackpad at the host's time `time_us`, `count` of them in
+/// `fingers`. A finger of the last `TOUCHES` that this one leaves out has lifted, and
+/// one it did not have has touched. The host sends the fingers of gestures alone, two or more, so
+/// they never move the guest's pointer, and one with no finger at each gesture's end. One that
+/// finds the ring held or full waits for the next refresh, and a later one of the same fingers
+/// takes its place (docs/graphics-kext/design.md, "The guest's trackpad").
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxTouches {
+    /// [`RGFX_EVT_TOUCHES`], `seqno` 0.
+    pub header: RgfxMsgHeader,
+    /// The fingers in `fingers`, at most [`RGFX_TOUCHES_MAX`]; those past them are 0.
+    pub count: u32,
+    /// When they were there, on a clock of the host's in microseconds, wrapping, so that the guest's
+    /// trackpad tells of them as far apart in time; 0 where the host does not say.
+    pub time_us: u32,
+    /// The fingers.
+    pub fingers: [RgfxTouch; RGFX_TOUCHES_MAX as usize],
+    /// 0.
+    pub reserved_54: u32,
+}
+
 /// [`RgfxPointerOver`]'s `buttons`: the left button held.
 pub const RGFX_POINTER_BUTTON_LEFT: u32 = 1 << 0;
 /// [`RgfxPointerOver`]'s `buttons`: the right button held.
@@ -2771,6 +2825,7 @@ const _: () = {
     assert!(offset_of!(RgfxPointerLook, display) == 16);
     assert!(offset_of!(RgfxScroll, fine_up) == 24);
     assert!(offset_of!(RgfxScrollStep, flags) == 32);
+    assert!(offset_of!(RgfxTouches, fingers) == 24);
     assert!(RGFX_CONTROL_RING_DATA_SIZE.is_power_of_two());
     assert!(
         RGFX_RING_HEADER_SIZE as u64 + RGFX_CONTROL_RING_DATA_SIZE as u64 <= RGFX_CONTROL_RING_SPAN

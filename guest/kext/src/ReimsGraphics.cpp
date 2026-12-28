@@ -21,6 +21,9 @@
 #include "RgfxStopRequest.hpp"
 #include "RgfxSubmitGate.hpp"
 #include "RgfxSurfaceHold.hpp"
+#if defined(__x86_64__)
+#include "RgfxTrackpadDevice.hpp"
+#endif
 #include "RgfxVectorCounts.hpp"
 
 #include <IOKit/IOLib.h>
@@ -1322,6 +1325,11 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// The host's scrolling scrolls the guest's own mouse (RgfxPointerMotion.hpp).
 		pointerScroll(payload, size, type == RGFX_EVT_SCROLL_STEP);
 		return;
+	case RGFX_EVT_TOUCHES:
+		// The fingers of a gesture on the host's touchpad are on the guest's trackpad
+		// (RgfxTrackpad.hpp).
+		pointerTouches(payload, size);
+		return;
 	case RGFX_EVT_POINTER_LOOK:
 		// The host's pointer moved the tablet while the cursor hides: the kext looks where the
 		// hidden cursor goes (RgfxHiddenCursor.hpp).
@@ -1352,10 +1360,13 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		return;
 	case RGFX_EVT_RESUMED:
 		// The VM was suspended and has come back: the guest's wall clock is set (RgfxResumed.hpp),
-		// each display's clock learns the host's anew, and no glide goes on.
+		// each display's clock learns the host's anew, no glide goes on, and no finger is on the
+		// trackpad.
 		resumed();
 #if defined(__x86_64__)
 		endPointerGlide();
+		if (RgfxTrackpadDevice *trackpad = __atomic_load_n(&trackpadDevice, __ATOMIC_ACQUIRE))
+			trackpad->lift();
 #endif
 		return;
 	default:
@@ -1477,11 +1488,9 @@ void ReimsGraphics::startPointerDevice()
 	if (!scroller)
 		IOLog("ReimsGraphics: the guest's scroller did not start: the mouse takes its scrolling\n");
 	__atomic_store_n(&scrollerDevice, scroller, __ATOMIC_RELEASE);
-	RgfxScrollDevices devices = {};
-	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_GLIDE |
-	                  (scroller ? RGFX_SCROLL_DEVICE_PRECISE | RGFX_SCROLL_DEVICE_PHASES : 0);
-	if (post(RGFX_CMD_SCROLL_DEVICES, &devices, sizeof(devices), nullptr) != kIOReturnSuccess)
-		IOLog("ReimsGraphics: SCROLL_DEVICES was not sent: the tablet keeps the scrolling\n");
+	// The trackpad is made once the host has a touchpad's fingers for it.
+	__atomic_store_n(&trackpadCall, thread_call_allocate(makeTrackpad, this), __ATOMIC_RELEASE);
+	nameScrollDevices(trackpadCall != nullptr);
 	// The kext reports where its hidden cursor goes when the host asks, where it can look
 	// (RgfxHiddenCursor.hpp): the host counts a hide as a game's only once the hidden cursor has
 	// followed the tablet. A host built before HIDDEN_PLACES answers UNKNOWN_COMMAND and asks
@@ -1494,10 +1503,65 @@ void ReimsGraphics::startPointerDevice()
 #endif
 }
 
+#if defined(__x86_64__)
+// Names the guest's devices that scroll to the host, and its trackpad where it has one or can make it
+// (SCROLL_DEVICES).
+void ReimsGraphics::nameScrollDevices(bool trackpad)
+{
+	RgfxScrollDevices devices = {};
+	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_GLIDE;
+	if (__atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE))
+		devices.devices |= RGFX_SCROLL_DEVICE_PRECISE | RGFX_SCROLL_DEVICE_PHASES;
+	if (trackpad)
+		devices.devices |= RGFX_SCROLL_DEVICE_TOUCHES;
+	if (post(RGFX_CMD_SCROLL_DEVICES, &devices, sizeof(devices), nullptr) != kIOReturnSuccess)
+		IOLog("ReimsGraphics: SCROLL_DEVICES was not sent: the tablet keeps the scrolling\n");
+}
+
+// The thread call that makes the trackpad, and comes again once macOS's driver has had its time to
+// take it: where there is none by then, or it has none, the host scrolls the guest's other devices
+// from there, as it did before.
+void ReimsGraphics::makeTrackpad(thread_call_param_t framebuffer, thread_call_param_t)
+{
+	auto *me = static_cast<ReimsGraphics *>(framebuffer);
+	RgfxTrackpadDevice *trackpad = __atomic_load_n(&me->trackpadDevice, __ATOMIC_ACQUIRE);
+	if (!trackpad) {
+		trackpad = RgfxTrackpadDevice::withProvider(me);
+		__atomic_store_n(&me->trackpadDevice, trackpad, __ATOMIC_RELEASE);
+		if (trackpad) {
+			IOLog("ReimsGraphics: the guest's trackpad is up\n");
+			uint64_t deadline = 0;
+			clock_interval_to_deadline(30, kSecondScale, &deadline);
+			if (thread_call_t call = __atomic_load_n(&me->trackpadCall, __ATOMIC_ACQUIRE))
+				thread_call_enter_delayed(call, deadline);
+			return;
+		}
+	}
+	if (trackpad && trackpad->isTaken())
+		return;
+	IOLog("ReimsGraphics: %s: the guest's scroller takes the host's touchpad\n",
+	      trackpad ? "macOS's driver did not take the guest's trackpad"
+	               : "the guest's trackpad did not start");
+	me->nameScrollDevices(false);
+}
+#endif
+
 // Display 0's stop, once the work loop hands the device nothing more: the device stops and goes.
 void ReimsGraphics::stopPointerDevice()
 {
 #if defined(__x86_64__)
+	// The call may enter itself once more: the second wait cancels that one.
+	if (thread_call_t call = __atomic_exchange_n(&trackpadCall, nullptr, __ATOMIC_ACQ_REL)) {
+		thread_call_cancel_wait(call);
+		thread_call_cancel_wait(call);
+		thread_call_free(call);
+	}
+	if (RgfxTrackpadDevice *trackpad =
+	        __atomic_exchange_n(&trackpadDevice, nullptr, __ATOMIC_ACQ_REL)) {
+		trackpad->end();
+		trackpad->terminate();
+		trackpad->release();
+	}
 	if (RgfxPointerDevice *scroller =
 	        __atomic_exchange_n(&scrollerDevice, nullptr, __ATOMIC_ACQ_REL)) {
 		scroller->dropEventService();
@@ -1560,6 +1624,30 @@ void ReimsGraphics::pointerScroll(const volatile UInt8 *payload, UInt32 size, bo
 	if (scroller &&
 	    (scrolled.fineUp || scrolled.fineRight || scrolled.phase || scrolled.momentum))
 		scroller->scrollFine(scrolled);
+}
+
+// handleEvent's TOUCHES, on the device's work loop: the fingers on the trackpad now. The first has the
+// trackpad made, which its own fingers are too early for.
+void ReimsGraphics::pointerTouches(const volatile UInt8 *payload, UInt32 size)
+{
+	RgfxTouched touched = {};
+	if (!rgfxTouchesRead(payload, size, &touched)) {
+		static char unread;
+		if (rgfxFirstCalls(&unread, size, 1))
+			IOLog("ReimsGraphics: a TOUCHES of %u bytes touches nothing\n", size);
+		return;
+	}
+	if (RgfxTrackpadDevice *trackpad = __atomic_load_n(&trackpadDevice, __ATOMIC_ACQUIRE)) {
+		if (touched.count)
+			endPointerGlide();
+		trackpad->put(touched);
+		return;
+	}
+	thread_call_t call = __atomic_load_n(&trackpadCall, __ATOMIC_ACQUIRE);
+	if (call && !trackpadAsked) {
+		trackpadAsked = true;
+		thread_call_enter(call);
+	}
 }
 
 // Whether a wheel's notches still glide on the mouse or a gesture coasts on the scroller, and their

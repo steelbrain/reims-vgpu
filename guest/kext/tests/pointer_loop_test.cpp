@@ -1,4 +1,5 @@
-// pointer_loop_test: no report of the guest's own mouse or scroller waits for a display's gate.
+// pointer_loop_test: no report of the guest's own mouse, scroller or trackpad waits for a display's
+// gate.
 //
 // IOHIDDevice::handleReport holds the gate of the device's getWorkLoop(), which is the provider's
 // where the class defines none, so the framebuffer's: the gate the display's class holds while it
@@ -48,31 +49,40 @@ void everyHidDeviceHasALoop()
 		check(has(body(text, made[0].str()), R"(IOWorkLoop\s*\*\s*getWorkLoop\(\)\s*const\s+override\s*;)"),
 		      name + " has a getWorkLoop of its own, not its provider's");
 	}
-	check(devices == 1, "the kext has one class of HID devices");
+	check(devices == 2, "the kext has two classes of HID devices, each looked at below");
+}
+
+// The loop of the class `name` is made before the device is attached and started, answered by its
+// getWorkLoop, and let go after the class's own free.
+void theLoopOutlivesTheDevice(const std::string &name)
+{
+	const std::string text = source((name + ".cpp").c_str());
+	const std::string answers = body(text, "IOWorkLoop *" + name + "::getWorkLoop() const");
+	check(has(answers, R"(^\{\s*return\s+reportLoop;\s*\}$)"),
+	      name + "'s getWorkLoop answers the device's own loop");
+
+	const std::string makes = body(text, name + " *" + name + "::withProvider(IOService *provider)");
+	const size_t made = place(makes, "reportLoop = IOWorkLoop::workLoop()", "withProvider");
+	check(made < place(makes, "attach(provider)", "withProvider"),
+	      name + "'s loop is made before the device is attached");
+	check(made < place(makes, "start(provider)", "withProvider"),
+	      name + "'s loop is made before the class's start takes it");
+
+	const std::string frees = body(text, "void " + name + "::free()");
+	check(place(frees, "IOHIDDevice::free()", "free") < place(frees, "loop->release()", "free"),
+	      name + "'s loop outlives the class's own free");
 }
 } // namespace
 
 int main()
 {
 	everyHidDeviceHasALoop();
+	theLoopOutlivesTheDevice("RgfxPointerDevice");
+	theLoopOutlivesTheDevice("RgfxTrackpadDevice");
 	const std::string text = source("RgfxPointerDevice.cpp");
-	const std::string answers = body(text, "IOWorkLoop *RgfxPointerDevice::getWorkLoop() const");
-	check(has(answers, R"(^\{\s*return\s+reportLoop;\s*\}$)"), "getWorkLoop answers the device's own loop");
-
-	const std::string makes =
-	    body(text, "RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)");
-	const size_t made = place(makes, "reportLoop = IOWorkLoop::workLoop()", "withProvider");
-	check(made < place(makes, "attach(provider)", "withProvider"),
-	      "the loop is made before the device is attached");
-	check(made < place(makes, "start(provider)", "withProvider"),
-	      "the loop is made before the class's start takes it");
 	const size_t told = text.find("addMatchingNotification(");
 	check(told != std::string::npos && text.find("reportLoop = IOWorkLoop::workLoop()") < told,
 	      "the loop is made before anything is told of the device");
-
-	const std::string frees = body(text, "void RgfxPointerDevice::free()");
-	check(place(frees, "IOHIDDevice::free()", "free") < place(frees, "loop->release()", "free"),
-	      "the loop outlives the class's own free");
 
 	// The rings are taken no more once the devices stop, so no report comes behind that.
 	const std::string stops = body(source("ReimsGraphics.cpp"), "void ReimsGraphics::stop(IOService *provider)");

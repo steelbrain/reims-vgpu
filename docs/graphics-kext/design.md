@@ -3138,7 +3138,8 @@ guest ask `GET_DISPLAYS` again; `VBLANK` comes while the guest has it on; and
 each of the rest goes only to a guest that took its bit or named the device it
 is for: `POINTER_OVER` ("The pointer across displays"), `POINTER_MOTION` and
 `POINTER_LOOK` ("A pointer for games"), `SCROLL` and `SCROLL_STEP`
-("Scrolling"), `STOP_REQUEST` and `RESUMED`.
+("Scrolling"), `TOUCHES` ("The guest's trackpad"), `STOP_REQUEST` and
+`RESUMED`.
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
@@ -4302,7 +4303,8 @@ So the guest gets a mouse of its own, whose motion has no edge:
   WindowServer, NSEvent, CGEvent, event taps, GCMouse and IOHIDManager. Display
   0's driver starts it once its own start is done, only where the guest took
   the bit, so a guest without it sees no new device, and stops it at its stop.
-  It has a work loop of its own, and so has the scroller: IOHIDDevice handles a
+  It has a work loop of its own, and so have the scroller and the trackpad
+  ("The guest's trackpad"): IOHIDDevice handles a
   report in the gate of the device's work loop, IOService's answer to which is
   the provider's, so the display's, and the class holds that gate while a swap
   or a mode change waits for a command's answer. The thread that takes the
@@ -4615,7 +4617,8 @@ instead:
   | Linux, Wayland | that the fingers scroll and that they lift (`wl_pointer.axis_source`, `axis_stop`); no momentum, which is left to the client | the protocol's text (`wayland.xml`, version 5). SDL 3.4.22 drops both events (read, `SDL_waylandevents.c`), so the window listens beside it (`native/linux/fingers.rs`) | the gesture, then the guest's own coast |
   | Linux, an X server's touchpad on libinput | that a touchpad scrolls (the driver's `libinput Tapping Enabled` property, which it gives no other device) and that the fingers lift (a scroll event whose valuators have not changed); no momentum | read, not run with fingers on a touchpad: the X server's libinput driver posts libinput's last event of a scroll as it is (`xf86libinput_handle_axis`), and GTK 3 takes it for the end. SDL 3.4.22 sends on each change of the valuators and nothing else (`SDL_x11xinput2.c`), so the window reads the events in SDL's hook ahead of it (`native/linux/x11_fingers.rs`) | the gesture, then the guest's own coast |
   | Linux, XWayland, or an X server's touchpad on another driver | distance alone, as SDL's event has it | read: XWayland sends the event of the lift too, but shows every pointer as one device of its own, a wheel among them, without the property (`xwayland-input.c`) | the distance |
-  | Windows | distance alone, as SDL's event has it | read: `WM_MOUSEWHEEL` and `WM_MOUSEHWHEEL` carry an amount (`SDL_windowsevents.c`). That the system's coasting comes as more of them is taken from its documented behaviour: the lab's Windows host has no touchpad to measure with | the distance |
+  | Windows 11 with the touchpad calls (`RegisterTouchpadCapableWindow`), a precision touchpad | each finger of a gesture of two, with its place on the touchpad | measured on 26H2 with fingers the system injects (`native/windows/touchpad.rs`), and with none on a touchpad: the lab's Windows host has none | the fingers themselves, on the guest's trackpad ("The guest's trackpad"); no scroll |
+  | Windows, any other | distance alone, as SDL's event has it, the system's own coasting among it | `WM_MOUSEWHEEL` and `WM_MOUSEHWHEEL` carry an amount (`SDL_windowsevents.c`); they are what Windows makes of a gesture a window does not take (measured, 26H2) | the distance |
 
   The coast begins at the speed of the last 80 ms, and there is none where
   the fingers had stopped for 50 ms or went slower than 50 points a second.
@@ -4633,6 +4636,74 @@ instead:
   coast, whose speed it would take for a distance. A host built before
   it reads the two flags it knows and sends the newer kext `SCROLL`, whose
   notches turn the mouse's wheel in reports.
+
+## The guest's trackpad
+
+A gesture is more than its scrolling: macOS follows a sideways swipe through a
+browser's history, zooms by a pinch and turns by a twist, and each app asks it
+how far the fingers have come. It works all of that out from where the fingers
+are. So where the host tells the window that ("When the fingers lift" has which
+hosts do), an x86-64 guest gets a trackpad of its own with those fingers on it,
+and macOS makes of them what it makes of a real one's, by the guest's own
+settings.
+- **The device.** The x86-64 kext's `RgfxTrackpadDevice` is an `IOHIDDevice`
+  named "Reims vGPU Trackpad" with the numbers of Apple's Magic Trackpad 2
+  (vendor 0x05AC, product 0x0265), by which macOS's own driver takes it
+  (`AppleMultitouchTrackpadHIDEventDriver`). `RgfxTrackpad.hpp` has its
+  descriptor, the feature reports the driver asks for and the report that
+  holds the fingers, and says where each number comes from. Its surface is 160
+  by 114 mm.
+- **Where a finger is.** A report's place counts in 1/50 mm. macOS takes `x` as
+  it is and puts `y` 50 mm up from it, against edges the device gives in
+  1/100 mm, so the surface goes from -7 to 107 mm on that scale. With edges
+  taken from the reports' own scale macOS 11 and 14 put every finger on the top
+  edge: sideways gestures worked and no other did, while 26 passed (measured on
+  11.7.11, 14.8.9 and 26.7.2 with a tool that reads macOS's own contacts).
+- **The wire.** The kext names the trackpad it can make in `SCROLL_DEVICES`
+  (`RGFX_SCROLL_DEVICE_TOUCHES`), and the device then posts `TOUCHES` (0x10b,
+  `RgfxTouches`): every finger on the trackpad now, five at most, with its
+  place from the middle in 1/100 mm, and when. A finger left out has lifted.
+  While the ring is held or full, the last eight are kept in order; past them a
+  move takes the place of the last one, and a touch and a lift are never lost
+  (`PointerLink::touches`).
+- **The reports' pace.** macOS 26 takes the speed a scroll coasts at from when
+  the trackpad's last reports come and how far the fingers went from one to the
+  next. The host's words of the fingers come unevenly, a few at once after a
+  while with none, and as often as its touchpad reports. Told as they came, ten
+  swipes of one speed coasted 1.3 to 8 times too far (measured, 26.7.2 on a busy
+  Windows host). So `TOUCHES` says when the fingers were there (`time_us`), and
+  the kext's reports go through that time in even steps of 8 ms, 8 ms apart or
+  more, each with every finger where it was then, between two words' places.
+  Where the words do not reach that far yet it waits for them, and is so much
+  behind the host from there, 50 ms at most, which it makes up little by little
+  (`RgfxTrackpadFingers`, whose doc has the measurements).
+- **When it is there.** A guest shows its Trackpad settings for as long as it
+  has a trackpad, so the kext makes it only for a host that has a touchpad: at
+  the first `TOUCHES`, one of no finger, which the window has sent as the
+  pointer first moves over it (`PointerLink::has_touchpad`), and which each
+  start of the guest gets again. Windows is asked for its touchpads as the
+  window opens: the first gesture on one plugged in later scrolls by the wheel,
+  and has the guest make its trackpad. The device then stays until the guest's
+  next start. Where macOS's driver has not taken it 30 s later the kext names
+  its devices again without it, and the host's scrolling goes to the scroller.
+- **Which fingers.** The window sends a gesture that began over the image, of
+  two fingers or more, to its end, wherever the pointer goes meanwhile. A finger
+  alone moves the pointer, which the host's does, and a click or a tap is the
+  host's own too, so neither is sent. A finger goes as far in the guest as on the
+  touchpad, and a gesture begins as near the trackpad's edge as it did the
+  touchpad's (`touch.rs` in the window crate).
+- **Coasting.** macOS coasts on from the gesture by itself, until a finger
+  touches the trackpad. The host's window knows how long that is from the speed
+  the fingers lifted at (`Gesture::coast`, from times measured on 11.7.11, 14.8.9
+  and 26.7.2), and has Windows tell it of a touch meanwhile. It then rests a
+  finger on the guest's trackpad for half a second: macOS stops at once, and
+  makes no click of a touch that long with tapping to click on (measured, from
+  0.4 s).
+- **Compatibility.** A guest that does not name `RGFX_SCROLL_DEVICE_TOUCHES`
+  (every kext built before it, and the arm64e one) is sent no `TOUCHES`: the
+  window leaves the touchpad's gesture to Windows, whose wheel messages scroll
+  the guest as before. A host built before it reads the flags it knows, and the
+  kext makes no trackpad.
 
 ## The resume
 

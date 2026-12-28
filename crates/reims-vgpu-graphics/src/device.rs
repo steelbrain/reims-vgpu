@@ -1386,6 +1386,8 @@ pub(crate) struct Shared {
     /// look at what is owed until that is no longer, so no other posts the same one again; a
     /// thread that finds it held leaves it to its holder.
     pointer_posting: Mutex<()>,
+    /// Whether the host has a touchpad whose gestures it tells ([`PointerLink::has_touchpad`]).
+    touchpad: AtomicBool,
     /// Held by the thread that posts the owed `POINTER_MOTION`s ([`Shared::post_motion`]), so
     /// they go out in their order; a thread that finds it held leaves them to its holder.
     motion_posting: Mutex<()>,
@@ -1670,6 +1672,9 @@ struct Pointer {
     /// The scrolling not posted yet, oldest first, posted after the owed motion as it is
     /// ([`Shared::scroll`]).
     scroll: VecDeque<ScrollStep>,
+    /// Where the fingers on the guest's trackpad were, not posted yet, oldest first, posted after
+    /// the owed scrolling as it is ([`Shared::touches`]).
+    touches: VecDeque<RgfxTouches>,
     /// Until when what was scrolled last may still glide or coast in the guest, on the device's
     /// clock: none once its end is sent ([`Shared::end_glide`]).
     glides_until: Option<u64>,
@@ -1775,6 +1780,48 @@ fn scroll_event(step: &ScrollStep) -> RgfxScroll {
         fine_right: step.fine.1,
     }
 }
+
+/// A finger of a gesture on the host's touchpad ([`PointerLink::touches`]), on the trackpad the
+/// guest has: its place right of the middle and above it, in 1/100 mm, within
+/// [`RGFX_TOUCH_HALF_WIDTH`] and [`RGFX_TOUCH_HALF_HEIGHT`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Touch {
+    /// Which finger it is, from its touch to its lift.
+    pub finger: u32,
+    /// Its place right of the middle.
+    pub x: i32,
+    /// Its place above the middle.
+    pub y: i32,
+}
+
+/// `fingers`, at `time_us`, as a [`RgfxTouches`]: the first [`RGFX_TOUCHES_MAX`] of them.
+fn touches_event(fingers: &[Touch], time_us: u32) -> RgfxTouches {
+    let mut event = RgfxTouches {
+        header: event_header(RGFX_EVT_TOUCHES),
+        count: fingers.len().min(RGFX_TOUCHES_MAX as usize) as u32,
+        time_us,
+        ..RgfxTouches::default()
+    };
+    for (to, from) in event.fingers.iter_mut().zip(fingers) {
+        *to = RgfxTouch {
+            finger: from.finger,
+            x: from.x.clamp(-RGFX_TOUCH_HALF_WIDTH, RGFX_TOUCH_HALF_WIDTH),
+            y: from
+                .y
+                .clamp(-RGFX_TOUCH_HALF_HEIGHT, RGFX_TOUCH_HALF_HEIGHT),
+        };
+    }
+    event
+}
+
+/// Whether `a` and `b` have the same fingers.
+fn same_fingers(a: &RgfxTouches, b: &RgfxTouches) -> bool {
+    a.fingers.map(|f| f.finger) == b.fingers.map(|f| f.finger) && a.count == b.count
+}
+
+/// How many `TOUCHES` wait for room before a later one of the same fingers takes the last's place:
+/// what the guest reads a finger's speed from.
+const TOUCHES_KEPT: usize = 8;
 
 /// How long after a notch that glides a key or a button still ends its glide
 /// ([`PointerLink::end_glide`]): past the longest a guest glides one.
@@ -1920,6 +1967,7 @@ impl Pointer {
             settle: _,
             scroll_devices,
             scroll: _,
+            touches: _,
             glides_until: _,
             fine_left: _,
         } = self;
@@ -1997,6 +2045,8 @@ impl Pointer {
             };
             !step.is_empty()
         });
+        // Each says where every finger is, so the last is all there is to know.
+        self.touches.drain(..self.touches.len().saturating_sub(1));
     }
 
     /// Forgets the distances of the motion owed, for a window that let the pointer go: they were
@@ -2235,6 +2285,36 @@ impl PointerLink {
         self.shared
             .upgrade()
             .is_some_and(|shared| shared.scroll(step))
+    }
+
+    /// The fingers of a gesture on the host's touchpad were at `fingers` at `time_us`, on a clock of
+    /// the caller's in microseconds that may wrap, or 0 for now, or lifted where there are none: where the guest has a trackpad of its own (`SCROLL_DEVICES`), it is sent `TOUCHES`
+    /// ([`RgfxTouches`]), and macOS makes of them what it makes of any trackpad's. One that finds
+    /// the ring held or full goes at the next refresh, or a later one of the same fingers in its
+    /// place. Waits for no other thread, as [`Self::motion`]. Whether the guest takes it: false,
+    /// and nothing sent, where it has no trackpad, it is not started, and once the device has
+    /// ended; the host's own scrolling goes on then.
+    pub fn touches(&self, fingers: &[Touch], time_us: u32) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| shared.touches(fingers, time_us))
+    }
+
+    /// The host has a touchpad whose gestures it can tell ([`Self::touches`]): a guest that can have
+    /// a trackpad of its own makes it now, or as it next starts, so that it is there for the first
+    /// gesture. Whether the device was there to be told.
+    pub fn has_touchpad(&self) -> bool {
+        self.shared
+            .upgrade()
+            .map(|shared| shared.has_touchpad())
+            .is_some()
+    }
+
+    /// Whether the guest has a trackpad of its own ([`Self::touches`]) now.
+    pub fn takes_touches(&self) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| shared.takes_touches())
     }
 
     /// The person pressed a key or a button: what the guest still glides of a wheel's notches, or
@@ -2878,6 +2958,7 @@ impl Device {
             answers_owed: Arc::default(),
             pointer: Mutex::new(Pointer::default()),
             pointer_posting: Mutex::new(()),
+            touchpad: AtomicBool::new(false),
             motion_posting: Mutex::new(()),
             control_done: AtomicU64::new(0),
             gate: Gate::default(),
@@ -5168,10 +5249,35 @@ impl Shared {
         post
     }
 
-    /// `SCROLL_DEVICES`: the guest's devices that scroll are `devices` until the next reset.
+    /// `SCROLL_DEVICES`: the guest's devices that scroll are `devices` until the next reset. Where
+    /// the host has a touchpad for the trackpad among them, the guest is told.
     pub(crate) fn scroll_devices(&self, devices: u32) {
         let epoch = self.epoch.load(Ordering::Acquire);
         self.pointer.lock().at(epoch).scroll_devices = devices;
+        if self.touchpad.load(Ordering::Acquire) {
+            self.make_trackpad(epoch);
+        }
+    }
+
+    /// [`PointerLink::has_touchpad`].
+    pub(crate) fn has_touchpad(&self) {
+        if !self.touchpad.swap(true, Ordering::AcqRel) {
+            self.make_trackpad(self.epoch.load(Ordering::Acquire));
+        }
+    }
+
+    /// Owes a guest that can make a trackpad the `TOUCHES` of no finger it makes it at, which goes at
+    /// the next refresh.
+    fn make_trackpad(&self, epoch: u64) {
+        {
+            let mut pointer = self.pointer.lock();
+            let pointer = pointer.at(epoch);
+            if pointer.scroll_devices & RGFX_SCROLL_DEVICE_TOUCHES == 0 {
+                return;
+            }
+            pointer.touches.push_back(touches_event(&[], 0));
+        }
+        self.wake_for_pointer();
     }
 
     /// [`PointerLink::scroll`]: the step joins the last owed one where the two are alike, else is
@@ -5246,6 +5352,41 @@ impl Shared {
         true
     }
 
+    /// [`PointerLink::takes_touches`].
+    pub(crate) fn takes_touches(&self) -> bool {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        self.started()
+            && self.pointer.lock().at(epoch).scroll_devices & RGFX_SCROLL_DEVICE_TOUCHES != 0
+    }
+
+    /// [`PointerLink::touches`]: owed after the scrolling, and gone in order after it.
+    pub(crate) fn touches(&self, fingers: &[Touch], time_us: u32) -> bool {
+        if !self.takes_touches() {
+            return false;
+        }
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let event = touches_event(fingers, time_us);
+        {
+            let mut pointer = self.pointer.lock();
+            let owed = &mut pointer.at(epoch).touches;
+            if owed.len() >= TOUCHES_KEPT
+                && let Some(last) = owed.back_mut()
+                && same_fingers(last, &event)
+            {
+                *last = event;
+            } else {
+                // Each says where every finger is: where too many wait, the last is enough.
+                if owed.len() >= MOTION_OWED_MAX {
+                    owed.clear();
+                }
+                owed.push_back(event);
+            }
+        }
+        self.post_motion(epoch, false);
+        self.wake_for_pointer();
+        true
+    }
+
     /// [`PointerLink::end_glide`]: a step that ends the glide or the coast, where one may still go
     /// on.
     pub(crate) fn end_glide(&self) {
@@ -5313,7 +5454,7 @@ impl Shared {
                 let mut pointer = self.pointer.lock();
                 let pointer = pointer.at(epoch);
                 let Some(step) = pointer.scroll.front().copied() else {
-                    return;
+                    break;
                 };
                 (step, pointer.scroll_devices & RGFX_SCROLL_DEVICE_GLIDE != 0)
             };
@@ -5345,6 +5486,30 @@ impl Shared {
             }
             (front.end, front.coast) = (false, false);
             if front.scrolls_nothing() {
+                owed.pop_front();
+            }
+        }
+        self.post_touches(epoch, wait);
+    }
+
+    /// Posts the `TOUCHES` owed at reset count `epoch`, oldest first, as [`Self::post_scroll`] does
+    /// the scrolling: one replaced while it was posted stays owed.
+    fn post_touches(&self, epoch: u64, wait: bool) {
+        loop {
+            let Some(event) = self.pointer.lock().at(epoch).touches.front().copied() else {
+                return;
+            };
+            if self.control_handing.load(Ordering::Acquire)
+                || !matches!(
+                    self.post_from_pointer(&sized(&event), epoch, wait),
+                    Post::Done | Post::Dropped
+                )
+            {
+                return;
+            }
+            let mut pointer = self.pointer.lock();
+            let owed = &mut pointer.at(epoch).touches;
+            if owed.front() == Some(&event) {
                 owed.pop_front();
             }
         }
@@ -5444,6 +5609,7 @@ impl Shared {
             || !pointer.motion.is_empty()
             || !pointer.scroll.is_empty()
             || pointer.settle.is_some_and(|settle| !settle.is_done())
+            || !pointer.touches.is_empty()
     }
 
     /// After a post of the window's thread: where it left a pointer's event owed, display 0's

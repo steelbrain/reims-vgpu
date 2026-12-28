@@ -50,7 +50,7 @@ pub use device::{
     CompleteAnswer, CompletionPoster, ConnectRefusal, DOORBELL_BUFFERS, Device, DoorbellAt,
     GuestBundle, HoldWaker, Host, PointerLink, PoolAnswer, PresentAnswer, PrivateAnswer,
     QueueClaim, QuiesceRefused, REGION_SIZE, RingDegradation, SLOW_ANSWER_NS, ScreenWake,
-    ScrollStep, Spot, Then, VtAnswer, VtLink, VtMessage, VtSurface, raise_elsewhere,
+    ScrollStep, Spot, Then, Touch, VtAnswer, VtLink, VtMessage, VtSurface, raise_elsewhere,
 };
 pub use display::{CursorImage, FixedScreen, Mode, Scanout, ScanoutRoom, Screen};
 pub use wake::RawDoorbell;

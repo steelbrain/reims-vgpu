@@ -1316,6 +1316,133 @@ fn a_gesture_coasts_only_where_the_guest_takes_phases() {
     assert!(rig.quiet_for(100), "once");
 }
 
+/// The next event, as a `TOUCHES`: its fingers.
+fn touched(rig: &mut Rig) -> Vec<(u32, i32, i32)> {
+    let t = RgfxTouches::read_from_bytes(&rig.event().expect("a TOUCHES")).unwrap();
+    assert_eq!(
+        (t.header.r#type, t.header.size, t.header.seqno),
+        (RGFX_EVT_TOUCHES, 88, 0)
+    );
+    let (on, off) = t.fingers.split_at(t.count as usize);
+    assert!(off.iter().all(|f| *f == RgfxTouch::default()));
+    on.iter().map(|f| (f.finger, f.x, f.y)).collect()
+}
+
+/// `n` fingers `up` above the middle of the guest's trackpad.
+fn fingers(n: u32, up: i32) -> Vec<Touch> {
+    (0..n)
+        .map(|finger| Touch {
+            finger,
+            x: 100 * finger as i32,
+            y: up,
+        })
+        .collect()
+}
+
+/// The fingers of a gesture on the host's touchpad go to a guest whose devices name a trackpad, and
+/// to no other: a guest set from before the trackpad is sent none, and its host scrolls it as
+/// before. No event holds more than five fingers, nor one off the trackpad
+#[test]
+fn fingers_go_to_a_guest_with_a_trackpad_alone() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    for devices in [0, ALL_SCROLL_DEVICES] {
+        moved(&mut rig, scroll_devices(devices));
+        assert!(!link.takes_touches());
+        assert!(!link.touches(&fingers(2, 0), 0));
+    }
+    assert!(rig.quiet_for(100));
+    moved(
+        &mut rig,
+        scroll_devices(ALL_SCROLL_DEVICES | RGFX_SCROLL_DEVICE_TOUCHES),
+    );
+    assert!(link.takes_touches());
+    assert!(link.touches(&fingers(2, -7), 0));
+    assert_eq!(touched(&mut rig), vec![(0, 0, -7), (1, 100, -7)]);
+    assert!(link.touches(&fingers(7, i32::MAX), 0));
+    let on = touched(&mut rig);
+    assert_eq!(on.len(), 5);
+    assert!(on.iter().all(|f| f.2 == RGFX_TOUCH_HALF_HEIGHT));
+    assert!(link.touches(&[], 0));
+    assert_eq!(touched(&mut rig), vec![]);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert!(!link.takes_touches(), "none named since the reset");
+}
+
+/// A host with a touchpad has the guest make its trackpad before the first gesture, by a `TOUCHES` of
+/// no finger: at once where the guest's devices name one already, and else as they do, at each start
+/// of the guest's. A guest that names none is told nothing, and a second word of the touchpad says
+/// nothing more
+#[test]
+fn a_host_s_touchpad_has_the_guest_make_its_trackpad() {
+    let with_a_trackpad = scroll_devices(ALL_SCROLL_DEVICES | RGFX_SCROLL_DEVICE_TOUCHES);
+    for before in [true, false] {
+        let mut rig = motion_rig(1);
+        take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+        let link = rig.device.pointer_link();
+        if before {
+            assert!(link.has_touchpad());
+            moved(&mut rig, scroll_devices(ALL_SCROLL_DEVICES));
+            rig.refresh();
+            assert!(rig.quiet_for(100), "no trackpad to make");
+            moved(&mut rig, with_a_trackpad.clone());
+        } else {
+            moved(&mut rig, with_a_trackpad.clone());
+            rig.refresh();
+            assert!(rig.quiet_for(100), "no touchpad");
+            assert!(link.has_touchpad());
+        }
+        rig.refresh();
+        assert_eq!(touched(&mut rig), vec![]);
+        assert!(link.has_touchpad());
+        rig.refresh();
+        assert!(rig.quiet_for(100), "once");
+    }
+}
+
+/// Fingers that find the ring full are owed in order. Past the first few, one place of the same
+/// fingers takes the last one's, so the guest goes on from where they are now; a finger more or less,
+/// and the lift, keep a place of their own
+#[test]
+fn owed_fingers_keep_every_touch_and_lift() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    moved(
+        &mut rig,
+        scroll_devices(ALL_SCROLL_DEVICES | RGFX_SCROLL_DEVICE_TOUCHES),
+    );
+    let count = 1400u64;
+    for _ in 0..count {
+        rig.send(vblank(0));
+    }
+    assert!(
+        eventually(|| !rig.degraded.lock().is_empty()),
+        "the ring never filled"
+    );
+    let link = rig.device.pointer_link();
+    for up in 0..40 {
+        assert!(link.touches(&fingers(2, up), 0));
+    }
+    assert!(link.touches(&fingers(3, 40), 0));
+    assert!(link.touches(&fingers(3, 41), 0));
+    assert!(link.touches(&[], 0));
+    for seqno in 3..=count + 2 {
+        assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    }
+    rig.refresh();
+    let mut got = Vec::new();
+    while got.last().is_none_or(|&(_, on)| on != 0) {
+        let on = touched(&mut rig);
+        got.push((on.first().map_or(0, |f| f.2), on.len()));
+    }
+    let two = [0, 1, 2, 3, 4, 5, 6, 39].map(|up| (up, 2));
+    let then = [(41, 3), (0, 0)];
+    assert_eq!(got, [&two[..], &then[..]].concat());
+    assert!(rig.quiet_for(100), "nothing more");
+}
+
 /// Steps that find the ring full are owed in order: alike ones in the middle of a gesture or in
 /// none join, and a gesture's beginning and end, a glide's end and a whole notch among gliding
 /// ones each keep a step of their own
