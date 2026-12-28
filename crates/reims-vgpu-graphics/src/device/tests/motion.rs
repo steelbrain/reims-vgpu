@@ -602,7 +602,12 @@ fn a_mouse_never_fills_the_ring_of_a_guest_that_takes_nothing() {
         }
     }
     assert_eq!(*rig.degraded.lock(), [], "the ring had room for all of it");
-    let untaken = rig.device.shared.completion.lock().untaken_types(rig.region());
+    let untaken = rig
+        .device
+        .shared
+        .completion
+        .lock()
+        .untaken_types(rig.region());
     assert_eq!(
         untaken,
         [
