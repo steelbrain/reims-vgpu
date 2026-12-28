@@ -3253,8 +3253,9 @@ pub struct Started {
     pub pid: i32,
     /// The warning of how QEMU runs ([`launch_note`]), for the start's output.
     pub launch_note: Option<String>,
-    /// Those about the memory its VM leaves the host ([`short_host_note`]) and sound nobody hears
-    /// ([`qemu::unheard_note`]), which follow it.
+    /// Those about the memory its VM leaves the host ([`short_host_note`], else
+    /// [`crate::create::memory_note`]) and sound nobody hears ([`qemu::unheard_note`]), which
+    /// follow it.
     pub notes: Vec<String>,
     /// Whether a window shows the VM's screen on the host ([`start_window`]).
     pub window: StartWindow,
@@ -3618,7 +3619,14 @@ fn run_qemu(
     // Read before QEMU takes the VM's RAM.
     let free = crate::os::memory_free_mib();
     let saved = crate::suspend::saved(vm);
-    let short = free.and_then(|free| short_host_note(vm.name(), vm.config.memory_mib, free, saved));
+    let ram = vm.config.memory_mib;
+    let short = free
+        .and_then(|free| short_host_note(vm.name(), ram, free, saved))
+        .or_else(|| {
+            // A suspended VM's RAM can't change, and its start before the suspend said so.
+            let note = crate::create::memory_note(ram, vm.config.profile).filter(|_| !saved)?;
+            Some(format!("{}: {note}", vm.name()))
+        });
     let sock = prepare_run(vm)?;
     // The markers that keep the host's usbmuxd off the VM's iOS devices, before QEMU takes them.
     crate::usb::hold_ios(Some(vm), &[]);

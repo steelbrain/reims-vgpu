@@ -702,7 +702,62 @@ fn cpu_list(text: &str) -> Option<Vec<u32>> {
 }
 
 pub fn default_memory_mib() -> u64 {
-    ((host_memory_mib() / 2) / 1024 * 1024).clamp(4096, 16384)
+    default_memory_of(host_memory_mib())
+}
+
+/// [`default_memory_mib`] on a host of `host_mib`.
+fn default_memory_of(host_mib: u64) -> u64 {
+    ((host_mib / 2) / 1024 * 1024).clamp(4096, 16384)
+}
+
+/// What is to be left of a computer's memory beside a VM's RAM, below which a VM given more than a
+/// new one gets is said to leave too little ([`memory_left`]). It is for the computer's other
+/// programs and for what the VM takes beyond its RAM, up to 2.5 GiB of it for the graphics
+/// (measured, docs/known-issues.md). On a computer sold with 32 GB, a VM of 16 GiB left some 15:
+/// it swapped, and the VM's CPUs stood still for up to 1.1 s at a time (a user's report). A Mac is
+/// no different: macOS in the VM soon touches nearly all its RAM, and none of it comes back while
+/// the VM runs.
+const LEAVE_MIB: u64 = 16 << 10;
+
+/// What QEMU keeps of the code it translates for an emulated VM, at most (its default `tb-size`).
+const TRANSLATED_MIB: u64 = 1024;
+
+/// What `memory_mib` for a VM leaves of a computer's `host_mib`, where that is too little. `emulated`
+/// is a VM that QEMU emulates. What a new VM gets by itself never is, whatever the computer has.
+fn memory_left_of(memory_mib: u64, host_mib: u64, emulated: bool) -> Option<u64> {
+    let left = host_mib.saturating_sub(memory_mib);
+    let leave = LEAVE_MIB + if emulated { TRANSLATED_MIB } else { 0 };
+    (memory_mib > default_memory_of(host_mib) && left < leave).then_some(left)
+}
+
+/// What `memory_mib` for a VM of `profile` leaves for all else on this computer, "15 GB", where that
+/// is too little ([`memory_left_of`]). It goes by the memory that is installed, not by what is free
+/// now, which a start looks at ([`crate::runtime::short_host_note`]).
+fn memory_left(memory_mib: u64, profile: Profile) -> Option<String> {
+    let emulated = profile.accel(Host::current()) == "tcg";
+    let left = memory_left_of(memory_mib, host_memory_mib(), emulated)?;
+    Some(match left / 1024 {
+        0 => "nothing".into(),
+        gb => format!("{gb} GB"),
+    })
+}
+
+/// What a form notes of a VM's memory that leaves this computer too little ([`memory_left`]).
+pub fn memory_short(memory_mib: u64, profile: Profile) -> Option<String> {
+    let left = memory_left(memory_mib, profile)?;
+    Some(format!(
+        "That leaves {left} for everything else on this computer."
+    ))
+}
+
+/// What a create, a `set` and a start say of it, in a line: with what to do.
+pub fn memory_note(memory_mib: u64, profile: Profile) -> Option<String> {
+    let left = memory_left(memory_mib, profile)?;
+    Some(format!(
+        "{} for this VM leaves {left} for everything else on this computer. If it gets slow, \
+         give the VM less.",
+        crate::vm::format_mib(memory_mib)
+    ))
 }
 
 pub fn default_dir(name: &str) -> PathBuf {
@@ -3363,6 +3418,70 @@ pub(crate) mod tests {
         assert_eq!(cores_unit(), "up to 14");
         let said = cores_help(Profile::Q35X86_64);
         assert!(said.ends_with("we recommend 10."), "{said}");
+    }
+
+    /// What a new VM gets is never too much, whatever the computer has. More than that is where it
+    /// leaves under 16 GiB, 17 beside a VM that QEMU emulates.
+    #[test]
+    fn a_vms_memory_leaves_the_computer_enough_or_a_note_says_what() {
+        let gib = |n: u64| n << 10;
+        for n in 4..=512 {
+            let host = gib(n) - 700;
+            for emulated in [false, true] {
+                assert_eq!(
+                    memory_left_of(default_memory_of(host), host, emulated),
+                    None
+                );
+            }
+        }
+        // The computer's memory as its system counts it, the VM's, and what is said to be left.
+        for (host, vm, left) in [
+            (gib(8), 4, None),
+            (gib(8), 6, Some(2)),
+            (gib(16), 8, None),
+            (gib(16), 10, Some(6)),
+            (gib(16), 16, Some(0)),
+            (gib(16), 32, Some(0)),
+            // Linux on 32 GB, some of which the firmware keeps: a user's VM of 16 GB made it swap.
+            (31_950, 15, None),
+            (31_950, 16, Some(15)),
+            // A Mac's 32 GB are all counted.
+            (gib(32), 16, None),
+            (gib(32), 18, Some(14)),
+            (gib(64), 48, None),
+            (gib(64), 50, Some(14)),
+            (gib(128), 96, None),
+            (gib(128), 120, Some(8)),
+        ] {
+            let said = memory_left_of(gib(vm), host, false).map(|m| m / 1024);
+            assert_eq!(said, left, "{vm} GB of {host} MiB");
+        }
+        assert_eq!(memory_left_of(gib(48), gib(64), true), Some(gib(16)));
+        assert_eq!(memory_left_of(gib(47), gib(64), true), None);
+    }
+
+    /// The line a create, a `set` and a start say, and the form's few words.
+    #[test]
+    fn memory_that_leaves_too_little_is_told_in_a_line() {
+        let eight = HostCores {
+            performance: 8,
+            efficiency: 0,
+        };
+        on_a_host_of(eight, 16, 31_950);
+        let told = |gb: u64| memory_note(gb << 10, Profile::Q35X86_64);
+        assert_eq!(told(15), None);
+        assert_eq!(
+            told(16).as_deref(),
+            Some(
+                "16 GB for this VM leaves 15 GB for everything else on this computer. If it gets \
+                 slow, give the VM less."
+            )
+        );
+        assert!(told(32).is_some_and(|n| n.starts_with("32 GB for this VM leaves nothing for ")));
+        assert_eq!(
+            memory_short(16 << 10, Profile::Q35X86_64).as_deref(),
+            Some("That leaves 15 GB for everything else on this computer.")
+        );
     }
 
     /// Cores that are not known give half the logical CPUs, at least 2 and at most 8.

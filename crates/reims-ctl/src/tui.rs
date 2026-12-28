@@ -3149,7 +3149,8 @@ impl App {
                 "Such as 8 GB.",
             )
             .tip("")
-            .unit(&memory_unit()),
+            .unit(&memory_unit())
+            .ram_of(c.profile),
         );
         // The displays', the resolution's, borderless's, the refresh rate's and the GPU's fields
         // are reims-vgpu's. An arm64 VM runs on nothing else, so it has them with no graphics to
@@ -4668,6 +4669,7 @@ fn place_fields(profile: Profile) -> Vec<Field> {
         )
         .tip("")
         .unit(&memory_unit())
+        .ram_of(profile)
         .required(),
     );
     fields
@@ -6985,6 +6987,50 @@ mod tests {
         let f = form(&app);
         assert_eq!(f.text("cores"), "8");
         assert!(f.fields.iter().all(|f| f.key != "threads_per_core"));
+    }
+
+    /// A form says of the memory that is filled in what it leaves the computer, where that is too
+    /// little: a create's as it is typed, an edit's as it opens, and either takes it.
+    #[test]
+    fn a_form_says_what_its_memory_leaves_the_computer() {
+        let eight = create::HostCores {
+            performance: 8,
+            efficiency: 0,
+        };
+        create::on_a_host_of(eight, 16, 31_950);
+        let note = |f: &Form| {
+            let memory = f.fields.iter().find(|f| f.key == "memory");
+            f.note_of(memory.unwrap())
+        };
+        let left = |gb| {
+            let of = "for everything else on this computer.";
+            Some(format!("That leaves {gb} GB {of}"))
+        };
+        for profile in [Profile::Q35X86_64, Profile::VmappleArm64] {
+            let mut app = test_app(Vec::new());
+            app.open_create_form(profile);
+            let Some(Overlay::Form(_, mut f)) = app.overlay.take() else {
+                panic!("no form");
+            };
+            assert_eq!((f.text("memory"), note(&f)), ("15 GB".into(), None));
+            for (typed, said) in [
+                ("16", left(15)),
+                ("24 GB", left(7)),
+                ("8G", None),
+                ("", None),
+            ] {
+                f.set_text("memory", typed);
+                assert_eq!(note(&f), said, "{typed}");
+            }
+            f.set_text("memory", "24");
+            assert_eq!(f.wrong("memory"), None);
+        }
+        let mut row = vm_row("t");
+        row.vm.as_mut().unwrap().config.memory_mib = 20 << 10;
+        let mut app = test_app(vec![row]);
+        app.table.select(Some(0));
+        app.open_edit();
+        assert_eq!(note(form(&app)), left(11));
     }
 
     /// An edit form left open while a command changes the VM's settings saves nothing over them,

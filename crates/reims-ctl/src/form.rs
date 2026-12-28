@@ -11,6 +11,7 @@
 
 use crate::cells;
 use crate::create::{CpuLayout, NAME_PLACEHOLDER};
+use crate::host::Profile;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -49,6 +50,9 @@ pub struct Field {
     pub hide_if: Option<(&'static str, &'static str)>,
     /// The number past which a text field says more, and what ([`Field::note`]).
     pub over: Option<(u32, String)>,
+    /// The kind of VM whose RAM a text field sets, which says where that leaves the host too little
+    /// ([`Field::note`]).
+    pub ram_of: Option<Profile>,
     /// What the field names anew, where it does, and the names that can't have ([`Form::wrong`]).
     pub names: Option<(Names, Vec<Taken>)>,
     /// What becomes of it left empty, where its form says so.
@@ -142,6 +146,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            ram_of: None,
             names: None,
             empty: None,
             refused: Vec::new(),
@@ -178,6 +183,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            ram_of: None,
             names: None,
             empty: None,
             refused: Vec::new(),
@@ -196,6 +202,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            ram_of: None,
             names: None,
             empty: None,
             refused: Vec::new(),
@@ -232,6 +239,12 @@ impl Field {
     /// Has the field say what `over` holds while its number is above the one there.
     pub fn over(mut self, over: Option<(u32, String)>) -> Field {
         self.over = over;
+        self
+    }
+
+    /// Has the field say where the RAM it gives a VM of `profile` leaves the host too little.
+    pub fn ram_of(mut self, profile: Profile) -> Field {
+        self.ram_of = Some(profile);
         self
     }
 
@@ -273,12 +286,16 @@ impl Field {
     }
 
     /// What to say of the number that is filled in, which is taken all the same.
-    pub fn note(&self) -> Option<&str> {
+    pub fn note(&self) -> Option<String> {
         let Value::Text { text, .. } = &self.value else {
             return None;
         };
+        if let Some(profile) = self.ram_of {
+            let mib = crate::vm::parse_size_mib(text).ok()?;
+            return crate::create::memory_short(mib, profile);
+        }
         let (most, said) = self.over.as_ref()?;
-        (text.trim().parse::<u32>().ok()? > *most).then_some(said)
+        (text.trim().parse::<u32>().ok()? > *most).then(|| said.clone())
     }
 
     /// Shows the field while the field `key` shows with one of `values`, and always in a form
@@ -481,7 +498,7 @@ impl Form {
     pub fn note_of(&self, f: &Field) -> Option<String> {
         match (f.key, self.layout()) {
             ("threads_per_core", Some(layout)) => crate::create::cpus_short(layout),
-            _ => f.note().map(String::from),
+            _ => f.note(),
         }
     }
 

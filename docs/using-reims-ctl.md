@@ -120,6 +120,10 @@ GPU, audio and logs, change its installer, print the exact QEMU command it runs,
 with the host's details into Downloads for a bug report. A VM asking for more vCPUs than the host
 has threads gets one for each thread.
 
+A new VM gets half your computer's memory, at most 16 GB. If you give it more and that leaves less
+than 16 GB for everything else, reims-ctl says so, and the VM runs all the same. Give it less if the
+computer gets slow or the VM stops for moments.
+
 Right-click a VM in the window's list to start or stop it, open its settings or delete it. **Create
 shortcut** there puts a shortcut with the VM's name on your desktop, which starts the VM without
 opening reims-ctl first. reims-ctl's window opens then only if the VM can't start, already runs, or
