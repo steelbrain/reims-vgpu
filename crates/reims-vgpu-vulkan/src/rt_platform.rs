@@ -115,7 +115,7 @@ pub use blit::RtBlitEncoder;
 pub use buffer::import_host_block;
 pub use buffer::{
     BlockHolds, IMPORTS_SCATTERED, KnownBlocks, RestoreFence, RtBuffer, holds_at_its_pitch,
-    import_known, import_known_runs, pages_memory_kind,
+    import_known, import_known_runs, pages_memory_kind, takes_pointer,
 };
 pub use command::RtCommandBuffer;
 pub use compute::RtComputeEncoder;

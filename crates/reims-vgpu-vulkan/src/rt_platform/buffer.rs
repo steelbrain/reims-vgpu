@@ -2971,6 +2971,41 @@ thread_local! {
     static DMA_BUF_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether the GPU takes the page of the host's memory at `at` by its pointer, mapped readable and
+/// writable: asked by an import of it, let go of at once. On Linux a driver may refuse the pages of
+/// one kind of mapping, as RADV does a memfd's (the module's docs, "Dma-bufs of the pages"), whose
+/// imports are of dma-bufs then, over which a make in place copies nothing out and back
+/// (reims-vgpu's `decode::surface_cache::shapes`, "The hold").
+/// Any refusal is a no. `then` runs once rt freed the import, and drops where it made none.
+///
+/// # Safety
+/// The page is mapped, readable and writable, until `then` runs or drops.
+#[cfg(target_os = "linux")]
+pub unsafe fn takes_pointer(
+    device: &RtObj<RtDevice>,
+    at: HostPtr,
+    then: NoCopyDeallocator,
+) -> bool {
+    let page = device.facts().page_size.max(1);
+    let first = at.addr().to_u64();
+    let start = HostPtr::from_addr((first - first % page).to_usize());
+    let Some(start) = NonNull::new(start.as_ptr::<u8>()) else {
+        return false;
+    };
+    let made = match pointer_refused() {
+        Some(error) => Err(error),
+        // SAFETY: the caller's contract; nothing is made over the import, which goes below.
+        None => unsafe { (device.rt()).import_host_memory(start, page, Some(then)) },
+    };
+    match made {
+        Ok((block, _)) => {
+            let _ = device.rt().release_block(block);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// The tests' refusal of the thread's pointers (`POINTER_REFUSED`), RADV's to a memfd's pages;
 /// never outside the tests.
 fn pointer_refused() -> Option<rt::Error> {

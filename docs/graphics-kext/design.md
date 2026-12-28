@@ -2073,9 +2073,12 @@ only where no negotiation can carry it.
   runtime does, over a host-memory import on a device of one memory) by
   copying the bytes under the image out and back around the image's first
   layout move, so a CPU write of those bytes between the two copies is lost.
-  The host offers `SURFACE_HOLD` there, and makes such an image over a cached
-  surface's pages only for a guest that took it; the x86-64 and arm64e kexts
-  take it. Where taken:
+  The host offers `SURFACE_HOLD` there, where the GPU's driver takes a page of
+  the guest's RAM or of the device's region by its address, which the host asks
+  as it makes the device: RADV takes neither, as both are shared mappings of
+  files, so every import on a Radeon is a dma-buf, over which a make copies
+  nothing. The host makes such an image over a cached surface's pages only for a
+  guest that took it; the x86-64 and arm64e kexts take it. Where taken:
   - A cached surface's block (`RGFX_SURFACE_PAGES_CACHED`) holds a 32-bit hold
     word in its own part, which no process maps: every block in place keeps a
     page past the span its holders map and before its runs, its hold page

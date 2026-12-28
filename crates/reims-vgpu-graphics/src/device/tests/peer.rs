@@ -882,6 +882,22 @@ fn a_snapshot_loads_only_where_the_device_offers_every_feature_its_guest_took() 
     }
 }
 
+/// A snapshot whose guest took `SURFACE_HOLD` loads on a device that does not offer it, taken as it
+/// was: the host offers it by what the GPU's driver answers as the device is made, and carries it
+/// out for a guest that took it whatever that was.
+#[test]
+fn a_snapshot_whose_guest_took_the_surface_hold_loads_where_it_is_not_offered() {
+    let mut saver = FakeGuest::offered_ext(EVERY_FEATURE, RGFX_FEATURE_EXT_SURFACE_HOLD);
+    let (_, taken_ext) = saver.start_taking_ext(Some(0), RGFX_FEATURE_EXT_SURFACE_HOLD);
+    assert_eq!(taken_ext, RGFX_FEATURE_EXT_SURFACE_HOLD);
+    saver.rig.device.quiesce().unwrap();
+    let snap = saver.rig.device.export_snapshot();
+    let mut other = FakeGuest::offered_ext(EVERY_FEATURE, 0);
+    assert_eq!(other.rig.device.snapshot_unoffered(&snap), None);
+    assert_eq!(other.rig.device.import_snapshot(&snap), Ok(()));
+    assert_eq!(other.read(RGFX_REG_DRIVER_FEATURES_EXT), taken_ext);
+}
+
 /// Once the driver is ready, `DRIVER_FEATURES` writes are ignored until a reset, which clears it:
 /// the guest's `STATUS` 0 and the host's own.
 #[test]

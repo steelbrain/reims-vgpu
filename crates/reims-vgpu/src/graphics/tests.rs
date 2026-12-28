@@ -11721,8 +11721,9 @@ fn a_release_of_a_block_the_display_showed_before_is_answered_with_no_frame_draw
 /// memory is the host's (`ApiPlatform::shapes_in_place`) and is an image of the platform's own on
 /// a GPU of its own memory: the test checks which of the two the shape took, so it runs as one of
 /// each kind on a GPU of each kind. The device offers the surface hold where the GPU's memory is
-/// the host's, and a shape lies in place only there: the test checks the offer goes with the
-/// shape's form. A headless device over guest RAM as QEMU gives it, its driver taking the surface
+/// the host's, and a shape lies in place only there, unless its driver takes neither the RAM nor
+/// the region by its address, as RADV takes no page of a memfd's, and makes there copy nothing: the
+/// test checks the offer goes with the way the block's pages were imported. A headless device over guest RAM as QEMU gives it, its driver taking the surface
 /// hold where the device offers it, names a cached block of four pages, makes a buffer over them
 /// and a 64-texel BGRA8 texture over its IOSurface, rows 256 bytes apart, presents it, destroys
 /// the texture and its buffer, releases the block and presents nothing more. The display then
@@ -11778,9 +11779,9 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         hold,
         "the surface hold taken where the device offers it"
     );
-    assert_eq!(
-        hold, in_place,
-        "the device offers the surface hold where, and only where, shapes lie in place"
+    assert!(
+        in_place || !hold,
+        "the device offers the surface hold only where shapes lie in place"
     );
 
     let mut guest = Guest::new(&device);
@@ -11859,6 +11860,14 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         "the display shows the surface"
     );
     let shapes_in_place = counted(IN_PLACE) - made_in_place;
+    // Nothing but the block's pages is imported by now.
+    if in_place {
+        assert_eq!(
+            hold,
+            counted("rt-imports-pointer") != 0,
+            "the hold offered where the block's pages were imported by their address"
+        );
+    }
     // The refusals of this shape's make: each code counted since, with its count since.
     let refused: Vec<(&str, u64)> = (refusals().into_iter())
         .filter_map(|(c, n)| {
@@ -14915,6 +14924,27 @@ fn a_texture_over_a_pages_buffer_is_answered_where_the_driver_took_the_hold() {
         let (offered, taken) = creates_over_pages_after_take(|_| ext, hold);
         assert_ne!(offered & RGFX_FEATURE_EXT_SURFACE_HOLD, 0, "offered");
         assert_eq!(taken, ext, "taken");
+    }
+}
+
+/// The surface hold is offered where the GPU, which shares the CPU's memory, takes the guest's RAM
+/// or the device's region by its address, asked of a page of each: only a make in place over such
+/// an import copies bytes out and back, so a guest of a device that takes neither (RADV, of a
+/// memfd's pages) waits for no make.
+#[test]
+fn the_hold_is_offered_where_the_gpu_takes_ram_or_the_region_by_address() {
+    for (ram, region) in [(true, true), (true, false), (false, true), (false, false)] {
+        // The region is asked of only where the RAM is not taken so.
+        let answers = if ram { vec![true] } else { vec![false, region] };
+        crate::platform::fake_takes_pointers(&answers);
+        let (device, _platform, _ram, _) = surface_device_taking_ext(8, 0, None, |offered| offered);
+        let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+        assert_eq!(
+            offered & RGFX_FEATURE_EXT_SURFACE_HOLD != 0,
+            ram || region,
+            "RAM taken {ram}, the region {region}"
+        );
+        assert_eq!(device.control.decoder().surface_hold_taken(), ram || region);
     }
 }
 

@@ -129,6 +129,7 @@ use reims_vgpu_graphics::{
     Screen, ScreenWake, VtAnswer, VtLink, VtMessage, VtSurface,
 };
 use reims_vgpu_video::paravirt;
+use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::num::ToU64;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -898,6 +899,28 @@ fn rewrite_counts() {
     }
 }
 
+/// Whether `device` takes a page of the guest's RAM or of the device's `region` by its address
+/// ([`ApiPlatform::takes_pointer`]): the first of each range of `map`, as a range may have a file
+/// behind it and another none, and the region's first.
+fn takes_pointers<P: ApiPlatform>(
+    platform: &Arc<P>,
+    device: &P::Device,
+    map: Option<&MemoryMap>,
+    region: &Arc<Region>,
+) -> bool {
+    let ram = map.into_iter().flat_map(MemoryMap::ranges);
+    let starts = ram.filter(|range| range.physical_length != 0);
+    let mut firsts =
+        (starts.map(|range| range.host_address)).chain([HostPtr::from_ptr(region.base())]);
+    firsts.any(|at| {
+        let region = Arc::clone(region);
+        // SAFETY: a range's memory stays mapped, readable and writable, for as long as the
+        // platform's imports of it may live (`MemoryMap::push_with_file`), and the region's until
+        // the clone drops with the closure.
+        unsafe { platform.takes_pointer(device, at, Box::new(move || drop(region))) }
+    })
+}
+
 impl<P: ApiPlatform> GraphicsDevice<P> {
     /// A device whose window draws on `platform`. [`Error::HostResources`] where the host
     /// refuses the region's memory, a pipe or a thread, or has no GPU device the platform can use
@@ -1132,6 +1155,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             } else {
                 0
             };
+            // A device of one memory may make an image in place over the guest's pages it imports by
+            // their address by copying the bytes out and back, so it offers the hold that orders a
+            // guest's CPU writes around such a make (`decode::surface_cache`'s `shapes`, "The
+            // hold"). One whose driver takes neither the guest's RAM nor the region by address
+            // copies nothing, and does not.
+            let offers_hold = unified_memory
+                && decoder.surface_pages_available()
+                && takes_pointers(&platform, &gpu_device, config.memory_map.as_ref(), &region);
             // A host of 16 KiB pages offers the guest RAM's features only to a guest that takes
             // `PAGES_16K`, whose runs are whole 16 KiB pages: the device reads them in
             // `FEATURES_LO` and `_HI` once it is taken, and every other guest reads the features
@@ -1427,11 +1458,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES
                 | RGFX_FEATURE_EXT_PAGES_NO_MEMORY
                 | managed_features(unified_memory)
-                // A device of one memory may make an image in place over the guest's
-                // pages it imports by copying the bytes out and back, so it offers the hold that
-                // orders a guest's CPU writes around such a make (`decode::surface_cache`'s
-                // `shapes`, "The hold").
-                | if unified_memory && decoder.surface_pages_available() {
+                | if offers_hold {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
                 } else {
                     0

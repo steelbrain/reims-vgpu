@@ -380,6 +380,24 @@ pub trait ApiPlatform: Platform {
         false
     }
 
+    /// Whether `device` takes the page of host memory at `at` by its address, so that a make in
+    /// place over an import of it may copy the bytes out and back, where the GPU shares the CPU's
+    /// memory. A graphics device asks it of the guest's RAM and of its region, and offers no
+    /// `SURFACE_HOLD` where neither is taken so: no make of its copies bytes, and the guest would
+    /// wait for each make for nothing. True by default.
+    ///
+    /// # Safety
+    /// The page is mapped, readable and writable, until `then` runs or drops.
+    unsafe fn takes_pointer(
+        &self,
+        device: &Self::Device,
+        at: HostPtr,
+        then: Box<dyn FnOnce() + Send>,
+    ) -> bool {
+        let _ = (device, at, then);
+        true
+    }
+
     /// Lets go of the GPU devices the platform keeps for the process, once nothing beyond its own
     /// keeps holds one, waiting at most `bound` for that: a device made after it is a new one.
     /// `Err` names what still held one when the wait ended, and nothing is let go then. Nothing
@@ -466,6 +484,17 @@ mod fake {
         /// Whether a fake process's imports may write their pages on this thread
         /// (`fake_imports_write_pages`, in tests).
         static IMPORTS_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// What fake processes' devices answer on this thread of the pages they are next asked to
+        /// take by their address, in order (`fake_takes_pointers`, in tests), and yes past them.
+        static TAKES_POINTERS: std::cell::RefCell<std::collections::VecDeque<bool>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+
+    /// Has fake processes' devices answer `takes`, on this thread, of the pages they are next asked
+    /// to take by their address, in order ([`ApiPlatform::takes_pointer`]).
+    #[cfg(test)]
+    pub(crate) fn fake_takes_pointers(takes: &[bool]) {
+        TAKES_POINTERS.with(|held| *held.borrow_mut() = takes.iter().copied().collect());
     }
 
     /// Has fake processes answer on this thread, from now on, that their imports may write their
@@ -566,6 +595,16 @@ mod fake {
             IMPORTS_WRITE.with(std::cell::Cell::get)
         }
 
+        /// Where a test said so on this thread (`fake_takes_pointers`, in tests).
+        unsafe fn takes_pointer(
+            &self,
+            _device: &<Self as Platform>::Device,
+            _at: HostPtr,
+            _then: Box<dyn FnOnce() + Send>,
+        ) -> bool {
+            TAKES_POINTERS.with(|takes| takes.borrow_mut().pop_front().unwrap_or(true))
+        }
+
         fn metal_device(&self, registry_id: Option<u64>) -> Option<<Self as Platform>::Device> {
             DEVICE_ASKED.with(|asked| asked.set(true));
             match registry_id {
@@ -654,7 +693,7 @@ pub(crate) use fake::fake_exported_plane;
 #[cfg(test)]
 pub(crate) use fake::{
     FAKE_MEMORY_ROOM, fake_block_source, fake_host_memory_limits, fake_imports_write_pages,
-    fake_view_imports,
+    fake_takes_pointers, fake_view_imports,
 };
 
 #[cfg(test)]

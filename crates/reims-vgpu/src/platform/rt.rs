@@ -123,6 +123,20 @@ impl ApiPlatform for RtPlatform {
         cfg!(windows)
     }
 
+    /// On Linux, as the driver answers an import of the page: RADV refuses a memfd's pages, the
+    /// guest's RAM and the device's region among them. Elsewhere every import is by its pages'
+    /// address.
+    #[cfg(target_os = "linux")]
+    unsafe fn takes_pointer(
+        &self,
+        device: &<Self as Platform>::Device,
+        at: HostPtr,
+        then: Box<dyn FnOnce() + Send>,
+    ) -> bool {
+        // SAFETY: the caller's contract, which is the same.
+        unsafe { rt_platform::takes_pointer(device, at, then) }
+    }
+
     /// The process's default device, or the device whose registry ID is `id`
     /// (`Platform::open_device`).
     fn metal_device(&self, registry_id: Option<u64>) -> Option<<Self as Platform>::Device> {
