@@ -264,6 +264,8 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        #[cfg(test)]
+        crate::theme::load_fonts();
         view::window(self)
     }
 

@@ -23,6 +23,22 @@ pub const FONTS: [&[u8]; 3] = [
     include_bytes!("../fonts/IBMPlexMono-Regular.ttf"),
 ];
 
+/// Has a test's texts measured in [`FONTS`], not in what the system has in their place. Every test
+/// of a process shares one set of fonts, which so stays the same from its first page on.
+#[cfg(test)]
+pub fn load_fonts() {
+    static LOADED: std::sync::Once = std::sync::Once::new();
+    LOADED.call_once(|| {
+        let settings = iced::Settings {
+            fonts: FONTS.map(Into::into).to_vec(),
+            ..iced::Settings::default()
+        };
+        let none = iced::widget::Space::new();
+        let _: iced_test::Simulator<'_, ()> =
+            iced_test::Simulator::with_size(settings, iced::Size::new(1.0, 1.0), none);
+    });
+}
+
 /// A set of colours.
 #[derive(Debug)]
 pub struct Tones {
