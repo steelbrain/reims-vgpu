@@ -5451,8 +5451,16 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }
         // A pipeline create waits for its reply from its take, here (`create_waits`).
         if create_waits::is_pipeline_create(r#type) {
-            let (_, seqno, obj_id) = message_identity(message);
-            self.create_waits.taken(obj_id, seqno);
+            let (ty, seqno, obj_id) = message_identity(message);
+            let me = Arc::downgrade(self);
+            self.create_waits.taken(obj_id, seqno, move || {
+                let place = (me.upgrade()).map_or_else(String::new, |me| me.pool.place(obj_id));
+                format!(
+                    "context {}'s create of {} pipeline {obj_id:#x} waits for its reply: {place}",
+                    decode::context_of(obj_id),
+                    pipeline_create_kind(ty)
+                )
+            });
         }
         if r#type == RGFX_CMD_BUFFER_OVER_PAGES && self.start_over_pages(poster, message) {
             return;
@@ -7069,13 +7077,22 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 return;
             }
         };
-        let of = CompileOf::new(CompileKind::Library, job.obj_id);
+        let obj_id = job.obj_id;
+        let of = CompileOf::new(CompileKind::Library, obj_id);
         let me = Arc::clone(self);
         let poster = poster.clone();
-        if let Err(make) = self
-            .pool
-            .submit(of, Box::new(move || me.make(job, &poster)))
-        {
+        // Its process waits for the answer, said in the log where it stands.
+        let owed = open_wait::owed("library-create", move || {
+            let context = decode::context_of(obj_id);
+            format!("context {context}'s create of library {obj_id:#x} waits for its make")
+        });
+        if let Err(make) = self.pool.submit(
+            of,
+            Box::new(move || {
+                me.make(job, &poster);
+                drop(owed);
+            }),
+        ) {
             make();
         }
     }

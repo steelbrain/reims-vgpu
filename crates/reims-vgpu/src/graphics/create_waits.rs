@@ -21,7 +21,11 @@
 //! cancel of the fill it waited for, its reply finding no room, or a message too short to be
 //! answered) ends its wait where it is let go of: in the span, not among the replies. One whose
 //! reply the device's reset dropped (`CompletionPoster::post`) is counted as posted. A create
-//! still waiting is in none of the amounts until its wait ends.
+//! still waiting is in none of the amounts until its wait ends: one that waits
+//! [`SAID_AFTER`](reims_vgpu_graphics::open_wait::SAID_AFTER) is an answer owed, said in the log
+//! while it stands with its context and where its compile is (`reims_vgpu_graphics::open_wait`),
+//! so a log whose guest stands on a create names it, and one with no such line says that it stands
+//! on none.
 //!
 //! **The awaits.** Each `PIPELINE_AWAIT` (`compile`, "An await"), one for each of the guest's
 //! asynchronous creates that made a pipeline, counts one more of [`AWAITS_CODE`] as the host takes
@@ -32,11 +36,13 @@
 //!
 //! **Its cost.** Two reads of the platform's monotonic clock a create, at its take and at its
 //! post, each under the device's lock of its waits, with a push and a removal in the list of the
-//! creates waiting at once; and up to five counts a reply.
+//! creates waiting at once; an entry in the table of the answers owed, with its two allocations;
+//! and up to five counts a reply.
 
 use std::time::Duration;
 
 use reims_vgpu_graphics::SLOW_ANSWER_NS;
+use reims_vgpu_graphics::open_wait::{self, Owed};
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
     RGFX_CMD_RENDER_PIPELINE_CREATE,
@@ -114,11 +120,23 @@ pub(crate) struct CreateWaits {
     waiting: Mutex<Waiting>,
 }
 
+/// A create waiting for its reply.
+struct Create {
+    /// Its object's id.
+    obj_id: u64,
+    /// Its seqno.
+    seqno: u64,
+    /// The clock at its take.
+    taken: u64,
+    /// Its reply is owed: said in the log where it stands.
+    owed: Owed,
+}
+
 /// The creates waiting for their replies.
 #[derive(Default)]
 struct Waiting {
-    /// Each create waiting, by its object's id and its seqno, with the clock at its take.
-    creates: Vec<(u64, u64, u64)>,
+    /// Each create waiting.
+    creates: Vec<Create>,
     /// The clock at the take that began the span: the first create's to wait while none did.
     since: u64,
 }
@@ -132,14 +150,26 @@ impl CreateWaits {
         }
     }
 
-    /// The host took the create of object `obj_id` at seqno `seqno`: its wait begins.
-    pub(crate) fn taken(&self, obj_id: u64, seqno: u64) {
+    /// The host took the create of object `obj_id` at seqno `seqno`: its wait begins, which
+    /// `what` names in the log where it stands.
+    pub(crate) fn taken(
+        &self,
+        obj_id: u64,
+        seqno: u64,
+        what: impl Fn() -> String + Send + 'static,
+    ) {
+        let owed = open_wait::owed("pipeline-create", what);
         let mut waiting = self.waiting.lock();
         let at = (self.now)().as_nanos();
         if waiting.creates.is_empty() {
             waiting.since = at;
         }
-        waiting.creates.push((obj_id, seqno, at));
+        waiting.creates.push(Create {
+            obj_id,
+            seqno,
+            taken: at,
+            owed,
+        });
     }
 
     /// The reply of the create of `obj_id` at `seqno` was posted: its wait ends, and is counted.
@@ -165,11 +195,15 @@ impl CreateWaits {
     fn ended(&self, obj_id: u64, seqno: u64) -> Option<u64> {
         let mut waiting = self.waiting.lock();
         let at = (self.now)().as_nanos();
-        let found = (waiting.creates.iter()).position(|&(o, s, _)| (o, s) == (obj_id, seqno))?;
-        let (_, _, taken) = waiting.creates.remove(found);
+        let found =
+            (waiting.creates.iter()).position(|c| (c.obj_id, c.seqno) == (obj_id, seqno))?;
+        let Create { taken, owed, .. } = waiting.creates.remove(found);
         if waiting.creates.is_empty() {
             count_measure_by(WAITING_NS_CODE, at.saturating_sub(waiting.since));
         }
+        // Its end is said, where its wait was, with the lock let go of.
+        drop(waiting);
+        drop(owed);
         Some(at.saturating_sub(taken))
     }
 }
@@ -203,7 +237,7 @@ mod tests {
         let waits = waits(&clock);
         let codes = [REPLIES_CODE, REPLY_NS_CODE, WAITING_NS_CODE];
         let before = codes.map(counted);
-        waits.taken(1, 7);
+        waits.taken(1, 7, String::new);
         clock.store(130 * MS, Ordering::Relaxed);
         waits.let_go(1, 7);
         waits.replied(1, 7);

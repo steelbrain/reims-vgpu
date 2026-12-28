@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use reims_vgpu_graphics::open_wait;
+use reims_vgpu_vulkan::core::testkit::logs::{self, Capture};
 use reims_vgpu_vulkan::core::testkit::{Step, World};
 
 use super::prepass::{CONTEXT, with_states};
@@ -195,4 +197,63 @@ fn an_await_counts_its_wait_and_the_scanout_owner_s_apart() {
         );
         guest.send(&device, object_destroy(id));
     }
+}
+
+/// The fake's selector of a library's make.
+const MAKE_LIBRARY: &str = "newLibraryWithData:error:";
+
+/// The first line of `logs` that says `what`, looked for as the counts' thread does.
+fn said(logs: &Capture, what: &str) -> Option<String> {
+    let mut found = None;
+    eventually(|| {
+        if open_wait::sleep_owed(open_wait::after(Duration::ZERO)) {
+            open_wait::say_owed();
+        }
+        found = (logs.take().into_iter())
+            .map(|(_, _, line)| line)
+            .find(|line| line.contains(what));
+        found.is_some()
+    });
+    found
+}
+
+/// A pipeline create its process waits for longer than 2 s is said in the log while it stands,
+/// with its context and where its compile is, and again as it is answered
+#[test]
+fn a_pipeline_create_that_stands_is_said_in_the_log() {
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    let held = hold_make(platform.world());
+    let logs = logs::capture();
+    let id = obj(CONTEXT, 11);
+    guest.send(&device, compute_pipeline_create(id, obj(CONTEXT, 10)));
+    assert!(held.reached(REACHED), "the make was never reached");
+    let what = format!(
+        "context {CONTEXT}'s create of compute pipeline {id:#x} waits for its reply: its \
+         functions are translated"
+    );
+    let line = said(&logs, &what).expect("the create is said while it stands");
+    assert!(line.starts_with("a wait is open for "), "{line}");
+    held.open();
+    expect_reflection(&mut guest, id, RGFX_PIPELINE_OK);
+    let line = said(&logs, "'s create of compute pipeline ").expect("its end is said");
+    assert!(line.starts_with("a wait ended after "), "{line}");
+}
+
+/// So is a library's create
+#[test]
+fn a_library_create_that_stands_is_said_in_the_log() {
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    let held = HeldCall::new();
+    (platform.world().script).push(MAKE_LIBRARY, Step::Hold(held.clone()));
+    let logs = logs::capture();
+    let id = obj(CONTEXT, 12);
+    guest.send(&device, keyed_library_create(id, &[5, 6, 7, 8], None));
+    assert!(held.reached(REACHED), "the make was never reached");
+    let what = format!("context {CONTEXT}'s create of library {id:#x} waits for its make");
+    let line = said(&logs, &what).expect("the create is said while it stands");
+    assert!(line.starts_with("a wait is open for "), "{line}");
+    held.open();
+    next_event(&mut guest, RGFX_EVT_COMPLETE);
+    let line = said(&logs, &what).expect("its end is said");
+    assert!(line.starts_with("a wait ended after "), "{line}");
 }
