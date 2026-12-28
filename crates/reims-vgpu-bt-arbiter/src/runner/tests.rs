@@ -36,8 +36,9 @@ use crate::switch::{self, Switch};
 use crate::virt::bredr::Classic;
 use crate::virt::{Caps, Peer, Virt};
 
-/// How long a test waits for what it waits on before it fails.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// How long a test waits for what it waits on before it fails: no test waits it out, and a save
+/// that goes before the awaited one syncs a real disk, which a busy machine's took 10 s over.
+const PATIENCE: Duration = Duration::from_secs(120);
 
 /// A peer on the air, over LE.
 const KEYBOARD: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xc6];
