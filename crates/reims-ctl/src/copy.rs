@@ -471,7 +471,8 @@ mod tests {
 
     /// Nothing makes a file longer but `reims_restore::sys::set_len`, the tests included: a file
     /// made long without it takes its whole length on NTFS, where a disk of 32 GiB fills a drive,
-    /// and nothing shows it on another file system.
+    /// and nothing shows it on another file system. Another project's code (`vendor`) makes none of
+    /// ours long.
     #[test]
     fn files_are_made_long_with_holes() {
         const CALL: &str = concat!(".set", "_len(");
@@ -484,7 +485,7 @@ mod tests {
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    if !path.ends_with("target") {
+                    if !path.ends_with("target") && !path.ends_with("vendor") {
                         dirs.push(path);
                     }
                 } else if path.extension().is_some_and(|e| e == "rs") {
