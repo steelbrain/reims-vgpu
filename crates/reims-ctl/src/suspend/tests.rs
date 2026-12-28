@@ -1386,6 +1386,88 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     assert_eq!(again, (program, now));
 }
 
+/// An arm64 VM's firmware and the configuration that firmware reads lie outside QEMU's build, where
+/// an update puts others: both are kept with the QEMU, the command names them there, and a start
+/// refuses a state whose firmware is gone. No start holds them for files the guest writes
+#[test]
+fn an_arm64_vm_s_firmware_is_kept() {
+    let env = Env::new("suspend-firmware");
+    let vm = vm(&env);
+    let root = std::fs::canonicalize(&env.root).unwrap();
+    let (exe, bios) = (root.join("qemu"), root.join("ambrosia,1.bin"));
+    let config = root.join("Config-1.cpio");
+    for f in [&exe, &bios, &config] {
+        std::fs::write(f, f.file_name().unwrap().to_str().unwrap()).unwrap();
+    }
+    let args: Vec<String> = [
+        BIOS,
+        bios.to_str().unwrap(),
+        "-device",
+        &format!("loader,file={},addr=0x1,force-raw=on", escaped(&config)),
+        "-device",
+        "virtio-net-pci,netdev=net0,romfile=",
+    ]
+    .map(String::from)
+    .to_vec();
+    let dir = std::fs::canonicalize(&vm.dir).unwrap();
+    let (program, now) = keep_qemu(&dir, &exe, args.clone()).unwrap();
+    assert_eq!(program, exe, "a QEMU the user named stays where it is");
+    let kept = dir.join(QEMU);
+    let (kept_bios, kept_config) = (kept.join("ambrosia,1.bin"), kept.join("Config-1.cpio"));
+    assert_eq!(now[1], kept_bios.to_str().unwrap());
+    let loader = format!(
+        "loader,file={},addr=0x1,force-raw=on",
+        escaped(&kept_config)
+    );
+    assert_eq!((&now[3], &now[5]), (&loader, &args[5]));
+    std::fs::remove_file(&bios).unwrap();
+    std::fs::remove_file(&config).unwrap();
+    assert_eq!(std::fs::read(&kept_bios).unwrap(), b"ambrosia,1.bin");
+    assert_eq!(std::fs::read(&kept_config).unwrap(), b"Config-1.cpio");
+    assert!(!files_of(&vm, &now).contains(&kept_config));
+
+    let record = Record {
+        program,
+        args: now,
+        ..record(&vm)
+    };
+    record.names_what_is_there().unwrap();
+    std::fs::remove_file(&kept_bios).unwrap();
+    let gone = format!("{:#}", record.names_what_is_there().unwrap_err());
+    assert!(
+        gone.contains("ambrosia,1.bin, is no longer there"),
+        "{gone}"
+    );
+}
+
+/// An x86-64 VM is suspended with KVM and an arm64 one where QEMU emulates its CPU, both on Linux
+/// alone; what else runs a VM's CPU is refused, in the interface as at the command
+#[test]
+fn what_runs_a_vm_s_cpu_decides_whether_it_is_suspended() {
+    use crate::host::{Arch, Os};
+    let env = Env::new("suspend-cpu");
+    let x86 = vm(&env);
+    let mut arm64 = x86.clone();
+    arm64.config.profile = Profile::VmappleArm64;
+    let on = |os, arch| Host { os, arch };
+    let pc = on(Os::Linux, Arch::X86_64);
+    for vm in [&x86, &arm64] {
+        assert_eq!(unsaved_cpu(vm, pc), None);
+        assert_eq!(supported(vm, pc).is_ok(), cfg!(target_os = "linux"));
+        assert_eq!(known_refusal(vm, pc, false), None);
+    }
+    let others = [
+        (&x86, on(Os::Windows, Arch::X86_64), "without KVM"),
+        (&arm64, on(Os::Linux, Arch::Aarch64), "own arm64 CPU"),
+        (&arm64, on(Os::Mac, Arch::Aarch64), "own arm64 CPU"),
+    ];
+    for (vm, host, why) in others {
+        let told = known_refusal(vm, host, false).unwrap();
+        assert!(told.starts_with("t runs ") && told.contains(why), "{told}");
+        assert!(supported(vm, host).is_err());
+    }
+}
+
 /// A suspended VM whose kept QEMU is not the installed one is said to be on the older build, with
 /// the way to the new one; not while they are the same build, linked or copied, nor for a VM that
 /// has none kept or is not suspended

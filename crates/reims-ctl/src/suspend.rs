@@ -10,10 +10,11 @@
 //!   file (0600), from before its first byte, no log or report takes either, and both go once
 //!   the VM is back.
 //! - `suspended-qemu/`: the QEMU the VM ran on, its build's whole directory (hard links where the
-//!   file system makes them, else copies) and its device's option ROM. Another build of the
-//!   library refuses the state, so an update of reims-ctl, which replaces QEMU, leaves the way
-//!   back whole. A VM brought back runs on it, and the VM's next boot removes it. One that is only
-//!   ever suspended so stays on it, which reims-ctl says once another is installed ([`old_build`]).
+//!   file system makes them, else copies), its device's option ROM, and an arm64 VM's firmware and
+//!   that firmware's configuration. Another build of the library refuses the state, so an update of
+//!   reims-ctl, which replaces QEMU, leaves the way back whole. A VM brought back runs on it, and
+//!   the VM's next boot removes it. One that is only ever suspended so stays on it, which reims-ctl
+//!   says once another is installed ([`old_build`]).
 //!
 //! A suspend builds `suspended.part/` and renames it into place last, once the state and the
 //! record are on the disk; QEMU quits after that. Any failure before the rename removes it and
@@ -700,7 +701,11 @@ fn stand(
     while_it_passes(&mut until, cancel, progress, |_| refuse_now(&mut q, name))?;
     crate::disc::take_out(&mut q, name)?;
     crate::outbox::take_out(&mut q, name)?;
-    let tsc_frequency = tsc_frequency(&mut q)?;
+    let tsc_frequency = match vm.config.profile {
+        Profile::Q35X86_64 => tsc_frequency(&mut q)?,
+        // An emulated arm64 CPU's counter runs at a frequency of the machine's own.
+        Profile::VmappleArm64 => 0,
+    };
     for left in [PART, USED] {
         let _ = steps::remove_dir_all(vm.dir.join(left));
     }
@@ -772,17 +777,28 @@ fn not_running(vm: &Vm, status: &str) -> String {
     )
 }
 
+/// What runs the CPU of `vm` on `host` that keeps it from being suspended, a clause after its name:
+/// an x86-64 VM is saved with KVM, and an arm64 one where QEMU emulates its CPU.
+fn unsaved_cpu(vm: &Vm, host: Host) -> Option<&'static str> {
+    let profile = vm.config.profile;
+    match (profile, profile.accel(host)) {
+        (Profile::Q35X86_64, "kvm") | (Profile::VmappleArm64, "tcg") => None,
+        (Profile::Q35X86_64, _) => Some("runs without KVM, which a suspend needs"),
+        (Profile::VmappleArm64, _) => Some(
+            "runs on this computer's own arm64 CPU, and in this version an arm64 VM can be \
+             suspended only on an x86-64 computer, which emulates its CPU",
+        ),
+    }
+}
+
 /// Refuses a VM this version does not suspend.
 pub fn supported(vm: &Vm, host: Host) -> Result<()> {
     let name = vm.name();
-    if vm.config.profile != Profile::Q35X86_64 {
-        bail!("{name} is an arm64 VM, and only x86-64 VMs can be suspended in this version");
-    }
     if !cfg!(target_os = "linux") {
         bail!("suspend works only on Linux in this version");
     }
-    if vm.config.profile.accel(host) != "kvm" {
-        bail!("{name} runs without KVM, and only a VM that runs with it can be suspended");
+    if let Some(why) = unsaved_cpu(vm, host) {
+        bail!("{name} {why}");
     }
     if !vm.config.host_disks.is_empty() {
         bail!(
@@ -828,8 +844,8 @@ pub fn known_refusal(vm: &Vm, host: Host, paused: bool) -> Option<String> {
             "{name} is paused, and only a VM that runs can be suspended."
         ));
     }
-    if vm.config.profile.accel(host) != "kvm" {
-        return Some(format!("{name} runs without KVM, which a suspend needs."));
+    if let Some(why) = unsaved_cpu(vm, host) {
+        return Some(format!("{name} {why}."));
     }
     if !vm.config.host_disks.is_empty() {
         return Some(format!(
@@ -1398,7 +1414,7 @@ fn files_of(vm: &Vm, args: &[String]) -> Vec<PathBuf> {
     let on = |a: &str, key: &str| option_value(a, key).is_some_and(|(_, v)| v == "on");
     let mut files = vm.files();
     for a in args {
-        if on(a, "readonly") || on(a, "read-only") {
+        if on(a, "readonly") || on(a, "read-only") || a.starts_with(LOADER) {
             continue;
         }
         let named = ["file", "filename"]
@@ -1415,10 +1431,37 @@ fn files_of(vm: &Vm, args: &[String]) -> Vec<PathBuf> {
 
 /// The files that `args` have QEMU open: its disks, its firmware and its devices' option ROMs.
 fn files_named(args: &[String]) -> Vec<PathBuf> {
+    let bios = (args.iter().zip(args.iter().skip(1)))
+        .filter(|(option, _)| *option == BIOS)
+        .map(|(_, path)| PathBuf::from(path));
     (args.iter())
         .flat_map(|a| ["file", "filename", "romfile"].map(|key| file_named(a, key)))
         .flatten()
+        .chain(bios)
         .collect()
+}
+
+/// The option that names an arm64 VM's firmware, by its path as it is.
+const BIOS: &str = "-bios";
+/// How the device begins that puts a file into an arm64 VM's memory: the configuration its firmware
+/// takes our kexts from.
+const LOADER: &str = "loader,";
+
+/// The file that `args[at]` names of what reims-ctl keeps outside a build's directory, and which an
+/// update of it may remove: a device's option ROM, an arm64 VM's firmware and that firmware's
+/// configuration. Where in the argument it is named, and the path.
+fn beside_build(args: &[String], at: usize) -> Option<(std::ops::Range<usize>, PathBuf)> {
+    let a = args.get(at)?;
+    if at > 0 && args[at - 1] == BIOS {
+        return Some((0..a.len(), PathBuf::from(a)));
+    }
+    let key = if a.starts_with(LOADER) {
+        "file"
+    } else {
+        "romfile"
+    };
+    let (named, path) = option_value(a, key)?;
+    (!path.is_empty()).then(|| (named, PathBuf::from(path.replace(",,", ","))))
 }
 
 /// The file option `key` of `arg`, a QEMU option's, names by its whole path.
@@ -1458,18 +1501,24 @@ fn keep_qemu(dir: &Path, exe: &Path, args: Vec<String>) -> Result<(PathBuf, Vec<
         }
         _ => exe.to_path_buf(),
     };
-    for a in &mut args {
-        let Some((at, rom)) = option_value(a, "romfile") else {
+    for i in 0..args.len() {
+        let Some((at, from)) = beside_build(&args, i) else {
             continue;
         };
-        let from = PathBuf::from(rom.replace(",,", ","));
-        if from.as_os_str().is_empty() || from.starts_with(&kept) {
+        if from.starts_with(&kept) {
             continue;
         }
-        let to = kept.join(from.file_name().context("a romfile that names no file")?);
+        let to = kept.join(from.file_name().context("an argument names no file")?);
         crate::copy::file(&from, &to, &mut |_| {})
             .with_context(|| format!("keep {}", crate::paths::tilde(&from)))?;
-        a.replace_range(at, &escaped(&to));
+        // `-bios` takes its path as it is, commas and all.
+        let bios = i > 0 && args[i - 1] == BIOS;
+        let to = if bios {
+            to.to_string_lossy().into_owned()
+        } else {
+            escaped(&to)
+        };
+        args[i].replace_range(at, &to);
     }
     Ok((program, args))
 }
