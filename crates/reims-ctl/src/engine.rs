@@ -184,9 +184,8 @@ fn tried(qemu: &Path, name: &str) -> Result<(), String> {
     run.args(["-qmp", "stdio", "-accel", name]);
     let out = ask::ask_telling(&mut run, QUESTIONS, LIMIT).map_err(|e| e.to_string())?;
     if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr);
-        let said = said.lines().map(str::trim).rfind(|l| !l.is_empty());
-        return Err(said.map_or_else(|| format!("it ended with {}", out.status), str::to_string));
+        let said = why(&String::from_utf8_lossy(&out.stderr), name);
+        return Err(said.unwrap_or_else(|| format!("it ended with {}", out.status)));
     }
     // A QEMU before query-accelerators answers it with an error, and has run with the one it was
     // given, as it ends at its start on one it can't have.
@@ -199,6 +198,22 @@ fn tried(qemu: &Path, name: &str) -> Result<(), String> {
         Some(other) if other != name => Err(format!("QEMU ran with {other} in its place")),
         _ => Ok(()),
     }
+}
+
+/// Why QEMU did not start with the accelerator `name`, from what it `said` on its standard error:
+/// its last line. That line says only that the accelerator failed where the accelerator itself said
+/// why on the line before (QEMU's system/vl.c), which then comes first. Both without the program
+/// and the option that QEMU puts before them.
+fn why(said: &str, name: &str) -> Option<String> {
+    let option = format!(": -accel {name}: ");
+    let mut lines = (said.lines().rev().map(str::trim))
+        .filter(|l| !l.is_empty())
+        .map(|l| l.split_once(&option).map_or(l, |(_, words)| words));
+    let last = lines.next()?;
+    let reason = lines
+        .next()
+        .filter(|_| last.starts_with("failed to initialize "));
+    Some(reason.map_or_else(|| last.to_string(), |r| format!("{r}; {last}")))
 }
 
 #[cfg(test)]
@@ -301,6 +316,29 @@ mod tests {
         let found = arm64(&env, "two", "kite\\nswift\\n", &second);
         assert_eq!(found.name.as_deref(), Some("swift"));
         assert_eq!(found.refused.len(), 1);
+    }
+
+    /// What is said of an accelerator that didn't start begins with its reason: QEMU 11.1's words
+    /// for a KVM this user may not open.
+    #[test]
+    fn a_refusal_begins_with_its_reason() {
+        let said = "qemu-system-x86_64: -accel kvm: Could not access KVM kernel module: \
+                    Permission denied\n\
+                    qemu-system-x86_64: -accel kvm: failed to initialize kvm: Permission denied\n";
+        assert_eq!(
+            why(said, "kvm").unwrap(),
+            "Could not access KVM kernel module: Permission denied; failed to initialize kvm: \
+             Permission denied"
+        );
+        let alone = "qemu-system-x86_64: -accel kvm: failed to initialize kvm: Invalid argument\n";
+        assert_eq!(
+            why(alone, "kvm").unwrap(),
+            "failed to initialize kvm: Invalid argument"
+        );
+        // Any other last line is the reason, whatever came before it.
+        let other = "warning: old\nqemu-system-x86_64: -accel kvm: invalid accelerator kvm\n\n";
+        assert_eq!(why(other, "kvm").unwrap(), "invalid accelerator kvm");
+        assert_eq!(why("\n", "kvm"), None);
     }
 
     /// A QEMU that can't be run, or fails, leaves the VM on TCG.
