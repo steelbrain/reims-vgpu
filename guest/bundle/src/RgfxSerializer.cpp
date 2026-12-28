@@ -551,9 +551,9 @@ RgfxCreated RgfxSerializer::madeOrNone(const RgfxCreated &created, RgfxPagesAnsw
 	return RgfxCreated{};
 }
 
-RgfxCreated RgfxSerializer::madeOverPages(const RgfxCreated &created, bool asked)
+RgfxCreated RgfxSerializer::madeOverBytes(const RgfxCreated &created, bool asked)
 {
-	if (!asked || !m_control.answers())
+	if (!asked || !makesMayCopyBack())
 		return created;
 	RgfxPagesAnswer answer = {};
 	return madeOrNone(created, &answer);
@@ -1146,7 +1146,7 @@ RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t o
 	out.posted = answered ? m_control.tryPostAnswered(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size,
 	                                                  &out.seqno, &out.status)
 	                      : m_control.tryPost(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size, &out.seqno);
-	return madeOverPages(out, asked);
+	return madeOverBytes(out, asked);
 }
 
 RgfxCreated RgfxSerializer::createSharedTexture(const RgfxTextureDescriptor &desc, uint64_t span)
@@ -1196,7 +1196,7 @@ RgfxCreated RgfxSerializer::createLinearTextureFromBuffer(RgfxObjId buffer, uint
 	                                                  sizeof(msg), &out.seqno, &out.status)
 	                      : m_control.tryPost(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, &msg,
 	                                          sizeof(msg), &out.seqno);
-	return madeOverPages(out, asked);
+	return madeOverBytes(out, asked);
 }
 
 RgfxCreated RgfxSerializer::createTextureView(const RgfxTextureView &view)

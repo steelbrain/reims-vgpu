@@ -1276,7 +1276,8 @@ enum RgfxManagedReads : uint8_t {
 	/// The GPU's, on the device: two copies on a GPU that shares the CPU's memory, by the
 	/// texture's shape.
 	kRgfxManagedReadsGpuCopy,
-	/// As the host answers at the first read that needs it (RgfxSerializer::managedTexturePlace).
+	/// As the host answers at the first read that needs it, or the first write that waits for the
+	/// make (RgfxSerializer::managedTexturePlace).
 	kRgfxManagedReadsAsked,
 };
 } // namespace
@@ -1554,11 +1555,13 @@ bool rgfxShadersReadBorders(void)
 	// Over a buffer over the app's own pages, the create returns once the device made the
 	// texture, where the kext takes such creates answered: a make over pages may copy their bytes
 	// out and back, and the app's writes after the create are its own (RgfxRingWriter::
-	// tryPostAnswered). The device answers no create over a Managed buffer over pages, whose bytes
-	// a make may copy the same: that create asks for the texture behind it.
+	// tryPostAnswered). The device answers no create over any other buffer, whose bytes a make may
+	// copy the same, the region's memory and a Managed buffer over pages among them: a create over
+	// one the CPU writes asks for the texture behind it. A texture buffer's make copies nothing.
 	const bool own = [buffer isKindOfClass:[RgfxBuffer class]];
 	const bool answered = own && [(RgfxBuffer *)buffer rgfxOverPagesItself];
-	const bool asked = own && [(RgfxBuffer *)buffer rgfxManagedOverPages];
+	const bool asked = own && [(RgfxBuffer *)buffer rgfxAsksOfTextures] &&
+	                   descriptor.textureType != MTLTextureTypeTextureBuffer;
 	RgfxTextureFromBufferCreator named = {};
 	named.creator = creator;
 	named.descriptor_storage_mode = static_cast<uint16_t>(askedStorage);
@@ -2361,7 +2364,9 @@ RGFX_ANSWERS(NSUInteger, parentRelativeSlice, _parentSlice)
 }
 
 /// replaceRegion: of a Managed texture: the CPU copy written, and the host told the region. False
-/// for a texture with no CPU copy.
+/// for a texture with no CPU copy. Where the host may lay the texture over the copy and its make may
+/// copy those bytes out and back (RgfxRingWriter::answers), the first write asks the host its place
+/// first, which it answers once it made the texture, so that no write falls in between.
 - (BOOL)rgfxManagedReplaceRegion:(MTLRegion)region
                            level:(NSUInteger)level
                            slice:(NSUInteger)slice
@@ -2370,6 +2375,8 @@ RGFX_ANSWERS(NSUInteger, parentRelativeSlice, _parentSlice)
                    bytesPerImage:(NSUInteger)bytesPerImage
 {
 	uint64_t at = 0;
+	if (_managedBytes != nullptr && _serializer != nullptr && _serializer->makesMayCopyBack())
+		(void)[self rgfxManagedReadsGpuCopy];
 	if (![self rgfxManagedCopy:region
 	                     level:level
 	                     slice:slice
@@ -2394,7 +2401,8 @@ RGFX_ANSWERS(NSUInteger, parentRelativeSlice, _parentSlice)
 }
 
 /// Whether a Managed texture's CPU reads take the GPU's copy, on the device (RgfxManagedReads),
-/// asked of the host where it picks and the texture has not asked yet: the first read asks, and the
+/// asked of the host where it picks and the texture has not asked yet: the first read asks, or the
+/// first replaceRegion: where a make may copy the bytes back (rgfxManagedReplaceRegion:), and the
 /// answer is the texture's for its life, a guest resumed from its disk included, as the host keeps
 /// its pick. A read on another thread meanwhile asks too, and is answered the same. No answer reads
 /// the GPU's copy, which holds the texels either way, and the next read asks again.
