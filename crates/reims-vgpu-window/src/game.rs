@@ -516,7 +516,7 @@ pub(crate) mod tests {
     use reims_vgpu_vulkan::core::sync::Mutex;
 
     use super::*;
-    use crate::config::GuestScroll;
+    use crate::config::{GuestScroll, GuestTouch};
     use crate::shake::tests::{circle, sweep};
 
     /// What a guest's mouse was sent, in order: each motion, wheel and buttons.
@@ -525,10 +525,14 @@ pub(crate) mod tests {
     /// What a guest's devices that scroll were sent, in order.
     pub(crate) type Scrolled = Vec<GuestScroll>;
 
+    /// Where the fingers on a guest's trackpad were put, in order.
+    pub(crate) type Touched = Vec<Vec<GuestTouch>>;
+
     /// A guest's mouse: how long its cursor is hidden, and what it was sent; whether the guest
     /// stands still, answering nothing, and for how long while it was sent motion; and, where the
-    /// guest has devices that scroll, what they were sent, and how often a glide was to end. A
-    /// guest that does not stand answers all the time its cursor is hidden.
+    /// guest has devices that scroll, what they were sent, and how often a glide was to end;
+    /// and where it has a trackpad, the fingers put on it. A guest that does not stand answers all
+    /// the time its cursor is hidden.
     #[derive(Debug, Default)]
     pub(crate) struct Mouse {
         pub(crate) hidden: Mutex<Option<u64>>,
@@ -541,6 +545,8 @@ pub(crate) mod tests {
         pub(crate) motion_ended: AtomicU32,
         /// The settle asked for: its length, and how long the cursor was hidden then.
         settle: Mutex<Option<(u64, u64)>>,
+        pub(crate) touched: Mutex<Option<Touched>>,
+        pub(crate) told_touchpad: AtomicU32,
     }
 
     impl PointerMotion for Mouse {
@@ -580,6 +586,17 @@ pub(crate) mod tests {
         fn end_glide(&self) {
             self.ended.fetch_add(1, Ordering::Relaxed);
         }
+        /// The device is not there the first time.
+        fn has_touchpad(&self) -> bool {
+            self.told_touchpad.fetch_add(1, Ordering::Relaxed) > 0
+        }
+        fn takes_touches(&self) -> bool {
+            self.touched.lock().is_some()
+        }
+        fn touched(&self, fingers: &[GuestTouch], _: u32) -> bool {
+            let mut touched = self.touched.lock();
+            touched.as_mut().map(|t| t.push(fingers.to_vec())).is_some()
+        }
     }
 
     impl Mouse {
@@ -597,6 +614,27 @@ pub(crate) mod tests {
             let mouse = Mouse::default();
             *mouse.scrolled.lock() = Some(Vec::new());
             mouse
+        }
+        /// [`Self::scrolling`], its guest with a trackpad too.
+        #[cfg_attr(
+            target_os = "macos",
+            allow(dead_code, reason = "a Mac's window puts no fingers on the trackpad")
+        )]
+        pub(crate) fn with_a_trackpad() -> Mouse {
+            let mouse = Mouse::scrolling();
+            *mouse.touched.lock() = Some(Vec::new());
+            mouse
+        }
+        #[cfg_attr(
+            target_os = "macos",
+            allow(dead_code, reason = "a Mac's window puts no fingers on the trackpad")
+        )]
+        pub(crate) fn take_touched(&self) -> Touched {
+            self.touched
+                .lock()
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
         }
         pub(crate) fn take_scrolled(&self) -> Scrolled {
             self.scrolled

@@ -993,26 +993,30 @@ itself. We checked that on macOS 27.3, at 3840x2160.
 
 ## Touchpad gestures don't reach Intel Mac guests from every host
 
-In an x86-64 macOS guest, a touchpad on your host scrolls by as far as your fingers move. On Linux
-under Wayland, and in an X11 session whose touchpad uses the libinput driver, the guest also learns
-when a swipe begins and ends, so pages stretch past their edge and spring back, and they coast on
-when you lift your fingers. We haven't tried the X11 part with a real touchpad yet. With another X11
-touchpad driver, and where the VM's window goes through XWayland, scrolling stops as you lift your
-fingers. Windows coasts by itself, but the guest sees that as more scrolling. In those three cases,
-pages stop at their edge.
+On Windows 11, a precision touchpad's two-finger gestures reach an x86-64 macOS guest as they would
+from a Mac's own trackpad: pages stretch and coast, you zoom by pinching and turn by twisting, and a
+sideways swipe goes back and forward in Safari. The guest's Trackpad settings apply. Windows
+keeps gestures of three and four fingers for itself, so those don't reach the guest. This needs a
+Windows 11 with Microsoft's touchpad calls for apps. We checked it on 26H2, with touchpad input that
+Windows can simulate, not yet with a real touchpad. On an older Windows a touchpad only scrolls the
+guest, and pages stop at their edge.
+
+On Linux, a touchpad scrolls an x86-64 guest by as far as your fingers move. Under Wayland, and in an
+X11 session whose touchpad uses the libinput driver, the guest also learns when a swipe begins and
+ends, so pages stretch past their edge and spring back, and they coast on when you lift your fingers.
+We haven't tried the X11 part with a real touchpad yet. With another X11 touchpad driver, and where
+the VM's window goes through XWayland, scrolling stops as you lift your fingers, and pages stop at
+their edge. Pinching does nothing in the guest, and swiping sideways scrolls sideways but doesn't go
+back or forward in Safari or Chrome: use the browser's buttons, or Command-[ and Command-].
 
 An Apple silicon (arm64) guest on a Linux host, Wayland included, learns only how far your fingers
 move: when you lift them, scrolling stops at once, and pages don't stretch past their edge. On a Mac
 host it coasts and stretches.
 
-In the same three cases, the VM's window tells a touchpad from a mouse wheel by its steps: a wheel
-turns by whole lines, and fingers move by parts of one. If every step of a swipe is a whole number
-of lines, the guest takes it for a wheel and speeds it up, so the page goes much further than your
-fingers. Most swipes have a step that isn't, and scroll as they should.
-
-On any host, swiping sideways scrolls sideways, but doesn't go back or forward in Safari or Chrome.
-Both ask macOS how far a swipe has come, and for the guest's scrolling device macOS doesn't follow
-the fingers as it does on a real trackpad. Use the browser's buttons, or Command-[ and Command-].
+Where the guest learns no more than the distance, the VM's window tells a touchpad from a mouse wheel
+by its steps: a wheel turns by whole lines, and fingers move by parts of one. If every step of a swipe
+is a whole number of lines, the guest takes it for a wheel and speeds it up, so the page goes much
+further than your fingers. Most swipes have a step that isn't, and scroll as they should.
 
 ## Boot arguments and `csrutil` changes don't last on an Intel Mac guest
 

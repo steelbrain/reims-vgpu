@@ -125,9 +125,12 @@
 //!   only a process with a visible window hold the session's end so: a VM without one ends with
 //!   it. The message is sent, not posted, so SDL's message hook does not get it, and the window's
 //!   procedure is ours in front of SDL's.
+//! - **The touchpad's gestures** go on the guest's trackpad, where Windows tells the window its
+//!   fingers ([`touchpad`]).
 
 pub(super) mod drag;
 pub(crate) mod drop;
+mod touchpad;
 
 /// Registers the window's own OLE drop target for live host drag-in, where the host-drag URL is configured.
 pub(crate) fn drop_target_install(sdl: *mut SDL_Window, window_id: u64) {
@@ -371,13 +374,34 @@ pub(super) unsafe fn hold_session(hwnd: *mut c_void) {
     SDL_PROC.set(unsafe { std::mem::transmute::<isize, WNDPROC>(before) });
 }
 
-/// The window's procedure: no to the end of the session, with the reason, and SDL's for all else.
+/// Has the window whose handle is `hwnd` given the touchpad's gestures ([`touchpad`]), which
+/// [`session_proc`] takes.
+///
+/// # Safety
+///
+/// On the thread that made `hwnd`, a live window or null, whose session's end is held
+/// ([`hold_session`]).
+pub(super) unsafe fn take_gestures(hwnd: *mut c_void) {
+    // SAFETY: the caller's promise.
+    unsafe { touchpad::register(hwnd) };
+}
+
+/// Whether the host has a touchpad whose gestures a window is given ([`touchpad`]).
+pub(super) fn touchpad_is_there() -> bool {
+    touchpad::is_there()
+}
+
+/// The window's procedure: no to the end of the session, with the reason; the touchpad's gestures
+/// for the guest ([`touchpad::handles`]); and SDL's for all else.
 unsafe extern "system" fn session_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if touchpad::handles(hwnd, message, wparam) {
+        return 0;
+    }
     if message != WM_QUERYENDSESSION {
         // SAFETY: the window's procedure before this one, with the message as it came.
         return unsafe { CallWindowProcW(SDL_PROC.get(), hwnd, message, wparam, lparam) };

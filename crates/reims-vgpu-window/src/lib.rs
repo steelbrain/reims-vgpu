@@ -96,6 +96,13 @@ mod surface;
     allow(dead_code, reason = "SDL's windows alone tell most of these lines")
 )]
 mod told;
+// The guest's trackpad under the host's touchpad: Windows alone tells its windows where the fingers
+// are (`native/windows/touchpad.rs`). Its decisions are tested on every host.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(dead_code, reason = "only Windows tells a window its fingers")
+)]
+mod touch;
 pub mod winsys;
 
 // The SDL3 window, Linux's and Windows's (`native/sdl_thread.rs`).
@@ -114,13 +121,14 @@ pub mod shape_checks {
 pub use close::{title_note, vm_disk_full, vm_disk_waits, vm_failed, vm_resetting, vm_saving};
 pub use config::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, GuestScroll,
-    KeyFn, Landed, MomentumPhase, PointerBeyond, PointerFn, PointerMotion, ResumeFn, ScrollEvent,
-    ScrollFn, ScrollPhase, WindowCallbacks, WindowConfig,
+    GuestTouch, KeyFn, Landed, MomentumPhase, PointerBeyond, PointerFn, PointerMotion, ResumeFn,
+    ScrollEvent, ScrollFn, ScrollPhase, WindowCallbacks, WindowConfig,
 };
 pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
 pub use keys::{guest_resumed, guest_started};
 pub use present::{Drawn, Look, PresentTimes, Presenter, Screened, VulkanTarget, WindowSystem};
 pub use screens::HostScreen;
+pub use touch::{HALF_HEIGHT as TOUCH_HALF_HEIGHT, HALF_WIDTH as TOUCH_HALF_WIDTH};
 
 #[cfg(test)]
 mod features;

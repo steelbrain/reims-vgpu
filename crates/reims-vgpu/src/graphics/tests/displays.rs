@@ -5,7 +5,7 @@
 use reims_vgpu_graphics::Spot;
 use reims_vgpu_window::beyond::Hold;
 use reims_vgpu_window::game::Game;
-use reims_vgpu_window::{GuestScroll, Landed, MomentumPhase, ScrollPhase};
+use reims_vgpu_window::{GuestScroll, GuestTouch, Landed, MomentumPhase, ScrollPhase};
 
 use super::*;
 
@@ -646,6 +646,22 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
         assert!(mouse.scrolled(swiped((256, 512), phase, momentum)));
         assert_eq!(step(&mut guest), ((0, 0, 256, -512), (0, sent.0, sent.1)));
     }
+    // The guest's trackpad takes the fingers on the host's touchpad.
+    let finger = GuestTouch {
+        finger: 9,
+        x: -300,
+        y: 200,
+    };
+    assert!(!mouse.takes_touches() && !mouse.touched(&[finger], 77));
+    devices.devices |= RGFX_SCROLL_DEVICE_TOUCHES;
+    carried(&device, &mut guest, devices.as_bytes().to_vec());
+    assert!(mouse.takes_touches() && mouse.touched(&[finger], 77));
+    let t = RgfxTouches::read_from_bytes(&guest.event().unwrap()).unwrap();
+    let on = t.fingers[0];
+    assert_eq!(
+        (t.header.r#type, t.count, t.time_us, on.finger, on.x, on.y),
+        (RGFX_EVT_TOUCHES, 1, 77, 9, -300, 200)
+    );
 }
 
 /// The modes display 0 lists in `device`'s answer to a `GET_DISPLAYS` (the guest took no

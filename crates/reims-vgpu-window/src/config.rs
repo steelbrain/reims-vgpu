@@ -165,6 +165,36 @@ pub trait PointerMotion: Send + Sync {
     /// The person pressed a key or a button: what the guest still glides of the wheel's notches
     /// ([`GuestScroll::glide`]) ends.
     fn end_glide(&self) {}
+    /// The host has a touchpad whose gestures the window can tell ([`Self::touched`]): the guest
+    /// makes its trackpad for them. Whether the guest's device was there to be told.
+    fn has_touchpad(&self) -> bool {
+        true
+    }
+    /// Whether the guest has a trackpad of its own to put fingers on ([`Self::touched`]).
+    fn takes_touches(&self) -> bool {
+        false
+    }
+    /// The fingers of a gesture on the host's touchpad were at `fingers` on the guest's trackpad at
+    /// `time_us`, on a clock of the window's in microseconds that wraps, or 0 for now, or have lifted
+    /// where there are none: the guest's macOS makes of them what it makes of any trackpad's,
+    /// scrolling among it. Whether the guest took them.
+    fn touched(&self, fingers: &[GuestTouch], time_us: u32) -> bool {
+        let _ = (fingers, time_us);
+        false
+    }
+}
+
+/// A finger on the guest's trackpad ([`PointerMotion::touched`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuestTouch {
+    /// Which finger it is, from its touch to its lift.
+    pub finger: u32,
+    /// Its place right of the trackpad's middle, in 1/100 mm, at most
+    /// [`TOUCH_HALF_WIDTH`](crate::TOUCH_HALF_WIDTH) either way.
+    pub x: i32,
+    /// Its place above the middle (away from the person), at most
+    /// [`TOUCH_HALF_HEIGHT`](crate::TOUCH_HALF_HEIGHT).
+    pub y: i32,
 }
 
 /// A scroll for the guest's own devices ([`PointerMotion::scrolled`]).

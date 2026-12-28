@@ -880,11 +880,11 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   yet that its fingers lift has its gesture ended by a second without a
   scroll. A sideways gesture moves pages and coasts, but the guest gets it as
   no gesture, so a page doesn't stretch sideways and a browser doesn't go
-  back. Through XWayland, on an X server's other touchpad drivers and on
-  Windows the guest's scrolling is the distance alone, Windows' own coasting
-  included (docs/known-issues.md; design.md, "Scrolling", has each host's
-  source). On Windows and on an X server this is read from the code: no
-  touchpad has been tried on either.
+  back. Through XWayland, on an X server's other touchpad drivers and on a
+  Windows without the touchpad's calls the guest's scrolling is the distance
+  alone, Windows' own coasting included (docs/known-issues.md; design.md,
+  "Scrolling", has each host's source). On an X server this is read from the
+  code: no touchpad has been tried there.
   `test: native::linux::fingers::the_fingers_lift_once_all_they_scrolled_has_stopped`,
   `test: native::linux::fingers::fingers_that_scroll_again_have_not_lifted`,
   `test: native::linux::fingers::a_pointer_that_left_leaves_no_gesture_behind`,
@@ -898,6 +898,34 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `test: reims-vgpu-graphics::device::tests::motion::a_gesture_coasts_only_where_the_guest_takes_phases`,
   `test: reims-vgpu::graphics::tests::displays::a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse`,
   `manual` (a touchpad on a Linux host)
+- On Windows 11, where it gives a window a precision touchpad's gestures, the
+  fingers of one that began over the image go on a trackpad of the guest's own,
+  and macOS makes of them what the guest's Trackpad settings say: scrolling that
+  stretches past a page's edge and coasts, a pinch, a twist, and a sideways
+  swipe back and forward.
+  They stay on it to the gesture's end, wherever the pointer goes. A finger that
+  touches the touchpad as the guest coasts stops it. A drag's beginning, the
+  window's move or resize, and its end lift them. One finger, a tap and a click
+  stay Windows', and move and click the guest's pointer as before. A gesture off
+  the image, over a guest without such a trackpad, or while a game has the
+  pointer, and the first on a touchpad plugged in while the window is open, stay
+  Windows' and scroll as before.
+  `test: native::sdl_thread::input::a_gesture_over_the_image_is_the_guest_s_trackpad_s`,
+  `test: native::sdl_thread::input::no_finger_stays_on_the_guest_s_trackpad`,
+  `test: native::sdl_thread::input::a_finger_stops_what_the_guest_coasts`,
+  `test: touch::a_gesture_goes_as_far_in_the_guest`,
+  `test: touch::a_gesture_begins_as_near_the_guest_s_edge`,
+  `test: touch::a_finger_alone_is_no_gesture`,
+  `test: touch::a_gesture_coasts_as_long_as_the_guest_does`,
+  `test: reims-vgpu-graphics::device::tests::motion::fingers_go_to_a_guest_with_a_trackpad_alone`,
+  `test: reims-vgpu-graphics::device::tests::motion::owed_fingers_keep_every_touch_and_lift`,
+  `manual` (`make -C guest test` runs the kext's own test,
+  `guest/kext/tests/trackpad_test.cpp`; an x86-64 guest on a Windows host: a
+  pinch and a swipe in Safari)
+- The guest has that trackpad, and its settings a Trackpad page, only where the
+  host has a precision touchpad.
+  `test: native::sdl_thread::input::the_guest_hears_once_of_the_host_s_touchpad`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_host_s_touchpad_has_the_guest_make_its_trackpad`
 - Where the scroller is not up, a touchpad turns the mouse's wheel one notch
   per 10 points instead, counted the same way.
   `test: reims-vgpu-graphics::device::tests::motion::a_mouse_alone_gets_a_notch_per_10_points`

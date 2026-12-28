@@ -10,13 +10,15 @@ use reims_vgpu_graphics::wire::{
     RGFX_POINTER_BUTTON_EXTRA, RGFX_POINTER_BUTTON_LEFT, RGFX_POINTER_BUTTON_MIDDLE,
     RGFX_POINTER_BUTTON_RIGHT, RGFX_POINTER_BUTTON_SIDE, RGFX_SCROLL_PHASE_BEGAN,
     RGFX_SCROLL_PHASE_CANCELLED, RGFX_SCROLL_PHASE_CHANGED, RGFX_SCROLL_PHASE_ENDED,
-    RGFX_SCROLL_PHASE_MAY_BEGIN, RGFX_SCROLL_PHASE_NONE,
+    RGFX_SCROLL_PHASE_MAY_BEGIN, RGFX_SCROLL_PHASE_NONE, RGFX_TOUCH_HALF_HEIGHT,
+    RGFX_TOUCH_HALF_WIDTH,
 };
-use reims_vgpu_graphics::{PointerLink, ScrollStep, Spot};
+use reims_vgpu_graphics::{PointerLink, ScrollStep, Spot, Touch};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_window::{
-    BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, GuestScroll, Landed,
-    MomentumPhase, PointerBeyond, PointerMotion, ScrollPhase, Window, WindowConfig,
+    BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, GuestScroll, GuestTouch,
+    Landed, MomentumPhase, PointerBeyond, PointerMotion, ScrollPhase, TOUCH_HALF_HEIGHT,
+    TOUCH_HALF_WIDTH, Window, WindowConfig,
 };
 
 use crate::entry;
@@ -174,7 +176,31 @@ impl PointerMotion for GuestMouse {
             link.end_glide();
         }
     }
+
+    fn has_touchpad(&self) -> bool {
+        self.link.get().is_some_and(PointerLink::has_touchpad)
+    }
+
+    fn takes_touches(&self) -> bool {
+        self.link.get().is_some_and(PointerLink::takes_touches)
+    }
+
+    /// The device's `TOUCHES` (docs/graphics-kext/design.md, "The guest's trackpad").
+    fn touched(&self, fingers: &[GuestTouch], time_us: u32) -> bool {
+        let fingers: Vec<Touch> = fingers
+            .iter()
+            .map(|&GuestTouch { finger, x, y }| Touch { finger, x, y })
+            .collect();
+        self.link
+            .get()
+            .is_some_and(|link| link.touches(&fingers, time_us))
+    }
 }
+
+/// The window puts a finger where the device takes it: on the one trackpad.
+const _: () = assert!(
+    TOUCH_HALF_WIDTH == RGFX_TOUCH_HALF_WIDTH && TOUCH_HALF_HEIGHT == RGFX_TOUCH_HALF_HEIGHT
+);
 
 /// The guest's desktop, as a device of several displays' windows carry a drag's pointer across
 /// it (docs/graphics-kext/design.md, "Multiple displays", "A drag across displays"): the device,
