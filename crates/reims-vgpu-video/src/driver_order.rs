@@ -4,7 +4,7 @@
 //! Direct3D 12 makes one device a process and adapter, so everything of the process that decodes
 //! on an adapter shares one instance of its video driver: two VA displays, which know nothing of
 //! each other, and the encoders of sessions. Mesa's VA driver takes one lock a display, not one a
-//! device. **Measured** on a UHD Graphics 630 (`igd12dxva64.dll` 31.0.101.2145, Mesa 26.3.2,
+//! device. **Measured** on a UHD Graphics 630 (`igd12dxva64.dll` 31.0.101.2140, Mesa 26.3.2,
 //! 2026-12-25): a process that opened one device after another ended in an access violation inside
 //! that driver as a later device's open made the context it asks the driver's filters through.
 //!
