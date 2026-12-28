@@ -336,6 +336,8 @@ static void features()
 		kRgfxKextFeatureBarrierResources,
 		kRgfxKextFeaturePoolWriteCombined,
 		kRgfxKextFeaturePrivateHolds,
+		uint64_t(1) << 34, // not used
+		kRgfxKextFeaturePrivateMixes,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
 		CHECK(bits[i] == uint64_t(1) << i);
@@ -429,6 +431,10 @@ static const Call kReleased[] = {
 	{kRgfxAccelMethodSharedEventTokenExport, 4, 1},
 	{kRgfxAccelMethodSharedEventTokenImport, 4, 2},
 };
+// This bundle's calls with more of both than those.
+static const Call kGrown[] = {
+	{kRgfxAccelMethodPrivateTake, 2, 3},
+};
 
 static void callCounts()
 {
@@ -450,6 +456,13 @@ static void callCounts()
 			ins = c.ins > ins ? c.ins : ins;
 			outs = c.outs > outs ? c.outs : outs;
 		}
+		for (const Call &c : kGrown) {
+			if (c.selector != s.number)
+				continue;
+			CHECK(rgfxAccelCallTakes(c.selector, c.ins, c.outs));
+			ins = c.ins > ins ? c.ins : ins;
+			outs = c.outs > outs ? c.outs : outs;
+		}
 		CHECK(listed == (rgfxAccelContextSelector(s.number) != 0));
 		CHECK(!rgfxAccelCallTakes(s.number, ins + 1, outs + 1));
 	}
@@ -457,6 +470,7 @@ static void callCounts()
 	CHECK(rgfxAccelCallTakes(kRgfxAccelMethodResourceIds, 0, 1));
 	// A Private take, with what its block is to hold.
 	CHECK(rgfxAccelCallTakes(kRgfxAccelMethodPrivateTake, 2, 2));
+	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodPrivateTake, 2, 4));
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodPrivateTake, 2, 1));
 	// The counts between: a queue's flags need their output, a shared create its key.
 	CHECK(!rgfxAccelCallTakes(kRgfxAccelMethodQueueCreate, 7, 1));

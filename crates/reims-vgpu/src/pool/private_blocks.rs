@@ -22,8 +22,17 @@
 //!
 //! A take says what the guest will place in its block ([`BlockHolds`]): anything, or buffers alone,
 //! whose block the source may give of memory no heap's texture can lie in
-//! ([`BlockSource::take_private_block`]). The ledger keeps the word with the block, on every
-//! platform, and a heap is refused in a block of buffers ([`PrivateBlocks::buffers_alone`]).
+//! ([`BlockSource::take_private_block`]). The ledger keeps the word with the block, and a heap is
+//! refused in a block of buffers ([`PrivateBlocks::buffers_alone`]).
+//!
+//! Few GPUs need the two kinds apart, and apart they cost memory: what a heap leaves free in its
+//! block takes no buffer. So a source whose memory is the same for both says that it mixes
+//! ([`BlockSource::mixes`]), the ledger then takes and keeps every block as one for anything,
+//! whatever the take said, and the answer tells the guest ([`PrivateBlocks::mixes`],
+//! `RGFX_PRIVATE_MIXES`), which lays both kinds in the same blocks from then on. A snapshot's
+//! blocks keep the words they were saved with, on a source that says otherwise too: a block that
+//! holds both goes on holding both, and one taken for buffers alone refuses heaps still. The host's
+//! own picks, where there is no source, are kept apart.
 //!
 //! # A take
 //!
@@ -110,7 +119,8 @@ pub const SPAN_CODE: &str = "private-take-span";
 pub const SPAN_US_CODE: &str = "private-take-span-us";
 
 /// The code of a take for buffers alone ([`BlockHolds::Buffers`]) its worker took from the source,
-/// counted once each, among [`SOURCED_CODE`]'s.
+/// counted once each, among [`SOURCED_CODE`]'s; none where the source mixes
+/// ([`BlockSource::mixes`]).
 pub const BUFFERS_CODE: &str = "private-take-buffers";
 
 /// The code whose count is the longest a take held the thread that carried it out, in
@@ -325,6 +335,10 @@ impl PrivateBlocks {
             answer(Err(TakeError::Invalid));
             return;
         };
+        let holds = match self.mixes() {
+            true => BlockHolds::Anything,
+            false => holds,
+        };
         let mut st = self.inner.state.lock();
         if st.closed {
             return;
@@ -430,6 +444,15 @@ impl PrivateBlocks {
             .is_some_and(|end| end <= held.len);
         let holder = context.is_none_or(|context| held.context == context);
         held.block.filter(|_| inside && holder)
+    }
+
+    /// Whether every block this ledger takes holds anything, whatever its take said (the module
+    /// doc's "What a block holds"): what each take's answer tells the guest.
+    pub(crate) fn mixes(&self) -> bool {
+        self.inner
+            .source
+            .as_ref()
+            .is_some_and(|source| source.mixes())
     }
 
     /// Whether any of the `length` bytes at GPU address `at` lie in a block for buffers alone that
@@ -1053,6 +1076,8 @@ mod tests {
         changed: Condvar,
         /// How many more blocks it takes again at their addresses before it refuses.
         replays: Mutex<usize>,
+        /// What [`BlockSource::mixes`] answers.
+        mixes: std::sync::atomic::AtomicBool,
     }
 
     /// A [`Source`]'s gate: whether it is shut, and how many takes wait at it.
@@ -1098,6 +1123,10 @@ mod tests {
     }
 
     impl BlockSource for Source {
+        fn mixes(&self) -> bool {
+            self.mixes.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
         fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
             assert_eq!(class, MemoryClass::Private);
             if len == GATED {
@@ -1687,6 +1716,76 @@ mod tests {
         );
         assert_eq!(counted(SOURCED_CODE), 2);
         assert_eq!(counted(BUFFERS_CODE), 1);
+    }
+
+    /// On a source that mixes, a take for buffers alone is one for anything, to the source, to the
+    /// ledger and in the counts. A VM goes on where the source says otherwise than the one it was
+    /// saved on: its next take for buffers is for buffers alone there, whatever the blocks it holds
+    /// were given as, which stay so; and the other way round the blocks for buffers alone stay
+    /// theirs while the next is for anything.
+    #[test]
+    fn a_source_that_mixes_takes_every_block_for_anything_and_a_load_keeps_the_saved_words() {
+        let of = |mixes| {
+            let source = Source {
+                replays: Mutex::new(2),
+                ..Source::default()
+            };
+            (source.mixes).store(mixes, std::sync::atomic::Ordering::Relaxed);
+            Arc::new(source)
+        };
+        let buffers = |blocks: &PrivateBlocks| {
+            let got = take_for(blocks, 3, 0x1_0000, BlockHolds::Buffers);
+            let (taken, _) = got.recv_timeout(Duration::from_secs(10)).expect("answered");
+            taken.expect("a block")
+        };
+        for mixes in [true, false] {
+            let saved = of(mixes);
+            let saver = ledger(Some(Arc::clone(&saved)));
+            assert_eq!(saver.mixes(), mixes);
+            let (at, len) = buffers(&saver);
+            assert_eq!(saver.buffers_alone(Some(3), at, len), !mixes);
+            let word = |mixes| match mixes {
+                true => BlockHolds::Anything,
+                false => BlockHolds::Buffers,
+            };
+            assert_eq!(*saved.holds.lock(), [word(mixes)]);
+            // As the saver's export has it, whose source gives no capture.
+            let snap = PrivateBlocksSnapshot {
+                serial: 1,
+                blocks: vec![PrivateBlockSnapshot {
+                    gpu_address: at,
+                    context: 3,
+                    len,
+                    serial: 1,
+                    holds: word(mixes),
+                    capture: Some(super::super::BlockCapture {
+                        class: MemoryClass::Private,
+                        alloc_len: len,
+                        offset: 0,
+                        len,
+                        gpu_address: at,
+                        opaque_buffer_address: 0,
+                        opaque_memory_address: 0,
+                        imported: false,
+                        buffers_only: !mixes,
+                    }),
+                }],
+            };
+            saver.close();
+
+            let other = of(!mixes);
+            // Its blocks lie past the saved one's.
+            (other.next).store(16, std::sync::atomic::Ordering::Relaxed);
+            let loader = ledger(Some(Arc::clone(&other)));
+            assert_eq!(loader.import_snapshot(&snap, IDENTITY), Ok(()));
+            assert_eq!(loader.buffers_alone(Some(3), at, len), !mixes, "as saved");
+            let (next, next_len) = buffers(&loader);
+            assert_eq!(loader.buffers_alone(Some(3), next, next_len), mixes);
+            assert_eq!(*other.holds.lock(), [word(!mixes)]);
+            loader.close();
+        }
+        assert_eq!(counted(SOURCED_CODE), 4);
+        assert_eq!(counted(BUFFERS_CODE), 2);
     }
 
     /// A block taken for buffers alone is so in the snapshot, and in the ledger that loads it.

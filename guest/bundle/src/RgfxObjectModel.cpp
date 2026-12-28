@@ -268,23 +268,31 @@ uint64_t RgfxIdSpace::allocPrivateAddress(RgfxPrivateHolds holds, uint64_t size,
 	};
 	const uint64_t align = std::max({asked, blockAlign, kAddressGranule});
 	const uint64_t span = addressSpan(size);
-	// Under m_addressLock, as all of the sets.
-	PrivateSet &set = privateSet(holds);
-	// The address a free range is aligned from: 0, or with a `blockAlign` its block's first
-	// byte. Caller holds m_addressLock.
-	auto origin = [&](uint64_t at) -> uint64_t {
-		if (blockAlign == 0)
-			return 0;
-		const auto block = set.blockOf(at);
-		return block == set.blocks.end() ? 0 : block->first;
-	};
-	auto pick = [&]() -> uint64_t {
+	// A pick in the blocks held for `kind`, 0 where none has room. Caller holds m_addressLock.
+	auto pickIn = [&](RgfxPrivateHolds kind) -> uint64_t {
+		PrivateSet &set = privateSet(kind);
+		// The address a free range is aligned from: 0, or with a `blockAlign` its block's first
+		// byte.
+		auto origin = [&](uint64_t at) -> uint64_t {
+			if (blockAlign == 0)
+				return 0;
+			const auto block = set.blockOf(at);
+			return block == set.blocks.end() ? 0 : block->first;
+		};
 		const uint64_t start = pickFrom(set.free, set.cursor, span, align, origin);
 		if (start != 0) {
-			m_privatePicks[start] = PrivatePick{span, holds};
+			m_privatePicks[start] = PrivatePick{span, kind};
 			set.blockOf(start)->second.picks++;
 		}
 		return start;
+	};
+	// A pick in the object's own kind of blocks, and for a buffer in those for anything where the
+	// host mixes. Caller holds m_addressLock.
+	auto pick = [&]() -> uint64_t {
+		const uint64_t start = pickIn(holds);
+		return start == 0 && holds == RgfxPrivateHolds::Buffers && m_privateMixes
+		           ? pickIn(RgfxPrivateHolds::Anything)
+		           : start;
 	};
 	{
 		std::lock_guard<std::mutex> hold(m_addressLock);
@@ -295,12 +303,13 @@ uint64_t RgfxIdSpace::allocPrivateAddress(RgfxPrivateHolds holds, uint64_t size,
 	// the host's answer), with room for the span at its alignment wherever the block starts:
 	// kPrivateBlockBytes, or where the span and its alignment are more, the pick's own block.
 	uint64_t at = 0, length = 0;
+	bool mixes = false;
 	const bool sized = span <= RGFX_PRIVATE_TAKE_MAX && align <= RGFX_PRIVATE_TAKE_MAX - span;
 	const uint64_t want =
 	    sized ? std::max(kPrivateBlockBytes, alignUp(span + align, RGFX_PRIVATE_BLOCK_ALIGN)) : 0;
 	if (!sized || want > RGFX_PRIVATE_TAKE_MAX ||
-	    !m_privateTake(m_privateContext, want, holds, &at, &length) || at == 0 || length < want ||
-	    at > UINT64_MAX - length) {
+	    !m_privateTake(m_privateContext, want, holds, &at, &length, &mixes) || at == 0 ||
+	    length < want || at > UINT64_MAX - length) {
 		if (!m_privateRefused.exchange(true))
 			os_log_error(rgfxLog(),
 			             "RGFX: no Private block of %llu bytes for a pick of %llu bytes: "
@@ -311,13 +320,17 @@ uint64_t RgfxIdSpace::allocPrivateAddress(RgfxPrivateHolds holds, uint64_t size,
 	}
 	{
 		std::lock_guard<std::mutex> hold(m_addressLock);
+		m_privateMixes = mixes;
+		// What the block holds: anything on a host that mixes, whatever it was taken for.
+		const RgfxPrivateHolds kind = mixes ? RgfxPrivateHolds::Anything : holds;
+		PrivateSet &set = privateSet(kind);
 		if (want > kPrivateBlockBytes) {
 			// The pick's own block: the pick at its first aligned byte, which the block's length
 			// leaves room for wherever it starts, and no free range for other picks.
 			const uint64_t base = blockAlign == 0 ? 0 : at;
 			const uint64_t start = base + alignUp(at - base, align);
 			set.blocks[at] = PrivateBlock{length, 1, true};
-			m_privatePicks[start] = PrivatePick{span, holds};
+			m_privatePicks[start] = PrivatePick{span, kind};
 			return start;
 		}
 		set.blocks[at] = PrivateBlock{length, 0, false};

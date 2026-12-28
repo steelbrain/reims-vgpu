@@ -4891,9 +4891,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// ([`PrivateBlocks::take`]): the host's pick answered at once, the source's block on the
     /// context's take worker, after its earlier takes; invalid for a length of 0 or past the
     /// wire's longest, refused where no block or address is left for it. Its word of what the block
-    /// holds goes with it, an unknown one as none.
+    /// holds goes with it, an unknown one as none, and the answer says whether the blocks hold
+    /// anything all the same ([`PrivateBlocks::mixes`]).
     fn take_private_block(&self, take: &RgfxPrivateTake, answer: PrivateAnswer) {
         let (context, asked) = (take.context, take.length);
+        let mixes = self.private_blocks.mixes();
         let answer: PrivateTakeAnswer = Box::new(move |taken| match taken {
             Ok((gpu_address, length)) => {
                 if first_time!() {
@@ -4902,15 +4904,17 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                          {gpu_address:#x}"
                     );
                 }
-                answer.answer(RGFX_STATUS_OK, gpu_address, length);
+                answer.answer(RGFX_STATUS_OK, gpu_address, length, mixes);
             }
-            Err(PrivateTakeError::Invalid) => answer.answer(RGFX_STATUS_INVALID_ARGUMENT, 0, 0),
+            Err(PrivateTakeError::Invalid) => {
+                answer.answer(RGFX_STATUS_INVALID_ARGUMENT, 0, 0, false);
+            }
             Err(PrivateTakeError::Refused) => {
                 log::warn!(
                     "context {context} asked for a Private block of {asked:#x} bytes, for which \
                      no block or address is left: refused"
                 );
-                answer.answer(RGFX_STATUS_REFUSED, 0, 0);
+                answer.answer(RGFX_STATUS_REFUSED, 0, 0, false);
             }
         });
         let holds = match take.holds {

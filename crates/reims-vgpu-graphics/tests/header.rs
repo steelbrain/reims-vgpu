@@ -89,6 +89,7 @@ CHECK(RGFX_FEATURE_PRIVATE_BLOCKS == (1ULL << 60));
 CHECK(offsetof(RgfxPrivateTake, context) == 16 && offsetof(RgfxPrivateTake, length) == 24);
 CHECK(offsetof(RgfxPrivateTake, holds) == 20);
 CHECK(RGFX_PRIVATE_HOLDS_ANYTHING == 0 && RGFX_PRIVATE_HOLDS_BUFFERS == 1);
+CHECK(offsetof(RgfxPrivateBlock, mixes) == 20 && RGFX_PRIVATE_MIXES == 1);
 CHECK(offsetof(RgfxPrivateGive, gpu_address) == 24 && offsetof(RgfxPrivateGive, length) == 32);
 CHECK(offsetof(RgfxPrivateBlock, status) == 16 && offsetof(RgfxPrivateBlock, gpu_address) == 24);
 CHECK(offsetof(RgfxPrivateBlock, length) == 32);

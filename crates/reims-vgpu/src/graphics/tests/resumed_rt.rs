@@ -683,6 +683,31 @@ impl Vm {
     }
 }
 
+/// The answer to a take for buffers alone says whether the GPU's blocks hold anything all the same
+/// (`RGFX_PRIVATE_MIXES`), as every GPU's do but one whose driver may keep a block's memory
+/// compressed under a texture over it: a heap in the block is made where it says so, and nowhere
+/// else.
+#[test]
+fn on_vulkan_a_take_s_answer_says_whether_its_block_for_buffers_holds_a_heap() {
+    let ram = guest_ram::guest_ram(2 * HEADROOM, false);
+    let Some((mut vm, ..)) = Vm::begun(&ram) else {
+        return;
+    };
+    let gpu = vm.platform.metal_device(None).unwrap();
+    let apart = gpu.facts().buffers_apart;
+    println!("its blocks for buffers are kept apart: {apart}");
+    drop(gpu);
+    vm.send(private_take_for(1, 0x2_0000, RGFX_PRIVATE_HOLDS_BUFFERS));
+    let bytes = next_event(&mut vm.guest, RGFX_EVT_PRIVATE_BLOCK);
+    let block = RgfxPrivateBlock::read_from_bytes(&bytes).unwrap();
+    let said = if apart { 0 } else { RGFX_PRIVATE_MIXES };
+    assert_eq!((block.status, block.mixes), (RGFX_STATUS_OK, said));
+    vm.send(private_heap_at(PRIVATE, block.gpu_address, 0x1_0000));
+    vm.settled();
+    let heap = vm.device.decoder_gpu_address(PRIVATE);
+    assert_eq!(heap, (!apart).then_some(block.gpu_address));
+}
+
 /// On the Vulkan platform, a suspended guest's buffers come back at their GPU addresses in a later
 /// device, with the bytes the CPU wrote and those the GPU did, and its Private texture with its
 /// texels, and so again after the resumed VM is suspended. The Managed buffer has a GPU copy of its

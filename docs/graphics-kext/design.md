@@ -5610,26 +5610,39 @@ its kext sets that bit and the device took the feature.
   `RGFX_PRIVATE_HOLDS_ANYTHING`. The bundle takes one kind for its Private
   buffers and its Managed buffers' GPU copies and the other for its heaps, and
   picks an object's address only in the blocks of its kind, so a heap and a
-  buffer never share one. A process that makes no heap takes the blocks it would
-  without the two kinds. One that makes both takes more, as its buffers no
-  longer fill what its heaps leave of their blocks: a guest running a test
-  program of heaps of 9 and 40 MiB among buffers of 0.25 to 20 MiB held 549 MiB
-  of blocks at most, and 457 MiB before, where its desktop alone held no more
-  (**measured** on an Iris Xe, a macOS 14.8.10 guest). The word is a promise
-  that lets the host give the buffers' blocks memory that a texture of the GPU's
-  own layout cannot lie in. The textures over a buffer's bytes can: they are
-  linear, or images of their own the host copies the bytes into. A driver may
-  keep the memory of the other blocks compressed, and then read a buffer's bytes
-  there raw through the texture over them. The host keeps the word with the
-  block, a suspended VM's too, and refuses a `HEAP_CREATE` any byte of which
-  lies in a block of the sender's for buffers alone, on every platform, so that
-  a bundle that broke its promise shows on any host. The word has no feature
-  bit: a host that does not know it reads it nowhere and gives a block that
-  holds anything, and 0, what a guest that does not know it sends, asks for one,
-  as does any value the host does not know. The user client's `PrivateTake`
-  carries it as a second input, which a kext that takes it says with its feature
-  bit 1 << 33 `PrivateHolds`. A texture over a buffer placed in a heap keeps the
-  heap's memory.
+  buffer never share one. Few GPUs need that, so a host that has no use for two
+  kinds of memory says in each take's answer that it mixes (`PRIVATE_BLOCK`'s
+  `mixes`, `RGFX_PRIVATE_MIXES`): the bundle then lays both kinds in the blocks
+  for anything, that one among them, whatever it was taken for, and the host
+  keeps each block as one for anything. The word is each answer's, no feature
+  bit: a VM resumed on a host of the other sort learns it at its next take. The
+  blocks it holds stay as they were given, so where it had mixed before, a
+  texture over a buffer in one of them may still lie in memory a driver
+  compresses, which the runtime counts (`rt-textures-over-compressible-block`),
+  while its next blocks for buffers hold buffers alone. Kept apart, a process
+  that makes no heap takes the blocks it would without the two kinds. One that
+  makes both takes more, as its buffers no longer fill what its heaps leave of
+  their blocks: a guest running a test program of heaps of 9 and 40 MiB among
+  buffers of 0.25 to 20 MiB held 549 MiB of blocks at most, and 457 MiB before,
+  where its desktop alone held no more (**measured** on an Iris Xe, a macOS
+  14.8.10 guest). On a host that mixes, the same program held what it did before
+  the two kinds (**measured** on a Radeon RX 7900 XTX: 561 MiB of blocks at
+  most, and 674 MiB kept apart). The word is a promise that lets the host give
+  the buffers' blocks memory that a texture of the GPU's own layout cannot lie
+  in. The textures over a buffer's bytes can: they are linear, or images of
+  their own the host copies the bytes into. A driver may keep the memory of the
+  other blocks compressed, and then read a buffer's bytes there raw through the
+  texture over them. The host keeps the word with the block, a suspended VM's
+  too, and refuses a `HEAP_CREATE` any byte of which lies in a block of the
+  sender's for buffers alone, but where it mixes. The word has no feature bit: a
+  host that does not know it reads it nowhere and gives a block that holds
+  anything, and 0, what a guest that does not know it sends, asks for one, as
+  does any value the host does not know. The user client's `PrivateTake` carries
+  it as a second input and the answer's word as a third output, which a kext
+  that takes them says with its feature bits 1 << 33 `PrivateHolds` and 1 << 35
+  `PrivateMixes`; a bundle beside a kext without the latter keeps the kinds
+  apart, as does one beside a host that says nothing. A texture over a buffer
+  placed in a heap keeps the heap's memory.
 - **Picks.** The bundle picks an object's address in its blocks of the object's
   kind as it picks one in its range: next fit through the blocks in address
   order, each pick holding its span on the 32 KiB granule (its pages and a

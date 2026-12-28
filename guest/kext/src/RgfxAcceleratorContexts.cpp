@@ -1363,10 +1363,12 @@ IOReturn RgfxAccelerator::givePoolBlock(UInt32 context, UInt64 offset, UInt64 le
 }
 
 IOReturn RgfxAccelerator::takePrivateBlock(UInt32 context, UInt64 length, UInt32 holds,
-                                           UInt64 *gpuAddress, UInt64 *blockLength)
+                                           UInt64 *gpuAddress, UInt64 *blockLength,
+                                           UInt32 *mixes)
 {
 	*gpuAddress = 0;
 	*blockLength = 0;
+	*mixes = 0;
 	if (!(featureWord() & RGFX_FEATURE_PRIVATE_BLOCKS))
 		return kIOReturnUnsupported;
 	if (!rgfxPrivateTakeLength(length))
@@ -1411,6 +1413,7 @@ IOReturn RgfxAccelerator::takePrivateBlock(UInt32 context, UInt64 length, UInt32
 	}
 	*gpuAddress = answer.gpu_address;
 	*blockLength = answer.length;
+	*mixes = answer.mixes;
 	return kIOReturnSuccess;
 }
 

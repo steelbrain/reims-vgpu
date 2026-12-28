@@ -1723,7 +1723,7 @@ pub const RGFX_PRIVATE_HOLDS_ANYTHING: u32 = 0;
 /// [`RgfxPrivateTake::holds`]: the block holds buffers alone, Private buffers and Managed buffers'
 /// GPU copies, and never a heap: the only textures in it are those over its buffers, whose texels
 /// are the buffers' bytes as they lie. The host may give it memory that no other texture can lie in,
-/// and refuses a [`RGFX_CMD_HEAP_CREATE`] there, on every platform.
+/// and refuses a [`RGFX_CMD_HEAP_CREATE`] there, but where it answered [`RGFX_PRIVATE_MIXES`].
 pub const RGFX_PRIVATE_HOLDS_BUFFERS: u32 = 1;
 /// `PRIVATE_GIVE` ([`RgfxPrivateGive`]), on ring 0 from the accelerator kext: context `context`
 /// gives back its Private block of `length` bytes at GPU address `gpu_address`. Answered
@@ -1953,8 +1953,16 @@ pub const RGFX_EVT_VT_RING: u32 = 0x40f;
 pub const RGFX_EVT_POOL_BLOCK: u32 = 0x410;
 /// Event `PRIVATE_BLOCK` ([`RgfxPrivateBlock`], on the control completion ring), with a
 /// [`RGFX_CMD_PRIVATE_TAKE`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the block's
-/// `gpu_address` and `length`; otherwise each 0.
+/// `gpu_address` and `length`, and whether the host `mixes` ([`RGFX_PRIVATE_MIXES`]); otherwise
+/// each 0.
 pub const RGFX_EVT_PRIVATE_BLOCK: u32 = 0x411;
+/// [`RgfxPrivateBlock::mixes`]: every block this host gives holds anything, one taken for buffers
+/// alone ([`RGFX_PRIVATE_HOLDS_BUFFERS`]) too, this one among them, so the guest may lay its heaps
+/// and its buffers side by side in one. 0, what a host says that keeps them apart and one that
+/// knows no such word: a block holds what it was taken for. It is said of each block, and a guest
+/// goes by the last answer for its next picks: a VM resumed on another host may be told otherwise,
+/// and the blocks it holds stay as they were given.
+pub const RGFX_PRIVATE_MIXES: u32 = 1;
 /// Event `SHARED_TEXTURE` ([`RgfxSharedTexture`], on the control completion ring), with a
 /// [`RGFX_CMD_SHARED_TEXTURE_IMPORT`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the
 /// shape the storage was made in; otherwise the shape is zeros.
@@ -3719,8 +3727,8 @@ pub struct RgfxPrivateBlock {
     pub header: RgfxMsgHeader,
     /// [`RGFX_STATUS_OK`], [`RGFX_STATUS_INVALID_ARGUMENT`] or [`RGFX_STATUS_REFUSED`].
     pub status: u32,
-    /// Zero.
-    pub reserved_14: u32,
+    /// [`RGFX_PRIVATE_MIXES`] where every block of the host's holds anything, else 0; 0 unless OK.
+    pub mixes: u32,
     /// The GPU address of the block's first byte, never 0; 0 unless OK.
     pub gpu_address: u64,
     /// The block's length; 0 unless OK.

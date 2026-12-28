@@ -1378,7 +1378,8 @@ IOReturn RgfxAcceleratorUserClient::poolGiveMethod(IOExternalMethodArguments *a)
 }
 
 // kRgfxAccelMethodPrivateTake (RgfxUserClientABI.hpp, RgfxPoolBlocks.hpp): a Private block's GPU
-// address and length. An ask, so the close never posts its CONTEXT_CLOSE before the take, whose
+// address and length, and whether the host's blocks hold anything, where the call has room for it.
+// An ask, so the close never posts its CONTEXT_CLOSE before the take, whose
 // block the close then gives back.
 IOReturn RgfxAcceleratorUserClient::privateTakeMethod(IOExternalMethodArguments *a)
 {
@@ -1388,12 +1389,16 @@ IOReturn RgfxAcceleratorUserClient::privateTakeMethod(IOExternalMethodArguments 
 		return kIOReturnBadArgument;
 	UInt64 gpuAddress = 0;
 	UInt64 length = 0;
+	UInt32 mixes = 0;
 	const UInt32 holds = rgfxPrivateTakeHolds(a->scalarInput, a->scalarInputCount);
-	IOReturn r = owner->takePrivateBlock(ctx, a->scalarInput[0], holds, &gpuAddress, &length);
+	IOReturn r =
+	    owner->takePrivateBlock(ctx, a->scalarInput[0], holds, &gpuAddress, &length, &mixes);
 	if (r != kIOReturnSuccess)
 		return r;
 	a->scalarOutput[0] = gpuAddress;
 	a->scalarOutput[1] = length;
+	if (a->scalarOutputCount > 2)
+		a->scalarOutput[2] = mixes;
 	return kIOReturnSuccess;
 }
 

@@ -183,6 +183,12 @@ impl BlockSource for RtBlocks {
         self.take_holding(class, len, BlockHolds::Anything)
     }
 
+    /// Where rt has no need of the two kinds apart (`Facts::buffers_apart`): it then takes a block
+    /// for buffers alone of the memory it takes any other of.
+    fn mixes(&self) -> bool {
+        !self.device.facts().buffers_apart
+    }
+
     /// [`Self::take_block`]'s Private block; for buffers alone, rt's `Device::take_buffer_block`: a
     /// block rt places no heap in, and memory the driver never compresses on a card whose driver
     /// may compress a buffer's memory and read a texture over it raw.

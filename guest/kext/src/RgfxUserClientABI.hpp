@@ -186,14 +186,16 @@ enum {
 	// the kext's word holds kRgfxKextFeaturePrivateHolds, what the process will place in the block
 	// (RGFX_PRIVATE_HOLDS_*, which the kext passes to the device as it is; anything without); out the
 	// block's GPU address and its length, at least the bytes asked for rounded up to
-	// RGFX_PRIVATE_BLOCK_ALIGN. A block is a range of GPU addresses with no memory the process
-	// maps: the process places its Private buffers, its heaps that are not Shared and its Managed
-	// buffers' GPU copies in it, and gives it back through PrivateGive; the context's close gives
-	// back every block it still holds. The kext posts the context's PRIVATE_TAKE and waits for its
-	// answer however long the host takes, and lists no block: the host knows each context's.
-	// kIOReturnUnsupported where the device offers no Private blocks; kIOReturnBadArgument for 0
-	// bytes or past RGFX_PRIVATE_TAKE_MAX, or where the context is not open; kIOReturnNoMemory
-	// where the host had no block for it (RGFX_STATUS_REFUSED).
+	// RGFX_PRIVATE_BLOCK_ALIGN, and, for a call with room for a third word, where the kext's word
+	// holds kRgfxKextFeaturePrivateMixes, the device's word of whether its blocks hold anything
+	// whatever they are taken for (RGFX_PRIVATE_MIXES, or 0). A block is a range of GPU addresses
+	// with no memory the process maps: the process places its Private buffers, its heaps that are
+	// not Shared and its Managed buffers' GPU copies in it, and gives it back through PrivateGive;
+	// the context's close gives back every block it still holds. The kext posts the context's
+	// PRIVATE_TAKE and waits for its answer however long the host takes, and lists no block: the
+	// host knows each context's. kIOReturnUnsupported where the device offers no Private blocks;
+	// kIOReturnBadArgument for 0 bytes or past RGFX_PRIVATE_TAKE_MAX, or where the context is not
+	// open; kIOReturnNoMemory where the host had no block for it (RGFX_STATUS_REFUSED).
 	kRgfxAccelMethodPrivateTake = 18,
 	// Gives back the client's Private block at the GPU address scalarInput[0], of the length
 	// scalarInput[1] PrivateTake answered, and returns at once: its PRIVATE_GIVE is posted after
@@ -599,6 +601,9 @@ enum {
 	// PrivateTake's (18) second input, what the block is to hold (RGFX_PRIVATE_HOLDS_*); the x86-64
 	// and arm64e kexts.
 	kRgfxKextFeaturePrivateHolds = 1ull << 33,
+	// PrivateTake's (18) third output, whether the device's blocks hold anything whatever they are
+	// taken for (RGFX_PRIVATE_MIXES); the x86-64 and arm64e kexts.
+	kRgfxKextFeaturePrivateMixes = 1ull << 35,
 };
 
 // PoolTake's flags.
@@ -673,7 +678,7 @@ static inline int rgfxAccelCallTakes(unsigned selector, unsigned ins, unsigned o
 	case kRgfxAccelMethodSurfaceSeeds:
 		return ins == 1 && outs == 2;
 	case kRgfxAccelMethodPrivateTake:
-		return (ins == 1 || ins == 2) && outs == 2;
+		return (ins == 1 || ins == 2) && (outs == 2 || outs == 3);
 	case kRgfxAccelMethodPoolTake:
 		return (ins == 1 || ins == 2) && (outs == 3 || outs == 4);
 	case kRgfxAccelMethodSharedTextureExport:

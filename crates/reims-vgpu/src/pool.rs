@@ -467,6 +467,13 @@ pub trait BlockSource: Send + Sync {
     /// A block of `class` at least `len` long ([`BlockInfo::len`]). Waits only when no block is
     /// ready.
     fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError>;
+    /// Whether every Private block of the source's holds anything, whatever it was taken for: the
+    /// source has one kind of such memory for all, so a context may lay its heaps and its buffers
+    /// in the same blocks. Asked at each take, and the same for the source's life. No, where the
+    /// source does not say: its blocks hold what they were taken for.
+    fn mixes(&self) -> bool {
+        false
+    }
     /// [`Self::take_block`] of [`MemoryClass::Private`], for what `holds` promises. A source with
     /// one kind of such memory gives any promise the same block.
     fn take_private_block(&self, len: u64, holds: BlockHolds) -> Result<BlockInfo, BlockError> {

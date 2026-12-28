@@ -114,11 +114,12 @@ public:
 
 	/// A source of Private blocks (the accelerator kext's PrivateTake and
 	/// PrivateGive, RGFX_FEATURE_PRIVATE_BLOCKS): `take` hands a block of at least
-	/// `size` bytes for what it `holds`, its GPU address and its length, or answers false where the
-	/// host has none; `give` hands one back, once no object lies in it. Called with
+	/// `size` bytes for what it `holds`, its GPU address and its length, and whether every block of
+	/// the host's holds anything all the same (`*mixes`, RGFX_PRIVATE_MIXES), or answers false where
+	/// the host has none; `give` hands one back, once no object lies in it. Called with
 	/// `context`, and never with the space's lock held.
 	typedef bool (*PrivateTakeFn)(void *context, uint64_t size, RgfxPrivateHolds holds,
-	                              uint64_t *gpu_address, uint64_t *length);
+	                              uint64_t *gpu_address, uint64_t *length, bool *mixes);
 	typedef void (*PrivateGiveFn)(void *context, uint64_t gpu_address, uint64_t length);
 
 	/// Where Private blocks come from from now on. Called once, before any
@@ -133,7 +134,11 @@ public:
 	/// but in a Private block the context holds where a block source is set. The object is one that
 	/// a block for what it `holds` takes: a heap, whose textures the host lays there, `Anything`,
 	/// and a buffer `Buffers`. The blocks taken for each are apart, so no heap ever lies in a block
-	/// of the buffers', which the host refuses, nor a buffer in one of the heaps'. Next
+	/// of the buffers', which the host refuses, nor a buffer in one of the heaps', where the host
+	/// needs them so. Where the last block it gave came with its word that it mixes
+	/// (PrivateTakeFn), both kinds lie in the blocks for anything, that one among them, so the room
+	/// a heap leaves takes buffers. The word is the last answer's: a VM resumed on another host
+	/// learns it anew at its next take, and no pick made before moves. Next
 	/// fit through the blocks held for it, in address order, then round from the first;
 	/// where none has room, a new block of kPrivateBlockBytes. A pick whose span and
 	/// alignment are more than that takes a block of their own length, which holds
@@ -227,6 +232,9 @@ private:
 		return holds == RgfxPrivateHolds::Buffers ? m_privateBuffers : m_privateAnything;
 	}
 	PrivateSet m_privateBuffers, m_privateAnything;
+	// Whether the last take's answer said that the host mixes (PrivateTakeFn): a buffer's pick then
+	// looks through m_privateAnything's blocks too.
+	bool m_privateMixes = false;
 	std::map<uint64_t, PrivatePick> m_privatePicks;
 	PrivateTakeFn m_privateTake = nullptr;
 	PrivateGiveFn m_privateGive = nullptr;

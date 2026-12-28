@@ -316,7 +316,13 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
                     .private_take(&take, shared.private_answer(seqno, epoch));
                 None
             }
-            None => Some(private_block(seqno, RGFX_STATUS_INVALID_ARGUMENT, 0, 0)),
+            None => Some(private_block(
+                seqno,
+                RGFX_STATUS_INVALID_ARGUMENT,
+                0,
+                0,
+                false,
+            )),
         },
         RGFX_CMD_PRIVATE_GIVE => match read::<RgfxPrivateGive>(message) {
             Some(give) => {
@@ -397,12 +403,22 @@ pub(crate) fn pool_block(
     })
 }
 
-/// A `PRIVATE_BLOCK` for `PRIVATE_TAKE` `seqno`.
-pub(crate) fn private_block(seqno: u64, status: u32, gpu_address: u64, length: u64) -> Vec<u8> {
+/// A `PRIVATE_BLOCK` for `PRIVATE_TAKE` `seqno`, saying whether the host `mixes`
+/// ([`RGFX_PRIVATE_MIXES`]).
+pub(crate) fn private_block(
+    seqno: u64,
+    status: u32,
+    gpu_address: u64,
+    length: u64,
+    mixes: bool,
+) -> Vec<u8> {
     sized(&RgfxPrivateBlock {
         header: RgfxMsgHeader::of(RGFX_EVT_PRIVATE_BLOCK, 0, seqno),
         status,
-        reserved_14: 0,
+        mixes: match mixes {
+            true => RGFX_PRIVATE_MIXES,
+            false => 0,
+        },
         gpu_address,
         length,
     })

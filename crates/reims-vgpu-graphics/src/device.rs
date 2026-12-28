@@ -609,7 +609,7 @@ pub trait Host: Send + Sync + 'static {
     /// The default refuses at once, for a host that gives no blocks.
     fn private_take(&self, take: &RgfxPrivateTake, answer: PrivateAnswer) {
         let _ = take;
-        answer.answer(RGFX_STATUS_REFUSED, 0, 0);
+        answer.answer(RGFX_STATUS_REFUSED, 0, 0, false);
     }
 
     /// `PRIVATE_GIVE`, where the guest took [`RGFX_FEATURE_PRIVATE_BLOCKS`]: context
@@ -3415,19 +3415,20 @@ impl std::fmt::Debug for PrivateAnswer {
 }
 
 impl PrivateAnswer {
-    /// Posts the `PRIVATE_BLOCK` with `status`, and with the block's `gpu_address` and `length`
-    /// where `status` is [`RGFX_STATUS_OK`] (0 otherwise), onto the control completion ring,
-    /// waiting for nothing, as [`CompleteAnswer::answer`] posts.
-    pub fn answer(self, status: u32, gpu_address: u64, length: u64) {
+    /// Posts the `PRIVATE_BLOCK` with `status`, and with the block's `gpu_address` and `length`,
+    /// and whether every block of the host's holds anything (`mixes`, `RGFX_PRIVATE_MIXES`), where
+    /// `status` is [`RGFX_STATUS_OK`] (0 otherwise), onto the control completion ring, waiting for
+    /// nothing, as [`CompleteAnswer::answer`] posts.
+    pub fn answer(self, status: u32, gpu_address: u64, length: u64, mixes: bool) {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
-        let (gpu_address, length) = if status == RGFX_STATUS_OK {
-            (gpu_address, length)
+        let (gpu_address, length, mixes) = if status == RGFX_STATUS_OK {
+            (gpu_address, length, mixes)
         } else {
-            (0, 0)
+            (0, 0, false)
         };
-        let block = crate::control::private_block(self.seqno, status, gpu_address, length);
+        let block = crate::control::private_block(self.seqno, status, gpu_address, length, mixes);
         shared.post_unwaiting(&block, self.epoch);
         self.asked.posted(&shared);
     }

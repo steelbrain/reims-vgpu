@@ -214,13 +214,14 @@ struct FakePrivate {
 	uint64_t extra = 0;
 	uint64_t gap = uint64_t{1} << 30;
 	bool refuse = false;
+	bool mixes = false; // the word of a host whose blocks hold anything
 	std::vector<std::pair<uint64_t, uint64_t>> taken, given;
 	std::vector<RgfxPrivateHolds> holds; // what each block of `taken` was taken for
 	std::mutex lock;
 };
 
 bool fakePrivateTake(void *context, uint64_t size, RgfxPrivateHolds holds, uint64_t *gpu_address,
-                     uint64_t *length)
+                     uint64_t *length, bool *mixes)
 {
 	FakePrivate *f = static_cast<FakePrivate *>(context);
 	std::lock_guard<std::mutex> hold(f->lock);
@@ -228,6 +229,7 @@ bool fakePrivateTake(void *context, uint64_t size, RgfxPrivateHolds holds, uint6
 		return false;
 	*gpu_address = f->next;
 	*length = size + f->extra;
+	*mixes = f->mixes;
 	f->taken.emplace_back(*gpu_address, *length);
 	f->holds.push_back(holds);
 	f->next += *length + f->gap;
@@ -420,9 +422,8 @@ void test_private_address_picks()
 // block is taken for what its first object is, says so to the kext, and holds only such objects
 // after, once the picks have gone round and freed spans are picked again, in a pick's own block
 // too, and where a take was refused, whose pick lies in no block at all. The host refuses a heap in
-// a block for buffers. A process with no heap takes no block more than it did, and one with heaps
-// at most one part-filled block more; each kind keeps one empty block for its next picks and gives
-// back the others.
+// a block for buffers. A process with no heap takes no block more than it did; each kind keeps one
+// empty block for its next picks and gives back the others.
 void test_private_heaps_and_buffers_lie_in_blocks_apart()
 {
 	const uint64_t blockBytes = RgfxIdSpace::kPrivateBlockBytes;
@@ -507,6 +508,69 @@ void test_private_heaps_and_buffers_lie_in_blocks_apart()
 	CHECK(ids.allocPrivateAddress(kBuffers, 0x4000, 1, 0, &elsewhere) != 0);
 	ids.freeAddress(at);
 	ids.freeAddress(whole);
+}
+
+// On a host that mixes, a heap and a buffer lie side by side in one block, whichever came first and
+// whatever the block was taken for, so a process takes no more blocks than it did before there were
+// two kinds, and keeps one empty one. The word is the last answer's: once a host says otherwise, as
+// one a suspended VM is resumed on may, the next block for a buffer holds buffers alone and every
+// buffer after lies there, while the blocks that held both stay as they are and go on taking heaps;
+// and a host that mixes again fills the buffers' blocks before the others.
+void test_private_heaps_and_buffers_share_blocks_where_the_host_mixes()
+{
+	const uint64_t blockBytes = RgfxIdSpace::kPrivateBlockBytes, span = blockBytes / 4;
+	const uint64_t base = RGFX_CONTEXT_VA_BASE + 3 * RGFX_CONTEXT_VA_UNIT;
+	const uint64_t size = span - RgfxIdSpace::kAddressGranule;
+	for (const RgfxPrivateHolds first : {kBuffers, kAnything}) {
+		FakePrivate f;
+		f.mixes = true;
+		RgfxIdSpace ids;
+		ids.setBases(uint64_t{4} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
+		ids.setPrivateBlockSource(&fakePrivateTake, &fakePrivateGive, &f);
+		auto take = [&](RgfxPrivateHolds holds) {
+			const uint64_t at = ids.allocPrivateAddress(holds, size, 1);
+			CHECK(inPrivateBlock(f, at, size));
+			return at;
+		};
+		// The block a pick lies in, by its place among those taken.
+		auto blockOf = [&](uint64_t at) {
+			size_t i = 0;
+			while (i < f.taken.size() &&
+			       (at < f.taken[i].first || at - f.taken[i].first >= f.taken[i].second))
+				i++;
+			return i;
+		};
+		const RgfxPrivateHolds other = first == kBuffers ? kAnything : kBuffers;
+		std::vector<uint64_t> live = {take(first), take(other), take(first)};
+		CHECK(f.taken.size() == 1 && f.holds[0] == first);
+
+		// The host that needs them apart says so with the next block, here a buffer's own, which
+		// goes back at its free; buffers then lie in a block of theirs.
+		f.mixes = false;
+		const uint64_t own = ids.allocPrivateAddress(kBuffers, 2 * blockBytes, 1);
+		CHECK(f.taken.size() == 2 && f.holds[1] == kBuffers);
+		const uint64_t apart = take(kBuffers);
+		CHECK(f.taken.size() == 3 && f.holds[2] == kBuffers && blockOf(apart) == 2);
+		CHECK(blockOf(take(kAnything)) == 0); // the last room of the block that holds both
+		live.push_back(take(kBuffers));
+		CHECK(blockOf(live.back()) == 2);
+		live.push_back(take(kAnything));
+		CHECK(f.taken.size() == 4 && f.holds[3] == kAnything);
+		// A buffer of the time before goes back to the block it lies in, whose room heaps take.
+		ids.freeAddress(first == kBuffers ? live[0] : live[1]);
+		CHECK(blockOf(take(kBuffers)) == 2);
+		ids.freeAddress(own);
+		CHECK(f.given.size() == 1 && f.given[0] == f.taken[1]);
+
+		// Mixed again from the next answer on: the buffers' block fills first, then the others'.
+		f.mixes = true;
+		const uint64_t again = ids.allocPrivateAddress(kAnything, 2 * blockBytes, 1);
+		CHECK(f.taken.size() == 5);
+		CHECK(blockOf(take(kBuffers)) == 2);
+		const size_t beside = blockOf(take(kBuffers));
+		CHECK((beside == 0 || beside == 3) && f.taken.size() == 5);
+		ids.freeAddress(again);
+	}
 }
 
 // A device heap in a Private block lies at a multiple of kHeapAddressAlign (256 KiB) from the
@@ -8283,6 +8347,7 @@ int main(int argc, char **argv)
 	test_id_space();
 	test_private_address_picks();
 	test_private_heaps_and_buffers_lie_in_blocks_apart();
+	test_private_heaps_and_buffers_share_blocks_where_the_host_mixes();
 	test_private_heaps_align_from_their_block();
 	test_obj_ids_are_given_once();
 	test_wire_room();

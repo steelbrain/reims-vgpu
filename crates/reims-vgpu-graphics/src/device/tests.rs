@@ -7640,7 +7640,9 @@ impl Host for PrivateHost {
     fn private_take(&self, take: &RgfxPrivateTake, answer: PrivateAnswer) {
         (self.seen.lock()).push((RGFX_CMD_PRIVATE_TAKE, take.context, take.length));
         let length = take.length.next_multiple_of(RGFX_PRIVATE_BLOCK_ALIGN);
-        answer.answer(RGFX_STATUS_OK, PRIVATE_GPU_ADDRESS + length, length);
+        // It mixes for a take that says it is for buffers alone, so a test sees both answers.
+        let mixes = take.holds == RGFX_PRIVATE_HOLDS_BUFFERS;
+        answer.answer(RGFX_STATUS_OK, PRIVATE_GPU_ADDRESS + length, length, mixes);
     }
     fn private_give(&self, give: &RgfxPrivateGive, answer: CompleteAnswer) {
         (self.seen.lock()).push((RGFX_CMD_PRIVATE_GIVE, give.context, give.gpu_address));
@@ -7710,6 +7712,19 @@ fn a_private_take_and_give_go_to_the_host_where_the_driver_took_private_blocks()
         private_block(&mut rig, private_take(5, 0x2_8000)),
         (RGFX_STATUS_OK, PRIVATE_GPU_ADDRESS + 0x3_0000, 0x3_0000)
     );
+    // Whether the host mixes heaps and buffers is said in the answer.
+    for (holds, mixes) in [
+        (RGFX_PRIVATE_HOLDS_ANYTHING, 0),
+        (RGFX_PRIVATE_HOLDS_BUFFERS, RGFX_PRIVATE_MIXES),
+    ] {
+        let mut take = RgfxPrivateTake::read_from_bytes(&private_take(5, 0x1_0000)).unwrap();
+        take.holds = holds;
+        rig.send(take.as_bytes().to_vec());
+        let event = rig.event().expect("a PRIVATE_BLOCK");
+        let block = RgfxPrivateBlock::read_from_bytes(&event).unwrap();
+        assert_eq!((block.status, block.mixes), (RGFX_STATUS_OK, mixes));
+        (host.seen.lock()).pop();
+    }
     let seqno = rig.send(private_give(5, PRIVATE_GPU_ADDRESS + 0x3_0000, 0x3_0000));
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
     let mut short = private_take(6, 0x1_0000);
@@ -7742,7 +7757,7 @@ fn a_refused_private_take_reads_no_block() {
             RGFX_FEATURE_PRIVATE_BLOCKS
         }
         fn private_take(&self, take: &RgfxPrivateTake, answer: PrivateAnswer) {
-            answer.answer(RGFX_STATUS_REFUSED, 1 << 44, take.length);
+            answer.answer(RGFX_STATUS_REFUSED, 1 << 44, take.length, true);
         }
     }
     struct NoBlocks;

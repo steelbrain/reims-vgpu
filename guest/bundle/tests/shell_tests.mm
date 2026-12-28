@@ -20632,7 +20632,7 @@ void test_private_objects_with_no_block_lie_at_the_host_s_address()
 		uint64_t at = 0;
 		std::vector<RgfxObjId> asked;
 		static bool take(void *c, uint64_t size, RgfxPrivateHolds, uint64_t *gpuAddress,
-		                 uint64_t *length)
+		                 uint64_t *length, bool *)
 		{
 			*gpuAddress = uint64_t{1} << 44;
 			*length = size;

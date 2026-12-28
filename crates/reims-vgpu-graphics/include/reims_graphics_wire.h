@@ -2874,7 +2874,7 @@
 // [`RgfxPrivateTake::holds`]: the block holds buffers alone, Private buffers and Managed buffers'
 // GPU copies, and never a heap: the only textures in it are those over its buffers, whose texels
 // are the buffers' bytes as they lie. The host may give it memory that no other texture can lie in,
-// and refuses a [`RGFX_CMD_HEAP_CREATE`] there, on every platform.
+// and refuses a [`RGFX_CMD_HEAP_CREATE`] there, but where it answered [`RGFX_PRIVATE_MIXES`].
 #define RGFX_PRIVATE_HOLDS_BUFFERS 1
 
 // `PRIVATE_GIVE` ([`RgfxPrivateGive`]), on ring 0 from the accelerator kext: context `context`
@@ -3137,8 +3137,17 @@
 
 // Event `PRIVATE_BLOCK` ([`RgfxPrivateBlock`], on the control completion ring), with a
 // [`RGFX_CMD_PRIVATE_TAKE`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the block's
-// `gpu_address` and `length`; otherwise each 0.
+// `gpu_address` and `length`, and whether the host `mixes` ([`RGFX_PRIVATE_MIXES`]); otherwise
+// each 0.
 #define RGFX_EVT_PRIVATE_BLOCK 1041
+
+// [`RgfxPrivateBlock::mixes`]: every block this host gives holds anything, one taken for buffers
+// alone ([`RGFX_PRIVATE_HOLDS_BUFFERS`]) too, this one among them, so the guest may lay its heaps
+// and its buffers side by side in one. 0, what a host says that keeps them apart and one that
+// knows no such word: a block holds what it was taken for. It is said of each block, and a guest
+// goes by the last answer for its next picks: a VM resumed on another host may be told otherwise,
+// and the blocks it holds stay as they were given.
+#define RGFX_PRIVATE_MIXES 1
 
 // Event `SHARED_TEXTURE` ([`RgfxSharedTexture`], on the control completion ring), with a
 // [`RGFX_CMD_SHARED_TEXTURE_IMPORT`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the
@@ -7045,8 +7054,8 @@ typedef struct {
   RgfxMsgHeader header;
   // [`RGFX_STATUS_OK`], [`RGFX_STATUS_INVALID_ARGUMENT`] or [`RGFX_STATUS_REFUSED`].
   uint32_t status;
-  // Zero.
-  uint32_t reserved_14;
+  // [`RGFX_PRIVATE_MIXES`] where every block of the host's holds anything, else 0; 0 unless OK.
+  uint32_t mixes;
   // The GPU address of the block's first byte, never 0; 0 unless OK.
   uint64_t gpu_address;
   // The block's length; 0 unless OK.
