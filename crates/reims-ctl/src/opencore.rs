@@ -5626,7 +5626,7 @@ pub(crate) mod tests {
         reg.add("o", &other).unwrap();
         reg.save().unwrap();
         let o = Vm::load(&other).unwrap();
-        let mut qemu = crate::runtime::test_qemu(&o.pidfile(), 60);
+        let mut qemu = crate::runtime::test_qemu(&o.pidfile());
         let refused = renew(&mut v, None, &mut |_| {}).unwrap_err().to_string();
         assert!(
             refused.contains("o is running on t's OpenCore image"),
@@ -6353,7 +6353,7 @@ pub(crate) mod tests {
         reg.add("o", &other).unwrap();
         reg.save().unwrap();
         let o = Vm::load(&other).unwrap();
-        let mut qemu = crate::runtime::test_qemu(&o.pidfile(), 60);
+        let mut qemu = crate::runtime::test_qemu(&o.pidfile());
         let refused = match_processor_type(&v, 0x0709).unwrap_err().to_string();
         assert!(
             refused.contains("o is running on t's OpenCore image"),

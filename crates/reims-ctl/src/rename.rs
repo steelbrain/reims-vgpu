@@ -166,7 +166,7 @@ mod tests {
         refused("t", "a b", "a VM's name is");
         refused("t", "t", "t already has that name");
         refused("missing", "work", "no VM named missing");
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         let running = rename("t", "work");
         let _ = qemu.kill();
         let _ = qemu.wait();

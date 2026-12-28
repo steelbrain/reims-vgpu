@@ -1359,7 +1359,7 @@ fn a_running_vm_is_refused_and_names_are_checked() {
     assert!(rename(&vm, "one", "").is_err());
     assert!(rename(&vm, "one", "a\nb").is_err());
     assert!(take(&vm, Some(&"x".repeat(65)), &mut |_| {}, &cancel).is_err());
-    let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+    let mut qemu = runtime::test_qemu(&vm.pidfile());
     let refused = [
         take(&vm, Some("three"), &mut |_| {}, &cancel).map(|_| String::new()),
         restore(&vm, "one", &mut |_| {}, &cancel),

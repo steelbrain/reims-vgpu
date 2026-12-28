@@ -5088,102 +5088,109 @@ pub fn window_said(log: &str, displays: u32) -> Option<StartWindow> {
 }
 
 /// A QEMU for tests: a process whose command line names `pidfile` and which writes its pid
-/// there once it runs, as QEMU's `-pidfile` does, running `secs` seconds. It returns once the
-/// pid file names it. A pid file the test wrote itself after `spawn` could name a process
-/// whose command line still reads empty: Linux wakes the parent once the child's exec has
+/// there once it runs, as QEMU's `-pidfile` does, and runs until it is killed or the test's
+/// process ends ([`keeps_its_input_open`]). It returns once the pid file names it, however long a
+/// busy disk takes to load it. A pid file the test wrote itself after `spawn` could name a
+/// process whose command line still reads empty: Linux wakes the parent once the child's exec has
 /// replaced its memory, and sets the new program's command line after that.
 #[cfg(all(test, unix))]
-pub(crate) fn test_qemu(pidfile: &Path, secs: u32) -> std::process::Child {
-    let mut qemu = std::process::Command::new("sh")
-        .args(["-c", &format!("echo $$ > \"$0\"; sleep {secs}; :")])
-        .arg(pidfile)
-        .spawn()
-        .unwrap();
-    let (id, deadline) = (qemu.id(), Instant::now() + Duration::from_secs(10));
+pub(crate) fn test_qemu(pidfile: &Path) -> std::process::Child {
+    let mut sh = std::process::Command::new("sh");
+    sh.args(["-c", "echo $$ > \"$0\"; read _; :"]);
+    writes_its_pid(sh.arg(pidfile), pidfile)
+}
+
+/// Runs `command`, which writes its pid to `pidfile` and then runs until its input ends, and
+/// returns it once the file names it. It has no limit of its own: a program loads as slowly as the
+/// disk is busy, and nextest ends a test that is stuck.
+#[cfg(test)]
+fn writes_its_pid(command: &mut std::process::Command, pidfile: &Path) -> std::process::Child {
+    let mut child = (command.stdin(std::process::Stdio::piped()).spawn()).unwrap();
+    keeps_its_input_open(&mut child);
+    let id = child.id();
     let written = || {
         let s = std::fs::read_to_string(pidfile).unwrap_or_default();
         s.trim().parse::<u32>().ok() == Some(id)
     };
     while !written() {
-        if Instant::now() > deadline || qemu.try_wait().unwrap().is_some() {
-            let _ = qemu.kill();
-            panic!("the test QEMU wrote no pid file at {}", pidfile.display());
-        }
+        let ended = child.try_wait().unwrap();
+        assert_eq!(ended, None, "no pid file at {}", pidfile.display());
         std::thread::sleep(Duration::from_millis(10));
     }
-    qemu
+    child
 }
 
-/// A QEMU for tests on Windows: a copy of this test binary named as QEMU's programs are
-/// (`os::may_be_qemu`), running only the test `runtime::tests::fake_qemu`, with `pidfile` on its
-/// command line; it writes its pid there, as QEMU's `-pidfile` does, and runs `secs` seconds.
-/// It returns once the pid file names it, and ends with its copy when the [`TestQemu`] drops.
+/// Leaves the input of `child`, which runs until that ends, open until this process ends: a wait
+/// for `child` would close it, and so end it.
+#[cfg(test)]
+fn keeps_its_input_open(child: &mut std::process::Child) {
+    std::mem::forget(child.stdin.take());
+}
+
+/// A QEMU for tests on Windows: [`qemu_named`], running only the test `runtime::tests::fake_qemu`,
+/// with `pidfile` on its command line; it writes its pid there, as QEMU's `-pidfile` does, and runs
+/// until it is killed, as the [`TestQemu`] drops, or the test's process ends. It returns once the
+/// pid file names it, however long a busy disk takes to load it.
 #[cfg(all(test, windows))]
-pub(crate) fn test_qemu(pidfile: &Path, secs: u32) -> TestQemu {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static N: AtomicU32 = AtomicU32::new(0);
+pub(crate) fn test_qemu(pidfile: &Path) -> TestQemu {
+    TestQemu(run_fake_qemu(&qemu_named(), pidfile))
+}
+
+/// A copy of this test binary beside it, named as QEMU's programs are (`os::may_be_qemu`): the
+/// first test that asks makes it, and it stays for the others and for later runs of the binary, as
+/// a copy for each QEMU was written, and looked through by Windows as a new program, by dozens of
+/// tests at once.
+#[cfg(all(test, windows))]
+fn qemu_named() -> std::path::PathBuf {
     let me = std::env::current_exe().unwrap();
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    let exe = me.with_file_name(format!("qemu-system-test-{}-{n}.exe", std::process::id()));
-    std::fs::copy(&me, &exe).unwrap();
-    let child = std::process::Command::new(&exe)
-        .args(["--exact", "runtime::tests::fake_qemu", "--nocapture"])
+    let name = me.file_name().unwrap().to_str().unwrap();
+    let copy = me.with_file_name(format!("qemu-system-test-{name}"));
+    let lock = std::fs::File::create(copy.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    // A copy keeps its original's time, and another build of the binary has another.
+    let of = |path: &Path| std::fs::metadata(path).map(|m| (m.len(), m.modified().unwrap()));
+    if of(&copy).ok() != Some(of(&me).unwrap()) {
+        std::fs::copy(&me, &copy).unwrap();
+    }
+    copy
+}
+
+/// Runs `program`, this test binary or a copy of it, as `runtime::tests::fake_qemu` with `pidfile`.
+#[cfg(all(test, windows))]
+fn run_fake_qemu(program: &Path, pidfile: &Path) -> std::process::Child {
+    let mut fake = std::process::Command::new(program);
+    fake.args(["--exact", "runtime::tests::fake_qemu", "--nocapture"])
         .arg(pidfile)
         .env("REIMS_CTL_TEST_QEMU_PIDFILE", pidfile)
-        .env("REIMS_CTL_TEST_QEMU_SECS", secs.to_string())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut qemu = TestQemu { child, exe };
-    let (id, deadline) = (qemu.id(), Instant::now() + Duration::from_secs(10));
-    let written = || {
-        let s = std::fs::read_to_string(pidfile).unwrap_or_default();
-        s.trim().parse::<u32>().ok() == Some(id)
-    };
-    while !written() {
-        if Instant::now() > deadline || qemu.try_wait().unwrap().is_some() {
-            panic!("the test QEMU wrote no pid file at {}", pidfile.display());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    qemu
+        .stdout(std::process::Stdio::null());
+    writes_its_pid(&mut fake, pidfile)
 }
 
-/// [`test_qemu`]'s process on Windows, which ends, its program's copy removed, when this drops.
+/// [`test_qemu`]'s process on Windows, which ends when this drops.
 #[cfg(all(test, windows))]
-pub(crate) struct TestQemu {
-    child: std::process::Child,
-    exe: std::path::PathBuf,
-}
+pub(crate) struct TestQemu(std::process::Child);
 
 #[cfg(all(test, windows))]
 impl std::ops::Deref for TestQemu {
     type Target = std::process::Child;
 
     fn deref(&self) -> &std::process::Child {
-        &self.child
+        &self.0
     }
 }
 
 #[cfg(all(test, windows))]
 impl std::ops::DerefMut for TestQemu {
     fn deref_mut(&mut self) -> &mut std::process::Child {
-        &mut self.child
+        &mut self.0
     }
 }
 
 #[cfg(all(test, windows))]
 impl Drop for TestQemu {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        // Windows keeps a program's file until its process is all gone.
-        for _ in 0..200 {
-            if std::fs::remove_file(&self.exe).is_ok() || !self.exe.exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -6618,7 +6625,7 @@ mod tests {
         std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         std::fs::write(&log, format!("{head}{line}")).unwrap();
         assert_eq!(on_cpu(&vm), None);
-        let mut qemu = test_qemu(&vm.pidfile(), 30);
+        let mut qemu = test_qemu(&vm.pidfile());
         let cpu = "llvmpipe (LLVM 21.1, 256 bits)";
         assert_eq!(on_cpu(&vm).as_deref(), Some(cpu));
         let said = guest_drivers_warning(&vm);
@@ -7129,7 +7136,7 @@ mod tests {
         assert_eq!(came, CameUp::Exited);
         assert!(looks.get() > 3, "said at look {}", looks.get());
         assert!(detached.ended());
-        let mut running = test_qemu(&pidfile, 30);
+        let mut running = test_qemu(&pidfile);
         let came = came_up(&|| pid_at(&pidfile), &|| true, &detached, PID_FILE_WAIT);
         let _ = running.kill();
         let _ = running.wait();
@@ -7166,8 +7173,9 @@ mod tests {
     }
 
     /// What [`test_qemu`] runs as a QEMU on Windows: this test binary, which writes its pid to
-    /// the file `REIMS_CTL_TEST_QEMU_PIDFILE` names and runs on, or writes none and runs while the
-    /// file `REIMS_CTL_TEST_QEMU_WHILE` names is there; in a run of the tests, nothing.
+    /// the file `REIMS_CTL_TEST_QEMU_PIDFILE` names and runs until its input ends, or writes none
+    /// and runs while the file `REIMS_CTL_TEST_QEMU_WHILE` names is there; in a run of the tests,
+    /// nothing.
     #[cfg(windows)]
     #[test]
     fn fake_qemu() {
@@ -7177,12 +7185,8 @@ mod tests {
             }
         }
         if let Some(pidfile) = std::env::var_os("REIMS_CTL_TEST_QEMU_PIDFILE") {
-            let secs = std::env::var("REIMS_CTL_TEST_QEMU_SECS")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(30);
             std::fs::write(pidfile, format!("{}\n", std::process::id())).unwrap();
-            std::thread::sleep(Duration::from_secs(secs));
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         }
     }
 
@@ -7193,7 +7197,7 @@ mod tests {
     fn a_pid_file_names_a_qemu_only_while_it_runs() {
         let env = crate::testenv::Env::new("pidfile");
         let pidfile = env.root.join("qemu.pid");
-        let mut qemu = test_qemu(&pidfile, 30);
+        let mut qemu = test_qemu(&pidfile);
         let id = qemu.id() as i32;
         assert_eq!(pid_at(&pidfile), Some(id));
         // As Windows' QEMU leaves it where the one before it had a pid two digits longer.
@@ -7213,25 +7217,11 @@ mod tests {
         // Windows reads its program's name (os::may_be_qemu): this test binary as itself.
         #[cfg(windows)]
         {
-            let mut other = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "runtime::tests::fake_qemu", "--nocapture"])
-                .arg(&pidfile)
-                .env("REIMS_CTL_TEST_QEMU_PIDFILE", &pidfile)
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let named = || {
-                std::fs::read_to_string(&pidfile).unwrap_or_default().trim()
-                    == other.id().to_string()
-            };
-            while !named() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let seen = (named(), pid_at(&pidfile));
+            let mut other = run_fake_qemu(&std::env::current_exe().unwrap(), &pidfile);
+            let seen = pid_at(&pidfile);
             let _ = other.kill();
             let _ = other.wait();
-            assert_eq!(seen, (true, None));
+            assert_eq!(seen, None);
         }
     }
 
@@ -7266,7 +7256,7 @@ mod tests {
         }
         reg.save().unwrap();
         // a runs.
-        let mut qemu = test_qemu(&vms[0].pidfile(), 30);
+        let mut qemu = test_qemu(&vms[0].pidfile());
         let r = start(
             &vms[1],
             Host::current(),
@@ -7437,7 +7427,7 @@ mod tests {
         std::fs::write(vms[0].dir.join(crate::vm::CONFIG_FILE), b"name = \n").unwrap();
         assert_eq!(running_on_disk(&vms[1]).unwrap(), None);
         assert_eq!(running_on_image(&vms[1]).unwrap(), None);
-        let mut qemu = test_qemu(&vms[0].pidfile(), 30);
+        let mut qemu = test_qemu(&vms[0].pidfile());
         let found = [
             (running_on_disk(&vms[1]), "disk"),
             (running_on_image(&vms[1]), "OpenCore image"),
@@ -7958,7 +7948,7 @@ mod tests {
                 };
                 json!({ "return": answer })
             });
-            *qemu.lock().unwrap() = Some(test_qemu(&vm.pidfile(), 30));
+            *qemu.lock().unwrap() = Some(test_qemu(&vm.pidfile()));
             FakeQemu {
                 vm,
                 status,
@@ -9628,7 +9618,7 @@ mod tests {
             dir: d.clone(),
             config: toml::from_str(&config).unwrap(),
         };
-        let qemu = || test_qemu(&vm.pidfile(), 30);
+        let qemu = || test_qemu(&vm.pidfile());
         let mut running = qemu();
         // Outside the VM's directory on Windows, as every VM's (vm::qmp_socket_outside).
         std::fs::create_dir_all(vm.qmp_socket().parent().unwrap()).unwrap();
@@ -9760,7 +9750,7 @@ mod tests {
             config: toml::from_str(config).unwrap(),
         };
         let _stands = crate::os::UnixListener::bind(vm.qmp_socket()).unwrap();
-        let mut qemu = test_qemu(&vm.pidfile(), 60);
+        let mut qemu = test_qemu(&vm.pidfile());
         let p = qemu.id() as i32;
         // Collected as it ends, as init does: macOS counts it as running until then.
         let ended = std::thread::spawn(move || qemu.wait());
@@ -9784,7 +9774,7 @@ mod tests {
         let _ = q.wait();
         // A program that names another VM's pid file has the pid.
         let theirs = f.vm.pidfile().with_file_name("another.pid");
-        let mut other = test_qemu(&theirs, 60);
+        let mut other = test_qemu(&theirs);
         let other_pid = other.id() as i32;
         std::fs::write(f.vm.pidfile(), other_pid.to_string()).unwrap();
         let mut steps = Vec::new();

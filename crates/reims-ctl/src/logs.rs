@@ -1743,7 +1743,7 @@ mod tests {
              reims-vgpu WARN reims_vgpu_vulkan::rt_platform::device: reims-vgpu d6d41e8aaaaa on \
              metal2vulkan 0b0ac58eb0f6; rt's Shared memory: type 2, HOST_VISIBLE\n",
         );
-        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile());
         let socket = vm.qmp_socket_made();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(&socket);
@@ -1778,7 +1778,7 @@ mod tests {
     fn a_state_says_that_a_running_vm_is_paused() {
         let env = crate::testenv::Env::new("report-paused");
         let vm = vm_logging(&env, "exec qemu-system-x86_64 \\\n  -name t\n----\n");
-        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile());
         let socket = vm.qmp_socket_made();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(&socket);

@@ -6983,7 +6983,7 @@ mod tests {
         let vm = row.vm.as_mut().unwrap();
         vm.dir = env.root.join("vms/t");
         std::fs::create_dir_all(vm.pidfile().parent().unwrap()).unwrap();
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 30);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         row.pid = runtime::pid(vm);
         assert!(row.pid.is_some());
         let mut app = test_app(vec![row]);
@@ -7348,7 +7348,7 @@ mod tests {
         let mut reg = Registry::default();
         reg.add("t", &dir).unwrap();
         reg.save().unwrap();
-        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile());
         let mut app = App::with(LINUX);
         app.reload().unwrap();
         app.overlay = Some(Overlay::Usb {
@@ -8603,7 +8603,7 @@ mod tests {
         assert_ne!(first(&app), C::Stop);
 
         let off = starts(&mut app);
-        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile());
         app.command(C::Stop);
         assert!(!off.load(Ordering::SeqCst));
         let Some(Overlay::Confirm { title, body, .. }) = &app.overlay else {
@@ -8970,7 +8970,7 @@ mod tests {
         std::fs::remove_dir(t.dir.join("suspended")).unwrap();
         assert!(!shows(&mut app, "suspended"));
 
-        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile());
         app.refresh_state();
         assert!(shows(&mut app, "reset: waits for GPU"));
         assert!(shows(&mut app, "Its device's reset waits for the GPU work"));
@@ -9054,7 +9054,7 @@ mod tests {
         };
 
         // t runs, as its start says, until its QEMU ends by itself.
-        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile());
         let pid = qemu.id() as i32;
         app.reload().unwrap();
         let running = format!("t: running (pid {pid}); its window is open");
@@ -9068,7 +9068,7 @@ mod tests {
         assert_eq!(said(&app), ("t: stopped".into(), Level::Info));
 
         // Started elsewhere, as by the CLI: the line says it runs, and, said again, it stopped.
-        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile());
         let pid = qemu.id() as i32;
         app.refresh_state();
         let now = (format!("t: running (pid {pid})"), Level::Info);
@@ -9080,7 +9080,7 @@ mod tests {
 
         // While this interface's work runs for t, its end says what happened.
         app.activity.insert("t".into(), "starting".into());
-        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile());
         app.refresh_state();
         assert_eq!(said(&app).0, "t: stopped");
         app.activity.clear();
@@ -9096,7 +9096,7 @@ mod tests {
         assert_eq!(said(&app), u_line);
 
         // A line that u is not running says it runs once it does.
-        let mut other = crate::runtime::test_qemu(&u.pidfile(), 30);
+        let mut other = crate::runtime::test_qemu(&u.pidfile());
         app.refresh_state();
         let now = (format!("u: running (pid {})", other.id()), Level::Info);
         assert_eq!(said(&app), now);
@@ -9104,7 +9104,7 @@ mod tests {
         let _ = other.wait();
 
         // A stop QEMU traced the cause of says why: here its window was closed.
-        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile());
         app.refresh_state();
         select(&mut app, "t");
         press(&mut app, [KeyCode::Char('d')]);
@@ -9125,7 +9125,7 @@ mod tests {
 
         // reims-vgpu's fatal error in QEMU's log since the start is named, with where the log
         // is: an error, which stays as the VM's state changes.
-        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile());
         app.refresh_state();
         select(&mut app, "t");
         press(&mut app, [KeyCode::Char('d')]);
@@ -9143,7 +9143,7 @@ mod tests {
             paths::tilde(&t.qemu_log())
         );
         assert_eq!(said(&app), (fatal.clone(), Level::Error));
-        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile());
         app.refresh_state();
         let _ = qemu.kill();
         let _ = qemu.wait();
@@ -9151,7 +9151,7 @@ mod tests {
 
         // One that QEMU ended without a shutdown, killed or crashed, is an error too.
         app.refresh_state();
-        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile());
         app.refresh_state();
         press(&mut app, [KeyCode::Char('d')]);
         assert_eq!(said(&app).0, "t is running: stop it first");

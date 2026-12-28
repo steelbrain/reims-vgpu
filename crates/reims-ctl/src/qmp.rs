@@ -451,7 +451,7 @@ mod tests {
         let sock = dir.0.join("qmp.sock");
         crate::testenv::one_client_qmp(&sock);
         let first = Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
-        let mut program = crate::runtime::test_qemu(&dir.0.join("qemu.pid"), 30);
+        let mut program = crate::runtime::test_qemu(&dir.0.join("qemu.pid"));
         drop(first);
         let after = Qmp::connect(&sock, Duration::from_secs(5))
             .map(|_| ())

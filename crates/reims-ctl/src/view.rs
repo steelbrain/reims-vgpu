@@ -1021,7 +1021,7 @@ mod tests {
     fn a_click_lands_on_the_display_shown() {
         use serde_json::{Value, json};
         let dir = crate::testenv::SocketDir::new("view-cursor");
-        let mut qemu = crate::runtime::test_qemu(&dir.0.join("qemu.pid"), 60);
+        let mut qemu = crate::runtime::test_qemu(&dir.0.join("qemu.pid"));
         for moves in [true, false] {
             let sock = dir.0.join(moves.to_string());
             let sent = Arc::new(Mutex::new(Vec::new()));
@@ -1070,13 +1070,13 @@ mod tests {
                 input.send(g).unwrap();
             }
             let all = if moves { 8 } else { 3 };
-            let end = Instant::now() + Duration::from_secs(20);
-            while sent.lock().unwrap().len() < all && Instant::now() < end {
+            // However long the viewer takes: nextest ends a test that is stuck.
+            while sent.lock().unwrap().len() < all {
                 std::thread::sleep(Duration::from_millis(5));
             }
             sh.stop.store(true, Ordering::SeqCst);
             drop(input);
-            let _ = done.recv_timeout(Duration::from_secs(5));
+            let _ = done.recv();
             let sent = sent.lock().unwrap().clone();
             let told = ui
                 .try_iter()

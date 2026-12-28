@@ -2888,7 +2888,7 @@ mod tests {
     fn a_stop_that_cut_the_power_is_done() {
         let env = Env::new("mcp-stop-cut");
         let vm = register(&env, "mac");
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         let ctl = env.root.join("ctl");
         let script = format!(
             "#!/bin/sh\ntest \"$1\" = list && echo '[{{\"name\":\"mac\",\"state\":\"stopped\"}}]' \
@@ -2980,7 +2980,7 @@ mod tests {
         let ctl = env.root.join("ctl");
         std::fs::write(&ctl, "#!/bin/sh\necho '[]'\n").unwrap();
         crate::os::set_mode(&ctl, 0o755).unwrap();
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         let socket = vm.qmp_socket_made();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let takes = Arc::new(AtomicBool::new(true));
@@ -3028,7 +3028,7 @@ mod tests {
     fn an_action_answers_once_it_is_shown() {
         let env = Env::new("mcp-acted");
         let vm = register(&env, "mac");
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         let socket = vm.qmp_socket_made();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         // The display's grey, and what a key makes it after three more pictures.
@@ -3103,7 +3103,7 @@ mod tests {
     fn a_click_after_a_find_is_on_what_it_found() {
         let env = Env::new("mcp-click-found");
         let vm = register(&env, "mac");
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         let socket = vm.qmp_socket_made();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         // Where the buttons are, the pictures until they go, how far across the pointer is, and was
@@ -3181,7 +3181,7 @@ mod tests {
     fn a_do_shows_the_display_its_steps_name() {
         let env = Env::new("mcp-do-display");
         let vm = register(&env, "mac");
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         let socket = vm.qmp_socket_made();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let cursor = std::cell::Cell::new(0);
@@ -3251,7 +3251,7 @@ mod tests {
     fn a_find_among_steps_waits_for_what_the_next_needs() {
         let env = Env::new("mcp-find-step");
         let vm = register(&env, "mac");
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         let socket = vm.qmp_socket_made();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         // The pictures left until the button goes, and the keys pressed.
@@ -3335,7 +3335,7 @@ mod tests {
             ("d", blind, 0),
         ] {
             let vm = register(&env, name);
-            let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+            let mut qemu = runtime::test_qemu(&vm.pidfile());
             let socket = vm.qmp_socket_made();
             std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
             let (asks, looks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));

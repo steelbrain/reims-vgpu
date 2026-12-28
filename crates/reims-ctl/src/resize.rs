@@ -220,7 +220,7 @@ mod tests {
             let _other = crate::hold::tests::by_another(&vm, "starting it");
             refused(&vm, 8, "is busy");
         }
-        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 60);
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile());
         let running = resize(&vm, 8);
         let _ = qemu.kill();
         let _ = qemu.wait();

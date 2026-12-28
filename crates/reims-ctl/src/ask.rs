@@ -15,7 +15,7 @@
 //! limit. Clippy refuses every wait that has none (clippy.toml), so each of those says at its place
 //! why it may take as long as it takes.
 
-use crate::logs::{End, run_keeping};
+use crate::logs::{End, Limited, run_keeping};
 use std::io::{Error, ErrorKind, Result};
 use std::process::{Child, Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
@@ -35,8 +35,20 @@ pub fn ask(command: &mut Command) -> Result<Output> {
 
 /// [`ask`], each of the two runs within `limit`.
 pub fn ask_within(command: &mut Command, limit: Duration) -> Result<Output> {
-    for _ in 0..2 {
-        let run = run_keeping(command, limit, usize::MAX);
+    ask_twice(command, limit, |command, _| {
+        run_keeping(command, limit, usize::MAX)
+    })
+}
+
+/// What `run` makes of `command`, or of a second run of it where the first did not end: `run` is
+/// told how many runs went before. `limit` is what the error says each run had.
+fn ask_twice(
+    command: &mut Command,
+    limit: Duration,
+    run: impl Fn(&mut Command, usize) -> Limited,
+) -> Result<Output> {
+    for before in 0..2 {
+        let run = run(command, before);
         match run.end {
             End::Exited(status) => {
                 return Ok(Output {
@@ -94,45 +106,45 @@ pub fn reap(mut child: Child) {
 mod tests {
     use super::*;
 
-    /// A stand-in that writes its answer and then does not end, as the QEMU of the module's
-    /// comment, in each of its first `hangs` runs, and in later ones ends with 3; and how often it
-    /// ran.
-    fn stand_in(env: &crate::testenv::Env, hangs: u32) -> (Command, impl Fn() -> usize) {
-        let runs = env.root.join("runs");
-        let script = format!(
-            "#!/bin/sh\necho run >> {0}\necho answer\n\
-             [ $(grep -c run {0}) -gt {hangs} ] || exec sleep 60\nexit 3\n",
-            crate::testenv::sh(&runs)
-        );
-        let program = crate::testenv::program(&env.root.join("asked"), &script);
-        let ran = move || std::fs::read_to_string(&runs).unwrap().lines().count();
-        (Command::new(program), ran)
+    /// Asks a stand-in that writes its answer and then does not end, as the QEMU of the module's
+    /// comment, in each of its first `hangs` runs, and in later ones ends with 3: the answer, and
+    /// how often it ran. A run that hangs is ended after a second, whatever it came to in that, and
+    /// one that does not has as long as it takes, on a busy disk too.
+    fn asked(test: &str, hangs: usize) -> (Result<Output>, usize) {
+        let env = crate::testenv::Env::new(test);
+        let script = "#!/bin/sh\necho answer\n[ -z \"$HANGS\" ] || exec sleep 60\nexit 3\n";
+        let program = crate::testenv::program(&env.root.join("asked"), script);
+        let ran = std::cell::Cell::new(0);
+        let answer = ask_twice(&mut Command::new(program), LIMIT, |command, before| {
+            ran.set(before + 1);
+            let hangs = before < hangs;
+            command.env("HANGS", if hangs { "yes" } else { "" });
+            let limit = if hangs { Duration::from_secs(1) } else { LONG };
+            run_keeping(command, limit, usize::MAX)
+        });
+        (answer, ran.get())
     }
 
     /// A program that hangs is ended at the limit and asked again, and its second answer is the
     /// answer.
     #[test]
     fn a_program_that_hangs_once_is_asked_again() {
-        let env = crate::testenv::Env::new("ask-again");
-        let (mut program, ran) = stand_in(&env, 1);
-        let started = Instant::now();
-        let out = ask_within(&mut program, Duration::from_secs(5)).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(30));
+        let (answer, ran) = asked("ask-again", 1);
+        let out = answer.unwrap();
         assert_eq!(out.stdout.trim_ascii(), b"answer");
-        assert_eq!((out.status.code(), ran()), (Some(3), 2));
+        assert_eq!((out.status.code(), ran), (Some(3), 2));
     }
 
     /// One that hangs each time is asked twice, and the error names it and the wait.
     #[test]
     fn a_program_that_always_hangs_is_named() {
-        let env = crate::testenv::Env::new("ask-never");
-        let (mut program, ran) = stand_in(&env, u32::MAX);
-        let e = ask_within(&mut program, Duration::from_secs(5)).unwrap_err();
-        assert_eq!((e.kind(), ran()), (ErrorKind::TimedOut, 2));
+        let (answer, ran) = asked("ask-never", usize::MAX);
+        let e = answer.unwrap_err();
+        assert_eq!((e.kind(), ran), (ErrorKind::TimedOut, 2));
         let said = e.to_string();
         assert!(said.starts_with("asked"), "{said}");
         assert!(
-            said.ends_with(" did not answer in 5 seconds, asked twice, and was stopped"),
+            said.ends_with(" did not answer in 30 seconds, asked twice, and was stopped"),
             "{said}"
         );
     }

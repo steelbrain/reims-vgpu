@@ -5071,7 +5071,7 @@ esac
             arch: crate::host::Arch::X86_64,
         };
         std::fs::create_dir_all(mac.pidfile().parent().unwrap()).unwrap();
-        let mut qemu = crate::runtime::test_qemu(&mac.pidfile(), 30);
+        let mut qemu = crate::runtime::test_qemu(&mac.pidfile());
         let e = create(spec(), linux, &mut |_| {}).unwrap_err().to_string();
         let _ = qemu.kill();
         let _ = qemu.wait();

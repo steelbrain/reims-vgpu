@@ -4424,7 +4424,7 @@ pub(crate) mod tests {
         .unwrap();
 
         // A QEMU that reims-ctl started from the recorded directory, which names its pid file so.
-        let mut qemu = crate::runtime::test_qemu(&pidfile_in(&dir), 30);
+        let mut qemu = crate::runtime::test_qemu(&pidfile_in(&dir));
         let reg = Registry::load().unwrap();
         let vm = reg.open("old").unwrap();
         let running = crate::runtime::running(&vm);

@@ -5529,7 +5529,7 @@ mod tests {
         let dir = env.root.join("vms/x");
         register("x", &dir, "name = ");
         let pidfile = vm::pidfile_in(&dir);
-        let mut qemu = crate::runtime::test_qemu(&pidfile, 30);
+        let mut qemu = crate::runtime::test_qemu(&pidfile);
         let r = delete_vm("x", false);
         let _ = qemu.kill();
         let _ = qemu.wait();
@@ -6601,7 +6601,7 @@ mod tests {
                     found, so the VM runs on AMD Radeon 780M\n";
         std::fs::write(&log, said).unwrap();
         assert_eq!(gpu(&vm), "NVIDIA GeForce RTX 3090");
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 30);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         assert_eq!(
             gpu(&vm),
             "AMD Radeon 780M, as NVIDIA GeForce RTX 3090 was not found"
@@ -6658,7 +6658,7 @@ mod tests {
             "automatic: NVIDIA RTX 3090 (NV) at its last start"
         );
         assert!(runtime::guest_drivers_warning(&vm).is_empty());
-        let mut qemu = runtime::test_qemu(&vm.pidfile(), 30);
+        let mut qemu = runtime::test_qemu(&vm.pidfile());
         assert_eq!(gpu(&vm), "automatic: NVIDIA RTX 3090 (NV)");
         picks(
             "again",
